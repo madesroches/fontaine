@@ -10,6 +10,13 @@ blocks #109 is the issue's own done-condition: "install N then update to N+1 mus
 supported OS/architecture" with the result recorded per OS/arch, plus a handful of docs and
 decision loose ends. This plan closes those gaps and nothing else.
 
+The clause "#175's automatic path is covered by the same check" is met in two parts. On Unix the
+background pass shares `prepare`/`install` with `fontaine update` (`rust/fontaine/src/update/auto.rs`),
+so the N → N+1 legs cover it transitively. On Windows the native mode is a staged helper swap that
+`update-e2e` never exercises, and the TUI entry of the background pass is not driven in CI (the
+workspace trust prompt); per the #175 decision of 2026-11-15 both stay hand checks, run once per
+OS and recorded in `## Results`.
+
 ## Current State
 
 - `.github/workflows/update-e2e.yml` runs nightly and on dispatch. Matrix `ubuntu-latest`,
@@ -108,6 +115,10 @@ decision loose ends. This plan closes those gaps and nothing else.
 - AFK: `pg2` stays enabled in every release channel build, the current behavior; turning it off would
   silently remove the scanner from users of the installers.
 - AFK: no musl build for 0.1.0; the glibc floor is documented instead. Reversible after release.
+- AFK: the "#175's automatic path is covered" clause is met by Unix transitive coverage through the
+  shared `prepare`/`install`, plus hand checks, recorded per OS/arch in `## Results`, for the Windows
+  staged-helper swap and the Unix TUI background pass, per the #175 decision of 2026-11-15; no
+  background-pass driver is added to `update-e2e`.
 - The README gets no corporate-network install note (maintainer instruction, 2026-11-30);
   `docs/installing.md` keeps its proxies sections.
 - AFK: the release channel's N → N+1 check is a manual "After the release" checklist in
@@ -127,10 +138,24 @@ fake could do (it catches installer/receipt drift, per-OS path handling and runn
 
 ## Manual Verification
 
+Steps 2 and 3 repeat the checks of `tasks/completed/auto_update_plan.md` (Manual Verification).
+
 1. Push the branch and run `gh workflow run update-e2e.yml --ref <branch>`, then
    `gh run watch`. Expected: all four `update` legs and all four `installer` legs pass. Not
    automated in CI because it needs two published dev builds and the network.
+2. Windows (x86_64): install the previous dev build, start `fontaine`, leave it running, wait for
+   the background pass (or delete `update.stamp`), confirm `fontaine.exe` is unchanged and
+   `update-staged\` exists, exit Fontaine, and within ~5 s `fontaine --version` shows the new
+   build with no UAC prompt and no window. Not automated: it needs an interactive session holding
+   the lock.
+3. Linux x86_64, macOS aarch64 and macOS x86_64: install the previous dev build, trust the
+   workspace, start `fontaine`, wait for the background pass (or delete `update.stamp`), exit, and
+   confirm `fontaine --version` shows the new build. Not automated: CI would have to bypass the
+   workspace trust prompt.
 
 ## Results
 
 (Filled in by step 7: per OS/arch pass/fail with the run URL.)
+
+Hand checks (Manual Verification 2 and 3), per OS/arch: Windows x86_64 ___; Linux x86_64 ___;
+macOS aarch64 ___; macOS x86_64 ___.
