@@ -128,6 +128,13 @@ All notable changes are recorded here. The format follows
   gate, and an allowed call starts it again from its stored definition and runs on it, at most three
   times per server per run (Claude Code documents no cap). Interactive sessions are unchanged.
 
+#### Build and release
+
+- The `update-e2e` workflow checks every supported target (it gains macOS x86_64) and a new
+  `installer` job runs the real dev installer, then checks that `fontaine update` accepts the receipt
+  it wrote (#176). `docs/installing.md` states the Linux glibc floor (2.34), and `CONTRIBUTING.md`
+  `## Releasing` gains an "After the release" checklist for the release channel.
+
 #### Guardian
 
 - Invoked skill as user intent (#793): when you run a skill by typing its command, the guardian now

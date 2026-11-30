@@ -20,6 +20,11 @@ the `v<version>` tag prints the plain version. It supports
 Linux x86_64 and macOS on Apple silicon and Intel. There is no Linux arm64 build; use the archive
 there. [Windows has its own installer](#the-installer-windows).
 
+The Linux binary is built against glibc and needs glibc 2.34 or newer (Ubuntu 22.04, Debian 12 and
+RHEL 9 or later); there is no musl build. The floor was measured on the binary of a dev build, built
+by dist 0.32 on its default Linux runner (`ubuntu-22.04`), and moves with the dist version or that
+runner.
+
 It needs `curl` or `wget`, and `tar`. It detects your platform, downloads the matching archive from
 that `dev-<n>` release, and writes:
 
@@ -248,7 +253,7 @@ Everything it writes is in the data directory (see [Where files live](configurat
 Each dev build is a `dev-<n>` [prerelease](https://github.com/madesroches/fontaine/releases) with one
 archive per platform: `fontaine-<target>.tar.xz`, or `.zip` on Windows. (The `dev` release itself
 holds only the installers, the Android APK and the `latest-dev.json` pointer.) Unpack it and put `fontaine` on your
-`PATH`; it also holds the license, readme and changelog. Use it where there is no installer. Each archive
+`PATH`; it also holds the license, readme and changelog. Use it where there is no installer. The Linux archive has the same [glibc floor](#the-installer-linux-and-macos) as the installer. Each archive
 has a detached signature; see [Verifying releases](verifying-releases.md). A manual install writes
 no receipt.
 
