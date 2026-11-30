@@ -3,6 +3,9 @@
 # The binary ships no download-base override, so this uses the default feed. Every leg runs the manual
 # `fontaine update`; the TUI background pass would need the workspace trust prompt bypassed, so it
 # and the Windows helper swap are verified by hand.
+# `update` runs one N -> N+1 leg per supported target, from a hand-unpacked archive. `installer` runs
+# the real dev installer on the same targets and checks that `fontaine update` accepts the receipt it
+# wrote.
 name: Update E2E
 permissions:
   contents: read
@@ -17,7 +20,23 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            ext: tar.xz
+            bin: fontaine
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            ext: tar.xz
+            bin: fontaine
+          - os: macos-15-intel
+            target: x86_64-apple-darwin
+            ext: tar.xz
+            bin: fontaine
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            ext: zip
+            bin: fontaine.exe
     runs-on: ${{ matrix.os }}
     defaults:
       run:
@@ -45,14 +64,13 @@ jobs:
         env:
           PREVIOUS: ${{ steps.tags.outputs.previous }}
           HOME_DIR: ${{ github.workspace }}/e2e/home
+          TARGET: ${{ matrix.target }}
+          EXT: ${{ matrix.ext }}
+          BIN: ${{ matrix.bin }}
         run: |
           mkdir -p e2e/home/.fontaine/bin e2e/config e2e/data e2e/dl e2e/unpacked
-          case "$RUNNER_OS" in
-            Windows) target=x86_64-pc-windows-msvc; ext=zip; bin=fontaine.exe ;;
-            macOS) target=aarch64-apple-darwin; ext=tar.xz; bin=fontaine ;;
-            *) target=x86_64-unknown-linux-gnu; ext=tar.xz; bin=fontaine ;;
-          esac
-          archive="fontaine-$target.$ext"
+          bin="$BIN"
+          archive="fontaine-$TARGET.$EXT"
           gh release download "$PREVIOUS" --repo "$GITHUB_REPOSITORY" --dir e2e/dl --pattern "$archive" --pattern "$archive.minisig"
           version=$(sed -n 's/^trusted comment:.* version=\([^ ]*\).*/\1/p' "e2e/dl/$archive.minisig")
           case "$version" in *-dev."${PREVIOUS#dev-}"+*) ;; *) echo "signed version '$version' does not match $PREVIOUS"; exit 1 ;; esac
@@ -97,3 +115,59 @@ jobs:
           case "$after" in *"-dev.$want_after+"*) ;; *) echo "receipt says $after, expected build $want_after"; exit 1 ;; esac
           jq -e '.binaries[0] and .install_prefix' "$receipt" > /dev/null
           "$exe" --version
+
+  installer:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, macos-15-intel, windows-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      FONTAINE_CONFIG_DIR: ${{ github.workspace }}/e2e/config
+      FONTAINE_DATA_DIR: ${{ github.workspace }}/e2e/data
+      FONTAINE_NO_MODIFY_PATH: "1"
+    steps:
+      # A throwaway home, so the installer's receipt and binary land where the job can find them and
+      # never touch the runner's own profile. On Windows the receipt goes under LOCALAPPDATA, as
+      # `update/receipt.rs` reads it.
+      - name: Run the real dev installer
+        run: |
+          mkdir -p e2e/home e2e/xdg e2e/localappdata e2e/config e2e/data e2e/dl
+          base="https://github.com/$GITHUB_REPOSITORY/releases/download/dev"
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            curl --proto '=https' --tlsv1.2 --retry 3 --retry-all-errors -fsSL "$base/fontaine-installer.ps1" -o e2e/dl/fontaine-installer.ps1
+            USERPROFILE="$(cygpath -w "$GITHUB_WORKSPACE/e2e/home")" LOCALAPPDATA="$(cygpath -w "$GITHUB_WORKSPACE/e2e/localappdata")" \
+              pwsh -NoProfile -ExecutionPolicy Bypass -File "$(cygpath -w "$GITHUB_WORKSPACE/e2e/dl/fontaine-installer.ps1")"
+          else
+            curl --proto '=https' --tlsv1.2 --retry 3 --retry-all-errors -fsSL "$base/fontaine-installer.sh" -o e2e/dl/fontaine-installer.sh
+            HOME="$GITHUB_WORKSPACE/e2e/home" XDG_CONFIG_HOME="$GITHUB_WORKSPACE/e2e/xdg" sh e2e/dl/fontaine-installer.sh
+          fi
+
+      - name: Check the receipt and update
+        run: |
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            receipt="$GITHUB_WORKSPACE/e2e/localappdata/fontaine/fontaine-receipt.json"
+            export USERPROFILE="$(cygpath -w "$GITHUB_WORKSPACE/e2e/home")" LOCALAPPDATA="$(cygpath -w "$GITHUB_WORKSPACE/e2e/localappdata")"
+          else
+            receipt="$GITHUB_WORKSPACE/e2e/xdg/fontaine/fontaine-receipt.json"
+            export HOME="$GITHUB_WORKSPACE/e2e/home" XDG_CONFIG_HOME="$GITHUB_WORKSPACE/e2e/xdg"
+          fi
+          [ -f "$receipt" ] || { echo "no receipt at $receipt"; exit 1; }
+          cat "$receipt"
+          version=$(jq -r .version "$receipt")
+          case "$version" in *-dev.[0-9]*+*) ;; *) echo "receipt version '$version' is not a dev build"; exit 1 ;; esac
+          jq -e '.binaries[0] and .install_prefix' "$receipt" > /dev/null
+          prefix=$(jq -r .install_prefix "$receipt")
+          if [ "$RUNNER_OS" = "Windows" ]; then prefix=$(cygpath -u "$prefix"); fi
+          exe="$prefix/$(jq -r '.binaries[0]' "$receipt")"
+          [ -f "$exe" ] || { echo "no executable at $exe"; exit 1; }
+          sha7=$(printf '%s' "${version#*+}" | cut -c1-7)
+          shown=$("$exe" --version)
+          echo "$shown"
+          case "$shown" in *"+$sha7"*) ;; *) echo "--version '$shown' does not carry commit $sha7 of receipt $version"; exit 1 ;; esac
+          out=$("$exe" update 2>&1) || { echo "$out"; echo "fontaine update failed"; exit 1; }
+          echo "$out"
+          printf '%s' "$out" | grep -Eqi 'already up to date|updated' || { echo "unexpected update output"; exit 1; }

@@ -110,6 +110,17 @@ behalf.
    files, and `publish` makes it public. If anything fails the draft stays a draft and nothing is public; delete the draft and
    the tag before retrying.
 
+### After the release
+
+Once the release after the first is published (the first one has no N to update from), on each
+supported OS/arch (Linux x86_64, macOS aarch64, macOS x86_64, Windows x86_64):
+
+1. Install the previous release with the release installer, taking its URL from that release's
+   page (`fontaine-installer.sh`, or `fontaine-installer.ps1` on Windows).
+2. Run `fontaine update`; it should report the new version.
+3. Check that the `version` in the install receipt (`${XDG_CONFIG_HOME:-~/.config}/fontaine/fontaine-receipt.json`,
+   or `%LOCALAPPDATA%\fontaine\fontaine-receipt.json` on Windows) and `fontaine --version` both show it.
+
 ### Signing keys and environments
 
 Every archive is signed with a minisign key owned by Fontaine, one per channel: `release` for
