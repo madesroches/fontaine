@@ -267,6 +267,7 @@ All notable changes are recorded here. The format follows
 
 ### Fixed
 
+- Update `curve25519-dalek` to 5.1.0, which fixes a scalar-multiplication bug in its AVX-512 backend (RUSTSEC-2026-0620) that `cargo deny` flagged.
 - `fontaine update` on the dev channel no longer fails with a bare `403 Forbidden` when GitHub's
   unauthenticated API rate limit is spent (#755). The dev workflow now publishes a small unsigned
   `latest-dev.json` pointer on the `dev` release, which the updater reads from the release download
