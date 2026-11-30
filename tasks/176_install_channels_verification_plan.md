@@ -1,0 +1,135 @@
+# Install Channels: Update Verification on Every Platform Plan
+
+**GitHub Issue**: https://github.com/madesroches/fontaine/issues/176
+
+## Overview
+
+#176 is the tracking issue for how Fontaine is installed and updated. Both release-blocking
+installers (#477, #478), signing, the receipt and `fontaine update` (#175, #509) have shipped. What
+blocks #109 is the issue's own done-condition: "install N then update to N+1 must pass on every
+supported OS/architecture" with the result recorded per OS/arch, plus a handful of docs and
+decision loose ends. This plan closes those gaps and nothing else.
+
+## Current State
+
+- `.github/workflows/update-e2e.yml` runs nightly and on dispatch. Matrix `ubuntu-latest`,
+  `macos-latest`, `windows-latest`; it unpacks the previous `dev-<n>` archive by hand (the installers
+  embed the newest build, and `dev-<n>` releases carry no installer), writes a receipt that mimics
+  the installer's, runs `fontaine update`, and asserts the receipt version moved to the newest
+  build. Recent scheduled runs on `main` pass.
+- Supported targets (`rust/Cargo.toml` `[workspace.metadata.dist] targets`): x86_64 Linux,
+  aarch64 and x86_64 macOS, x86_64 Windows. `macos-latest` is Apple silicon, so **macOS x86_64 is
+  never exercised**; the target is hard-coded per `RUNNER_OS` in the workflow's install step.
+- The installers themselves are never run by that workflow, so nothing proves that the receipt a
+  real installer writes is one `fontaine update` accepts.
+- `docs/installing.md` covers both installers, proxies, SmartScreen and verification;
+  `docs/verifying-releases.md` covers manual minisign verification and says `gh attestation verify`
+  applies only once attestations are enabled (they are not, and are a post-release item in #176).
+  `README.md` `## Install` points at the docs for "proxies and signature verification" but gives
+  no verification entry point.
+- Linux arm64 is already recorded as unsupported (Decisions, 2026-11-07 #477) and stated in
+  `docs/installing.md`. Installer signature verification is already recorded (2026-11-07 #477,
+  #487). `pg2` in release builds is recorded only in the Phase 6 progress line; the glibc floor
+  and musl are not recorded and `docs/installing.md` does not state a glibc minimum.
+
+## Design
+
+1. **Matrix the update E2E by target.** Replace the `RUNNER_OS` case in `update-e2e.yml` with
+   matrix entries carrying `os`, `target`, `ext` and `bin`: `ubuntu-latest` / x86_64-unknown-linux-gnu,
+   `macos-latest` / aarch64-apple-darwin, `macos-15-intel` / x86_64-apple-darwin,
+   `windows-latest` / x86_64-pc-windows-msvc. The other `RUNNER_OS` branches (Windows path handling,
+   receipt location) keep working off `runner.os`; only the target/ext/bin selection moves into the
+   matrix. Every supported target then has one N → N+1 leg.
+2. **Real-installer receipt leg.** Add a second job, `installer`, on the same matrix. It runs the
+   real dev installer for the platform (`fontaine-installer.sh` / `.ps1` from the `dev` release)
+   into a throwaway home (`HOME`/`XDG_CONFIG_HOME` on Unix, `USERPROFILE`/`LOCALAPPDATA` on
+   Windows, `FONTAINE_NO_MODIFY_PATH=1`), then asserts: the receipt exists with a `-dev.<n>+` version
+   and `install_prefix`/`binaries`; `fontaine --version` runs; `fontaine update` exits 0 (the
+   installer installs the newest build, so this is the "already up to date" path, and a build
+   published meanwhile is also exit 0). This is the only check that a real installer's output is
+   self-updatable; the archive-based leg stays because it is the only way to have an N older than the
+   feed's newest.
+3. **Docs.** `README.md` `## Install` gets one sentence: archives are verified with minisign per
+   `docs/verifying-releases.md`. No corporate-network note is added to the README (maintainer
+   call); `docs/installing.md` keeps its proxies sections. `docs/installing.md` gains the Linux
+   glibc floor (measured, see step 3 below) under the shell installer's platform paragraph.
+4. **Decisions** (master plan `## Decisions`, `### Releases`-style subject for distribution):
+   one dated line each for keeping `pg2` on in every channel and for shipping glibc-only (no musl)
+   at 0.1.0. The Linux arm64 and installer-verification lines already exist and are not repeated.
+5. **Release-channel coverage.** The `release` channel cannot have an N → N+1 pair before a second
+   release exists. Recorded as a Decision: the first release is covered by the unit tests of the
+   `latest.json` path and by `verify-draft`'s pointer check; the first post-release checklist item in
+   `CONTRIBUTING.md` `## Releasing` is to run `update-e2e` against the release channel once
+   v0.1.1 exists. The workflow does not gain a release-channel mode now (nothing to run it against).
+
+## Implementation Steps
+
+1. `.github/workflows/update-e2e.yml`: matrix with `target`/`ext`/`bin`; add `macos-15-intel`; drop
+   the `case "$RUNNER_OS"` target selection; add the `installer` job; update the header comment.
+   Keep every `uses:` pinned to a full SHA (`.github/scripts/check-pinned-actions.sh`).
+2. Measure the glibc floor: unpack the newest `dev-<n>` Linux archive and read the highest
+   `GLIBC_` symbol version with `objdump -T fontaine | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -1`.
+   Use that number in `docs/installing.md`.
+3. `README.md` and `docs/installing.md`: the doc edits above. Keep README thin.
+4. `tasks/fontaine_harness_plan.md`: add the pg2, glibc/musl and release-channel-coverage Decisions
+   at the end of the distribution subsection; tick #176 in `## Remaining work` if it has an item
+   (it is not ticked until the results below are recorded).
+5. `CONTRIBUTING.md` `## Releasing`: the post-release `update-e2e` check from Design 5.
+6. Push the branch, run `gh workflow run update-e2e.yml --ref <branch>` (the workflow already exists
+   on `main`, so it can be dispatched on a branch), and record the per-OS/arch outcome and run URL
+   in `## Results` below.
+
+## Files to Modify
+
+- `.github/workflows/update-e2e.yml`
+- `README.md`, `docs/installing.md`
+- `CONTRIBUTING.md`
+- `tasks/fontaine_harness_plan.md`
+
+## Trade-offs
+
+- Running the installers inside the existing job instead of a new job: rejected, it would make a
+  failure of either check hide the other, and the two use different Ns.
+- Adding an API/base-URL override so the real installer could install N then update to N+1 against
+  a fixture feed: rejected, the existing decision (#175) keeps the trust root's feed fixed.
+- Adding `aarch64-unknown-linux-gnu`: rejected, already decided (2026-11-07, #477); no runner,
+  test coverage or pg2 story.
+
+## Decisions
+
+- AFK: `pg2` stays enabled in every release channel build, the current behavior; turning it off would
+  silently remove the scanner from users of the installers.
+- AFK: no musl build for 0.1.0; the glibc floor is documented instead. Reversible after release.
+- AFK: installers keep verifying sha256 only (existing decision); not revisited.
+- AFK: the release channel's N → N+1 E2E is deferred to the first post-release checklist (no pair
+  exists before v0.1.1).
+
+## Documentation
+
+`README.md` `## Install`, `docs/installing.md` (glibc floor), `CONTRIBUTING.md` `## Releasing`.
+
+## Testing Strategy
+
+The change is workflow and docs only; there is no Rust code. The workflow is the test: it runs the
+real installers and the real `fontaine update` against the real feed, which no unit test against a
+fake could do (it catches installer/receipt drift, per-OS path handling and runner availability). Run
+`.github/scripts/check-pinned-actions.sh` and a YAML lint of the workflow locally.
+`.github/scripts/docs-site.sh` is run for the docs edits if `mdbook` and `lychee` are installed.
+
+## Manual Verification
+
+1. Push the branch and run `gh workflow run update-e2e.yml --ref <branch>`, then
+   `gh run watch`. Expected: all four `update` legs and all four `installer` legs pass. Not
+   automated in CI because it needs two published dev builds and the network.
+2. If `macos-15-intel` does not exist for the repository (job never starts), fall back to the runner
+   label GitHub documents for Intel macOS and note the change in the PR.
+
+## Results
+
+(Filled in by step 6: per OS/arch pass/fail with the run URL.)
+
+## Open Questions
+
+- Does the PowerShell installer honour `USERPROFILE`/`LOCALAPPDATA` overrides for its install
+  directory and receipt? If not, the Windows `installer` leg runs against the runner's real home,
+  which is a throwaway VM anyway.
