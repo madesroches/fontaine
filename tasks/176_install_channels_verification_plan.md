@@ -25,8 +25,8 @@ decision loose ends. This plan closes those gaps and nothing else.
 - `docs/installing.md` covers both installers, proxies, SmartScreen and verification;
   `docs/verifying-releases.md` covers manual minisign verification and says `gh attestation verify`
   applies only once attestations are enabled (they are not, and are a post-release item in #176).
-  `README.md` `## Install` points at the docs for "proxies and signature verification" but gives
-  no verification entry point.
+  `README.md` `## Install` already points at `docs/installing.md` for archives, source builds,
+  signature verification, proxies and updating, and that page links `docs/verifying-releases.md`.
 - Linux arm64 is already recorded as unsupported (Decisions, 2026-11-07 #477) and stated in
   `docs/installing.md`. Installer signature verification is already recorded (2026-11-07 #477,
   #487). `pg2` in release builds is recorded only in the Phase 6 progress line; the glibc floor
@@ -43,19 +43,22 @@ decision loose ends. This plan closes those gaps and nothing else.
 2. **Real-installer receipt leg.** Add a second job, `installer`, on the same matrix. It runs the
    real dev installer for the platform (`fontaine-installer.sh` / `.ps1` from the `dev` release)
    into a throwaway home (`HOME`/`XDG_CONFIG_HOME` on Unix, `USERPROFILE`/`LOCALAPPDATA` on
-   Windows, `FONTAINE_NO_MODIFY_PATH=1`), then asserts: the receipt exists with a `-dev.<n>+` version
+   Windows, `FONTAINE_NO_MODIFY_PATH=1`). On Windows the bash step runs the downloaded installer
+   with `pwsh -NoProfile -ExecutionPolicy Bypass -File <fontaine-installer.ps1>`, overriding
+   `USERPROFILE` and `LOCALAPPDATA` and not setting `XDG_CONFIG_HOME` (the receipt then lands in
+   `$env:LOCALAPPDATA\fontaine`, matching `rust/fontaine/src/update/receipt.rs`; the install dir is
+   `$HOME\.fontaine\bin`, with `$HOME` derived from `USERPROFILE` in pwsh 7), and takes the binary
+   path from the receipt's `install_prefix`. It then asserts: the receipt exists with a `-dev.<n>+` version
    and `install_prefix`/`binaries`; `fontaine --version` runs; `fontaine update` exits 0 (the
    installer installs the newest build, so this is the "already up to date" path, and a build
    published meanwhile is also exit 0). This is the only check that a real installer's output is
    self-updatable; the archive-based leg stays because it is the only way to have an N older than the
    feed's newest.
-3. **Docs.** `README.md` `## Install` gets one sentence: archives are verified with minisign per
-   `docs/verifying-releases.md`. No corporate-network note is added to the README (maintainer
-   call); `docs/installing.md` keeps its proxies sections. `docs/installing.md` gains the Linux
-   glibc floor (measured, see step 3 below) under the shell installer's platform paragraph.
-4. **Decisions** (master plan `## Decisions`, `### Releases`-style subject for distribution):
+3. **Docs.** `docs/installing.md` gains the Linux glibc floor (measured, see step 2 below) under
+   the shell installer's platform paragraph.
+4. **Decisions** (master plan `## Decisions`, `### Build and release`):
    one dated line each for keeping `pg2` on in every channel and for shipping glibc-only (no musl)
-   at 0.1.0. The Linux arm64 and installer-verification lines already exist and are not repeated.
+   at 0.1.0, and for the README getting no corporate-network install note. The Linux arm64 and installer-verification lines already exist and are not repeated.
 5. **Release-channel coverage.** The `release` channel cannot have an N → N+1 pair before a second
    release exists. Recorded as a Decision: the first release is covered by the unit tests of the
    `latest.json` path and by `verify-draft`'s pointer check; the first post-release checklist item in
@@ -70,20 +73,22 @@ decision loose ends. This plan closes those gaps and nothing else.
 2. Measure the glibc floor: unpack the newest `dev-<n>` Linux archive and read the highest
    `GLIBC_` symbol version with `objdump -T fontaine | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -1`.
    Use that number in `docs/installing.md`.
-3. `README.md` and `docs/installing.md`: the doc edits above. Keep README thin.
-4. `tasks/fontaine_harness_plan.md`: add the pg2, glibc/musl and release-channel-coverage Decisions
-   at the end of the distribution subsection; tick #176 in `## Remaining work` if it has an item
-   (it is not ticked until the results below are recorded).
+3. `docs/installing.md`: the doc edit above.
+4. `tasks/fontaine_harness_plan.md`: add the pg2, glibc/musl, README-note and
+   release-channel-coverage Decisions at the end of `### Build and release`.
 5. `CONTRIBUTING.md` `## Releasing`: the post-release `update-e2e` check from Design 5.
-6. Push the branch, run `gh workflow run update-e2e.yml --ref <branch>` (the workflow already exists
+6. `CHANGELOG.md`: an entry under `## [Unreleased]` → `### Added` → `#### Build and release`
+   (per `CONTRIBUTING.md` `## Changelog entries`).
+7. Push the branch, run `gh workflow run update-e2e.yml --ref <branch>` (the workflow already exists
    on `main`, so it can be dispatched on a branch), and record the per-OS/arch outcome and run URL
    in `## Results` below.
 
 ## Files to Modify
 
 - `.github/workflows/update-e2e.yml`
-- `README.md`, `docs/installing.md`
+- `docs/installing.md`
 - `CONTRIBUTING.md`
+- `CHANGELOG.md`
 - `tasks/fontaine_harness_plan.md`
 
 ## Trade-offs
@@ -92,28 +97,27 @@ decision loose ends. This plan closes those gaps and nothing else.
   failure of either check hide the other, and the two use different Ns.
 - Adding an API/base-URL override so the real installer could install N then update to N+1 against
   a fixture feed: rejected, the existing decision (#175) keeps the trust root's feed fixed.
-- Adding `aarch64-unknown-linux-gnu`: rejected, already decided (2026-11-07, #477); no runner,
-  test coverage or pg2 story.
 
 ## Decisions
 
 - AFK: `pg2` stays enabled in every release channel build, the current behavior; turning it off would
   silently remove the scanner from users of the installers.
 - AFK: no musl build for 0.1.0; the glibc floor is documented instead. Reversible after release.
-- AFK: installers keep verifying sha256 only (existing decision); not revisited.
+- The README gets no corporate-network install note (maintainer instruction, 2026-11-30);
+  `docs/installing.md` keeps its proxies sections.
 - AFK: the release channel's N → N+1 E2E is deferred to the first post-release checklist (no pair
   exists before v0.1.1).
 
 ## Documentation
 
-`README.md` `## Install`, `docs/installing.md` (glibc floor), `CONTRIBUTING.md` `## Releasing`.
+`docs/installing.md` (glibc floor), `CONTRIBUTING.md` `## Releasing`, `CHANGELOG.md`.
 
 ## Testing Strategy
 
 The change is workflow and docs only; there is no Rust code. The workflow is the test: it runs the
 real installers and the real `fontaine update` against the real feed, which no unit test against a
 fake could do (it catches installer/receipt drift, per-OS path handling and runner availability). Run
-`.github/scripts/check-pinned-actions.sh` and a YAML lint of the workflow locally.
+`.github/scripts/check-pinned-actions.sh` and `actionlint` if installed, otherwise a YAML parse/load of the workflow, locally.
 `.github/scripts/docs-site.sh` is run for the docs edits if `mdbook` and `lychee` are installed.
 
 ## Manual Verification
@@ -126,10 +130,4 @@ fake could do (it catches installer/receipt drift, per-OS path handling and runn
 
 ## Results
 
-(Filled in by step 6: per OS/arch pass/fail with the run URL.)
-
-## Open Questions
-
-- Does the PowerShell installer honour `USERPROFILE`/`LOCALAPPDATA` overrides for its install
-  directory and receipt? If not, the Windows `installer` leg runs against the runner's real home,
-  which is a throwaway VM anyway.
+(Filled in by step 7: per OS/arch pass/fail with the run URL.)
