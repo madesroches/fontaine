@@ -14,8 +14,8 @@ decision loose ends. This plan closes those gaps and nothing else.
 
 - `.github/workflows/update-e2e.yml` runs nightly and on dispatch. Matrix `ubuntu-latest`,
   `macos-latest`, `windows-latest`; it unpacks the previous `dev-<n>` archive by hand (the installers
-  embed the newest build, and `dev-<n>` releases carry no installer), writes a receipt that mimics
-  the installer's, runs `fontaine update`, and asserts the receipt version moved to the newest
+  embed the newest build, and `dev-<n>` releases carry no installer), writes a receipt that points at the
+  same binary with a non-flat layout, runs `fontaine update`, and asserts the receipt version moved to the newest
   build. Recent scheduled runs on `main` pass.
 - Supported targets (`rust/Cargo.toml` `[workspace.metadata.dist] targets`): x86_64 Linux,
   aarch64 and x86_64 macOS, x86_64 Windows. `macos-latest` is Apple silicon, so **macOS x86_64 is
@@ -47,38 +47,40 @@ decision loose ends. This plan closes those gaps and nothing else.
    with `pwsh -NoProfile -ExecutionPolicy Bypass -File <fontaine-installer.ps1>`, overriding
    `USERPROFILE` and `LOCALAPPDATA` and not setting `XDG_CONFIG_HOME` (the receipt then lands in
    `$env:LOCALAPPDATA\fontaine`, matching `rust/fontaine/src/update/receipt.rs`; the install dir is
-   `$HOME\.fontaine\bin`, with `$HOME` derived from `USERPROFILE` in pwsh 7), and takes the binary
-   path from the receipt's `install_prefix`. It then asserts: the receipt exists with a `-dev.<n>+` version
-   and `install_prefix`/`binaries`; `fontaine --version` runs; `fontaine update` exits 0 (the
+   `$HOME\.fontaine\bin`, with `$HOME` derived from `USERPROFILE` in pwsh 7). The real installers
+   write `install_layout: flat` with `install_prefix` the `.fontaine/bin` directory itself (the archive
+   leg writes a hierarchical prefix), so the binary is `install_prefix/<binaries[0]>`. On Windows,
+   `USERPROFILE` is converted with `cygpath -w` before the installer runs and `install_prefix` with
+   `cygpath -u` before bash uses it. It then asserts: the receipt exists with a `-dev.<n>+` version
+   and `install_prefix`/`binaries`; `fontaine --version` runs and the commit in it (`<v>-dev+<sha>`)
+   starts with the receipt version's `+<sha7>`; `fontaine update` exits 0 (the
    installer installs the newest build, so this is the "already up to date" path, and a build
    published meanwhile is also exit 0). This is the only check that a real installer's output is
    self-updatable; the archive-based leg stays because it is the only way to have an N older than the
    feed's newest.
-3. **Docs.** `docs/installing.md` gains the Linux glibc floor (measured, see step 2 below) under
-   the shell installer's platform paragraph.
-4. **Decisions** (master plan `## Decisions`, `### Build and release`):
-   one dated line each for keeping `pg2` on in every channel and for shipping glibc-only (no musl)
-   at 0.1.0, and for the README getting no corporate-network install note. The Linux arm64 and installer-verification lines already exist and are not repeated.
-5. **Release-channel coverage.** The `release` channel cannot have an N → N+1 pair before a second
-   release exists. Recorded as a Decision: the first release is covered by the unit tests of the
-   `latest.json` path and by `verify-draft`'s pointer check; the first post-release checklist item in
-   `CONTRIBUTING.md` `## Releasing` is to run `update-e2e` against the release channel once
-   v0.1.1 exists. The workflow does not gain a release-channel mode now (nothing to run it against).
+3. **Docs.** `docs/installing.md` gains the Linux glibc floor (measured in Implementation Step 2) under
+   the shell installer's platform paragraph, noting the floor was measured on dist 0.32's default
+   Linux runner and must be re-measured when the dist version or Linux runner changes.
+4. **Decisions**: recorded in `## Decisions` below and added to the master plan's `### Build and release`.
+5. **Release-channel coverage.** The first release is covered by the unit tests of the `latest.json`
+   path and by `verify-draft`'s pointer check. `CONTRIBUTING.md` `## Releasing` gains an "After the
+   release" subsection with runnable steps: once the release after the first is published, install
+   the previous release with the release installer on each supported OS/arch, run `fontaine update`,
+   and check the receipt version and `fontaine --version`.
 
 ## Implementation Steps
 
 1. `.github/workflows/update-e2e.yml`: matrix with `target`/`ext`/`bin`; add `macos-15-intel`; drop
    the `case "$RUNNER_OS"` target selection; add the `installer` job; update the header comment.
-   Keep every `uses:` pinned to a full SHA (`.github/scripts/check-pinned-actions.sh`).
 2. Measure the glibc floor: unpack the newest `dev-<n>` Linux archive and read the highest
    `GLIBC_` symbol version with `objdump -T fontaine | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -1`.
    Use that number in `docs/installing.md`.
 3. `docs/installing.md`: the doc edit above.
 4. `tasks/fontaine_harness_plan.md`: add the pg2, glibc/musl, README-note and
    release-channel-coverage Decisions at the end of `### Build and release`.
-5. `CONTRIBUTING.md` `## Releasing`: the post-release `update-e2e` check from Design 5.
+5. `CONTRIBUTING.md` `## Releasing`: add the "After the release" subsection from Design 5.
 6. `CHANGELOG.md`: an entry under `## [Unreleased]` → `### Added` → `#### Build and release`
-   (per `CONTRIBUTING.md` `## Changelog entries`).
+   (create it, alphabetically before `#### Guardian`; per `CONTRIBUTING.md` `## Changelog entries`).
 7. Push the branch, run `gh workflow run update-e2e.yml --ref <branch>` (the workflow already exists
    on `main`, so it can be dispatched on a branch), and record the per-OS/arch outcome and run URL
    in `## Results` below.
@@ -102,11 +104,13 @@ decision loose ends. This plan closes those gaps and nothing else.
 
 - AFK: `pg2` stays enabled in every release channel build, the current behavior; turning it off would
   silently remove the scanner from users of the installers.
-- AFK: no musl build for 0.1.0; the glibc floor is documented instead. Reversible after release.
+- AFK: no musl build for 0.1.0; the glibc floor is documented instead (measured on dist 0.32's default Linux runner; re-measure when the dist version or runner changes). Reversible after release.
 - The README gets no corporate-network install note (maintainer instruction, 2026-11-30);
   `docs/installing.md` keeps its proxies sections.
-- AFK: the release channel's N → N+1 E2E is deferred to the first post-release checklist (no pair
-  exists before v0.1.1).
+- AFK: the release channel's N → N+1 check is a manual "After the release" checklist in
+  `CONTRIBUTING.md` `## Releasing`, run once the release after the first is published.
+- Master-plan Decision lines use the format `2026-11-30 (#176, AFK):` for the AFK choices and
+  `2026-11-30 (#176):` for the README maintainer instruction.
 
 ## Documentation
 
@@ -117,7 +121,7 @@ decision loose ends. This plan closes those gaps and nothing else.
 The change is workflow and docs only; there is no Rust code. The workflow is the test: it runs the
 real installers and the real `fontaine update` against the real feed, which no unit test against a
 fake could do (it catches installer/receipt drift, per-OS path handling and runner availability). Run
-`.github/scripts/check-pinned-actions.sh` and `actionlint` if installed, otherwise a YAML parse/load of the workflow, locally.
+`actionlint` if installed, otherwise a YAML parse/load of the workflow, locally.
 `.github/scripts/docs-site.sh` is run for the docs edits if `mdbook` and `lychee` are installed.
 
 ## Manual Verification
@@ -125,8 +129,6 @@ fake could do (it catches installer/receipt drift, per-OS path handling and runn
 1. Push the branch and run `gh workflow run update-e2e.yml --ref <branch>`, then
    `gh run watch`. Expected: all four `update` legs and all four `installer` legs pass. Not
    automated in CI because it needs two published dev builds and the network.
-2. If `macos-15-intel` does not exist for the repository (job never starts), fall back to the runner
-   label GitHub documents for Intel macOS and note the change in the PR.
 
 ## Results
 
