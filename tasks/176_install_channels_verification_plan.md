@@ -55,12 +55,13 @@ decision loose ends. This plan closes those gaps and nothing else.
    and `install_prefix`/`binaries`; `fontaine --version` runs and the commit in it (`<v>-dev+<sha>`)
    starts with the receipt version's `+<sha7>`; `fontaine update` exits 0 (the
    installer installs the newest build, so this is the "already up to date" path, and a build
-   published meanwhile is also exit 0). This is the only check that a real installer's output is
-   self-updatable; the archive-based leg stays because it is the only way to have an N older than the
+   published meanwhile is also exit 0), and its stdout contains `already up to date` or `updated`. This is the only check that
+   `fontaine update` accepts a real installer's receipt; the archive-based leg stays because it is the only way to have an N older than the
    feed's newest.
 3. **Docs.** `docs/installing.md` gains the Linux glibc floor (measured in Implementation Step 2) under
-   the shell installer's platform paragraph, noting the floor was measured on dist 0.32's default
-   Linux runner and must be re-measured when the dist version or Linux runner changes.
+   the shell installer's platform paragraph (with a one-clause cross-reference from `## The release
+   archive`), noting the floor was measured on dist 0.32's default
+   Linux runner (`ubuntu-22.04`) and must be re-measured when the dist version or Linux runner changes.
 4. **Decisions**: recorded in `## Decisions` below and added to the master plan's `### Build and release`.
 5. **Release-channel coverage.** The first release is covered by the unit tests of the `latest.json`
    path and by `verify-draft`'s pointer check. `CONTRIBUTING.md` `## Releasing` gains an "After the
@@ -75,9 +76,11 @@ decision loose ends. This plan closes those gaps and nothing else.
 2. Measure the glibc floor: unpack the newest `dev-<n>` Linux archive and read the highest
    `GLIBC_` symbol version with `objdump -T fontaine | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -1`.
    Use that number in `docs/installing.md`.
-3. `docs/installing.md`: the doc edit above.
+3. `docs/installing.md`: the doc edit above, including the cross-reference in `## The release archive`.
 4. `tasks/fontaine_harness_plan.md`: add the pg2, glibc/musl, README-note and
-   release-channel-coverage Decisions at the end of `### Build and release`.
+   release-channel-coverage Decisions at the end of `### Build and release`, each prefixed
+   `2026-11-30 (#176, AFK):` for AFK choices and `2026-11-30 (#176):` for the README maintainer
+   instruction.
 5. `CONTRIBUTING.md` `## Releasing`: add the "After the release" subsection from Design 5.
 6. `CHANGELOG.md`: an entry under `## [Unreleased]` → `### Added` → `#### Build and release`
    (create it, alphabetically before `#### Guardian`; per `CONTRIBUTING.md` `## Changelog entries`).
@@ -104,13 +107,11 @@ decision loose ends. This plan closes those gaps and nothing else.
 
 - AFK: `pg2` stays enabled in every release channel build, the current behavior; turning it off would
   silently remove the scanner from users of the installers.
-- AFK: no musl build for 0.1.0; the glibc floor is documented instead (measured on dist 0.32's default Linux runner; re-measure when the dist version or runner changes). Reversible after release.
+- AFK: no musl build for 0.1.0; the glibc floor is documented instead. Reversible after release.
 - The README gets no corporate-network install note (maintainer instruction, 2026-11-30);
   `docs/installing.md` keeps its proxies sections.
 - AFK: the release channel's N → N+1 check is a manual "After the release" checklist in
   `CONTRIBUTING.md` `## Releasing`, run once the release after the first is published.
-- Master-plan Decision lines use the format `2026-11-30 (#176, AFK):` for the AFK choices and
-  `2026-11-30 (#176):` for the README maintainer instruction.
 
 ## Documentation
 
