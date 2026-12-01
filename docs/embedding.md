@@ -25,7 +25,7 @@ and `SCHEMA_VERSION`; the builder functions there take core types and are not. T
 `fontaine` binary, its terminal UI and the evals are built on them, and they carry no stability
 promise. The crate is `0.x` and published on [crates.io](https://crates.io/crates/fontaine-sdk):
 
-```toml
+```toml Cargo.toml
 [dependencies]
 fontaine-sdk = "0.1"
 ```

@@ -94,6 +94,9 @@ fn every_toml_block_validates() {
                 Some("trust.toml") => validate_trust_toml(&fence.body),
                 Some("credentials.toml") => validate_credentials_toml(&fence.body),
                 Some("plugins.toml") => validate_plugins_toml(&fence.body),
+                Some("Cargo.toml") => toml::from_str::<toml::Table>(&fence.body)
+                    .map(drop)
+                    .map_err(|e| e.to_string()),
                 Some("skill-trust.toml") => {
                     fontaine_sdk::core::skill_trust::validate_skill_trust_toml(&fence.body)
                 }
