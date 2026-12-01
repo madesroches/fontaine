@@ -152,5 +152,7 @@ allow-dirty = ["ci"]
 
 # dist 0.32 defaults this target to `macos-14`, an image GitHub no longer runs: the job is
 # cancelled before it starts and every later job in the release and dev pipelines is skipped.
+# `macos-26` rather than `macos-15`: GitHub keeps two macOS images, and jobs on the older one
+# were left without a runner.
 [workspace.metadata.dist.github-custom-runners]
-aarch64-apple-darwin = "macos-15"
+aarch64-apple-darwin = "macos-26"
