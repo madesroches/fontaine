@@ -23,7 +23,15 @@ modules are stable too, and from `events` so are `Event`, the serialization of i
 and `SCHEMA_VERSION`; the builder functions there take core types and are not. The
 `core`, `tools`, `agents`, `guardian`, `assemble` and `run` modules are public because the
 `fontaine` binary, its terminal UI and the evals are built on them, and they carry no stability
-promise. The crate is `0.x` and not published; depend on it by path or git.
+promise. The crate is `0.x` and published on [crates.io](https://crates.io/crates/fontaine-sdk):
+
+```toml Cargo.toml
+[dependencies]
+fontaine-sdk = "0.1"
+```
+
+The PromptGuard 2 tool-result scanner needs the `pg2` feature; see
+[Scanning tool results](guardian.md#scanning-tool-results).
 
 `claude-subscription` accounts are not supported for embedding: that provider re-executes the host
 binary with `--internal-claude-inventory`, which only `fontaine` handles, so `build()` fails with

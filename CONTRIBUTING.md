@@ -109,6 +109,11 @@ behalf.
    downloads the draft and verifies it, including that the pointer names the tag and the release's
    files, and `publish` makes it public. If anything fails the draft stays a draft and nothing is public; delete the draft and
    the tag before retrying.
+7. Once the GitHub release is public, publish the SDK from the tagged commit with your own crates.io
+   token: `git checkout vX.Y.Z`, then from `rust/` run `cargo publish -p fontaine-sdk --dry-run`
+   and `cargo publish -p fontaine-sdk`. It is the only published crate; every other crate keeps
+   the workspace's `publish = false`. A crates.io version cannot be replaced, only yanked, so a
+   fix needs a new release.
 
 ### After the release
 

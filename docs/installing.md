@@ -276,7 +276,8 @@ With the Rust toolchain:
 cargo install --git https://github.com/madesroches/fontaine fontaine
 ```
 
-Fontaine is not published to crates.io. A source build has the PromptGuard 2 tool-result scanner
+The `fontaine` binary is not published to crates.io; only the embeddable `fontaine-sdk` crate is (see
+[Embedding in a Rust program](embedding.md)). A source build has the PromptGuard 2 tool-result scanner
 only with `--features pg2`; see [Scanning tool results](guardian.md#scanning-tool-results). A source
 install writes no receipt. The checkout contains `.git`, so `fontaine --version` prints
 `<version>-dev+<commit>`, with `.dirty` appended when tracked files have uncommitted changes; a
