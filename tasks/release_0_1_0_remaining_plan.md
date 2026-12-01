@@ -27,6 +27,8 @@ and cutting the release. This plan lists only that.
      background pass (or delete `update.stamp`). Confirm `fontaine.exe` is unchanged and
      `update-staged\` exists. Exit Fontaine; within ~5 s `fontaine --version` shows the new build,
      with no UAC prompt and no window.
+     - Still to do: the maintainer observes the no-UAC/no-window part from the Windows desktop before
+       tagging; the recorded result is PASS (partial) until then.
    - Linux x86_64: with N installed, trust the workspace,
      start `fontaine`, wait for the background pass (or delete `update.stamp`), exit, and confirm
      `fontaine --version` shows the new build.
