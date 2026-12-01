@@ -522,6 +522,7 @@ spot; add a subsection, in alphabetical order, when no existing one fits.
 - 2026-11-30 (#176, AFK): The release channel's install N then update to N+1 check is a manual "After the release" checklist in `CONTRIBUTING.md` `## Releasing`, run once the release after the first is published; the first release is covered by the `latest.json` unit tests and `verify-draft`'s pointer check. Reason: it needs two published releases.
 - 2026-11-30 (#176, AFK): #175's automatic path is covered by Unix transitive coverage through the shared `prepare`/`install` in the `update-e2e` legs, plus per-OS hand checks for the Windows staged-helper swap and the Unix TUI background pass; no background-pass driver is added to `update-e2e`. Reason: the #175 decision of 2026-11-15.
 - 2026-11-30 (#176): macOS hand checks waived for 0.1.0 — no Mac available; the update E2E's macOS legs are the evidence and the macOS background pass is unverified by hand.
+- 2026-11-30 (user): `fontaine-sdk` is published to crates.io from 0.1.0 (`publish = true` on that crate only; the workspace default stays `false`), the maintainer running `cargo publish -p fontaine-sdk` from the tagged commit; the binary and every other crate stay off crates.io. Amends the 2026-10-21 "no crates.io" release line. Reason: maintainer instruction, so embedders get a versioned dependency.
 
 ### Config
 

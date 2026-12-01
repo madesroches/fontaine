@@ -10,6 +10,9 @@ All notable changes are recorded here. The format follows
 
 ### Added
 
+- `fontaine-sdk` is published on crates.io, so an embedder can depend on `fontaine-sdk = "0.1"`
+  instead of a path or git dependency. The `fontaine` binary and the other workspace crates stay
+  unpublished. See `docs/embedding.md`.
 - Accept one word of ghost text (#788): with a prompt suggestion or history completion showing,
   Ctrl-Right, Alt-Right and Alt-F take the next word and leave the rest dimmed; Tab and Right still
   take all of it.
