@@ -744,6 +744,27 @@ jobs:
           done
           echo "ok: APK version code derived and validated"
 
+          # Release notes: a body within GitHub's limit is kept whole; a longer one becomes a
+          # changelog link plus dist's install section; a long body without one fails.
+          notes() { "$scripts/release-notes.sh" "$work/$1.json" "$work/$1.out" v9.9.9 o/r; }
+          jq -n '{announcement_github_body: "## Release Notes\n\nshort é\n\n## Install fontaine 9.9.9\n\nx\n"}' > "$work/short.json"
+          notes short
+          [ "$(cat "$work/short.out")" = "$(jq -j .announcement_github_body "$work/short.json")" ]
+          # Built inside jq: a body this long passed as an argument would exceed the kernel's limit.
+          jq -n '{announcement_github_body: ("## Release Notes\n\n" + ("é" * 130000) + "\n\n## Install fontaine 9.9.9\n\ncurl x\n")}' > "$work/long.json"
+          notes long
+          grep -qF 'https://github.com/o/r/blob/v9.9.9/CHANGELOG.md' "$work/long.out"
+          grep -qxF '## Install fontaine 9.9.9' "$work/long.out"
+          if grep -qF 'é' "$work/long.out"; then
+            echo "::error::release-notes.sh kept the over-long changelog"; exit 1
+          fi
+          [ "$(jq -Rs length "$work/long.out")" -lt 1000 ]
+          jq -n '{announcement_github_body: ("x" * 130000)}' > "$work/noinstall.json"
+          if notes noinstall 2>/dev/null; then
+            echo "::error::release-notes.sh passed a long body with no install section"; exit 1
+          fi
+          echo "ok: release notes kept, shortened or rejected"
+
           # The signer with zero archives must fail too.
           mkdir "$work/none"
           if MINISIGN_SECRET_KEY="$(cat "$work/main.key")" \
