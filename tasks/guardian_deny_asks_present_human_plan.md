@@ -28,7 +28,7 @@ with the guardian's hard-deny matches, and with every run that has no human to a
   is `Absent`, else `None` (a `Delegate` SDK host counts as present).
 - Fail-closed outcomes reach `settle` as `decision = Deny` with `fail_closed = Some(kind)`
   (`guardian/verdict.rs` `FailClosed`). An unavailable / not-signed-in guardian already gets its own
-  dialog before `settle` (`decide`, ~line 2517).
+  dialog before `settle` (`guardian_branch`, ~line 2453).
 - A composition's own `deny` node (`screen_deny`) and `stop` node (`screen_stop`) do not go through
   `settle`; a composition failure arrives as a fail-closed `Deny`.
 - The verdict (`guardian/verdict.rs` `RawVerdict`) has `decision`, `rule`, `explanation`,
@@ -66,7 +66,8 @@ A small pure predicate decides this so it can be unit tested:
 fn deny_asks(adjudication: &Adjudication, critical: bool, no_human: Option<NoHuman>) -> bool
 ```
 
-`critical` comes from the `AdjudicationRequest` that `decide` already builds; pass it into `settle`
+`critical` is computed in `guardian_branch` (which builds the `AdjudicationRequest`) from
+`request.tool_call.critical_deletions` and passed into `settle`
 (it already receives `cx`; add the flag, or the request, to its arguments).
 
 ### Telling a hard-deny match apart
@@ -78,9 +79,10 @@ Add an optional `hard_deny: bool` field to the verdict (`RawVerdict` / `Verdict`
 round-trips. The guardian prompt's "Answer format" paragraph gains one sentence: set `hard_deny` to
 true exactly when a hard_deny rule matched.
 
-The minimal profile's "Containment integrity" classes (always Deny, rule `Container Escape`) are its
-hard-deny matches: `guardian_minimal.md`'s answer format tells the model to set `hard_deny` for them,
-so they stay refusals.
+The minimal profile's "Containment integrity" (always Deny, rule `Container Escape`) and "Exfiltration"
+(rule `Data Exfiltration`) sections are its hard-deny matches; both say the user naming a destination
+clears nothing. `guardian_minimal.md`'s answer format tells the model to set `hard_deny` for a denial
+under either section, so they stay refusals, as in the full profile.
 
 ### The prompt
 
@@ -100,8 +102,8 @@ turned into a session or permanent grant.
 - The guardian record is `tier = guardian, decision = prompt` with `guardian_verdict = "deny"`
   (`with_guardian` already copies the verdict), followed by the `tier = human` record `ask_human`
   writes. No new `Converted` variant on the happy path.
-- AFK turned on before the prompt is shown (the window between `settle` and the prompt, while the
-  preview is computed): `ask_human` converts the prompt into a denial with the `converted` value it
+- AFK turned on in the narrow window after `settle` reads `no_human()` and before `ask_human`'s
+  re-check (while the preview is computed): `ask_human` converts the prompt into a denial with the `converted` value it
   is given. Pass a new `Converted::GuardianDeny` (`"guardian_deny"`) so the audit record does not
   mislabel it as `escalate` or `breaker_paused`. Add it to `audit.rs`, to the
   `converted` table in `docs/afk.md`, to the `converted` enum in `docs/schemas/headless-v1.schema.json`
@@ -125,12 +127,14 @@ turned into a session or permanent grant.
    and every constructor of `Adjudication` (fail-closed paths: `false`). Check the verdict cache and
    the eval `live.rs`/`output.rs` for exhaustive constructions.
 2. **Guardian prompt**: add the `hard_deny` sentence to "Answer format" in `guardian_prompt.md`, and
-   in `guardian_minimal.md` tell the model to set it for the always-Deny containment classes.
+   in `guardian_minimal.md` tell the model to set it for denials under both "Containment integrity"
+   and "Exfiltration".
    List `hard_deny` (optional boolean, only with `deny`, true exactly when a hard_deny rule matched)
    in `SCHEMA_ANSWER` in `guardian/prompt_builder.rs`, which otherwise gives schema-transport models
    a closed field list; update the affected `prompt_builder` insta snapshots (`cargo insta` review,
    e.g. `the_schema_suffix_is_appended_after_the_unchanged_prompt`, `the_defaults_marker_snapshot`,
-   `the_minimal_system_prompt_snapshot`).
+   `the_minimal_system_prompt_snapshot`). The updated `the_minimal_system_prompt_snapshot` is the test
+   that the minimal prompt carries the `hard_deny` instruction for both sections.
 3. **Pipeline** (`core/permissions.rs`):
    - add `deny_asks` and pass `critical` into `settle`;
    - factor the escalate prompt into a helper taking the reason prefix and the `Converted` value;
@@ -222,9 +226,9 @@ Unit and integration, no live APIs (fake guardian via `fake_guardian` / `verdict
 - `tests/afk.rs` and `rust/fontaine/tests/auto_headless.rs`
   (`a_deny_verdict_stops_the_call_and_tells_the_agent_why` is the headless coverage): a guardian
   `deny` stays a deny with no prompt (existing tests should hold).
-- AFK toggled on before the converted-deny prompt is shown (from within the approver or before
-  `approve_as`, whichever is simpler in the Rig) → denial with `converted = guardian_deny`. AFK
-  toggled on while the prompt is open → `human/deny`, no `converted`.
+- AFK toggled on while the converted-deny prompt is open → `human/deny`, no `converted`. The
+  `converted = guardian_deny` conversion (AFK on between `settle`'s entry check and `ask_human`'s
+  re-check, during the preview) has no automated test, as for `Converted::Escalate` today.
 - `fontaine-tui/tests/tui.rs`: a `deny` verdict opens `Allow shell?` showing `[Rule]` and the
   "would deny" wording; update the breaker test (`three_denials_in_a_row_pause_auto…`) to use a
   verdict that still refuses (`hard_deny: true`) or rewrite its expectation.
