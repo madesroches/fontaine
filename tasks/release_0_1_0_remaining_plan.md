@@ -15,7 +15,6 @@ and cutting the release. This plan lists only that.
    - Expected: all four `update` legs (Linux x86_64, macOS aarch64, macOS x86_64, Windows x86_64)
      and all four `installer` legs pass.
    - Record the run URL in `tasks/176_install_channels_verification_plan.md` `## Results`.
-   - Not a CI gate: it needs two published dev builds and the network.
 
 2. **Hand checks, per OS/arch** (maintainer; needs interactive sessions). Record pass/fail in the
    same `## Results` section.
@@ -28,10 +27,11 @@ and cutting the release. This plan lists only that.
      background pass (or delete `update.stamp`). Confirm `fontaine.exe` is unchanged and
      `update-staged\` exists. Exit Fontaine; within ~5 s `fontaine --version` shows the new build,
      with no UAC prompt and no window.
-   - Linux x86_64, macOS aarch64, macOS x86_64: with N installed, trust the workspace,
+   - Linux x86_64: with N installed, trust the workspace,
      start `fontaine`, wait for the background pass (or delete `update.stamp`), exit, and confirm
      `fontaine --version` shows the new build.
-   - Hold the release until every OS/arch's hand check passes.
+   - Hold the release until the Linux x86_64 and Windows x86_64 hand checks pass; macOS is waived
+     (see `## Decisions`).
 
 3. **Close #176.** Once steps 1 and 2 are recorded, open and merge a branch + PR that records the
    results and moves `tasks/176_install_channels_verification_plan.md` to `tasks/completed/`. File a
@@ -53,6 +53,10 @@ and cutting the release. This plan lists only that.
      target's archive + `.minisig`, installers work).
    - Close #109 once the post-publish check passes.
    - Tick the #109 tag line in the master plan, and move this plan to `tasks/completed/`.
+
+## Decisions
+
+2026-11-30: macOS (aarch64, x86_64) hand checks are waived for 0.1.0 — the maintainer has no Mac; the update E2E's macOS `update` and `installer` legs are the evidence, and the background pass on macOS is recorded as unverified by hand.
 
 ## Decisions already recorded
 
