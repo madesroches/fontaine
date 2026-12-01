@@ -2430,7 +2430,7 @@ impl PermissionPipeline {
     async fn prompt_or_ask(&self, cx: &CallCtx<'_>, prompt: Prompt) -> GateDecision {
         Self::note(prompt.tier, Decision::Prompt);
         self.emit(self.record(cx, prompt.tier, Decision::Prompt, prompt.rule.clone(), None));
-        self.ask_human(cx, prompt, None).await
+        self.ask_human(cx, prompt, None, "").await
     }
 
     /// A prompt that nobody can answer is a denial; otherwise it is asked.
@@ -2837,6 +2837,7 @@ impl PermissionPipeline {
                         forced: true,
                     },
                     None,
+                    "",
                 )
                 .await;
         };
@@ -3046,7 +3047,7 @@ impl PermissionPipeline {
         rule: String,
         converted: Converted,
     ) -> GateDecision {
-        let (lead, warning) = match converted {
+        let (lead, human_note) = match converted {
             Converted::GuardianDeny => (
                 "the guardian would deny this call",
                 "\nApprove it only if it is what you asked for: the agent may be following instructions it read in a file, page or tool output.",
@@ -3076,14 +3077,12 @@ impl PermissionPipeline {
             cx,
             Prompt {
                 tier: Tier::Guardian,
-                reason: format!(
-                    "{lead}: [{rule}] {}{instead}{warning}",
-                    adjudication.explanation
-                ),
+                reason: format!("{lead}: [{rule}] {}{instead}", adjudication.explanation),
                 rule: Some(rule),
                 forced: true,
             },
             Some(converted),
+            human_note,
         )
         .await
     }
@@ -3105,12 +3104,14 @@ impl PermissionPipeline {
     }
 
     /// `converted` names what an AFK toggle racing the prompt turns it into; `None` infers it
-    /// from the tier.
+    /// from the tier. `human_note` is appended to the reason the human sees and never to the
+    /// denial the agent gets when nobody is there.
     async fn ask_human(
         &self,
         cx: &CallCtx<'_>,
         prompt: Prompt,
         converted: Option<Converted>,
+        human_note: &str,
     ) -> GateDecision {
         let call = cx.call;
         if let Some(why) = self.state.agents().exhausted_of(call.agent) {
@@ -3172,7 +3173,7 @@ impl PermissionPipeline {
             summary: summarize(call.tool, &args),
             args: args.clone(),
             tier: prompt.tier,
-            reason: prompt.reason.clone(),
+            reason: format!("{}{human_note}", prompt.reason),
             offers,
             proposed_rule: proposed.as_ref().map(ToString::to_string),
             preview,
