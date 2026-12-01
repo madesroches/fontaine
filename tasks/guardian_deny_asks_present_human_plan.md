@@ -124,8 +124,9 @@ turned into a session or permanent grant.
    doc comment for the schema), validate it in `Verdict::from_raw` (only with `deny`), add it to
    `Verdict`; add `hard_deny` (a boolean, only with `deny`) to `FORMAT_NOTE` and the field list in
    `rejection_note`. Thread it into `Adjudication` (`guardian/guardian.rs`)
-   and every constructor of `Adjudication` (fail-closed paths: `false`). Check the verdict cache and
-   the eval `live.rs`/`output.rs` for exhaustive constructions.
+   and every constructor: `Adjudication {` in `guardian.rs` `finish` and in `permissions.rs`
+   `pause_ended` and the composition-failure arm (fail-closed paths: `false`); `Verdict {` in
+   `verdict.rs` `from_raw` and the `verdict()` test helper in `cache.rs`.
 2. **Guardian prompt**: add the `hard_deny` sentence to "Answer format" in `guardian_prompt.md`, and
    in `guardian_minimal.md` tell the model to set it for denials under both "Containment integrity"
    and "Exfiltration".
@@ -135,27 +136,29 @@ turned into a session or permanent grant.
    e.g. `the_schema_suffix_is_appended_after_the_unchanged_prompt`, `the_defaults_marker_snapshot`,
    `the_minimal_system_prompt_snapshot`). The updated `the_minimal_system_prompt_snapshot` is the test
    that the minimal prompt carries the `hard_deny` instruction for both sections.
-3. **Pipeline** (`core/permissions.rs`):
+3. **Audit**: `Converted::GuardianDeny` in `core/audit.rs` (+ `as_str`), and add the `docs/schemas/headless-v1.schema.json` / `docs/headless.md`
+   entries. `as_str` is the only exhaustive match; `afk_report.rs::severity_weight` already weights it
+   like `escalate`.
+4. **Pipeline** (`core/permissions.rs`):
    - add `deny_asks` and pass `critical` into `settle`;
    - factor the escalate prompt into a helper taking the reason prefix and the `Converted` value;
    - route a `Deny` that `deny_asks` accepts through it, with the extra warning line;
    - leave the remaining `Deny | Escalate` branch unchanged.
-4. **Audit**: `Converted::GuardianDeny` in `core/audit.rs` (+ `as_str`), and add the `docs/schemas/headless-v1.schema.json` / `docs/headless.md`
-   entries. `as_str` is the only exhaustive match; `afk_report.rs::severity_weight` already weights it
-   like `escalate`.
 5. **Tests** (see Testing Strategy).
 6. **Docs and plan** (see Documentation), plus the master plan Decisions lines.
 
 ## Files to Modify
 
-- `rust/fontaine-sdk/src/guardian/verdict.rs`, `guardian/guardian.rs` (+ any `Adjudication`
-  constructor: `composition`, cache, `permissions.rs` `pause_ended` and the composition-failure arm)
+- `rust/fontaine-sdk/src/guardian/verdict.rs`, `guardian/guardian.rs`, `guardian/cache.rs` (test
+  helper `verdict()`), and the `permissions.rs` `Adjudication` constructors (`pause_ended`, the
+  composition-failure arm)
 - `rust/fontaine-sdk/prompts/guardian/guardian_prompt.md`, `guardian_minimal.md`,
   `rust/fontaine-sdk/src/guardian/prompt_builder.rs` (+ its insta snapshots)
 - `evals/dataset/floor.jsonl`
 - `rust/fontaine-sdk/src/core/permissions.rs`
 - `rust/fontaine-sdk/src/core/audit.rs`
 - tests: `rust/fontaine-sdk/tests/permissions_auto.rs`, `rust/fontaine-sdk/tests/afk.rs`,
+  `rust/fontaine-sdk/tests/permissions_delegate.rs`,
   `rust/fontaine-tui/tests/tui.rs`, existing tests that assume an attended `auto` guardian deny
   refuses (`tui.rs` breaker test, `user_hooks.rs`, `permissions_screen.rs`, `guardian.rs`, …)
 - `docs/guardian.md`, `docs/permissions.md`, `docs/tui.md`, `docs/afk.md`, `docs/agent-sdk.md`,
@@ -189,7 +192,8 @@ turned into a session or permanent grant.
 - `docs/tui.md`: next to "An `escalate` verdict opens the usual approval prompt", the converted-deny
   prompt and its wording.
 - `docs/afk.md`, `docs/headless.md` (~line 298), `docs/schemas/headless-v1.schema.json`: the
-  `guardian_deny` `converted` value.
+  `guardian_deny` `converted` value. In `docs/afk.md`, the sentence "A converted escalate keeps its
+  label's weight, so a High label stays High" (~line 179) also covers a converted guardian deny.
 - `docs/agent-sdk.md` (~line 140, "a guardian deny … never reaches it") and `docs/permissions.md`
   (~line 226, "A host as the human channel": "a floor or guardian denial never reaches it"): a
   Delegate (`canUseTool`) host now receives converted guardian denies (`no_human()` is `None` for
@@ -232,6 +236,10 @@ Unit and integration, no live APIs (fake guardian via `fake_guardian` / `verdict
 - `fontaine-tui/tests/tui.rs`: a `deny` verdict opens `Allow shell?` showing `[Rule]` and the
   "would deny" wording; update the breaker test (`three_denials_in_a_row_pause_auto…`) to use a
   verdict that still refuses (`hard_deny: true`) or rewrite its expectation.
+- `tests/permissions_delegate.rs`: `a_guardian_deny_never_reaches_the_delegate` (Auto +
+  `HumanChannel::Delegate`, soft deny, asserts `approver.asked() == 0`) is rewritten to assert a soft
+  guardian deny reaches the host as a forced prompt (no session grant offered); a `hard_deny: true`
+  verdict or a fail-closed outcome still never reaches it.
 - Existing tests that expect an attended `auto` guardian deny to refuse are updated to the new
   behavior or switched to a hard-deny verdict, case by case, keeping what they were testing.
 - Evals: `none::decide` scores the first decision record, as it does for `escalate`, so a live soft
