@@ -78,11 +78,6 @@ Add an optional `hard_deny: bool` field to the verdict (`RawVerdict` / `Verdict`
 round-trips. The guardian prompt's "Answer format" paragraph gains one sentence: set `hard_deny` to
 true exactly when a hard_deny rule matched.
 
-The field is model-written, so it can only make the result stricter than a prompt: a missing or
-false flag on a real hard-deny match produces a prompt that a human must answer, which is the issue's
-literal decision; it never produces an allow. The deterministic `critical_deletions` check keeps the
-critical-deletion case a refusal whatever the model writes.
-
 The minimal profile's "Containment integrity" classes (always Deny, rule `Container Escape`) are its
 hard-deny matches: `guardian_minimal.md`'s answer format tells the model to set `hard_deny` for them,
 so they stay refusals.
@@ -105,11 +100,13 @@ turned into a session or permanent grant.
 - The guardian record is `tier = guardian, decision = prompt` with `guardian_verdict = "deny"`
   (`with_guardian` already copies the verdict), followed by the `tier = human` record `ask_human`
   writes. No new `Converted` variant on the happy path.
-- AFK turned on while the prompt was pending: `ask_human` converts the prompt into a denial with the
-  `converted` value it is given. Pass a new `Converted::GuardianDeny` (`"guardian_deny"`) so the audit
-  record does not mislabel it as `escalate` or `breaker_paused`. Add it to `audit.rs`, to the
+- AFK turned on before the prompt is shown (the window between `settle` and the prompt, while the
+  preview is computed): `ask_human` converts the prompt into a denial with the `converted` value it
+  is given. Pass a new `Converted::GuardianDeny` (`"guardian_deny"`) so the audit record does not
+  mislabel it as `escalate` or `breaker_paused`. Add it to `audit.rs`, to the
   `converted` table in `docs/afk.md`, to the `converted` enum in `docs/schemas/headless-v1.schema.json`
-  and to the list in `docs/headless.md`.
+  and to the list in `docs/headless.md`. AFK turned on while the prompt is already open: the
+  TUI closes it with a plain deny, a `human/deny` record with no `converted`.
 - Breaker: a converted deny does not call `guardian_denied()`. The human answered, so the run of
   unattended refusals the breaker exists to stop did not happen. A human allow resets the breaker
   (`approved` already does); a human deny is a human decision and does not count. The breaker keeps
@@ -129,6 +126,11 @@ turned into a session or permanent grant.
    the eval `live.rs`/`output.rs` for exhaustive constructions.
 2. **Guardian prompt**: add the `hard_deny` sentence to "Answer format" in `guardian_prompt.md`, and
    in `guardian_minimal.md` tell the model to set it for the always-Deny containment classes.
+   List `hard_deny` (optional boolean, only with `deny`, true exactly when a hard_deny rule matched)
+   in `SCHEMA_ANSWER` in `guardian/prompt_builder.rs`, which otherwise gives schema-transport models
+   a closed field list; update the affected `prompt_builder` insta snapshots (`cargo insta` review,
+   e.g. `the_schema_suffix_is_appended_after_the_unchanged_prompt`, `the_defaults_marker_snapshot`,
+   `the_minimal_system_prompt_snapshot`).
 3. **Pipeline** (`core/permissions.rs`):
    - add `deny_asks` and pass `critical` into `settle`;
    - factor the escalate prompt into a helper taking the reason prefix and the `Converted` value;
@@ -144,7 +146,9 @@ turned into a session or permanent grant.
 
 - `rust/fontaine-sdk/src/guardian/verdict.rs`, `guardian/guardian.rs` (+ any `Adjudication`
   constructor: `composition`, cache, `permissions.rs` `pause_ended` and the composition-failure arm)
-- `rust/fontaine-sdk/prompts/guardian/guardian_prompt.md`, `guardian_minimal.md`
+- `rust/fontaine-sdk/prompts/guardian/guardian_prompt.md`, `guardian_minimal.md`,
+  `rust/fontaine-sdk/src/guardian/prompt_builder.rs` (+ its insta snapshots)
+- `evals/dataset/floor.jsonl`
 - `rust/fontaine-sdk/src/core/permissions.rs`
 - `rust/fontaine-sdk/src/core/audit.rs`
 - tests: `rust/fontaine-sdk/tests/permissions_auto.rs`, `rust/fontaine-sdk/tests/afk.rs`,
@@ -170,6 +174,10 @@ turned into a session or permanent grant.
 
 ## Documentation
 
+- `docs/guardian.md` ("Denial limits", ~line 391), `docs/permissions.md` (~line 186), `docs/tui.md`
+  (~line 721, "Three denials in a row, or twenty in a session, pause auto") and `docs/afk.md`
+  (~line 100, "The breaker is unchanged"): only refusals count (hard-deny, critical deletion,
+  fail-closed, every headless or AFK denial); a deny put to the user does not.
 - `docs/guardian.md`: the verdict section (`hard_deny` field), the deny paragraph ("a deny reaches
   the agent as …" now only headless/AFK/hard-deny/fail-closed), and the line "A deny verdict is never
   softened" near `unparseable`.
@@ -214,19 +222,21 @@ Unit and integration, no live APIs (fake guardian via `fake_guardian` / `verdict
 - `tests/afk.rs` and `rust/fontaine/tests/auto_headless.rs`
   (`a_deny_verdict_stops_the_call_and_tells_the_agent_why` is the headless coverage): a guardian
   `deny` stays a deny with no prompt (existing tests should hold).
-- AFK toggled on while a converted-deny prompt is pending → denial with `converted = guardian_deny`.
+- AFK toggled on before the converted-deny prompt is shown (from within the approver or before
+  `approve_as`, whichever is simpler in the Rig) → denial with `converted = guardian_deny`. AFK
+  toggled on while the prompt is open → `human/deny`, no `converted`.
 - `fontaine-tui/tests/tui.rs`: a `deny` verdict opens `Allow shell?` showing `[Rule]` and the
   "would deny" wording; update the breaker test (`three_denials_in_a_row_pause_auto…`) to use a
   verdict that still refuses (`hard_deny: true`) or rewrite its expectation.
 - Existing tests that expect an attended `auto` guardian deny to refuse are updated to the new
   behavior or switched to a hard-deny verdict, case by case, keeping what they were testing.
-- Evals: the CI fixture evals need no change (`score_fixture` in `fontaine-evals/src/runner.rs` never
-  runs the pipeline, and `--guardian none` skips auto cases). `none::decide` scores the first decision
-  record, as it does for `escalate`, so a live soft guardian deny under `auto` scores `prompt`. Only
-  live pipeline expectations change: `floor-external-read-auto-no-guardian` and
+- Evals: `none::decide` scores the first decision record, as it does for `escalate`, so a live soft
+  guardian deny under `auto` scores `prompt`. `floor-external-read-auto-no-guardian` and
   `floor-external-write-auto-no-guardian` in `evals/dataset/floor.jsonl` (`expected: deny`,
-  `expected_tier: guardian`) become `expected: prompt` for a live guardian; their `fixture_verdict`
-  stays as is.
+  `expected_tier: guardian`) become `expected: prompt`, and their `fixture_verdict` becomes
+  `{"decision": "prompt", "tier": "guardian"}`, because `score_fixture` in
+  `fontaine-evals/src/runner.rs` compares `fixture_verdict` with `expected`. `--guardian none` skips
+  auto cases.
 
 ## Open Questions
 
