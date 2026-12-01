@@ -129,7 +129,7 @@ Apart from the ticked repo-side items, each item needs live provider keys, a liv
         fills `rust/fontaine-guardian/data/guardian_models.toml`. (2026-10-23; run with
         `kimi/kimi-for-coding` and `local/qwen3:4b`, no model cleared the inclusion bar, so the file stays
         empty; see `completed/release_live_checks_plan.md` `## Results`)
-  - [ ] Check the run against the Risk Gates' catch-rate kill floor. (#105; needs #96, #97)
+  - [x] Check the run against the Risk Gates' catch-rate kill floor. (#105; closed not planned 2026-11-20)
   - [x] Publish the scorecard with the release (`docs/evals.md`), rerun on the shipped rules. (#104;
         2026-11-26, dataset `578d7b4a9d1e`, ranked list `openrouter` `anthropic/claude-haiku-5.5`; rerun on dataset `36f3686237d7` after the #103 marker edit)
 - **Claude Code baselines (`claude -p`)**
@@ -148,8 +148,8 @@ Apart from the ticked repo-side items, each item needs live provider keys, a liv
 - **Manual verification** (`design/testing.md` §Manual Verification)
   - [x] Item 1: live TUI, manual mode, Anthropic. (2026-11-19, #107)
   - [x] Items 2–3: live guardian denial and `/denied` retry. (2026-11-26, #107)
-  - [ ] Item 4: the same against Ollama, with a local model as both agent and guardian. (Run
-        2026-10-23 with `local/qwen3:4b`: the guardian timed out at 30 s, so check 2 did not hold; #108, needs #96.)
+  - [x] Item 4: the same against Ollama, with a local model as both agent and guardian. (Run
+        2026-10-23 with `local/qwen3:4b`: the guardian timed out at 30 s, so check 2 did not hold; #108, needs #96; closed not planned 2026-11-26.)
   - [x] Item 5: agents-panel look and feel. (2026-11-26, #107)
   - [x] Item 6, Docker leg: minimal profile with `--in-container`. (2026-10-23)
 - **PromptGuard 2 with real weights** (needs a Hugging Face token)
@@ -160,7 +160,7 @@ Apart from the ticked repo-side items, each item needs live provider keys, a liv
   - [x] #78 (Git Bash collapses `\\` on Windows) and #73 (`webfetch` 403 without a User-Agent)
         fixed. (2026-10-23)
 - **Repository and release**
-  - [ ] Release signing (#425): every archive on the `release` and `dev` channels signed with a
+  - [x] Release signing (#425; closed 2026-11-05): every archive on the `release` and `dev` channels signed with a
         Fontaine-owned minisign key, verified before publication; the maintainer bootstraps the keys
         and the `release-signing` / `dev-signing` environments (`CONTRIBUTING.md` §Releasing). Blocks #175, #176 and #109.
   - [x] Turn on GitHub private vulnerability reporting (`SECURITY.md` promises it; it is off today). (2026-10-23)
@@ -521,6 +521,7 @@ spot; add a subsection, in alphabetical order, when no existing one fits.
 - 2026-11-30 (#176): The README gets no corporate-network install note; `docs/installing.md` keeps its proxies sections. Reason: maintainer instruction.
 - 2026-11-30 (#176, AFK): The release channel's install N then update to N+1 check is a manual "After the release" checklist in `CONTRIBUTING.md` `## Releasing`, run once the release after the first is published; the first release is covered by the `latest.json` unit tests and `verify-draft`'s pointer check. Reason: it needs two published releases.
 - 2026-11-30 (#176, AFK): #175's automatic path is covered by Unix transitive coverage through the shared `prepare`/`install` in the `update-e2e` legs, plus per-OS hand checks for the Windows staged-helper swap and the Unix TUI background pass; no background-pass driver is added to `update-e2e`. Reason: the #175 decision of 2026-11-15.
+- 2026-11-30 (#176): macOS hand checks waived for 0.1.0 — no Mac available; the update E2E's macOS legs are the evidence and the macOS background pass is unverified by hand.
 
 ### Config
 

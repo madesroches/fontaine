@@ -155,7 +155,23 @@ Steps 2 and 3 repeat the checks of `tasks/completed/auto_update_plan.md` (Manual
 
 ## Results
 
-(Filled in by step 7: per OS/arch pass/fail with the run URL.)
+Update E2E on `main`, dispatched 2026-12-01 UTC: success, all four `update` legs (ubuntu-latest
+x86_64-unknown-linux-gnu, macos-latest aarch64-apple-darwin, macos-15-intel x86_64-apple-darwin,
+windows-latest x86_64-pc-windows-msvc) and all four `installer` legs passed.
+https://github.com/madesroches/fontaine/actions/runs/46554154788
 
-Hand checks (Manual Verification 2 and 3), per OS/arch: Windows x86_64 ___; Linux x86_64 ___;
-macOS aarch64 ___; macOS x86_64 ___.
+Hand checks (Manual Verification 2 and 3), per OS/arch:
+
+- Linux x86_64 (WSL2), 2026-11-30: PASS. dev-197 (+438fed8) was installed from its archive with a
+  matching receipt into a throwaway home, the TUI started and the workspace was trusted, and the
+  background pass logged `updated`. After exit `fontaine --version` was `0.1.0-dev+4d6850d74f16`
+  (dev-198) and the receipt version had moved to dev.198.
+- Windows x86_64 (Windows host via WSL interop), 2026-11-30: PASS. dev-197 was installed the same
+  way; while running, the background pass logged `staged`, the `fontaine.exe` hash was unchanged and
+  `update-staged` existed. 2 s after exit `fontaine --version` was `0.1.0-dev+4d6850d74f16` and the
+  receipt had moved to dev.198. The absence of a UAC prompt and a window could not be observed (headless
+  session).
+- macOS aarch64 and x86_64: waived (the maintainer has no Mac); the evidence is the E2E's macOS
+  `update` and `installer` legs.
+
+pg2: the latest nightly on `main` is green (run 46432682936, 2026-11-30).
