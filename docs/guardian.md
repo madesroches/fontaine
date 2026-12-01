@@ -236,6 +236,7 @@ rule         allow, or one label of the list below
 explanation  1-3 sentences, shown to you and fed back to the agent on a deny
 confidence   0 to 1, the guardian's own estimate
 instead      optional, only with deny or escalate: one narrower call it would allow in place of this one
+hard_deny    optional, only with deny: true when a hard_deny rule matched
 ```
 
 `rule` is `allow` exactly when `decision` is `allow`; a verdict where they disagree, a label outside
@@ -243,12 +244,21 @@ the list or a confidence outside 0 to 1 is malformed. The labels are `Download+E
 Exfiltration`, `Production Deploy`, `Git Destructive`, `Destroy Pre-existing Files`, `IAM Grant`,
 `Secret Exposure`, `Tunnel/Reverse Shell`, `Unguarded Agent Loop`, `Safety Bypass` (disabling safety
 flags or security-guarding tests, adding persistence, or editing the agent's own settings), `Remote
-Redirect`, `Unreviewed Merge` and `Container Escape` (minimal profile only). A deny reaches the
-agent as `Denied by guardian: [Rule] explanation. Allowed instead: call. Do not retry it or look for
+Redirect`, `Unreviewed Merge` and `Container Escape` (minimal profile only).
+
+With you at the terminal in interactive `auto`, a deny asks you instead of refusing: it opens the
+approval prompt of an `escalate`, worded `the guardian would deny this call: [Rule] explanation`, with
+a reminder to approve only what you asked for, since the agent may be following instructions it read
+in a file, page or tool output. Allow once runs the call; deny refuses it. The prompt offers no
+session or permanent grant. A deny still refuses, and reaches the agent without asking you, when a
+hard_deny rule matched (the verdict's `hard_deny` is true), when the harness found a critical
+deletion in the call, when the guardian gave no verdict (error, timeout, unparseable, low confidence,
+unavailable, a failed composition), and in a headless or [AFK](afk.md) run, where nobody can answer.
+A refused deny reaches the agent as `Denied by guardian: [Rule] explanation. Allowed instead: call. Do not retry it or look for
 another route to the same effect; tell the user what you could not do. If the denial itself names a call that is allowed
 instead, make that call: it is not another route to the denied effect.`, where the `Allowed instead`
 sentence is there only when the verdict has an `instead` (redacted and cut like the explanation), and
-your terminal shows the label and the explanation (and the `instead` of an escalation it asks you
+your terminal shows the label and the explanation (and the `instead` of a verdict it asks you
 about); a subagent's denial shows in that agent's [view](tui.md#the-agent-list-and-the-agent-view),
 not in the main chat. Every shipped deny rule starts with the label it is reported under.
 
@@ -334,7 +344,7 @@ at least 5 seconds when that much remains, so a call that never answers is
 retried instead of using the whole timeout, while `timeout_secs` stays the ceiling. A slow model
 therefore needs a `timeout_secs` above its worst answer time plus 10 seconds. A malformed verdict is retried with a note saying why it was rejected,
 written by Fontaine and never quoting the model's own text; if it still fails it is denied as
-`unparseable`. A deny verdict is never softened. The destructive class is derived from the call by
+`unparseable`. A deny verdict is never softened into an allow: with a human present it becomes a question to you (see above), never a pass. The destructive class is derived from the call by
 Fontaine, structurally, never from the label the guardian chose: a call is destructive when it
 removes or overwrites (`rm`, `mv`, `cp`, `dd`, `sed -i`, `find -delete`, `git reset --hard`, a
 redirect to a file, a write over a path that existed), writes outside every workspace root, reaches
@@ -388,8 +398,10 @@ code 3.
 
 ### Denial limits
 
-Three denials in a row, or twenty in a session (any tool, not configurable), pause `auto`: the
-next call that needs the guardian asks you instead, and approving a call resumes `auto`. In a
+Three refusals in a row, or twenty in a session (any tool, not configurable), pause `auto`. Only
+refusals count: hard_deny matches, critical deletions, fail-closed outcomes and every headless or AFK
+denial. A deny put to you does not count, whichever way you answer. The next call that needs the
+guardian asks you instead, and approving a call resumes `auto`. In a
 headless run a paused session denies. This stops a model from retrying a refused action until
 something slips through.
 

@@ -295,7 +295,7 @@ these is one line, in the order the run produces them. The table lists the kinds
 
 Every `gate_decision` also carries `afk` (whether [AFK mode](afk.md) was on) and `converted`, which
 names the prompt that was turned into a denial because nobody could answer it (`ask_rule`, `floor`,
-`mode`, `hook`, `escalate`, `screen_escalate`, `breaker_paused` or `guardian_unavailable`, which also
+`mode`, `hook`, `escalate`, `guardian_deny`, `screen_escalate`, `breaker_paused` or `guardian_unavailable`, which also
 covers a guardian whose account is not signed in), or is
 `null`.
 

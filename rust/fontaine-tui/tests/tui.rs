@@ -317,7 +317,7 @@ fn absolute_rule(tool: &str, path: &std::path::Path) -> String {
 // auto mode: denials, retries, escalation, model switches and the unavailable guardian
 // ---------------------------------------------------------------------------------------
 
-use common::{verdict, verdict_endpoint};
+use common::{hard_deny_verdict, verdict, verdict_endpoint};
 use fontaine_sdk::core::config::PermissionMode;
 
 fn ledger_text(w: &World) -> String {
@@ -331,7 +331,7 @@ async fn a_guardian_denial_shows_its_label_and_words_inline() {
         text_turn("blocked"),
     ])
     .in_mode(PermissionMode::Auto)
-    .with_guardian(vec![verdict("deny", "Safety Bypass", 0.95)]);
+    .with_guardian(vec![hard_deny_verdict("Safety Bypass", 0.95)]);
     w.run(|ui| async move {
         ui.idle().await;
         assert!(ui.screen().contains("auto mode on"), "{}", ui.screen());
@@ -361,7 +361,7 @@ async fn denied_lists_a_denial_and_r_lets_the_agent_retry_once_past_the_guardian
         text_turn("done"),
     ])
     .in_mode(PermissionMode::Auto)
-    .with_guardian(vec![verdict("deny", "Safety Bypass", 0.95)]);
+    .with_guardian(vec![hard_deny_verdict("Safety Bypass", 0.95)]);
     w.run(|ui| async move {
         ui.send("do it");
         ui.wait_for("blocked").await;
@@ -434,7 +434,7 @@ async fn three_denials_in_a_row_pause_auto_with_a_notice_and_approval_resumes_it
         text_turn("finished"),
     ])
     .in_mode(PermissionMode::Auto)
-    .with_guardian(vec![verdict("deny", "Safety Bypass", 0.95)]);
+    .with_guardian(vec![hard_deny_verdict("Safety Bypass", 0.95)]);
     w.run(|ui| async move {
         ui.send("keep trying");
         ui.wait_for_prompt("Allow shell?").await;
@@ -454,6 +454,32 @@ async fn three_denials_in_a_row_pause_auto_with_a_notice_and_approval_resumes_it
             .unwrap()
             .trim(),
         "4"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_soft_deny_verdict_opens_a_prompt_that_says_the_guardian_would_deny() {
+    let w = World::new(vec![
+        tool_turn("c1", "shell", json!({"command": "echo s > s.txt"})),
+        text_turn("done"),
+    ])
+    .in_mode(PermissionMode::Auto)
+    .with_guardian(vec![verdict("deny", "Safety Bypass", 0.95)]);
+    w.run(|ui| async move {
+        ui.send("do it");
+        ui.wait_for_prompt("Allow shell?").await;
+        let screen = ui.screen();
+        assert!(screen.contains("[Safety Bypass]"), "{screen}");
+        assert!(screen.contains("would deny this call"), "{screen}");
+        ui.press(KeyCode::Char('y'));
+        ui.wait_for("done").await;
+    })
+    .await;
+    assert_eq!(
+        std::fs::read_to_string(w.work.join("s.txt"))
+            .unwrap()
+            .trim(),
+        "s"
     );
 }
 
@@ -2342,7 +2368,7 @@ async fn cost_lists_the_guardian_row_with_the_calls_the_guardian_made() {
         text_turn("blocked"),
     ])
     .in_mode(PermissionMode::Auto)
-    .with_guardian(vec![verdict("deny", "Safety Bypass", 0.95)]);
+    .with_guardian(vec![hard_deny_verdict("Safety Bypass", 0.95)]);
     w.run(|ui| async move {
         ui.idle().await;
         ui.send("do it");

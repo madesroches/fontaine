@@ -99,6 +99,7 @@ mod tests {
             explanation: "fine".into(),
             confidence: 0.9,
             instead: None,
+            hard_deny: false,
         }
     }
 

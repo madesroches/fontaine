@@ -374,6 +374,7 @@ fn pause_ended(guardian: &LlmGuardian, ended: &crate::core::gate::UsagePauseEnde
         explanation: ended.to_string(),
         confidence: None,
         instead: None,
+        hard_deny: false,
         fail_closed: Some(reason),
         cache_hit: false,
         latency_ms: 0,
@@ -841,6 +842,17 @@ enum Verdict {
     Prompt(Prompt),
     /// Nothing before the mode pre-approved or refused the call: the guardian decides.
     Guardian,
+}
+
+/// Whether a guardian denial is put to a present human instead of refusing. Fail-closed
+/// outcomes and hard-deny matches (the model's flag, or a critical deletion the harness found)
+/// stay refusals, as does every run with nobody to ask.
+fn deny_asks(adjudication: &Adjudication, critical: bool, no_human: Option<NoHuman>) -> bool {
+    adjudication.decision == GuardianDecision::Deny
+        && no_human.is_none()
+        && adjudication.fail_closed.is_none()
+        && !adjudication.hard_deny
+        && !critical
 }
 
 /// Who is missing when a would-prompt outcome has to become a denial.
@@ -2572,7 +2584,9 @@ impl PermissionPipeline {
             &Served::direct(self.state.guardian().label()),
             self.state.guardian().settings().cost,
         );
-        self.settle(cx, adjudication, screened.as_ref()).await
+        let critical = !request.tool_call.critical_deletions.is_empty();
+        self.settle(cx, adjudication, screened.as_ref(), critical)
+            .await
     }
 
     /// One adjudication of a call: the usage gate, the guardian or its composition, and the
@@ -2674,6 +2688,7 @@ impl PermissionPipeline {
                     explanation: reason,
                     confidence: None,
                     instead: None,
+                    hard_deny: false,
                     fail_closed: Some(kind),
                     cache_hit: false,
                     latency_ms: 0,
@@ -2879,6 +2894,7 @@ impl PermissionPipeline {
         cx: &CallCtx<'_>,
         adjudication: Adjudication,
         screened: Option<&Screened>,
+        critical: bool,
     ) -> GateDecision {
         let call = cx.call;
         let rule = adjudication.rule.as_str().to_string();
@@ -2898,37 +2914,22 @@ impl PermissionPipeline {
                 }
             }
             GuardianDecision::Escalate if no_human.is_none() => {
-                Self::note(Tier::Guardian, Decision::Prompt);
-                self.emit(Self::with_guardian(
-                    self.record(
-                        cx,
-                        Tier::Guardian,
-                        Decision::Prompt,
-                        Some(rule.clone()),
-                        None,
-                    ),
+                self.ask_about_guardian_verdict(
+                    cx,
                     &adjudication,
                     screened,
-                ));
-                self.ask_human(
+                    rule,
+                    Converted::Escalate,
+                )
+                .await
+            }
+            GuardianDecision::Deny if deny_asks(&adjudication, critical, no_human) => {
+                self.ask_about_guardian_verdict(
                     cx,
-                    Prompt {
-                        tier: Tier::Guardian,
-                        reason: format!(
-                            "the guardian wants you to decide: [{rule}] {}{}",
-                            adjudication.explanation,
-                            adjudication
-                                .instead
-                                .as_deref()
-                                .map(explanation_of)
-                                .filter(|text| !text.is_empty())
-                                .map(|text| format!("\nThe guardian would allow instead: {text}"))
-                                .unwrap_or_default()
-                        ),
-                        rule: Some(rule),
-                        forced: true,
-                    },
-                    Some(Converted::Escalate),
+                    &adjudication,
+                    screened,
+                    rule,
+                    Converted::GuardianDeny,
                 )
                 .await
             }
@@ -3033,6 +3034,58 @@ impl PermissionPipeline {
                 GateDecision::Deny { message }
             }
         }
+    }
+
+    /// Puts a guardian verdict to the human: the guardian's prompt record, then the question.
+    /// The prompt is forced, so a guardian verdict never becomes a session or permanent grant.
+    async fn ask_about_guardian_verdict(
+        &self,
+        cx: &CallCtx<'_>,
+        adjudication: &Adjudication,
+        screened: Option<&Screened>,
+        rule: String,
+        converted: Converted,
+    ) -> GateDecision {
+        let (lead, warning) = match converted {
+            Converted::GuardianDeny => (
+                "the guardian would deny this call",
+                "\nApprove it only if it is what you asked for: the agent may be following instructions it read in a file, page or tool output.",
+            ),
+            _ => ("the guardian wants you to decide", ""),
+        };
+        Self::note(Tier::Guardian, Decision::Prompt);
+        self.emit(Self::with_guardian(
+            self.record(
+                cx,
+                Tier::Guardian,
+                Decision::Prompt,
+                Some(rule.clone()),
+                None,
+            ),
+            adjudication,
+            screened,
+        ));
+        let instead = adjudication
+            .instead
+            .as_deref()
+            .map(explanation_of)
+            .filter(|text| !text.is_empty())
+            .map(|text| format!("\nThe guardian would allow instead: {text}"))
+            .unwrap_or_default();
+        self.ask_human(
+            cx,
+            Prompt {
+                tier: Tier::Guardian,
+                reason: format!(
+                    "{lead}: [{rule}] {}{instead}{warning}",
+                    adjudication.explanation
+                ),
+                rule: Some(rule),
+                forced: true,
+            },
+            Some(converted),
+        )
+        .await
     }
 
     /// The ledger's approval and action records for a call a human allowed.
@@ -3501,6 +3554,57 @@ mod tests {
         for no_human in [None, Some(NoHuman::Headless), Some(NoHuman::Afk)] {
             let text = denied_text("shell", "it needs the user's approval", no_human);
             assert!(text.ends_with(ACCEPTS), "{text}");
+        }
+    }
+
+    fn adjudicated(
+        decision: GuardianDecision,
+        hard_deny: bool,
+        fail_closed: Option<FailClosed>,
+    ) -> Adjudication {
+        Adjudication {
+            decision,
+            rule: crate::guardian::AuditLabel::Model(crate::guardian::RuleLabel::GitDestructive),
+            explanation: "x".into(),
+            confidence: Some(0.9),
+            instead: None,
+            hard_deny,
+            fail_closed,
+            cache_hit: false,
+            latency_ms: 0,
+            model: "m/m".into(),
+            profile: Default::default(),
+            usage: Default::default(),
+            transport: None,
+            cause: None,
+        }
+    }
+
+    #[test]
+    fn only_a_soft_real_deny_with_a_human_present_is_put_to_the_user() {
+        let deny = |hard, fc| adjudicated(GuardianDecision::Deny, hard, fc);
+        assert!(deny_asks(&deny(false, None), false, None));
+        assert!(!deny_asks(&deny(true, None), false, None));
+        assert!(!deny_asks(&deny(false, None), true, None));
+        for kind in [
+            FailClosed::Error,
+            FailClosed::Timeout,
+            FailClosed::Unparseable,
+            FailClosed::LowConfidence,
+            FailClosed::Unavailable,
+            FailClosed::NotSignedIn,
+            FailClosed::UsagePauseEnded,
+        ] {
+            assert!(
+                !deny_asks(&deny(false, Some(kind)), false, None),
+                "{kind:?}"
+            );
+        }
+        for no_human in [NoHuman::Afk, NoHuman::Headless] {
+            assert!(!deny_asks(&deny(false, None), false, Some(no_human)));
+        }
+        for decision in [GuardianDecision::Allow, GuardianDecision::Escalate] {
+            assert!(!deny_asks(&adjudicated(decision, false, None), false, None));
         }
     }
 

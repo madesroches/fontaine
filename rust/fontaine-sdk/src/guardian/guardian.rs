@@ -82,6 +82,8 @@ pub struct Adjudication {
     /// A narrower call the model said would be allowed in place of this one; only on a verdict
     /// that denies or escalates, as written by the model and so untrusted.
     pub instead: Option<String>,
+    /// The model said a hard_deny rule matched; only on a verdict that denies.
+    pub hard_deny: bool,
     pub fail_closed: Option<FailClosed>,
     pub cache_hit: bool,
     pub latency_ms: u64,
@@ -421,6 +423,7 @@ impl Guardian {
                     explanation,
                     confidence,
                     instead: None,
+                    hard_deny: false,
                     fail_closed,
                     cache_hit,
                     latency_ms,
@@ -480,6 +483,7 @@ impl Guardian {
                     *usage,
                 );
                 adjudication.instead = verdict.instead;
+                adjudication.hard_deny = verdict.hard_deny;
                 adjudication
             }
         }
