@@ -91,8 +91,9 @@ behalf.
    ticked. For 0.1.0 that is #80, mirrored in the master plan's `## Remaining work`.
    The latest nightly `pg2` workflow run on `main` is also green (check it by hand; `release.yml`
    does not enforce it, and a pg2 failure does not block the dev channel).
-2. Bump `[workspace.package] version` in `rust/Cargo.toml` if needed. For 0.1.0 it is already
-   `0.1.0`.
+2. Check that `[workspace.package] version` in `rust/Cargo.toml` is `X.Y.Z`. `main` is bumped to
+   the next version right after each release, so dev builds already carry it; bump it here only if
+   the release turned out to need a different number.
 3. In the release commit, rename `## [Unreleased]` to `## [X.Y.Z] - YYYY-MM-DD` and add a fresh,
    empty `## [Unreleased]` above it.
 4. Install dist with the pinned installer the workflows use
@@ -114,6 +115,8 @@ behalf.
    and `cargo publish -p fontaine-sdk`. It is the only published crate; every other crate keeps
    the workspace's `publish = false`. A crates.io version cannot be replaced, only yanked, so a
    fix needs a new release.
+8. Open a PR that bumps `[workspace.package] version` on `main` to the next version (the next minor
+   by default) and refreshes `Cargo.lock` with `cargo update --workspace`.
 
 ### After the release
 
