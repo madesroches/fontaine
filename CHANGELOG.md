@@ -6,6 +6,16 @@ All notable changes are recorded here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- A guardian deny asks you instead of refusing (#810): in interactive `auto` with AFK off, a
+  guardian `deny` verdict opens a forced allow-once/deny prompt that says the guardian would deny the
+  call, shows its explanation and any narrower call it would allow, and warns that the agent may be
+  following instructions it read. Hard-deny matches (a new `hard_deny` verdict flag, or a deletion
+  of a critical path) and fail-closed outcomes still refuse, as does every guardian deny in headless
+  runs and AFK. A deny put to you no longer counts toward the repeated-denial pause. Audit records of
+  such a prompt that AFK cut short carry `converted = guardian_deny`. See `docs/guardian.md`.
+
 ## [0.1.0] - 2026-11-30
 
 ### Added
