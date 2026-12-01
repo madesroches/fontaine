@@ -19,26 +19,38 @@ and cutting the release. This plan lists only that.
 
 2. **Hand checks, per OS/arch** (maintainer; needs interactive sessions). Record pass/fail in the
    same `## Results` section.
-   - Windows x86_64: install the previous dev build, start `fontaine`, leave it running, wait for the
+   - To get the previous dev build N: either install with the dev installer, then wait for the next
+     `dev-<n>` to publish (the installer always installs the newest build and `dev-<n>` releases carry
+     no installer), or unpack the previous `dev-<n>` archive into the install dir and write the
+     receipt as the "Install the previous build from its archive" step of `update-e2e.yml` does.
+   - Windows x86_64: with N installed, start `fontaine`, leave it running, wait for the
      background pass (or delete `update.stamp`). Confirm `fontaine.exe` is unchanged and
      `update-staged\` exists. Exit Fontaine; within ~5 s `fontaine --version` shows the new build,
      with no UAC prompt and no window.
-   - Linux x86_64, macOS aarch64, macOS x86_64: install the previous dev build, trust the workspace,
+   - Linux x86_64, macOS aarch64, macOS x86_64: with N installed, trust the workspace,
      start `fontaine`, wait for the background pass (or delete `update.stamp`), exit, and confirm
      `fontaine --version` shows the new build.
 
-3. **Close #176.** Once steps 1 and 2 are recorded, close it with a comment linking the run and the
-   results.
+3. **Close #176.** Once steps 1 and 2 are recorded, file a backlog issue carrying #176's "After the
+   release" demand-led list (Homebrew tap, attestations, musl, Scoop, deb/rpm, AUR, Nix flake,
+   container image, `cargo binstall`/crates.io; out of scope: MSI, winget, npm), then close #176 with a
+   comment linking the run, the results and that issue. Recording the results lands via a branch + PR
+   that also moves `tasks/176_install_channels_verification_plan.md` to `tasks/completed/`.
 
 4. **Cut 0.1.0 (#109).**
-   - Add the `CHANGELOG.md` 0.1.0 section.
+   - In `CHANGELOG.md`, rename `## [Unreleased]` to `## [0.1.0] - YYYY-MM-DD` and add a fresh empty
+     `## [Unreleased]` above it (`CONTRIBUTING.md` Releasing steps 2–4).
+   - Before tagging, tick the master plan's `## Remaining work` lines for #105 and #108 (closed
+     not-planned) and #425 (closed), as `CONTRIBUTING.md` Releasing step 1 requires.
    - Follow `CONTRIBUTING.md` `## Releasing`: tag `v0.1.0` on `main` (maintainer only; the agent
      never pushes tags).
-   - Confirm `verify-draft` passes (signatures, `latest.json` pointer) before publishing the draft.
+   - Approve the `release-signing` deployment, confirm `verify-draft` and `publish` succeed, then
+     check the published release per #109's post-publish check (notes from the changelog, each
+     target's archive + `.minisig`, installers work).
+   - Tick the #109 tag line in the master plan, and move this plan to `tasks/completed/`.
 
 5. **After the release.** Run the release-channel install N → update N+1 checklist from
-   `CONTRIBUTING.md` `## Releasing` once the release after the first is published. Add `aarch64`
-   Linux, musl, Homebrew tap and attestations only on demand.
+   `CONTRIBUTING.md` `## Releasing` once the release after the first is published.
 
 ## Decisions already recorded
 
