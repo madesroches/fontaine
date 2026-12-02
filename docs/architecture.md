@@ -347,6 +347,6 @@ format and the runner flags are documented in [evals/README.md](https://github.c
 
 ## Platforms
 
-Linux, macOS and Windows are supported, and the test suite runs on all three. Files that hold
+Linux and Windows are supported, and the test suite runs on both. Files that hold
 secrets or trust decisions are created readable by the current user only: mode `0600` on Unix and
 a protected, current-user-only ACL on Windows.

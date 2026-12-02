@@ -146,16 +146,8 @@ install-path = "~/.fontaine/bin"
 source-tarball = false
 targets = [
     "x86_64-unknown-linux-gnu",
-    "aarch64-apple-darwin",
-    "x86_64-apple-darwin",
     "x86_64-pc-windows-msvc",
 ]
 pr-run-mode = "plan"
 # `.github/workflows/release.yml` is adapted by hand for the `rust/` workspace directory.
 allow-dirty = ["ci"]
-
-# dist 0.32 defaults this target to `macos-14`, an image GitHub no longer runs: the job is
-# cancelled before it starts and every later job in the release and dev pipelines is skipped.
-# `macos-26` is GitHub's newer macOS image; `macos-15` is the older one and is retired next.
-[workspace.metadata.dist.github-custom-runners]
-aarch64-apple-darwin = "macos-26"

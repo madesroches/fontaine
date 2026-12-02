@@ -26,9 +26,9 @@ cargo clippy --all-targets --target x86_64-pc-windows-gnu -- -D warnings
 ```
 
 CI runs `cargo fmt --check`, clippy, `cargo test`, rustdoc with warnings denied, `cargo deny check` and the `--guardian none` eval
-on Linux, macOS and Windows; the two `fixture` eval runs, the "Release signing" step (the real minisign CLI and the
+on Linux and Windows; the two `fixture` eval runs, the "Release signing" step (the real minisign CLI and the
 `.github/scripts/` signing scripts against disposable keys), plus clippy and rustdoc with
-`--features fontaine/pg2`, run on Linux only (macOS and Windows get a `cargo check --features
+`--features fontaine/pg2`, run on Linux only (Windows gets a `cargo check --features
 fontaine/pg2`). The pg2 tests (`cargo test --features fontaine/pg2`) run nightly and on
 `workflow_dispatch` in `.github/workflows/pg2.yml`, not on pull requests. Pull requests that touch only `tasks/` or `AGENTS.md` skip the Rust
 steps. The last command above is a local check that the Windows code compiles. Tests never call
@@ -121,7 +121,7 @@ behalf.
 ### After the release
 
 Once the release after the first is published (the first one has no N to update from), on each
-supported OS/arch (Linux x86_64, macOS aarch64, macOS x86_64, Windows x86_64):
+supported OS/arch (Linux x86_64, Windows x86_64):
 
 1. Install the previous release with the release installer, taking its URL from that release's
    page (`fontaine-installer.sh`, or `fontaine-installer.ps1` on Windows).
