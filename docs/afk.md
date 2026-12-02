@@ -28,6 +28,7 @@ edits, auto, AFK, and back to manual. The status bar shows `⏵⏵⏵ AFK mode o
 |---|---|
 | Shift+Tab (the `cycle_mode` key) from `auto` | Enters AFK mode. Any prompt already open or queued is answered as a denial and closed. |
 | Shift+Tab from AFK | Leaves it for `manual`, then [reviews the stretch](#the-report) and shows its outcome. During a turn the mode changes at once and the review runs when the turn ends. |
+| The mode control of a paired [device](remote.md#what-a-device-sees-and-can-do) | Enters or leaves AFK exactly as Shift+Tab does, with the same refusals; the device is named in the host transcript, the audit log and the report. |
 | `/afk report [all]` | Shows the report of the latest stretch, or of every stretch. |
 | `/afk review` | Lets a [stopped](#the-stop) session run again, in `manual` if AFK was on. |
 | `--permission-mode afk`, or `[permissions] default_mode = "afk"` | Starts the session in AFK mode, in the terminal UI and in `-p`. `default_mode = "afk"` loads only from the user file and `--settings`, as `auto` does. |
@@ -47,7 +48,7 @@ call runs before the floor and never prompts, so AFK would convert nothing; ente
 `/guardian-enable` first (the cycle then moves on to `manual`), and `/guardian-disable` is refused
 while AFK is on or a stop waits for a review.
 
-A device attached with [remote control](remote.md) is not human presence. While AFK is on, every approval and question is still answered unattended on the host (denied or unavailable) and no device is asked; devices get a notice when AFK turns on or off, and on attach while it is on. A device cannot run `/afk`, including `/afk review` and its confirmation. A device prompt is an ordinary queued message: AFK does not hold it, and it resets the stop streak like any prompt. While a stop waits for a review, a device prompt that would start a turn is dropped with an audit record and never put back into your input.
+A device attached with [remote control](remote.md) is not human presence. While AFK is on, every approval and question is still answered unattended on the host (denied or unavailable) and no device is asked; devices get a notice when AFK turns on or off, and on attach while it is on. A device cannot run `/afk`, including `/afk review` and its confirmation, though its mode control may turn AFK on or off. A device prompt is an ordinary queued message: AFK does not hold it, and it resets the stop streak like any prompt. While a stop waits for a review, a device prompt that would start a turn is dropped with an audit record and never put back into your input.
 
 A subagent runs at the `auto` rung under AFK, and a child's prompts are converted the same way.
 

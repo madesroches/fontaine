@@ -253,6 +253,7 @@ async fn turning_afk_on_gives_a_pause_without_a_deadline_the_afk_cap() {
         .set_mode(
             fontaine_sdk::core::config::PermissionMode::Afk,
             fontaine_sdk::core::afk_report::AfkSource::Cli,
+            None,
         )
         .expect("AFK starts");
     assert!(rig.state.usage_pause().info().unwrap().deadline.is_some());

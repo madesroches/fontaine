@@ -1171,6 +1171,7 @@ async fn a_mode_change_takes_effect_on_the_next_call() {
         .set_mode(
             AcceptEdits,
             fontaine_sdk::core::afk_report::AfkSource::Command,
+            None,
         )
         .expect("not AFK mode");
     assert_eq!(
@@ -1178,7 +1179,11 @@ async fn a_mode_change_takes_effect_on_the_next_call() {
         (Decision::Allow, Tier::Mode)
     );
     rig.state
-        .set_mode(DontAsk, fontaine_sdk::core::afk_report::AfkSource::Command)
+        .set_mode(
+            DontAsk,
+            fontaine_sdk::core::afk_report::AfkSource::Command,
+            None,
+        )
         .expect("not AFK mode");
     assert_eq!(
         first(&rig, "write", write_args("a.txt")).await,
@@ -1404,6 +1409,7 @@ async fn an_interrupted_prompt_leaves_no_diff_for_the_next_call() {
         .set_mode(
             AcceptEdits,
             fontaine_sdk::core::afk_report::AfkSource::Command,
+            None,
         )
         .expect("not AFK mode");
     let d = rig.check("edit", preview_edit("one", "1")).await;

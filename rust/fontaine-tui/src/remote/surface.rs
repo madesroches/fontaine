@@ -42,6 +42,10 @@ pub(crate) enum DeviceInput {
         from: Sender,
         agent: String,
     },
+    SetMode {
+        by: RemoteSender,
+        mode: String,
+    },
 }
 
 /// A device that presented a valid secret and waits for the person at the host to confirm.
@@ -390,6 +394,12 @@ impl HostSession for RemoteSurface {
                 self.wake();
                 Handled::Silent
             }
+            ClientMsg::SetMode { message_id, mode } => {
+                let by = sender(&message_id);
+                lock(&self.inputs, "device inputs").push_back(DeviceInput::SetMode { by, mode });
+                self.wake();
+                Handled::Silent
+            }
             ClientMsg::Hello { .. } | ClientMsg::Ping => Handled::Silent,
         }
     }
@@ -706,6 +716,29 @@ mod tests {
     }
 
     #[test]
+    fn a_set_mode_is_queued_as_an_input_with_its_sender() {
+        let (surface, steering) = surface();
+        let handled = surface.client_message(
+            &"device-node".into(),
+            "l",
+            ClientMsg::SetMode {
+                message_id: "sm1".into(),
+                mode: "auto".into(),
+            },
+        );
+        assert!(matches!(handled, Handled::Silent));
+        let inputs = surface.take_inputs();
+        let [DeviceInput::SetMode { by, mode }] = inputs.as_slice() else {
+            panic!("one set-mode input");
+        };
+        assert_eq!(
+            (by.node.as_str(), by.message_id.as_str(), mode.as_str()),
+            ("device-node", "sm1", "auto")
+        );
+        assert!(steering.queued().is_empty());
+    }
+
+    #[test]
     fn a_closed_surface_refuses_agent_messages_and_stops() {
         let (surface, _) = surface();
         surface.close();
@@ -716,6 +749,10 @@ mod tests {
                 text: "x".into(),
             },
             ClientMsg::StopAgent { agent: "a".into() },
+            ClientMsg::SetMode {
+                message_id: "m".into(),
+                mode: "auto".into(),
+            },
         ] {
             let handled = surface.client_message(&"n".into(), "l", message);
             assert!(matches!(handled, Handled::Notice { .. }));

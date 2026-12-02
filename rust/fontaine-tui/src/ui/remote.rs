@@ -14,10 +14,12 @@ use fontaine_remote::{
     Clock, DeviceStore, Hub, HubLimits, Level, RelayMode, RemoteServer, ServerConfig, SystemClock,
     sanitize_label,
 };
+use fontaine_sdk::core::afk_report::AfkSource;
 use fontaine_sdk::core::agent::AgentRuntime;
 use fontaine_sdk::core::audit::Decision;
 use fontaine_sdk::core::config::RemoteRelay;
 use fontaine_sdk::core::file_lock::{self, FileLock};
+use fontaine_sdk::core::gate::AfkRefusal;
 use fontaine_sdk::core::ledger::{MessageOrigin, RemoteSender};
 use fontaine_sdk::core::notice::Severity;
 use fontaine_sdk::core::steering::Retracted;
@@ -25,8 +27,10 @@ use fontaine_sdk::tools::error_chain::chain;
 
 use crate::remote::surface::{InputWaker, PairingRequest};
 use crate::remote::{
-    DeviceInput, FileStore, MirrorTracker, RemoteCommand, RemoteSurface, parse_remote_command,
+    DeviceInput, FileStore, MirrorTracker, RemoteCommand, RemoteSurface, mode_named,
+    parse_remote_command,
 };
+use crate::statusbar;
 use crate::ticket_prompt::TicketPrompt;
 use crate::ui::turn::{Submission, group};
 use crate::{Action, App, Input, Ui};
@@ -483,6 +487,7 @@ impl<R: FnMut(&mut App)> Ui<R> {
                 }
             }
         }
+        let mut mode_changes = Vec::new();
         for input in running.surface.take_inputs() {
             match input {
                 DeviceInput::Interrupt { from } => {
@@ -502,6 +507,7 @@ impl<R: FnMut(&mut App)> Ui<R> {
                 DeviceInput::StopAgent { from, agent } => {
                     apply_stop_agent(runtime, running, &from, &agent);
                 }
+                DeviceInput::SetMode { by, mode } => mode_changes.push((by, mode)),
             }
         }
         // The device that asked went away: its confirmation closes with no reply.
@@ -538,6 +544,52 @@ impl<R: FnMut(&mut App)> Ui<R> {
                 &request.label,
             ));
             running.pairing = Some(request);
+        }
+        // Needs `&mut self`, which the borrow of the running surface above did not allow.
+        for (by, mode) in mode_changes {
+            self.apply_device_mode(runtime, by, &mode);
+        }
+    }
+
+    /// Applies a device's mode pick through the path Shift+Tab takes. A refusal never moves the
+    /// mode and, unlike Shift+Tab, does not skip ahead: the device named its target.
+    fn apply_device_mode(&mut self, runtime: &AgentRuntime, by: RemoteSender, name: &str) {
+        let RemoteState::Running(running) = &self.remote else {
+            return;
+        };
+        let surface = running.surface.clone();
+        let node = by.node.clone();
+        let device = surface.device_name(&node);
+        let refuse = |text: &str| {
+            surface.audit(
+                "mode_change_refused",
+                &format!("device {node} asked for mode {name}, refused: {text}"),
+                Decision::Deny,
+            );
+            surface.hub().notice_to(&node, Level::Warning, text);
+        };
+        let Some(to) = mode_named(name).filter(|mode| statusbar::cycle_modes().contains(mode))
+        else {
+            refuse("that is not a mode a device can pick");
+            return;
+        };
+        let deferred = self.app.running;
+        match self.switch_mode(runtime, to, AfkSource::Cycle, Some(by), deferred) {
+            Ok(true) => {
+                self.app
+                    .transcript
+                    .notice(format!("mode set to {} from {device}", to.as_str()));
+                surface.audit(
+                    "mode_change",
+                    &format!("device {node} set the mode to {}", to.as_str()),
+                    Decision::Allow,
+                );
+            }
+            Ok(false) => {}
+            Err(AfkRefusal::Stopped) => refuse(
+                "the session is stopped by the AFK temperature ceiling: review it at the host first",
+            ),
+            Err(refusal) => refuse(&refusal.to_string()),
         }
     }
 

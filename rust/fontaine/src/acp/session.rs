@@ -491,7 +491,7 @@ impl AcpSession {
     pub fn set_mode(&self, text: &str) -> Result<(), RpcError> {
         let mode = parse_mode(text)?;
         self.state
-            .set_mode(mode, AfkSource::Sdk)
+            .set_mode(mode, AfkSource::Sdk, None)
             .map_err(wire::invalid_params)?;
         self.announce_mode();
         Ok(())

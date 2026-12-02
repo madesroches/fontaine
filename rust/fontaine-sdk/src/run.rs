@@ -1259,7 +1259,9 @@ pub async fn run_session<I: InputSource + Sync>(
     }
     // The run was the AFK stretch: close it in the ledger.
     if runtime.state.afk_on()
-        && let Err(e) = runtime.state.set_mode(PermissionMode::Auto, AfkSource::Cli)
+        && let Err(e) = runtime
+            .state
+            .set_mode(PermissionMode::Auto, AfkSource::Cli, None)
     {
         sink.notice(&e.to_string());
     }

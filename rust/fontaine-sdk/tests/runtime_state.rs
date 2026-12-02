@@ -16,13 +16,21 @@ async fn the_mode_follows_the_state_while_the_start_mode_stays() {
     built
         .runtime
         .state()
-        .set_mode(DontAsk, fontaine_sdk::core::afk_report::AfkSource::Command)
+        .set_mode(
+            DontAsk,
+            fontaine_sdk::core::afk_report::AfkSource::Command,
+            None,
+        )
         .expect("not AFK mode");
     assert_eq!(built.runtime.mode(), DontAsk);
     built
         .runtime
         .state()
-        .set_mode(Auto, fontaine_sdk::core::afk_report::AfkSource::Command)
+        .set_mode(
+            Auto,
+            fontaine_sdk::core::afk_report::AfkSource::Command,
+            None,
+        )
         .expect("not AFK mode");
     assert_eq!(built.runtime.mode(), Auto);
     assert_eq!(built.runtime.start_mode(), Manual);

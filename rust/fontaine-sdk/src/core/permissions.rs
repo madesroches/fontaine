@@ -2271,11 +2271,11 @@ impl PermissionPipeline {
     /// of it applies nothing.
     fn apply_updates(&self, mode: Option<PermissionMode>, grants: Vec<Rule>) -> Result<(), String> {
         if let Some(mode) = mode {
-            // Only the user's own flag or key press enters AFK mode.
+            // Only the user's own flag, key press or paired device enters AFK mode; a host cannot.
             if mode == PermissionMode::Afk {
                 return Err("a host cannot turn AFK mode on".to_string());
             }
-            if let Err(refusal) = self.state.set_mode(mode, AfkSource::Sdk) {
+            if let Err(refusal) = self.state.set_mode(mode, AfkSource::Sdk, None) {
                 return Err(format!("the mode change was refused: {refusal}"));
             }
         }
@@ -2559,7 +2559,7 @@ impl PermissionPipeline {
                 },
                 UnavailableChoice::Manual => {
                     self.state
-                        .set_mode(PermissionMode::Manual, AfkSource::Command)
+                        .set_mode(PermissionMode::Manual, AfkSource::Command, None)
                         .expect("only entering AFK mode is refused");
                     return self
                         .prompt_or_ask(

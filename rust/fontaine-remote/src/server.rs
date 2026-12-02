@@ -418,6 +418,16 @@ fn precheck(message: &ClientMsg) -> Result<(), (String, Reason)> {
             }
             None
         }
+        ClientMsg::SetMode { message_id, mode } => {
+            if message_id.is_empty()
+                || message_id.len() > MAX_MESSAGE_ID_BYTES
+                || mode.is_empty()
+                || mode.len() > MAX_MESSAGE_ID_BYTES
+            {
+                return Err((message_id.clone(), Reason::Malformed));
+            }
+            None
+        }
         _ => None,
     };
     let Some((id, text)) = line else {
@@ -580,6 +590,24 @@ mod precheck_tests {
             precheck(&agent_message("m", "a", &long)).unwrap_err().1,
             Reason::TooLarge
         );
+    }
+
+    #[test]
+    fn a_set_mode_needs_an_id_and_a_mode_of_sane_length() {
+        let set = |id: &str, mode: &str| ClientMsg::SetMode {
+            message_id: id.into(),
+            mode: mode.into(),
+        };
+        let long = "x".repeat(MAX_MESSAGE_ID_BYTES + 1);
+        assert!(precheck(&set("m", "auto")).is_ok());
+        for bad in [
+            set("m", ""),
+            set("m", &long),
+            set("", "auto"),
+            set(&long, "auto"),
+        ] {
+            assert_eq!(precheck(&bad).unwrap_err().1, Reason::Malformed);
+        }
     }
 
     #[test]

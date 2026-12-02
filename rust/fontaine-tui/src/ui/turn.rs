@@ -1048,6 +1048,8 @@ impl<R: FnMut(&mut App)> Ui<R> {
         use std::ops::ControlFlow::{Break, Continue};
         while self.app.covered() {
             self.draw(runtime);
+            // A device's mode change leaves AFK from inside the dialog's wake.
+            self.review_afk_exits(runtime).await;
             let action = tokio::select! {
                 biased;
                 input = self.input.recv() => match input {

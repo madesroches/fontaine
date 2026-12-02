@@ -300,7 +300,7 @@ impl Control {
                     .and_then(Value::as_str)
                     .ok_or("`set_permission_mode` has no `mode`")?;
                 let mode = parse_mode(text)?;
-                // AFK is entered only by the user's own flag or key press.
+                // AFK is entered only by the user's own flag, key press or paired device.
                 if mode == PermissionMode::Afk {
                     return Err(
                         "AFK mode can only be entered at startup with `--permission-mode afk`"
@@ -310,7 +310,7 @@ impl Control {
                 let attached = self.shared.attached().await;
                 attached
                     .state
-                    .set_mode(mode, AfkSource::Sdk)
+                    .set_mode(mode, AfkSource::Sdk, None)
                     .map_err(|refusal| refusal.to_string())?;
                 Ok(json!({ "mode": mode_name(mode) }))
             }

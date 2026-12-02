@@ -1085,6 +1085,7 @@ mod afk_records {
             .append(Record::Afk {
                 on: true,
                 source: AfkSource::Command,
+                remote: None,
             })
             .unwrap();
         ledger
@@ -1117,6 +1118,7 @@ mod afk_records {
             .append(Record::Afk {
                 on: true,
                 source: AfkSource::Cli,
+                remote: None,
             })
             .unwrap();
         ledger

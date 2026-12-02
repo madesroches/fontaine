@@ -245,6 +245,8 @@ pub struct RawInsets {
     pub bottom: i32,
     /// The soft keyboard is part of the values; before API 30 only the content rect knows it.
     pub includes_keyboard: bool,
+    /// The keyboard is showing (API 30+; before that the content rect tells).
+    pub ime_visible: bool,
 }
 
 /// The system bars, display cutout and (API 30+) keyboard over the window, or `None` while the
@@ -300,6 +302,22 @@ pub fn system_insets(app: &AndroidApp) -> Option<RawInsets> {
                     &[JValue::Int(mask)],
                 )?
                 .l()?;
+            let ime = env
+                .call_static_method(
+                    jni_str!("android/view/WindowInsets$Type"),
+                    jni_str!("ime"),
+                    jni_sig!("()I"),
+                    &[],
+                )?
+                .i()?;
+            let ime_visible = env
+                .call_method(
+                    &insets,
+                    jni_str!("isVisible"),
+                    jni_sig!("(I)Z"),
+                    &[JValue::Int(ime)],
+                )?
+                .z()?;
             let mut edge = |name: &str| {
                 env.get_field(&found, JNIString::new(name), jni_sig!("I"))?
                     .i()
@@ -310,6 +328,7 @@ pub fn system_insets(app: &AndroidApp) -> Option<RawInsets> {
                 right: edge("right")?,
                 bottom: edge("bottom")?,
                 includes_keyboard: true,
+                ime_visible,
             }))
         } else {
             let mut edge = |name: &str| {
@@ -322,6 +341,7 @@ pub fn system_insets(app: &AndroidApp) -> Option<RawInsets> {
                 right: edge("getSystemWindowInsetRight")?,
                 bottom: edge("getSystemWindowInsetBottom")?,
                 includes_keyboard: false,
+                ime_visible: false,
             }))
         }
     })

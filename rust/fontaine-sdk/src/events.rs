@@ -905,6 +905,7 @@ mod tests {
                 ended_seq: None,
                 ended_ts_ms: None,
                 source: AfkSource::Cli,
+                remote: None,
             },
             outcome: AfkOutcome::Ended,
             counts: Counts {

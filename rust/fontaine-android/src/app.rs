@@ -21,6 +21,39 @@ pub const MAIN_ONLY: &str = "switch to main to run commands";
 /// The agent id the host gives the main conversation in a dialog that names no agent.
 const ROOT_AGENT: &str = "root";
 
+/// How the mode control names each mode the host can list; a name not here shows as itself, so a
+/// host that adds a mode still works.
+pub const MODE_LABELS: &[(&str, &str)] = &[
+    ("manual", "manual"),
+    ("acceptEdits", "⏵⏵ accept edits"),
+    ("auto", "⏵⏵ auto"),
+    ("afk", "⏵⏵⏵ AFK"),
+];
+
+/// The label for a mode's settings name.
+pub fn mode_label(name: &str) -> &str {
+    MODE_LABELS
+        .iter()
+        .find(|(known, _)| *known == name)
+        .map_or(name, |(_, label)| label)
+}
+
+/// One mode a device may pick.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ModeChoice {
+    pub name: String,
+    pub label: String,
+    pub current: bool,
+}
+
+/// The mode the session is in, as the status pill and the drawer show it.
+pub struct ModeView<'a> {
+    pub label: &'a str,
+    pub name: &'a str,
+    /// False for a host that lists no modes and while reconnecting.
+    pub settable: bool,
+}
+
 /// The choice the host refuses from a device, so it is never offered.
 const ALWAYS: &str = "always allow";
 
@@ -64,6 +97,8 @@ pub struct App {
     answer_sent: bool,
     reconnecting: Option<u64>,
     notice: Option<String>,
+    /// The short id of the host the session runs on.
+    host: String,
     session_tag: String,
     next_id: u64,
 }
@@ -128,7 +163,14 @@ pub struct View<'a> {
     pub chips: Vec<String>,
     /// Whether the prompt field takes a slash line.
     pub commands_allowed: bool,
-    pub status_line: String,
+    /// The host's short id.
+    pub host: &'a str,
+    pub model: &'a str,
+    pub branch: Option<&'a str>,
+    /// `None` until the host's first status.
+    pub mode: Option<ModeView<'a>>,
+    /// The modes the host lets this device pick; empty from an older host.
+    pub mode_choices: Vec<ModeChoice>,
     pub running: bool,
     pub dialog: Option<DialogView<'a>>,
     /// Milliseconds until the next reconnect attempt, while the link is down.
@@ -152,6 +194,7 @@ impl App {
             answer_sent: false,
             reconnecting: None,
             notice: None,
+            host: String::new(),
             session_tag: key[..4].iter().map(|b| format!("{b:02x}")).collect(),
             next_id: 0,
         }
@@ -197,6 +240,7 @@ impl App {
         let ticket = self.pending.take()?;
         let host = short_node(&ticket.node.id.to_string());
         self.reset_session();
+        self.host.clone_from(&host);
         self.screen = Screen::Pairing {
             host,
             first_time: true,
@@ -213,6 +257,7 @@ impl App {
     pub fn connect_host(&mut self, node: &str) -> Option<Action> {
         let host = self.hosts.iter().find(|h| h.node == node)?.clone();
         self.reset_session();
+        self.host = short_node(&host.node);
         self.screen = Screen::Pairing {
             host: short_node(&host.node),
             first_time: false,
@@ -238,6 +283,7 @@ impl App {
         self.answer_sent = false;
         self.reconnecting = None;
         self.notice = None;
+        self.host.clear();
     }
 
     fn message_id(&mut self) -> String {
@@ -317,6 +363,37 @@ impl App {
         }
         let agent = self.viewing.clone()?;
         Some(Action::Send(ClientMsg::StopAgent { agent }))
+    }
+
+    /// The modes the host lets this device pick, in cycle order, the current one marked.
+    pub fn mode_choices(&self) -> Vec<ModeChoice> {
+        let Some(status) = &self.status else {
+            return Vec::new();
+        };
+        status
+            .modes
+            .iter()
+            .map(|name| ModeChoice {
+                name: name.clone(),
+                label: mode_label(name).to_string(),
+                current: *name == status.mode,
+            })
+            .collect()
+    }
+
+    /// Asks the host for a mode. Nothing changes here: the control follows the host's status.
+    pub fn set_mode(&mut self, name: &str) -> Option<Action> {
+        if self.screen != Screen::Session || self.reconnecting.is_some() {
+            return None;
+        }
+        let status = self.status.as_ref()?;
+        if status.mode == name || !status.modes.iter().any(|mode| mode == name) {
+            return None;
+        }
+        Some(Action::Send(ClientMsg::SetMode {
+            message_id: self.message_id(),
+            mode: name.to_string(),
+        }))
     }
 
     pub fn interrupt(&mut self) -> Option<Action> {
@@ -601,19 +678,11 @@ impl App {
     }
 
     pub fn view(&self) -> View<'_> {
-        let status_line = match &self.status {
-            Some(s) => {
-                let mut line = format!("{} · {}", s.model, s.mode);
-                if let Some(branch) = &s.branch {
-                    line.push_str(&format!(" · {branch}"));
-                }
-                if s.afk {
-                    line.push_str(" · afk");
-                }
-                line
-            }
-            None => String::new(),
-        };
+        let mode = self.status.as_ref().map(|s| ModeView {
+            label: mode_label(&s.mode),
+            name: &s.mode,
+            settable: !s.modes.is_empty() && self.reconnecting.is_none(),
+        });
         let answerable = self.can_answer();
         let dialog = self.dialog.as_ref().map(|dialog| match dialog {
             Dialog::Approval {
@@ -669,7 +738,11 @@ impl App {
             queued: self.status.as_ref().map_or(&[], |s| s.queued.as_slice()),
             chips: self.status_chips(),
             commands_allowed: self.viewing.is_none(),
-            status_line,
+            host: &self.host,
+            model: self.status.as_ref().map_or("", |s| s.model.as_str()),
+            branch: self.status.as_ref().and_then(|s| s.branch.as_deref()),
+            mode,
+            mode_choices: self.mode_choices(),
             running: self.status.as_ref().is_some_and(|s| s.running),
             dialog,
             reconnecting_in_ms: self.reconnecting,
@@ -897,10 +970,88 @@ mod tests {
         assert!(
             matches!(&view.entries[1], Entry::Assistant { text, streaming: false } if text == "hello")
         );
-        assert_eq!(view.status_line, "m · manual · main");
+        assert_eq!(view.model, "m");
+        assert_eq!(view.branch, Some("main"));
+        assert_eq!(view.mode.as_ref().map(|m| m.label), Some("manual"));
         assert!(view.running);
         app.on_client_event(event(json!({ "kind": "truncate", "len": 1 })));
         assert_eq!(app.view().entries.len(), 1);
+    }
+
+    fn with_modes(app: &mut App, mode: &str, modes: &[&str]) {
+        app.on_client_event(event(json!({
+            "kind": "status",
+            "status": { "mode": mode, "model": "m", "modes": modes },
+        })));
+    }
+
+    const CYCLE: &[&str] = &["manual", "acceptEdits", "auto", "afk"];
+
+    #[test]
+    fn mode_choices_keep_cycle_order_and_mark_the_current_mode() {
+        let mut app = paired();
+        assert!(app.mode_choices().is_empty());
+        with_modes(&mut app, "auto", CYCLE);
+        let choices = app.mode_choices();
+        let names: Vec<&str> = choices.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(names, CYCLE);
+        assert_eq!(
+            choices
+                .iter()
+                .filter(|c| c.current)
+                .map(|c| &*c.name)
+                .collect::<Vec<_>>(),
+            ["auto"]
+        );
+        assert_eq!(choices[1].label, "⏵⏵ accept edits");
+        assert_eq!(mode_label("someNewMode"), "someNewMode");
+    }
+
+    #[test]
+    fn set_mode_sends_only_a_listed_different_mode_on_a_connected_session() {
+        let mut app = paired();
+        assert!(app.set_mode("auto").is_none(), "no status yet");
+        with_modes(&mut app, "manual", CYCLE);
+        let Some(Action::Send(ClientMsg::SetMode { message_id, mode })) = app.set_mode("auto")
+        else {
+            panic!("a SetMode");
+        };
+        assert_eq!(mode, "auto");
+        assert!(!message_id.is_empty());
+        assert!(app.set_mode("manual").is_none(), "the current mode");
+        assert!(app.set_mode("dontAsk").is_none(), "an unlisted mode");
+        // No optimistic update: the control moves when the host says so.
+        assert_eq!(app.view().mode.unwrap().name, "manual");
+        with_modes(&mut app, "auto", CYCLE);
+        assert_eq!(app.view().mode.unwrap().name, "auto");
+    }
+
+    #[test]
+    fn an_older_host_shows_the_mode_and_never_receives_a_set_mode() {
+        let mut app = paired();
+        with_modes(&mut app, "manual", &[]);
+        assert!(app.set_mode("auto").is_none());
+        let mode = app.view().mode.expect("the mode is shown");
+        assert!(!mode.settable);
+        assert_eq!(mode.label, "manual");
+    }
+
+    #[test]
+    fn the_mode_is_not_settable_while_reconnecting() {
+        let mut app = paired();
+        with_modes(&mut app, "manual", CYCLE);
+        assert!(app.view().mode.unwrap().settable);
+        app.on_client_event(ClientEvent::Reconnecting { after_ms: 2000 });
+        assert!(!app.view().mode.unwrap().settable);
+        assert!(app.set_mode("auto").is_none());
+    }
+
+    #[test]
+    fn the_view_names_the_host_and_clears_it_with_the_session() {
+        let mut app = paired();
+        assert!(!app.view().host.is_empty());
+        app.back_to_scan();
+        assert!(app.view().host.is_empty());
     }
 
     #[test]

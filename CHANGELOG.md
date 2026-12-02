@@ -15,6 +15,12 @@ All notable changes are recorded here. The format follows
   (`manual`, `acceptEdits`, `auto`, `dontAsk`), model and effort are config options; sessions can be
   listed, loaded with their history replayed, resumed and closed; the client's stdio and http MCP
   servers are connected. AFK cannot be turned on from a client. See `docs/ide.md`.
+- A paired device can set the permission mode (#803): the Android app's drawer shows the modes on
+  the Shift+Tab cycle as radios, and `fontaine attach` sends Shift+Tab to the host, which applies it
+  through the same path as its own Shift+Tab, so the same AFK refusals hold, the change is announced
+  in the host transcript with the device's name, audited, and recorded with the device's node id on
+  the ledger's AFK records. `dontAsk` stays out of reach, and `/afk` and the guardian toggles stay
+  refused to devices. An older host shows the mode and offers no control. See `docs/remote.md`.
 
 ### Removed
 
@@ -39,6 +45,15 @@ All notable changes are recorded here. The format follows
   (a runner image, a build target); a "commit and push" grant covers the agent's own work branches
   and the pull requests opened from them; and an earlier release denial no longer taints later
   workspace work. See `docs/guardian.md`.
+
+#### Android
+
+- The session screen is rebuilt around the transcript (#803): the transcript fills the screen, a
+  status pill at the top opens a full-width drawer holding the mode, agents, todos, commands and
+  Leave, the message and stop buttons float, and the composer shows only while you type. Transcript
+  lines no longer wrap: the transcript scrolls sideways too, with a per-drag axis lock. The status
+  line and the full-width buttons are gone, and Back closes the drawer or the composer first. See
+  `docs/android.md`.
 
 #### TUI
 

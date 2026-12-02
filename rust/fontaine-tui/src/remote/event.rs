@@ -192,6 +192,10 @@ pub(crate) struct Status {
     /// Main first, then every subagent; empty while the session has no subagent.
     #[serde(default)]
     pub agents: Vec<AgentSummary>,
+    /// The modes a device may pick, as settings names in Shift+Tab order. Empty from a host that
+    /// predates the mode control: the mode is then shown and not settable.
+    #[serde(default)]
+    pub modes: Vec<String>,
 }
 
 impl Status {
@@ -232,6 +236,10 @@ impl Status {
             background_monitors: app.background_monitors,
             scheduled: app.scheduled,
             goal: app.goal.map(|(age, waiting)| (age.as_secs(), waiting)),
+            modes: crate::statusbar::cycle_modes()
+                .iter()
+                .map(|mode| mode.as_str().to_string())
+                .collect(),
         }
     }
 }
@@ -463,6 +471,16 @@ mod tests {
         App::new(PermissionMode::Manual, "m".into())
     }
 
+    #[test]
+    fn the_status_lists_the_cycle_modes_and_an_old_shape_still_parses() {
+        let status = Status::of(&host());
+        assert_eq!(status.modes, ["manual", "acceptEdits", "auto", "afk"]);
+        let mut json = serde_json::to_value(&status).unwrap();
+        json.as_object_mut().unwrap().remove("modes");
+        let old: Status = serde_json::from_value(json).unwrap();
+        assert!(old.modes.is_empty());
+    }
+
     fn lines(app: &App) -> Vec<String> {
         app.transcript
             .lines(60, &Theme::preset(Default::default()))
@@ -673,6 +691,19 @@ mod tests {
         assert_eq!(status.agents[1].id.as_deref(), Some("a1"));
         assert_eq!(status.agents[1].status, "running");
         assert_eq!(status.agents[1].spend, "1k tok");
+        let listed: Vec<&str> = crate::statusbar::cycle_modes()
+            .iter()
+            .map(|mode| mode.as_str())
+            .collect();
+        assert_eq!(status.modes, listed);
+        for name in listed {
+            assert!(
+                fontaine_android::app::MODE_LABELS
+                    .iter()
+                    .any(|(known, _)| *known == name),
+                "the app has no label for the cycle mode {name}"
+            );
+        }
         let Some(app::Dialog::Approval {
             id,
             choices,

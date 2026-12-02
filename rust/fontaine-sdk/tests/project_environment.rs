@@ -207,6 +207,7 @@ async fn an_auto_session_without_facts_warns_once_and_a_manual_one_warns_on_its_
         .set_mode(
             PermissionMode::Manual,
             fontaine_sdk::core::afk_report::AfkSource::Command,
+            None,
         )
         .expect("not AFK mode");
     runtime
@@ -214,6 +215,7 @@ async fn an_auto_session_without_facts_warns_once_and_a_manual_one_warns_on_its_
         .set_mode(
             PermissionMode::Auto,
             fontaine_sdk::core::afk_report::AfkSource::Command,
+            None,
         )
         .expect("not AFK mode");
     assert!(runtime.setup_notice_on_auto().is_none(), "not twice");
@@ -229,6 +231,7 @@ async fn an_auto_session_without_facts_warns_once_and_a_manual_one_warns_on_its_
         .set_mode(
             PermissionMode::Auto,
             fontaine_sdk::core::afk_report::AfkSource::Command,
+            None,
         )
         .expect("not AFK mode");
     let notice = runtime
@@ -248,6 +251,7 @@ async fn the_switch_path_is_silent_while_the_guardian_is_off_and_when_the_remind
         .set_mode(
             PermissionMode::Auto,
             fontaine_sdk::core::afk_report::AfkSource::Command,
+            None,
         )
         .expect("not AFK mode");
     runtime.state.set_guardian_off(true).unwrap();
@@ -336,6 +340,7 @@ async fn applying_mid_session_reaches_the_next_request_of_any_agent_and_changes_
         .set_mode(
             PermissionMode::Auto,
             fontaine_sdk::core::afk_report::AfkSource::Command,
+            None,
         )
         .expect("not AFK mode");
     assert!(runtime.setup_notice_on_auto().is_none());

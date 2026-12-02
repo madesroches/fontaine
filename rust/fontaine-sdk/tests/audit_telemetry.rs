@@ -261,10 +261,18 @@ async fn a_mode_change_emits_an_event() {
     let _guard = tracing::subscriber::set_default(capture.subscriber());
     let rig = Rig::new(Manual);
     rig.state
-        .set_mode(DontAsk, fontaine_sdk::core::afk_report::AfkSource::Command)
+        .set_mode(
+            DontAsk,
+            fontaine_sdk::core::afk_report::AfkSource::Command,
+            None,
+        )
         .expect("not AFK mode");
     rig.state
-        .set_mode(DontAsk, fontaine_sdk::core::afk_report::AfkSource::Command)
+        .set_mode(
+            DontAsk,
+            fontaine_sdk::core::afk_report::AfkSource::Command,
+            None,
+        )
         .expect("not AFK mode");
     let events: Vec<_> = capture
         .events()

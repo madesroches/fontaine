@@ -1316,6 +1316,7 @@ async fn a_script_that_fails_renders_the_default_program_on_the_current_snapshot
         .set_mode(
             PermissionMode::Auto,
             fontaine_sdk::core::afk_report::AfkSource::Cycle,
+            None,
         )
         .unwrap();
     ui.draw(&runtime);

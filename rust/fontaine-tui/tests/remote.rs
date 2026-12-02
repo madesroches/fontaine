@@ -649,3 +649,188 @@ async fn a_pairing_confirmed_during_the_auto_mode_setup_scan_is_answered() {
     assert!(rules.iter().any(|r| r == "pairing_confirmed"), "{rules:?}");
     assert!(!rules.iter().any(|r| r == "pairing_cancelled"), "{rules:?}");
 }
+
+fn set_mode(id: &str, mode: &str) -> ClientMsg {
+    ClientMsg::SetMode {
+        message_id: id.into(),
+        mode: mode.into(),
+    }
+}
+
+/// The mode label the status bar shows last.
+fn mode_line_of(screen: &str) -> String {
+    screen.lines().last().unwrap_or("").to_string()
+}
+
+fn mode_line(ui: &Ui) -> String {
+    mode_line_of(&ui.screen())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_device_sets_the_mode_like_shift_tab_and_the_change_is_announced_and_audited() {
+    let w = World::new(Vec::new())
+        .in_mode(PermissionMode::Manual)
+        .with_config("[remote]\nrelay = \"disabled\"\n[permissions]\nallow = [\"shell\"]\n");
+    let w = &w;
+    w.run(|ui| async move {
+        let client = attach(&ui).await;
+        client.send(set_mode("sm1", "auto"));
+        ui.wait_until("auto mode", |s| {
+            s.lines().last().unwrap_or("").contains("auto mode on")
+        })
+        .await;
+        ui.wait_for("mode set to auto from test-laptop").await;
+        ui.wait_for("auto mode sets aside these broad allow rules")
+            .await;
+        // Asking for the mode it already has says nothing more.
+        client.send(set_mode("sm2", "auto"));
+        client.send(set_mode("sm3", "acceptEdits"));
+        ui.wait_for("mode set to acceptEdits from test-laptop")
+            .await;
+        assert_eq!(
+            ui.screen().matches("mode set to auto").count(),
+            1,
+            "{}",
+            ui.screen()
+        );
+        client.stop();
+    })
+    .await;
+    let rules = rules(w);
+    assert_eq!(rules.iter().filter(|r| *r == "mode_change").count(), 2);
+    let ledger = w.ledger_text();
+    assert!(ledger.contains(r#""to":"auto""#), "{ledger}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_device_cannot_enter_afk_while_the_guardian_is_off_and_the_mode_never_moves() {
+    let w = World::new(Vec::new())
+        .in_mode(PermissionMode::Auto)
+        .with_config(DIRECT_ONLY);
+    let w = &w;
+    w.run(|ui| async move {
+        let mut client = attach(&ui).await;
+        ui.send("/guardian-disable");
+        ui.wait_for_live_prompt("Turn the guardian off for this session?")
+            .await;
+        ui.type_text("y");
+        ui.wait_for("guardian off for this session").await;
+        client.send(set_mode("sm1", "afk"));
+        let text = until(&mut client, |e| match e {
+            ClientEvent::Notice { text, .. } if text.contains("guardian-enable") => {
+                Some(text.clone())
+            }
+            _ => None,
+        })
+        .await;
+        assert!(text.contains("guardian is disabled"), "{text}");
+        ui.idle().await;
+        assert!(mode_line(&ui).contains("auto mode on"), "{}", ui.screen());
+        client.stop();
+    })
+    .await;
+    let rules = rules(w);
+    assert!(
+        rules.iter().any(|r| r == "mode_change_refused"),
+        "{rules:?}"
+    );
+    assert!(!rules.iter().any(|r| r == "mode_change"), "{rules:?}");
+    assert!(!w.ledger_text().contains(r#""to":"afk""#));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_device_cannot_pick_dont_ask_or_an_unknown_mode() {
+    let w = World::new(Vec::new())
+        .in_mode(PermissionMode::Manual)
+        .with_config(DIRECT_ONLY);
+    let w = &w;
+    w.run(|ui| async move {
+        let mut client = attach(&ui).await;
+        for (id, mode) in [("a", "dontAsk"), ("b", "bogus")] {
+            client.send(set_mode(id, mode));
+            until(&mut client, |e| match e {
+                ClientEvent::Notice { text, .. } if text.contains("not a mode a device") => {
+                    Some(())
+                }
+                _ => None,
+            })
+            .await;
+        }
+        // The current mode is a no-op with no notice.
+        client.send(set_mode("c", "manual"));
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(!ui.screen().contains("mode set to"), "{}", ui.screen());
+        assert!(mode_line(&ui).contains("manual"), "{}", ui.screen());
+        client.stop();
+    })
+    .await;
+    let refused = rules(w)
+        .iter()
+        .filter(|r| *r == "mode_change_refused")
+        .count();
+    assert_eq!(refused, 2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_device_entering_afk_denies_the_open_dialog_and_leaving_it_is_reviewed() {
+    let w = World::new(vec![
+        tool_turn(
+            "c1",
+            "write",
+            json!({"path": "notes.txt", "content": "hello"}),
+        ),
+        text_turn("all done"),
+    ])
+    .in_mode(PermissionMode::Manual)
+    .with_config(DIRECT_ONLY);
+    let w = &w;
+    w.run(|ui| async move {
+        let client = attach(&ui).await;
+        ui.send("make a note");
+        ui.wait_for_prompt("Allow write?").await;
+        client.send(set_mode("sm1", "afk"));
+        ui.wait_for("open prompt(s) answered as denied").await;
+        ui.wait_for("all done").await;
+        ui.idle().await;
+        assert!(mode_line(&ui).contains("AFK mode on"), "{}", ui.screen());
+        client.send(set_mode("sm2", "manual"));
+        ui.wait_for("AFK mode off. Reviewing what happened").await;
+        ui.wait_until("manual", |s| {
+            let last = s.lines().last().unwrap_or("");
+            last.contains("manual") && !last.contains("AFK mode on")
+        })
+        .await;
+        client.stop();
+    })
+    .await;
+    assert!(!w.work.join("notes.txt").exists());
+    let ledger = w.ledger_text();
+    assert!(ledger.contains(r#""kind":"afk","on":true"#), "{ledger}");
+    assert!(ledger.contains(r#""remote":{"node""#), "{ledger}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_device_leaving_afk_mid_turn_defers_the_review_to_the_turn_end() {
+    let w = World::new(vec![
+        tool_turn("c1", "shell", json!({"command": "sleep 5"})),
+        text_turn("all done"),
+    ])
+    .in_mode(PermissionMode::Manual)
+    .with_config(DIRECT_ONLY);
+    w.run(|ui| async move {
+        let client = attach(&ui).await;
+        client.send(set_mode("sm0", "afk"));
+        ui.wait_until("AFK mode", |s| mode_line_of(s).contains("AFK mode on"))
+            .await;
+        ui.send("wait a bit");
+        ui.wait_until("a running shell", |s| s.contains("sleep 5"))
+            .await;
+        client.send(set_mode("sm1", "manual"));
+        ui.wait_for("the stretch is reviewed when this work ends")
+            .await;
+        ui.wait_for("AFK mode off. Reviewing what happened").await;
+        ui.wait_for("all done").await;
+        client.stop();
+    })
+    .await;
+}

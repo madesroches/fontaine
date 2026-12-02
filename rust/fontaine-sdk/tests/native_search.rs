@@ -155,6 +155,7 @@ async fn a_mode_switch_adds_and_removes_it_on_the_next_turn() {
         .set_mode(
             PermissionMode::Manual,
             fontaine_sdk::core::afk_report::AfkSource::Command,
+            None,
         )
         .expect("not AFK mode");
     built.runtime.refresh_before_turn().unwrap();
@@ -167,6 +168,7 @@ async fn a_mode_switch_adds_and_removes_it_on_the_next_turn() {
         .set_mode(
             PermissionMode::Auto,
             fontaine_sdk::core::afk_report::AfkSource::Command,
+            None,
         )
         .expect("not AFK mode");
     built.runtime.refresh_before_turn().unwrap();
@@ -226,6 +228,7 @@ async fn an_unchanged_gate_does_not_rebuild_the_agent() {
         .set_mode(
             PermissionMode::Manual,
             fontaine_sdk::core::afk_report::AfkSource::Command,
+            None,
         )
         .expect("not AFK mode");
     built.runtime.refresh_before_turn().unwrap();
@@ -454,6 +457,7 @@ async fn a_failed_rebuild_that_must_withhold_it_is_an_error() {
         .set_mode(
             PermissionMode::Manual,
             fontaine_sdk::core::afk_report::AfkSource::Command,
+            None,
         )
         .expect("not AFK mode");
     assert!(built.runtime.refresh_before_turn().is_err());
@@ -473,6 +477,7 @@ async fn a_failed_rebuild_that_would_only_offer_it_is_not() {
         .set_mode(
             PermissionMode::Auto,
             fontaine_sdk::core::afk_report::AfkSource::Command,
+            None,
         )
         .expect("not AFK mode");
     built.runtime.refresh_before_turn().unwrap();

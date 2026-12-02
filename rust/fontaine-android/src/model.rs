@@ -185,6 +185,9 @@ pub struct Status {
     pub goal: Option<(u64, bool)>,
     /// Main first, then every subagent; empty from a host that does not publish agents.
     pub agents: Vec<AgentSummary>,
+    /// The modes the host lets a device pick, as settings names in cycle order. Empty from a host
+    /// that predates the mode control: the mode is then shown and not settable.
+    pub modes: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -330,6 +333,15 @@ impl RemoteEvent {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_status_without_modes_parses_as_an_old_host() {
+        let status: super::Status = serde_json::from_str(r#"{"mode":"manual"}"#).unwrap();
+        assert!(status.modes.is_empty());
+        let status: super::Status =
+            serde_json::from_str(r#"{"mode":"auto","modes":["manual","auto"]}"#).unwrap();
+        assert_eq!(status.modes, ["manual", "auto"]);
+    }
+
     use serde_json::json;
 
     use super::*;

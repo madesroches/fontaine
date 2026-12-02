@@ -171,6 +171,12 @@ pub enum ClientMsg {
     StopAgent {
         agent: String,
     },
+    /// A permission mode by its settings name (`manual`, `acceptEdits`, `auto`, `afk`); the crate is
+    /// core-free, so the host maps it. Sent only to a host whose status lists `modes`.
+    SetMode {
+        message_id: String,
+        mode: String,
+    },
     Ping,
 }
 
@@ -466,6 +472,20 @@ mod tests {
         let json = serde_json::to_string(&stop).unwrap();
         assert_eq!(json, r#"{"type":"stop_agent","agent":"a1"}"#);
         assert_eq!(serde_json::from_str::<ClientMsg>(&json).unwrap(), stop);
+    }
+
+    #[test]
+    fn set_mode_round_trips_flat() {
+        let message = ClientMsg::SetMode {
+            message_id: "m1".into(),
+            mode: "auto".into(),
+        };
+        let json = serde_json::to_string(&message).unwrap();
+        assert_eq!(
+            json,
+            r#"{"type":"set_mode","message_id":"m1","mode":"auto"}"#
+        );
+        assert_eq!(serde_json::from_str::<ClientMsg>(&json).unwrap(), message);
     }
 
     #[test]

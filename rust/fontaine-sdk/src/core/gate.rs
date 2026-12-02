@@ -28,7 +28,7 @@ use crate::core::afk_report::{AfkSource, AfkStop};
 use crate::core::audit::{AuditLog, Decision, DecisionRecord, args_digest};
 use crate::core::config::{PermissionMode, Slot};
 use crate::core::effort::Effort;
-use crate::core::ledger::{Ledger, Record};
+use crate::core::ledger::{Ledger, Record, RemoteSender};
 use crate::core::permission_rules::{
     CallContext, Posture, Rule, RuleSource, SourcedRule, is_broad_code_execution, matches,
 };
@@ -602,13 +602,16 @@ impl SessionState {
     /// review, or when the ledger cannot record the start; the mode is then unchanged. Leaving it
     /// is never refused and returns the closed stretch for the surface to review. `source` is
     /// recorded only when AFK mode starts or ends: it is never entered by anything but the
-    /// user's own flag or key press, never persisted and never restored by a resume.
+    /// user's own flag or key press or a paired device's mode control, never persisted and never
+    /// restored by a resume. `remote` names that device on the `Afk` records; a local change
+    /// passes none.
     pub fn set_mode(
         &self,
         to: PermissionMode,
         source: AfkSource,
+        remote: Option<RemoteSender>,
     ) -> Result<ModeChanged, AfkRefusal> {
-        self.switch_mode(write(&self.afk, "afk"), to, source)
+        self.switch_mode(write(&self.afk, "afk"), to, source, remote)
     }
 
     /// `set_mode` for a caller that already holds the AFK lock, so a stop and the mode it ends
@@ -618,6 +621,7 @@ impl SessionState {
         mut afk: std::sync::RwLockWriteGuard<'_, AfkState>,
         to: PermissionMode,
         source: AfkSource,
+        remote: Option<RemoteSender>,
     ) -> Result<ModeChanged, AfkRefusal> {
         let mut mode = write(&self.mode, "mode");
         let from = *mode;
@@ -632,7 +636,11 @@ impl SessionState {
             if self.guardian_off() {
                 return Err(AfkRefusal::GuardianOff);
             }
-            let Some(started_seq) = self.append_seq(Record::Afk { on: true, source }) else {
+            let Some(started_seq) = self.append_seq(Record::Afk {
+                on: true,
+                source,
+                remote,
+            }) else {
                 return Err(AfkRefusal::LedgerUnwritable);
             };
             afk.stretch = Some(AfkStretch {
@@ -640,7 +648,11 @@ impl SessionState {
                 source,
             });
         } else if from == PermissionMode::Afk {
-            self.append(Record::Afk { on: false, source });
+            self.append(Record::Afk {
+                on: false,
+                source,
+                remote,
+            });
             closed_stretch = afk.stretch.take().map(|stretch| stretch.started_seq);
         }
         *mode = to;
@@ -852,7 +864,7 @@ impl SessionState {
         };
         self.append(Record::AfkReviewed {});
         if *read(&self.mode, "mode") == PermissionMode::Afk {
-            self.switch_mode(afk, PermissionMode::Manual, AfkSource::Command)
+            self.switch_mode(afk, PermissionMode::Manual, AfkSource::Command, None)
                 .expect("leaving AFK mode is never refused");
         } else {
             drop(afk);
