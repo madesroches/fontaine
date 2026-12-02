@@ -4,8 +4,9 @@
 
 GitHub's macOS runners are too unreliable to keep on the critical path: queued or cancelled
 `macos-*` jobs block PR merges (`macos-latest` is a required check), and a macOS build job that
-never starts skips every later job in the release and dev pipelines (the `macos-14` retirement
-already did this once; see the comment above `github-custom-runners` in `rust/Cargo.toml`). This
+never starts skips every later job in the release and dev pipelines (dist 0.32 defaulted
+`aarch64-apple-darwin` to `macos-14`, an image GitHub cancelled, which skipped every later release
+job). This
 plan stops every macOS build Fontaine runs: the per-PR test matrix, the release and dev archives
 and installers, and the nightly update E2E legs. macOS moves from "supported, with prebuilt
 binaries" to "not supported: no prebuilt build, not tested; `cargo install --git` may work". The
@@ -47,7 +48,7 @@ release.
 **Docs and design that claim macOS support:** `README.md:24`, `docs/installing.md` (4, 8, 20,
 the installer section's anchor, 199-256), `docs/index.md:8`, `docs/architecture.md:350`,
 `docs/headless.md:30` (`--rollback` "Linux and macOS"), `CONTRIBUTING.md:29-31,124`,
-`AGENTS.md:166`, `tasks/design/platforms.md:7-8,36-38`, `tasks/fontaine_harness_plan.md:41,212`
+`AGENTS.md:166-167`, `tasks/design/platforms.md:7-9,36-38`, `tasks/fontaine_harness_plan.md:41,212-213`
 and the Build and release Decisions of 2026-10-21, 2026-10-25 and 2026-11-30 (#176). Per-OS
 behaviour notes elsewhere in `docs/` (`terminal.md` Option as Meta, `configuration.md`'s path
 table, `tools.md`, `permissions.md`, `guardian.md`) describe what the code does and stay.
@@ -66,12 +67,15 @@ table, `tools.md`, `permissions.md`, `guardian.md`) describe what the code does 
    (`allow-dirty = ["ci"]`): dist's generated YAML does not name the targets.
 4. **Update E2E**: drop the two macOS `update` legs and the two macOS `installer` images.
 5. **Existing macOS installs** get a message that tells them what to do, not just that an asset
-   is missing. In `update/mod.rs`, the missing-asset error becomes a dedicated
-   `NoBuildForTarget { tag, target }` error (`Display`: `release {tag} has no prebuilt build for
-   {target}; install from source with: cargo install --git https://github.com/madesroches/fontaine fontaine`),
-   still wrapped in `UpdateError::Install` so the exit code (1) and the background pass's
+   is missing. In `update/mod.rs:400`, the missing-asset message becomes `release {tag} has no
+   prebuilt build for {target}; install from source with: cargo install --git https://github.com/madesroches/fontaine fontaine`,
+   still `UpdateError::Install` so the exit code (1) and the background pass's
    once-per-candidate warning are unchanged. The message names no OS, so it also covers any
-   target dropped later.
+   target dropped later. A cargo-install build has no receipt, so `fontaine update` there reaches
+   `print_error` with `upgrade_hint(None)` (`mod.rs:100-104`), which offers only the shell
+   installer: its `None` arm and the Release/Dev arms label the shell installer "(Linux)", and the
+   `None` arm adds a line that platforms with no prebuilt build update by re-running
+   `cargo install --git https://github.com/madesroches/fontaine fontaine`.
 6. **Fixtures**: the darwin file names in `release_signature.rs` and the "Release signing" step
    stay. They are arbitrary names that test name-agnostic scripts, and the mismatch test needs a
    name that differs from `ASSET`.
@@ -85,13 +89,17 @@ table, `tools.md`, `permissions.md`, `guardian.md`) describe what the code does 
    delete the `github-custom-runners` table and its comment.
 3. `.github/workflows/update-e2e.yml`: delete the two macOS `include` entries from `update` and
    the two macOS images from `installer`.
-4. `rust/fontaine/src/update/mod.rs`: add the `NoBuildForTarget` error (a small struct with
-   `Display` + `Error`, no source) and use it at the missing-asset site; unit test below.
+4. `rust/fontaine/src/update/mod.rs`: reword the missing-asset message at line 400 and the
+   `upgrade_hint` arms (Linux label, `cargo install --git` line in the `None` arm); update
+   `hint_names_the_channel_installer` and
+   `the_subcommand_exits_3_for_an_install_it_cannot_replace` (`rust/fontaine/tests/update_cmd.rs`);
+   new test below.
 5. Docs (see Documentation).
 6. Design records: `tasks/design/platforms.md` (Platforms: Linux and Windows supported, CI on
    `ubuntu-latest` and `windows-latest`; Releases: Linux x86_64 and Windows x86_64 archives, shell
-   installer for Linux only); master plan `tasks/fontaine_harness_plan.md` line 41 and the
-   workspace-layout CI paragraph (212); `AGENTS.md:166`; `tasks/ci_runtime_plan.md` gets no edit
+   installer for Linux only); master plan `tasks/fontaine_harness_plan.md` lines 41 and
+   212-213 (the workspace-layout CI paragraph, including its `cargo check --features fontaine/pg2`
+   on macOS and Windows and `rust-cache` on Linux and macOS); `AGENTS.md:166-167`; `tasks/ci_runtime_plan.md` gets no edit
    (an in-flight plan whose macOS numbers are a measurement record).
 7. Decisions: append to `### Build and release` in the master plan (see Decisions below for the
    lines).
@@ -109,6 +117,7 @@ table, `tools.md`, `permissions.md`, `guardian.md`) describe what the code does 
 - `rust/fontaine/src/update/mod.rs`
 - `README.md`, `CONTRIBUTING.md`, `AGENTS.md`, `CHANGELOG.md`
 - `docs/installing.md`, `docs/index.md`, `docs/architecture.md`, `docs/headless.md`
+- `rust/fontaine/tests/update_cmd.rs`
 - `tasks/design/platforms.md`, `tasks/fontaine_harness_plan.md`
 
 ## Trade-offs
@@ -156,16 +165,22 @@ Lines to append to the master plan's `### Build and release` subsection (dated o
   suite runs on both"), `docs/headless.md:30` (`--rollback` "Linux only" in wording; the code
   still allows it on any Unix).
 - `CONTRIBUTING.md`: CI paragraph (lines 29-31) and the "After the release" OS/arch list (124).
-- `update/mod.rs:93` `upgrade_hint` text "(Linux and macOS)" becomes "(Linux)".
+- `docs/installing.md:48-49`: delete the "(macOS ships `shasum` instead)" parenthetical.
+- `update/mod.rs:93` `upgrade_hint` text "(Linux and macOS)" becomes "(Linux)"; the `None` arm
+  gets the `cargo install --git` line (Design item 5).
+- No pin pointer for current macOS users: `cargo install --git` is the one path offered, existing
+  installs stay on their version (update never downgrades), and old archives stay downloadable
+  through the existing manual-archive section of `docs/installing.md`.
 - Per-OS behaviour notes elsewhere in `docs/` stay.
 
 ## Testing Strategy
 
-- Unit test in `update/mod.rs`: `prepare` against a release index whose asset list lacks this
-  target's archive returns `UpdateError::Install` whose source is `NoBuildForTarget` naming the
-  tag and target, and whose chain contains the `cargo install --git` line. The existing
-  missing-asset test, if there is one, is changed to this.
-- `upgrade_hint` tests that assert the text are updated.
+- Test in `rust/fontaine/tests/update_cmd.rs` next to `an_index_failure_is_a_network_error`, with
+  a `serve` variant/parameter (today `serve` always lists `ASSET`) that leaves this target's
+  archive out: assert exit 1 and that the stderr chain text names the tag and target and contains
+  the `cargo install --git` line.
+- `upgrade_hint` tests that assert the text are updated (`hint_names_the_channel_installer`,
+  `the_subcommand_exits_3_for_an_install_it_cannot_replace`).
 - `dist plan` in the PR's Release `plan` job is the check that the reduced target set is valid;
   its JSON output should list two `artifacts_matrix` entries (Linux and Windows) and no darwin
   installer platform.
@@ -183,6 +198,4 @@ Lines to append to the master plan's `### Build and release` subsection (dated o
 
 ## Open Questions
 
-- Should 0.1.0's README/docs keep a pointer for current macOS users to pin the last macOS dev
-  build or 0.1.0 instead of building from source? Default: no; `cargo install --git` is the one
-  path offered.
+None.
