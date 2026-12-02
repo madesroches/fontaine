@@ -27,14 +27,14 @@ text or usage, and the response's validation is unaffected.
 ## Implementation Steps
 1. `protocol.rs`: add the `ui_invalidate` arm after `informational`.
 2. `protocol/tests.rs`: add `ui_invalidate_system_events_are_ignored_before_and_after_init`,
-   mirroring `informational_system_events_are_ignored_before_and_after_init` (a bare event and
-   one with a free-form extra field, fed before and after `init`, each yielding `Event::Nothing`).
+   mirroring `informational_system_events_are_ignored_before_and_after_init` (one event with a
+   free-form extra field, fed before and after `init`, each yielding `Event::Nothing`).
    Keep `other_system_events_are_refused_by_name` on `model_fallback`/`notification`.
 3. `docs/claude-subscription.md`, "Supported CLI versions": extend the `system/informational`
-   sentence to also say the `system/ui_invalidate` hint 2.1.334 sends after a plugin or skill
-   change is accepted and ignored.
-4. `CHANGELOG.md`: a `### Fixed` entry under `[Unreleased]`, at the end of its subject's section,
-   citing #817.
+   sentence to also say: "The `system/ui_invalidate` event 2.1.334 sends is accepted and ignored."
+4. `CHANGELOG.md`: create `### Fixed` under `[Unreleased]`, after the `### Changed` block and before
+   `## [0.1.0]`, and add the #817 entry there as a general, unsectioned bullet worded like the #714
+   entry.
 
 ## Files to Modify
 - `rust/fontaine-sdk/src/core/providers/claude_subscription/protocol.rs`
@@ -43,9 +43,6 @@ text or usage, and the response's validation is unaffected.
 - `CHANGELOG.md`
 
 ## Trade-offs
-- Failing closed on `ui_invalidate` until a capture: rejected for the reason recorded in #714 —
-  the unaccepted-event rule guards events that could change what runs, this one carries no
-  capability, and refusing it breaks every turn after a plugin change.
 - Accepting every unknown `system` subtype: rejected; it would let a future subtype that does
   carry a tool or permission signal through unexamined. The allowlist stays.
 
