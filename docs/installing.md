@@ -231,7 +231,7 @@ off (see [`[updates]`](configuration.md#updates)); `fontaine update` keeps worki
 - An offline machine or a failed download is logged and retried the next day. A failed verification
   or install leaves the binary and receipt as they were, is logged and is shown once as a warning
   per failed build.
-- Linux replaces the binary atomically and keep the previous one as `fontaine.prev`, with
+- Linux replaces the binary atomically and keeps the previous one as `fontaine.prev`, with
   `fontaine.prev.json` recording its version. `fontaine update --rollback` restores it, rewrites
   the receipt and stops the automatic update from installing the build you left; a newer build
   clears that. Where the filesystem refuses the hard link nothing is kept and `--rollback` reports
@@ -252,7 +252,7 @@ Everything it writes is in the data directory (see [Where files live](configurat
 There is no prebuilt macOS build: no archive, no installer, and macOS is not tested. Building from
 source with `cargo install --git https://github.com/madesroches/fontaine fontaine` may work. Installs
 made from the macOS archives of 0.1.0 or an early `dev-<n>` build cannot update themselves:
-`fontaine update` fails with "release vX has no fontaine-aarch64-apple-darwin.tar.xz for this
+`fontaine update` fails with "release vX has no fontaine-<target>.tar.xz for this
 platform" (exit 1). Switch to `cargo install --git` and re-run it to update.
 
 ## The release archive

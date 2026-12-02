@@ -162,7 +162,7 @@ Lines to append to the master plan's `### Build and release` subsection (dated o
 ## Testing Strategy
 
 - `hint_names_the_channel_installer` gains assertions: every arm contains `cargo install --git`
-  and says "(Linux)", and none contains "macOS". The exit-3 integration test in
+  and says "(Linux)", and none contains "Linux and macOS" (macOS is named only in the `cargo install --git` line). The exit-3 integration test in
   `tests/update_cmd.rs` asserts none of the changed text and needs no change.
 - `dist plan` in the PR's Release `plan` job is the check that the reduced target set is valid;
   its JSON output should list two `artifacts_matrix` entries (Linux and Windows) and no darwin
