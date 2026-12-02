@@ -13,8 +13,8 @@ use crate::inbox::{Clock, MintError, Pairing};
 use crate::paired::{DeviceStore, PairedDevice};
 use crate::protocol::{
     ALPN, Auth, CLIENT_FRAME_CAP, ClientMsg, FrameError, HostMsg, Level, MAX_FEEDBACK_BYTES,
-    MAX_LABEL_CHARS, MAX_MESSAGE_BYTES, MAX_MESSAGE_ID_BYTES, Reason, Sender, Wait, encode_frame,
-    parse_client, parse_hello, read_frame, write_body, write_frame,
+    MAX_MESSAGE_BYTES, MAX_MESSAGE_ID_BYTES, Reason, Sender, Wait, encode_frame, parse_client,
+    parse_hello, read_frame, sanitize_label, write_body, write_frame,
 };
 use crate::session::{Handled, HostSession};
 use crate::ticket::Ticket;
@@ -230,16 +230,11 @@ async fn serve(incoming: Incoming, shared: Arc<Shared>, mut closed: watch::Recei
 /// The text a device calls itself: shown to the person at the host, so control characters and
 /// excess length go.
 fn clean_label(label: &str) -> String {
-    let cleaned: String = label
-        .chars()
-        .filter(|c| !c.is_control())
-        .take(MAX_LABEL_CHARS)
-        .collect();
-    let cleaned = cleaned.trim();
+    let cleaned = sanitize_label(label);
     if cleaned.is_empty() {
         "unnamed device".to_string()
     } else {
-        cleaned.to_string()
+        cleaned
     }
 }
 
@@ -631,5 +626,16 @@ mod trim_tests {
         trim_addrs(&mut addr, &RelayMode::Staging);
         assert_eq!(addr.addrs.len(), 1);
         assert!(addr.addrs.iter().all(|a| a.is_relay()));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_empty_label_becomes_unnamed_device() {
+        assert_eq!(clean_label(" \u{7}\n "), "unnamed device");
+        assert_eq!(clean_label("Pixel 6a"), "Pixel 6a");
     }
 }

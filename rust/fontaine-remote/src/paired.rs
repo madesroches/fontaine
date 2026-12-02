@@ -6,6 +6,8 @@ use std::sync::Mutex;
 use iroh::EndpointAddr;
 use serde::{Deserialize, Serialize};
 
+use crate::protocol::{sanitize_label, short_node};
+
 pub const PAIRED_VERSION: u32 = 1;
 
 fn current_version() -> u32 {
@@ -134,6 +136,30 @@ impl PairedDevices {
                 existing.last_seen = device.last_seen;
             }
             None => self.devices.push(device),
+        }
+    }
+
+    /// How the host refers to a device: its sanitized label; `label · short` when another paired
+    /// device has the same sanitized label; the short node id when the device is not paired or its
+    /// label sanitizes to nothing.
+    pub fn display_name(&self, node: &str) -> String {
+        let Some(device) = self.devices.iter().find(|d| d.node == node) else {
+            return short_node(node);
+        };
+        // Re-sanitized: the file is user-editable, so a stored label has not necessarily passed
+        // the handshake's cleaning.
+        let label = sanitize_label(&device.label);
+        if label.is_empty() {
+            return short_node(node);
+        }
+        let shared = self
+            .devices
+            .iter()
+            .any(|d| d.node != node && sanitize_label(&d.label) == label);
+        if shared {
+            format!("{label} · {}", short_node(node))
+        } else {
+            label
         }
     }
 
@@ -330,6 +356,21 @@ mod tests {
             paired_at: 1,
             last_seen: 1,
         }
+    }
+
+    #[test]
+    fn display_name_prefers_the_label_and_qualifies_shared_ones() {
+        let mut list = PairedDevices::default();
+        list.upsert(device("aaaaaaaaaaaa1", "Pixel 6a"));
+        list.upsert(device("bbbbbbbbbbbb2", "Tablet"));
+        list.upsert(device("cccccccccccc3", "\u{7}"));
+        assert_eq!(list.display_name("aaaaaaaaaaaa1"), "Pixel 6a");
+        assert_eq!(list.display_name("zzzzzzzzzzzz9"), "zzzzzzzzzz");
+        assert_eq!(list.display_name("cccccccccccc3"), "cccccccccc");
+        list.upsert(device("dddddddddddd4", "Tab\u{1b}let"));
+        assert_eq!(list.display_name("bbbbbbbbbbbb2"), "Tablet · bbbbbbbbbb");
+        assert_eq!(list.display_name("dddddddddddd4"), "Tablet · dddddddddd");
+        assert_eq!(list.display_name("aaaaaaaaaaaa1"), "Pixel 6a");
     }
 
     #[test]

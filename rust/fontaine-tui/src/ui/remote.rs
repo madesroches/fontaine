@@ -12,6 +12,7 @@ use std::time::Duration;
 
 use fontaine_remote::{
     Clock, DeviceStore, Hub, HubLimits, Level, RelayMode, RemoteServer, ServerConfig, SystemClock,
+    sanitize_label,
 };
 use fontaine_sdk::core::agent::AgentRuntime;
 use fontaine_sdk::core::audit::Decision;
@@ -40,6 +41,16 @@ pub(crate) struct Running {
     /// The pairing the open confirmation dialog stands for.
     pairing: Option<PairingRequest>,
     interrupt: bool,
+}
+
+/// How the host terminal refers to a device: its paired label, or the short node id while remote
+/// control is off or the device is unknown.
+pub(crate) fn device_name(remote: &RemoteState, node: &str) -> String {
+    match remote {
+        RemoteState::Starting { surface, .. } => surface.device_name(node),
+        RemoteState::Running(running) => running.surface.device_name(node),
+        RemoteState::Off => fontaine_remote::short_node(node),
+    }
 }
 
 pub(crate) enum RemoteState {
@@ -189,7 +200,7 @@ impl<R: FnMut(&mut App)> Ui<R> {
                     .map(|device| {
                         format!(
                             "{} · {} · paired {} · last seen {}{}",
-                            device.label,
+                            sanitize_label(&device.label),
                             fontaine_remote::short_node(&device.node),
                             when(device.paired_at),
                             when(device.last_seen),
@@ -221,7 +232,10 @@ impl<R: FnMut(&mut App)> Ui<R> {
         match outcome {
             Some(Ok(device)) => {
                 let live = match &self.remote {
-                    RemoteState::Running(running) => running.server.revoke(&device.node),
+                    RemoteState::Running(running) => {
+                        running.surface.refresh_names();
+                        running.server.revoke(&device.node)
+                    }
                     _ => false,
                 };
                 runtime.state.record_remote_event(
@@ -231,7 +245,7 @@ impl<R: FnMut(&mut App)> Ui<R> {
                 );
                 self.app.transcript.notice(format!(
                     "revoked {} ({}){}",
-                    device.label,
+                    sanitize_label(&device.label),
                     fontaine_remote::short_node(&device.node),
                     if live {
                         "; its connection was closed"
@@ -289,6 +303,7 @@ impl<R: FnMut(&mut App)> Ui<R> {
             runtime.state.clone(),
             wake,
             hub.clone(),
+            store.clone(),
         ));
         surface.set_skills(
             runtime
@@ -859,7 +874,8 @@ fn apply_answer(
     answer: crate::app::DeviceAnswer,
 ) {
     let node = by.node.clone();
-    match app.device_answer(id, answer, by) {
+    let name = running.surface.device_name(&node);
+    match app.device_answer(id, answer, (by, name)) {
         Ok(()) => running.surface.audit(
             "dialog_answer",
             &format!("device {node} answered dialog {id}"),

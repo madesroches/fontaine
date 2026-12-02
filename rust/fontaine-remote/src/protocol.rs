@@ -22,6 +22,17 @@ pub const SNAPSHOT_PART_CAP: usize = 256 * 1024;
 pub fn short_node(node: &str) -> String {
     node.chars().take(10).collect()
 }
+/// Device-supplied label text made safe to show: control characters gone, at most
+/// `MAX_LABEL_CHARS`, trimmed. May be empty.
+pub fn sanitize_label(label: &str) -> String {
+    let cleaned: String = label
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(MAX_LABEL_CHARS)
+        .collect();
+    cleaned.trim().to_string()
+}
+
 /// Room for an 8 KiB text in its worst JSON escaping (`\u00XX`, six bytes per byte).
 pub const CLIENT_FRAME_CAP: usize = 64 * 1024;
 /// Bounds the read of a frame's body, and of the whole handshake frame, so a stalled peer cannot
@@ -399,6 +410,18 @@ impl SnapshotAssembler {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sanitize_label_strips_caps_and_trims() {
+        assert_eq!(sanitize_label("  Pix\u{1b}el\n 6a "), "Pixel 6a");
+        assert_eq!(
+            sanitize_label(&"x".repeat(MAX_LABEL_CHARS + 10))
+                .chars()
+                .count(),
+            MAX_LABEL_CHARS
+        );
+        assert_eq!(sanitize_label("\u{7}  "), "");
+    }
 
     #[test]
     fn a_hello_distinguishes_version_from_malformed() {

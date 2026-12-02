@@ -222,9 +222,9 @@ impl Transcript {
         self.entries.push(Entry::User(text));
     }
 
-    /// A message that arrived through the remote inbox, marked with its authenticated sender.
-    pub fn remote_user(&mut self, text: String, from: &fontaine_sdk::core::ledger::RemoteSender) {
-        self.user(format!("[remote {}] {text}", from.short_node()));
+    /// A message that arrived through the remote inbox, marked with the sender's display name.
+    pub fn remote_user(&mut self, text: String, from: &str) {
+        self.user(format!("[remote {from}] {text}"));
     }
 
     /// The one-line marker under a user message that carried an inline file.
@@ -1680,6 +1680,16 @@ fn hint_spans(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_remote_line_is_marked_with_the_device_name() {
+        let mut transcript = Transcript::default();
+        transcript.remote_user("hi".into(), "Pixel 6a");
+        assert!(matches!(
+            transcript.entries.last(),
+            Some(Entry::User(text)) if text == "[remote Pixel 6a] hi"
+        ));
+    }
 
     fn theme() -> Theme {
         Theme::default()

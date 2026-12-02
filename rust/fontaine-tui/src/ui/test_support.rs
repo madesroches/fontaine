@@ -13,6 +13,11 @@ use fontaine_sdk::tools::scope::Scope;
 pub(crate) fn session_state() -> Arc<SessionState> {
     // The directory lives as long as the process: a test keeps its audit log open.
     let dir = tempfile::tempdir().expect("a scratch directory").keep();
+    session_state_in(dir)
+}
+
+/// The state with its audit log under `dir`, for a test that reads the log back.
+pub(crate) fn session_state_in(dir: std::path::PathBuf) -> Arc<SessionState> {
     let agents = Arc::new(AgentTree::new(Limits::default(), 1));
     agents.set_root_tools(|| {
         fontaine_sdk::tools::descriptor::names()

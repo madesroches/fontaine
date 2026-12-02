@@ -8,13 +8,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use fontaine_remote::{
-    BoxFuture, ClientMsg, Handled, HostSession, Hub, Level, Reason, RemoteServer, Sender, Waker,
+    BoxFuture, ClientMsg, DeviceStore, Handled, HostSession, Hub, Level, PairedDevices, Reason,
+    RemoteServer, Sender, Waker,
 };
 use fontaine_sdk::core::audit::Decision;
 use fontaine_sdk::core::gate::SessionState;
 use fontaine_sdk::core::ledger::RemoteSender;
 use fontaine_sdk::core::steering::{Queued, Steering};
-use fontaine_sdk::tools::lock::lock;
+use fontaine_sdk::tools::lock::{lock, lock_recovering};
 use tokio::sync::mpsc::WeakUnboundedSender;
 use tokio::sync::oneshot;
 
@@ -83,6 +84,10 @@ pub(crate) struct RemoteSurface {
     started: Mutex<Option<Result<RemoteServer, String>>>,
     /// What a switched-off start runs once it has shut its rejected endpoint down; `None` after.
     after_rejected_start: Mutex<Option<Option<Release>>>,
+    store: Arc<dyn DeviceStore>,
+    /// A snapshot of the paired list for naming devices in text, so a notice or a queued-list
+    /// refresh never reads the file.
+    paired: Mutex<PairedDevices>,
 }
 
 type Release = Box<dyn FnOnce() + Send>;
@@ -93,8 +98,9 @@ impl RemoteSurface {
         state: Arc<SessionState>,
         wake: WeakUnboundedSender<Input>,
         hub: Arc<Hub>,
+        store: Arc<dyn DeviceStore>,
     ) -> RemoteSurface {
-        RemoteSurface {
+        let surface = RemoteSurface {
             steering,
             state,
             wake,
@@ -106,7 +112,24 @@ impl RemoteSurface {
             notices: Mutex::new(VecDeque::new()),
             started: Mutex::new(None),
             after_rejected_start: Mutex::new(Some(None)),
+            store,
+            paired: Mutex::new(PairedDevices::default()),
+        };
+        surface.refresh_names();
+        surface
+    }
+
+    /// Re-reads the paired list for naming. A read error keeps the last snapshot: names degrade
+    /// to short ids at worst, and the server already warns about store errors.
+    pub(crate) fn refresh_names(&self) {
+        if let Ok(devices) = self.store.devices() {
+            // Display text only; a poisoned snapshot is still a usable list of names.
+            *lock_recovering(&self.paired) = devices;
         }
+    }
+
+    pub(crate) fn device_name(&self, node: &str) -> String {
+        lock_recovering(&self.paired).display_name(node)
     }
 
     pub(crate) fn hub(&self) -> &Arc<Hub> {
@@ -407,18 +430,13 @@ impl HostSession for RemoteSurface {
     }
 
     fn attached(&self, node: &Sender, label: &str) {
+        self.refresh_names();
         self.audit(
             "device_attached",
             &format!("device {node} (\"{label}\") attached"),
             Decision::Allow,
         );
-        self.note(
-            Level::Info,
-            format!(
-                "device {} (\"{label}\") attached",
-                fontaine_remote::short_node(node)
-            ),
-        );
+        self.note(Level::Info, format!("{} attached", self.device_name(node)));
         if self.state.afk_on() {
             self.hub.notice_to(
                 node,
@@ -434,10 +452,7 @@ impl HostSession for RemoteSurface {
             &format!("device {node} detached"),
             Decision::Allow,
         );
-        self.note(
-            Level::Info,
-            format!("device {} detached", fontaine_remote::short_node(node)),
-        );
+        self.note(Level::Info, format!("{} detached", self.device_name(node)));
     }
 
     fn refused(&self, reason: Reason, node: &Sender) {
@@ -462,18 +477,72 @@ impl HostSession for RemoteSurface {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use fontaine_remote::HubLimits;
+    use fontaine_remote::{HubLimits, MemoryDeviceStore, PairedDevice};
 
-    use crate::ui::test_support::session_state;
+    use crate::ui::test_support::{session_state, session_state_in};
 
     fn surface() -> (RemoteSurface, Steering) {
         let steering = Steering::default();
         let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
         let hub = Hub::new(HubLimits::default(), Arc::new(InputWaker(tx.downgrade())));
         (
-            RemoteSurface::new(steering.clone(), session_state(), tx.downgrade(), hub),
+            RemoteSurface::new(
+                steering.clone(),
+                session_state(),
+                tx.downgrade(),
+                hub,
+                Arc::new(MemoryDeviceStore::default()),
+            ),
             steering,
         )
+    }
+
+    #[test]
+    fn attach_and_detach_notices_name_the_device_by_its_paired_label() {
+        let dir = tempfile::tempdir().expect("a scratch directory");
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let hub = Hub::new(HubLimits::default(), Arc::new(InputWaker(tx.downgrade())));
+        let surface = RemoteSurface::new(
+            Steering::default(),
+            session_state_in(dir.path().to_path_buf()),
+            tx.downgrade(),
+            hub,
+            Arc::new(MemoryDeviceStore::default()),
+        );
+        let node: Sender = "a064babf37c0ffee".into();
+        surface
+            .store
+            .update(&mut |list| {
+                list.upsert(PairedDevice {
+                    node: node.clone(),
+                    label: "Pixel 6a".into(),
+                    paired_at: 1,
+                    last_seen: 1,
+                })
+            })
+            .expect("the in-memory store accepts the device");
+        let stranger: Sender = "ffffffffffff0000".into();
+        surface.attached(&node, "hello label");
+        surface.detached(&node);
+        surface.detached(&stranger);
+        let texts: Vec<String> = surface.take_notices().into_iter().map(|n| n.1).collect();
+        assert_eq!(
+            texts,
+            [
+                "Pixel 6a attached",
+                "Pixel 6a detached",
+                "ffffffffff detached"
+            ]
+        );
+        let log = std::fs::read_dir(dir.path().join(fontaine_sdk::core::audit::AUDIT_DIR))
+            .expect("the audit directory exists")
+            .map(|entry| {
+                std::fs::read_to_string(entry.expect("an audit entry").path())
+                    .expect("the audit log reads")
+            })
+            .collect::<String>();
+        assert!(log.contains("device a064babf37c0ffee (\\\"hello label\\\") attached"));
+        assert!(log.contains("device a064babf37c0ffee detached"));
     }
 
     fn msg(text: &str) -> ClientMsg {
