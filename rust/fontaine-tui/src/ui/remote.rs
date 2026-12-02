@@ -576,9 +576,13 @@ impl<R: FnMut(&mut App)> Ui<R> {
         let deferred = self.app.running;
         match self.switch_mode(runtime, to, AfkSource::Cycle, Some(by), deferred) {
             Ok(true) => {
+                let label = statusbar::mode_label(to)
+                    .trim_start_matches('⏵')
+                    .trim()
+                    .trim_end_matches(" on");
                 self.app
                     .transcript
-                    .notice(format!("mode set to {} from {device}", to.as_str()));
+                    .notice(format!("mode set to {label} from {device}"));
                 surface.audit(
                     "mode_change",
                     &format!("device {node} set the mode to {}", to.as_str()),

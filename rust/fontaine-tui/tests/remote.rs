@@ -679,13 +679,13 @@ async fn a_device_sets_the_mode_like_shift_tab_and_the_change_is_announced_and_a
             s.lines().last().unwrap_or("").contains("auto mode on")
         })
         .await;
-        ui.wait_for("mode set to auto from test-laptop").await;
+        ui.wait_for("mode set to auto mode from test-laptop").await;
         ui.wait_for("auto mode sets aside these broad allow rules")
             .await;
         // Asking for the mode it already has says nothing more.
         client.send(set_mode("sm2", "auto"));
         client.send(set_mode("sm3", "acceptEdits"));
-        ui.wait_for("mode set to acceptEdits from test-laptop")
+        ui.wait_for("mode set to accept edits from test-laptop")
             .await;
         assert_eq!(
             ui.screen().matches("mode set to auto").count(),
