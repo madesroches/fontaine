@@ -43,7 +43,7 @@ pulls a full-width drawer down from the top holding the mode and every other con
   only be sent to a host that advertises it.
 - **Host surface.** `RemoteSurface::dispatch` (`fontaine-tui/src/remote/surface.rs:300-395`) turns
   device messages into `DeviceInput` (`surface.rs:27`) and wakes the loop; `Ui::sync_remote`
-  (`ui/remote.rs:443`, run on every draw and every remote wake, wherever the loop is) applies them:
+  (`ui/remote.rs:446`, run on every draw and every remote wake, wherever the loop is) applies them:
   `apply_stop_agent`/`apply_agent_message` (`ui/remote.rs:805-865`) audit with the device's node and
   answer refusals with `hub().notice_to(node, Warning, ..)`.
 - **Mirror.** `Status` (`remote/event.rs:172`) already carries `mode` (`PermissionMode::as_str`),
@@ -63,10 +63,7 @@ pulls a full-width drawer down from the top holding the mode and every other con
 ### 1. Wire
 
 - `ClientMsg::SetMode { mode: String }` (`fontaine-remote/src/protocol.rs`). The crate is core-free,
-  so the mode is its settings name (`"manual"`, `"acceptEdits"`, `"auto"`, `"afk"`). A pick, not a
-  "cycle once": two devices and the terminal can press at the same time, and a pick lands where the
-  person meant while a relative step would not. Shift+Tab's cycling is a client-side convenience on
-  top (the attach client computes the next mode from the mirrored one).
+  so the mode is its settings name (`"manual"`, `"acceptEdits"`, `"auto"`, `"afk"`).
 - `precheck`: refuse an empty `mode` or one longer than a new `MAX_MODE_BYTES = 32` with
   `Reason::Malformed`, before the session sees it.
 - `VERSION` stays 1. A device sends `SetMode` only to a host whose status lists `modes` (below); an
@@ -108,12 +105,7 @@ apply_device_mode(from, name)                  // a device's SetMode
   (`Handled::Silent`, like `StopAgent`). `sync_remote` collects these while it walks
   `take_inputs()` and applies them after the loop releases its borrow of `self.remote` (it needs
   `&mut self` for `switch_mode`), then audits through the surface.
-- Applying in `sync_remote` rather than turning the wake into an `Action::CycleMode` means the
-  change lands wherever the loop is (idle, a turn, a picker, a dialog loop); none of those loops
-  needs a new arm, and no modal loop can silently drop it. The one asynchronous part, the AFK-exit review, is already deferred: it waits in
-  `pending_afk_review` and the idle loop's `drain_deferred` runs it on its next pass (immediately
-  when idle, at the end of the work otherwise), exactly as for Shift+Tab during a turn.
-  `review_afk_exits` takes `activity().turn_scope()` itself when the pending review is non-empty
+- `review_afk_exits` takes `activity().turn_scope()` itself when the pending review is non-empty
   (as the turn-end drain does), so the guardian's `assess_afk` never runs while activity reads idle,
   whether reached from the idle loop's `drain_deferred`, the provider picker (`ui/providers.rs:244`)
   or Shift+Tab; the explicit scope around it at `ui/mod.rs:1055` is removed as redundant.
@@ -124,9 +116,11 @@ apply_device_mode(from, name)                  // a device's SetMode
   review first", which a device cannot do.
   `dontAsk` and unknown names are refused the same way. Asking for the current mode is a silent no-op
   (`set_mode` reports `changed: false`), audited as nothing.
-- Attribution: a new an optional `remote: Option<RemoteSender>` (serde default, skipped when none, as
-  `Record::GuardianOff` carries) on the `Afk` ledger record and the `afk` session event, so
-  `/afk report` can say a stretch was started or ended from a device. `AfkSource` gains no variant:
+- Attribution: an optional `remote: Option<RemoteSender>` (serde default, skipped when none, as
+  `Record::GuardianOff` carries) on the `Record::Afk` ledger record (`core/ledger.rs`).
+  `SessionState::set_mode` and `switch_mode` (`core/gate.rs`), which write that record, take an
+  optional sender; the existing callers (Agent SDK compat control, ACP) pass none. `afk_report::Stretch`
+  carries the sender, so `/afk report` can say a stretch was started or ended from a device. `AfkSource` gains no variant:
   an older build fails to read an unknown ledger value (`ledger.rs:128-129`, `Ledger::open` fails on
   an unparseable line), so the device's change is recorded as `Cycle` plus the sender; the audit record (`remote` tool name, as for every device action) names the node; the host
   transcript notice names the device by its paired label (`surface.device_name`). The notice is
@@ -152,8 +146,8 @@ status arrives.
 - `app.rs`:
   - `ModeChoice { name, label, current }` and `App::mode_choices() -> Vec<ModeChoice>` from
     `Status.modes`, with labels from a small `pub` name → label table ("manual", "⏵⏵ accept edits", "⏵⏵ auto",
-    "⏵⏵⏵ AFK", derived from `statusbar::mode_label`'s "⏵⏵ accept edits on" etc., not equal to it)
-    plus a one-line description each, which step 10 reads to check coverage; an unknown name shows as itself, so a host that adds a mode still works.
+    "⏵⏵⏵ AFK", derived from `statusbar::mode_label`'s "⏵⏵ accept edits on" etc., not equal to it);
+    step 10 reads the table to check coverage; an unknown name shows as itself, so a host that adds a mode still works.
   - `View.mode: Option<ModeView { label, name, settable }>` replacing the mode part of `status_line`
     (model and branch move to the drawer header, so `View` gains `host`, `model` and `branch`: model and
     branch are today only inside the joined `status_line`, `app.rs:604-616`; the host is kept in `App`,
@@ -220,8 +214,8 @@ Behavior:
   the rest of the layout arithmetic. The overlays are ImGui windows drawn after the transcript
   window, positioned from those rects (no new dependency); the scrim is a full-screen window under
   the drawer that turns a tap into "close". IME visibility is carried separately from the insets: `jni_bridge::system_insets` ORs system bars,
-  cutout and IME into one mask and `WindowInsets` holds one merged bottom inset, so `RawInsets` and
-  `WindowInsets` gain `ime_visible` (`Type.ime()` visibility, API 30+), `Frame` gains `keyboard`
+  cutout and IME into one mask and `WindowInsets` holds one merged bottom inset, so `RawInsets` (`android/jni_bridge.rs:241`) and
+  `WindowInsets` gain `ime_visible` (`Type.ime()` visibility on API 30+; on API 26-29, where `system_insets` takes the legacy path, the keyboard is visible when the content-rect bottom sits above the window's bottom bar inset), `Frame` (`android/ui.rs:189`) gains `keyboard`
   (visible, height), and `Chrome` moves `Composing` → `Reading` on a visible→hidden edge. The drawer's height is its measured content height of
   the previous frame (as `footer_px` is today), clamped to `drawer_max`.
 
@@ -247,8 +241,8 @@ every part through `wrapped`/`colored`, which push a wrap position at the window
   sideways swipe across a wide line does not jump vertically. `drag_scroll` feeds `Pan` the pointer's
   x and y and applies both deltas (`igSetScrollX_Float`/`igSetScrollY_Float`). `UiState.transcript_scroll`
   becomes a `Pan`.
-- **Edges and bars.** A press on either scroll bar is not a pan: the existing `on_bar` test (right
-  bar by x) gains the bottom bar by y. The transcript child ends above the floating buttons (§6), so the
+- **Edges and bars.** A press on either scroll bar is not a pan: the existing `on_bar` local in `drag_scroll` (`android/ui.rs:1142`; right
+  bar by x) gains the bottom bar by y, gated on `igGetScrollMaxX` so it applies only when the bar is drawn. The transcript child ends above the floating buttons (§6), so the
   horizontal bar, drawn at the child's bottom edge, is not under them.
 - **Follow mode.** Auto-scroll to the end stays vertical only and leaves `ScrollX` where the user put it.
   Switching the viewed agent resets `ScrollX` to 0 along with the selection it already clears.
@@ -281,24 +275,26 @@ All in `tasks/remote_permission_mode_mockups/`, 360×800 dp phone, the app's dar
 
 1. **Protocol** (`fontaine-remote/src/protocol.rs`, `server.rs`): `ClientMsg::SetMode`,
    `MAX_MODE_BYTES`, the `precheck` arm; round-trip and precheck tests.
-2. **SDK** (`fontaine-sdk/src/core/afk_report.rs`): an optional `remote` sender on `Record::Afk` and the
-   `afk` event (`AfkSource` unchanged); report wording.
+2. **SDK** (`fontaine-sdk/src/core/{ledger.rs,gate.rs,afk_report.rs}`): an optional `remote` sender on
+   `Record::Afk` (`ledger.rs`); `set_mode`/`switch_mode` take an optional sender and write it
+   (`gate.rs`; the compat control and ACP callers pass none); `afk_report::Stretch` carries it and the
+   exhaustive `Record::Afk` pattern gains `..`; report wording (`AfkSource` unchanged).
 3. **Host mirror** (`fontaine-tui/src/statusbar.rs`, `remote/event.rs`, `remote/mod.rs`):
    `cycle_modes()`, `Status.modes`, `mode_named` (moved from `client_ui::mode_of`).
 4. **Host apply** (`fontaine-tui/src/ui/mod.rs`, `remote/surface.rs`, `ui/remote.rs`):
-   extract `switch_mode` from `cycle_mode`; `DeviceInput::SetMode` and its `dispatch` arm;
+   extract `switch_mode` from `cycle_mode`; `Ui::change_mode`/`switch_mode` take the optional sender and forward it to `set_mode`; `DeviceInput::SetMode` and its `dispatch` arm;
    `apply_device_mode` in `sync_remote` with audit, host notice and device refusal notice.
 5. **Attach client** (`remote/client_ui.rs`): Shift+Tab sends `SetMode` (next mode from the `modes` list kept on `RemoteClientUi`) when the host lists modes.
 6. **Android model and state** (`fontaine-android/src/model.rs`, `app.rs`): `Status.modes`,
    `ModeChoice`, `mode_choices`, `ModeView`, `set_mode`; `status_line` loses the mode.
 7. **Android chrome** (`fontaine-android/src/chrome.rs` new, `lib.rs`, `layout.rs`): the `Chrome`
    state machine and `chrome_rects`, both portable and unit-tested; `RawInsets`/`WindowInsets` carry `ime_visible`
-   (`layout.rs`, `android/jni_bridge.rs`).
+   (`layout.rs`, `android/jni_bridge.rs`), from `Type.ime()` on API 30+ and from the legacy content-rect data on 26-29.
 8. **Android screen** (`android/ui.rs`, `android/mod.rs`): option C as in Design §6: pill, the
    full-width top drawer with mode radios, agent rows, todos, commands, queued and leave; floating message/stop buttons;
    the composer while composing; the docked dialog and selection bar; transcript top dummy and bottom edge;
-   `Frame.keyboard`; `Tap::SetMode`, `Tap::OpenDrawer`, `Tap::CloseChrome`, `Tap::Compose` dispatch; `Keycode::Back`
-   handling. Remove the status line, chips line and every full-width row under the transcript.
+   `Frame.keyboard`; `Tap::SetMode`, `Tap::ToggleDrawer` (the pill tap also closes an open drawer), `Tap::CloseChrome`, `Tap::Compose` dispatch; `Keycode::Back`
+   handling (separate from `Tap::Back`, which stays "Leave session"). Remove the status line, chips line and every full-width row under the transcript.
 9. **Unwrapped transcript** (`fontaine-android/src/scroll.rs`, `android/ui.rs`): `Pan` with the
    axis lock; `draw_block` without wrap; the horizontal scroll bar flag; `drag_scroll` on both axes;
    bottom-bar press test in `on_bar` and `handle_press`; `edge_scroll` bottom zone; `ScrollX` reset on agent switch; unscrolled handle span and full-content-width selection highlight; `reasoning_toggle` from the visible span.
@@ -310,7 +306,7 @@ All in `tasks/remote_permission_mode_mockups/`, 360×800 dp phone, the app's dar
 ## Files to Modify
 
 - `rust/fontaine-remote/src/{protocol.rs,server.rs}`
-- `rust/fontaine-sdk/src/core/{afk_report.rs,ledger.rs}`; stale docs/comments in `core/gate.rs` (`SessionState::set_mode` doc, :604-605) and `core/permissions.rs:2274`
+- `rust/fontaine-sdk/src/core/{afk_report.rs,ledger.rs,gate.rs}` (`set_mode`/`switch_mode` take an optional sender; stale `set_mode` doc, :604-605) and the comment at `core/permissions.rs:2274`
 - `rust/fontaine/src/claude_compat/control.rs` (comment at :303)
 - `rust/fontaine-tui/src/{statusbar.rs,ui/mod.rs,ui/remote.rs}`
 - `rust/fontaine-tui/src/remote/{mod.rs,event.rs,surface.rs,client_ui.rs}`
@@ -378,8 +374,6 @@ All unit or in-crate integration tests; nothing here needs a live service.
   - Entering AFK from a device answers the open approval dialog as denied; leaving AFK from a device
     while idle queues the stretch and the next idle pass reviews it; while `app.running` it prints
     the deferred notice.
-  - A child agent's posture after a device sets the root from auto to manual is manual
-    (the invariant "child never looser than parent", reached through the device path).
 - `event.rs`: `Status::of` lists the cycle modes; the extended contract test (step 10).
 - `client_ui.rs`: Shift+Tab sends `SetMode` with the next mode when the host lists modes, and the
   local line otherwise (old host).
@@ -396,7 +390,7 @@ All unit or in-crate integration tests; nothing here needs a live service.
   a press after a fling resets the lock. The existing `DragScroll` tests stay as they are.
 - `layout.rs`: `chrome_rects` keeps the pill, buttons and composer inside the safe rect with the
   keyboard up and down, moves the buttons above a docked dialog, gives the drawer the full safe width
-  from the safe top and caps its height at 85%, and gives the transcript a bottom edge at the buttons' (or dialog's) top and a top padding equal to the pill's height; `resolve_insets` carries `ime_visible`.
+  from the safe top and caps its height at 85%, and gives the transcript a bottom edge at the buttons' (or dialog's) top and a top padding equal to the pill's height; `resolve_insets` carries `ime_visible`, including the API 26-29 legacy case (content-rect bottom above the bottom bar inset).
 - `fontaine-sdk`: an `Afk` ledger record with `remote` round-trips, and one without the field still
   parses.
 
