@@ -724,7 +724,12 @@ async fn a_device_cannot_enter_afk_while_the_guardian_is_off_and_the_mode_never_
         })
         .await;
         assert!(text.contains("guardian is disabled"), "{text}");
-        ui.idle().await;
+        // Not `idle()`: with the guardian off and a device attached, the status line outgrows the
+        // screen on a long temp path and truncates the marker `idle()` looks for.
+        ui.wait_until("the status line", |s| {
+            mode_line_of(s).contains("auto mode on")
+        })
+        .await;
         assert!(mode_line(&ui).contains("auto mode on"), "{}", ui.screen());
         client.stop();
     })
