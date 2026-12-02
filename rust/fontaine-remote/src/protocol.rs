@@ -22,6 +22,7 @@ pub const SNAPSHOT_PART_CAP: usize = 256 * 1024;
 pub fn short_node(node: &str) -> String {
     node.chars().take(10).collect()
 }
+
 /// Device-supplied label text made safe to show: control characters gone, at most
 /// `MAX_LABEL_CHARS`, trimmed. May be empty.
 pub fn sanitize_label(label: &str) -> String {
