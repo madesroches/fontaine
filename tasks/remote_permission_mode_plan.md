@@ -132,18 +132,15 @@ apply_device_mode(from, name)                  // a device's SetMode
   an unparseable line), so the device's change is recorded as `Cycle` plus the sender; the audit record (`remote` tool name, as for every device action) names the node; the host
   transcript notice names the device by its paired label (`surface.device_name`). The notice is
   mirrored, so every attached device sees the change confirmed too.
-- Rules that hold because the path is shared: modes off the cycle stay unreachable; AFK's own refusals
-  apply; entering AFK answers open prompts as denied or unavailable (the device's own open dialog
-  included); leaving AFK queues its review; entering auto shows the suspended allow rules and an
-  unavailable guardian; children follow through `posture`. Nothing a device sends reaches
-  `set_guardian_off`, and the `/afk`, `/guardian-disable` and `/guardian-enable` refusals in
+- Nothing a device sends reaches `set_guardian_off`, and the `/afk`, `/guardian-disable` and `/guardian-enable` refusals in
   `device_allowed` are untouched.
 
 ### 4. Attach terminal client
 
 `client_ui.rs`: `apply_status` writes only into `App`, so `RemoteClientUi` keeps the `Status.modes`
-list, set on each status. `Action::CycleMode` sends `ClientMsg::SetMode` with the mode after the
-mirrored one in that list when it is non-empty, and keeps today's local "the mode is changed at the
+list, set on each status, with the status's `guardian_off` and `afk_stopped`. `Action::CycleMode` sends `ClientMsg::SetMode` with the entry after the
+mirrored mode in that list (the first entry when the mirrored mode is not listed, as `statusbar::next_mode` does) when it is non-empty, skipping `afk`
+(wrapping to the first entry) when the last status shows `guardian_off || afk_stopped`, as the host's `cycle_mode` skips a refusal; it keeps today's local "the mode is changed at the
 host" line when it is empty. Its status bar already shows the mirrored mode, so the change appears when the host's
 status arrives.
 
@@ -155,7 +152,7 @@ status arrives.
     `Status.modes`, with labels from a small `pub` name → label table ("manual", "⏵⏵ accept edits", "⏵⏵ auto",
     "⏵⏵⏵ AFK", derived from `statusbar::mode_label`'s "⏵⏵ accept edits on" etc., not equal to it);
     step 10 reads the table to check coverage; an unknown name shows as itself, so a host that adds a mode still works.
-  - `View.mode: Option<ModeView { label, name, settable }>` replacing `View.status_line`, which is deleted (its only outside reader, `android/ui.rs:960-962`, goes in Step 8; AFK shows in the mode label)
+  - `View.mode: Option<ModeView { label, name, settable }>` (`settable` = `!modes.is_empty() && reconnecting.is_none()`, like `DialogView.answerable`) replacing `View.status_line`, which is deleted (its only outside reader, `android/ui.rs:960-962`, goes in Step 8; AFK shows in the mode label)
     (model and branch move to the drawer header, so `View` gains `host`, `model` and `branch`: model and
     branch are today only inside the joined `status_line`, `app.rs:604-616`; the host is kept in `App`,
     set at pairing and cleared in `reset_session`).
@@ -387,10 +384,10 @@ All unit or in-crate integration tests; nothing here needs a live service.
     the deferred notice.
 - `event.rs`: `Status::of` lists the cycle modes; an old-shape `Status` without `modes` still parses; the extended contract test (step 10).
 - `client_ui.rs`: Shift+Tab sends `SetMode` with the next mode when the host lists modes, and the
-  local line otherwise (old host).
+  local line otherwise (old host); from `auto` with `guardian_off` or `afk_stopped` it skips `afk` to the first entry; from an unlisted mode (`dontAsk`) it sends the first entry.
 - `fontaine-android` (`app.rs`): `mode_choices` marks the current mode and keeps cycle order;
   `set_mode` sends only for a listed, different mode on a connected session screen and never on an
-  old host (empty `modes`); `view().mode` is not settable when `modes` is empty; the mode follows a
+  old host (empty `modes`); `view().mode` is not settable when `modes` is empty or while reconnecting; the mode follows a
   `Status` event from the host; the mirror `Status` in `model.rs` parses without `modes`; the `app.rs:900` `status_line` assertion becomes checks on `View.mode`/`model`/`branch`.
 - `chrome.rs`: every transition listed in Design §6 (pill → drawer; pill, handle, scrim or Back → reading; message
   button and inserted command → composing, Send → reading, keyboard closing keeps the draft, leaving
