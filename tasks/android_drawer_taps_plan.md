@@ -93,8 +93,11 @@ In `ui.rs`, add a `#[cfg(test)] mod tests` with a small driver:
   `SubmitField` via `sent`, `Back` via `left_session`), applying the same `Chrome` transitions to
   `state.chrome`, so the next frame sees what the phone would.
 - **Finding controls.** Each test locates a control by its rect rather than by sweeping
-  coordinates. A `#[cfg(test)]` field on `UiState`, `item_rects: Vec<(String, Rect)>`, is cleared
-  at the start of `draw` and filled by `styled_button_sized` and by `pill_body` for the pill's `igInvisibleButton("##pill")`. Each rect is keyed
+  coordinates. A `#[cfg(test)]` `thread_local!` sink in `ui.rs`, `ITEM_RECTS:
+  RefCell<Vec<(String, Rect)>>`, is cleared at the start of `draw` and filled, right after the
+  button call, from `igGetItemRectMin`/`igGetItemRectMax` by `styled_button_sized` and by `pill_body`
+  for the pill's `igInvisibleButton("##pill")`; neither has `UiState`, so no production signature
+  changes. Each rect is keyed
   by the part of the label after `##`, or by the whole label when it has none (`Stop`, `Msg`,
   `Send`), together with its item rect. `harness.tap(&view, &mut state, id)` moves to the rect's centre, presses, releases and idles
   one frame, then returns every tap from those frames.
@@ -150,7 +153,7 @@ The scope is the session-screen overlays (`overlays`, `drawer`, `dock`, `compose
    `lib.rs` (the module declaration and its doc) and `android/mod.rs` (`mod ui;` removed;
    `use crate::ui::{...}`; `ui::Frame` / `ui::draw` paths).
 3. `ui.rs`: add the `pressed_outside_current_window()` helper and use it in `drawer()` (the fix).
-4. `ui.rs`: add the `#[cfg(test)]` `item_rects` recording in `styled_button_sized` and `pill_body`,
+4. `ui.rs`: add the `#[cfg(test)]` `ITEM_RECTS` thread-local recording in `styled_button_sized` and `pill_body`,
    `#[derive(Debug, PartialEq)]` on `Tap` (the tests `assert_eq!` on taps), and the test
    harness and tests (Design §3–§5). Expose the `app.rs` fixtures the tests need.
 5. `tasks/fontaine_harness_plan.md`: update the `fontaine-android` layout line (~236), which says
@@ -182,6 +185,8 @@ The scope is the session-screen overlays (`overlays`, `drawer`, `dock`, `compose
 - 2026-12-02: keep ImGui's hover check with `AllowWhenBlockedByActiveItem` rather than hit-testing the drawer by rects from `layout`, which would duplicate ImGui and go stale when the drawer scrolls or resizes.
 - 2026-12-02: move `ui.rs` to `src/ui.rs` rather than `#[path]` from `lib.rs`, so `android/` holds only the phone glue.
 - 2026-12-02: `dear-imgui-sys` is a dev-dependency on every host, expected to build on the Windows MSVC runner (its `build.rs` supports MSVC and the job already compiles C++ via `cc`); only if the Windows CI goes red, gate the dev-dependency and the `ui` test module on `not(windows)` and record it here.
+- AFK: test rect recording uses a `#[cfg(test)]` `thread_local!` `ITEM_RECTS` sink in `ui.rs` (filled via `igGetItemRectMin/Max` after the button call, cleared at the start of `draw`), not a `UiState.item_rects` field threaded through every helper: the helpers have no `UiState`, and the sink needs no production signature changes.
+- AFK: the Windows cross clippy without mingw g++ is resolved as planned: steps 6–7 run it with `IMGUI_SYS_SKIP_CC=1` (clippy never links) and document that prefix in `AGENTS.md` and `CONTRIBUTING.md`.
 
 ## Documentation
 
