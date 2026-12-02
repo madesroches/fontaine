@@ -30,8 +30,7 @@ categories. The fix only shows on crates.io once the next version is published.
 ## Design
 
 ### `rust/fontaine-sdk/README.md` (new)
-A short front door (roughly 50–70 lines). Every link is absolute: crates.io resolves relative links
-against `repository`, which would point at the repo root and not the crate directory. The README has
+A short front door (roughly 50–70 lines). Every link is absolute. The README has
 these parts:
 
 1. Title `# fontaine-sdk` and the one-line summary: an embeddable, guarded coding agent another Rust
@@ -45,7 +44,7 @@ these parts:
 4. **Stability**: the crate root and the `permissions`, `config` and `error` modules, plus `Event`,
    its payload serialization and `SCHEMA_VERSION`, are the stable surface. `core`, `tools`, `agents`,
    `guardian`, `assemble` and `run` are public for the `fontaine` binary and carry no promise. The
-   crate is `0.x`.
+   crate is `0.x`. The `events` builder functions take core types and are not stable.
 5. **Features**: `pg2` enables the PromptGuard 2 tool-result scanner. Its weights are Meta's, under
    the Llama 4 Community License, a gated Hugging Face download that Fontaine never bundles. Link
    to the guardian page's license section.
@@ -55,10 +54,11 @@ these parts:
 
 ### Single source for crates.io and docs.rs
 Replace the `//!` block in `src/lib.rs` with `#![doc = include_str!("../README.md")]`. This keeps
-the example compiling as a doctest, and a broken example fails `cargo test --doc`. The cost is that
-the crate page loses its intra-doc links. Section 6's docs.rs link, and the item list rustdoc
-renders under the crate page, cover that. `RUSTDOCFLAGS="-D warnings" cargo doc` must stay clean:
-the README has no `[`Foo`]`-style brackets that rustdoc would treat as broken intra-doc links.
+the example compiling as a doctest, and a broken example fails `cargo test --doc`. Section 6's docs.rs link,
+and the item list rustdoc renders under the crate page, stand in for the lost intra-doc links. `RUSTDOCFLAGS="-D warnings" cargo doc` must stay clean:
+the README has no `[`Foo`]`-style brackets that rustdoc would treat as broken intra-doc links, and
+every URL in it is a markdown link `[text](url)` or an autolink `<url>`, never bare
+(`rustdoc::bare_urls`).
 
 ### `Cargo.toml`
 ```toml
@@ -77,7 +77,8 @@ guardian. `command-line-utilities` stays out, because this is a library. The key
    `#![doc = include_str!("../README.md")]`.
 4. In `rust/fontaine-sdk/tests/docs.rs`, add `rust/fontaine-sdk/README.md` to `checked_files`, so
    its GitHub links are checked and placeholder markers rejected.
-5. `CHANGELOG.md`: add an entry under `[Unreleased]` → `### Added`: the SDK crate ships a README
+5. `CHANGELOG.md`: add an entry at the end of `[Unreleased]` → `### Added` → `#### Build and release`
+   (create that subject section in its alphabetical place if missing): the SDK crate ships a README
    and homepage link on crates.io (#818).
 6. Run `cargo package -p fontaine-sdk --list --allow-dirty` from `rust/` and confirm `README.md` is
    listed.
@@ -97,8 +98,6 @@ guardian. `command-line-utilities` stays out, because this is a library. The key
   about the `fontaine` binary (install, TUI), which is the wrong front door for a library.
 - **Absolute vs relative links**: relative links resolve against the repo root on crates.io and
   against the crate directory on GitHub, so no single relative form works in both.
-
-## Decisions
 
 ## Documentation
 - The new `rust/fontaine-sdk/README.md` is itself the deliverable. `docs/embedding.md` needs no change.
