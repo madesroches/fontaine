@@ -589,6 +589,9 @@ impl<R: FnMut(&mut App)> Ui<R> {
             Err(AfkRefusal::Stopped) => refuse(
                 "the session is stopped by the AFK temperature ceiling: review it at the host first",
             ),
+            Err(AfkRefusal::GuardianOff) => {
+                refuse("the guardian is disabled for this session: re-enable it at the host first")
+            }
             Err(refusal) => refuse(&refusal.to_string()),
         }
     }

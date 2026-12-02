@@ -333,18 +333,18 @@ impl RemoteEvent {
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn a_status_without_modes_parses_as_an_old_host() {
-        let status: super::Status = serde_json::from_str(r#"{"mode":"manual"}"#).unwrap();
-        assert!(status.modes.is_empty());
-        let status: super::Status =
-            serde_json::from_str(r#"{"mode":"auto","modes":["manual","auto"]}"#).unwrap();
-        assert_eq!(status.modes, ["manual", "auto"]);
-    }
-
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn a_status_without_modes_parses_as_an_old_host() {
+        let status: Status = serde_json::from_str(r#"{"mode":"manual"}"#).unwrap();
+        assert!(status.modes.is_empty());
+        let status: Status =
+            serde_json::from_str(r#"{"mode":"auto","modes":["manual","auto"]}"#).unwrap();
+        assert_eq!(status.modes, ["manual", "auto"]);
+    }
 
     #[test]
     fn an_unknown_entry_kind_decodes_to_a_placeholder_and_the_rest_still_decode() {

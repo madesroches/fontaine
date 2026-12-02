@@ -717,7 +717,7 @@ async fn a_device_cannot_enter_afk_while_the_guardian_is_off_and_the_mode_never_
         ui.wait_for("guardian off for this session").await;
         client.send(set_mode("sm1", "afk"));
         let text = until(&mut client, |e| match e {
-            ClientEvent::Notice { text, .. } if text.contains("guardian-enable") => {
+            ClientEvent::Notice { text, .. } if text.contains("re-enable it at the host") => {
                 Some(text.clone())
             }
             _ => None,

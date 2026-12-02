@@ -386,7 +386,7 @@ pub fn draw(view: &View<'_>, frame: &Frame<'_>, state: &mut UiState) -> Vec<Tap>
                 taps.push(Tap::Back);
             }
         }
-        Screen::Session => blocks = Some(session(view, frame, state, &mut taps)),
+        Screen::Session => blocks = Some(session(view, frame, state)),
         Screen::Error(message) => {
             colored([1.0, 0.45, 0.4, 1.0], message);
             gap(half_line());
@@ -399,6 +399,16 @@ pub fn draw(view: &View<'_>, frame: &Frame<'_>, state: &mut UiState) -> Vec<Tap>
     unsafe { sys::igEnd() };
     if let Some(blocks) = blocks {
         overlays(view, frame, state, &blocks, &mut taps);
+    } else {
+        // Leaving from the drawer: the modal is only drawn on the session, and an open one that
+        // is not drawn still blocks every tap on the other screens.
+        let name = c("drawer");
+        // SAFETY: a frame is open; this closes the drawer popup, if it is still open.
+        unsafe {
+            if sys::igIsPopupOpen_Str(name.as_ptr(), 0) {
+                sys::igClosePopupToLevel(0, true);
+            }
+        }
     }
     taps
 }
@@ -1044,12 +1054,7 @@ fn chrome_of(frame: &Frame<'_>, state: &UiState) -> ChromeRects {
 
 /// The full-screen transcript. What floats over it is drawn by `overlays` after this window ends.
 /// Returns the transcript's blocks, which the selection bar copies from.
-fn session(
-    view: &View<'_>,
-    frame: &Frame<'_>,
-    state: &mut UiState,
-    _taps: &mut Vec<Tap>,
-) -> Vec<Block> {
+fn session(view: &View<'_>, frame: &Frame<'_>, state: &mut UiState) -> Vec<Block> {
     let rects = chrome_of(frame, state);
     // SAFETY: a frame is open.
     let (line, top) = unsafe { (sys::igGetTextLineHeight(), sys::igGetCursorScreenPos().y) };
@@ -1815,7 +1820,7 @@ fn round_button(id: &str, rect: Rect, label: &str, colors: &[[f32; 4]; 3], dot: 
 /// The stop button, while the agent on screen runs, and the message button.
 fn floating_buttons(view: &View<'_>, frame: &Frame<'_>, rects: &ChromeRects, taps: &mut Vec<Tap>) {
     let running = match &view.header {
-        Some(header) => matches!(header.status, "running" | "waiting-on-permission"),
+        Some(header) => matches!(header.status, "running" | "waiting-on-permission" | "idle"),
         None => view.running,
     };
     if running && round_button("stop", rects.stop, "Stop", &NEUTRAL, false) {
