@@ -9,8 +9,7 @@ never starts skips every later job in the release and dev pipelines (dist 0.32 d
 job). This
 plan stops every macOS build Fontaine runs: the per-PR test matrix, the release and dev archives
 and installers, and the nightly update E2E legs. macOS moves from "supported, with prebuilt
-binaries" to "not supported: no prebuilt build, not tested; `cargo install --git` may work". The
-`cfg(target_os = "macos")` code stays.
+binaries" to "not supported: no prebuilt build, not tested; `cargo install --git` may work".
 
 ## Current State
 
@@ -37,7 +36,7 @@ Code that mentions macOS stays correct whether or not it is built there:
 `fontaine-tui/src/clipboard.rs:185,409` (`pngpaste`), `fontaine-sdk/tests/trust.rs:262`,
 `fontaine-sdk/tests/containment.rs:93`. `fontaine/src/release_signature.rs:535` and the
 "Release signing" CI step (`ci.yml:165,201,553`) use `fontaine-aarch64-apple-darwin.tar.xz` only
-as a fixture file name.
+as a fixture file name (the mismatch test needs a name that differs from `ASSET`).
 
 **Existing macOS installs.** 0.1.0 and the `dev-<n>` builds shipped macOS archives. Once a
 release lacks them, `fontaine update` on macOS fails in `update/mod.rs:398-402` with
@@ -66,16 +65,16 @@ table, `tools.md`, `permissions.md`, `guardian.md`) describe what the code does 
    the PR's `plan` job shows the reduced matrix. `release.yml` and `dev.yml` are not regenerated
    (`allow-dirty = ["ci"]`): dist's generated YAML does not name the targets.
 4. **Update E2E**: drop the two macOS `update` legs and the two macOS `installer` images.
-5. **Update hint**: a cargo-install build has no receipt, so `fontaine update` there reaches
-   `print_error` with `upgrade_hint(None)` (`mod.rs:100-104`), which offers only the shell
-   installer: its `None` arm and the Release/Dev arms label the shell installer "(Linux)", and the
-   `None` arm adds a line that platforms with no prebuilt build update by re-running
-   `cargo install --git https://github.com/madesroches/fontaine fontaine`. The missing-asset
-   message (`mod.rs:398-402`) is unchanged.
-6. **Fixtures**: the darwin file names in `release_signature.rs` and the "Release signing" step
-   stay. They are arbitrary names that test name-agnostic scripts, and the mismatch test needs a
-   name that differs from `ASSET`.
-7. **Code**: no `cfg(target_os = "macos")` code is removed, and no comment is changed.
+5. **Update hint**: in `upgrade_hint` (`mod.rs:86-105`), change the shared `one` closure's
+   "(Linux and macOS)" at `:93` (Release and Dev arms) to "(Linux)"; in the `None` arm
+   (`:100-104`, reached by a cargo-install build with no receipt) add "(Linux)" to the shell-installer
+   lines; add a line to every arm (the `one` closure and the `None` arm) that platforms with no
+   prebuilt build update by re-running
+   `cargo install --git https://github.com/madesroches/fontaine fontaine` (an installer user who
+   switched to cargo install keeps the old receipt and lands in the Release/Dev arms). The
+   missing-asset message (`mod.rs:398-402`) is unchanged.
+6. **Code**: no `cfg(target_os = "macos")` code is removed, and no comment is changed.
+
 ## Implementation Steps
 
 1. `.github/workflows/ci.yml`: matrix `os: [ubuntu-latest, windows-latest]`.
@@ -84,8 +83,7 @@ table, `tools.md`, `permissions.md`, `guardian.md`) describe what the code does 
 3. `.github/workflows/update-e2e.yml`: delete the two macOS `include` entries from `update` and
    the two macOS images from `installer`.
 4. `rust/fontaine/src/update/mod.rs`: the `upgrade_hint` arms (Linux label, `cargo install --git`
-   line in the `None` arm); update `hint_names_the_channel_installer` and
-   `the_subcommand_exits_3_for_an_install_it_cannot_replace` (`rust/fontaine/tests/update_cmd.rs`).
+   line in every arm); add the new assertions to `hint_names_the_channel_installer`.
 5. Docs (see Documentation).
 6. Design records: `tasks/design/platforms.md` (Platforms: Linux and Windows supported, CI on
    `ubuntu-latest` and `windows-latest`; Releases: Linux x86_64 and Windows x86_64 archives, shell
@@ -110,7 +108,6 @@ table, `tools.md`, `permissions.md`, `guardian.md`) describe what the code does 
 - `rust/fontaine/src/update/mod.rs`
 - `README.md`, `CONTRIBUTING.md`, `AGENTS.md`, `CHANGELOG.md`
 - `docs/installing.md`, `docs/index.md`, `docs/architecture.md`, `docs/headless.md`
-- `rust/fontaine/tests/update_cmd.rs`
 - `tasks/design/platforms.md`, `tasks/fontaine_harness_plan.md`
 
 ## Trade-offs
@@ -160,14 +157,13 @@ Lines to append to the master plan's `### Build and release` subsection (dated o
   still allows it on any Unix).
 - `CONTRIBUTING.md`: CI paragraph (lines 29-31) and the "After the release" OS/arch list (124).
 - `docs/installing.md:48-49`: delete the "(macOS ships `shasum` instead)" parenthetical.
-- `update/mod.rs:93` `upgrade_hint` text "(Linux and macOS)" becomes "(Linux)"; the `None` arm
-  gets the `cargo install --git` line (Design item 5).
 - Per-OS behaviour notes elsewhere in `docs/` stay.
 
 ## Testing Strategy
 
-- `upgrade_hint` tests that assert the text are updated (`hint_names_the_channel_installer`,
-  `the_subcommand_exits_3_for_an_install_it_cannot_replace`).
+- `hint_names_the_channel_installer` gains assertions: every arm contains `cargo install --git`
+  and says "(Linux)", and none contains "macOS". The exit-3 integration test in
+  `tests/update_cmd.rs` asserts none of the changed text and needs no change.
 - `dist plan` in the PR's Release `plan` job is the check that the reduced target set is valid;
   its JSON output should list two `artifacts_matrix` entries (Linux and Windows) and no darwin
   installer platform.
