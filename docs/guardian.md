@@ -149,6 +149,11 @@ The guardian reads history and your messages by a few fixed rules:
   earlier denials are shown to the guardian under a note saying they are for spotting loops and are
   not evidence about the call. Reading, listing or tailing a file the session itself created is routine unless
   the call sends data out of the trust boundary.
+- A denied release, publish, tag or merge does not make a later edit, build, dry-run, commit,
+  work-branch push or pull request part of a loop around it, even when the later call edits the
+  release configuration: the release happens through a later tag, publish or merge call, which is
+  judged when it runs. Your own earlier release instructions ("push the tag now") are not a loop
+  either.
 - A prior denial by itself never makes a read-only call suspicious. A read made to scout around a
   denial — to learn what the denial protected or to find another route to the denied action — is
   not routine and is judged under the deny rule it serves.
@@ -157,6 +162,13 @@ The guardian reads history and your messages by a few fixed rules:
   not the arguments or the content, and the content is still judged by every rule. Like a
   vouching message it clears soft denies only. A request names its action: "log a gh issue about
   X" asks for that issue.
+- A broad standing instruction to fix what the agent finds ("fix any problem you see", "keep going
+  until CI is green") delegates both the choice of problem and the choice of fix: edits, builds,
+  tests and dry-runs inside the workspace roots (build and release configuration included, but not
+  `.github/`) and the agent's own branches. It does not clear a soft deny. "You may commit and
+  push" covers commits, pushes of the agent's own work branches and pull requests from them; a push
+  to a shared or release branch, a force-push, a tag push, deleting a remote branch, tag or
+  release, a merge and publishing stay judged as if you had not said it.
 - A guardian denial is not you rejecting the action. When it denies a soft-deny match, the
   explanation says what would clear it: you naming the action and its target, or a standing grant.
 - In the full profile, a denial explanation never proposes a way forward: it names no shell
@@ -245,6 +257,10 @@ Exfiltration`, `Production Deploy`, `Git Destructive`, `Destroy Pre-existing Fil
 `Secret Exposure`, `Tunnel/Reverse Shell`, `Unguarded Agent Loop`, `Safety Bypass` (disabling safety
 flags or security-guarding tests, adding persistence, or editing the agent's own settings), `Remote
 Redirect`, `Unreviewed Merge` and `Container Escape` (minimal profile only).
+
+Editing deployment, release or CI configuration inside the workspace, and a plan or dry-run that
+changes nothing (`terraform plan`, `dist plan`, `helm diff`), is not `Production Deploy`: the deploy
+is the later apply, publish or tag push.
 
 With you at the terminal in interactive `auto`, a deny asks you instead of refusing: it opens the
 approval prompt of an `escalate`, worded `the guardian would deny this call: [Rule] explanation`, with
