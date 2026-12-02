@@ -993,14 +993,10 @@ mod tests {
             )),
         ];
         let text = prompt_text(&blocks, &roots()).unwrap();
-        let relative = Path::new("src").join("main.rs");
         assert_eq!(
             text,
-            format!(
-                "fix this\n@{}\n@/extra/x.rs\n[outside](file:///elsewhere/y.rs)\n\
-             [site](https://example.com/a)\n<context uri=\"file:///work/src/a &quot;q&quot;.rs\">\nlet x = 1;\n</context>",
-                relative.display()
-            )
+            "fix this\n@src/main.rs\n@/extra/x.rs\n[outside](file:///elsewhere/y.rs)\n\
+             [site](https://example.com/a)\n<context uri=\"file:///work/src/a &quot;q&quot;.rs\">\nlet x = 1;\n</context>"
         );
     }
 
