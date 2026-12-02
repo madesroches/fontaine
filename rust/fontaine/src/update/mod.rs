@@ -82,6 +82,8 @@ impl std::error::Error for UpdateError {
     }
 }
 
+const CARGO_HINT: &str = "Platforms with no prebuilt build (macOS) update by re-running:\n  cargo install --git https://github.com/madesroches/fontaine fontaine";
+
 /// What to tell someone whose install `fontaine update` cannot replace.
 pub fn upgrade_hint(channel: Option<Channel>) -> String {
     let release = "curl --proto '=https' --tlsv1.2 -LsSf https://github.com/madesroches/fontaine/releases/latest/download/fontaine-installer.sh | sh";
@@ -90,17 +92,17 @@ pub fn upgrade_hint(channel: Option<Channel>) -> String {
     let windows = "powershell -ExecutionPolicy Bypass -c \"irm https://github.com/madesroches/fontaine/releases/download/dev/fontaine-installer.ps1 | iex\"";
     let one = |channel: &str, shell: &str, windows: &str| {
         format!(
-            "Reinstall from the {channel} channel instead (Linux and macOS):\n  {shell}\n\
-             Windows:\n  {windows}\nSee docs/installing.md."
+            "Reinstall from the {channel} channel instead (Linux):\n  {shell}\n\
+             Windows:\n  {windows}\n{CARGO_HINT}\nSee docs/installing.md."
         )
     };
     match channel {
         Some(Channel::Release) => one("release", release, windows_release),
         Some(Channel::Dev) => one("dev", dev, windows),
         None => format!(
-            "Install with a Fontaine installer to enable `fontaine update`:\n  {release}\n\
-             or, for the dev channel:\n  {dev}\nWindows (dev channel):\n  {windows}\n\
-             See docs/installing.md."
+            "Install with a Fontaine installer to enable `fontaine update` (Linux):\n  {release}\n\
+             or, for the dev channel (Linux):\n  {dev}\nWindows (dev channel):\n  {windows}\n\
+             {CARGO_HINT}\nSee docs/installing.md."
         ),
     }
 }
@@ -814,6 +816,15 @@ mod tests {
         assert!(!release.contains("download/dev/fontaine-installer.sh | sh"));
         assert!(release.contains("latest/download/fontaine-installer.ps1"));
         assert!(!release.contains("download/dev/fontaine-installer.ps1"));
+        for hint in [
+            upgrade_hint(Some(Channel::Release)),
+            upgrade_hint(Some(Channel::Dev)),
+            upgrade_hint(None),
+        ] {
+            assert!(hint.contains("cargo install --git"));
+            assert!(hint.contains("(Linux)"));
+            assert!(!hint.contains("Linux and macOS"));
+        }
     }
 
     #[test]

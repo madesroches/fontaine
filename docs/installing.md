@@ -1,11 +1,11 @@
 # Installing Fontaine
 
 Fontaine ships as a single `fontaine` binary. There are three ways to get it: a one-line installer
-(a shell script for Linux and macOS, a PowerShell script for Windows), a release archive from GitHub
+(a shell script for Linux, a PowerShell script for Windows), a release archive from GitHub
 (every platform), and `cargo install` from source. No tagged release exists yet, so the installers
 and the archives are dev builds of `main`.
 
-## The installer (Linux and macOS)
+## The installer (Linux)
 
 ```
 curl --proto '=https' --tlsv1.2 -LsSf https://github.com/madesroches/fontaine/releases/download/dev/fontaine-installer.sh | sh
@@ -17,7 +17,7 @@ from the immutable `dev-<n>` prerelease of the build it was made for. Its receip
 `<version>-dev.<n>+<commit>`, so a dev install is recognisable by the `-dev.` in it. `fontaine --version` prints a different
 string, `<version>-dev+<commit>`, because the binary computes it at build time: a release build of
 the `v<version>` tag prints the plain version. It supports
-Linux x86_64 and macOS on Apple silicon and Intel. There is no Linux arm64 build; use the archive
+Linux x86_64. There is no Linux arm64 build; use the archive
 there. [Windows has its own installer](#the-installer-windows).
 
 The Linux binary is built against glibc and needs glibc 2.34 or newer (Ubuntu 22.04, Debian 12 and
@@ -45,8 +45,7 @@ Open a new shell, then run `fontaine --version`.
 ### Verification
 
 The installer checks the archive against the sha256 embedded in the script, the same checksum the
-release publishes. The check runs only when `sha256sum` is on the `PATH`; without it (macOS ships
-`shasum` instead) the installer prints a notice and continues, and `--quiet` suppresses that notice.
+release publishes. The check runs only when `sha256sum` is on the `PATH`; without it the installer prints a notice and continues, and `--quiet` suppresses that notice.
 It does not verify the minisign signature, because the installer has no minisign to run. The
 installer does not check its own signature either: piped to `sh`, nothing on your machine verifies
 it, so its trust is the HTTPS connection that delivered it. The installer does have a detached
@@ -196,11 +195,11 @@ channel, run the other channel's installer.
   channel's compiled-in key before anything is replaced. The signed channel, file name and version
   must match the release that was offered. The `.sha256` files are not used. A failed check leaves
   the installed binary and receipt as they were; see [Verifying releases](verifying-releases.md).
-- The binary is replaced atomically on Linux and macOS. On Windows the running `fontaine.exe` is
+- The binary is replaced atomically on Linux. On Windows the running `fontaine.exe` is
   renamed to `fontaine.exe.old` and the new one moved into place; the leftover is deleted by the
   next update, manual or automatic.
 - The receipt's `version` is rewritten to the installed build; its other fields are kept.
-- On Linux and macOS the previous binary is kept as `fontaine.prev` (see
+- On Linux the previous binary is kept as `fontaine.prev` (see
   [Automatic updates](#automatic-updates)); `fontaine update --rollback` restores it.
 - The `[network]` settings (proxy, CA bundle, mutual TLS) apply to the download.
 
@@ -232,7 +231,7 @@ off (see [`[updates]`](configuration.md#updates)); `fontaine update` keeps worki
 - An offline machine or a failed download is logged and retried the next day. A failed verification
   or install leaves the binary and receipt as they were, is logged and is shown once as a warning
   per failed build.
-- Linux and macOS replace the binary atomically and keep the previous one as `fontaine.prev`, with
+- Linux replaces the binary atomically and keep the previous one as `fontaine.prev`, with
   `fontaine.prev.json` recording its version. `fontaine update --rollback` restores it, rewrites
   the receipt and stops the automatic update from installing the build you left; a newer build
   clears that. Where the filesystem refuses the hard link nothing is kept and `--rollback` reports
@@ -248,12 +247,20 @@ Everything it writes is in the data directory (see [Where files live](configurat
 `update.stamp`, `update.lock`, `updates.jsonl`, `update-applied.json`, `update-state.json`,
 `update-state.lock`, `update-skip`, and on Windows `update-staged`, `update-helper` and `update-helper.lock`.
 
+## macOS
+
+There is no prebuilt macOS build: no archive, no installer, and macOS is not tested. Building from
+source with `cargo install --git https://github.com/madesroches/fontaine fontaine` may work. Installs
+made from the macOS archives of 0.1.0 or an early `dev-<n>` build cannot update themselves:
+`fontaine update` fails with "release vX has no fontaine-aarch64-apple-darwin.tar.xz for this
+platform" (exit 1). Switch to `cargo install --git` and re-run it to update.
+
 ## The release archive
 
 Each dev build is a `dev-<n>` [prerelease](https://github.com/madesroches/fontaine/releases) with one
 archive per platform: `fontaine-<target>.tar.xz`, or `.zip` on Windows. (The `dev` release itself
 holds only the installers, the Android APK and the `latest-dev.json` pointer.) Unpack it and put `fontaine` on your
-`PATH`; it also holds the license, readme and changelog. Use it where there is no installer. The Linux archive has the same [glibc floor](#the-installer-linux-and-macos) as the installer. Each archive
+`PATH`; it also holds the license, readme and changelog. Use it where there is no installer. The Linux archive has the same [glibc floor](#the-installer-linux) as the installer. Each archive
 has a detached signature; see [Verifying releases](verifying-releases.md). A manual install writes
 no receipt.
 

@@ -4,8 +4,8 @@ Part of the Fontaine design; the master plan `tasks/fontaine_harness_plan.md` ho
 
 ## Platforms and directories
 
-v1 supports **Linux, macOS and Windows**; platform-specific compile, lint and test coverage runs on all
-three OSes (`ubuntu-latest`, `macos-latest`, `windows-latest`); only pg2 clippy/rustdoc and the
+v1 supports **Linux and Windows**; platform-specific compile, lint and test coverage runs on both
+OSes (`ubuntu-latest`, `windows-latest`); macOS has no prebuilt build and is not tested; only pg2 clippy/rustdoc and the
 fixture-eval steps are Linux-only (the pg2 tests run nightly in `pg2.yml`). Windows follows Claude Code: the `shell` tool (and hook
 commands) run through **Git Bash** when Git for Windows is found (preferred, not a prerequisite: see the fallback table below), so the POSIX shell parser, Tier 0.5, rule matching and the `critical_deletions` walk apply unchanged. Discovery: locate `git.exe` on PATH (a scoop shim is followed once through its sibling `git.shim`; then the
 standard Git for Windows install locations, then scoop's `apps\git\current` under `%SCOOP%` and `%SCOOP_GLOBAL%`), derive `<Git>\usr\bin` and `<Git>\bin`, and prepend both to the shell launcher's PATH
@@ -33,9 +33,9 @@ that is never sufficient alone.
 
 ## Releases
 
-semver 0.x, git tags `vX.Y.Z`. GitHub Releases carry prebuilt binaries for Linux, macOS and Windows
+semver 0.x, git tags `vX.Y.Z`. GitHub Releases carry prebuilt binaries for Linux and Windows
 built by cargo-dist (exact-pinned version; workflow `.github/workflows/release.yml`, set up in Phase 4,
-the first phase that produces a release); on Linux and macOS (Linux x86_64, macOS arm64 and x86_64) dist's `shell` installer, `fontaine-installer.sh`, is attached to tagged releases (signed with the release key, sha256-verified, receipt for the updater), and on Windows x86_64 dist's `powershell` installer, `fontaine-installer.ps1`, is attached too (patched in CI with a sha256 check of the archive, which dist's script lacks, then signed with the release key); the dev channel has rewritten, signed copies of both at the stable `dev` release (see below); `cargo install --git https://github.com/madesroches/fontaine fontaine` also works; v1 does not publish to crates.io. The
+the first phase that produces a release); on Linux (Linux x86_64) dist's `shell` installer, `fontaine-installer.sh`, is attached to tagged releases (signed with the release key, sha256-verified, receipt for the updater), and on Windows x86_64 dist's `powershell` installer, `fontaine-installer.ps1`, is attached too (patched in CI with a sha256 check of the archive, which dist's script lacks, then signed with the release key); the dev channel has rewritten, signed copies of both at the stable `dev` release (see below); `cargo install --git https://github.com/madesroches/fontaine fontaine` also works; v1 does not publish to crates.io. The
 maintainer cuts releases — tagging and pushing the tag are human steps, never the agent's.
 `CHANGELOG.md` follows Keep a Changelog: entries accumulate under `## [Unreleased]`, which moves under
 the version heading at release. The README install section lists the installers (the dev installers until the first tagged release), the manual archive and `cargo install --git`.

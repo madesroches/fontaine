@@ -16,6 +16,13 @@ All notable changes are recorded here. The format follows
   listed, loaded with their history replayed, resumed and closed; the client's stdio and http MCP
   servers are connected. AFK cannot be turned on from a client. See `docs/ide.md`.
 
+### Removed
+
+- macOS builds: releases and dev builds ship no macOS archives or installer, and macOS is no longer
+  tested in CI. macOS installs should switch to `cargo install --git
+  https://github.com/madesroches/fontaine fontaine`. Existing macOS installs keep failing
+  `fontaine update` with "release vX has no fontaine-<target>.tar.xz for this platform" (exit 1).
+
 ### Changed
 
 #### Guardian

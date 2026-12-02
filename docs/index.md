@@ -5,7 +5,7 @@ describe what the current build does; each page covers one topic.
 
 ## Start here
 
-- [Installing Fontaine](installing.md): the one-line installer for Linux and macOS, what it writes,
+- [Installing Fontaine](installing.md): the one-line installer for Linux, what it writes,
   its prerequisites and caveats, the manual archive and source installs, updating with
   `fontaine update`, and uninstalling.
 - [Architecture](architecture.md): the workspace layout, what each crate is responsible for, and

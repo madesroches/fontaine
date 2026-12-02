@@ -21,7 +21,7 @@ when denials pile up.
 
 There is no tagged release yet: the installers deliver the latest dev build of `main` (see [installing](docs/installing.md)).
 
-On Linux (x86_64) and macOS (Apple silicon and Intel):
+On Linux (x86_64):
 
 ```
 curl --proto '=https' --tlsv1.2 -LsSf https://github.com/madesroches/fontaine/releases/download/dev/fontaine-installer.sh | sh
@@ -32,6 +32,8 @@ On Windows (x86_64), in PowerShell or a Command Prompt:
 ```
 powershell -ExecutionPolicy Bypass -c "irm https://github.com/madesroches/fontaine/releases/download/dev/fontaine-installer.ps1 | iex"
 ```
+
+macOS has no prebuilt build and is not tested; `cargo install --git https://github.com/madesroches/fontaine fontaine` may work.
 
 Archives, source builds, signature verification, proxies and updating are in
 [Installing Fontaine](docs/installing.md).
