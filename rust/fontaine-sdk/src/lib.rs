@@ -1,34 +1,4 @@
-//! The embeddable Fontaine agent: a guarded coding agent another Rust program can run in process.
-//!
-//! Build a session with [`SessionBuilder`], register tools ([`HostTool`]) and hooks
-//! ([`CallbackHook`]), answer approvals through an [`Approver`], and read the run as a stream of
-//! [`Event`]s, which serialize to the same `headless-v1` JSON that `fontaine -p` prints.
-//!
-//! The crate root and the [`permissions`], [`config`] and [`error`] modules are the stable
-//! surface, and so are [`Event`], the serialization of its payload types and [`SCHEMA_VERSION`];
-//! the `events` builder functions take core types and are not. The
-//! [`core`], [`tools`], [`agents`], [`guardian`], [`assemble`] and [`run`] trees are public
-//! because the `fontaine` binary, its terminal UI and the evals are built on them; they carry no
-//! stability promise.
-//!
-//! ```no_run
-//! use fontaine_sdk::{PermissionMode, SessionBuilder};
-//! use futures::StreamExt;
-//!
-//! # async fn demo() -> Result<(), fontaine_sdk::EmbedError> {
-//! let mut session = SessionBuilder::new(".")
-//!     .mode(PermissionMode::Manual)
-//!     .build()
-//!     .await?;
-//! let mut turn = session.send("list the files here");
-//! while let Some(event) = turn.next().await {
-//!     println!("{}", serde_json::to_string(&event?).expect("an event serializes"));
-//! }
-//! drop(turn);
-//! session.close().await?;
-//! # Ok(())
-//! # }
-//! ```
+#![doc = include_str!("../README.md")]
 
 pub mod agents;
 pub mod assemble;
