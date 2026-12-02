@@ -82,20 +82,26 @@ active-ID gotcha. That keeps the next overlay from repeating the bug.
 In `ui.rs`, add a `#[cfg(test)] mod tests` with a small driver:
 
 - **Context.** `Harness::new()` creates an ImGui context, sets `RendererHasTextures` and a display
-  size, and destroys the context on drop. Dear ImGui's current context is a process-wide global, so
+  size, sets `io.IniFilename` to null (as `Imgui::new` in `android/mod.rs` does, so `DestroyContext`
+  writes no `imgui.ini` into the crate directory), and destroys the context on drop. Dear ImGui's current context is a process-wide global, so
   every harness holds a `static` `Mutex<()>` guard for its lifetime. A poisoned guard is recovered,
   since it guards no data.
 - **Frames.** `harness.frame(&view, &mut state, input)` runs one `igNewFrame` → `draw` →
   `igRender` and returns the taps. `input` is `None`, `Move(x, y)`, `Down(x, y)` or `Up(x, y)`. The
-  `Activity`'s handling of the chrome taps (`ToggleDrawer`, `CloseChrome`) is mirrored by applying
-  the same `Chrome` transitions to `state.chrome`, so the next frame sees what the phone would.
+  `Activity`'s `handle_tap` is mirrored for every tap that changes chrome (`ToggleDrawer`,
+  `CloseChrome`, `ViewAgent` via `dismiss_drawer`, `InsertCommand` and `Compose` via `compose`,
+  `SubmitField` via `sent`, `Back` via `left_session`), applying the same `Chrome` transitions to
+  `state.chrome`, so the next frame sees what the phone would.
 - **Finding controls.** Each test locates a control by its rect rather than by sweeping
   coordinates. A `#[cfg(test)]` field on `UiState`, `item_rects: Vec<(String, Rect)>`, is cleared
-  at the start of `draw` and filled by `styled_button_sized` with the label's `##` id and its item
-  rect. `harness.tap(&view, &mut state, id)` moves to the rect's centre, presses, releases and idles
+  at the start of `draw` and filled by `styled_button_sized`, `round_button`, the composer's Send and the dialog
+  choice buttons, and by `pill_body` for the pill's `igInvisibleButton("##pill")`. Each rect is keyed
+  by the part of the label after `##`, or by the whole label when it has none (`Stop`, `Msg`,
+  `Send`), together with its item rect. `harness.tap(&view, &mut state, id)` moves to the rect's centre, presses, releases and idles
   one frame, then returns every tap from those frames.
-- **Views.** Views come from the test-only fixtures `app.rs` already has (`paired`, `with_agents`,
-  `with_modes`), through `app.view()`. Make the needed helpers `pub(crate)` under `#[cfg(test)]`
+- **Views.** Views come from the test-only fixtures `app.rs` already has (`paired`, `with_modes`,
+  `with_agents`, `approval`, `ticket`), through `app.view()`. They are private fns in the private
+  `#[cfg(test)] mod tests`; move them into a `#[cfg(test)] pub(crate) mod fixtures` in `app.rs`
   rather than duplicating them.
 
 ### 4. Drawer regression tests (pin #824)
@@ -124,19 +130,17 @@ The scope is the session-screen overlays (`overlays`, `drawer`, `dock`, `compose
 - **Cover the other overlay taps with the harness.**
   - The floating message button yields `Compose`.
   - The stop button yields `Interrupt` on main and `StopAgent` on a subagent.
-  - The pill in `Reading` yields `ToggleDrawer`.
+  - The pill in `Reading` yields `ToggleDrawer`, and the harness leaves `Chrome::Drawer`.
+  - An agent-row tap yields `ViewAgent(..)` and the harness leaves `Chrome::Reading`.
   - The composer's Send yields `SubmitField`.
   - A docked approval choice yields `Approval(..)`.
 
   Each is the same class of touch path that shipped untested. Any of them that turns out broken is
   fixed here.
 - **Leaving from the drawer.** `draw` closes the drawer popup when the screen leaves the session,
-  which was #820's review fix. Add a harness test: tap Leave, switch the view to `Screen::Scan`,
-  then assert the next frame's `Cancel`/`Back` on the scan screen is not blocked by a leftover
-  modal.
-- **Stale doc.** Fix the stale `dismiss_drawer` doc in `chrome.rs`. It mentions "an agent row"
-  closing the drawer, which stays true, but say it only for the agent rows. Commands close the
-  drawer through `compose()`, not `dismiss_drawer`.
+  which was #820's review fix. Add a harness test: tap Leave, switch the view to `Screen::Scan`
+  with `camera_ready: false` (the scan screen draws no Cancel/Back), then tap "Allow camera" and
+  assert `GrantCamera` fires, not blocked by a leftover modal.
 - **Out of scope.** Unrelated parts of `ui.rs` (scan screen, field editing, transcript gestures) are
   out of scope beyond what the move touches. They already carry host tests of their pure logic.
 
@@ -149,7 +153,9 @@ The scope is the session-screen overlays (`overlays`, `drawer`, `dock`, `compose
 3. `ui.rs`: add the `pressed_outside_current_window()` helper and use it in `drawer()` (the fix).
 4. `ui.rs`: add the `#[cfg(test)]` `item_rects` recording in `styled_button_sized`, and the test
    harness and tests (Design §3–§5). Expose the `app.rs` fixtures the tests need.
-5. `chrome.rs`: correct the `dismiss_drawer` doc.
+5. `tasks/fontaine_harness_plan.md`: update the `fontaine-android` layout line (~238), which says
+   Dear ImGui sits in the Android-only layer, and add a dated (2026-12-02) Decisions line amending
+   #710: `ui` is portable and host-tested; `dear-imgui-sys` is an all-target dev-dependency.
 6. Run the gates from `rust/`: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`,
    `cargo test -p fontaine-android`, the full `cargo test`, and the Windows cross clippy where the
    toolchain is present.
@@ -162,7 +168,7 @@ The scope is the session-screen overlays (`overlays`, `drawer`, `dock`, `compose
 - `rust/fontaine-android/src/android/mod.rs`
 - `rust/fontaine-android/src/android/ui.rs` → `rust/fontaine-android/src/ui.rs`
 - `rust/fontaine-android/src/app.rs` (test fixtures visibility only)
-- `rust/fontaine-android/src/chrome.rs` (doc only)
+- `tasks/fontaine_harness_plan.md` (layout line and Decisions)
 - `docs/android.md` (only if a swept overlay bug changes described behavior)
 
 ## Trade-offs
@@ -178,8 +184,11 @@ The scope is the session-screen overlays (`overlays`, `drawer`, `dock`, `compose
   but leave a portable file under the Android-only directory. Moving it matches the crate rule that
   `android/` holds only the phone glue.
 - **`dear-imgui-sys` as a dev-dependency on every host vs Linux only.** All OSes keep with
-  "everything else on both OSes" in CI. If the vendored C++ build fails on the Windows runner, gate
-  the dev-dependency and the `ui` test module on `not(windows)`, and record it in `## Decisions`.
+  "everything else on both OSes" in CI. The vendored C++ is expected to build on the Windows MSVC
+  runner: `dear-imgui-sys` 0.22.0's `build.rs` supports MSVC (`/MT` vs `/MD`, pregenerated Windows
+  bindings), and the Windows job already compiles C++ through `cc` (`esaxx-rs` via
+  `--features fontaine/pg2`). The PR's Windows CI confirms; only if it goes red, gate the
+  dev-dependency and the `ui` test module on `not(windows)`, and record it in `## Decisions`.
 
 ## Decisions
 
@@ -187,7 +196,8 @@ The scope is the session-screen overlays (`overlays`, `drawer`, `dock`, `compose
 
 `docs/android.md` already describes the intended drawer behavior. This fix makes the app match it,
 so no change is needed unless a swept overlay bug changes described behavior. `CHANGELOG.md` gets a
-Fixed line (the `pr` step).
+Fixed line (the `pr` step). `tasks/fontaine_harness_plan.md` gets the layout-line update and the
+Decisions line (Implementation Steps, step 5).
 
 ## Testing Strategy
 
@@ -210,9 +220,3 @@ Breakage there is obvious on first use:
 2. Touch the pill, then an agent row. Expected: the drawer closes and the agent's transcript shows.
 3. Touch the pill, then Commands, then a command. Expected: the composer opens with the line in it.
 4. Touch the pill, then a mode radio. Expected: the host's terminal shows the new mode.
-
-## Open Questions
-
-- Does `dear-imgui-sys`'s vendored C++ build cleanly on the Windows MSVC CI runner? This was not
-  checked locally: there is no MSVC here, and the mingw cross toolchain lacks `g++`. The Trade-offs
-  entry gives the fallback.
