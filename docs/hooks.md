@@ -379,7 +379,7 @@ Not counted: an idle subagent (its turn ended; mail for it counts as pending), a
 between check-ins. Notes no surface will deliver are not pending either: while AFK mode is stopped
 or paused by the denial breaker, held notes stay out of the count and return to it when AFK resumes.
 The terminal UI starts a turn on a job's note by itself, so the session stays `active` until that
-turn ends. A headless `-p` run, [Agent SDK mode](agent-sdk.md) and an embedded `Session` read a
+turn ends. A headless `-p` run, [Agent SDK mode](agent-sdk.md), [IDE integration](ide.md) and an embedded `Session` read a
 note with the next message instead, so a note that arrives between messages leaves the state
 `idle`.
 

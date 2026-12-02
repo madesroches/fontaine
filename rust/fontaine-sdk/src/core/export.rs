@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use crate::agents::runner::ChildStatus;
 use crate::agents::spawn;
 use crate::agents::tree::{AgentRow, AgentTree};
-use rig_core::conversation::{AuthorKind, Conversation};
+use rig_core::conversation::{AuthorKind, Conversation, EntryRef};
 use rig_core::message::{AssistantContent, Message, ToolResultContent, UserContent};
 use rig_memory::{COMPACTED, load_async, summary_author};
 use serde_json::Value;
@@ -461,27 +461,37 @@ pub async fn transcript_tail(session: &Session, turns: usize) -> Result<String, 
     Ok(render_tail(&root, turns))
 }
 
+/// Whether `entry` is a message the user typed: not a note from an agent or a plugin, not the
+/// compaction summary, and not a tool result, which a user entry carries with no author too.
+pub fn typed_by_user(entry: &EntryRef<'_>) -> bool {
+    let Message::User { content } = entry.message else {
+        return false;
+    };
+    let from_user = match entry.author {
+        None => true,
+        Some(author) => {
+            entry.author != Some(&summary_author())
+                && author.kind == AuthorKind::User
+                && author.title.is_none()
+        }
+    };
+    from_user && content.iter().any(|c| matches!(c, UserContent::Text(_)))
+}
+
+/// The session's main conversation, as the log holds it.
+pub async fn load_conversation(session: &Session) -> Result<Conversation, ExportError> {
+    load_async(&session.store(), CONVERSATION_LOG)
+        .await
+        .map_err(ExportError::Conversation)
+}
+
 /// The last `turns` turns of the conversation as Markdown, a turn being a user message and
 /// what followed it. Empty when the conversation has none.
 pub fn render_tail(conversation: &Conversation, turns: usize) -> String {
-    let summarizer = summary_author();
     let starts: Vec<usize> = conversation
         .entries()
         .enumerate()
-        .filter(|(_, entry)| {
-            let Message::User { content } = entry.message else {
-                return false;
-            };
-            let typed_by_user = match entry.author {
-                None => true,
-                Some(author) => {
-                    entry.author != Some(&summarizer)
-                        && author.kind == AuthorKind::User
-                        && author.title.is_none()
-                }
-            };
-            typed_by_user && content.iter().any(|c| matches!(c, UserContent::Text(_)))
-        })
+        .filter(|(_, entry)| typed_by_user(entry))
         .map(|(i, _)| i)
         .collect();
     let Some(start) = starts.get(starts.len().saturating_sub(turns)) else {

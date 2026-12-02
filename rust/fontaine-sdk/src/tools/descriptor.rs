@@ -10,6 +10,19 @@ pub enum Destructive {
     Shell,
 }
 
+/// What a tool does, for the front ends that sort calls by it. The ACP surface maps it to the
+/// editor's tool kinds; it takes no part in any permission decision.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ToolKind {
+    Read,
+    Search,
+    Edit,
+    Execute,
+    Fetch,
+    Think,
+    Other,
+}
+
 /// What a permission rule's `(specifier)` means for a tool.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Specifier {
@@ -37,6 +50,7 @@ pub struct ToolDescriptor {
     /// Whether the file the call names is saved before the tool changes it. A tool absent from
     /// the table is not saved; the table test requires it of every `FileWrite` row.
     pub checkpointed: bool,
+    pub kind: ToolKind,
 }
 
 impl ToolDescriptor {
@@ -70,6 +84,7 @@ const fn row(
     destructive: Destructive,
     specifier: Specifier,
     claude: &'static [&'static str],
+    kind: ToolKind,
 ) -> ToolDescriptor {
     ToolDescriptor {
         name,
@@ -79,6 +94,7 @@ const fn row(
         specifier,
         claude,
         checkpointed: matches!(destructive, Destructive::FileWrite),
+        kind,
     }
 }
 
@@ -92,6 +108,7 @@ pub static TOOLS: &[ToolDescriptor] = &[
         Destructive::Shell,
         Specifier::Shell,
         &["Bash"],
+        ToolKind::Execute,
     ),
     row(
         "job_output",
@@ -106,6 +123,7 @@ pub static TOOLS: &[ToolDescriptor] = &[
             "AgentOutput",
             "AgentOutputTool",
         ],
+        ToolKind::Read,
     ),
     row(
         "job_cancel",
@@ -114,6 +132,7 @@ pub static TOOLS: &[ToolDescriptor] = &[
         Destructive::Never,
         Specifier::None,
         &["KillShell", "KillBash", "TaskStop"],
+        ToolKind::Other,
     ),
     row(
         "monitor",
@@ -122,6 +141,7 @@ pub static TOOLS: &[ToolDescriptor] = &[
         Destructive::Shell,
         Specifier::Shell,
         &["Monitor"],
+        ToolKind::Execute,
     ),
     row(
         "powershell",
@@ -130,6 +150,7 @@ pub static TOOLS: &[ToolDescriptor] = &[
         Destructive::Always,
         Specifier::None,
         &["PowerShell"],
+        ToolKind::Execute,
     ),
     row(
         "read",
@@ -138,6 +159,7 @@ pub static TOOLS: &[ToolDescriptor] = &[
         Destructive::Never,
         Specifier::Path,
         &["Read"],
+        ToolKind::Read,
     ),
     row(
         "edit",
@@ -146,6 +168,7 @@ pub static TOOLS: &[ToolDescriptor] = &[
         Destructive::FileWrite,
         Specifier::Path,
         &["Edit", "MultiEdit"],
+        ToolKind::Edit,
     ),
     row(
         "write",
@@ -154,6 +177,7 @@ pub static TOOLS: &[ToolDescriptor] = &[
         Destructive::FileWrite,
         Specifier::Path,
         &["Write"],
+        ToolKind::Edit,
     ),
     row(
         "notebook_edit",
@@ -162,6 +186,7 @@ pub static TOOLS: &[ToolDescriptor] = &[
         Destructive::FileWrite,
         Specifier::Path,
         &["NotebookEdit"],
+        ToolKind::Edit,
     ),
     row(
         "ls",
@@ -170,6 +195,7 @@ pub static TOOLS: &[ToolDescriptor] = &[
         Destructive::Never,
         Specifier::Path,
         &["LS"],
+        ToolKind::Search,
     ),
     row(
         "glob",
@@ -178,6 +204,7 @@ pub static TOOLS: &[ToolDescriptor] = &[
         Destructive::Never,
         Specifier::Path,
         &["Glob"],
+        ToolKind::Search,
     ),
     row(
         "grep",
@@ -186,6 +213,7 @@ pub static TOOLS: &[ToolDescriptor] = &[
         Destructive::Never,
         Specifier::Path,
         &["Grep"],
+        ToolKind::Search,
     ),
     row(
         "lsp",
@@ -194,6 +222,7 @@ pub static TOOLS: &[ToolDescriptor] = &[
         Destructive::Never,
         Specifier::Path,
         &["LSP"],
+        ToolKind::Search,
     ),
     row(
         "webfetch",
@@ -202,6 +231,7 @@ pub static TOOLS: &[ToolDescriptor] = &[
         Destructive::Always,
         Specifier::Domain,
         &["WebFetch"],
+        ToolKind::Fetch,
     ),
     row(
         "websearch",
@@ -210,6 +240,7 @@ pub static TOOLS: &[ToolDescriptor] = &[
         Destructive::Always,
         Specifier::None,
         &["WebSearch"],
+        ToolKind::Fetch,
     ),
     row(
         "agent",
@@ -218,6 +249,7 @@ pub static TOOLS: &[ToolDescriptor] = &[
         Destructive::Always,
         Specifier::Name,
         &["Agent", "Task"],
+        ToolKind::Other,
     ),
     row(
         "skill",
@@ -226,6 +258,7 @@ pub static TOOLS: &[ToolDescriptor] = &[
         Destructive::Never,
         Specifier::Name,
         &["Skill"],
+        ToolKind::Other,
     ),
     row(
         "send_message",
@@ -234,6 +267,7 @@ pub static TOOLS: &[ToolDescriptor] = &[
         Destructive::Always,
         Specifier::None,
         &["SendMessage"],
+        ToolKind::Other,
     ),
     row(
         "board_show",
@@ -242,6 +276,7 @@ pub static TOOLS: &[ToolDescriptor] = &[
         Destructive::Never,
         Specifier::None,
         &["TaskList", "TaskGet"],
+        ToolKind::Other,
     ),
     row(
         "board_update",
@@ -250,6 +285,7 @@ pub static TOOLS: &[ToolDescriptor] = &[
         Destructive::Always,
         Specifier::None,
         &["TaskCreate", "TaskUpdate"],
+        ToolKind::Other,
     ),
     row(
         "ask_user_question",
@@ -258,6 +294,7 @@ pub static TOOLS: &[ToolDescriptor] = &[
         Destructive::Never,
         Specifier::None,
         &["AskUserQuestion"],
+        ToolKind::Other,
     ),
     row(
         "todo_write",
@@ -266,6 +303,7 @@ pub static TOOLS: &[ToolDescriptor] = &[
         Destructive::Never,
         Specifier::None,
         &["TodoWrite"],
+        ToolKind::Think,
     ),
     row(
         "cron_create",
@@ -274,6 +312,7 @@ pub static TOOLS: &[ToolDescriptor] = &[
         Destructive::Always,
         Specifier::None,
         &["CronCreate"],
+        ToolKind::Other,
     ),
     row(
         "cron_jobs",
@@ -282,6 +321,7 @@ pub static TOOLS: &[ToolDescriptor] = &[
         Destructive::Never,
         Specifier::None,
         &["CronList"],
+        ToolKind::Other,
     ),
     row(
         "cron_delete",
@@ -290,6 +330,7 @@ pub static TOOLS: &[ToolDescriptor] = &[
         Destructive::Never,
         Specifier::None,
         &["CronDelete"],
+        ToolKind::Other,
     ),
     row(
         "schedule_wakeup",
@@ -298,6 +339,7 @@ pub static TOOLS: &[ToolDescriptor] = &[
         Destructive::Never,
         Specifier::None,
         &["ScheduleWakeup"],
+        ToolKind::Other,
     ),
     row(
         "models",
@@ -306,6 +348,7 @@ pub static TOOLS: &[ToolDescriptor] = &[
         Destructive::Never,
         Specifier::None,
         &[],
+        ToolKind::Other,
     ),
     // Reads only the in-memory registry of tool definitions and takes no path. Loading a
     // definition grants nothing: a call to the loaded tool takes its own gate.
@@ -316,6 +359,7 @@ pub static TOOLS: &[ToolDescriptor] = &[
         Destructive::Never,
         Specifier::None,
         &["ToolSearch"],
+        ToolKind::Other,
     ),
     row(
         DRAFT_BUG_REPORT,
@@ -324,6 +368,7 @@ pub static TOOLS: &[ToolDescriptor] = &[
         Destructive::Always,
         Specifier::None,
         &[],
+        ToolKind::Other,
     ),
     // Arbitrary because the conversation and a model-written question go to a second provider.
     row(
@@ -333,6 +378,7 @@ pub static TOOLS: &[ToolDescriptor] = &[
         Destructive::Never,
         Specifier::None,
         &[],
+        ToolKind::Other,
     ),
     // The listing is server-declared text and its read is a server round trip: both take the
     // same gate as everything else MCP, like the `mcp__*` tools.
@@ -343,6 +389,7 @@ pub static TOOLS: &[ToolDescriptor] = &[
         Destructive::Never,
         Specifier::None,
         &["ListMcpResources"],
+        ToolKind::Other,
     ),
     row(
         "read_mcp_resource",
@@ -351,6 +398,7 @@ pub static TOOLS: &[ToolDescriptor] = &[
         Destructive::Never,
         Specifier::None,
         &["ReadMcpResource"],
+        ToolKind::Read,
     ),
     // Writes the session's persistent memory store, outside any git checkout; the
     // WorkspaceWrite class keeps it out of every fast path, and auto routes it to the guardian.
@@ -361,6 +409,7 @@ pub static TOOLS: &[ToolDescriptor] = &[
         Destructive::Always,
         Specifier::None,
         &[],
+        ToolKind::Other,
     ),
 ];
 
@@ -371,6 +420,13 @@ pub fn find(name: &str) -> Option<&'static ToolDescriptor> {
 /// The tool a Claude Code tool name stands for.
 pub fn find_claude(claude_name: &str) -> Option<&'static ToolDescriptor> {
     TOOLS.iter().find(|d| d.claude.contains(&claude_name))
+}
+
+/// A builtin's canonical Claude Code name; any other tool keeps its own.
+pub fn claude_name(name: &str) -> String {
+    find(name)
+        .and_then(|descriptor| descriptor.claude.first())
+        .map_or_else(|| name.to_string(), |claude| (*claude).to_string())
 }
 
 /// Every tool name in the table, in table order.
@@ -486,9 +542,18 @@ mod tests {
         use Destructive as D;
         use RiskClass as R;
         use Specifier as S;
-        type Pinned = (&'static str, R, bool, D, S, &'static [&'static str]);
+        use ToolKind as K;
+        type Pinned = (&'static str, R, bool, D, S, &'static [&'static str], K);
         let expected: [Pinned; 33] = [
-            ("shell", R::Arbitrary, false, D::Shell, S::Shell, &["Bash"]),
+            (
+                "shell",
+                R::Arbitrary,
+                false,
+                D::Shell,
+                S::Shell,
+                &["Bash"],
+                K::Execute,
+            ),
             (
                 "job_output",
                 R::ReadOnly,
@@ -502,6 +567,7 @@ mod tests {
                     "AgentOutput",
                     "AgentOutputTool",
                 ],
+                K::Read,
             ),
             (
                 "job_cancel",
@@ -510,6 +576,7 @@ mod tests {
                 D::Never,
                 S::None,
                 &["KillShell", "KillBash", "TaskStop"],
+                K::Other,
             ),
             (
                 "monitor",
@@ -518,6 +585,7 @@ mod tests {
                 D::Shell,
                 S::Shell,
                 &["Monitor"],
+                K::Execute,
             ),
             (
                 "powershell",
@@ -526,8 +594,17 @@ mod tests {
                 D::Always,
                 S::None,
                 &["PowerShell"],
+                K::Execute,
             ),
-            ("read", R::ReadOnly, false, D::Never, S::Path, &["Read"]),
+            (
+                "read",
+                R::ReadOnly,
+                false,
+                D::Never,
+                S::Path,
+                &["Read"],
+                K::Read,
+            ),
             (
                 "edit",
                 R::WorkspaceWrite,
@@ -535,6 +612,7 @@ mod tests {
                 D::FileWrite,
                 S::Path,
                 &["Edit", "MultiEdit"],
+                K::Edit,
             ),
             (
                 "write",
@@ -543,6 +621,7 @@ mod tests {
                 D::FileWrite,
                 S::Path,
                 &["Write"],
+                K::Edit,
             ),
             (
                 "notebook_edit",
@@ -551,11 +630,44 @@ mod tests {
                 D::FileWrite,
                 S::Path,
                 &["NotebookEdit"],
+                K::Edit,
             ),
-            ("ls", R::ReadOnly, false, D::Never, S::Path, &["LS"]),
-            ("glob", R::ReadOnly, false, D::Never, S::Path, &["Glob"]),
-            ("grep", R::ReadOnly, false, D::Never, S::Path, &["Grep"]),
-            ("lsp", R::ReadOnly, false, D::Never, S::Path, &["LSP"]),
+            (
+                "ls",
+                R::ReadOnly,
+                false,
+                D::Never,
+                S::Path,
+                &["LS"],
+                K::Search,
+            ),
+            (
+                "glob",
+                R::ReadOnly,
+                false,
+                D::Never,
+                S::Path,
+                &["Glob"],
+                K::Search,
+            ),
+            (
+                "grep",
+                R::ReadOnly,
+                false,
+                D::Never,
+                S::Path,
+                &["Grep"],
+                K::Search,
+            ),
+            (
+                "lsp",
+                R::ReadOnly,
+                false,
+                D::Never,
+                S::Path,
+                &["LSP"],
+                K::Search,
+            ),
             (
                 "webfetch",
                 R::Arbitrary,
@@ -563,6 +675,7 @@ mod tests {
                 D::Always,
                 S::Domain,
                 &["WebFetch"],
+                K::Fetch,
             ),
             (
                 "websearch",
@@ -571,6 +684,7 @@ mod tests {
                 D::Always,
                 S::None,
                 &["WebSearch"],
+                K::Fetch,
             ),
             (
                 "agent",
@@ -579,8 +693,17 @@ mod tests {
                 D::Always,
                 S::Name,
                 &["Agent", "Task"],
+                K::Other,
             ),
-            ("skill", R::ReadOnly, true, D::Never, S::Name, &["Skill"]),
+            (
+                "skill",
+                R::ReadOnly,
+                true,
+                D::Never,
+                S::Name,
+                &["Skill"],
+                K::Other,
+            ),
             (
                 "send_message",
                 R::Arbitrary,
@@ -588,6 +711,7 @@ mod tests {
                 D::Always,
                 S::None,
                 &["SendMessage"],
+                K::Other,
             ),
             (
                 "board_show",
@@ -596,6 +720,7 @@ mod tests {
                 D::Never,
                 S::None,
                 &["TaskList", "TaskGet"],
+                K::Other,
             ),
             (
                 "board_update",
@@ -604,6 +729,7 @@ mod tests {
                 D::Always,
                 S::None,
                 &["TaskCreate", "TaskUpdate"],
+                K::Other,
             ),
             (
                 "ask_user_question",
@@ -612,6 +738,7 @@ mod tests {
                 D::Never,
                 S::None,
                 &["AskUserQuestion"],
+                K::Other,
             ),
             (
                 "todo_write",
@@ -620,6 +747,7 @@ mod tests {
                 D::Never,
                 S::None,
                 &["TodoWrite"],
+                K::Think,
             ),
             (
                 "cron_create",
@@ -628,6 +756,7 @@ mod tests {
                 D::Always,
                 S::None,
                 &["CronCreate"],
+                K::Other,
             ),
             (
                 "cron_jobs",
@@ -636,6 +765,7 @@ mod tests {
                 D::Never,
                 S::None,
                 &["CronList"],
+                K::Other,
             ),
             (
                 "cron_delete",
@@ -644,6 +774,7 @@ mod tests {
                 D::Never,
                 S::None,
                 &["CronDelete"],
+                K::Other,
             ),
             (
                 "schedule_wakeup",
@@ -652,8 +783,17 @@ mod tests {
                 D::Never,
                 S::None,
                 &["ScheduleWakeup"],
+                K::Other,
             ),
-            ("models", R::ReadOnly, true, D::Never, S::None, &[]),
+            (
+                "models",
+                R::ReadOnly,
+                true,
+                D::Never,
+                S::None,
+                &[],
+                K::Other,
+            ),
             (
                 "tool_search",
                 R::ReadOnly,
@@ -661,6 +801,7 @@ mod tests {
                 D::Never,
                 S::None,
                 &["ToolSearch"],
+                K::Other,
             ),
             (
                 "draft_bug_report",
@@ -669,8 +810,17 @@ mod tests {
                 D::Always,
                 S::None,
                 &[],
+                K::Other,
             ),
-            ("advisor", R::Arbitrary, true, D::Never, S::None, &[]),
+            (
+                "advisor",
+                R::Arbitrary,
+                true,
+                D::Never,
+                S::None,
+                &[],
+                K::Other,
+            ),
             (
                 "list_mcp_resources",
                 R::Arbitrary,
@@ -678,6 +828,7 @@ mod tests {
                 D::Never,
                 S::None,
                 &["ListMcpResources"],
+                K::Other,
             ),
             (
                 "read_mcp_resource",
@@ -686,8 +837,17 @@ mod tests {
                 D::Never,
                 S::None,
                 &["ReadMcpResource"],
+                K::Read,
             ),
-            ("memory", R::WorkspaceWrite, true, D::Always, S::None, &[]),
+            (
+                "memory",
+                R::WorkspaceWrite,
+                true,
+                D::Always,
+                S::None,
+                &[],
+                K::Other,
+            ),
         ];
         let actual: Vec<_> = TOOLS
             .iter()
@@ -699,6 +859,7 @@ mod tests {
                     d.destructive,
                     d.specifier,
                     d.claude,
+                    d.kind,
                 )
             })
             .collect();

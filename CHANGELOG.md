@@ -6,6 +6,16 @@ All notable changes are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- IDE integration over the Agent Client Protocol (#59): `fontaine acp` serves ACP v1 on stdin and
+  stdout, so Zed and other editors run Fontaine as an external agent. Sessions stream text, thoughts,
+  tool calls with diffs and plans; approvals go to the editor as `session/request_permission` cards
+  (allow once, allow for this session, deny) after the floor and the guardian, never past them; modes
+  (`manual`, `acceptEdits`, `auto`, `dontAsk`), model and effort are config options; sessions can be
+  listed, loaded with their history replayed, resumed and closed; the client's stdio and http MCP
+  servers are connected. AFK cannot be turned on from a client. See `docs/ide.md`.
+
 ### Changed
 
 - A guardian deny asks you instead of refusing (#810): in interactive `auto` with AFK off, a

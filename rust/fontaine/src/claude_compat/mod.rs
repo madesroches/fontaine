@@ -14,18 +14,14 @@ pub mod router;
 pub mod translate;
 pub mod wire;
 
-use std::pin::Pin;
 use std::sync::Arc;
-use std::task::{Context, Poll};
 
 use fontaine_sdk::core::agent::HostMcp;
-use fontaine_sdk::core::config::{Config, Origin, Slot};
+use fontaine_sdk::core::config::{Config, McpServer, Origin, Slot};
 use fontaine_sdk::core::model_roles::Roles;
 use fontaine_sdk::core::permissions::HumanChannel;
 use rig_core::schemars::Schema;
 use serde_json::json;
-use tokio::io::{AsyncRead, ReadBuf};
-use tokio::sync::mpsc;
 
 use self::approver::SdkApprover;
 use self::control::{Attached, Control, Facts, Shared};
@@ -33,26 +29,41 @@ use self::mcp::SdkServers;
 use self::router::{Command, Next, Router};
 use self::translate::ClaudeSink;
 use crate::headless;
+use crate::stdio::DetachedStdin;
 use crate::{Cli, Dirs, Host, SessionPrep, start_headless};
 use fontaine_sdk::run::{Cancel, InputSource, run_session};
 
-/// Puts the servers `--mcp-config` declared into the configuration at the CLI scope, where they
-/// start without asking. With `--strict-mcp-config` nothing else starts.
-pub fn apply_to_config(config: &mut Config, options: &cli::Options) {
-    if options.strict_mcp {
+/// Puts `servers` into the configuration at the CLI scope, where they start without asking. With
+/// `strict` nothing else starts.
+pub fn inject_mcp_servers(
+    config: &mut Config,
+    servers: impl IntoIterator<Item = (String, McpServer)>,
+    strict: bool,
+) {
+    if strict {
         config.mcp_servers.clear();
         config.mcp_origins.clear();
     }
-    for (name, server) in &options.mcp_servers {
-        config.mcp_servers.insert(name.clone(), server.clone());
+    for (name, server) in servers {
+        config.mcp_servers.insert(name.clone(), server);
         config.mcp_origins.insert(
-            name.clone(),
+            name,
             Origin {
                 slot: Slot::Cli,
                 user_trust: true,
             },
         );
     }
+}
+
+/// Puts the servers `--mcp-config` declared into the configuration at the CLI scope, where they
+/// start without asking. With `--strict-mcp-config` nothing else starts.
+pub fn apply_to_config(config: &mut Config, options: &cli::Options) {
+    inject_mcp_servers(
+        config,
+        options.mcp_servers.iter().cloned(),
+        options.strict_mcp,
+    );
 }
 
 /// Drops what loaded after `apply_to_config` (plugin servers) when `--strict-mcp-config` is set,
@@ -68,72 +79,6 @@ pub fn apply_strict_mcp(config: &mut Config, options: &cli::Options) {
         config
             .mcp_origins
             .retain(|name, _| config.mcp_servers.contains_key(name));
-    }
-}
-
-/// Reads stdin on a detached thread: a blocking read on a pipe the host keeps open would
-/// otherwise keep the process from exiting once the run is over.
-struct DetachedStdin {
-    rx: mpsc::UnboundedReceiver<std::io::Result<Vec<u8>>>,
-    chunk: Vec<u8>,
-    at: usize,
-}
-
-impl DetachedStdin {
-    fn spawn() -> DetachedStdin {
-        use std::io::Read;
-        let (tx, rx) = mpsc::unbounded_channel();
-        std::thread::spawn(move || {
-            let mut stdin = std::io::stdin().lock();
-            let mut buf = vec![0u8; 16 * 1024];
-            loop {
-                match stdin.read(&mut buf) {
-                    Ok(0) => return,
-                    Ok(n) => {
-                        if tx.send(Ok(buf[..n].to_vec())).is_err() {
-                            return;
-                        }
-                    }
-                    Err(e) => {
-                        let _ = tx.send(Err(e));
-                        return;
-                    }
-                }
-            }
-        });
-        DetachedStdin {
-            rx,
-            chunk: Vec::new(),
-            at: 0,
-        }
-    }
-}
-
-impl AsyncRead for DetachedStdin {
-    fn poll_read(
-        mut self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-        buf: &mut ReadBuf<'_>,
-    ) -> Poll<std::io::Result<()>> {
-        loop {
-            if self.at < self.chunk.len() {
-                let take = (self.chunk.len() - self.at).min(buf.remaining());
-                let from = self.at;
-                buf.put_slice(&self.chunk[from..from + take]);
-                self.at += take;
-                return Poll::Ready(Ok(()));
-            }
-            match self.rx.poll_recv(cx) {
-                Poll::Pending => return Poll::Pending,
-                // The thread ended: end of input.
-                Poll::Ready(None) => return Poll::Ready(Ok(())),
-                Poll::Ready(Some(Err(e))) => return Poll::Ready(Err(e)),
-                Poll::Ready(Some(Ok(chunk))) => {
-                    self.chunk = chunk;
-                    self.at = 0;
-                }
-            }
-        }
     }
 }
 

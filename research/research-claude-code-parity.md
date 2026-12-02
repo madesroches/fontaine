@@ -408,7 +408,7 @@ only, the file format becomes a second, competing definition path.
 | Feature | CC doc | Fontaine status | Triage | Notes |
 |---|---|---|---|---|
 | Git/PR workflows: commit/PR creation via gh, `--from-pr`, PR status, `/pr-comments`, `/review`, `/security-review` | [common-workflows](https://code.claude.com/docs/en/common-workflows) | missing | backlog | Issue: "PR workflows: --from-pr, /review, /security-review skills". |
-| IDE integrations (VS Code, JetBrains: diffs in IDE, selection context, diagnostics) | [vs-code](https://code.claude.com/docs/en/vs-code) | missing | backlog | Issue: "IDE integration via Agent Client Protocol". |
+| IDE integrations (VS Code, JetBrains: diffs in IDE, selection context, diagnostics) | [vs-code](https://code.claude.com/docs/en/vs-code) | implemented differently (ACP) | done | `fontaine acp` serves the Agent Client Protocol for Zed and other editors; no per-IDE extensions. See `docs/ide.md`. |
 | Dev container reference config | [devcontainer](https://code.claude.com/docs/en/devcontainer) | missing | backlog | Pairs with the minimal guardian profile. Issue: "Reference dev container with minimal guardian profile". |
 | Chrome browser integration | [chrome](https://code.claude.com/docs/en/chrome) | missing | skip | Extension + Anthropic-hosted bridge; a browser MCP server gives the same capability through the gate. |
 | Computer use (macOS GUI control) | [computer-use](https://code.claude.com/docs/en/computer-use) | missing | skip | macOS-specific, provider-specific tool; far outside the guardian's tested surface. |

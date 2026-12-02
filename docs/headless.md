@@ -22,6 +22,7 @@ after the prompt on a new line, as in Claude Code; empty piped input leaves the 
 |---|---|
 | `fontaine` | Starts the terminal UI; see [The terminal UI](tui.md). |
 | `fontaine -p "task"` | Runs the task headless and prints the result on stdout. |
+| `fontaine acp` | Serves the [Agent Client Protocol](ide.md) on stdin and stdout for an editor; takes no run flags (one given beside it exits 2). A prompt that is exactly `acp` runs this subcommand; write `fontaine -p -- acp` for a literal prompt. |
 | `fontaine auto-mode defaults\|config\|critique\|setup [--format text\|json]` | Shows the rules the guardian judges against, or (`setup [--no-model] [--no-composition]`) collects the project's environment facts for it and offers the [guardian composition](guardian.md#setting-up-the-composition); starts no session. See [Inspecting the rules](guardian.md#inspecting-the-rules). A prompt that is exactly `auto-mode` runs this subcommand; write `fontaine -p -- auto-mode` for a literal prompt. |
 | `fontaine models [<account>] [--format=text\|json]` | Prints the models each configured account offers; starts no session. See [Model discovery](configuration.md#model-discovery). A prompt that is exactly `models` runs this subcommand; write `fontaine -p -- models` for a literal prompt. |
 | `fontaine doctor [--format=text\|json] [--connect=yes\|no] [--all]` | Checks the settings layers, trust, models, MCP servers, extensions and auto memory, and exits 1 when a check fails; starts no session. See [`fontaine doctor`](doctor.md). A prompt that is exactly `doctor` runs this subcommand; write `fontaine -p -- doctor` for a literal prompt. |
@@ -236,7 +237,7 @@ protected-path call, or a call the mode does not pre-approve, becomes a denial
 that is returned to the model as the tool result; the run continues and exits 0. A
 plain `-p` run has no external approval delegate. A host that wants to answer those prompts uses
 [Agent SDK mode](agent-sdk.md), where `canUseTool` is a human channel that sits after the same
-permission rules and never loosens them. See [Permissions](permissions.md).
+permission rules and never loosens them, or [IDE integration](ide.md), where the editor answers. See [Permissions](permissions.md).
 
 With `--afk` the denial also tells the model that the user is not available and to complete the
 allowed work or stop and report; see [AFK mode](afk.md).

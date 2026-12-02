@@ -166,7 +166,8 @@ pub struct StartParams<'a> {
     pub data_dir: &'a std::path::Path,
     /// The variables a `command` scanner must not inherit.
     pub scrub_env: &'a [OsString],
-    pub env: &'a dyn Fn(&str) -> Option<OsString>,
+    /// `Sync` so the session assembly can run on a spawned task.
+    pub env: &'a (dyn Fn(&str) -> Option<OsString> + Sync),
     /// The guardian's model, which the `llm` scanner shares.
     pub guardian: Option<&'a GuardianModel>,
     /// Where `pg2` downloads its files from; `None` is Hugging Face. A parameter so tests can

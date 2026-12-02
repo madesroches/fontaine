@@ -13,6 +13,7 @@
 - [Subagents](agents.md)
 - [Remote control](remote.md)
 - [Android app](android.md)
+- [IDE integration (ACP)](ide.md)
 - [User hooks](hooks.md)
 - [MCP servers](mcp.md)
 - [Instruction files](instructions.md)
