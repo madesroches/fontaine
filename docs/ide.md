@@ -59,8 +59,9 @@ it is asked (for a guardian denial, the rule and the guardian's explanation) and
 - **Deny**.
 
 Dismissing the card, a client error and a disconnect are all a denial. The editor cannot loosen
-anything the floor or the guardian refuses: a call a hook, a deny rule, a protected path or a hard
-guardian deny stops never reaches it. A guardian soft deny is put to you as in the terminal UI, with
+anything the floor or the guardian refuses: a call a hook, a deny rule or a hard
+guardian deny stops never reaches it. An edit to a protected path is a forced ask: in `manual` and
+`acceptEdits` it reaches the editor like any other approval, and in `auto` the guardian judges it. A guardian soft deny is put to you as in the terminal UI, with
 the guardian's explanation on the card.
 
 ## Modes, models and effort
@@ -81,7 +82,8 @@ the client, and keeps the same session id. A session ends with `session/close` o
 disconnects; a usage limit that ends a run ends the session too.
 
 The workspace-trust and project-executable rules of [`fontaine -p`](headless.md) apply to the
-directory each session opens in. Session notes (a finished background job or a woken subagent) reach
+directory each session opens in, but not to MCP servers the editor sends, which load as the user's
+own. Session notes (a finished background job or a woken subagent) reach
 the model with the next prompt, because ACP version 1 has no agent-initiated turn.
 
 ## Troubleshooting

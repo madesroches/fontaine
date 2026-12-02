@@ -953,6 +953,7 @@ spot; add a subsection, in alphabetical order, when no existing one fits.
 - 2026-12-01 (#59): ACP does not use the client's `fs/*` and `terminal/*` methods, because containment, protected paths, the fast path, checkpoints and the ledger key on Fontaine performing the I/O; URL elicitations are declined even when advertised.
 - 2026-12-01 (#59): ACP diffs stay hunk-level (deviation from the whole-file `oldText`/`newText`): reconstructing whole files would re-implement each edit tool's logic outside the tool and race the write. Provider warnings go to stderr in ACP, because the provider warn sink is process-global and would misroute warnings between concurrent sessions. ACP v1 has no agent-initiated turn, so idle notes arrive with the next prompt.
 - 2026-12-01 (#59): Tool kind is an SDK-side `ToolKind` column in `tools/descriptor.rs`, mapped to ACP's kind in the binary, so the SDK does not depend on the ACP schema; `ask_user` maps to an elicitation form with a titled property per question and an optional free-text companion; the effort option's unset entry is the value `default`; `usage_update` is sent only when the window and the last call's input tokens are both known.
+- 2026-12-01 (#59): The ACP `model` option lists the configured model roles plus the current model and does not query provider listings, because they need network calls at session start.
 
 ### MCP
 

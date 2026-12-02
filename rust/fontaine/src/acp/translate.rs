@@ -301,6 +301,9 @@ impl Translator {
     /// it, ends as failed.
     pub fn close_open(&mut self) -> Vec<SessionUpdate> {
         self.diffs.clear();
+        // A turn cut off after its deltas never sends the whole message that would clear these.
+        self.streamed_text = false;
+        self.streamed_thought = false;
         std::mem::take(&mut self.open)
             .iter()
             .map(|id| {
@@ -315,10 +318,16 @@ impl Translator {
 
 /// How a turn's result answers its `session/prompt`.
 pub fn stop_of(info: &ResultInfo<'_>) -> Result<StopReason, RpcError> {
-    if info.interrupted {
+    stop_for(info.interrupted, info.outcome)
+}
+
+fn stop_for(
+    interrupted: bool,
+    outcome: &fontaine_sdk::events::Outcome,
+) -> Result<StopReason, RpcError> {
+    if interrupted {
         return Ok(StopReason::Cancelled);
     }
-    let outcome = info.outcome;
     let message = |default: &str| {
         wire::internal(
             outcome
@@ -915,6 +924,51 @@ mod tests {
         assert_eq!(closing[0]["toolCallId"], "t2");
         assert_eq!(closing[0]["status"], "failed");
         assert!(t.close_open().is_empty());
+    }
+
+    #[test]
+    fn an_interrupted_turn_does_not_mute_the_next_turns_whole_messages() {
+        let mut t = Translator::new(root());
+        let _ = t.event(&SessionEvent::AssistantDelta("par".into()));
+        let _ = t.event(&SessionEvent::ReasoningDelta("hm".into()));
+        let _ = t.close_open();
+        assert_eq!(t.event(&SessionEvent::Assistant("whole".into())).len(), 1);
+        assert_eq!(t.event(&SessionEvent::Reasoning("whole".into())).len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_usage_limit_ends_the_session_and_later_prompts_answer_its_reason() {
+        use tokio::io::duplex;
+        let mut outcome =
+            fontaine_sdk::events::Outcome::interrupted(std::time::Instant::now(), vec![]);
+        outcome.subtype = Subtype::UsageLimit;
+        outcome.error = Some("limit reached".into());
+        let stop = stop_for(false, &outcome);
+        let why = stop.expect_err("a usage limit is an error").message;
+        assert!(why.contains("limit reached"));
+
+        struct Idle;
+        impl crate::acp::router::Handler for Idle {
+            fn request(
+                &self,
+                _: &Arc<crate::acp::router::Connection>,
+                _: &str,
+                _: Value,
+            ) -> futures::future::BoxFuture<'static, crate::acp::router::Reply> {
+                unreachable!("no request in this test")
+            }
+            fn notification(&self, _: &Arc<crate::acp::router::Connection>, _: &str, _: Value) {}
+        }
+        let (_client_in, stdin) = duplex(1 << 10);
+        let (stdout, _client_out) = duplex(1 << 10);
+        let conn = crate::acp::router::Connection::start(stdin, stdout, Arc::new(Idle));
+        let channel = crate::acp::session::Channel::new(conn, "s1".into(), Default::default());
+        let shared = Shared::new(channel, "m".into());
+        shared.end(format!("the session ended at a usage limit: {why}"));
+        let err = shared
+            .begin_prompt("next".into())
+            .expect_err("the session ended");
+        assert!(err.message.contains("limit reached"));
     }
 
     fn roots() -> Vec<PathBuf> {

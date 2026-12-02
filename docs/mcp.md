@@ -99,8 +99,9 @@ An application using [Agent SDK mode](agent-sdk.md) can hand Fontaine MCP server
 reads. A `readOnlyHint` never skips the guardian.
 
 An editor using [IDE integration](ide.md) lists stdio and http MCP servers in `session/new`,
-`session/load` and `session/resume`. They are connected for that session only, load like servers of
-the project's `.mcp.json`, and their tools cross the full gate. SSE servers are refused.
+`session/load` and `session/resume`. They are connected for that session only, load like servers
+given with `--mcp-config` (the user's own, so workspace trust and `[headless] require_trust` do
+not apply to them), and their tools cross the full gate. SSE servers are refused.
 
 ## Tool names
 

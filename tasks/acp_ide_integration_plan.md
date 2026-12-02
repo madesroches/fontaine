@@ -325,8 +325,8 @@ The client's `clientCapabilities` are stored: `elicitation.form` gates question 
   as `availableModes`, no `afk`, routed through the same afk-refusing path as `session/set_mode`;
   clients that support config options use them instead of `modes`, so every mode change sends both
   `current_mode_update` and `config_option_update`), `model` (category `model`; select over the
-  configured roles and
-  model listings, current = the main model reference) and `effort` (category `thought_level`; select: `off`, `low`,
+  configured roles plus the current model, no provider listings because they need network
+  calls at session start; current = the main model reference) and `effort` (category `thought_level`; select: `off`, `low`,
   `medium`, `high`, `max` per `Effort::ALL`, plus a `default` value, "Default", mapping to
   `set_effort(None)` and reported as `currentValue` when no effort is set, because an ACP select's
   `currentValue` is a required, non-null value id (`agent.rs:3804`)).

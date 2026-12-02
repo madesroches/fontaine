@@ -42,6 +42,9 @@ pub struct Server {
     sessions: Mutex<HashMap<String, Arc<AcpSession>>>,
     /// Builds run one at a time: the provider warning sink they set is process-wide.
     building: tokio::sync::Mutex<()>,
+    /// Ids whose `session/close` is still running, so a reopen cannot start a second runtime on
+    /// the same ledger before the first has ended.
+    closing: Mutex<std::collections::HashSet<String>>,
 }
 
 pub struct ServerHandle(pub Arc<Server>);
@@ -149,6 +152,7 @@ impl Server {
             caps: Mutex::new(ClientCaps::default()),
             sessions: Mutex::default(),
             building: tokio::sync::Mutex::new(()),
+            closing: Mutex::new(Default::default()),
         })
     }
 
@@ -190,7 +194,9 @@ impl Server {
         respond: impl FnOnce(&AcpSession) -> Value,
     ) -> Reply {
         let _building = self.building.lock().await;
-        if lock(&self.sessions, "sessions").contains_key(&request.id) {
+        if lock(&self.sessions, "sessions").contains_key(&request.id)
+            || lock(&self.closing, "closing").contains(&request.id)
+        {
             return Reply::from(Err(wire::invalid_params(format!(
                 "session {} is already open",
                 request.id
@@ -319,10 +325,15 @@ impl Server {
             Err(e) => return ready(Err(e)),
         };
         let session = lock(&self.sessions, "sessions").remove(&*request.session_id.0);
+        if session.is_some() {
+            lock(&self.closing, "closing").insert(request.session_id.0.to_string());
+        }
+        let server = self.clone();
         Box::pin(async move {
             match session {
                 Some(session) => {
                     session.close().await;
+                    lock(&server.closing, "closing").remove(&*request.session_id.0);
                     Reply::from(Ok(json!({})))
                 }
                 None => Reply::from(Err(wire::session_not_found(&request.session_id.0))),
