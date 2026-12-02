@@ -24,9 +24,7 @@ use fontaine_sdk::run::{EventSink, PauseObserver, ResultInfo};
 
 /// A builtin's canonical Claude name; any other tool keeps its own.
 pub fn wire_name(tool: &str) -> String {
-    fontaine_sdk::tools::descriptor::find(tool)
-        .and_then(|descriptor| descriptor.claude.first())
-        .map_or_else(|| tool.to_string(), |name| (*name).to_string())
+    fontaine_sdk::tools::descriptor::claude_name(tool)
 }
 
 /// What the last message of a turn was, for the shape of an interrupted turn's result.

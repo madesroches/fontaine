@@ -233,6 +233,11 @@ a host cannot persist a rule: an answer can add session allow rules and change t
 else. A changed input is judged again from the start. Each decision's audit record names the
 channel (`human_channel`), next to the unchanged `headless` flag.
 
+The editor of [IDE integration](ide.md) is the same kind of delegate: its `session/request_permission`
+card is reached from the same point, offers "Allow once", "Allow for this session" (when a rule can
+act) and "Deny", never an always-allow, and a dismissed card or a lost connection is a denial. It
+cannot turn on [AFK mode](afk.md).
+
 ## Background jobs and monitors
 
 `shell` is judged when it is called; a command that later moves to the background, or that was

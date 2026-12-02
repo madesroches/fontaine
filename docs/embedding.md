@@ -2,7 +2,8 @@
 
 Another program can run the guarded Fontaine agent: build a session, register its own tools and
 hooks, answer approvals through a callback, and read the run as an event stream. There are three
-routes, and they share one guarded agent.
+embedding routes, and they share one guarded agent. An editor uses a fourth surface, the Agent
+Client Protocol, described in [IDE integration](ide.md).
 
 | You write | Use | Surface |
 |---|---|---|
@@ -10,7 +11,7 @@ routes, and they share one guarded agent.
 | Any language | `fontaine -p --output-format stream-json`, see [Headless runs](headless.md) | `headless-v1` JSON lines over stdio |
 | TypeScript or Python | the Claude Agent SDK with `fontaine` as its executable, see [Claude Agent SDK compatibility](agent-sdk.md) | Claude-shaped messages over stdio |
 
-There is no fourth protocol: the Rust route is the same event stream in process, and the other
+There is no further embedding protocol: the Rust route is the same event stream in process, and the other
 languages use the stdio surfaces that already exist.
 
 ## The crate

@@ -60,6 +60,10 @@ rig-rmcp = "=0.46.0"
 webpki-root-certs = "=1.0.10"
 rmcp = { version = "=3.9.0", default-features = false, features = ["auth", "client", "transport-child-process", "transport-streamable-http-client-reqwest"] }
 rig-cassette = { version = "=0.46.0", features = ["http", "agent"] }
+# The Agent Client Protocol wire types only: the connection layer is Fontaine's own. The SDK crate is
+# a test-only client, and it pins this schema crate, so the two pins move together.
+agent-client-protocol-schema = { version = "=1.22.0", default-features = false }
+agent-client-protocol = { version = "=5.6.1", features = ["process"] }
 micromegas-tracing = "=0.33.0"
 micromegas-telemetry-sink = "=0.33.0"
 micromegas-transit = "=0.33.0"

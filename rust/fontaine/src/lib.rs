@@ -1,3 +1,4 @@
+mod acp;
 mod attach_cmd;
 mod auto_mode;
 mod claude_compat;
@@ -11,6 +12,7 @@ mod plugin;
 mod plugin_auto_update;
 pub mod release_signature;
 mod stamp;
+mod stdio;
 pub mod telemetry;
 pub mod update;
 
@@ -373,6 +375,13 @@ pub fn run(args: impl IntoIterator<Item = OsString>, mut host: Host) -> ExitCode
     if let Err(code) = apply_cd(&cli, &mut host) {
         return ExitCode::from(code);
     }
+    if let Some(cli::Command::Acp(_)) = &cli.command
+        && let Some(flag) = cli.first_run_flag()
+    {
+        return usage(format!(
+            "`{flag}` does not apply to `fontaine acp`: the model, effort and mode come from the settings and from the client's session options"
+        ));
+    }
 
     // Plugin and marketplace changes run outside any session and need no permission pipeline:
     // the user typed them.
@@ -409,6 +418,9 @@ pub fn run(args: impl IntoIterator<Item = OsString>, mut host: Host) -> ExitCode
 
     if let Some(sdk) = &sdk {
         claude_compat::apply_to_config(&mut config, sdk);
+    }
+    if let Some(cli::Command::Acp(_)) = &cli.command {
+        return run_acp(&cli, &config, dirs, &host, sink.as_ref());
     }
     if let Some(cli::Command::AutoMode(args)) = &cli.command {
         return auto_mode::run(&cli, args, &config, &dirs, &host);
@@ -630,6 +642,34 @@ pub fn run(args: impl IntoIterator<Item = OsString>, mut host: Host) -> ExitCode
     if let Some(watchdog) = watchdog {
         watchdog.disarm();
     }
+    ExitCode::from(code)
+}
+
+/// Serves the Agent Client Protocol: no terminal is needed, no trust prompt is shown and each
+/// session loads its own settings from the directory the client opens it in.
+fn run_acp(
+    cli: &Cli,
+    config: &Config,
+    dirs: Dirs,
+    host: &Host,
+    sink: Option<&DebugSink>,
+) -> ExitCode {
+    let export = telemetry::install(
+        sink,
+        config,
+        &InstallParams {
+            env: &*host.env,
+            data_dir: &dirs.data,
+        },
+    );
+    let code = match export.runtime() {
+        Ok(runtime) => runtime.block_on(acp::serve(dirs, host, cli.settings.clone())),
+        Err(e) => {
+            eprintln!("fontaine: cannot start the async runtime: {e}");
+            1
+        }
+    };
+    export.finish(code, None);
     ExitCode::from(code)
 }
 

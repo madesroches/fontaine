@@ -158,8 +158,58 @@ pub struct Cli {
     pub command: Option<Command>,
 }
 
+impl Cli {
+    /// The first run flag set beside a subcommand that takes none of them: the flags above are
+    /// not `global`, so clap accepts `fontaine --afk acp`, and a flag the user believes is in
+    /// force must not be ignored.
+    pub fn first_run_flag(&self) -> Option<&'static str> {
+        let flags: [(&'static str, bool); 28] = [
+            ("--remote", self.remote),
+            ("--print", self.print),
+            ("--permission-mode", self.permission_mode.is_some()),
+            ("--in-container", self.in_container),
+            ("--allowed-tools", !self.allowed_tools.is_empty()),
+            ("--disallowed-tools", !self.disallowed_tools.is_empty()),
+            ("--afk", self.afk),
+            (
+                "--afk-temperature-ceiling",
+                self.afk_temperature_ceiling.is_some(),
+            ),
+            ("--model", self.model.is_some()),
+            ("--effort", self.effort.is_some()),
+            ("--output-format", self.output_format != OutputFormat::Text),
+            ("--input-format", self.input_format != InputFormat::Text),
+            ("--include-partial-messages", self.include_partial_messages),
+            ("--max-turns", self.max_turns.is_some()),
+            ("--max-budget-usd", self.max_budget_usd.is_some()),
+            ("--on-usage-limit", self.on_usage_limit.is_some()),
+            ("--max-usage-wait", self.max_usage_wait.is_some()),
+            ("--json-schema", self.json_schema.is_some()),
+            ("--add-dir", !self.add_dir.is_empty()),
+            ("--session-id", self.session_id.is_some()),
+            ("--continue", self.continue_session),
+            ("--resume", self.resume.is_some()),
+            ("--fork-session", self.fork_session),
+            ("--name", self.name.is_some()),
+            ("--system-prompt", self.system_prompt.is_some()),
+            (
+                "--append-system-prompt",
+                self.append_system_prompt.is_some(),
+            ),
+            ("--ax-screen-reader", self.ax_screen_reader),
+            ("PROMPT", self.prompt.is_some()),
+        ];
+        flags
+            .into_iter()
+            .find(|(_, set)| *set)
+            .map(|(name, _)| name)
+    }
+}
+
 #[derive(Subcommand, Debug, Clone)]
 pub enum Command {
+    /// Serve the Agent Client Protocol on stdin and stdout, for IDEs such as Zed
+    Acp(AcpArgs),
     /// Inspect the rules the guardian judges against
     #[command(name = "auto-mode")]
     AutoMode(AutoModeArgs),
@@ -181,6 +231,11 @@ pub enum Command {
     /// List or revoke the devices paired with remote control
     Remote(RemoteArgs),
 }
+
+/// `fontaine acp` takes no flags of its own: the model, the effort and the mode come from the
+/// settings and from the client's own session options.
+#[derive(Args, Debug, Clone)]
+pub struct AcpArgs {}
 
 #[derive(Args, Debug, Clone)]
 pub struct UpdateArgs {

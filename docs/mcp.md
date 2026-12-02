@@ -98,6 +98,11 @@ An application using [Agent SDK mode](agent-sdk.md) can hand Fontaine MCP server
 `arbitrary`, so every call crosses the full gate and their results are untrusted output the scanner
 reads. A `readOnlyHint` never skips the guardian.
 
+An editor using [IDE integration](ide.md) lists stdio and http MCP servers in `session/new`,
+`session/load` and `session/resume`. They are connected for that session only, load like servers
+given with `--mcp-config` (the user's own, so workspace trust and `[headless] require_trust` do
+not apply to them), and their tools cross the full gate. SSE servers are refused.
+
 ## Tool names
 
 A tool `create_issue` of the server `github` is registered as `mcp__github__create_issue`, the
