@@ -97,6 +97,10 @@ call.
   itself (the tokio runtime comes from `export.runtime()`, not `install`); `Dirs` comes from
   `load_config`. It takes no flags beyond the global ones (`-C/--cd`, `--settings`, `--debug-file`,
   `cli.rs:12-21`): model, effort and mode come from settings and from ACP's own session config.
+  The run flags on `Cli` are top-level but not `global` (`cli.rs:33-111`), so clap accepts
+  `fontaine --afk acp`; any of them given with `acp` (`--permission-mode`, `--afk`, `--model`,
+  `--effort`, `--add-dir` and every other non-global flag left off its default) is a usage error
+  naming the flag, exit 2, and ACP's `SetupParams` are built without the `cli`.
   Stdout carries only protocol lines; every diagnostic goes to stderr (clients show it in their
   agent log).
 - One process serves many sessions. Each ACP session owns one `AgentRuntime` and one
@@ -208,7 +212,9 @@ The client's `clientCapabilities` are stored: `elicitation.form` gates question 
   - `image`/`audio` → `-32602` (not advertised).
   The text goes to the session's `AcpInput` queue; the request is answered when that turn's
   `result` reaches `AcpSink::result`, with `stopReason`: `cancelled` when `ResultInfo.interrupted`, `end_turn` for the `Success`
-  subtype; every other subtype (`MaxTurns`, `MaxBudget`, `Execution`, `UsageLimit`) answers a
+  subtype, `max_turn_requests` for `MaxTurns` (unreachable today, since ACP never sets
+  `options.max_turns`, but the spec's own reason for it); every other subtype (`MaxBudget`,
+  `Execution`, `UsageLimit`) answers a
   JSON-RPC error `-32603` carrying the result's message (the IDE shows it). A `UsageLimit` result
   ends `run_session` permanently (`run.rs:1247-1250`): the session is then marked ended, later
   `session/prompt`s answer an error naming the usage limit, and `SessionEnd` fires.
@@ -247,26 +253,36 @@ The client's `clientCapabilities` are stored: `elicitation.form` gates question 
 | `EventSink::notice`, `Approver::notice` / `warn` | `notice{severity: info\|warning, title, description}` update on the session (warning for `warn`), only when the client advertised `session.notices`; else stderr, as when no session is current |
 
 - **Usage**: `AcpSink` reads the context window in `EventSink::turn_start(&AgentRuntime, data_dir: &Path)` from
-  `runtime.models.main.completion.spec().context_window`; `used` is input + cache-read +
-  cache-creation tokens of the last call.
+  `runtime.models.main.completion.spec().and_then(|s| s.context_window)` (an `Option`); `used` is
+  the last call's `input_tokens`, which in rig-core 0.46 already counts cache-read and
+  cache-creation tokens (`completion/request.rs:680-698`). No update when either is unknown.
 - **Title**: the `ApprovalRequest`-style one-line `summary` the pipeline already computes for the
   call (full command, path or URL), prefixed with the tool's Claude-style display name, capped at 120 characters. Computed by
   `fontaine_sdk::core::permissions::summarize` and `claude_compat::translate::wire_name` (moved to
   a shared spot).
 - **Kind** is a new column on each descriptor row (positional `const fn row(...)`, so the compiler
-  forces a choice for a new builtin): `read` → `read`; `glob`/`grep`/`ls` → `search`;
-  `edit`/`write`/`notebook_edit` → `edit`; `shell`/`powershell` → `execute`;
-  `webfetch`/`websearch` → `fetch`; `todo_write` → `think`; everything else (agent, MCP,
-  coordination) → `other`. The existing `every_registered_tool_has_a_descriptor_row_and_its_class`
-  test and the `rows_are_pinned` tuple in `core_choke_point.rs` cover the column.
+  forces a choice for a new builtin), typed by a new SDK-side `ToolKind` enum in
+  `tools/descriptor.rs` (`Read | Search | Edit | Execute | Fetch | Think | Other`; the SDK does not
+  depend on the ACP schema) that `acp/translate.rs` maps to ACP's `ToolKind`:
+  `read`/`job_output`/`read_mcp_resource` → `read`; `glob`/`grep`/`ls`/`lsp` → `search`;
+  `edit`/`write`/`notebook_edit` → `edit`; `shell`/`powershell`/`monitor` (shell-class, it runs a
+  command) → `execute`; `webfetch`/`websearch` → `fetch`; `todo_write` → `think`; everything else
+  (agent, MCP, coordination) → `other`. The existing `every_registered_tool_has_a_descriptor_row_and_its_class`
+  test covers the column, and the `rows_are_pinned` tuple (`descriptor.rs:485`) gains a `ToolKind`
+  element so each row's kind is pinned.
 - **Locations**: the `path` argument of file tools, absolute, so the editor can follow the agent.
   `ToolCallLocation` has only `path` and a 1-based `line` (no offset): a read's `offset` maps to
   `line`.
-- **Diff**: ACP's `diff{path, oldText, newText}` wants text before and after (`oldText` omitted/null
-  for a newly created file); `DiffPreview` holds
-  hunks with context. `oldText`/`newText` are rebuilt from the preview lines (context + removed,
-  context + added). That is the hunk view, not the whole file; when the preview was truncated
-  (`hidden > 0`) a trailing text block says how many lines were left out.
+- **Diff**: ACP's `diff{path, oldText, newText}` means the whole file before and after, with an
+  absolute `path` (`tool_call.rs:731-740`); `DiffPreview` holds hunks with context, separated by
+  `DiffKind::Gap` rows, a `path` that may be relative, and display-sanitized text (tabs expanded,
+  credentials redacted, `core/preview.rs`). Fontaine sends the hunk view, not the whole file
+  (Decisions): the path is resolved against the session's primary root to an absolute one; the
+  preview is split at `Gap` rows and each hunk becomes its own `diff` item for that path, with
+  `oldText`/`newText` rebuilt from its lines (context + removed, context + added), so distant
+  hunks never look adjacent; `oldText` is omitted for a newly created file. The text is the
+  sanitized display text, never applied by the client (Fontaine writes the file itself). When the
+  preview was truncated (`hidden > 0`) a trailing text block says how many lines were left out.
 - `AcpSink` drops `Decision`s whose `agent_id != ROOT_AGENT` and ignores `ToolPreview`s for call ids
   it never announced (subagent decisions and previews reach the root feed when
   no agent event sink is installed; `ClaudeSink` ignores every `ToolPreview`, `translate.rs:373`); subagents appear as their parent `agent` tool call, as in
@@ -291,7 +307,10 @@ The client's `clientCapabilities` are stored: `elicitation.form` gates question 
   `toolCallId` and a `tool_call` update first, because the spec requires the tool call to be known.
 - `ask_user` (the `AskUserQuestion` tool) and MCP form elicitations go to `elicitation/create`
   (form mode) when the client advertised `elicitation.form`; each question becomes one enum (or
-  multi-select array) property titled by its `header`. Decline/cancel → the tool's existing
+  multi-select array) property titled by its `header` with the `question` text as its
+  `description`, plus a companion optional string property for the free-text "Other" answer every
+  `Question` takes (`tools/ask_user.rs`, `QuestionAnswer.other`, alone or as a note on a choice),
+  so the choice property is optional too. Decline/cancel → the tool's existing
   "unavailable/declined" replies. Without the capability: `QuestionReply::Unavailable`, as in
   headless. URL elicitations stay unavailable (no URL elicitation in ACP v1's form-only clients we
   target; a client advertising `elicitation.url` is still answered `ElicitReply::Cancel`, the
@@ -308,7 +327,9 @@ The client's `clientCapabilities` are stored: `elicitation.form` gates question 
   `current_mode_update` and `config_option_update`), `model` (category `model`; select over the
   configured roles and
   model listings, current = the main model reference) and `effort` (category `thought_level`; select: `off`, `low`,
-  `medium`, `high`, `max` per `Effort::ALL`, plus an unset entry mapping to `set_effort(None)`).
+  `medium`, `high`, `max` per `Effort::ALL`, plus a `default` value, "Default", mapping to
+  `set_effort(None)` and reported as `currentValue` when no effort is set, because an ACP select's
+  `currentValue` is a required, non-null value id (`agent.rs:3804`)).
   Effort applies immediately through `set_effort`. A model change is queued to `AcpInput` and applied between turns with
   `switch_main_model_for_session`, exactly as SDK `set_model`; sent mid-turn it is answered when the
   turn ends. Both answer with the full `configOptions` and also send `config_option_update`.
@@ -358,8 +379,7 @@ The client's `clientCapabilities` are stored: `elicitation.form` gates question 
 - new `rust/fontaine/src/stdio.rs`, `rust/fontaine/src/acp/{mod,wire,router,server,session,translate,approver}.rs`
 - `rust/fontaine/src/claude_compat/mod.rs` (shared stdin and MCP helper)
 - `rust/fontaine-sdk/src/core/export.rs` (typed-by-user predicate shared with replay)
-- `rust/fontaine-sdk/src/tools/descriptor.rs` (ACP kind column),
-  `rust/fontaine-sdk/tests/core_choke_point.rs` (`rows_are_pinned`)
+- `rust/fontaine-sdk/src/tools/descriptor.rs` (`ToolKind` column and its `rows_are_pinned` element)
 - new `rust/fontaine/tests/acp.rs`
 - new `docs/ide.md`; `docs/SUMMARY.md`, `docs/index.md`, `docs/permissions.md`,
   `docs/guardian.md:503-504`, `docs/embedding.md:3-14`, `docs/hooks.md:382-384`,
@@ -408,6 +428,13 @@ The client's `clientCapabilities` are stored: `elicitation.form` gates question 
   paths, the fast path, checkpoints and the ledger all key on Fontaine performing the I/O.
 - 2026-12-01: ACP declines URL elicitations (answered `ElicitReply::Cancel`, the `Approver`
   default) even when the client advertises `elicitation.url`.
+- 2026-12-01: AFK: Top-level non-global run flags (`--permission-mode`, `--afk`, `--model`, `--effort`, `--add-dir`, …) given with `acp` are a usage error (exit 2) and ACP builds `SetupParams` without the `cli`: failing loudly is safer than silently ignoring a flag the user believes is in force.
+- 2026-12-01: AFK: ACP diffs stay hunk-level (deviation from ACP's whole-file `oldText`/`newText`): path made absolute, one `diff` item per hunk split at `Gap` rows, `oldText` omitted for new files, sanitized display text: reconstructing whole files would re-implement each edit tool's logic outside the tool and race the write.
+- 2026-12-01: AFK: Each `ask_user` question maps to an elicitation property titled by `header` with the question text as `description`, plus an optional companion string property for the free-text "Other" answer: otherwise the prompt and the always-offered free-text answer are lost.
+- 2026-12-01: AFK: The effort config option's unset entry is an ordinary value id `default` mapping to `set_effort(None)` and current when no effort is set: an ACP select's `currentValue` is required and non-null.
+- 2026-12-01: AFK: Tool kind is a new SDK-side `ToolKind` enum column in `tools/descriptor.rs`, mapped to ACP's kind in `acp/translate.rs` (`monitor` → execute; `job_output`/`read_mcp_resource` → read; `lsp` → search), pinned per row in `rows_are_pinned`: the SDK must not depend on the ACP schema.
+- 2026-12-01: AFK: `Subtype::MaxTurns` answers `stopReason: max_turn_requests` though ACP never sets `max_turns` today: it is the spec's exact reason and costs one match arm.
+- 2026-12-01: AFK: `usage_update.used` is the last call's `input_tokens` and `size` the optional `context_window`, no update when either is unknown: rig-core 0.46 `input_tokens` already includes cache-read and cache-creation tokens, so adding them double counts.
 
 ## Documentation
 
@@ -443,15 +470,18 @@ Unit tests (no network, no model):
   request resolved as `Cancelled` by `session/cancel` and as `Disconnected` at EOF; inbound
   requests handled concurrently (a `session/cancel` is processed while a `session/prompt` waits).
 - `translate`: every `SessionEvent` row of the table above, including the delta/no-delta rule,
-  deny decisions, diff rebuild from a `DiffPreview` with and without `hidden`, `todo_write` →
+  deny decisions, diff rebuild from a `DiffPreview` with and without `hidden`, split at a `Gap`
+  row, a relative path made absolute, `todo_write` →
   `plan`, locations; content blocks → prompt text for each block type and each rejected type;
   conversation replay from a constructed conversation log.
 - `approver`: request shape (options with and without `offers.session`, guardian reason passed
   through, diff content); each outcome → `Answer` (allow once, session, reject, cancelled, unknown
-  option, client error → Deny); elicitation routing with and without the client capability.
+  option, client error → Deny); elicitation routing with and without the client capability, and
+  the form shape (header title, question description, optional "Other" string property).
 - Modes/config: `set_mode` for each offered mode, `afk` refused, unknown mode refused; the `mode`
-  config option likewise; both mode notifications on a change; effort values; model change queued
-  until idle.
+  config option likewise; both mode notifications on a change; effort values, `default` current
+  when unset and mapping to `set_effort(None)`; model change queued until idle.
+- `fontaine --afk acp` (and each other non-global run flag with `acp`) exits 2 naming the flag.
 - A `UsageLimit` result ends the session: later prompts answer an error naming the limit.
 - An interrupted turn closes every announced tool call without a result as `failed`.
 - `AcpSink` drops `Decision`s from non-root agents and ignores `ToolPreview`s for unannounced call
