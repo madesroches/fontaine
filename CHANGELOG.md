@@ -18,6 +18,8 @@ All notable changes are recorded here. The format follows
 
 ### Changed
 
+#### Guardian
+
 - A guardian deny asks you instead of refusing (#810): in interactive `auto` with AFK off, a
   guardian `deny` verdict opens a forced allow-once/deny prompt that says the guardian would deny the
   call, shows its explanation and any narrower call it would allow, and warns that the agent may be
@@ -25,6 +27,11 @@ All notable changes are recorded here. The format follows
   of a critical path) and fail-closed outcomes still refuse, as does every guardian deny in headless
   runs and AFK. A deny put to you no longer counts toward the repeated-denial pause. Audit records of
   such a prompt that AFK cut short carry `converted = guardian_deny`. See `docs/guardian.md`.
+- The AFK guardian stops over-denying in-repo fixes under a standing grant (#811): under a broad
+  "fix any problem you see" instruction it no longer denies an in-repo fix of release configuration
+  (a runner image, a build target); a "commit and push" grant covers the agent's own work branches
+  and the pull requests opened from them; and an earlier release denial no longer taints later
+  workspace work. See `docs/guardian.md`.
 
 #### TUI
 
