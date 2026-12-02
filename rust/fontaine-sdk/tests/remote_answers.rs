@@ -186,7 +186,7 @@ async fn a_question_answered_by_a_device_marks_the_dialog_message() {
 #[tokio::test]
 async fn afk_answers_for_the_user_and_names_no_device() {
     let (rig, late) = rig_answered_by(Answer::AllowOnce);
-    rig.state.set_mode(Afk, AfkSource::Cycle).unwrap();
+    rig.state.set_mode(Afk, AfkSource::Cycle, None).unwrap();
     let request = ApprovalRequest {
         tool: "shell".into(),
         agent: ROOT_AGENT.into(),

@@ -50,7 +50,11 @@ async fn a_childs_next_call_follows_the_tighter_mode_when_the_parent_switches() 
 
     // The parent drops to manual: the child's next call asks the human instead.
     rig.state
-        .set_mode(Manual, fontaine_sdk::core::afk_report::AfkSource::Command)
+        .set_mode(
+            Manual,
+            fontaine_sdk::core::afk_report::AfkSource::Command,
+            None,
+        )
         .expect("not AFK mode");
     rig.check_as(&id, "shell", shell("python b.py")).await;
     assert_eq!(fake.calls(), 1);
@@ -59,7 +63,11 @@ async fn a_childs_next_call_follows_the_tighter_mode_when_the_parent_switches() 
 
     // And back: the child is as loose as its own setting and its parent allow.
     rig.state
-        .set_mode(Auto, fontaine_sdk::core::afk_report::AfkSource::Command)
+        .set_mode(
+            Auto,
+            fontaine_sdk::core::afk_report::AfkSource::Command,
+            None,
+        )
         .expect("not AFK mode");
     assert!(allowed(
         &rig.check_as(&id, "shell", shell("python c.py")).await
@@ -364,7 +372,11 @@ async fn a_resumed_child_is_still_held_to_its_parents_posture() {
 
     // The parent tightens while the child runs its second life: the child follows.
     rig.state
-        .set_mode(Manual, fontaine_sdk::core::afk_report::AfkSource::Command)
+        .set_mode(
+            Manual,
+            fontaine_sdk::core::afk_report::AfkSource::Command,
+            None,
+        )
         .expect("not AFK mode");
     rig.check_as(&id, "shell", shell("python b.py")).await;
     assert_eq!(fake.calls(), 1);

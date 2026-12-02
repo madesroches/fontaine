@@ -583,6 +583,7 @@ fn start_afk(setup: &AgentSetup, state: &SessionState) {
         && let Err(why) = state.set_mode(
             crate::core::config::PermissionMode::Afk,
             crate::core::afk_report::AfkSource::Cli,
+            None,
         )
     {
         setup

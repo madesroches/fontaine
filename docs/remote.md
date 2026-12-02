@@ -102,7 +102,7 @@ confirmation in the host terminal is what authorizes a device, and the Android a
 ## The Android app
 
 The [Android app](android.md) is a device like `fontaine attach`: it sends the same prompts, slash
-lines, approval and question answers and interrupts, subject to the same device command list, and is
+lines, approval and question answers, interrupts and mode changes, subject to the same device command list, and is
 attributed by its node id. It scans the code, pairs through the host confirmation and reattaches to a
 paired host without a new ticket.
 
@@ -123,7 +123,7 @@ lines) say they are host-side.
 Host notices (a device attaching or detaching, who answered an approval) name the device by its
 paired label; the audit log and the ledger keep the node id.
 
-A device sends a prompt, a slash line, a message to a subagent, or a stop for one:
+A device sends a prompt, a slash line, a message to a subagent, a stop for one, or a permission mode:
 
 - A **prompt** is plain text for the model. A line that starts with `!` or `/` is still plain text,
   never a shell line or a command. It queues like a line you typed during a turn, but it never enters
@@ -146,6 +146,15 @@ A device sends a prompt, a slash line, a message to a subagent, or a stop for on
   cannot be resumed, is refused with a notice to that device. A **stop** ends a running or idle
   subagent, like `x` on its row, and is audited too. Neither is judged by the guardian: they are
   inputs a person gives, and every call the agent then makes still crosses the floor and guardian.
+- A **mode change** picks any mode on the Shift+Tab cycle (manual, accept edits, auto, AFK; the host
+  lists them, so an older host shows the mode and offers no control). The host applies it through the
+  same path as Shift+Tab, so the same refusals hold: AFK is refused while the guardian is disabled,
+  while a temperature stop waits for a review, or when the ledger cannot be written, and the device
+  is told why. Unlike Shift+Tab a refused pick does not skip ahead to the next mode, and `dontAsk`
+  and unknown names are refused. Asking for the mode already set does nothing. A change is announced
+  in the host transcript with the device's name, audited as a `mode_change` or `mode_change_refused`
+  record, and carries the device's node id on the ledger's AFK records. The floor and guardian
+  still gate every call in the new mode.
 - **Approvals and questions** can be answered from the device. An approval takes one of the choices the
   dialog offered: allow once, allow for the session, or deny with an optional reason of at most 1 KiB.
   A device cannot choose "always allow", which writes a permanent rule to your user settings: it is
@@ -172,7 +181,7 @@ agent asked and is answered like any other.
 |---|---|
 | `/resume`, `/branch`, `/rewind`, `/clear` | They replace or rewrite the session the device is attached to |
 | `/model`, `/effort`, `/config`, `/permissions`, `/mcp`, `/hooks`, `/plugin`, `/login`, `/theme`, `/output-style`, `/guardian-model`, `/add-dir`, `/export`, `/copy`, `/memory`, `/bug`, `/exit`, `/loop` | They change permissions, credentials, host files or host UI |
-| Permission mode changes and `/afk` | A phone cannot loosen what an unattended host will do |
+| `/afk` | Its report and review are read and confirmed at the host; the mode itself is a device's to set |
 | `/guardian-disable`, `/guardian-enable`, every `/remote` subcommand | Security invariants |
 | `/agents` panel jobs and the board | Agents are covered by the agent list; killing a background job stays at the host |
 | Multi-select questions, elicitations, trust prompts, the usage pause, pairing | Answered at the host |
@@ -186,7 +195,9 @@ The device that answered an approval or question is recorded: its node id is in 
 
 An attached device is not human presence. While [AFK mode](afk.md) is on, every approval and question
 is still answered unattended on the host (denied or unavailable) and no device is asked. Devices get a
-notice when AFK turns on or off, and on attach while it is on.
+notice when AFK turns on or off, and on attach while it is on. A device may turn AFK on or off with
+its mode control, as Shift+Tab does, which still makes it no one's presence: a device that can approve
+each call gains nothing by choosing a mode whose calls the floor and guardian still gate.
 
 ### What the floor still does
 
@@ -240,7 +251,7 @@ seconds, that node gets `locked` for 30 seconds.
 Keep a ticket short-lived and treat it like a password. It is never written to the transcript, the
 ledger, the audit log, the prompt history, an export or telemetry. The audit log records, as tool
 `remote`, each enable, disable, ticket mint, pairing confirmation or refusal, attach, detach, refused
-connection, message, refused command, interrupt, device answer and revoke, with the node id and ids
+connection, message, refused command, interrupt, device answer, mode change, refused mode change and revoke, with the node id and ids
 but never the secret. In the line-oriented screen-reader renderer the ticket dialog is printed once
 like any dialog, outside the transcript; the terminal's scrollback keeps that one print.
 

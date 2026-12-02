@@ -5,6 +5,7 @@
 
 use std::time::Duration;
 
+use fontaine_sdk::core::config::PermissionMode;
 use fontaine_sdk::core::duration::parse_duration;
 
 mod client_ui;
@@ -17,6 +18,19 @@ pub(crate) use event::{AgentSummary, Dialog, MirrorTracker, summarize_agents};
 pub use store::FileStore;
 pub(crate) use store::ensure_dir;
 pub(crate) use surface::{DeviceInput, RemoteSurface};
+
+/// The permission mode a settings name stands for.
+pub(crate) fn mode_named(name: &str) -> Option<PermissionMode> {
+    [
+        PermissionMode::Manual,
+        PermissionMode::AcceptEdits,
+        PermissionMode::DontAsk,
+        PermissionMode::Auto,
+        PermissionMode::Afk,
+    ]
+    .into_iter()
+    .find(|mode| mode.as_str() == name)
+}
 
 /// How long a ticket lives when `--ttl` is not given.
 pub const DEFAULT_TTL: Duration = Duration::from_secs(10 * 60);

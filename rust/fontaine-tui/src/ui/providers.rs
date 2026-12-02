@@ -224,6 +224,8 @@ impl<R: FnMut(&mut App)> Ui<R> {
             ));
             loop {
                 self.draw(runtime);
+                // A device's mode change leaves AFK from inside the sign-in's wake.
+                self.review_afk_exits(runtime).await;
                 tokio::select! {
                     biased;
                     result = &mut run => break Some(result),

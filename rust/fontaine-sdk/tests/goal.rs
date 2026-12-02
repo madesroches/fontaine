@@ -2150,6 +2150,7 @@ async fn an_afk_pause_stops_the_next_step_and_is_recorded_with_its_reason() {
         .set_mode(
             fontaine_sdk::core::config::PermissionMode::Afk,
             AfkSource::Command,
+            None,
         )
         .unwrap();
     runtime.state.afk_stop(13.0, 12.0, vec![1]);

@@ -36,7 +36,7 @@ fn shell(command: &str) -> serde_json::Value {
 }
 
 fn afk_on(rig: &Rig) {
-    rig.state.set_mode(Afk, AfkSource::Cycle).unwrap();
+    rig.state.set_mode(Afk, AfkSource::Cycle, None).unwrap();
 }
 
 /// The last audit record the call produced.
@@ -258,9 +258,9 @@ async fn a_temperature_stop_denies_every_call_of_every_agent_before_the_floor() 
     // Neither AFK nor the escape hatch can be turned on until the stop is reviewed.
     assert_eq!(rig.state.set_guardian_off(true), Err(AfkRefusal::Stopped));
     assert_eq!(rig.state.unattended_blocked(), Some(Blocked::Stopped));
-    rig.state.set_mode(Auto, AfkSource::Cycle).unwrap();
+    rig.state.set_mode(Auto, AfkSource::Cycle, None).unwrap();
     assert_eq!(
-        rig.state.set_mode(Afk, AfkSource::Cycle),
+        rig.state.set_mode(Afk, AfkSource::Cycle, None),
         Err(AfkRefusal::Stopped)
     );
     assert_eq!(rig.state.mode(), Auto, "a refused entry changes nothing");
@@ -291,20 +291,25 @@ async fn afk_and_the_guardian_escape_hatch_exclude_each_other() {
     let rig = Rig::new(Manual);
     rig.state.set_guardian_off(true).unwrap();
     assert_eq!(
-        rig.state.set_mode(Afk, AfkSource::Cycle),
+        rig.state.set_mode(Afk, AfkSource::Cycle, None),
         Err(AfkRefusal::GuardianOff)
     );
     assert_eq!(rig.state.mode(), Manual);
     assert!(!rig.state.afk_on());
     rig.state.set_guardian_off(false).unwrap();
-    assert!(rig.state.set_mode(Afk, AfkSource::Cycle).unwrap().changed);
+    assert!(
+        rig.state
+            .set_mode(Afk, AfkSource::Cycle, None)
+            .unwrap()
+            .changed
+    );
     assert!(rig.state.afk_on());
     assert_eq!(rig.state.set_guardian_off(true), Err(AfkRefusal::AfkOn));
     assert!(!rig.state.guardian_off());
-    let left = rig.state.set_mode(Manual, AfkSource::Cycle).unwrap();
+    let left = rig.state.set_mode(Manual, AfkSource::Cycle, None).unwrap();
     assert!(left.changed && left.closed_stretch.is_some());
     assert_eq!(
-        rig.state.set_mode(Manual, AfkSource::Cycle),
+        rig.state.set_mode(Manual, AfkSource::Cycle, None),
         Ok(ModeChanged::default())
     );
     rig.state.set_guardian_off(true).unwrap();
@@ -313,10 +318,10 @@ async fn afk_and_the_guardian_escape_hatch_exclude_each_other() {
 #[tokio::test]
 async fn afk_follows_the_mode_and_is_recorded_in_the_ledger_and_the_audit_log() {
     let rig = Rig::new(Manual);
-    rig.state.set_mode(Afk, AfkSource::Cycle).unwrap();
+    rig.state.set_mode(Afk, AfkSource::Cycle, None).unwrap();
     assert!(rig.state.afk_on());
     assert!(rig.state.afk().stretch.is_some());
-    let left = rig.state.set_mode(Auto, AfkSource::Command).unwrap();
+    let left = rig.state.set_mode(Auto, AfkSource::Command, None).unwrap();
     assert!(!rig.state.afk_on());
     assert!(rig.state.afk().stretch.is_none());
     let records: Vec<_> = rig
@@ -326,7 +331,7 @@ async fn afk_follows_the_mode_and_is_recorded_in_the_ledger_and_the_audit_log() 
         .unwrap()
         .into_iter()
         .filter_map(|e| match e.record {
-            Record::Afk { on, source } => Some(format!("afk {on} {source:?}")),
+            Record::Afk { on, source, .. } => Some(format!("afk {on} {source:?}")),
             Record::ModeChange { from, to } => Some(format!("mode {from}>{to}")),
             _ => None,
         })
@@ -468,7 +473,7 @@ impl Approver for AfkWhileAsking {
         self.state
             .get()
             .expect("the state is set before the call")
-            .set_mode(Afk, AfkSource::Cycle)
+            .set_mode(Afk, AfkSource::Cycle, None)
             .unwrap();
         Box::pin(async { Answer::Deny { feedback: None } })
     }
@@ -785,7 +790,7 @@ async fn the_rebuild_before_a_turn_follows_afk_in_both_directions() {
             built
                 .runtime
                 .state
-                .set_mode(Afk, AfkSource::Cycle)
+                .set_mode(Afk, AfkSource::Cycle, None)
                 .expect("afk can be turned on");
         } else {
             built.runtime.state.afk_stop(13.0, 12.0, vec![1]);
@@ -852,14 +857,14 @@ async fn the_review_grades_the_stretch_it_is_given_not_the_latest_and_only_once(
         explanation: None,
         remote: None,
     };
-    state.set_mode(Afk, AfkSource::Cycle).unwrap();
+    state.set_mode(Afk, AfkSource::Cycle, None).unwrap();
     state.append(denial());
     let first = state
-        .set_mode(Auto, AfkSource::Cycle)
+        .set_mode(Auto, AfkSource::Cycle, None)
         .unwrap()
         .closed_stretch
         .expect("the first stretch closed");
-    state.set_mode(Afk, AfkSource::Cycle).unwrap();
+    state.set_mode(Afk, AfkSource::Cycle, None).unwrap();
     state.append(denial());
 
     built.runtime.assess_afk(first).await;

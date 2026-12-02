@@ -34,8 +34,8 @@ use fontaine_sdk::core::config::PermissionMode;
 use fontaine_sdk::core::gate::AfkRefusal;
 use fontaine_sdk::core::goal::{GoalArg, first_turn_prompt, parse_goal_arg};
 use fontaine_sdk::core::instructions;
-use fontaine_sdk::core::ledger::MessageOrigin;
 use fontaine_sdk::core::ledger::Record;
+use fontaine_sdk::core::ledger::{MessageOrigin, RemoteSender};
 use fontaine_sdk::core::notice::Notice;
 use fontaine_sdk::core::prompt;
 use fontaine_sdk::core::quota::{AccountUsage, Quota, QuotaSource, UsageRole};
@@ -737,13 +737,15 @@ impl<R: FnMut(&mut App)> Ui<R> {
 
     /// Switches the session's mode and keeps what the surface reads of it in step. A stretch the
     /// switch ends waits in `pending_afk_review`; entering AFK closes the prompts already open.
+    /// Returns whether the mode changed.
     pub(crate) fn change_mode(
         &mut self,
         runtime: &AgentRuntime,
         to: PermissionMode,
         source: AfkSource,
-    ) -> Result<(), AfkRefusal> {
-        let change = runtime.state.set_mode(to, source)?;
+        remote: Option<RemoteSender>,
+    ) -> Result<bool, AfkRefusal> {
+        let change = runtime.state.set_mode(to, source, remote)?;
         self.app.mode = runtime.state.mode();
         self.app.afk = runtime.state.afk_on();
         if let Some(stretch) = change.closed_stretch {
@@ -757,19 +759,24 @@ impl<R: FnMut(&mut App)> Ui<R> {
                 ));
             }
         }
-        Ok(())
+        Ok(change.changed)
     }
 
-    /// One press of the mode key. `deferred` is true while work is in progress, when leaving
-    /// AFK mode only queues the stretch's review for when that work ends.
-    pub(crate) fn cycle_mode(&mut self, runtime: &AgentRuntime, deferred: bool) {
+    /// Switches to `to` and tells the human what the new mode means: the one path under both the
+    /// mode key and a paired device's mode control. `deferred` is true while work is in progress,
+    /// when leaving AFK mode only queues the stretch's review for when that work ends. A mode the
+    /// session already has changes nothing and says nothing.
+    pub(crate) fn switch_mode(
+        &mut self,
+        runtime: &AgentRuntime,
+        to: PermissionMode,
+        source: AfkSource,
+        remote: Option<RemoteSender>,
+        deferred: bool,
+    ) -> Result<bool, AfkRefusal> {
         let pending_before = self.pending_afk_review.len();
-        let mut to = statusbar::next_mode(runtime.state.mode());
-        if let Err(refusal) = self.change_mode(runtime, to, AfkSource::Cycle) {
-            self.app.transcript.error(refusal.to_string());
-            to = statusbar::next_mode(to);
-            self.change_mode(runtime, to, AfkSource::Cycle)
-                .expect("only entering AFK mode is refused");
+        if !self.change_mode(runtime, to, source, remote)? {
+            return Ok(false);
         }
         if to.rules() == PermissionMode::Auto {
             self.announce_auto(runtime);
@@ -785,14 +792,29 @@ impl<R: FnMut(&mut App)> Ui<R> {
                 .transcript
                 .notice("AFK mode off; the stretch is reviewed when this work ends");
         }
+        Ok(true)
+    }
+
+    /// One press of the mode key; AFK mode, when refused, is skipped.
+    pub(crate) fn cycle_mode(&mut self, runtime: &AgentRuntime, deferred: bool) {
+        let mut to = statusbar::next_mode(runtime.state.mode());
+        if let Err(refusal) = self.switch_mode(runtime, to, AfkSource::Cycle, None, deferred) {
+            self.app.transcript.error(refusal.to_string());
+            to = statusbar::next_mode(to);
+            self.switch_mode(runtime, to, AfkSource::Cycle, None, deferred)
+                .expect("only entering AFK mode is refused");
+        }
     }
 
     /// Reviews the AFK stretches the human left since the last review: the evasion assessment,
     /// then the outcome. Runs at once when nothing is in progress and otherwise when it ends.
     pub(crate) async fn review_afk_exits(&mut self, runtime: &AgentRuntime) {
-        if self.quitting() {
+        if self.quitting() || self.pending_afk_review.is_empty() {
             return;
         }
+        // The assessment is a guardian round-trip that must not read as an idle session, whichever
+        // loop reached this.
+        let _scope = runtime.state.activity().turn_scope();
         for stretch in std::mem::take(&mut self.pending_afk_review) {
             self.app
                 .transcript
@@ -1051,8 +1073,6 @@ impl<R: FnMut(&mut App)> Ui<R> {
                 Action::Quit => return,
                 Action::CycleMode => {
                     self.cycle_mode(runtime, false);
-                    // The review is a guardian round-trip that must not read as an idle session.
-                    let _scope = runtime.state.activity().turn_scope();
                     self.review_afk_exits(runtime).await;
                 }
                 Action::Submit(text, attachments) => {

@@ -3,7 +3,7 @@
 The Android app is a [remote control](remote.md) device for your phone. It scans the QR code a
 Fontaine host shows, pairs through the confirmation in the host terminal, and then drives the live
 session: it shows the transcript, sends prompts and slash lines, answers approvals and questions,
-and interrupts a turn. It is a sideloaded APK; there is no store listing.
+sets the permission mode and interrupts a turn. It is a sideloaded APK; there is no store listing.
 
 ## Install
 
@@ -72,42 +72,64 @@ until it commits. The keyboard's Send key submits the field, like Enter.
 
 ## In a session
 
-- The transcript follows the host, and the status line shows the model, mode and branch. Chips under
-  it show the goal, running agents, scheduled work and background shells and monitors.
-- Drag the transcript to scroll it; a flick keeps it coasting until it slows to a stop or you touch
-  it. The scroll bar at the right edge still works.
+The transcript fills the whole screen. Nothing is a permanent bar: a few controls float over it, and
+the rest sit in a drawer you pull down.
+
+- The **status pill** at the top shows the mode, the agent on screen and, as `! 2`, how many agents
+  wait on a dialog. While the link is down it reads "reconnecting in 2.1s". A host notice appears as
+  a short line under it. **Touch the pill to pull the drawer down from the top**; that is the only
+  way to open it. Touch the pill again, the handle at the drawer's foot or the dimmed transcript, or
+  press Back, to close it.
+- The **drawer** spans the full width and is as tall as its contents, up to 85% of the screen, with
+  its own scroll beyond that. It holds the host name, model and branch with the chips for the goal,
+  running agents, scheduled work and background shells and monitors; the **mode** as a 2x2 grid of
+  radios; the agent list; **Todos**, **Commands** and **Leave** tiles; and the messages queued
+  behind the running turn.
+- The **mode** radios list the modes the host offers, in Shift+Tab order, with the current one
+  checked. A tap asks the host, which applies it as Shift+Tab does, so the same refusals hold; the
+  radio moves when the host confirms and follows a change made at the terminal too. Against an older
+  host the mode is shown and not settable.
+- The **agent list** appears when the session has subagents: main and every agent with its status,
+  running ones first, then failed, then the rest. A tap shows that agent's transcript, live, and
+  closes the drawer. An agent that waits on an approval or a question is marked `!`. The view you
+  pick is yours alone and never moves the host's. The composer then writes to that agent, and a
+  slash line is refused with "switch to main to run commands". The agent stays viewable after it
+  leaves the list.
+- **Todos** opens the host's todo list, read-only, in place. **Commands** lists the slash commands
+  the host runs for a device; a tap closes the drawer and opens the composer with the line in it.
+  **Leave** leaves the session.
+- The **message button**, bottom right, opens the composer on the keyboard; a dot on it marks a draft
+  left in the field. The **stop button** beside it appears while the agent on screen runs: it
+  interrupts the main turn, or stops a subagent.
+- The **composer** shows only while you type, docked on the keyboard with a round send button. It
+  sends a prompt; a message that starts with `/` is sent as a slash line and runs only if the command
+  is on the [device list](remote.md#what-a-device-sees-and-can-do). A message is at most 8 KiB.
+  Closing the keyboard or pressing Back closes the composer and keeps the draft; touching the
+  status pill hides the keyboard, keeps the draft and opens the drawer.
+- Back closes the drawer or the composer first. With neither open it does what it did before.
+- An approval or question docks as a card at the bottom, above the floating buttons, which move up
+  by its height, and above the composer when that is open. It is never hidden. It shows the tool, the
+  reason and any diff, with the choices the host offered: allow once, allow for the session, deny.
+  "Always allow" is never offered, because it writes a permanent rule on the host. A question takes
+  one option; a multi-select question is answered at the host. Elicitations, the pairing
+  confirmation and other host-only dialogs show "the host is waiting on ...".
+- Transcript lines are not wrapped: a line wider than the screen runs off the right edge and the
+  transcript scrolls sideways as well as up and down. Drag the transcript to scroll it; a drag that
+  is mostly vertical keeps to vertical and a mostly horizontal one to horizontal, and a flick keeps
+  coasting on the axis it started on until it slows to a stop, reaches an edge or you touch it. The
+  scroll bars still work. The composer and the docked card do wrap.
 - Hold a block of the transcript for half a second to select it: a message paragraph, a fenced code
   block, a tool call with its output, a shell command with its output, a notice, an error, or opened
   reasoning. Keep the finger down and drag to extend the selection across neighbouring blocks, or
   drag the round handle at either end afterwards; near the top or bottom edge of the transcript it
   scrolls so the selection can reach blocks off screen. Selection is by whole block, not by
   character. A drag that starts before the half second still scrolls.
-- While blocks are selected a bar above the message field offers **Copy** and **Clear**. Copy puts
-  the blocks on the system clipboard, in order and separated by a blank line, and clears the
-  selection; a fenced code block is copied without its fence lines, and a tool call is copied as
-  shown (the summary and the first six lines of output). Tapping the transcript, toggling a
-  reasoning row or switching agents also clears the selection. Holding a reasoning toggle selects
-  nothing.
-- When the session has subagents, an **agent dropdown** above the message field
-  shows the agent on screen. Tap it to list main and every agent with its status: running ones
-  first, then failed, then the rest. Choose one to read its transcript, live. An agent that waits on
-  an approval or a question is marked `!`, and the closed dropdown carries the mark while another
-  agent than the one on screen waits. The view you pick is yours alone and never moves
-  the host's. The message field then writes to that agent, **Stop agent** ends it, and a slash line is
-  refused with "switch to main to run commands". The agent stays viewable after it leaves the list.
-- Reasoning rows are collapsed: tap one to read it. Shell lines, attachments, the host's todo list
-  (read-only, collapsed to its progress) and the messages queued behind the running turn are shown.
-- The **commands** picker lists the slash commands the host runs for a device; a tap puts one in the
-  message field.
-- The message field sends a prompt. A message that starts with `/` is sent as a slash line and runs
-  only if the command is on the [device list](remote.md#what-a-device-sees-and-can-do). A message is at
-  most 8 KiB.
-- **Interrupt** stops the main turn when one is running; on a subagent's view the button is **Stop
-  agent**.
-- An approval shows the tool, the reason and any diff, with the choices the host offered: allow once,
-  allow for the session, deny. "Always allow" is never offered, because it writes a permanent rule on
-  the host. A question takes one option; a multi-select question is answered at the host.
-- Elicitations, the pairing confirmation and other host-only dialogs show "the host is waiting on …".
+- While blocks are selected a bar at the bottom offers **Copy** and **Clear**. Copy puts the blocks
+  on the system clipboard, in order and separated by a blank line, and clears the selection; a
+  fenced code block is copied without its fence lines, and a tool call is copied as shown (the
+  summary and the first six lines of output). Tapping the transcript, toggling a reasoning row or
+  switching agents also clears the selection. Holding a reasoning toggle selects nothing.
+- Reasoning rows are collapsed: tap one to read it. Shell lines and attachments are shown.
 - While the connection is down the app shows that it is reconnecting and resumes without a new
   pairing. A dropped connection never answers a dialog.
 

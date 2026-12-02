@@ -20,6 +20,7 @@ use khronos_egl as egl;
 use sha2::{Digest, Sha256};
 
 use crate::app::{Action, App, Screen};
+use crate::chrome::Chrome;
 use crate::field::Field;
 use crate::ime::ImeSync;
 use crate::keys::{self, Key};
@@ -447,6 +448,7 @@ fn resolve_insets(raw: Option<RawInsets>, rect: Rect, display: (f32, f32)) -> In
             right: raw.right,
             bottom: raw.bottom,
             includes_keyboard: raw.includes_keyboard,
+            ime_visible: raw.ime_visible,
         }),
         (rect.left, rect.top, rect.right, rect.bottom),
         display,
@@ -525,6 +527,8 @@ struct Activity {
     insets_stale: bool,
     /// `Display.getRotation()` as last read, refreshed with the insets; 0 when Java cannot say.
     display_quadrant: i32,
+    /// The keyboard was showing as of the last frame, so its closing is an edge.
+    keyboard_visible: bool,
 }
 
 impl Activity {
@@ -536,6 +540,21 @@ impl Activity {
         self.insets_read = Instant::now();
         self.insets = jni_bridge::system_insets(&self.android);
         self.display_quadrant = jni_bridge::display_rotation(&self.android).unwrap_or(0);
+    }
+
+    /// Closes the composer when the keyboard goes away under it, keeping the draft. Only the
+    /// shown-to-hidden edge counts: the composer opens before the keyboard is up.
+    fn track_keyboard(&mut self) {
+        let Some(surface) = &self.surface else {
+            return;
+        };
+        let display = surface.imgui.display_size();
+        let visible = resolve_insets(self.insets, self.android.content_rect(), display).ime_visible;
+        self.ui_state.chrome = self
+            .ui_state
+            .chrome
+            .keyboard_edge(self.keyboard_visible, visible);
+        self.keyboard_visible = visible;
     }
 
     /// The frame is dropped with the camera, which is what keeps the texture from outliving it.
@@ -705,6 +724,7 @@ impl Activity {
                 };
                 self.clear_field();
                 ime_bridge::hide(&self.android);
+                self.ui_state.chrome = self.ui_state.chrome.sent();
                 self.perform(action);
             }
             Tap::GrantCamera => {
@@ -725,7 +745,10 @@ impl Activity {
                 let action = self.app.interrupt();
                 self.perform(action);
             }
-            Tap::ViewAgent(agent) => self.app.view_agent(agent.as_deref()),
+            Tap::ViewAgent(agent) => {
+                self.app.view_agent(agent.as_deref());
+                self.ui_state.chrome = self.ui_state.chrome.dismiss_drawer();
+            }
             Tap::StopAgent => {
                 let action = self.app.stop_agent();
                 self.perform(action);
@@ -733,6 +756,26 @@ impl Activity {
             Tap::InsertCommand(line) => {
                 self.field.replace_all(&line);
                 self.ime.note_wholesale();
+                self.ui_state.chrome = self.ui_state.chrome.compose();
+                ime_bridge::show(&self.android);
+            }
+            Tap::SetMode(name) => {
+                let action = self.app.set_mode(&name);
+                self.perform(action);
+            }
+            Tap::ToggleDrawer => {
+                let was = self.ui_state.chrome;
+                self.ui_state.chrome = was.pill_tap();
+                // The draft stays in the field; only the keyboard goes.
+                if was == Chrome::Composing {
+                    ime_bridge::hide(&self.android);
+                }
+            }
+            Tap::CloseChrome => {
+                self.ui_state.chrome = self.ui_state.chrome.dismiss_drawer();
+            }
+            Tap::Compose => {
+                self.ui_state.chrome = self.ui_state.chrome.compose();
                 ime_bridge::show(&self.android);
             }
             Tap::Approval(choice) => {
@@ -744,6 +787,7 @@ impl Activity {
                 self.perform(action);
             }
             Tap::Back => {
+                self.ui_state.chrome = self.ui_state.chrome.left_session();
                 let action = self.app.back_to_scan();
                 self.refresh_hosts();
                 self.perform(action);
@@ -817,6 +861,10 @@ impl Activity {
         };
         let mut submitted = ime_submit;
         let mut pressed: Vec<Key> = Vec::new();
+        // The system Back key closes the drawer or the composer; with neither open it is left to
+        // the system as before.
+        let chrome_open = self.ui_state.chrome.handles_back();
+        let mut back = false;
         let imgui = self.surface.as_ref().map(|s| &s.imgui);
         while events.next(|event| match event {
             InputEvent::MotionEvent(motion) => {
@@ -838,6 +886,10 @@ impl Activity {
                     return InputStatus::Handled;
                 }
                 let code = key.key_code();
+                if code == Keycode::Back && chrome_open {
+                    back = true;
+                    return InputStatus::Handled;
+                }
                 pressed.push(match code {
                     Keycode::Enter | Keycode::NumpadEnter => Key::Enter,
                     Keycode::Del => Key::Backspace,
@@ -857,6 +909,13 @@ impl Activity {
             }
             _ => InputStatus::Unhandled,
         }) {}
+        if back {
+            let was = self.ui_state.chrome;
+            self.ui_state.chrome = was.back();
+            if was == Chrome::Composing {
+                ime_bridge::hide(&self.android);
+            }
+        }
         for key in pressed {
             if keys::apply(&mut self.field, key) {
                 submitted = true;
@@ -888,6 +947,7 @@ impl Activity {
         self.drain_client();
         self.scan();
         self.refresh_insets();
+        self.track_keyboard();
         let preview = self.upload_preview();
         let params = FrameParams {
             field: &self.field,
@@ -981,6 +1041,7 @@ fn android_main(app: AndroidApp) {
         insets_read: Instant::now(),
         insets_stale: true,
         display_quadrant: 0,
+        keyboard_visible: false,
     };
     activity.refresh_hosts();
     activity.take_intent_link();

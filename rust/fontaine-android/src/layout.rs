@@ -9,6 +9,8 @@ pub struct Insets {
     pub left: f32,
     pub right: f32,
     pub bottom: f32,
+    /// The soft keyboard is showing; its height is part of `bottom`.
+    pub ime_visible: bool,
 }
 
 /// Largest share of an axis one inset may take.
@@ -22,6 +24,7 @@ impl Insets {
         left: 0.0,
         right: 0.0,
         bottom: 0.0,
+        ime_visible: false,
     };
 
     /// Bounds a value from the platform so the window never collapses: a `SetNextWindowSize` of
@@ -43,6 +46,7 @@ impl Insets {
             left,
             right,
             bottom,
+            ime_visible: self.ime_visible,
         }
     }
 
@@ -64,6 +68,7 @@ impl Insets {
             left: left as f32,
             right: display.0 - right as f32,
             bottom: display.1 - bottom as f32,
+            ime_visible: false,
         }
     }
 }
@@ -77,6 +82,9 @@ pub struct WindowInsets {
     pub bottom: i32,
     /// The soft keyboard is part of the values; before API 30 only the content rect knows it.
     pub includes_keyboard: bool,
+    /// The keyboard is showing. Only read when `includes_keyboard`; before API 30 the content rect
+    /// says.
+    pub ime_visible: bool,
 }
 
 /// The insets for a frame. The window insets are primary; the content rect covers the time before
@@ -98,6 +106,13 @@ pub fn resolve_insets(
             } else {
                 (w.bottom as f32).max(from_rect.bottom)
             },
+            // Before API 30 the keyboard is visible when the content rect stops above the
+            // bottom bar.
+            ime_visible: if w.includes_keyboard {
+                w.ime_visible
+            } else {
+                from_rect.bottom > w.bottom as f32
+            },
         },
         None => from_rect,
     };
@@ -113,6 +128,99 @@ pub fn safe_rect(display: (f32, f32), insets: Insets) -> ((f32, f32), (f32, f32)
             display.1 - insets.top - insets.bottom,
         ),
     )
+}
+
+/// A rectangle in screen pixels.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Rect {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+
+impl Rect {
+    pub fn right(&self) -> f32 {
+        self.x + self.w
+    }
+
+    pub fn bottom(&self) -> f32 {
+        self.y + self.h
+    }
+}
+
+/// Where the session screen's floating parts go.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ChromeRects {
+    /// The status pill, centered at the top.
+    pub pill: Rect,
+    /// The message button, bottom right.
+    pub message: Rect,
+    /// The stop button, left of the message button.
+    pub stop: Rect,
+    /// The composer, docked on the keyboard; no height while it is closed.
+    pub composer: Rect,
+    /// The most the drawer may cover: the full safe width from the safe top.
+    pub drawer_max: Rect,
+    /// Screen y where the transcript ends: above the floating buttons, or the docked dialog.
+    pub transcript_bottom: f32,
+    /// Distance from the safe top to the pill's bottom, which the transcript's first line clears.
+    pub pad_top: f32,
+}
+
+/// Share of the safe height the drawer may take.
+const DRAWER_MAX_SHARE: f32 = 0.85;
+
+/// Lays out the floating parts in the safe rect. `composer_h` is the open composer's height (zero
+/// while closed) and `dock_h` the docked dialog card's, as measured the frame before. The safe
+/// rect already stops above the keyboard, so the composer sits on its bottom edge; a card stacks
+/// directly above the composer, and the buttons above the card.
+pub fn chrome_rects(safe: Rect, scale: f32, composer_h: f32, dock_h: f32) -> ChromeRects {
+    let gap = 12.0 * scale;
+    let button = (52.0 * scale).min(safe.w * 0.5);
+    let pill_h = 36.0 * scale;
+    let pill_w = (260.0 * scale).min((safe.w - 2.0 * gap).max(0.0));
+    let pill = Rect {
+        x: safe.x + (safe.w - pill_w) * 0.5,
+        y: safe.y + 8.0 * scale,
+        w: pill_w,
+        h: pill_h,
+    };
+    let composer_h = composer_h.max(0.0).min(safe.h * 0.5);
+    let composer = Rect {
+        x: safe.x + gap,
+        y: safe.bottom() - composer_h,
+        w: (safe.w - 2.0 * gap).max(0.0),
+        h: composer_h,
+    };
+    let dock_h = dock_h.max(0.0);
+    let floor = (composer.y - dock_h).max(pill.bottom());
+    let message = Rect {
+        x: safe.right() - gap - button,
+        y: (floor - gap - button).max(pill.bottom()),
+        w: button,
+        h: button,
+    };
+    let stop = Rect {
+        x: message.x - gap - button,
+        ..message
+    };
+    // The buttons give way to the composer, so the transcript runs to the composer or card.
+    let transcript_bottom = if composer_h > 0.0 { floor } else { message.y }.max(pill.bottom());
+    ChromeRects {
+        pill,
+        message,
+        stop,
+        composer,
+        drawer_max: Rect {
+            x: safe.x,
+            y: safe.y,
+            w: safe.w,
+            h: safe.h * DRAWER_MAX_SHARE,
+        },
+        transcript_bottom,
+        pad_top: pill.bottom() - safe.y,
+    }
 }
 
 /// The outer content margin.
@@ -200,6 +308,7 @@ mod tests {
             left,
             right,
             bottom,
+            ime_visible: false,
         }
     }
 
@@ -241,6 +350,7 @@ mod tests {
             right: 0,
             bottom,
             includes_keyboard,
+            ime_visible: false,
         })
     }
 
@@ -442,5 +552,112 @@ mod tests {
         assert_eq!(preview_rotation(90, false, -1), 90);
         assert_eq!(preview_rotation(90, true, 4), 90);
         assert_eq!(preview_rotation(270, false, i32::MAX), 270);
+    }
+
+    const SAFE: Rect = Rect {
+        x: 0.0,
+        y: 100.0,
+        w: 1080.0,
+        h: 2200.0,
+    };
+
+    fn inside(inner: Rect, outer: Rect) -> bool {
+        inner.x >= outer.x - 0.01
+            && inner.y >= outer.y - 0.01
+            && inner.right() <= outer.right() + 0.01
+            && inner.bottom() <= outer.bottom() + 0.01
+    }
+
+    #[test]
+    fn the_floating_parts_stay_inside_the_safe_rect_with_the_keyboard_up_or_down() {
+        for (composer_h, dock_h) in [(0.0, 0.0), (160.0, 0.0), (0.0, 400.0), (160.0, 400.0)] {
+            let r = chrome_rects(SAFE, 3.0, composer_h, dock_h);
+            for part in [r.pill, r.message, r.stop, r.composer, r.drawer_max] {
+                assert!(inside(part, SAFE), "{part:?} with {composer_h} {dock_h}");
+            }
+            assert!(r.transcript_bottom <= SAFE.bottom());
+            assert!(r.transcript_bottom >= r.pill.bottom());
+        }
+    }
+
+    #[test]
+    fn the_pill_is_centered_at_the_top_and_the_transcript_clears_it() {
+        let r = chrome_rects(SAFE, 3.0, 0.0, 0.0);
+        assert!((r.pill.x + r.pill.w * 0.5 - (SAFE.x + SAFE.w * 0.5)).abs() < 0.01);
+        assert!(r.pill.y >= SAFE.y);
+        assert_eq!(r.pad_top, r.pill.bottom() - SAFE.y);
+        assert!(r.pad_top >= r.pill.h);
+    }
+
+    #[test]
+    fn the_transcript_ends_at_the_top_of_the_buttons_when_nothing_is_docked() {
+        let r = chrome_rects(SAFE, 3.0, 0.0, 0.0);
+        assert_eq!(r.transcript_bottom, r.message.y);
+        assert_eq!(r.stop.y, r.message.y);
+        assert!(r.stop.right() < r.message.x);
+        assert!(r.message.bottom() < SAFE.bottom());
+    }
+
+    #[test]
+    fn the_buttons_move_above_a_docked_dialog() {
+        let plain = chrome_rects(SAFE, 3.0, 0.0, 0.0);
+        let docked = chrome_rects(SAFE, 3.0, 0.0, 500.0);
+        assert!(docked.message.bottom() <= SAFE.bottom() - 500.0);
+        assert!(docked.message.y < plain.message.y);
+        assert!(docked.transcript_bottom < plain.transcript_bottom);
+    }
+
+    #[test]
+    fn a_card_docked_while_composing_sits_directly_above_the_composer() {
+        let r = chrome_rects(SAFE, 3.0, 160.0, 500.0);
+        assert_eq!(r.composer.bottom(), SAFE.bottom());
+        assert_eq!(r.composer.h, 160.0);
+        let card_top = r.composer.y - 500.0;
+        assert_eq!(r.transcript_bottom, card_top);
+    }
+
+    #[test]
+    fn a_card_too_tall_for_the_transcript_never_pushes_it_above_the_pill() {
+        let r = chrome_rects(SAFE, 3.0, 160.0, 5000.0);
+        assert!(r.transcript_bottom >= r.pill.bottom());
+    }
+
+    #[test]
+    fn the_drawer_may_take_the_full_width_from_the_safe_top_up_to_85_percent() {
+        let r = chrome_rects(SAFE, 3.0, 0.0, 0.0);
+        assert_eq!(r.drawer_max.x, SAFE.x);
+        assert_eq!(r.drawer_max.y, SAFE.y);
+        assert_eq!(r.drawer_max.w, SAFE.w);
+        assert!((r.drawer_max.h - SAFE.h * 0.85).abs() < 0.01);
+    }
+
+    #[test]
+    fn insets_carry_the_keyboard_from_the_window_insets_on_api_30() {
+        let shown = Some(WindowInsets {
+            top: 100,
+            left: 0,
+            right: 0,
+            bottom: 900,
+            includes_keyboard: true,
+            ime_visible: true,
+        });
+        assert!(resolve_insets(shown, (0, 0, 0, 0), DISPLAY).ime_visible);
+        let hidden = shown.map(|w| WindowInsets {
+            ime_visible: false,
+            bottom: 48,
+            ..w
+        });
+        assert!(!resolve_insets(hidden, (0, 0, 0, 0), DISPLAY).ime_visible);
+    }
+
+    #[test]
+    fn before_api_30_the_keyboard_shows_when_the_content_rect_stops_above_the_bars() {
+        // The content rect stops 800 px above the display bottom; the bars take 48.
+        let rect = (0, 100, 1080, 1600);
+        assert!(resolve_insets(window(48, false), rect, DISPLAY).ime_visible);
+        // The content rect only clears the bars: no keyboard.
+        let rect = (0, 100, 1080, 2352);
+        assert!(!resolve_insets(window(48, false), rect, DISPLAY).ime_visible);
+        assert!(!resolve_insets(None, (0, 100, 1080, 1600), DISPLAY).ime_visible);
     }
 }

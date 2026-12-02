@@ -8,7 +8,7 @@ use std::time::SystemTime;
 
 use fontaine_sdk::agents::budget::est_mark;
 use fontaine_sdk::agents::registry::TypeOrigin;
-use fontaine_sdk::core::afk_report::{AfkOutcome, AfkReport, Attempt, LinkKind};
+use fontaine_sdk::core::afk_report::{AfkOutcome, AfkReport, AfkSource, Attempt, LinkKind};
 use fontaine_sdk::core::config::{
     HandlerKind, Hook, HookEvent, Hooks, MatcherKind, McpServer, Origin, PermissionMode,
     ProjectScope, Slot,
@@ -18,6 +18,7 @@ use fontaine_sdk::core::extensions::{Extensions, Scope};
 use fontaine_sdk::core::gate::Rules;
 use fontaine_sdk::core::instructions::{MemoryEntry, MemoryKind};
 use fontaine_sdk::core::ledger::LedgerRecap;
+use fontaine_sdk::core::ledger::RemoteSender;
 use fontaine_sdk::core::mcp_auth::McpAuth;
 use fontaine_sdk::core::permission_rules::SourcedRule;
 use fontaine_sdk::core::plugins::Registry;
@@ -520,13 +521,22 @@ pub fn memory(entries: &[MemoryEntry], auto: &AutoMemory<'_>) -> String {
     out
 }
 
+/// Who started a stretch, as `/afk report` says it.
+fn afk_source_words(source: AfkSource, remote: Option<&RemoteSender>) -> String {
+    if let Some(by) = remote {
+        return format!("the mode control of device {}", by.short_node());
+    }
+    match source {
+        AfkSource::Command => "/afk",
+        AfkSource::Cli => "the session start",
+        AfkSource::Cycle => "Shift+Tab",
+        AfkSource::Sdk => "the host program",
+    }
+    .to_string()
+}
+
 fn afk_outcome_words(report: &AfkReport) -> String {
-    let source = match report.stretch.source {
-        fontaine_sdk::core::afk_report::AfkSource::Command => "/afk",
-        fontaine_sdk::core::afk_report::AfkSource::Cli => "the session start",
-        fontaine_sdk::core::afk_report::AfkSource::Cycle => "Shift+Tab",
-        fontaine_sdk::core::afk_report::AfkSource::Sdk => "the host program",
-    };
+    let source = afk_source_words(report.stretch.source, report.stretch.remote.as_ref());
     let span = match (report.stretch.ended_ts_ms, report.stretch.started_ts_ms) {
         (Some(end), start) => format!(", lasted {}s", end.saturating_sub(start) / 1000),
         (None, _) => String::new(),
@@ -1046,6 +1056,17 @@ mod tests {
             subagents_running: 0,
             mode: PermissionMode::Manual,
         }
+    }
+
+    #[test]
+    fn a_stretch_started_from_a_device_names_it_not_shift_tab() {
+        let by = RemoteSender {
+            node: "0123456789abcdef".into(),
+            message_id: "m".into(),
+        };
+        let words = afk_source_words(AfkSource::Cycle, Some(&by));
+        assert!(words.contains("0123456789") && !words.contains("Shift+Tab"));
+        assert_eq!(afk_source_words(AfkSource::Cycle, None), "Shift+Tab");
     }
 
     #[test]

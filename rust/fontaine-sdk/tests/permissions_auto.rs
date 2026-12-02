@@ -572,7 +572,11 @@ async fn broad_code_execution_rules_are_suspended_while_auto_is_on() {
 
     // Leaving auto restores them.
     rig.state
-        .set_mode(Manual, fontaine_sdk::core::afk_report::AfkSource::Command)
+        .set_mode(
+            Manual,
+            fontaine_sdk::core::afk_report::AfkSource::Command,
+            None,
+        )
         .expect("not AFK mode");
     let before = fake.calls();
     assert!(allowed(
@@ -581,7 +585,11 @@ async fn broad_code_execution_rules_are_suspended_while_auto_is_on() {
     assert_eq!(fake.calls(), before);
     assert_eq!(last(&rig).tier, Tier::AllowRule);
     rig.state
-        .set_mode(Auto, fontaine_sdk::core::afk_report::AfkSource::Command)
+        .set_mode(
+            Auto,
+            fontaine_sdk::core::afk_report::AfkSource::Command,
+            None,
+        )
         .expect("not AFK mode");
     assert!(allowed(
         &rig.check("shell", shell("python script.py")).await

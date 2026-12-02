@@ -71,6 +71,11 @@ const CYCLE: &[PermissionMode] = &[
     PermissionMode::Afk,
 ];
 
+/// The Shift+Tab cycle in order: the modes a paired device may pick.
+pub fn cycle_modes() -> &'static [PermissionMode] {
+    CYCLE
+}
+
 /// The mode after `mode` in the Shift+Tab cycle; a mode outside the cycle returns to the first.
 pub fn next_mode(mode: PermissionMode) -> PermissionMode {
     match CYCLE.iter().position(|m| *m == mode) {

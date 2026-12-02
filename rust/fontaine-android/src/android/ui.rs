@@ -8,11 +8,12 @@ use dear_imgui_sys as sys;
 use sys::{ImVec2_c, ImVec4_c};
 
 use crate::app::{AgentChip, AgentHeader, DialogView, Screen, View};
+use crate::chrome::Chrome;
 use crate::commands::{DEVICE_COMMANDS, line_for};
 use crate::field::Field;
-use crate::layout::{self, Insets};
+use crate::layout::{self, ChromeRects, Insets, Rect};
 use crate::model::{DiffKind, Entry, TodoItem};
-use crate::scroll::DragScroll;
+use crate::scroll::Pan;
 use crate::select::{self, Block, BlockSelection, ColorTag};
 
 /// What the person did this frame.
@@ -37,8 +38,16 @@ pub enum Tap {
     ViewAgent(Option<String>),
     /// Stop the agent on screen.
     StopAgent,
-    /// Put this line in the prompt field.
+    /// Put this line in the prompt field and open the composer.
     InsertCommand(String),
+    /// Ask the host for this permission mode, by its settings name.
+    SetMode(String),
+    /// The status pill was touched: open the drawer, or close it.
+    ToggleDrawer,
+    /// The drawer's handle or the dimmed transcript was touched.
+    CloseChrome,
+    /// The message button: open the composer.
+    Compose,
     Approval(String),
     Question(usize),
     Back,
@@ -49,6 +58,14 @@ const WINDOW_FLAGS: i32 = sys::ImGuiWindowFlags_NoTitleBar
     | sys::ImGuiWindowFlags_NoMove
     | sys::ImGuiWindowFlags_NoCollapse
     | sys::ImGuiWindowFlags_NoSavedSettings;
+
+/// A window of the session screen that floats over the transcript, which is drawn first and kept
+/// behind them (ImGui puts a window created with `NoBringToFrontOnFocus` at the back).
+const OVERLAY_FLAGS: i32 =
+    WINDOW_FLAGS | sys::ImGuiWindowFlags_NoScrollbar | sys::ImGuiWindowFlags_NoScrollWithMouse;
+
+/// A window that is as tall as its contents, at a width the caller fixes with size constraints.
+const FITTED_FLAGS: i32 = WINDOW_FLAGS | sys::ImGuiWindowFlags_AlwaysAutoResize;
 
 fn c(text: &str) -> CString {
     CString::new(text.replace('\0', "")).expect("NUL bytes were removed")
@@ -62,6 +79,15 @@ fn text(body: &str) {
     let body = c(body);
     // SAFETY: a frame is open and `body` is a NUL-terminated string that outlives the call.
     unsafe { sys::igTextUnformatted(body.as_ptr(), std::ptr::null()) };
+}
+
+/// One line as it comes: never wrapped at the window edge, so a wide one scrolls sideways.
+fn colored_line(rgba: [f32; 4], body: &str) {
+    // SAFETY: a frame is open; the pushed color is popped below.
+    unsafe { sys::igPushStyleColor_Vec4(sys::ImGuiCol_Text, self::rgba(rgba)) };
+    text(body);
+    // SAFETY: balances the push above.
+    unsafe { sys::igPopStyleColor(1) };
 }
 
 fn wrapped(body: &str) {
@@ -121,15 +147,20 @@ const EDGE_SCROLL_DP: f32 = 12.0;
 /// Per-frame state that outlives a frame and is not the app's.
 #[derive(Default)]
 pub struct UiState {
-    /// Height of everything the session screen draws below the transcript, measured last frame;
-    /// zero until a frame has been measured.
-    footer_px: f32,
+    /// What floats over the transcript: nothing, the composer or the drawer.
+    pub chrome: Chrome,
+    /// Height of the docked dialog and selection bar, measured last frame; zero while none shows.
+    dock_h: f32,
+    /// Height of the open composer, measured last frame.
+    composer_h: f32,
+    /// The viewed agent changed, so the sideways scroll starts over.
+    reset_scroll_x: bool,
     /// A long press on the field that is still held, whether or not it has been dragged.
     selecting: Option<Selecting>,
     /// Reasoning rows the person opened, by the agent on screen (empty is main) and entry index.
     open_reasoning: HashSet<(String, usize)>,
-    /// Touch-drag scrolling and fling of the transcript.
-    transcript_scroll: DragScroll,
+    /// Touch-drag scrolling and fling of the transcript, on both axes.
+    transcript_scroll: Pan,
     /// The touch in progress stopped a fling, so it must not also toggle a reasoning row.
     swallow_tap: bool,
     /// The transcript's blocks the person selected, as indices into this frame's block list.
@@ -212,6 +243,10 @@ fn rgba(color: [f32; 4]) -> ImVec4_c {
 }
 
 fn styled_button(label: &str, width: f32, colors: &[[f32; 4]; 3]) -> bool {
+    styled_button_sized(label, (width, 0.0), colors)
+}
+
+fn styled_button_sized(label: &str, size: (f32, f32), colors: &[[f32; 4]; 3]) -> bool {
     let label = c(label);
     // SAFETY: a frame is open; the three pushed colors are popped below and `label` is
     // NUL-terminated.
@@ -219,7 +254,7 @@ fn styled_button(label: &str, width: f32, colors: &[[f32; 4]; 3]) -> bool {
         sys::igPushStyleColor_Vec4(sys::ImGuiCol_Button, rgba(colors[0]));
         sys::igPushStyleColor_Vec4(sys::ImGuiCol_ButtonHovered, rgba(colors[1]));
         sys::igPushStyleColor_Vec4(sys::ImGuiCol_ButtonActive, rgba(colors[2]));
-        let pressed = sys::igButton(label.as_ptr(), v2(width, 0.0));
+        let pressed = sys::igButton(label.as_ptr(), v2(size.0, size.1));
         sys::igPopStyleColor(3);
         pressed
     }
@@ -288,6 +323,7 @@ fn avail() -> (f32, f32) {
 /// Draws the whole screen into a window covering the display minus the system's insets.
 pub fn draw(view: &View<'_>, frame: &Frame<'_>, state: &mut UiState) -> Vec<Tap> {
     let mut taps = Vec::new();
+    let in_session = matches!(view.screen, Screen::Session);
     let title = c("fontaine");
     let (pos, size) = layout::safe_rect(frame.display, frame.insets);
     // SAFETY: a frame is open; the window is closed by the `igEnd` below, and the padding is
@@ -299,19 +335,30 @@ pub fn draw(view: &View<'_>, frame: &Frame<'_>, state: &mut UiState) -> Vec<Tap>
             sys::ImGuiStyleVar_WindowPadding,
             v2(frame.margin, frame.margin),
         );
-        sys::igBegin(title.as_ptr(), std::ptr::null_mut(), WINDOW_FLAGS);
+        // The transcript scrolls itself; the window under it never does.
+        let flags = sys::ImGuiWindowFlags_NoBringToFrontOnFocus
+            | if in_session {
+                OVERLAY_FLAGS
+            } else {
+                WINDOW_FLAGS
+            };
+        sys::igBegin(title.as_ptr(), std::ptr::null_mut(), flags);
         sys::igPopStyleVar(1);
     }
-    if let Some(notice) = view.notice {
+    // The session shows a notice under its pill instead.
+    if !in_session && let Some(notice) = view.notice {
         colored([1.0, 0.8, 0.3, 1.0], notice);
         gap(half_line());
     }
-    if !matches!(view.screen, Screen::Session) {
-        state.footer_px = 0.0;
+    if !in_session {
+        state.dock_h = 0.0;
+        state.composer_h = 0.0;
+        state.chrome = state.chrome.left_session();
         // The selection indexes the session's blocks, so it must not outlive leaving them.
         state.clear_block_selection();
         state.press_owned = false;
     }
+    let mut blocks = None;
     match view.screen {
         Screen::Scan => scan(view, frame, state, &mut taps),
         Screen::Confirm { host } => {
@@ -339,7 +386,7 @@ pub fn draw(view: &View<'_>, frame: &Frame<'_>, state: &mut UiState) -> Vec<Tap>
                 taps.push(Tap::Back);
             }
         }
-        Screen::Session => session(view, frame, state, &mut taps),
+        Screen::Session => blocks = Some(session(view, frame, state)),
         Screen::Error(message) => {
             colored([1.0, 0.45, 0.4, 1.0], message);
             gap(half_line());
@@ -350,6 +397,19 @@ pub fn draw(view: &View<'_>, frame: &Frame<'_>, state: &mut UiState) -> Vec<Tap>
     }
     // SAFETY: closes the window opened above.
     unsafe { sys::igEnd() };
+    if let Some(blocks) = blocks {
+        overlays(view, frame, state, &blocks, &mut taps);
+    } else {
+        // Leaving from the drawer: the modal is only drawn on the session, and an open one that
+        // is not drawn still blocks every tap on the other screens.
+        let name = c("drawer");
+        // SAFETY: a frame is open; this closes the drawer popup, if it is still open.
+        unsafe {
+            if sys::igIsPopupOpen_Str(name.as_ptr(), 0) {
+                sys::igClosePopupToLevel(0, true);
+            }
+        }
+    }
     taps
 }
 
@@ -558,11 +618,17 @@ impl Layout {
 /// A framed, wrapped text area standing in for a text input: the soft keyboard types into
 /// `field` outside ImGui. A tap places the cursor and opens the keyboard; holding it selects a
 /// word, or dragging after the hold selects a range, and either opens the edit menu.
-fn field_frame(id: &str, field: &Field, hint: &str, state: &mut UiState, taps: &mut Vec<Tap>) {
+fn field_frame(
+    id: &str,
+    field: &Field,
+    hint: &str,
+    state: &mut UiState,
+    taps: &mut Vec<Tap>,
+    width: f32,
+) {
     let (pad_x, pad_y) = style_pair(|s| s.FramePadding);
     // SAFETY: the style lives as long as the context.
     let border = unsafe { (*sys::igGetStyle()).FrameBorderSize };
-    let width = avail_width();
     // Whole pixels, so the wrap is the same at every use; valid while the padding is at least the
     // frame border.
     let wrap = (width.floor() - 2.0 * pad_x).max(1.0);
@@ -584,7 +650,7 @@ fn field_frame(id: &str, field: &Field, hint: &str, state: &mut UiState, taps: &
     let open = unsafe {
         sys::igBeginChild_Str(
             child.as_ptr(),
-            v2(0.0, height),
+            v2(width, height),
             sys::ImGuiChildFlags_FrameStyle,
             sys::ImGuiWindowFlags_NoScrollbar | sys::ImGuiWindowFlags_NoScrollWithMouse,
         )
@@ -758,7 +824,14 @@ fn scan(view: &View<'_>, frame: &Frame<'_>, state: &mut UiState, taps: &mut Vec<
     scan_card(frame, side, avail_w, taps);
 
     caption("Or paste a pairing link or ticket");
-    field_frame("field", frame.field, "type here", state, taps);
+    field_frame(
+        "field",
+        frame.field,
+        "type here",
+        state,
+        taps,
+        avail_width(),
+    );
     if !frame.field.is_empty() && primary_button("Use this") {
         taps.push(Tap::SubmitField);
     }
@@ -956,40 +1029,38 @@ fn scanning_label(line: f32) {
     text(label);
 }
 
-fn session(view: &View<'_>, frame: &Frame<'_>, state: &mut UiState, taps: &mut Vec<Tap>) {
-    if !view.status_line.is_empty() {
-        colored([0.6, 0.7, 0.8, 1.0], &view.status_line);
+/// The display minus the system's insets, as the floating parts are laid out in it.
+fn safe_area(frame: &Frame<'_>) -> Rect {
+    let (pos, size) = layout::safe_rect(frame.display, frame.insets);
+    Rect {
+        x: pos.0,
+        y: pos.1,
+        w: size.0,
+        h: size.1,
     }
-    if !view.chips.is_empty() {
-        caption(&view.chips.join(" · "));
-    }
-    if let Some(ms) = view.reconnecting_in_ms {
-        colored(
-            [1.0, 0.8, 0.3, 1.0],
-            &format!("Reconnecting in {:.1}s", ms as f32 / 1000.0),
-        );
-    }
-    if let Some(header) = &view.header {
-        agent_header(header);
-    }
-    let dialog_rows = if view.dialog.is_some() { 7.0 } else { 0.0 };
-    // SAFETY: a frame is open.
-    let (line, row) = unsafe {
-        (
-            sys::igGetTextLineHeightWithSpacing(),
-            sys::igGetFrameHeightWithSpacing(),
-        )
-    };
-    let (_, spacing_y) = style_pair(|s| s.ItemSpacing);
-    let footer = if state.footer_px > 0.0 {
-        state.footer_px
+}
+
+/// Smallest the composer is taken to be while it opens, before its height has been measured.
+const COMPOSER_MIN_DP: f32 = 76.0;
+
+fn chrome_of(frame: &Frame<'_>, state: &UiState) -> ChromeRects {
+    let composer_h = if state.chrome == Chrome::Composing {
+        state.composer_h.max(COMPOSER_MIN_DP * frame.scale)
     } else {
-        let combo_rows = if view.agents.is_empty() { 0.0 } else { 1.0 };
-        row * (3.0 + combo_rows) + line * dialog_rows
+        0.0
     };
+    layout::chrome_rects(safe_area(frame), frame.scale, composer_h, state.dock_h)
+}
+
+/// The full-screen transcript. What floats over it is drawn by `overlays` after this window ends.
+/// Returns the transcript's blocks, which the selection bar copies from.
+fn session(view: &View<'_>, frame: &Frame<'_>, state: &mut UiState) -> Vec<Block> {
+    let rects = chrome_of(frame, state);
+    // SAFETY: a frame is open.
+    let (line, top) = unsafe { (sys::igGetTextLineHeight(), sys::igGetCursorScreenPos().y) };
     // The window scrolls rather than the transcript shrinking to nothing: ImGui reads a zero
     // height as "fill the rest" and a negative one as "rest minus this".
-    let height = (avail().1 - footer - spacing_y).max(3.0 * line);
+    let height = (rects.transcript_bottom - top).max(3.0 * line);
     let id = c("transcript");
     let owner = view.viewed.unwrap_or_default();
     let blocks = select::blocks(view.entries, |at| {
@@ -998,6 +1069,7 @@ fn session(view: &View<'_>, frame: &Frame<'_>, state: &mut UiState, taps: &mut V
     if state.viewed_for_selection != owner {
         state.viewed_for_selection = owner.to_string();
         state.clear_block_selection();
+        state.reset_scroll_x = true;
     }
     if let Some(selection) = state.block_selection.as_mut()
         && !selection.clamp(blocks.len())
@@ -1013,12 +1085,29 @@ fn session(view: &View<'_>, frame: &Frame<'_>, state: &mut UiState, taps: &mut V
     // SAFETY: a frame is open.
     let active_before = unsafe { sys::igGetActiveID() };
     // SAFETY: a frame is open; the child is ended below whether or not it is visible.
-    let open = unsafe { sys::igBeginChild_Str(id.as_ptr(), v2(0.0, height), 0, 0) };
+    let open = unsafe {
+        sys::igBeginChild_Str(
+            id.as_ptr(),
+            v2(0.0, height),
+            0,
+            sys::ImGuiWindowFlags_HorizontalScrollbar,
+        )
+    };
     if open {
         state.block_spans.clear();
+        // SAFETY: inside the child.
+        unsafe {
+            if state.reset_scroll_x {
+                state.reset_scroll_x = false;
+                sys::igSetScrollX_Float(0.0);
+            }
+        }
         // SAFETY: a frame is open and the child is the current window.
-        let left = unsafe { sys::igGetCursorScreenPos() }.x;
+        // The cursor starts at -ScrollX; the visible span is the unscrolled one.
+        let left = unsafe { sys::igGetCursorScreenPos().x + sys::igGetScrollX() };
         state.content_x = (left, left + avail_width());
+        // The first line starts below the status pill that floats over the top.
+        gap((frame_top(frame) + rects.pad_top - top).max(0.0));
         state.toggle_rects.clear();
         let selected = state.block_selection.map(|s| s.range());
         let no_toggle = state.swallow_tap || long_release;
@@ -1049,7 +1138,8 @@ fn session(view: &View<'_>, frame: &Frame<'_>, state: &mut UiState, taps: &mut V
         let handle_pressed = handle_press(state, frame.scale, active_before == 0);
         drag_scroll(state, frame.scale, active_before == 0 && !handle_pressed);
         selection_gestures(state, frame.scale, line);
-        // SAFETY: inside the child window.
+        // SAFETY: inside the child window. Follow mode is vertical only and leaves ScrollX where
+        // the person put it.
         unsafe {
             if frame.scroll_to_end
                 && !state.transcript_scroll.is_active()
@@ -1063,52 +1153,11 @@ fn session(view: &View<'_>, frame: &Frame<'_>, state: &mut UiState, taps: &mut V
     }
     // SAFETY: balances `igBeginChild_Str`, which requires an end call even when it returned false.
     unsafe { sys::igEndChild() };
-    // SAFETY: a frame is open.
-    let footer_top = unsafe { sys::igGetCursorPosY() };
-    separator();
-    if let Some(dialog) = &view.dialog {
-        dialog_panel(dialog, taps);
-        separator();
-    }
-    todo_panel(view.todos, &mut state.todos_open);
-    if !view.queued.is_empty() {
-        caption("queued");
-        for line in view.queued {
-            wrapped(&format!("- {line}"));
-        }
-    }
-    if view.commands_allowed {
-        command_picker(&mut state.commands_open, taps);
-    } else {
-        state.commands_open = false;
-    }
-    selection_bar(state, &blocks, taps);
-    agent_combo(&view.agents, view.viewed, taps);
-    let hint = if view.header.is_some() {
-        "message this agent"
-    } else {
-        "message the session"
-    };
-    field_frame("prompt", frame.field, hint, state, taps);
-    let (spacing_x, _) = style_pair(|s| s.ItemSpacing);
-    let half = (avail_width() - spacing_x) * 0.5;
-    if primary_button_sized("Send", half) {
-        taps.push(Tap::SubmitField);
-    }
-    // SAFETY: a frame is open.
-    unsafe { sys::igSameLine(0.0, -1.0) };
-    if view.header.is_some() {
-        if secondary_button_sized("Stop agent", avail_width()) {
-            taps.push(Tap::StopAgent);
-        }
-    } else if secondary_button_sized("Interrupt", avail_width()) {
-        taps.push(Tap::Interrupt);
-    }
-    if secondary_button("Leave session") {
-        taps.push(Tap::Back);
-    }
-    // SAFETY: a frame is open.
-    state.footer_px = unsafe { sys::igGetCursorPosY() } - footer_top;
+    blocks
+}
+
+fn frame_top(frame: &Frame<'_>) -> f32 {
+    safe_area(frame).y
 }
 
 /// Screen x where the current window's scroll bar begins.
@@ -1120,10 +1169,27 @@ fn scrollbar_left() -> f32 {
     }
 }
 
+/// Screen y where the current window's horizontal scroll bar begins.
+fn scrollbar_top() -> f32 {
+    // SAFETY: a frame is open and the transcript child is the current window; this only reads
+    // window and style state.
+    unsafe {
+        sys::igGetWindowPos().y + sys::igGetWindowHeight() - (*sys::igGetStyle()).ScrollbarSize
+    }
+}
+
+/// Whether the press at `at` is on a scroll bar the transcript draws: the right one by its x, the
+/// bottom one by its y, each only while it exists.
+fn on_scroll_bar(at: ImVec2_c) -> bool {
+    // SAFETY: a frame is open and the transcript child is the current window.
+    let (max_x, max_y) = unsafe { (sys::igGetScrollMaxX(), sys::igGetScrollMaxY()) };
+    (max_y > 0.0 && at.x >= scrollbar_left()) || (max_x > 0.0 && at.y >= scrollbar_top())
+}
+
 /// Scrolls the transcript child, which must be the current window with its rows submitted, by a
-/// finger drag and the fling after it. `free` is whether no other widget owned the active ID when
-/// the child began, so a press on one (the reasoning button excepted, which is submitted inside)
-/// is not taken for a scroll.
+/// finger drag and the fling after it, on both axes. `free` is whether no other widget owned the
+/// active ID when the child began, so a press on one (the reasoning button excepted, which is
+/// submitted inside) is not taken for a scroll.
 fn drag_scroll(state: &mut UiState, scale: f32, free: bool) {
     // SAFETY: a frame is open and the transcript child is the current window; this only reads
     // input and window state, and sets the child's scroll for the next frame.
@@ -1132,19 +1198,18 @@ fn drag_scroll(state: &mut UiState, scale: f32, free: bool) {
         let now = sys::igGetTime() as f32;
         let down = sys::igIsMouseDown_Nil(0);
         let released = sys::igIsMouseReleased_Nil(0);
-        let y = sys::igGetMousePos().y;
+        let mouse = sys::igGetMousePos();
         let scroll = &mut state.transcript_scroll;
-        let mut delta = 0.0;
+        let mut delta = (0.0, 0.0);
 
         if sys::igIsMouseClicked_Bool(0, false) {
-            let max = sys::igGetScrollMaxY();
-            // The scroll bar is submitted by `igEndChild`, so it is tested by its rect.
-            let on_bar = max > 0.0 && sys::igGetMousePos().x >= scrollbar_left();
+            // The scroll bars are submitted by `igEndChild`, so they are tested by their rects.
+            let on_bar = on_scroll_bar(mouse);
             let hovered =
                 sys::igIsWindowHovered(sys::ImGuiHoveredFlags_AllowWhenBlockedByActiveItem);
             state.press_owned = free && !on_bar && hovered;
             if state.press_owned {
-                state.swallow_tap = scroll.press(y, now);
+                state.swallow_tap = scroll.press(mouse.x, mouse.y, now);
             } else {
                 scroll.abandon_press();
                 // A fling left running would resume after release and scroll the next agent's
@@ -1153,28 +1218,39 @@ fn drag_scroll(state: &mut UiState, scale: f32, free: bool) {
             }
         }
         if down {
-            delta += scroll.drag(y, now, (*io).MouseDragThreshold);
+            delta = scroll.drag(mouse.x, mouse.y, now, (*io).MouseDragThreshold);
         } else {
             if released {
                 scroll.release(now, scale);
             }
-            if scroll.is_flinging() {
-                let at = sys::igGetScrollY();
-                let towards_top = scroll.velocity() < 0.0;
-                // Compared with the bounds rather than last frame's offset: a sub-pixel step
-                // leaves the offset unchanged without being at an edge.
-                if (towards_top && at <= 0.0) || (!towards_top && at >= sys::igGetScrollMaxY()) {
-                    scroll.hit_edge();
-                } else {
-                    delta += scroll.step((*io).DeltaTime, scale);
+            // Compared with the bounds rather than last frame's offset: a sub-pixel step leaves
+            // the offset unchanged without being at an edge.
+            if scroll.is_flinging_x() {
+                let at = sys::igGetScrollX();
+                let towards_start = scroll.velocity_x() < 0.0;
+                if (towards_start && at <= 0.0) || (!towards_start && at >= sys::igGetScrollMaxX())
+                {
+                    scroll.hit_edge_x();
                 }
             }
+            if scroll.is_flinging_y() {
+                let at = sys::igGetScrollY();
+                let towards_top = scroll.velocity_y() < 0.0;
+                if (towards_top && at <= 0.0) || (!towards_top && at >= sys::igGetScrollMaxY()) {
+                    scroll.hit_edge_y();
+                }
+            }
+            let step = scroll.step((*io).DeltaTime, scale);
+            delta = (delta.0 + step.0, delta.1 + step.1);
             if !released {
                 state.swallow_tap = false;
             }
         }
-        if delta != 0.0 {
-            sys::igSetScrollY_Float(sys::igGetScrollY() + delta);
+        if delta.0 != 0.0 {
+            sys::igSetScrollX_Float(sys::igGetScrollX() + delta.0);
+        }
+        if delta.1 != 0.0 {
+            sys::igSetScrollY_Float(sys::igGetScrollY() + delta.1);
         }
     }
 }
@@ -1207,18 +1283,23 @@ fn draw_block(block: &Block, continues: bool, chosen: bool, spans: &mut Vec<(f32
     }
     // SAFETY: a frame is open and a window is current.
     let left = unsafe { sys::igGetCursorScreenPos() }.x;
-    let width = avail_width();
+    // The cursor sits at -ScrollX, so the visible right edge is one window width past the
+    // unscrolled left one.
+    // SAFETY: a frame is open and a window is current.
+    let mut right = left + unsafe { sys::igGetScrollX() } + avail_width();
     let mut top = None;
     let mut bottom = 0.0;
     for part in &block.parts {
         match tag_color(part.color) {
-            Some(color) => colored(color, &part.text),
-            None => wrapped(&part.text),
+            Some(color) => colored_line(color, &part.text),
+            None => text(&part.text),
         }
         // SAFETY: a frame is open; the last item is the text just drawn.
         let (min, max) = unsafe { (sys::igGetItemRectMin(), sys::igGetItemRectMax()) };
         top.get_or_insert(min.y);
         bottom = max.y;
+        // A line wider than the window is highlighted to its end.
+        right = right.max(max.x);
     }
     let Some(top) = top else {
         return;
@@ -1231,7 +1312,7 @@ fn draw_block(block: &Block, continues: bool, chosen: bool, spans: &mut Vec<(f32
             sys::ImDrawList_AddRectFilled(
                 sys::igGetWindowDrawList(),
                 v2(left, top),
-                v2(left + width, bottom),
+                v2(right, bottom),
                 sys::igGetColorU32_Vec4(rgba(SELECTION)),
                 0.0,
                 0,
@@ -1256,7 +1337,12 @@ fn reasoning_toggle(
         "{mark} reasoning{}##reasoning-{at}",
         if streaming { " ..." } else { "" }
     );
-    let clicked = styled_button(&label, avail_width(), &NEUTRAL);
+    // The row stays in the visible span however far the transcript is scrolled sideways; its
+    // width is taken before the move, which would shrink what the window reports as left.
+    let width = avail_width();
+    // SAFETY: a frame is open and the transcript child is the current window.
+    unsafe { sys::igSetCursorPosX(sys::igGetCursorPosX() + sys::igGetScrollX()) };
+    let clicked = styled_button(&label, width, &NEUTRAL);
     // SAFETY: a frame is open; the last item is the button.
     let (min, max) = unsafe { (sys::igGetItemRectMin(), sys::igGetItemRectMax()) };
     rects.push((min.x, min.y, max.x, max.y));
@@ -1322,7 +1408,7 @@ fn handle_press(state: &mut UiState, scale: f32, free: bool) -> bool {
             return false;
         }
         let at = sys::igGetMousePos();
-        if sys::igGetScrollMaxY() > 0.0 && at.x >= scrollbar_left() {
+        if on_scroll_bar(at) {
             return false;
         }
         let half = HANDLE_DP * scale * 0.5;
@@ -1422,7 +1508,13 @@ fn edge_scroll(state: &mut UiState, mouse_y: f32, scale: f32, line: f32, dt: f32
     // SAFETY: a frame is open and the transcript child is the current window.
     unsafe {
         let top = sys::igGetWindowPos().y;
-        let bottom = top + sys::igGetWindowHeight();
+        // The zone ends above the horizontal bar, which the finger would otherwise be on.
+        let bar = if sys::igGetScrollMaxX() > 0.0 {
+            (*sys::igGetStyle()).ScrollbarSize
+        } else {
+            0.0
+        };
+        let bottom = top + sys::igGetWindowHeight() - bar;
         let direction = if mouse_y < top + line {
             -1.0
         } else if mouse_y > bottom - line {
@@ -1463,48 +1555,23 @@ fn selection_bar(state: &mut UiState, blocks: &[Block], taps: &mut Vec<Tap>) {
     }
 }
 
-/// The dropdown above the prompt field that picks the agent on screen. Collapsed it shows that
-/// agent, marked with `!` while another agent has a dialog waiting; open it lists every agent.
-fn agent_combo(agents: &[AgentChip<'_>], viewed: Option<&str>, taps: &mut Vec<Tap>) {
+/// The agent rows of the drawer: each is a tap to view that agent. A `!` marks one with a dialog
+/// waiting.
+fn agent_rows(agents: &[AgentChip<'_>], taps: &mut Vec<Tap>) {
     if agents.is_empty() {
         return;
     }
-    let preview = match agents.iter().find(|chip| chip.selected) {
-        Some(chip) => layout::agent_combo_preview(
-            chip.name,
-            chip.status,
-            agents.iter().any(|other| other.waiting && !other.selected),
-        ),
-        None => layout::agent_combo_preview(
-            viewed.unwrap_or_default(),
-            "",
-            agents.iter().any(|other| other.waiting),
-        ),
-    };
-    let label = c("##agent-combo");
-    let preview = c(&preview);
-    // SAFETY: a frame is open; both strings are NUL-terminated and outlive the calls.
-    let open = unsafe {
-        sys::igSetNextItemWidth(avail_width());
-        sys::igBeginCombo(label.as_ptr(), preview.as_ptr(), 0)
-    };
-    if !open {
-        return;
-    }
+    caption("agents");
     for (i, chip) in agents.iter().enumerate() {
-        let item = c(&format!(
+        let label = format!(
             "{}##agent-{i}",
             layout::agent_combo_preview(chip.name, chip.status, chip.waiting)
-        ));
-        // SAFETY: inside the open combo; `item` is NUL-terminated.
-        let picked =
-            unsafe { sys::igSelectable_Bool(item.as_ptr(), chip.selected, 0, v2(0.0, 0.0)) };
-        if picked && !chip.selected {
+        );
+        let colors = if chip.selected { &ACCENT } else { &NEUTRAL };
+        if styled_button(&label, avail_width(), colors) {
             taps.push(Tap::ViewAgent(chip.id.map(str::to_string)));
         }
     }
-    // SAFETY: balances the `igBeginCombo` that returned true.
-    unsafe { sys::igEndCombo() };
 }
 
 fn agent_header(header: &AgentHeader<'_>) {
@@ -1518,41 +1585,20 @@ fn agent_header(header: &AgentHeader<'_>) {
     colored([0.85, 0.9, 1.0, 1.0], &line);
 }
 
-/// The host's todo list, read-only, collapsed to its progress until opened.
-fn todo_panel(todos: &[TodoItem], open: &mut bool) {
-    if todos.is_empty() {
-        return;
-    }
-    let done = todos.iter().filter(|t| t.status == "completed").count();
-    let label = format!(
-        "{} todos {done}/{}##todos",
-        if *open { "-" } else { "+" },
-        todos.len()
-    );
-    if styled_button(&label, avail_width(), &NEUTRAL) {
-        *open = !*open;
-    }
-    if *open {
-        for todo in todos {
-            let (mark, color) = match todo.status.as_str() {
-                "completed" => ("[x]", [0.5, 0.9, 0.5, 1.0]),
-                "in_progress" => ("[~]", [1.0, 0.85, 0.4, 1.0]),
-                _ => ("[ ]", [0.7, 0.7, 0.7, 1.0]),
-            };
-            colored(color, &format!("{mark} {}", todo.content));
-        }
+/// The host's todo list, read-only.
+fn todo_list(todos: &[TodoItem]) {
+    for todo in todos {
+        let (mark, color) = match todo.status.as_str() {
+            "completed" => ("[x]", [0.5, 0.9, 0.5, 1.0]),
+            "in_progress" => ("[~]", [1.0, 0.85, 0.4, 1.0]),
+            _ => ("[ ]", [0.7, 0.7, 0.7, 1.0]),
+        };
+        colored(color, &format!("{mark} {}", todo.content));
     }
 }
 
 /// The commands the host runs for a device; a tap puts one in the prompt field.
-fn command_picker(open: &mut bool, taps: &mut Vec<Tap>) {
-    let label = format!("{} commands##commands", if *open { "-" } else { "+" });
-    if styled_button(&label, avail_width(), &NEUTRAL) {
-        *open = !*open;
-    }
-    if !*open {
-        return;
-    }
+fn command_list(open: &mut bool, taps: &mut Vec<Tap>) {
     for command in DEVICE_COMMANDS {
         let label = if command.hint.is_empty() {
             format!("/{}##cmd-{}", command.name, command.name)
@@ -1563,6 +1609,496 @@ fn command_picker(open: &mut bool, taps: &mut Vec<Tap>) {
             taps.push(Tap::InsertCommand(line_for(command)));
             *open = false;
         }
+    }
+}
+
+/// The glyphs of the mode names the host's terminal draws are not in the app's font.
+fn plain(label: &str) -> String {
+    label.replace('\u{23f5}', ">")
+}
+
+fn mode_color(name: &str) -> [f32; 4] {
+    match name {
+        "acceptEdits" => [0.5, 0.9, 0.5, 1.0],
+        "auto" => [1.0, 0.8, 0.3, 1.0],
+        "afk" => [1.0, 0.5, 0.4, 1.0],
+        _ => [0.8, 0.85, 0.9, 1.0],
+    }
+}
+
+/// Sets the position and size of the next window, in screen pixels.
+fn place(rect: Rect) {
+    // SAFETY: a frame is open; this only sets what the next `igBegin` reads.
+    unsafe {
+        sys::igSetNextWindowPos(v2(rect.x, rect.y), sys::ImGuiCond_Always, v2(0.0, 0.0));
+        sys::igSetNextWindowSize(v2(rect.w, rect.h), sys::ImGuiCond_Always);
+    }
+}
+
+/// A window of exactly `width` that is as tall as its contents up to `max_height`, hanging from
+/// `at` by the corner `pivot` names.
+fn place_fitted(at: (f32, f32), pivot: (f32, f32), width: f32, max_height: f32) {
+    // SAFETY: a frame is open; this only sets what the next `igBegin` reads.
+    unsafe {
+        sys::igSetNextWindowPos(v2(at.0, at.1), sys::ImGuiCond_Always, v2(pivot.0, pivot.1));
+        sys::igSetNextWindowSizeConstraints(
+            v2(width, 0.0),
+            v2(width, max_height),
+            None,
+            std::ptr::null_mut(),
+        );
+    }
+}
+
+/// Draws what floats over the transcript, after the transcript's own window: the status pill,
+/// the floating buttons, the composer, the docked dialog and the drawer.
+fn overlays(
+    view: &View<'_>,
+    frame: &Frame<'_>,
+    state: &mut UiState,
+    blocks: &[Block],
+    taps: &mut Vec<Tap>,
+) {
+    let safe = safe_area(frame);
+    let rects = chrome_of(frame, state);
+    let composing = state.chrome == Chrome::Composing;
+    status_pill(view, rects.pill, taps);
+    if let Some(notice) = view.notice {
+        notice_line(notice, rects.pill, frame.scale);
+    }
+    if !composing {
+        floating_buttons(view, frame, &rects, taps);
+    }
+    dock(view, state, blocks, &rects, safe, taps);
+    if composing {
+        composer(view, frame, state, safe, taps);
+    } else {
+        state.composer_h = 0.0;
+    }
+    drawer(view, state, &rects, safe, taps);
+}
+
+/// The pill's text: the mode, the agent on screen and how many agents wait on a dialog; the
+/// reconnect countdown takes its place while the link is down.
+fn pill_body(view: &View<'_>, size: (f32, f32), taps: &mut Vec<Tap>) {
+    let id = c("##pill");
+    // SAFETY: a frame is open; the draw list and the invisible button belong to the current
+    // window, and the id is NUL-terminated.
+    let (origin, pressed) = unsafe {
+        let origin = sys::igGetCursorScreenPos();
+        let list = sys::igGetWindowDrawList();
+        sys::ImDrawList_AddRectFilled(
+            list,
+            origin,
+            v2(origin.x + size.0, origin.y + size.1),
+            sys::igGetColorU32_Vec4(rgba([0.12, 0.14, 0.19, 0.96])),
+            size.1 * 0.5,
+            0,
+        );
+        sys::ImDrawList_AddRect(
+            list,
+            origin,
+            v2(origin.x + size.0, origin.y + size.1),
+            sys::igGetColorU32_Vec4(rgba([0.42, 0.45, 0.52, 1.0])),
+            size.1 * 0.5,
+            1.0,
+            0,
+        );
+        (
+            origin,
+            sys::igInvisibleButton(id.as_ptr(), v2(size.0, size.1), 0),
+        )
+    };
+    if pressed {
+        taps.push(Tap::ToggleDrawer);
+    }
+    // SAFETY: a frame is open.
+    let (line, pad) = unsafe { (sys::igGetTextLineHeight(), size.1 * 0.5) };
+    // SAFETY: a frame is open; this moves the cursor back over the button for the labels.
+    unsafe {
+        sys::igSetCursorScreenPos(v2(origin.x + pad, origin.y + (size.1 - line) * 0.5));
+    }
+    if let Some(ms) = view.reconnecting_in_ms {
+        colored_line(
+            [1.0, 0.8, 0.3, 1.0],
+            &format!("reconnecting in {:.1}s", ms as f32 / 1000.0),
+        );
+        return;
+    }
+    match &view.mode {
+        Some(mode) => colored_line(mode_color(mode.name), &plain(mode.label)),
+        None => colored_line(DIM, "connecting"),
+    }
+    // SAFETY: a frame is open.
+    unsafe { sys::igSameLine(0.0, -1.0) };
+    colored_line(
+        DIM,
+        view.header.as_ref().map_or("main", |header| header.name),
+    );
+    let waiting = view.agents.iter().filter(|chip| chip.waiting).count();
+    if waiting > 0 {
+        // SAFETY: a frame is open.
+        unsafe { sys::igSameLine(0.0, -1.0) };
+        colored_line([1.0, 0.8, 0.3, 1.0], &format!("! {waiting}"));
+    }
+}
+
+fn status_pill(view: &View<'_>, rect: Rect, taps: &mut Vec<Tap>) {
+    let id = c("pill");
+    place(rect);
+    // SAFETY: a frame is open; the window is closed by the `igEnd` below, and the style is
+    // pushed only around `igBegin`, which is where the window reads it.
+    unsafe {
+        sys::igPushStyleVar_Vec2(sys::ImGuiStyleVar_WindowPadding, v2(0.0, 0.0));
+        sys::igBegin(
+            id.as_ptr(),
+            std::ptr::null_mut(),
+            OVERLAY_FLAGS | sys::ImGuiWindowFlags_NoBackground,
+        );
+        sys::igPopStyleVar(1);
+    }
+    pill_body(view, (rect.w, rect.h), taps);
+    // SAFETY: closes the window opened above.
+    unsafe { sys::igEnd() };
+}
+
+/// A host notice, a short line under the pill.
+fn notice_line(notice: &str, pill: Rect, scale: f32) {
+    let id = c("notice");
+    place_fitted(
+        (pill.x, pill.bottom() + 6.0 * scale),
+        (0.0, 0.0),
+        pill.w,
+        pill.w * 2.0,
+    );
+    // SAFETY: a frame is open; the window is closed by the `igEnd` below.
+    unsafe {
+        sys::igSetNextWindowBgAlpha(0.9);
+        sys::igBegin(
+            id.as_ptr(),
+            std::ptr::null_mut(),
+            FITTED_FLAGS | sys::ImGuiWindowFlags_NoInputs,
+        );
+    }
+    colored([1.0, 0.8, 0.3, 1.0], notice);
+    // SAFETY: closes the window opened above.
+    unsafe { sys::igEnd() };
+}
+
+/// A round button in a window of its own. `dot` marks a draft left in the field.
+fn round_button(id: &str, rect: Rect, label: &str, colors: &[[f32; 4]; 3], dot: bool) -> bool {
+    let window = c(id);
+    place(rect);
+    // SAFETY: a frame is open; the window is closed by the `igEnd` below, and the style is
+    // pushed only around the calls that read it.
+    unsafe {
+        sys::igPushStyleVar_Vec2(sys::ImGuiStyleVar_WindowPadding, v2(0.0, 0.0));
+        sys::igBegin(
+            window.as_ptr(),
+            std::ptr::null_mut(),
+            OVERLAY_FLAGS | sys::ImGuiWindowFlags_NoBackground,
+        );
+        sys::igPopStyleVar(1);
+        sys::igPushStyleVar_Float(sys::ImGuiStyleVar_FrameRounding, rect.w * 0.5);
+        let pressed = styled_button_sized(label, (rect.w, rect.h), colors);
+        sys::igPopStyleVar(1);
+        if dot {
+            let radius = rect.w * 0.12;
+            sys::ImDrawList_AddCircleFilled(
+                sys::igGetWindowDrawList(),
+                v2(rect.x + rect.w - radius * 1.4, rect.y + radius * 1.4),
+                radius,
+                sys::igGetColorU32_Vec4(rgba([1.0, 0.8, 0.3, 1.0])),
+                0,
+            );
+        }
+        sys::igEnd();
+        pressed
+    }
+}
+
+/// The stop button, while the agent on screen runs, and the message button.
+fn floating_buttons(view: &View<'_>, frame: &Frame<'_>, rects: &ChromeRects, taps: &mut Vec<Tap>) {
+    let running = match &view.header {
+        Some(header) => matches!(header.status, "running" | "waiting-on-permission" | "idle"),
+        None => view.running,
+    };
+    if running && round_button("stop", rects.stop, "Stop", &NEUTRAL, false) {
+        taps.push(if view.header.is_some() {
+            Tap::StopAgent
+        } else {
+            Tap::Interrupt
+        });
+    }
+    if round_button(
+        "message",
+        rects.message,
+        "Msg",
+        &ACCENT,
+        !frame.field.is_empty(),
+    ) {
+        taps.push(Tap::Compose);
+    }
+}
+
+/// The dialog and the block-selection bar, docked as one card at the bottom, above the composer
+/// when it is open.
+fn dock(
+    view: &View<'_>,
+    state: &mut UiState,
+    blocks: &[Block],
+    rects: &ChromeRects,
+    safe: Rect,
+    taps: &mut Vec<Tap>,
+) {
+    if view.dialog.is_none() && state.block_selection.is_none() {
+        state.dock_h = 0.0;
+        return;
+    }
+    let id = c("dock");
+    let bottom = if state.chrome == Chrome::Composing {
+        rects.composer.y
+    } else {
+        safe.bottom()
+    };
+    place_fitted((safe.x, bottom), (0.0, 1.0), safe.w, safe.h * 0.6);
+    // SAFETY: a frame is open; the window is closed by the `igEnd` below.
+    unsafe { sys::igBegin(id.as_ptr(), std::ptr::null_mut(), FITTED_FLAGS) };
+    if let Some(dialog) = &view.dialog {
+        dialog_panel(dialog, taps);
+    }
+    if view.dialog.is_some() && state.block_selection.is_some() {
+        separator();
+    }
+    selection_bar(state, blocks, taps);
+    // SAFETY: inside the window opened above.
+    state.dock_h = unsafe { sys::igGetWindowHeight() };
+    // SAFETY: closes the window opened above.
+    unsafe { sys::igEnd() };
+}
+
+/// The composer: the prompt field and a round send button, on the keyboard.
+fn composer(
+    view: &View<'_>,
+    frame: &Frame<'_>,
+    state: &mut UiState,
+    safe: Rect,
+    taps: &mut Vec<Tap>,
+) {
+    let id = c("composer");
+    place_fitted((safe.x, safe.bottom()), (0.0, 1.0), safe.w, safe.h * 0.5);
+    // SAFETY: a frame is open; the window is closed by the `igEnd` below.
+    unsafe { sys::igBegin(id.as_ptr(), std::ptr::null_mut(), FITTED_FLAGS) };
+    let hint = if view.header.is_some() {
+        "message this agent"
+    } else {
+        "message the session"
+    };
+    let (spacing_x, _) = style_pair(|s| s.ItemSpacing);
+    let send = 56.0 * frame.scale;
+    let width = (avail_width() - spacing_x - send).max(1.0);
+    field_frame("prompt", frame.field, hint, state, taps, width);
+    // SAFETY: a frame is open; the rounding is popped right after the button.
+    unsafe {
+        sys::igSameLine(0.0, -1.0);
+        sys::igPushStyleVar_Float(sys::ImGuiStyleVar_FrameRounding, send * 0.5);
+    }
+    if styled_button_sized("Send", (send, send), &ACCENT) {
+        taps.push(Tap::SubmitField);
+    }
+    // SAFETY: balances the push above; inside the window opened above.
+    unsafe {
+        sys::igPopStyleVar(1);
+        state.composer_h = sys::igGetWindowHeight();
+        sys::igEnd();
+    }
+}
+
+/// The drawer: a modal window the full width of the screen, hung from its top, that holds the
+/// mode and every other control. The pill is drawn again at its place on the drawer so it stays
+/// where the finger touched.
+fn drawer(
+    view: &View<'_>,
+    state: &mut UiState,
+    rects: &ChromeRects,
+    safe: Rect,
+    taps: &mut Vec<Tap>,
+) {
+    let name = c("drawer");
+    // SAFETY: a frame is open; this only reads popup state.
+    let was_open = unsafe { sys::igIsPopupOpen_Str(name.as_ptr(), 0) };
+    let wanted = state.chrome == Chrome::Drawer;
+    if !wanted && !was_open {
+        return;
+    }
+    if wanted && !was_open {
+        // SAFETY: a frame is open.
+        unsafe { sys::igOpenPopup_Str(name.as_ptr(), 0) };
+    }
+    place_fitted((safe.x, safe.y), (0.0, 0.0), safe.w, rects.drawer_max.h);
+    // SAFETY: a frame is open; the style color is popped right after `igBeginPopupModal`, which
+    // is where the dimming reads it.
+    let open = unsafe {
+        sys::igPushStyleColor_Vec4(sys::ImGuiCol_ModalWindowDimBg, rgba([0.0, 0.0, 0.0, 0.6]));
+        let open = sys::igBeginPopupModal(name.as_ptr(), std::ptr::null_mut(), FITTED_FLAGS);
+        sys::igPopStyleColor(1);
+        open
+    };
+    if !open {
+        return;
+    }
+    if wanted {
+        drawer_body(view, state, rects, safe, taps);
+        // A press outside the drawer, on the dimmed transcript, closes it.
+        // SAFETY: inside the popup window.
+        let outside = unsafe {
+            sys::igIsMouseClicked_Bool(0, false)
+                && !sys::igIsWindowHovered(sys::ImGuiHoveredFlags_ChildWindows)
+        };
+        if outside {
+            taps.push(Tap::CloseChrome);
+        }
+    } else {
+        // SAFETY: inside the popup window.
+        unsafe { sys::igCloseCurrentPopup() };
+    }
+    // SAFETY: balances the `igBeginPopupModal` that returned true.
+    unsafe { sys::igEndPopup() };
+}
+
+fn drawer_body(
+    view: &View<'_>,
+    state: &mut UiState,
+    rects: &ChromeRects,
+    safe: Rect,
+    taps: &mut Vec<Tap>,
+) {
+    // The pill sits where it does on the transcript, over the drawer's top.
+    // SAFETY: a frame is open and the drawer is the current window; the cursor is put back below
+    // the pill after the pill's button.
+    unsafe {
+        sys::igSetCursorScreenPos(v2(rects.pill.x, rects.pill.y));
+    }
+    pill_body(view, (rects.pill.w, rects.pill.h), taps);
+    let below = rects.pill.bottom() - safe.y;
+    // SAFETY: a frame is open; this moves the cursor under the pill.
+    unsafe {
+        sys::igSetCursorPos(v2(sys::igGetCursorStartPos().x, below));
+    }
+    gap(half_line());
+    let mut facts = vec![view.host.to_string()];
+    if !view.model.is_empty() {
+        facts.push(view.model.to_string());
+    }
+    if let Some(branch) = view.branch {
+        facts.push(branch.to_string());
+    }
+    caption(&facts.join(" · "));
+    if !view.chips.is_empty() {
+        caption(&view.chips.join(" · "));
+    }
+    if let Some(header) = &view.header {
+        agent_header(header);
+    }
+    mode_grid(view, taps);
+    agent_rows(&view.agents, taps);
+    session_tiles(view, state, taps);
+    if !view.queued.is_empty() {
+        caption("queued");
+        for line in view.queued {
+            wrapped(&format!("- {line}"));
+        }
+    }
+    if secondary_button("^##drawer-handle") {
+        taps.push(Tap::CloseChrome);
+    }
+}
+
+/// The mode radios, two to a row in cycle order with the current one checked. A tap asks the host
+/// and the radio moves when the host confirms.
+fn mode_grid(view: &View<'_>, taps: &mut Vec<Tap>) {
+    let Some(mode) = &view.mode else {
+        return;
+    };
+    caption("mode");
+    if view.mode_choices.is_empty() {
+        colored(mode_color(mode.name), &plain(mode.label));
+        caption("this host changes the mode at its own terminal");
+        return;
+    }
+    // SAFETY: a frame is open; balanced below.
+    unsafe { sys::igBeginDisabled(!mode.settable) };
+    let (spacing_x, _) = style_pair(|s| s.ItemSpacing);
+    let width = (avail_width() - spacing_x) * 0.5;
+    for (i, choice) in view.mode_choices.iter().enumerate() {
+        let label = format!(
+            "{} {}##mode-{}",
+            if choice.current { "(o)" } else { "( )" },
+            plain(&choice.label),
+            choice.name
+        );
+        let colors = if choice.current { &ACCENT } else { &NEUTRAL };
+        if styled_button(&label, width, colors) && !choice.current {
+            taps.push(Tap::SetMode(choice.name.clone()));
+        }
+        if i % 2 == 0 && i + 1 < view.mode_choices.len() {
+            // SAFETY: a frame is open.
+            unsafe { sys::igSameLine(0.0, -1.0) };
+        }
+    }
+    // SAFETY: balances `igBeginDisabled`.
+    unsafe { sys::igEndDisabled() };
+}
+
+/// The Todos, Commands and Leave tiles, with the todo or command list opened under them.
+fn session_tiles(view: &View<'_>, state: &mut UiState, taps: &mut Vec<Tap>) {
+    let (spacing_x, _) = style_pair(|s| s.ItemSpacing);
+    let width = (avail_width() - 2.0 * spacing_x) / 3.0;
+    let done = view
+        .todos
+        .iter()
+        .filter(|t| t.status == "completed")
+        .count();
+    let todos = format!("Todos {done}/{}##todos", view.todos.len());
+    if styled_button(
+        &todos,
+        width,
+        if state.todos_open { &ACCENT } else { &NEUTRAL },
+    ) {
+        state.todos_open = !state.todos_open;
+    }
+    // SAFETY: a frame is open.
+    unsafe { sys::igSameLine(0.0, -1.0) };
+    // SAFETY: a frame is open; balanced below.
+    unsafe { sys::igBeginDisabled(!view.commands_allowed) };
+    if styled_button(
+        "Commands##commands",
+        width,
+        if state.commands_open {
+            &ACCENT
+        } else {
+            &NEUTRAL
+        },
+    ) {
+        state.commands_open = !state.commands_open;
+    }
+    // SAFETY: balances `igBeginDisabled`; a frame is open.
+    unsafe {
+        sys::igEndDisabled();
+        sys::igSameLine(0.0, -1.0);
+    }
+    if secondary_button_sized("Leave##leave-session", avail_width()) {
+        taps.push(Tap::Back);
+    }
+    if state.todos_open {
+        todo_list(view.todos);
+    }
+    if view.commands_allowed {
+        if state.commands_open {
+            command_list(&mut state.commands_open, taps);
+        }
+    } else {
+        state.commands_open = false;
     }
 }
 

@@ -1,5 +1,6 @@
 //! Touch-drag scrolling with fling momentum. It holds no ImGui types: the caller feeds it the
-//! pointer's y position and the time, and applies the whole-pixel deltas it returns.
+//! pointer's position and the time, and applies the whole-pixel deltas it returns. `DragScroll`
+//! follows one axis; `Pan` pairs two of them with a per-drag axis lock.
 
 /// Friction of a fling: its speed decays as `exp(-FRICTION * t)`.
 pub const FRICTION: f32 = 4.0;
@@ -168,6 +169,152 @@ impl DragScroll {
         let whole = total.trunc();
         self.carry = total - whole;
         whole
+    }
+}
+
+/// How much further one axis of a drag must go than the other for the drag to keep to it.
+const AXIS_LOCK_RATIO: f32 = 2.0;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Lock {
+    /// The finger has not left the slop yet.
+    #[default]
+    Undecided,
+    Vertical,
+    Horizontal,
+    Both,
+}
+
+/// Two-axis touch panning: a `DragScroll` for each axis and a lock, decided once per drag when
+/// the finger leaves the slop, that keeps a mostly vertical drag from drifting sideways and a
+/// mostly horizontal one from jumping vertically. A fling continues only on the locked axes.
+#[derive(Debug, Default)]
+pub struct Pan {
+    x: DragScroll,
+    y: DragScroll,
+    lock: Lock,
+    pressed: bool,
+    start: (f32, f32),
+}
+
+impl Pan {
+    /// A press began over the transcript. Returns true when it interrupted a running fling.
+    pub fn press(&mut self, x: f32, y: f32, now: f32) -> bool {
+        self.lock = Lock::Undecided;
+        self.pressed = true;
+        self.start = (x, y);
+        let across = self.x.press(x, now);
+        let down = self.y.press(y, now);
+        across || down
+    }
+
+    pub fn abandon_press(&mut self) {
+        self.pressed = false;
+        self.x.abandon_press();
+        self.y.abandon_press();
+    }
+
+    /// The pointer moved while held. Returns the pixels to scroll by on each axis, `(x, y)`.
+    pub fn drag(&mut self, x: f32, y: f32, now: f32, slop: f32) -> (f32, f32) {
+        if !self.pressed {
+            return (0.0, 0.0);
+        }
+        if self.lock == Lock::Undecided {
+            let (dx, dy) = ((x - self.start.0).abs(), (y - self.start.1).abs());
+            if dx.hypot(dy) <= slop {
+                return (0.0, 0.0);
+            }
+            self.lock = if dy >= AXIS_LOCK_RATIO * dx {
+                Lock::Vertical
+            } else if dx >= AXIS_LOCK_RATIO * dy {
+                Lock::Horizontal
+            } else {
+                Lock::Both
+            };
+        }
+        let across = if self.moves_x() {
+            self.x.drag(x, now, slop)
+        } else {
+            0.0
+        };
+        let down = if self.moves_y() {
+            self.y.drag(y, now, slop)
+        } else {
+            0.0
+        };
+        (across, down)
+    }
+
+    /// The finger lifted: each locked axis may start its fling.
+    pub fn release(&mut self, now: f32, scale: f32) {
+        if !self.pressed {
+            return;
+        }
+        self.pressed = false;
+        if self.moves_x() {
+            self.x.release(now, scale);
+        } else {
+            self.x.abandon_press();
+        }
+        if self.moves_y() {
+            self.y.release(now, scale);
+        } else {
+            self.y.abandon_press();
+        }
+    }
+
+    /// Advances the flings by `dt` seconds and returns the whole pixels to scroll by, `(x, y)`.
+    pub fn step(&mut self, dt: f32, scale: f32) -> (f32, f32) {
+        (self.x.step(dt, scale), self.y.step(dt, scale))
+    }
+
+    /// Stops both flings.
+    pub fn cancel(&mut self) {
+        self.x.cancel();
+        self.y.cancel();
+    }
+
+    /// The horizontal view is at an edge in the direction its fling moves.
+    pub fn hit_edge_x(&mut self) {
+        self.x.hit_edge();
+    }
+
+    /// The vertical view is at an edge in the direction its fling moves.
+    pub fn hit_edge_y(&mut self) {
+        self.y.hit_edge();
+    }
+
+    pub fn is_dragging(&self) -> bool {
+        self.x.is_dragging() || self.y.is_dragging()
+    }
+
+    /// True while dragging or flinging on either axis.
+    pub fn is_active(&self) -> bool {
+        self.x.is_active() || self.y.is_active()
+    }
+
+    pub fn is_flinging_x(&self) -> bool {
+        self.x.is_flinging()
+    }
+
+    pub fn is_flinging_y(&self) -> bool {
+        self.y.is_flinging()
+    }
+
+    pub fn velocity_x(&self) -> f32 {
+        self.x.velocity()
+    }
+
+    pub fn velocity_y(&self) -> f32 {
+        self.y.velocity()
+    }
+
+    fn moves_x(&self) -> bool {
+        matches!(self.lock, Lock::Horizontal | Lock::Both)
+    }
+
+    fn moves_y(&self) -> bool {
+        matches!(self.lock, Lock::Vertical | Lock::Both)
     }
 }
 
@@ -437,5 +584,132 @@ mod tests {
         let coarse = travel(30, 0.032);
         assert!(fine > 100.0);
         assert!((fine - coarse).abs() <= 2.0, "{fine} vs {coarse}");
+    }
+
+    fn pan_flick(pan: &mut Pan, to: (f32, f32)) {
+        pan.press(500.0, 500.0, 0.0);
+        for step in 1..=3 {
+            let t = step as f32 / 3.0;
+            pan.drag(
+                500.0 + (to.0 - 500.0) * t,
+                500.0 + (to.1 - 500.0) * t,
+                0.016 * step as f32,
+                SLOP,
+            );
+        }
+        pan.release(0.05, 1.0);
+    }
+
+    #[test]
+    fn a_vertical_pan_locks_to_y_even_with_sideways_jitter() {
+        let mut pan = Pan::default();
+        pan.press(300.0, 500.0, 0.0);
+        let mut across = 0.0;
+        let mut down = 0.0;
+        for (i, (x, y)) in [
+            (305.0, 470.0),
+            (296.0, 440.0),
+            (310.0, 410.0),
+            (290.0, 380.0),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let (dx, dy) = pan.drag(x, y, 0.01 * (i + 1) as f32, SLOP);
+            across += dx;
+            down += dy;
+        }
+        assert_eq!(across, 0.0);
+        assert!(down > 100.0, "{down}");
+    }
+
+    #[test]
+    fn a_horizontal_pan_locks_to_x() {
+        let mut pan = Pan::default();
+        pan.press(300.0, 500.0, 0.0);
+        let mut across = 0.0;
+        let mut down = 0.0;
+        for (i, (x, y)) in [(270.0, 505.0), (240.0, 494.0), (210.0, 510.0)]
+            .into_iter()
+            .enumerate()
+        {
+            let (dx, dy) = pan.drag(x, y, 0.01 * (i + 1) as f32, SLOP);
+            across += dx;
+            down += dy;
+        }
+        assert_eq!(down, 0.0);
+        assert!(across > 60.0, "{across}");
+    }
+
+    #[test]
+    fn a_diagonal_pan_moves_both_axes() {
+        let mut pan = Pan::default();
+        pan.press(300.0, 500.0, 0.0);
+        let (mut across, mut down) = (0.0, 0.0);
+        for i in 1..=3 {
+            let (dx, dy) = pan.drag(
+                300.0 - 30.0 * i as f32,
+                500.0 - 30.0 * i as f32,
+                0.01 * i as f32,
+                SLOP,
+            );
+            across += dx;
+            down += dy;
+        }
+        assert!(across > 0.0 && down > 0.0, "{across} {down}");
+    }
+
+    #[test]
+    fn the_lock_holds_for_the_whole_drag_and_its_fling() {
+        let mut pan = Pan::default();
+        pan.press(300.0, 500.0, 0.0);
+        pan.drag(300.0, 450.0, 0.016, SLOP);
+        // Later the finger wanders sideways; the vertical lock stays.
+        let (dx, _) = pan.drag(100.0, 400.0, 0.032, SLOP);
+        assert_eq!(dx, 0.0);
+        pan.drag(100.0, 350.0, 0.048, SLOP);
+        pan.release(0.05, 1.0);
+        assert!(pan.is_flinging_y());
+        assert!(!pan.is_flinging_x());
+        let (dx, dy) = pan.step(0.016, 1.0);
+        assert_eq!(dx, 0.0);
+        assert!(dy > 0.0);
+    }
+
+    #[test]
+    fn a_fling_stops_at_one_axis_edge_without_stopping_the_other() {
+        let mut pan = Pan::default();
+        pan_flick(&mut pan, (200.0, 200.0));
+        assert!(pan.is_flinging_x() && pan.is_flinging_y());
+        pan.hit_edge_y();
+        assert!(pan.is_flinging_x() && !pan.is_flinging_y());
+        assert!(pan.velocity_x() > 0.0);
+        let (dx, dy) = pan.step(0.016, 1.0);
+        assert!(dx > 0.0);
+        assert_eq!(dy, 0.0);
+        pan.hit_edge_x();
+        assert!(!pan.is_active());
+    }
+
+    #[test]
+    fn a_press_after_a_fling_resets_the_lock_and_reports_the_interruption() {
+        let mut pan = Pan::default();
+        pan_flick(&mut pan, (500.0, 200.0));
+        assert!(pan.is_flinging_y());
+        assert!(pan.press(300.0, 500.0, 1.0), "the fling was interrupted");
+        assert!(!pan.is_active());
+        // The new drag is horizontal: it is not held to the earlier vertical lock.
+        let (dx, dy) = pan.drag(240.0, 500.0, 1.016, SLOP);
+        assert_eq!(dy, 0.0);
+        assert!(dx > 0.0);
+    }
+
+    #[test]
+    fn a_pan_below_the_slop_scrolls_nothing_and_a_stray_drag_is_ignored() {
+        let mut pan = Pan::default();
+        assert_eq!(pan.drag(0.0, 0.0, 0.0, SLOP), (0.0, 0.0));
+        pan.press(100.0, 100.0, 0.0);
+        assert_eq!(pan.drag(104.0, 96.0, 0.01, SLOP), (0.0, 0.0));
+        assert!(!pan.is_active());
     }
 }

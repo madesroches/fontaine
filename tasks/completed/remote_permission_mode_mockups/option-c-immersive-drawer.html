@@ -1,0 +1,181 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Option C: immersive transcript, floating pills and a top drawer</title>
+<style>
+  :root {
+    --bg: #0f0f14; --text: #e8e8ec; --dim: #9ea6b3; --status: #99b3cc;
+    --frame-bg: #1d2230; --border: #6b7385; --accent: #2b6bd1; --neutral: #383d4d;
+    --user: #80ccff; --ok: #80e680; --out: #999; --warn: #ffd966;
+    --m-manual: #9a9a9a; --m-accept: #5fd68a; --m-auto: #e6c84a; --m-afk: #e6c84a;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 24px; background: #222; color: #ccc; font: 14px system-ui, sans-serif; }
+  h1 { font-size: 16px; font-weight: 600; margin: 0 0 4px; }
+  p.note { margin: 0 0 20px; color: #999; max-width: 960px; }
+  .row { display: flex; gap: 32px; flex-wrap: wrap; align-items: flex-start; }
+  figure { margin: 0; }
+  figcaption { margin-top: 8px; color: #aaa; font-size: 13px; max-width: 360px; }
+  .phone { width: 360px; height: 800px; background: var(--bg); border-radius: 24px; border: 2px solid #444; position: relative; overflow: hidden;
+           font-family: ui-monospace, "DejaVu Sans Mono", Menlo, monospace; color: var(--text); font-size: 15px; }
+  .sys { height: 40px; display: flex; justify-content: space-between; align-items: center; padding: 0 16px; font: 13px system-ui, sans-serif; color: #ddd; }
+  .nav { position: absolute; left: 0; right: 0; bottom: 0; height: 24px; background: repeating-linear-gradient(45deg, rgba(255,80,80,.18) 0 6px, transparent 6px 12px); }
+  .content { position: absolute; top: 40px; bottom: 24px; left: 0; right: 0; }
+  .transcript { position: absolute; inset: 0; padding: 12px 16px; overflow: hidden; }
+  .t p { margin: 0 0 8px; line-height: 1.35; white-space: pre; }
+  .hbar { position: absolute; left: 16px; right: 16px; bottom: 78px; height: 5px; border-radius: 3px; background: rgba(255,255,255,.08); z-index: 2; }
+  .hbar i { position: absolute; top: 0; bottom: 0; border-radius: 3px; background: rgba(255,255,255,.35); }
+  .shifted p { transform: translateX(-260px); }
+  .u { color: var(--user); } .ok { color: var(--ok); } .o { color: var(--out); } .cap { color: var(--dim); font-size: 13px; }
+  .pill { position: absolute; z-index: 2; display: flex; align-items: center; gap: 8px; padding: 6px 12px; border-radius: 18px;
+          background: rgba(30,33,43,.92); border: 1px solid var(--border); box-shadow: 0 3px 12px rgba(0,0,0,.5); font-size: 13px; }
+  .pill .m { color: var(--m-auto); font-weight: 700; }
+  .fab { position: absolute; z-index: 2; width: 52px; height: 52px; border-radius: 26px; display: flex; align-items: center; justify-content: center;
+         font-size: 22px; box-shadow: 0 3px 12px rgba(0,0,0,.6); }
+  .fab.msg { background: var(--accent); }
+  .fab.stop { background: #8a2d2d; width: 44px; height: 44px; font-size: 16px; }
+  .composer { position: absolute; left: 0; right: 0; bottom: 0; display: flex; gap: 6px; align-items: flex-end; padding: 8px; background: rgba(20,22,29,.97); border-top: 1px solid #2a2d36; z-index: 2; }
+  .field { flex: 1; border: 1px solid var(--border); border-radius: 20px; background: var(--frame-bg); padding: 10px 14px; min-height: 42px; }
+  .round { width: 42px; height: 42px; border-radius: 21px; display: flex; align-items: center; justify-content: center; font-size: 18px; flex: none; background: var(--accent); }
+  .drawer { position: absolute; top: 0; left: 0; right: 0; max-height: 85%; background: #171a22; border-bottom: 1px solid var(--border); border-radius: 0 0 16px 16px; z-index: 4; padding: 10px 16px 6px; box-shadow: 0 6px 20px rgba(0,0,0,.6); }
+  .drawer .head { display: flex; justify-content: center; }
+  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 4px 8px; }
+  .links { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+  .links .link { text-align: center; border: 1px solid #2f3442; border-radius: 10px; background: #1f232d; font-size: 13px; }
+  .handle { width: 40px; height: 4px; border-radius: 2px; background: #666; margin: 10px auto 2px; }
+  .scrim { position: absolute; inset: 0; background: rgba(0,0,0,.45); z-index: 3; }
+  .label { color: var(--dim); font-size: 13px; margin: 14px 0 6px; }
+  .radio { display: flex; align-items: center; gap: 10px; padding: 9px 8px; border-radius: 8px; }
+  .radio.on { background: rgba(230,200,74,.12); }
+  .radio .r { width: 16px; height: 16px; border-radius: 8px; border: 2px solid var(--border); flex: none; }
+  .radio.on .r { border-color: var(--m-auto); background: radial-gradient(var(--m-auto) 0 4px, transparent 5px); }
+  .arow { display: flex; justify-content: space-between; padding: 8px; border-radius: 8px; }
+  .arow.sel { background: rgba(43,107,209,.18); }
+  .link { padding: 9px 8px; }
+  .badge { display: inline-block; min-width: 18px; padding: 0 5px; border-radius: 9px; background: var(--accent); color: #fff; font-size: 12px; text-align: center; }
+  .measure { position: absolute; right: 0; top: 50px; background: rgba(95,214,138,.9); color: #000; font: 11px system-ui; padding: 2px 6px; border-radius: 4px 0 0 4px; z-index: 5; }
+  .kbd { position:absolute;left:0;right:0;bottom:0;height:300px;background:#1b1c20;border-top:1px solid #333;color:#666;display:flex;align-items:center;justify-content:center;font:13px system-ui }
+</style>
+</head>
+<body>
+<h1>Option C: immersive transcript, floating pills, top drawer</h1>
+<p class="note">The transcript fills the whole safe area. Two things float over it: a <b>status pill</b> at the top (mode and viewed agent;
+  a tap opens the drawer) and, bottom right, a <b>message button</b> plus a <b>stop button</b> while a turn runs. Tapping the message button
+  opens the composer docked over the keyboard; it closes again after Send or Back. <b>Touching the pill pulls a full-width drawer down from the top</b>, with the mode as radio rows, the agent list, then Todos, Commands, Queued and Leave session. Pending dialogs dock at the
+  bottom as in option B. Transcript lines are never wrapped; the transcript scrolls both vertically and horizontally. Trade-off: the most reading space and nothing permanent on screen, but floating controls cover a strip of text,
+  and composing a message takes one extra tap. The system Back key closes the drawer or the composer.</p>
+<div class="row">
+  <figure>
+    <div class="phone">
+      <div class="sys"><span>12 h 15</span><span>LTE ▂▄▆ 82%</span></div>
+      <div class="content">
+        <span class="measure">≈ 736 dp (all)</span>
+        <div class="transcript t">
+          <p class="u" style="margin-top:34px">&gt; run the remote tests and fix what fails</p>
+          <p>I'll start with the fontaine-remote crate.</p>
+          <p class="ok">✓ shell cargo test -p fontaine-remote</p>
+          <p class="o">  test result: ok. 61 passed; 0 failed</p>
+          <p class="ok">✓ shell cargo test -p fontaine-tui remote::</p>
+          <p class="o">  test result: FAILED. 41 passed; 1 failed</p>
+          <p>One snapshot test fails because the status now carries a field the fixture does not set. I'll update the fixture.</p>
+          <p class="ok">✓ edit fontaine-tui/src/remote/event.rs</p>
+          <p class="o">  +3 −1</p>
+          <p class="ok">✓ shell cargo test -p fontaine-tui remote::</p>
+          <p class="o">  test result: ok. 42 passed; 0 failed</p>
+          <p>Now the android model decodes the new field too; running its tests.</p>
+          <p class="ok">… shell cargo test -p fontaine-android</p>
+        </div>
+        <div class="pill" style="left:50%;transform:translateX(-50%);top:8px"><span class="m">⏵⏵ auto</span><span>· main</span><span class="badge">1</span></div>
+        <div class="hbar"><i style="left:0;width:45%"></i></div>
+        <div class="fab stop" style="right:80px;bottom:20px">■</div>
+        <div class="fab msg" style="right:16px;bottom:16px">✎</div>
+      </div>
+      <div class="nav"></div>
+    </div>
+    <figcaption>Reading while a turn runs: no bars at all. The badge on the pill counts agents waiting on a dialog; touching the pill opens the drawer. Lines are not wrapped: long ones run off the right edge, and the thin bar above the buttons shows the sideways position.</figcaption>
+  </figure>
+
+  <figure>
+    <div class="phone">
+      <div class="sys"><span>12 h 15</span><span>LTE ▂▄▆ 82%</span></div>
+      <div class="content">
+        <div class="transcript t"><p class="u" style="margin-top:34px">&gt; run the remote tests and fix what fails</p><p>I'll start with the fontaine-remote crate.</p></div>
+        <div class="scrim"></div>
+        <div class="drawer">
+          <div class="head"><div class="pill" style="position:static;box-shadow:none"><span class="m">⏵⏵ auto</span><span>· main</span><span>▴</span></div></div>
+          <div class="cap" style="text-align:center;margin-top:6px">workstation · claude-sonnet-5-5 · branch mode · 2 scheduled</div>
+          <div class="label">Permission mode</div>
+          <div class="grid2">
+            <div class="radio"><span class="r"></span><span>manual</span></div>
+            <div class="radio"><span class="r"></span><span>⏵⏵ accept edits</span></div>
+            <div class="radio on"><span class="r"></span><span style="color:var(--m-auto);font-weight:700">⏵⏵ auto</span></div>
+            <div class="radio"><span class="r"></span><span>⏵⏵⏵ AFK</span></div>
+          </div>
+          <div class="cap" style="margin:4px 8px 0">auto: the guardian decides each call; the floor still applies.</div>
+          <div class="label">Agents</div>
+          <div class="arow sel"><span>main</span><span class="cap">running</span></div>
+          <div class="arow"><span>explore-1 <span class="badge">!</span></span><span class="cap">waiting · haiku · $0.02</span></div>
+          <div class="arow"><span>tests-2</span><span class="cap">done · $0.11</span></div>
+          <div class="label">Session</div>
+          <div class="links">
+            <div class="link">☑ Todos 2/5</div>
+            <div class="link">/ Commands</div>
+            <div class="link">⎋ Leave</div>
+          </div>
+          <div class="handle"></div>
+        </div>
+      </div>
+      <div class="nav"></div>
+    </div>
+    <figcaption>The drawer drops from the pill across the full width. Mode is a 2×2 radio grid of the four Shift+Tab modes in cycle order; the radio moves when the host confirms. Touching the pill again, the handle, the dimmed transcript below, or Back closes it.</figcaption>
+  </figure>
+
+  <figure>
+    <div class="phone">
+      <div class="sys"><span>12 h 15</span><span>LTE ▂▄▆ 82%</span></div>
+      <div class="content" style="bottom:300px">
+        <span class="measure" style="top:40px">≈ 380 dp</span>
+        <div class="transcript t" style="bottom:58px">
+          <p class="ok" style="margin-top:34px">✓ shell cargo test -p fontaine-tui remote::</p>
+          <p class="o">  test result: ok. 42 passed; 0 failed</p>
+          <p>All remote tests pass now.</p>
+        </div>
+        <div class="pill" style="left:50%;transform:translateX(-50%);top:8px"><span class="m">⏵⏵ auto</span><span>· main</span></div>
+        <div class="composer"><div class="field">also check the android crate|</div><div class="round">➤</div></div>
+      </div>
+      <div class="kbd">soft keyboard</div>
+    </div>
+    <figcaption>Composing: the composer appears docked on the keyboard and goes away after Send.</figcaption>
+  </figure>
+  <figure>
+    <div class="phone">
+      <div class="sys"><span>12 h 15</span><span>LTE ▂▄▆ 82%</span></div>
+      <div class="content">
+        <div class="transcript t shifted">
+          <p class="u" style="margin-top:34px">&gt; run the remote tests and fix what fails</p>
+          <p>I'll start with the fontaine-remote crate.</p>
+          <p class="ok">✓ shell cargo test -p fontaine-remote</p>
+          <p class="o">  test result: ok. 61 passed; 0 failed</p>
+          <p class="ok">✓ shell cargo test -p fontaine-tui remote::</p>
+          <p class="o">  test result: FAILED. 41 passed; 1 failed</p>
+          <p>One snapshot test fails because the status now carries a field the fixture does not set. I'll update the fixture.</p>
+          <p class="ok">✓ edit fontaine-tui/src/remote/event.rs</p>
+          <p class="o">  +3 −1</p>
+          <p class="ok">✓ shell cargo test -p fontaine-tui remote::</p>
+          <p class="o">  test result: ok. 42 passed; 0 failed</p>
+          <p>Now the android model decodes the new field too; running its tests.</p>
+          <p class="ok">… shell cargo test -p fontaine-android</p>
+        </div>
+        <div class="pill" style="left:50%;transform:translateX(-50%);top:8px"><span class="m">⏵⏵ auto</span><span>· main</span><span class="badge">1</span></div>
+        <div class="hbar"><i style="left:55%;width:45%"></i></div>
+        <div class="fab stop" style="right:80px;bottom:20px">■</div>
+        <div class="fab msg" style="right:16px;bottom:16px">✎</div>
+      </div>
+      <div class="nav"></div>
+    </div>
+    <figcaption>The same transcript after a sideways swipe: the ends of the long lines are visible, the short lines have scrolled off to the left, and the pill and buttons have not moved. A mostly vertical drag never moves sideways, and a mostly horizontal one never moves up or down.</figcaption>
+  </figure>
+</div>
+</body>
+</html>

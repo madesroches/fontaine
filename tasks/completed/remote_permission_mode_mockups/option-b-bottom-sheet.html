@@ -1,0 +1,160 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Option B: thin status strip and a pull-up control sheet</title>
+<style>
+  :root {
+    --bg: #0f0f14; --text: #e8e8ec; --dim: #9ea6b3; --status: #99b3cc;
+    --frame-bg: #1d2230; --border: #6b7385; --accent: #2b6bd1; --neutral: #383d4d;
+    --user: #80ccff; --ok: #80e680; --out: #999; --warn: #ffd966;
+    --m-manual: #9a9a9a; --m-accept: #5fd68a; --m-auto: #e6c84a; --m-afk: #e6c84a;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 24px; background: #222; color: #ccc; font: 14px system-ui, sans-serif; }
+  h1 { font-size: 16px; font-weight: 600; margin: 0 0 4px; }
+  p.note { margin: 0 0 20px; color: #999; max-width: 960px; }
+  .row { display: flex; gap: 32px; flex-wrap: wrap; align-items: flex-start; }
+  figure { margin: 0; }
+  figcaption { margin-top: 8px; color: #aaa; font-size: 13px; max-width: 360px; }
+  .phone { width: 360px; height: 800px; background: var(--bg); border-radius: 24px; border: 2px solid #444; position: relative; overflow: hidden;
+           font-family: ui-monospace, "DejaVu Sans Mono", Menlo, monospace; color: var(--text); font-size: 15px; }
+  .sys { height: 40px; display: flex; justify-content: space-between; align-items: center; padding: 0 16px; font: 13px system-ui, sans-serif; color: #ddd; }
+  .nav { position: absolute; left: 0; right: 0; bottom: 0; height: 24px; background: repeating-linear-gradient(45deg, rgba(255,80,80,.18) 0 6px, transparent 6px 12px); }
+  .content { position: absolute; top: 40px; bottom: 24px; left: 0; right: 0; display: flex; flex-direction: column; }
+  .strip { height: 26px; display: flex; align-items: center; gap: 8px; padding: 0 16px; font-size: 13px; color: var(--status); border-bottom: 1px solid #22252d; }
+  .strip .m { color: var(--m-auto); font-weight: 700; }
+  .strip .dim { color: var(--dim); }
+  .transcript { flex: 1; min-height: 0; overflow: hidden; padding: 10px 16px 0; position: relative; }
+  .t p { margin: 0 0 8px; line-height: 1.35; }
+  .u { color: var(--user); } .ok { color: var(--ok); } .o { color: var(--out); } .cap { color: var(--dim); font-size: 13px; }
+  .composer { display: flex; gap: 6px; align-items: flex-end; padding: 6px 8px 8px; background: #14161d; border-top: 1px solid #2a2d36; }
+  .grip { width: 36px; height: 4px; border-radius: 2px; background: #555; margin: 0 auto 6px; }
+  .field { flex: 1; border: 1px solid var(--border); border-radius: 20px; background: var(--frame-bg); padding: 10px 14px; color: #7a7a84; min-height: 42px; }
+  .round { width: 42px; height: 42px; border-radius: 21px; display: flex; align-items: center; justify-content: center; font-size: 18px; flex: none; background: var(--neutral); }
+  .round.send { background: var(--accent); }
+  .round.stop { background: #8a2d2d; }
+  .round .badge { position: absolute; margin: -26px -26px 0 0; }
+  .badge { display: inline-block; min-width: 18px; padding: 0 5px; border-radius: 9px; background: var(--accent); color: #fff; font-size: 12px; text-align: center; }
+  .sheet { position: absolute; left: 0; right: 0; bottom: 24px; background: #181b23; border-top: 1px solid var(--border); border-radius: 16px 16px 0 0; padding: 8px 16px 12px; z-index: 3; box-shadow: 0 -6px 20px rgba(0,0,0,.6); }
+  .scrim { position: absolute; inset: 0; background: rgba(0,0,0,.45); z-index: 2; }
+  .label { color: var(--dim); font-size: 13px; margin: 12px 0 6px; }
+  .seg { display: flex; border: 1px solid var(--border); border-radius: 10px; overflow: hidden; }
+  .seg div { flex: 1; text-align: center; padding: 10px 2px; font-size: 13px; border-right: 1px solid var(--border); background: var(--neutral); }
+  .seg div:last-child { border-right: 0; }
+  .seg .on { background: rgba(230,200,74,.18); color: var(--m-auto); font-weight: 700; }
+  .agents { display: flex; flex-direction: column; gap: 6px; }
+  .arow { display: flex; justify-content: space-between; align-items: center; padding: 8px 10px; border: 1px solid #2f3442; border-radius: 8px; }
+  .arow.sel { border-color: var(--accent); background: rgba(43,107,209,.15); }
+  .tiles { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+  .tile { border: 1px solid #2f3442; border-radius: 10px; padding: 10px 6px; text-align: center; font-size: 13px; background: #1f232d; }
+  .tile b { display: block; font-size: 18px; margin-bottom: 2px; }
+  .dialog { margin: 0 8px 8px; border: 1px solid var(--warn); border-radius: 10px; padding: 10px 12px; background: #221f14; }
+  .dialog .title { color: var(--warn); margin-bottom: 4px; }
+  .dialog .acts { display: flex; gap: 6px; margin-top: 8px; }
+  .dialog .acts div { flex: 1; text-align: center; padding: 9px 4px; border-radius: 8px; background: var(--neutral); border: 1px solid var(--border); font-size: 14px; }
+  .dialog .acts .yes { background: var(--accent); }
+  .measure { position: absolute; right: 0; top: 6px; background: rgba(95,214,138,.9); color: #000; font: 11px system-ui; padding: 2px 6px; border-radius: 4px 0 0 4px; }
+</style>
+</head>
+<body>
+<h1>Option B: a 26 dp status strip, a one-line composer, and everything else in a pull-up sheet</h1>
+<p class="note">The screen is the transcript. A thin, non-interactive strip at the top shows mode, viewed agent and model in small text;
+  a grip above the composer (or a swipe up, or a tap on the strip) opens a <b>control sheet</b> holding every other control in one place:
+  a 4-way <b>mode segmented control</b>, the agent list, and tiles for Todos, Commands, Queued and Leave. Approval and question dialogs are
+  never hidden: they dock above the composer as a card. Trade-off: the most transcript of the three options and one predictable place for
+  controls, but switching agent or mode is always two taps (open sheet, pick), and the strip text is small.</p>
+<div class="row">
+  <figure>
+    <div class="phone">
+      <div class="sys"><span>12 h 15</span><span>LTE ▂▄▆ 82%</span></div>
+      <div class="content">
+        <div class="strip"><span class="m">⏵⏵ auto</span><span>· main</span><span class="dim">· sonnet-5-5 · ☑ 2/5</span></div>
+        <div class="transcript t">
+          <span class="measure">≈ 640 dp</span>
+          <p class="u">&gt; run the remote tests and fix what fails</p>
+          <p>I'll start with the fontaine-remote crate.</p>
+          <p class="ok">✓ shell cargo test -p fontaine-remote</p>
+          <p class="o">  test result: ok. 61 passed; 0 failed</p>
+          <p class="ok">✓ shell cargo test -p fontaine-tui remote::</p>
+          <p class="o">  test result: FAILED. 41 passed; 1 failed</p>
+          <p>One snapshot test fails because the status now carries a field the fixture does not set. I'll update the fixture.</p>
+          <p class="ok">✓ edit fontaine-tui/src/remote/event.rs</p>
+          <p class="o">  +3 −1</p>
+          <p class="ok">… shell cargo test -p fontaine-tui remote::</p>
+          <p class="cap">explore-1 is reading fontaine-android/src/app.rs</p>
+        </div>
+        <div class="composer" style="flex-direction:column;align-items:stretch">
+          <div class="grip"></div>
+          <div style="display:flex;gap:6px;align-items:flex-end">
+            <div class="field">message the session</div>
+            <div class="round stop">■</div>
+          </div>
+        </div>
+      </div>
+      <div class="nav"></div>
+    </div>
+    <figcaption>Reading while a turn runs. The only chrome is the strip and the composer.</figcaption>
+  </figure>
+
+  <figure>
+    <div class="phone">
+      <div class="sys"><span>12 h 15</span><span>LTE ▂▄▆ 82%</span></div>
+      <div class="content">
+        <div class="strip"><span class="m">⏵⏵ auto</span><span>· main</span><span class="dim">· sonnet-5-5 · ☑ 2/5</span></div>
+        <div class="transcript t"><p class="u">&gt; run the remote tests and fix what fails</p><p>I'll start with the fontaine-remote crate.</p></div>
+      </div>
+      <div class="scrim"></div>
+      <div class="sheet">
+        <div class="grip"></div>
+        <div class="label">Permission mode</div>
+        <div class="seg"><div>manual</div><div>accept edits</div><div class="on">auto</div><div>AFK</div></div>
+        <div class="cap" style="margin-top:6px">auto: the guardian decides each call; the floor still applies.</div>
+        <div class="label">Agents</div>
+        <div class="agents">
+          <div class="arow sel"><span>main</span><span class="cap">running</span></div>
+          <div class="arow"><span>explore-1 <span class="badge">!</span></span><span class="cap">waiting · haiku · $0.02</span></div>
+          <div class="arow"><span>tests-2</span><span class="cap">done · $0.11</span></div>
+        </div>
+        <div class="label">Session</div>
+        <div class="tiles">
+          <div class="tile"><b>☑</b>Todos 2/5</div>
+          <div class="tile"><b>/</b>Commands</div>
+          <div class="tile"><b>⎋</b>Leave</div>
+        </div>
+        <div class="cap" style="margin-top:10px">claude-sonnet-5-5 · branch mode · 2 scheduled</div>
+      </div>
+      <div class="nav"></div>
+    </div>
+    <figcaption>The control sheet. The mode is a segmented control over the four Shift+Tab modes; a tap sends <code>SetMode</code> and the
+      segment moves when the host's status confirms. The "!" marks the agent with a waiting dialog.</figcaption>
+  </figure>
+
+  <figure>
+    <div class="phone">
+      <div class="sys"><span>12 h 15</span><span>LTE ▂▄▆ 82%</span></div>
+      <div class="content">
+        <div class="strip"><span class="m" style="color:var(--m-manual)">manual</span><span>· explore-1</span><span class="dim">· haiku</span></div>
+        <div class="transcript t">
+          <span class="measure">≈ 470 dp</span>
+          <p class="cap">explore-1 · waiting</p>
+          <p>I need to list the Android assets to find the font files.</p>
+          <p class="ok">✓ read fontaine-android/src/android/mod.rs</p>
+        </div>
+        <div class="dialog">
+          <div class="title">explore-1: allow shell?</div>
+          <div class="o">ls rust/fontaine-android/assets</div>
+          <div class="acts"><div class="yes">Yes</div><div>No</div></div>
+        </div>
+        <div class="composer" style="flex-direction:column;align-items:stretch">
+          <div class="grip"></div>
+          <div style="display:flex;gap:6px;align-items:flex-end"><div class="field">message this agent</div><div class="round stop">■</div></div>
+        </div>
+      </div>
+      <div class="nav"></div>
+    </div>
+    <figcaption>An approval docks as a card above the composer, never in the sheet. Here the session is in manual mode, viewing a subagent.</figcaption>
+  </figure>
+</div>
+</body>
+</html>

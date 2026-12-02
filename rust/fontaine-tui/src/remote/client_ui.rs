@@ -35,21 +35,8 @@ use crate::{
 
 const HOST_SIDE: &str = "that runs at the host";
 
-fn mode_of(name: &str) -> PermissionMode {
-    [
-        PermissionMode::Manual,
-        PermissionMode::AcceptEdits,
-        PermissionMode::DontAsk,
-        PermissionMode::Auto,
-        PermissionMode::Afk,
-    ]
-    .into_iter()
-    .find(|mode| mode.as_str() == name)
-    .unwrap_or(PermissionMode::Manual)
-}
-
 fn apply_status(app: &mut App, status: Status) {
-    app.mode = mode_of(&status.mode);
+    app.mode = super::mode_named(&status.mode).unwrap_or(PermissionMode::Manual);
     app.model = status.model;
     app.effort = status.effort.and_then(|effort| effort.parse().ok());
     if app.running != status.running {
@@ -168,6 +155,8 @@ pub(crate) struct RemoteClientUi {
     answer_sent: bool,
     next_id: u64,
     session: String,
+    /// The modes the host lets a device pick, from its last status; empty for an older host.
+    modes: Vec<String>,
 }
 
 impl RemoteClientUi {
@@ -181,7 +170,23 @@ impl RemoteClientUi {
             answer_sent: false,
             next_id: 0,
             session: uuid::Uuid::new_v4().to_string(),
+            modes: Vec::new(),
         }
+    }
+
+    /// The mode Shift+Tab asks the host for: the entry after the mirrored mode, the first when
+    /// that mode is not listed, skipping AFK when the host would refuse it. `None` for a host
+    /// that lists no modes.
+    fn next_mode(&self) -> Option<String> {
+        let current = self.app.mode.as_str();
+        let at = self.modes.iter().position(|mode| mode == current);
+        let afk_refused = self.app.guardian_off || self.app.afk_stopped;
+        let afk = PermissionMode::Afk.as_str();
+        let mut next = at.map_or(0, |i| (i + 1) % self.modes.len().max(1));
+        if self.modes.get(next).is_some_and(|mode| mode == afk) && afk_refused {
+            next = (next + 1) % self.modes.len();
+        }
+        self.modes.get(next).cloned()
     }
 
     fn message_id(&mut self) -> String {
@@ -190,12 +195,18 @@ impl RemoteClientUi {
     }
 
     pub(crate) fn event(&mut self, event: RemoteEvent) {
+        if let RemoteEvent::Status { status } = &event {
+            self.modes.clone_from(&status.modes);
+        }
         if let Some(dialog) = apply_event(&mut self.app, event) {
             self.install(dialog);
         }
     }
 
     pub(crate) fn snapshot(&mut self, snapshot: Snapshot) {
+        if let Some(status) = &snapshot.status {
+            self.modes.clone_from(&status.modes);
+        }
         let dialog = apply_snapshot(&mut self.app, snapshot);
         self.install(dialog);
     }
@@ -418,7 +429,13 @@ impl RemoteClientUi {
             },
             Action::Interrupt => Outcome::Send(ClientMsg::Interrupt),
             Action::Quit => Outcome::Detach,
-            Action::CycleMode => self.local("the mode is changed at the host"),
+            Action::CycleMode => match self.next_mode() {
+                Some(mode) => Outcome::Send(ClientMsg::SetMode {
+                    message_id: self.message_id(),
+                    mode,
+                }),
+                None => self.local("the mode is changed at the host"),
+            },
             Action::Shell(_) => self.local("shell lines run at the host terminal"),
             Action::AttachClipboard => self.local("attachments are host-side"),
             Action::EditQueued => self.local("queued messages are edited at the host"),
@@ -954,6 +971,68 @@ mod tests {
         assert!(ui.answered().is_none());
     }
 
+    fn status_in(mode: &str, listed: bool, guardian_off: bool, afk_stopped: bool) -> RemoteEvent {
+        let host = app();
+        let mut status = Status::of(&host);
+        status.mode = mode.into();
+        status.guardian_off = guardian_off;
+        status.afk_stopped = afk_stopped;
+        if !listed {
+            status.modes.clear();
+        }
+        RemoteEvent::Status {
+            status: Box::new(status),
+        }
+    }
+
+    fn back_tab() -> Input {
+        Input::Key(KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT))
+    }
+
+    fn set_mode_of(outcome: Outcome) -> String {
+        match outcome {
+            Outcome::Send(ClientMsg::SetMode { mode, message_id }) => {
+                assert!(!message_id.is_empty());
+                mode
+            }
+            other => panic!("expected a SetMode, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn shift_tab_asks_the_host_for_the_next_listed_mode() {
+        let mut ui = RemoteClientUi::new(app());
+        ui.event(status_in("manual", true, false, false));
+        assert_eq!(set_mode_of(ui.input(back_tab())), "acceptEdits");
+        ui.event(status_in("auto", true, false, false));
+        assert_eq!(set_mode_of(ui.input(back_tab())), "afk");
+        ui.event(status_in("afk", true, false, false));
+        assert_eq!(set_mode_of(ui.input(back_tab())), "manual");
+    }
+
+    #[test]
+    fn shift_tab_skips_afk_the_host_would_refuse() {
+        for (guardian_off, afk_stopped) in [(true, false), (false, true)] {
+            let mut ui = RemoteClientUi::new(app());
+            ui.event(status_in("auto", true, guardian_off, afk_stopped));
+            assert_eq!(set_mode_of(ui.input(back_tab())), "manual");
+        }
+    }
+
+    #[test]
+    fn shift_tab_from_an_unlisted_mode_asks_for_the_first_entry() {
+        let mut ui = RemoteClientUi::new(app());
+        ui.event(status_in("dontAsk", true, false, false));
+        assert_eq!(set_mode_of(ui.input(back_tab())), "manual");
+    }
+
+    #[test]
+    fn shift_tab_stays_local_for_a_host_that_lists_no_modes() {
+        let mut ui = RemoteClientUi::new(app());
+        ui.event(status_in("manual", false, false, false));
+        assert_eq!(ui.input(back_tab()), Outcome::Nothing);
+    }
+
     #[test]
     fn interrupt_and_local_only_keys_are_sorted_out() {
         let mut ui = RemoteClientUi::new(app());
@@ -976,6 +1055,7 @@ mod tests {
                 scheduled: 0,
                 goal: None,
                 agents: Vec::new(),
+                modes: Vec::new(),
             }),
         });
         assert!(ui.app.running && ui.app.mode == PermissionMode::Auto);

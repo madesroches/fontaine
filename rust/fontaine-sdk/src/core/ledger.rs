@@ -249,6 +249,10 @@ pub enum Record {
     Afk {
         on: bool,
         source: AfkSource,
+        /// The paired device that changed the mode; absent for a local change. It is not an
+        /// `AfkSource` value because an older build fails to read an unknown one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        remote: Option<RemoteSender>,
     },
     /// Repeated denials paused `auto` while AFK was on, so nobody could resume it.
     AfkBlocked {},
@@ -2173,6 +2177,28 @@ mod tests {
         );
         let new = Record::GuardianOff {
             off: false,
+            remote: Some(remote()),
+        };
+        let json = serde_json::to_string(&new).unwrap();
+        assert_eq!(serde_json::from_str::<Record>(&json).unwrap(), new);
+    }
+
+    #[test]
+    fn an_afk_record_with_and_without_a_remote_sender_parses() {
+        let old: Record =
+            serde_json::from_str(r#"{"kind":"afk","on":true,"source":"cycle"}"#).unwrap();
+        assert_eq!(
+            old,
+            Record::Afk {
+                on: true,
+                source: AfkSource::Cycle,
+                remote: None
+            }
+        );
+        assert!(!serde_json::to_string(&old).unwrap().contains("remote"));
+        let new = Record::Afk {
+            on: false,
+            source: AfkSource::Cycle,
             remote: Some(remote()),
         };
         let json = serde_json::to_string(&new).unwrap();

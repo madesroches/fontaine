@@ -15,7 +15,7 @@ use crate::tools::risk::RiskClass;
 use serde::{Deserialize, Serialize};
 
 use crate::core::audit::Converted;
-use crate::core::ledger::{Entry, Record, path_key};
+use crate::core::ledger::{Entry, Record, RemoteSender, path_key};
 use crate::core::tier::Tier;
 
 /// What turned AFK on.
@@ -261,7 +261,9 @@ pub struct AfkLedgerState {
 impl AfkLedgerState {
     pub(crate) fn apply(&mut self, seq: u64, record: &Record) {
         match record {
-            Record::Afk { on: true, source } => {
+            Record::Afk {
+                on: true, source, ..
+            } => {
                 self.open = Some((seq, *source));
                 self.tracker = StretchTracker::default();
                 self.latest = Some(AfkOutcome::Active);
@@ -350,6 +352,9 @@ pub struct Stretch {
     pub ended_seq: Option<u64>,
     pub ended_ts_ms: Option<u64>,
     pub source: AfkSource,
+    /// The paired device that started the stretch, when one did.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub remote: Option<RemoteSender>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
@@ -531,7 +536,9 @@ fn stretch_bounds(entries: &[Entry]) -> Vec<(usize, usize)> {
     let mut own_start_pending = false;
     for (at, entry) in entries.iter().enumerate() {
         match entry.record {
-            Record::Afk { on: true, source } => {
+            Record::Afk {
+                on: true, source, ..
+            } => {
                 if let Some(last) = bounds.last_mut()
                     && last.1 == usize::MAX
                 {
@@ -577,7 +584,12 @@ fn build_one(
     last_active: bool,
 ) -> Option<AfkReport> {
     let slice = &entries[start..end];
-    let Record::Afk { source, on: true } = &slice.first()?.record else {
+    let Record::Afk {
+        source,
+        on: true,
+        remote,
+    } = &slice.first()?.record
+    else {
         return None;
     };
     let first = &slice[0];
@@ -740,6 +752,7 @@ fn build_one(
             ended_seq: ended.map(|(seq, _)| seq),
             ended_ts_ms: ended.map(|(_, ts)| ts),
             source: *source,
+            remote: remote.clone(),
         },
         outcome,
         counts,
@@ -872,6 +885,7 @@ mod tests {
             Record::Afk {
                 on: true,
                 source: AfkSource::Command,
+                remote: None,
             },
         )
     }
@@ -958,6 +972,7 @@ mod tests {
             Record::Afk {
                 on: true,
                 source: AfkSource::Cli,
+                remote: None,
             },
         );
         let entries = vec![
@@ -1246,6 +1261,7 @@ mod tests {
                 Record::Afk {
                     on: false,
                     source: AfkSource::Command,
+                    remote: None,
                 },
             ),
             entry(
@@ -1338,6 +1354,7 @@ mod tests {
                 Record::Afk {
                     on: false,
                     source: AfkSource::Command,
+                    remote: None,
                 },
             ),
             afk_on(2),

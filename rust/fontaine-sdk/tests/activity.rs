@@ -491,6 +491,7 @@ async fn a_question_waits_only_where_a_human_can_answer() {
         .set_mode(
             fontaine_sdk::core::config::PermissionMode::Afk,
             fontaine_sdk::core::afk_report::AfkSource::Cli,
+            None,
         )
         .expect("AFK starts");
     assert!(

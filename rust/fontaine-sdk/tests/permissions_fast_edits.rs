@@ -58,6 +58,7 @@ async fn editing_a_tracked_file_in_afk_mode_skips_the_guardian_as_in_auto() {
         .set_mode(
             fontaine_sdk::core::config::PermissionMode::Afk,
             fontaine_sdk::core::afk_report::AfkSource::Cycle,
+            None,
         )
         .unwrap();
     assert!(allowed(&rig.check("edit", edit_args("src/lib.rs")).await));
