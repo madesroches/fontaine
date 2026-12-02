@@ -2305,7 +2305,7 @@ impl App {
     fn finish_approval_by(
         &mut self,
         answer: Answer,
-        by: Option<fontaine_sdk::core::ledger::RemoteSender>,
+        by: Option<(fontaine_sdk::core::ledger::RemoteSender, String)>,
     ) {
         let Some(approval) = &mut self.approval else {
             return;
@@ -2331,10 +2331,10 @@ impl App {
         };
         let is_root = approval.request.agent.is_empty()
             || approval.request.agent == fontaine_sdk::tools::gate::ROOT_AGENT;
-        approval.reply_by(answer, by.clone());
+        approval.reply_by(answer, by.as_ref().map(|(sender, _)| sender.clone()));
         self.approval = self.queued_approvals.pop_front();
         let note = match &by {
-            Some(by) => format!("{note} (device {})", by.short_node()),
+            Some((_, name)) => format!("{note} ({name})"),
             None => note,
         };
         if is_root {
@@ -2352,7 +2352,7 @@ impl App {
         &mut self,
         id: u64,
         answer: DeviceAnswer,
-        by: fontaine_sdk::core::ledger::RemoteSender,
+        by: (fontaine_sdk::core::ledger::RemoteSender, String),
     ) -> Result<(), DeviceRefusal> {
         let front = self.pending_prompt();
         match answer {
@@ -2386,10 +2386,10 @@ impl App {
                     .expect("the open question was just found");
                 match panel.device_reply(index, &options, &reply)? {
                     Some(reply) => {
-                        panel.reply_by(reply, Some(by));
+                        panel.reply_by(reply, Some(by.0));
                         self.questions.pop_front();
                     }
-                    None => panel.note_device(by),
+                    None => panel.note_device(by.0),
                 }
                 Ok(())
             }
@@ -3367,11 +3367,14 @@ mod tests {
         assert_eq!(crate::view::overlay(&app, 60, 30, false).title, "question");
     }
 
-    fn device() -> fontaine_sdk::core::ledger::RemoteSender {
-        fontaine_sdk::core::ledger::RemoteSender {
-            node: "devicenode0123456789".into(),
-            message_id: "1".into(),
-        }
+    fn device() -> (fontaine_sdk::core::ledger::RemoteSender, String) {
+        (
+            fontaine_sdk::core::ledger::RemoteSender {
+                node: "devicenode0123456789".into(),
+                message_id: "1".into(),
+            },
+            "Pixel 6a".into(),
+        )
     }
 
     fn open_approval(
@@ -3547,7 +3550,11 @@ mod tests {
         assert_eq!(rx.try_recv().unwrap(), Answer::AllowOnce);
         assert_eq!(
             fontaine_sdk::tools::lock::lock(&by, "test").take(),
-            Some(device())
+            Some(device().0)
+        );
+        assert_eq!(
+            last_notice(&app),
+            Some("main: shell allowed once (Pixel 6a)")
         );
         // The dialog is gone: a second device finds nothing to answer.
         assert_eq!(

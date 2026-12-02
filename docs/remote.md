@@ -120,11 +120,15 @@ the host's transcript, status bar, todo list and the one dialog that wants an an
 renderers the host uses. Local-only features (editor handoff, clipboard images, `/config`, shell
 lines) say they are host-side.
 
+Host notices (a device attaching or detaching, who answered an approval) name the device by its
+paired label; the audit log and the ledger keep the node id.
+
 A device sends a prompt, a slash line, a message to a subagent, or a stop for one:
 
 - A **prompt** is plain text for the model. A line that starts with `!` or `/` is still plain text,
   never a shell line or a command. It queues like a line you typed during a turn, but it never enters
-  your draft, your queued input or your prompt history; the transcript marks it `[remote <node>]` and
+  your draft, your queued input or your prompt history; the transcript marks it `[remote <name>]`, where the name is the device's paired label (the short
+  node id when the device is not paired, `label · id` when two paired devices share a label), and
   the ledger records `remote: { node, message_id }`.
 - A **slash line** runs only if the command is on the device list: `/btw`, `/cost`, `/recap`,
   `/compact`, `/context`, `/goal`, `/init`, `/rename`, `/help`, `/status` and skills. Every

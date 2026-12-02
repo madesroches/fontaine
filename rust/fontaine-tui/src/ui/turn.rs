@@ -1684,7 +1684,10 @@ impl<R: FnMut(&mut App)> Ui<R> {
             // The user spoke into the turn, so a paused goal resumes.
             runtime.goal_user_prompt();
             match message.remote {
-                Some(from) => self.app.transcript.remote_user(message.text, &from),
+                Some(from) => {
+                    let name = super::remote::device_name(&self.remote, &from.node);
+                    self.app.transcript.remote_user(message.text, &name);
+                }
                 None => self.app.transcript.user(message.text),
             }
         }
@@ -1694,7 +1697,10 @@ impl<R: FnMut(&mut App)> Ui<R> {
     /// inbox.
     fn show_user_line(&mut self, text: &str) {
         match &self.current_remote {
-            Some(from) => self.app.transcript.remote_user(text.to_string(), from),
+            Some(from) => {
+                let name = super::remote::device_name(&self.remote, &from.node);
+                self.app.transcript.remote_user(text.to_string(), &name);
+            }
             None => self.app.transcript.user(text.to_string()),
         }
     }

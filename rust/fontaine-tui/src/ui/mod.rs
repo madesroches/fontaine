@@ -217,7 +217,11 @@ impl<R: FnMut(&mut App)> Ui<R> {
             .queued_entries()
             .into_iter()
             .map(|line| match line.remote {
-                Some(from) => format!("[remote {}] {}", from.short_node(), line.raw),
+                Some(from) => format!(
+                    "[remote {}] {}",
+                    remote::device_name(&self.remote, &from.node),
+                    line.raw
+                ),
                 None => line.raw,
             })
             .collect();

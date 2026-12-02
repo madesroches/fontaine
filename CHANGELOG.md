@@ -16,6 +16,14 @@ All notable changes are recorded here. The format follows
   runs and AFK. A deny put to you no longer counts toward the repeated-denial pause. Audit records of
   such a prompt that AFK cut short carry `converted = guardian_deny`. See `docs/guardian.md`.
 
+#### TUI
+
+- Remote devices are named by their paired label (#804): attach and detach notices, the note on an
+  approval a device answered and the `[remote …]` marker on its lines show the label (`Pixel 6a`)
+  instead of the short node id, with the short id when the device is not paired and `label · id`
+  when two paired devices share a label. The audit log, the ledger and the model's input keep the
+  node id. See `docs/remote.md`.
+
 ## [0.1.0] - 2026-11-30
 
 ### Added

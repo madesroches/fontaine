@@ -148,7 +148,10 @@ async fn a_paired_device_prompts_the_session_and_the_ticket_is_never_recorded() 
         .await;
         ui.wait_for("got it").await;
         let screen = ui.screen();
-        assert!(screen.contains("[remote "), "{screen}");
+        assert!(
+            screen.contains("[remote test-laptop] hello from afar"),
+            "{screen}"
+        );
         assert!(screen.contains("hello from afar"), "{screen}");
         assert!(screen.contains("remote: 1 device"), "{screen}");
         ui.idle().await;
@@ -412,6 +415,11 @@ async fn a_device_prompt_while_a_dialog_is_open_is_queued_and_never_answers_it()
         client.send(prompt("m3", "allow once"));
         tokio::time::sleep(Duration::from_millis(700)).await;
         assert!(ui.live().contains("Allow write?"), "{}", ui.live());
+        assert!(
+            ui.live().contains("[remote test-laptop] allow once"),
+            "{}",
+            ui.live()
+        );
         ui.press(KeyCode::Char('y'));
         ui.wait_for("all done").await;
         ui.idle().await;
@@ -542,6 +550,9 @@ async fn revoking_a_device_closes_its_connection_and_removes_it_from_the_file() 
         let error = failure(&mut client).await;
         assert!(error.contains("Revoked"), "{error}");
         ui.wait_for("revoked test-laptop").await;
+        ui.wait_for("detached").await;
+        let screen = ui.screen();
+        assert!(!screen.contains("test-laptop detached"), "{screen}");
     })
     .await;
     let paired = std::fs::read_to_string(w.data.join("paired_devices.json")).unwrap();
