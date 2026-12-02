@@ -19,7 +19,7 @@ the person verifies the device.
 - Labels are sanitized once, at the handshake: `clean_label` in
   `rust/fontaine-remote/src/server.rs:232` drops control characters, caps at `MAX_LABEL_CHARS`
   (`protocol.rs:14`), trims, and substitutes `"unnamed device"` for an empty result. The pairing
-  stores that label in `PairedDevice::label` (`paired.rs:16`); a resume never rewrites it.
+  stores that label in `PairedDevice::label` (`paired.rs:20`); a resume never rewrites it.
 - `short_node` (`protocol.rs:22`) and `RemoteSender::short_node` (`fontaine-sdk/src/core/ledger.rs:58`)
   give the first 10 characters of a node id.
 - Sites that show a device to the person at the host:
@@ -80,7 +80,7 @@ list is rebuilt on every refresh, so names come from an in-memory snapshot, not 
   reason).
 - `RemoteSurface::refresh_names(&self)` re-reads the store into the snapshot; a read error keeps the
   previous snapshot (names degrade to short ids at worst; the server already warns on store
-  errors). Called at construction, in `paired` and `attached` (the server has just written the
+  errors). Called at construction, in `attached` (the server has just written the
   store), and by the loop after `/remote revoke`.
 - `RemoteSurface::device_name(&self, node) -> String` returns `paired.display_name(node)`.
 - A free helper `device_name(remote: &RemoteState, node) -> String` in `ui/remote.rs` returns the
@@ -96,13 +96,14 @@ list is rebuilt on every refresh, so names come from an in-memory snapshot, not 
 | Detached (`surface.rs`) | `device a064babf37 detached` | `Pixel 6a detached` |
 | `[remote …]` marker (`transcript.rs`, `ui/mod.rs`) | `[remote a064babf37] hi` | `[remote Pixel 6a] hi` |
 | Pairing dialog, `paired` notice, "nothing was paired" notice | node id + label | unchanged |
-| `/remote devices` listing, revoke notice | `label · short` / `label (short)` | unchanged (already label-first; the id is how `/remote revoke` selects) |
+| `/remote devices` listing, revoke notice (`ui/remote.rs:192`, `:233-234`) | `label · short` / `label (short)` | `sanitize_label(&device.label)` in place of the raw stored label; still label plus short id (the id is how `/remote revoke` selects) |
 | Audit records, ledger `RemoteSender`, steering text to the model | full / short node id | unchanged |
 
 `App` has no access to the remote state, so the approval notice gets the name from its caller:
 `App::device_answer` and `finish_approval_by` take the display name next to the `RemoteSender`
 (`by: Option<(RemoteSender, String)>`, or a separate `name` argument), and `apply_answer` in
-`ui/remote.rs` resolves it with `device_name`. `Transcript::remote_user` takes the display name as
+`ui/remote.rs` resolves it with `running.surface.device_name(&by.node)` (it receives `running: &Running`
+while `self.remote` is borrowed), before `by` moves into `app.device_answer`. `Transcript::remote_user` takes the display name as
 `&str` instead of the `RemoteSender`; its two callers in `ui/turn.rs` and the queued list in
 `ui/mod.rs` resolve it with `device_name(&self.remote, &from.node)`.
 
@@ -112,28 +113,28 @@ it, so it gets the label; a device detached by `/remote revoke` falls back to it
 
 ## Implementation Steps
 
-1. `fontaine-remote/src/protocol.rs`: add `sanitize_label`, re-export from `lib.rs`;
+1. `fontaine-remote/src/protocol.rs`: add `sanitize_label`;
    `server.rs::clean_label` uses it.
 2. `fontaine-remote/src/paired.rs`: add `PairedDevices::display_name` with unit tests.
 3. `fontaine-tui/src/remote/surface.rs`: add the store, the snapshot, `refresh_names`,
-   `device_name`; rewrite the `attached`/`detached` notices; `paired` and `attached` refresh first.
+   `device_name`; rewrite the `attached`/`detached` notices; `attached` refreshes first.
    Update the test helper `surface()` to pass an in-memory `DeviceStore`.
 4. `fontaine-tui/src/ui/remote.rs`: pass `store.clone()` to `RemoteSurface::new`; add the
-   `device_name` helper; `apply_answer` resolves the name; call `surface.refresh_names()` after a
+   `device_name` helper; `apply_answer` resolves the name via `running.surface.device_name`; the listing and revoke notice render `sanitize_label(&device.label)`; call `surface.refresh_names()` after a
    successful revoke.
 5. `fontaine-tui/src/app.rs`: thread the display name through `device_answer` /
    `finish_approval_by` into the notice.
 6. `fontaine-tui/src/transcript.rs`, `ui/turn.rs`, `ui/mod.rs`: `remote_user` takes the name; the
    queued list uses it.
-7. Docs (below), then fmt/clippy/tests.
+7. Docs and CHANGELOG (below), then fmt/clippy/tests.
 
 ## Files to Modify
 
-- `rust/fontaine-remote/src/protocol.rs`, `server.rs`, `paired.rs`, `lib.rs`
+- `rust/fontaine-remote/src/protocol.rs`, `server.rs`, `paired.rs`
 - `rust/fontaine-tui/src/remote/surface.rs`
 - `rust/fontaine-tui/src/ui/remote.rs`, `ui/mod.rs`, `ui/turn.rs`
 - `rust/fontaine-tui/src/app.rs`, `transcript.rs`
-- `docs/remote.md`
+- `docs/remote.md`, `CHANGELOG.md`
 
 ## Trade-offs
 
@@ -156,6 +157,8 @@ it, so it gets the label; a device detached by `/remote revoke` falls back to it
   change to the device's paired label (short node id when unknown, `label · id` when two paired
   devices share a label). Add one sentence near the attach/approval text that host notices name
   the device by its paired label while the audit log and ledger keep the node id.
+- `CHANGELOG.md`: an entry for #804 under `## [Unreleased]` → `### Changed` → `#### TUI` (create the
+  subject section if absent): host notices name a remote device by its paired label.
 
 ## Testing Strategy
 
@@ -163,7 +166,7 @@ Unit tests (all reachable with constructed inputs):
 
 - `paired.rs`: `display_name` — unique label; unpaired node → short id; label that sanitizes to
   empty → short id; two devices with the same label → `label · short` for each; labels equal only
-  after sanitizing count as shared; control characters stripped and length capped.
+  after sanitizing count as shared.
 - `protocol.rs`: `sanitize_label` strips control chars, caps at `MAX_LABEL_CHARS`, trims;
   `clean_label` still yields `"unnamed device"` for empty input (existing behavior pinned).
 - `surface.rs`: `attached` / `detached` notices use the paired label from the store; a node not in
