@@ -1,0 +1,159 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Option A: one top bar with mode chip and overflow menu</title>
+<style>
+  :root {
+    --bg: #0f0f14; --text: #e8e8ec; --dim: #9ea6b3; --status: #99b3cc;
+    --frame-bg: #1d2230; --border: #6b7385; --accent: #2b6bd1; --accent-hi: #3b80ea; --neutral: #383d4d;
+    --user: #80ccff; --ok: #80e680; --out: #999; --warn: #ffd966;
+    --m-manual: #9a9a9a; --m-accept: #5fd68a; --m-auto: #e6c84a; --m-afk: #e6c84a;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 24px; background: #222; color: #ccc; font: 14px system-ui, sans-serif; }
+  h1 { font-size: 16px; font-weight: 600; margin: 0 0 4px; }
+  p.note { margin: 0 0 20px; color: #999; max-width: 960px; }
+  .row { display: flex; gap: 32px; flex-wrap: wrap; align-items: flex-start; }
+  figure { margin: 0; }
+  figcaption { margin-top: 8px; color: #aaa; font-size: 13px; max-width: 360px; }
+  .phone { width: 360px; height: 800px; background: var(--bg); border-radius: 24px; border: 2px solid #444; position: relative; overflow: hidden;
+           font-family: ui-monospace, "DejaVu Sans Mono", Menlo, monospace; color: var(--text); font-size: 15px; }
+  .sys { height: 40px; display: flex; justify-content: space-between; align-items: center; padding: 0 16px; font: 13px system-ui, sans-serif; color: #ddd; }
+  .nav { position: absolute; left: 0; right: 0; bottom: 0; height: 24px; background: repeating-linear-gradient(45deg, rgba(255,80,80,.18) 0 6px, transparent 6px 12px); }
+  .content { position: absolute; top: 40px; bottom: 24px; left: 0; right: 0; display: flex; flex-direction: column; }
+  .bar { height: 48px; display: flex; align-items: center; gap: 6px; padding: 0 8px; border-bottom: 1px solid #2a2d36; background: #14161d; }
+  .chip { border: 1px solid var(--border); border-radius: 16px; padding: 5px 10px; font-size: 14px; white-space: nowrap; background: var(--neutral); }
+  .chip.mode-auto { border-color: var(--m-auto); color: var(--m-auto); background: rgba(230,200,74,.08); font-weight: 700; }
+  .chip.agent { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  .badge { display: inline-block; min-width: 18px; padding: 0 5px; border-radius: 9px; background: var(--accent); color: #fff; font-size: 12px; text-align: center; margin-left: 4px; }
+  .icon { width: 36px; height: 36px; display: flex; align-items: center; justify-content: center; border-radius: 18px; font-size: 20px; color: var(--text); }
+  .icon.active { background: var(--neutral); }
+  .transcript { flex: 1; min-height: 0; overflow: hidden; padding: 10px 16px 0; position: relative; }
+  .t p { margin: 0 0 8px; line-height: 1.35; }
+  .u { color: var(--user); } .ok { color: var(--ok); } .o { color: var(--out); } .cap { color: var(--dim); font-size: 13px; }
+  .notice { color: var(--status); font-size: 14px; }
+  .composer { display: flex; gap: 6px; align-items: flex-end; padding: 8px; border-top: 1px solid #2a2d36; background: #14161d; }
+  .field { flex: 1; border: 1px solid var(--border); border-radius: 20px; background: var(--frame-bg); padding: 10px 14px; color: #7a7a84; min-height: 42px; }
+  .round { width: 42px; height: 42px; border-radius: 21px; display: flex; align-items: center; justify-content: center; font-size: 18px; flex: none; }
+  .round.send { background: var(--accent); }
+  .round.stop { background: #8a2d2d; }
+  .menu { position: absolute; background: #262a36; border: 1px solid var(--border); border-radius: 10px; box-shadow: 0 6px 18px rgba(0,0,0,.6); padding: 6px 0; z-index: 3; }
+  .menu .item { padding: 11px 16px; display: flex; gap: 10px; align-items: center; white-space: nowrap; }
+  .menu .item.sel { background: rgba(43,107,209,.25); }
+  .menu .sep { height: 1px; background: #3a3f4d; margin: 4px 0; }
+  .menu .sub { color: var(--dim); font-size: 12px; display: block; }
+  .dot { width: 10px; height: 10px; border-radius: 5px; flex: none; }
+  .scrim { position: absolute; inset: 0; background: rgba(0,0,0,.35); z-index: 2; }
+  .kbd { position:absolute;left:0;right:0;bottom:0;height:300px;background:#1b1c20;border-top:1px solid #333;color:#666;display:flex;align-items:center;justify-content:center;font:13px system-ui }
+  .measure { position: absolute; right: 0; top: 6px; background: rgba(95,214,138,.9); color: #000; font: 11px system-ui; padding: 2px 6px; border-radius: 4px 0 0 4px; }
+</style>
+</head>
+<body>
+<h1>Option A: one top bar, overflow menu, one-line composer</h1>
+<p class="note">Everything that is not the transcript or the composer moves into a single 48 dp top bar: the
+  <b>mode chip</b> (colored like the TUI status bar; tap opens the mode menu), the agent chip (the existing combo, with a
+  waiting-dialog badge), a todos icon with its count, and a <b>⋮ overflow</b> holding Commands, Queued, Leave session.
+  The composer is one row: the field plus a single round button that is <b>Send</b> when idle and <b>Stop</b> (interrupt / stop agent) while a turn runs.
+  The model, branch and the chips move into the overflow menu's header. Trade-off: the mode and agent are always visible, but the
+  todo list and commands are one tap further away. Closest to today's code: same widgets, re-parented.</p>
+<div class="row">
+  <figure>
+    <div class="phone">
+      <div class="sys"><span>12 h 15</span><span>LTE ▂▄▆ 82%</span></div>
+      <div class="content">
+        <div class="bar">
+          <span class="chip mode-auto">⏵⏵ auto ▾</span>
+          <span class="chip agent">main<span class="badge">1</span> ▾</span>
+          <span class="icon">☑<span class="cap" style="font-size:11px">2/5</span></span>
+          <span class="icon">⋮</span>
+        </div>
+        <div class="transcript t">
+          <span class="measure">≈ 610 dp</span>
+          <p class="u">&gt; run the remote tests and fix what fails</p>
+          <p>I'll start with the fontaine-remote crate.</p>
+          <p class="ok">✓ shell cargo test -p fontaine-remote</p>
+          <p class="o">  test result: ok. 61 passed; 0 failed</p>
+          <p class="ok">✓ shell cargo test -p fontaine-tui remote::</p>
+          <p class="o">  test result: FAILED. 41 passed; 1 failed</p>
+          <p>One snapshot test fails because the status now carries a field the fixture does not set. I'll update the fixture.</p>
+          <p class="ok">✓ edit fontaine-tui/src/remote/event.rs</p>
+          <p class="o">  +3 −1</p>
+          <p class="ok">… shell cargo test -p fontaine-tui remote::</p>
+          <p class="cap">explore-1 is reading fontaine-android/src/app.rs</p>
+        </div>
+        <div class="composer">
+          <div class="field">message the session</div>
+          <div class="round stop">■</div>
+        </div>
+      </div>
+      <div class="nav"></div>
+    </div>
+    <figcaption>Running turn. The badge on the agent chip says one agent has a dialog waiting. The round button is Stop while the turn runs.</figcaption>
+  </figure>
+
+  <figure>
+    <div class="phone">
+      <div class="sys"><span>12 h 15</span><span>LTE ▂▄▆ 82%</span></div>
+      <div class="content">
+        <div class="bar">
+          <span class="chip mode-auto">⏵⏵ auto ▴</span>
+          <span class="chip agent">main ▾</span>
+          <span class="icon">☑<span class="cap" style="font-size:11px">2/5</span></span>
+          <span class="icon">⋮</span>
+        </div>
+        <div class="transcript t" style="opacity:.6">
+          <p class="u">&gt; run the remote tests and fix what fails</p>
+          <p>I'll start with the fontaine-remote crate.</p>
+          <p class="ok">✓ shell cargo test -p fontaine-remote</p>
+        </div>
+        <div class="composer"><div class="field">message the session</div><div class="round send">➤</div></div>
+      </div>
+      <div class="scrim"></div>
+      <div class="menu" style="left:8px; top:92px; width:270px;">
+        <div class="item"><span class="dot" style="background:var(--m-manual)"></span><span>manual<span class="sub">ask before each call</span></span></div>
+        <div class="item"><span class="dot" style="background:var(--m-accept)"></span><span>⏵⏵ accept edits<span class="sub">edits in the workspace run</span></span></div>
+        <div class="item sel"><span class="dot" style="background:var(--m-auto)"></span><span>⏵⏵ auto ✓<span class="sub">the guardian decides</span></span></div>
+        <div class="item"><span class="dot" style="background:var(--m-afk)"></span><span>⏵⏵⏵ AFK<span class="sub">nothing is asked; asks are denied</span></span></div>
+      </div>
+      <div class="nav"></div>
+    </div>
+    <figcaption>Mode menu: the four Shift+Tab modes in cycle order, current one checked. dontAsk is never listed (shown in the chip only if the host started in it).
+      Picking sends <code>SetMode</code>; the chip changes when the host's status says so.</figcaption>
+  </figure>
+
+  <figure>
+    <div class="phone">
+      <div class="sys"><span>12 h 15</span><span>LTE ▂▄▆ 82%</span></div>
+      <div class="content" style="bottom:300px">
+        <div class="bar">
+          <span class="chip mode-auto">⏵⏵ auto ▾</span>
+          <span class="chip agent">main ▾</span>
+          <span class="icon">☑<span class="cap" style="font-size:11px">2/5</span></span>
+          <span class="icon active">⋮</span>
+        </div>
+        <div class="transcript t">
+          <span class="measure">≈ 300 dp</span>
+          <p class="ok">✓ edit fontaine-tui/src/remote/event.rs</p>
+          <p class="o">  +3 −1</p>
+          <p class="ok">✓ shell cargo test -p fontaine-tui remote::</p>
+          <p class="o">  test result: ok. 42 passed; 0 failed</p>
+          <p>All remote tests pass now.</p>
+        </div>
+        <div class="composer"><div class="field" style="color:var(--text)">also check the android crate|</div><div class="round send">➤</div></div>
+      </div>
+      <div class="menu" style="right:8px; top:92px; width:250px;">
+        <div class="item" style="flex-direction:column;align-items:flex-start;gap:2px"><span class="cap">claude-sonnet-5-5 · branch mode</span><span class="cap">1 agent running · 2 scheduled</span></div>
+        <div class="sep"></div>
+        <div class="item">/ Commands…</div>
+        <div class="item">⧗ Queued (1)</div>
+        <div class="sep"></div>
+        <div class="item">⎋ Leave session</div>
+      </div>
+      <div class="kbd">soft keyboard</div>
+    </div>
+    <figcaption>Typing with the overflow open: the transcript keeps ≈300 dp above the keyboard (today: ≈60 dp). Status details live in the menu header.</figcaption>
+  </figure>
+</div>
+</body>
+</html>
