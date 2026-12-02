@@ -65,8 +65,8 @@ pulls a full-width drawer down from the top holding the mode and every other con
 - `ClientMsg::SetMode { message_id: String, mode: String }` (`fontaine-remote/src/protocol.rs`); the id is
   what the ledger's `RemoteSender` records, as for `AgentMessage` and `Slash`. The crate is core-free,
   so the mode is its settings name (`"manual"`, `"acceptEdits"`, `"auto"`, `"afk"`).
-- `precheck`: refuse an empty `mode` or one longer than the existing `MAX_MESSAGE_ID_BYTES`, and a
-  `message_id` over `MAX_MESSAGE_ID_BYTES` as the other id-carrying arms do, with
+- `precheck`: refuse an empty `mode` or one longer than the existing `MAX_MESSAGE_ID_BYTES`, and an
+  empty or over-long `message_id` as the other id-carrying arms do, with
   `Reason::Malformed`, before the session sees it.
 - `VERSION` stays 1. A device sends `SetMode` only to a host whose status lists `modes` (below); an
   older host never does, so it never receives a message it would drop the connection over.
@@ -167,7 +167,7 @@ status arrives.
 
 ### 6. Android app: session screen layout (option C, immersive)
 
-The maintainer chose option C (`option-c-immersive-drawer.html`). The transcript fills the whole
+Option C (`option-c-immersive-drawer.html`). The transcript fills the whole
 safe area; nothing is a permanent bar. Over it float:
 
 - **The status pill**, centered at the top: the mode label in its mode color, the viewed agent's
@@ -199,12 +199,10 @@ Behavior:
 
 - **Chrome state** is one enum in a new portable module `fontaine-android/src/chrome.rs`:
   `Chrome { Reading, Composing, Drawer }`, with pure transitions unit-tested on the host:
-  pill tap → `Drawer`; pill, handle or scrim tap, or Back, in `Drawer` → `Reading`; message button or
+  pill tap → `Drawer`; pill, handle or scrim tap, or Back, or an agent-row tap (`Tap::ViewAgent`), in `Drawer` → `Reading`; message button or
   `Tap::InsertCommand` → `Composing`; Send → `Reading`; Back in `Composing`, or the keyboard
   closing → `Reading` with the draft kept (the keyboard closing is a visible→hidden edge of an IME
-  visibility flag, see Geometry); leaving the session screen → `Reading`.
-- **Only the pill opens the drawer**: no swipe gesture, so nothing competes with the system's own
-  edge gestures.
+  visibility flag, see Geometry); leaving the session screen → `Reading`. The `Chrome` value lives on `UiState` (`android/ui.rs`), the per-screen state that outlives a frame.
 - **The system Back key** is handled for the first time: `android/mod.rs` returns
   `InputStatus::Handled` for `Keycode::Back` when the chrome is `Drawer` or `Composing` (and
   closes it), and stays `Unhandled` in `Reading`, so Back still behaves as it does today when nothing
@@ -231,7 +229,7 @@ keyboard up.
 ### 7. Transcript: no wrapping, scrolling on both axes
 
 Transcript lines are drawn as they come, never wrapped at the screen edge; a line wider than the
-screen is read by scrolling sideways (maintainer). Today `draw_block` (`android/ui.rs:1199`) draws
+screen is read by scrolling sideways. Today `draw_block` (`android/ui.rs:1199`) draws
 every part through `wrapped`/`colored`, which push a wrap position at the window edge, and
 `DragScroll` (`scroll.rs`) follows the finger on y only.
 
@@ -280,11 +278,11 @@ All in `tasks/remote_permission_mode_mockups/`, 360×800 dp phone, the app's dar
 ## Implementation Steps
 
 1. **Protocol** (`fontaine-remote/src/protocol.rs`, `server.rs`): `ClientMsg::SetMode { message_id, mode }`,
-   the `precheck` arm (bounds `mode` and `message_id` by `MAX_MESSAGE_ID_BYTES`); round-trip and precheck tests.
+   the `precheck` arm (bounds `mode` by `MAX_MESSAGE_ID_BYTES` and refuses an empty or over-long `message_id`); round-trip and precheck tests.
 2. **SDK** (`fontaine-sdk/src/core/{ledger.rs,gate.rs,afk_report.rs}`): an optional `remote` sender on
    `Record::Afk` (`ledger.rs`); `set_mode`/`switch_mode` take an optional sender and write it
    (`gate.rs`; every existing caller, production and tests, passes none, including ~25 sites in `fontaine-sdk/tests/*.rs` and `fontaine-tui/src/ui/tests.rs:1316`); `afk_report::Stretch` carries it and the
-   every exhaustive `Record::Afk` pattern and literal (`afk_report.rs` :264/:534/:580 and its tests, `gate.rs` :635/:643, `fontaine-sdk/tests/afk.rs` and `tests/ledger.rs`) gains the field or `..`; `AfkSource` unchanged.
+   every exhaustive `Record::Afk` pattern and literal (`afk_report.rs` :264/:534/:580 and its tests, `gate.rs` :635/:643, the `Stretch` literal in the `fontaine-sdk/src/events.rs` test (~:902), `fontaine-sdk/tests/afk.rs` and `tests/ledger.rs`) gains the field or `..`; `AfkSource` unchanged.
 3. **Host mirror** (`fontaine-tui/src/statusbar.rs`, `remote/event.rs`, `remote/mod.rs`):
    `cycle_modes()`, `Status.modes`, `mode_named` (moved from `client_ui::mode_of`).
 4. **Host apply** (`fontaine-tui/src/ui/mod.rs`, `remote/surface.rs`, `ui/remote.rs`):
@@ -315,6 +313,7 @@ All in `tasks/remote_permission_mode_mockups/`, 360×800 dp phone, the app's dar
 
 - `rust/fontaine-remote/src/{protocol.rs,server.rs}`
 - `rust/fontaine-sdk/src/run.rs`, `rust/fontaine-sdk/src/core/agent/setup.rs` (`set_mode` callers pass none)
+- `rust/fontaine-sdk/src/events.rs` (the `Stretch` literal in a test, ~:902, gains `remote`)
 - `rust/fontaine-sdk/src/core/{afk_report.rs,ledger.rs,gate.rs}` (`set_mode`/`switch_mode` take an optional sender; stale `set_mode` doc, :604-605) and the comment at `core/permissions.rs:2274`
 - `rust/fontaine/src/claude_compat/control.rs` (comment at :303)
 - `rust/fontaine-tui/src/{statusbar.rs,reports.rs,ui/mod.rs,ui/remote.rs}`
@@ -365,7 +364,7 @@ All in `tasks/remote_permission_mode_mockups/`, 360×800 dp phone, the app's dar
 All unit or in-crate integration tests; nothing here needs a live service.
 
 - `protocol.rs`: `SetMode` round-trips as `{"type":"set_mode","message_id":…,"mode":"auto"}`.
-- `server.rs`: an empty or over-long `mode`, or an over-long `message_id`, is refused `Malformed` before the session sees it.
+- `server.rs`: an empty or over-long `mode`, or an empty or over-long `message_id`, is refused `Malformed` before the session sees it.
 - `surface.rs`: `SetMode` becomes `DeviceInput::SetMode` with the `RemoteSender` (node and `message_id`), wakes the loop, and a
   closed surface refuses it.
 - `ui/tests.rs` (the `Ui` test seam that `pending_afk_review` tests already use):
@@ -392,7 +391,7 @@ All unit or in-crate integration tests; nothing here needs a live service.
   `set_mode` sends only for a listed, different mode on a connected session screen and never on an
   old host (empty `modes`); `view().mode` is not settable when `modes` is empty or while reconnecting; the mode follows a
   `Status` event from the host; the mirror `Status` in `model.rs` parses without `modes`; the `app.rs:900` `status_line` assertion becomes checks on `View.mode`/`model`/`branch`.
-- `chrome.rs`: every transition listed in Design §6 (pill → drawer; pill, handle, scrim or Back → reading; message
+- `chrome.rs`: every transition listed in Design §6 (pill → drawer; pill, handle, scrim, Back or an agent-row tap → reading; message
   button and inserted command → composing, Send → reading, keyboard closing keeps the draft, leaving
   the session resets), and that Back is reported as handled only outside `Reading`.
 - `scroll.rs` (`Pan`): a vertical drag locks to y and returns no x delta even with sideways
