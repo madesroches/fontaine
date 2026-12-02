@@ -199,7 +199,9 @@ Behavior:
 
 - **Chrome state** is one enum in a new portable module `fontaine-android/src/chrome.rs`:
   `Chrome { Reading, Composing, Drawer }`, with pure transitions unit-tested on the host:
-  pill tap → `Drawer`; pill, handle or scrim tap, or Back, or an agent-row tap (`Tap::ViewAgent`), in `Drawer` → `Reading`; message button or
+  pill tap → `Drawer` (from `Composing` too: the app calls `ime_bridge::hide` and keeps the draft,
+  and the keyboard's visible→hidden edge moves only `Composing`, so the drawer stays open; closing it
+  lands in `Reading` with the dot on the message button); pill, handle or scrim tap, or Back, or an agent-row tap (`Tap::ViewAgent`), in `Drawer` → `Reading`; message button or
   `Tap::InsertCommand` → `Composing`; Send → `Reading`; Back in `Composing`, or the keyboard
   closing → `Reading` with the draft kept (the keyboard closing is a visible→hidden edge of an IME
   visibility flag, see Geometry); leaving the session screen → `Reading`. The `Chrome` value lives on `UiState` (`android/ui.rs`), the per-screen state that outlives a frame.
@@ -220,7 +222,10 @@ Behavior:
   the drawer that turns a tap into "close". IME visibility is carried separately from the insets: `jni_bridge::system_insets` ORs system bars,
   cutout and IME into one mask and `WindowInsets` holds one merged bottom inset, so `RawInsets` (`android/jni_bridge.rs:241`) and
   `WindowInsets` gain `ime_visible` (`Type.ime()` visibility on API 30+; on API 26-29, where `system_insets` takes the legacy path, the keyboard is visible when the content-rect bottom sits above the window's bottom bar inset), `Frame` (`android/ui.rs:189`) gains `keyboard`
-  (visible, height), and `Chrome` moves `Composing` → `Reading` on a visible→hidden edge. The drawer's height is its measured content height of
+  (visible, height), and `Chrome` moves `Composing` → `Reading` on a visible→hidden edge. A dialog that
+  docks while composing stacks on the composer: the composer stays on the keyboard, the card sits
+  directly above it, and the transcript ends at the card's top (never above `pad_top`; the card
+  is never clipped for the transcript's sake). The drawer's height is its measured content height of
   the previous frame (as `footer_px` is today), clamped to `drawer_max`.
 
 The transcript goes from ≈330 dp to ≈736 dp when reading, and from ≈60 dp to ≈380 dp with the
@@ -345,6 +350,7 @@ All in `tasks/remote_permission_mode_mockups/`, 360×800 dp phone, the app's dar
 - The system Back key closes the drawer or composer first and otherwise behaves as today.
 - Transcript lines never wrap; the transcript scrolls on both axes with a per-drag axis lock
   (maintainer, 2026-12-02). The composer field and the docked dialog card keep wrapping.
+- AFK: a pill tap while composing hides the keyboard, keeps the draft and opens the drawer (closing it lands in `Reading`), and a dialog docking while composing sits directly above the composer on the keyboard with the transcript shrinking to fit — reuses the existing hide path and stack order, never loses the draft and never hides a pending dialog.
 
 ## Documentation
 
@@ -393,13 +399,15 @@ All unit or in-crate integration tests; nothing here needs a live service.
   `Status` event from the host; the mirror `Status` in `model.rs` parses without `modes`; the `app.rs:900` `status_line` assertion becomes checks on `View.mode`/`model`/`branch`.
 - `chrome.rs`: every transition listed in Design §6 (pill → drawer; pill, handle, scrim, Back or an agent-row tap → reading; message
   button and inserted command → composing, Send → reading, keyboard closing keeps the draft, leaving
-  the session resets), and that Back is reported as handled only outside `Reading`.
+  the session resets, a pill tap in `Composing` → drawer with the draft kept and a keyboard-hidden edge
+  then leaving the drawer open), and that Back is reported as handled only outside `Reading`.
 - `scroll.rs` (`Pan`): a vertical drag locks to y and returns no x delta even with sideways
   jitter; a horizontal drag locks to x; a diagonal drag pans both; the lock is held for the whole
   drag and its fling; a fling on one axis stops at that axis's edge without stopping the other;
   a press after a fling resets the lock. The existing `DragScroll` tests stay as they are.
 - `layout.rs`: `chrome_rects` keeps the pill, buttons and composer inside the safe rect with the
-  keyboard up and down, moves the buttons above a docked dialog, gives the drawer the full safe width
+  keyboard up and down, moves the buttons above a docked dialog, with the keyboard up stacks a docked card directly above the
+  composer with the transcript ending at the card's top, gives the drawer the full safe width
   from the safe top and caps its height at 85%, and gives the transcript a bottom edge at the buttons' (or dialog's) top and a top padding equal to the pill's height; `resolve_insets` carries `ime_visible`, including the API 26-29 legacy case (content-rect bottom above the bottom bar inset).
 - `fontaine-sdk`: an `Afk` ledger record with `remote` round-trips, and one without the field still
   parses.
