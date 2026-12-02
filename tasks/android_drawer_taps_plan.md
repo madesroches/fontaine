@@ -153,9 +153,10 @@ The scope is the session-screen overlays (`overlays`, `drawer`, `dock`, `compose
 4. `ui.rs`: add the `#[cfg(test)]` `item_rects` recording in `styled_button_sized` and `pill_body`,
    `#[derive(Debug, PartialEq)]` on `Tap` (the tests `assert_eq!` on taps), and the test
    harness and tests (Design §3–§5). Expose the `app.rs` fixtures the tests need.
-5. `tasks/fontaine_harness_plan.md`: update the `fontaine-android` layout line (~238), which says
-   Dear ImGui sits in the Android-only layer, and add a dated (2026-12-02) Decisions line amending
-   #710: `ui` is portable and host-tested; `dear-imgui-sys` is an all-target dev-dependency.
+5. `tasks/fontaine_harness_plan.md`: update the `fontaine-android` layout line (~236), which says
+   Dear ImGui sits in the Android-only layer, and add a dated (2026-12-02) line amending #710 at
+   the end of the `### Build and release` subsection of `## Decisions` (it holds the #710 Android
+   lines): `ui` is portable and host-tested; `dear-imgui-sys` is an all-target dev-dependency.
 6. `AGENTS.md` (Essential Commands) and `CONTRIBUTING.md`: prefix the Windows cross clippy command
    with `IMGUI_SYS_SKIP_CC=1` (dear-imgui-sys's switch to skip its C++ build; clippy never links,
    and without it the build needs mingw g++).
@@ -194,8 +195,9 @@ Decisions line (Implementation Steps, step 5).
 - **Unit tests through the headless ImGui context** (Design §3–§5). They drive the real `ui::draw`
   with synthetic touches and assert on the taps it returns. That is the tier that reproduces #824:
   the bug is in how ImGui's hover and active-ID state interact, which no pure-logic test reaches. Each
-  regression test names #824 in a comment-free way: the test name says what is pinned (for example
-  `a_tap_on_an_agent_row_views_it_and_does_not_close_the_drawer_first`).
+  regression test's name says what it pins (for example
+  `a_tap_on_an_agent_row_views_it_and_does_not_close_the_drawer_first`); the code does not cite
+  #824.
 - **Existing tests stay green**: the `chrome` state machine, `layout` geometry, and the `app` view
   tests.
 - **Host clippy over `ui.rs`** in test builds.
