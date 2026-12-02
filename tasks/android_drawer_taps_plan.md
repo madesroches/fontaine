@@ -54,7 +54,7 @@ regression tests that tap each drawer control through the real `ui::draw`.
 
 In `drawer()`, test the press with
 `ImGuiHoveredFlags_ChildWindows | ImGuiHoveredFlags_AllowWhenBlockedByActiveItem`. Keep
-`ChildWindows`: the drawer's own scroll region and the command list are child windows of the popup.
+`ChildWindows`: it keeps a child window added to the drawer later from counting as outside.
 Put the check in a small helper, `pressed_outside_current_window()`, whose doc comment carries the
 active-ID gotcha. That keeps the next overlay from repeating the bug.
 
@@ -94,14 +94,14 @@ In `ui.rs`, add a `#[cfg(test)] mod tests` with a small driver:
   `state.chrome`, so the next frame sees what the phone would.
 - **Finding controls.** Each test locates a control by its rect rather than by sweeping
   coordinates. A `#[cfg(test)]` field on `UiState`, `item_rects: Vec<(String, Rect)>`, is cleared
-  at the start of `draw` and filled by `styled_button_sized`, `round_button`, the composer's Send and the dialog
-  choice buttons, and by `pill_body` for the pill's `igInvisibleButton("##pill")`. Each rect is keyed
+  at the start of `draw` and filled by `styled_button_sized` and by `pill_body` for the pill's `igInvisibleButton("##pill")`. Each rect is keyed
   by the part of the label after `##`, or by the whole label when it has none (`Stop`, `Msg`,
   `Send`), together with its item rect. `harness.tap(&view, &mut state, id)` moves to the rect's centre, presses, releases and idles
   one frame, then returns every tap from those frames.
 - **Views.** Views come from the test-only fixtures `app.rs` already has (`paired`, `with_modes`,
   `with_agents`, `approval`, `ticket`), through `app.view()`. They are private fns in the private
-  `#[cfg(test)] mod tests`; move them into a `#[cfg(test)] pub(crate) mod fixtures` in `app.rs`
+  `#[cfg(test)] mod tests`, as are the `event` and `snapshot` helpers that `with_modes` and
+  `with_agents` call; move them all into a `#[cfg(test)] pub(crate) mod fixtures` in `app.rs`
   rather than duplicating them.
 
 ### 4. Drawer regression tests (pin #824)
@@ -131,7 +131,6 @@ The scope is the session-screen overlays (`overlays`, `drawer`, `dock`, `compose
   - The floating message button yields `Compose`.
   - The stop button yields `Interrupt` on main and `StopAgent` on a subagent.
   - The pill in `Reading` yields `ToggleDrawer`, and the harness leaves `Chrome::Drawer`.
-  - An agent-row tap yields `ViewAgent(..)` and the harness leaves `Chrome::Reading`.
   - The composer's Send yields `SubmitField`.
   - A docked approval choice yields `Approval(..)`.
 
@@ -151,14 +150,18 @@ The scope is the session-screen overlays (`overlays`, `drawer`, `dock`, `compose
    `lib.rs` (the module declaration and its doc) and `android/mod.rs` (`mod ui;` removed;
    `use crate::ui::{...}`; `ui::Frame` / `ui::draw` paths).
 3. `ui.rs`: add the `pressed_outside_current_window()` helper and use it in `drawer()` (the fix).
-4. `ui.rs`: add the `#[cfg(test)]` `item_rects` recording in `styled_button_sized`, and the test
+4. `ui.rs`: add the `#[cfg(test)]` `item_rects` recording in `styled_button_sized` and `pill_body`,
+   `#[derive(Debug, PartialEq)]` on `Tap` (the tests `assert_eq!` on taps), and the test
    harness and tests (Design §3–§5). Expose the `app.rs` fixtures the tests need.
 5. `tasks/fontaine_harness_plan.md`: update the `fontaine-android` layout line (~238), which says
    Dear ImGui sits in the Android-only layer, and add a dated (2026-12-02) Decisions line amending
    #710: `ui` is portable and host-tested; `dear-imgui-sys` is an all-target dev-dependency.
-6. Run the gates from `rust/`: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`,
-   `cargo test -p fontaine-android`, the full `cargo test`, and the Windows cross clippy where the
-   toolchain is present.
+6. `AGENTS.md` (Essential Commands) and `CONTRIBUTING.md`: prefix the Windows cross clippy command
+   with `IMGUI_SYS_SKIP_CC=1` (dear-imgui-sys's switch to skip its C++ build; clippy never links,
+   and without it the build needs mingw g++).
+7. Run the gates from `rust/`: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`,
+   `cargo test -p fontaine-android`, the full `cargo test`, and the Windows cross clippy with
+   `IMGUI_SYS_SKIP_CC=1`.
 
 ## Files to Modify
 
@@ -169,28 +172,15 @@ The scope is the session-screen overlays (`overlays`, `drawer`, `dock`, `compose
 - `rust/fontaine-android/src/android/ui.rs` → `rust/fontaine-android/src/ui.rs`
 - `rust/fontaine-android/src/app.rs` (test fixtures visibility only)
 - `tasks/fontaine_harness_plan.md` (layout line and Decisions)
+- `AGENTS.md` and `CONTRIBUTING.md` (Windows cross clippy command)
 - `docs/android.md` (only if a swept overlay bug changes described behavior)
 
-## Trade-offs
-
-- **The one-flag fix alone vs fix plus host build.** The flag fixes the reported bug. But the layer
-  shipped broken because nothing off-device compiles it, and the user asked for the tech debt in this
-  area too. A host-tested `ui` is what catches the next one.
-- **Hit-testing the drawer by hand (rects from `layout`) vs ImGui's hover.** A geometric check
-  against the drawer's last measured rect would avoid ImGui's active-ID rule. But it duplicates what
-  ImGui already knows, and goes stale when the drawer scrolls or resizes. Keep ImGui's check with the
-  right flag.
-- **Moving `ui.rs` vs `#[path]` from `lib.rs`.** `#[path = "android/ui.rs"]` would avoid the move
-  but leave a portable file under the Android-only directory. Moving it matches the crate rule that
-  `android/` holds only the phone glue.
-- **`dear-imgui-sys` as a dev-dependency on every host vs Linux only.** All OSes keep with
-  "everything else on both OSes" in CI. The vendored C++ is expected to build on the Windows MSVC
-  runner: `dear-imgui-sys` 0.22.0's `build.rs` supports MSVC (`/MT` vs `/MD`, pregenerated Windows
-  bindings), and the Windows job already compiles C++ through `cc` (`esaxx-rs` via
-  `--features fontaine/pg2`). The PR's Windows CI confirms; only if it goes red, gate the
-  dev-dependency and the `ui` test module on `not(windows)`, and record it in `## Decisions`.
-
 ## Decisions
+
+- 2026-12-02: fix the check and also build `ui` on the host, not the one-flag fix alone: the layer shipped broken because nothing off-device compiled it.
+- 2026-12-02: keep ImGui's hover check with `AllowWhenBlockedByActiveItem` rather than hit-testing the drawer by rects from `layout`, which would duplicate ImGui and go stale when the drawer scrolls or resizes.
+- 2026-12-02: move `ui.rs` to `src/ui.rs` rather than `#[path]` from `lib.rs`, so `android/` holds only the phone glue.
+- 2026-12-02: `dear-imgui-sys` is a dev-dependency on every host, expected to build on the Windows MSVC runner (its `build.rs` supports MSVC and the job already compiles C++ via `cc`); only if the Windows CI goes red, gate the dev-dependency and the `ui` test module on `not(windows)` and record it here.
 
 ## Documentation
 
