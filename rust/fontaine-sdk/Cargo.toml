@@ -9,8 +9,10 @@ publish = true
 repository.workspace = true
 description = "Embeddable Fontaine coding agent with a guardian model that judges every consequential tool call"
 documentation = "https://docs.rs/fontaine-sdk"
+homepage = "https://madesroches.github.io/fontaine/"
+readme = "README.md"
 keywords = ["agent", "llm", "coding-agent", "guardian", "sandbox"]
-categories = ["development-tools"]
+categories = ["development-tools", "artificial-intelligence", "security"]
 
 [features]
 # PromptGuard 2 inference for the tool-result scanner; off by default to keep the build light.

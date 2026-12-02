@@ -30,6 +30,7 @@ fn checked_files(root: &Path) -> Vec<PathBuf> {
     let mut files = docs_pages(root);
     files.push(root.join("README.md"));
     files.push(root.join("evals/README.md"));
+    files.push(root.join("rust/fontaine-sdk/README.md"));
     files
 }
 

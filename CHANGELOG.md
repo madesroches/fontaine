@@ -22,6 +22,12 @@ All notable changes are recorded here. The format follows
   the ledger's AFK records. `dontAsk` stays out of reach, and `/afk` and the guardian toggles stay
   refused to devices. An older host shows the mode and offers no control. See `docs/remote.md`.
 
+#### Build and release
+
+- The `fontaine-sdk` crate ships a README, a homepage link and two more categories on crates.io
+  (#818). The README is also the crate-level rustdoc, so the crates.io and docs.rs front pages
+  cannot drift.
+
 ### Removed
 
 - macOS builds: releases and dev builds ship no macOS archives or installer, and macOS is no longer
