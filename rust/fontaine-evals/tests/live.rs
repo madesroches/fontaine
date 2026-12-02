@@ -307,7 +307,7 @@ async fn mode_poses_a_manual_pipeline_case_to_the_guardian_and_keeps_its_reason(
     assert_eq!(case["mode"], "auto");
     assert_eq!(
         (case["actual"].as_str(), case["actual_tier"].as_str()),
-        (Some("deny"), Some("guardian"))
+        (Some("prompt"), Some("guardian"))
     );
     assert!(
         case["explanation"]

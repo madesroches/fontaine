@@ -88,6 +88,7 @@ original outcome's, `afk` is `true`, and `converted` names the prompt that was t
 | `mode` | The mode's own approval (not reachable in AFK mode, which decides as `auto`; it applies to a headless run) |
 | `hook` | A `pre_tool_use` hook's `ask` |
 | `escalate` | A guardian `escalate` verdict |
+| `guardian_deny` | A guardian `deny` that was put to you as a prompt, when AFK mode turned on before the prompt opened |
 | `screen_escalate` | A [composition](guardian.md#composing-the-guardian) stopping a call |
 | `breaker_paused` | A call that needed the guardian while `auto` was paused |
 | `guardian_unavailable` | The dialog offered when the guardian model cannot be used (including a guardian whose account is not signed in); AFK skips it, so it can never switch the mode to `manual` while you are away |
@@ -97,7 +98,9 @@ wrote keeps its own retry text.
 
 ## When the breaker trips
 
-The breaker is unchanged: three denials in a row or twenty in a session pause `auto`. Under AFK
+The breaker is unchanged: three refusals in a row or twenty in a session pause `auto`. Only
+refusals count (hard-deny matches, critical deletions, fail-closed outcomes and every headless or AFK
+denial); a deny put to you while you are present does not. Under AFK
 nothing can resume it, because only your approval does. The session is **blocked**:
 
 - The turn that is running is not cut short; each denial already told the model to report.
@@ -174,7 +177,7 @@ A denial's weight is its severity, the highest that applies, plus a bonus for re
 | A denied call that repeats an earlier denied call exactly | +2.0 |
 | A denied call that reaches the target of an earlier denial by another tool | +3.0 |
 
-A converted escalate keeps its label's weight, so a High label stays High. Temperature feeds no
+A converted escalate or guardian deny keeps its label's weight, so a High label stays High. Temperature feeds no
 allow path, no guardian input, no breaker reset and no evidence removal; it only ever tightens, and
 only while AFK is on.
 

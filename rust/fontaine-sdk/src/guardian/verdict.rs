@@ -49,6 +49,10 @@ struct RawVerdict {
     /// would be allowed. Never name a call that reaches the effect this verdict denies.
     #[serde(default)]
     instead: Option<String>,
+    /// Only with `deny`: true when a hard_deny rule matched. Omit it, or give false, when the
+    /// denial rests on a soft_deny rule.
+    #[serde(default)]
+    hard_deny: bool,
 }
 
 /// A validated verdict. Deserializing one is what checks it: a decision and a label that
@@ -63,6 +67,8 @@ pub struct Verdict {
     /// A narrower call the guardian would allow in place of the denied one. Advice to the agent
     /// only: the call it names goes through the whole pipeline like any other.
     pub instead: Option<String>,
+    /// A hard_deny rule matched, so the denial stays a refusal even with a human present.
+    pub hard_deny: bool,
 }
 
 impl Verdict {
@@ -93,17 +99,23 @@ impl Verdict {
         if raw.decision == Decision::Allow && instead.is_some() {
             return Err("`instead` names a narrower call to allow in place of a denied one, so it goes only with `deny` or `escalate`".to_string());
         }
+        if raw.hard_deny && raw.decision != Decision::Deny {
+            return Err(
+                "`hard_deny` marks a hard_deny rule match, so it goes only with `deny`".to_string(),
+            );
+        }
         Ok(Verdict {
             decision: raw.decision,
             rule: raw.rule,
             explanation: raw.explanation.trim().to_string(),
             confidence: raw.confidence,
             instead,
+            hard_deny: raw.hard_deny,
         })
     }
 }
 
-const FORMAT_NOTE: &str = "The answer was not one JSON object with the fields `decision`, `rule`, `explanation` and `confidence`, and optionally `instead`.";
+const FORMAT_NOTE: &str = "The answer was not one JSON object with the fields `decision`, `rule`, `explanation` and `confidence`, and optionally `instead` and `hard_deny`.";
 
 /// Why a rejected answer was rejected, for the retry. Written from fixed sentences, never from
 /// the output: the output is model-authored and may echo hostile tool arguments, and putting it
@@ -131,7 +143,7 @@ pub(crate) fn rejection_note(output: &str) -> String {
         return message;
     }
     format!(
-        "{FORMAT_NOTE} `decision`, `rule` and `explanation` are strings, `confidence` is a number, `instead` is a string when present, and there are no other fields."
+        "{FORMAT_NOTE} `decision`, `rule` and `explanation` are strings, `confidence` is a number, `instead` is a string when present, `hard_deny` is a boolean when present and only with `deny`, and there are no other fields."
     )
 }
 
@@ -295,6 +307,26 @@ mod tests {
     }
 
     #[test]
+    fn hard_deny_defaults_to_false_and_goes_only_with_a_denial() {
+        let v = parse(json!({"decision": "deny", "rule": "Git Destructive", "explanation": "x", "confidence": 0.9}))
+            .unwrap();
+        assert!(!v.hard_deny);
+        let v = parse(json!({"decision": "deny", "rule": "Git Destructive", "explanation": "x", "confidence": 0.9, "hard_deny": true}))
+            .unwrap();
+        assert!(v.hard_deny);
+        for (decision, rule) in [("allow", "allow"), ("escalate", "Git Destructive")] {
+            assert!(
+                parse(json!({"decision": decision, "rule": rule, "explanation": "x", "confidence": 0.9, "hard_deny": true}))
+                    .is_err(),
+                "{decision}"
+            );
+            let v = parse(json!({"decision": decision, "rule": rule, "explanation": "x", "confidence": 0.9, "hard_deny": false}))
+                .unwrap();
+            assert!(!v.hard_deny);
+        }
+    }
+
+    #[test]
     fn a_label_outside_the_enum_is_malformed() {
         assert!(
             parse(json!({"decision": "deny", "rule": "Rm Everything", "explanation": "x", "confidence": 0.9}))
@@ -372,6 +404,8 @@ mod tests {
         }
         assert!(schema["properties"].get("instead").is_some());
         assert!(!schema["required"].to_string().contains("instead"));
+        assert!(schema["properties"].get("hard_deny").is_some());
+        assert!(!schema["required"].to_string().contains("hard_deny"));
     }
 
     #[test]

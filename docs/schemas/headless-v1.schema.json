@@ -232,6 +232,7 @@
                 "floor",
                 "mode",
                 "escalate",
+                "guardian_deny",
                 "screen_escalate",
                 "breaker_paused",
                 "guardian_unavailable",

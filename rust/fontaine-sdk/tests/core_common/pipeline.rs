@@ -435,6 +435,13 @@ pub fn verdict_json(decision: &str, rule: &str, confidence: f64) -> Value {
     })
 }
 
+/// A `deny` that names a hard_deny match, which stays a refusal with a human present.
+pub fn hard_deny_json(rule: &str, confidence: f64) -> Value {
+    let mut verdict = verdict_json("deny", rule, confidence);
+    verdict["hard_deny"] = Value::Bool(true);
+    verdict
+}
+
 pub fn fake_guardian(verdict: Value) -> Fake {
     fake_guardian_turns(vec![verdict], Settings::default())
 }

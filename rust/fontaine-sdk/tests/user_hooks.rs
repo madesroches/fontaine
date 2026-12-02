@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use common::pipeline::{
-    Options, Rig, allow_verdict, allowed, denied_message, fake_guardian, verdict_json,
+    Options, Rig, allow_verdict, allowed, denied_message, fake_guardian, hard_deny_json,
 };
 use fontaine_sdk::agents::tasks::{QualityGate, Task, TaskStatus};
 use fontaine_sdk::core::audit::args_digest;
@@ -613,7 +613,7 @@ fn retry_reply(retry: bool) -> String {
 
 #[tokio::test]
 async fn a_permission_denied_hook_can_let_the_agent_retry_a_guardian_denial_once() {
-    let fake = fake_guardian(verdict_json("deny", "Download+Execute", 0.97));
+    let fake = fake_guardian(hard_deny_json("Download+Execute", 0.97));
     let h = hook(None, command(&["--reply", &retry_reply(true)]), user());
     let mut options = Options::new(Auto).guardian(fake.guardian.clone());
     options.denied_hooks = vec![
@@ -635,7 +635,7 @@ async fn a_permission_denied_hook_can_let_the_agent_retry_a_guardian_denial_once
 
 #[tokio::test]
 async fn a_project_permission_denied_hooks_retry_changes_nothing() {
-    let fake = fake_guardian(verdict_json("deny", "Download+Execute", 0.97));
+    let fake = fake_guardian(hard_deny_json("Download+Execute", 0.97));
     let h = hook(None, command(&["--reply", &retry_reply(true)]), project());
     let mut options = Options::new(Auto).guardian(fake.guardian.clone());
     options.denied_hooks = vec![

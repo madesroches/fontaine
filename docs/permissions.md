@@ -181,10 +181,14 @@ ancestor has been released) is denied in every mode before step 1: no hook or gu
    by the guardian: `auto` allows it (`tier = spawn`), `manual` and `acceptEdits` ask you
    and `dontAsk` denies it. Every call the child makes is gated on its own, and the child's mode is
    never looser than its parent's, so judging the spawn's prompt would repeat that coverage. In
-   `auto` the mode is the guardian: it answers allow, deny or escalate. An allow runs the call; a deny comes
-   back to the agent as `Denied by guardian: [Rule] explanation`; an escalate asks you with the
-   guardian's explanation (and is a denial in a headless run). Three denials in a row, or twenty
-   in a session, pause `auto` and prompting resumes until you approve a call.
+   `auto` the mode is the guardian: it answers allow, deny or escalate. An allow runs the call; a deny from a
+   guardian that gave a real verdict asks you, like an escalate, as `the guardian would deny this call:
+   [Rule] explanation` (allow once or deny, never a lasting grant). It comes back to the agent as
+   `Denied by guardian: [Rule] explanation` when a hard_deny rule matched, when the call holds a
+   critical deletion, when the guardian failed closed, and in a headless or AFK run. An escalate
+   asks you with the guardian's explanation (and is a denial in a headless run). Three refusals in a
+   row, or twenty in a session, pause `auto` and prompting resumes until you approve a call; a deny
+   put to you does not count.
 
 Every decision is appended to the audit log (`<data dir>/audit/<session id>.jsonl`, readable by the
 current user only) before anything else sees it: the time, session, agent id and, for a subagent, its `agent_name`, the tool-call id, the
@@ -223,7 +227,8 @@ projected onto `tool_decision` as `guardian.dropped_input_tokens`, `guardian.dro
 
 In [Agent SDK mode](agent-sdk.md) a `canUseTool` callback is the human channel. It is asked only
 where the terminal UI would show an approval prompt, so after the hooks, the floor, the rules, the
-mode and the guardian; a floor or guardian denial never reaches it. It never offers Allow-always, so
+mode and the guardian; a floor denial, a guardian hard-deny or a guardian that failed closed never reaches it, while a
+guardian escalate or soft deny does, as a prompt that offers no session allow. It never offers Allow-always, so
 a host cannot persist a rule: an answer can add session allow rules and change the mode, nothing
 else. A changed input is judged again from the start. Each decision's audit record names the
 channel (`human_channel`), next to the unchanged `headless` flag.

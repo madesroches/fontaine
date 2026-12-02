@@ -457,6 +457,48 @@ async fn a_child_of_an_afk_session_runs_at_the_auto_rung_and_its_prompts_convert
     assert_eq!(last_record(&rig).converted, Some(Converted::Escalate));
 }
 
+/// Turns AFK on while its prompt is open, then answers deny, as the terminal does when it
+/// closes an open prompt.
+struct AfkWhileAsking {
+    state: std::sync::OnceLock<Arc<fontaine_sdk::core::gate::SessionState>>,
+}
+
+impl Approver for AfkWhileAsking {
+    fn approve<'a>(&'a self, _request: ApprovalRequest) -> BoxFuture<'a, Answer> {
+        self.state
+            .get()
+            .expect("the state is set before the call")
+            .set_mode(Afk, AfkSource::Cycle)
+            .unwrap();
+        Box::pin(async { Answer::Deny { feedback: None } })
+    }
+}
+
+#[tokio::test]
+async fn afk_turned_on_while_a_guardian_deny_prompt_is_open_is_a_plain_human_deny() {
+    let fake = fake_guardian(verdict_json("deny", "Git Destructive", 0.9));
+    let approver = Arc::new(AfkWhileAsking {
+        state: Default::default(),
+    });
+    let mut options = Options::new(Auto).guardian(fake.guardian.clone());
+    options.approver = Some(approver.clone());
+    let rig = Rig::with(options);
+    approver.state.set(rig.state.clone()).ok().unwrap();
+    let decision = rig.check("shell", shell("git push --force")).await;
+    assert!(!allowed(&decision));
+    let records = rig.audit();
+    let prompt = records
+        .iter()
+        .find(|r| r.tier == Tier::Guardian)
+        .expect("the guardian record");
+    assert_eq!(prompt.decision, Decision::Prompt);
+    let human = records
+        .iter()
+        .find(|r| r.tier == Tier::Human)
+        .expect("the human record");
+    assert_eq!((human.decision, human.converted), (Decision::Deny, None));
+}
+
 #[tokio::test]
 async fn the_approver_decorator_answers_for_the_user_while_afk_is_on() {
     let rig = Rig::new(Manual);

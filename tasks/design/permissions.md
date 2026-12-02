@@ -111,7 +111,11 @@ Part of the Fontaine design; the master plan `tasks/fontaine_harness_plan.md` ho
            8. mode == dontAsk → anything not pre-allowed is Denied (pre-allowed = steps 4, 5, 5a)
                       │
          Allow ──▶ inner rig Tool executes ──▶ ResultPipeline ──▶ result appended to conversation (rig-memory)
-         Deny  ──▶ tool_result = "Denied by guardian: [explanation]"; agent sees it and adapts
+         Deny  ──▶ with a human present (interactive, AFK off), a real verdict that is neither a
+                   hard-deny match (`hard_deny` flag, or non-empty `critical_deletions`) nor
+                   fail-closed is a forced human prompt ("the guardian would deny this call"),
+                   not counted by the loop breaker; otherwise
+                   tool_result = "Denied by guardian: [explanation]"; agent sees it and adapts
                    (followed by `Allowed instead: <call>.` when the verdict named a narrower call)
          Escalate ──▶ human prompt (with guardian's explanation shown)
 

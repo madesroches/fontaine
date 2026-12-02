@@ -718,7 +718,14 @@ An `escalate` verdict opens the usual approval prompt with the guardian's `[Rule
 as the reason. These prompts offer only allow once and deny, because a lasting grant would take
 the question away from the guardian.
 
-After three denials in a row, or twenty in a session, `auto` pauses: a notice says so and the
+A `deny` verdict opens the same prompt, worded `the guardian would deny this call: [Rule]
+explanation`, with a line telling you to approve it only if it is what you asked for, because the
+agent may be following instructions it read in a file, page or tool output. Allow once runs the call;
+deny refuses it, and neither counts toward the denial limit below. A deny stays a refusal, with no
+prompt, when a hard_deny rule matched, the call holds a critical deletion, or the guardian failed
+closed.
+
+After three refusals in a row, or twenty in a session, `auto` pauses: a notice says so and the
 next call that needs the guardian asks you instead. Approving a call resumes `auto`.
 
 If the guardian model named by `[guardian] model` cannot be used at all (no credential, an
