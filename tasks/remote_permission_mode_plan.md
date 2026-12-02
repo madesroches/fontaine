@@ -62,10 +62,12 @@ pulls a full-width drawer down from the top holding the mode and every other con
 
 ### 1. Wire
 
-- `ClientMsg::SetMode { mode: String }` (`fontaine-remote/src/protocol.rs`). The crate is core-free,
+- `ClientMsg::SetMode { message_id: String, mode: String }` (`fontaine-remote/src/protocol.rs`); the id is
+  what the ledger's `RemoteSender` records, as for `AgentMessage` and `Slash`. The crate is core-free,
   so the mode is its settings name (`"manual"`, `"acceptEdits"`, `"auto"`, `"afk"`).
-- `precheck`: refuse an empty `mode` or one longer than the existing `MAX_MESSAGE_ID_BYTES` with
-  `Reason::Malformed`, as the `StopAgent` arm does, before the session sees it.
+- `precheck`: refuse an empty `mode` or one longer than the existing `MAX_MESSAGE_ID_BYTES`, and a
+  `message_id` over `MAX_MESSAGE_ID_BYTES` as the other id-carrying arms do, with
+  `Reason::Malformed`, before the session sees it.
 - `VERSION` stays 1. A device sends `SetMode` only to a host whose status lists `modes` (below); an
   older host never does, so it never receives a message it would drop the connection over.
 
@@ -97,15 +99,16 @@ Ui::cycle_mode(runtime, deferred)              // Shift+Tab, unchanged behavior
     to = next_mode(current)
     switch_mode(to, Cycle) or, on refusal: error line, to = next_mode(to), switch_mode(to, Cycle)
 
-apply_device_mode(from, name)                  // a device's SetMode
+apply_device_mode(by, name)                  // a device's SetMode
     to = mode_named(name) filtered on cycle_modes()   else refuse "not a mode a device can pick"
     switch_mode(to, Cycle + remote sender, deferred = app.running)   on Err(refusal): refuse with refusal text
     on Ok(true): host transcript notice "mode set to <label> from <device name>"; audit mode_change
     on Ok(false): nothing (the device asked for the current mode)
 ```
 
-- `DeviceInput::SetMode { from: Sender, mode: String }`; `dispatch` queues it and wakes the loop
-  (`Handled::Silent`, like `StopAgent`). `sync_remote` collects these while it walks
+- `DeviceInput::SetMode { by: RemoteSender, mode: String }`, built in `dispatch` with
+  `sender(&message_id)`; it queues it and wakes the loop (`Handled::Silent`). The surface audit and
+  notice name the device from `by.node`. `sync_remote` collects these while it walks
   `take_inputs()` and applies them after the loop releases its borrow of `self.remote` (it needs
   `&mut self` for `switch_mode`), then audits through the surface.
 - `review_afk_exits` takes `activity().turn_scope()` itself when the pending review is non-empty
@@ -118,7 +121,7 @@ apply_device_mode(from, name)                  // a device's SetMode
   they already do after Shift+Tab.
 - A refusal never moves the mode: a device asking for AFK while the guardian is off gets
   `AfkRefusal::GuardianOff`'s text as a warning notice and an audit `mode_change_refused` (Deny);
-  unlike Shift+Tab it does not skip ahead to the next mode, because the device named a target.
+  unlike Shift+Tab it does not skip ahead to the next mode.
   For `AfkRefusal::Stopped` the device notice adds "at the host", since its Display says "run /afk
   review first", which a device cannot do.
   `dontAsk` and unknown names are refused the same way. Asking for the current mode is a silent no-op
@@ -158,9 +161,8 @@ status arrives.
     set at pairing and cleared in `reset_session`).
   - `App::set_mode(name) -> Option<Action>`: `Action::Send(ClientMsg::SetMode)` only on the session
     screen, while connected (`reconnecting` is `None`), when `name` is in `Status.modes` and differs
-    from `Status.mode`; otherwise `None`.
-  - No optimistic update: the control shows `Status.mode` and moves when the host confirms, so a
-    refused pick never shows a mode the host is not in.
+    from `Status.mode`; otherwise `None`. It mints the `message_id` with `App::message_id`, as for prompts.
+  - No optimistic update: the control shows `Status.mode` and moves when the host confirms.
 - `Tap::SetMode(String)` in `android/ui.rs`, dispatched in `android/mod.rs` like `Tap::StopAgent`.
 
 ### 6. Android app: session screen layout (option C, immersive)
@@ -277,8 +279,8 @@ All in `tasks/remote_permission_mode_mockups/`, 360×800 dp phone, the app's dar
 
 ## Implementation Steps
 
-1. **Protocol** (`fontaine-remote/src/protocol.rs`, `server.rs`): `ClientMsg::SetMode`,
-   the `precheck` arm (bounded by `MAX_MESSAGE_ID_BYTES`); round-trip and precheck tests.
+1. **Protocol** (`fontaine-remote/src/protocol.rs`, `server.rs`): `ClientMsg::SetMode { message_id, mode }`,
+   the `precheck` arm (bounds `mode` and `message_id` by `MAX_MESSAGE_ID_BYTES`); round-trip and precheck tests.
 2. **SDK** (`fontaine-sdk/src/core/{ledger.rs,gate.rs,afk_report.rs}`): an optional `remote` sender on
    `Record::Afk` (`ledger.rs`); `set_mode`/`switch_mode` take an optional sender and write it
    (`gate.rs`; every existing caller, production and tests, passes none, including ~25 sites in `fontaine-sdk/tests/*.rs` and `fontaine-tui/src/ui/tests.rs:1316`); `afk_report::Stretch` carries it and the
@@ -290,7 +292,7 @@ All in `tasks/remote_permission_mode_mockups/`, 360×800 dp phone, the app's dar
    `apply_device_mode` in `sync_remote` with audit, host notice and device refusal notice.
    `fontaine-tui/src/reports.rs`: `afk_outcome_words` (which maps `AfkSource::Cycle` to "Shift+Tab")
    names the device when the stretch carries a sender.
-5. **Attach client** (`remote/client_ui.rs`): Shift+Tab sends `SetMode` (next mode from the `modes` list kept on `RemoteClientUi`) when the host lists modes.
+5. **Attach client** (`remote/client_ui.rs`): Shift+Tab sends `SetMode` with a `message_id` from `RemoteClientUi::message_id` (next mode from the `modes` list kept on `RemoteClientUi`) when the host lists modes.
 6. **Android model and state** (`fontaine-android/src/model.rs`, `app.rs`): `Status.modes`,
    `ModeChoice`, `mode_choices`, `ModeView`, `set_mode`; `View.status_line` is deleted (model, branch and mode move to `View.model`/`branch`/`mode`).
 7. **Android chrome** (`fontaine-android/src/chrome.rs` new, `lib.rs`, `layout.rs`): the `Chrome`
@@ -362,15 +364,16 @@ All in `tasks/remote_permission_mode_mockups/`, 360×800 dp phone, the app's dar
 
 All unit or in-crate integration tests; nothing here needs a live service.
 
-- `protocol.rs`: `SetMode` round-trips as `{"type":"set_mode","mode":"auto"}`.
-- `server.rs`: an empty or over-long `mode` is refused `Malformed` before the session sees it.
-- `surface.rs`: `SetMode` becomes `DeviceInput::SetMode` with the sender, wakes the loop, and a
+- `protocol.rs`: `SetMode` round-trips as `{"type":"set_mode","message_id":…,"mode":"auto"}`.
+- `server.rs`: an empty or over-long `mode`, or an over-long `message_id`, is refused `Malformed` before the session sees it.
+- `surface.rs`: `SetMode` becomes `DeviceInput::SetMode` with the `RemoteSender` (node and `message_id`), wakes the loop, and a
   closed surface refuses it.
 - `ui/tests.rs` (the `Ui` test seam that `pending_afk_review` tests already use):
-  - Shift+Tab behavior is unchanged after the split: the existing `tests/afk.rs` and `tests/tui.rs`
-    BackTab tests stay green, including `tests/afk.rs::a_refused_entry_shows_the_error_and_lands_in_manual`.
   - `/afk report` does not read "Shift+Tab" for a stretch started from a device (`reports.rs`
     `afk_outcome_words` names the device).
+- Shift+Tab behavior is unchanged after the split: the existing BackTab tests in
+  `fontaine-tui/tests/afk.rs` (including `a_refused_entry_shows_the_error_and_lands_in_manual`) and
+  `fontaine-tui/tests/tui.rs` stay green.
 - `fontaine-tui/tests/remote.rs` (beside the existing device-action tests; `ui/tests.rs` builds
   `RemoteState::Off`, and `Running` needs a real `RemoteServer`/`FileLock`):
   - A device `SetMode("auto")` from manual sets the mode, posts the host notice naming the device,
