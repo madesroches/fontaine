@@ -41,6 +41,11 @@ All notable changes are recorded here. The format follows
   when two paired devices share a label. The audit log, the ledger and the model's input keep the
   node id. See `docs/remote.md`.
 
+### Fixed
+
+- `claude-subscription` accepts and ignores the `system/ui_invalidate` event CLI 2.1.334 sends,
+  which failed the turn with a request error (#817).
+
 ## [0.1.0] - 2026-11-30
 
 ### Added

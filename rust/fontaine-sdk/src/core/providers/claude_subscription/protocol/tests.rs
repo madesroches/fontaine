@@ -1217,6 +1217,15 @@ fn informational_system_events_are_ignored_before_and_after_init() {
     assert!(matches!(feed(&mut r, notice), Ok(Event::Nothing)));
 }
 
+#[test]
+fn ui_invalidate_system_events_are_ignored_before_and_after_init() {
+    let hint = json!({"type": "system", "subtype": "ui_invalidate", "reason": "plugins"});
+    let mut r = reader(&[]);
+    assert!(matches!(feed(&mut r, hint.clone()), Ok(Event::Nothing)));
+    feed(&mut r, init()).unwrap();
+    assert!(matches!(feed(&mut r, hint), Ok(Event::Nothing)));
+}
+
 const REFUSAL_LINE: &str = r#"{"type":"user","message":{"role":"user","content":[{"type":"text","text":"Your response above was stopped by a safety classifier — this is not a tool or API error. The rest of it was withheld, and tool calls in it that had not finished did not run. Do not produce that content again, even reworded."}]},"parent_tool_use_id":null,"session_id":"s","uuid":"u","isSynthetic":true,"is_virtual":true,"refused_message_id":"msg_X"}"#;
 
 #[test]
