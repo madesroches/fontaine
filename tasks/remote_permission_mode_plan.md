@@ -109,6 +109,10 @@ apply_device_mode(from, name)                  // a device's SetMode
   (as the turn-end drain does), so the guardian's `assess_afk` never runs while activity reads idle,
   whether reached from the idle loop's `drain_deferred`, the provider picker (`ui/providers.rs:244`)
   or Shift+Tab; the explicit scope around it at `ui/mod.rs:1055` is removed as redundant.
+- `sync_remote` also runs inside draw during `serve_modal` (`ui/turn.rs:1043-1100`) and the provider
+  sign-in loop (`ui/providers.rs:244-246`), where `app.running` is false but the idle loop is not
+  running: both run `review_afk_exits` after a remote wake when `pending_afk_review` is non-empty, as
+  they already do after Shift+Tab.
 - A refusal never moves the mode: a device asking for AFK while the guardian is off gets
   `AfkRefusal::GuardianOff`'s text as a warning notice and an audit `mode_change_refused` (Deny);
   unlike Shift+Tab it does not skip ahead to the next mode, because the device named a target.
@@ -120,7 +124,7 @@ apply_device_mode(from, name)                  // a device's SetMode
   `Record::GuardianOff` carries) on the `Record::Afk` ledger record (`core/ledger.rs`).
   `SessionState::set_mode` and `switch_mode` (`core/gate.rs`), which write that record, take an
   optional sender; the existing callers (Agent SDK compat control, ACP) pass none. `afk_report::Stretch`
-  carries the sender, so `/afk report` can say a stretch was started or ended from a device. `AfkSource` gains no variant:
+  carries the sender, so `/afk report` can say a stretch was started from a device (`build_one` takes it from the start record; the off record still stores its own `remote` in the ledger). `AfkSource` gains no variant:
   an older build fails to read an unknown ledger value (`ledger.rs:128-129`, `Ledger::open` fails on
   an unparseable line), so the device's change is recorded as `Cycle` plus the sender; the audit record (`remote` tool name, as for every device action) names the node; the host
   transcript notice names the device by its paired label (`surface.device_name`). The notice is
@@ -245,13 +249,13 @@ every part through `wrapped`/`colored`, which push a wrap position at the window
   bar by x) gains the bottom bar by y, gated on `igGetScrollMaxX` so it applies only when the bar is drawn. The transcript child ends above the floating buttons (§6), so the
   horizontal bar, drawn at the child's bottom edge, is not under them.
 - **Follow mode.** Auto-scroll to the end stays vertical only and leaves `ScrollX` where the user put it.
-  Switching the viewed agent resets `ScrollX` to 0 along with the selection it already clears.
+  Switching the viewed agent resets `ScrollX` to 0 along with the selection it already clears; the selection is cleared before `igBeginChild` (`ui.rs:999-1002`), so the ScrollX reset runs inside the transcript child (or uses `igSetNextWindowScroll`).
 - **What does not move sideways.** The pill, floating buttons, drawer, composer and docked dialog
   are separate windows over the transcript and stay put. ImGui shifts the cursor start by
   -ScrollX, so `content_x` (`ui.rs:1020-1021`) would move with the scroll: the selection handles
   (`handle_centers`) and `handle_press`'s hit test use the visible span computed unscrolled
   (`igGetCursorScreenPos().x + igGetScrollX()`). A selected block is highlighted to
-  `max(left + avail_width(), largest igGetItemRectMax().x over its parts)`, so a wide block is
+  `max(left + igGetScrollX() + avail_width(), largest igGetItemRectMax().x over its parts)`, so a wide block is
   highlighted to its end (`igGetContentRegionMax` is compiled out of the bindings and returns the
   visible width anyway). `handle_press`'s right-bar test (`ui.rs:1325`) also takes the bottom bar,
   `edge_scroll`'s bottom trigger zone (`ui.rs:1424-1426`) ends above the horizontal bar, and
@@ -278,12 +282,14 @@ All in `tasks/remote_permission_mode_mockups/`, 360×800 dp phone, the app's dar
 2. **SDK** (`fontaine-sdk/src/core/{ledger.rs,gate.rs,afk_report.rs}`): an optional `remote` sender on
    `Record::Afk` (`ledger.rs`); `set_mode`/`switch_mode` take an optional sender and write it
    (`gate.rs`; the compat control and ACP callers pass none); `afk_report::Stretch` carries it and the
-   exhaustive `Record::Afk` pattern gains `..`; report wording (`AfkSource` unchanged).
+   every exhaustive `Record::Afk` pattern and literal (`afk_report.rs` :264/:534/:580 and its tests, `gate.rs` :635/:643, `fontaine-sdk/tests/afk.rs` and `tests/ledger.rs`) gains the field or `..`; `AfkSource` unchanged.
 3. **Host mirror** (`fontaine-tui/src/statusbar.rs`, `remote/event.rs`, `remote/mod.rs`):
    `cycle_modes()`, `Status.modes`, `mode_named` (moved from `client_ui::mode_of`).
 4. **Host apply** (`fontaine-tui/src/ui/mod.rs`, `remote/surface.rs`, `ui/remote.rs`):
    extract `switch_mode` from `cycle_mode`; `Ui::change_mode`/`switch_mode` take the optional sender and forward it to `set_mode`; `DeviceInput::SetMode` and its `dispatch` arm;
    `apply_device_mode` in `sync_remote` with audit, host notice and device refusal notice.
+   `fontaine-tui/src/reports.rs`: `afk_outcome_words` (which maps `AfkSource::Cycle` to "Shift+Tab")
+   names the device when the stretch carries a sender.
 5. **Attach client** (`remote/client_ui.rs`): Shift+Tab sends `SetMode` (next mode from the `modes` list kept on `RemoteClientUi`) when the host lists modes.
 6. **Android model and state** (`fontaine-android/src/model.rs`, `app.rs`): `Status.modes`,
    `ModeChoice`, `mode_choices`, `ModeView`, `set_mode`; `status_line` loses the mode.
@@ -308,7 +314,7 @@ All in `tasks/remote_permission_mode_mockups/`, 360×800 dp phone, the app's dar
 - `rust/fontaine-remote/src/{protocol.rs,server.rs}`
 - `rust/fontaine-sdk/src/core/{afk_report.rs,ledger.rs,gate.rs}` (`set_mode`/`switch_mode` take an optional sender; stale `set_mode` doc, :604-605) and the comment at `core/permissions.rs:2274`
 - `rust/fontaine/src/claude_compat/control.rs` (comment at :303)
-- `rust/fontaine-tui/src/{statusbar.rs,ui/mod.rs,ui/remote.rs}`
+- `rust/fontaine-tui/src/{statusbar.rs,reports.rs,ui/mod.rs,ui/remote.rs}`
 - `rust/fontaine-tui/src/remote/{mod.rs,event.rs,surface.rs,client_ui.rs}`
 - `rust/fontaine-android/src/{model.rs,app.rs,layout.rs,lib.rs,android/ui.rs,android/mod.rs,android/jni_bridge.rs}`
 - `rust/fontaine-android/src/chrome.rs` (new), `scroll.rs`
@@ -362,7 +368,9 @@ All unit or in-crate integration tests; nothing here needs a live service.
   closed surface refuses it.
 - `ui/tests.rs` (the `Ui` test seam that `pending_afk_review` tests already use):
   - Shift+Tab behavior is unchanged after the split: the existing `tests/afk.rs` and `tests/tui.rs`
-    BackTab tests stay green, plus a unit test that a refused AFK on Shift+Tab still skips to manual.
+    BackTab tests stay green, including `tests/afk.rs::a_refused_entry_shows_the_error_and_lands_in_manual`.
+  - `/afk report` does not read "Shift+Tab" for a stretch started from a device (`reports.rs`
+    `afk_outcome_words` names the device).
 - `fontaine-tui/tests/remote.rs` (beside the existing device-action tests; `ui/tests.rs` builds
   `RemoteState::Off`, and `Running` needs a real `RemoteServer`/`FileLock`):
   - A device `SetMode("auto")` from manual sets the mode, posts the host notice naming the device,
