@@ -17,6 +17,7 @@ use crate::scroll::Pan;
 use crate::select::{self, Block, BlockSelection, ColorTag};
 
 /// What the person did this frame.
+#[derive(Debug, PartialEq)]
 pub enum Tap {
     /// Put the cursor at this byte offset of the field and open the keyboard.
     MoveCursor(usize),
@@ -233,6 +234,37 @@ pub struct Frame<'a> {
     pub scroll_to_end: bool,
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Where each button was drawn this frame, keyed by the part of its label after `##` (the
+    /// whole label without one), so tests find a control without sweeping coordinates.
+    static ITEM_RECTS: std::cell::RefCell<Vec<(String, Rect)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+#[cfg(test)]
+fn item_key(label: &str) -> &str {
+    label.split_once("##").map_or(label, |(_, id)| id)
+}
+
+/// Records the rect of the item just drawn.
+#[cfg(test)]
+fn record_item_rect(key: &str) {
+    // SAFETY: a frame is open and an item was just submitted.
+    let (min, max) = unsafe { (sys::igGetItemRectMin(), sys::igGetItemRectMax()) };
+    ITEM_RECTS.with(|rects| {
+        rects.borrow_mut().push((
+            key.to_string(),
+            Rect {
+                x: min.x,
+                y: min.y,
+                w: max.x - min.x,
+                h: max.y - min.y,
+            },
+        ));
+    });
+}
+
 fn rgba(color: [f32; 4]) -> ImVec4_c {
     ImVec4_c {
         x: color[0],
@@ -256,6 +288,8 @@ fn styled_button_sized(label: &str, size: (f32, f32), colors: &[[f32; 4]; 3]) ->
         sys::igPushStyleColor_Vec4(sys::ImGuiCol_ButtonActive, rgba(colors[2]));
         let pressed = sys::igButton(label.as_ptr(), v2(size.0, size.1));
         sys::igPopStyleColor(3);
+        #[cfg(test)]
+        record_item_rect(item_key(label.to_str().expect("labels are built from str")));
         pressed
     }
 }
@@ -322,6 +356,8 @@ fn avail() -> (f32, f32) {
 
 /// Draws the whole screen into a window covering the display minus the system's insets.
 pub fn draw(view: &View<'_>, frame: &Frame<'_>, state: &mut UiState) -> Vec<Tap> {
+    #[cfg(test)]
+    ITEM_RECTS.with(|rects| rects.borrow_mut().clear());
     let mut taps = Vec::new();
     let in_session = matches!(view.screen, Screen::Session);
     let title = c("fontaine");
@@ -1704,10 +1740,10 @@ fn pill_body(view: &View<'_>, size: (f32, f32), taps: &mut Vec<Tap>) {
             1.0,
             0,
         );
-        (
-            origin,
-            sys::igInvisibleButton(id.as_ptr(), v2(size.0, size.1), 0),
-        )
+        let pressed = sys::igInvisibleButton(id.as_ptr(), v2(size.0, size.1), 0);
+        #[cfg(test)]
+        record_item_rect("pill");
+        (origin, pressed)
     };
     if pressed {
         taps.push(Tap::ToggleDrawer);
@@ -1950,12 +1986,7 @@ fn drawer(
     if wanted {
         drawer_body(view, state, rects, safe, taps);
         // A press outside the drawer, on the dimmed transcript, closes it.
-        // SAFETY: inside the popup window.
-        let outside = unsafe {
-            sys::igIsMouseClicked_Bool(0, false)
-                && !sys::igIsWindowHovered(sys::ImGuiHoveredFlags_ChildWindows)
-        };
-        if outside {
+        if pressed_outside_current_window() {
             taps.push(Tap::CloseChrome);
         }
     } else {
@@ -1964,6 +1995,22 @@ fn drawer(
     }
     // SAFETY: balances the `igBeginPopupModal` that returned true.
     unsafe { sys::igEndPopup() };
+}
+
+/// Whether the mouse was pressed this frame outside the current window and its children.
+///
+/// Dear ImGui's `IsWindowHovered` is false whenever some item is active, unless told otherwise.
+/// A button takes the active ID on the very frame its press lands, before this runs, so without
+/// `AllowWhenBlockedByActiveItem` every press on a control inside the window reads as outside.
+fn pressed_outside_current_window() -> bool {
+    // SAFETY: a frame is open and a window is current.
+    unsafe {
+        sys::igIsMouseClicked_Bool(0, false)
+            && !sys::igIsWindowHovered(
+                sys::ImGuiHoveredFlags_ChildWindows
+                    | sys::ImGuiHoveredFlags_AllowWhenBlockedByActiveItem,
+            )
+    }
 }
 
 fn drawer_body(
@@ -2169,5 +2216,352 @@ fn dialog_panel(dialog: &DialogView<'_>, taps: &mut Vec<Tap>) {
                 &format!("the host is waiting on {what}"),
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Mutex, MutexGuard};
+
+    use serde_json::json;
+
+    use super::*;
+    use crate::app::App;
+    use crate::app::fixtures::{approval, paired, with_agents, with_modes};
+
+    /// Dear ImGui's current context is a process-wide global, so one harness lives at a time.
+    static CONTEXT: Mutex<()> = Mutex::new(());
+
+    const DISPLAY: (f32, f32) = (400.0, 800.0);
+
+    #[derive(Clone, Copy)]
+    enum Input {
+        None,
+        Move(f32, f32),
+        Down(f32, f32),
+        Up(f32, f32),
+    }
+
+    struct Harness {
+        context: *mut sys::ImGuiContext,
+        field: Field,
+        camera_ready: bool,
+        _guard: MutexGuard<'static, ()>,
+    }
+
+    impl Harness {
+        fn new() -> Harness {
+            // A poisoned guard protects no data.
+            let guard = CONTEXT.lock().unwrap_or_else(|e| e.into_inner());
+            // SAFETY: the guard makes this the only live context; `Drop` destroys it on this
+            // thread.
+            let context = unsafe {
+                let context = sys::igCreateContext(std::ptr::null_mut());
+                let io = sys::igGetIO_Nil();
+                (*io).BackendFlags |= sys::ImGuiBackendFlags_RendererHasTextures;
+                // No imgui.ini written into the crate directory on destroy.
+                (*io).IniFilename = std::ptr::null();
+                (*io).DisplaySize = v2(DISPLAY.0, DISPLAY.1);
+                (*io).DeltaTime = 1.0 / 60.0;
+                context
+            };
+            Harness {
+                context,
+                field: Field::default(),
+                camera_ready: true,
+                _guard: guard,
+            }
+        }
+
+        fn frame(&mut self, view: &View<'_>, state: &mut UiState, input: Input) -> Vec<Tap> {
+            let frame = Frame {
+                display: DISPLAY,
+                insets: Insets::default(),
+                margin: layout::margin(1.0),
+                scale: 1.0,
+                field: &self.field,
+                camera_ready: self.camera_ready,
+                camera_denied: false,
+                preview: None,
+                scroll_to_end: true,
+            };
+            // SAFETY: the context is current; one frame, closed by `igRender`.
+            let taps = unsafe {
+                let io = sys::igGetIO_Nil();
+                match input {
+                    Input::None => {}
+                    Input::Move(x, y) => sys::ImGuiIO_AddMousePosEvent(io, x, y),
+                    Input::Down(x, y) => {
+                        sys::ImGuiIO_AddMousePosEvent(io, x, y);
+                        sys::ImGuiIO_AddMouseButtonEvent(io, sys::ImGuiMouseButton_Left, true);
+                    }
+                    Input::Up(x, y) => {
+                        sys::ImGuiIO_AddMousePosEvent(io, x, y);
+                        sys::ImGuiIO_AddMouseButtonEvent(io, sys::ImGuiMouseButton_Left, false);
+                    }
+                }
+                sys::igNewFrame();
+                let taps = draw(view, &frame, state);
+                sys::igRender();
+                taps
+            };
+            for tap in &taps {
+                mirror(tap, state);
+            }
+            taps
+        }
+
+        fn idle(&mut self, view: &View<'_>, state: &mut UiState) {
+            self.frame(view, state, Input::None);
+        }
+
+        fn press(&mut self, view: &View<'_>, state: &mut UiState, x: f32, y: f32) -> Vec<Tap> {
+            let mut taps = self.frame(view, state, Input::Move(x, y));
+            taps.extend(self.frame(view, state, Input::Down(x, y)));
+            taps.extend(self.frame(view, state, Input::Up(x, y)));
+            taps.extend(self.frame(view, state, Input::None));
+            taps
+        }
+
+        fn tap(&mut self, view: &View<'_>, state: &mut UiState, id: &str) -> Vec<Tap> {
+            let rect = rect_of(id);
+            self.press(view, state, rect.x + rect.w * 0.5, rect.y + rect.h * 0.5)
+        }
+
+        fn open_drawer(&mut self, view: &View<'_>, state: &mut UiState) {
+            state.chrome = Chrome::Drawer;
+            self.idle(view, state);
+            self.idle(view, state);
+        }
+    }
+
+    impl Drop for Harness {
+        fn drop(&mut self) {
+            // SAFETY: undoes `new`, on the same thread, under the same guard.
+            unsafe { sys::igDestroyContext(self.context) };
+        }
+    }
+
+    /// What `Activity::handle_tap` does to the chrome.
+    fn mirror(tap: &Tap, state: &mut UiState) {
+        state.chrome = match tap {
+            Tap::ToggleDrawer => state.chrome.pill_tap(),
+            Tap::CloseChrome | Tap::ViewAgent(_) => state.chrome.dismiss_drawer(),
+            Tap::InsertCommand(_) | Tap::Compose => state.chrome.compose(),
+            Tap::SubmitField => state.chrome.sent(),
+            Tap::Back => state.chrome.left_session(),
+            _ => state.chrome,
+        };
+    }
+
+    fn rect_of(id: &str) -> Rect {
+        ITEM_RECTS.with(|rects| {
+            rects
+                .borrow()
+                .iter()
+                .find(|(key, _)| key == id)
+                .unwrap_or_else(|| panic!("no control {id} was drawn"))
+                .1
+        })
+    }
+
+    fn drawn(id: &str) -> bool {
+        ITEM_RECTS.with(|rects| rects.borrow().iter().any(|(key, _)| key == id))
+    }
+
+    #[test]
+    fn a_tap_on_an_agent_row_views_it_and_does_not_close_the_drawer_first() {
+        let app = with_agents();
+        let view = app.view();
+        let mut h = Harness::new();
+        let mut state = UiState::default();
+        h.open_drawer(&view, &mut state);
+        // The bar lists main, then the running, then the failed, then the rest: a1 is last.
+        let taps = h.tap(&view, &mut state, "agent-3");
+        assert_eq!(taps, [Tap::ViewAgent(Some("a1".into()))]);
+        assert_eq!(state.chrome, Chrome::Reading);
+    }
+
+    #[test]
+    fn a_tap_on_the_main_row_views_main() {
+        let app = with_agents();
+        let view = app.view();
+        let mut h = Harness::new();
+        let mut state = UiState::default();
+        h.open_drawer(&view, &mut state);
+        assert_eq!(h.tap(&view, &mut state, "agent-0"), [Tap::ViewAgent(None)]);
+    }
+
+    #[test]
+    fn a_tap_on_a_mode_radio_asks_for_that_mode_and_keeps_the_drawer_open() {
+        let mut app = paired();
+        with_modes(
+            &mut app,
+            "manual",
+            &["manual", "acceptEdits", "auto", "afk"],
+        );
+        let view = app.view();
+        let mut h = Harness::new();
+        let mut state = UiState::default();
+        h.open_drawer(&view, &mut state);
+        let taps = h.tap(&view, &mut state, "mode-auto");
+        assert_eq!(taps, [Tap::SetMode("auto".into())]);
+        assert_eq!(state.chrome, Chrome::Drawer);
+    }
+
+    #[test]
+    fn the_commands_tile_opens_the_list_and_a_command_is_inserted() {
+        let app = paired();
+        let view = app.view();
+        let mut h = Harness::new();
+        let mut state = UiState::default();
+        h.open_drawer(&view, &mut state);
+        assert!(h.tap(&view, &mut state, "commands").is_empty());
+        assert_eq!(state.chrome, Chrome::Drawer);
+        let taps = h.tap(&view, &mut state, "cmd-cost");
+        assert_eq!(taps, [Tap::InsertCommand("/cost".into())]);
+        assert_eq!(state.chrome, Chrome::Composing);
+    }
+
+    #[test]
+    fn the_todos_tile_toggles_the_list_and_leave_goes_back() {
+        let app = paired();
+        let view = app.view();
+        let mut h = Harness::new();
+        let mut state = UiState::default();
+        h.open_drawer(&view, &mut state);
+        assert!(h.tap(&view, &mut state, "todos").is_empty());
+        assert!(state.todos_open);
+        assert_eq!(state.chrome, Chrome::Drawer);
+        assert!(h.tap(&view, &mut state, "todos").is_empty());
+        assert!(!state.todos_open);
+        assert_eq!(h.tap(&view, &mut state, "leave-session"), [Tap::Back]);
+    }
+
+    #[test]
+    fn the_handle_and_a_press_on_the_dimmed_transcript_close_the_drawer() {
+        let app = paired();
+        let view = app.view();
+        let mut h = Harness::new();
+        let mut state = UiState::default();
+        h.open_drawer(&view, &mut state);
+        assert_eq!(
+            h.tap(&view, &mut state, "drawer-handle"),
+            [Tap::CloseChrome]
+        );
+        assert_eq!(state.chrome, Chrome::Reading);
+
+        h.open_drawer(&view, &mut state);
+        let taps = h.press(&view, &mut state, DISPLAY.0 * 0.5, DISPLAY.1 - 10.0);
+        assert_eq!(taps, [Tap::CloseChrome]);
+        assert_eq!(state.chrome, Chrome::Reading);
+    }
+
+    #[test]
+    fn the_pill_on_the_drawer_toggles_it_without_a_close_first() {
+        let app = paired();
+        let view = app.view();
+        let mut h = Harness::new();
+        let mut state = UiState::default();
+        h.open_drawer(&view, &mut state);
+        assert_eq!(h.tap(&view, &mut state, "pill"), [Tap::ToggleDrawer]);
+        assert_eq!(state.chrome, Chrome::Reading);
+    }
+
+    #[test]
+    fn the_pill_while_reading_opens_the_drawer() {
+        let app = paired();
+        let view = app.view();
+        let mut h = Harness::new();
+        let mut state = UiState::default();
+        h.idle(&view, &mut state);
+        assert_eq!(h.tap(&view, &mut state, "pill"), [Tap::ToggleDrawer]);
+        assert_eq!(state.chrome, Chrome::Drawer);
+    }
+
+    #[test]
+    fn the_message_button_opens_the_composer() {
+        let app = paired();
+        let view = app.view();
+        let mut h = Harness::new();
+        let mut state = UiState::default();
+        h.idle(&view, &mut state);
+        assert_eq!(h.tap(&view, &mut state, "Msg"), [Tap::Compose]);
+        assert_eq!(state.chrome, Chrome::Composing);
+    }
+
+    #[test]
+    fn the_stop_button_interrupts_main_and_stops_a_subagent() {
+        let mut app = paired();
+        with_modes(&mut app, "manual", &["manual"]);
+        app.on_client_event(crate::app::fixtures::event(json!({
+            "kind": "status",
+            "status": { "mode": "manual", "model": "m", "running": true },
+        })));
+        let mut h = Harness::new();
+        let mut state = UiState::default();
+        {
+            let view = app.view();
+            h.idle(&view, &mut state);
+            assert_eq!(h.tap(&view, &mut state, "Stop"), [Tap::Interrupt]);
+        }
+
+        let mut app = with_agents();
+        app.view_agent(Some("a2"));
+        let view = app.view();
+        h.idle(&view, &mut state);
+        assert_eq!(h.tap(&view, &mut state, "Stop"), [Tap::StopAgent]);
+    }
+
+    #[test]
+    fn the_composers_send_button_submits_the_field() {
+        let app = paired();
+        let view = app.view();
+        let mut h = Harness::new();
+        h.field.insert("hello");
+        let mut state = UiState {
+            chrome: Chrome::Composing,
+            ..UiState::default()
+        };
+        h.idle(&view, &mut state);
+        h.idle(&view, &mut state);
+        assert_eq!(h.tap(&view, &mut state, "Send"), [Tap::SubmitField]);
+        assert_eq!(state.chrome, Chrome::Reading);
+    }
+
+    #[test]
+    fn a_docked_approval_choice_answers_the_dialog() {
+        let mut app = paired();
+        app.on_client_event(crate::app::fixtures::snapshot(json!({
+            "dialog": approval(&["allow once", "deny"]),
+        })));
+        let view = app.view();
+        let mut h = Harness::new();
+        let mut state = UiState::default();
+        h.idle(&view, &mut state);
+        h.idle(&view, &mut state);
+        assert_eq!(
+            h.tap(&view, &mut state, "deny"),
+            [Tap::Approval("deny".into())]
+        );
+    }
+
+    #[test]
+    fn leaving_from_the_drawer_leaves_no_modal_over_the_scan_screen() {
+        let app = paired();
+        let view = app.view();
+        let mut h = Harness::new();
+        let mut state = UiState::default();
+        h.open_drawer(&view, &mut state);
+        assert_eq!(h.tap(&view, &mut state, "leave-session"), [Tap::Back]);
+
+        let scan = App::new();
+        h.camera_ready = false;
+        let view = scan.view();
+        assert_eq!(*view.screen, Screen::Scan);
+        h.idle(&view, &mut state);
+        h.idle(&view, &mut state);
+        assert!(drawn("Allow camera"));
+        assert_eq!(h.tap(&view, &mut state, "Allow camera"), [Tap::GrantCamera]);
     }
 }

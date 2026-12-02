@@ -791,18 +791,18 @@ fn describe(error: &AttachError) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod fixtures {
     use fontaine_remote::{EndpointAddr, SecretKey};
     use serde_json::json;
 
     use super::*;
 
-    fn ticket() -> Ticket {
+    pub(crate) fn ticket() -> Ticket {
         let key = SecretKey::from_bytes(&[5; 32]);
         Ticket::new(EndpointAddr::new(key.public()), [3; 32], 1_700_000_000)
     }
 
-    fn event(value: serde_json::Value) -> ClientEvent {
+    pub(crate) fn event(value: serde_json::Value) -> ClientEvent {
         ClientEvent::Event {
             epoch: 1,
             seq: 1,
@@ -810,7 +810,7 @@ mod tests {
         }
     }
 
-    fn snapshot(value: serde_json::Value) -> ClientEvent {
+    pub(crate) fn snapshot(value: serde_json::Value) -> ClientEvent {
         ClientEvent::Snapshot {
             epoch: 1,
             seq: 1,
@@ -818,7 +818,7 @@ mod tests {
         }
     }
 
-    fn paired() -> App {
+    pub(crate) fn paired() -> App {
         let mut app = App::new();
         app.submit_link(&ticket().qr_payload());
         assert!(matches!(
@@ -831,11 +831,46 @@ mod tests {
         app
     }
 
-    fn approval(choices: &[&str]) -> serde_json::Value {
+    pub(crate) fn approval(choices: &[&str]) -> serde_json::Value {
         json!({ "dialog": "approval", "id": 7, "tool": "bash", "agent": "", "agent_name": "",
             "summary": "rm x", "reason": "r", "choices": choices, "preview": null,
             "proposed_rule": null })
     }
+
+    pub(crate) fn with_modes(app: &mut App, mode: &str, modes: &[&str]) {
+        app.on_client_event(event(json!({
+            "kind": "status",
+            "status": { "mode": mode, "model": "m", "modes": modes },
+        })));
+    }
+
+    pub(crate) fn with_agents() -> App {
+        let mut app = paired();
+        app.on_client_event(snapshot(json!({
+            "entries": [{ "User": "main line" }],
+            "agent_entries": {
+                "a1": [{ "User": "to a1" }],
+                "a2": [],
+            },
+            "status": { "mode": "manual", "model": "m", "running": false, "agents": [
+                { "id": null, "name": "main", "status": "idle" },
+                { "id": "a1", "name": "one", "status": "done" },
+                { "id": "a2", "name": "two", "status": "running" },
+                { "id": "a3", "name": "three", "status": "failed" },
+            ]},
+            "dialog": null,
+        })));
+        app
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use fontaine_remote::{EndpointAddr, SecretKey};
+    use serde_json::json;
+
+    use super::fixtures::*;
+    use super::*;
 
     #[test]
     fn a_link_asks_first_and_connects_only_after_the_person_agrees() {
@@ -976,13 +1011,6 @@ mod tests {
         assert!(view.running);
         app.on_client_event(event(json!({ "kind": "truncate", "len": 1 })));
         assert_eq!(app.view().entries.len(), 1);
-    }
-
-    fn with_modes(app: &mut App, mode: &str, modes: &[&str]) {
-        app.on_client_event(event(json!({
-            "kind": "status",
-            "status": { "mode": mode, "model": "m", "modes": modes },
-        })));
     }
 
     const CYCLE: &[&str] = &["manual", "acceptEdits", "auto", "afk"];
@@ -1252,25 +1280,6 @@ mod tests {
         app.on_client_event(ClientEvent::Connected);
         assert_eq!(*app.screen(), Screen::Session);
         assert!(matches!(app.back_to_scan(), Some(Action::Stop)));
-    }
-
-    fn with_agents() -> App {
-        let mut app = paired();
-        app.on_client_event(snapshot(json!({
-            "entries": [{ "User": "main line" }],
-            "agent_entries": {
-                "a1": [{ "User": "to a1" }],
-                "a2": [],
-            },
-            "status": { "mode": "manual", "model": "m", "running": false, "agents": [
-                { "id": null, "name": "main", "status": "idle" },
-                { "id": "a1", "name": "one", "status": "done" },
-                { "id": "a2", "name": "two", "status": "running" },
-                { "id": "a3", "name": "three", "status": "failed" },
-            ]},
-            "dialog": null,
-        })));
-        app
     }
 
     #[test]

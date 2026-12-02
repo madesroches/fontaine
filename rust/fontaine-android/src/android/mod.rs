@@ -6,7 +6,6 @@ mod camera;
 mod error;
 mod ime_bridge;
 mod jni_bridge;
-mod ui;
 
 use std::ffi::c_void;
 use std::sync::Arc;
@@ -28,10 +27,10 @@ use crate::layout::{self, Insets};
 use crate::link::is_pair_link;
 use crate::scan::decode_luma;
 use crate::store::DirStore;
+use crate::ui::{self, PreviewView, Tap, UiState};
 use camera::{Camera, Luma};
 use error::{Context, Error, chain};
 use jni_bridge::RawInsets;
-use ui::{PreviewView, Tap, UiState};
 
 /// How often a camera frame is decoded: a QR decode costs more than a frame's budget.
 const SCAN_INTERVAL: Duration = Duration::from_millis(150);

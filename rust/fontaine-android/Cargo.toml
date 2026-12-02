@@ -18,7 +18,7 @@ serde_json.workspace = true
 [target.'cfg(target_os = "android")'.dependencies]
 android-activity.workspace = true
 android_logger.workspace = true
-dear-imgui-sys.workspace = true
+dear-imgui-sys = { workspace = true, features = ["backend-shim-android", "backend-shim-opengl3"] }
 jni.workspace = true
 khronos-egl.workspace = true
 log.workspace = true
@@ -28,6 +28,7 @@ sha2.workspace = true
 tokio.workspace = true
 
 [dev-dependencies]
+dear-imgui-sys.workspace = true
 qrcode.workspace = true
 tempfile.workspace = true
 tokio.workspace = true

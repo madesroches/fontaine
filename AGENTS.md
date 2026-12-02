@@ -168,7 +168,7 @@ From `rust/`:
   `release.yml`'s `plan` job. The master plan's workspace layout lists the full `ci.yml` step set.
 - `.github/scripts/docs-site.sh <dir>` (from the repo root) — builds the docs site and checks its links (Linux; needs
   `mdbook` and `lychee`).
-- `cargo clippy --all-targets --target x86_64-pc-windows-gnu -- -D warnings` — local compile check
+- `IMGUI_SYS_SKIP_CC=1 cargo clippy --all-targets --target x86_64-pc-windows-gnu -- -D warnings` — local compile check
   of the Windows code (the toolchain file installs the target).
 - `RIG_PROVIDER_TEST_MODE=record cargo test -p fontaine --test cassettes` —
   re-record cassettes (needs live provider keys; a human step).

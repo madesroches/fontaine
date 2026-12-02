@@ -22,7 +22,7 @@ cargo deny check
 cargo run -p fontaine-evals -- --dataset ../evals/dataset --guardian fixture
 cargo run -p fontaine-evals -- --dataset ../evals/dataset --guardian fixture --profile minimal
 cargo run -p fontaine-evals -- --dataset ../evals/dataset --guardian none
-cargo clippy --all-targets --target x86_64-pc-windows-gnu -- -D warnings
+IMGUI_SYS_SKIP_CC=1 cargo clippy --all-targets --target x86_64-pc-windows-gnu -- -D warnings
 ```
 
 CI runs `cargo fmt --check`, clippy, `cargo test`, rustdoc with warnings denied, `cargo deny check` and the `--guardian none` eval
