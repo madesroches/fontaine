@@ -91,13 +91,19 @@ call.
 ```
 
 - `fontaine acp` is a new `Command::Acp(AcpArgs)` in `rust/fontaine/src/cli.rs`, dispatched in
-  `lib.rs` after the debug-file (`DebugSink::open`) and telemetry (`telemetry::install`, which also
-  provides the tokio runtime) setup, not early like `attach`. It takes no flags beyond the global config/data-dir ones: model,
-  effort and mode come from settings and from ACP's own session config. Stdout carries only
-  protocol lines; every diagnostic goes to stderr (clients show it in their agent log).
+  `lib.rs` right after `load_config`, beside AutoMode/Update/Models (~`:413`), before the
+  interactive-terminal check (~`:436`, which would reject pipes) and before the trust prompt. The
+  ACP path calls `telemetry::install` (`telemetry.rs:252`) and `export.runtime()` (`lib.rs:547`)
+  itself (the tokio runtime comes from `export.runtime()`, not `install`); `Dirs` comes from
+  `load_config`. It takes no flags beyond the global ones (`-C/--cd`, `--settings`, `--debug-file`,
+  `cli.rs:12-21`): model, effort and mode come from settings and from ACP's own session config.
+  Stdout carries only protocol lines; every diagnostic goes to stderr (clients show it in their
+  agent log).
 - One process serves many sessions. Each ACP session owns one `AgentRuntime` and one
-  `run_session` task. Provider warnings go to stderr in ACP: the process-global provider warn sink is
-  "latest session wins" and would misroute them between concurrent sessions.
+  `run_session` task. Provider warnings go to stderr in ACP (Decisions): each runtime build calls
+  `providers::warn::set_sink(approver.warn)` (`fontaine-sdk/src/core/agent/setup.rs:1134-1141`), so
+  ACP calls `providers::warn::set_sink(|m| eprintln!("fontaine: {m}"))` after every
+  `start_headless`, with session builds serialized.
 - New module `rust/fontaine/src/acp/` (binary crate, beside `claude_compat`):
   - `wire.rs` — JSON-RPC 2.0 framing: `Inbound::{Request{id, method, params}, Notification{method,
     params}, Response{id, result|error}}`, error objects with ACP's codes (`-32700`, `-32600`,
@@ -123,7 +129,8 @@ call.
 `initialize` always answers `protocolVersion: 1`,
 `agentInfo{name: "fontaine", version}`, empty `authMethods` (credentials are Fontaine's own
 accounts; a session whose model cannot sign in fails `session/new` with the same message `fontaine
--p` prints and code `-32000` auth-required), and capabilities:
+-p` prints and code `-32603`: with no `authMethods` advertised, auth-required would give the client
+no recovery path), and capabilities:
 
 | Capability | Value | Why |
 |---|---|---|
@@ -141,6 +148,8 @@ accounts; a session whose model cannot sign in fails `session/new` with the same
 The client's `clientCapabilities` are stored: `elicitation.form` gates question routing (below) and
 `session.notices` gates `notice` updates (the schema forbids sending them otherwise).
 `fs` and `terminal` are recorded but never used (Decisions).
+`HeadlessStart`/`SetupParams` fields ACP sets by hand: `headless: true`, `afk: false`,
+`in_container: false`, `model_override: None`, `budget_name`, `scanner_notice: None`.
 
 ### Session lifecycle
 
@@ -151,20 +160,31 @@ The client's `clientCapabilities` are stored: `elicitation.form` gates question 
   command/args/env, `http` → url/headers), takes the workspace-trust decision headless runs take
   (`headless_project_executables`), runs `assemble::prepare_session(&PrepareParams{env: Environment
   built from the ACP cwd, add_dirs, session, mode, project_executables, record_resume})`
-  (`assemble.rs:353-371`) with a fresh id, then `assemble::start_headless` with a tweak setting
-  `approver = AcpApprover`, `human_channel = Delegate`. `AcpSession` holds the `Option<Scratch>`
+  (`assemble.rs:353-371`) with a fresh id (`id: None`), then `assemble::start_headless` with a tweak setting
+  `approver = AcpApprover`, `human_channel = Delegate`. The start mode is
+  `assemble::requested_mode(None, &config, true)` (`assemble.rs:126-138`), passed to `PrepareParams`
+  as `session_mode(requested)` (`assemble.rs:142-147`), with `SetupParams.afk = false`; when the
+  configured default is `afk` the session starts in `auto` with a stderr line, and that is the
+  `currentModeId` reported. `AcpSession` holds the `Option<Scratch>`
   guard (dropping it deletes the scratch dir). `Started.guardian_login` is checked before answering:
   if the session's mode needs the guardian and it is not signed in (`run_session` would return 1 at
-  once), `session/new` answers `-32000` with that message instead of success. Responds
-  `{sessionId, modes, configOptions}`.
-- **`session/load{sessionId, cwd, …}`**: resolves the id under `cwd`'s primary root
-  (`session::resolve`; unknown → `-32002`), starts the runtime with `SessionParams.resume`, then
-  replays the stored conversation as `session/update`s before answering: human-authored user
-  entries (filtered on `Entry.author`; tool results, harness/notification notes and compaction
-  summaries are also user-role entries and are not replayed as user messages) →
-  `user_message_chunk`, assistant text → `agent_message_chunk`, reasoning (`AssistantContent::
+  once), `session/new` answers `-32603` with that message instead of success. The
+  `headless_project_executables` message (`assemble.rs:151-163`) and `SessionPrep.warnings` go to
+  stderr with the `fontaine: ` prefix, and also as `notice` updates when the client advertised
+  `session.notices`. Responds `{sessionId, modes, configOptions}`.
+- **`session/load{sessionId, cwd, additionalDirectories, …}`**: pre-checks the id with
+  `session::resolve(&dirs.data, &config.workspace, id)`, mapping `ResolveError` to `-32002`, starts
+  the runtime with `SessionParams.resume` and `record_resume: true`; the request's
+  `additionalDirectories` are the session's add-dir roots (the complete list). It then
+  replays the stored conversation as `session/update`s before answering: entries typed by the
+  user → `user_message_chunk`, using the predicate `render_tail` applies
+  (`fontaine-sdk/src/core/export.rs:475-483`: author None or not the summary author, `AuthorKind::User`,
+  no title, with `UserContent::Text`; compaction summaries at `:282-293`), factored into a shared
+  helper that replay also uses (tool-result user entries have author None too, so the author alone
+  is not enough); assistant text → `agent_message_chunk`, reasoning (`AssistantContent::
   Reasoning`, redacted skipped) → `agent_thought_chunk`, each tool use → `tool_call` with status
-  `completed`/`failed`, its tool result attached as the result text. Replay reads the conversation log; it never re-runs anything.
+  `completed`/`failed`, its result taken from the `UserContent::ToolResult` blocks and attached as
+  the result text. Replay reads the conversation log; it never re-runs anything.
 - **`session/resume`**: as `load` without the replay.
 - **`session/list{cwd?, cursor?}`**: `session::list(data_dir, cwd)` newest first, as
   `SessionInfo{sessionId, cwd: primary_root, title: name or first_prompt (truncated), updatedAt}`,
@@ -189,7 +209,15 @@ The client's `clientCapabilities` are stored: `elicitation.form` gates question 
   The text goes to the session's `AcpInput` queue; the request is answered when that turn's
   `result` reaches `AcpSink::result`, with `stopReason`: `cancelled` when `ResultInfo.interrupted`, `end_turn` for the `Success`
   subtype; every other subtype (`MaxTurns`, `MaxBudget`, `Execution`, `UsageLimit`) answers a
-  JSON-RPC error `-32603` carrying the result's message (the IDE shows it).
+  JSON-RPC error `-32603` carrying the result's message (the IDE shows it). A `UsageLimit` result
+  ends `run_session` permanently (`run.rs:1247-1250`): the session is then marked ended, later
+  `session/prompt`s answer an error naming the usage limit, and `SessionEnd` fires.
+- `AcpInput`/`Cancel`: `AcpInput::next` calls `cancel.reset()` when it hands out a prompt;
+  `session/cancel` triggers the `Cancel` only while a prompt is running (else a no-op).
+  `long_lived()` is true and `is_exhausted()` false, as in `SdkInput`
+  (`claude_compat/mod.rs:140-187`); `pending()` is false and `queued_count()` 0, because a queued
+  model command must not make `settle` stop notification turns (`run.rs:584-639`). A prompt is
+  answered only after running subagents settle.
 - One prompt at a time per session: a `session/prompt` while one is running answers `-32602`
   ("a prompt is already running"). Fontaine does not steer an ACP prompt into a running turn,
   because ACP's request/response pairing has no place to report two prompts sharing one turn.
@@ -211,14 +239,14 @@ The client's `clientCapabilities` are stored: `elicitation.form` gates question 
 | `ToolCall{id, tool, args}` | `tool_call{toolCallId: id, title, kind, status: pending, rawInput: args, locations}` |
 | `Decision` allow | `tool_call_update{status: in_progress}` |
 | `Decision` prompt | nothing (the permission request carries it) |
-| `Decision` deny | nothing: every deny yields a failed `ToolResult`, whose update is the one emitted |
+| `Decision` deny | nothing: a deny normally yields a failed `ToolResult`, whose update is the one emitted. On interrupt, budget or AFK stop the turn future is dropped (`run.rs:452-466`, `:389-397`) and no `ToolResult` comes, so `AcpSink` tracks announced call ids without a result and, in `result` before the prompt is answered, sends `tool_call_update{status: failed}` for each |
 | `ToolPreview{id, preview}` | `tool_call_update{content: [diff{path, oldText, newText}]}` |
 | `ToolResult{id, success, text}` | `tool_call_update{status: completed\|failed, content: [text], rawOutput}` |
 | `todo_write` `ToolCall` | additionally `plan{entries: [{content, priority: medium, status}]}` |
 | `Usage` | `usage_update{used, size}` when the context window is known, else nothing |
 | `EventSink::notice`, `Approver::notice` / `warn` | `notice{severity: info\|warning, title, description}` update on the session (warning for `warn`), only when the client advertised `session.notices`; else stderr, as when no session is current |
 
-- **Usage**: `AcpSink` reads the context window in `EventSink::turn_start(&AgentRuntime)` from
+- **Usage**: `AcpSink` reads the context window in `EventSink::turn_start(&AgentRuntime, data_dir: &Path)` from
   `runtime.models.main.completion.spec().context_window`; `used` is input + cache-read +
   cache-creation tokens of the last call.
 - **Title**: the `ApprovalRequest`-style one-line `summary` the pipeline already computes for the
@@ -231,15 +259,17 @@ The client's `clientCapabilities` are stored: `elicitation.form` gates question 
   `webfetch`/`websearch` → `fetch`; `todo_write` → `think`; everything else (agent, MCP,
   coordination) → `other`. The existing `every_registered_tool_has_a_descriptor_row_and_its_class`
   test and the `rows_are_pinned` tuple in `core_choke_point.rs` cover the column.
-- **Locations**: the `path` (and `line`/`offset` when present) argument of file tools, absolute,
-  so the editor can follow the agent.
-- **Diff**: ACP's `diff{path, oldText, newText}` wants text before and after; `DiffPreview` holds
+- **Locations**: the `path` argument of file tools, absolute, so the editor can follow the agent.
+  `ToolCallLocation` has only `path` and a 1-based `line` (no offset): a read's `offset` maps to
+  `line`.
+- **Diff**: ACP's `diff{path, oldText, newText}` wants text before and after (`oldText` omitted/null
+  for a newly created file); `DiffPreview` holds
   hunks with context. `oldText`/`newText` are rebuilt from the preview lines (context + removed,
   context + added). That is the hunk view, not the whole file; when the preview was truncated
   (`hidden > 0`) a trailing text block says how many lines were left out.
 - `AcpSink` drops `Decision`s whose `agent_id != ROOT_AGENT` and ignores `ToolPreview`s for call ids
-  it never announced, as `ClaudeSink` does (subagent decisions and previews reach the root feed when
-  no agent event sink is installed); subagents appear as their parent `agent` tool call, as in
+  it never announced (subagent decisions and previews reach the root feed when
+  no agent event sink is installed; `ClaudeSink` ignores every `ToolPreview`, `translate.rs:373`); subagents appear as their parent `agent` tool call, as in
   `headless-v1`.
 
 ### Permissions (`AcpApprover`)
@@ -264,15 +294,20 @@ The client's `clientCapabilities` are stored: `elicitation.form` gates question 
   multi-select array) property titled by its `header`. Decline/cancel → the tool's existing
   "unavailable/declined" replies. Without the capability: `QuestionReply::Unavailable`, as in
   headless. URL elicitations stay unavailable (no URL elicitation in ACP v1's form-only clients we
-  target; a client advertising `elicitation.url` is still answered unavailable — Decisions).
+  target; a client advertising `elicitation.url` is still answered `ElicitReply::Cancel`, the
+  `Approver` default). URL mode exists in ACP v1; Fontaine declines it by choice (Decisions).
 - `guardian_unavailable` keeps the default (Deny); `usage_paused` keeps the headless behavior.
 - **Modes**: `availableModes` = `manual`, `acceptEdits`, `auto`, `dontAsk` with their docs
-  descriptions; `currentModeId` from the session's start mode (`config.permissions.default_mode`,
-  else `manual`). `session/set_mode` → `state.set_mode(mode, AfkSource::Sdk)`, answers, and
-  sends `current_mode_update`. `afk` is not offered and the `session/set_mode` handler itself
+  descriptions; `currentModeId` from the session's start mode (see Session lifecycle: ACP sessions never start in
+  AFK; a configured `afk` default starts in `auto`). `session/set_mode` → `state.set_mode(mode,
+  AfkSource::Sdk)`, answers, and sends `current_mode_update`. `afk` is not offered and the `session/set_mode` handler itself
   refuses it with `-32602` before calling `set_mode`, as `claude_compat/control.rs:304-309` does.
-- **Config options** (`session/set_config_option`): `model` (select over the configured roles and
-  model listings, current = the main model reference) and `effort` (select: `off`, `low`,
+- **Config options** (`session/set_config_option`): `mode` (select, category `mode`, same values
+  as `availableModes`, no `afk`, routed through the same afk-refusing path as `session/set_mode`;
+  clients that support config options use them instead of `modes`, so every mode change sends both
+  `current_mode_update` and `config_option_update`), `model` (category `model`; select over the
+  configured roles and
+  model listings, current = the main model reference) and `effort` (category `thought_level`; select: `off`, `low`,
   `medium`, `high`, `max` per `Effort::ALL`, plus an unset entry mapping to `set_effort(None)`).
   Effort applies immediately through `set_effort`. A model change is queued to `AcpInput` and applied between turns with
   `switch_main_model_for_session`, exactly as SDK `set_model`; sent mid-turn it is answered when the
@@ -282,7 +317,8 @@ The client's `clientCapabilities` are stored: `elicitation.form` gates question 
 
 - No new route around the pipeline: the approver is a `Delegate`; mode changes go through
   `set_mode`, after the `session/set_mode` handler refuses AFK; `/guardian-disable` is unreachable
-  (slash commands are not interpreted from ACP prompts — a leading `/` is prompt text, and no
+  (slash commands are not interpreted except `/goal`, which `run_session` handles as in
+  `fontaine -p`, `run.rs:870-872`; a goal's extra turns run inside one `session/prompt`; no
   commands are advertised).
 - Client-provided MCP servers load at the CLI slot with user trust, the same as `--mcp-config` in
   SDK mode: the client is the user's own editor configuration, and every MCP tool stays
@@ -300,8 +336,9 @@ The client's `clientCapabilities` are stored: `elicitation.form` gates question 
 2. **Shared stdio.** Move `DetachedStdin` to `rust/fontaine/src/stdio.rs`; `claude_compat` imports
    it. Factor `apply_to_config` into a helper both surfaces call.
 3. **CLI.** `Command::Acp(AcpArgs)` in `cli.rs` (help: "Serve the Agent Client Protocol on stdin
-   and stdout, for IDEs such as Zed"), dispatched in `lib.rs` after debug-file and telemetry setup; resolve
-   `Dirs`/`Host` once and hand them to `acp::serve`.
+   and stdout, for IDEs such as Zed"), dispatched in `lib.rs` right after `load_config` (before the
+   interactive-terminal check and the trust prompt); the ACP path installs telemetry and builds the
+   runtime itself, and hands `Dirs`/`Host` to `acp::serve`.
 4. **Wire + router** (`acp/wire.rs`, `acp/router.rs`) with unit tests.
 5. **Server + sessions** (`acp/server.rs`, `acp/session.rs`): `initialize`, `session/new`,
    `load`, `resume`, `list`, `close`, `prompt`, `cancel`, `set_mode`, `set_config_option`;
@@ -320,12 +357,13 @@ The client's `clientCapabilities` are stored: `elicitation.form` gates question 
 - `rust/fontaine/src/cli.rs`, `rust/fontaine/src/lib.rs`
 - new `rust/fontaine/src/stdio.rs`, `rust/fontaine/src/acp/{mod,wire,router,server,session,translate,approver}.rs`
 - `rust/fontaine/src/claude_compat/mod.rs` (shared stdin and MCP helper)
+- `rust/fontaine-sdk/src/core/export.rs` (typed-by-user predicate shared with replay)
 - `rust/fontaine-sdk/src/tools/descriptor.rs` (ACP kind column),
   `rust/fontaine-sdk/tests/core_choke_point.rs` (`rows_are_pinned`)
 - new `rust/fontaine/tests/acp.rs`
 - new `docs/ide.md`; `docs/SUMMARY.md`, `docs/index.md`, `docs/permissions.md`,
   `docs/guardian.md:503-504`, `docs/embedding.md:3-14`, `docs/hooks.md:382-384`,
-  `docs/headless.md:236-238` (pointer)
+  `docs/headless.md:236-238` (pointer) and its subcommand table (`:20-29`), `docs/mcp.md:95`
 - `tasks/fontaine_harness_plan.md` (Decisions), `research/research-claude-code-parity.md:411`,
   `CHANGELOG.md`
 
@@ -365,24 +403,33 @@ The client's `clientCapabilities` are stored: `elicitation.form` gates question 
 - 2026-12-01: ACP v1 has no agent-initiated turn, so idle notifications are delivered with the next
   prompt; v2's agent-initiated updates (draft, behind `unstable_protocol_v2`) are the future path
   once v2 is stable.
+- 2026-12-01: ACP sessions never start in AFK: a configured `afk` default starts them in `auto`.
+- 2026-12-01: ACP does not use the client's `fs/*` and `terminal/*` methods: containment, protected
+  paths, the fast path, checkpoints and the ledger all key on Fontaine performing the I/O.
+- 2026-12-01: ACP declines URL elicitations (answered `ElicitReply::Cancel`, the `Approver`
+  default) even when the client advertises `elicitation.url`.
 
 ## Documentation
 
 - New `docs/ide.md` ("IDE integration (ACP)"): what `fontaine acp` is; setting it up in Zed
   (`agent_servers` entry with `command: "fontaine", args: ["acp"]`) and a generic ACP client;
   capability table (what is and is not supported: images, delete, client fs/terminal, slash
-  commands); how prompts, the guardian explanation and "Allow for this session" look; modes and
+  commands except `/goal`); how prompts, the guardian explanation and "Allow for this session" look; modes and
   why AFK is absent; model/effort selection; sessions (list, load replays text and tool calls,
   resume); MCP servers from the client; workspace trust; troubleshooting (stderr is the agent log).
   Listed in `docs/SUMMARY.md` and `docs/index.md`.
 - `docs/permissions.md`: the ACP client as a delegate answerer, beside the SDK host.
 - `docs/headless.md:236-238` ("A host that wants to answer those prompts uses Agent SDK mode"): add
   a one-line pointer to `ide.md`. `docs/guardian.md:503-504` (headless escalation is denial except
-  Agent SDK mode): add ACP. `docs/embedding.md:3-14` ("There is no fourth protocol"): mention ACP as
-  the IDE surface. `docs/hooks.md:382-384` (surfaces delivering notes with the next message): add
+  Agent SDK mode): add ACP. `docs/embedding.md:3-14`: rewrite the "three routes" count and the
+  "There is no fourth protocol" sentence to scope them to embedding, with a pointer to ACP as the
+  IDE surface. `docs/headless.md` subcommand table (`:20-29`): add a `fontaine acp` row with the
+  shadowing note. `docs/mcp.md:95`: add ACP client MCP servers. `docs/hooks.md:382-384` (surfaces delivering notes with the next message): add
   ACP.
 - Master plan Decisions (`### Headless`, appended at the end of the subsection): the decisions
   above plus the deviation lines for not using client fs/terminal, no steering, hunk-level diffs.
+  The line amending the 2026-11-14 "no third protocol" decision goes at the end of the master's
+  `### Embedding` subsection (`tasks/fontaine_harness_plan.md:580-582`), not `### Headless`.
   Add a dated line under the master plan's `### TUI` decisions: `/ide` stays unimplemented; IDE
   integration ships as `fontaine acp` (#59).
 - `research/research-claude-code-parity.md:411`: status "implemented differently (ACP)".
@@ -402,8 +449,11 @@ Unit tests (no network, no model):
 - `approver`: request shape (options with and without `offers.session`, guardian reason passed
   through, diff content); each outcome → `Answer` (allow once, session, reject, cancelled, unknown
   option, client error → Deny); elicitation routing with and without the client capability.
-- Modes/config: `set_mode` for each offered mode, `afk` refused, unknown mode refused; effort
-  values; model change queued until idle.
+- Modes/config: `set_mode` for each offered mode, `afk` refused, unknown mode refused; the `mode`
+  config option likewise; both mode notifications on a change; effort values; model change queued
+  until idle.
+- A `UsageLimit` result ends the session: later prompts answer an error naming the limit.
+- An interrupted turn closes every announced tool call without a result as `failed`.
 - `AcpSink` drops `Decision`s from non-root agents and ignores `ToolPreview`s for unannounced call
   ids.
 
@@ -413,7 +463,8 @@ driving the real `fontaine acp` binary with the official `agent-client-protocol`
 - initialize → new session → prompt that streams text and runs a `read` tool → `end_turn`, with
   `agent_message_chunk`, `tool_call`, `tool_call_update` observed in order.
 - A `write` outside the fast path in `manual` mode → `session/request_permission` reaches the
-  client; answering reject leaves the file untouched and the audit log records a delegate deny;
+  client; answering reject leaves the file untouched and the audit log records `decision=deny` with
+  `human_channel=delegate` (`fontaine-sdk/src/core/audit.rs:160`);
   answering allow-once writes it. This is the permission path: a regression here is silent
   (approval routing), so it is pinned end to end.
 - A floor-denied call (protected path) never reaches the client.
@@ -426,7 +477,7 @@ driving the real `fontaine acp` binary with the official `agent-client-protocol`
 - `session/set_mode` to `afk` rejected; to `acceptEdits` takes effect on the next call.
 - `session/list` shows the session; a second process `session/load`s it and receives the replayed
   user and agent chunks.
-- Client-provided stdio MCP server (the test fixture server other MCP tests use) is connected and
+- Client-provided stdio MCP server (the `repo_mcp_server` example, `fontaine/examples/repo_mcp_server.rs`) is connected and
   its tool callable through the guardian path.
 
 ## Manual Verification
