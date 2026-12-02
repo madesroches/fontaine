@@ -865,8 +865,10 @@ mod tests {
 
     #[test]
     fn a_preview_splits_at_gaps_and_omits_old_text_for_a_new_file_and_says_what_is_hidden() {
+        let abs = root().join("f.rs");
+        let abs = abs.to_str().unwrap();
         let hunks = DiffPreview {
-            path: "/abs/f.rs".into(),
+            path: abs.into(),
             added: 2,
             removed: 0,
             lines: vec![
@@ -882,7 +884,7 @@ mod tests {
         assert_eq!(content.len(), 3);
         let first = serde_json::to_value(&content[0]).unwrap();
         let second = serde_json::to_value(&content[1]).unwrap();
-        assert_eq!(first["path"], "/abs/f.rs");
+        assert_eq!(first["path"], abs);
         assert_eq!(first["oldText"], "a");
         assert_eq!(first["newText"], "a\nb");
         assert_eq!(second["oldText"], "y");
@@ -991,10 +993,14 @@ mod tests {
             )),
         ];
         let text = prompt_text(&blocks, &roots()).unwrap();
+        let relative = Path::new("src").join("main.rs");
         assert_eq!(
             text,
-            "fix this\n@src/main.rs\n@/extra/x.rs\n[outside](file:///elsewhere/y.rs)\n\
-             [site](https://example.com/a)\n<context uri=\"file:///work/src/a &quot;q&quot;.rs\">\nlet x = 1;\n</context>"
+            format!(
+                "fix this\n@{}\n@/extra/x.rs\n[outside](file:///elsewhere/y.rs)\n\
+             [site](https://example.com/a)\n<context uri=\"file:///work/src/a &quot;q&quot;.rs\">\nlet x = 1;\n</context>",
+                relative.display()
+            )
         );
     }
 
