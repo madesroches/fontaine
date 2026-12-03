@@ -50,10 +50,11 @@ already yields `Truncated`, so the two checks collapse into one condition:
 ### 2. Raw evidence on protocol rejections
 
 - `Reader` gains `recent: VecDeque<String>`, the last `RECENT_EVENTS = 8` raw lines it was given,
-  each converted with `String::from_utf8_lossy`, redacted whole with `rig_core::redact::json_text`
-  (before cutting, so a credential straddling the cut is still caught and JSON escapes are
-  handled), then cut at a char boundary to `RECENT_EVENT_BYTES = 1024` with a `…(<n> bytes)` suffix
-  and stored. The cut helper moves from `transport.rs::rejected` into `protocol.rs` and is used for
+  each converted with `String::from_utf8_lossy`, redacted whole with `redact::text(&redact::json_text(line))`
+  (before cutting, so a credential straddling the cut is still caught; `json_text` handles JSON
+  escapes, `text` catches credentials in a not-JSON line or after an unclosed string), then cut at a
+  char boundary to `RECENT_EVENT_BYTES = 1024` with a `…(<n> bytes)` suffix, where `n` is the raw
+  line's byte length, and stored. The cut helper moves from `transport.rs::rejected` into `protocol.rs` and is used for
   cutting only; the debug-file `rejected` line stays unredacted as today (owner-only file). `accept`
   pushes the line *before* dispatching it, so the rejected line is the last entry.
 - On a `Protocol` error in `accept`, the error gets the evidence attached:
@@ -83,9 +84,9 @@ content already lives in `logs/` in that session directory. Credential-shaped te
 2. `claude_subscription/mod.rs`: add the `evidence` field, `with_evidence`, `evidence()`; keep
    `PartialEq` on kind + message.
 3. `protocol.rs`: add `recent`, `RECENT_EVENTS`, `RECENT_EVENT_BYTES`, the shared `cut_line`
-   helper (`pub(super)`), push in `accept` (redact the full line with `redact::json_text`, then
-   cut), attach evidence on protocol errors (including the not-JSON error path).
-4. `transport.rs`: use `cut_line` in `rejected`.
+   helper (`pub(super)`, takes the original raw byte length for the suffix), push in `accept` (redact the full line with
+   `redact::text(&redact::json_text(line))`, then cut), attach evidence on protocol errors (including the not-JSON error path).
+4. `transport.rs`: use `cut_line` in `rejected`, passing the raw line length.
 5. `core/ledger.rs`: add `events` to `RequestFailed`; fix any constructors/matches.
 6. `core/turn.rs`: copy `events` from `evidence()` when appending `RequestFailed`.
 7. Tests (see Testing Strategy), including updating the existing `a_cut_stream_is_never_a_response`
@@ -110,7 +111,10 @@ content already lives in `logs/` in that session directory. Credential-shaped te
   reason" alongside "a stream cut short" (retried); in the protocol-failure paragraph, say the
   `request_failed` ledger record also holds the last 8 raw CLI lines (each cut to 1 KiB,
   credential-shaped text redacted), that `events` may contain model text and tool output, so read
-  it before sharing (like the existing debug-file warning).
+  it before sharing (like the existing debug-file warning). Where it says rerunning with
+  `--debug-file` captures a refused `user` line (~213-216), add that the redacted first 1 KiB is
+  already in the ledger's `request_failed` record and `--debug-file` is needed only for the full
+  4 KiB unredacted line.
 - `docs/architecture.md:217`: mention the optional `events` field of `request_failed` and that it
   may contain model text and tool output.
 - `CHANGELOG.md`: the entry goes under a new `### Fixed` heading in `## [Unreleased]`.
@@ -127,7 +131,7 @@ Unit (`protocol/tests.rs`):
 - Non-protocol errors carry no evidence.
 - A credential-shaped token (`sk-ant-` plus at least 16 chars) in a raw line is redacted in the
   evidence, including one placed after a JSON `\n` escape inside a string and one straddling the
-  1 KiB cut.
+  1 KiB cut; one in a not-JSON line and one after an unclosed string.
 - Update `a_cut_stream_is_never_a_response` (`tests.rs:356-358`): a bare `message_stop` now asserts
   `matches!(*error, ProviderError::Truncated)` and `is_retryable()`, as lines 370-372 already do.
 
@@ -140,7 +144,6 @@ reach:
 - Scenario: first response's raw events end with `message_stop` and no `message_delta`; second
   response is a normal text answer. Assert exit 0, the answer is the second response, and
   `model_runs().len() == 2`.
-- The same with a `message_delta` whose `stop_reason` is `null`.
 - Extend `a_rejected_event_is_named_and_leaves_a_trail_and_a_ledger_record`: the `request_failed`
   record's `events` contains the rejected line (`UNIQUE-RAW`), and stderr still does not; add a
   credential-shaped token (e.g. `sk-ant-` + 16 or more chars) to the rejected line and assert it is
