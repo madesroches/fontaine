@@ -7,7 +7,7 @@
 In the Android remote-control app, typing `/` in the prompt field should open command completion
 the way the TUI's `/` menu does. Suggestions appear above the field while the line is still a
 bare `/name` prefix. Each one is a built-in device command or a skill the host names. A tap puts
-`line_for(..)` in the field. The filtering lives in the portable part of `fontaine-android`, so it
+`line(..)` in the field. The filtering lives in the portable part of `fontaine-android`, so it
 is unit-tested on every OS, and the Android layer only draws it. Skills are not on the wire today,
 so the host's mirrored `Status` gains an optional skill list.
 
@@ -50,9 +50,11 @@ so the host's mirrored `Status` gains an optional skill list.
 
 - Host `Status` (`fontaine-tui/src/remote/event.rs`) gains
   `#[serde(default)] pub skills: Vec<SkillSummary>`, with
-  `SkillSummary { name: String, hint: String }`. The hint is empty when the skill has no
+  `pub(crate) struct SkillSummary { name: String, hint: String }`, re-exported from
+  `remote/mod.rs` next to `AgentSummary` (the module `event.rs` is private, so a `pub` item exposing
+  it would trip `private_interfaces`). The hint is empty when the skill has no
   `argument_hint`.
-- `Status::of` fills it from a new `App::device_skills: Vec<SkillSummary>`.
+- `Status::of` fills it from a new `pub(crate) App::device_skills: Vec<SkillSummary>`.
 - `refresh_menu_with` sets `device_skills` from the same `skill_rows` it adds to the menu, so a
   skill a built-in shadows is never offered, matching the TUI menu.
 - Older devices ignore the field. Older hosts send none, and the device then offers built-ins
@@ -75,7 +77,7 @@ pub struct Entry<'a> { pub name: &'a str, pub hint: &'a str }
 pub fn device_entries(skills: &[SkillSummary]) -> Vec<Entry<'_>>;
 
 /// `/name`, plus a space when the entry takes an argument.
-pub fn line(entry: &Entry<'_>) -> String;   // line_for(&DeviceCommand) delegates to this
+pub fn line(entry: &Entry<'_>) -> String;
 
 /// The entries the field could be completing: only while the whole text is `/` followed by
 /// non-blank chars and the cursor sits after the `/`. The query is the whole text after the `/`,
@@ -103,10 +105,16 @@ when `!self.commands_allowed` (a subagent view) or off the session screen. Other
   pushes `Tap::InsertCommand(line(&entry))`. A shared label helper in `ui.rs`, with the
   empty-hint branch `command_list` already has (no trailing space), builds the label for both the
   picker and the suggestions.
-- At most `MAX_SUGGESTIONS = 6` rows. The rest are reachable by typing more.
-- Because the rows sit inside the composer window, `composer_h` grows with them. The dock, which
-  sits on `rects.composer.y`, and the transcript inset then move up with no new layout code, and
-  nothing overlaps a docked dialog.
+- At most `MAX_SUGGESTIONS = 6` rows, and fewer when the room is short. The composer window is
+  fitted to at most `safe.h * 0.5` (`place_fitted` in `composer`, the `composer_h` clamp in
+  `chrome_rects`), and a row is ~54dp with the app style, so six rows could push the field and Send
+  out of it. A pure `suggestion_rows(room_h, row_h, wanted, max) -> usize` in `layout.rs` gives the
+  count: `room_h` is `safe.h * 0.5` minus the field row and the window padding, `wanted` the match
+  count, `max` is `MAX_SUGGESTIONS`; zero when not even one row fits. The rest are reachable by
+  typing more.
+- Because the rows sit inside the composer window, `composer_h` grows with them (within the clamp).
+  The dock, which sits on `rects.composer.y`, and the transcript inset then move up through the
+  existing path, and nothing overlaps a docked dialog.
 - `command_list` (the drawer picker) iterates `device_entries(view.skills)` instead of
   `DEVICE_COMMANDS`. The issue says the suggestions are "the same entries the picker shows", so
   the picker lists the skills too.
@@ -120,25 +128,30 @@ when `!self.commands_allowed` (a subagent view) or off the session screen. Other
 1. **Host status** (`fontaine-tui`):
    - Add `SkillSummary` and `Status::skills` (`#[serde(default)]`) in `remote/event.rs`, and fill
      it in `Status::of`.
-   - Add `pub device_skills: Vec<SkillSummary>` to `App` (`app.rs`, default empty).
-   - Add a pure `skill_summaries(&[MenuEntry]) -> Vec<SkillSummary>` next to `skill_menu` in
+   - Re-export `SkillSummary` from `remote/mod.rs` next to `AgentSummary`.
+   - Add `pub(crate) device_skills: Vec<SkillSummary>` to `App` (`app.rs`, default empty).
+   - Add a pure `pub(crate) skill_summaries(&[MenuEntry]) -> Vec<SkillSummary>` next to `skill_menu` in
      `commands.rs` (name plus hint or `""`), and call it in `refresh_menu_with`
      (`ui/commands/plugin.rs`) on the same `skill_rows` to set `device_skills`.
    - Update the explicit `Status { .. }` literal in `remote/client_ui.rs` tests.
 2. **Device model** (`fontaine-android/src/model.rs`): add `SkillSummary` and `Status::skills`.
 3. **Matcher** (`fontaine-android/src/commands.rs`):
    - Add `Entry`, `device_entries`, `line` and `suggestions`.
-   - Make `line_for` delegate to `line`.
+   - Remove `line_for` (no caller is left once `command_list` uses `device_entries` and `line`); its
+     test `a_command_with_an_argument_waits_for_it` moves onto `line`, and the `ui.rs` import changes.
    - Update the module doc: the list now also feeds the field's completion.
 4. **View** (`fontaine-android/src/app.rs`): add `View::skills` and `View::suggestions`.
 5. **UI** (`fontaine-android/src/ui.rs`):
-   - Draw suggestions at the top of `composer`, capped at `MAX_SUGGESTIONS`.
+   - Draw suggestions at the top of `composer`, capped at `MAX_SUGGESTIONS` and by
+     `layout::suggestion_rows`.
+   - Add `suggestion_rows` to `layout.rs`.
    - Switch `command_list` to `device_entries(view.skills)`, passing `view` in.
 6. **Docs**: see Documentation.
 
 ## Files to Modify
 
 - `rust/fontaine-tui/src/remote/event.rs`
+- `rust/fontaine-tui/src/remote/mod.rs`
 - `rust/fontaine-tui/src/app.rs`
 - `rust/fontaine-tui/src/ui/commands/plugin.rs`
 - `rust/fontaine-tui/src/commands.rs`
@@ -147,6 +160,7 @@ when `!self.commands_allowed` (a subagent view) or off the session screen. Other
 - `rust/fontaine-android/src/commands.rs`
 - `rust/fontaine-android/src/app.rs`
 - `rust/fontaine-android/src/ui.rs`
+- `rust/fontaine-android/src/layout.rs`
 - `docs/android.md`, `docs/remote.md`
 - `CHANGELOG.md`
 
@@ -182,7 +196,9 @@ All logic is unit-tested; the ImGui harness covers the drawing and the tap.
     - `/` lists everything.
     - `/co` gives compact, context and cost in order.
     - `/co|st` (cursor after `co`) gives cost: the query is the whole text after the `/`.
-    - `/COST` is case-insensitive and exact-first (`/cost` before any longer `cost…` skill).
+    - `/COST` is case-insensitive.
+    - Exact-first, on a hand-built entry list where the exact match follows a longer prefix match
+      (`[costly, cost]` with `/cost` gives `cost` first).
     - None for `""`, `hello`, `/btw x`, `/co ` or cursor 0.
     - A non-matching prefix gives an empty list.
     - Multi-byte text never panics.
@@ -196,10 +212,17 @@ All logic is unit-tested; the ImGui harness covers the drawing and the tap.
 - `model.rs`: a status JSON without `skills` parses to empty, and one with skills parses them.
 - `fontaine-tui` `remote/event.rs`:
   - `Status::of` carries `App::device_skills`.
+  - The existing `the_android_mirror_decodes_what_the_host_publishes` test sets `device_skills` on
+    the host app and asserts the decoded `fontaine_android::model` status's `skills` (name and
+    hint), pinning the cross-crate field names.
   - An old status without `skills` still deserializes.
 - `fontaine-tui` `commands.rs`: `skill_summaries` maps the hint (`None` → `""`). Shadowing is
   already pinned by the existing `skill_menu` test.
+- `layout.rs`: `suggestion_rows` caps at `max` and at `wanted`, shrinks with `room_h`, and is zero
+  when no row fits.
 - `ui.rs` harness:
+  - At a short display with suggestions showing, the `prompt` field and `Send` are still drawn
+    inside the composer.
   - In `Chrome::Composing` with field `/co`, `sug-cost` is drawn, and tapping it yields
     `Tap::InsertCommand("/cost")`.
   - With field `/btw x`, no `sug-*` control is drawn.
