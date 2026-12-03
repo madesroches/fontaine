@@ -87,6 +87,22 @@ pub fn anchor(spans: &[(f32, f32)], focus: f32) -> Option<(usize, f32)> {
     Some((at, fraction))
 }
 
+/// Where the point `fraction` down block `at` of `spans` (content coordinates) lands once the
+/// text is `ratio` times as tall. The gaps between blocks are item spacing and do not scale, so
+/// only the blocks do; scaling whole coordinates would drift by the gaps times the ratio.
+pub fn scaled_anchor_y(spans: &[(f32, f32)], at: usize, fraction: f32, ratio: f32) -> f32 {
+    let mut y = spans.first().map_or(0.0, |s| s.0);
+    for (i, &(top, bottom)) in spans.iter().enumerate().take(at + 1) {
+        let height = (bottom - top) * ratio;
+        if i == at {
+            return y + fraction * height;
+        }
+        let next_top = spans[i + 1].0;
+        y += height + (next_top - bottom);
+    }
+    y
+}
+
 /// The scroll offset that puts `fraction` of `span` (content coordinates, as drawn at the new
 /// size) `focus` pixels below the view's top.
 pub fn anchored_scroll_y(span: (f32, f32), fraction: f32, focus: f32) -> f32 {

@@ -188,10 +188,15 @@ pub struct UiState {
     /// The text scale the transcript was last drawn with; `None` until it was drawn once, so the
     /// first frame never anchors the scroll.
     last_scale: Option<f32>,
+    /// The text line height `block_spans` were drawn with.
+    last_line: Option<f32>,
     /// The child's top and ScrollY that `block_spans` were drawn at, to turn them into content
     /// coordinates.
     spans_top: f32,
     spans_scroll: f32,
+    /// The ScrollY the transcript starts the next frame with: this frame's scroll with every
+    /// correction and drag already requested.
+    scroll_next: f32,
     /// The transcript child as drawn last frame, scroll bars excluded.
     transcript_rect: Option<Rect>,
     /// The held press already got its long-press decision, so it is not made twice.
@@ -433,6 +438,7 @@ pub fn draw(view: &View<'_>, frame: &Frame<'_>, state: &mut UiState) -> Vec<Tap>
         state.touch_cancelled = false;
         state.transcript_rect = None;
         state.last_scale = None;
+        state.last_line = None;
     }
     let mut blocks = None;
     match view.screen {
@@ -1169,6 +1175,29 @@ fn session(view: &View<'_>, frame: &Frame<'_>, state: &mut UiState) -> Vec<Block
     };
     // SAFETY: a frame is open.
     let active_before = unsafe { sys::igGetActiveID() };
+    let zoomed_from = state.last_scale.filter(|old| *old != frame.text_scale);
+    let focus_y = frame.zoom_focus.map_or(0.0, |(_, y)| y - state.spans_top);
+    // The scroll in effect this frame, not the one last frame's spans were laid out at: a scroll
+    // set last frame applies only now, so a pinch that rescales every frame would drift.
+    let anchored = zoomed_from.and_then(|_| {
+        let content = content_spans(state, &state.block_spans);
+        let (at, fraction) = zoom::anchor(&content, focus_y + state.scroll_next)?;
+        // The line height, not the scale: the font size is rounded to whole pixels, so a small
+        // scale step often leaves the rows as they were.
+        let ratio = line / state.last_line.filter(|l| *l > 0.0)?;
+        Some((
+            at,
+            fraction,
+            zoom::scaled_anchor_y(&content, at, fraction, ratio),
+        ))
+    });
+    if let Some((_, _, point)) = anchored {
+        // The rows are laid out at the new size in the frame the scale changes, but a scroll set
+        // inside that frame applies a frame later: estimate it now so that frame already keeps
+        // the focus in place. A negative x keeps ScrollX.
+        // SAFETY: a frame is open; the child's begin below consumes it.
+        unsafe { sys::igSetNextWindowScroll(v2(-1.0, (point - focus_y).max(0.0))) };
+    }
     // SAFETY: a frame is open; the child is ended below whether or not it is visible.
     let open = unsafe {
         sys::igBeginChild_Str(
@@ -1179,7 +1208,7 @@ fn session(view: &View<'_>, frame: &Frame<'_>, state: &mut UiState) -> Vec<Block
         )
     };
     if open {
-        let old_spans = std::mem::take(&mut state.block_spans);
+        state.block_spans.clear();
         let reset_x = std::mem::take(&mut state.reset_scroll_x);
         // SAFETY: inside the child.
         unsafe {
@@ -1198,10 +1227,6 @@ fn session(view: &View<'_>, frame: &Frame<'_>, state: &mut UiState) -> Vec<Block
         let focus = frame
             .zoom_focus
             .map_or((0.0, 0.0), |(x, y)| (x - origin.x, y - origin.y));
-        let zoomed_from = state.last_scale.filter(|old| *old != frame.text_scale);
-        // The scroll in effect now, not the one last frame's spans were laid out at: a scroll set
-        // last frame applies only this frame, so a pinch that rescales every frame would drift.
-        let anchored = zoomed_from.and_then(|_| span_anchor(state, &old_spans, focus.1 + scroll_y));
         // SAFETY: inside the child; this only reads window and style state.
         state.transcript_rect = Some(unsafe {
             let bar = (*sys::igGetStyle()).ScrollbarSize;
@@ -1258,12 +1283,13 @@ fn session(view: &View<'_>, frame: &Frame<'_>, state: &mut UiState) -> Vec<Block
         state.spans_top = origin.y;
         state.spans_scroll = scroll_y;
         state.last_scale = Some(frame.text_scale);
+        state.last_line = Some(line);
         if let Some(old) = zoomed_from {
             // Anchored on the drawn spans, not the font ratio: the item spacing, top gap and
             // padding do not scale, so the ratio would drift.
             // SAFETY: inside the child; the scroll takes effect next frame.
             unsafe {
-                if let Some((at, fraction)) = anchored
+                if let Some((at, fraction, _)) = anchored
                     && let Some(&(top, bottom)) = state.block_spans.get(at)
                 {
                     let span = (top - origin.y + scroll_y, bottom - origin.y + scroll_y);
@@ -1293,6 +1319,15 @@ fn session(view: &View<'_>, frame: &Frame<'_>, state: &mut UiState) -> Vec<Block
                 sys::igSetScrollHereY(1.0);
             }
         }
+        // SAFETY: inside the child; FLT_MAX in the target means no scroll is pending.
+        state.scroll_next = unsafe {
+            let pending = (*sys::igGetCurrentWindow()).ScrollTarget.y;
+            if pending == f32::MAX {
+                sys::igGetScrollY()
+            } else {
+                pending
+            }
+        };
     }
     // SAFETY: balances `igBeginChild_Str`, which requires an end call even when it returned false,
     // and the font pushed above.
@@ -1305,8 +1340,8 @@ fn session(view: &View<'_>, frame: &Frame<'_>, state: &mut UiState) -> Vec<Block
 
 /// The block under `focus` (a content y) in last frame's spans, and how far down it the focus
 /// sits.
-fn span_anchor(state: &UiState, spans: &[(f32, f32)], focus: f32) -> Option<(usize, f32)> {
-    let content: Vec<(f32, f32)> = spans
+fn content_spans(state: &UiState, spans: &[(f32, f32)]) -> Vec<(f32, f32)> {
+    spans
         .iter()
         .map(|&(top, bottom)| {
             (
@@ -1314,8 +1349,7 @@ fn span_anchor(state: &UiState, spans: &[(f32, f32)], focus: f32) -> Option<(usi
                 bottom - state.spans_top + state.spans_scroll,
             )
         })
-        .collect();
-    zoom::anchor(&content, focus)
+        .collect()
 }
 
 fn frame_top(frame: &Frame<'_>) -> f32 {
@@ -2753,6 +2787,36 @@ mod tests {
         // pinch lags by a step; the anchor must not accumulate beyond that.
         for point in &points {
             assert!((point - points[0]).abs() <= 40.0, "drifted: {points:?}");
+        }
+    }
+
+    #[test]
+    fn a_scale_change_keeps_the_block_under_the_focus_in_place_on_every_frame_of_a_deep_transcript()
+    {
+        let app = long_session(400);
+        let view = app.view();
+        let mut h = Harness::new();
+        let mut state = UiState::default();
+        h.scroll_to_end = false;
+        settle(&mut h, &view, &mut state);
+        let focus = (200.0, 400.0);
+        h.zoom_focus = Some(focus);
+        h.idle(&view, &mut state);
+        let (at, fraction) = zoom::anchor(&state.block_spans, focus.1).expect("blocks are drawn");
+        let mut scale = 1.0;
+        for _ in 0..40 {
+            scale += 0.02;
+            h.text_scale = scale;
+            h.idle(&view, &mut state);
+            let (top, bottom) = state.block_spans[at];
+            let point = top + fraction * (bottom - top);
+            // Rounding the font size moves a row by under a pixel, and the item spacing does not
+            // scale; a frame laid out about the top instead of the focus is hundreds off.
+            assert!(
+                (point - focus.1).abs() <= 8.0,
+                "scale {scale}: the anchored point is at {point}, not {}",
+                focus.1
+            );
         }
     }
 
