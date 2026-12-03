@@ -167,9 +167,10 @@ reach:
   and writes no debug-file `rejected` line; only protocol errors do.
 
 - 2026-12-02: A streamed failure reaches `turn.rs` as `PromptError::Report` that keeps only the
-  message, so the typed error cannot be read there. Evidence is also remembered in a small
-  process-wide registry (last 8 rejections, keyed by message) when the transport records a
-  rejection, and `turn.rs` takes it by the report's message.
+  message, so the typed error cannot be read there. The transport leaves the evidence in a
+  task-local slot that `drive` scopes around each model-call attempt (rig polls the provider
+  stream in that same task), and `drive` reads it when it builds the `RequestFailed` record, so
+  concurrent agents and sessions never see each other's lines and nothing is left behind.
 
 ## Open Questions
 

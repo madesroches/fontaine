@@ -706,16 +706,16 @@ const RECENT_EVENTS: usize = 8;
 const RECENT_EVENT_BYTES: usize = 1024;
 
 /// `text` cut at a char boundary to `max` bytes, with a suffix naming the raw line's byte length.
-pub(super) fn cut_line(mut text: String, max: usize, raw_len: usize) -> String {
-    if text.len() > max {
-        let mut end = max;
-        while !text.is_char_boundary(end) {
-            end -= 1;
-        }
-        text.truncate(end);
-        text.push_str(&format!("…({raw_len} bytes)"));
+pub(super) fn cut_line(text: String, max: usize, raw_len: usize) -> String {
+    if text.len() <= max {
+        return text;
     }
-    text
+    let mut end = max;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    // A fresh string, so the whole line's allocation is not kept behind the cut.
+    format!("{}…({raw_len} bytes)", &text[..end])
 }
 
 /// A name from the CLI's output is shown only when it is plain, so an error built from it stays

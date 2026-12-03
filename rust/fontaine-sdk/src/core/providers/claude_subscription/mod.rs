@@ -197,33 +197,65 @@ impl std::error::Error for ClaudeError {
     }
 }
 
-/// Evidence of recent protocol rejections, by the message they were raised with. A streamed
-/// failure reaches the turn as a relayed report that keeps only the message, so the typed error
-/// and its evidence are gone by then.
-static REJECTED: std::sync::Mutex<Vec<(String, std::sync::Arc<[String]>)>> =
-    std::sync::Mutex::new(Vec::new());
+tokio::task_local! {
+    /// Where a protocol rejection leaves its evidence for the turn that failed on it. A streamed
+    /// failure reaches the turn as a relayed report that keeps only the message, so the typed
+    /// error and its evidence are gone by then. The provider stream is polled in the task that
+    /// runs the request, so a scope per request keeps concurrent agents and sessions apart.
+    static REJECTION: std::cell::RefCell<Option<std::sync::Arc<[String]>>>;
+}
 
-/// The most rejections remembered at once.
-const REJECTED_KEPT: usize = 8;
+/// Runs `request`, returning with it the evidence of the last protocol rejection raised inside it.
+pub async fn with_rejection_evidence<F: std::future::Future>(
+    request: F,
+) -> (F::Output, Vec<String>) {
+    REJECTION
+        .scope(std::cell::RefCell::new(None), async {
+            let out = request.await;
+            let lines = REJECTION.with(|slot| slot.borrow_mut().take());
+            (out, lines.map(|l| l.to_vec()).unwrap_or_default())
+        })
+        .await
+}
 
-/// Remembers a rejection's evidence until the turn that failed on it takes it.
+/// Leaves a rejection's evidence for the enclosing [`with_rejection_evidence`], if any.
 pub(crate) fn note_evidence(error: &ClaudeError) {
     let Some(lines) = error.evidence.clone() else {
         return;
     };
-    // Advisory state: a poisoned lock only loses evidence.
-    let mut kept = crate::tools::lock::lock_recovering(&REJECTED);
-    if kept.len() == REJECTED_KEPT {
-        kept.remove(0);
-    }
-    kept.push((error.to_string(), lines));
+    let _ = REJECTION.try_with(|slot| *slot.borrow_mut() = Some(lines));
 }
 
-/// The evidence of the newest rejection whose message `reported` ends with, removing it.
-pub fn take_evidence(reported: &str) -> Option<Vec<String>> {
-    let mut kept = crate::tools::lock::lock_recovering(&REJECTED);
-    let at = kept.iter().rposition(|(m, _)| reported.ends_with(m))?;
-    Some(kept.remove(at).1.to_vec())
+#[cfg(test)]
+mod evidence_scope_tests {
+    use super::*;
+
+    fn rejected(line: &str) -> ClaudeError {
+        ClaudeError::new(ErrorKind::Protocol, "rejected").with_evidence(vec![line.to_string()])
+    }
+
+    #[tokio::test]
+    async fn concurrent_scopes_keep_their_own_evidence() {
+        let task = |name: &'static str| async move {
+            with_rejection_evidence(async {
+                tokio::task::yield_now().await;
+                note_evidence(&rejected(name));
+                tokio::task::yield_now().await;
+            })
+            .await
+            .1
+        };
+        let (a, b) = tokio::join!(task("a"), task("b"));
+        assert_eq!(a, vec!["a".to_string()]);
+        assert_eq!(b, vec!["b".to_string()]);
+    }
+
+    #[tokio::test]
+    async fn outside_a_scope_nothing_is_kept() {
+        note_evidence(&rejected("x"));
+        let (_, lines) = with_rejection_evidence(async {}).await;
+        assert!(lines.is_empty());
+    }
 }
 
 /// The typed error inside a provider error this adapter made.
