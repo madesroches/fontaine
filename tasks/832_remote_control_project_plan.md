@@ -22,7 +22,7 @@ changes follow from that design:
 
 ## Current State
 
-All references are to `main` at `43bad7ec`.
+All references are to `main` at 4f1d68cb (which includes #833).
 
 **Crate `rust/fontaine-remote`** (iroh 1.4.1, one ALPN `fontaine/attach/1`, `protocol::VERSION = 1`).
 - `server.rs`
@@ -96,9 +96,9 @@ All references are to `main` at `43bad7ec`.
 - `docs/android.md` has "Reattach" and "One session at a time; there is no session list".
 - `docs/tui.md:826-827` and `docs/configuration.md:1277` list `/remote on` and `/remote-control`.
 
-**Base**: this branch sits on PR #833 (issue #831, branch `831-android-friendly-session-names`).
-- It adds `protocol::SessionIdentity` (computer, root, name, task) to the mirrored status.
-- It adds `StoredHost::session` and the `friendly_names` naming rule in `paired.rs`.
+**Base**: #833 is merged (issue #831); it added:
+- `protocol::SessionIdentity` (computer, root, name, task) in the mirrored status.
+- `StoredHost::session` and the `friendly_names` naming rule in `paired.rs`.
 - It touches the same remote and Android files, so this work builds on it.
 
 ## Design
@@ -199,11 +199,11 @@ pub fn verify(binding: &ControllerBinding, nonce, controller, session, sig: &Sig
      `{ binding: HostBinding, host_label, project, project_path }`. The TUI implementation supplies the
      scope from its pending ticket scope and mints the `HostBinding`.
    - A `Project` binding is written to `remote_bindings.json`. If the write fails, the result is
-     `Rejected(Closed)` plus `Approver::warn`.
+     `Rejected(Closed)` plus `HostSession::warn`.
    - The crate sends `HostMsg::Bound { id, public_key, host_label, project, project_path, scope }` built from
      the `Bind`, then `Bye`, and closes the pairing connection.
-   - The session's dialer for that binding starts at once (section 4). If this session already had a
-     binding for that controller, it is replaced and its dialer stops.
+   - After a successful `bind`, `RemoteServer` starts the dialer for that binding itself
+     (`start_dialer`, section 4), replacing any dialer for the same controller.
    - Audit rule `binding_created` records the binding id, the controller node and the scope.
 5. When `controller` is false (`fontaine attach`), the flow is today's: the device is recorded
    in the session's **in-memory** paired set, gets `Paired` and stays attached on the host-listening
@@ -220,7 +220,11 @@ connection as a single-session attach, as today.
 ### 4. Session → controller connection (`fontaine/control/1`)
 
 A new `fontaine-remote/src/dialer.rs` holds `ControllerDialer::start(endpoint, binding, hub, session, relay, revoked)`,
-one task per binding; `revoked` is the per-registration revocation closure (section 7). It loops:
+one task per binding; `revoked` is the per-registration revocation closure (section 7). `RemoteServer`
+owns the dialers, because it alone holds the endpoint: `start_dialer(HostBinding, revoked)` (the TUI
+calls it at bound startup; the server calls it itself after a successful `bind`, replacing any dialer
+for the same controller), `stop_dialer(&BindingId)` and `dialers() -> Vec<(BindingId, ControllerState)>`
+(the status bar and `/remote status` read it). `shutdown` stops all dialers. Each dialer loops:
 
 1. Check `revoked()`; if it is true, stop the dialer and mark the binding `Inert`. Then
    `endpoint.connect(controller_addr_or_id, CONTROL_ALPN)`. The QUIC handshake proves the peer
@@ -282,11 +286,12 @@ on the host.
 - **Where**: `fontaine-tui/src/lib.rs`, next to `if remote { … }`. If the run is interactive (the
   TUI), `FileStore::bindings()` is read. If it has an entry for `canonicalize(primary_root)`, the
   code calls `ui.start_remote_bound(&runtime, binding)`. That path starts the endpoint with no ticket
-  and starts the dialer.
+  and calls `RemoteServer::start_dialer`.
   - This also applies to `--resume` and `--continue`, because the binding belongs to the project, not
     to a session.
   - `/clear` tears remote control down (`remote_clear` → `remote_teardown`) and sets it `Off`. After it
-    the session calls `start_remote_bound` again when the project has a binding. `/resume` and
+    the session calls `start_remote_bound` again only if the project binding's dialer was running just
+    before the clear (not after `/remote off` or `/remote-control-project off`). `/resume` and
     `/branch` end the drive and start a fresh one, whose startup check covers them.
   - In a bound project, `fontaine --remote` starts one endpoint that runs the binding's dialer and
     also mints the ticket (`start_remote_bound` takes an optional ticket TTL), instead of calling
@@ -299,7 +304,6 @@ on the host.
 - The model has no tool for it.
 - A device cannot run `/remote*`: `device_allowed` already refuses `Command::Remote`.
 - Audit: `record_remote_event("auto_enabled", "binding <id> controller <node>", Allow)` at enable.
-  The ledger gets the same record.
 - A transcript notice reads "remote control is on: this project is bound to `<label>`
   (/remote-control-project off removes it)".
 
@@ -322,12 +326,12 @@ This way remote control is never on silently.
 |---|---|
 | `/remote-control-session [--ttl]` | Turns on if off, mints a ticket and shows the QR code. A controller that pairs gets a `Session` binding. |
 | `/remote-control-project [--ttl]` | The same, with a `Project` binding written for this project. It replaces an existing binding for the project. |
-| `/remote-control-project off` | Removes this project's binding from the file, stops its dialer, closes its connection and records `binding_removed`. Remote control stays on only if something else still uses it: a session binding, an attached terminal or a live ticket. |
-| `/remote status` | On or off, the bindings (scope, controller label, state, short id), attached terminals and the live ticket. |
+| `/remote-control-project off` | Removes this project's binding from the file, calls `stop_dialer`, closes its connection and records `binding_removed`. Remote control stays on only if something else still uses it: a session binding, an attached terminal or a live ticket. |
+| `/remote status` | On or off, the bindings (scope, controller label, state from `dialers()`, short id), attached terminals and the live ticket. |
 | `/remote devices` | Lists this session's bindings and attached terminals, plus the user's project bindings (project path, controller label, short id). |
-| `/remote revoke <label\|id-prefix\|node-prefix>` | Removes a project binding from the file or a session binding from memory, or drops an attached terminal from the in-memory paired set, and closes its connections. |
+| `/remote revoke <label\|id-prefix\|node-prefix>` | Removes a project binding from the file or a session binding from memory, or drops an attached terminal from the in-memory paired set, and closes its connections (`stop_dialer` for a binding). |
 | `/remote ticket [--ttl]` | Re-mints a ticket. The pending scope is `Session`, as for `fontaine --remote`, so a controller that pairs on it gets a session binding; a terminal gets a plain attach. |
-| `/remote off` | Turns everything off for this session. Session bindings are dropped. A project binding is kept but its dialer stops for this session. |
+| `/remote off` | Turns everything off for this session. Session bindings are dropped. A project binding is kept but its dialer stops for this session, and stays stopped after `/clear`. |
 | `fontaine --remote` | Unchanged meaning: start with remote control on and a ticket shown. It pairs a terminal, or a controller with a session binding. |
 
 - `/remote-control-session`, `/remote-control-project` and `/remote ticket` without a TTL
@@ -335,8 +339,10 @@ This way remote control is never on silently.
 - **Removed, with no alias**: `/remote-control`, `/remote control` and `/remote on`. `/remote on`
   is folded into `/remote-control-session`.
 - `RemoteCommand` becomes `{ Session(Duration), Project(Duration), ProjectOff, Off, Status, Ticket(Duration), Devices, Revoke(String) }`.
-- The builtins `remote-control-session` and `remote-control-project` map onto `Command::Remote(..)`,
-  so `device_allowed` keeps refusing them with no new arm.
+- The builtins `remote-control-session` and `remote-control-project` map onto `Command::Remote(..)`
+  carrying a pre-parsed `RemoteCommand`, so `device_allowed` keeps refusing them with no new arm.
+  `parse_remote_command` has no `session` or `project` verb, so a typed `/remote session|project` is
+  refused at parse, consistent with the no-alias rule.
 
 **Offline CLI**:
 - `fontaine remote devices` lists the project bindings in `remote_bindings.json`.
@@ -419,8 +425,7 @@ Each property, and what keeps it:
 
 ## Implementation Steps
 
-1. **Base.** The branch is rebased on #833; reuse its `SessionIdentity` and `friendly_names`.
-   If #833 merges first, rebase onto `main`.
+1. **Base**: `main` at 4f1d68cb (#833 merged); reuse `SessionIdentity` and `friendly_names`.
 2. **`fontaine-remote` keys and protocol.**
    - Remove `DeviceStore::host_key` and add `ServerConfig::key`.
    - Add `CONTROL_ALPN = b"fontaine/control/1"`, `ControlMsg::{Hello, Challenge, Proof, Rejected { reason }}`
@@ -438,7 +443,10 @@ Each property, and what keeps it:
      scope text only when set.
    - In-memory paired set for terminal devices: the host passes `fontaine_remote::MemoryDeviceStore`.
 4. **`dialer.rs`** (`ControllerDialer`, taking the revocation closure), with the backoff constants `DIAL_FIRST = 1s` and
-   `DIAL_MAX = 8s`, plus the `controller_state` hook.
+   `DIAL_MAX = 8s`, plus the `controller_state` hook. `RemoteServer` owns the dialers: add
+   `start_dialer(HostBinding, revoked)`, `stop_dialer(&BindingId)` and
+   `dialers() -> Vec<(BindingId, ControllerState)>`; the server starts the dialer itself after a
+   successful `bind` (replacing any dialer for the same controller), and `shutdown` stops all.
 5. **`link.rs` and `controller.rs`.**
    - Move `apply` and `pump_frames` into `link.rs`.
    - `client.rs`: a `controller` option in `AttachOptions` sent in `Auth::Pair`; `first_reply` accepts
@@ -456,7 +464,8 @@ Each property, and what keeps it:
    - New `RemoteCommand` and the builtins `remote-control-session` and `remote-control-project`.
    - Remove `remote-control` and `on`.
    - `start_remote` with a fresh key and no lock.
-   - `start_remote_bound`.
+   - `start_remote_bound` (calls `RemoteServer::start_dialer`); `/remote-control-project off` and revoke
+     call `stop_dialer`; the status bar and `/remote status` read `dialers()`.
    - The pending scope on the ticket.
    - `RemoteSurface::bind`.
    - The status-bar texts.
@@ -467,8 +476,8 @@ Each property, and what keeps it:
    - Update the `remote/mod.rs` `USAGE`, `show_remote_status`'s "/remote on enables it",
      `mint_remote_ticket`'s "enable it first: /remote on", the `Command::Remote` doc comment
      (`commands.rs:44`) and the `commands.rs` tests (`:1260-1262`, `:1723`) to the new names.
-   - Call `start_remote_bound` again after `/clear` when the project has a
-     binding, and make `--remote` in a bound project use the single path.
+   - Call `start_remote_bound` again after `/clear` only when the project has a
+     binding whose dialer was running just before the clear, and make `--remote` in a bound project use the single path.
 8. **CLI** (`fontaine/src/cli.rs`, `attach_cmd.rs`).
    - Remove `--host-name` and the host selector.
    - `run_remote` works on bindings.
@@ -480,9 +489,12 @@ Each property, and what keeps it:
 9. **Android** (`store.rs`, `app.rs`, `ui.rs`, `android/mod.rs`): the lifecycle, the `Mirror` per
    session, and the Sessions and Bindings lists. Pairing uses `controller: true`.
 10. **Docs and CHANGELOG** (see Documentation).
-11. **Master plan.** Add the Decisions lines from this plan's Decisions at the end of
-    `tasks/fontaine_harness_plan.md`'s `### TUI` subsection (remote lines live there), dated, with
-    `(#832)`.
+11. **Master plan.** Prefix the master-plan Decisions lines this plan reverses with "(Superseded by the
+    2026-12-03 (#832) lines …)": ~556 (`### Config`, #664, address-lookup publication under the
+    persistent host key), ~1434 (#664, `fontaine attach <ticket|host>` / `/remote on`) and ~1437 (#706,
+    `/remote-control` maps onto `/remote control`). Add the new address-lookup line (the host key is
+    per session; the app publishes its node id only while open) at the end of `### Config`, and the
+    rest of this plan's Decisions at the end of `### TUI`, dated, with `(#832)`.
 
 ## Files to Modify
 
@@ -492,6 +504,8 @@ Each property, and what keeps it:
 - `rust/fontaine-tui/src/remote/{mod.rs, store.rs, surface.rs, client_ui.rs}`
 - `rust/fontaine-tui/src/{commands.rs, guardian_prompt.rs, lib.rs}` and `src/ui/remote.rs`
 - `rust/fontaine-tui/tests/remote.rs`
+- `rust/fontaine-tui/examples/live_area.rs` (`:10`, rename `/remote-control` in the doc comment)
+- `SECURITY.md` (the remote-control in-scope list at `:15-21`)
 - `rust/fontaine/src/{cli.rs, attach_cmd.rs, lib.rs}`
 - `rust/fontaine-android/src/{store.rs, app.rs, ui.rs, android/mod.rs}`
 - `docs/remote.md`, `docs/android.md`, `docs/tui.md`, `docs/configuration.md`, `CHANGELOG.md`
@@ -519,8 +533,6 @@ Each property, and what keeps it:
   `--host-name` go. Reason: decided by the issue.
 - 2026-12-03: `fontaine attach` still needs the host-terminal confirmation for every new terminal
   device. Reason: the conservative choice the issue left open.
-- 2026-12-03: The work branch is stacked on PR #833 (#831), at the user's instruction, so the
-  session list reuses its `SessionIdentity` and `friendly_names`.
 - 2026-12-03: A project binding that the app no longer knows (`NotPaired` from the controller) becomes
   inert for that session, with a notice. The file is not deleted automatically. Reason: never
   delete user data on a remote signal; the user removes it with `/remote-control-project off` or
@@ -549,6 +561,8 @@ Each property, and what keeps it:
   "the /remote-control ticket" at `:25`.
 - `docs/configuration.md:1277`: name the commands that enable remote control, and project
   bindings.
+- `SECURITY.md`: in the remote-control in-scope list, add a session reaching the app without the
+  binding key, and a project binding created or used other than by the host terminal.
 - `CHANGELOG.md`: an entry under Unreleased, including the breaking removals.
 
 ## Testing Strategy
@@ -583,12 +597,14 @@ in-process test relay.
   - `binding_created` is audited.
   - A new `Ui` in the same project auto-enables, audits `auto_enabled` and shows `remote: project ·
     waiting for …`.
-  - A `Ui` in another path, a subdirectory or a worktree does not auto-enable.
+  - A `Ui` in an unbound path does not auto-enable. (A `binding_for` unit test in
+    `fontaine-tui/src/remote/store.rs` covers another path, a subdirectory and a worktree.)
   - `/remote-control-project off` removes the entry and closes the connection.
   - An offline revoke (editing the file through `FileStore`) closes a connected controller: the
     controller sends a frame (e.g. `Ping`) after the edit to trigger the check, instead of waiting
     15 s.
-  - After `/clear` in a bound project, remote control comes back on.
+  - After `/clear` in a bound project whose dialer was running, remote control comes back on.
+  - `/remote off` then `/clear` stays off.
   - `fontaine --remote` in a bound project starts one endpoint, runs the dialer and shows a ticket.
   - Two `Ui` remote hosts at once both start: this replaces
     `another_session_holding_the_host_lock_refuses_remote_on`.
