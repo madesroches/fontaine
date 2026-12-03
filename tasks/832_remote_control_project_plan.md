@@ -198,7 +198,8 @@ pub fn verify(binding: &ControllerBinding, nonce, controller, session, sig: &Sig
      `controller = connection.remote_id()` and the addresses from `endpoint.remote_info`. `Bind` is
      `{ binding: HostBinding, host_label, project, project_path }`. The TUI implementation supplies the
      scope from its pending ticket scope and mints the `HostBinding`.
-   - A `Project` binding is written to `remote_bindings.json`. If the write fails, the result is
+   - The crate does no file I/O. The TUI's `bind` implementation writes a `Project` binding's entry to
+     `remote_bindings.json` and returns `Err` if the write fails; the crate then turns the `Err` into
      `Rejected(Closed)` plus `HostSession::warn`.
    - The crate sends `HostMsg::Bound { id, public_key, host_label, project, project_path, scope }` built from
      the `Bind`, then `Bye`, and closes the pairing connection.
@@ -228,7 +229,9 @@ for the same controller), `stop_dialer(&BindingId)` and `dialers() -> Vec<(Bindi
 
 1. Check `revoked()`; if it is true, stop the dialer and mark the binding `Inert`. Then
    `endpoint.connect(controller_addr_or_id, CONTROL_ALPN)`. The QUIC handshake proves the peer
-   holds the controller key.
+   holds the controller key. Each attempt (connect, open_bi and the Hello/Challenge/Proof exchange
+   of steps 1-4) runs under a timeout of `DIAL_MAX` (8 s); a timed-out attempt counts as lost and
+   goes to the backoff in step 7.
 2. Open a bi stream and write `ControlMsg::Hello { v }`.
 3. Read `ControlMsg::Challenge { nonce }`. The nonce is 32 bytes and the read uses
    `FRAME_TIMEOUT`.
@@ -468,6 +471,8 @@ Each property, and what keeps it:
      call `stop_dialer`; the status bar and `/remote status` read `dialers()`.
    - The pending scope on the ticket.
    - `RemoteSurface::bind`.
+   - `RemoteSurface` also names controllers from their bindings' `controller_label` (host notices and
+     approval attribution otherwise use `store.devices()`, which does not hold controllers).
    - The status-bar texts.
    - Audit rules `binding_created`, `binding_removed`, `auto_enabled`, `controller_connected`,
      `controller_disconnected` and `binding_inert`.
@@ -491,7 +496,8 @@ Each property, and what keeps it:
 10. **Docs and CHANGELOG** (see Documentation).
 11. **Master plan.** Prefix the master-plan Decisions lines this plan reverses with "(Superseded by the
     2026-12-03 (#832) lines …)": ~556 (`### Config`, #664, address-lookup publication under the
-    persistent host key), ~1434 (#664, `fontaine attach <ticket|host>` / `/remote on`) and ~1437 (#706,
+    persistent host key), ~925 (`### Guardian`, #664, "the paired NodeId, stored in the user-scope
+    `paired_devices.json` and revocable, is the authorization"), ~1434 (#664, `fontaine attach <ticket|host>` / `/remote on`) and ~1437 (#706,
     `/remote-control` maps onto `/remote control`). Add the new address-lookup line (the host key is
     per session; the app publishes its node id only while open) at the end of `### Config`, and the
     rest of this plan's Decisions at the end of `### TUI`, dated, with `(#832)`.
@@ -561,6 +567,13 @@ Each property, and what keeps it:
   "the /remote-control ticket" at `:25`.
 - `docs/configuration.md:1277`: name the commands that enable remote control, and project
   bindings.
+- `docs/configuration.md:1274` (the `relay` row): replace "publishes the host's node id and home relay
+  URL … so paired devices can find it again" with the app publishing its node id while it is open; the
+  host key is per session.
+- `docs/remote.md` "Revoking a device" (~:113-116): rewrite for bindings, replacing the offline revoke of
+  `paired_devices.json` and the `not_paired` `Resume`.
+- `docs/remote.md` "The Android app" (~:104-108): replace "reattaches to a paired host without a new
+  ticket" with the session reaching the app through its binding.
 - `SECURITY.md`: in the remote-control in-scope list, add a session reaching the app without the
   binding key, and a project binding created or used other than by the host terminal.
 - `CHANGELOG.md`: an entry under Unreleased, including the breaking removals.
