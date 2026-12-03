@@ -580,6 +580,11 @@ impl App {
         })
     }
 
+    /// Called when storing the identity failed, so the next status retries it.
+    pub fn remember_failed(&mut self) {
+        self.remembered = None;
+    }
+
     /// The friendly name of the connected host: its short id until its facts are stored, and for
     /// a host the store does not list.
     fn host_name(&self, names: &[String]) -> String {
@@ -1167,6 +1172,21 @@ mod tests {
         }));
         assert!(matches!(
             app.on_client_event(snap),
+            Some(Action::Remember { .. })
+        ));
+    }
+
+    #[test]
+    fn a_failed_store_write_is_retried_on_the_next_status() {
+        let mut app = paired();
+        assert!(matches!(
+            app.on_client_event(identity_status("a")),
+            Some(Action::Remember { .. })
+        ));
+        assert!(app.on_client_event(identity_status("a")).is_none());
+        app.remember_failed();
+        assert!(matches!(
+            app.on_client_event(identity_status("a")),
             Some(Action::Remember { .. })
         ));
     }

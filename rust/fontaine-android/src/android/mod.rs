@@ -679,6 +679,7 @@ impl Activity {
                 }) {
                     Ok(()) => self.refresh_hosts(),
                     Err(e) => {
+                        self.app.remember_failed();
                         log::warn!("cannot store the host's details: {}", chain(&e));
                         self.app
                             .set_notice(format!("cannot store the host's details: {}", chain(&e)));
