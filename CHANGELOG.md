@@ -21,6 +21,9 @@ All notable changes are recorded here. The format follows
   in the host transcript with the device's name, audited, and recorded with the device's node id on
   the ledger's AFK records. `dontAsk` stays out of reach, and `/afk` and the guardian toggles stay
   refused to devices. An older host shows the mode and offers no control. See `docs/remote.md`.
+- The Android app's transcript text size follows a two-finger pinch (#823), between about 60% and
+  250% of the default, with the text under the fingers kept in place; only the transcript scales,
+  and the size is kept across restarts. See `docs/android.md`.
 
 #### Build and release
 
