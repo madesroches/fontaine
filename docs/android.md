@@ -89,10 +89,10 @@ the rest sit in a drawer you pull down.
   way to open it. Touch the pill again, the handle at the drawer's foot or the dimmed transcript, or
   press Back, to close it.
 - The **drawer** spans the full width and is as tall as its contents, up to 85% of the screen, with
-  its own scroll beyond that. It holds the host's name as the paired-hosts list shows it, model and branch with the chips for the goal,
-  running agents, scheduled work and background shells and monitors; the **mode** as a 2x2 grid of
-  radios; the agent list; **Todos**, **Commands** and **Leave** tiles; and the messages queued
-  behind the running turn.
+  its own scroll beyond that. It holds the host's name as the paired-hosts list shows it, model and
+  branch with the chips for the goal, running agents, scheduled work and background shells and
+  monitors; the **mode** as a 2x2 grid of radios; the agent list; **Todos**, **Commands** and
+  **Leave** tiles; and the messages queued behind the running turn.
 - The **mode** radios list the modes the host offers, in Shift+Tab order, with the current one
   checked. A tap asks the host, which applies it as Shift+Tab does, so the same refusals hold; the
   radio moves when the host confirms and follows a change made at the terminal too. Against an older

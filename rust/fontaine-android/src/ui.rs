@@ -286,7 +286,10 @@ thread_local! {
 
 #[cfg(test)]
 fn item_key(label: &str) -> &str {
-    label.split_once("##").map_or(label, |(_, id)| id)
+    label
+        .split_once("###")
+        .or_else(|| label.split_once("##"))
+        .map_or(label, |(_, id)| id)
 }
 
 /// Records the rect of the item just drawn.
@@ -920,13 +923,30 @@ fn scan(view: &View<'_>, frame: &Frame<'_>, state: &mut UiState, taps: &mut Vec<
     if !view.hosts.is_empty() {
         caption("Paired hosts");
         for (host, name) in view.hosts.iter().zip(&view.host_names) {
-            // The short id after `##` is the ImGui id, so two entries never share one.
-            let label = format!("{name}##{}", fontaine_remote::short_node(&host.node));
+            let label = host_label(name, &fontaine_remote::short_node(&host.node));
             if secondary_button(&label) {
                 taps.push(Tap::ConnectHost(host.node.clone()));
             }
         }
     }
+}
+
+/// A paired-host button label whose visible text is `name` as given and whose ImGui id is the short
+/// id, so two entries never share one. ImGui hides everything from the first `##`, so a host-supplied
+/// name must not hold one: a space goes between consecutive `#`, and another before the `###` id.
+fn host_label(name: &str, short: &str) -> String {
+    let mut label = String::with_capacity(name.len() + short.len() + 4);
+    let mut prev = None;
+    for ch in name.chars() {
+        if ch == '#' && prev == Some('#') {
+            label.push(' ');
+        }
+        label.push(ch);
+        prev = Some(ch);
+    }
+    label.push_str(" ###");
+    label.push_str(short);
+    label
 }
 
 fn text_height(body: &str, width: f32) -> f32 {
@@ -3127,6 +3147,44 @@ mod tests {
         assert_eq!(
             h.tap(&view, &mut state, &second),
             [Tap::ConnectHost(node(2).to_string())]
+        );
+    }
+
+    #[test]
+    fn paired_host_names_with_hash_marks_are_not_cut_and_still_connect() {
+        let node = |seed: u8| fontaine_remote::SecretKey::from_bytes(&[seed; 32]).public();
+        let host = |seed: u8, folder: &str, task: &str| fontaine_remote::StoredHost {
+            node: node(seed).to_string(),
+            label: "l".into(),
+            addr: fontaine_remote::EndpointAddr::new(node(seed)),
+            session: Some(fontaine_remote::SessionIdentity {
+                computer: "box".into(),
+                root: folder.into(),
+                name: None,
+                task: Some(task.into()),
+            }),
+        };
+        let mut app = App::new();
+        app.set_hosts(vec![host(1, "/C#", "fix"), host(2, "/p", "## x")]);
+        let view = app.view();
+        for (name, short) in view.host_names.iter().zip([1u8, 2]) {
+            let short = fontaine_remote::short_node(&node(short).to_string());
+            let label = host_label(name, &short);
+            let visible = label.split("##").next().expect("split yields one item");
+            assert_eq!(visible.trim_end(), name.replace("##", "# #"));
+            assert!(visible.contains(name.split('#').next().unwrap()));
+        }
+        let mut h = Harness::new();
+        h.camera_ready = false;
+        let mut state = UiState::default();
+        h.idle(&view, &mut state);
+        h.idle(&view, &mut state);
+        let first = fontaine_remote::short_node(&node(1).to_string());
+        let second = fontaine_remote::short_node(&node(2).to_string());
+        assert!(drawn(&first) && drawn(&second));
+        assert_eq!(
+            h.tap(&view, &mut state, &first),
+            [Tap::ConnectHost(node(1).to_string())]
         );
     }
 }
