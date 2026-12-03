@@ -92,17 +92,17 @@ protocol version bump; this is the same additive pattern as `modes` and `skills`
   Option<SessionIdentity>`. Existing `attach_hosts.json` files read unchanged; `PAIRED_VERSION`
   does not change.
 - `remember` keeps the stored `session` when it upserts (as it keeps the label), so a resume or a
-  re-pair does not wipe it.
+  re-pair does not wipe it. The keep-label-and-session merge moves out of `client.rs`'s closure into a
+  pure `AttachHosts::remember(&mut self, host: StoredHost, keep_label: bool)` in `paired.rs`, which
+  `client.rs` calls.
 - `AttachHosts::set_session(&mut self, node: &str, session: SessionIdentity) -> bool` sets it on the
   entry for `node` and returns whether anything changed (no entry → false).
 
 ### Naming rule (`fontaine-remote/src/paired.rs`, portable, unit-tested)
 
 ```rust
-impl AttachHosts {
-    /// A name per stored host, in list order, unique across the list.
-    pub fn friendly_names(&self) -> Vec<String>
-}
+/// A name per stored host, in list order, unique across the list.
+pub fn friendly_names(hosts: &[StoredHost]) -> Vec<String>
 ```
 
 1. **Base.** From the host's `session`, each part re-sanitized with `sanitize_label` (the file is
@@ -115,7 +115,7 @@ impl AttachHosts {
      This is what an entry paired with an older host shows.
 2. **Descriptor.** Hosts whose bases are equal (compared after sanitizing) each get
    `base · descriptor`, where the descriptor is the sanitized `name`, else `task`, cut to 24
-   characters with `…`.
+   characters with `…`. A host in such a group with no descriptor keeps its bare base.
 3. **Sequence number.** Hosts whose names are still equal after step 2 (no descriptor, or the same one)
    get ` #1`, ` #2`, … in list order, which is pairing order and stays stable as entries are
    refreshed in place by `upsert`.
@@ -127,8 +127,9 @@ The rule depends only on the stored list, so the scan screen and the drawer alwa
 - `model.rs` `Status` gains `pub session: Option<SessionIdentity>` (re-exported from
   `fontaine-remote`).
 - `App` keeps the full node of the host it is connecting to (`host_node`, set in `confirm_pairing`
-  and `connect_host`, cleared in `reset_session`) and the identity it last asked to store
-  (`remembered: Option<SessionIdentity>`).
+  and `connect_host`) and the identity it last asked to store (`remembered:
+  Option<SessionIdentity>`); both are cleared in `reset_session`, so a second host with an identical
+  identity is still remembered.
 - When a snapshot or status event brings a `session` different from `remembered`,
   `on_client_event` returns a new `Action::Remember { node, session }` and updates `remembered`.
   A status event currently returns `None`, so returning one action is enough. The activity's
@@ -136,39 +137,45 @@ The rule depends only on the stored list, so the scan screen and the drawer alwa
   showing a notice on a store error, as `refresh_hosts` already does. Writing only on change keeps
   the store from being rewritten on every status event.
 - Display:
-  - Scan screen paired-hosts list: the friendly name instead of `"{label} ({short})"`. The short id
+  - Scan screen paired-hosts list: the friendly name instead of `"{label} ({short})"`; `View` gains
+    `host_names: Vec<String>`, parallel to `hosts`, computed by `friendly_names(&self.hosts)`. The short id
     stays the ImGui id after `##`, so two entries never share an id.
   - Drawer facts line (`ui.rs:2233`): the friendly name of the connected host, taken from
-    `hosts.friendly_names()` at the index of `host_node`. It is the short id until the first status
+    `friendly_names(&hosts)` at the index of `host_node`. It is the short id until the first status
     has been stored, and for a host the store does not list.
   - Confirm and pairing screens keep the short node id: that is the moment the person verifies the
     host, and the app has no host facts yet (same choice as #804).
-- `View::host` becomes the friendly name; `App` computes it in `view()` from `self.hosts` and
-  `host_node`.
+- `View::host` becomes an owned `String` holding the friendly name; `App` computes it in `view()` from
+  `self.hosts` and `host_node`.
 
 ## Implementation Steps
 
 1. `fontaine-remote/src/protocol.rs`: add `SessionIdentity`; re-export it from `lib.rs`.
 2. `fontaine-remote/src/paired.rs`: `StoredHost::session`, `AttachHosts::set_session`,
-   `AttachHosts::friendly_names` and its helpers (folder of a root, descriptor cut), with unit tests.
-3. `fontaine-remote/src/client.rs`: `remember` keeps the stored `session`; update the existing tests
-   that build `StoredHost` literals (`fontaine-remote`, `fontaine-tui/src/remote/store.rs`,
-   `fontaine-android/src/store.rs`, `app.rs` tests) with `session: None`.
+   `AttachHosts::remember` (the pure merge) and free `friendly_names` with its helpers (folder of a
+   root, descriptor cut), with unit tests.
+3. `fontaine-remote/src/client.rs`: `remember` calls `AttachHosts::remember`, keeping the stored
+   `session`; update the `StoredHost` literals with `session: None`: `fontaine-remote`
+   `tests/loopback.rs` (~228; ~514 uses struct update and needs none), `fontaine-tui/src/remote/store.rs`,
+   `fontaine-tui/tests/remote.rs` (~614), `fontaine/src/attach_cmd.rs` (test ~448),
+   `fontaine-android/src/store.rs`, `app.rs` tests.
 4. `fontaine-sdk/src/core/ledger.rs`: `LedgerView::session_name`, set in `apply`;
    `fontaine-sdk/src/core/session.rs`: `Session::current_name`.
 5. `fontaine-tui/src/host.rs` (new): `computer_name()`; `hyperlink.rs` uses it.
 6. `fontaine-tui`: `App::session_identity`, refreshed in `ui/mod.rs` `draw`; `remote/event.rs`
    `Status::session` filled by `Status::of`; update status literals in tests
    (`remote/client_ui.rs`, `remote/event.rs`).
-7. `fontaine-android/src/model.rs`: `Status::session`. `app.rs`: `host_node`, `remembered`,
-   `Action::Remember`, friendly `View::host`. `android/mod.rs`: `perform` handles `Remember`.
+7. `fontaine-android/src/model.rs`: `Status::session`. `app.rs`: `host_node`, `remembered` (both cleared in `reset_session`),
+   `Action::Remember`, owned friendly `View::host`, `View::host_names`. `android/mod.rs`: `perform` handles `Remember`.
    `ui.rs`: paired-hosts buttons use the friendly names.
 8. Docs and CHANGELOG (below); fmt, clippy, tests, the Windows clippy check (the `host.rs` cfg
    split).
 
 ## Files to Modify
 
-- `rust/fontaine-remote/src/protocol.rs`, `paired.rs`, `client.rs`, `lib.rs`
+- `rust/fontaine-remote/src/protocol.rs`, `paired.rs`, `client.rs`, `lib.rs`, `tests/loopback.rs` (test
+  literals)
+- `rust/fontaine/src/attach_cmd.rs` (test literal), `rust/fontaine-tui/tests/remote.rs` (test literals)
 - `rust/fontaine-sdk/src/core/ledger.rs`, `core/session.rs`
 - `rust/fontaine-tui/src/host.rs` (new), `lib.rs`, `hyperlink.rs`, `app.rs`, `ui/mod.rs`,
   `remote/event.rs`, `remote/client_ui.rs` (test literals), `remote/store.rs` (test literals)
@@ -215,24 +222,24 @@ The rule depends only on the stored list, so the scan screen and the drawer alwa
 
 Unit tests, all reachable with constructed inputs:
 
-- `paired.rs` `friendly_names`: unique `computer · folder`; folder from a Unix path, a Windows path,
+- `paired.rs` `friendly_names` (free fn): unique `computer · folder`; folder from a Unix path, a Windows path,
   a trailing separator, and a bare root; no session → sanitized label → short id; same base with
   different names → `· name`; same base, no name, different tasks → `· task` (cut with `…`); same
-  base and same descriptor → `#1`/`#2` in list order; mixed (two collide, a third unique stays bare);
+  base and same descriptor → `#1`/`#2` in list order; mixed (two collide, a third unique stays bare); a colliding host with no descriptor keeps its bare base while the other gets `· descriptor`;
   control characters in host-supplied text are stripped and equal-after-sanitizing counts as a
   collision.
 - `paired.rs` `set_session`: changed → true, same → false, unknown node → false; `attach_hosts.json`
   without `session` parses; a stored host without one serializes without the key.
-- `client.rs` `remember`: a resume keeps the stored `session` (there are already tests around
-  `remember`'s label keeping; add the session case beside them, or test the update closure if it is
-  extracted into a pure function).
+- `paired.rs` `AttachHosts::remember`: a resume keeps the stored `session`, and the label when
+  `keep_label` is set; a new node is appended.
 - `ledger.rs`: `session_name` follows the latest `SessionNamed`, including after reopening a
   persisted ledger.
 - `fontaine-tui` `remote/event.rs`: `Status::of` carries `app.session_identity`; a status JSON without
   `session` still deserializes (old host for `fontaine attach`).
 - `fontaine-android` `model.rs`: a status without `session` parses as `None`; with one parses it.
   `app.rs`: a first status with `session` yields `Action::Remember` with the full node; the same
-  identity again yields none; a changed one yields another; `View::host` is the friendly name once
+  identity again yields none; a changed one yields another; after `reset_session` and a switch to
+  another host, the same identity again still yields `Action::Remember`; `View::host` is the friendly name once
   `set_hosts` holds the stored session, and the short id before.
 - `host.rs`: `computer_name` is not unit-tested beyond "does not panic"; it reads the OS.
 
@@ -244,7 +251,6 @@ device):
 1. Pair with `fontaine --remote` started in `~/src/fontaine`; open the drawer → facts read
    `<hostname> · fontaine · <model> · <branch>`.
 2. Leave; the scan screen lists `<hostname> · fontaine`.
-3. With a second data directory (`FONTAINE_CONFIG_DIR=…`) start another host in the same folder,
-   `/rename docs pass`, pair → the list shows both entries with `· <name or task>` suffixes.
-
-## Open Questions
+3. With a second data directory (`FONTAINE_DATA_DIR=…`) start another host in the same folder,
+   `/rename docs pass`, pair → the renamed entry shows `· docs pass`; the other shows `· <task>` if it
+   was prompted, else its bare base.
