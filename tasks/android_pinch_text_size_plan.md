@@ -50,11 +50,12 @@ pub const DEFAULT_TEXT_SCALE: f32 = 1.0;
 pub fn clamp_text_scale(scale: f32) -> f32;
 
 /// A two-finger pinch. `start` records the finger distance and the scale when the second finger
-/// lands; `update` returns the new clamped scale, `start_scale * distance / start_distance`.
+/// lands (`slop` is the touch slop in pixels, passed by the caller as `TOUCH_SLOP_DP * scale`, as
+/// with `Pan`); `update` returns the new clamped scale, `start_scale * distance / start_distance`.
 #[derive(Debug, Default)]
 pub struct Pinch { /* start_distance, start_scale, active */ }
 impl Pinch {
-    pub fn start(&mut self, a: (f32, f32), b: (f32, f32), scale: f32);
+    pub fn start(&mut self, a: (f32, f32), b: (f32, f32), scale: f32, slop: f32) -> bool; // false: no pinch started
     pub fn update(&mut self, a: (f32, f32), b: (f32, f32)) -> Option<f32>; // None when inactive
     pub fn end(&mut self) -> bool;  // true when a pinch was active
     pub fn is_active(&self) -> bool;
@@ -66,8 +67,8 @@ impl Pinch {
 pub fn anchored_scroll(scroll: f32, focus: f32, ratio: f32) -> f32;
 ```
 
-A start distance under one touch slop (fingers landing on top of each other) does not start a
-pinch, so the ratio never divides by a near-zero distance.
+A start distance under `slop` (fingers landing on top of each other) does not start a
+pinch (`start` returns false), so the ratio never divides by a near-zero distance.
 
 ### Portable: settings file in `store.rs`
 
@@ -88,28 +89,29 @@ as the default; a corrupt file is `InvalidData`, which the caller logs and treat
 
 1. **Multi-touch routing (`android/mod.rs` `input`).** Track the positions of the first two
    pointers by pointer id. On `PointerDown` while the screen is the session and the first finger
-   is down, start a pinch:
+   is down and `ui_state.chrome` is not `Chrome::Drawer`, call `Pinch::start` with both
+   positions, the current text scale and `TOUCH_SLOP_DP * scale`; only when it returns true:
    - Cancel the first finger's ImGui press without a click: move the ImGui mouse off-screen
      (`-f32::MAX`) and release the button there, so no button under the finger fires on release.
    - Tell the UI the press was cancelled (`UiState::cancel_touch()`, below).
-   - `Pinch::start` with both positions and the current text scale.
    While the pinch is active, `Move` events update it and are not forwarded to ImGui; the new
    scale and the pinch centre are stored on the `Activity`. A pinch ends when either finger lifts
    (`PointerUp`, `Up`, `Cancel`); the remaining finger is not forwarded until it also lifts, so
    ending a pinch never turns into a drag or a tap. On end, the scale is saved with
    `set_text_scale`; a write error is logged and shown once as the app's notice (the same way
    other failures reach the person), and the in-memory scale stays.
-   Outside the session screen a second finger keeps today's behaviour (ignored).
+   Outside the session screen, or with the drawer open, a second finger keeps today's behaviour
+   (ignored).
 2. **Startup.** `android_main` reads `store.text_scale()` into `Activity::text_scale`
    (default on error, logged).
 3. **Drawing (`ui.rs`).** `Frame` gains `text_scale: f32` and `zoom_focus: Option<(f32, f32)>`
    (the pinch centre in screen pixels while a pinch moved this frame). `session()` pushes the
-   font with `igPushFont(NULL, FontSizeBase * text_scale)` just before `igBeginChild_Str` and pops
-   it after `igEndChild`, and reads `line` after the push so the minimum height, follow mode and
-   edge auto-scroll use the scaled line. Only the transcript scales: the pill, drawer, composer,
-   docked cards and buttons keep their size, so the controls never grow off screen. `heading()` is
-   not used inside the transcript, so it is unaffected.
-4. **Scroll anchoring.** `UiState` keeps the text scale it last drew with. When it differs from
+   font with `igPushFont(NULL, FontSizeBase * text_scale)` at its top, before `line` is read, and
+   pops it after `igEndChild`, so the minimum height, follow mode and edge auto-scroll use the
+   scaled line. Only the transcript scales: the pill, drawer, composer,
+   docked cards and buttons keep their size, so the controls never grow off screen.
+4. **Scroll anchoring.** `UiState` keeps the text scale it last drew with as an `Option<f32>`
+   starting `None`. When it is `Some(old)` and `old` differs from
    `frame.text_scale` inside the transcript child, set ScrollX and ScrollY with
    `anchored_scroll(scroll, focus - child_origin, new / old)` on each axis, with `zoom_focus`
    (or the child's top-left when there is none). The text under the fingers stays under them, as
@@ -160,6 +162,10 @@ as the default; a corrupt file is `InvalidData`, which the caller logs and treat
 
 ## Decisions
 
+- 2026-12-02: A pinch only starts on the session screen with the drawer closed; with the drawer open a second finger is ignored as before.
+- 2026-12-02: `Pinch::start` takes the touch slop in pixels and returns whether a pinch started; the ImGui press is cancelled only when it did.
+- 2026-12-02: The last-drawn text scale is an `Option<f32>`, so the first frame never anchors the scroll.
+
 ## Documentation
 
 `docs/android.md`, "In a session": a bullet saying that pinching the transcript with two fingers
@@ -177,9 +183,9 @@ Unit tests (host, every OS):
   one after divided by the ratio) and never goes negative.
 - `store.rs`: a missing settings file reads the default; a set value round-trips across reopen,
   rounded to two decimals; an out-of-range stored value reads clamped; a corrupt file is
-  `InvalidData`; the file is owner-only on Unix.
+  `InvalidData`.
 - `ui.rs` harness: with `text_scale = 2.0` the transcript's rows are taller than at 1.0 while the
-  footer buttons keep their size; a scale change with a focus keeps the scroll anchored;
+  footer buttons keep their size; a scale change with a focus keeps the scroll anchored; the first frame with a non-default scale leaves the scroll unchanged;
   `cancel_touch` during a held press means the following release neither toggles a reasoning row
   nor starts a fling, and a long hold after it starts no selection.
 
@@ -193,7 +199,7 @@ On a device or emulator in a session with a long transcript. Not automated becau
 1. Pinch out on the transcript: the text grows smoothly and the words between the fingers stay
    under them; the pill, buttons and composer keep their size.
 2. Pinch in past the smallest size and out past the largest: the size stops at the bounds.
-3. Start a pinch with the first finger on a reasoning row or a drawer-closing area: lifting does
+3. Start a pinch with the first finger on a reasoning row: lifting does
    not toggle the row or tap anything, and the transcript does not fling.
 4. Lift one finger mid-pinch, then move the other: nothing scrolls until both are up.
 5. Force-stop the app and reopen it: the text size is the last one chosen.
