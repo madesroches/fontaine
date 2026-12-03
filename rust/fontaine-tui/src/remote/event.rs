@@ -168,6 +168,15 @@ pub(crate) fn summarize_agents(rows: &[fontaine_sdk::agents::tree::AgentRow]) ->
         .collect()
 }
 
+/// A user-invocable skill as a device offers it in command completion. The description stays
+/// on the host: a device shows only the name and the argument hint.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) struct SkillSummary {
+    pub name: String,
+    /// Empty when the skill takes no argument hint.
+    pub hint: String,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Status {
     pub mode: String,
@@ -196,6 +205,10 @@ pub(crate) struct Status {
     /// predates the mode control: the mode is then shown and not settable.
     #[serde(default)]
     pub modes: Vec<String>,
+    /// The skills a device may offer after `/`, menu-checked so none shadows a built-in. Empty
+    /// from a host that predates the field.
+    #[serde(default)]
+    pub skills: Vec<SkillSummary>,
 }
 
 impl Status {
@@ -240,6 +253,7 @@ impl Status {
                 .iter()
                 .map(|mode| mode.as_str().to_string())
                 .collect(),
+            skills: app.device_skills.clone(),
         }
     }
 }
@@ -481,6 +495,21 @@ mod tests {
         assert!(old.modes.is_empty());
     }
 
+    #[test]
+    fn the_status_carries_the_hosts_skills_and_an_old_shape_still_parses() {
+        let mut app = host();
+        app.device_skills = vec![SkillSummary {
+            name: "review".into(),
+            hint: String::new(),
+        }];
+        let status = Status::of(&app);
+        assert_eq!(status.skills, app.device_skills);
+        let mut json = serde_json::to_value(&status).unwrap();
+        json.as_object_mut().unwrap().remove("skills");
+        let old: Status = serde_json::from_value(json).unwrap();
+        assert!(old.skills.is_empty());
+    }
+
     fn lines(app: &App) -> Vec<String> {
         app.transcript
             .lines(60, &Theme::preset(Default::default()))
@@ -596,6 +625,10 @@ mod tests {
             spend: "1k tok".into(),
             idle: false,
         }];
+        host.device_skills = vec![SkillSummary {
+            name: "review".into(),
+            hint: "[pr]".into(),
+        }];
         host.running = true;
         let (reply, _answer) = oneshot::channel();
         host.begin_approval(
@@ -696,6 +729,9 @@ mod tests {
             .map(|mode| mode.as_str())
             .collect();
         assert_eq!(status.modes, listed);
+        assert_eq!(status.skills.len(), 1);
+        assert_eq!(status.skills[0].name, "review");
+        assert_eq!(status.skills[0].hint, "[pr]");
         for name in listed {
             assert!(
                 fontaine_android::app::MODE_LABELS

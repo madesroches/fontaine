@@ -9,7 +9,7 @@ use sys::{ImVec2_c, ImVec4_c};
 
 use crate::app::{AgentChip, AgentHeader, DialogView, Screen, View};
 use crate::chrome::Chrome;
-use crate::commands::{DEVICE_COMMANDS, line_for};
+use crate::commands::{self, device_entries, line};
 use crate::field::Field;
 use crate::layout::{self, ChromeRects, Insets, Rect};
 use crate::model::{DiffKind, Entry, TodoItem};
@@ -1811,19 +1811,26 @@ fn todo_list(todos: &[TodoItem]) {
 }
 
 /// The commands the host runs for a device; a tap puts one in the prompt field.
-fn command_list(open: &mut bool, taps: &mut Vec<Tap>) {
-    for command in DEVICE_COMMANDS {
-        let label = if command.hint.is_empty() {
-            format!("/{}##cmd-{}", command.name, command.name)
-        } else {
-            format!("/{} {}##cmd-{}", command.name, command.hint, command.name)
-        };
-        if styled_button(&label, avail_width(), &NEUTRAL) {
-            taps.push(Tap::InsertCommand(line_for(command)));
+fn command_list(view: &View<'_>, open: &mut bool, taps: &mut Vec<Tap>) {
+    for entry in device_entries(view.skills) {
+        if styled_button(&entry_label(&entry, "cmd"), avail_width(), &NEUTRAL) {
+            taps.push(Tap::InsertCommand(line(&entry)));
             *open = false;
         }
     }
 }
+
+/// A command row's label: `/name hint`, with `id_prefix` and the name as its ImGui id.
+fn entry_label(entry: &commands::Entry<'_>, id_prefix: &str) -> String {
+    if entry.hint.is_empty() {
+        format!("/{}##{id_prefix}-{}", entry.name, entry.name)
+    } else {
+        format!("/{} {}##{id_prefix}-{}", entry.name, entry.hint, entry.name)
+    }
+}
+
+/// The most suggestions shown above the prompt field; the rest are reached by typing more.
+const MAX_SUGGESTIONS: usize = 6;
 
 /// The glyphs of the mode names the host's terminal draws are not in the app's font.
 fn plain(label: &str) -> String {
@@ -2109,6 +2116,19 @@ fn composer(
     };
     let (spacing_x, _) = style_pair(|s| s.ItemSpacing);
     let send = 56.0 * frame.scale;
+    let matches = view.suggestions(frame.field.as_str(), frame.field.cursor());
+    if !matches.is_empty() {
+        let (_, pad_y) = style_pair(|s| s.WindowPadding);
+        // SAFETY: a frame is open.
+        let row_h = unsafe { sys::igGetFrameHeightWithSpacing() };
+        let room = safe.h * 0.5 - send - 2.0 * pad_y;
+        let shown = layout::suggestion_rows(room, row_h, matches.len(), MAX_SUGGESTIONS);
+        for entry in &matches[..shown] {
+            if styled_button(&entry_label(entry, "sug"), avail_width(), &NEUTRAL) {
+                taps.push(Tap::InsertCommand(line(entry)));
+            }
+        }
+    }
     let width = (avail_width() - spacing_x - send).max(1.0);
     field_frame("prompt", frame.field, hint, state, taps, width);
     // SAFETY: a frame is open; the rounding is popped right after the button.
@@ -2319,7 +2339,7 @@ fn session_tiles(view: &View<'_>, state: &mut UiState, taps: &mut Vec<Tap>) {
     }
     if view.commands_allowed {
         if state.commands_open {
-            command_list(&mut state.commands_open, taps);
+            command_list(view, &mut state.commands_open, taps);
         }
     } else {
         state.commands_open = false;
@@ -2422,6 +2442,7 @@ mod tests {
     struct Harness {
         context: *mut sys::ImGuiContext,
         field: Field,
+        display: (f32, f32),
         camera_ready: bool,
         text_scale: f32,
         zoom_focus: Option<(f32, f32)>,
@@ -2448,6 +2469,7 @@ mod tests {
             Harness {
                 context,
                 field: Field::default(),
+                display: DISPLAY,
                 camera_ready: true,
                 text_scale: 1.0,
                 zoom_focus: None,
@@ -2458,7 +2480,7 @@ mod tests {
 
         fn frame(&mut self, view: &View<'_>, state: &mut UiState, input: Input) -> Vec<Tap> {
             let frame = Frame {
-                display: DISPLAY,
+                display: self.display,
                 insets: Insets::default(),
                 margin: layout::margin(1.0),
                 scale: 1.0,
@@ -2473,6 +2495,7 @@ mod tests {
             // SAFETY: the context is current; one frame, closed by `igRender`.
             let taps = unsafe {
                 let io = sys::igGetIO_Nil();
+                (*io).DisplaySize = v2(self.display.0, self.display.1);
                 match input {
                     Input::None => {}
                     Input::Move(x, y) => sys::ImGuiIO_AddMousePosEvent(io, x, y),
@@ -2712,6 +2735,119 @@ mod tests {
         h.idle(&view, &mut state);
         assert_eq!(h.tap(&view, &mut state, "Send"), [Tap::SubmitField]);
         assert_eq!(state.chrome, Chrome::Reading);
+    }
+
+    fn composing() -> UiState {
+        UiState {
+            chrome: Chrome::Composing,
+            ..UiState::default()
+        }
+    }
+
+    fn suggestion_ids() -> Vec<String> {
+        ITEM_RECTS.with(|rects| {
+            rects
+                .borrow()
+                .iter()
+                .filter(|(key, _)| key.starts_with("sug-"))
+                .map(|(key, _)| key.clone())
+                .collect()
+        })
+    }
+
+    #[test]
+    fn a_slash_prefix_offers_matching_commands_and_a_tap_inserts_one() {
+        let app = paired();
+        let view = app.view();
+        let mut h = Harness::new();
+        h.field.insert("/co");
+        let mut state = composing();
+        settle(&mut h, &view, &mut state);
+        assert!(drawn("sug-cost"));
+        assert!(!drawn("sug-btw"));
+        assert_eq!(
+            h.tap(&view, &mut state, "sug-cost"),
+            [Tap::InsertCommand("/cost".into())]
+        );
+        assert_eq!(state.chrome, Chrome::Composing);
+    }
+
+    #[test]
+    fn a_suggestion_for_a_command_with_an_argument_inserts_a_trailing_space() {
+        let app = paired();
+        let view = app.view();
+        let mut h = Harness::new();
+        h.field.insert("/comp");
+        let mut state = composing();
+        settle(&mut h, &view, &mut state);
+        assert_eq!(
+            h.tap(&view, &mut state, "sug-compact"),
+            [Tap::InsertCommand("/compact ".into())]
+        );
+    }
+
+    #[test]
+    fn no_suggestion_is_drawn_after_a_space_or_without_a_slash() {
+        let app = paired();
+        let view = app.view();
+        let mut h = Harness::new();
+        let mut state = composing();
+        for text in ["/btw x", "hello"] {
+            h.field = Field::default();
+            h.field.insert(text);
+            ITEM_RECTS.with(|rects| rects.borrow_mut().clear());
+            settle(&mut h, &view, &mut state);
+            assert!(suggestion_ids().is_empty(), "{text:?}");
+        }
+    }
+
+    #[test]
+    fn no_suggestion_is_drawn_in_a_subagent_view() {
+        let mut app = with_agents();
+        app.view_agent(Some("a1"));
+        let view = app.view();
+        let mut h = Harness::new();
+        h.field.insert("/co");
+        let mut state = composing();
+        ITEM_RECTS.with(|rects| rects.borrow_mut().clear());
+        settle(&mut h, &view, &mut state);
+        assert!(suggestion_ids().is_empty());
+    }
+
+    #[test]
+    fn a_host_skill_is_suggested_by_its_name_prefix() {
+        let mut app = paired();
+        app.on_client_event(crate::app::fixtures::snapshot(json!({
+            "status": { "skills": [{ "name": "review", "hint": "[pr]" }] },
+        })));
+        let view = app.view();
+        let mut h = Harness::new();
+        h.field.insert("/rev");
+        let mut state = composing();
+        settle(&mut h, &view, &mut state);
+        assert_eq!(
+            h.tap(&view, &mut state, "sug-review"),
+            [Tap::InsertCommand("/review ".into())]
+        );
+    }
+
+    #[test]
+    fn the_field_and_send_stay_inside_the_composer_on_a_short_display() {
+        let app = paired();
+        let view = app.view();
+        let mut h = Harness::new();
+        h.display = (400.0, 320.0);
+        h.field.insert("/");
+        let mut state = composing();
+        settle(&mut h, &view, &mut state);
+        let send = rect_of("Send");
+        assert!(send.bottom() <= h.display.1 + 0.5, "{send:?}");
+        assert!(send.y >= h.display.1 * 0.5 - 0.5, "{send:?}");
+        for id in suggestion_ids() {
+            let row = rect_of(&id);
+            assert!(row.bottom() <= send.y + send.h, "{id} {row:?}");
+        }
+        assert!(suggestion_ids().len() < 6);
     }
 
     #[test]

@@ -158,6 +158,15 @@ pub struct AgentSummary {
     pub idle: bool,
 }
 
+/// A user-invocable skill the host offers after `/`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct SkillSummary {
+    pub name: String,
+    /// Empty when the skill takes no argument.
+    pub hint: String,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(default)]
 pub struct TodoItem {
@@ -188,6 +197,9 @@ pub struct Status {
     /// The modes the host lets a device pick, as settings names in cycle order. Empty from a host
     /// that predates the mode control: the mode is then shown and not settable.
     pub modes: Vec<String>,
+    /// The host's user-invocable skills; empty from a host that does not publish them, which
+    /// leaves the built-in commands only.
+    pub skills: Vec<SkillSummary>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -344,6 +356,28 @@ mod tests {
         let status: Status =
             serde_json::from_str(r#"{"mode":"auto","modes":["manual","auto"]}"#).unwrap();
         assert_eq!(status.modes, ["manual", "auto"]);
+    }
+
+    #[test]
+    fn a_status_without_skills_parses_empty_and_one_with_skills_parses_them() {
+        let status: Status = serde_json::from_str(r#"{"mode":"manual"}"#).unwrap();
+        assert!(status.skills.is_empty());
+        let status: Status =
+            serde_json::from_str(r#"{"skills":[{"name":"review","hint":"[pr]"},{"name":"ship"}]}"#)
+                .unwrap();
+        assert_eq!(
+            status.skills,
+            [
+                SkillSummary {
+                    name: "review".into(),
+                    hint: "[pr]".into()
+                },
+                SkillSummary {
+                    name: "ship".into(),
+                    hint: String::new()
+                },
+            ]
+        );
     }
 
     #[test]

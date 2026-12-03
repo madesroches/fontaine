@@ -282,6 +282,8 @@ pub struct App {
     /// Every subagent of the tree, listed or not, as devices see them; written with the list
     /// below the status line.
     pub(crate) agent_summaries: Vec<crate::remote::AgentSummary>,
+    /// The user-invocable skills a device may offer after `/`; set with the menu's skill rows.
+    pub(crate) device_skills: Vec<crate::remote::SkillSummary>,
     /// The agent whose transcript is on screen; `None` is the main conversation.
     pub viewing: Option<String>,
     /// The next render erases the screen and its scrollback and writes the shown transcript
@@ -561,6 +563,7 @@ impl App {
             transcript: Transcript::default(),
             agent_views: HashMap::new(),
             agent_summaries: Vec::new(),
+            device_skills: Vec::new(),
             viewing: None,
             reprint: false,
             refusal: None,

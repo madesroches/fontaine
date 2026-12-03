@@ -104,7 +104,9 @@ confirmation in the host terminal is what authorizes a device, and the Android a
 The [Android app](android.md) is a device like `fontaine attach`: it sends the same prompts, slash
 lines, approval and question answers, interrupts and mode changes, subject to the same device command list, and is
 attributed by its node id. It scans the code, pairs through the host confirmation and reattaches to a
-paired host without a new ticket.
+paired host without a new ticket. The status the host mirrors also carries the names and argument
+hints of its user-invocable skills, so the app can offer them after `/`; an older host sends none and
+the app offers the built-in device commands only.
 
 ## Revoking a device
 

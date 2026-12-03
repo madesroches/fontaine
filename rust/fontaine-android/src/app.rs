@@ -9,10 +9,12 @@ use fontaine_remote::{
     Ticket, WireAnswer, fresh_key, short_node,
 };
 
+use crate::commands;
 use crate::layout;
 use crate::link;
 use crate::model::{
-    AgentSummary, Dialog, DiffPreview, Entry, Question, RemoteEvent, Snapshot, Status, TodoItem,
+    AgentSummary, Dialog, DiffPreview, Entry, Question, RemoteEvent, SkillSummary, Snapshot,
+    Status, TodoItem,
 };
 
 /// What a subagent's view says to a slash line: commands run in the main conversation only.
@@ -163,6 +165,8 @@ pub struct View<'a> {
     pub chips: Vec<String>,
     /// Whether the prompt field takes a slash line.
     pub commands_allowed: bool,
+    /// The host's user-invocable skills; empty without a status or from an older host.
+    pub skills: &'a [SkillSummary],
     /// The host's short id.
     pub host: &'a str,
     pub model: &'a str,
@@ -177,6 +181,17 @@ pub struct View<'a> {
     pub reconnecting_in_ms: Option<u64>,
     pub notice: Option<&'a str>,
     pub hosts: &'a [StoredHost],
+}
+
+impl View<'_> {
+    /// The commands and skills the prompt field could be completing. None in a subagent view,
+    /// where a slash line is refused, or off the session screen.
+    pub fn suggestions(&self, field_text: &str, cursor: usize) -> Vec<commands::Entry<'_>> {
+        if !self.commands_allowed || *self.screen != Screen::Session {
+            return Vec::new();
+        }
+        commands::suggestions(field_text, cursor, &commands::device_entries(self.skills))
+    }
 }
 
 impl App {
@@ -738,6 +753,7 @@ impl App {
             queued: self.status.as_ref().map_or(&[], |s| s.queued.as_slice()),
             chips: self.status_chips(),
             commands_allowed: self.viewing.is_none(),
+            skills: self.status.as_ref().map_or(&[], |s| s.skills.as_slice()),
             host: &self.host,
             model: self.status.as_ref().map_or("", |s| s.model.as_str()),
             branch: self.status.as_ref().and_then(|s| s.branch.as_deref()),
@@ -1298,6 +1314,30 @@ mod tests {
             "status": { "agents": [{ "id": null, "name": "main", "status": "idle" }] },
         })));
         assert!(app.view().agents.is_empty());
+    }
+
+    #[test]
+    fn suggestions_list_on_main_and_are_empty_in_a_subagent_view() {
+        let mut app = with_agents();
+        let view = app.view();
+        let names: Vec<&str> = view.suggestions("/co", 3).iter().map(|e| e.name).collect();
+        assert_eq!(names, ["compact", "context", "cost"]);
+        app.view_agent(Some("a1"));
+        assert!(app.view().suggestions("/co", 3).is_empty());
+    }
+
+    #[test]
+    fn skills_from_a_status_reach_the_view_and_the_suggestions() {
+        let mut app = paired();
+        assert!(app.view().skills.is_empty());
+        app.on_client_event(snapshot(json!({
+            "status": { "skills": [{ "name": "review", "hint": "[pr]" }] },
+        })));
+        let view = app.view();
+        assert_eq!(view.skills.len(), 1);
+        let found = view.suggestions("/rev", 4);
+        assert_eq!(found.len(), 1);
+        assert_eq!((found[0].name, found[0].hint), ("review", "[pr]"));
     }
 
     #[test]
