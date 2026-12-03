@@ -28,6 +28,7 @@ use crate::link::is_pair_link;
 use crate::scan::decode_luma;
 use crate::store::DirStore;
 use crate::ui::{self, PreviewView, Tap, UiState};
+use crate::zoom::{self, Route, TouchAction, TouchRouter};
 use camera::{Camera, Luma};
 use error::{Context, Error, chain};
 use jni_bridge::RawInsets;
@@ -437,6 +438,9 @@ struct FrameParams<'a> {
     raw_insets: Option<RawInsets>,
     content_rect: Rect,
     scale: f32,
+    text_scale: f32,
+    zoom_focus: Option<(f32, f32)>,
+    pinching: bool,
 }
 
 fn resolve_insets(raw: Option<RawInsets>, rect: Rect, display: (f32, f32)) -> Insets {
@@ -471,7 +475,11 @@ fn render(surface: &Surface, app: &App, state: &mut UiState, params: &FrameParam
             camera_ready: params.camera_ready,
             camera_denied: params.camera_denied,
             preview: params.preview,
-            scroll_to_end: true,
+            // Follow mode would snap a transcript at the bottom to the end and discard the
+            // anchor the pinch sets.
+            scroll_to_end: !params.pinching,
+            text_scale: params.text_scale,
+            zoom_focus: params.zoom_focus,
         };
         let taps = ui::draw(&view, &frame, state);
         sys::igRender();
@@ -518,6 +526,11 @@ struct Activity {
     last_link: Option<[u8; 32]>,
     label: String,
     scale: f32,
+    /// Transcript text size as a factor of the base size, changed by pinching.
+    text_scale: f32,
+    router: TouchRouter,
+    /// The pinch centre in screen pixels, while a pinch moved since the last frame.
+    zoom_focus: Option<(f32, f32)>,
     ui_state: UiState,
     /// The window insets as last read from Java, in physical pixels.
     insets: Option<RawInsets>,
@@ -848,6 +861,15 @@ impl Activity {
         }
     }
 
+    /// Saves the text size a pinch ended on. A failure is shown once; the size in memory stays.
+    fn save_text_scale(&mut self) {
+        if let Err(e) = self.store.set_text_scale(self.text_scale) {
+            log::warn!("cannot save the text size: {}", chain(&e));
+            self.app
+                .set_notice(format!("cannot save the text size: {}", chain(&e)));
+        }
+    }
+
     fn input(&mut self) {
         // Applied before the key and tap handling below, so what the app does in the same frame
         // lands on top of the keyboard's state and is pushed back by `push_ime`.
@@ -865,17 +887,67 @@ impl Activity {
         let chrome_open = self.ui_state.chrome.handles_back();
         let mut back = false;
         let imgui = self.surface.as_ref().map(|s| &s.imgui);
+        let mut pinch_ended = false;
+        // Whether a pinch may begin: the session screen, the drawer closed and the first finger
+        // inside the transcript as drawn last frame. Tested per event, so two fingers landing in
+        // one batch, before ImGui has seen the first press, still count.
+        let in_session =
+            *self.app.screen() == Screen::Session && self.ui_state.chrome != Chrome::Drawer;
         while events.next(|event| match event {
             InputEvent::MotionEvent(motion) => {
                 if let Some(imgui) = imgui
                     && motion.pointer_count() > 0
                 {
-                    let pointer = motion.pointer_at_index(0);
-                    let (x, y) = (pointer.x(), pointer.y());
-                    match motion.action() {
-                        MotionAction::Down => imgui.mouse(x, y, Some(true)),
-                        MotionAction::Up | MotionAction::Cancel => imgui.mouse(x, y, Some(false)),
-                        _ => imgui.mouse(x, y, None),
+                    let first = motion.pointer_at_index(0);
+                    let (x, y) = (first.x(), first.y());
+                    let action = match motion.action() {
+                        MotionAction::Down => Some(TouchAction::Down),
+                        MotionAction::PointerDown => Some(TouchAction::PointerDown),
+                        MotionAction::Move => Some(TouchAction::Move),
+                        MotionAction::PointerUp => Some(TouchAction::PointerUp),
+                        MotionAction::Up => Some(TouchAction::Up),
+                        MotionAction::Cancel => Some(TouchAction::Cancel),
+                        _ => None,
+                    };
+                    let Some(action) = action else {
+                        imgui.mouse(x, y, None);
+                        return InputStatus::Handled;
+                    };
+                    let pointers: Vec<(i32, (f32, f32))> = motion
+                        .pointers()
+                        .map(|p| (p.pointer_id(), (p.x(), p.y())))
+                        .collect();
+                    let acting = motion.pointer_at_index(motion.pointer_index()).pointer_id();
+                    let may_start = in_session
+                        && self.ui_state.transcript_rect().is_some_and(|r| {
+                            x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h
+                        });
+                    let route = self.router.route(
+                        action,
+                        acting,
+                        &pointers,
+                        self.text_scale,
+                        TOUCH_SLOP_DP * self.scale,
+                        may_start,
+                    );
+                    match route {
+                        Route::Forward => match action {
+                            TouchAction::Down => imgui.mouse(x, y, Some(true)),
+                            TouchAction::Up | TouchAction::Cancel => imgui.mouse(x, y, Some(false)),
+                            _ => imgui.mouse(x, y, None),
+                        },
+                        Route::Suppress => {}
+                        Route::StartPinch(_) => {
+                            // Released off-screen, so no button under the finger fires.
+                            imgui.mouse(-f32::MAX, -f32::MAX, Some(false));
+                            self.ui_state.cancel_touch();
+                            self.zoom_focus = self.router.centre();
+                        }
+                        Route::Pinch(scale) => {
+                            self.text_scale = scale;
+                            self.zoom_focus = self.router.centre();
+                        }
+                        Route::EndPinch => pinch_ended = true,
                     }
                 }
                 InputStatus::Handled
@@ -908,6 +980,9 @@ impl Activity {
             }
             _ => InputStatus::Unhandled,
         }) {}
+        if pinch_ended {
+            self.save_text_scale();
+        }
         if back {
             let was = self.ui_state.chrome;
             self.ui_state.chrome = was.back();
@@ -956,11 +1031,15 @@ impl Activity {
             raw_insets: self.insets,
             content_rect: self.android.content_rect(),
             scale: self.scale,
+            text_scale: self.text_scale,
+            zoom_focus: self.zoom_focus,
+            pinching: self.router.is_pinching(),
         };
         let taps = match &self.surface {
             Some(surface) => render(surface, &self.app, &mut self.ui_state, &params),
             None => Vec::new(),
         };
+        self.zoom_focus = None;
         for tap in taps {
             self.handle_tap(tap);
         }
@@ -1013,10 +1092,15 @@ fn android_main(app: AndroidApp) {
         .density()
         .map_or(2.0, |dpi| (dpi as f32 / 160.0).max(1.0));
     let label = jni_bridge::device_model(&app);
+    let store = Arc::new(DirStore::new(&files));
+    let text_scale = store.text_scale().unwrap_or_else(|e| {
+        log::warn!("cannot read the text size: {}", chain(&e));
+        zoom::DEFAULT_TEXT_SCALE
+    });
     let mut activity = Activity {
         android: app.clone(),
         app: App::new(),
-        store: Arc::new(DirStore::new(&files)),
+        store,
         runtime,
         client: None,
         surface: None,
@@ -1035,6 +1119,9 @@ fn android_main(app: AndroidApp) {
         last_link: None,
         label,
         scale,
+        text_scale,
+        router: TouchRouter::default(),
+        zoom_focus: None,
         ui_state: UiState::default(),
         insets: None,
         insets_read: Instant::now(),
