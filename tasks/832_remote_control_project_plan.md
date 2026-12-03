@@ -342,8 +342,13 @@ This way remote control is never on silently.
 - **Removed, with no alias**: `/remote-control`, `/remote control` and `/remote on`. `/remote on`
   is folded into `/remote-control-session`.
 - `RemoteCommand` becomes `{ Session(Duration), Project(Duration), ProjectOff, Off, Status, Ticket(Duration), Devices, Revoke(String) }`.
-- The builtins `remote-control-session` and `remote-control-project` map onto `Command::Remote(..)`
-  carrying a pre-parsed `RemoteCommand`, so `device_allowed` keeps refusing them with no new arm.
+- `Command::Remote` becomes `Remote(Result<RemoteCommand, String>)`, the `Err` carrying the usage or parse
+  error text that `remote_command` shows. `RemoteCommand` becomes `pub` and derives `Clone, Debug,
+  PartialEq, Eq`, since `Command` is public and derives them. The `remote` builtin parses through
+  `parse_remote_command`; `remote-control-session` and `remote-control-project` parse their own
+  `[--ttl]` or `off` argument into `RemoteCommand::Session`, `Project` or `ProjectOff`. `remote_command`
+  (dispatched at `ui/mod.rs:1733`) takes the parsed value, and `device_allowed` keeps refusing them with
+  no new arm.
   `parse_remote_command` has no `session` or `project` verb, so a typed `/remote session|project` is
   refused at parse, consistent with the no-alias rule.
 
@@ -464,8 +469,12 @@ Each property, and what keeps it:
    - Add `BINDINGS = "remote_bindings.json"` with `bindings()`, `update_bindings()` and
      `binding_for(project)`.
 7. **TUI** (`remote/mod.rs`, `commands.rs`, `ui/remote.rs`, `remote/surface.rs`, `lib.rs`).
-   - New `RemoteCommand` and the builtins `remote-control-session` and `remote-control-project`.
-   - Remove `remote-control` and `on`.
+   - New `RemoteCommand` and the builtins `remote-control-session` and `remote-control-project`;
+     `Command::Remote` carries `Result<RemoteCommand, String>` and `ui/mod.rs`'s dispatch passes it to
+     `remote_command`.
+   - Remove `remote-control` and `on`, and update the `remote` builtin's hint (`commands.rs:~499`, lists
+     `on [--ttl <dur>]` and `control [--ttl <dur>]`) and description (`:501`, "let paired devices attach
+     … with `fontaine attach`").
    - `start_remote` with a fresh key and no lock.
    - `start_remote_bound` (calls `RemoteServer::start_dialer`); `/remote-control-project off` and revoke
      call `stop_dialer`; the status bar and `/remote status` read `dialers()`.
@@ -478,6 +487,8 @@ Each property, and what keeps it:
      `controller_disconnected` and `binding_inert`.
    - Update the pairing dialog text in `guardian_prompt.rs`.
    - Update `/remote devices|revoke`.
+   - In `tests/remote.rs` (~:443-447, `a_device_cannot_run_guardian_disable_and_the_refusal_is_audited`),
+     replace `/remote-control` with `/remote-control-session` and `/remote-control-project`.
    - Update the `remote/mod.rs` `USAGE`, `show_remote_status`'s "/remote on enables it",
      `mint_remote_ticket`'s "enable it first: /remote on", the `Command::Remote` doc comment
      (`commands.rs:44`) and the `commands.rs` tests (`:1260-1262`, `:1723`) to the new names.
@@ -508,13 +519,13 @@ Each property, and what keeps it:
 - new `rust/fontaine-remote/src/{binding.rs, dialer.rs, controller.rs, link.rs}`
 - `rust/fontaine-remote/tests/loopback.rs`
 - `rust/fontaine-tui/src/remote/{mod.rs, store.rs, surface.rs, client_ui.rs}`
-- `rust/fontaine-tui/src/{commands.rs, guardian_prompt.rs, lib.rs}` and `src/ui/remote.rs`
+- `rust/fontaine-tui/src/{commands.rs, guardian_prompt.rs, lib.rs}` and `src/ui/{mod.rs, remote.rs}`
 - `rust/fontaine-tui/tests/remote.rs`
 - `rust/fontaine-tui/examples/live_area.rs` (`:10`, rename `/remote-control` in the doc comment)
 - `SECURITY.md` (the remote-control in-scope list at `:15-21`)
 - `rust/fontaine/src/{cli.rs, attach_cmd.rs, lib.rs}`
 - `rust/fontaine-android/src/{store.rs, app.rs, ui.rs, android/mod.rs}`
-- `docs/remote.md`, `docs/android.md`, `docs/tui.md`, `docs/configuration.md`, `CHANGELOG.md`
+- `docs/remote.md`, `docs/android.md`, `docs/tui.md`, `docs/configuration.md`, `docs/index.md`, `CHANGELOG.md`
 - `tasks/fontaine_harness_plan.md` (Decisions)
 
 ## Decisions
@@ -563,6 +574,8 @@ Each property, and what keeps it:
   - Note that the app is reachable only while open.
   - Remove "One session at a time; there is no session list".
   - Remove the Reattach section.
+- `docs/index.md` (~:30-32 the `remote.md` description, ~:36 the `android.md` "reattaching"): update to the
+  new commands and drop reattaching.
 - `docs/tui.md`: replace the `/remote` and `/remote-control` rows with the new commands, and fix
   "the /remote-control ticket" at `:25`.
 - `docs/configuration.md:1277`: name the commands that enable remote control, and project
