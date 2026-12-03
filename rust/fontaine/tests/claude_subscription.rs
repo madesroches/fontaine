@@ -211,7 +211,8 @@ async fn a_thinking_turn_with_an_estimate_answers() {
 async fn a_rejected_event_is_named_and_leaves_a_trail_and_a_ledger_record() {
     let claude = Claude::new(json!({"responses": [
         {"text": "never shown", "after_stop": [
-            {"type": "system", "subtype": "notification", "marker": "UNIQUE-RAW"}]},
+            {"type": "system", "subtype": "notification", "marker": "UNIQUE-RAW",
+             "secret": "sk-ant-abcdefghijklmnopqrstuvwx"}]},
     ]}));
     let debug = claude.s.work.join("debug.log");
     let session = "5b0d3c3e-6a39-4c4e-9d47-0c5b6f0f7a11";
@@ -250,6 +251,29 @@ async fn a_rejected_event_is_named_and_leaves_a_trail_and_a_ledger_record() {
         "{}",
         failed[0]
     );
+    let events = failed[0]["events"]
+        .as_array()
+        .unwrap_or_else(|| panic!("events {}", failed[0]));
+    let last = events.last().unwrap().as_str().unwrap();
+    assert!(last.contains("UNIQUE-RAW"), "{events:?}");
+    assert!(!last.contains("sk-ant-abcdefghijklmnopqrstuvwx"), "{last}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_stop_without_a_stop_reason_is_retried() {
+    let claude = Claude::new(json!({"responses": [
+        {"events": [
+            {"type": "stream_event", "parent_tool_use_id": null,
+             "event": {"type": "message_start", "message": {"model": "claude-sonnet-5-5"}}},
+            {"type": "stream_event", "parent_tool_use_id": null,
+             "event": {"type": "message_stop"}},
+        ]},
+        {"text": "second answer"},
+    ]}));
+    let out = claude.headless(&["hello"]).await;
+    assert_eq!(out.code, Some(0), "{}", out.stderr);
+    assert_eq!(out.stdout, "second answer\n");
+    assert_eq!(claude.model_runs().len(), 2);
 }
 
 #[tokio::test(flavor = "multi_thread")]

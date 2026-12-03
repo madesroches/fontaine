@@ -130,6 +130,19 @@ impl std::fmt::Display for TurnFailure {
     }
 }
 
+/// The redacted raw CLI lines behind a protocol rejection; empty for every other failure. A
+/// streamed failure reaches the turn as a relayed report that kept only the message, so its
+/// lines come from the attempt's `scoped` slot.
+fn failure_evidence(error: &PromptError, scoped: Vec<String>) -> Vec<String> {
+    use crate::core::providers::claude_subscription::claude_error;
+    match error {
+        PromptError::Provider(e) => claude_error(e).map(|c| c.evidence().to_vec()),
+        PromptError::Report(_) => Some(scoped),
+        _ => None,
+    }
+    .unwrap_or_default()
+}
+
 /// The `stop_failure` class of a failed model request.
 fn failure_kind(error: &PromptError) -> &'static str {
     use crate::core::providers::claude_subscription::{ErrorKind as Claude, claude_error};
@@ -688,29 +701,30 @@ pub async fn drive(
         } else {
             Vec::new()
         };
-        let end = drive_once(
-            Drive {
-                agent: params.agent,
-                state: params.state,
-                agent_id: params.agent_id,
-                prompt: std::mem::take(&mut params.prompt),
-                attachments,
-                modalities: params.modalities,
-                max_turns: params.max_turns,
-                cost: params.cost,
-                model: params.model.clone(),
-                provider: params.provider.clone(),
-                native_search: params.native_search,
-                deferral: params.deferral.clone(),
-                generation_options: params.generation_options.clone(),
-                max_tokens: params.max_tokens,
-                served: params.served.clone(),
-                span: params.span.clone(),
-            },
-            feed.as_deref_mut(),
-            on_event,
-        )
-        .await;
+        let (end, scoped_evidence) =
+            crate::core::providers::claude_subscription::with_rejection_evidence(drive_once(
+                Drive {
+                    agent: params.agent,
+                    state: params.state,
+                    agent_id: params.agent_id,
+                    prompt: std::mem::take(&mut params.prompt),
+                    attachments,
+                    modalities: params.modalities,
+                    max_turns: params.max_turns,
+                    cost: params.cost,
+                    model: params.model.clone(),
+                    provider: params.provider.clone(),
+                    native_search: params.native_search,
+                    deferral: params.deferral.clone(),
+                    generation_options: params.generation_options.clone(),
+                    max_tokens: params.max_tokens,
+                    served: params.served.clone(),
+                    span: params.span.clone(),
+                },
+                feed.as_deref_mut(),
+                on_event,
+            ))
+            .await;
         let error = match end {
             DriveEnd::Outcome(outcome) => return outcome,
             DriveEnd::Failed(error) => error,
@@ -766,6 +780,7 @@ pub async fn drive(
                     agent: params.agent_id.to_string(),
                     class: class.to_string(),
                     message: message.chars().take(FAILURE_RECORD_CHARS).collect(),
+                    events: failure_evidence(&error, scoped_evidence),
                 });
             }
             return TurnOutcome::Failed(TurnFailure {

@@ -97,7 +97,7 @@ pub enum LimitForm {
 
 /// A CLI failure with a message that is safe to show and to export: fixed text or text built
 /// from names, never raw CLI output or a credential value.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct ClaudeError {
     pub kind: ErrorKind,
     message: String,
@@ -106,6 +106,22 @@ pub struct ClaudeError {
     pub limit_form: Option<LimitForm>,
     /// When the CLI's rejected rate-limit frame said the window resets.
     pub reset_at: Option<std::time::SystemTime>,
+    /// Redacted raw CLI lines behind a protocol rejection. Deliberately outside `Display`,
+    /// `source()` and equality, so the message stays safe to show and export.
+    evidence: Option<std::sync::Arc<[String]>>,
+}
+
+impl std::fmt::Debug for ClaudeError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ClaudeError")
+            .field("kind", &self.kind)
+            .field("message", &self.message)
+            .field("source", &self.source)
+            .field("limit_form", &self.limit_form)
+            .field("reset_at", &self.reset_at)
+            .field("evidence_lines", &self.evidence().len())
+            .finish()
+    }
 }
 
 impl PartialEq for ClaudeError {
@@ -124,7 +140,20 @@ impl ClaudeError {
             source: None,
             limit_form: None,
             reset_at: None,
+            evidence: None,
         }
+    }
+
+    /// Attaches the redacted raw CLI lines the rejection came from.
+    pub fn with_evidence(mut self, lines: Vec<String>) -> Self {
+        self.evidence = Some(lines.into());
+        self
+    }
+
+    /// The raw CLI lines behind a protocol rejection, redacted and bounded; empty otherwise.
+    /// They can hold model text and tool output, so they never go into a message.
+    pub fn evidence(&self) -> &[String] {
+        self.evidence.as_deref().unwrap_or_default()
     }
 
     /// Marks a limit failure's form and the reset time the CLI reported for it.
@@ -165,6 +194,69 @@ impl std::fmt::Display for ClaudeError {
 impl std::error::Error for ClaudeError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         self.source.as_deref().map(|e| e as _)
+    }
+}
+
+tokio::task_local! {
+    /// Where a protocol rejection leaves its evidence for the turn that failed on it. A streamed
+    /// failure reaches the turn as a relayed report that keeps only the message, so the typed
+    /// error and its evidence are gone by then. The provider stream is polled in the task that
+    /// runs the request, so a scope per request keeps concurrent agents and sessions apart.
+    static REJECTION: std::cell::RefCell<Option<std::sync::Arc<[String]>>>;
+}
+
+/// Runs `request`, returning with it the evidence of the last protocol rejection raised inside it.
+pub async fn with_rejection_evidence<F: std::future::Future>(
+    request: F,
+) -> (F::Output, Vec<String>) {
+    // Boxed so a large `request` lives on the heap instead of inline in every caller's future.
+    let request = Box::pin(request);
+    REJECTION
+        .scope(std::cell::RefCell::new(None), async {
+            let out = request.await;
+            let lines = REJECTION.with(|slot| slot.borrow_mut().take());
+            (out, lines.map(|l| l.to_vec()).unwrap_or_default())
+        })
+        .await
+}
+
+/// Leaves a rejection's evidence for the enclosing [`with_rejection_evidence`], if any.
+pub(crate) fn note_evidence(error: &ClaudeError) {
+    let Some(lines) = error.evidence.clone() else {
+        return;
+    };
+    let _ = REJECTION.try_with(|slot| *slot.borrow_mut() = Some(lines));
+}
+
+#[cfg(test)]
+mod evidence_scope_tests {
+    use super::*;
+
+    fn rejected(line: &str) -> ClaudeError {
+        ClaudeError::new(ErrorKind::Protocol, "rejected").with_evidence(vec![line.to_string()])
+    }
+
+    #[tokio::test]
+    async fn concurrent_scopes_keep_their_own_evidence() {
+        let task = |name: &'static str| async move {
+            with_rejection_evidence(async {
+                tokio::task::yield_now().await;
+                note_evidence(&rejected(name));
+                tokio::task::yield_now().await;
+            })
+            .await
+            .1
+        };
+        let (a, b) = tokio::join!(task("a"), task("b"));
+        assert_eq!(a, vec!["a".to_string()]);
+        assert_eq!(b, vec!["b".to_string()]);
+    }
+
+    #[tokio::test]
+    async fn outside_a_scope_nothing_is_kept() {
+        note_evidence(&rejected("x"));
+        let (_, lines) = with_rejection_evidence(async {}).await;
+        assert!(lines.is_empty());
     }
 }
 

@@ -2608,15 +2608,15 @@ impl PermissionPipeline {
             }
             let (decided, screened) = match stage {
                 None => (
-                    Decided::Guardian(Box::new(guardian.adjudicate(request).await)),
+                    Decided::Guardian(Box::new(isolated(guardian.adjudicate(request)).await)),
                     None,
                 ),
                 Some(stage) => {
-                    let composed = composition::adjudicate(
+                    let composed = isolated(composition::adjudicate(
                         stage.composition.clone(),
                         guardian.clone(),
                         request.clone(),
-                    )
+                    ))
                     .await;
                     let screened = self.note_composition(&stage, &composed, &guardian);
                     if let Some(usage) = &composed.llm_usage {
@@ -3534,6 +3534,14 @@ impl ToolGate for PermissionPipeline {
             decision
         })
     }
+}
+
+/// Runs an inline guardian call in its own rejection-evidence scope, so a protocol rejection of
+/// the guardian's model is not taken for the evidence of the turn's own failure.
+async fn isolated<F: std::future::Future>(call: F) -> F::Output {
+    crate::core::providers::claude_subscription::with_rejection_evidence(call)
+        .await
+        .0
 }
 
 #[cfg(test)]
