@@ -1319,13 +1319,24 @@ fn session(view: &View<'_>, frame: &Frame<'_>, state: &mut UiState) -> Vec<Block
                 sys::igSetScrollHereY(1.0);
             }
         }
-        // SAFETY: inside the child; FLT_MAX in the target means no scroll is pending.
+        // SAFETY: inside the child; FLT_MAX in the target means no scroll is pending. A target is
+        // a content position to place at `ScrollTargetCenterRatio` of the view, not a scroll, so
+        // this mirrors ImGui's own conversion for the y axis (edge snapping is never requested).
         state.scroll_next = unsafe {
-            let pending = (*sys::igGetCurrentWindow()).ScrollTarget.y;
+            let window = &*sys::igGetCurrentWindow();
+            let pending = window.ScrollTarget.y;
             if pending == f32::MAX {
                 sys::igGetScrollY()
             } else {
-                pending
+                let deco = window.DecoOuterSizeY1 + window.DecoInnerSizeY1 + window.DecoOuterSizeY2;
+                let scroll =
+                    pending - window.ScrollTargetCenterRatio.y * (window.SizeFull.y - deco);
+                // The clamp happens at the next Begin, against the content submitted this frame;
+                // `ScrollMax` still holds last frame's, which a rescale makes too small.
+                let content = (window.DC.CursorMaxPos.y - window.DC.CursorStartPos.y).trunc();
+                let inner = window.InnerRect.Max.y - window.InnerRect.Min.y;
+                let max = (content + window.WindowPadding.y * 2.0 - inner).max(0.0);
+                (scroll.max(0.0) + 0.5).floor().min(max)
             }
         };
     }
@@ -1338,8 +1349,8 @@ fn session(view: &View<'_>, frame: &Frame<'_>, state: &mut UiState) -> Vec<Block
     blocks
 }
 
-/// The block under `focus` (a content y) in last frame's spans, and how far down it the focus
-/// sits.
+/// Converts last frame's screen-space spans to content coordinates, using the child top and
+/// ScrollY they were drawn at.
 fn content_spans(state: &UiState, spans: &[(f32, f32)]) -> Vec<(f32, f32)> {
     spans
         .iter()
@@ -2818,6 +2829,38 @@ mod tests {
                 focus.1
             );
         }
+    }
+
+    #[test]
+    fn a_pinch_from_the_bottom_in_follow_mode_anchors_the_block_under_the_focus() {
+        let app = long_session(80);
+        let view = app.view();
+        let mut h = Harness::new();
+        let mut state = UiState::default();
+        // Follow mode pins the transcript to its end.
+        settle(&mut h, &view, &mut state);
+        let focus = (200.0, 400.0);
+        h.zoom_focus = Some(focus);
+        // This frame follows, so a bottom-edge scroll target is pending at its end; the next
+        // frame reads it as the scroll to anchor against.
+        let (at, fraction) = zoom::anchor(&state.block_spans, focus.1).expect("blocks are drawn");
+        // The activity stops following once the pinch starts.
+        h.scroll_to_end = false;
+        // At the bottom the pending target resolves to the scroll already in effect.
+        assert_eq!(state.scroll_next, state.spans_scroll);
+        let mut scale = 1.0;
+        for _ in 0..8 {
+            scale += 0.1;
+            h.text_scale = scale;
+            h.idle(&view, &mut state);
+        }
+        let (top, bottom) = state.block_spans[at];
+        let point = top + fraction * (bottom - top);
+        assert!(
+            (point - focus.1).abs() <= 40.0,
+            "the anchored point is at {point}, not {}",
+            focus.1
+        );
     }
 
     #[test]
