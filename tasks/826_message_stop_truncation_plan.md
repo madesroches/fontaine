@@ -61,9 +61,13 @@ already yields `Truncated`, so the two checks collapse into one condition:
   `ClaudeError::with_evidence(Vec<String>)` stores `evidence: Option<Arc<[String]>>`. It is not part
   of `Display`, `source()` or `PartialEq`, so the user-facing message and telemetry are unchanged
   and the type's "safe to show and export" message contract holds. A `pub fn evidence(&self) ->
-  &[String]` accessor reads it.
-- Errors produced outside `accept` (exit failures, unreadable output) carry no evidence; they are
-  not stream rejections.
+  &[String]` accessor reads it. `Debug` is hand-written to show only the evidence line count, so
+  `{:?}` never prints the lines.
+- The history-replay ack loop in `transport.rs` raises `ErrorKind::Protocol` ("the Claude CLI
+  answered a history frame") after `accept` succeeded; it attaches the reader's recent lines through
+  the same `with_evidence` path, via a `Reader` method returning them.
+- Errors that are not stream rejections (exit failures, unreadable output, `write_frame` failures,
+  `cli.rs` probes) carry no evidence.
 - `Record::RequestFailed` gains
   `#[serde(default, skip_serializing_if = "Vec::is_empty")] events: Vec<String>`. Old ledgers still
   read; records without evidence serialize as before.
@@ -82,11 +86,12 @@ content already lives in `logs/` in that session directory. Credential-shaped te
 
 1. `protocol.rs`: change the `message_stop` arm as in Design 1.
 2. `claude_subscription/mod.rs`: add the `evidence` field, `with_evidence`, `evidence()`; keep
-   `PartialEq` on kind + message.
+   `PartialEq` on kind + message; hand-write `Debug` (evidence line count only).
 3. `protocol.rs`: add `recent`, `RECENT_EVENTS`, `RECENT_EVENT_BYTES`, the shared `cut_line`
    helper (`pub(super)`, takes the original raw byte length for the suffix), push in `accept` (redact the full line with
    `redact::text(&redact::json_text(line))`, then cut), attach evidence on protocol errors (including the not-JSON error path).
-4. `transport.rs`: use `cut_line` in `rejected`, passing the raw line length.
+4. `transport.rs`: use `cut_line` in `rejected`, passing the raw line length; attach the reader's
+   recent lines (new `Reader` accessor) to the history-replay ack-loop protocol error.
 5. `core/ledger.rs`: add `events` to `RequestFailed`; fix any constructors/matches.
 6. `core/turn.rs`: copy `events` from `evidence()` when appending `RequestFailed`.
 7. Tests (see Testing Strategy), including updating the existing `a_cut_stream_is_never_a_response`
@@ -128,7 +133,8 @@ Unit (`protocol/tests.rs`):
 - A protocol rejection's `ClaudeError::evidence()` ends with the rejected line, holds at most 8
   lines, and cuts a long line to the bound with the byte-count suffix; the error's `Display` does
   not contain the raw text.
-- Non-protocol errors carry no evidence.
+- Non-protocol errors carry no evidence; `{:?}` of an error with evidence shows only the line count.
+- The history-replay ack-loop protocol error carries the reader's recent lines.
 - A credential-shaped token (`sk-ant-` plus at least 16 chars) in a raw line is redacted in the
   evidence, including one placed after a JSON `\n` escape inside a string and one straddling the
   1 KiB cut; one in a not-JSON line and one after an unclosed string.
@@ -143,7 +149,9 @@ pins the in-the-wild bug end to end through the retry loop, which unit tests of 
 reach:
 - Scenario: first response's raw events end with `message_stop` and no `message_delta`; second
   response is a normal text answer. Assert exit 0, the answer is the second response, and
-  `model_runs().len() == 2`.
+  `model_runs().len() == 2`. In the double a response's `events` replaces everything it would
+  otherwise generate, so the first response's `events` script `system/init` and `message_start`
+  explicitly (as `tests/claude_subscription.rs:429-433` does).
 - Extend `a_rejected_event_is_named_and_leaves_a_trail_and_a_ledger_record`: the `request_failed`
   record's `events` contains the rejected line (`UNIQUE-RAW`), and stderr still does not; add a
   credential-shaped token (e.g. `sk-ant-` + 16 or more chars) to the rejected line and assert it is
@@ -156,6 +164,9 @@ reach:
   `turn.rs`, avoiding new plumbing through rig.
 - 2026-12-02: No native-error preference at `message_stop`: truncation is retried and a retry
   surfaces any real error.
+
+- 2026-12-02: A truncation, including `message_stop` without a terminal delta, carries no evidence
+  and writes no debug-file `rejected` line; only protocol errors do.
 
 ## Open Questions
 
