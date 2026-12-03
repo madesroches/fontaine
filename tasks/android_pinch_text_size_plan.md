@@ -61,10 +61,19 @@ impl Pinch {
     pub fn is_active(&self) -> bool;
 }
 
-/// The scroll offset that keeps the content under `focus` (a distance from the view's top or
-/// left edge, in pixels) in place when the content grows by `ratio`: `(scroll + focus) * ratio -
-/// focus`, never below zero.
+/// Horizontal only: the scroll offset that keeps the content under `focus` (a distance from the
+/// view's left edge, in pixels) in place when the text widens by `ratio`: `(scroll + focus) *
+/// ratio - focus`, never below zero.
 pub fn anchored_scroll(scroll: f32, focus: f32, ratio: f32) -> f32;
+
+/// Vertical: the block under `focus` in `spans` (block spans in content coordinates) and how far
+/// down that block the focus sits, clamped to 0..=1 (a focus in a gap takes the nearest block, as
+/// `select::block_at`). `None` when there are no blocks.
+pub fn anchor(spans: &[(f32, f32)], focus: f32) -> Option<(usize, f32)>;
+
+/// The ScrollY that puts `fraction` of `span` (content coordinates, as drawn at the new size)
+/// `focus` pixels below the view's top, never below zero.
+pub fn anchored_scroll_y(span: (f32, f32), fraction: f32, focus: f32) -> f32;
 
 pub enum TouchAction { Down, PointerDown, Move, PointerUp, Up, Cancel }
 
@@ -84,7 +93,7 @@ pub struct TouchRouter { /* pinch, first pointer id, suppressing */ }
 impl TouchRouter {
     /// `pointers` are the (id, position) of every finger down in the event; `pointer` is the id
     /// the action is for; `may_start` is whether a pinch may begin now (session screen, drawer
-    /// closed, first finger's press owned by the transcript).
+    /// closed, first finger inside the transcript rect drawn last frame).
     pub fn route(&mut self, action: TouchAction, pointer: i32, pointers: &[(i32, (f32, f32))],
                  scale: f32, slop: f32, may_start: bool) -> Route;
 }
@@ -113,8 +122,11 @@ as the default; a corrupt file is `InvalidData`, which the caller logs and treat
 1. **Multi-touch routing.** `TouchRouter::route` (portable, `zoom.rs`) decides; `android/mod.rs`
    `input` only translates the `MotionEvent` into it and acts on the result. A pinch may start
    (`may_start`) only when the screen is the session, `ui_state.chrome` is not `Chrome::Drawer`,
-   and the first finger's press is owned by the transcript (`UiState::press_owned()`, a new
-   getter), so a pinch that begins on the composer, a docked card or a button is ignored. The
+   and the first finger's current position is inside the transcript child's rect as drawn last
+   frame, scroll bars excluded (`UiState::transcript_rect()`, a new getter recorded inside the
+   child each frame), so a pinch that begins on the composer, a docked card or a footer button is
+   ignored. The test runs at event time, so two fingers landing in the same input batch (before
+   ImGui has seen the first press) still start a pinch. The
    router calls `Pinch::start` with both positions, the current text scale and
    `TOUCH_SLOP_DP * scale`. On `Route`:
    - `StartPinch`: cancel the first finger's ImGui press without a click (move the ImGui mouse
@@ -137,11 +149,18 @@ as the default; a corrupt file is `InvalidData`, which the caller logs and treat
    scaled line. Only the transcript scales: the pill, drawer, composer,
    docked cards and buttons keep their size.
 4. **Scroll anchoring.** `UiState` keeps the text scale it last drew with as an `Option<f32>`
-   starting `None`. When it is `Some(old)` and `old` differs from
-   `frame.text_scale` inside the transcript child, set ScrollX and ScrollY with
-   `anchored_scroll(scroll, focus - child_origin, new / old)` on each axis, with `zoom_focus`
-   (or the child's top-left when there is none). The text under the fingers stays under them, as
-   in a browser. `FrameParams` gains a pinch-active flag (from `TouchRouter`, i.e. `Pinch::is_active()`), and
+   starting `None`, and records the child's top and ScrollY that `block_spans` (still screen y,
+   as selection reads them) were drawn at, so last frame's spans convert to content coordinates
+   (`y - top + scroll`). When the last scale is `Some(old)` and differs from `frame.text_scale`
+   inside the transcript child, with `focus` the `zoom_focus` minus the child's origin (or the
+   child's top-left when there is none): before the rows are drawn, take `anchor` of last frame's
+   spans in content coordinates at `focus.y` plus the ScrollY they were drawn at; after the rows
+   are drawn at the new size, set ScrollY to `anchored_scroll_y` of the same block's new span (in
+   content coordinates), its fraction and `focus.y`, and ScrollX to
+   `anchored_scroll(scroll_x, focus.x, new / old)`. Anchoring on the drawn spans rather than the
+   font ratio accounts for the item spacing, top gap and frame padding that do not scale, so the
+   anchor does not drift over a pinch; the text under the fingers stays under them, as in a
+   browser. `FrameParams` gains a pinch-active flag (from `TouchRouter`, i.e. `Pinch::is_active()`), and
    `render()` sets `Frame::scroll_to_end` to its negation instead of hard-coding `true` (every
    frame of the pinch, not only those where the scale changed), so a transcript at the bottom does
    not snap to the end and discard the anchor.
@@ -149,6 +168,12 @@ as the default; a corrupt file is `InvalidData`, which the caller logs and treat
    `cancel()`, clears `press_owned`, `selecting_blocks`, `handle_drag` and `long_press_handled`,
    and sets `swallow_tap`, so a pinch neither scrolls, flings, starts a block selection, opens the
    copy popup nor toggles a reasoning row. An existing block selection is kept: its indices do not change with the size.
+   It also sets a `touch_cancelled` flag that stays until ImGui reports the button released
+   (`igIsMouseReleased`): while it is set `drag_scroll` does not take ownership of a press
+   (abandons it as for an unowned one), `handle_press` returns false and `selection_gestures`
+   neither long-presses nor clears the selection. ImGui's input trickle can deliver the first
+   finger's press a frame after the cancel when both arrive in one batch, and the flag covers
+   that late press.
 
 ## Implementation Steps
 
@@ -156,8 +181,9 @@ as the default; a corrupt file is `InvalidData`, which the caller logs and treat
    unit tests;
    declare `pub mod zoom;` in `lib.rs`.
 2. `store.rs`: `UiSettings`, `text_scale`, `set_text_scale` with unit tests.
-3. `ui.rs`: `Frame::text_scale`/`zoom_focus`, `UiState::press_owned`, the font push around the transcript child, the
-   scaled `line`, scroll anchoring, `UiState::cancel_touch`; update the test harness's `Frame` and
+3. `ui.rs`: `Frame::text_scale`/`zoom_focus`, `UiState::transcript_rect`, the font push around the transcript child, the
+   scaled `line`, the spans' drawn top and ScrollY, span-based scroll anchoring,
+   `UiState::cancel_touch` and its `touch_cancelled` flag; update the test harness's `Frame` and
    add harness tests.
 4. `android/mod.rs`: translate `MotionEvent` into `TouchRouter` and act on its `Route` in `input`, `text_scale` on `Activity`,
    load at startup, save on pinch end, pass the scale, focus and pinch-active flag in `FrameParams`, with `render()` setting `scroll_to_end` to its negation.
@@ -194,8 +220,12 @@ as the default; a corrupt file is `InvalidData`, which the caller logs and treat
 - 2026-12-02: A pinch only starts on the session screen with the drawer closed; with the drawer open a second finger is ignored as before.
 - 2026-12-02: `Pinch::start` takes the touch slop in pixels and returns whether a pinch started; the ImGui press is cancelled only when it did.
 - 2026-12-02: The last-drawn text scale is an `Option<f32>`, so the first frame never anchors the scroll.
-- 2026-12-02: A pinch starts only when the first finger's press is owned by the transcript.
+- 2026-12-02: A pinch starts only when the first finger's press is owned by the transcript (superseded by the AFK line on the transcript rect below).
 - 2026-12-02: Multi-touch routing lives in portable `zoom.rs` (`TouchRouter`); `android/mod.rs` only translates `MotionEvent`s.
+- 2026-12-02: AFK: Vertical scroll anchoring uses the drawn block spans (block and fraction under the focus, restored from the new spans) instead of the font ratio, which ignores unscaled spacing and drifts; the ratio stays for horizontal only.
+- 2026-12-02: AFK: `cancel_touch` sets a `touch_cancelled` flag honoured by `drag_scroll`, `handle_press` and `selection_gestures` until ImGui reports the release, so a press ImGui trickles in after the cancel neither scrolls nor clears the selection.
+- 2026-12-02: AFK: `may_start` hit-tests the first finger at event time against the transcript rect recorded last frame (scroll bars excluded) instead of reading last frame's `press_owned`, so two fingers in the same input batch start a pinch.
+- 2026-12-02: AFK: Already resolved: multi-touch routing lives in portable `zoom.rs` (`TouchRouter`) and is unit-tested on every OS.
 
 ## Documentation
 
@@ -211,18 +241,25 @@ Unit tests (host, every OS):
   results clamp at both bounds; `update` before `start` or after `end` is `None`; a start distance
   below the slop starts nothing; `clamp_text_scale` maps NaN/infinity to the default;
   `anchored_scroll` keeps the focus point fixed (content offset under the focus before equals the
-  one after divided by the ratio) and never goes negative.
+  one after divided by the ratio) and never goes negative; `anchor` finds the block and fraction
+  under the focus (nearest block in a gap, `None` with no spans); `anchored_scroll_y` puts the
+  fraction of the span at the focus and never goes negative.
 - `zoom.rs` `TouchRouter`: a second finger down with `may_start` starts a pinch and moves update
   it; with `may_start` false the second finger is forwarded/ignored as before; lifting one finger
   ends the pinch, and the other finger's moves are suppressed until all fingers are up; `Cancel`
-  ends the pinch; a start distance below the slop starts nothing.
+  ends the pinch; a start distance below the slop starts nothing; `Down` and `PointerDown` in the
+  same batch with `may_start` start a pinch.
 - `store.rs`: a missing settings file reads the default; a set value round-trips across reopen,
   rounded to two decimals; an out-of-range stored value reads clamped; a corrupt file is
   `InvalidData`.
 - `ui.rs` harness: with `text_scale = 2.0` the transcript's rows are taller than at 1.0 while the
-  footer buttons keep their size; a scale change with a focus keeps the scroll anchored; the first frame with a non-default scale leaves the scroll unchanged;
+  footer buttons keep their size; a scale change with a focus keeps the block under the focus at
+  the same screen y within a pixel, over several successive scale steps (no accumulated drift);
+  the first frame with a non-default scale leaves the scroll unchanged;
   `cancel_touch` during a held press means the following release neither toggles a reasoning row
-  nor starts a fling, and a long hold after it starts no selection.
+  nor starts a fling, and a long hold after it starts no selection; a press and `cancel_touch`
+  in the same frame (ImGui sees the press only on the next frame) neither scrolls nor clears an
+  existing block selection on release.
 
 The `MotionEvent` translation in `android/mod.rs` only runs on Android; see Manual Verification.
 
