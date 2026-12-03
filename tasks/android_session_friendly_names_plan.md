@@ -138,15 +138,16 @@ The rule depends only on the stored list, so the scan screen and the drawer alwa
   the store from being rewritten on every status event.
 - Display:
   - Scan screen paired-hosts list: the friendly name instead of `"{label} ({short})"`; `View` gains
-    `host_names: Vec<String>`, parallel to `hosts`, computed by `friendly_names(&self.hosts)`. The short id
-    stays the ImGui id after `##`, so two entries never share an id.
+    `host_names: Vec<String>`, parallel to `hosts`, computed by `friendly_names(&self.hosts)`. The button label
+    becomes `{friendly}##{short}`, so the short id is the ImGui id and two entries never share one.
   - Drawer facts line (`ui.rs:2233`): the friendly name of the connected host, taken from
     `friendly_names(&hosts)` at the index of `host_node`. It is the short id until the first status
     has been stored, and for a host the store does not list.
   - Confirm and pairing screens keep the short node id: that is the moment the person verifies the
     host, and the app has no host facts yet (same choice as #804).
 - `View::host` becomes an owned `String` holding the friendly name; `App` computes it in `view()` from
-  `self.hosts` and `host_node`.
+  `self.hosts` and `host_node`. `host_node` replaces `App::host`: the field and its writes in
+  `confirm_pairing`, `connect_host` and `reset_session` are dropped.
 
 ## Implementation Steps
 
@@ -165,7 +166,7 @@ The rule depends only on the stored list, so the scan screen and the drawer alwa
 6. `fontaine-tui`: `App::session_identity`, refreshed in `ui/mod.rs` `draw`; `remote/event.rs`
    `Status::session` filled by `Status::of`; update status literals in tests
    (`remote/client_ui.rs`, `remote/event.rs`).
-7. `fontaine-android/src/model.rs`: `Status::session`. `app.rs`: `host_node`, `remembered` (both cleared in `reset_session`),
+7. `fontaine-android/src/model.rs`: `Status::session`. `app.rs`: `host_node` (replaces `App::host`, which is dropped with its writes in `confirm_pairing`/`connect_host`/`reset_session`), `remembered` (both cleared in `reset_session`),
    `Action::Remember`, owned friendly `View::host`, `View::host_names`. `android/mod.rs`: `perform` handles `Remember`.
    `ui.rs`: paired-hosts buttons use the friendly names.
 8. Docs and CHANGELOG (below); fmt, clippy, tests, the Windows clippy check (the `host.rs` cfg
@@ -199,7 +200,8 @@ The rule depends only on the stored list, so the scan screen and the drawer alwa
 - **Sequence number by list order.** Stable across reconnects because `upsert` refreshes in place;
   a session-id-based order would need the host to send its id and would renumber after `/clear`.
 - **Task from `suggested_name`.** It already produces a one-line, control-free, bounded string from
-  the first prompt; the device already sees the full transcript, so this exposes nothing new. The
+  the first prompt; the device already sees the full transcript, so it sees nothing new, but the line, the
+  primary root and the computer name are now also kept at rest in the app's `attach_hosts.json`. The
   computer name is new information, sent only to paired devices.
 
 ## Decisions
@@ -211,12 +213,13 @@ The rule depends only on the stored list, so the scan screen and the drawer alwa
   an entry shows its short id until the host has sent its facts once (and stays that way for a host
   that predates this). In **In a session**, the drawer's facts line shows that name in place of the
   host name. Mention that one host entry reflects the session currently hosting on that machine/data
-  directory.
+  directory. Say that the host's facts (computer name, project folder path, session name, first-prompt
+  line) are kept in the app's paired-hosts file on the phone.
 - `docs/remote.md`: in **What a device sees and can do**, the mirrored status also carries the
   host's computer name, the session's primary root, its name and a line from its first prompt, for
   the device to name the session by.
-- `CHANGELOG.md`: an entry for #831 under `## [Unreleased]` → `### Added` (subject sections
-  `#### Android` and `#### Remote`, created if absent).
+- `CHANGELOG.md`: one entry for #831 under `## [Unreleased]` → `### Added` → `#### Android` (created in
+  alphabetical place if absent).
 
 ## Testing Strategy
 
@@ -241,12 +244,14 @@ Unit tests, all reachable with constructed inputs:
   identity again yields none; a changed one yields another; after `reset_session` and a switch to
   another host, the same identity again still yields `Action::Remember`; `View::host` is the friendly name once
   `set_hosts` holds the stored session, and the short id before.
+- `fontaine-android` `ui.rs` (Harness): a `View` with two hosts whose friendly names differ only by
+  descriptor/`#n` draws both `##<short>` controls, and tapping one yields `Tap::ConnectHost(<full node>)`.
 - `host.rs`: `computer_name` is not unit-tested beyond "does not panic"; it reads the OS.
 
 ## Manual Verification
 
-On a phone with the dev APK (the store write and the ImGui list are only exercised end to end on a
-device):
+On a phone with the dev APK (only the store write in `android/mod.rs` `perform`, the Android-only
+layer, and the live end-to-end flow need a device):
 
 1. Pair with `fontaine --remote` started in `~/src/fontaine`; open the drawer → facts read
    `<hostname> · fontaine · <model> · <branch>`.
