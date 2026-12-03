@@ -1,7 +1,8 @@
 //! The Fontaine Android app: a remote-control device that scans the QR code a host shows, pairs
 //! through the host-terminal confirmation and drives the session. Everything outside the
-//! `android` module is portable and tested on the host; the module holds the activity, camera,
-//! GLES and input glue that only runs on a phone.
+//! `android` module is portable and tested on the host, including `ui`, the Dear ImGui layer,
+//! which is built on the host only for tests; the module holds the activity, camera, GLES and
+//! input glue that only runs on a phone.
 
 pub mod app;
 pub mod chrome;
@@ -16,6 +17,10 @@ pub mod scan;
 pub mod scroll;
 pub mod select;
 pub mod store;
+// Items are used only by the Android glue; host test builds would otherwise flag them as dead.
+#[cfg(any(target_os = "android", test))]
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+mod ui;
 
 #[cfg(target_os = "android")]
 mod android;

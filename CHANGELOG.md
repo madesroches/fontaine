@@ -73,6 +73,9 @@ All notable changes are recorded here. The format follows
 
 - `claude-subscription` accepts and ignores the `system/ui_invalidate` event CLI 2.1.334 sends,
   which failed the turn with a request error (#817).
+- The Android app's drawer controls work again (#824): picking an agent, a command, a mode, Todos
+  or Leave no longer just closes the drawer. The app's drawing layer now builds and is tested on the
+  host, so its taps are covered by tests that drive the real ImGui frame.
 
 ## [0.1.0] - 2026-11-30
 

@@ -235,7 +235,7 @@ fontaine/
 │   │                           #   `Session`), `error`; full choke-point tests: `fontaine-sdk/tests/{core,tools}_choke_point.rs`
 │   ├── fontaine-tui/           # ratatui app: chat, approval prompts, denial/retry UI, modes
 │   ├── fontaine-remote/        # remote control over iroh (`fontaine attach`, `--remote`, `/remote`): attach protocol, ticket, paired-device data type and store trait, per-device sessions, server, client; core-free, no file I/O, meets the TUI only through the `HostSession` trait
-│   ├── fontaine-android/       # Android remote-control app (cdylib + rlib): portable `link`, `model`, `store`, `scan`, `app`, `ime` modules host-tested on every OS, a Java `FontaineActivity` (a `NativeActivity` subclass hosting the input-method connection, compiled by `build-apk.sh` with javac and d8), and an Android-only layer (NativeActivity, GLES, Dear ImGui, NDK camera, JNI) behind `cfg(target_os = "android")`; depends on `fontaine-remote` only
+│   ├── fontaine-android/       # Android remote-control app (cdylib + rlib): portable `link`, `model`, `store`, `scan`, `app`, `ime` modules and the Dear ImGui layer `ui` (built for tests and Android) host-tested on every OS, a Java `FontaineActivity` (a `NativeActivity` subclass hosting the input-method connection, compiled by `build-apk.sh` with javac and d8), and an Android-only layer (NativeActivity, GLES, NDK camera, JNI) behind `cfg(target_os = "android")`; depends on `fontaine-remote` only
 │   ├── fontaine-evals/         # eval runner (bin + lib crate, same split): scores guardian verdicts against the dataset
 │   └── fontaine-testkit/       # dev-only test helper crate: builds/locates Cargo example binaries
 │                               #   (`example_bin`) for integration tests
@@ -527,6 +527,7 @@ spot; add a subsection, in alphabetical order, when no existing one fits.
 - 2026-12-02: macOS `cfg` code is kept, uncompiled in CI, so `cargo install --git` may still work there; no Linux-side macOS compile check, because the C build scripts need Apple's SDK.
 - 2026-12-02: No pin pointer for macOS; old archives stay downloadable.
 - 2026-12-02: Supersedes the 2026-11-30 (#176) "macOS hand checks waived for 0.1.0" line: there are no macOS checks.
+- 2026-12-02 (#824): Amends the (#710) line above on the Android layer split: the Dear ImGui layer `ui` is portable and host-tested (built only for Android and for tests; it uses no Android API), so only the activity, camera, GLES and JNI glue stays behind `cfg(target_os = "android")`; `dear-imgui-sys` is declared without shim features in the workspace, the Android target adds the shims, and every host gets it as a dev-dependency. Reason: the layer shipped a broken drawer because nothing off-device compiled it.
 
 ### Config
 
