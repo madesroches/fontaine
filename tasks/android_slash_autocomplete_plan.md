@@ -70,6 +70,7 @@ so the host's mirrored `Status` gains an optional skill list.
 ```rust
 /// A command or skill the device can offer: built-ins borrow from DEVICE_COMMANDS, skills from
 /// the host's status.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Entry<'a> { pub name: &'a str, pub hint: &'a str }
 
 /// The built-ins in picker order, then the host's skills by name. A skill named like a built-in
@@ -92,6 +93,9 @@ The rules follow the issue's text:
 - `/` alone → every entry.
 - Prefix only, not the TUI's substring tier. The issue asks for "the prefix typed so far", and on a
   phone a short, predictable list beats recall.
+
+`app.rs` and `ui.rs` name the new type `commands::Entry` (qualified), keeping their existing
+`model::Entry` import unchanged.
 
 `app.rs` adds `View::suggestions(&self, field_text, cursor) -> Vec<Entry<'_>>`. It returns empty
 when `!self.commands_allowed` (a subagent view) or off the session screen. Otherwise it returns
@@ -137,15 +141,15 @@ when `!self.commands_allowed` (a subagent view) or off the session screen. Other
 2. **Device model** (`fontaine-android/src/model.rs`): add `SkillSummary` and `Status::skills`.
 3. **Matcher** (`fontaine-android/src/commands.rs`):
    - Add `Entry`, `device_entries`, `line` and `suggestions`.
-   - Remove `line_for` (no caller is left once `command_list` uses `device_entries` and `line`); its
-     test `a_command_with_an_argument_waits_for_it` moves onto `line`, and the `ui.rs` import changes.
+   - Move the test `a_command_with_an_argument_waits_for_it` onto `line`.
    - Update the module doc: the list now also feeds the field's completion.
 4. **View** (`fontaine-android/src/app.rs`): add `View::skills` and `View::suggestions`.
 5. **UI** (`fontaine-android/src/ui.rs`):
    - Draw suggestions at the top of `composer`, capped at `MAX_SUGGESTIONS` and by
      `layout::suggestion_rows`.
    - Add `suggestion_rows` to `layout.rs`.
-   - Switch `command_list` to `device_entries(view.skills)`, passing `view` in.
+   - Switch `command_list` to `device_entries(view.skills)` and `line`, passing `view` in; remove
+     `line_for` from `commands.rs` and change the `ui.rs` import.
 6. **Docs**: see Documentation.
 
 ## Files to Modify
