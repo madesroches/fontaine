@@ -1825,16 +1825,15 @@ fn a_protocol_rejection_carries_bounded_evidence_outside_its_message() {
 
 #[test]
 fn errors_that_are_not_rejections_carry_no_evidence() {
-    let error = stop_after(None);
-    assert!(claude_error(&error).is_none());
     let mut r = reader(&[]);
     accept_text_response(&mut r);
-    let error = feed(&mut r, result("success")).unwrap_err();
-    assert!(
-        claude_error(&error)
-            .map(|e| e.evidence().is_empty())
-            .unwrap_or(true)
-    );
+    let mut line = result("success");
+    line["is_error"] = json!(true);
+    line["api_error_status"] = json!(429);
+    let error = feed(&mut r, line).unwrap_err();
+    let typed = claude_error(&error).expect("a typed error");
+    assert_eq!(typed.kind, ErrorKind::Limit);
+    assert!(typed.evidence().is_empty());
 }
 
 #[test]
