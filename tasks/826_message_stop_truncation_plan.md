@@ -47,18 +47,15 @@ set `terminal`). Every other malformed stream stays a protocol error. The `open`
 already yields `Truncated`, so the two checks collapse into one condition:
 `if self.terminal.is_none() || !self.open.is_empty()`.
 
-The forwarded null-stop delta has already reached rig before the failure; that is the same as the
-existing open-blocks truncation, where partial content was forwarded too, and rig discards a failed
-attempt's partial response before retrying.
-
 ### 2. Raw evidence on protocol rejections
 
 - `Reader` gains `recent: VecDeque<String>`, the last `RECENT_EVENTS = 8` raw lines it was given,
-  each converted with `String::from_utf8_lossy` and cut at a char boundary to
-  `RECENT_EVENT_BYTES = 1024` with a `…(<n> bytes)` suffix (reuse one cut helper, moved from
-  `transport.rs::rejected` into `protocol.rs`, so the debug-file line and the evidence lines are cut
-  the same way). `accept` pushes the line *before* dispatching it, so the rejected line is the last
-  entry.
+  each converted with `String::from_utf8_lossy`, redacted whole with `rig_core::redact::json_text`
+  (before cutting, so a credential straddling the cut is still caught and JSON escapes are
+  handled), then cut at a char boundary to `RECENT_EVENT_BYTES = 1024` with a `…(<n> bytes)` suffix
+  and stored. The cut helper moves from `transport.rs::rejected` into `protocol.rs` and is used for
+  cutting only; the debug-file `rejected` line stays unredacted as today (owner-only file). `accept`
+  pushes the line *before* dispatching it, so the rejected line is the last entry.
 - On a `Protocol` error in `accept`, the error gets the evidence attached:
   `ClaudeError::with_evidence(Vec<String>)` stores `evidence: Option<Arc<[String]>>`. It is not part
   of `Display`, `source()` or `PartialEq`, so the user-facing message and telemetry are unchanged
@@ -69,31 +66,32 @@ attempt's partial response before retrying.
 - `Record::RequestFailed` gains
   `#[serde(default, skip_serializing_if = "Vec::is_empty")] events: Vec<String>`. Old ledgers still
   read; records without evidence serialize as before.
-- `turn.rs`, where it builds `RequestFailed`, fills `events` from
-  `claude_error(e).map(ClaudeError::evidence)` on `PromptError::Provider(e)`, each line passed
-  through `rig_core::redact::text`. Empty for every other provider and error.
+- `turn.rs`, where it builds `RequestFailed`, copies `events` from
+  `claude_error(e).map(ClaudeError::evidence)` on `PromptError::Provider(e)`; the lines are already
+  redacted by the Reader. Empty for every other provider and error.
 - `transport.rs::rejected` is unchanged in behavior apart from using the shared cut helper; the
   debug file keeps its full 4 KiB rejected line.
 
 Bound: at most 8 × ~1 KiB ≈ 8 KiB per failed request, and only on a turn-ending protocol failure.
-The lines can hold model text (content deltas); the ledger already holds the conversation, so this
-adds no new class of data, and credential-shaped text is redacted.
+The lines can hold model text, thinking, tool input and tool-result echoes, which are new data for
+`ledger.jsonl` (the ledger holds only user message text and a short agent-reply tail); the same
+content already lives in `logs/` in that session directory. Credential-shaped text is redacted.
 
 ## Implementation Steps
 
-1. `protocol.rs`: change the `message_stop` arm as in Design 1. Update the comment on `Reader` /
-   docs that describe the protocol error if any mention it.
+1. `protocol.rs`: change the `message_stop` arm as in Design 1.
 2. `claude_subscription/mod.rs`: add the `evidence` field, `with_evidence`, `evidence()`; keep
    `PartialEq` on kind + message.
 3. `protocol.rs`: add `recent`, `RECENT_EVENTS`, `RECENT_EVENT_BYTES`, the shared `cut_line`
-   helper (`pub(super)`), push in `accept`, attach evidence on protocol errors (including the
-   not-JSON error path).
+   helper (`pub(super)`), push in `accept` (redact the full line with `redact::json_text`, then
+   cut), attach evidence on protocol errors (including the not-JSON error path).
 4. `transport.rs`: use `cut_line` in `rejected`.
 5. `core/ledger.rs`: add `events` to `RequestFailed`; fix any constructors/matches.
-6. `core/turn.rs`: fill `events` (redacted) when appending `RequestFailed`.
-7. Tests (see Testing Strategy).
+6. `core/turn.rs`: copy `events` from `evidence()` when appending `RequestFailed`.
+7. Tests (see Testing Strategy), including updating the existing `a_cut_stream_is_never_a_response`
+   assertion in `protocol/tests.rs`.
 8. Docs: `docs/claude-subscription.md` and `docs/architecture.md` (see Documentation);
-   `CHANGELOG.md` entry.
+   `CHANGELOG.md` entry under a new `### Fixed` heading in `## [Unreleased]`.
 
 ## Files to Modify
 
@@ -106,26 +104,16 @@ adds no new class of data, and credential-shaped text is redacted.
 - `rust/fontaine/tests/claude_subscription.rs`
 - `docs/claude-subscription.md`, `docs/architecture.md`, `CHANGELOG.md`
 
-## Trade-offs
-
-- **Evidence destination.** The debug file already gets the rejected line, but only with
-  `--debug-file`, which the incident run lacked. The ledger is always written and is the record a
-  bug report reads, so the evidence goes there. A separate evidence file per failure was rejected:
-  another owner-only artifact to document and clean up for one diagnostic.
-- **Evidence on the error vs. a side channel.** Carrying the lines on `ClaudeError` (outside
-  `Display`) reuses the existing `claude_error` path from `turn.rs`; a shared sink between the
-  provider and the turn loop would need new plumbing through rig.
-- **Prefer a native error at that `message_stop`** when the CLI earlier reported an `assistant`
-  error category: not done; the issue asks for truncation, a retry reaches the real error anyway,
-  and the incident showed no such category.
-
 ## Documentation
 
 - `docs/claude-subscription.md`: in the failures table, name "a response that stops without a stop
   reason" alongside "a stream cut short" (retried); in the protocol-failure paragraph, say the
   `request_failed` ledger record also holds the last 8 raw CLI lines (each cut to 1 KiB,
-  credential-shaped text redacted).
-- `docs/architecture.md:217`: mention the optional `events` field of `request_failed`.
+  credential-shaped text redacted), that `events` may contain model text and tool output, so read
+  it before sharing (like the existing debug-file warning).
+- `docs/architecture.md:217`: mention the optional `events` field of `request_failed` and that it
+  may contain model text and tool output.
+- `CHANGELOG.md`: the entry goes under a new `### Fixed` heading in `## [Unreleased]`.
 
 ## Testing Strategy
 
@@ -137,6 +125,11 @@ Unit (`protocol/tests.rs`):
   lines, and cuts a long line to the bound with the byte-count suffix; the error's `Display` does
   not contain the raw text.
 - Non-protocol errors carry no evidence.
+- A credential-shaped token (`sk-ant-` plus at least 16 chars) in a raw line is redacted in the
+  evidence, including one placed after a JSON `\n` escape inside a string and one straddling the
+  1 KiB cut.
+- Update `a_cut_stream_is_never_a_response` (`tests.rs:356-358`): a bare `message_stop` now asserts
+  `matches!(*error, ProviderError::Truncated)` and `is_retryable()`, as lines 370-372 already do.
 
 Unit (`ledger.rs`): a `RequestFailed` without `events` serializes without the key, and an old line
 without it deserializes.
@@ -150,10 +143,16 @@ reach:
 - The same with a `message_delta` whose `stop_reason` is `null`.
 - Extend `a_rejected_event_is_named_and_leaves_a_trail_and_a_ledger_record`: the `request_failed`
   record's `events` contains the rejected line (`UNIQUE-RAW`), and stderr still does not; add a
-  credential-shaped token (e.g. `sk-` + 24 chars) to the rejected line and assert it is redacted in
-  the record.
+  credential-shaped token (e.g. `sk-ant-` + 16 or more chars) to the rejected line and assert it is
+  redacted in the record.
 
 ## Decisions
+
+- 2026-12-02: Evidence goes in the ledger because it is always written, unlike `--debug-file`.
+- 2026-12-02: Evidence rides on `ClaudeError` outside `Display` and is read via `claude_error` in
+  `turn.rs`, avoiding new plumbing through rig.
+- 2026-12-02: No native-error preference at `message_stop`: truncation is retried and a retry
+  surfaces any real error.
 
 ## Open Questions
 
