@@ -978,6 +978,16 @@ pub fn skill_menu(skills: Vec<(String, Option<String>, String)>) -> (Vec<MenuEnt
     (rows, hidden)
 }
 
+/// What a device is told about the menu-checked skill rows: name and hint, no description.
+pub(crate) fn skill_summaries(rows: &[MenuEntry]) -> Vec<crate::remote::SkillSummary> {
+    rows.iter()
+        .map(|row| crate::remote::SkillSummary {
+            name: row.name.clone(),
+            hint: row.hint.clone().unwrap_or_default(),
+        })
+        .collect()
+}
+
 /// The menu rows for MCP prompts (name, hint, description), and the names of those left out
 /// because a built-in command or a skill answers to them. `skills` is the menu-checked skill
 /// list, so a prompt never shadows a skill row.
@@ -1422,6 +1432,19 @@ mod tests {
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].name, "review");
         assert_eq!(parse_command("/status"), Some(Command::Status));
+    }
+
+    #[test]
+    fn skill_summaries_carry_the_hint_or_an_empty_one() {
+        let skill = |name: &str, hint: Option<&str>| {
+            (name.to_string(), hint.map(str::to_string), "d".to_string())
+        };
+        let (rows, _) = skill_menu(vec![skill("review", Some("[pr]")), skill("ship", None)]);
+        let summaries = skill_summaries(&rows);
+        assert_eq!(summaries.len(), 2);
+        assert_eq!(summaries[0].name, "review");
+        assert_eq!(summaries[0].hint, "[pr]");
+        assert_eq!(summaries[1].hint, "");
     }
 
     #[test]

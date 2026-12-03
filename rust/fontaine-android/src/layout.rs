@@ -223,6 +223,17 @@ pub fn chrome_rects(safe: Rect, scale: f32, composer_h: f32, dock_h: f32) -> Chr
     }
 }
 
+/// How many command suggestions fit above the prompt field: as many as match, up to `max`, and
+/// no more than `room_h` holds at `row_h` each. Zero when not even one row fits.
+pub fn suggestion_rows(room_h: f32, row_h: f32, wanted: usize, max: usize) -> usize {
+    if row_h <= 0.0 || room_h < row_h {
+        return 0;
+    }
+    // Truncation is the point: only whole rows count.
+    let fit = (room_h / row_h) as usize;
+    fit.min(wanted).min(max)
+}
+
 /// The outer content margin.
 pub fn margin(scale: f32) -> f32 {
     16.0 * scale
@@ -578,6 +589,22 @@ mod tests {
             assert!(r.transcript_bottom <= SAFE.bottom());
             assert!(r.transcript_bottom >= r.pill.bottom());
         }
+    }
+
+    #[test]
+    fn suggestion_rows_are_capped_by_the_match_count_the_maximum_and_the_room() {
+        assert_eq!(suggestion_rows(1000.0, 50.0, 3, 6), 3);
+        assert_eq!(suggestion_rows(1000.0, 50.0, 20, 6), 6);
+        assert_eq!(suggestion_rows(120.0, 50.0, 20, 6), 2);
+        assert_eq!(suggestion_rows(200.0, 50.0, 20, 6), 4);
+    }
+
+    #[test]
+    fn no_suggestion_rows_when_not_even_one_fits() {
+        assert_eq!(suggestion_rows(49.0, 50.0, 5, 6), 0);
+        assert_eq!(suggestion_rows(-10.0, 50.0, 5, 6), 0);
+        assert_eq!(suggestion_rows(100.0, 0.0, 5, 6), 0);
+        assert_eq!(suggestion_rows(100.0, 50.0, 0, 6), 0);
     }
 
     #[test]

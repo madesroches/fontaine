@@ -1056,6 +1056,7 @@ mod tests {
                 goal: None,
                 agents: Vec::new(),
                 modes: Vec::new(),
+                skills: Vec::new(),
             }),
         });
         assert!(ui.app.running && ui.app.mode == PermissionMode::Auto);

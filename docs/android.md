@@ -96,7 +96,8 @@ the rest sit in a drawer you pull down.
   slash line is refused with "switch to main to run commands". The agent stays viewable after it
   leaves the list.
 - **Todos** opens the host's todo list, read-only, in place. **Commands** lists the slash commands
-  the host runs for a device; a tap closes the drawer and opens the composer with the line in it.
+  the host runs for a device, and the host's skills too; a tap closes the drawer and opens the
+  composer with the line in it.
   **Leave** leaves the session.
 - The **message button**, bottom right, opens the composer on the keyboard; a dot on it marks a draft
   left in the field. The **stop button** beside it appears while the agent on screen runs: it
@@ -104,6 +105,9 @@ the rest sit in a drawer you pull down.
 - The **composer** shows only while you type, docked on the keyboard with a round send button. It
   sends a prompt; a message that starts with `/` is sent as a slash line and runs only if the command
   is on the [device list](remote.md#what-a-device-sees-and-can-do). A message is at most 8 KiB.
+  While the field holds only `/` and a name prefix, the matching commands and skills list above it
+  (up to six, fewer on a short screen); a tap fills the line, and the list closes once the line
+  holds a space. There is no list while a subagent is on screen.
   Closing the keyboard or pressing Back closes the composer and keeps the draft; touching the
   status pill hides the keyboard, keeps the draft and opens the drawer.
 - Back closes the drawer or the composer first. With neither open it does what it did before.

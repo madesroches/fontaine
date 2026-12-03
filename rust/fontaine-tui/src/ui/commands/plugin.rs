@@ -74,6 +74,7 @@ impl<R: FnMut(&mut crate::App)> Ui<R> {
         let skills = runtime.slash_skills();
         let (skill_rows, _hidden_skills) = crate::commands::skill_menu(skills.clone());
         let (prompt_rows, hidden_prompts) = crate::commands::prompt_menu(prompts.to_vec(), &skills);
+        self.app.device_skills = crate::commands::skill_summaries(&skill_rows);
         self.app.menu = crate::commands::builtin_menu();
         self.app.menu.extend(skill_rows);
         self.app.menu.extend(prompt_rows);
