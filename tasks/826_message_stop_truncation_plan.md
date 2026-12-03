@@ -56,16 +56,14 @@ already yields `Truncated`, so the two checks collapse into one condition:
   char boundary to `RECENT_EVENT_BYTES = 1024` with a `…(<n> bytes)` suffix, where `n` is the raw
   line's byte length, and stored. The cut helper moves from `transport.rs::rejected` into `protocol.rs` and is used for
   cutting only; the debug-file `rejected` line stays unredacted as today (owner-only file). `accept`
-  pushes the line *before* dispatching it, so the rejected line is the last entry.
+  pushes the line first, before parsing it as JSON, so the rejected line is the last entry on every
+  error path, including the not-JSON one.
 - On a `Protocol` error in `accept`, the error gets the evidence attached:
   `ClaudeError::with_evidence(Vec<String>)` stores `evidence: Option<Arc<[String]>>`. It is not part
   of `Display`, `source()` or `PartialEq`, so the user-facing message and telemetry are unchanged
   and the type's "safe to show and export" message contract holds. A `pub fn evidence(&self) ->
   &[String]` accessor reads it. `Debug` is hand-written to show only the evidence line count, so
   `{:?}` never prints the lines.
-- The history-replay ack loop in `transport.rs` raises `ErrorKind::Protocol` ("the Claude CLI
-  answered a history frame") after `accept` succeeded; it attaches the reader's recent lines through
-  the same `with_evidence` path, via a `Reader` method returning them.
 - Errors that are not stream rejections (exit failures, unreadable output, `write_frame` failures,
   `cli.rs` probes) carry no evidence.
 - `Record::RequestFailed` gains
@@ -90,8 +88,7 @@ content already lives in `logs/` in that session directory. Credential-shaped te
 3. `protocol.rs`: add `recent`, `RECENT_EVENTS`, `RECENT_EVENT_BYTES`, the shared `cut_line`
    helper (`pub(super)`, takes the original raw byte length for the suffix), push in `accept` (redact the full line with
    `redact::text(&redact::json_text(line))`, then cut), attach evidence on protocol errors (including the not-JSON error path).
-4. `transport.rs`: use `cut_line` in `rejected`, passing the raw line length; attach the reader's
-   recent lines (new `Reader` accessor) to the history-replay ack-loop protocol error.
+4. `transport.rs`: use `cut_line` in `rejected`, passing the raw line length.
 5. `core/ledger.rs`: add `events` to `RequestFailed`; fix any constructors/matches.
 6. `core/turn.rs`: copy `events` from `evidence()` when appending `RequestFailed`.
 7. Tests (see Testing Strategy), including updating the existing `a_cut_stream_is_never_a_response`
@@ -134,7 +131,8 @@ Unit (`protocol/tests.rs`):
   lines, and cuts a long line to the bound with the byte-count suffix; the error's `Display` does
   not contain the raw text.
 - Non-protocol errors carry no evidence; `{:?}` of an error with evidence shows only the line count.
-- The history-replay ack-loop protocol error carries the reader's recent lines.
+- After `expect_ack()` and init, a `stream_event` yields the Reader's "answered a history frame"
+  protocol error, and its evidence ends with that line.
 - A credential-shaped token (`sk-ant-` plus at least 16 chars) in a raw line is redacted in the
   evidence, including one placed after a JSON `\n` escape inside a string and one straddling the
   1 KiB cut; one in a not-JSON line and one after an unclosed string.
