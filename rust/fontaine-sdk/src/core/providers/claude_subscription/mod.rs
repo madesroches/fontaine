@@ -209,6 +209,8 @@ tokio::task_local! {
 pub async fn with_rejection_evidence<F: std::future::Future>(
     request: F,
 ) -> (F::Output, Vec<String>) {
+    // Boxed so a large `request` lives on the heap instead of inline in every caller's future.
+    let request = Box::pin(request);
     REJECTION
         .scope(std::cell::RefCell::new(None), async {
             let out = request.await;
