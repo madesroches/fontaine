@@ -7,9 +7,20 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use fontaine_remote::{AttachHosts, ClientStore, fresh_key};
+use serde::{Deserialize, Serialize};
+
+use crate::zoom::clamp_text_scale;
 
 const DEVICE_KEY: &str = "attach_device.key";
 const HOSTS: &str = "attach_hosts.json";
+const UI_SETTINGS: &str = "ui_settings.json";
+
+/// Display preferences; `#[serde(default)]` lets later settings join the file.
+#[derive(Serialize, Deserialize, Default)]
+#[serde(default)]
+struct UiSettings {
+    text_scale: Option<f32>,
+}
 
 pub struct DirStore {
     dir: PathBuf,
@@ -28,6 +39,31 @@ impl DirStore {
 
     fn path(&self, name: &str) -> PathBuf {
         self.dir.join(name)
+    }
+
+    /// The transcript text scale, clamped; the default when none was saved. A corrupt file is
+    /// `InvalidData`, which the caller treats as the default: a bad display setting must not keep
+    /// the app from starting.
+    pub fn text_scale(&self) -> io::Result<f32> {
+        let settings = match std::fs::read_to_string(self.path(UI_SETTINGS)) {
+            Ok(text) => serde_json::from_str::<UiSettings>(&text).map_err(invalid)?,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => UiSettings::default(),
+            Err(e) => return Err(e),
+        };
+        Ok(clamp_text_scale(
+            settings
+                .text_scale
+                .unwrap_or(crate::zoom::DEFAULT_TEXT_SCALE),
+        ))
+    }
+
+    /// Saves the text scale rounded to two decimals.
+    pub fn set_text_scale(&self, scale: f32) -> io::Result<()> {
+        let settings = UiSettings {
+            text_scale: Some((clamp_text_scale(scale) * 100.0).round() / 100.0),
+        };
+        let text = serde_json::to_string(&settings).map_err(invalid)?;
+        write_atomic(&self.path(UI_SETTINGS), text.as_bytes())
     }
 }
 
@@ -156,6 +192,41 @@ mod tests {
         let back = DirStore::new(dir.path()).hosts().unwrap();
         let labels: Vec<_> = back.hosts.iter().map(|h| h.label.as_str()).collect();
         assert_eq!(labels, ["office", "home"]);
+    }
+
+    #[test]
+    fn a_missing_settings_file_reads_the_default() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(DirStore::new(dir.path()).text_scale().unwrap(), 1.0);
+    }
+
+    #[test]
+    fn the_text_scale_round_trips_rounded_to_two_decimals() {
+        let dir = tempfile::tempdir().unwrap();
+        DirStore::new(dir.path()).set_text_scale(1.2345).unwrap();
+        assert_eq!(DirStore::new(dir.path()).text_scale().unwrap(), 1.23);
+        let text = std::fs::read_to_string(dir.path().join(UI_SETTINGS)).unwrap();
+        assert_eq!(text, r#"{"text_scale":1.23}"#);
+    }
+
+    #[test]
+    fn an_out_of_range_stored_scale_reads_clamped() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = DirStore::new(dir.path());
+        std::fs::write(dir.path().join(UI_SETTINGS), r#"{"text_scale": 40}"#).unwrap();
+        assert_eq!(store.text_scale().unwrap(), 2.5);
+        std::fs::write(dir.path().join(UI_SETTINGS), r#"{"text_scale": 0.01}"#).unwrap();
+        assert_eq!(store.text_scale().unwrap(), 0.6);
+        std::fs::write(dir.path().join(UI_SETTINGS), "{}").unwrap();
+        assert_eq!(store.text_scale().unwrap(), 1.0);
+    }
+
+    #[test]
+    fn a_corrupt_settings_file_is_invalid_data() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(UI_SETTINGS), "{").unwrap();
+        let error = DirStore::new(dir.path()).text_scale().unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
     }
 
     #[test]

@@ -118,6 +118,10 @@ the rest sit in a drawer you pull down.
   is mostly vertical keeps to vertical and a mostly horizontal one to horizontal, and a flick keeps
   coasting on the axis it started on until it slows to a stop, reaches an edge or you touch it. The
   scroll bars still work. The composer and the docked card do wrap.
+- Pinch the transcript with two fingers to change its text size, between about 60% and 250% of the
+  default: spreading the fingers enlarges it and the text under them stays under them. Only the
+  transcript scales; the pill, drawer, composer and buttons keep their size. The size is kept
+  across restarts. A pinch must start on the transcript with the drawer closed.
 - Hold a block of the transcript for half a second to select it: a message paragraph, a fenced code
   block, a tool call with its output, a shell command with its output, a notice, an error, or opened
   reasoning. Keep the finger down and drag to extend the selection across neighbouring blocks, or

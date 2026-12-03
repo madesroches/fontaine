@@ -15,6 +15,7 @@ use crate::layout::{self, ChromeRects, Insets, Rect};
 use crate::model::{DiffKind, Entry, TodoItem};
 use crate::scroll::Pan;
 use crate::select::{self, Block, BlockSelection, ColorTag};
+use crate::zoom;
 
 /// What the person did this frame.
 #[derive(Debug, PartialEq)]
@@ -181,6 +182,18 @@ pub struct UiState {
     content_x: (f32, f32),
     /// The press now held began over the transcript and was not given to anything else.
     press_owned: bool,
+    /// A pinch took the touch over: until ImGui reports the button released, a press is not the
+    /// transcript's, since the first finger's press can reach ImGui a frame after the cancel.
+    touch_cancelled: bool,
+    /// The text scale the transcript was last drawn with; `None` until it was drawn once, so the
+    /// first frame never anchors the scroll.
+    last_scale: Option<f32>,
+    /// The child's top and ScrollY that `block_spans` were drawn at, to turn them into content
+    /// coordinates.
+    spans_top: f32,
+    spans_scroll: f32,
+    /// The transcript child as drawn last frame, scroll bars excluded.
+    transcript_rect: Option<Rect>,
     /// The held press already got its long-press decision, so it is not made twice.
     long_press_handled: bool,
     /// A long press started a selection that the finger still extends.
@@ -200,6 +213,26 @@ impl UiState {
 
     fn selection_gesture(&self) -> bool {
         self.selecting_blocks || self.handle_drag.is_some()
+    }
+
+    /// Where the transcript was drawn last frame, minus its scroll bars; `None` off the session
+    /// screen.
+    pub fn transcript_rect(&self) -> Option<Rect> {
+        self.transcript_rect
+    }
+
+    /// A pinch took the touch from the transcript: it must neither scroll, fling, select, open the
+    /// copy popup nor toggle a reasoning row. An existing block selection stays; its indices do
+    /// not change with the text size.
+    pub fn cancel_touch(&mut self) {
+        self.transcript_scroll.abandon_press();
+        self.transcript_scroll.cancel();
+        self.press_owned = false;
+        self.selecting_blocks = false;
+        self.handle_drag = None;
+        self.long_press_handled = false;
+        self.swallow_tap = true;
+        self.touch_cancelled = true;
     }
 }
 
@@ -232,6 +265,10 @@ pub struct Frame<'a> {
     /// The live image behind the scan card's label; `None` until a frame has arrived.
     pub preview: Option<PreviewView>,
     pub scroll_to_end: bool,
+    /// Transcript text size as a factor of the base size; the rest of the UI keeps its size.
+    pub text_scale: f32,
+    /// The pinch centre in screen pixels, while a pinch moved this frame.
+    pub zoom_focus: Option<(f32, f32)>,
 }
 
 #[cfg(test)]
@@ -393,6 +430,9 @@ pub fn draw(view: &View<'_>, frame: &Frame<'_>, state: &mut UiState) -> Vec<Tap>
         // The selection indexes the session's blocks, so it must not outlive leaving them.
         state.clear_block_selection();
         state.press_owned = false;
+        state.touch_cancelled = false;
+        state.transcript_rect = None;
+        state.last_scale = None;
     }
     let mut blocks = None;
     match view.screen {
@@ -1092,8 +1132,17 @@ fn chrome_of(frame: &Frame<'_>, state: &UiState) -> ChromeRects {
 /// Returns the transcript's blocks, which the selection bar copies from.
 fn session(view: &View<'_>, frame: &Frame<'_>, state: &mut UiState) -> Vec<Block> {
     let rects = chrome_of(frame, state);
+    // SAFETY: a frame is open; the font is popped after the child ends. Pushed before the line
+    // height is read so the minimum height, follow mode and edge scrolling use the scaled line.
+    unsafe {
+        sys::igPushFont(
+            std::ptr::null_mut(),
+            (*sys::igGetStyle()).FontSizeBase * frame.text_scale,
+        );
+    }
     // SAFETY: a frame is open.
     let (line, top) = unsafe { (sys::igGetTextLineHeight(), sys::igGetCursorScreenPos().y) };
+    state.transcript_rect = None;
     // The window scrolls rather than the transcript shrinking to nothing: ImGui reads a zero
     // height as "fill the rest" and a negative one as "rest minus this".
     let height = (rects.transcript_bottom - top).max(3.0 * line);
@@ -1130,14 +1179,48 @@ fn session(view: &View<'_>, frame: &Frame<'_>, state: &mut UiState) -> Vec<Block
         )
     };
     if open {
-        state.block_spans.clear();
+        let old_spans = std::mem::take(&mut state.block_spans);
+        let reset_x = std::mem::take(&mut state.reset_scroll_x);
         // SAFETY: inside the child.
         unsafe {
-            if state.reset_scroll_x {
-                state.reset_scroll_x = false;
+            if reset_x {
                 sys::igSetScrollX_Float(0.0);
             }
         }
+        // SAFETY: inside the child; this only reads window state.
+        let (origin, scroll_x, scroll_y) = unsafe {
+            (
+                sys::igGetWindowPos(),
+                sys::igGetScrollX(),
+                sys::igGetScrollY(),
+            )
+        };
+        let focus = frame
+            .zoom_focus
+            .map_or((0.0, 0.0), |(x, y)| (x - origin.x, y - origin.y));
+        let zoomed_from = state.last_scale.filter(|old| *old != frame.text_scale);
+        let anchored =
+            zoomed_from.and_then(|_| span_anchor(state, &old_spans, focus.1 + state.spans_scroll));
+        // SAFETY: inside the child; this only reads window and style state.
+        state.transcript_rect = Some(unsafe {
+            let bar = (*sys::igGetStyle()).ScrollbarSize;
+            Rect {
+                x: origin.x,
+                y: origin.y,
+                w: sys::igGetWindowWidth()
+                    - if sys::igGetScrollMaxY() > 0.0 {
+                        bar
+                    } else {
+                        0.0
+                    },
+                h: sys::igGetWindowHeight()
+                    - if sys::igGetScrollMaxX() > 0.0 {
+                        bar
+                    } else {
+                        0.0
+                    },
+            }
+        });
         // SAFETY: a frame is open and the child is the current window.
         // The cursor starts at -ScrollX; the visible span is the unscrolled one.
         let left = unsafe { sys::igGetCursorScreenPos().x + sys::igGetScrollX() };
@@ -1171,6 +1254,29 @@ fn session(view: &View<'_>, frame: &Frame<'_>, state: &mut UiState) -> Vec<Block
             // Opening or closing reasoning shifts every later block index.
             state.clear_block_selection();
         }
+        state.spans_top = origin.y;
+        state.spans_scroll = scroll_y;
+        state.last_scale = Some(frame.text_scale);
+        if let Some(old) = zoomed_from {
+            // Anchored on the drawn spans, not the font ratio: the item spacing, top gap and
+            // padding do not scale, so the ratio would drift.
+            // SAFETY: inside the child; the scroll takes effect next frame.
+            unsafe {
+                if let Some((at, fraction)) = anchored
+                    && let Some(&(top, bottom)) = state.block_spans.get(at)
+                {
+                    let span = (top - origin.y + scroll_y, bottom - origin.y + scroll_y);
+                    sys::igSetScrollY_Float(zoom::anchored_scroll_y(span, fraction, focus.1));
+                }
+                if !reset_x {
+                    sys::igSetScrollX_Float(zoom::anchored_scroll(
+                        scroll_x,
+                        focus.0,
+                        frame.text_scale / old,
+                    ));
+                }
+            }
+        }
         let handle_pressed = handle_press(state, frame.scale, active_before == 0);
         drag_scroll(state, frame.scale, active_before == 0 && !handle_pressed);
         selection_gestures(state, frame.scale, line);
@@ -1187,9 +1293,28 @@ fn session(view: &View<'_>, frame: &Frame<'_>, state: &mut UiState) -> Vec<Block
             }
         }
     }
-    // SAFETY: balances `igBeginChild_Str`, which requires an end call even when it returned false.
-    unsafe { sys::igEndChild() };
+    // SAFETY: balances `igBeginChild_Str`, which requires an end call even when it returned false,
+    // and the font pushed above.
+    unsafe {
+        sys::igEndChild();
+        sys::igPopFont();
+    }
     blocks
+}
+
+/// The block under `focus` (a content y) in last frame's spans, and how far down it the focus
+/// sits.
+fn span_anchor(state: &UiState, spans: &[(f32, f32)], focus: f32) -> Option<(usize, f32)> {
+    let content: Vec<(f32, f32)> = spans
+        .iter()
+        .map(|&(top, bottom)| {
+            (
+                top - state.spans_top + state.spans_scroll,
+                bottom - state.spans_top + state.spans_scroll,
+            )
+        })
+        .collect();
+    zoom::anchor(&content, focus)
 }
 
 fn frame_top(frame: &Frame<'_>) -> f32 {
@@ -1243,7 +1368,7 @@ fn drag_scroll(state: &mut UiState, scale: f32, free: bool) {
             let on_bar = on_scroll_bar(mouse);
             let hovered =
                 sys::igIsWindowHovered(sys::ImGuiHoveredFlags_AllowWhenBlockedByActiveItem);
-            state.press_owned = free && !on_bar && hovered;
+            state.press_owned = free && !on_bar && hovered && !state.touch_cancelled;
             if state.press_owned {
                 state.swallow_tap = scroll.press(mouse.x, mouse.y, now);
             } else {
@@ -1437,6 +1562,9 @@ fn handle_press(state: &mut UiState, scale: f32, free: bool) -> bool {
         state.selecting_blocks = false;
         state.long_press_handled = false;
         state.edge_carry = 0.0;
+        if state.touch_cancelled {
+            return false;
+        }
         let Some((start, end)) = handle_centers(state, scale) else {
             return false;
         };
@@ -1481,6 +1609,7 @@ fn selection_gestures(state: &mut UiState, scale: f32, line: f32) {
 
         if down
             && state.press_owned
+            && !state.touch_cancelled
             && !state.long_press_handled
             && (*io).MouseDownDuration[0] >= LONG_PRESS_SECS
             && !past_threshold
@@ -1520,6 +1649,7 @@ fn selection_gestures(state: &mut UiState, scale: f32, line: f32) {
 
         if released
             && state.press_owned
+            && !state.touch_cancelled
             && !state.long_press_handled
             && !past_threshold
             && state.block_selection.is_some()
@@ -1533,6 +1663,7 @@ fn selection_gestures(state: &mut UiState, scale: f32, line: f32) {
         }
         if released {
             state.press_owned = false;
+            state.touch_cancelled = false;
         }
     }
     draw_handles(state, scale);
@@ -2246,6 +2377,9 @@ mod tests {
         context: *mut sys::ImGuiContext,
         field: Field,
         camera_ready: bool,
+        text_scale: f32,
+        zoom_focus: Option<(f32, f32)>,
+        scroll_to_end: bool,
         _guard: MutexGuard<'static, ()>,
     }
 
@@ -2269,6 +2403,9 @@ mod tests {
                 context,
                 field: Field::default(),
                 camera_ready: true,
+                text_scale: 1.0,
+                zoom_focus: None,
+                scroll_to_end: true,
                 _guard: guard,
             }
         }
@@ -2283,7 +2420,9 @@ mod tests {
                 camera_ready: self.camera_ready,
                 camera_denied: false,
                 preview: None,
-                scroll_to_end: true,
+                scroll_to_end: self.scroll_to_end,
+                text_scale: self.text_scale,
+                zoom_focus: self.zoom_focus,
             };
             // SAFETY: the context is current; one frame, closed by `igRender`.
             let taps = unsafe {
@@ -2544,6 +2683,159 @@ mod tests {
             h.tap(&view, &mut state, "deny"),
             [Tap::Approval("deny".into())]
         );
+    }
+
+    fn long_session(rows: usize) -> App {
+        let mut app = paired();
+        let entries: Vec<_> = (0..rows)
+            .map(|i| json!({ "User": format!("line {i}") }))
+            .collect();
+        app.on_client_event(crate::app::fixtures::snapshot(
+            json!({ "entries": entries }),
+        ));
+        app
+    }
+
+    fn settle(h: &mut Harness, view: &View<'_>, state: &mut UiState) {
+        for _ in 0..4 {
+            h.idle(view, state);
+        }
+    }
+
+    #[test]
+    fn a_larger_text_scale_grows_the_transcript_rows_and_not_the_buttons() {
+        let app = long_session(40);
+        let view = app.view();
+        let mut h = Harness::new();
+        let mut state = UiState::default();
+        settle(&mut h, &view, &mut state);
+        let msg = rect_of("Msg");
+        let before = state.block_spans[1].0 - state.block_spans[0].0;
+        h.text_scale = 2.0;
+        settle(&mut h, &view, &mut state);
+        let after = state.block_spans[1].0 - state.block_spans[0].0;
+        assert!(after > before * 1.4, "{before} -> {after}");
+        let msg_after = rect_of("Msg");
+        assert_eq!((msg.w, msg.h), (msg_after.w, msg_after.h));
+        let rect = state.transcript_rect().expect("the transcript was drawn");
+        assert!(rect.w > 0.0 && rect.h > 0.0);
+    }
+
+    #[test]
+    fn a_scale_change_keeps_the_block_under_the_focus_in_place_over_many_steps() {
+        let app = long_session(80);
+        let view = app.view();
+        let mut h = Harness::new();
+        let mut state = UiState::default();
+        // Scroll away from the top, off the end.
+        h.scroll_to_end = false;
+        settle(&mut h, &view, &mut state);
+        h.press(&view, &mut state, 200.0, 400.0);
+        let focus = (200.0, 400.0);
+        h.zoom_focus = Some(focus);
+        let mut scale = 1.0;
+        for _ in 0..4 {
+            scale += 0.1;
+            h.text_scale = scale;
+            h.idle(&view, &mut state);
+            h.idle(&view, &mut state);
+        }
+        let (at, fraction) = zoom::anchor(&state.block_spans, focus.1).expect("blocks are drawn");
+        let mut points = Vec::new();
+        for _ in 0..6 {
+            scale += 0.1;
+            h.text_scale = scale;
+            h.idle(&view, &mut state);
+            h.idle(&view, &mut state);
+            let (top, bottom) = state.block_spans[at];
+            points.push(top + fraction * (bottom - top));
+        }
+        for point in &points {
+            assert!((point - focus.1).abs() <= 1.5, "drifted: {points:?}");
+        }
+    }
+
+    #[test]
+    fn the_first_frame_with_a_non_default_scale_leaves_the_scroll_unchanged() {
+        let app = long_session(80);
+        let view = app.view();
+        let mut h = Harness::new();
+        let mut state = UiState::default();
+        h.text_scale = 2.0;
+        h.zoom_focus = Some((200.0, 400.0));
+        h.scroll_to_end = false;
+        h.idle(&view, &mut state);
+        assert_eq!(state.last_scale, Some(2.0));
+        let top = state.block_spans[0].0;
+        h.idle(&view, &mut state);
+        assert_eq!(state.block_spans[0].0, top);
+    }
+
+    #[test]
+    fn a_cancelled_touch_neither_toggles_a_reasoning_row_nor_flings() {
+        let mut app = paired();
+        app.on_client_event(crate::app::fixtures::snapshot(json!({ "entries": [
+            { "Reasoning": { "text": "t", "live": "", "streaming": false, "clipped": false, "ended": true } },
+        ] })));
+        let view = app.view();
+        let mut h = Harness::new();
+        let mut state = UiState::default();
+        settle(&mut h, &view, &mut state);
+        let row = rect_of("reasoning-0");
+        let (x, y) = (row.x + row.w * 0.5, row.y + row.h * 0.5);
+        h.frame(&view, &mut state, Input::Move(x, y));
+        h.frame(&view, &mut state, Input::Down(x, y));
+        state.cancel_touch();
+        h.frame(&view, &mut state, Input::Move(x, y - 120.0));
+        h.frame(&view, &mut state, Input::Up(x, y - 120.0));
+        h.idle(&view, &mut state);
+        assert!(state.open_reasoning.is_empty());
+        assert!(!state.transcript_scroll.is_active());
+        assert!(!state.touch_cancelled);
+    }
+
+    #[test]
+    fn a_long_hold_after_a_cancelled_touch_starts_no_selection() {
+        let app = long_session(10);
+        let view = app.view();
+        let mut h = Harness::new();
+        let mut state = UiState::default();
+        settle(&mut h, &view, &mut state);
+        let at = state.block_spans[2];
+        let (x, y) = (60.0, (at.0 + at.1) * 0.5);
+        h.frame(&view, &mut state, Input::Move(x, y));
+        h.frame(&view, &mut state, Input::Down(x, y));
+        state.cancel_touch();
+        for _ in 0..45 {
+            h.idle(&view, &mut state);
+        }
+        assert!(state.block_selection.is_none());
+        h.frame(&view, &mut state, Input::Up(x, y));
+        h.idle(&view, &mut state);
+        assert!(state.block_selection.is_none());
+    }
+
+    #[test]
+    fn a_press_and_cancel_in_one_frame_leave_a_selection_alone_on_release() {
+        let app = long_session(10);
+        let view = app.view();
+        let mut h = Harness::new();
+        let mut state = UiState::default();
+        settle(&mut h, &view, &mut state);
+        state.block_selection = Some(BlockSelection::new(3));
+        let at = state.block_spans[5];
+        let (x, y) = (60.0, (at.0 + at.1) * 0.5);
+        h.frame(&view, &mut state, Input::Move(x, y));
+        // ImGui sees the press only on the next frame, after the cancel.
+        state.cancel_touch();
+        h.frame(&view, &mut state, Input::Down(x, y));
+        h.frame(&view, &mut state, Input::Up(x, y));
+        h.idle(&view, &mut state);
+        assert!(state.block_selection.is_some());
+        assert!(!state.touch_cancelled);
+        // The next touch is the transcript's again.
+        h.press(&view, &mut state, x, y);
+        assert!(state.block_selection.is_none());
     }
 
     #[test]
