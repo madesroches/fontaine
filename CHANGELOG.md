@@ -76,6 +76,9 @@ All notable changes are recorded here. The format follows
 - The Android app's drawer controls work again (#824): picking an agent, a command, a mode, Todos
   or Leave no longer just closes the drawer. The app's drawing layer now builds and is tested on the
   host, so its taps are covered by tests that drive the real ImGui frame.
+- `claude-subscription` treats a `message_stop` with no stop reason as a cut stream and retries it,
+  instead of failing the turn with a request error (#826). A protocol failure's `request_failed`
+  ledger record now also keeps the last 8 raw CLI lines, redacted and cut to 1 KiB each.
 
 ## [0.1.0] - 2026-11-30
 

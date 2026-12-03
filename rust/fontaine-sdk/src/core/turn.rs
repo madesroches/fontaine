@@ -130,6 +130,19 @@ impl std::fmt::Display for TurnFailure {
     }
 }
 
+/// The redacted raw CLI lines behind a protocol rejection; empty for every other failure. A
+/// streamed failure reaches the turn as a relayed report that kept only the message, so the
+/// lines are looked up by it.
+fn failure_evidence(error: &PromptError) -> Vec<String> {
+    use crate::core::providers::claude_subscription::{claude_error, take_evidence};
+    match error {
+        PromptError::Provider(e) => claude_error(e).map(|c| c.evidence().to_vec()),
+        PromptError::Report(report) => take_evidence(&report.message),
+        _ => None,
+    }
+    .unwrap_or_default()
+}
+
 /// The `stop_failure` class of a failed model request.
 fn failure_kind(error: &PromptError) -> &'static str {
     use crate::core::providers::claude_subscription::{ErrorKind as Claude, claude_error};
@@ -766,6 +779,7 @@ pub async fn drive(
                     agent: params.agent_id.to_string(),
                     class: class.to_string(),
                     message: message.chars().take(FAILURE_RECORD_CHARS).collect(),
+                    events: failure_evidence(&error),
                 });
             }
             return TurnOutcome::Failed(TurnFailure {

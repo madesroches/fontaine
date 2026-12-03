@@ -700,6 +700,24 @@ struct Call {
 /// The most accepted-event labels the trail keeps.
 const TRAIL_ENTRIES: usize = 64;
 
+/// The most raw lines kept as evidence for a protocol rejection.
+const RECENT_EVENTS: usize = 8;
+/// The most of one raw line kept as evidence.
+const RECENT_EVENT_BYTES: usize = 1024;
+
+/// `text` cut at a char boundary to `max` bytes, with a suffix naming the raw line's byte length.
+pub(super) fn cut_line(mut text: String, max: usize, raw_len: usize) -> String {
+    if text.len() > max {
+        let mut end = max;
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        text.truncate(end);
+        text.push_str(&format!("…({raw_len} bytes)"));
+    }
+    text
+}
+
 /// A name from the CLI's output is shown only when it is plain, so an error built from it stays
 /// text made of names rather than raw output.
 fn safe_name(name: Option<&str>) -> String {
@@ -746,6 +764,8 @@ pub struct Reader {
     answered_searches: BTreeSet<String>,
     trail: VecDeque<(String, u32)>,
     trail_cut: bool,
+    /// Redacted, bounded raw lines, newest last.
+    recent: VecDeque<String>,
     phase: Phase,
     init_seen: bool,
     messages: u32,
@@ -779,6 +799,7 @@ impl Reader {
             answered_searches: BTreeSet::new(),
             trail: VecDeque::new(),
             trail_cut: false,
+            recent: VecDeque::new(),
             phase: Phase::Ack,
             init_seen: false,
             messages: 0,
@@ -876,13 +897,30 @@ impl Reader {
         }
     }
 
+    fn keep_recent(&mut self, line: &[u8]) {
+        let text = String::from_utf8_lossy(line);
+        // Redacted whole, before the cut, so a credential straddling the cut is still caught.
+        let redacted = rig_core::redact::text(&rig_core::redact::json_text(&text)).into_owned();
+        if self.recent.len() == RECENT_EVENTS {
+            self.recent.pop_front();
+        }
+        self.recent
+            .push_back(cut_line(redacted, RECENT_EVENT_BYTES, line.len()));
+    }
+
+    fn evidence(&self) -> Vec<String> {
+        self.recent.iter().cloned().collect()
+    }
+
     pub fn accept(&mut self, line: &[u8]) -> Result<Event, Failure> {
+        self.keep_recent(line);
         let Ok(value) = serde_json::from_slice::<Value>(line) else {
             return Err(ClaudeError::new(
                 ErrorKind::Protocol,
                 "the Claude CLI sent a line that is not JSON",
             )
             .with_detail(" (event: (not JSON))")
+            .with_evidence(self.evidence())
             .boxed());
         };
         let label = label_of(&value);
@@ -895,6 +933,7 @@ impl Reader {
                 Some(typed) if typed.kind == ErrorKind::Protocol => typed
                     .clone()
                     .with_detail(&format!(" (event: {label})"))
+                    .with_evidence(self.evidence())
                     .boxed(),
                 _ => error,
             }),
@@ -1250,10 +1289,7 @@ impl Reader {
                 }
             }
             "message_stop" => {
-                if self.terminal.is_none() {
-                    return Err(protocol("the response stopped without a stop reason"));
-                }
-                if !self.open.is_empty() {
+                if self.terminal.is_none() || !self.open.is_empty() {
                     return Err(Box::new(ProviderError::Truncated));
                 }
                 self.stopped = true;

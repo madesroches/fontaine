@@ -355,7 +355,9 @@ fn a_cut_stream_is_never_a_response() {
     // A stop without a delta.
     let mut r = reader(&[]);
     accept_text_response(&mut r);
-    assert!(failure(feed(&mut r, stream(json!({"type": "message_stop"})))).contains("stop reason"));
+    let error = feed(&mut r, stream(json!({"type": "message_stop"}))).unwrap_err();
+    assert!(matches!(*error, ProviderError::Truncated));
+    assert!(error.is_retryable());
     // A tool block left open at the stop.
     let mut r = reader(&["read_file"]);
     feed(&mut r, init()).unwrap();
@@ -1759,4 +1761,129 @@ fn a_denial_or_echo_naming_a_server_call_is_refused() {
     feed(&mut r, terminal("tool_use")).unwrap();
     feed(&mut r, stream(json!({"type": "message_stop"}))).unwrap();
     assert!(feed(&mut r, echo(&["srvtoolu_01"])).is_err());
+}
+
+fn stop_after(delta: Option<Value>) -> Failure {
+    let mut r = reader(&[]);
+    accept_text_response(&mut r);
+    if let Some(delta) = delta {
+        feed(&mut r, stream(delta)).unwrap();
+    }
+    feed(&mut r, stream(json!({"type": "message_stop"}))).unwrap_err()
+}
+
+#[test]
+fn a_stop_without_a_stop_reason_is_a_retryable_truncation() {
+    for delta in [
+        None,
+        Some(
+            json!({"type": "message_delta", "delta": {"stop_reason": null},
+                    "usage": {"output_tokens": 5}}),
+        ),
+        Some(json!({"type": "message_delta", "delta": {}, "usage": {"output_tokens": 5}})),
+    ] {
+        let error = stop_after(delta);
+        assert!(matches!(*error, ProviderError::Truncated));
+        assert!(error.is_retryable());
+    }
+}
+
+fn evidence_of(error: &Failure) -> Vec<String> {
+    claude_error(error)
+        .expect("a typed error")
+        .evidence()
+        .to_vec()
+}
+
+fn rejected_after(lines: &[String]) -> Failure {
+    let mut r = reader(&[]);
+    for line in lines {
+        let _ = r.accept(line.as_bytes());
+    }
+    r.accept(b"not json").unwrap_err()
+}
+
+#[test]
+fn a_protocol_rejection_carries_bounded_evidence_outside_its_message() {
+    let mut r = reader(&[]);
+    for n in 0..12 {
+        feed(&mut r, json!({"type": "ping", "n": n})).ok();
+    }
+    let line = json!({"type": "stream_event", "event": {"type": "bogus"}, "raw": "UNIQUE-RAW", "pad": "x".repeat(3000)})
+        .to_string();
+    let error = r.accept(line.as_bytes()).unwrap_err();
+    let evidence = evidence_of(&error);
+    assert_eq!(evidence.len(), 8);
+    let last = evidence.last().unwrap();
+    assert!(last.contains("bogus"));
+    assert!(last.ends_with(&format!("…({} bytes)", line.len())));
+    assert!(last.len() < 1100);
+    assert!(!error.to_string().contains("UNIQUE-RAW"));
+    assert!(!format!("{error:?}").contains("UNIQUE-RAW"));
+    assert!(format!("{error:?}").contains("evidence_lines: 8"));
+}
+
+#[test]
+fn errors_that_are_not_rejections_carry_no_evidence() {
+    let error = stop_after(None);
+    assert!(claude_error(&error).is_none());
+    let mut r = reader(&[]);
+    accept_text_response(&mut r);
+    let error = feed(&mut r, result("success")).unwrap_err();
+    assert!(
+        claude_error(&error)
+            .map(|e| e.evidence().is_empty())
+            .unwrap_or(true)
+    );
+}
+
+#[test]
+fn a_history_answer_rejection_ends_its_evidence_with_that_line() {
+    let mut r = Reader::new(
+        Expect {
+            models: vec!["claude-sonnet-5-5".into()],
+            aliases: Aliases::default(),
+            web_search: false,
+        },
+        None,
+    );
+    r.expect_ack();
+    feed(&mut r, init()).unwrap();
+    let line = stream(json!({"type": "message_start", "message": {"model": "claude-sonnet-5-5"}}));
+    let error = feed(&mut r, line).unwrap_err();
+    assert!(error.to_string().contains("history frame"));
+    assert!(
+        evidence_of(&error)
+            .last()
+            .unwrap()
+            .contains("message_start")
+    );
+}
+
+#[test]
+fn credential_shaped_text_is_redacted_from_evidence() {
+    let token = "sk-ant-abcdefghijklmnopqrstuvwx";
+    // After a JSON newline escape inside a string.
+    let line = format!(r#"{{"type":"bogus","text":"a\n{token}"}}"#);
+    let error = rejected_after(&[line]);
+    assert!(
+        evidence_of(&error).iter().all(|l| !l.contains(token)),
+        "{:?}",
+        evidence_of(&error)
+    );
+    // Not JSON at all, and after an unclosed string.
+    for line in [format!("oops {token}"), format!(r#"{{"text":"key {token}"#)] {
+        let error = rejected_after(&[line]);
+        assert!(
+            evidence_of(&error).iter().all(|l| !l.contains(token)),
+            "{:?}",
+            evidence_of(&error)
+        );
+    }
+    // Straddling the cut.
+    let line = format!("{}{token}", "y".repeat(1020));
+    let error = rejected_after(&[line]);
+    let evidence = evidence_of(&error);
+    assert!(evidence.iter().all(|l| !l.contains("sk-ant-")));
+    assert!(evidence.iter().any(|l| l.starts_with("yyyy")));
 }

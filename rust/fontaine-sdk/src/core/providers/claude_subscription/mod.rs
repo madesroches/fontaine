@@ -97,7 +97,7 @@ pub enum LimitForm {
 
 /// A CLI failure with a message that is safe to show and to export: fixed text or text built
 /// from names, never raw CLI output or a credential value.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct ClaudeError {
     pub kind: ErrorKind,
     message: String,
@@ -106,6 +106,22 @@ pub struct ClaudeError {
     pub limit_form: Option<LimitForm>,
     /// When the CLI's rejected rate-limit frame said the window resets.
     pub reset_at: Option<std::time::SystemTime>,
+    /// Redacted raw CLI lines behind a protocol rejection. Deliberately outside `Display`,
+    /// `source()` and equality, so the message stays safe to show and export.
+    evidence: Option<std::sync::Arc<[String]>>,
+}
+
+impl std::fmt::Debug for ClaudeError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ClaudeError")
+            .field("kind", &self.kind)
+            .field("message", &self.message)
+            .field("source", &self.source)
+            .field("limit_form", &self.limit_form)
+            .field("reset_at", &self.reset_at)
+            .field("evidence_lines", &self.evidence().len())
+            .finish()
+    }
 }
 
 impl PartialEq for ClaudeError {
@@ -124,7 +140,20 @@ impl ClaudeError {
             source: None,
             limit_form: None,
             reset_at: None,
+            evidence: None,
         }
+    }
+
+    /// Attaches the redacted raw CLI lines the rejection came from.
+    pub fn with_evidence(mut self, lines: Vec<String>) -> Self {
+        self.evidence = Some(lines.into());
+        self
+    }
+
+    /// The raw CLI lines behind a protocol rejection, redacted and bounded; empty otherwise.
+    /// They can hold model text and tool output, so they never go into a message.
+    pub fn evidence(&self) -> &[String] {
+        self.evidence.as_deref().unwrap_or_default()
     }
 
     /// Marks a limit failure's form and the reset time the CLI reported for it.
@@ -166,6 +195,35 @@ impl std::error::Error for ClaudeError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         self.source.as_deref().map(|e| e as _)
     }
+}
+
+/// Evidence of recent protocol rejections, by the message they were raised with. A streamed
+/// failure reaches the turn as a relayed report that keeps only the message, so the typed error
+/// and its evidence are gone by then.
+static REJECTED: std::sync::Mutex<Vec<(String, std::sync::Arc<[String]>)>> =
+    std::sync::Mutex::new(Vec::new());
+
+/// The most rejections remembered at once.
+const REJECTED_KEPT: usize = 8;
+
+/// Remembers a rejection's evidence until the turn that failed on it takes it.
+pub(crate) fn note_evidence(error: &ClaudeError) {
+    let Some(lines) = error.evidence.clone() else {
+        return;
+    };
+    // Advisory state: a poisoned lock only loses evidence.
+    let mut kept = crate::tools::lock::lock_recovering(&REJECTED);
+    if kept.len() == REJECTED_KEPT {
+        kept.remove(0);
+    }
+    kept.push((error.to_string(), lines));
+}
+
+/// The evidence of the newest rejection whose message `reported` ends with, removing it.
+pub fn take_evidence(reported: &str) -> Option<Vec<String>> {
+    let mut kept = crate::tools::lock::lock_recovering(&REJECTED);
+    let at = kept.iter().rposition(|(m, _)| reported.ends_with(m))?;
+    Some(kept.remove(at).1.to_vec())
 }
 
 /// The typed error inside a provider error this adapter made.

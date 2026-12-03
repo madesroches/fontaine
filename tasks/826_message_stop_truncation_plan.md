@@ -166,6 +166,11 @@ reach:
 - 2026-12-02: A truncation, including `message_stop` without a terminal delta, carries no evidence
   and writes no debug-file `rejected` line; only protocol errors do.
 
+- 2026-12-02: A streamed failure reaches `turn.rs` as `PromptError::Report` that keeps only the
+  message, so the typed error cannot be read there. Evidence is also remembered in a small
+  process-wide registry (last 8 rejections, keyed by message) when the transport records a
+  rejection, and `turn.rs` takes it by the report's message.
+
 ## Open Questions
 
 None.

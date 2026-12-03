@@ -354,6 +354,10 @@ pub enum Record {
         agent: String,
         class: String,
         message: String,
+        /// The redacted raw CLI lines behind a `claude-subscription` protocol rejection; they can
+        /// hold model text and tool output.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        events: Vec<String>,
     },
     /// A model list ran out of quota on its serving entry and moved on. `role` is the list's
     /// role, if it has one; `from` and `to` are `<account>/<model>`.
@@ -2222,5 +2226,22 @@ mod tests {
         drop(ledger);
         let reopened = Ledger::open(dir.path()).unwrap();
         assert_eq!(reopened.view().user_messages, vec!["from afar"]);
+    }
+
+    #[test]
+    fn a_request_failed_record_omits_empty_events_and_reads_old_lines() {
+        let bare = serde_json::to_value(Record::RequestFailed {
+            agent: "main".into(),
+            class: "x".into(),
+            message: "m".into(),
+            events: Vec::new(),
+        })
+        .unwrap();
+        assert!(bare.get("events").is_none());
+        let old: Record = serde_json::from_str(
+            r#"{"kind":"request_failed","agent":"main","class":"x","message":"m"}"#,
+        )
+        .unwrap();
+        assert!(matches!(old, Record::RequestFailed { events, .. } if events.is_empty()));
     }
 }

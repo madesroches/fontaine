@@ -458,18 +458,15 @@ const LOGGED_LINE_BYTES: usize = 4096;
 /// Records a protocol rejection for the owner-only debug file: the failure, the events accepted
 /// before it and the line itself. A module-target event never reaches an export backend.
 pub(super) fn rejected(line: &[u8], reader: &Reader, error: &ProviderError) {
-    if !claude_error(error).is_some_and(|e| e.kind == ErrorKind::Protocol) {
+    let Some(typed) = claude_error(error).filter(|e| e.kind == ErrorKind::Protocol) else {
         return;
-    }
-    let mut shown = String::from_utf8_lossy(line).into_owned();
-    if shown.len() > LOGGED_LINE_BYTES {
-        let mut end = LOGGED_LINE_BYTES;
-        while !shown.is_char_boundary(end) {
-            end -= 1;
-        }
-        shown.truncate(end);
-        shown.push_str(&format!("…({} bytes)", line.len()));
-    }
+    };
+    super::note_evidence(typed);
+    let shown = super::protocol::cut_line(
+        String::from_utf8_lossy(line).into_owned(),
+        LOGGED_LINE_BYTES,
+        line.len(),
+    );
     tracing::debug!(
         error = %crate::tools::error_chain::chain(error),
         trail = %reader.trail(),

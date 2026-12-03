@@ -149,7 +149,7 @@ toward the spend and the model-call count). A compaction that cannot finish leav
 conversation as it was, prints a warning on stderr and does not stop the run.
 
 A separate, append-only ledger beside it records what the user said, verbatim, what the
-harness did, and the tail of the agent's final answer. Compaction never touches it. See [Architecture](architecture.md#the-session-ledger).
+harness did, and the tail of the agent's final answer. A `request_failed` record may also carry redacted raw CLI lines (`events`: model text, tool output) when a `claude-subscription` protocol failure ended the turn. Compaction never touches it. See [Architecture](architecture.md#the-session-ledger).
 
 ### Continuing a session
 
