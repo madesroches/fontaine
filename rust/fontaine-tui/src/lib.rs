@@ -18,6 +18,7 @@ pub mod diff;
 pub mod elicitation;
 pub mod guardian_prompt;
 pub mod history;
+mod host;
 mod hyperlink;
 pub mod input;
 pub mod keymap;

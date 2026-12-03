@@ -34,6 +34,21 @@ pub fn sanitize_label(label: &str) -> String {
     cleaned.trim().to_string()
 }
 
+/// What a host says about its own session, for a device to name it by. Free text from the host:
+/// a device sanitizes it before showing it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SessionIdentity {
+    /// The host's computer name; empty when it cannot be read.
+    pub computer: String,
+    /// The session's primary root, as an absolute path.
+    pub root: String,
+    /// The session's name, from `--name` or `/rename`.
+    pub name: Option<String>,
+    /// A line drawn from the first prompt since the last `/clear`.
+    pub task: Option<String>,
+}
+
 /// Room for an 8 KiB text in its worst JSON escaping (`\u00XX`, six bytes per byte).
 pub const CLIENT_FRAME_CAP: usize = 64 * 1024;
 /// Bounds the read of a frame's body, and of the whole handshake frame, so a stalled peer cannot

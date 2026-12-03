@@ -17,11 +17,12 @@ pub use inbox::{Clock, MintError, Pairing, SystemClock};
 pub use iroh::{EndpointAddr, PublicKey, RelayMap, RelayMode, SecretKey};
 pub use paired::{
     AttachHosts, ClientStore, DeviceStore, MemoryClientStore, MemoryDeviceStore, PairedDevice,
-    PairedDevices, SelectorError, StoredHost, fresh_key,
+    PairedDevices, SelectorError, StoredHost, fresh_key, friendly_names,
 };
 pub use protocol::{
     ALPN, Auth, ClientMsg, HOST_FRAME_CAP, HostMsg, Level, MAX_FEEDBACK_BYTES, MAX_MESSAGE_BYTES,
-    MAX_TTL, Reason, Sender, SnapshotAssembler, WireAnswer, sanitize_label, short_node,
+    MAX_TTL, Reason, Sender, SessionIdentity, SnapshotAssembler, WireAnswer, sanitize_label,
+    short_node,
 };
 pub use server::{RemoteServer, ServerConfig, ServerError};
 pub use session::{BoxFuture, Handled, HostSession};

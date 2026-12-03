@@ -622,27 +622,12 @@ fn launchable(path: &Path, meta: &std::fs::Metadata) -> bool {
 /// The local hostname, which OSC 8 asks for in a `file://` URL so a terminal on another machine
 /// does not open a same-named local file.
 fn hostname() -> Option<&'static str> {
-    static HOST: LazyLock<Option<String>> = LazyLock::new(read_hostname);
-    HOST.as_deref()
-}
-
-#[cfg(unix)]
-fn read_hostname() -> Option<String> {
-    let mut buf = [0u8; 256];
-    // SAFETY: the buffer is valid for `buf.len()` bytes, which is what gethostname is told.
-    let rc = unsafe { libc::gethostname(buf.as_mut_ptr().cast(), buf.len()) };
-    if rc != 0 {
-        return None;
+    // Windows stays `None`: the computer name is not a host a `file://` URL should carry.
+    if cfg!(unix) {
+        crate::host::computer_name()
+    } else {
+        None
     }
-    let end = buf.iter().position(|b| *b == 0)?;
-    String::from_utf8(buf[..end].to_vec())
-        .ok()
-        .filter(|host| !host.is_empty())
-}
-
-#[cfg(not(unix))]
-fn read_hostname() -> Option<String> {
-    None
 }
 
 /// Whether the terminal is worth sending OSC 8 to. Terminals that do not implement it ignore

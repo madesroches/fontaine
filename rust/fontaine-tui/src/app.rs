@@ -419,6 +419,8 @@ pub struct App {
     /// Where the main agent's next shell call starts, for the status bar. Empty until the
     /// first draw.
     pub cwd: PathBuf,
+    /// What a remote device names this session by; refreshed on every draw.
+    pub session_identity: fontaine_remote::SessionIdentity,
     /// The git branch (or the short commit of a detached `HEAD`) checked out at `cwd`.
     pub branch: Option<String>,
     /// The home directory, which the status bar writes as `~`.
@@ -631,6 +633,7 @@ impl App {
             command_line: None,
             recent_verdicts: std::collections::VecDeque::new(),
             cwd: PathBuf::new(),
+            session_identity: Default::default(),
             branch: None,
             home: None,
             head_cache: None,

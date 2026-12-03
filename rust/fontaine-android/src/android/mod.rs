@@ -673,6 +673,18 @@ impl Activity {
                 self.client = None;
                 self.refresh_hosts();
             }
+            Some(Action::Remember { node, session }) => {
+                match self.store.update_hosts(&mut |hosts| {
+                    hosts.set_session(&node, session.clone());
+                }) {
+                    Ok(()) => self.refresh_hosts(),
+                    Err(e) => {
+                        log::warn!("cannot store the host's details: {}", chain(&e));
+                        self.app
+                            .set_notice(format!("cannot store the host's details: {}", chain(&e)));
+                    }
+                }
+            }
             None => {}
         }
     }

@@ -449,6 +449,7 @@ mod tests {
                     node: key.to_string(),
                     label: "work".into(),
                     addr: fontaine_remote::EndpointAddr::new(key),
+                    session: None,
                 })
             })
             .unwrap();

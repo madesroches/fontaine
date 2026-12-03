@@ -473,20 +473,10 @@ async fn remember(
         label: label.map_or_else(|| crate::protocol::short_node(&node), str::to_string),
         node,
         addr: known,
+        session: None,
     };
     store
-        .update_hosts(&mut |hosts| {
-            let keep = hosts
-                .hosts
-                .iter()
-                .find(|h| h.node == host.node && label.is_none())
-                .map(|h| h.label.clone());
-            let mut entry = host.clone();
-            if let Some(keep) = keep {
-                entry.label = keep;
-            }
-            hosts.upsert(entry);
-        })
+        .update_hosts(&mut |hosts| hosts.remember(host.clone(), label.is_none()))
         .map_err(AttachError::Store)
 }
 

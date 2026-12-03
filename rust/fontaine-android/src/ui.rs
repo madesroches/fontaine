@@ -919,12 +919,9 @@ fn scan(view: &View<'_>, frame: &Frame<'_>, state: &mut UiState, taps: &mut Vec<
     }
     if !view.hosts.is_empty() {
         caption("Paired hosts");
-        for host in view.hosts {
-            let label = format!(
-                "{} ({})",
-                host.label,
-                fontaine_remote::short_node(&host.node)
-            );
+        for (host, name) in view.hosts.iter().zip(&view.host_names) {
+            // The short id after `##` is the ImGui id, so two entries never share one.
+            let label = format!("{name}##{}", fontaine_remote::short_node(&host.node));
             if secondary_button(&label) {
                 taps.push(Tap::ConnectHost(host.node.clone()));
             }
@@ -2230,7 +2227,7 @@ fn drawer_body(
         sys::igSetCursorPos(v2(sys::igGetCursorStartPos().x, below));
     }
     gap(half_line());
-    let mut facts = vec![view.host.to_string()];
+    let mut facts = vec![view.host.clone()];
     if !view.model.is_empty() {
         facts.push(view.model.to_string());
     }
@@ -3099,5 +3096,37 @@ mod tests {
         h.idle(&view, &mut state);
         assert!(drawn("Allow camera"));
         assert_eq!(h.tap(&view, &mut state, "Allow camera"), [Tap::GrantCamera]);
+    }
+
+    #[test]
+    fn paired_hosts_that_differ_only_by_descriptor_each_draw_and_connect() {
+        let node = |seed: u8| fontaine_remote::SecretKey::from_bytes(&[seed; 32]).public();
+        let host = |seed: u8, name: &str| fontaine_remote::StoredHost {
+            node: node(seed).to_string(),
+            label: "l".into(),
+            addr: fontaine_remote::EndpointAddr::new(node(seed)),
+            session: Some(fontaine_remote::SessionIdentity {
+                computer: "box".into(),
+                root: "/p".into(),
+                name: Some(name.into()),
+                task: None,
+            }),
+        };
+        let mut app = App::new();
+        app.set_hosts(vec![host(1, "one"), host(2, "two")]);
+        let view = app.view();
+        assert_eq!(view.host_names, ["box · p · one", "box · p · two"]);
+        let mut h = Harness::new();
+        h.camera_ready = false;
+        let mut state = UiState::default();
+        h.idle(&view, &mut state);
+        h.idle(&view, &mut state);
+        let first = fontaine_remote::short_node(&node(1).to_string());
+        let second = fontaine_remote::short_node(&node(2).to_string());
+        assert!(drawn(&first) && drawn(&second));
+        assert_eq!(
+            h.tap(&view, &mut state, &second),
+            [Tap::ConnectHost(node(2).to_string())]
+        );
     }
 }

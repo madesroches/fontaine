@@ -4,6 +4,7 @@
 
 use std::collections::BTreeMap;
 
+pub use fontaine_remote::SessionIdentity;
 use serde::Deserialize;
 use serde::de::{self, Deserializer};
 use serde_json::Value;
@@ -200,6 +201,8 @@ pub struct Status {
     /// The host's user-invocable skills; empty from a host that does not publish them, which
     /// leaves the built-in commands only.
     pub skills: Vec<SkillSummary>,
+    /// What the host says about its own session, for naming it; `None` from an older host.
+    pub session: Option<SessionIdentity>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -356,6 +359,25 @@ mod tests {
         let status: Status =
             serde_json::from_str(r#"{"mode":"auto","modes":["manual","auto"]}"#).unwrap();
         assert_eq!(status.modes, ["manual", "auto"]);
+    }
+
+    #[test]
+    fn a_status_session_parses_when_present_and_is_none_otherwise() {
+        let status: Status = serde_json::from_str(r#"{"mode":"manual"}"#).unwrap();
+        assert_eq!(status.session, None);
+        let status: Status = serde_json::from_str(
+            r#"{"session":{"computer":"box","root":"/w/p","name":"n","task":null}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            status.session,
+            Some(SessionIdentity {
+                computer: "box".into(),
+                root: "/w/p".into(),
+                name: Some("n".into()),
+                task: None,
+            })
+        );
     }
 
     #[test]

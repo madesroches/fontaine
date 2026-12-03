@@ -615,6 +615,7 @@ async fn an_unpaired_device_without_a_secret_gets_not_paired() {
             node: ticket.node.id.to_string(),
             label: "h".into(),
             addr: ticket.node.clone(),
+            session: None,
         };
         let mut client = Client::start(
             fontaine_remote::Target::Host(Box::new(stored)),

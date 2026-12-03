@@ -229,6 +229,7 @@ async fn an_unpaired_node_without_a_secret_gets_not_paired() {
         node: host.server.node_id(),
         label: "h".into(),
         addr: ticket(&host).node,
+        session: None,
     };
     let store = Arc::new(MemoryClientStore::default());
     let mut client = Client::start(Target::Host(Box::new(stored)), options("x"), store);

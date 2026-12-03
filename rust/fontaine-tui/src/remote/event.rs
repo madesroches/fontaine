@@ -7,6 +7,7 @@
 
 use std::collections::BTreeMap;
 
+use fontaine_remote::SessionIdentity;
 use fontaine_sdk::core::preview::DiffPreview;
 use fontaine_sdk::tools::ask_user::Question;
 use fontaine_sdk::tools::todo::TodoItem;
@@ -209,6 +210,10 @@ pub(crate) struct Status {
     /// from a host that predates the field.
     #[serde(default)]
     pub skills: Vec<SkillSummary>,
+    /// What the host says about itself, for a device to name the session by. `None` from a host
+    /// that predates the field.
+    #[serde(default)]
+    pub session: Option<SessionIdentity>,
 }
 
 impl Status {
@@ -254,6 +259,7 @@ impl Status {
                 .map(|mode| mode.as_str().to_string())
                 .collect(),
             skills: app.device_skills.clone(),
+            session: Some(app.session_identity.clone()),
         }
     }
 }
@@ -508,6 +514,23 @@ mod tests {
         json.as_object_mut().unwrap().remove("skills");
         let old: Status = serde_json::from_value(json).unwrap();
         assert!(old.skills.is_empty());
+    }
+
+    #[test]
+    fn the_status_carries_the_session_identity_and_an_old_shape_still_parses() {
+        let mut app = host();
+        app.session_identity = SessionIdentity {
+            computer: "box".into(),
+            root: "/w/proj".into(),
+            name: Some("docs".into()),
+            task: None,
+        };
+        let status = Status::of(&app);
+        assert_eq!(status.session.as_ref(), Some(&app.session_identity));
+        let mut json = serde_json::to_value(&status).unwrap();
+        json.as_object_mut().unwrap().remove("session");
+        let old: Status = serde_json::from_value(json).unwrap();
+        assert_eq!(old.session, None);
     }
 
     fn lines(app: &App) -> Vec<String> {
