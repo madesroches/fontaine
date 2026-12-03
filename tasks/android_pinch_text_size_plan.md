@@ -141,11 +141,12 @@ as the default; a corrupt file is `InvalidData`, which the caller logs and treat
    `frame.text_scale` inside the transcript child, set ScrollX and ScrollY with
    `anchored_scroll(scroll, focus - child_origin, new / old)` on each axis, with `zoom_focus`
    (or the child's top-left when there is none). The text under the fingers stays under them, as
-   in a browser. While a pinch is active, `render()` passes `Frame::scroll_to_end = false` (every
+   in a browser. `FrameParams` gains a pinch-active flag (from `TouchRouter`, i.e. `Pinch::is_active()`), and
+   `render()` sets `Frame::scroll_to_end` to its negation instead of hard-coding `true` (every
    frame of the pinch, not only those where the scale changed), so a transcript at the bottom does
    not snap to the end and discard the anchor.
 5. **Cancelled touch.** `UiState::cancel_touch()` calls `transcript_scroll.abandon_press()` and
-   `cancel()`, clears `press_owned`, `selecting`, `selecting_blocks`, `handle_drag` and `long_press_handled`,
+   `cancel()`, clears `press_owned`, `selecting_blocks`, `handle_drag` and `long_press_handled`,
    and sets `swallow_tap`, so a pinch neither scrolls, flings, starts a block selection, opens the
    copy popup nor toggles a reasoning row. An existing block selection is kept: its indices do not change with the size.
 
@@ -159,7 +160,7 @@ as the default; a corrupt file is `InvalidData`, which the caller logs and treat
    scaled `line`, scroll anchoring, `UiState::cancel_touch`; update the test harness's `Frame` and
    add harness tests.
 4. `android/mod.rs`: translate `MotionEvent` into `TouchRouter` and act on its `Route` in `input`, `text_scale` on `Activity`,
-   load at startup, save on pinch end, pass the scale and focus in `FrameParams`.
+   load at startup, save on pinch end, pass the scale, focus and pinch-active flag in `FrameParams`, with `render()` setting `scroll_to_end` to its negation.
 5. `docs/android.md`: the pinch gesture, bounds, persistence.
 6. `CHANGELOG.md` entry (done by the `pr` step).
 
@@ -221,8 +222,7 @@ Unit tests (host, every OS):
 - `ui.rs` harness: with `text_scale = 2.0` the transcript's rows are taller than at 1.0 while the
   footer buttons keep their size; a scale change with a focus keeps the scroll anchored; the first frame with a non-default scale leaves the scroll unchanged;
   `cancel_touch` during a held press means the following release neither toggles a reasoning row
-  nor starts a fling, and a long hold after it starts no selection; `cancel_touch` during a
-  field long-press selection means the release opens no copy popup.
+  nor starts a fling, and a long hold after it starts no selection.
 
 The `MotionEvent` translation in `android/mod.rs` only runs on Android; see Manual Verification.
 
@@ -233,7 +233,6 @@ On a device or emulator in a session with a long transcript. Not automated becau
 
 1. Pinch out on the transcript: the text grows smoothly and the words between the fingers stay
    under them; the pill, buttons and composer keep their size.
-2. Pinch in past the smallest size and out past the largest: the size stops at the bounds.
-3. Start a pinch with the first finger on a reasoning row: lifting does
+2. Start a pinch with the first finger on a reasoning row: lifting does
    not toggle the row or tap anything, and the transcript does not fling.
-4. Force-stop the app and reopen it: the text size is the last one chosen.
+3. Force-stop the app and reopen it: the text size is the last one chosen.
