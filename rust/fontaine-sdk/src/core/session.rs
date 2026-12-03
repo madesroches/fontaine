@@ -453,6 +453,11 @@ impl Session {
         Ok(scan_ledger(self.ledger.path(), None)?.name)
     }
 
+    /// The session's name as the ledger view holds it; unlike `name`, it does no file I/O.
+    pub fn current_name(&self) -> Option<String> {
+        self.ledger.view().session_name.clone()
+    }
+
     /// The name `/rename` gives with no argument: drawn from the first thing the human said
     /// since the last `/clear`.
     pub fn suggested_name(&self) -> Option<String> {

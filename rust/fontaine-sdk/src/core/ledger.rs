@@ -464,6 +464,8 @@ pub struct LedgerView {
     pub git_operation_at_start: Option<Option<crate::guardian::GitOperationKind>>,
     /// Every human message typed to the main conversation, verbatim, oldest first.
     pub user_messages: Vec<String>,
+    /// The latest `SessionNamed` name, so a draw need not re-read the file.
+    pub session_name: Option<String>,
     /// The origin of each entry of `user_messages`, kept in step with it.
     user_origins: Vec<MessageOrigin>,
     /// The final answers of root turns, oldest first.
@@ -518,6 +520,7 @@ impl Default for LedgerView {
             index_truncated: false,
             git_operation_at_start: None,
             user_messages: Vec::new(),
+            session_name: None,
             user_origins: Vec::new(),
             agent_replies: Vec::new(),
             agent_messages: Vec::new(),
@@ -824,6 +827,7 @@ impl LedgerView {
                 }
                 _ => {}
             },
+            Record::SessionNamed { name } => self.session_name = Some(name.clone()),
             Record::ModeChange { .. }
             | Record::GuardianOff { .. }
             | Record::SkillTrust { .. }
@@ -834,7 +838,6 @@ impl LedgerView {
             | Record::Resumed { .. }
             | Record::UserShell { .. }
             | Record::Scheduled { .. }
-            | Record::SessionNamed { .. }
             | Record::ToolOutcome { .. }
             | Record::Afk { .. }
             | Record::AfkBlocked {}
@@ -1674,6 +1677,27 @@ mod tests {
             view.intent_for(&ancestry(&["agent-4"])),
             ["main one", "main two", "to agent-4"]
         );
+    }
+
+    #[test]
+    fn the_session_name_follows_the_latest_record_and_survives_reopening() {
+        let dir = tempfile::tempdir().unwrap();
+        let ledger = Ledger::create(dir.path()).unwrap();
+        assert_eq!(ledger.view().session_name, None);
+        ledger
+            .append(Record::SessionNamed {
+                name: "first".into(),
+            })
+            .unwrap();
+        ledger
+            .append(Record::SessionNamed {
+                name: "second".into(),
+            })
+            .unwrap();
+        assert_eq!(ledger.view().session_name.as_deref(), Some("second"));
+        drop(ledger);
+        let reopened = Ledger::open(dir.path()).unwrap();
+        assert_eq!(reopened.view().session_name.as_deref(), Some("second"));
     }
 
     #[test]

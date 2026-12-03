@@ -30,6 +30,15 @@ All notable changes are recorded here. The format follows
   mirrored status now carries the host's user-invocable skill names and argument hints; an older
   host sends none and the app offers the built-ins only. See `docs/android.md`.
 
+#### Android
+
+- The Android app names a paired host by its computer and project folder instead of its node id
+  (#831): the paired-hosts list and the drawer show `computer · folder`, with the session name or a
+  line from the first prompt added when two hosts would read the same, and `#n` when even that does
+  not tell them apart. The host's mirrored status now carries its computer name, the session's primary
+  root, its name and a first-prompt line; the app keeps them in its paired-hosts file. An older host
+  sends none, and its entry keeps the short id. See `docs/android.md`.
+
 #### Build and release
 
 - The `fontaine-sdk` crate ships a README, a homepage link and two more categories on crates.io

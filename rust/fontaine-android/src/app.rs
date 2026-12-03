@@ -5,8 +5,8 @@
 use std::collections::BTreeMap;
 
 use fontaine_remote::{
-    AttachError, ClientEvent, ClientMsg, Level, MAX_MESSAGE_BYTES, Reason, StoredHost, Target,
-    Ticket, WireAnswer, fresh_key, short_node,
+    AttachError, ClientEvent, ClientMsg, Level, MAX_MESSAGE_BYTES, Reason, SessionIdentity,
+    StoredHost, Target, Ticket, WireAnswer, fresh_key, friendly_names, short_node,
 };
 
 use crate::commands;
@@ -81,6 +81,11 @@ pub enum Action {
     Send(ClientMsg),
     /// Drop the client and its connection.
     Stop,
+    /// Keep what the host says about its session beside the paired host `node`.
+    Remember {
+        node: String,
+        session: SessionIdentity,
+    },
 }
 
 pub struct App {
@@ -99,8 +104,10 @@ pub struct App {
     answer_sent: bool,
     reconnecting: Option<u64>,
     notice: Option<String>,
-    /// The short id of the host the session runs on.
-    host: String,
+    /// The full node id of the host the session runs on; empty when there is none.
+    host_node: String,
+    /// The identity last asked to be stored, so the store is written only on a change.
+    remembered: Option<SessionIdentity>,
     session_tag: String,
     next_id: u64,
 }
@@ -167,8 +174,8 @@ pub struct View<'a> {
     pub commands_allowed: bool,
     /// The host's user-invocable skills; empty without a status or from an older host.
     pub skills: &'a [SkillSummary],
-    /// The host's short id.
-    pub host: &'a str,
+    /// The connected host's friendly name; its short id until the host's facts are stored.
+    pub host: String,
     pub model: &'a str,
     pub branch: Option<&'a str>,
     /// `None` until the host's first status.
@@ -181,6 +188,8 @@ pub struct View<'a> {
     pub reconnecting_in_ms: Option<u64>,
     pub notice: Option<&'a str>,
     pub hosts: &'a [StoredHost],
+    /// The friendly name of each of `hosts`, in the same order.
+    pub host_names: Vec<String>,
 }
 
 impl View<'_> {
@@ -209,7 +218,8 @@ impl App {
             answer_sent: false,
             reconnecting: None,
             notice: None,
-            host: String::new(),
+            host_node: String::new(),
+            remembered: None,
             session_tag: key[..4].iter().map(|b| format!("{b:02x}")).collect(),
             next_id: 0,
         }
@@ -255,7 +265,7 @@ impl App {
         let ticket = self.pending.take()?;
         let host = short_node(&ticket.node.id.to_string());
         self.reset_session();
-        self.host.clone_from(&host);
+        self.host_node = ticket.node.id.to_string();
         self.screen = Screen::Pairing {
             host,
             first_time: true,
@@ -272,7 +282,7 @@ impl App {
     pub fn connect_host(&mut self, node: &str) -> Option<Action> {
         let host = self.hosts.iter().find(|h| h.node == node)?.clone();
         self.reset_session();
-        self.host = short_node(&host.node);
+        self.host_node.clone_from(&host.node);
         self.screen = Screen::Pairing {
             host: short_node(&host.node),
             first_time: false,
@@ -298,7 +308,8 @@ impl App {
         self.answer_sent = false;
         self.reconnecting = None;
         self.notice = None;
-        self.host.clear();
+        self.host_node.clear();
+        self.remembered = None;
     }
 
     fn message_id(&mut self) -> String {
@@ -551,7 +562,37 @@ impl App {
                 return Some(Action::Stop);
             }
         }
-        None
+        self.remember_action()
+    }
+
+    /// An action to store the host's identity when the latest status brought one that was not
+    /// stored yet.
+    fn remember_action(&mut self) -> Option<Action> {
+        let session = self.status.as_ref()?.session.as_ref()?;
+        if self.host_node.is_empty() || self.remembered.as_ref() == Some(session) {
+            return None;
+        }
+        let session = session.clone();
+        self.remembered = Some(session.clone());
+        Some(Action::Remember {
+            node: self.host_node.clone(),
+            session,
+        })
+    }
+
+    /// Called when storing the identity failed, so the next status retries it.
+    pub fn remember_failed(&mut self) {
+        self.remembered = None;
+    }
+
+    /// The friendly name of the connected host: its short id until its facts are stored, and for
+    /// a host the store does not list.
+    fn host_name(&self, names: &[String]) -> String {
+        self.hosts
+            .iter()
+            .position(|h| h.node == self.host_node)
+            .and_then(|at| names.get(at).cloned())
+            .unwrap_or_else(|| short_node(&self.host_node))
     }
 
     fn fail(&mut self, message: String) {
@@ -698,6 +739,7 @@ impl App {
             name: &s.mode,
             settable: !s.modes.is_empty() && self.reconnecting.is_none(),
         });
+        let host_names = friendly_names(&self.hosts);
         let answerable = self.can_answer();
         let dialog = self.dialog.as_ref().map(|dialog| match dialog {
             Dialog::Approval {
@@ -754,7 +796,7 @@ impl App {
             chips: self.status_chips(),
             commands_allowed: self.viewing.is_none(),
             skills: self.status.as_ref().map_or(&[], |s| s.skills.as_slice()),
-            host: &self.host,
+            host: self.host_name(&host_names),
             model: self.status.as_ref().map_or("", |s| s.model.as_str()),
             branch: self.status.as_ref().and_then(|s| s.branch.as_deref()),
             mode,
@@ -764,6 +806,7 @@ impl App {
             reconnecting_in_ms: self.reconnecting,
             notice: self.notice.as_deref(),
             hosts: &self.hosts,
+            host_names,
         }
     }
 }
@@ -1098,6 +1141,103 @@ mod tests {
         assert!(app.view().host.is_empty());
     }
 
+    fn identity_status(task: &str) -> ClientEvent {
+        event(json!({
+            "kind": "status",
+            "status": { "mode": "manual", "model": "m", "session": {
+                "computer": "box", "root": "/w/proj", "name": null, "task": task,
+            } },
+        }))
+    }
+
+    #[test]
+    fn a_new_session_identity_is_remembered_once_per_change() {
+        let mut app = paired();
+        let node = ticket().node.id.to_string();
+        let Some(Action::Remember { node: got, session }) =
+            app.on_client_event(identity_status("a"))
+        else {
+            panic!("the first identity is remembered");
+        };
+        assert_eq!(got, node);
+        assert_eq!(session.computer, "box");
+        assert!(app.on_client_event(identity_status("a")).is_none());
+        assert!(matches!(
+            app.on_client_event(identity_status("b")),
+            Some(Action::Remember { .. })
+        ));
+        let snap = snapshot(json!({
+            "entries": [], "dialog": null,
+            "status": { "session": { "computer": "box", "root": "/w/proj", "task": "c" } },
+        }));
+        assert!(matches!(
+            app.on_client_event(snap),
+            Some(Action::Remember { .. })
+        ));
+    }
+
+    #[test]
+    fn a_failed_store_write_is_retried_on_the_next_status() {
+        let mut app = paired();
+        assert!(matches!(
+            app.on_client_event(identity_status("a")),
+            Some(Action::Remember { .. })
+        ));
+        assert!(app.on_client_event(identity_status("a")).is_none());
+        app.remember_failed();
+        assert!(matches!(
+            app.on_client_event(identity_status("a")),
+            Some(Action::Remember { .. })
+        ));
+    }
+
+    #[test]
+    fn a_second_host_with_the_same_identity_is_still_remembered() {
+        let mut app = paired();
+        assert!(matches!(
+            app.on_client_event(identity_status("a")),
+            Some(Action::Remember { .. })
+        ));
+        app.back_to_scan();
+        let node = SecretKey::from_bytes(&[8; 32]).public();
+        app.set_hosts(vec![StoredHost {
+            node: node.to_string(),
+            label: "other".into(),
+            addr: EndpointAddr::new(node),
+            session: None,
+        }]);
+        app.connect_host(&node.to_string());
+        app.on_client_event(ClientEvent::Connected);
+        let Some(Action::Remember { node: got, .. }) = app.on_client_event(identity_status("a"))
+        else {
+            panic!("the same identity from another host is remembered");
+        };
+        assert_eq!(got, node.to_string());
+    }
+
+    #[test]
+    fn the_view_names_the_host_by_its_stored_facts() {
+        let mut app = paired();
+        let node = ticket().node.id.to_string();
+        assert_eq!(app.view().host, short_node(&node));
+        let host = |session| StoredHost {
+            node: node.clone(),
+            label: short_node(&node),
+            addr: EndpointAddr::new(ticket().node.id),
+            session,
+        };
+        app.set_hosts(vec![host(None)]);
+        assert_eq!(app.view().host, short_node(&node));
+        app.set_hosts(vec![host(Some(SessionIdentity {
+            computer: "box".into(),
+            root: "/w/proj".into(),
+            ..Default::default()
+        }))]);
+        let view = app.view();
+        assert_eq!(view.host, "box · proj");
+        assert_eq!(view.host_names, ["box · proj"]);
+    }
+
     #[test]
     fn an_approval_never_offers_always_allow_and_refuses_it() {
         let mut app = paired();
@@ -1279,6 +1419,7 @@ mod tests {
             node: node.to_string(),
             label: "work".into(),
             addr: EndpointAddr::new(node),
+            session: None,
         };
         app.set_hosts(vec![host.clone()]);
         assert!(app.connect_host("nope").is_none());

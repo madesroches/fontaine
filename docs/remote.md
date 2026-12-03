@@ -122,6 +122,10 @@ the host's transcript, status bar, todo list and the one dialog that wants an an
 renderers the host uses. Local-only features (editor handoff, clipboard images, `/config`, shell
 lines) say they are host-side.
 
+The mirrored status also carries the host's computer name, the session's primary root, its name and
+a line from its first prompt since the last `/clear`, for the device to name the session by; a device
+that pairs with several hosts uses them to tell the hosts apart.
+
 Host notices (a device attaching or detaching, who answered an approval) name the device by its
 paired label; the audit log and the ledger keep the node id.
 

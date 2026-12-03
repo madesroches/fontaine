@@ -49,7 +49,15 @@ field on the scan screen and tap Paste, then "Use this". The camera permission i
 
 ## Reattach
 
-Paired hosts are listed on the scan screen. Tap one to connect without scanning again, while the host
+Paired hosts are listed on the scan screen by name: the computer and the project folder, such as
+`laptop · fontaine`. When two paired hosts would read the same, the session's name (from `--name` or
+`/rename`) or a line from its first prompt is added, and a `#1`, `#2` when even that does not tell
+them apart. An entry shows its short id until its host has sent these facts once, and keeps showing
+it for a host that predates them. One entry stands for a machine and data directory, so it reflects
+the session currently hosting there. The host's facts (computer name, project folder path, session
+name and first-prompt line) are kept in the app's paired-hosts file on the phone.
+
+Tap a host to connect without scanning again, while the host
 has remote control on. A host that revoked the phone, or no longer knows it, shows the reason (`this
 device was revoked and must pair again`); pair again with a new ticket.
 
@@ -81,10 +89,10 @@ the rest sit in a drawer you pull down.
   way to open it. Touch the pill again, the handle at the drawer's foot or the dimmed transcript, or
   press Back, to close it.
 - The **drawer** spans the full width and is as tall as its contents, up to 85% of the screen, with
-  its own scroll beyond that. It holds the host name, model and branch with the chips for the goal,
-  running agents, scheduled work and background shells and monitors; the **mode** as a 2x2 grid of
-  radios; the agent list; **Todos**, **Commands** and **Leave** tiles; and the messages queued
-  behind the running turn.
+  its own scroll beyond that. It holds the host's name as the paired-hosts list shows it, model and
+  branch with the chips for the goal, running agents, scheduled work and background shells and
+  monitors; the **mode** as a 2x2 grid of radios; the agent list; **Todos**, **Commands** and
+  **Leave** tiles; and the messages queued behind the running turn.
 - The **mode** radios list the modes the host offers, in Shift+Tab order, with the current one
   checked. A tap asks the host, which applies it as Shift+Tab does, so the same refusals hold; the
   radio moves when the host confirms and follows a change made at the terminal too. Against an older

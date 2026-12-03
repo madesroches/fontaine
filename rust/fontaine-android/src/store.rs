@@ -141,6 +141,7 @@ mod tests {
             node: node.to_string(),
             label: label.into(),
             addr: EndpointAddr::new(node),
+            session: None,
         }
     }
 

@@ -196,6 +196,12 @@ impl<R: FnMut(&mut App)> Ui<R> {
         self.app.home = runtime.home().map(Path::to_path_buf);
         self.app.set_cwd(&runtime.shell_cwd());
         self.app.set_link_root(&runtime.primary_root());
+        self.app.session_identity = fontaine_remote::SessionIdentity {
+            computer: crate::host::computer_name().unwrap_or_default().to_string(),
+            root: runtime.primary_root().display().to_string(),
+            name: runtime.session.current_name(),
+            task: runtime.session.suggested_name(),
+        };
         let rows = runtime.state.agents().rows();
         self.app.running_agents = rows.iter().filter(|r| r.status.is_running()).count();
         (self.app.background_shells, self.app.background_monitors) =
