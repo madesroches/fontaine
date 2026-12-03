@@ -181,6 +181,11 @@ when `!self.commands_allowed` (a subagent view) or off the session screen. Other
 
 ## Decisions
 
+- AFK: the new portable type keeps the name `commands::Entry`, always written qualified in `app.rs`
+  and `ui.rs`, rather than being renamed; it is the smaller change and leaves `model::Entry` alone.
+- AFK: suggestion rows are capped by the room left in the composer (`layout::suggestion_rows`), not
+  by a smaller fixed count, so the field and Send stay visible on any screen height.
+
 ## Documentation
 
 - `docs/android.md`:
@@ -245,5 +250,3 @@ On a phone attached to a host with at least one user-invocable skill:
 
 This is not automated because keyboard and IME interplay on a real device is outside the
 host-test harness. A breakage would be obvious on first use.
-
-## Open Questions
