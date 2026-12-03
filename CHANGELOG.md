@@ -24,6 +24,11 @@ All notable changes are recorded here. The format follows
 - The Android app's transcript text size follows a two-finger pinch (#823), between about 60% and
   250% of the default, with the text under the fingers kept in place; only the transcript scales,
   and the size is kept across restarts. See `docs/android.md`.
+- Typing `/` in the Android app's prompt field lists the matching device commands and the host's
+  skills above the field (#822); a tap fills in the line, leaving a space when the command takes an
+  argument. The drawer's Commands list shows the skills too, and a subagent view shows no list. The
+  mirrored status now carries the host's user-invocable skill names and argument hints; an older
+  host sends none and the app offers the built-ins only. See `docs/android.md`.
 
 #### Build and release
 
