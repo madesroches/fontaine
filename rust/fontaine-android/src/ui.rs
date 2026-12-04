@@ -19,6 +19,7 @@ use crate::layout::{self, ChromeRects, Insets, Rect};
 use crate::model::{DiffKind, Entry, TodoItem};
 use crate::scroll::Pan;
 use crate::select::{self, Block, BlockSelection, ColorTag};
+use crate::swipe::SwipeBack;
 use crate::zoom;
 
 /// What the person did this frame.
@@ -172,6 +173,8 @@ pub struct UiState {
     open_reasoning: HashSet<(String, usize)>,
     /// Touch-drag scrolling and fling of the transcript, on both axes.
     transcript_scroll: Pan,
+    /// The leftward swipe on the transcript that leaves the session.
+    swipe_back: SwipeBack,
     /// The touch in progress stopped a fling, so it must not also toggle a reasoning row.
     swallow_tap: bool,
     /// The transcript's blocks the person selected, as indices into this frame's block list.
@@ -243,6 +246,7 @@ impl UiState {
     pub fn cancel_touch(&mut self) {
         self.transcript_scroll.abandon_press();
         self.transcript_scroll.cancel();
+        self.swipe_back.disarm();
         self.press_owned = false;
         self.selecting_blocks = false;
         self.handle_drag = None;
@@ -452,6 +456,7 @@ pub fn draw(view: &View<'_>, frame: &Frame<'_>, state: &mut UiState) -> Vec<Tap>
         // The selection indexes the session's blocks, so it must not outlive leaving them.
         state.clear_block_selection();
         state.press_owned = false;
+        state.swipe_back.disarm();
         state.touch_cancelled = false;
         state.transcript_rect = None;
         state.last_scale = None;
@@ -487,7 +492,7 @@ pub fn draw(view: &View<'_>, frame: &Frame<'_>, state: &mut UiState) -> Vec<Tap>
                 taps.push(Tap::Back);
             }
         }
-        Screen::Session => blocks = Some(session(view, frame, state)),
+        Screen::Session => blocks = Some(session(view, frame, state, &mut taps)),
         Screen::Error(message) => {
             colored([1.0, 0.45, 0.4, 1.0], message);
             gap(half_line());
@@ -1442,7 +1447,12 @@ fn chrome_of(frame: &Frame<'_>, state: &UiState) -> ChromeRects {
 
 /// The full-screen transcript. What floats over it is drawn by `overlays` after this window ends.
 /// Returns the transcript's blocks, which the selection bar copies from.
-fn session(view: &View<'_>, frame: &Frame<'_>, state: &mut UiState) -> Vec<Block> {
+fn session(
+    view: &View<'_>,
+    frame: &Frame<'_>,
+    state: &mut UiState,
+    taps: &mut Vec<Tap>,
+) -> Vec<Block> {
     let rects = chrome_of(frame, state);
     // SAFETY: a frame is open; the font is popped after the child ends. Pushed before the line
     // height is read so the minimum height, follow mode and edge scrolling use the scaled line.
@@ -1611,7 +1621,9 @@ fn session(view: &View<'_>, frame: &Frame<'_>, state: &mut UiState) -> Vec<Block
             }
         }
         let handle_pressed = handle_press(state, frame.scale, active_before == 0);
-        drag_scroll(state, frame.scale, active_before == 0 && !handle_pressed);
+        if drag_scroll(state, frame.scale, active_before == 0 && !handle_pressed) {
+            taps.push(Tap::Back);
+        }
         selection_gestures(state, frame.scale, line);
         // SAFETY: inside the child window. Follow mode is vertical only and leaves ScrollX where
         // the person put it.
@@ -1702,8 +1714,9 @@ fn on_scroll_bar(at: ImVec2_c) -> bool {
 /// Scrolls the transcript child, which must be the current window with its rows submitted, by a
 /// finger drag and the fling after it, on both axes. `free` is whether no other widget owned the
 /// active ID when the child began, so a press on one (the reasoning button excepted, which is
-/// submitted inside) is not taken for a scroll.
-fn drag_scroll(state: &mut UiState, scale: f32, free: bool) {
+/// submitted inside) is not taken for a scroll. Returns whether the touch ended as a swipe back.
+fn drag_scroll(state: &mut UiState, scale: f32, free: bool) -> bool {
+    let mut swiped = false;
     // SAFETY: a frame is open and the transcript child is the current window; this only reads
     // input and window state, and sets the child's scroll for the next frame.
     unsafe {
@@ -1721,6 +1734,13 @@ fn drag_scroll(state: &mut UiState, scale: f32, free: bool) {
             let hovered =
                 sys::igIsWindowHovered(sys::ImGuiHoveredFlags_AllowWhenBlockedByActiveItem);
             state.press_owned = free && !on_bar && hovered && !state.touch_cancelled;
+            // Armed only where a leftward drag has nothing to scroll, and only with nothing open
+            // over the transcript: leaving does not hide the keyboard.
+            let armed = state.press_owned
+                && state.chrome == Chrome::Reading
+                && (sys::igGetScrollMaxX() <= 0.0
+                    || sys::igGetScrollX() >= sys::igGetScrollMaxX() - 0.5);
+            state.swipe_back.press(mouse.x, now, armed);
             if state.press_owned {
                 state.swallow_tap = scroll.press(mouse.x, mouse.y, now);
             } else {
@@ -1732,9 +1752,17 @@ fn drag_scroll(state: &mut UiState, scale: f32, free: bool) {
         }
         if down {
             delta = scroll.drag(mouse.x, mouse.y, now, (*io).MouseDragThreshold);
+            state.swipe_back.drag(mouse.x, now);
         } else {
             if released {
+                let width = state.transcript_rect.map_or(0.0, |r| r.w);
+                swiped = state
+                    .swipe_back
+                    .release(now, scroll.is_horizontal(), width, scale);
                 scroll.release(now, scale);
+                if swiped {
+                    scroll.cancel();
+                }
             }
             // Compared with the bounds rather than last frame's offset: a sub-pixel step leaves
             // the offset unchanged without being at an edge.
@@ -1766,6 +1794,7 @@ fn drag_scroll(state: &mut UiState, scale: f32, free: bool) {
             sys::igSetScrollY_Float(sys::igGetScrollY() + delta.1);
         }
     }
+    swiped
 }
 
 fn tag_color(tag: ColorTag) -> Option<[f32; 4]> {
@@ -1973,6 +2002,7 @@ fn selection_gestures(state: &mut UiState, scale: f32, line: f32) {
             });
             // The press is a long one either way, so it must not scroll or toggle afterwards.
             state.transcript_scroll.abandon_press();
+            state.swipe_back.disarm();
             state.swallow_tap = true;
             if !on_toggle && let Some(at) = select::block_at(&state.block_spans, pressed.y) {
                 state.block_selection = Some(BlockSelection::new(at));
@@ -3534,6 +3564,214 @@ mod tests {
         assert!(!state.managing);
         h.idle(&view, &mut state);
         assert!(!drawn(&second));
+    }
+
+    /// A drag from `from` to `to` in `steps` frames, then the release; every frame's taps.
+    fn drag(
+        h: &mut Harness,
+        view: &View<'_>,
+        state: &mut UiState,
+        from: (f32, f32),
+        to: (f32, f32),
+        steps: usize,
+    ) -> Vec<Tap> {
+        let mut taps = h.frame(view, state, Input::Move(from.0, from.1));
+        taps.extend(h.frame(view, state, Input::Down(from.0, from.1)));
+        for i in 1..=steps {
+            let t = i as f32 / steps as f32;
+            let at = (from.0 + (to.0 - from.0) * t, from.1 + (to.1 - from.1) * t);
+            taps.extend(h.frame(view, state, Input::Move(at.0, at.1)));
+        }
+        taps.extend(h.frame(view, state, Input::Up(to.0, to.1)));
+        taps.extend(h.frame(view, state, Input::None));
+        taps
+    }
+
+    fn wide_session(chars: usize) -> App {
+        let mut app = paired();
+        app.on_client_event(crate::app::fixtures::snapshot(
+            json!({ "entries": [{ "User": "x".repeat(chars) }] }),
+        ));
+        app
+    }
+
+    #[test]
+    fn a_leftward_drag_across_a_narrow_transcript_leaves() {
+        let app = long_session(3);
+        let view = app.view();
+        let mut h = Harness::new();
+        let mut state = UiState::default();
+        settle(&mut h, &view, &mut state);
+        let taps = drag(
+            &mut h,
+            &view,
+            &mut state,
+            (350.0, 400.0),
+            (100.0, 400.0),
+            10,
+        );
+        assert_eq!(taps, [Tap::Back]);
+    }
+
+    #[test]
+    fn a_vertical_drag_and_a_short_leftward_drag_do_not_leave() {
+        let app = long_session(60);
+        let view = app.view();
+        let mut h = Harness::new();
+        let mut state = UiState::default();
+        settle(&mut h, &view, &mut state);
+        let taps = drag(
+            &mut h,
+            &view,
+            &mut state,
+            (200.0, 600.0),
+            (200.0, 200.0),
+            10,
+        );
+        assert!(!taps.contains(&Tap::Back));
+        let taps = drag(
+            &mut h,
+            &view,
+            &mut state,
+            (350.0, 400.0),
+            (300.0, 400.0),
+            10,
+        );
+        assert!(!taps.contains(&Tap::Back));
+        let taps = drag(
+            &mut h,
+            &view,
+            &mut state,
+            (350.0, 600.0),
+            (150.0, 300.0),
+            10,
+        );
+        assert!(!taps.contains(&Tap::Back), "a diagonal drag");
+    }
+
+    #[test]
+    fn a_wide_transcript_scrolls_sideways_until_its_right_edge_and_then_leaves() {
+        let app = wide_session(300);
+        let view = app.view();
+        let mut h = Harness::new();
+        let mut state = UiState::default();
+        settle(&mut h, &view, &mut state);
+        let first = drag(
+            &mut h,
+            &view,
+            &mut state,
+            (350.0, 400.0),
+            (100.0, 400.0),
+            10,
+        );
+        assert!(!first.contains(&Tap::Back));
+        let mut leaves = 0;
+        for _ in 0..30 {
+            let taps = drag(
+                &mut h,
+                &view,
+                &mut state,
+                (350.0, 400.0),
+                (100.0, 400.0),
+                10,
+            );
+            if taps == [Tap::Back] {
+                break;
+            }
+            assert!(taps.is_empty());
+            leaves += 1;
+        }
+        assert!(
+            (1..30).contains(&leaves),
+            "it scrolled for {leaves} drags before leaving"
+        );
+    }
+
+    #[test]
+    fn a_drag_that_reaches_the_right_edge_part_way_does_not_leave() {
+        // Wider than the view by less than the drag.
+        let app = wide_session(62);
+        let view = app.view();
+        let mut h = Harness::new();
+        let mut state = UiState::default();
+        settle(&mut h, &view, &mut state);
+        let taps = drag(&mut h, &view, &mut state, (380.0, 400.0), (60.0, 400.0), 12);
+        assert!(taps.is_empty(), "{taps:?}");
+    }
+
+    #[test]
+    fn a_long_press_then_a_leftward_drag_selects_and_does_not_leave() {
+        let app = long_session(10);
+        let view = app.view();
+        let mut h = Harness::new();
+        let mut state = UiState::default();
+        settle(&mut h, &view, &mut state);
+        let at = state.block_spans[2];
+        let (x, y) = (350.0, (at.0 + at.1) * 0.5);
+        h.frame(&view, &mut state, Input::Move(x, y));
+        h.frame(&view, &mut state, Input::Down(x, y));
+        for _ in 0..45 {
+            h.idle(&view, &mut state);
+        }
+        assert!(state.block_selection.is_some());
+        let mut taps = Vec::new();
+        for i in 1..=10 {
+            taps.extend(h.frame(&view, &mut state, Input::Move(x - 25.0 * i as f32, y)));
+        }
+        taps.extend(h.frame(&view, &mut state, Input::Up(100.0, y)));
+        taps.extend(h.frame(&view, &mut state, Input::None));
+        assert!(!taps.contains(&Tap::Back));
+        assert!(state.block_selection.is_some());
+    }
+
+    #[test]
+    fn a_drag_in_the_composer_does_not_leave() {
+        let app = long_session(3);
+        let view = app.view();
+        let mut h = Harness::new();
+        let mut state = composing();
+        settle(&mut h, &view, &mut state);
+        let send = rect_of("Send");
+        let y = send.y + send.h * 0.5;
+        let taps = drag(&mut h, &view, &mut state, (send.x - 20.0, y), (10.0, y), 10);
+        assert!(!taps.contains(&Tap::Back), "{taps:?}");
+    }
+
+    #[test]
+    fn a_drag_on_the_transcript_above_the_composer_does_not_leave() {
+        let app = long_session(3);
+        let view = app.view();
+        let mut h = Harness::new();
+        let mut state = composing();
+        settle(&mut h, &view, &mut state);
+        let taps = drag(
+            &mut h,
+            &view,
+            &mut state,
+            (350.0, 200.0),
+            (100.0, 200.0),
+            10,
+        );
+        assert!(!taps.contains(&Tap::Back), "{taps:?}");
+        assert_eq!(state.chrome, Chrome::Composing);
+    }
+
+    #[test]
+    fn a_press_on_an_overlay_after_an_armed_touch_never_leaves() {
+        let app = long_session(3);
+        let view = app.view();
+        let mut h = Harness::new();
+        let mut state = UiState::default();
+        settle(&mut h, &view, &mut state);
+        h.frame(&view, &mut state, Input::Move(350.0, 400.0));
+        h.frame(&view, &mut state, Input::Down(350.0, 400.0));
+        h.frame(&view, &mut state, Input::Move(340.0, 400.0));
+        h.frame(&view, &mut state, Input::Up(340.0, 400.0));
+        h.idle(&view, &mut state);
+        let pill = rect_of("Msg");
+        let (x, y) = (pill.x + pill.w * 0.5, pill.y + pill.h * 0.5);
+        let taps = drag(&mut h, &view, &mut state, (x, y), (x - 300.0, y), 10);
+        assert!(!taps.contains(&Tap::Back), "{taps:?}");
     }
 
     #[test]

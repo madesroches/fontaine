@@ -11,7 +11,7 @@ pub const STOP_SPEED_DP: f32 = 20.0;
 /// Fastest fling, in dp/s.
 pub const MAX_SPEED_DP: f32 = 8000.0;
 /// The release velocity comes from the movement within this long before lift-off.
-const VELOCITY_WINDOW: f32 = 0.1;
+pub(crate) const VELOCITY_WINDOW: f32 = 0.1;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Phase {
@@ -291,6 +291,11 @@ impl Pan {
     /// True while dragging or flinging on either axis.
     pub fn is_active(&self) -> bool {
         self.x.is_active() || self.y.is_active()
+    }
+
+    /// The drag's axis lock is horizontal: mostly sideways, not diagonal.
+    pub fn is_horizontal(&self) -> bool {
+        self.lock == Lock::Horizontal
     }
 
     pub fn is_flinging_x(&self) -> bool {
@@ -702,6 +707,21 @@ mod tests {
         let (dx, dy) = pan.drag(240.0, 500.0, 1.016, SLOP);
         assert_eq!(dy, 0.0);
         assert!(dx > 0.0);
+    }
+
+    #[test]
+    fn only_a_horizontal_lock_is_horizontal() {
+        let mut pan = Pan::default();
+        pan.press(300.0, 500.0, 0.0);
+        assert!(!pan.is_horizontal(), "undecided");
+        pan.drag(240.0, 502.0, 0.01, SLOP);
+        assert!(pan.is_horizontal());
+        pan.press(300.0, 500.0, 1.0);
+        pan.drag(300.0, 440.0, 1.01, SLOP);
+        assert!(!pan.is_horizontal(), "vertical");
+        pan.press(300.0, 500.0, 2.0);
+        pan.drag(260.0, 460.0, 2.01, SLOP);
+        assert!(!pan.is_horizontal(), "diagonal");
     }
 
     #[test]
