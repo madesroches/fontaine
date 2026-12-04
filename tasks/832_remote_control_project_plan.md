@@ -325,7 +325,7 @@ on the host.
 
 | Situation | Text |
 |---|---|
-| On, no binding | `remote: starting`, `remote: ticket live` or `remote: no live ticket`, with ` · N device(s)` appended when terminals are attached |
+| On, no binding | `remote: starting`, `remote: ticket live` or `remote: no live ticket` |
 | Dialer waiting | `remote: waiting for <label>` |
 | Controller connected | `remote: <label>` |
 | Project binding inert | `remote: project · <label> unbound` |
@@ -415,6 +415,7 @@ A read error counts as revoked, which keeps today's fail-closed rule.
 - `App` holds a `Mirror` per live session, keyed by `SessionKey`. The existing transcript, status,
   dialog and agent fields move into `Mirror`. `View` reads the selected one. Events for other
   sessions keep their mirrors current, so switching sessions needs no new protocol.
+- The app starts its `Controller` with `RelayMode::Default`; it has no relay setting.
 - Pairing goes through `Controller::pair(ticket)` with `controller: true`, from the Controller's endpoint. On `Bound` the app stores the binding, drops the
   pairing connection and shows "Waiting for `<host>` to connect…" until the matching `SessionUp` arrives, or until
   `PAIRING_WINDOW`.
@@ -478,7 +479,8 @@ Each property, and what keeps it:
    - Move `apply` and `pump_frames` into `link.rs`.
    - `client.rs`: a `controller` option in `AttachOptions` sent in `Auth::Pair`; `first_reply` accepts
      `Bound`; a `ClientEvent::Bound` carries the `ControllerBinding`; no reconnect after `Bound`;
-     a `Client::start_on(endpoint, …)` variant dials from an existing endpoint.
+     a `Client::start_on(endpoint, …)` variant dials from an existing endpoint; `PAIRING_WINDOW` becomes
+     `pub` and is re-exported from `fontaine-remote`'s `lib.rs`.
    - Add `Controller` and `ControllerStore`, plus `MemoryControllerStore` for tests.
    - Remove `Target::Host`, `remember` and `AttachHosts`. Keep `StoredHost` and `friendly_names` (the Android
      app uses them). `ClientStore` shrinks to `device_key`.
