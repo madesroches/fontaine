@@ -49,17 +49,19 @@ Session notices become timed: each lasts `NOTICE_TTL` (6 s) from the first tick 
   Every place that sets a notice goes through one `Mirror::set_notice(text)` helper, which
   stores it with `since: None`, so a new notice (even the same text again) restarts its
   time. `send_prompt`'s clearing stays.
-- `App::tick(now)` walks every live session's mirror and the idle mirror (one helper,
-  `Mirror::age_notice(now)`): it stamps `since = Some(now)` where it is `None`, and clears the
-  notice once `now - since >= NOTICE_TTL`. Stamping on the first tick instead of when the notice
-  arrives keeps the mirror clock-free and means a notice that arrives while the app is in the
-  background is not lost before it is ever drawn. That holds only if `tick` does not run while the app
-  is backgrounded; the implementer checks that.
+- `App::tick(now)` ages only the mirror on screen (the selected session's mirror when
+  `screen == Screen::Session`) with one helper, `Mirror::age_notice(now)`: it stamps
+  `since = Some(now)` where it is `None`, and clears the notice once `now - since >= NOTICE_TTL`.
+  `tick` does run while the app is backgrounded (the `android_main` loop calls `frame()` every
+  pass), but the controller is dropped on pause so no events arrive then. Aging only the mirror
+  on screen means a notice for a session that is not shown is not stamped, so it cannot expire
+  undrawn: the first tick that can draw it stamps it.
 - `Mirror::view` exposes `notice.text`; `View::notice`'s type is unchanged, so `ui.rs` needs no
   change.
-- `App::notice` (the app-level notice: bindings, controller start, clipboard, text size) is out
-  of scope: it is not what the issue reports, and on home it is an inline line that the screen
-  change already replaces.
+- `App::notice` (the app-level notice: bindings, controller start, clipboard, text size) is
+  unchanged. `App::view` passes it as `app_notice`, so on the session screen it draws in the same
+  untappable `notice_line` box, takes priority over the session notice, and is cleared only by
+  `submit_link` and `confirm_pairing`. Whether it should expire is in Open Questions.
 
 No host or protocol change: the AFK notices remain the way the host tells a device about AFK,
 and the terminal attach client's behaviour is unchanged.
@@ -71,7 +73,8 @@ and the terminal attach client's behaviour is unchanged.
      a one-line *why* comment.
    - Add `SessionNotice`, `Mirror::set_notice`, `Mirror::age_notice(now)`; switch every
      `self.notice = Some(..)` inside `impl Mirror` to `set_notice`.
-   - Call `age_notice(now)` for every mirror in `App::tick`.
+   - Call `age_notice(now)` in `App::tick` for the mirror on screen only (the selected session's
+     mirror when `screen == Screen::Session`).
    - `Mirror::view`: `app_notice.or(self.notice.as_ref().map(|n| n.text.as_str()))`.
 2. Tests (below).
 3. `docs/android.md`: the status pill bullet says a host notice shows as a short line under the
@@ -80,7 +83,6 @@ and the terminal attach client's behaviour is unchanged.
 ## Files to Modify
 
 - `rust/fontaine-android/src/app.rs`
-- `rust/fontaine-android/src/ui.rs` (tests only)
 - `docs/android.md`
 
 ## Trade-offs
@@ -111,16 +113,17 @@ Unit tests in `app.rs` (constructed events and explicit `Instant`s, no device ne
   `t + 5s + NOTICE_TTL - 1s`).
 - A `Warning` notice and a `PromptRejected` expire the same way; the existing
   `a_rejected_prompt_and_host_notices_reach_the_view` keeps passing.
-- `App::notice` (`set_notice` on the app) is not aged: still shown after `NOTICE_TTL`.
+- A notice on a session that is not on screen is not aged until it is shown.
 
-ImGui harness test in `ui.rs`: with a view carrying a notice, the `notice` window is drawn; with
-the same app after `tick` past `NOTICE_TTL`, a fresh frame draws no `notice` window (check
-Dear ImGui's window list, or record the window the way `record_item_rect` records items). This pins
-that the box itself is gone, not just the model field.
+## Open Questions
+
+- Should app-level notices (clipboard, text-size save, bindings, controller errors) also expire
+  after `NOTICE_TTL` while on the session screen, where they draw in the same box and hide host
+  notices?
 
 ## Manual Verification
 
-On a device paired with a running session (`fontaine`, then `/remote`, scan with the app): open the
+On a device paired with a running session (`fontaine`, then `/remote-control-session`, scan the QR code with the app): open the
 drawer, pick **AFK**, close the drawer. The AFK notice shows under the pill, then disappears within
 about six seconds. Pick **manual**: the AFK-off notice does the same. This needs a real phone and
-host; the unit and harness tests cover the logic.
+host; the unit tests cover the logic.
