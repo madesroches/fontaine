@@ -338,7 +338,7 @@ pub async fn run_elicitation_hooks(
 }
 
 impl PermissionPipeline {
-    pub(super) fn hooks_name_tools(&self, tools: &[&str]) -> bool {
+    fn hooks_name_tools(&self, tools: &[&str]) -> bool {
         let layer = self.plugin_hooks.get();
         self.hooks.iter().chain(layer.pre.iter()).any(|hook| {
             hook.matcher()

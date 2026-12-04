@@ -16,7 +16,7 @@ use super::*;
 
 /// What an unjudged edit would find at its target.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum TargetState {
+enum TargetState {
     /// A file the index holds.
     Tracked,
     /// Something exists there that the index does not hold.
@@ -26,7 +26,7 @@ pub(super) enum TargetState {
 }
 
 /// The directory git runs hooks from when the repository names one, read once per decision.
-pub(super) struct HooksDir(Result<Option<PathBuf>, ()>);
+struct HooksDir(Result<Option<PathBuf>, ()>);
 
 impl HooksDir {
     fn read(primary: &Path) -> HooksDir {
@@ -56,7 +56,7 @@ pub(super) fn root_holds_home(primary: &Path, home: &Path) -> bool {
 
 /// The floor's view of the paths a shell edit touches, so the classifier in `tools` can ask
 /// without importing it.
-pub(super) struct ShellTargets<'a> {
+struct ShellTargets<'a> {
     pipeline: &'a PermissionPipeline,
     agent: &'a str,
     scope: &'a Scope,
@@ -192,7 +192,7 @@ impl PermissionPipeline {
             .map(|_| Tier::TrackedEdit)
     }
 
-    pub(super) fn unjudged_shell_edit(&self, call: &CallView<'_>, args: &Value) -> Option<Tier> {
+    fn unjudged_shell_edit(&self, call: &CallView<'_>, args: &Value) -> Option<Tier> {
         if !self.state.auto_edits.shell || self.hooks_name_file_tools() {
             return None;
         }
@@ -236,7 +236,7 @@ impl PermissionPipeline {
     /// difference: workspace files are assumed to be backed up. A path whose parent directories do
     /// not exist yet is `Absent` when the nearest existing ancestor is a directory in the root
     /// (`mkdir -p a/b`).
-    pub(super) fn target_state(
+    fn target_state(
         &self,
         scope: &Scope,
         given: &str,

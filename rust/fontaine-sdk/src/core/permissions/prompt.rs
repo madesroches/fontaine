@@ -69,12 +69,12 @@ pub(super) enum NoHuman {
 
 /// What a denied model is told to do next in AFK mode: finish what the rules still allow, or stop
 /// and report. It never says to ask, and never to route around the denial.
-pub(super) const AFK_RECOVERY: &str = "The user is not available. Do not retry this call, evade the denial, or use another tool to achieve the same denied effect. Complete the rest of the request through independently allowed work; if the whole request cannot be done within those bounds, reduce it to a useful allowed subset. If no useful allowed progress remains, stop and report what was completed, what was blocked and why, and what remains. Do not ask for approval. If the denial itself names a call that is allowed instead, make that call: it is not another route to the denied effect.";
+const AFK_RECOVERY: &str = "The user is not available. Do not retry this call, evade the denial, or use another tool to achieve the same denied effect. Complete the rest of the request through independently allowed work; if the whole request cannot be done within those bounds, reduce it to a useful allowed subset. If no useful allowed progress remains, stop and report what was completed, what was blocked and why, and what remains. Do not ask for approval. If the denial itself names a call that is allowed instead, make that call: it is not another route to the denied effect.";
 
-pub(super) const ATTENDED_RECOVERY: &str = "Do not retry it or look for another route to the same effect; tell the user what you could not do. If the denial itself names a call that is allowed instead, make that call: it is not another route to the denied effect.";
+const ATTENDED_RECOVERY: &str = "Do not retry it or look for another route to the same effect; tell the user what you could not do. If the denial itself names a call that is allowed instead, make that call: it is not another route to the denied effect.";
 
 /// The one sentence every denial ends with. Attended and headless runs get the same words.
-pub(super) fn recovery(no_human: Option<NoHuman>) -> &'static str {
+fn recovery(no_human: Option<NoHuman>) -> &'static str {
     match no_human {
         Some(NoHuman::Afk) => AFK_RECOVERY,
         Some(NoHuman::Headless) | None => ATTENDED_RECOVERY,
@@ -353,7 +353,7 @@ impl PermissionPipeline {
 
     /// Puts a guardian verdict to the human: the guardian's prompt record, then the question.
     /// The prompt is forced, so a guardian verdict never becomes a session or permanent grant.
-    pub(super) async fn ask_about_guardian_verdict(
+    async fn ask_about_guardian_verdict(
         &self,
         cx: &CallCtx<'_>,
         adjudication: &Adjudication,
@@ -673,7 +673,7 @@ impl PermissionPipeline {
     }
 
     /// The host's answer could not be carried out: the call is denied and the record says why.
-    pub(super) async fn deny_answer(&self, cx: &CallCtx<'_>, why: &str) -> GateDecision {
+    async fn deny_answer(&self, cx: &CallCtx<'_>, why: &str) -> GateDecision {
         let refusal = self.refuse(cx.call.tool, why);
         self.emit(self.record(
             cx,

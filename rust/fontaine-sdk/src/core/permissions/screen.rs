@@ -41,10 +41,7 @@ pub(super) enum Adjudicated {
 }
 
 /// The denial of a call whose guardian check was waiting on a usage window that never reopened.
-pub(super) fn pause_ended(
-    guardian: &LlmGuardian,
-    ended: &crate::core::gate::UsagePauseEnded,
-) -> Adjudication {
+fn pause_ended(guardian: &LlmGuardian, ended: &crate::core::gate::UsagePauseEnded) -> Adjudication {
     let reason = FailClosed::UsagePauseEnded;
     Adjudication {
         decision: GuardianDecision::Deny,
@@ -66,7 +63,7 @@ pub(super) fn pause_ended(
 
 /// Runs an inline guardian call in its own rejection-evidence scope, so a protocol rejection of
 /// the guardian's model is not taken for the evidence of the turn's own failure.
-pub(super) async fn isolated<F: std::future::Future>(call: F) -> F::Output {
+async fn isolated<F: std::future::Future>(call: F) -> F::Output {
     crate::core::providers::claude_subscription::with_rejection_evidence(call)
         .await
         .0
@@ -238,7 +235,7 @@ impl PermissionPipeline {
 
     /// One adjudication of a call: the usage gate, the guardian or its composition, and the
     /// usage-limit pause. The retry from the unavailable dialog runs it again whole.
-    pub(super) async fn adjudication_pass(
+    async fn adjudication_pass(
         &self,
         cx: &CallCtx<'_>,
         request: &Arc<crate::guardian::AdjudicationRequest>,
@@ -386,7 +383,7 @@ impl PermissionPipeline {
 
     /// What the composition made of a call, for the audit record. One that cannot run to the end
     /// is reported once per session.
-    pub(super) fn note_composition(
+    fn note_composition(
         &self,
         stage: &CompositionStage,
         composed: &Composed,
@@ -422,7 +419,7 @@ impl PermissionPipeline {
 
     /// A node of the composition allowed the call on a score it read. The guardian was dropped or
     /// never asked, so its breaker and cache are untouched.
-    pub(super) fn screen_allow(
+    fn screen_allow(
         &self,
         cx: &CallCtx<'_>,
         screened: &Screened,
@@ -456,7 +453,7 @@ impl PermissionPipeline {
 
     /// A node of the composition stopped the call. It escalates exactly as a guardian escalation
     /// does; the guardian, its cache and its breaker are not involved.
-    pub(super) async fn screen_stop(
+    async fn screen_stop(
         &self,
         cx: &CallCtx<'_>,
         screened: &Screened,
@@ -509,7 +506,7 @@ impl PermissionPipeline {
     }
 
     /// A node of the composition denied the call outright: no prompt, in any surface.
-    pub(super) async fn screen_deny(
+    async fn screen_deny(
         &self,
         cx: &CallCtx<'_>,
         screened: &Screened,

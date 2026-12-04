@@ -48,7 +48,7 @@ pub(super) fn read_tools(program: &str) -> &'static [&'static str] {
     }
 }
 
-pub(super) fn ruled_read_calls(
+fn ruled_read_calls(
     command: &str,
     paths: &[String],
     cwd: Option<&str>,
@@ -74,7 +74,7 @@ pub(super) fn ruled_read_calls(
 
 /// The operands of a pre-classified read-only command that name a credential file, each with
 /// the pattern it matched and the read calls synthesized for it alone. `ls` lists names only.
-pub(super) fn secret_read_calls(
+fn secret_read_calls(
     command: &str,
     paths: &[String],
     cwd: Option<&str>,
@@ -99,7 +99,7 @@ pub(super) fn secret_read_calls(
 
 /// Read-only tools that take no path, so there is nothing for containment to check: the skill
 /// loader, the question dialog and the task list.
-pub(super) fn names_no_path(tool: &str) -> bool {
+fn names_no_path(tool: &str) -> bool {
     crate::tools::descriptor::find(tool).is_some_and(|d| d.path_free)
 }
 
