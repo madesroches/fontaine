@@ -58,8 +58,7 @@ impl<C: SimpleClient> AccountClient for SimpleConnected<C> {
 
 `SimpleClient` is implemented for `rig_core::providers::openai::OpenAI` and
 `rig_core::providers::gemini::Gemini` in `simple.rs` (each body is the existing two-line
-`completion` + `with_facts`). `OpenAi::connect` / `Gemini::connect` keep building their own config
-(the config types differ and are three lines each) and return
+`completion` + `with_facts`). `OpenAi::connect` / `Gemini::connect` keep building their own config and return
 `Arc::new(SimpleConnected::new(client, vendor("openai")))`. The `Provider` impls (name,
 credential, default endpoint) stay in their files; the `Connected` structs are deleted.
 
@@ -71,7 +70,9 @@ pub(crate) async fn list_ids(
 ) -> Result<Vec<String>, Box<ProviderError>>
 ```
 
-Each of the eight `list()` bodies becomes `list_ids(self.<client>.list_models()).boxed()`.
+The six remaining `list()` bodies (anthropic, kimi, ollama, openai_compatible, openrouter,
+opencode_go) become `list_ids(self.<client>.list_models()).boxed()`; openai and gemini get it
+through `SimpleConnected::list`.
 
 ### One `base_url` check — `config.rs::check_account`
 
@@ -94,7 +95,7 @@ list, and `BaseUrlPolicy`'s doc says it is also enforced on load, not only asked
 
 ## Implementation Steps
 
-1. Add `list_ids` to `providers/mod.rs`; switch the eight `list()` bodies to it.
+1. Add `list_ids` to `providers/mod.rs`; switch the six remaining `list()` bodies to it.
 2. Add `providers/simple.rs` (`SimpleClient`, impls for `OpenAI` and `Gemini`,
    `SimpleConnected`), register `mod simple;` in `mod.rs`.
 3. Rewrite `openai.rs` and `gemini.rs` to use `SimpleConnected`; delete both `Connected` structs.
@@ -122,8 +123,8 @@ list, and `BaseUrlPolicy`'s doc says it is also enforced on load, not only asked
 ## Trade-offs
 
 - **A local `SimpleClient` trait vs a macro.** A macro would expand to the same two structs and
-  hide them; a trait keeps one `AccountClient` impl that the compiler checks once. rig offers no
-  common trait over the two clients, so a two-method adapter trait is the smallest bridge.
+  hide them; a trait keeps one `AccountClient` impl that the compiler checks once. A two-method
+  adapter trait is the smallest bridge.
 - **Folding `connect` too.** The config types (`OpenAIConfig`, `GeminiConfig`) have no common
   trait either; sharing `connect` would need a third adapter method for three lines each. Kept
   per-provider.
@@ -141,8 +142,8 @@ list, and `BaseUrlPolicy`'s doc says it is also enforced on load, not only asked
 
 ## Documentation
 
-None: no user-visible behavior changes (`docs/configuration.md:196` and `docs/providers.md`
-already say `base_url` is required for these two kinds).
+None: no doc quotes the changed Databricks error text, and `docs/configuration.md:196` and
+`docs/providers.md` already say `base_url` is required for these two kinds.
 
 ## Testing Strategy
 
