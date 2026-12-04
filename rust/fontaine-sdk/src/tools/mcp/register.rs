@@ -346,8 +346,7 @@ impl<S: ManagedToolSink> ManagedToolSink for GuardedSink<S> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tools::gate::{AgentId, ROOT_AGENT};
-    use crate::tools::gate::{CallView, GateDecision, ToolGate};
+    use crate::tools::gate::{AgentId, CallView, GateDecision, ROOT_AGENT, ToolGate};
     use crate::tools::result_pipeline::ResultPipeline;
     use rig_core::tool::ToolOutput;
     use serde_json::json;

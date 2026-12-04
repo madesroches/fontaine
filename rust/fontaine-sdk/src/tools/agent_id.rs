@@ -8,7 +8,7 @@ use crate::tools::gate::{AgentId, ROOT_AGENT};
 /// which would give it the root's toolset, depth, mode and restrictions.
 pub(crate) fn caller(context: &ToolContext) -> Result<String, ToolExecutionError> {
     context.require::<AgentId>().map(|id| id.0).map_err(|e| {
-        ToolExecutionError::other(format!("the call does not say which agent made it: {e}"))
+        ToolExecutionError::other("the call does not say which agent made it").with_source(e)
     })
 }
 
