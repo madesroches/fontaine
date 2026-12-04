@@ -440,6 +440,8 @@ struct Ui<R> {
     wake: Option<tokio::sync::mpsc::WeakUnboundedSender<Input>>,
     /// Remote control: off, starting, or live for this session.
     remote: ui::RemoteState,
+    /// Address lookup the remote endpoint resolves controllers through; tests only.
+    remote_lookup: Option<fontaine_remote::MemoryLookup>,
     /// The identity of the remote line being run, so everything it records carries it.
     current_remote: Option<fontaine_sdk::core::ledger::RemoteSender>,
     /// One poller per role, main first: the two accounts can differ.
@@ -513,6 +515,7 @@ pub async fn drive(
         on_quit,
         wake,
         remote,
+        remote_lookup,
     } = options;
     let (tx, prompts) = unbounded_channel();
     let feed_tx = tx.clone();
@@ -627,6 +630,7 @@ pub async fn drive(
         switch: None,
         wake,
         remote: ui::RemoteState::Off,
+        remote_lookup,
         current_remote: None,
         quota_rx: [quota[0].subscribe(), quota[1].subscribe()],
         quota,
@@ -719,8 +723,14 @@ pub async fn drive(
         );
     }
     ui.refresh_context(&runtime).await;
-    if remote {
-        ui.start_remote(&runtime, remote::DEFAULT_TTL);
+    // A bound project turns remote control on in every interactive session, `--resume` and
+    // `--continue` included; `--remote` in one starts a single endpoint that also shows a ticket.
+    match ui.startup_binding(&runtime) {
+        Some(entry) => {
+            ui.start_remote_bound(&runtime, entry, remote.then_some(remote::DEFAULT_TTL));
+        }
+        None if remote => ui.start_remote(&runtime, ui::StartPlan::ticket(remote::DEFAULT_TTL)),
+        None => {}
     }
     if ui.start_mcp(&mut runtime).await {
         ui.run(&mut runtime, &launch_dir).await;
@@ -1026,6 +1036,7 @@ pub async fn run(
             on_quit: Some(Box::new(on_quit)),
             wake: Some(wake),
             remote,
+            remote_lookup: None,
         },
     )
     .await;

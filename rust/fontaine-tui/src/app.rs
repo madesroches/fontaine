@@ -3630,7 +3630,7 @@ mod tests {
     #[test]
     fn the_host_only_confirmations_cannot_be_answered_by_a_device() {
         let mut app = app();
-        app.begin_pairing(crate::guardian_prompt::pairing("node", "label"));
+        app.begin_pairing(crate::guardian_prompt::pairing("node", "label", None));
         let id = app.pairing_prompt.as_ref().unwrap().id;
         assert_eq!(
             app.device_answer(id, pick("allow once"), device()),

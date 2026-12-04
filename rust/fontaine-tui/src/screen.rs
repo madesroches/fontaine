@@ -2324,7 +2324,7 @@ mod tests {
         app.begin_ticket(ticket());
         screen.render(&mut app).unwrap();
         app.ticket_prompt = None;
-        app.begin_pairing(crate::guardian_prompt::pairing("node", "phone"));
+        app.begin_pairing(crate::guardian_prompt::pairing("node", "phone", None));
         screen.render(&mut app).unwrap();
         assert!(app.committed_under_overlay, "no gap to close yet");
         app.pairing_prompt = None;
@@ -2338,7 +2338,7 @@ mod tests {
         let mut app = app();
         app.transcript.notice("only");
         screen.render(&mut app).unwrap();
-        app.begin_pairing(crate::guardian_prompt::pairing("node", "phone"));
+        app.begin_pairing(crate::guardian_prompt::pairing("node", "phone", None));
         screen.render(&mut app).unwrap();
         app.pairing_prompt = None;
         screen.render(&mut app).unwrap();

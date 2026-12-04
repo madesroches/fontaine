@@ -1,19 +1,15 @@
-//! The files remote control keeps under the user-scope data directory: the host's endpoint key and
-//! its paired devices, and the client's device key and known hosts. Project scope never reads or
-//! writes any of them.
+//! The files remote control keeps under the user-scope data directory: the host's project
+//! bindings and the device key `fontaine attach` dials with. Project scope never reads or writes
+//! either of them.
 
 use std::io;
 use std::path::{Path, PathBuf};
 
-use fontaine_remote::{AttachHosts, ClientStore, DeviceStore, PairedDevices, fresh_key};
+use fontaine_remote::{ClientStore, HostBindings, StoredBinding, fresh_key};
 use fontaine_sdk::core::{file_lock, owner_only};
 
-const HOST_KEY: &str = "remote_host.key";
-const PAIRED: &str = "paired_devices.json";
 const DEVICE_KEY: &str = "attach_device.key";
-const HOSTS: &str = "attach_hosts.json";
-/// Held while remote control is enabled, so one session is the remote host at a time.
-pub(crate) const HOST_LOCK: &str = "remote_host.lock";
+const BINDINGS: &str = "remote_bindings.json";
 
 pub struct FileStore {
     dir: PathBuf,
@@ -94,39 +90,8 @@ impl FileStore {
         }
     }
 
-    pub(crate) fn host_lock_path(&self) -> PathBuf {
-        self.dir.join(HOST_LOCK)
-    }
-
     fn path(&self, name: &str) -> PathBuf {
         self.dir.join(name)
-    }
-}
-
-impl DeviceStore for FileStore {
-    fn host_key(&self) -> io::Result<[u8; 32]> {
-        key_at(&self.path(HOST_KEY))
-    }
-
-    fn devices(&self) -> io::Result<PairedDevices> {
-        match read_text(&self.path(PAIRED))? {
-            Some(text) => PairedDevices::parse(&text).map_err(|e| invalid(PAIRED, e)),
-            None => Ok(PairedDevices::default()),
-        }
-    }
-
-    fn update(&self, change: &mut dyn FnMut(&mut PairedDevices)) -> io::Result<()> {
-        let path = self.path(PAIRED);
-        ensure_dir(&self.dir)?;
-        let _lock = file_lock::lock(&path)?;
-        // Read without the shared lock: the exclusive one is already ours.
-        let mut list = match std::fs::read_to_string(&path) {
-            Ok(text) => PairedDevices::parse(&text).map_err(|e| invalid(PAIRED, e))?,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => PairedDevices::default(),
-            Err(e) => return Err(e),
-        };
-        change(&mut list);
-        owner_only::write_atomic(&path, list.to_text().as_bytes())
     }
 }
 
@@ -134,76 +99,70 @@ impl ClientStore for FileStore {
     fn device_key(&self) -> io::Result<[u8; 32]> {
         key_at(&self.path(DEVICE_KEY))
     }
+}
 
-    fn hosts(&self) -> io::Result<AttachHosts> {
-        match read_text(&self.path(HOSTS))? {
-            Some(text) => AttachHosts::parse(&text).map_err(|e| invalid(HOSTS, e)),
-            None => Ok(AttachHosts::default()),
+impl FileStore {
+    pub fn bindings(&self) -> io::Result<HostBindings> {
+        match read_text(&self.path(BINDINGS))? {
+            Some(text) => HostBindings::parse(&text).map_err(|e| invalid(BINDINGS, e)),
+            None => Ok(HostBindings::default()),
         }
     }
 
-    fn update_hosts(&self, change: &mut dyn FnMut(&mut AttachHosts)) -> io::Result<()> {
-        let path = self.path(HOSTS);
+    /// Reads, changes and writes the project bindings as one step other processes cannot
+    /// interleave with. A file that cannot be read is an error, never an empty list.
+    pub fn update_bindings(&self, change: &mut dyn FnMut(&mut HostBindings)) -> io::Result<()> {
+        let path = self.path(BINDINGS);
         ensure_dir(&self.dir)?;
         let _lock = file_lock::lock(&path)?;
-        let mut hosts = match std::fs::read_to_string(&path) {
-            Ok(text) => AttachHosts::parse(&text).map_err(|e| invalid(HOSTS, e))?,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => AttachHosts::default(),
+        // Read without the shared lock: the exclusive one is already ours.
+        let mut list = match std::fs::read_to_string(&path) {
+            Ok(text) => HostBindings::parse(&text).map_err(|e| invalid(BINDINGS, e))?,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => HostBindings::default(),
             Err(e) => return Err(e),
         };
-        change(&mut hosts);
-        owner_only::write_atomic(&path, hosts.to_text().as_bytes())
+        change(&mut list);
+        owner_only::write_atomic(&path, list.to_text().as_bytes())
+    }
+
+    /// The binding for exactly this canonical project path.
+    pub fn binding_for(&self, project: &str) -> io::Result<Option<StoredBinding>> {
+        Ok(self.bindings()?.for_project(project).cloned())
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use fontaine_remote::PairedDevice;
+    use fontaine_remote::{BindingId, BindingScope, HostBinding, SecretKey};
 
     use super::*;
 
-    fn device(node: &str) -> PairedDevice {
-        PairedDevice {
-            node: node.into(),
-            label: "laptop".into(),
-            paired_at: 1,
-            last_seen: 1,
-        }
+    fn entry(project: &str, seed: u8) -> StoredBinding {
+        let binding = HostBinding {
+            id: BindingId([seed; 16]),
+            controller: SecretKey::from_bytes(&[seed; 32]).public(),
+            controller_label: "Pixel".into(),
+            signing_key: SecretKey::from_bytes(&[seed.wrapping_add(1); 32]),
+            scope: BindingScope::Project,
+            created_at: 1,
+        };
+        StoredBinding::new(project, &binding)
     }
 
     #[test]
-    fn the_paired_list_round_trips_through_the_file() {
+    fn the_device_key_is_created_once_owner_only_and_read_back() {
         let dir = tempfile::tempdir().unwrap();
         let store = FileStore::new(dir.path());
-        assert!(store.devices().unwrap().devices.is_empty());
-        store.update(&mut |list| list.upsert(device("n1"))).unwrap();
-        store.update(&mut |list| list.upsert(device("n2"))).unwrap();
-        let list = store.devices().unwrap();
-        assert_eq!(list.devices.len(), 2);
-        // A second store over the same directory, as another process would be.
-        let other = FileStore::new(dir.path());
-        other
-            .update(&mut |list| {
-                list.revoke("n1").unwrap();
-            })
-            .unwrap();
-        assert_eq!(store.devices().unwrap().devices[0].node, "n2");
-        assert!(dir.path().join(PAIRED).exists());
-    }
-
-    #[test]
-    fn a_key_is_created_once_and_read_back() {
-        let dir = tempfile::tempdir().unwrap();
-        let store = FileStore::new(dir.path());
-        let first = store.host_key().unwrap();
-        assert_eq!(store.host_key().unwrap(), first);
-        let device = store.device_key().unwrap();
-        assert_ne!(device, first);
-        assert_eq!(std::fs::read(dir.path().join(HOST_KEY)).unwrap().len(), 32);
+        let first = store.device_key().unwrap();
+        assert_eq!(store.device_key().unwrap(), first);
+        assert_eq!(
+            std::fs::read(dir.path().join(DEVICE_KEY)).unwrap().len(),
+            32
+        );
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            let mode = std::fs::metadata(dir.path().join(HOST_KEY))
+            let mode = std::fs::metadata(dir.path().join(DEVICE_KEY))
                 .unwrap()
                 .permissions()
                 .mode();
@@ -212,36 +171,58 @@ mod tests {
     }
 
     #[test]
-    fn a_corrupt_or_newer_file_is_an_error_not_an_empty_list() {
+    fn bindings_round_trip_through_an_owner_only_file_and_replace_by_project() {
         let dir = tempfile::tempdir().unwrap();
         let store = FileStore::new(dir.path());
-        std::fs::write(dir.path().join(PAIRED), "{not json").unwrap();
-        assert!(store.devices().is_err());
-        assert!(store.update(&mut |_| {}).is_err());
-        std::fs::write(dir.path().join(PAIRED), r#"{"version":9}"#).unwrap();
-        assert!(store.devices().is_err());
+        assert!(store.bindings().unwrap().bindings.is_empty());
+        store
+            .update_bindings(&mut |list| list.replace(entry("/a", 1)))
+            .unwrap();
+        store
+            .update_bindings(&mut |list| list.replace(entry("/b", 2)))
+            .unwrap();
+        store
+            .update_bindings(&mut |list| list.replace(entry("/a", 3)))
+            .unwrap();
+        // A second store over the same directory, as another process would be.
+        let list = FileStore::new(dir.path()).bindings().unwrap();
+        assert_eq!(list.bindings.len(), 2);
+        assert_eq!(
+            store.binding_for("/a").unwrap().unwrap().id,
+            BindingId([3; 16])
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(dir.path().join(BINDINGS))
+                .unwrap()
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o077, 0, "the bindings are owner-only");
+        }
     }
 
     #[test]
-    fn hosts_round_trip() {
+    fn only_the_exact_project_path_has_a_binding() {
         let dir = tempfile::tempdir().unwrap();
         let store = FileStore::new(dir.path());
-        assert!(store.hosts().unwrap().hosts.is_empty());
-        let key = iroh_key_public();
         store
-            .update_hosts(&mut |hosts| {
-                hosts.upsert(fontaine_remote::StoredHost {
-                    node: key.to_string(),
-                    label: "work".into(),
-                    addr: fontaine_remote::EndpointAddr::new(key),
-                    session: None,
-                })
-            })
+            .update_bindings(&mut |list| list.replace(entry("/work/repo", 1)))
             .unwrap();
-        assert_eq!(store.hosts().unwrap().find("work").unwrap().label, "work");
+        assert!(store.binding_for("/work/repo").unwrap().is_some());
+        assert!(store.binding_for("/work/repo/src").unwrap().is_none());
+        assert!(store.binding_for("/work/repo-wt").unwrap().is_none());
+        assert!(store.binding_for("/work").unwrap().is_none());
     }
 
-    fn iroh_key_public() -> fontaine_remote::PublicKey {
-        fontaine_remote::SecretKey::from_bytes(&[5; 32]).public()
+    #[test]
+    fn a_corrupt_or_newer_file_is_an_error_not_an_empty_list() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = FileStore::new(dir.path());
+        std::fs::write(dir.path().join(BINDINGS), "{not json").unwrap();
+        assert!(store.bindings().is_err());
+        assert!(store.update_bindings(&mut |_| {}).is_err());
+        std::fs::write(dir.path().join(BINDINGS), r#"{"version":9}"#).unwrap();
+        assert!(store.bindings().is_err());
     }
 }

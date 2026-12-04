@@ -14,18 +14,40 @@ pub fn new() -> ConfirmPrompt {
     )
 }
 
+/// What a controller pairing binds, which the dialog names.
+pub enum PairScope {
+    Session,
+    /// The project's folder name.
+    Project(String),
+}
+
 /// The confirmation of a device pairing. Only the host terminal can answer it: a device cannot
-/// confirm its own pairing.
-pub fn pairing(node: &str, label: &str) -> ConfirmPrompt {
+/// confirm its own pairing. `scope` is set when the device asks to be a controller.
+pub fn pairing(node: &str, label: &str, scope: Option<PairScope>) -> ConfirmPrompt {
+    let (what, effect) = match &scope {
+        None => (
+            format!("A device presented a valid ticket and calls itself \"{label}\"."),
+            "Once paired it can stay attached to this session until remote control ends or you revoke it with /remote revoke. It can send messages and answer approvals once, for the session, or deny; it cannot turn the guardian off or change settings.",
+        ),
+        Some(PairScope::Session) => (
+            format!(
+                "A device presented a valid ticket and calls itself \"{label}\". Pair this device as the controller for this session."
+            ),
+            "This session will connect to it for as long as it runs. It can send messages and answer approvals once, for the session, or deny; it cannot turn the guardian off or change settings. /remote revoke removes it.",
+        ),
+        Some(PairScope::Project(project)) => (
+            format!(
+                "A device presented a valid ticket and calls itself \"{label}\". Pair this device as the controller for every session in {project}."
+            ),
+            "Every interactive session started in this project will turn remote control on by itself and connect to it, until /remote-control-project off or /remote revoke removes it. It can send messages and answer approvals once, for the session, or deny; it cannot turn the guardian off or change settings.",
+        ),
+    };
     ConfirmPrompt::new(
         "Pair this device?".into(),
         vec![
-            Block::Text(format!("A device presented a valid ticket and calls itself \"{label}\".")),
+            Block::Text(what),
             Block::Bold(format!("device {node}")),
-            Block::Text(
-                "Once paired it can attach to this session at any time without a ticket, until you revoke it with /remote revoke. It can send messages and answer approvals once, for the session, or deny; it cannot turn the guardian off or change settings."
-                    .into(),
-            ),
+            Block::Text(effect.into()),
         ],
         "y pairs it · n declines",
     )

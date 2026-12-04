@@ -1,18 +1,18 @@
-//! `ClientStore` over a directory the activity hands in (the app's private files directory). The
-//! device key is the device's identity to every host it paired with, so it is created owner-only
-//! and replaced only atomically.
+//! `ControllerStore` over a directory the activity hands in (the app's private files directory).
+//! The device key is the app's permanent node id, which every session dials, so it is created
+//! owner-only and replaced only atomically. The bindings hold public keys only.
 
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use fontaine_remote::{AttachHosts, ClientStore, fresh_key};
+use fontaine_remote::{ClientStore, ControllerBindings, ControllerStore, fresh_key};
 use serde::{Deserialize, Serialize};
 
 use crate::zoom::clamp_text_scale;
 
 const DEVICE_KEY: &str = "attach_device.key";
-const HOSTS: &str = "attach_hosts.json";
+const BINDINGS: &str = "controller_bindings.json";
 const UI_SETTINGS: &str = "ui_settings.json";
 
 /// Display preferences; `#[serde(default)]` lets later settings join the file.
@@ -26,14 +26,14 @@ pub struct DirStore {
     dir: PathBuf,
     /// One process owns the directory, so a lock in memory is what keeps two updates from
     /// interleaving.
-    hosts_lock: Mutex<()>,
+    bindings_lock: Mutex<()>,
 }
 
 impl DirStore {
     pub fn new(dir: &Path) -> DirStore {
         DirStore {
             dir: dir.to_path_buf(),
-            hosts_lock: Mutex::new(()),
+            bindings_lock: Mutex::new(()),
         }
     }
 
@@ -109,39 +109,44 @@ impl ClientStore for DirStore {
             Err(e) => Err(e),
         }
     }
+}
 
-    fn hosts(&self) -> io::Result<AttachHosts> {
-        match std::fs::read_to_string(self.path(HOSTS)) {
-            Ok(text) => AttachHosts::parse(&text).map_err(invalid),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(AttachHosts::default()),
+impl ControllerStore for DirStore {
+    fn bindings(&self) -> io::Result<ControllerBindings> {
+        match std::fs::read_to_string(self.path(BINDINGS)) {
+            Ok(text) => ControllerBindings::parse(&text).map_err(invalid),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(ControllerBindings::default()),
             Err(e) => Err(e),
         }
     }
 
-    fn update_hosts(&self, change: &mut dyn FnMut(&mut AttachHosts)) -> io::Result<()> {
+    fn update_bindings(&self, change: &mut dyn FnMut(&mut ControllerBindings)) -> io::Result<()> {
         let _guard = self
-            .hosts_lock
+            .bindings_lock
             .lock()
-            .expect("the hosts lock guards a durable record and is poisoned");
-        let mut hosts = self.hosts()?;
-        change(&mut hosts);
-        write_atomic(&self.path(HOSTS), hosts.to_text().as_bytes())
+            .expect("the bindings lock guards a durable record and is poisoned");
+        let mut bindings = self.bindings()?;
+        change(&mut bindings);
+        write_atomic(&self.path(BINDINGS), bindings.to_text().as_bytes())
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use fontaine_remote::{EndpointAddr, SecretKey, StoredHost};
+    use fontaine_remote::{BindingId, BindingScope, ControllerBinding, SecretKey};
 
     use super::*;
 
-    fn host(seed: u8, label: &str) -> StoredHost {
-        let node = SecretKey::from_bytes(&[seed; 32]).public();
-        StoredHost {
-            node: node.to_string(),
-            label: label.into(),
-            addr: EndpointAddr::new(node),
-            session: None,
+    fn binding(seed: u8, project_path: &str) -> ControllerBinding {
+        ControllerBinding {
+            id: BindingId([seed; 16]),
+            public_key: SecretKey::from_bytes(&[seed; 32]).public(),
+            host_label: "box".into(),
+            project: "proj".into(),
+            project_path: project_path.into(),
+            scope: BindingScope::Project,
+            created_at: 1,
+            last_seen: 1,
         }
     }
 
@@ -177,22 +182,32 @@ mod tests {
     }
 
     #[test]
-    fn the_hosts_file_round_trips_and_updates_replace_by_node() {
+    fn the_bindings_round_trip_through_an_owner_only_file() {
         let dir = tempfile::tempdir().unwrap();
         let store = DirStore::new(dir.path());
-        assert!(store.hosts().unwrap().hosts.is_empty());
+        assert!(store.bindings().unwrap().bindings.is_empty());
         store
-            .update_hosts(&mut |h| h.upsert(host(1, "work")))
+            .update_bindings(&mut |list| list.upsert(binding(1, "/a")))
             .unwrap();
         store
-            .update_hosts(&mut |h| h.upsert(host(2, "home")))
+            .update_bindings(&mut |list| list.upsert(binding(2, "/b")))
             .unwrap();
+        // The same project from the same host replaces the earlier binding.
         store
-            .update_hosts(&mut |h| h.upsert(host(1, "office")))
+            .update_bindings(&mut |list| list.upsert(binding(3, "/a")))
             .unwrap();
-        let back = DirStore::new(dir.path()).hosts().unwrap();
-        let labels: Vec<_> = back.hosts.iter().map(|h| h.label.as_str()).collect();
-        assert_eq!(labels, ["office", "home"]);
+        let back = DirStore::new(dir.path()).bindings().unwrap();
+        let ids: Vec<_> = back.bindings.iter().map(|b| b.id).collect();
+        assert_eq!(ids, [BindingId([2; 16]), BindingId([3; 16])]);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(dir.path().join(BINDINGS))
+                .unwrap()
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
     }
 
     #[test]
@@ -231,10 +246,10 @@ mod tests {
     }
 
     #[test]
-    fn a_corrupt_hosts_file_is_reported() {
+    fn a_corrupt_bindings_file_is_reported() {
         let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join(HOSTS), "{").unwrap();
-        let error = DirStore::new(dir.path()).hosts().unwrap_err();
+        std::fs::write(dir.path().join(BINDINGS), "{").unwrap();
+        let error = DirStore::new(dir.path()).bindings().unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::InvalidData);
     }
 }

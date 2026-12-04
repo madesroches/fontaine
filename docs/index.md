@@ -27,13 +27,14 @@ describe what the current build does; each page covers one topic.
 - [Subagents](agents.md): the `agent` and `send_message` tools, asynchronous subagents, agent types
   and agent files, the agent lifecycle (idle, wake, retire, resume), task boards (any agent can own
   one, with `board_show` and `board_update`), the permission-mode rules, budgets, and the agents panel.
-- [Remote control](remote.md): `fontaine --remote`, `/remote` and `fontaine attach`, a full terminal UI on
-  another machine that drives a live session over iroh, device pairing and revoking, what a device can
-  and cannot do, reconnecting, `attach --message`, relay privacy and the exit codes.
+- [Remote control](remote.md): `fontaine --remote`, `/remote-control-session`, `/remote-control-project`
+  and `fontaine attach`, a full terminal UI on another machine that drives a live session over iroh,
+  binding a project to the Android app, pairing and revoking, what a device can and cannot do,
+  reconnecting, `attach --message`, relay privacy and the exit codes.
 - [IDE integration (ACP)](ide.md): `fontaine acp`, the Agent Client Protocol server that lets Zed and other
   editors drive Fontaine with the same permission pipeline, modes, sessions and MCP servers.
 - [Android app](android.md): the sideloaded phone app that scans the host's QR code, pairs through the
-  host confirmation, and drives the session; install, pairing, reattaching and limits.
+  host confirmation, and drives the sessions bound to it; install, pairing, sessions and bindings, and limits.
 - [User hooks](hooks.md): the tool, prompt, turn, subagent, compaction, session and notification
   events, the `command`, `http` and `prompt` handlers, their JSON input and output, and what a
   hook can and cannot decide.

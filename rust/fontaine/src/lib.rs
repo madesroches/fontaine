@@ -1000,7 +1000,7 @@ async fn run_interactive(
     } = notices;
     if cli.remote && (cli.resume.is_some() || cli.continue_session || cli.fork_session) {
         ax_warnings.push(fontaine_sdk::core::notice::Notice::info(
-            "--remote is ignored for a resumed session: remote control is off; turn it on with `/remote on`",
+            "--remote is ignored for a resumed session: turn remote control on with `/remote-control-session`; a project bound with `/remote-control-project` still turns it on by itself",
         ));
     }
     // Every exit before the screen draws leaves the warnings nowhere else to go.
@@ -1078,7 +1078,8 @@ async fn run_interactive(
             feed,
         },
         // Enabled for this launch only: a switch to another session (`/resume`, `/branch`)
-        // starts with remote control off, and `--resume` never turns it back on.
+        // starts without a ticket, and `--resume` never asks for one. A project binding is a
+        // separate switch: it turns remote control on in every interactive session of its project.
         cli.remote && cli.resume.is_none() && !cli.continue_session && !cli.fork_session,
     )
     .await

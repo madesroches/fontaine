@@ -1,6 +1,7 @@
 //! The activity: a NativeActivity loop that owns the EGL surface, Dear ImGui, the camera and the
-//! network client, and feeds the portable `App`. It holds no session logic; each frame it moves
-//! input into the app, client events into the app, and the app's view onto the screen.
+//! controller sessions dial, and feeds the portable `App`. It holds no session logic; each frame it
+//! moves input into the app, controller events into the app, and the app's view onto the screen.
+//! The controller exists only while the activity is in the foreground.
 
 mod camera;
 mod error;
@@ -14,7 +15,7 @@ use std::time::{Duration, Instant};
 use android_activity::input::{InputEvent, KeyAction, KeyMapChar, Keycode, MotionAction};
 use android_activity::{AndroidApp, InputStatus, MainEvent, PollEvent, Rect};
 use dear_imgui_sys as sys;
-use fontaine_remote::{AttachOptions, Client, ClientStore, RelayMode, Target};
+use fontaine_remote::{Controller, ControllerEvent, ControllerStore, RelayMode, ResumePoints};
 use khronos_egl as egl;
 use sha2::{Digest, Sha256};
 
@@ -499,7 +500,10 @@ struct Activity {
     app: App,
     store: Arc<DirStore>,
     runtime: tokio::runtime::Runtime,
-    client: Option<Client>,
+    /// What sessions dial; present only while the activity is in the foreground.
+    controller: Option<Controller>,
+    /// Where each session's stream stood, kept across a pause so a session resumes on return.
+    resume: ResumePoints,
     surface: Option<Surface>,
     camera: Option<Camera>,
     /// The newest camera frame, kept for the preview and the decoder; cleared with `camera`.
@@ -613,15 +617,45 @@ impl Activity {
         self.last_link = Some(digest);
     }
 
-    fn refresh_hosts(&mut self) {
-        match self.store.hosts() {
-            Ok(hosts) => self.app.set_hosts(hosts.hosts),
+    fn refresh_bindings(&mut self) {
+        match self.store.bindings() {
+            Ok(bindings) => self.app.set_bindings(bindings.bindings),
             Err(e) => {
-                log::warn!("cannot read the paired hosts: {}", chain(&e));
+                log::warn!("cannot read the bindings: {}", chain(&e));
                 self.app
-                    .set_notice(format!("cannot read the paired hosts: {}", chain(&e)));
+                    .set_notice(format!("cannot read the bindings: {}", chain(&e)));
             }
         }
+    }
+
+    /// Starts the controller if the activity is in the foreground and has none. Sessions find it
+    /// by node id, so it is up for exactly as long as the app is open.
+    fn start_controller(&mut self) {
+        if !self.resumed || self.controller.is_some() {
+            return;
+        }
+        let store: Arc<dyn ControllerStore> = self.store.clone();
+        let started = self.runtime.block_on(Controller::start(
+            store,
+            RelayMode::Default,
+            &self.label,
+            self.resume.clone(),
+        ));
+        match started {
+            Ok(controller) => self.controller = Some(controller),
+            Err(e) => {
+                log::warn!("cannot start the controller: {}", chain(&e));
+                self.app
+                    .set_notice(format!("cannot start the controller: {}", chain(&e)));
+            }
+        }
+    }
+
+    /// Drops the controller, which says goodbye to every session, and forgets the sessions: with
+    /// nothing listening they are gone until they dial again.
+    fn stop_controller(&mut self) {
+        self.controller = None;
+        self.app.clear_sessions();
     }
 
     /// Puts the selection on the clipboard; false, with a notice, when it could not be written or
@@ -652,58 +686,57 @@ impl Activity {
 
     fn perform(&mut self, action: Option<Action>) {
         match action {
-            Some(Action::Start(target)) => {
+            Some(Action::Pair(ticket)) => {
+                // `pair` spawns its tasks, and this thread is not one of the runtime's.
                 let _enter = self.runtime.enter();
-                let store: Arc<dyn ClientStore> = self.store.clone();
                 self.drop_camera();
-                let mut options = AttachOptions::new(self.label.clone());
-                // A stored host has no address in hand, so it is found through the relay, as
-                // `fontaine attach` does by default.
-                if matches!(target, Target::Host(_)) {
-                    options.relay = Some(RelayMode::Default);
-                }
-                self.client = Some(Client::start(target, options, store));
-            }
-            Some(Action::Send(message)) => {
-                if let Some(client) = &self.client {
-                    client.send(message);
-                }
-            }
-            Some(Action::Stop) => {
-                self.client = None;
-                self.refresh_hosts();
-            }
-            Some(Action::Remember { node, session }) => {
-                match self.store.update_hosts(&mut |hosts| {
-                    hosts.set_session(&node, session.clone());
-                }) {
-                    Ok(()) => self.refresh_hosts(),
-                    Err(e) => {
-                        self.app.remember_failed();
-                        log::warn!("cannot store the host's details: {}", chain(&e));
-                        self.app
-                            .set_notice(format!("cannot store the host's details: {}", chain(&e)));
+                self.start_controller();
+                match &self.controller {
+                    Some(controller) => controller.pair(*ticket),
+                    None => {
+                        let _ = self.app.back_to_scan();
                     }
                 }
+            }
+            Some(Action::Send(message)) => {
+                if let (Some(controller), Some(session)) = (&self.controller, self.app.selected()) {
+                    controller.send(session, message);
+                }
+            }
+            Some(Action::CancelPairing) => {
+                if let Some(controller) = &self.controller {
+                    controller.cancel_pairing();
+                }
+            }
+            Some(Action::Forget(id)) => {
+                if let Err(e) = self.store.update_bindings(&mut |list| {
+                    list.remove(&id);
+                }) {
+                    log::warn!("cannot forget the binding: {}", chain(&e));
+                    self.app
+                        .set_notice(format!("cannot forget the binding: {}", chain(&e)));
+                }
+                self.refresh_bindings();
             }
             None => {}
         }
     }
 
-    fn drain_client(&mut self) {
+    fn drain_controller(&mut self) {
         loop {
-            let Some(client) = self.client.as_mut() else {
+            let Some(controller) = self.controller.as_mut() else {
                 return;
             };
-            let Ok(event) = client.events.try_recv() else {
+            let Ok(event) = controller.events.try_recv() else {
                 return;
             };
-            let paired = matches!(event, fontaine_remote::ClientEvent::Paired);
-            let action = self.app.on_client_event(event);
-            if paired {
-                self.refresh_hosts();
+            // A session binding is deleted by the controller when its host says goodbye, and a
+            // pairing stores its binding there too; the app's list follows the store.
+            let stored_changed = !matches!(event, ControllerEvent::Session(..));
+            self.app.on_controller_event(event);
+            if stored_changed {
+                self.refresh_bindings();
             }
-            self.perform(action);
         }
     }
 
@@ -762,9 +795,10 @@ impl Activity {
                 self.perform(action);
             }
             Tap::DeclinePairing => self.app.decline_pairing(),
-            Tap::ConnectHost(node) => {
-                let action = self.app.connect_host(&node);
-                self.perform(action);
+            Tap::OpenSession(key) => self.app.open_session(key),
+            Tap::ForgetBinding(id) => {
+                let action = self.app.forget(id);
+                self.perform(Some(action));
             }
             Tap::Interrupt => {
                 let action = self.app.interrupt();
@@ -814,7 +848,7 @@ impl Activity {
             Tap::Back => {
                 self.ui_state.chrome = self.ui_state.chrome.left_session();
                 let action = self.app.back_to_scan();
-                self.refresh_hosts();
+                self.refresh_bindings();
                 self.perform(action);
             }
         }
@@ -1031,7 +1065,7 @@ impl Activity {
     fn frame(&mut self) {
         self.input();
         self.push_ime();
-        self.drain_client();
+        self.drain_controller();
         self.scan();
         self.refresh_insets();
         self.track_keyboard();
@@ -1115,7 +1149,8 @@ fn android_main(app: AndroidApp) {
         app: App::new(),
         store,
         runtime,
-        client: None,
+        controller: None,
+        resume: ResumePoints::default(),
         surface: None,
         camera: None,
         latest: None,
@@ -1142,7 +1177,7 @@ fn android_main(app: AndroidApp) {
         display_quadrant: 0,
         keyboard_visible: false,
     };
-    activity.refresh_hosts();
+    activity.refresh_bindings();
     activity.take_intent_link();
 
     let mut running = true;
@@ -1166,9 +1201,12 @@ fn android_main(app: AndroidApp) {
                     MainEvent::Pause => {
                         activity.resumed = false;
                         activity.drop_camera();
+                        activity.stop_controller();
                     }
                     MainEvent::Resume { .. } => {
                         activity.resumed = true;
+                        activity.start_controller();
+                        activity.refresh_bindings();
                         activity.insets_stale = true;
                         activity.drop_camera();
                         activity.camera_failed = false;

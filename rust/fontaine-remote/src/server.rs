@@ -1,6 +1,10 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use std::collections::HashMap;
+use std::sync::Mutex;
+
+use iroh::address_lookup::MemoryLookup;
 use iroh::endpoint::{Connection, Incoming, RecvStream, SendStream, presets};
 use iroh::tls::CaTlsConfig;
 use iroh::{Endpoint, RelayMode, SecretKey};
@@ -8,39 +12,39 @@ use tokio::sync::{Semaphore, mpsc, watch};
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
+use crate::binding::{BindingId, HostBinding};
+use crate::dialer::{ControllerDialer, DialError};
 use crate::hub::{Close, Hub, Next, Registration};
 use crate::inbox::{Clock, MintError, Pairing};
-use crate::paired::{DeviceStore, PairedDevice};
+use crate::paired::{DeviceStore, PairedDevice, fresh_key};
 use crate::protocol::{
     ALPN, Auth, CLIENT_FRAME_CAP, ClientMsg, FrameError, HostMsg, Level, MAX_FEEDBACK_BYTES,
     MAX_MESSAGE_BYTES, MAX_MESSAGE_ID_BYTES, Reason, Sender, Wait, encode_frame, parse_client,
     parse_hello, read_frame, sanitize_label, write_body, write_frame,
 };
-use crate::session::{Handled, HostSession};
+use crate::session::{ControllerState, Handled, HostSession, Revoked};
 use crate::ticket::Ticket;
 
-const MAX_CONNECTIONS: usize = 32;
+pub(crate) const MAX_CONNECTIONS: usize = 32;
 const ONLINE_WAIT: Duration = Duration::from_secs(5);
 /// Both sides ping this often; a side that has heard nothing for `IDLE_LIMIT` calls the
 /// connection lost.
 pub const KEEPALIVE: Duration = Duration::from_secs(15);
 pub const IDLE_LIMIT: Duration = Duration::from_secs(45);
-const WRITE_LIMIT: Duration = Duration::from_secs(30);
+pub(crate) const WRITE_LIMIT: Duration = Duration::from_secs(30);
 const STREAM_TIMEOUT: Duration = Duration::from_secs(10);
-const LINGER: Duration = Duration::from_secs(2);
+pub(crate) const LINGER: Duration = Duration::from_secs(2);
 const DRAIN_WAIT: Duration = Duration::from_secs(1);
 
 #[derive(Debug)]
 pub enum ServerError {
     Bind(iroh::endpoint::BindError),
-    Key(std::io::Error),
 }
 
 impl std::fmt::Display for ServerError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             ServerError::Bind(_) => f.write_str("could not open the network endpoint"),
-            ServerError::Key(_) => f.write_str("could not read or create the host key"),
         }
     }
 }
@@ -49,19 +53,24 @@ impl std::error::Error for ServerError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             ServerError::Bind(e) => Some(e),
-            ServerError::Key(e) => Some(e),
         }
     }
 }
 
 pub struct ServerConfig {
+    /// The terminal devices that attached to this endpoint; in memory, since the endpoint's key
+    /// dies with it.
     pub store: Arc<dyn DeviceStore>,
+    /// The endpoint's key, fresh for each remote-control endpoint.
+    pub key: SecretKey,
     pub session: Arc<dyn HostSession>,
     pub hub: Arc<Hub>,
     pub clock: Arc<dyn Clock>,
     pub relay: RelayMode,
     /// Overrides the relay trust store, for a relay with a self-signed certificate.
     pub ca_tls: Option<CaTlsConfig>,
+    /// Address lookup the endpoint resolves controllers through, for tests that run no relay.
+    pub address_lookup: Option<MemoryLookup>,
     /// How long the person at the host has to confirm a pairing.
     pub pairing_timeout: Duration,
 }
@@ -76,27 +85,33 @@ impl ServerConfig {
     ) -> ServerConfig {
         ServerConfig {
             store,
+            key: SecretKey::from_bytes(&fresh_key()),
             session,
             hub,
             clock,
             relay,
             ca_tls: None,
+            address_lookup: None,
             pairing_timeout: Duration::from_secs(60),
         }
     }
 }
 
-struct Shared {
-    store: Arc<dyn DeviceStore>,
-    session: Arc<dyn HostSession>,
-    hub: Arc<Hub>,
+pub(crate) struct Shared {
+    pub(crate) store: Arc<dyn DeviceStore>,
+    pub(crate) session: Arc<dyn HostSession>,
+    pub(crate) hub: Arc<Hub>,
     pairing: Pairing,
     pairing_timeout: Duration,
-    clock: Arc<dyn Clock>,
+    pub(crate) clock: Arc<dyn Clock>,
+    pub(crate) endpoint: Endpoint,
+    /// Whether the endpoint can find a peer by node id alone, which a controller binding needs.
+    pub(crate) lookup: bool,
+    pub(crate) dialers: Mutex<HashMap<BindingId, ControllerDialer>>,
 }
 
-/// One live endpoint for one session. Its key is the host's persistent one, so a paired device
-/// finds it again by node id.
+/// One live endpoint for one session. Its key is fresh and in memory, so a restart is a new
+/// node id; only a binding, which the session dials out of, outlives it.
 pub struct RemoteServer {
     endpoint: Endpoint,
     shared: Arc<Shared>,
@@ -107,11 +122,11 @@ pub struct RemoteServer {
 
 impl RemoteServer {
     pub async fn start(config: ServerConfig) -> Result<RemoteServer, ServerError> {
-        let key = SecretKey::from_bytes(&config.store.host_key().map_err(ServerError::Key)?);
+        let key = config.key;
         let relayed = !matches!(config.relay, RelayMode::Disabled);
         let relay = config.relay.clone();
         // Only the default relay mode publishes the host's node id and home relay to iroh's
-        // address-lookup service, which is what lets a paired device find it again.
+        // address-lookup service, which is what lets an id-only ticket resolve.
         let builder = match config.relay {
             RelayMode::Default => Endpoint::builder(presets::N0).relay_mode(RelayMode::Default),
             other => Endpoint::builder(presets::Minimal).relay_mode(other),
@@ -120,7 +135,13 @@ impl RemoteServer {
         if let Some(ca_tls) = config.ca_tls {
             builder = builder.ca_tls_config(ca_tls);
         }
+        if let Some(lookup) = config.address_lookup {
+            builder = builder.address_lookup(lookup);
+        }
         let endpoint = builder.bind().await.map_err(ServerError::Bind)?;
+        let lookup = endpoint
+            .address_lookup()
+            .is_ok_and(|services| !services.is_empty());
         if relayed {
             // A relay that cannot be reached leaves a direct-only ticket rather than a hang.
             let _ = tokio::time::timeout(ONLINE_WAIT, endpoint.online()).await;
@@ -132,6 +153,9 @@ impl RemoteServer {
             pairing: Pairing::new(config.clock.clone()),
             pairing_timeout: config.pairing_timeout,
             clock: config.clock,
+            endpoint: endpoint.clone(),
+            lookup,
+            dialers: Mutex::new(HashMap::new()),
         });
         let (closing, closed) = watch::channel(false);
         let accept_loop = tokio::spawn(accept_loop(endpoint.clone(), shared.clone(), closed));
@@ -174,6 +198,21 @@ impl RemoteServer {
             .close_device(node, Close::Reject(Reason::Revoked))
     }
 
+    /// Starts dialing the binding's controller, replacing a dialer for the same controller.
+    /// `revoked` ends the dialer and its connections once it turns true.
+    pub fn start_dialer(&self, binding: HostBinding, revoked: Revoked) -> Result<(), DialError> {
+        self.shared.start_dialer(binding, revoked)
+    }
+
+    /// Stops a binding's dialer and closes its connection; whether it was running.
+    pub fn stop_dialer(&self, id: &BindingId) -> bool {
+        self.shared.stop_dialer(id)
+    }
+
+    pub fn dialers(&self) -> Vec<(BindingId, ControllerState)> {
+        self.shared.dialer_states()
+    }
+
     /// Says goodbye to every device, stops accepting and closes the endpoint.
     pub async fn shutdown(self) {
         self.shared.pairing.close();
@@ -184,6 +223,7 @@ impl RemoteServer {
             }
         };
         let _ = tokio::time::timeout(DRAIN_WAIT, drained).await;
+        self.shared.stop_all_dialers();
         let _ = self.closing.send(true);
         self.accept_loop.abort();
         self.endpoint.close().await;
@@ -229,7 +269,7 @@ async fn serve(incoming: Incoming, shared: Arc<Shared>, mut closed: watch::Recei
 
 /// The text a device calls itself: shown to the person at the host, so control characters and
 /// excess length go.
-fn clean_label(label: &str) -> String {
+pub(crate) fn clean_label(label: &str) -> String {
     let cleaned = sanitize_label(label);
     if cleaned.is_empty() {
         "unnamed device".to_string()
@@ -256,7 +296,7 @@ async fn reject(
     }
 }
 
-async fn connect(connection: &Connection, shared: &Shared, from: &Sender) {
+async fn connect(connection: &Connection, shared: &Arc<Shared>, from: &Sender) {
     // iroh keep-alives hold an idle connection open, so a peer that never opens a stream would
     // otherwise pin its connection slot for good.
     let Ok(Ok((mut send, mut recv))) =
@@ -275,12 +315,26 @@ async fn connect(connection: &Connection, shared: &Shared, from: &Sender) {
         Err(reason) => return reject(&mut send, connection, shared, from, reason).await,
     };
     let resume = match auth {
-        Auth::Pair { secret } => {
+        Auth::Pair { secret, controller } => {
             if let Err(reason) = shared.pairing.verify(from, &secret) {
                 return reject(&mut send, connection, shared, from, reason).await;
             }
+            if controller && !shared.lookup {
+                shared.session.warn(
+                    "a device tried to pair as a controller, but controller bindings need `[remote] relay = \"default\"`",
+                    &crate::dialer::DialError::NoAddressLookup,
+                );
+                return reject(
+                    &mut send,
+                    connection,
+                    shared,
+                    from,
+                    Reason::ControllerNeedsRelay,
+                )
+                .await;
+            }
             // The secret is spent whatever the person says; it authorizes nothing by itself.
-            let confirm = shared.session.confirm_pairing(from, &label);
+            let confirm = shared.session.confirm_pairing(from, &label, controller);
             let verdict = tokio::select! {
                 answered = tokio::time::timeout(shared.pairing_timeout, confirm) => match answered {
                     Ok(true) => Ok(()),
@@ -292,6 +346,9 @@ async fn connect(connection: &Connection, shared: &Shared, from: &Sender) {
             };
             if let Err(reason) = verdict {
                 return reject(&mut send, connection, shared, from, reason).await;
+            }
+            if controller {
+                return bind_controller(&mut send, connection, shared, from, &label).await;
             }
             let now = shared.clock.now_secs();
             let device = PairedDevice {
@@ -327,9 +384,6 @@ async fn connect(connection: &Connection, shared: &Shared, from: &Sender) {
             epoch.zip(last_seq)
         }
     };
-    let Some(registration) = shared.hub.register(from, &label, resume) else {
-        return reject(&mut send, connection, shared, from, Reason::Closed).await;
-    };
     let now = shared.clock.now_secs();
     if let Err(e) = shared.store.update(&mut |list| list.touch(from, now)) {
         shared.session.warn(
@@ -337,14 +391,102 @@ async fn connect(connection: &Connection, shared: &Shared, from: &Sender) {
             &e,
         );
     }
-    shared.session.attached(from, &label);
-    run(connection, shared, from, &label, &registration, send, recv).await;
+    let revoked: Revoked = {
+        let shared = shared.clone();
+        let from = from.clone();
+        Arc::new(move || revoked_from_store(&shared, &from))
+    };
+    let served = serve_device(
+        connection, shared, from, &label, resume, &mut send, recv, &revoked,
+    )
+    .await;
+    if matches!(served, Served::Refused) {
+        reject(&mut send, connection, shared, from, Reason::Closed).await;
+    }
+}
+
+/// A confirmed controller pairing: the host mints and keeps the binding, tells the controller
+/// its public half, and dials it from then on. The pairing connection ends here.
+async fn bind_controller(
+    send: &mut SendStream,
+    connection: &Connection,
+    shared: &Arc<Shared>,
+    from: &Sender,
+    label: &str,
+) {
+    let bound = match shared.session.bind(&connection.remote_id(), label) {
+        Ok(bound) => bound,
+        Err(e) => {
+            shared.session.warn(
+                &format!("could not store the binding for device {from}"),
+                e.as_ref(),
+            );
+            return reject(send, connection, shared, from, Reason::Closed).await;
+        }
+    };
+    let reply = HostMsg::Bound {
+        id: bound.binding.id,
+        public_key: bound.binding.public_key(),
+        host_label: bound.host_label.clone(),
+        project: bound.project.clone(),
+        project_path: bound.project_path.clone(),
+        scope: bound.binding.scope,
+    };
+    if write_frame(send, &reply).await.is_err() {
+        return;
+    }
+    let _ = write_frame(send, &HostMsg::Bye).await;
+    let _ = send.finish();
+    if let Err(e) = shared.start_dialer(bound.binding, bound.revoked) {
+        shared
+            .session
+            .warn("could not start dialing the new controller", &e);
+    }
+    let _ = tokio::time::timeout(LINGER, connection.closed()).await;
+}
+
+/// How a served connection ended.
+pub(crate) enum Served {
+    /// The hub took no registration: remote control is closing.
+    Refused,
+    Ended,
+}
+
+/// Everything after a device is let in: register, tell the session, run the frame loop. Shared by
+/// the listener and the dialer so the frame and keepalive logic exists once.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn serve_device(
+    connection: &Connection,
+    shared: &Shared,
+    from: &Sender,
+    label: &str,
+    resume: Option<(u64, u64)>,
+    send: &mut SendStream,
+    recv: RecvStream,
+    revoked: &Revoked,
+) -> Served {
+    let Some(registration) = shared.hub.register(from, label, resume) else {
+        return Served::Refused;
+    };
+    shared.session.attached(from, label);
+    run(
+        connection,
+        shared,
+        from,
+        label,
+        &registration,
+        send,
+        recv,
+        revoked,
+    )
+    .await;
     shared.session.detached(from);
+    Served::Ended
 }
 
 /// Whether the device's entry is gone from the paired list. A list that cannot be read cannot
 /// vouch for the device either, so that counts as gone.
-fn revoked(shared: &Shared, from: &Sender) -> bool {
+fn revoked_from_store(shared: &Shared, from: &Sender) -> bool {
     match shared.store.devices() {
         Ok(list) => !list.contains(from),
         Err(e) => {
@@ -442,14 +584,16 @@ fn precheck(message: &ClientMsg) -> Result<(), (String, Reason)> {
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn run(
     connection: &Connection,
     shared: &Shared,
     from: &Sender,
     label: &str,
     registration: &Registration,
-    mut send: SendStream,
+    send: &mut SendStream,
     mut recv: RecvStream,
+    revoked: &Revoked,
 ) {
     // The first frame tells the device it is attached, whether or not anything is to replay.
     registration.queue.push(encode_frame(&HostMsg::Ping));
@@ -462,7 +606,7 @@ async fn run(
         match registration.queue.take() {
             Next::Frames(frames) => {
                 for frame in frames {
-                    if !write_limited(&mut send, &frame).await {
+                    if !write_limited(send, &frame).await {
                         reader.abort();
                         return;
                     }
@@ -473,10 +617,10 @@ async fn run(
                 match how {
                     Close::Reject(reason) => {
                         shared.session.refused(reason, from);
-                        let _ = write_frame(&mut send, &HostMsg::Rejected { reason }).await;
+                        let _ = write_frame(send, &HostMsg::Rejected { reason }).await;
                     }
                     Close::Bye => {
-                        let _ = write_frame(&mut send, &HostMsg::Bye).await;
+                        let _ = write_frame(send, &HostMsg::Bye).await;
                     }
                     Close::Overflow => {}
                 }
@@ -494,11 +638,15 @@ async fn run(
                     return;
                 };
                 last_heard = Instant::now();
-                if revoked(shared, from) {
+                if revoked() {
                     registration.queue.close(Close::Reject(Reason::Revoked));
                     continue;
                 }
                 match wire {
+                    Wire::Message(ClientMsg::Bye) => {
+                        reader.abort();
+                        return;
+                    }
                     Wire::Bad(reason) => registration.queue.close(Close::Reject(reason)),
                     Wire::Message(message) => dispatch(shared, registration, from, label, message),
                 }
@@ -508,7 +656,7 @@ async fn run(
                     reader.abort();
                     return;
                 }
-                if revoked(shared, from) {
+                if revoked() {
                     registration.queue.close(Close::Reject(Reason::Revoked));
                     continue;
                 }

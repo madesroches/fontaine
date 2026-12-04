@@ -567,6 +567,8 @@ pub async fn run_attached(params: AttachParams) -> Result<AttachEnd, String> {
                     ClientEvent::Paired => {
                         ui.app.attach_notice = Some("paired with the host".to_string());
                     }
+                    // Only a controller pairing asks for one, which this terminal client never does.
+                    ClientEvent::Bound(_) => {}
                     ClientEvent::Connected => {
                         ui.app.remote_indicator = Some("attached".to_string());
                     }

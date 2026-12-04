@@ -4,7 +4,7 @@ pub(crate) use commands::Launcher;
 mod mcp;
 mod providers;
 mod remote;
-pub(crate) use remote::RemoteState;
+pub(crate) use remote::{RemoteState, StartPlan};
 mod schedule;
 #[cfg(test)]
 pub(crate) mod test_support;
@@ -1730,7 +1730,7 @@ impl<R: FnMut(&mut App)> Ui<R> {
             Command::Vim => self.vim(),
             Command::Keybindings => self.keybindings(),
             Command::Exit => self.request_quit(runtime),
-            Command::Remote(argument) => self.remote_command(runtime, argument),
+            Command::Remote(command) => self.remote_command(runtime, command),
             _ => {}
         }
     }

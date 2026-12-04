@@ -5,8 +5,9 @@
 use std::collections::BTreeMap;
 
 use fontaine_remote::{
-    AttachError, ClientEvent, ClientMsg, Level, MAX_MESSAGE_BYTES, Reason, SessionIdentity,
-    StoredHost, Target, Ticket, WireAnswer, fresh_key, friendly_names, short_node,
+    AttachError, BindingId, BindingScope, ClientEvent, ClientMsg, ControllerBinding,
+    ControllerEvent, Level, MAX_MESSAGE_BYTES, Reason, SessionKey, StoredHost, Ticket, WireAnswer,
+    fresh_key, friendly_names, short_node,
 };
 
 use crate::commands;
@@ -68,8 +69,8 @@ pub enum Screen {
     },
     Pairing {
         host: String,
-        /// Whether the host's own confirmation is what is awaited, as opposed to a reattach.
-        first_time: bool,
+        /// The host confirmed and gave this app its binding; the session is yet to dial in.
+        bound: bool,
     },
     Session,
     Error(String),
@@ -77,21 +78,44 @@ pub enum Screen {
 
 /// What the activity must do for the app.
 pub enum Action {
-    Start(Target),
+    /// Pair with the host in the ticket as its controller.
+    Pair(Box<Ticket>),
+    /// Send to the session on screen.
     Send(ClientMsg),
-    /// Drop the client and its connection.
-    Stop,
-    /// Keep what the host says about its session beside the paired host `node`.
-    Remember {
-        node: String,
-        session: SessionIdentity,
-    },
+    /// Give up on a pairing in progress.
+    CancelPairing,
+    /// Delete the binding from the store.
+    Forget(BindingId),
 }
 
+/// One live session: what the controller connected to and what the app knows of it.
+struct Live {
+    key: SessionKey,
+    binding: BindingId,
+    host_label: String,
+    project: String,
+    scope: BindingScope,
+    /// The connection dropped; the session dials again while its host runs.
+    down: bool,
+    mirror: Mirror,
+}
+
+/// The screens' state: which screen, the bindings this app holds and the sessions that dialed in.
 pub struct App {
     screen: Screen,
     pending: Option<Box<Ticket>>,
-    hosts: Vec<StoredHost>,
+    bindings: Vec<ControllerBinding>,
+    sessions: Vec<Live>,
+    selected: Option<SessionKey>,
+    /// What the session screens read while no session is selected.
+    idle: Mirror,
+    /// The binding a pairing just yielded, until its session dials in.
+    awaiting: Option<BindingId>,
+    notice: Option<String>,
+}
+
+/// What one session's host last said: its transcript, status and dialog.
+pub struct Mirror {
     entries: Vec<Entry>,
     /// Each subagent's transcript, by agent id.
     entries_by_agent: BTreeMap<String, Vec<Entry>>,
@@ -104,10 +128,6 @@ pub struct App {
     answer_sent: bool,
     reconnecting: Option<u64>,
     notice: Option<String>,
-    /// The full node id of the host the session runs on; empty when there is none.
-    host_node: String,
-    /// The identity last asked to be stored, so the store is written only on a change.
-    remembered: Option<SessionIdentity>,
     session_tag: String,
     next_id: u64,
 }
@@ -116,6 +136,30 @@ impl Default for App {
     fn default() -> App {
         App::new()
     }
+}
+
+impl Default for Mirror {
+    fn default() -> Mirror {
+        Mirror::new()
+    }
+}
+
+/// A live session in the list on the scan screen.
+pub struct SessionRow {
+    pub key: SessionKey,
+    /// Its friendly name.
+    pub name: String,
+    /// A session binding, which ends with its session.
+    pub this_session: bool,
+    /// The connection dropped and is being redialed.
+    pub down: bool,
+}
+
+/// A binding in the list, with its Forget button.
+pub struct BindingRow {
+    pub id: BindingId,
+    pub label: String,
+    pub this_session: bool,
 }
 
 /// A line of the transcript for the renderer to draw.
@@ -187,9 +231,9 @@ pub struct View<'a> {
     /// Milliseconds until the next reconnect attempt, while the link is down.
     pub reconnecting_in_ms: Option<u64>,
     pub notice: Option<&'a str>,
-    pub hosts: &'a [StoredHost],
-    /// The friendly name of each of `hosts`, in the same order.
-    pub host_names: Vec<String>,
+    /// The sessions that dialed in, for the scan screen.
+    pub sessions: Vec<SessionRow>,
+    pub bindings: Vec<BindingRow>,
 }
 
 impl View<'_> {
@@ -205,23 +249,15 @@ impl View<'_> {
 
 impl App {
     pub fn new() -> App {
-        let key = fresh_key();
         App {
             screen: Screen::Scan,
             pending: None,
-            hosts: Vec::new(),
-            entries: Vec::new(),
-            entries_by_agent: BTreeMap::new(),
-            viewing: None,
-            status: None,
-            dialog: None,
-            answer_sent: false,
-            reconnecting: None,
+            bindings: Vec::new(),
+            sessions: Vec::new(),
+            selected: None,
+            idle: Mirror::new(),
+            awaiting: None,
             notice: None,
-            host_node: String::new(),
-            remembered: None,
-            session_tag: key[..4].iter().map(|b| format!("{b:02x}")).collect(),
-            next_id: 0,
         }
     }
 
@@ -229,11 +265,16 @@ impl App {
         &self.screen
     }
 
-    pub fn set_hosts(&mut self, hosts: Vec<StoredHost>) {
-        self.hosts = hosts;
+    /// The session on screen, for the activity to send to.
+    pub fn selected(&self) -> Option<SessionKey> {
+        self.selected
     }
 
-    /// For a failure outside the app's own state, such as the paired-host list not reading.
+    pub fn set_bindings(&mut self, bindings: Vec<ControllerBinding>) {
+        self.bindings = bindings;
+    }
+
+    /// For a failure outside the app's own state, such as the bindings not reading.
     pub fn set_notice(&mut self, notice: String) {
         self.notice = Some(notice);
     }
@@ -264,13 +305,11 @@ impl App {
     pub fn confirm_pairing(&mut self) -> Option<Action> {
         let ticket = self.pending.take()?;
         let host = short_node(&ticket.node.id.to_string());
-        self.reset_session();
-        self.host_node = ticket.node.id.to_string();
-        self.screen = Screen::Pairing {
-            host,
-            first_time: true,
-        };
-        Some(Action::Start(Target::Ticket(ticket)))
+        self.selected = None;
+        self.awaiting = None;
+        self.notice = None;
+        self.screen = Screen::Pairing { host, bound: false };
+        Some(Action::Pair(ticket))
     }
 
     pub fn decline_pairing(&mut self) {
@@ -278,38 +317,302 @@ impl App {
         self.screen = Screen::Scan;
     }
 
-    /// Reattaches to a paired host without scanning again.
-    pub fn connect_host(&mut self, node: &str) -> Option<Action> {
-        let host = self.hosts.iter().find(|h| h.node == node)?.clone();
-        self.reset_session();
-        self.host_node.clone_from(&host.node);
-        self.screen = Screen::Pairing {
-            host: short_node(&host.node),
-            first_time: false,
-        };
-        Some(Action::Start(Target::Host(Box::new(host))))
+    /// Opens a live session from the list.
+    pub fn open_session(&mut self, key: SessionKey) {
+        if self.sessions.iter().any(|s| s.key == key)
+            && !matches!(self.screen, Screen::Pairing { .. })
+        {
+            self.selected = Some(key);
+            self.screen = Screen::Session;
+        }
     }
 
-    /// Leaves the session or an error and returns to the scan screen.
+    /// Deletes a binding: its sessions are rejected from then on.
+    pub fn forget(&mut self, id: BindingId) -> Action {
+        self.bindings.retain(|b| b.id != id);
+        // The controller keeps the connection until it ends, but a forgotten binding's sessions
+        // are not shown and cannot be opened.
+        let gone: Vec<SessionKey> = self
+            .sessions
+            .iter()
+            .filter(|s| s.binding == id)
+            .map(|s| s.key)
+            .collect();
+        self.sessions.retain(|s| s.binding != id);
+        if self.selected.is_some_and(|key| gone.contains(&key)) {
+            self.selected = None;
+            self.screen = Screen::Scan;
+        }
+        Action::Forget(id)
+    }
+
+    /// Leaves the session or an error and returns to the scan screen. A session stays live in the
+    /// list; only a pairing in progress is given up.
     pub fn back_to_scan(&mut self) -> Option<Action> {
-        let was_live = !matches!(self.screen, Screen::Scan | Screen::Error(_));
+        let pairing = matches!(self.screen, Screen::Pairing { .. });
         self.pending = None;
-        self.reset_session();
+        self.selected = None;
+        self.awaiting = None;
         self.screen = Screen::Scan;
-        was_live.then_some(Action::Stop)
+        pairing.then_some(Action::CancelPairing)
     }
 
-    fn reset_session(&mut self) {
-        self.entries.clear();
-        self.entries_by_agent.clear();
-        self.viewing = None;
-        self.status = None;
-        self.dialog = None;
-        self.answer_sent = false;
-        self.reconnecting = None;
-        self.notice = None;
-        self.host_node.clear();
-        self.remembered = None;
+    /// The app went to the background: its sessions dial a controller that is no longer there.
+    pub fn clear_sessions(&mut self) {
+        self.sessions.clear();
+        self.selected = None;
+        self.awaiting = None;
+        if matches!(self.screen, Screen::Session | Screen::Pairing { .. }) {
+            self.screen = Screen::Scan;
+        }
+    }
+
+    /// Feeds one controller event to the app.
+    pub fn on_controller_event(&mut self, event: ControllerEvent) {
+        match event {
+            ControllerEvent::SessionUp {
+                session,
+                binding,
+                host_label,
+                project,
+            } => self.session_up(session, binding, host_label, project),
+            ControllerEvent::Session(key, event) => {
+                if matches!(event, ClientEvent::Bye) {
+                    self.session_over(key, Reason::Closed.describe());
+                } else if let Some(live) = self.sessions.iter_mut().find(|s| s.key == key) {
+                    live.mirror.on_client_event(event);
+                }
+            }
+            ControllerEvent::SessionDown(key) => {
+                if let Some(live) = self.sessions.iter_mut().find(|s| s.key == key) {
+                    live.down = true;
+                }
+            }
+            ControllerEvent::Pairing(event) => self.pairing_event(event),
+            ControllerEvent::StoreFailed(e) => {
+                self.notice = Some(format!(
+                    "cannot read or write the bindings: {}",
+                    fontaine_remote::AttachError::Store(e)
+                ));
+            }
+        }
+    }
+
+    /// An event for the session on screen; the activity routes by session key, and this is the
+    /// same path for the one the person is looking at.
+    pub fn on_client_event(&mut self, event: ClientEvent) {
+        if let Some(key) = self.selected {
+            self.on_controller_event(ControllerEvent::Session(key, event));
+        }
+    }
+
+    fn session_up(
+        &mut self,
+        key: SessionKey,
+        binding: BindingId,
+        host_label: String,
+        project: String,
+    ) {
+        let scope = self
+            .bindings
+            .iter()
+            .find(|b| b.id == binding)
+            .map_or(BindingScope::Session, |b| b.scope);
+        match self.sessions.iter_mut().find(|s| s.key == key) {
+            Some(live) => live.down = false,
+            None => self.sessions.push(Live {
+                key,
+                binding,
+                host_label,
+                project,
+                scope,
+                down: false,
+                mirror: Mirror::new(),
+            }),
+        }
+        // The host dials right after it answers the pairing, so its session can arrive before the
+        // answer is read: while pairing, a binding this app does not know yet is the one pairing.
+        let ours = matches!(self.screen, Screen::Pairing { .. })
+            && (self.awaiting == Some(binding) || !self.bindings.iter().any(|b| b.id == binding));
+        if ours {
+            self.awaiting = None;
+            self.selected = Some(key);
+            self.screen = Screen::Session;
+        }
+    }
+
+    fn pairing_event(&mut self, event: ClientEvent) {
+        match event {
+            ClientEvent::Bound(binding) => {
+                let id = binding.id;
+                self.bindings.retain(|b| {
+                    b.id == id
+                        || !(binding.scope == BindingScope::Project
+                            && b.scope == BindingScope::Project
+                            && b.host_label == binding.host_label
+                            && b.project_path == binding.project_path)
+                });
+                match self.bindings.iter_mut().find(|b| b.id == id) {
+                    Some(known) => *known = *binding,
+                    None => self.bindings.push(*binding),
+                }
+                if let Screen::Pairing { bound, .. } = &mut self.screen {
+                    *bound = true;
+                    self.awaiting = Some(id);
+                }
+            }
+            ClientEvent::Failed(error) => {
+                if matches!(self.screen, Screen::Pairing { .. }) {
+                    self.pending = None;
+                    self.screen = Screen::Error(describe(&error));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// A session that ended: it leaves the list, and if it was on screen the person is told why.
+    fn session_over(&mut self, key: SessionKey, why: &str) {
+        self.sessions.retain(|s| s.key != key);
+        if self.selected == Some(key) {
+            self.selected = None;
+            self.screen = Screen::Error(why.to_string());
+        }
+    }
+
+    fn mirror(&self) -> &Mirror {
+        self.selected
+            .and_then(|key| self.sessions.iter().find(|s| s.key == key))
+            .map_or(&self.idle, |s| &s.mirror)
+    }
+
+    fn mirror_mut(&mut self) -> &mut Mirror {
+        match self
+            .selected
+            .and_then(|key| self.sessions.iter().position(|s| s.key == key))
+        {
+            Some(at) => &mut self.sessions[at].mirror,
+            None => &mut self.idle,
+        }
+    }
+
+    /// A prompt, or a slash line when it starts with `/`; see `Mirror::send_prompt`.
+    pub fn send_prompt(&mut self, text: &str) -> Option<Action> {
+        if self.screen != Screen::Session {
+            return None;
+        }
+        self.mirror_mut().send_prompt(text)
+    }
+
+    pub fn view_agent(&mut self, target: Option<&str>) {
+        if self.screen == Screen::Session {
+            self.mirror_mut().view_agent(target);
+        }
+    }
+
+    pub fn stop_agent(&mut self) -> Option<Action> {
+        if self.screen != Screen::Session {
+            return None;
+        }
+        self.mirror_mut().stop_agent()
+    }
+
+    pub fn mode_choices(&self) -> Vec<ModeChoice> {
+        self.mirror().mode_choices()
+    }
+
+    pub fn set_mode(&mut self, name: &str) -> Option<Action> {
+        if self.screen != Screen::Session {
+            return None;
+        }
+        self.mirror_mut().set_mode(name)
+    }
+
+    pub fn interrupt(&mut self) -> Option<Action> {
+        (self.screen == Screen::Session).then_some(Action::Send(ClientMsg::Interrupt))
+    }
+
+    pub fn answer_approval(&mut self, choice: &str, feedback: Option<String>) -> Option<Action> {
+        if self.screen != Screen::Session {
+            return None;
+        }
+        self.mirror_mut().answer_approval(choice, feedback)
+    }
+
+    pub fn answer_question(&mut self, option: usize) -> Option<Action> {
+        if self.screen != Screen::Session {
+            return None;
+        }
+        self.mirror_mut().answer_question(option)
+    }
+
+    /// A name per live session, unique across the list, built from what each host said about its
+    /// session and, until its first status, from the binding's host and project.
+    fn session_names(&self) -> Vec<String> {
+        let hosts: Vec<StoredHost> = self
+            .sessions
+            .iter()
+            .map(|s| StoredHost {
+                node: s.key.0.to_string(),
+                label: format!("{} · {}", s.host_label, s.project),
+                session: s.mirror.status.as_ref().and_then(|st| st.session.clone()),
+            })
+            .collect();
+        friendly_names(&hosts)
+    }
+
+    pub fn view(&self) -> View<'_> {
+        let names = self.session_names();
+        let host = self
+            .selected
+            .and_then(|key| self.sessions.iter().position(|s| s.key == key))
+            .and_then(|at| names.get(at).cloned())
+            .unwrap_or_default();
+        let sessions = self
+            .sessions
+            .iter()
+            .zip(names)
+            .map(|(s, name)| SessionRow {
+                key: s.key,
+                name,
+                this_session: s.scope == BindingScope::Session,
+                down: s.down,
+            })
+            .collect();
+        let bindings = self
+            .bindings
+            .iter()
+            .map(|b| BindingRow {
+                id: b.id,
+                label: format!("{} · {}", b.project, b.host_label),
+                this_session: b.scope == BindingScope::Session,
+            })
+            .collect();
+        self.mirror().view(
+            &self.screen,
+            host,
+            self.notice.as_deref(),
+            sessions,
+            bindings,
+        )
+    }
+}
+
+impl Mirror {
+    pub fn new() -> Mirror {
+        let key = fresh_key();
+        Mirror {
+            entries: Vec::new(),
+            entries_by_agent: BTreeMap::new(),
+            viewing: None,
+            status: None,
+            dialog: None,
+            answer_sent: false,
+            reconnecting: None,
+            notice: None,
+            session_tag: key[..4].iter().map(|b| format!("{b:02x}")).collect(),
+            next_id: 0,
+        }
     }
 
     fn message_id(&mut self) -> String {
@@ -320,10 +623,7 @@ impl App {
     /// A prompt, or a slash line when it starts with `/` (the host's device list decides whether
     /// it runs). While a subagent is on screen the text goes to that agent, and a slash line is
     /// refused here.
-    pub fn send_prompt(&mut self, text: &str) -> Option<Action> {
-        if self.screen != Screen::Session {
-            return None;
-        }
+    fn send_prompt(&mut self, text: &str) -> Option<Action> {
         let text = text.trim();
         if text.is_empty() {
             return None;
@@ -363,10 +663,7 @@ impl App {
 
     /// Shows an agent's transcript, `None` for the main conversation. An agent the host never
     /// mentioned is ignored.
-    pub fn view_agent(&mut self, target: Option<&str>) {
-        if self.screen != Screen::Session {
-            return;
-        }
+    fn view_agent(&mut self, target: Option<&str>) {
         match target {
             None => self.viewing = None,
             Some(id) if self.knows_agent(id) => self.viewing = Some(id.to_string()),
@@ -383,16 +680,13 @@ impl App {
     }
 
     /// Stops the agent on screen. Main is stopped with `interrupt`.
-    pub fn stop_agent(&mut self) -> Option<Action> {
-        if self.screen != Screen::Session {
-            return None;
-        }
+    fn stop_agent(&mut self) -> Option<Action> {
         let agent = self.viewing.clone()?;
         Some(Action::Send(ClientMsg::StopAgent { agent }))
     }
 
     /// The modes the host lets this device pick, in cycle order, the current one marked.
-    pub fn mode_choices(&self) -> Vec<ModeChoice> {
+    fn mode_choices(&self) -> Vec<ModeChoice> {
         let Some(status) = &self.status else {
             return Vec::new();
         };
@@ -408,8 +702,8 @@ impl App {
     }
 
     /// Asks the host for a mode. Nothing changes here: the control follows the host's status.
-    pub fn set_mode(&mut self, name: &str) -> Option<Action> {
-        if self.screen != Screen::Session || self.reconnecting.is_some() {
+    fn set_mode(&mut self, name: &str) -> Option<Action> {
+        if self.reconnecting.is_some() {
             return None;
         }
         let status = self.status.as_ref()?;
@@ -422,17 +716,13 @@ impl App {
         }))
     }
 
-    pub fn interrupt(&mut self) -> Option<Action> {
-        (self.screen == Screen::Session).then_some(Action::Send(ClientMsg::Interrupt))
-    }
-
     fn can_answer(&self) -> bool {
-        self.screen == Screen::Session && self.reconnecting.is_none() && !self.answer_sent
+        self.reconnecting.is_none() && !self.answer_sent
     }
 
     /// Answers the approval with one of the offered choices. "Always allow" is never sent, and a
     /// choice the host did not offer is ignored.
-    pub fn answer_approval(&mut self, choice: &str, feedback: Option<String>) -> Option<Action> {
+    fn answer_approval(&mut self, choice: &str, feedback: Option<String>) -> Option<Action> {
         if !self.can_answer() {
             return None;
         }
@@ -454,7 +744,7 @@ impl App {
     }
 
     /// Answers the question showing now with its option number `option`, one option per question.
-    pub fn answer_question(&mut self, option: usize) -> Option<Action> {
+    fn answer_question(&mut self, option: usize) -> Option<Action> {
         if !self.can_answer() {
             return None;
         }
@@ -482,58 +772,36 @@ impl App {
         Some(Action::Send(message))
     }
 
-    /// Feeds one client event to the app and says what, if anything, the activity must do.
-    pub fn on_client_event(&mut self, event: ClientEvent) -> Option<Action> {
+    /// Feeds one event of this session to its mirror.
+    fn on_client_event(&mut self, event: ClientEvent) {
         match event {
-            ClientEvent::Paired => {
-                if matches!(self.screen, Screen::Pairing { .. }) {
-                    self.screen = Screen::Session;
-                }
-            }
-            ClientEvent::Connected => {
-                self.reconnecting = None;
-                if matches!(
-                    self.screen,
-                    Screen::Pairing {
-                        first_time: false,
-                        ..
+            // Pairing's own events never reach a session's mirror.
+            ClientEvent::Paired | ClientEvent::Bound(_) => {}
+            ClientEvent::Connected => self.reconnecting = None,
+            ClientEvent::Snapshot { state, .. } => match Snapshot::parse(&state) {
+                Ok(snapshot) => {
+                    self.entries = snapshot.entries;
+                    self.entries_by_agent = snapshot.agent_entries;
+                    self.status = snapshot.status;
+                    if self
+                        .viewing
+                        .as_deref()
+                        .is_some_and(|id| !self.knows_agent(id))
+                    {
+                        self.viewing = None;
                     }
-                ) {
-                    self.screen = Screen::Session;
+                    self.set_dialog(snapshot.dialog);
                 }
-            }
-            ClientEvent::Snapshot { state, .. } => {
-                if self.screen == Screen::Session {
-                    match Snapshot::parse(&state) {
-                        Ok(snapshot) => {
-                            self.entries = snapshot.entries;
-                            self.entries_by_agent = snapshot.agent_entries;
-                            self.status = snapshot.status;
-                            if self
-                                .viewing
-                                .as_deref()
-                                .is_some_and(|id| !self.knows_agent(id))
-                            {
-                                self.viewing = None;
-                            }
-                            self.set_dialog(snapshot.dialog);
-                        }
-                        Err(_) => {
-                            self.notice = Some("the session state could not be read".to_string());
-                        }
-                    }
+                Err(_) => {
+                    self.notice = Some("the session state could not be read".to_string());
                 }
-            }
-            ClientEvent::Event { event, .. } => {
-                if self.screen == Screen::Session {
-                    match RemoteEvent::parse(event) {
-                        Ok(event) => self.apply(event),
-                        Err(_) => {
-                            self.notice = Some("an update from the host was skipped".to_string());
-                        }
-                    }
+            },
+            ClientEvent::Event { event, .. } => match RemoteEvent::parse(event) {
+                Ok(event) => self.apply(event),
+                Err(_) => {
+                    self.notice = Some("an update from the host was skipped".to_string());
                 }
-            }
+            },
             ClientEvent::Notice { severity, text } => {
                 // The host sends a warning when it refuses an answer, and its dialog stays up.
                 if severity == Level::Warning {
@@ -548,57 +816,10 @@ impl App {
             ClientEvent::PromptRejected { reason, .. } => {
                 self.notice = Some(reason.describe().to_string());
             }
-            ClientEvent::Reconnecting { after_ms } => {
-                if self.screen == Screen::Session {
-                    self.reconnecting = Some(after_ms);
-                }
-            }
-            ClientEvent::Bye => {
-                self.fail(Reason::Closed.describe().to_string());
-                return Some(Action::Stop);
-            }
-            ClientEvent::Failed(error) => {
-                self.fail(describe(&error));
-                return Some(Action::Stop);
-            }
+            ClientEvent::Reconnecting { after_ms } => self.reconnecting = Some(after_ms),
+            // The session's own end is handled where the list is kept.
+            ClientEvent::Bye | ClientEvent::Failed(_) => {}
         }
-        self.remember_action()
-    }
-
-    /// An action to store the host's identity when the latest status brought one that was not
-    /// stored yet.
-    fn remember_action(&mut self) -> Option<Action> {
-        let session = self.status.as_ref()?.session.as_ref()?;
-        if self.host_node.is_empty() || self.remembered.as_ref() == Some(session) {
-            return None;
-        }
-        let session = session.clone();
-        self.remembered = Some(session.clone());
-        Some(Action::Remember {
-            node: self.host_node.clone(),
-            session,
-        })
-    }
-
-    /// Called when storing the identity failed, so the next status retries it.
-    pub fn remember_failed(&mut self) {
-        self.remembered = None;
-    }
-
-    /// The friendly name of the connected host: its short id until its facts are stored, and for
-    /// a host the store does not list.
-    fn host_name(&self, names: &[String]) -> String {
-        self.hosts
-            .iter()
-            .position(|h| h.node == self.host_node)
-            .and_then(|at| names.get(at).cloned())
-            .unwrap_or_else(|| short_node(&self.host_node))
-    }
-
-    fn fail(&mut self, message: String) {
-        self.pending = None;
-        self.reset_session();
-        self.screen = Screen::Error(message);
     }
 
     fn set_dialog(&mut self, dialog: Option<Dialog>) {
@@ -733,13 +954,19 @@ impl App {
         chips
     }
 
-    pub fn view(&self) -> View<'_> {
+    fn view<'a>(
+        &'a self,
+        screen: &'a Screen,
+        host: String,
+        app_notice: Option<&'a str>,
+        sessions: Vec<SessionRow>,
+        bindings: Vec<BindingRow>,
+    ) -> View<'a> {
         let mode = self.status.as_ref().map(|s| ModeView {
             label: mode_label(&s.mode),
             name: &s.mode,
             settable: !s.modes.is_empty() && self.reconnecting.is_none(),
         });
-        let host_names = friendly_names(&self.hosts);
         let answerable = self.can_answer();
         let dialog = self.dialog.as_ref().map(|dialog| match dialog {
             Dialog::Approval {
@@ -786,7 +1013,7 @@ impl App {
             None => &self.entries,
         };
         View {
-            screen: &self.screen,
+            screen,
             entries,
             viewed: self.viewing.as_deref(),
             agents: self.chips(),
@@ -796,7 +1023,7 @@ impl App {
             chips: self.status_chips(),
             commands_allowed: self.viewing.is_none(),
             skills: self.status.as_ref().map_or(&[], |s| s.skills.as_slice()),
-            host: self.host_name(&host_names),
+            host,
             model: self.status.as_ref().map_or("", |s| s.model.as_str()),
             branch: self.status.as_ref().and_then(|s| s.branch.as_deref()),
             mode,
@@ -804,9 +1031,9 @@ impl App {
             running: self.status.as_ref().is_some_and(|s| s.running),
             dialog,
             reconnecting_in_ms: self.reconnecting,
-            notice: self.notice.as_deref(),
-            hosts: &self.hosts,
-            host_names,
+            notice: app_notice.or(self.notice.as_deref()),
+            sessions,
+            bindings,
         }
     }
 }
@@ -877,14 +1104,41 @@ pub(crate) mod fixtures {
         }
     }
 
+    pub(crate) fn session_key(seed: u8) -> SessionKey {
+        SessionKey(SecretKey::from_bytes(&[seed; 32]).public())
+    }
+
+    pub(crate) fn binding(seed: u8, scope: BindingScope) -> ControllerBinding {
+        ControllerBinding {
+            id: BindingId([seed; 16]),
+            public_key: SecretKey::from_bytes(&[seed; 32]).public(),
+            host_label: "box".into(),
+            project: "proj".into(),
+            project_path: "/w/proj".into(),
+            scope,
+            created_at: 1,
+            last_seen: 1,
+        }
+    }
+
+    pub(crate) fn up(seed: u8, binding_seed: u8) -> ControllerEvent {
+        ControllerEvent::SessionUp {
+            session: session_key(seed),
+            binding: BindingId([binding_seed; 16]),
+            host_label: "box".into(),
+            project: "proj".into(),
+        }
+    }
+
+    /// An app paired with a host, whose session dialed in and is on screen.
     pub(crate) fn paired() -> App {
         let mut app = App::new();
         app.submit_link(&ticket().qr_payload());
-        assert!(matches!(
-            app.confirm_pairing(),
-            Some(Action::Start(Target::Ticket(_)))
-        ));
-        app.on_client_event(ClientEvent::Paired);
+        assert!(matches!(app.confirm_pairing(), Some(Action::Pair(_))));
+        app.on_controller_event(ControllerEvent::Pairing(ClientEvent::Bound(Box::new(
+            binding(1, BindingScope::Session),
+        ))));
+        app.on_controller_event(up(9, 1));
         app.on_client_event(ClientEvent::Connected);
         assert_eq!(*app.screen(), Screen::Session);
         app
@@ -925,7 +1179,6 @@ pub(crate) mod fixtures {
 
 #[cfg(test)]
 mod tests {
-    use fontaine_remote::{EndpointAddr, SecretKey};
     use serde_json::json;
 
     use super::fixtures::*;
@@ -948,21 +1201,143 @@ mod tests {
     }
 
     #[test]
-    fn the_session_starts_on_the_paired_event_and_not_before() {
+    fn bound_stores_the_binding_and_the_session_opens_when_it_dials_in() {
         let mut app = App::new();
         app.submit_link(&ticket().link());
         app.confirm_pairing();
-        assert!(matches!(
-            app.screen(),
-            Screen::Pairing {
-                first_time: true,
-                ..
-            }
-        ));
-        app.on_client_event(ClientEvent::Connected);
-        assert!(matches!(app.screen(), Screen::Pairing { .. }));
-        app.on_client_event(ClientEvent::Paired);
+        assert!(matches!(app.screen(), Screen::Pairing { bound: false, .. }));
+        app.on_controller_event(ControllerEvent::Pairing(ClientEvent::Bound(Box::new(
+            binding(1, BindingScope::Project),
+        ))));
+        assert!(matches!(app.screen(), Screen::Pairing { bound: true, .. }));
+        assert_eq!(app.view().bindings.len(), 1);
+        app.on_controller_event(up(9, 1));
         assert_eq!(*app.screen(), Screen::Session);
+        assert_eq!(app.selected(), Some(session_key(9)));
+    }
+
+    #[test]
+    fn a_session_that_dials_in_before_the_bound_reply_is_read_still_opens() {
+        let mut app = App::new();
+        app.submit_link(&ticket().link());
+        app.confirm_pairing();
+        app.on_controller_event(up(9, 1));
+        assert_eq!(*app.screen(), Screen::Session);
+    }
+
+    #[test]
+    fn another_sessions_dialing_in_does_not_steal_the_screen_while_pairing() {
+        let mut app = App::new();
+        app.on_controller_event(ControllerEvent::Pairing(ClientEvent::Bound(Box::new(
+            binding(1, BindingScope::Project),
+        ))));
+        app.submit_link(&ticket().link());
+        app.confirm_pairing();
+        app.on_controller_event(up(8, 1));
+        assert!(matches!(app.screen(), Screen::Pairing { .. }));
+        assert_eq!(app.view().sessions.len(), 1);
+    }
+
+    #[test]
+    fn session_up_and_down_update_the_session_list() {
+        let mut app = App::new();
+        app.set_bindings(vec![binding(1, BindingScope::Project)]);
+        app.on_controller_event(up(5, 1));
+        app.on_controller_event(up(6, 1));
+        let view = app.view();
+        assert_eq!(view.sessions.len(), 2);
+        assert!(!view.sessions[0].this_session && !view.sessions[0].down);
+        assert_eq!(
+            *view.screen,
+            Screen::Scan,
+            "a session dialing in opens nothing"
+        );
+        app.on_controller_event(ControllerEvent::SessionDown(session_key(5)));
+        assert!(app.view().sessions[0].down);
+        app.on_controller_event(up(5, 1));
+        assert!(!app.view().sessions[0].down, "it came back");
+    }
+
+    #[test]
+    fn events_go_to_the_right_mirror_and_switching_changes_the_view() {
+        let mut app = App::new();
+        app.set_bindings(vec![binding(1, BindingScope::Project)]);
+        app.on_controller_event(up(5, 1));
+        app.on_controller_event(up(6, 1));
+        let to = |seed: u8, text: &str| {
+            ControllerEvent::Session(
+                session_key(seed),
+                snapshot(json!({ "entries": [{ "User": text }], "dialog": null })),
+            )
+        };
+        app.on_controller_event(to(5, "five"));
+        app.on_controller_event(to(6, "six"));
+        app.open_session(session_key(5));
+        assert_eq!(app.view().entries, [Entry::User("five".into())]);
+        app.back_to_scan();
+        app.open_session(session_key(6));
+        assert_eq!(app.view().entries, [Entry::User("six".into())]);
+        // An event for the session off screen keeps its mirror current.
+        app.on_controller_event(ControllerEvent::Session(
+            session_key(5),
+            event(json!({ "kind": "set", "at": 1, "entry": { "User": "more" } })),
+        ));
+        assert_eq!(app.view().entries.len(), 1);
+        app.back_to_scan();
+        app.open_session(session_key(5));
+        assert_eq!(app.view().entries.len(), 2);
+    }
+
+    #[test]
+    fn forgetting_a_binding_removes_it_and_its_sessions() {
+        let mut app = App::new();
+        app.set_bindings(vec![
+            binding(1, BindingScope::Project),
+            binding(2, BindingScope::Session),
+        ]);
+        app.on_controller_event(up(5, 1));
+        app.on_controller_event(up(6, 2));
+        app.open_session(session_key(5));
+        let Action::Forget(id) = app.forget(BindingId([1; 16])) else {
+            panic!("a forget");
+        };
+        assert_eq!(id, BindingId([1; 16]));
+        let view = app.view();
+        assert_eq!(view.bindings.len(), 1);
+        assert_eq!(view.sessions.len(), 1);
+        assert!(view.sessions[0].this_session);
+        assert_eq!(*view.screen, Screen::Scan);
+    }
+
+    #[test]
+    fn a_session_binding_is_marked_in_both_lists() {
+        let mut app = App::new();
+        app.set_bindings(vec![binding(2, BindingScope::Session)]);
+        app.on_controller_event(up(6, 2));
+        let view = app.view();
+        assert!(view.bindings[0].this_session && view.sessions[0].this_session);
+    }
+
+    #[test]
+    fn the_app_going_to_the_background_clears_its_sessions() {
+        let mut app = paired();
+        app.clear_sessions();
+        assert_eq!(*app.screen(), Screen::Scan);
+        assert!(app.view().sessions.is_empty());
+    }
+
+    #[test]
+    fn a_host_too_old_fails_the_pairing_with_its_own_words() {
+        let mut app = App::new();
+        app.submit_link(&ticket().link());
+        app.confirm_pairing();
+        app.on_controller_event(ControllerEvent::Pairing(ClientEvent::Failed(
+            AttachError::HostTooOld,
+        )));
+        assert_eq!(
+            *app.screen(),
+            Screen::Error("this host is too old; update Fontaine".to_string())
+        );
     }
 
     #[test]
@@ -977,8 +1352,8 @@ mod tests {
     #[test]
     fn a_set_notice_reaches_the_view() {
         let mut app = App::new();
-        app.set_notice("cannot read the paired hosts".to_string());
-        assert_eq!(app.view().notice, Some("cannot read the paired hosts"));
+        app.set_notice("cannot read the bindings".to_string());
+        assert_eq!(app.view().notice, Some("cannot read the bindings"));
     }
 
     #[test]
@@ -1000,8 +1375,9 @@ mod tests {
             let mut app = App::new();
             app.submit_link(&ticket().link());
             app.confirm_pairing();
-            let action = app.on_client_event(ClientEvent::Failed(AttachError::Rejected(reason)));
-            assert!(matches!(action, Some(Action::Stop)));
+            app.on_controller_event(ControllerEvent::Pairing(ClientEvent::Failed(
+                AttachError::Rejected(reason),
+            )));
             assert_eq!(*app.screen(), Screen::Error(reason.describe().to_string()));
             assert!(app.back_to_scan().is_none());
             assert_eq!(*app.screen(), Screen::Scan);
@@ -1009,33 +1385,46 @@ mod tests {
     }
 
     #[test]
-    fn revoked_and_not_paired_after_pairing_show_the_reason_text() {
-        for reason in [Reason::Revoked, Reason::NotPaired] {
-            let mut app = paired();
-            app.on_client_event(ClientEvent::Failed(AttachError::Rejected(reason)));
-            assert_eq!(*app.screen(), Screen::Error(reason.describe().to_string()));
-            assert!(app.view().entries.is_empty());
-        }
+    fn the_relay_refusal_shows_its_reason_text() {
+        let mut app = App::new();
+        app.submit_link(&ticket().link());
+        app.confirm_pairing();
+        app.on_controller_event(ControllerEvent::Pairing(ClientEvent::Failed(
+            AttachError::Rejected(Reason::ControllerNeedsRelay),
+        )));
+        assert_eq!(
+            *app.screen(),
+            Screen::Error(Reason::ControllerNeedsRelay.describe().to_string())
+        );
+    }
+
+    #[test]
+    fn cancelling_a_pairing_in_progress_asks_the_activity_to_give_it_up() {
+        let mut app = App::new();
+        app.submit_link(&ticket().link());
+        app.confirm_pairing();
+        assert!(matches!(app.back_to_scan(), Some(Action::CancelPairing)));
+        assert!(app.back_to_scan().is_none());
     }
 
     #[test]
     fn the_host_closing_ends_the_session_with_its_message() {
         let mut app = paired();
-        assert!(matches!(
-            app.on_client_event(ClientEvent::Bye),
-            Some(Action::Stop)
-        ));
+        app.on_controller_event(ControllerEvent::Session(session_key(9), ClientEvent::Bye));
         assert_eq!(
             *app.screen(),
             Screen::Error(Reason::Closed.describe().to_string())
         );
+        assert!(app.view().sessions.is_empty());
     }
 
     #[test]
     fn a_failure_with_causes_lists_them() {
-        let mut app = paired();
+        let mut app = App::new();
+        app.submit_link(&ticket().link());
+        app.confirm_pairing();
         let error = AttachError::Store(std::io::Error::other("disk full"));
-        app.on_client_event(ClientEvent::Failed(error));
+        app.on_controller_event(ControllerEvent::Pairing(ClientEvent::Failed(error)));
         let Screen::Error(text) = app.screen() else {
             panic!("an error")
         };
@@ -1134,7 +1523,7 @@ mod tests {
     }
 
     #[test]
-    fn the_view_names_the_host_and_clears_it_with_the_session() {
+    fn the_view_names_the_host_and_clears_it_when_leaving_the_session() {
         let mut app = paired();
         assert!(!app.view().host.is_empty());
         app.back_to_scan();
@@ -1151,91 +1540,44 @@ mod tests {
     }
 
     #[test]
-    fn a_new_session_identity_is_remembered_once_per_change() {
+    fn a_session_is_named_by_the_binding_until_its_status_says_more() {
         let mut app = paired();
-        let node = ticket().node.id.to_string();
-        let Some(Action::Remember { node: got, session }) =
-            app.on_client_event(identity_status("a"))
-        else {
-            panic!("the first identity is remembered");
-        };
-        assert_eq!(got, node);
-        assert_eq!(session.computer, "box");
-        assert!(app.on_client_event(identity_status("a")).is_none());
-        assert!(matches!(
-            app.on_client_event(identity_status("b")),
-            Some(Action::Remember { .. })
-        ));
-        let snap = snapshot(json!({
-            "entries": [], "dialog": null,
-            "status": { "session": { "computer": "box", "root": "/w/proj", "task": "c" } },
-        }));
-        assert!(matches!(
-            app.on_client_event(snap),
-            Some(Action::Remember { .. })
-        ));
+        assert_eq!(
+            app.view().host,
+            "box · proj",
+            "the binding's host and project"
+        );
+        app.on_client_event(identity_status("a"));
+        assert_eq!(app.view().host, "box · proj");
+        app.on_client_event(event(json!({
+            "kind": "status",
+            "status": { "mode": "manual", "model": "m", "session": {
+                "computer": "laptop", "root": "/w/other", "name": null, "task": null,
+            } },
+        })));
+        assert_eq!(app.view().host, "laptop · other");
+        assert_eq!(app.view().sessions[0].name, "laptop · other");
     }
 
     #[test]
-    fn a_failed_store_write_is_retried_on_the_next_status() {
-        let mut app = paired();
-        assert!(matches!(
-            app.on_client_event(identity_status("a")),
-            Some(Action::Remember { .. })
-        ));
-        assert!(app.on_client_event(identity_status("a")).is_none());
-        app.remember_failed();
-        assert!(matches!(
-            app.on_client_event(identity_status("a")),
-            Some(Action::Remember { .. })
-        ));
-    }
-
-    #[test]
-    fn a_second_host_with_the_same_identity_is_still_remembered() {
-        let mut app = paired();
-        assert!(matches!(
-            app.on_client_event(identity_status("a")),
-            Some(Action::Remember { .. })
-        ));
-        app.back_to_scan();
-        let node = SecretKey::from_bytes(&[8; 32]).public();
-        app.set_hosts(vec![StoredHost {
-            node: node.to_string(),
-            label: "other".into(),
-            addr: EndpointAddr::new(node),
-            session: None,
-        }]);
-        app.connect_host(&node.to_string());
-        app.on_client_event(ClientEvent::Connected);
-        let Some(Action::Remember { node: got, .. }) = app.on_client_event(identity_status("a"))
-        else {
-            panic!("the same identity from another host is remembered");
-        };
-        assert_eq!(got, node.to_string());
-    }
-
-    #[test]
-    fn the_view_names_the_host_by_its_stored_facts() {
-        let mut app = paired();
-        let node = ticket().node.id.to_string();
-        assert_eq!(app.view().host, short_node(&node));
-        let host = |session| StoredHost {
-            node: node.clone(),
-            label: short_node(&node),
-            addr: EndpointAddr::new(ticket().node.id),
-            session,
-        };
-        app.set_hosts(vec![host(None)]);
-        assert_eq!(app.view().host, short_node(&node));
-        app.set_hosts(vec![host(Some(SessionIdentity {
-            computer: "box".into(),
-            root: "/w/proj".into(),
-            ..Default::default()
-        }))]);
-        let view = app.view();
-        assert_eq!(view.host, "box · proj");
-        assert_eq!(view.host_names, ["box · proj"]);
+    fn two_sessions_of_one_project_are_told_apart_by_their_names() {
+        let mut app = App::new();
+        app.set_bindings(vec![binding(1, BindingScope::Project)]);
+        app.on_controller_event(up(5, 1));
+        app.on_controller_event(up(6, 1));
+        for (seed, name) in [(5, "one"), (6, "two")] {
+            app.on_controller_event(ControllerEvent::Session(
+                session_key(seed),
+                event(json!({
+                    "kind": "status",
+                    "status": { "mode": "manual", "model": "m", "session": {
+                        "computer": "box", "root": "/w/proj", "name": name, "task": null,
+                    } },
+                })),
+            ));
+        }
+        let names: Vec<String> = app.view().sessions.into_iter().map(|s| s.name).collect();
+        assert_eq!(names, ["box · proj · one", "box · proj · two"]);
     }
 
     #[test]
@@ -1412,31 +1754,11 @@ mod tests {
     }
 
     #[test]
-    fn a_stored_host_reattaches_without_a_scan_and_starts_on_connect() {
+    fn a_session_that_is_not_listed_cannot_be_opened() {
         let mut app = App::new();
-        let node = SecretKey::from_bytes(&[8; 32]).public();
-        let host = StoredHost {
-            node: node.to_string(),
-            label: "work".into(),
-            addr: EndpointAddr::new(node),
-            session: None,
-        };
-        app.set_hosts(vec![host.clone()]);
-        assert!(app.connect_host("nope").is_none());
-        assert!(matches!(
-            app.connect_host(&host.node),
-            Some(Action::Start(Target::Host(_)))
-        ));
-        assert!(matches!(
-            app.screen(),
-            Screen::Pairing {
-                first_time: false,
-                ..
-            }
-        ));
-        app.on_client_event(ClientEvent::Connected);
-        assert_eq!(*app.screen(), Screen::Session);
-        assert!(matches!(app.back_to_scan(), Some(Action::Stop)));
+        app.open_session(session_key(4));
+        assert_eq!(*app.screen(), Screen::Scan);
+        assert!(app.selected().is_none());
     }
 
     #[test]

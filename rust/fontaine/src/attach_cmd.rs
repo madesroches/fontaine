@@ -1,13 +1,13 @@
-//! `fontaine attach` and `fontaine remote`: the device side of remote control, and the offline
-//! management of the host's paired devices. Neither reads project config, starts a session or
-//! loads provider credentials: a ticket or a paired host is everything.
+//! `fontaine attach` and `fontaine remote`: the terminal side of remote control, and the offline
+//! management of the host's project bindings. Neither reads project config, starts a session or
+//! loads provider credentials: a ticket is everything.
 
 use std::io::Read;
 use std::process::ExitCode;
 use std::sync::Arc;
 
 use fontaine_remote::{
-    AttachError, AttachOptions, ClientStore, DeviceStore, Reason, RelayMode, Target, Ticket,
+    AttachError, AttachOptions, Reason, RelayMode, SelectorError, Target, Ticket,
 };
 use fontaine_sdk::tools::error_chain::chain;
 use fontaine_tui::remote::{AttachEnd, AttachParams, FileStore, run_attached};
@@ -29,6 +29,7 @@ const EXIT_PROTOCOL: u8 = 5;
 pub fn reason_code(reason: Reason) -> u8 {
     match reason {
         Reason::BadTicket
+        | Reason::ControllerNeedsRelay
         | Reason::Expired
         | Reason::Reused
         | Reason::Locked
@@ -49,7 +50,7 @@ pub fn exit_code(error: &AttachError) -> u8 {
         | AttachError::Timeout
         | AttachError::Connect(_)
         | AttachError::Store(_) => EXIT_UNREACHABLE,
-        AttachError::Protocol { .. } => EXIT_PROTOCOL,
+        AttachError::Protocol { .. } | AttachError::HostTooOld => EXIT_PROTOCOL,
     }
 }
 
@@ -79,17 +80,13 @@ fn message_text(args: &AttachArgs) -> Result<Option<String>, String> {
     Ok(Some(text))
 }
 
-/// What the invocation names: a ticket to pair with, or a stored host to resume.
-fn target_of(
-    args: &AttachArgs,
-    host: &Host,
-    store: &dyn ClientStore,
-) -> Result<Target, (String, u8)> {
+/// The ticket the invocation names, from the command line, stdin or the environment.
+fn target_of(args: &AttachArgs, host: &Host) -> Result<Target, (String, u8)> {
     let usage_error = |message: String| (message, crate::EXIT_CONFIG);
     let text = match (&args.target, args.ticket_stdin) {
         (Some(_), true) => {
             return Err(usage_error(
-                "pass a ticket or a host, or use --ticket-stdin, not both".to_string(),
+                "pass a ticket, or use --ticket-stdin, not both".to_string(),
             ));
         }
         (Some(text), false) => text.clone(),
@@ -99,7 +96,7 @@ fn target_of(
             .and_then(|value| value.into_string().ok())
             .ok_or_else(|| {
                 usage_error(format!(
-                    "no ticket or host: pass one, or use --ticket-stdin or {TICKET_VAR}"
+                    "no ticket: pass one, or use --ticket-stdin or {TICKET_VAR}"
                 ))
             })?,
     };
@@ -110,24 +107,16 @@ fn target_of(
             Err(e) => Err((chain(&e), EXIT_AUTH)),
         };
     }
-    let hosts = store.hosts().map_err(|e| {
-        (
-            format!("cannot read the known hosts: {}", chain(&e)),
-            EXIT_UNREACHABLE,
-        )
-    })?;
-    match hosts.find(trimmed) {
-        Ok(stored) => Ok(Target::Host(Box::new(stored.clone()))),
-        // A bare ticket body: it names no host, and only a body that decodes to a ticket counts.
-        Err(e) => match Ticket::parse(trimmed) {
-            Ok(ticket) => Ok(Target::Ticket(Box::new(ticket))),
-            Err(_) => Err((
-                format!(
-                    "`{trimmed}` is not a ticket and names no host this device is paired with ({e}); attach with a ticket first"
-                ),
-                EXIT_AUTH,
-            )),
-        },
+    // A bare ticket body: only a body that decodes to a ticket counts.
+    match Ticket::parse(trimmed) {
+        Ok(ticket) => Ok(Target::Ticket(Box::new(ticket))),
+        Err(e) => Err((
+            format!(
+                "`{trimmed}` is not a ticket ({}); attach with the ticket a session showed",
+                chain(&e)
+            ),
+            EXIT_AUTH,
+        )),
     }
 }
 
@@ -211,7 +200,7 @@ pub fn run(args: &AttachArgs, host: &Host) -> ExitCode {
         return usage(why);
     }
     let store = Arc::new(FileStore::new(&dirs.data));
-    let target = match target_of(args, host, store.as_ref()) {
+    let target = match target_of(args, host) {
         Ok(target) => target,
         Err((message, code)) => {
             eprintln!("fontaine: {message}");
@@ -235,15 +224,13 @@ pub fn run(args: &AttachArgs, host: &Host) -> ExitCode {
         return ExitCode::from(crate::EXIT_CONFIG);
     }
     // A ticket from a default-relay host carries only its id and is resolved by lookup; other
-    // tickets carry addresses. A stored host follows the user's setting.
-    let relay = match (&target, user_relay) {
-        (Target::Host(_), relay) => Some(relay),
-        (Target::Ticket(_), RelayMode::Disabled) => Some(RelayMode::Disabled),
-        (Target::Ticket(_), _) => None,
+    // tickets carry addresses.
+    let relay = match user_relay {
+        RelayMode::Disabled => Some(RelayMode::Disabled),
+        _ => None,
     };
     let options = AttachOptions {
         relay,
-        host_label: args.host_name.clone(),
         ..AttachOptions::new(device_label(args, host))
     };
     let runtime = match tokio::runtime::Builder::new_current_thread()
@@ -295,8 +282,8 @@ pub fn run(args: &AttachArgs, host: &Host) -> ExitCode {
     }
 }
 
-/// `fontaine remote devices|revoke`: reads and writes the paired list directly. A running host
-/// re-reads the file on every device message and keepalive and closes a revoked connection.
+/// `fontaine remote devices|revoke`: reads and writes the project bindings directly. A running
+/// session in the project re-reads the file on every keepalive and closes a removed binding.
 pub fn run_remote(args: &RemoteArgs, host: &Host) -> ExitCode {
     let dirs = match resolve_dirs(host) {
         Ok(dirs) => dirs,
@@ -307,38 +294,57 @@ pub fn run_remote(args: &RemoteArgs, host: &Host) -> ExitCode {
     };
     let store = FileStore::new(&dirs.data);
     match &args.action {
-        RemoteAction::Devices => match store.devices() {
-            Ok(list) if list.devices.is_empty() => {
-                println!("no devices are paired");
+        RemoteAction::Devices => match store.bindings() {
+            Ok(list) if list.bindings.is_empty() => {
+                println!("no project is bound");
                 ExitCode::SUCCESS
             }
             Ok(list) => {
-                for device in &list.devices {
+                for binding in &list.bindings {
                     println!(
-                        "{}\t{}\tpaired {}\tlast seen {}",
-                        device.label, device.node, device.paired_at, device.last_seen
+                        "{}\t{}\t{}\t{}\tbound {}",
+                        binding.project,
+                        binding.controller_label,
+                        binding.controller,
+                        binding.id.short(),
+                        binding.created_at
                     );
                 }
                 ExitCode::SUCCESS
             }
             Err(e) => {
-                eprintln!("fontaine: cannot read the paired devices: {}", chain(&e));
+                eprintln!("fontaine: cannot read the project bindings: {}", chain(&e));
                 ExitCode::from(1)
             }
         },
-        RemoteAction::Revoke { device } => {
+        RemoteAction::Revoke { selector } => {
             let mut outcome = None;
-            if let Err(e) = store.update(&mut |list| outcome = Some(list.revoke(device))) {
-                eprintln!("fontaine: cannot update the paired devices: {}", chain(&e));
+            if let Err(e) = store.update_bindings(&mut |list| outcome = Some(list.remove(selector)))
+            {
+                eprintln!(
+                    "fontaine: cannot update the project bindings: {}",
+                    chain(&e)
+                );
                 return ExitCode::from(1);
             }
             match outcome {
                 Some(Ok(removed)) => {
-                    println!("revoked {} ({})", removed.label, removed.node);
+                    for binding in removed {
+                        println!(
+                            "revoked {} ({}) for {}",
+                            binding.controller_label, binding.controller, binding.project
+                        );
+                    }
                     ExitCode::SUCCESS
                 }
+                Some(Err(SelectorError::Ambiguous(n))) => {
+                    eprintln!(
+                        "fontaine: cannot revoke `{selector}`: {n} controllers match; use more of the node id"
+                    );
+                    ExitCode::from(1)
+                }
                 Some(Err(e)) => {
-                    eprintln!("fontaine: cannot revoke `{device}`: {e}");
+                    eprintln!("fontaine: cannot revoke `{selector}`: {e}");
                     ExitCode::from(1)
                 }
                 None => ExitCode::from(1),
@@ -349,8 +355,6 @@ pub fn run_remote(args: &RemoteArgs, host: &Host) -> ExitCode {
 
 #[cfg(test)]
 mod tests {
-    use fontaine_remote::{MemoryClientStore, StoredHost};
-
     use super::*;
 
     #[test]
@@ -403,7 +407,6 @@ mod tests {
             ticket_stdin,
             message: message.map(str::to_string),
             name: None,
-            host_name: None,
         }
     }
 
@@ -440,27 +443,12 @@ mod tests {
     }
 
     #[test]
-    fn the_target_is_a_ticket_a_stored_host_or_the_environment() {
-        let store = MemoryClientStore::default();
+    fn the_target_is_a_ticket_or_the_environment() {
         let key = fontaine_remote::SecretKey::from_bytes(&[3; 32]).public();
-        store
-            .update_hosts(&mut |hosts| {
-                hosts.upsert(StoredHost {
-                    node: key.to_string(),
-                    label: "work".into(),
-                    addr: fontaine_remote::EndpointAddr::new(key),
-                    session: None,
-                })
-            })
-            .unwrap();
         let ticket = Ticket::new(fontaine_remote::EndpointAddr::new(key), [1; 32], 5).encode();
         assert!(matches!(
-            target_of(&args(Some(&ticket), false, None), &host(None), &store),
+            target_of(&args(Some(&ticket), false, None), &host(None)),
             Ok(Target::Ticket(_))
-        ));
-        assert!(matches!(
-            target_of(&args(Some("work"), false, None), &host(None), &store),
-            Ok(Target::Host(_))
         ));
         let full = Ticket::new(fontaine_remote::EndpointAddr::new(key), [1; 32], 5);
         for text in [
@@ -473,7 +461,7 @@ mod tests {
         ] {
             assert!(
                 matches!(
-                    target_of(&args(Some(&text), false, None), &host(None), &store),
+                    target_of(&args(Some(&text), false, None), &host(None)),
                     Ok(Target::Ticket(_))
                 ),
                 "{text}"
@@ -482,29 +470,28 @@ mod tests {
         assert!(matches!(
             target_of(
                 &args(None, false, None),
-                &host(Some(Box::leak(ticket.clone().into_boxed_str()))),
-                &store
+                &host(Some(Box::leak(ticket.clone().into_boxed_str())))
             ),
             Ok(Target::Ticket(_))
         ));
-        let (message, code) = target_of(&args(Some("nobody"), false, None), &host(None), &store)
+        let (message, _) = target_of(&args(None, false, None), &host(None))
             .err()
             .unwrap();
-        assert!(message.contains("names no host"), "{message}");
-        assert_eq!(code, 2);
-        let (message, _) = target_of(&args(None, false, None), &host(None), &store)
-            .err()
-            .unwrap();
-        assert!(message.contains("no ticket or host"), "{message}");
+        assert!(message.contains("no ticket"), "{message}");
         // An old `fontaine send` ticket fails at parse time with the ticket error.
-        let (message, code) = target_of(
-            &args(Some("fontaine-send1abc"), false, None),
-            &host(None),
-            &store,
-        )
-        .err()
-        .unwrap();
+        let (message, code) = target_of(&args(Some("fontaine-send1abc"), false, None), &host(None))
+            .err()
+            .unwrap();
         assert!(message.contains("removed `fontaine send`"), "{message}");
+        assert_eq!(code, 2);
+    }
+
+    #[test]
+    fn a_host_label_is_no_longer_a_target() {
+        let (message, code) = target_of(&args(Some("work"), false, None), &host(None))
+            .err()
+            .unwrap();
+        assert!(message.contains("is not a ticket"), "{message}");
         assert_eq!(code, 2);
     }
 

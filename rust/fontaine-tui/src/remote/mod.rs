@@ -16,7 +16,6 @@ pub(crate) mod surface;
 pub use client_ui::{AttachEnd, AttachParams, run_attached};
 pub(crate) use event::{AgentSummary, Dialog, MirrorTracker, SkillSummary, summarize_agents};
 pub use store::FileStore;
-pub(crate) use store::ensure_dir;
 pub(crate) use surface::{DeviceInput, RemoteSurface};
 
 /// The permission mode a settings name stands for.
@@ -35,18 +34,22 @@ pub(crate) fn mode_named(name: &str) -> Option<PermissionMode> {
 /// How long a ticket lives when `--ttl` is not given.
 pub const DEFAULT_TTL: Duration = Duration::from_secs(10 * 60);
 
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) enum RemoteCommand {
-    On(Duration),
+/// What `/remote`, `/remote-control-session` and `/remote-control-project` ask for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RemoteCommand {
+    /// Turn remote control on and show a ticket; a controller that pairs gets a session binding.
+    Session(Duration),
+    /// The same, with a binding for this project that every later session in it follows.
+    Project(Duration),
+    ProjectOff,
     Off,
     Status,
     Ticket(Duration),
-    Control(Duration),
     Devices,
     Revoke(String),
 }
 
-pub(crate) const USAGE: &str = "usage: /remote on [--ttl <duration>] | off | status | ticket [--ttl <duration>] | control [--ttl <duration>] | devices | revoke <device>";
+pub(crate) const USAGE: &str = "usage: /remote off | status | ticket [--ttl <duration>] | devices | revoke <label|id-prefix|node-prefix>; /remote-control-session and /remote-control-project [--ttl <duration>] turn it on, and /remote-control-project off removes the project's binding";
 
 fn ttl_of(value: &str) -> Result<Duration, String> {
     let ttl = parse_duration(value)
@@ -57,28 +60,42 @@ fn ttl_of(value: &str) -> Result<Duration, String> {
     Ok(ttl)
 }
 
-pub(crate) fn parse_remote_command(argument: &str) -> Result<RemoteCommand, String> {
+fn ttl_argument(rest: &[&str]) -> Result<Duration, String> {
+    match rest {
+        [] => Ok(DEFAULT_TTL),
+        ["--ttl", value] => ttl_of(value),
+        [flag] if flag.starts_with("--ttl=") => ttl_of(&flag["--ttl=".len()..]),
+        _ => Err(USAGE.to_string()),
+    }
+}
+
+pub fn parse_remote_command(argument: &str) -> Result<RemoteCommand, String> {
     let mut words = argument.split_whitespace();
     let verb = words.next().unwrap_or("status");
     let rest: Vec<&str> = words.collect();
-    let ttl = || -> Result<Duration, String> {
-        match rest.as_slice() {
-            [] => Ok(DEFAULT_TTL),
-            ["--ttl", value] => ttl_of(value),
-            [flag] if flag.starts_with("--ttl=") => ttl_of(&flag["--ttl=".len()..]),
-            _ => Err(USAGE.to_string()),
-        }
-    };
     match (verb, rest.as_slice()) {
-        ("on", _) => Ok(RemoteCommand::On(ttl()?)),
-        ("ticket", _) => Ok(RemoteCommand::Ticket(ttl()?)),
-        ("control", _) => Ok(RemoteCommand::Control(ttl()?)),
+        ("ticket", _) => Ok(RemoteCommand::Ticket(ttl_argument(&rest)?)),
         ("off", []) => Ok(RemoteCommand::Off),
         ("status", []) => Ok(RemoteCommand::Status),
         ("devices", []) => Ok(RemoteCommand::Devices),
-        ("revoke", [device]) => Ok(RemoteCommand::Revoke((*device).to_string())),
+        ("revoke", [selector]) => Ok(RemoteCommand::Revoke((*selector).to_string())),
         _ => Err(USAGE.to_string()),
     }
+}
+
+/// `/remote-control-session [--ttl <duration>]`.
+pub fn parse_session_command(argument: &str) -> Result<RemoteCommand, String> {
+    let rest: Vec<&str> = argument.split_whitespace().collect();
+    Ok(RemoteCommand::Session(ttl_argument(&rest)?))
+}
+
+/// `/remote-control-project [--ttl <duration>] | off`.
+pub fn parse_project_command(argument: &str) -> Result<RemoteCommand, String> {
+    let rest: Vec<&str> = argument.split_whitespace().collect();
+    if rest == ["off"] {
+        return Ok(RemoteCommand::ProjectOff);
+    }
+    Ok(RemoteCommand::Project(ttl_argument(&rest)?))
 }
 
 #[cfg(test)]
@@ -88,27 +105,13 @@ mod tests {
     #[test]
     fn arguments_parse() {
         assert_eq!(
-            parse_remote_command("on"),
-            Ok(RemoteCommand::On(DEFAULT_TTL))
-        );
-        assert_eq!(
-            parse_remote_command("on --ttl 2h"),
-            Ok(RemoteCommand::On(Duration::from_secs(7200)))
-        );
-        assert_eq!(
             parse_remote_command("ticket --ttl=30m"),
             Ok(RemoteCommand::Ticket(Duration::from_secs(1800)))
         );
         assert_eq!(
-            parse_remote_command("control"),
-            Ok(RemoteCommand::Control(DEFAULT_TTL))
+            parse_remote_command("ticket"),
+            Ok(RemoteCommand::Ticket(DEFAULT_TTL))
         );
-        assert_eq!(
-            parse_remote_command("control --ttl 2h"),
-            Ok(RemoteCommand::Control(Duration::from_secs(7200)))
-        );
-        assert!(parse_remote_command("control --ttl soon").is_err());
-        assert!(parse_remote_command("control extra").is_err());
         assert_eq!(parse_remote_command("off"), Ok(RemoteCommand::Off));
         assert_eq!(parse_remote_command(""), Ok(RemoteCommand::Status));
         assert_eq!(parse_remote_command("status"), Ok(RemoteCommand::Status));
@@ -120,10 +123,50 @@ mod tests {
         assert!(parse_remote_command("revoke").is_err());
         assert!(parse_remote_command("revoke a b").is_err());
         assert!(parse_remote_command("off --ttl 5m").is_err());
-        assert!(parse_remote_command("on --ttl soon").is_err());
-        assert!(parse_remote_command("on --ttl 0s").is_err());
+        assert!(parse_remote_command("ticket --ttl 0s").is_err());
         assert!(parse_remote_command("ticket --ttl 25h").is_err());
         assert!(parse_remote_command("maybe").is_err());
-        assert!(parse_remote_command("on extra").is_err());
+    }
+
+    #[test]
+    fn the_removed_verbs_are_refused_with_the_usage() {
+        for removed in [
+            "on",
+            "on --ttl 5m",
+            "control",
+            "control --ttl 2h",
+            "session",
+            "project",
+        ] {
+            assert_eq!(
+                parse_remote_command(removed),
+                Err(USAGE.to_string()),
+                "{removed}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_session_and_project_commands_take_a_lifetime_and_project_takes_off() {
+        assert_eq!(
+            parse_session_command(""),
+            Ok(RemoteCommand::Session(DEFAULT_TTL))
+        );
+        assert_eq!(
+            parse_session_command("--ttl 2h"),
+            Ok(RemoteCommand::Session(Duration::from_secs(7200)))
+        );
+        assert!(parse_session_command("off").is_err());
+        assert_eq!(
+            parse_project_command(""),
+            Ok(RemoteCommand::Project(DEFAULT_TTL))
+        );
+        assert_eq!(
+            parse_project_command("--ttl=2h"),
+            Ok(RemoteCommand::Project(Duration::from_secs(7200)))
+        );
+        assert_eq!(parse_project_command("off"), Ok(RemoteCommand::ProjectOff));
+        assert!(parse_project_command("off now").is_err());
+        assert!(parse_project_command("--ttl soon").is_err());
     }
 }

@@ -123,6 +123,7 @@ fn ui(prompts: UnboundedReceiver<Prompt>) -> Ui<impl FnMut(&mut App)> {
         switch: None,
         wake: None,
         remote: crate::ui::RemoteState::Off,
+        remote_lookup: None,
         current_remote: None,
         quit_budget: crate::FINAL_SHUTDOWN_BUDGET,
         on_quit: None,

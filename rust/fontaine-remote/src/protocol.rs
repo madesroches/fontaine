@@ -1,9 +1,16 @@
 use std::time::Duration;
 
+use iroh::PublicKey;
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
+use crate::binding::{BindingId, BindingScope};
+
 pub const ALPN: &[u8] = b"fontaine/attach/1";
+/// What a session speaks when it dials a controller it is bound to.
+pub const CONTROL_ALPN: &[u8] = b"fontaine/control/1";
+/// Largest frame of the control handshake: a hello, a nonce or a proof.
+pub const CONTROL_FRAME_CAP: usize = 4 * 1024;
 pub const VERSION: u16 = 1;
 /// Longest prompt or slash line a device may send, in bytes.
 pub const MAX_MESSAGE_BYTES: usize = 8 * 1024;
@@ -75,6 +82,7 @@ pub enum Reason {
     PairingTimeout,
     Revoked,
     Superseded,
+    ControllerNeedsRelay,
 }
 
 impl Reason {
@@ -94,6 +102,7 @@ impl Reason {
             Reason::PairingTimeout => "pairing_timeout",
             Reason::Revoked => "revoked",
             Reason::Superseded => "superseded",
+            Reason::ControllerNeedsRelay => "controller_needs_relay",
         }
     }
 
@@ -116,6 +125,9 @@ impl Reason {
             Reason::PairingTimeout => "nobody at the session confirmed the pairing in time",
             Reason::Revoked => "this device was revoked and must pair again",
             Reason::Superseded => "another connection from this device took over",
+            Reason::ControllerNeedsRelay => {
+                "this host has the relay disabled; controller pairing needs it"
+            }
         }
     }
 }
@@ -132,6 +144,9 @@ pub enum Level {
 pub enum Auth {
     Pair {
         secret: String,
+        /// The device asks to be bound as this session's controller instead of attaching.
+        #[serde(default)]
+        controller: bool,
     },
     Resume {
         #[serde(default)]
@@ -193,6 +208,25 @@ pub enum ClientMsg {
         mode: String,
     },
     Ping,
+    /// The controller is leaving, as when its app goes to the background.
+    Bye,
+}
+
+/// The handshake of a session dialing its controller, before the usual attach messages.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ControlMsg {
+    /// Session to controller.
+    Hello { v: u16 },
+    /// Controller to session: 32 random bytes as hex, to be signed.
+    Challenge { nonce: String },
+    /// Session to controller: the signature over the transcript as hex.
+    Proof {
+        binding: BindingId,
+        signature: String,
+    },
+    /// Controller to session, in place of its hello.
+    Rejected { reason: Reason },
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -223,6 +257,16 @@ pub enum HostMsg {
         reason: Reason,
     },
     Paired,
+    /// The reply to a controller pairing: the session will dial this device, proving itself with
+    /// the key behind `public_key`.
+    Bound {
+        id: BindingId,
+        public_key: PublicKey,
+        host_label: String,
+        project: String,
+        project_path: String,
+        scope: BindingScope,
+    },
     Rejected {
         reason: Reason,
     },
@@ -522,7 +566,10 @@ mod tests {
         let pair = ClientMsg::Hello {
             v: VERSION,
             label: "x".into(),
-            auth: Auth::Pair { secret: "s".into() },
+            auth: Auth::Pair {
+                secret: "s".into(),
+                controller: true,
+            },
         };
         let json = serde_json::to_string(&pair).unwrap();
         assert_eq!(serde_json::from_str::<ClientMsg>(&json).unwrap(), pair);

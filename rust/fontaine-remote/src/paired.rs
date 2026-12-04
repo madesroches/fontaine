@@ -4,7 +4,6 @@
 use std::collections::HashMap;
 use std::sync::Mutex;
 
-use iroh::EndpointAddr;
 use serde::{Deserialize, Serialize};
 
 use crate::protocol::{SessionIdentity, sanitize_label, short_node};
@@ -191,98 +190,21 @@ impl PairedDevices {
     }
 }
 
-/// Host-side persistence: the endpoint key and the paired list.
+/// Host-side persistence of the terminal devices that attached.
 pub trait DeviceStore: Send + Sync {
-    /// The persistent endpoint secret key, created on first use.
-    fn host_key(&self) -> std::io::Result<[u8; 32]>;
-
     fn devices(&self) -> std::io::Result<PairedDevices>;
 
     /// Reads, changes and writes the list as one step other processes cannot interleave with.
     fn update(&self, change: &mut dyn FnMut(&mut PairedDevices)) -> std::io::Result<()>;
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+/// What a controller knows of one live session, to name it by.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StoredHost {
     pub node: String,
     pub label: String,
-    /// The addresses it was last reached at.
-    pub addr: EndpointAddr,
-    /// What the host last said about its session; the device names the host by it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// What the host last said about its session.
     pub session: Option<SessionIdentity>,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-pub struct AttachHosts {
-    #[serde(default = "current_version")]
-    pub version: u32,
-    #[serde(default)]
-    pub hosts: Vec<StoredHost>,
-}
-
-impl Default for AttachHosts {
-    fn default() -> AttachHosts {
-        AttachHosts {
-            version: PAIRED_VERSION,
-            hosts: Vec::new(),
-        }
-    }
-}
-
-impl AttachHosts {
-    pub fn parse(text: &str) -> Result<AttachHosts, ParseError> {
-        let hosts: AttachHosts = serde_json::from_str(text).map_err(ParseError::Json)?;
-        if hosts.version > PAIRED_VERSION {
-            return Err(ParseError::Version(hosts.version));
-        }
-        Ok(hosts)
-    }
-
-    pub fn to_text(&self) -> String {
-        serde_json::to_string_pretty(self).expect("attach hosts serialize")
-    }
-
-    pub fn upsert(&mut self, host: StoredHost) {
-        match self.hosts.iter_mut().find(|h| h.node == host.node) {
-            Some(existing) => *existing = host,
-            None => self.hosts.push(host),
-        }
-    }
-
-    /// Upserts a host reached again, keeping the stored session (and, with `keep_label`, the
-    /// stored label) so a resume or a re-pair does not wipe what the device already knows.
-    pub fn remember(&mut self, mut host: StoredHost, keep_label: bool) {
-        if let Some(existing) = self.hosts.iter().find(|h| h.node == host.node) {
-            if keep_label {
-                host.label = existing.label.clone();
-            }
-            if host.session.is_none() {
-                host.session = existing.session.clone();
-            }
-        }
-        self.upsert(host);
-    }
-
-    /// Stores what `node` said about its session; whether anything changed.
-    pub fn set_session(&mut self, node: &str, session: SessionIdentity) -> bool {
-        match self.hosts.iter_mut().find(|h| h.node == node) {
-            Some(host) if host.session.as_ref() != Some(&session) => {
-                host.session = Some(session);
-                true
-            }
-            _ => false,
-        }
-    }
-
-    pub fn find(&self, selector: &str) -> Result<&StoredHost, SelectorError> {
-        let found = select(&self.hosts, selector, |h| &h.node, |h| &h.label);
-        match found.as_slice() {
-            [] => Err(SelectorError::NoMatch),
-            [one] => Ok(one),
-            many => Err(SelectorError::Ambiguous(many.len())),
-        }
-    }
 }
 
 const DESCRIPTOR_CHARS: usize = 24;
@@ -365,13 +287,9 @@ pub fn friendly_names(hosts: &[StoredHost]) -> Vec<String> {
     names
 }
 
-/// Client-side persistence: the device key and the hosts it has paired with.
+/// Client-side persistence: the device key.
 pub trait ClientStore: Send + Sync {
     fn device_key(&self) -> std::io::Result<[u8; 32]>;
-
-    fn hosts(&self) -> std::io::Result<AttachHosts>;
-
-    fn update_hosts(&self, change: &mut dyn FnMut(&mut AttachHosts)) -> std::io::Result<()>;
 }
 
 /// A new random 32-byte key, for the caller that persists it.
@@ -383,25 +301,12 @@ pub fn fresh_key() -> [u8; 32] {
 }
 
 /// A store that keeps everything in memory, for tests and for embedders with their own storage.
+#[derive(Default)]
 pub struct MemoryDeviceStore {
-    key: [u8; 32],
     devices: Mutex<PairedDevices>,
 }
 
-impl Default for MemoryDeviceStore {
-    fn default() -> MemoryDeviceStore {
-        MemoryDeviceStore {
-            key: fresh_key(),
-            devices: Mutex::default(),
-        }
-    }
-}
-
 impl DeviceStore for MemoryDeviceStore {
-    fn host_key(&self) -> std::io::Result<[u8; 32]> {
-        Ok(self.key)
-    }
-
     fn devices(&self) -> std::io::Result<PairedDevices> {
         Ok(self
             .devices
@@ -423,34 +328,17 @@ impl DeviceStore for MemoryDeviceStore {
 
 pub struct MemoryClientStore {
     key: [u8; 32],
-    hosts: Mutex<AttachHosts>,
 }
 
 impl Default for MemoryClientStore {
     fn default() -> MemoryClientStore {
-        MemoryClientStore {
-            key: fresh_key(),
-            hosts: Mutex::default(),
-        }
+        MemoryClientStore { key: fresh_key() }
     }
 }
 
 impl ClientStore for MemoryClientStore {
     fn device_key(&self) -> std::io::Result<[u8; 32]> {
         Ok(self.key)
-    }
-
-    fn hosts(&self) -> std::io::Result<AttachHosts> {
-        Ok(self
-            .hosts
-            .lock()
-            .expect("the host list lock is poisoned")
-            .clone())
-    }
-
-    fn update_hosts(&self, change: &mut dyn FnMut(&mut AttachHosts)) -> std::io::Result<()> {
-        change(&mut self.hosts.lock().expect("the host list lock is poisoned"));
-        Ok(())
     }
 }
 
@@ -513,11 +401,9 @@ mod tests {
     }
 
     fn stored(node: &str, label: &str, session: Option<SessionIdentity>) -> StoredHost {
-        let key = iroh::SecretKey::from_bytes(&[7; 32]).public();
         StoredHost {
             node: node.into(),
             label: label.into(),
-            addr: EndpointAddr::new(key),
             session,
         }
     }
@@ -640,44 +526,6 @@ mod tests {
             named("n2", identity("box", "/p", Some("ab"), None)),
         ]);
         assert_eq!(names, ["box · p · ab #1", "box · p · ab #2"]);
-    }
-
-    #[test]
-    fn set_session_reports_whether_anything_changed() {
-        let mut hosts = AttachHosts::default();
-        hosts.upsert(stored("n1", "l", None));
-        let id = identity("box", "/p", None, None);
-        assert!(hosts.set_session("n1", id.clone()));
-        assert!(!hosts.set_session("n1", id.clone()));
-        assert!(hosts.set_session("n1", identity("box", "/p", Some("x"), None)));
-        assert!(!hosts.set_session("nope", id));
-    }
-
-    #[test]
-    fn the_stored_session_is_optional_on_disk() {
-        let mut hosts = AttachHosts::default();
-        hosts.upsert(stored("n1", "l", None));
-        let text = hosts.to_text();
-        assert!(!text.contains("session"), "{text}");
-        assert_eq!(AttachHosts::parse(&text).unwrap(), hosts);
-        hosts.set_session("n1", identity("box", "/p", Some("n"), None));
-        assert_eq!(AttachHosts::parse(&hosts.to_text()).unwrap(), hosts);
-    }
-
-    #[test]
-    fn remembering_a_host_keeps_its_session_and_optionally_its_label() {
-        let mut hosts = AttachHosts::default();
-        hosts.remember(stored("n1", "first", None), false);
-        hosts.set_session("n1", identity("box", "/p", None, None));
-        hosts.remember(stored("n2", "second", None), false);
-        hosts.remember(stored("n1", "short", None), true);
-        assert_eq!(hosts.hosts.len(), 2);
-        assert_eq!(hosts.hosts[0].label, "first");
-        assert!(hosts.hosts[0].session.is_some());
-        hosts.remember(stored("n1", "renamed", None), false);
-        assert_eq!(hosts.hosts[0].label, "renamed");
-        assert!(hosts.hosts[0].session.is_some());
-        assert_eq!(hosts.hosts[1].node, "n2");
     }
 
     #[test]
