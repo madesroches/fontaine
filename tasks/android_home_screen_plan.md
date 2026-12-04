@@ -47,7 +47,7 @@ home shows a pairing-first empty state that leads into the scan view. Authorizat
   - The loop renders every 16 ms while the surface exists (`:1192`) and drains controller events
     each frame, so a session that dials in already appears without a refresh.
   - On `Resume` (`:1214`) the activity starts the controller; sessions dial it within
-    `DIAL_MAX + DIAL_ATTEMPT` (16 s, `fontaine-remote/src/dialer.rs:18`).
+    `DIAL_MAX + DIAL_ATTEMPT` (16 s, `fontaine-remote/src/dialer.rs:19-21`).
 - Precedent: `tasks/completed/android_connect_screen_layout_plan.md` (insets, theme, scan card) and
   its mockups; `tasks/completed/832_remote_control_project_plan.md` (bindings, Forget semantics);
   `tasks/completed/android_session_friendly_names_plan.md` (names).
@@ -63,7 +63,7 @@ Screen::Home ──"Connect a new project"/"Scan a QR code"──▶ Screen::Sca
      ▲  ▲                                                     │ link read
      │  └──────────── Back (button or system key) ────────────┤
      │                                                         ▼
-     │                                              Screen::Confirm ── Cancel ──▶ Scan
+     │                                              Screen::Confirm ── Cancel ──▶ Scan (Back ──▶ Home)
      │                                                         │ Pair
      │                                                         ▼
      ├──── Cancel / Back ───────────────────────────── Screen::Pairing ── session dials ──▶ Session
@@ -76,13 +76,15 @@ Screen::Home ──"Connect a new project"/"Scan a QR code"──▶ Screen::Sca
   camera-and-paste view.
 - `App::open_scan()` moves `Home → Scan`. `App::back_home()` replaces `back_to_scan`: same body,
   ends on `Home`, still returns `Action::CancelPairing` when leaving `Pairing`. Every former "go to
-  Scan" in `forget` and `pause` goes to `Home`; `pause` also moves `Scan`, `Confirm` and `Error` to
-  `Home`, so the app always reopens on home with the camera off. `decline_pairing` stays on `Scan`
+  Scan" in `forget` and `pause` goes to `Home`; `pause` also moves `Pairing`, `Session` and `Error` to
+  `Home`; `Scan` and `Confirm` stay put (the camera permission dialog pauses the activity, and the
+  camera is already dropped on pause and only restarts while resumed), so the app reopens with the
+  camera off. `decline_pairing` stays on `Scan`
   (the person was scanning) and a bad link still leaves the person on `Scan` with the notice.
 - `submit_link` also accepts `Home`, so a link from the system camera (intent) at launch still
   reaches the confirmation.
-- `back_home` is also what the system Back key does on `Scan`, `Confirm` and `Error` (see
-  Activity). On `Home` and `Session` Back keeps today's behaviour (system / chrome first).
+- `back_home` is also what the system Back key does on `Scan`, `Confirm`, `Pairing` and `Error`
+  (see Activity). On `Home` and `Session` Back keeps today's behaviour (system / chrome first).
 
 ### Home model (portable, `app.rs`)
 
@@ -131,12 +133,12 @@ pub enum IdleState { Waiting, NoSession }
   stays pure and tests drive time explicitly.
 - `View::is_empty_home()` is true when there are no groups: the renderer draws the empty state.
 - Tests that read `view.sessions` / `view.bindings` move to a small `View::session_rows()` iterator
-  over all groups (test helper, `#[cfg(test)]`), so their assertions keep their shape.
+  over all groups (test helper, `#[cfg(test)]`); `this_session` assertions move to
+  `HomeGroup::this_session` and `down` assertions to `state == SessionState::Reconnecting`.
 
 ### Manage mode
 
-Forget is not drawn by default: on home it would sit next to the session rows, where a stray tap
-deletes a binding. A **Manage** button in the home title bar toggles `UiState::managing`; in that
+A **Manage** button in the home title bar toggles `UiState::managing`; in that
 mode each group with a binding shows **Forget** in its header (replacing the scope tag), a caption
 explains that Forget rejects the binding's sessions until the next pairing, and the button reads
 **Done**. `managing` resets when the screen leaves `Home`. Forget keeps today's semantics
@@ -163,8 +165,8 @@ explains that Forget rejects the binding's sessions until the next pairing, and 
   **Back** button at the top that emits `Tap::Back`.
 - Dot colours: live green (the scanning dot's), connecting/reconnecting/waiting amber pulsing,
   no-session grey. The state word is always drawn, so colour is never the only signal.
-- `Tap` gains `OpenScan` and `ToggleManage` (the latter handled inside `ui.rs` by `mirror` like
-  other UI-only taps, so the activity ignores it).
+- `Tap` gains `OpenScan`. Manage/Done flips `UiState::managing` directly in `home()`, like
+  `todos_open`, and emits no `Tap`.
 
 ### Activity (`android/mod.rs`)
 
@@ -186,12 +188,6 @@ explains that Forget rejects the binding's sessions until the next pairing, and 
 - `tasks/android_home_screen_mockups/option-b-flat-session-list.html` — sessions first as a flat
   two-line list, bound projects as a second compact list.
 
-Trade-off: B puts the rows that are tapped most at the very top and is denser, but a bound project
-with nothing running is reduced to a line in a second list, the project name repeats on every
-session row, and Forget lives away from the sessions it kills. A keeps each project's sessions and
-state together, which is what "known projects and sessions" asks for, at the cost of one header line
-per project.
-
 ## Implementation Steps
 
 1. **State machine** (`app.rs`)
@@ -204,12 +200,12 @@ per project.
    - Update existing tests (`Screen::Scan` → `Screen::Home` where they mean "home", `back_to_scan` →
      `back_home`, list reads through `session_rows()`), and add the new tests below.
 2. **Renderer** (`ui.rs`)
-   - Add `Tap::OpenScan`, `Tap::ToggleManage`, `UiState::managing`; reset it off `Home`.
+   - Add `Tap::OpenScan`, `UiState::managing` (flipped directly by `home()`); reset it off `Home`.
    - Add `home` (non-empty and empty) and the state dot helper; strip the lists from `scan`, add its
      Back button and new heading; dispatch `Screen::Home` in `draw`.
    - Move the four scan-screen harness tests to home and add the new ones below.
 3. **Activity** (`android/mod.rs`): handle `OpenScan`, `back_home`, `resume`, the field taps on
-   `Scan` only, and the system Back key on the pairing screens.
+   `Scan` only, and the system Back key on `Scan`, `Confirm`, `Pairing` and `Error`.
 4. **Docs**: see Documentation.
 5. Run from `rust/`: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`,
    `cargo test -p fontaine-android`, and
@@ -225,29 +221,14 @@ per project.
 - `docs/remote.md` (one sentence in "The Android app")
 - `CHANGELOG.md`
 
-## Trade-offs
-
-- **Empty state with a button vs. starting on the scan view when nothing is paired.** Starting on
-  `Scan` would keep first launch exactly as it is now, but it brings back two meanings for the start
-  screen and leaves a first-time user with a camera and no explanation of what to scan. One extra tap
-  behind three short steps is no harder and says where the code comes from.
-- **Forget behind Manage vs. inline.** Inline is one tap fewer, but on the home screen it sits beside
-  the rows tapped most, and a mis-tap is not undoable without re-pairing at the computer. A
-  confirmation dialog was the other option; a mode costs the same two taps and also keeps the
-  everyday screen uncluttered.
-- **Stable store order vs. live-first sorting.** Live-first would surface active work, but on a list
-  that changes while the person aims a tap, rows moving is worse; with few projects the order is
-  learned quickly.
-- **Row label stripped from the friendly name vs. a new descriptor API in `fontaine-remote`.**
-  Exposing `descriptor` would let a lone session show its task, but it adds a second naming rule to
-  keep in step with the drawer's; stripping the group title from the existing unique name keeps one.
-- **Idle "waiting" by time since listening vs. asking the host.** The app has no way to know a
-  session will never come; the 16 s dial window is exactly when a running session must have dialed,
-  so it is the honest boundary between "waiting" and "no session running".
-
 ## Decisions
 
 - 2026-12-04: user chose mockup option A (one card per binding) over option B (flat session list).
+- 2026-12-04: nothing paired shows a pairing-first empty state with a button rather than starting on the scan view, so the start screen has one meaning.
+- 2026-12-04: Forget sits behind Manage rather than inline, so a stray tap on the everyday screen cannot delete a binding.
+- 2026-12-04: groups and rows keep store/arrival order rather than sorting live-first, so rows do not move under a finger.
+- 2026-12-04: the row label is the friendly name minus the group title, not a new descriptor API in `fontaine-remote`, so there is one naming rule.
+- 2026-12-04: the idle "waiting" state is time-based (the 16 s dial window since listening started), as the app cannot ask the host.
 
 ## Documentation
 
@@ -275,7 +256,8 @@ All logic sits in the portable `app.rs` and the headless ImGui harness in `ui.rs
 
 - A new app starts on `Home`; `open_scan` → `Scan`; `back_home` from `Scan`, `Confirm`, `Error` and
   `Session` → `Home`, and from `Pairing` also returns `CancelPairing`.
-- `pause` from `Scan`, `Confirm`, `Error`, `Session` and `Pairing` lands on `Home`.
+- `pause` from `Error`, `Session` and `Pairing` lands on `Home`; from `Scan` and `Confirm` the screen
+  is unchanged.
 - A link submitted on `Home` reaches `Confirm`; a bad link on `Scan` stays on `Scan` with the notice;
   `decline_pairing` stays on `Scan`.
 - Grouping: two project bindings and a session binding with sessions spread across them give groups
