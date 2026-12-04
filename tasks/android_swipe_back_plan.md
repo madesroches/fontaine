@@ -91,8 +91,9 @@ previous touch armed):
    composer open the transcript above it can own a press, but `Tap::Back` does not hide the
    keyboard, so leaving from there would go home with it still showing.
 
-A long press (`selection_gestures` sets `long_press_handled` and abandons the scroll), a handle
-drag (`handle_press`) and a pinch (`cancel_touch`) each call `disarm`.
+A long press (`selection_gestures` sets `long_press_handled` and abandons the scroll) and a pinch
+(`cancel_touch`) each call `disarm`. A handle press needs no disarm: `handle_press` is true only on
+its click frame, where `free` is false, so `SwipeBack::press` already runs with `armed = false`.
 
 ### Android layer: `ui.rs`
 
@@ -129,8 +130,7 @@ drag (`handle_press`) and a pinch (`cancel_touch`) each call `disarm`.
 
 1. `scroll.rs`: make `VELOCITY_WINDOW` `pub(crate)`; add `Pan::is_horizontal` and a unit test.
 2. Add `swipe.rs` with `SwipeBack` and its unit tests; declare `pub mod swipe;` in `lib.rs`.
-3. `ui.rs`: add `swipe_back` to `UiState`; disarm it in `cancel_touch`, `handle_press` (when it
-   takes the press) and the long-press branch of `selection_gestures`; arm/feed/release it in
+3. `ui.rs`: add `swipe_back` to `UiState`; disarm it in `cancel_touch` and the long-press branch of `selection_gestures`; arm/feed/release it in
    `drag_scroll` on every click and make that return whether it fired; disarm it in `draw()`'s
    off-session reset block; give `session()` the `taps` vector and push
    `Tap::Back`.
