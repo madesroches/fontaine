@@ -50,8 +50,8 @@ pub(super) trait SimpleClient: Send + Sync + 'static {
 pub(super) struct SimpleConnected<C> { client: C, vendor: ProviderId }
 
 impl<C: SimpleClient> AccountClient for SimpleConnected<C> {
-    completion  -> client.completion_with(model, unlisted_facts(vendor.clone(), model))
-    catalog_vendor -> Some(vendor.clone())
+    completion  -> client.completion_with(model, unlisted_facts(vendor, model))
+    catalog_vendor -> Some(vendor)
     list -> list_ids(client.list_models())
 }
 ```
@@ -62,8 +62,6 @@ impl<C: SimpleClient> AccountClient for SimpleConnected<C> {
 (the config types differ and are three lines each) and return
 `Arc::new(SimpleConnected::new(client, vendor("openai")))`. The `Provider` impls (name,
 credential, default endpoint) stay in their files; the `Connected` structs are deleted.
-
-If `ProviderId` is `Copy`, drop the `.clone()`s; the implementer follows the type.
 
 ### `list_ids` helper — `providers/mod.rs`
 
@@ -106,7 +104,10 @@ list, and `BaseUrlPolicy`'s doc says it is also enforced on load, not only asked
 5. Update `databricks.rs`'s `validate_wants_the_workspace_origin` unit test: the `None` / `""`
    cases now pass `Databricks.validate` (they are refused by `check_account`, which the
    integration tests cover). Add unit tests listed below.
-6. Run fmt, clippy, tests.
+6. Add a `## [Unreleased]` → `### Changed` entry to `CHANGELOG.md` naming the dedup (#857) and
+   saying the Databricks missing-`base_url` error now uses the generic
+   `required for kind = "databricks"` wording.
+7. Run fmt, clippy, tests.
 
 ## Files to Modify
 
@@ -116,6 +117,7 @@ list, and `BaseUrlPolicy`'s doc says it is also enforced on load, not only asked
 - `rust/fontaine-sdk/src/core/providers/{anthropic,kimi,ollama,openai_compatible,openrouter,opencode_go}.rs`
 - `rust/fontaine-sdk/src/core/providers/databricks.rs`
 - `rust/fontaine-sdk/src/core/config.rs`
+- `CHANGELOG.md`
 
 ## Trade-offs
 
@@ -140,26 +142,24 @@ list, and `BaseUrlPolicy`'s doc says it is also enforced on load, not only asked
 ## Documentation
 
 None: no user-visible behavior changes (`docs/configuration.md:196` and `docs/providers.md`
-already say `base_url` is required for these two kinds). CHANGELOG entry under internal changes
-is added by the PR step if the changelog tracks refactors.
+already say `base_url` is required for these two kinds).
 
 ## Testing Strategy
 
-Unit tests (in `simple.rs` and `config.rs`'s test module):
+Unit tests (in `providers/mod.rs`'s and `config.rs`'s test modules):
 
 - `list_ids` maps a `ModelList` of two entries to their ids in order, and passes a
   `ProviderError` through boxed.
-- `SimpleConnected::catalog_vendor` returns the vendor it was built with (openai and gemini).
-- `check_account` refuses an `openai-compatible` and a `databricks` account with no `base_url`
-  and with `base_url = ""`, with key `accounts.<name>.base_url` and a message containing
-  `required`; accepts a `Fixed` kind (`openai`) and an `Optional` kind (`ollama`) without one.
+- `check_account` refuses `base_url = ""` for one `Required` kind with key
+  `accounts.<name>.base_url` and a message containing `required`.
 - `Databricks.validate` still refuses a path, a query and a non-URL; accepts an absent URL.
 
 Existing coverage that must stay green unchanged: `tests/providers.rs`
 (`openai_compatible_still_needs_a_base_url`, `databricks_wants_the_workspace_origin_and_names_the_key`),
-`tests/account_ops.rs::build_runs_the_checks_the_loader_runs`, and the `tests/models.rs` /
-cassette runs that drive `openai` and `gemini` accounts through listing and completion over
-wiremock — those exercise the new `SimpleConnected` end to end.
+`tests/account_ops.rs::build_runs_the_checks_the_loader_runs`,
+`tests/providers.rs::every_kind_but_the_arbitrary_gateway_names_a_catalog_vendor`, and the
+`tests/models.rs` openai/gemini wiremock tests, which cover completion through `SimpleConnected`
+(listing is covered by the `list_ids` unit test).
 
 ## Open Questions
 
