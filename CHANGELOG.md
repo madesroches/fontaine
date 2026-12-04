@@ -46,7 +46,7 @@ All notable changes are recorded here. The format follows
   listed, loaded with their history replayed, resumed and closed; the client's stdio and http MCP
   servers are connected. AFK cannot be turned on from a client. See `docs/ide.md`.
 - A paired device can set the permission mode (#803): the Android app's drawer shows the modes on
-  the Shift+Tab cycle as radios, and `fontaine attach` sends Shift+Tab to the host, which applies it
+  the Shift+Tab cycle as a dropdown, and `fontaine attach` sends Shift+Tab to the host, which applies it
   through the same path as its own Shift+Tab, so the same AFK refusals hold, the change is announced
   in the host transcript with the device's name, audited, and recorded with the device's node id on
   the ledger's AFK records. `dontAsk` stays out of reach, and `/afk` and the guardian toggles stay

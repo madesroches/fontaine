@@ -9,8 +9,7 @@ use fontaine_remote::{BindingId, SessionKey};
 use sys::{ImVec2_c, ImVec4_c};
 
 use crate::app::{
-    AgentChip, AgentHeader, DialogView, HomeGroup, IdleState, Screen, SessionRow, SessionState,
-    View,
+    self, AgentHeader, DialogView, HomeGroup, IdleState, Screen, SessionRow, SessionState, View,
 };
 use crate::chrome::Chrome;
 use crate::commands::{self, device_entries, line};
@@ -2104,23 +2103,66 @@ fn selection_bar(state: &mut UiState, blocks: &[Block], taps: &mut Vec<Tap>) {
     }
 }
 
-/// The agent rows of the drawer: each is a tap to view that agent. A `!` marks one with a dialog
-/// waiting.
-fn agent_rows(agents: &[AgentChip<'_>], taps: &mut Vec<Tap>) {
+/// The drawer's agent dropdown: closed it shows the agent on screen, and a pick views that agent.
+/// A `!` marks an agent with a dialog waiting.
+fn agent_combo(view: &View<'_>, taps: &mut Vec<Tap>) {
+    let agents = &view.agents;
     if agents.is_empty() {
         return;
     }
     caption("agents");
-    for (i, chip) in agents.iter().enumerate() {
-        let label = format!(
-            "{}##agent-{i}",
-            layout::agent_combo_preview(chip.name, chip.status, chip.waiting)
-        );
-        let colors = if chip.selected { &ACCENT } else { &NEUTRAL };
-        if styled_button(&label, avail_width(), colors) {
-            taps.push(Tap::ViewAgent(chip.id.map(str::to_string)));
+    let fallback = view.header.as_ref().map_or("main", |h| h.name);
+    let preview = app::agent_combo_label(agents, fallback);
+    if combo("agent-combo", &preview, None) {
+        for (i, chip) in agents.iter().enumerate() {
+            let label = format!(
+                "{}##agent-{i}",
+                layout::agent_combo_preview(chip.name, chip.status, chip.waiting)
+            );
+            if selectable(&label, chip.selected) && !chip.selected {
+                taps.push(Tap::ViewAgent(chip.id.map(str::to_string)));
+            }
         }
+        // SAFETY: balances the true `igBeginCombo` in `combo`.
+        unsafe { sys::igEndCombo() };
     }
+}
+
+/// A full-width dropdown whose closed box shows `preview`, in `color` when given. Returns whether
+/// the list is open: the caller then draws its items and ends the combo.
+fn combo(id: &str, preview: &str, color: Option<[f32; 4]>) -> bool {
+    let id = c(id);
+    let preview = c(preview);
+    // SAFETY: a frame is open; the text color pushed for the preview is popped right after
+    // `igBeginCombo`, so the list items keep the default one, and both strings are NUL-terminated.
+    let open = unsafe {
+        sys::igSetNextItemWidth(avail_width());
+        if let Some(color) = color {
+            sys::igPushStyleColor_Vec4(sys::ImGuiCol_Text, rgba(color));
+        }
+        let open = sys::igBeginCombo(id.as_ptr(), preview.as_ptr(), 0);
+        if color.is_some() {
+            sys::igPopStyleColor(1);
+        }
+        open
+    };
+    // An open combo's popup Begin overwrites the last-item data, so only a closed one has its own
+    // rect to record.
+    #[cfg(test)]
+    if !open {
+        record_item_rect(item_key(id.to_str().expect("ids are built from str")));
+    }
+    open
+}
+
+/// One row of a dropdown's list; true when picked.
+fn selectable(label: &str, selected: bool) -> bool {
+    let label = c(label);
+    // SAFETY: a frame is open inside an open popup and `label` is NUL-terminated.
+    let picked = unsafe { sys::igSelectable_Bool(label.as_ptr(), selected, 0, v2(0.0, 0.0)) };
+    #[cfg(test)]
+    record_item_rect(item_key(label.to_str().expect("labels are built from str")));
+    picked
 }
 
 fn agent_header(header: &AgentHeader<'_>) {
@@ -2580,8 +2622,8 @@ fn drawer_body(
     if let Some(header) = &view.header {
         agent_header(header);
     }
-    mode_grid(view, taps);
-    agent_rows(&view.agents, taps);
+    mode_combo(view, taps);
+    agent_combo(view, taps);
     session_tiles(view, state, taps);
     if !view.queued.is_empty() {
         caption("queued");
@@ -2594,9 +2636,9 @@ fn drawer_body(
     }
 }
 
-/// The mode radios, two to a row in cycle order with the current one checked. A tap asks the host
-/// and the radio moves when the host confirms.
-fn mode_grid(view: &View<'_>, taps: &mut Vec<Tap>) {
+/// The mode dropdown, its list in cycle order. A pick asks the host and leaves the drawer open;
+/// the closed box moves when the host confirms.
+fn mode_combo(view: &View<'_>, taps: &mut Vec<Tap>) {
     let Some(mode) = &view.mode else {
         return;
     };
@@ -2608,23 +2650,26 @@ fn mode_grid(view: &View<'_>, taps: &mut Vec<Tap>) {
     }
     // SAFETY: a frame is open; balanced below.
     unsafe { sys::igBeginDisabled(!mode.settable) };
-    let (spacing_x, _) = style_pair(|s| s.ItemSpacing);
-    let width = (avail_width() - spacing_x) * 0.5;
-    for (i, choice) in view.mode_choices.iter().enumerate() {
-        let label = format!(
-            "{} {}##mode-{}",
-            if choice.current { "(o)" } else { "( )" },
-            plain(&choice.label),
-            choice.name
-        );
-        let colors = if choice.current { &ACCENT } else { &NEUTRAL };
-        if styled_button(&label, width, colors) && !choice.current {
-            taps.push(Tap::SetMode(choice.name.clone()));
+    if combo(
+        "mode-combo",
+        &plain(mode.label),
+        Some(mode_color(mode.name)),
+    ) {
+        for choice in &view.mode_choices {
+            let label = format!("{}##mode-{}", plain(&choice.label), choice.name);
+            // SAFETY: a frame is open; balanced by the pop below.
+            unsafe {
+                sys::igPushStyleColor_Vec4(sys::ImGuiCol_Text, rgba(mode_color(&choice.name)))
+            };
+            let picked = selectable(&label, choice.current);
+            // SAFETY: balances the push above.
+            unsafe { sys::igPopStyleColor(1) };
+            if picked && !choice.current {
+                taps.push(Tap::SetMode(choice.name.clone()));
+            }
         }
-        if i % 2 == 0 && i + 1 < view.mode_choices.len() {
-            // SAFETY: a frame is open.
-            unsafe { sys::igSameLine(0.0, -1.0) };
-        }
+        // SAFETY: balances the true `igBeginCombo` in `combo`.
+        unsafe { sys::igEndCombo() };
     }
     // SAFETY: balances `igBeginDisabled`.
     unsafe { sys::igEndDisabled() };
@@ -2757,6 +2802,8 @@ mod tests {
     use std::sync::{Mutex, MutexGuard};
 
     use serde_json::json;
+
+    use fontaine_remote::ClientEvent;
 
     use super::*;
     use crate::app::App;
@@ -2913,44 +2960,126 @@ mod tests {
         ITEM_RECTS.with(|rects| rects.borrow().iter().any(|(key, _)| key == id))
     }
 
-    #[test]
-    fn a_tap_on_an_agent_row_views_it_and_does_not_close_the_drawer_first() {
-        let app = with_agents();
-        let view = app.view();
-        let mut h = Harness::new();
-        let mut state = UiState::default();
-        h.open_drawer(&view, &mut state);
-        // The bar lists main, then the running, then the failed, then the rest: a1 is last.
-        let taps = h.tap(&view, &mut state, "agent-3");
-        assert_eq!(taps, [Tap::ViewAgent(Some("a1".into()))]);
-        assert_eq!(state.chrome, Chrome::Reading);
-    }
-
-    #[test]
-    fn a_tap_on_the_main_row_views_main() {
-        let app = with_agents();
-        let view = app.view();
-        let mut h = Harness::new();
-        let mut state = UiState::default();
-        h.open_drawer(&view, &mut state);
-        assert_eq!(h.tap(&view, &mut state, "agent-0"), [Tap::ViewAgent(None)]);
-    }
-
-    #[test]
-    fn a_tap_on_a_mode_radio_asks_for_that_mode_and_keeps_the_drawer_open() {
+    fn modes_app() -> App {
         let mut app = paired();
         with_modes(
             &mut app,
             "manual",
             &["manual", "acceptEdits", "auto", "afk"],
         );
+        app
+    }
+
+    #[test]
+    fn an_agent_pick_from_the_dropdown_views_it_and_closes_the_drawer() {
+        let app = with_agents();
         let view = app.view();
         let mut h = Harness::new();
         let mut state = UiState::default();
         h.open_drawer(&view, &mut state);
+        assert!(h.tap(&view, &mut state, "agent-combo").is_empty());
+        assert_eq!(state.chrome, Chrome::Drawer);
+        // The list has main, then the running, then the failed, then the rest: a1 is last.
+        let taps = h.tap(&view, &mut state, "agent-3");
+        assert_eq!(taps, [Tap::ViewAgent(Some("a1".into()))]);
+        assert_eq!(state.chrome, Chrome::Reading);
+    }
+
+    #[test]
+    fn picking_main_from_the_agent_dropdown_views_main() {
+        let mut app = with_agents();
+        app.view_agent(Some("a1"));
+        let view = app.view();
+        let mut h = Harness::new();
+        let mut state = UiState::default();
+        h.open_drawer(&view, &mut state);
+        assert!(h.tap(&view, &mut state, "agent-combo").is_empty());
+        assert_eq!(h.tap(&view, &mut state, "agent-0"), [Tap::ViewAgent(None)]);
+    }
+
+    #[test]
+    fn a_mode_pick_from_the_dropdown_asks_for_that_mode_and_keeps_the_drawer_open() {
+        let app = modes_app();
+        let view = app.view();
+        let mut h = Harness::new();
+        let mut state = UiState::default();
+        h.open_drawer(&view, &mut state);
+        assert!(h.tap(&view, &mut state, "mode-combo").is_empty());
+        assert_eq!(state.chrome, Chrome::Drawer);
+        // A press on the combo list is not a press outside the drawer.
         let taps = h.tap(&view, &mut state, "mode-auto");
         assert_eq!(taps, [Tap::SetMode("auto".into())]);
         assert_eq!(state.chrome, Chrome::Drawer);
+    }
+
+    #[test]
+    fn picking_the_current_mode_sends_nothing() {
+        let app = modes_app();
+        let view = app.view();
+        let mut h = Harness::new();
+        let mut state = UiState::default();
+        h.open_drawer(&view, &mut state);
+        assert!(h.tap(&view, &mut state, "mode-combo").is_empty());
+        assert!(h.tap(&view, &mut state, "mode-manual").is_empty());
+    }
+
+    #[test]
+    fn the_mode_dropdown_cannot_open_while_reconnecting() {
+        let mut app = modes_app();
+        app.on_client_event(ClientEvent::Reconnecting { after_ms: 1000 });
+        let view = app.view();
+        let mut h = Harness::new();
+        let mut state = UiState::default();
+        h.open_drawer(&view, &mut state);
+        h.tap(&view, &mut state, "mode-combo");
+        assert!(!drawn("mode-auto"));
+    }
+
+    #[test]
+    fn an_older_host_shows_the_mode_read_only() {
+        let mut app = paired();
+        with_modes(&mut app, "manual", &[]);
+        let view = app.view();
+        let mut h = Harness::new();
+        let mut state = UiState::default();
+        h.open_drawer(&view, &mut state);
+        assert!(!drawn("mode-combo"));
+    }
+
+    #[test]
+    fn only_one_control_per_list_is_drawn_while_closed() {
+        let mut app = paired();
+        app.on_client_event(crate::app::fixtures::snapshot(json!({
+            "entries": [],
+            "status": { "mode": "manual", "model": "m", "running": false,
+                "modes": ["manual", "acceptEdits", "auto", "afk"], "agents": [
+                { "id": null, "name": "main", "status": "idle" },
+                { "id": "a1", "name": "one", "status": "done" },
+            ]},
+            "dialog": null,
+        })));
+        let view = app.view();
+        let mut h = Harness::new();
+        let mut state = UiState::default();
+        h.open_drawer(&view, &mut state);
+        assert!(drawn("mode-combo"));
+        assert!(drawn("agent-combo"));
+        for choice in &view.mode_choices {
+            assert!(!drawn(&format!("mode-{}", choice.name)));
+        }
+        for i in 0..view.agents.len() {
+            assert!(!drawn(&format!("agent-{i}")));
+        }
+    }
+
+    #[test]
+    fn no_agent_dropdown_with_only_main() {
+        let app = paired();
+        let view = app.view();
+        let mut h = Harness::new();
+        let mut state = UiState::default();
+        h.open_drawer(&view, &mut state);
+        assert!(!drawn("agent-combo"));
     }
 
     #[test]

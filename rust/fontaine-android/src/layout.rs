@@ -239,7 +239,7 @@ pub fn margin(scale: f32) -> f32 {
     16.0 * scale
 }
 
-/// Whether the agents bar shows: only once the session has an agent besides main, and main is
+/// Whether the agent dropdown shows: only once the session has an agent besides main, and main is
 /// always in the host's list, so one entry is main alone.
 pub fn agents_bar_visible(listed: usize) -> bool {
     listed > 1

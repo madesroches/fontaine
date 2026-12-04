@@ -23,8 +23,8 @@ impl Chrome {
         }
     }
 
-    /// The drawer's handle, the scrim or an agent row: closes the drawer. Anything else is left
-    /// as it is.
+    /// The drawer's handle, the scrim or an agent picked from the dropdown: closes the drawer.
+    /// Anything else is left as it is.
     pub fn dismiss_drawer(self) -> Chrome {
         match self {
             Chrome::Drawer => Chrome::Reading,
