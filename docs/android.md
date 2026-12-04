@@ -69,8 +69,8 @@ folder, such as `laptop · fontaine`, and tagged `project` or `this session only
 order the bindings were made in and rows keep the order sessions came up, so nothing moves under
 your finger. Each card lists its sessions as one-tap rows: tap one to open it. The app keeps every
 live session's transcript current in the background, so switching needs no reload, and a session
-that dials in while home is open appears on its own. Leave a session with the drawer's Leave tile:
-it returns to home and stays live in its card.
+that dials in while home is open appears on its own. Leave a session with the drawer's Leave tile
+or by swiping left on its transcript: it returns to home and stays live in its card.
 
 A row's label is the session's friendly name without the card title: when two sessions of a project
 would read the same, the session's name (from `--name` or `/rename`) or a line from its first prompt
@@ -113,6 +113,10 @@ until it commits. The keyboard's Send key submits the field, like Enter.
 The transcript fills the whole screen. Nothing is a permanent bar: a few controls float over it, and
 the rest sit in a drawer you pull down.
 
+- Swipe left across the transcript to leave the session, as the drawer's **Leave** tile does; it stays
+  live in its card. The swipe works while the composer and the drawer are closed. On a transcript
+  scrolled sideways, a drag scrolls it until it reaches its right edge; lift, then swipe again to
+  leave.
 - The **status pill** at the top shows the mode, the agent on screen and, as `! 2`, how many agents
   wait on a dialog. While the link is down it reads "reconnecting in 2.1s". A host notice appears as
   a short line under it. **Touch the pill to pull the drawer down from the top**; that is the only

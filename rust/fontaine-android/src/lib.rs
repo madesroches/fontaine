@@ -17,6 +17,7 @@ pub mod scan;
 pub mod scroll;
 pub mod select;
 pub mod store;
+pub mod swipe;
 pub mod zoom;
 // Items are used only by the Android glue; host test builds would otherwise flag them as dead.
 #[cfg(any(target_os = "android", test))]
