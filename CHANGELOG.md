@@ -31,6 +31,7 @@ All notable changes are recorded here. The format follows
   `/remote off`. `fontaine attach` takes a ticket only: `fontaine attach <label>`, `--host-name` and
   `attach_hosts.json` are gone. An older app that pairs is treated as a terminal device; a new app
   pairing with an older Fontaine fails with "this host is too old; update Fontaine".
+- The transitive dependency `pin-project-lite` is updated from 0.2.17 to 0.2.19.
 
 ### Added
 
