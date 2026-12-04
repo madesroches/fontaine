@@ -20,7 +20,7 @@ leftover box.
   it. A refused pick sends a `Level::Warning` notice to that device (`refuse`, `remote.rs:922`).
 - App side, `rust/fontaine-android/src/app.rs:1010` `Mirror::on_client_event`:
   `ClientEvent::Notice` sets `self.notice = Some(text)` (warnings prefixed `host: `). The only
-  places that clear `Mirror::notice` are `send_prompt` (`app.rs:847`). Other mirror notices
+  place that clears `Mirror::notice` is `send_prompt` (`app.rs:847`). Other mirror notices
   (`PromptRejected`, an unreadable snapshot or event, the over-limit and main-only refusals of
   `send_prompt`) are just as sticky.
 - `Mirror::view` (`app.rs:1238`) shows `app_notice.or(self.notice)`; `ui.rs:2222` `overlays`
@@ -52,8 +52,7 @@ Session notices become timed: each lasts `NOTICE_TTL` (6 s) from the first tick 
 - `App::tick(now)` ages only the mirror on screen (the selected session's mirror when
   `screen == Screen::Session`) with one helper, `Mirror::age_notice(now)`: it stamps
   `since = Some(now)` where it is `None`, and clears the notice once `now - since >= NOTICE_TTL`.
-  `tick` does run while the app is backgrounded (the `android_main` loop calls `frame()` every
-  pass), but the controller is dropped on pause so no events arrive then. Aging only the mirror
+  Aging only the mirror
   on screen means a notice for a session that is not shown is not stamped, so it cannot expire
   undrawn: the first tick that can draw it stamps it.
 - `Mirror::view` exposes `notice.text`; `View::notice`'s type is unchanged, so `ui.rs` needs no
@@ -79,11 +78,13 @@ and the terminal attach client's behaviour is unchanged.
 2. Tests (below).
 3. `docs/android.md`: the status pill bullet says a host notice shows as a short line under the
    pill for a few seconds, then goes away.
+4. `CHANGELOG.md`: an `[Unreleased]` → `### Fixed` entry for #839 (done by the `pr` step).
 
 ## Files to Modify
 
 - `rust/fontaine-android/src/app.rs`
 - `docs/android.md`
+- `CHANGELOG.md`
 
 ## Trade-offs
 
