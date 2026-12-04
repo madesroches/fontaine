@@ -77,9 +77,8 @@ Screen::Home ──"Connect a new project"/"Scan a QR code"──▶ Screen::Sca
 - `App::open_scan()` moves `Home → Scan`. `App::back_home()` replaces `back_to_scan`: same body,
   ends on `Home`, still returns `Action::CancelPairing` when leaving `Pairing`. Every former "go to
   Scan" in `forget` and `pause` goes to `Home`; `pause` also moves `Pairing`, `Session` and `Error` to
-  `Home`; `Scan` and `Confirm` stay put (the camera permission dialog pauses the activity, and the
-  camera is already dropped on pause and only restarts while resumed), so the app reopens with the
-  camera off. `decline_pairing` stays on `Scan`
+  `Home`; `Scan` and `Confirm` stay put (so the camera permission dialog, which pauses the
+  activity, returns to the scan view). `decline_pairing` stays on `Scan`
   (the person was scanning) and a bad link still leaves the person on `Scan` with the notice.
 - `submit_link` also accepts `Home`, so a link from the system camera (intent) at launch still
   reaches the confirmation.
@@ -153,8 +152,8 @@ explains that Forget rejects the binding's sessions until the next pairing, and 
     bordered child per group (`igBeginChild` with `ImGuiChildFlags_Borders |
     ImGuiChildFlags_AutoResizeY`, the scan card's border colour): the title in BRIGHT (slightly larger, like `heading`), the scope tag
     (`project` / `this session only`) or Forget, then one full-width row per session drawn like
-    `pill_body`: an `igInvisibleButton` whose id comes from the session's short id (through
-    `host_label` so a `##` in it is safe) and which calls `record_item_rect` so the harness finds it,
+    `pill_body`: an `igInvisibleButton` with id `##{short}` (the text is drawn on the draw list, so a `##` in the
+    name cannot cut it) which calls `record_item_rect(&short)` so the harness finds it,
     then on the draw list the state dot (`ImDrawList_AddCircleFilled`, like `scanning_label`), the
     left-aligned row label and the right-aligned state word. An idle group draws its dot and "Waiting for the session to
     connect…" or "No session running. Start fontaine in this folder." (session-scope: "…Run
@@ -283,7 +282,7 @@ All logic sits in the portable `app.rs` and the headless ImGui harness in `ui.rs
   drawn on home.
 - Populated home: each session row is found under its short-id item key (recorded by
   `record_item_rect`) and tapping it yields `OpenSession(key)`
-  (the two existing session-list tests, moved); names holding `##` still draw whole and open.
+  (the two existing session-list tests, moved); a name holding `##` is still drawn whole.
 - Forget is not drawn until Manage is tapped; after it, tapping a binding's Forget yields
   `ForgetBinding(id)` (the existing bindings test, extended); Done hides it again.
 - The scan view draws "Allow camera" with the camera off and a Back button yielding `Tap::Back` (the
