@@ -78,14 +78,18 @@ drag never leaves.
 
 ### When a swipe is armed (the conflict rule)
 
-Armed at the press, in `drag_scroll`, only when all hold:
+Armed at the press, in `drag_scroll`, only when all hold (`press` is called on every click, with
+`armed` false whenever any of these fails, so a press the transcript does not own never keeps a
+previous touch armed):
 
 1. The transcript owns the press (`state.press_owned`, already computed there).
 2. The transcript cannot scroll further right: `ScrollMaxX <= 0.0` or
    `ScrollX >= ScrollMaxX - 0.5`. A leftward drag then has nothing to scroll, so taking it for
    the swipe steals nothing from sideways scrolling. Decided at the press only: a drag that
    *reaches* the right edge mid-way never leaves, nor does the fling after it.
-3. The drawer is not open (`state.chrome != Chrome::Drawer`; the drawer is modal anyway).
+3. Nothing else is open: `state.chrome == Chrome::Reading` (no composer, no drawer). With the
+   composer open the transcript above it can own a press, but `Tap::Back` does not hide the
+   keyboard, so leaving from there would go home with it still showing.
 
 A long press (`selection_gestures` sets `long_press_handled` and abandons the scroll), a handle
 drag (`handle_press`) and a pinch (`cancel_touch`) each call `disarm`.
@@ -93,12 +97,13 @@ drag (`handle_press`) and a pinch (`cancel_touch`) each call `disarm`.
 ### Android layer: `ui.rs`
 
 - `UiState` gains `swipe_back: SwipeBack`.
-- `drag_scroll` feeds it beside the `Pan`: `press` where `scroll.press` is called (with the armed
-  rule above), `drag` while down, and on release
+- `drag_scroll` feeds it beside the `Pan`: `press` on every click (with the armed rule above;
+  `armed` is false when the press is not owned), `drag` while down, and on release
   `swipe.release(now, scroll.is_horizontal(), transcript width, scale)`; the transcript width is
-  `state.transcript_rect` width. `Pan::release` must be called after reading `is_horizontal` (the
-  lock is per drag and reset by the next press, so either order works; read first for clarity).
-  On true, `drag_scroll` returns `true`.
+  `state.transcript_rect` width. Read `is_horizontal` before `Pan::release` (either order works;
+  the lock resets only at the next press). On true, `drag_scroll` returns `true`.
+- `draw()`'s off-session reset block also calls `swipe_back.disarm()`, so a touch released off the
+  session screen cannot stay armed.
 - `drag_scroll` returns `bool` (swiped back); `session()` takes `taps: &mut Vec<Tap>` and pushes
   `Tap::Back` when it is true. `draw()` passes its `taps`. So the swipe goes through exactly the
   path the Leave tile does: `handle_tap(Tap::Back)` -> `chrome.left_session()` +
@@ -126,7 +131,8 @@ drag (`handle_press`) and a pinch (`cancel_touch`) each call `disarm`.
 2. Add `swipe.rs` with `SwipeBack` and its unit tests; declare `pub mod swipe;` in `lib.rs`.
 3. `ui.rs`: add `swipe_back` to `UiState`; disarm it in `cancel_touch`, `handle_press` (when it
    takes the press) and the long-press branch of `selection_gestures`; arm/feed/release it in
-   `drag_scroll` and make that return whether it fired; give `session()` the `taps` vector and push
+   `drag_scroll` on every click and make that return whether it fired; disarm it in `draw()`'s
+   off-session reset block; give `session()` the `taps` vector and push
    `Tap::Back`.
 4. Harness tests in `ui.rs` (see Testing Strategy).
 5. `docs/android.md`: in "In a session", say that swiping left on the transcript also leaves the
@@ -191,6 +197,8 @@ view:
 - a vertical drag and a short leftward drag return no `Tap::Back`.
 - a long press held past `LONG_PRESS_SECS` then dragged left selects and does not leave.
 - a press on the composer (open composer, drag left in its field) returns no `Tap::Back`.
+- with the composer open, a leftward drag on the transcript above it returns no `Tap::Back`.
+- a press not owned by the transcript (e.g. on an overlay) after an armed touch never leaves.
 
 That `Tap::Back` from a session keeps the session live is already pinned by the existing `app.rs`
 tests of `back_home` from `Screen::Session`; no new `App` code path exists.
