@@ -15,7 +15,7 @@ persistent host. `/remote-control-session` and `/remote-control-project` share o
 saves it in user-scope storage under the project's canonical path, so every later interactive session in
 that project turns remote control on by itself and keeps dialing the app while the app is open. These
 changes follow from that design:
-- The host key becomes per-session and in-memory only (`remote_host.key` goes).
+- The host key becomes per remote-control endpoint and in-memory only (`remote_host.key` goes).
 - The one-remote-host-per-user lock goes.
 - `/remote-control` is renamed with no alias.
 - `fontaine attach` becomes ticket-only.
@@ -302,7 +302,8 @@ on the host.
   and calls `RemoteServer::start_dialer`.
   - This also applies to `--resume` and `--continue`, because the binding belongs to the project, not
     to a session.
-  - `/clear` tears remote control down (`remote_clear` → `remote_teardown`) and sets it `Off`. After it
+  - `/clear` tears remote control down (`remote_clear` → `remote_teardown`) and sets it `Off`; the endpoint ends, so
+    attached terminals and session bindings need a new ticket afterwards. After it
     the session calls `start_remote_bound` again only if the project binding's dialer was running just
     before the clear (not after `/remote off` or `/remote-control-project off`). `/resume` and
     `/branch` end the drive and start a fresh one, whose startup check covers them.
@@ -327,9 +328,10 @@ on the host.
 | On, no binding | `remote: starting`, `remote: ticket live` or `remote: no live ticket`, with ` · N device(s)` appended when terminals are attached |
 | Dialer waiting | `remote: waiting for <label>` |
 | Controller connected | `remote: <label>` |
-| Project binding inert | `remote: <label> unbound` |
+| Project binding inert | `remote: project · <label> unbound` |
 | Session binding inert | `remote: <label> unbound`, without the `project ·` prefix |
 | Project binding active | the text is prefixed `project ·`, e.g. `remote: project · waiting for Pixel 8` |
+| Several bindings in one session | each binding's text, joined with ` · ` |
 | Terminal devices attached | ` · N device(s)` is appended; the count excludes binding controllers, which `hub().device_count()` would include |
 
 This way remote control is never on silently.
@@ -389,11 +391,13 @@ A read error counts as revoked, which keeps today's fail-closed rule.
 - `AttachArgs` keeps `target` (a ticket or link), `--ticket-stdin`, `--message` and `--name`.
   `--host-name` and the label and node-prefix selector are removed. `Target::Host`, `remember` and
   `AttachHosts` are removed from the CLI path.
-- Reconnect within the session's lifetime works as today. The host node id is stable for that
-  lifetime, and the host keeps the device in its in-memory paired set.
+- Reconnect within the remote-control endpoint's lifetime works as today. The host node id is stable
+  for that lifetime, and the host keeps the device in its in-memory paired set. `/clear` and
+  `/remote off` end the endpoint: the host says `Bye`, the node id changes, and attached terminals and
+  session bindings need a new ticket. Only a project binding comes back (per the `/clear` rule in §5).
 - The host still asks for confirmation when a terminal attaches. This is unchanged and
   conservative.
-- When the session ends, the next attach needs a new ticket.
+- When the endpoint ends (the session ends, `/clear` or `/remote off`), the next attach needs a new ticket.
 - A stale `attach_hosts.json` is left on disk and ignored.
 
 ### 9. Android app
@@ -536,7 +540,7 @@ Each property, and what keeps it:
     persistent host key), ~925 (`### Guardian`, #664, "the paired NodeId, stored in the user-scope
     `paired_devices.json` and revocable, is the authorization"), ~1434 (#664, `fontaine attach <ticket|host>` / `/remote on`) and ~1437 (#706,
     `/remote-control` maps onto `/remote control`). Add the new address-lookup line (the host key is
-    per session; the app publishes its node id only while open) at the end of `### Config`, and the
+    per remote-control endpoint and published while remote control is on; the app publishes its node id only while open) at the end of `### Config`, and the
     rest of this plan's Decisions at the end of `### TUI`, dated, with `(#832)`.
 
 ## Files to Modify
@@ -571,9 +575,12 @@ Each property, and what keeps it:
 - 2026-12-03: `/remote-control` is renamed `/remote-control-session` with no alias, and
   `/remote control` and `/remote on` are removed. This deviates from Claude Code's `/remote-control`
   name. Reason: the session and project scopes are siblings, and the issue decides no alias.
-- 2026-12-03: The host key is per session and in memory only; `remote_host.key`,
+- 2026-12-03: The host key is per remote-control endpoint and in memory only; `remote_host.key`,
   `remote_host.lock`, `paired_devices.json`, `attach_hosts.json`, `fontaine attach <label>` and
   `--host-name` go. Reason: decided by the issue.
+- 2026-12-03: `/clear` and `/remote off` end the endpoint, so the next one has a new host key and node id;
+  attached terminals and session bindings need a new ticket, and only a project binding comes back.
+  Reason: no key retention across teardown keeps the key in-memory and simple.
 - 2026-12-03: `fontaine attach` still needs the host-terminal confirmation for every new terminal
   device. Reason: the conservative choice the issue left open.
 - 2026-12-03: A project binding that the app no longer knows (`NotPaired` from the controller) becomes
@@ -607,8 +614,9 @@ Each property, and what keeps it:
 - `docs/configuration.md:1277`: name the commands that enable remote control, and project
   bindings.
 - `docs/configuration.md:1274` (the `relay` row): replace "publishes the host's node id and home relay
-  URL … so paired devices can find it again" with the app publishing its node id while it is open; the
-  host key is per session.
+  URL … so paired devices can find it again" with both sides publishing on the default relay: the host
+  its per-endpoint node id while remote control is on (so an id-only ticket resolves), and the app its
+  permanent node id while it is open.
 - `docs/remote.md:50-59` (the `paired_devices.json` storage paragraph and the owner-only files list):
   replace with `remote_bindings.json` (host) and `controller_bindings.json` (app).
 - `docs/remote.md` "Revoking a device" (~:113-116): rewrite for bindings, replacing the offline revoke of
@@ -639,11 +647,11 @@ in-process test relay.
     `SessionUp`.
   - A bad signature gets no `SessionUp`.
   - A proof replayed on a second connection with a different nonce fails.
-  - A controller that drops and comes back is redialed within `DIAL_MAX`, and resumes from the ring
+  - A controller that drops and comes back is redialed within `DIAL_ATTEMPT + DIAL_MAX`, and resumes from the ring
     (replay, not snapshot).
   - Two hosts dialing one controller give two independent sessions.
   - An incoming `CONTROL_ALPN` connection at the host is refused.
-  - A terminal pairing (`controller: false`) reconnects within the session's lifetime and needs no
+  - A terminal pairing (`controller: false`) reconnects within the endpoint's lifetime and needs no
     new ticket.
 - **`controller.rs` / loopback tests** (`MemoryControllerStore`)
   - A host `Bye` on the control link removes a session binding.
@@ -665,6 +673,8 @@ in-process test relay.
     15 s.
   - After `/clear` in a bound project whose dialer was running, remote control comes back on.
   - `/remote off` then `/clear` stays off.
+  - Rewrite `a_clear_says_goodbye_to_devices_and_keeps_them_paired` (`:564`) to assert that devices get
+    `Bye` and a terminal needs a new ticket after `/clear`.
   - `fontaine --remote` in a bound project starts one endpoint, runs the dialer and shows a ticket.
   - Two `Ui` remote hosts at once both start: this replaces
     `another_session_holding_the_host_lock_refuses_remote_on`.
@@ -694,7 +704,7 @@ relay and address lookup, and the Android lifecycle.
 1. `cargo run -p fontaine` in `~/src/fontaine`, then `/remote-control-project`. Scan with the dev APK
    and press `y`. The app shows the session, and the status bar shows `remote: project · Pixel …`.
 2. Quit, then start `fontaine` again in the same folder. The status bar shows `remote: project · waiting for …`
-   until the app is opened, then connects within about 8 s with no scan.
+   until the app is opened, then connects within about 16 s at worst with no scan.
 3. Start a second session in the same project. The app lists both sessions and can switch between
    them.
 4. Send the app to the background. Both sessions show `waiting`. Bring the app back and both
