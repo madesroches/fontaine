@@ -287,7 +287,7 @@ impl Approval {
     pub fn body(&self, width: usize, theme: &Theme) -> Vec<Line<'static>> {
         let bold = Style::default().add_modifier(Modifier::BOLD);
         let who = match self.request.agent.as_str() {
-            "" | fontaine_sdk::tools::gate::ROOT_AGENT => String::new(),
+            agent if fontaine_sdk::tools::gate::is_main(agent) => String::new(),
             agent if self.request.agent_name.is_empty() => format!(" ({agent})"),
             agent => format!(" ({}, {agent})", self.request.agent_name),
         };

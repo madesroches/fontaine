@@ -1,4 +1,5 @@
 pub mod advisor_tool;
+pub mod agent_id;
 pub mod ask_user;
 pub mod bug_draft;
 pub mod builtins;

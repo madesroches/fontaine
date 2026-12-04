@@ -30,6 +30,12 @@ impl ContextValue for InputModalities {
 
 pub const ROOT_AGENT: &str = "root";
 
+/// Whether an agent id from an approval or question names the main conversation, where an
+/// empty id means the main conversation too.
+pub fn is_main(agent: &str) -> bool {
+    agent.is_empty() || agent == ROOT_AGENT
+}
+
 /// One tool call as the gate sees it.
 #[derive(Clone, Copy, Debug)]
 pub struct CallView<'a> {
@@ -58,4 +64,16 @@ pub enum GateDecision {
 
 pub trait ToolGate: Send + Sync {
     fn check<'a>(&'a self, call: CallView<'a>) -> BoxFuture<'a, GateDecision>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn is_main_for_empty_and_root_only() {
+        assert!(is_main(""));
+        assert!(is_main("root"));
+        assert!(!is_main("agent-1"));
+    }
 }

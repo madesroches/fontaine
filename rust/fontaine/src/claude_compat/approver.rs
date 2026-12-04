@@ -58,7 +58,7 @@ pub fn permission_request(request: &ApprovalRequest) -> Value {
     if let Some(id) = &request.tool_use_id {
         map.insert("tool_use_id".into(), json!(id));
     }
-    if !request.agent.is_empty() && request.agent != fontaine_sdk::tools::gate::ROOT_AGENT {
+    if !fontaine_sdk::tools::gate::is_main(&request.agent) {
         map.insert("agent_id".into(), json!(request.agent));
     }
     body
@@ -277,7 +277,7 @@ impl Approver for SdkApprover {
                 "tool_name": "AskUserQuestion",
                 "input": { "questions": listed },
             });
-            if !agent.is_empty() && agent != fontaine_sdk::tools::gate::ROOT_AGENT {
+            if !fontaine_sdk::tools::gate::is_main(agent) {
                 body["agent_id"] = json!(agent);
             }
             let reply = self.router.request(body).await;

@@ -5,7 +5,8 @@
 
 use std::sync::Arc;
 
-use crate::tools::gate::{AgentId, ROOT_AGENT};
+use crate::tools::agent_id;
+use crate::tools::gate::ROOT_AGENT;
 use crate::tools::live::Live;
 use rig_core::tool::{Tool, ToolContext, ToolExecutionError, ToolOutput};
 use serde::Deserialize;
@@ -58,14 +59,6 @@ impl LifecycleGate for NoLifecycle {}
 
 /// The longest `send_message` body.
 pub const MESSAGE_CAP_CHARS: usize = 50_000;
-
-/// Who is calling. A call that does not say would get the root agent's toolset and depth, so it
-/// fails instead.
-pub(crate) fn caller_of(context: &ToolContext) -> Result<String, ToolExecutionError> {
-    context.require::<AgentId>().map(|id| id.0).map_err(|e| {
-        ToolExecutionError::other(format!("the call does not say which agent made it: {e}"))
-    })
-}
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -1095,7 +1088,7 @@ impl Tool for AgentTool {
         context: &mut ToolContext,
         args: AgentArgs,
     ) -> Result<ToolOutput, ToolExecutionError> {
-        let caller = caller_of(context)?;
+        let caller = agent_id::caller(context)?;
         let types = self.types.get();
         let Some(agent_type) = types.get(&args.agent_type) else {
             return Err(ToolExecutionError::invalid_args(format!(
@@ -1319,7 +1312,7 @@ impl Tool for SendMessageTool {
         context: &mut ToolContext,
         args: SendMessageArgs,
     ) -> Result<ToolOutput, ToolExecutionError> {
-        let from = caller_of(context)?;
+        let from = agent_id::caller(context)?;
         if args.message.chars().count() > MESSAGE_CAP_CHARS {
             return Err(ToolExecutionError::invalid_args(format!(
                 "a message is at most {MESSAGE_CAP_CHARS} characters"

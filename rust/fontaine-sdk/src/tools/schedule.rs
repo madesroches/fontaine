@@ -11,8 +11,8 @@ use rig_core::tool::{Tool, ToolContext, ToolExecutionError};
 use serde::Deserialize;
 use serde_json::json;
 
+use crate::tools::agent_id;
 use crate::tools::error_chain::chain;
-use crate::tools::gate::{AgentId, ROOT_AGENT};
 
 pub const MAX_JOBS: usize = 50;
 pub const MAX_PROMPT_CHARS: usize = 2_000;
@@ -134,12 +134,12 @@ pub trait ScheduleStore: Send + Sync {
 }
 
 fn require_root(context: &ToolContext) -> Result<(), ToolExecutionError> {
-    let agent = context.get::<AgentId>().ok().flatten();
-    match agent {
-        Some(id) if id.0 == ROOT_AGENT => Ok(()),
-        _ => Err(ToolExecutionError::other(
+    if agent_id::is_root(context) {
+        Ok(())
+    } else {
+        Err(ToolExecutionError::other(
             "scheduling tools are only available to the main agent",
-        )),
+        ))
     }
 }
 
@@ -447,6 +447,7 @@ impl Tool for ScheduleWakeupTool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tools::gate::{AgentId, ROOT_AGENT};
     use std::sync::Mutex;
 
     #[derive(Default)]

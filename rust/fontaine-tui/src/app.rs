@@ -1400,10 +1400,8 @@ impl App {
     /// Answers the open prompts of the main conversation with a denial, as when its turn is
     /// interrupted. A subagent's prompts stay: its run goes on.
     pub fn deny_pending(&mut self) {
-        let root = |approval: &Approval| {
-            approval.request.agent.is_empty()
-                || approval.request.agent == fontaine_sdk::tools::gate::ROOT_AGENT
-        };
+        let root =
+            |approval: &Approval| fontaine_sdk::tools::gate::is_main(&approval.request.agent);
         let mut kept: VecDeque<Approval> = VecDeque::new();
         for mut approval in self
             .approval
@@ -1422,10 +1420,10 @@ impl App {
         if let Some(mut prompt) = self.unavailable.take() {
             prompt.reply(UnavailableChoice::Deny);
         }
-        let (root, background): (VecDeque<_>, VecDeque<_>) =
-            self.questions.drain(..).partition(|panel| {
-                panel.agent.is_empty() || panel.agent == fontaine_sdk::tools::gate::ROOT_AGENT
-            });
+        let (root, background): (VecDeque<_>, VecDeque<_>) = self
+            .questions
+            .drain(..)
+            .partition(|panel| fontaine_sdk::tools::gate::is_main(&panel.agent));
         for mut panel in root {
             panel.reply(QuestionReply::Declined);
         }
@@ -2335,8 +2333,7 @@ impl App {
                 approval.request.agent_name, approval.request.agent
             )
         };
-        let is_root = approval.request.agent.is_empty()
-            || approval.request.agent == fontaine_sdk::tools::gate::ROOT_AGENT;
+        let is_root = fontaine_sdk::tools::gate::is_main(&approval.request.agent);
         approval.reply_by(answer, by.as_ref().map(|(sender, _)| sender.clone()));
         self.approval = self.queued_approvals.pop_front();
         let note = match &by {
