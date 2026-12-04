@@ -414,6 +414,7 @@ impl App {
             ControllerEvent::SessionDown(key) => {
                 if let Some(live) = self.sessions.iter_mut().find(|s| s.key == key) {
                     live.down = true;
+                    live.mirror.reconnecting = Some(0);
                 }
             }
             ControllerEvent::Pairing(event) => self.pairing_event(event),
@@ -461,7 +462,12 @@ impl App {
         }
         self.superseded.extend(stale);
         match self.sessions.iter_mut().find(|s| s.key == key) {
-            Some(live) => live.down = false,
+            Some(live) => {
+                live.down = false;
+                live.mirror.reconnecting = None;
+                // The hub replays only the gap, so an answer sent into the dead link is lost.
+                live.mirror.answer_sent = false;
+            }
             None => self.sessions.push(Live {
                 key,
                 binding,
@@ -669,7 +675,7 @@ impl Mirror {
     /// refused here.
     fn send_prompt(&mut self, text: &str) -> Option<Action> {
         let text = text.trim();
-        if text.is_empty() {
+        if text.is_empty() || self.reconnecting.is_some() {
             return None;
         }
         if text.len() > MAX_MESSAGE_BYTES {
@@ -1615,6 +1621,27 @@ mod tests {
         app.on_client_event(ClientEvent::Reconnecting { after_ms: 2000 });
         assert!(!app.view().mode.unwrap().settable);
         assert!(app.set_mode("auto").is_none());
+    }
+
+    #[test]
+    fn a_down_session_refuses_input_until_it_is_back() {
+        let mut app = paired();
+        app.on_client_event(snapshot(json!({
+            "entries": [],
+            "dialog": approval(&["Allow", "Deny"]),
+        })));
+        app.on_controller_event(ControllerEvent::SessionDown(session_key(9)));
+        assert!(app.view().reconnecting_in_ms.is_some());
+        assert!(app.answer_approval("Allow", None).is_none());
+        assert!(app.send_prompt("hi").is_none());
+        assert!(!app.mirror().can_answer());
+        app.on_controller_event(up(9, 1));
+        assert!(app.view().reconnecting_in_ms.is_none());
+        assert!(app.mirror().can_answer());
+        assert!(matches!(
+            app.answer_approval("Allow", None),
+            Some(Action::Send(ClientMsg::ApprovalAnswer { .. }))
+        ));
     }
 
     #[test]
