@@ -68,6 +68,10 @@ pub const IDLE_CUTOFF: Duration = DIAL_ATTEMPT
     .saturating_add(DIAL_MAX)
     .saturating_add(Duration::from_secs(10));
 
+/// How long a session notice stays up; an untappable box over the transcript would otherwise
+/// linger until the next prompt.
+const NOTICE_TTL: Duration = Duration::from_secs(6);
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Screen {
     /// The bindings with their sessions.
@@ -113,6 +117,12 @@ struct Live {
     mirror: Mirror,
 }
 
+struct SessionNotice {
+    text: String,
+    /// The first tick after it was set; `None` until then, since the mirror has no clock.
+    since: Option<Instant>,
+}
+
 /// The screens' state: which screen, the bindings this app holds and the sessions that dialed in.
 pub struct App {
     screen: Screen,
@@ -152,7 +162,7 @@ pub struct Mirror {
     /// host's next dialog event clears it.
     answer_sent: bool,
     reconnecting: Option<u64>,
-    notice: Option<String>,
+    notice: Option<SessionNotice>,
     session_tag: String,
     next_id: u64,
 }
@@ -489,6 +499,10 @@ impl App {
             self.awaiting = None;
             self.screen = Screen::Error("the host did not connect; try pairing again".to_string());
         }
+        // Only the mirror on screen ages, so a notice for another session cannot expire undrawn.
+        if self.screen == Screen::Session {
+            self.mirror_mut().age_notice(now);
+        }
     }
 
     /// Feeds one controller event to the app.
@@ -820,6 +834,21 @@ impl Mirror {
         }
     }
 
+    /// A new notice restarts its time, even with the same text.
+    fn set_notice(&mut self, text: String) {
+        self.notice = Some(SessionNotice { text, since: None });
+    }
+
+    fn age_notice(&mut self, now: Instant) {
+        let Some(notice) = &mut self.notice else {
+            return;
+        };
+        let since = *notice.since.get_or_insert(now);
+        if now.saturating_duration_since(since) >= NOTICE_TTL {
+            self.notice = None;
+        }
+    }
+
     fn message_id(&mut self) -> String {
         self.next_id += 1;
         format!("a-{}-{}", self.session_tag, self.next_id)
@@ -834,14 +863,14 @@ impl Mirror {
             return None;
         }
         if text.len() > MAX_MESSAGE_BYTES {
-            self.notice = Some(format!(
+            self.set_notice(format!(
                 "that message is over the {} KiB limit",
                 MAX_MESSAGE_BYTES / 1024
             ));
             return None;
         }
         if self.viewing.is_some() && text.starts_with('/') {
-            self.notice = Some(MAIN_ONLY.to_string());
+            self.set_notice(MAIN_ONLY.to_string());
             return None;
         }
         self.notice = None;
@@ -998,13 +1027,13 @@ impl Mirror {
                     self.set_dialog(snapshot.dialog);
                 }
                 Err(_) => {
-                    self.notice = Some("the session state could not be read".to_string());
+                    self.set_notice("the session state could not be read".to_string());
                 }
             },
             ClientEvent::Event { event, .. } => match RemoteEvent::parse(event) {
                 Ok(event) => self.apply(event),
                 Err(_) => {
-                    self.notice = Some("an update from the host was skipped".to_string());
+                    self.set_notice("an update from the host was skipped".to_string());
                 }
             },
             ClientEvent::Notice { severity, text } => {
@@ -1012,14 +1041,14 @@ impl Mirror {
                 if severity == Level::Warning {
                     self.answer_sent = false;
                 }
-                self.notice = Some(match severity {
+                self.set_notice(match severity {
                     Level::Info => text,
                     Level::Warning => format!("host: {text}"),
                 });
             }
             ClientEvent::Accepted { .. } => {}
             ClientEvent::PromptRejected { reason, .. } => {
-                self.notice = Some(reason.describe().to_string());
+                self.set_notice(reason.describe().to_string());
             }
             ClientEvent::Reconnecting { after_ms } => self.reconnecting = Some(after_ms),
             // The session's own end is handled where the list is kept.
@@ -1235,7 +1264,7 @@ impl Mirror {
             running: self.status.as_ref().is_some_and(|s| s.running),
             dialog,
             reconnecting_in_ms: self.reconnecting,
-            notice: app_notice.or(self.notice.as_deref()),
+            notice: app_notice.or(self.notice.as_ref().map(|n| n.text.as_str())),
             groups,
         }
     }
@@ -2006,6 +2035,96 @@ mod tests {
         };
         let first = id(app.send_prompt("a"));
         assert_ne!(first, id(app.send_prompt("b")));
+    }
+
+    fn info(text: &str) -> ClientEvent {
+        ClientEvent::Notice {
+            severity: Level::Info,
+            text: text.into(),
+        }
+    }
+
+    #[test]
+    fn the_afk_notice_after_a_mode_switch_goes_away() {
+        let t = Instant::now();
+        let mut app = paired();
+        with_modes(
+            &mut app,
+            "manual",
+            &["manual", "acceptEdits", "auto", "afk"],
+        );
+        for (mode, text) in [("afk", "afk on"), ("manual", "afk off")] {
+            with_modes(&mut app, mode, &["manual", "acceptEdits", "auto", "afk"]);
+            app.on_client_event(info(text));
+            app.tick(t);
+            assert_eq!(app.view().notice, Some(text));
+            app.tick(t + NOTICE_TTL);
+            assert_eq!(app.view().notice, None);
+        }
+    }
+
+    #[test]
+    fn a_notice_is_timed_from_its_first_tick() {
+        let t = Instant::now();
+        let mut app = paired();
+        app.on_client_event(info("hello"));
+        app.tick(t);
+        app.tick(t + NOTICE_TTL - Duration::from_secs(1));
+        assert_eq!(app.view().notice, Some("hello"));
+        app.tick(t + NOTICE_TTL);
+        assert_eq!(app.view().notice, None);
+    }
+
+    #[test]
+    fn a_second_notice_restarts_the_time() {
+        let t = Instant::now();
+        let mut app = paired();
+        app.on_client_event(info("same"));
+        app.tick(t);
+        app.on_client_event(info("same"));
+        app.tick(t + Duration::from_secs(5));
+        app.tick(t + Duration::from_secs(5) + NOTICE_TTL - Duration::from_secs(1));
+        assert_eq!(app.view().notice, Some("same"));
+        app.tick(t + Duration::from_secs(5) + NOTICE_TTL);
+        assert_eq!(app.view().notice, None);
+    }
+
+    #[test]
+    fn a_warning_and_a_rejected_prompt_expire() {
+        let t = Instant::now();
+        let mut app = paired();
+        app.on_client_event(ClientEvent::Notice {
+            severity: Level::Warning,
+            text: "careful".into(),
+        });
+        app.tick(t);
+        assert_eq!(app.view().notice, Some("host: careful"));
+        app.tick(t + NOTICE_TTL);
+        assert_eq!(app.view().notice, None);
+        app.on_client_event(ClientEvent::PromptRejected {
+            message_id: "x".into(),
+            reason: Reason::InboxFull,
+        });
+        app.tick(t + NOTICE_TTL);
+        assert_eq!(app.view().notice, Some(Reason::InboxFull.describe()));
+        app.tick(t + NOTICE_TTL * 2);
+        assert_eq!(app.view().notice, None);
+    }
+
+    #[test]
+    fn a_notice_on_a_session_not_shown_is_not_aged() {
+        let t = Instant::now();
+        let mut app = paired();
+        app.on_client_event(info("later"));
+        let _ = app.back_home();
+        app.tick(t);
+        app.tick(t + NOTICE_TTL * 2);
+        let key = session_key(9);
+        app.open_session(key);
+        app.tick(t + NOTICE_TTL * 3);
+        assert_eq!(app.view().notice, Some("later"));
+        app.tick(t + NOTICE_TTL * 4);
+        assert_eq!(app.view().notice, None);
     }
 
     #[test]
