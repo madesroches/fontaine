@@ -104,6 +104,7 @@ and the terminal attach client's behaviour is unchanged.
 ## Decisions
 
 - 2026-12-04: AFK: app-level notices (clipboard, text-size save, bindings, controller errors) stay unchanged and do not expire; only the session (host) notice a mode switch raises is in the issue's scope, and those local failures are not raised by a mode switch.
+- 2026-12-04: AFK: `App::tick` also takes whether the notice line is visible and does not age a notice while the drawer covers it, since a mode pick keeps the drawer open and the AFK notice would otherwise expire unseen.
 
 ## Testing Strategy
 
