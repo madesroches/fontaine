@@ -5,9 +5,8 @@
 ## Overview
 
 The "who is calling" helper and the "is this the root agent?" check are written out by hand in
-several places, and the Android crate hard-codes the root agent's id. Give each form one home, so
-that a change to the root-agent convention (its id, or how a missing `AgentId` is treated) is made
-once. Pure refactor: no behavior changes.
+several places, and the Android crate hard-codes the root agent's id. Give each of these duplicated
+forms one home. Pure refactor: no behavior changes.
 
 ## Current State
 
@@ -45,11 +44,11 @@ different, looser semantic. Unifying them would change behavior and is a separat
 ```rust
 /// Who is calling. A call that does not say fails rather than defaulting to the root agent,
 /// which would give it the root's toolset, depth, mode and restrictions.
-pub fn caller(context: &ToolContext) -> Result<String, ToolExecutionError>;
+pub(crate) fn caller(context: &ToolContext) -> Result<String, ToolExecutionError>;
 
 /// Whether the call is the root agent's. A call that does not say counts as a subagent's, the
 /// stricter side.
-pub fn is_root(context: &ToolContext) -> bool;
+pub(crate) fn is_root(context: &ToolContext) -> bool;
 ```
 
 `caller` is the body of today's `caller_of`/`agent_of`, error text unchanged. `is_root` is
@@ -77,9 +76,10 @@ test in `fontaine-tui` (which depends on both) pins them equal.
 1. Create `tools/agent_id.rs` with `caller` and `is_root`, plus unit tests; add `pub mod agent_id;`
    to `rust/fontaine-sdk/src/tools.rs`.
 2. Delete `caller_of` from `agents/spawn.rs`; replace its uses in `spawn.rs` and `agents/tools.rs`
-   with `crate::tools::agent_id::caller`. Drop the now-unused `AgentId` import from `spawn.rs` if
-   nothing else uses it.
-3. Delete `agent_of` from `tools/guarded.rs`; use `agent_id::caller`.
+   with `crate::tools::agent_id::caller`. Drop `AgentId` from `spawn.rs`'s
+   `use crate::tools::gate::{AgentId, ROOT_AGENT}` (keep `ROOT_AGENT`).
+3. Delete `agent_of` from `tools/guarded.rs`; use `agent_id::caller`; drop `AgentId` from
+   `guarded.rs`'s `gate` import.
 4. Replace the root checks in `builtins.rs:1372`, `mcp/register.rs:263`, `bug_draft.rs:95` and
    `schedule.rs:137` (`require_root` keeps its error, built on `is_root`) with
    `agent_id::is_root(context)`; prune unused imports.
@@ -88,7 +88,8 @@ test in `fontaine-tui` (which depends on both) pins them equal.
    `fontaine-tui/src/approval.rs:290`'s match as an `if is_main(..)` guard arm.
 6. Add `ROOT_AGENT` to `fontaine-remote/src/protocol.rs` and its re-export; in
    `fontaine-android/src/app.rs` remove the local const and import `fontaine_remote::ROOT_AGENT`.
-7. Add a `fontaine-tui` test asserting `fontaine_remote::ROOT_AGENT ==
+7. Add a test in `fontaine-tui/src/remote/event.rs`'s test module (beside the host/Android contract
+   tests) asserting `fontaine_remote::ROOT_AGENT ==
    fontaine_sdk::tools::gate::ROOT_AGENT`.
 8. Run fmt, clippy, tests; the Windows clippy check for the Android/TUI crates is not needed (no
    platform code touched).
@@ -100,7 +101,8 @@ test in `fontaine-tui` (which depends on both) pins them equal.
 - `rust/fontaine-sdk/src/agents/spawn.rs`, `rust/fontaine-sdk/src/agents/tools.rs`
 - `rust/fontaine-sdk/src/tools/guarded.rs`, `builtins.rs`, `mcp/register.rs`, `bug_draft.rs`,
   `schedule.rs`
-- `rust/fontaine-tui/src/app.rs`, `rust/fontaine-tui/src/approval.rs` (+ the equality test)
+- `rust/fontaine-tui/src/app.rs`, `rust/fontaine-tui/src/approval.rs`,
+  `rust/fontaine-tui/src/remote/event.rs` (the equality test)
 - `rust/fontaine/src/claude_compat/approver.rs`
 - `rust/fontaine-remote/src/protocol.rs`, `rust/fontaine-remote/src/lib.rs`
 - `rust/fontaine-android/src/app.rs`
@@ -111,15 +113,11 @@ test in `fontaine-tui` (which depends on both) pins them equal.
   SDK depend on the iroh transport crate for one string. An equality test is cheaper.
 - **`is_main` in `fontaine-remote` too, for Android's one use** — rejected: one call site; Android
   keeps `agent.is_empty() || agent == ROOT_AGENT` with the imported constant.
-- **Folding `bug_draft`/`schedule` in** — same semantics as the issue's listed sites, so leaving
-  them would leave the duplication the issue is about.
-
-## Decisions
 
 ## Documentation
 
-None: internal helpers only; no user-facing behavior or SDK-documented surface changes beyond two
-new public functions, which carry doc comments.
+None: internal helpers only; no user-facing behavior or SDK-documented surface changes beyond one
+new public function (`gate::is_main`), which carries a doc comment.
 
 ## Testing Strategy
 
@@ -129,5 +127,3 @@ new public functions, which carry doc comments.
 - `fontaine-tui` test pinning the two `ROOT_AGENT` constants equal.
 - The existing suites (spawn/agents tools, guarded, schedule, bug_draft, MCP register, TUI approval,
   claude_compat approver, Android app) cover the call sites' unchanged behavior.
-
-## Open Questions
