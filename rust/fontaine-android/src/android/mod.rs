@@ -642,7 +642,10 @@ impl Activity {
             self.resume.clone(),
         ));
         match started {
-            Ok(controller) => self.controller = Some(controller),
+            Ok(controller) => {
+                self.controller = Some(controller);
+                self.app.resume(Instant::now());
+            }
             Err(e) => {
                 log::warn!("cannot start the controller: {}", chain(&e));
                 self.app
@@ -694,7 +697,7 @@ impl Activity {
                 match &self.controller {
                     Some(controller) => controller.pair(*ticket),
                     None => {
-                        let _ = self.app.back_to_scan();
+                        let _ = self.app.back_home();
                     }
                 }
             }
@@ -771,21 +774,25 @@ impl Activity {
             }
             Tap::PasteField => {
                 if let Some(text) = jni_bridge::clipboard_text(&self.android) {
-                    if *self.app.screen() == Screen::Session {
-                        self.field.insert(&text);
-                    } else {
-                        self.field.replace_all(text.trim());
+                    let screen = self.app.screen().clone();
+                    match screen {
+                        Screen::Session => self.field.insert(&text),
+                        Screen::Scan => self.field.replace_all(text.trim()),
+                        _ => return,
                     }
                     self.ime.note_wholesale();
                 }
             }
             Tap::SubmitField => {
                 let text = self.field.as_str().to_string();
-                let action = if *self.app.screen() == Screen::Session {
-                    self.app.send_prompt(&text)
-                } else {
-                    self.app.submit_link(&text);
-                    None
+                let screen = self.app.screen().clone();
+                let action = match screen {
+                    Screen::Session => self.app.send_prompt(&text),
+                    Screen::Scan => {
+                        self.app.submit_link(&text);
+                        None
+                    }
+                    _ => return,
                 };
                 self.clear_field();
                 ime_bridge::hide(&self.android);
@@ -801,6 +808,7 @@ impl Activity {
                 let action = self.app.confirm_pairing();
                 self.perform(action);
             }
+            Tap::OpenScan => self.app.open_scan(),
             Tap::DeclinePairing => self.app.decline_pairing(),
             Tap::OpenSession(key) => self.app.open_session(key),
             Tap::ForgetBinding(id) => {
@@ -854,7 +862,7 @@ impl Activity {
             }
             Tap::Back => {
                 self.ui_state.chrome = self.ui_state.chrome.left_session();
-                let action = self.app.back_to_scan();
+                let action = self.app.back_home();
                 self.refresh_bindings();
                 self.perform(action);
             }
@@ -940,6 +948,12 @@ impl Activity {
         // the system as before.
         let chrome_open = self.ui_state.chrome.handles_back();
         let mut back = false;
+        // Off home and the session, Back returns home instead of closing the app.
+        let screen_back = matches!(
+            self.app.screen(),
+            Screen::Scan | Screen::Confirm { .. } | Screen::Pairing { .. } | Screen::Error(_)
+        );
+        let mut leave = false;
         let imgui = self.surface.as_ref().map(|s| &s.imgui);
         let mut pinch_ended = false;
         // Whether a pinch may begin: the session screen, the drawer closed and the first finger
@@ -1015,6 +1029,10 @@ impl Activity {
                     back = true;
                     return InputStatus::Handled;
                 }
+                if code == Keycode::Back && screen_back {
+                    leave = true;
+                    return InputStatus::Handled;
+                }
                 pressed.push(match code {
                     Keycode::Enter | Keycode::NumpadEnter => Key::Enter,
                     Keycode::Del => Key::Backspace,
@@ -1043,6 +1061,9 @@ impl Activity {
             if was == Chrome::Composing {
                 ime_bridge::hide(&self.android);
             }
+        }
+        if leave {
+            self.handle_tap(Tap::Back);
         }
         for key in pressed {
             if keys::apply(&mut self.field, key) {

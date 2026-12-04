@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Fontaine Android home screen: option B, flat session list</title>
+<style>
+  :root {
+    --bg: #0f0f14; --text: #e8e8ec; --dim: #9ea5b3; --border: #4a5063;
+    --accent: #2b6bd1; --neutral: #383d4d; --live: #4dd98a; --amber: #ffb347; --off: #6b7080;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 24px; background: #222; color: #ccc; font: 14px system-ui, sans-serif; }
+  h1 { font-size: 16px; font-weight: 600; margin: 0 0 4px; }
+  p.note { margin: 0 0 20px; color: #999; max-width: 1100px; }
+  .row { display: flex; gap: 32px; flex-wrap: wrap; align-items: flex-start; }
+  figure { margin: 0; }
+  figcaption { margin-top: 8px; color: #aaa; font-size: 13px; max-width: 360px; }
+  .phone { width: 360px; height: 800px; background: var(--bg); border-radius: 24px; border: 2px solid #444; position: relative; overflow: hidden;
+           font-family: ui-monospace, "DejaVu Sans Mono", Menlo, monospace; color: var(--text); }
+  .status { height: 40px; display: flex; justify-content: space-between; align-items: center; padding: 0 16px; font: 13px system-ui, sans-serif; color: #ddd; }
+  .content { position: absolute; top: 40px; bottom: 24px; left: 0; right: 0; padding: 16px; overflow: hidden; }
+  .hd { font-size: 25px; line-height: 1.2; margin: 4px 0 6px; font-weight: 700; }
+  .label { font-size: 16px; color: var(--dim); margin: 18px 0 6px; }
+  .btn { display: block; width: 100%; border: 0; border-radius: 8px; padding: 12px 14px; font: inherit; font-size: 18px; color: var(--text); background: var(--neutral); margin-top: 10px; text-align: center; }
+  .btn.small { display: inline-block; width: auto; font-size: 15px; padding: 6px 12px; margin: 0; }
+  .sess { border-radius: 8px; background: var(--neutral); padding: 10px 12px; margin-top: 8px; }
+  .sess .l1 { display: flex; align-items: center; gap: 10px; font-size: 17px; }
+  .sess .l2 { font-size: 13px; color: var(--dim); margin: 3px 0 0 20px; }
+  .proj { display: flex; justify-content: space-between; align-items: center; padding: 8px 2px; border-bottom: 1px solid #262a36; font-size: 16px; }
+  .proj .meta { font-size: 13px; color: var(--dim); }
+  .dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; flex: none; }
+  .dot.live { background: var(--live); } .dot.amber { background: var(--amber); } .dot.off { background: var(--off); }
+  .footer { position: absolute; left: 16px; right: 16px; bottom: 16px; }
+</style>
+</head>
+<body>
+<h1>Option B: flat list of sessions, projects below (360 x 800 dp)</h1>
+<p class="note">Sessions first as two-line rows (name, then project and state); bound projects follow as a compact list carrying their
+  session count and the Forget control. Denser and puts sessions highest, but a project with nothing running is only a line in the second list.</p>
+<div class="row">
+  <figure>
+    <div class="phone">
+      <div class="status"><span>12 h 15</span><span>LTE ▂▄▆ 82%</span></div>
+      <div class="content">
+        <div class="hd">Sessions</div>
+        <div class="sess"><div class="l1"><span class="dot live"></span>laptop · fontaine · fix login…</div><div class="l2">live</div></div>
+        <div class="sess"><div class="l1"><span class="dot amber"></span>laptop · fontaine · android…</div><div class="l2">reconnecting</div></div>
+        <div class="sess"><div class="l1"><span class="dot amber"></span>desktop · micromegas</div><div class="l2">connecting</div></div>
+
+        <div class="label">Projects on this phone</div>
+        <div class="proj"><span>laptop · fontaine</span><span class="meta">2 sessions</span></div>
+        <div class="proj"><span>desktop · micromegas</span><span class="meta">1 session</span></div>
+        <div class="proj"><span>desktop · dotfiles</span><span class="meta">none running</span></div>
+        <div class="proj"><span>laptop · scratch</span><span class="meta">this session only · waiting</span></div>
+        <div style="margin-top:10px"><button class="btn small">Manage</button></div>
+
+        <div class="footer"><button class="btn">Connect a new project</button></div>
+      </div>
+    </div>
+    <figcaption>Populated. The empty state and the scan view are the same as option A.</figcaption>
+  </figure>
+</div>
+</body>
+</html>

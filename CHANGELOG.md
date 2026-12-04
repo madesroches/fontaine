@@ -8,6 +8,9 @@ All notable changes are recorded here. The format follows
 
 ### Changed
 
+- The Android app opens on a home screen that lists each bound project with its sessions and their
+  state (live, connecting, reconnecting, or why none runs); the camera and paste field moved to a
+  scan view behind **Connect a new project**, and Forget sits behind **Manage** (#834).
 - **Breaking:** remote control binds a project to the Android app (#832). The app is now a
   controller that sessions dial while it is open, instead of a client that dials a persistent host.
   `/remote-control-session` binds a phone to one session and `/remote-control-project` binds it to a

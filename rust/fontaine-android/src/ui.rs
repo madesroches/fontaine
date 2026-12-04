@@ -8,7 +8,10 @@ use dear_imgui_sys as sys;
 use fontaine_remote::{BindingId, SessionKey};
 use sys::{ImVec2_c, ImVec4_c};
 
-use crate::app::{AgentChip, AgentHeader, DialogView, Screen, View};
+use crate::app::{
+    AgentChip, AgentHeader, DialogView, HomeGroup, IdleState, Screen, SessionRow, SessionState,
+    View,
+};
 use crate::chrome::Chrome;
 use crate::commands::{self, device_entries, line};
 use crate::field::Field;
@@ -33,6 +36,8 @@ pub enum Tap {
     SubmitField,
     PasteField,
     GrantCamera,
+    /// Open the scan view from home.
+    OpenScan,
     ConfirmPairing,
     DeclinePairing,
     /// Open this live session.
@@ -211,6 +216,8 @@ pub struct UiState {
     edge_carry: f32,
     todos_open: bool,
     commands_open: bool,
+    /// Home shows Forget on each binding instead of its scope tag.
+    managing: bool,
 }
 
 impl UiState {
@@ -435,6 +442,9 @@ pub fn draw(view: &View<'_>, frame: &Frame<'_>, state: &mut UiState) -> Vec<Tap>
         colored([1.0, 0.8, 0.3, 1.0], notice);
         gap(half_line());
     }
+    if !matches!(view.screen, Screen::Home) {
+        state.managing = false;
+    }
     if !in_session {
         state.dock_h = 0.0;
         state.composer_h = 0.0;
@@ -449,7 +459,8 @@ pub fn draw(view: &View<'_>, frame: &Frame<'_>, state: &mut UiState) -> Vec<Tap>
     }
     let mut blocks = None;
     match view.screen {
-        Screen::Scan => scan(view, frame, state, &mut taps),
+        Screen::Home => home(view, state, &mut taps),
+        Screen::Scan => scan(frame, state, &mut taps),
         Screen::Confirm { host } => {
             heading(&format!("Pair with {host}?"));
             caption(
@@ -899,8 +910,290 @@ fn field_frame(
     }
 }
 
-fn scan(view: &View<'_>, frame: &Frame<'_>, state: &mut UiState, taps: &mut Vec<Tap>) {
+const LIVE_GREEN: [f32; 3] = [0.3, 0.85, 0.5];
+const WAITING_AMBER: [f32; 3] = [1.0, 0.8, 0.3];
+const OFF_GREY: [f32; 3] = [0.45, 0.47, 0.52];
+
+/// The dot and word for a session row's state; the word is always drawn so colour is never the
+/// only signal.
+fn state_look(state: SessionState) -> ([f32; 3], bool, &'static str) {
+    match state {
+        SessionState::Live => (LIVE_GREEN, false, "live"),
+        SessionState::Connecting => (WAITING_AMBER, true, "connecting"),
+        SessionState::Reconnecting => (WAITING_AMBER, true, "reconnecting"),
+    }
+}
+
+fn dot_color(rgb: [f32; 3], pulsing: bool) -> u32 {
+    // SAFETY: a frame is open.
+    unsafe {
+        let alpha = if pulsing {
+            0.55 + 0.45 * (sys::igGetTime() as f32 * 5.0).sin()
+        } else {
+            1.0
+        };
+        sys::igGetColorU32_Vec4(ImVec4_c {
+            x: rgb[0],
+            y: rgb[1],
+            z: rgb[2],
+            w: alpha,
+        })
+    }
+}
+
+fn text_width(body: &str) -> f32 {
+    let body = c(body);
+    // SAFETY: a frame is open and `body` is NUL-terminated.
+    unsafe { sys::igCalcTextSize(body.as_ptr(), std::ptr::null(), true, -1.0) }.x
+}
+
+/// A small button at the right end of the line the cursor is on.
+fn right_button(label: &str, colors: &[[f32; 4]; 3]) -> bool {
+    let (pad_x, _) = style_pair(|s| s.FramePadding);
+    let width = text_width(label) + 2.0 * pad_x;
+    // SAFETY: a frame is open.
+    unsafe {
+        sys::igSameLine(0.0, -1.0);
+        sys::igSetCursorPosX(sys::igGetCursorPosX() + (avail_width() - width).max(0.0));
+    }
+    styled_button_sized(label, (width, 0.0), colors)
+}
+
+/// Dim text at the right end of the line the cursor is on.
+fn right_tag(body: &str) {
+    let width = text_width(body);
+    // SAFETY: a frame is open.
+    unsafe {
+        sys::igSameLine(0.0, -1.0);
+        sys::igSetCursorPosX(sys::igGetCursorPosX() + (avail_width() - width).max(0.0));
+    }
+    colored_line(DIM, body);
+}
+
+fn home(view: &View<'_>, state: &mut UiState, taps: &mut Vec<Tap>) {
+    if view.is_empty_home() {
+        home_empty(taps);
+        return;
+    }
+    heading("Sessions");
+    let word = if state.managing { "Done" } else { "Manage" };
+    if right_button(&format!("{word}###manage"), &NEUTRAL) {
+        state.managing = !state.managing;
+    }
+    if state.managing && view.groups.iter().any(|g| g.binding.is_some()) {
+        caption("Forget rejects a binding's sessions until the next pairing.");
+    }
+    gap(half_line() * 0.5);
+
+    let (_, pad_y) = style_pair(|s| s.FramePadding);
+    let (_, spacing_y) = style_pair(|s| s.ItemSpacing);
+    // SAFETY: a frame is open.
+    let line = unsafe { sys::igGetTextLineHeight() };
+    let region_h = (avail().1 - (line + 2.0 * pad_y) - spacing_y).max(line);
+    let name = c("groups");
+    // SAFETY: a frame is open; the child is ended below whether or not it is visible.
+    let open = unsafe { sys::igBeginChild_Str(name.as_ptr(), v2(0.0, region_h), 0, 0) };
+    if open {
+        for (at, group) in view.groups.iter().enumerate() {
+            home_group(at, group, state.managing, taps);
+            gap(half_line());
+        }
+    }
+    // SAFETY: balances `igBeginChild_Str`, which requires an end call even when it returned false.
+    unsafe { sys::igEndChild() };
+    if secondary_button("Connect a new project") {
+        taps.push(Tap::OpenScan);
+    }
+}
+
+fn home_empty(taps: &mut Vec<Tap>) {
     heading("Connect to a Fontaine host");
+    caption("Nothing is paired with this phone yet.");
+    gap(half_line());
+    wrapped(
+        "1. In a Fontaine terminal on your computer, run /remote-control-project to control every \
+         session in that folder, or /remote-control-session for that session only.",
+    );
+    wrapped("2. Scan the QR code it shows.");
+    wrapped("3. Press y in the terminal to confirm this phone.");
+    gap(half_line());
+    if primary_button("Scan a QR code") {
+        taps.push(Tap::OpenScan);
+    }
+}
+
+fn home_group(at: usize, group: &HomeGroup, managing: bool, taps: &mut Vec<Tap>) {
+    let id = c(&format!("group-{at}"));
+    // SAFETY: a frame is open; the child is ended below whether or not it is visible.
+    let open = unsafe {
+        sys::igBeginChild_Str(
+            id.as_ptr(),
+            v2(0.0, 0.0),
+            sys::ImGuiChildFlags_Borders | sys::ImGuiChildFlags_AutoResizeY,
+            0,
+        )
+    };
+    if open {
+        let forget = managing.then_some(group.binding).flatten();
+        let tag = if group.this_session {
+            "this session only"
+        } else {
+            "project"
+        };
+        let (pad_x, _) = style_pair(|s| s.FramePadding);
+        let reserved = match forget {
+            Some(_) => text_width("Forget") + 2.0 * pad_x,
+            None => text_width(tag),
+        };
+        let (spacing_x, _) = style_pair(|s| s.ItemSpacing);
+        // SAFETY: a frame is open inside a child; the pushes are popped below.
+        unsafe {
+            sys::igPushFont(
+                std::ptr::null_mut(),
+                (*sys::igGetStyle()).FontSizeBase * 1.15,
+            );
+            sys::igPushStyleColor_Vec4(sys::ImGuiCol_Text, rgba(BRIGHT));
+            sys::igPushTextWrapPos(
+                sys::igGetCursorPosX() + (avail_width() - reserved - spacing_x).max(1.0),
+            );
+        }
+        text(&group.title);
+        // SAFETY: balances the pushes above.
+        unsafe {
+            sys::igPopTextWrapPos();
+            sys::igPopStyleColor(1);
+            sys::igPopFont();
+        }
+        match forget {
+            Some(binding) => {
+                if right_button(&host_label("Forget", &binding.short()), &NEUTRAL) {
+                    taps.push(Tap::ForgetBinding(binding));
+                }
+            }
+            None => right_tag(tag),
+        }
+        for row in &group.sessions {
+            session_row(row, taps);
+        }
+        if let Some(idle) = group.idle {
+            idle_line(idle, group.this_session);
+        }
+    }
+    // SAFETY: balances `igBeginChild_Str`, which requires an end call even when it returned false.
+    unsafe { sys::igEndChild() };
+}
+
+/// One full-width tappable row. The text is drawn on the draw list, so a `##` in a name the host
+/// supplied cannot cut it.
+fn session_row(row: &SessionRow, taps: &mut Vec<Tap>) {
+    let short = fontaine_remote::short_node(&row.key.0.to_string());
+    let id = c(&format!("##{short}"));
+    let (pad_x, pad_y) = style_pair(|s| s.FramePadding);
+    // SAFETY: a frame is open.
+    let line = unsafe { sys::igGetTextLineHeight() };
+    let height = line + 2.0 * pad_y + pad_y;
+    let (rgb, pulsing, word) = state_look(row.state);
+    let label = c(&row.label);
+    let word_c = c(word);
+    let word_w = text_width(word);
+    // SAFETY: a frame is open; the draw list and the invisible button belong to the current
+    // window, the strings are NUL-terminated and the clip rect is popped below.
+    let pressed = unsafe {
+        let pressed = sys::igInvisibleButton(id.as_ptr(), v2(avail_width(), height), 0);
+        #[cfg(test)]
+        record_item_rect(&short);
+        let (min, max) = (sys::igGetItemRectMin(), sys::igGetItemRectMax());
+        let list = sys::igGetWindowDrawList();
+        let held = sys::igIsItemActive();
+        sys::ImDrawList_AddRectFilled(
+            list,
+            min,
+            max,
+            sys::igGetColorU32_Vec4(rgba(if held {
+                [0.18, 0.20, 0.26, 1.0]
+            } else {
+                [0.12, 0.14, 0.19, 1.0]
+            })),
+            height * 0.25,
+            0,
+        );
+        let dot = line * 0.6;
+        let mid = min.y + height * 0.5;
+        sys::ImDrawList_AddCircleFilled(
+            list,
+            v2(min.x + pad_x + dot * 0.5, mid),
+            dot * 0.5,
+            dot_color(rgb, pulsing),
+            0,
+        );
+        let text_y = mid - line * 0.5;
+        let word_x = max.x - pad_x - word_w;
+        sys::ImDrawList_AddText_Vec2(
+            list,
+            v2(word_x, text_y),
+            dot_color(rgb, false),
+            word_c.as_ptr(),
+            std::ptr::null(),
+        );
+        let label_x = min.x + pad_x + dot + line * 0.4;
+        sys::igPushClipRect(
+            v2(label_x, min.y),
+            v2((word_x - line * 0.4).max(label_x), max.y),
+            true,
+        );
+        sys::ImDrawList_AddText_Vec2(
+            list,
+            v2(label_x, text_y),
+            sys::igGetColorU32_Vec4(rgba(BRIGHT)),
+            label.as_ptr(),
+            std::ptr::null(),
+        );
+        sys::igPopClipRect();
+        pressed
+    };
+    if pressed {
+        taps.push(Tap::OpenSession(row.key));
+    }
+}
+
+/// Why a group shows no session, after its dot.
+fn idle_line(idle: IdleState, this_session: bool) {
+    let (rgb, pulsing, message) = match idle {
+        IdleState::Waiting => (WAITING_AMBER, true, "Waiting for the session to connect…"),
+        IdleState::NoSession if this_session => (
+            OFF_GREY,
+            false,
+            "No session running. Run /remote-control-session again to pair.",
+        ),
+        IdleState::NoSession => (
+            OFF_GREY,
+            false,
+            "No session running. Start fontaine in this folder.",
+        ),
+    };
+    // SAFETY: a frame is open inside a child; the draw list is the current window's.
+    unsafe {
+        let line = sys::igGetTextLineHeight();
+        let dot = line * 0.6;
+        sys::igDummy(v2(dot, line));
+        let min = sys::igGetItemRectMin();
+        sys::ImDrawList_AddCircleFilled(
+            sys::igGetWindowDrawList(),
+            v2(min.x + dot * 0.5, min.y + line * 0.5),
+            dot * 0.5,
+            dot_color(rgb, pulsing),
+            0,
+        );
+        sys::igSameLine(0.0, line * 0.4);
+    }
+    colored(DIM, message);
+}
+
+fn scan(frame: &Frame<'_>, state: &mut UiState, taps: &mut Vec<Tap>) {
+    if secondary_button_sized("Back", 0.0) {
+        taps.push(Tap::Back);
+    }
+    heading("Connect a new project");
     caption("Scan the QR code the host shows, or paste a pairing link.");
     gap(half_line());
 
@@ -925,41 +1218,11 @@ fn scan(view: &View<'_>, frame: &Frame<'_>, state: &mut UiState, taps: &mut Vec<
     if !frame.field.is_empty() && primary_button("Use this") {
         taps.push(Tap::SubmitField);
     }
-    if !view.sessions.is_empty() {
-        caption("Sessions");
-        for row in &view.sessions {
-            let mut name = row.name.clone();
-            if row.this_session {
-                name.push_str(" (this session)");
-            }
-            if row.down {
-                name.push_str(" · reconnecting");
-            }
-            let label = host_label(&name, &fontaine_remote::short_node(&row.key.0.to_string()));
-            if secondary_button(&label) {
-                taps.push(Tap::OpenSession(row.key));
-            }
-        }
-    }
-    if !view.bindings.is_empty() {
-        caption("Bindings");
-        for row in &view.bindings {
-            let mut name = row.label.clone();
-            if row.this_session {
-                name.push_str(" (this session)");
-            }
-            caption(&name);
-            let label = host_label("Forget", &row.id.short());
-            if secondary_button(&label) {
-                taps.push(Tap::ForgetBinding(row.id));
-            }
-        }
-    }
 }
 
-/// A session button label whose visible text is `name` as given and whose ImGui id is the short
-/// id, so two entries never share one. ImGui hides everything from the first `##`, so a host-supplied
-/// name must not hold one: a space goes between consecutive `#`, and another before the `###` id.
+/// A button label whose visible text is `name` as given and whose ImGui id is the short id, so
+/// two entries never share one. ImGui hides everything from the first `##`, so a name must not
+/// hold one: a space goes between consecutive `#`, and another before the `###` id.
 fn host_label(name: &str, short: &str) -> String {
     let mut label = String::with_capacity(name.len() + short.len() + 4);
     let mut prev = None;
@@ -3126,7 +3389,7 @@ mod tests {
     }
 
     #[test]
-    fn leaving_from_the_drawer_leaves_no_modal_over_the_scan_screen() {
+    fn leaving_from_the_drawer_leaves_no_modal_over_the_scan_view() {
         let app = paired();
         let view = app.view();
         let mut h = Harness::new();
@@ -3134,17 +3397,50 @@ mod tests {
         h.open_drawer(&view, &mut state);
         assert_eq!(h.tap(&view, &mut state, "leave-session"), [Tap::Back]);
 
-        let scan = App::new();
+        let mut app = App::new();
         h.camera_ready = false;
-        let view = scan.view();
-        assert_eq!(*view.screen, Screen::Scan);
+        let view = app.view();
+        assert_eq!(*view.screen, Screen::Home);
+        h.idle(&view, &mut state);
+        h.idle(&view, &mut state);
+        assert!(!drawn("Allow camera"), "home runs no camera");
+        app.open_scan();
+        let view = app.view();
         h.idle(&view, &mut state);
         h.idle(&view, &mut state);
         assert!(drawn("Allow camera"));
         assert_eq!(h.tap(&view, &mut state, "Allow camera"), [Tap::GrantCamera]);
+        assert_eq!(h.tap(&view, &mut state, "Back"), [Tap::Back]);
     }
 
-    /// A scan screen with one live session per `(computer, task)`, all of one project binding.
+    #[test]
+    fn the_empty_home_leads_into_the_scan_view() {
+        let app = App::new();
+        let view = app.view();
+        assert!(view.is_empty_home());
+        let mut h = Harness::new();
+        let mut state = UiState::default();
+        h.idle(&view, &mut state);
+        h.idle(&view, &mut state);
+        assert!(!drawn("Allow camera"));
+        assert_eq!(h.tap(&view, &mut state, "Scan a QR code"), [Tap::OpenScan]);
+    }
+
+    #[test]
+    fn the_populated_home_offers_connect_a_new_project() {
+        let app = scan_with_sessions(&[("box", "one")]);
+        let view = app.view();
+        let mut h = Harness::new();
+        let mut state = UiState::default();
+        h.idle(&view, &mut state);
+        h.idle(&view, &mut state);
+        assert_eq!(
+            h.tap(&view, &mut state, "Connect a new project"),
+            [Tap::OpenScan]
+        );
+    }
+
+    /// A home with one live session per `(computer, task)`, all of one project binding.
     fn scan_with_sessions(names: &[(&str, &str)]) -> App {
         use crate::app::fixtures::{binding, event, session_key, up};
         use fontaine_remote::{BindingScope, ControllerEvent};
@@ -3170,7 +3466,7 @@ mod tests {
     fn live_sessions_that_differ_only_by_descriptor_each_draw_and_open() {
         let app = scan_with_sessions(&[("box", "one"), ("box", "two")]);
         let view = app.view();
-        let names: Vec<&str> = view.sessions.iter().map(|s| s.name.as_str()).collect();
+        let names: Vec<&str> = view.session_rows().map(|s| s.name.as_str()).collect();
         assert_eq!(names, ["box · p · one", "box · p · two"]);
         let mut h = Harness::new();
         h.camera_ready = false;
@@ -3191,27 +3487,26 @@ mod tests {
     fn session_names_with_hash_marks_are_not_cut_and_still_open() {
         let app = scan_with_sessions(&[("box", "fix"), ("box", "## x")]);
         let view = app.view();
-        for row in &view.sessions {
-            let short = fontaine_remote::short_node(&row.key.0.to_string());
-            let label = host_label(&row.name, &short);
-            let visible = label.split("##").next().expect("split yields one item");
-            assert_eq!(visible.trim_end(), row.name.replace("##", "# #"));
-        }
+        let hashed = view
+            .session_rows()
+            .find(|row| row.name.contains("##"))
+            .expect("a name holding ## stays whole in the row");
+        assert!(hashed.label.contains("## x"));
         let mut h = Harness::new();
         h.camera_ready = false;
         let mut state = UiState::default();
         h.idle(&view, &mut state);
         h.idle(&view, &mut state);
-        let first = fontaine_remote::short_node(&view.sessions[0].key.0.to_string());
+        let first = fontaine_remote::short_node(&hashed.key.0.to_string());
         assert!(drawn(&first));
         assert_eq!(
             h.tap(&view, &mut state, &first),
-            [Tap::OpenSession(view.sessions[0].key)]
+            [Tap::OpenSession(hashed.key)]
         );
     }
 
     #[test]
-    fn the_bindings_list_draws_with_a_forget_button_per_binding() {
+    fn forget_sits_behind_manage_and_done_hides_it_again() {
         use crate::app::fixtures::binding;
         use fontaine_remote::{BindingId, BindingScope};
         let mut app = App::new();
@@ -3226,10 +3521,37 @@ mod tests {
         h.idle(&view, &mut state);
         h.idle(&view, &mut state);
         let second = BindingId([2; 16]).short();
+        assert!(!drawn(&second), "no Forget until Manage");
+        assert!(h.tap(&view, &mut state, "manage").is_empty());
+        assert!(state.managing);
+        h.idle(&view, &mut state);
         assert!(drawn(&second));
         assert_eq!(
             h.tap(&view, &mut state, &second),
             [Tap::ForgetBinding(BindingId([2; 16]))]
         );
+        assert!(h.tap(&view, &mut state, "manage").is_empty());
+        assert!(!state.managing);
+        h.idle(&view, &mut state);
+        assert!(!drawn(&second));
+    }
+
+    #[test]
+    fn an_idle_group_says_why_it_has_no_session() {
+        use crate::app::fixtures::binding;
+        use fontaine_remote::BindingScope;
+        let mut app = App::new();
+        app.set_bindings(vec![binding(1, BindingScope::Project)]);
+        let mut h = Harness::new();
+        let mut state = UiState::default();
+        let view = app.view();
+        assert_eq!(view.groups[0].idle, Some(crate::app::IdleState::NoSession));
+        h.idle(&view, &mut state);
+        h.idle(&view, &mut state);
+        app.resume(std::time::Instant::now());
+        let view = app.view();
+        assert_eq!(view.groups[0].idle, Some(crate::app::IdleState::Waiting));
+        h.idle(&view, &mut state);
+        h.idle(&view, &mut state);
     }
 }

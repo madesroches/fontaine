@@ -27,9 +27,10 @@ higher version code, so they update in place.
    to control every session in a project (see [Bind a project](remote.md#bind-a-project)). A QR code
    appears in the ticket dialog. `fontaine --remote` shows one too, and binds the phone to that
    session only.
-2. Open the app and point the camera at the code, or scan it with the system camera: Android offers
-   to open Fontaine and lands on the same screen. The system camera only works when the app is not
-   already running; a link opened while it runs is ignored, so use the in-app scanner or paste instead.
+2. Open the app and tap **Connect a new project** (**Scan a QR code** on first launch), then point
+   the camera at the code, or scan it with the system camera: Android offers to open Fontaine and
+   asks to pair. The system camera only works when the app is not already running; a link opened
+   while it runs is ignored, so use the in-app scanner or paste instead.
 3. The app shows "Pair with `<host id>`?". Nothing connects until you agree.
 4. The host terminal asks you to confirm the device, and says whether it is for this session or for
    every session in the project. Press `y` there. The app stores a binding (public key only) and shows
@@ -44,15 +45,16 @@ it, and the ticket inside is a secret. Only the confirmation in the host termina
 phone, so decline a pairing prompt you did not start. The app does not keep the link after reading it.
 The phone's name on the confirmation line is its model name.
 
-The scan screen keeps clear of the status bar, the display cutout and the keyboard. It shows a card
-with the live camera image behind a "Scanning" label while the camera is live, and "Camera access
-is off" with an "Allow camera" button when it is not, then a paste field and the **Sessions** and
-**Bindings** lists. The image is grayscale, taken from the same frames the QR
+The scan view keeps clear of the status bar, the display cutout and the keyboard. It has a **Back**
+button (the system Back key works too) that returns to the home screen, and shows a card with the
+live camera image behind a "Scanning" label while the camera is live, and "Camera access is off"
+with an "Allow camera" button when it is not, then a paste field. The camera runs only on this
+view, never on the home screen. The image is grayscale, taken from the same frames the QR
 decoder reads, kept upright when the phone rotates, and cropped to fill the square. Frames are held
 in memory only until the next one replaces them; nothing is stored.
 
 If the camera is off or denied, copy the link, the prefixed ticket or the bare ticket text, hold the
-field on the scan screen and tap Paste, then "Use this". The camera permission is requested when you tap "Allow camera" on the scan screen.
+field on the scan view and tap Paste, then "Use this". The camera permission is requested when you tap "Allow camera" on the scan view.
 
 ## Sessions and bindings
 
@@ -62,22 +64,36 @@ notification. A session that holds a binding dials the app for as long as it run
 within about 16 seconds of the app opening; a session started in a bound project turns remote
 control on by itself. Close the app and its sessions wait again.
 
-The **Sessions** list on the scan screen shows the live sessions, named by the computer and the
-project folder, such as `laptop · fontaine`. When two sessions would read the same, the session's
-name (from `--name` or `/rename`) or a line from its first prompt is added, and a `#1`, `#2` when
-even that does not tell them apart. Until a session's first status arrives it is named by the binding's
-host and project. A session bound for this session only shows `(this session)`. Tap a session to open
-it; the app keeps every live session's transcript current in the background, so switching needs no
-reload. Leave a session with the drawer's Leave tile: it stays live in the list.
+The app opens on the **home screen**: one card per binding, titled by the computer and the project
+folder, such as `laptop · fontaine`, and tagged `project` or `this session only`. Cards keep the
+order the bindings were made in and rows keep the order sessions came up, so nothing moves under
+your finger. Each card lists its sessions as one-tap rows: tap one to open it. The app keeps every
+live session's transcript current in the background, so switching needs no reload, and a session
+that dials in while home is open appears on its own. Leave a session with the drawer's Leave tile:
+it returns to home and stays live in its card.
 
-The **Bindings** list shows what this app is bound to, with a **Forget** button each. Forgetting a
-binding deletes it from the app; its sessions are rejected from then on (the host notices and says so
-in its status bar) until you pair again. A session binding is also removed when its session says
+A row's label is the session's friendly name without the card title: when two sessions of a project
+would read the same, the session's name (from `--name` or `/rename`) or a line from its first prompt
+is added, and a `#1`, `#2` when even that does not tell them apart; a session with nothing to add
+reads "Session". Until a session's first status arrives it is named by the binding's host and
+project. Each row ends with its state, in words as well as colour: **live** (green), **connecting**
+(it dialed in and the host has not sent its first status yet) or **reconnecting** (the connection
+dropped; amber). A card with no session says why: "Waiting for the session to connect…" for about
+26 seconds after the app opens, then "No session running". A reconnecting row whose session ended
+while the app was away disappears after the same 26 seconds and its card reads "No session running"
+if it has no other session.
+
+With nothing paired, home shows how to pair and a **Scan a QR code** button instead.
+**Connect a new project** at the foot of home opens the scan view.
+
+Tap **Manage** to show a **Forget** button on each card, and **Done** to hide them again. Forgetting
+a binding deletes it from the app; its sessions are rejected from then on (the host notices and says
+so in its status bar) until you pair again. A session binding is also removed when its session says
 goodbye, and after 7 days without a connection.
 
 ## Editing the message field
 
-The paste field on the scan screen and the message field in a session are edited in place:
+The paste field on the scan view and the message field in a session are edited in place:
 
 - Tap the text to put the cursor there; typing and Backspace act at the cursor, and the left and right
   D-pad keys of a hardware keyboard move it, and Delete deletes forward.
@@ -85,7 +101,7 @@ The paste field on the scan screen and the message field in a session are edited
   finger across wrapped lines. Typing replaces the selection.
 - Releasing a hold opens a menu: **Cut** and **Copy** when something is selected, **Paste** and
   **Select all** always. Paste in a session inserts the clipboard text at the cursor, over the
-  selection; in the scan screen's paste field it replaces the whole field with the trimmed text.
+  selection; in the scan view's paste field it replaces the whole field with the trimmed text.
   Cut and Copy put the selection on the system clipboard.
 
 The keyboard is a full editor for the field: swipe typing, word suggestions and autocorrect work,
@@ -103,7 +119,7 @@ the rest sit in a drawer you pull down.
   way to open it. Touch the pill again, the handle at the drawer's foot or the dimmed transcript, or
   press Back, to close it.
 - The **drawer** spans the full width and is as tall as its contents, up to 85% of the screen, with
-  its own scroll beyond that. It holds the session's name as the sessions list shows it, model and
+  its own scroll beyond that. It holds the session's full friendly name, model and
   branch with the chips for the goal, running agents, scheduled work and background shells and
   monitors; the **mode** as a 2x2 grid of radios; the agent list; **Todos**, **Commands** and
   **Leave** tiles; and the messages queued behind the running turn.

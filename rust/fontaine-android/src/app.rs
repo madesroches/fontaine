@@ -3,12 +3,12 @@
 //! the network, the camera or the screen, so all of it runs under host tests.
 
 use std::collections::BTreeMap;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use fontaine_remote::{
     AttachError, BindingId, BindingScope, ClientEvent, ClientMsg, ControllerBinding,
-    ControllerEvent, Level, MAX_MESSAGE_BYTES, PAIRING_WINDOW, Reason, SessionKey, StoredHost,
-    Ticket, WireAnswer, fresh_key, friendly_names, short_node,
+    ControllerEvent, DIAL_ATTEMPT, DIAL_MAX, Level, MAX_MESSAGE_BYTES, PAIRING_WINDOW, Reason,
+    SessionKey, StoredHost, Ticket, WireAnswer, fresh_key, friendly_names, short_node,
 };
 
 use crate::commands;
@@ -61,8 +61,18 @@ pub struct ModeView<'a> {
 /// The choice the host refuses from a device, so it is never offered.
 const ALWAYS: &str = "always allow";
 
+/// How long a session may take to dial in after the controller starts before home stops saying it
+/// is coming: a dial attempt in flight at resume can time out, back off and dial again, and the
+/// margin covers that last connect and handshake. A slow network can still exceed it.
+pub const IDLE_CUTOFF: Duration = DIAL_ATTEMPT
+    .saturating_add(DIAL_MAX)
+    .saturating_add(Duration::from_secs(10));
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Screen {
+    /// The bindings with their sessions.
+    Home,
+    /// The camera and the paste field.
     Scan,
     /// A link was read; nothing connects until the person agrees.
     Confirm {
@@ -98,6 +108,8 @@ struct Live {
     scope: BindingScope,
     /// The connection dropped; the session dials again while its host runs.
     down: bool,
+    /// When it went down, as of the last tick; `None` while up or before the first tick.
+    down_since: Option<Instant>,
     mirror: Mirror,
 }
 
@@ -118,6 +130,13 @@ pub struct App {
     /// When the bound pairing gives up waiting for its session to dial in.
     bound_deadline: Option<Instant>,
     notice: Option<String>,
+    /// Where a declined or unreadable link returns: the scan view for a link read there, home for
+    /// one that came in from outside.
+    link_origin: Screen,
+    /// When the controller started listening; `None` while the app is in the background.
+    listening_since: Option<Instant>,
+    /// The time of the last `tick`, so `view` stays pure.
+    last_tick: Option<Instant>,
 }
 
 /// What one session's host last said: its transcript, status and dialog.
@@ -150,22 +169,64 @@ impl Default for Mirror {
     }
 }
 
-/// A live session in the list on the scan screen.
-pub struct SessionRow {
-    pub key: SessionKey,
-    /// Its friendly name.
-    pub name: String,
-    /// A session binding, which ends with its session.
-    pub this_session: bool,
+/// Where a session stands, as its row says.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SessionState {
+    /// Dialed in; the host has not sent its first status.
+    Connecting,
+    Live,
     /// The connection dropped and is being redialed.
-    pub down: bool,
+    Reconnecting,
 }
 
-/// A binding in the list, with its Forget button.
-pub struct BindingRow {
-    pub id: BindingId,
+/// Why a group has no session row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IdleState {
+    /// The controller started recently; a session may still dial in.
+    Waiting,
+    NoSession,
+}
+
+/// A live session in a home group.
+pub struct SessionRow {
+    pub key: SessionKey,
+    /// Its friendly name, unique across the app, as the drawer shows it.
+    pub name: String,
+    /// The part of `name` after the group title, or "Session" when nothing is left.
     pub label: String,
+    pub state: SessionState,
+}
+
+/// One binding on home with its sessions.
+pub struct HomeGroup {
+    /// `None` for sessions whose binding the store does not hold yet.
+    pub binding: Option<BindingId>,
+    /// `computer · folder` from the binding, else from the first session's host and project.
+    pub title: String,
+    /// A session binding, which ends with its session.
     pub this_session: bool,
+    pub sessions: Vec<SessionRow>,
+    /// Why there is no row; `None` while `sessions` is non-empty.
+    pub idle: Option<IdleState>,
+}
+
+/// The row's label: `name` without the group `title` it starts with. A name equal to the title
+/// is "Session"; one with another base is kept whole.
+pub fn row_label(title: &str, name: &str) -> String {
+    if let Some(rest) = name.strip_prefix(title) {
+        if rest.is_empty() {
+            return "Session".to_string();
+        }
+        if rest.starts_with(" #") {
+            return format!("Session{rest}");
+        }
+        if let Some(descriptor) = rest.strip_prefix(" · ")
+            && !descriptor.is_empty()
+        {
+            return descriptor.to_string();
+        }
+    }
+    name.to_string()
 }
 
 /// A line of the transcript for the renderer to draw.
@@ -237,12 +298,21 @@ pub struct View<'a> {
     /// Milliseconds until the next reconnect attempt, while the link is down.
     pub reconnecting_in_ms: Option<u64>,
     pub notice: Option<&'a str>,
-    /// The sessions that dialed in, for the scan screen.
-    pub sessions: Vec<SessionRow>,
-    pub bindings: Vec<BindingRow>,
+    /// One group per binding, for home.
+    pub groups: Vec<HomeGroup>,
 }
 
 impl View<'_> {
+    /// Nothing is paired and nothing dialed in: home shows the pairing-first layout.
+    pub fn is_empty_home(&self) -> bool {
+        self.groups.is_empty()
+    }
+
+    #[cfg(test)]
+    pub fn session_rows(&self) -> impl Iterator<Item = &SessionRow> {
+        self.groups.iter().flat_map(|g| g.sessions.iter())
+    }
+
     /// The commands and skills the prompt field could be completing. None in a subagent view,
     /// where a slash line is refused, or off the session screen.
     pub fn suggestions(&self, field_text: &str, cursor: usize) -> Vec<commands::Entry<'_>> {
@@ -256,7 +326,7 @@ impl View<'_> {
 impl App {
     pub fn new() -> App {
         App {
-            screen: Screen::Scan,
+            screen: Screen::Home,
             pending: None,
             bindings: Vec::new(),
             sessions: Vec::new(),
@@ -266,6 +336,9 @@ impl App {
             awaiting: None,
             bound_deadline: None,
             notice: None,
+            link_origin: Screen::Home,
+            listening_since: None,
+            last_tick: None,
         }
     }
 
@@ -290,11 +363,12 @@ impl App {
     /// Reads scanned or pasted text. A link only asks to pair, so this connects to nothing: it
     /// moves to the confirmation, and the text itself is not kept.
     pub fn submit_link(&mut self, text: &str) {
-        if !matches!(
-            self.screen,
-            Screen::Scan | Screen::Confirm { .. } | Screen::Error { .. }
-        ) {
-            return;
+        match self.screen {
+            Screen::Scan => self.link_origin = Screen::Scan,
+            // Neither draws the field, so the link came from outside.
+            Screen::Home | Screen::Error { .. } => self.link_origin = Screen::Home,
+            Screen::Confirm { .. } => {}
+            _ => return,
         }
         match link::parse(text) {
             Ok(parsed) => {
@@ -304,7 +378,7 @@ impl App {
             }
             Err(e) => {
                 self.notice = Some(format!("that is not a Fontaine pairing code: {e}"));
-                self.screen = Screen::Scan;
+                self.screen = self.link_origin.clone();
                 self.pending = None;
             }
         }
@@ -323,7 +397,14 @@ impl App {
 
     pub fn decline_pairing(&mut self) {
         self.pending = None;
-        self.screen = Screen::Scan;
+        self.screen = self.link_origin.clone();
+    }
+
+    /// Opens the scan view from home.
+    pub fn open_scan(&mut self) {
+        if self.screen == Screen::Home {
+            self.screen = Screen::Scan;
+        }
     }
 
     /// Opens a live session from the list.
@@ -350,19 +431,19 @@ impl App {
         self.sessions.retain(|s| s.binding != id);
         if self.selected.is_some_and(|key| gone.contains(&key)) {
             self.selected = None;
-            self.screen = Screen::Scan;
+            self.screen = Screen::Home;
         }
         Action::Forget(id)
     }
 
-    /// Leaves the session or an error and returns to the scan screen. A session stays live in the
+    /// Leaves the scan view, the session or an error and returns home. A session stays live in the
     /// list; only a pairing in progress is given up.
-    pub fn back_to_scan(&mut self) -> Option<Action> {
+    pub fn back_home(&mut self) -> Option<Action> {
         let pairing = matches!(self.screen, Screen::Pairing { .. });
         self.pending = None;
         self.selected = None;
         self.awaiting = None;
-        self.screen = Screen::Scan;
+        self.screen = Screen::Home;
         pairing.then_some(Action::CancelPairing)
     }
 
@@ -371,14 +452,26 @@ impl App {
     pub fn pause(&mut self) {
         for live in &mut self.sessions {
             live.down = true;
+            live.down_since = self.last_tick;
             // No SessionDown arrives for a dropped controller; input stays refused until SessionUp.
             live.mirror.reconnecting = Some(0);
         }
+        self.listening_since = None;
         self.selected = None;
         self.awaiting = None;
-        if matches!(self.screen, Screen::Session | Screen::Pairing { .. }) {
-            self.screen = Screen::Scan;
+        // The scan view and the confirmation stay: the camera permission dialog pauses the
+        // activity and must return to them.
+        if matches!(
+            self.screen,
+            Screen::Session | Screen::Pairing { .. } | Screen::Error(_)
+        ) {
+            self.screen = Screen::Home;
         }
+    }
+
+    /// The controller started: its sessions dial in from now.
+    pub fn resume(&mut self, now: Instant) {
+        self.listening_since = Some(now);
     }
 
     /// The sessions replaced since the last call, whose resume points the activity forgets.
@@ -388,6 +481,7 @@ impl App {
 
     /// Gives up on a bound pairing whose session has not dialed in within the pairing window.
     pub fn tick(&mut self, now: Instant) {
+        self.last_tick = Some(now);
         if matches!(self.screen, Screen::Pairing { bound: true, .. })
             && self.bound_deadline.is_some_and(|deadline| now >= deadline)
         {
@@ -416,6 +510,7 @@ impl App {
             ControllerEvent::SessionDown(key) => {
                 if let Some(live) = self.sessions.iter_mut().find(|s| s.key == key) {
                     live.down = true;
+                    live.down_since = self.last_tick;
                     live.mirror.reconnecting = Some(0);
                 }
             }
@@ -466,6 +561,7 @@ impl App {
         match self.sessions.iter_mut().find(|s| s.key == key) {
             Some(live) => {
                 live.down = false;
+                live.down_since = None;
                 live.mirror.reconnecting = None;
                 // The hub replays only the gap, so an answer sent into the dead link is lost.
                 live.mirror.answer_sent = false;
@@ -477,6 +573,7 @@ impl App {
                 project,
                 scope,
                 down: false,
+                down_since: None,
                 mirror: Mirror::new(),
             }),
         }
@@ -620,33 +717,89 @@ impl App {
             .and_then(|key| self.sessions.iter().position(|s| s.key == key))
             .and_then(|at| names.get(at).cloned())
             .unwrap_or_default();
-        let sessions = self
-            .sessions
-            .iter()
-            .zip(names)
-            .map(|(s, name)| SessionRow {
-                key: s.key,
-                name,
-                this_session: s.scope == BindingScope::Session,
-                down: s.down,
+        let groups = self.groups(&names);
+        self.mirror()
+            .view(&self.screen, host, self.notice.as_deref(), groups)
+    }
+
+    /// One group per stored binding in store order, then one per binding only sessions name, in
+    /// the order they came up. Order never depends on state, so a row does not move under a finger.
+    fn groups(&self, names: &[String]) -> Vec<HomeGroup> {
+        let mut ids: Vec<BindingId> = self.bindings.iter().map(|b| b.id).collect();
+        for live in &self.sessions {
+            if !ids.contains(&live.binding) {
+                ids.push(live.binding);
+            }
+        }
+        let elapsed = |since: Option<Instant>| {
+            since.map_or(Duration::ZERO, |since| {
+                self.last_tick
+                    .map_or(Duration::ZERO, |t| t.saturating_duration_since(since))
             })
-            .collect();
-        let bindings = self
-            .bindings
-            .iter()
-            .map(|b| BindingRow {
-                id: b.id,
-                label: format!("{} · {}", b.project, b.host_label),
-                this_session: b.scope == BindingScope::Session,
+        };
+        ids.into_iter()
+            .map(|id| {
+                let binding = self.bindings.iter().find(|b| b.id == id);
+                let members: Vec<(&Live, &String)> = self
+                    .sessions
+                    .iter()
+                    .zip(names)
+                    .filter(|(s, _)| s.binding == id)
+                    .collect();
+                let title = match (binding, members.first()) {
+                    (Some(b), _) => format!("{} · {}", b.host_label, b.project),
+                    (None, Some((s, _))) => format!("{} · {}", s.host_label, s.project),
+                    (None, None) => String::new(),
+                };
+                let this_session = binding.map_or_else(
+                    || {
+                        members
+                            .first()
+                            .is_some_and(|(s, _)| s.scope == BindingScope::Session)
+                    },
+                    |b| b.scope == BindingScope::Session,
+                );
+                let sessions: Vec<SessionRow> = members
+                    .into_iter()
+                    .filter(|(s, _)| {
+                        // A host session that ended while the app was away never comes back; its
+                        // row is hidden, not removed, so a late redial reappears in place.
+                        let since = match (s.down_since, self.listening_since) {
+                            (Some(a), Some(b)) => Some(a.max(b)),
+                            (a, b) => a.or(b),
+                        };
+                        !(s.down && elapsed(since) >= IDLE_CUTOFF)
+                    })
+                    .map(|(s, name)| SessionRow {
+                        key: s.key,
+                        label: row_label(&title, name),
+                        name: name.clone(),
+                        state: if s.down {
+                            SessionState::Reconnecting
+                        } else if s.mirror.status.is_none() {
+                            SessionState::Connecting
+                        } else {
+                            SessionState::Live
+                        },
+                    })
+                    .collect();
+                let idle = sessions.is_empty().then(|| {
+                    if self.listening_since.is_some() && elapsed(self.listening_since) < IDLE_CUTOFF
+                    {
+                        IdleState::Waiting
+                    } else {
+                        IdleState::NoSession
+                    }
+                });
+                HomeGroup {
+                    binding: binding.map(|b| b.id),
+                    title,
+                    this_session,
+                    sessions,
+                    idle,
+                }
             })
-            .collect();
-        self.mirror().view(
-            &self.screen,
-            host,
-            self.notice.as_deref(),
-            sessions,
-            bindings,
-        )
+            .collect()
     }
 }
 
@@ -1011,8 +1164,7 @@ impl Mirror {
         screen: &'a Screen,
         host: String,
         app_notice: Option<&'a str>,
-        sessions: Vec<SessionRow>,
-        bindings: Vec<BindingRow>,
+        groups: Vec<HomeGroup>,
     ) -> View<'a> {
         let mode = self.status.as_ref().map(|s| ModeView {
             label: mode_label(&s.mode),
@@ -1084,8 +1236,7 @@ impl Mirror {
             dialog,
             reconnecting_in_ms: self.reconnecting,
             notice: app_notice.or(self.notice.as_deref()),
-            sessions,
-            bindings,
+            groups,
         }
     }
 }
@@ -1248,7 +1399,7 @@ mod tests {
             }
         );
         app.decline_pairing();
-        assert_eq!(*app.screen(), Screen::Scan);
+        assert_eq!(*app.screen(), Screen::Home);
         assert!(app.confirm_pairing().is_none(), "a declined link is gone");
     }
 
@@ -1262,7 +1413,7 @@ mod tests {
             binding(1, BindingScope::Project),
         ))));
         assert!(matches!(app.screen(), Screen::Pairing { bound: true, .. }));
-        assert_eq!(app.view().bindings.len(), 1);
+        assert_eq!(app.view().groups.len(), 1);
         app.on_controller_event(up(9, 1));
         assert_eq!(*app.screen(), Screen::Session);
         assert_eq!(app.selected(), Some(session_key(9)));
@@ -1287,7 +1438,7 @@ mod tests {
         app.confirm_pairing();
         app.on_controller_event(up(8, 1));
         assert!(matches!(app.screen(), Screen::Pairing { .. }));
-        assert_eq!(app.view().sessions.len(), 1);
+        assert_eq!(app.view().session_rows().count(), 1);
     }
 
     #[test]
@@ -1297,17 +1448,25 @@ mod tests {
         app.on_controller_event(up(5, 1));
         app.on_controller_event(up(6, 1));
         let view = app.view();
-        assert_eq!(view.sessions.len(), 2);
-        assert!(!view.sessions[0].this_session && !view.sessions[0].down);
+        assert_eq!(view.session_rows().count(), 2);
+        assert!(!view.groups[0].this_session);
+        assert_ne!(view.groups[0].sessions[0].state, SessionState::Reconnecting);
         assert_eq!(
             *view.screen,
-            Screen::Scan,
+            Screen::Home,
             "a session dialing in opens nothing"
         );
         app.on_controller_event(ControllerEvent::SessionDown(session_key(5)));
-        assert!(app.view().sessions[0].down);
+        assert_eq!(
+            app.view().groups[0].sessions[0].state,
+            SessionState::Reconnecting
+        );
         app.on_controller_event(up(5, 1));
-        assert!(!app.view().sessions[0].down, "it came back");
+        assert_ne!(
+            app.view().groups[0].sessions[0].state,
+            SessionState::Reconnecting,
+            "it came back"
+        );
     }
 
     #[test]
@@ -1318,8 +1477,8 @@ mod tests {
         app.pause();
         app.on_controller_event(up(6, 1));
         let view = app.view();
-        assert_eq!(view.sessions.len(), 1);
-        assert!(!view.sessions[0].down);
+        assert_eq!(view.session_rows().count(), 1);
+        assert_ne!(view.groups[0].sessions[0].state, SessionState::Reconnecting);
         assert_eq!(app.take_superseded(), vec![session_key(5)]);
         assert!(app.take_superseded().is_empty());
     }
@@ -1340,7 +1499,7 @@ mod tests {
         app.on_controller_event(to(6, "six"));
         app.open_session(session_key(5));
         assert_eq!(app.view().entries, [Entry::User("five".into())]);
-        app.back_to_scan();
+        app.back_home();
         app.open_session(session_key(6));
         assert_eq!(app.view().entries, [Entry::User("six".into())]);
         // An event for the session off screen keeps its mirror current.
@@ -1349,7 +1508,7 @@ mod tests {
             event(json!({ "kind": "set", "at": 1, "entry": { "User": "more" } })),
         ));
         assert_eq!(app.view().entries.len(), 1);
-        app.back_to_scan();
+        app.back_home();
         app.open_session(session_key(5));
         assert_eq!(app.view().entries.len(), 2);
     }
@@ -1369,28 +1528,31 @@ mod tests {
         };
         assert_eq!(id, BindingId([1; 16]));
         let view = app.view();
-        assert_eq!(view.bindings.len(), 1);
-        assert_eq!(view.sessions.len(), 1);
-        assert!(view.sessions[0].this_session);
-        assert_eq!(*view.screen, Screen::Scan);
+        assert_eq!(view.groups.len(), 1);
+        assert_eq!(view.session_rows().count(), 1);
+        assert!(view.groups[0].this_session);
+        assert_eq!(*view.screen, Screen::Home);
     }
 
     #[test]
-    fn a_session_binding_is_marked_in_both_lists() {
+    fn a_session_binding_is_marked_on_its_group() {
         let mut app = App::new();
         app.set_bindings(vec![binding(2, BindingScope::Session)]);
         app.on_controller_event(up(6, 2));
         let view = app.view();
-        assert!(view.bindings[0].this_session && view.sessions[0].this_session);
+        assert!(view.groups[0].this_session);
     }
 
     #[test]
     fn the_app_going_to_the_background_marks_its_sessions_down() {
         let mut app = paired();
         app.pause();
-        assert_eq!(*app.screen(), Screen::Scan);
-        assert_eq!(app.view().sessions.len(), 1);
-        assert!(app.view().sessions[0].down);
+        assert_eq!(*app.screen(), Screen::Home);
+        assert_eq!(app.view().session_rows().count(), 1);
+        assert_eq!(
+            app.view().groups[0].sessions[0].state,
+            SessionState::Reconnecting
+        );
         app.open_session(session_key(9));
         assert!(app.send_prompt("hi").is_none());
         assert!(!app.mirror().can_answer());
@@ -1467,6 +1629,7 @@ mod tests {
     #[test]
     fn text_that_is_no_link_stays_on_scan_with_a_notice() {
         let mut app = App::new();
+        app.open_scan();
         app.submit_link("hello");
         assert_eq!(*app.screen(), Screen::Scan);
         assert!(
@@ -1487,8 +1650,8 @@ mod tests {
                 AttachError::Rejected(reason),
             )));
             assert_eq!(*app.screen(), Screen::Error(reason.describe().to_string()));
-            assert!(app.back_to_scan().is_none());
-            assert_eq!(*app.screen(), Screen::Scan);
+            assert!(app.back_home().is_none());
+            assert_eq!(*app.screen(), Screen::Home);
         }
     }
 
@@ -1511,8 +1674,8 @@ mod tests {
         let mut app = App::new();
         app.submit_link(&ticket().link());
         app.confirm_pairing();
-        assert!(matches!(app.back_to_scan(), Some(Action::CancelPairing)));
-        assert!(app.back_to_scan().is_none());
+        assert!(matches!(app.back_home(), Some(Action::CancelPairing)));
+        assert!(app.back_home().is_none());
     }
 
     #[test]
@@ -1523,7 +1686,7 @@ mod tests {
             *app.screen(),
             Screen::Error(Reason::Closed.describe().to_string())
         );
-        assert!(app.view().sessions.is_empty());
+        assert_eq!(app.view().session_rows().count(), 0);
     }
 
     #[test]
@@ -1655,7 +1818,7 @@ mod tests {
     fn the_view_names_the_host_and_clears_it_when_leaving_the_session() {
         let mut app = paired();
         assert!(!app.view().host.is_empty());
-        app.back_to_scan();
+        app.back_home();
         assert!(app.view().host.is_empty());
     }
 
@@ -1685,7 +1848,7 @@ mod tests {
             } },
         })));
         assert_eq!(app.view().host, "laptop · other");
-        assert_eq!(app.view().sessions[0].name, "laptop · other");
+        assert_eq!(app.view().groups[0].sessions[0].name, "laptop · other");
     }
 
     #[test]
@@ -1705,8 +1868,11 @@ mod tests {
                 })),
             ));
         }
-        let names: Vec<String> = app.view().sessions.into_iter().map(|s| s.name).collect();
+        let view = app.view();
+        let names: Vec<&str> = view.session_rows().map(|s| s.name.as_str()).collect();
         assert_eq!(names, ["box · proj · one", "box · proj · two"]);
+        let labels: Vec<&str> = view.session_rows().map(|s| s.label.as_str()).collect();
+        assert_eq!(labels, ["one", "two"]);
     }
 
     #[test]
@@ -1886,7 +2052,7 @@ mod tests {
     fn a_session_that_is_not_listed_cannot_be_opened() {
         let mut app = App::new();
         app.open_session(session_key(4));
-        assert_eq!(*app.screen(), Screen::Scan);
+        assert_eq!(*app.screen(), Screen::Home);
         assert!(app.selected().is_none());
     }
 
@@ -2105,5 +2271,214 @@ mod tests {
         assert!(app.view().entries.is_empty());
         assert!(app.send_prompt("hi").is_none());
         assert!(app.interrupt().is_none());
+    }
+
+    fn status_event() -> ClientEvent {
+        event(json!({ "kind": "status", "status": { "mode": "manual", "model": "m" } }))
+    }
+
+    #[test]
+    fn the_screens_move_between_home_scan_and_back() {
+        let mut app = App::new();
+        assert_eq!(*app.screen(), Screen::Home);
+        app.open_scan();
+        assert_eq!(*app.screen(), Screen::Scan);
+        assert!(app.back_home().is_none());
+        assert_eq!(*app.screen(), Screen::Home);
+        app.open_scan();
+        app.submit_link(&ticket().link());
+        assert!(matches!(app.screen(), Screen::Confirm { .. }));
+        assert!(app.back_home().is_none());
+        assert_eq!(*app.screen(), Screen::Home);
+        let mut app = paired();
+        assert!(app.back_home().is_none());
+        assert_eq!(*app.screen(), Screen::Home);
+    }
+
+    #[test]
+    fn pause_goes_home_from_session_pairing_and_error_but_not_scan_or_confirm() {
+        let mut app = paired();
+        app.pause();
+        assert_eq!(*app.screen(), Screen::Home);
+
+        let mut app = App::new();
+        app.submit_link(&ticket().link());
+        app.confirm_pairing();
+        app.pause();
+        assert_eq!(*app.screen(), Screen::Home);
+
+        let mut app = App::new();
+        app.submit_link(&ticket().link());
+        app.confirm_pairing();
+        app.on_controller_event(ControllerEvent::Pairing(ClientEvent::Failed(
+            AttachError::HostTooOld,
+        )));
+        app.pause();
+        assert_eq!(*app.screen(), Screen::Home);
+
+        let mut app = App::new();
+        app.open_scan();
+        app.pause();
+        assert_eq!(*app.screen(), Screen::Scan);
+        app.submit_link(&ticket().link());
+        app.pause();
+        assert!(matches!(app.screen(), Screen::Confirm { .. }));
+    }
+
+    #[test]
+    fn a_link_returns_to_the_screen_it_came_from() {
+        let mut app = App::new();
+        app.submit_link(&ticket().link());
+        assert!(matches!(app.screen(), Screen::Confirm { .. }));
+        app.decline_pairing();
+        assert_eq!(*app.screen(), Screen::Home);
+
+        app.submit_link("hello");
+        assert_eq!(*app.screen(), Screen::Home);
+        assert!(app.view().notice.is_some());
+
+        app.open_scan();
+        app.submit_link(&ticket().link());
+        app.decline_pairing();
+        assert_eq!(*app.screen(), Screen::Scan);
+
+        let mut app = App::new();
+        app.submit_link(&ticket().link());
+        app.confirm_pairing();
+        app.on_controller_event(ControllerEvent::Pairing(ClientEvent::Failed(
+            AttachError::HostTooOld,
+        )));
+        app.submit_link(&ticket().link());
+        app.decline_pairing();
+        assert_eq!(*app.screen(), Screen::Home);
+    }
+
+    #[test]
+    fn groups_follow_store_order_with_unknown_bindings_last() {
+        let mut app = App::new();
+        let mut second = binding(2, BindingScope::Project);
+        second.project = "two".into();
+        app.set_bindings(vec![
+            binding(1, BindingScope::Project),
+            second,
+            binding(3, BindingScope::Session),
+        ]);
+        app.on_controller_event(up(5, 3));
+        app.on_controller_event(up(6, 1));
+        app.on_controller_event(up(7, 1));
+        app.on_controller_event(up(8, 9));
+        let view = app.view();
+        let ids: Vec<Option<BindingId>> = view.groups.iter().map(|g| g.binding).collect();
+        assert_eq!(
+            ids,
+            [
+                Some(BindingId([1; 16])),
+                Some(BindingId([2; 16])),
+                Some(BindingId([3; 16])),
+                None
+            ]
+        );
+        let counts: Vec<usize> = view.groups.iter().map(|g| g.sessions.len()).collect();
+        assert_eq!(counts, [2, 0, 1, 1]);
+        assert_eq!(view.groups[0].title, "box · proj");
+        assert_eq!(view.groups[1].title, "box · two");
+        assert_eq!(view.groups[3].title, "box · proj");
+        assert_eq!(view.groups[3].sessions[0].key, session_key(8));
+        assert!(view.groups[2].this_session);
+
+        app.forget(BindingId([1; 16]));
+        let view = app.view();
+        assert_eq!(view.groups.len(), 3);
+        assert!(view.session_rows().all(|s| s.key != session_key(6)));
+    }
+
+    #[test]
+    fn a_row_goes_from_connecting_to_live_to_reconnecting_and_back() {
+        let mut app = App::new();
+        app.set_bindings(vec![binding(1, BindingScope::Project)]);
+        app.on_controller_event(up(5, 1));
+        let state = |app: &App| app.view().groups[0].sessions[0].state;
+        assert_eq!(state(&app), SessionState::Connecting);
+        app.on_controller_event(ControllerEvent::Session(session_key(5), status_event()));
+        assert_eq!(state(&app), SessionState::Live);
+        app.on_controller_event(ControllerEvent::SessionDown(session_key(5)));
+        assert_eq!(state(&app), SessionState::Reconnecting);
+        app.on_controller_event(up(5, 1));
+        assert_eq!(state(&app), SessionState::Live);
+        app.pause();
+        assert_eq!(state(&app), SessionState::Reconnecting);
+        app.on_controller_event(up(5, 1));
+        assert_eq!(state(&app), SessionState::Live);
+    }
+
+    #[test]
+    fn an_empty_group_waits_for_the_dial_window_then_reads_no_session() {
+        let mut app = App::new();
+        app.set_bindings(vec![binding(1, BindingScope::Project)]);
+        let idle = |app: &App| app.view().groups[0].idle;
+        assert_eq!(idle(&app), Some(IdleState::NoSession), "not listening");
+        let t = Instant::now();
+        app.resume(t);
+        assert_eq!(idle(&app), Some(IdleState::Waiting));
+        app.tick(t + DIAL_MAX + DIAL_ATTEMPT);
+        assert_eq!(idle(&app), Some(IdleState::Waiting));
+        app.tick(t + IDLE_CUTOFF);
+        assert_eq!(idle(&app), Some(IdleState::NoSession));
+        app.pause();
+        assert_eq!(idle(&app), Some(IdleState::NoSession));
+    }
+
+    #[test]
+    fn a_stale_down_row_is_hidden_after_the_cutoff_and_returns_when_it_dials_in() {
+        let mut app = App::new();
+        app.set_bindings(vec![binding(1, BindingScope::Project)]);
+        let t = Instant::now();
+        app.tick(t);
+        app.on_controller_event(up(5, 1));
+        app.pause();
+        let t = t + Duration::from_secs(1);
+        app.resume(t);
+        app.tick(t + Duration::from_secs(1));
+        let rows = |app: &App| app.view().groups[0].sessions.len();
+        assert_eq!(rows(&app), 1);
+        assert_eq!(
+            app.view().groups[0].sessions[0].state,
+            SessionState::Reconnecting
+        );
+        app.tick(t + IDLE_CUTOFF);
+        assert_eq!(rows(&app), 0);
+        assert_eq!(app.view().groups[0].idle, Some(IdleState::NoSession));
+        app.on_controller_event(up(5, 1));
+        assert_eq!(rows(&app), 1);
+        assert_eq!(
+            app.view().groups[0].sessions[0].state,
+            SessionState::Connecting
+        );
+    }
+
+    #[test]
+    fn a_late_session_down_keeps_its_row_for_a_full_cutoff() {
+        let mut app = App::new();
+        app.set_bindings(vec![binding(1, BindingScope::Project)]);
+        let t = Instant::now();
+        app.resume(t);
+        app.on_controller_event(up(5, 1));
+        let later = t + IDLE_CUTOFF * 2;
+        app.tick(later);
+        app.on_controller_event(ControllerEvent::SessionDown(session_key(5)));
+        assert_eq!(app.view().groups[0].sessions.len(), 1);
+        app.tick(later + IDLE_CUTOFF - Duration::from_secs(1));
+        assert_eq!(app.view().groups[0].sessions.len(), 1);
+        app.tick(later + IDLE_CUTOFF);
+        assert_eq!(app.view().groups[0].sessions.len(), 0);
+    }
+
+    #[test]
+    fn a_row_label_drops_the_group_title() {
+        assert_eq!(row_label("box · proj", "box · proj · one"), "one");
+        assert_eq!(row_label("box · proj", "box · proj"), "Session");
+        assert_eq!(row_label("box · proj", "laptop · other"), "laptop · other");
+        assert_eq!(row_label("box · proj", "box · proj #2"), "Session #2");
+        assert_eq!(row_label("box · proj", "box · proj · one #1"), "one #1");
     }
 }
