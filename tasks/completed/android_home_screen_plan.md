@@ -200,10 +200,10 @@ explains that Forget rejects the binding's sessions until the next pairing, and 
 
 ## Mockups
 
-- `tasks/android_home_screen_mockups/option-a-grouped-by-project.html` — **chosen**: one bordered
+- `tasks/completed/android_home_screen_mockups/option-a-grouped-by-project.html` — **chosen**: one bordered
   card per binding with its sessions as one-tap rows; populated, manage mode, empty state and the
   scan view.
-- `tasks/android_home_screen_mockups/option-b-flat-session-list.html` — sessions first as a flat
+- `tasks/completed/android_home_screen_mockups/option-b-flat-session-list.html` — sessions first as a flat
   two-line list, bound projects as a second compact list.
 
 ## Implementation Steps
