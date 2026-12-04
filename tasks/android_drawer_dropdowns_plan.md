@@ -63,10 +63,9 @@ Presentation only: no wire, `App` or `View` change. `ModeChoice`, `ModeView`, `A
   `waiting_elsewhere` is any *other* chip waiting, so a dialog waiting on a different agent stays
   visible while the combo is closed. When no chip is selected (the viewed agent left the list), the
   preview is `view.header`'s name, falling back to "main" (the pill uses the same source), marked if
-  any chip waits. This restores the pre-#820 combo's logic; the preview computation moves into a
-  portable `layout::agent_combo_label(chips: &[(name, status, selected, waiting)]…)`-style helper
-  only if it can be expressed without `app` types — otherwise it stays in `ui.rs` and is covered by
-  the ImGui harness tests below.
+  any chip waits. This restores the pre-#820 combo's logic; the preview computation lives in a
+  portable `layout::agent_combo_label(chips: &[(&str, &str, bool, bool)], fallback: &str) -> String`
+  (tuples are `(name, status, selected, waiting)`), built on `agent_combo_preview`.
 - Popup: one `igSelectable_Bool` per chip, label `agent_combo_preview(name, status, waiting)` with
   id `##agent-{i}`, `selected = chip.selected`. Picking a non-selected chip pushes
   `Tap::ViewAgent(id)` (which closes the drawer, as an agent-row tap does today); picking the
@@ -75,7 +74,10 @@ Presentation only: no wire, `App` or `View` change. `ModeChoice`, `ModeView`, `A
 ### Shared details
 
 - Combo and selectable rects are recorded with `record_item_rect` under `cfg(test)` (the combo under
-  `mode-combo`/`agent-combo`, each item under its `##` id), so the harness can tap them.
+  `mode-combo`/`agent-combo`, each item under its `##` id), so the harness can tap them. The combo
+  rect is recorded only when `igBeginCombo` returns false: when it returns true the popup's Begin
+  overwrites the last-item data, so it would record the popup's title rect. Tests tap a combo only
+  while it is closed.
 - Touch: the combo opens on a tap (press and release on it); an item fires on its own fresh tap's
   release, so the tap that opened the combo cannot also pick an item.
 - The combo list is a popup window above the drawer modal. `igIsWindowHovered(ChildWindows)`
@@ -94,22 +96,24 @@ Presentation only: no wire, `App` or `View` change. `ModeChoice`, `ModeView`, `A
      `view.header` for the fallback preview).
    - A small helper `selectable(label, selected) -> bool` that calls `igSelectable_Bool` and records
      the item rect under `cfg(test)`, shared by both combos; `combo(id, preview, color) -> bool`
-     likewise for `igBeginCombo` with the full width, the optional preview color and the rect record.
+     likewise for `igBeginCombo` with the full width, the optional preview color and the rect record
+     (only when `igBeginCombo` returns false).
 2. `ui.rs` tests: rewrite the three drawer tests that tap `agent-3`, `agent-0` and `mode-auto` to tap
    the combo first, then the item (new tests listed under Testing Strategy).
-3. `rust/fontaine-android/src/layout.rs`: reword the `agents_bar_visible` doc comment ("the agents
+3. `rust/fontaine-android/src/layout.rs`: add `agent_combo_label` (above) with its unit tests; reword
+   the `agents_bar_visible` doc comment ("the agents
    bar" → "the agent dropdown"); the `agent_combo_preview` doc already says "combo box".
 4. `docs/android.md`: the drawer paragraph lists "the **mode** dropdown" and "the **agent**
    dropdown"; the mode and agent-list bullets describe a dropdown whose closed box shows the current
    mode (in its color) or the agent on screen (with `!` when another agent waits), and whose list
    is picked from.
-5. `CHANGELOG.md`: an `[Unreleased]` entry under the Android subject: the drawer's mode radios and
+5. `CHANGELOG.md`: an entry under `[Unreleased]` → `### Changed` → `#### Android`: the drawer's mode radios and
    agent rows are now one dropdown each (#842).
 
 ## Files to Modify
 
 - `rust/fontaine-android/src/ui.rs`
-- `rust/fontaine-android/src/layout.rs` (doc comment)
+- `rust/fontaine-android/src/layout.rs` (`agent_combo_label`, doc comment)
 - `docs/android.md`, `CHANGELOG.md`
 
 ## Trade-offs
@@ -119,7 +123,6 @@ Presentation only: no wire, `App` or `View` change. `ModeChoice`, `ModeView`, `A
   #820, so it is known to work on the device.
 - **Keep the mode readable while closed**: the preview keeps the mode color the radios and the pill
   use, so the closed dropdown reads like the pill.
-- **No mockup**: two stock dropdowns in place of two lists, with no new layout to choose between.
 
 ## Decisions
 
@@ -139,17 +142,20 @@ Host-side ImGui harness tests in `ui.rs` (the same `Harness` the drawer tests us
   chrome still `Drawer`. Pins the popup-hierarchy hover rule: a press on the combo list must not
   read as outside the drawer.
 - `picking_the_current_mode_sends_nothing`: tap `mode-combo`, tap `mode-manual` → no taps.
-- `the_mode_dropdown_cannot_open_while_reconnecting` (or for an unsettable mode): with
-  `settable == false`, a tap on `mode-combo` leaves `mode-auto` undrawn.
+- `the_mode_dropdown_cannot_open_while_reconnecting`: send `ClientEvent::Reconnecting` to a paired
+  app that has modes; a tap on `mode-combo` leaves `mode-auto` undrawn.
 - `an_older_host_shows_the_mode_read_only`: empty `modes` → no `mode-combo` drawn.
 - `an_agent_pick_from_the_dropdown_views_it_and_closes_the_drawer`: tap `agent-combo`, tap
   `agent-3` → `[Tap::ViewAgent(Some("a1"))]`, chrome `Reading`.
 - `picking_main_from_the_agent_dropdown_views_main`: after viewing `a1`, tap `agent-combo`, tap
   `agent-0` → `[Tap::ViewAgent(None)]`.
 - `only_one_control_per_list_is_drawn_while_closed`: with the drawer open and both combos closed,
-  no `mode-*` choice id and no `agent-{i}` id is drawn (the issue's point: one control each).
+  no `mode-{name}` id for any listed choice (only `mode-combo`) and no `agent-{i}` id is drawn (the
+  issue's point: one control each).
 - `no_agent_dropdown_with_only_main`: `paired()` draws no `agent-combo`.
 - Existing `layout::agent_combo_preview` tests cover the label text and stay unchanged.
+- `layout.rs` unit tests for `agent_combo_label`: another agent waits → `!`; only the selected
+  agent waits → no `!`; no chip selected → the fallback name, marked if any chip waits.
 
 Gates from `rust/`: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`,
 `cargo test -p fontaine-android`, and `cargo clippy -p fontaine-android --target
