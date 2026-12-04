@@ -11,6 +11,7 @@ use rig_core::catalog::{Catalog, Pricing};
 use rig_core::completion::ProviderOptions;
 use rig_core::driver::Model;
 use rig_core::error::ProviderError;
+use rig_core::model::ModelList;
 use rig_core::operation::Completion;
 use rig_core::providers::anthropic::Messages;
 use rig_core::providers::anthropic::completion::CacheTtl as RigTtl;
@@ -43,6 +44,7 @@ pub mod openai_compatible;
 pub mod opencode_go;
 pub mod openrouter;
 mod reasoning_parts;
+mod simple;
 pub mod token_source;
 pub mod warn;
 
@@ -67,7 +69,8 @@ pub enum CredentialPolicy {
     ExternalCli,
 }
 
-/// Whether the provider dialog asks for a `base_url` when it adds an account of the kind.
+/// Whether an account of the kind needs a `base_url`: the provider dialog asks for it, and
+/// loading an account without one is refused when it is `Required`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BaseUrlPolicy {
     Required,
@@ -112,7 +115,7 @@ pub trait Provider: Send + Sync + 'static {
         Billing::Catalog
     }
 
-    /// Account-shape checks beyond serde: a required `base_url`, keys this kind refuses. The
+    /// Account-shape checks beyond serde: keys this kind refuses. The
     /// error names the offending key under `accounts.<name>` and says what is wrong with it.
     fn validate(&self, _account: &Account) -> Result<(), (&'static str, String)> {
         Ok(())
@@ -431,6 +434,14 @@ pub(crate) enum CacheScope {
     StaticPrefix,
 }
 
+/// The ids of a model listing, in the order the endpoint returned them.
+pub(crate) async fn list_ids(
+    listing: impl std::future::Future<Output = Result<ModelList, ProviderError>>,
+) -> Result<Vec<String>, Box<ProviderError>> {
+    let list = listing.await.map_err(Box::new)?;
+    Ok(list.data.into_iter().map(|m| m.id).collect())
+}
+
 /// The id of a catalog vendor rig lists, by its catalog name.
 pub(crate) fn vendor(name: &str) -> ProviderId {
     ProviderId::catalog(name).expect("rig's catalog lists every vendor a kind names")
@@ -499,6 +510,22 @@ mod tests {
             assert_eq!(find(name).map(|p| p.name()), Some(name));
         }
         assert!(find("nope").is_none());
+    }
+
+    #[tokio::test]
+    async fn list_ids_keeps_the_order_and_boxes_the_error() {
+        use rig_core::model::ModelInfo;
+        let list = ModelList::new(vec![ModelInfo::from_id("b"), ModelInfo::from_id("a")]);
+        assert_eq!(
+            list_ids(std::future::ready(Ok(list))).await.unwrap(),
+            vec!["b", "a"]
+        );
+        let err = list_ids(std::future::ready(Err(ProviderError::Provider(
+            "boom".into(),
+        ))))
+        .await
+        .unwrap_err();
+        assert!(matches!(*err, ProviderError::Provider(_)));
     }
 
     struct NoOverride;

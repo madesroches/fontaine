@@ -8,6 +8,10 @@ All notable changes are recorded here. The format follows
 
 ### Changed
 
+- The OpenAI and Gemini connectors share one generic client, the model-listing body is one helper,
+  and `check_account` enforces `BaseUrlPolicy::Required` as the single "needs a `base_url`" check
+  (#857). A `databricks` account without a `base_url` now fails with the generic `required for kind =
+  "databricks"` message.
 - The Android app opens on a home screen that lists each bound project with its sessions and their
   state (live, connecting, reconnecting, or why none runs); the camera and paste field moved to a
   scan view behind **Connect a new project**, and Forget sits behind **Manage** (#834).

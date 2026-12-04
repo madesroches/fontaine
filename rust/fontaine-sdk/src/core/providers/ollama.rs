@@ -13,6 +13,7 @@ use rig_core::wire::{Descriptor, Encoded, Mode, Wire};
 use rig_core::{DynModel, Model};
 
 use super::derived_facts::unlisted;
+use super::list_ids;
 use super::{AccountClient, ConnectContext, CredentialPolicy, Provider, vendor};
 use crate::core::transport::{caused_client, reqwest_client};
 use crate::guardian::{OutputMode, OutputProbe, ProbeOutcome};
@@ -260,11 +261,7 @@ impl AccountClient for Connected {
     }
 
     fn list(&self) -> BoxFuture<'_, Result<Vec<String>, Box<ProviderError>>> {
-        async move {
-            let list = self.client.list_models().await.map_err(Box::new)?;
-            Ok(list.data.into_iter().map(|m| m.id).collect())
-        }
-        .boxed()
+        list_ids(self.client.list_models()).boxed()
     }
 }
 

@@ -1838,6 +1838,14 @@ pub(crate) fn check_account(name: &str, account: &Account) -> Result<(), (String
     }
     check_network_shape(&account.network())
         .map_err(|(key, message)| (format!("accounts.{name}.{key}"), message))?;
+    if provider.base_url_policy() == providers::BaseUrlPolicy::Required
+        && account.base_url.as_deref().is_none_or(str::is_empty)
+    {
+        return Err((
+            format!("accounts.{name}.base_url"),
+            format!("required for kind = \"{}\"", provider.name()),
+        ));
+    }
     provider
         .validate(account)
         .map_err(|(key, message)| (format!("accounts.{name}.{key}"), message))
@@ -4925,6 +4933,20 @@ mod tests {
         );
         assert_eq!(case_colliding_env_name(names.into_iter(), false), None);
         assert_eq!(case_colliding_env_name(["A", "B"].into_iter(), true), None);
+    }
+
+    #[test]
+    fn an_account_of_a_base_url_required_kind_needs_one() {
+        use super::check_account;
+        for url in [None, Some("")] {
+            let account = Account::new(
+                AccountKind::named("openai-compatible"),
+                url.map(str::to_owned),
+            );
+            let (key, message) = check_account("gw", &account).unwrap_err();
+            assert_eq!(key, "accounts.gw.base_url");
+            assert!(message.contains("required"), "{message}");
+        }
     }
 
     fn openrouter(base_url: Option<&str>) -> Account {
