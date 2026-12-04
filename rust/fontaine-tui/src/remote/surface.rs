@@ -3,13 +3,14 @@
 //! interrupts and pairing requests for the loop to apply, and audits everything a device does.
 //! Nothing here touches the `App`: the loop owns it.
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use fontaine_remote::{
-    BoxFuture, ClientMsg, DeviceStore, Handled, HostSession, Hub, Level, PairedDevices, Reason,
-    RemoteServer, Sender, Waker,
+    Bind, BindError, BindingId, BindingScope, BoxFuture, ClientMsg, Clock, ControllerState,
+    DeviceStore, Handled, HostBinding, HostSession, Hub, Level, PairedDevices, Reason,
+    RemoteServer, Revoked, Sender, StoredBinding, SystemClock, Waker,
 };
 use fontaine_sdk::core::audit::Decision;
 use fontaine_sdk::core::gate::SessionState;
@@ -22,6 +23,7 @@ use tokio::sync::oneshot;
 use crate::Input;
 use crate::app::DeviceAnswer;
 use crate::commands::{Command, parse_command};
+use crate::remote::FileStore;
 
 /// What a device asked of the loop beyond queueing a line.
 pub(crate) enum DeviceInput {
@@ -52,7 +54,52 @@ pub(crate) enum DeviceInput {
 pub(crate) struct PairingRequest {
     pub node: Sender,
     pub label: String,
+    /// The device asks to be this session's controller, not to attach as a terminal.
+    pub controller: bool,
+    /// What a controller pairing would bind: the scope of the ticket that was shown.
+    pub scope: BindingScope,
     pub reply: oneshot::Sender<bool>,
+}
+
+/// What the surface needs to mint, store and recognize bindings.
+pub(crate) struct BindingContext {
+    /// Where project bindings live.
+    pub files: Arc<FileStore>,
+    /// The canonical path of the session's project; `None` when it cannot be resolved, which
+    /// leaves a project binding impossible.
+    pub project: Option<String>,
+    /// The project's folder name, for display.
+    pub project_label: String,
+    pub host_label: String,
+}
+
+impl BindingContext {
+    #[cfg(test)]
+    pub(crate) fn unbound() -> BindingContext {
+        BindingContext {
+            files: Arc::new(FileStore::new(
+                &std::env::temp_dir().join("fontaine-unused-binding-store"),
+            )),
+            project: None,
+            project_label: String::new(),
+            host_label: "host".into(),
+        }
+    }
+}
+
+/// A controller this session holds a binding for.
+#[derive(Clone)]
+pub(crate) struct BoundController {
+    pub id: BindingId,
+    pub scope: BindingScope,
+    pub node: String,
+    pub label: String,
+    /// Set once the project binding was replaced by a newer pairing in another session.
+    pub replaced: bool,
+    /// Set once the dialer gave up on it for this session.
+    pub inert: bool,
+    connected: bool,
+    revoked: Revoked,
 }
 
 /// Wakes the loop when the hub has a device waiting for a snapshot.
@@ -86,15 +133,26 @@ pub(crate) struct RemoteSurface {
     notices: Mutex<VecDeque<(Level, String)>>,
     /// Where the endpoint start leaves its result for the interface loop to pick up.
     started: Mutex<Option<Result<RemoteServer, String>>>,
-    /// What a switched-off start runs once it has shut its rejected endpoint down; `None` after.
-    after_rejected_start: Mutex<Option<Option<Release>>>,
+    /// The terminal devices that attached to this endpoint.
     store: Arc<dyn DeviceStore>,
     /// A snapshot of the paired list for naming devices in text, so a notice or a queued-list
-    /// refresh never reads the file.
+    /// refresh never reads the store.
     paired: Mutex<PairedDevices>,
+    context: BindingContext,
+    bound: Mutex<Vec<BoundController>>,
+    /// The session bindings still in force; a session binding is revoked once its id leaves.
+    session_ids: Arc<Mutex<HashSet<BindingId>>>,
+    /// The scope the latest ticket gives a controller that pairs on it.
+    pending_scope: Mutex<BindingScope>,
+    /// The scope each pairing node was confirmed with, so a ticket change between the
+    /// confirmation and the bind cannot alter what the person approved.
+    confirmed_scopes: Mutex<HashMap<String, BindingScope>>,
+    /// Dialers the loop must stop because a newer binding replaced theirs.
+    stops: Mutex<Vec<BindingId>>,
+    /// Controllers whose binding was dropped: their dialer lingers in the hub for a moment and
+    /// must not count as a terminal meanwhile.
+    dropped_controllers: Mutex<HashSet<String>>,
 }
-
-type Release = Box<dyn FnOnce() + Send>;
 
 impl RemoteSurface {
     pub(crate) fn new(
@@ -103,6 +161,7 @@ impl RemoteSurface {
         wake: WeakUnboundedSender<Input>,
         hub: Arc<Hub>,
         store: Arc<dyn DeviceStore>,
+        context: BindingContext,
     ) -> RemoteSurface {
         let surface = RemoteSurface {
             steering,
@@ -115,9 +174,15 @@ impl RemoteSurface {
             pairings: Mutex::new(VecDeque::new()),
             notices: Mutex::new(VecDeque::new()),
             started: Mutex::new(None),
-            after_rejected_start: Mutex::new(Some(None)),
             store,
             paired: Mutex::new(PairedDevices::default()),
+            context,
+            bound: Mutex::new(Vec::new()),
+            session_ids: Arc::default(),
+            pending_scope: Mutex::new(BindingScope::Session),
+            confirmed_scopes: Mutex::new(HashMap::new()),
+            stops: Mutex::new(Vec::new()),
+            dropped_controllers: Mutex::new(HashSet::new()),
         };
         surface.refresh_names();
         surface
@@ -133,7 +198,108 @@ impl RemoteSurface {
     }
 
     pub(crate) fn device_name(&self, node: &str) -> String {
+        // Display text only; a poisoned list is still a usable list of names.
+        if let Some(bound) = lock_recovering(&self.bound).iter().find(|b| b.node == node) {
+            let label = fontaine_remote::sanitize_label(&bound.label);
+            if !label.is_empty() {
+                return label;
+            }
+        }
         lock_recovering(&self.paired).display_name(node)
+    }
+
+    /// Whether the node is a controller this session dials, which is not a terminal device.
+    pub(crate) fn is_controller(&self, node: &str) -> bool {
+        lock_recovering(&self.bound).iter().any(|b| b.node == node)
+            // Unless it paired as a terminal since.
+            || (lock_recovering(&self.dropped_controllers).contains(node)
+                && !lock_recovering(&self.paired).contains(node))
+    }
+
+    pub(crate) fn bound(&self) -> Vec<BoundController> {
+        lock_recovering(&self.bound).clone()
+    }
+
+    pub(crate) fn set_pending_scope(&self, scope: BindingScope) {
+        *lock(&self.pending_scope, "pending binding scope") = scope;
+    }
+
+    pub(crate) fn confirm_scope(&self, node: &str, scope: BindingScope) {
+        lock(&self.confirmed_scopes, "confirmed binding scopes").insert(node.to_string(), scope);
+    }
+
+    pub(crate) fn project(&self) -> Option<&str> {
+        self.context.project.as_deref()
+    }
+
+    pub(crate) fn project_label(&self) -> &str {
+        &self.context.project_label
+    }
+
+    pub(crate) fn devices(&self) -> &Arc<dyn DeviceStore> {
+        &self.store
+    }
+
+    /// The check that ends a project binding's connections: its id is gone from the file, or the
+    /// file cannot be read.
+    fn project_revoked(&self, id: BindingId, project: String) -> Revoked {
+        let files = self.context.files.clone();
+        Arc::new(move || !matches!(files.binding_for(&project), Ok(Some(b)) if b.id == id))
+    }
+
+    /// Registers a project binding the session dials from its start, and returns its revocation
+    /// check.
+    pub(crate) fn adopt_project_binding(&self, binding: &HostBinding, project: &str) -> Revoked {
+        let revoked = self.project_revoked(binding.id, project.to_string());
+        self.record_bound(binding, revoked.clone());
+        revoked
+    }
+
+    fn record_bound(&self, binding: &HostBinding, revoked: Revoked) {
+        let node = binding.controller.to_string();
+        let mut bound = lock(&self.bound, "bound controllers");
+        // One binding per controller, and one project binding: a newer one replaces them.
+        let replaced: Vec<BindingId> = bound
+            .iter()
+            .filter(|b| {
+                b.node == node
+                    || (binding.scope == BindingScope::Project && b.scope == BindingScope::Project)
+            })
+            .map(|b| b.id)
+            .collect();
+        bound.retain(|b| !replaced.contains(&b.id));
+        let mut ids = lock(&self.session_ids, "session bindings");
+        for id in &replaced {
+            ids.remove(id);
+        }
+        if binding.scope == BindingScope::Session {
+            ids.insert(binding.id);
+        }
+        lock(&self.stops, "dialer stops").extend(replaced);
+        bound.push(BoundController {
+            id: binding.id,
+            scope: binding.scope,
+            node,
+            label: binding.controller_label.clone(),
+            replaced: false,
+            inert: false,
+            connected: false,
+            revoked,
+        });
+    }
+
+    /// Forgets a binding: its session-set entry goes, so its connection closes on the next frame.
+    pub(crate) fn drop_bound(&self, id: &BindingId) -> Option<BoundController> {
+        lock(&self.session_ids, "session bindings").remove(id);
+        let mut bound = lock(&self.bound, "bound controllers");
+        let at = bound.iter().position(|b| b.id == *id)?;
+        let dropped = bound.remove(at);
+        lock(&self.dropped_controllers, "dropped controllers").insert(dropped.node.clone());
+        Some(dropped)
+    }
+
+    pub(crate) fn take_stops(&self) -> Vec<BindingId> {
+        std::mem::take(&mut *lock(&self.stops, "dialer stops"))
     }
 
     pub(crate) fn hub(&self) -> &Arc<Hub> {
@@ -180,24 +346,6 @@ impl RemoteSurface {
         match rejected {
             Some(server) => server.shutdown().await,
             None => self.wake(),
-        }
-        // Taking the slot marks the start as over, whether or not a release was left in it.
-        let release = lock(&self.after_rejected_start, "start release slot").take();
-        if let Some(Some(release)) = release {
-            release();
-        }
-    }
-
-    /// Runs `release` once the start task is over, so a lock can be held until a rejected
-    /// endpoint has closed; at once if it already is.
-    pub(crate) fn after_start_ends(&self, release: Box<dyn FnOnce() + Send>) {
-        let mut slot = lock(&self.after_rejected_start, "start release slot");
-        match slot.as_mut() {
-            Some(pending) => *pending = Some(release),
-            None => {
-                drop(slot);
-                release();
-            }
         }
     }
 
@@ -400,18 +548,21 @@ impl HostSession for RemoteSurface {
                 self.wake();
                 Handled::Silent
             }
-            ClientMsg::Hello { .. } | ClientMsg::Ping => Handled::Silent,
+            ClientMsg::Hello { .. } | ClientMsg::Ping | ClientMsg::Bye => Handled::Silent,
         }
     }
 
-    fn confirm_pairing(&self, node: &Sender, label: &str) -> BoxFuture<bool> {
+    fn confirm_pairing(&self, node: &Sender, label: &str, controller: bool) -> BoxFuture<bool> {
         let (reply, answer) = oneshot::channel();
         if self.is_closed() {
             return Box::pin(async { false });
         }
+        let scope = *lock(&self.pending_scope, "pending binding scope");
         lock(&self.pairings, "pairing queue").push_back(PairingRequest {
             node: node.clone(),
             label: label.to_string(),
+            controller,
+            scope,
             reply,
         });
         self.wake();
@@ -422,6 +573,144 @@ impl HostSession for RemoteSurface {
             let _wake = _wake;
             answer.await.unwrap_or(false)
         })
+    }
+
+    fn bind(
+        &self,
+        controller: &fontaine_remote::PublicKey,
+        label: &str,
+    ) -> Result<Bind, BindError> {
+        let confirmed = lock(&self.confirmed_scopes, "confirmed binding scopes")
+            .remove(&controller.to_string());
+        let scope =
+            confirmed.unwrap_or_else(|| *lock(&self.pending_scope, "pending binding scope"));
+        let label = fontaine_remote::sanitize_label(label);
+        let now = SystemClock.now_secs();
+        let binding = HostBinding::mint(*controller, label, scope, now);
+        let revoked: Revoked = match scope {
+            BindingScope::Project => {
+                let project = self
+                    .context
+                    .project
+                    .clone()
+                    .ok_or("the project's path cannot be resolved")?;
+                self.project_revoked(binding.id, project)
+            }
+            BindingScope::Session => {
+                let ids = self.session_ids.clone();
+                let id = binding.id;
+                Arc::new(move || !lock(&ids, "session bindings").contains(&id))
+            }
+        };
+        Ok(Bind {
+            host_label: self.context.host_label.clone(),
+            project: self.context.project_label.clone(),
+            project_path: self.context.project.clone().unwrap_or_default(),
+            binding,
+            revoked,
+        })
+    }
+
+    fn bound(&self, bind: &Bind) -> Result<(), BindError> {
+        let binding = &bind.binding;
+        if binding.scope == BindingScope::Project {
+            let project = self
+                .context
+                .project
+                .clone()
+                .ok_or("the project's path cannot be resolved")?;
+            self.context.files.update_bindings(&mut |list| {
+                list.replace(StoredBinding::new(&project, binding));
+            })?;
+        }
+        self.record_bound(binding, bind.revoked.clone());
+        let scope = binding.scope;
+        self.audit(
+            "binding_created",
+            &format!(
+                "binding {} for controller {} (\"{}\") was created with {} scope",
+                binding.id,
+                binding.controller,
+                binding.controller_label,
+                match scope {
+                    BindingScope::Session => "session",
+                    BindingScope::Project => "project",
+                }
+            ),
+            Decision::Allow,
+        );
+        self.note(
+            Level::Info,
+            format!(
+                "{} is bound as this session's controller",
+                self.device_name(&binding.controller.to_string())
+            ),
+        );
+        Ok(())
+    }
+
+    fn controller_state(&self, binding: &HostBinding, state: ControllerState) {
+        let node = binding.controller.to_string();
+        {
+            let mut bound = lock(&self.bound, "bound controllers");
+            let Some(entry) = bound.iter_mut().find(|b| b.id == binding.id) else {
+                return;
+            };
+            let was_connected = entry.connected;
+            entry.connected = state == ControllerState::Connected;
+            entry.inert = state == ControllerState::Inert;
+            if entry.inert {
+                entry.replaced = entry.scope == BindingScope::Project
+                    && matches!(
+                        self.context.project.as_deref().map(|p| self.context.files.binding_for(p)),
+                        Some(Ok(Some(newer))) if newer.id != binding.id
+                    );
+            }
+            if was_connected == entry.connected && !entry.inert {
+                return;
+            }
+        }
+        match state {
+            ControllerState::Connected => self.audit(
+                "controller_connected",
+                &format!("controller {node} connected for binding {}", binding.id),
+                Decision::Allow,
+            ),
+            ControllerState::Waiting => self.audit(
+                "controller_disconnected",
+                &format!("controller {node} disconnected from binding {}", binding.id),
+                Decision::Allow,
+            ),
+            ControllerState::Inert => {
+                self.audit(
+                    "binding_inert",
+                    &format!("binding {} for controller {node} went inert", binding.id),
+                    Decision::Deny,
+                );
+                let replaced = lock(&self.bound, "bound controllers")
+                    .iter()
+                    .find(|b| b.id == binding.id)
+                    .is_some_and(|b| b.replaced);
+                let label = self.device_name(&node);
+                let revoked = lock(&self.bound, "bound controllers")
+                    .iter()
+                    .find(|b| b.id == binding.id)
+                    .is_some_and(|b| (b.revoked)());
+                let text = if replaced {
+                    "this project's binding was replaced by a newer pairing; restart the session to use it".to_string()
+                } else if revoked {
+                    format!("the binding to {label} was removed")
+                } else {
+                    let command = match binding.scope {
+                        BindingScope::Project => "/remote-control-project",
+                        BindingScope::Session => "/remote-control-session",
+                    };
+                    format!("{label} no longer knows this binding; run {command} to pair again")
+                };
+                self.note(Level::Warning, text);
+            }
+        }
+        self.wake();
     }
 
     fn paired(&self, node: &Sender, label: &str) {
@@ -502,6 +791,7 @@ mod tests {
                 tx.downgrade(),
                 hub,
                 Arc::new(MemoryDeviceStore::default()),
+                BindingContext::unbound(),
             ),
             steering,
         )
@@ -518,6 +808,7 @@ mod tests {
             tx.downgrade(),
             hub,
             Arc::new(MemoryDeviceStore::default()),
+            BindingContext::unbound(),
         );
         let node: Sender = "a064babf37c0ffee".into();
         surface
@@ -592,6 +883,8 @@ mod tests {
             "/guardian-disable",
             "/guardian-enable",
             "/remote on",
+            "/remote-control-session",
+            "/remote-control-project",
             "/remote-inbox on",
             "/mcp__server__prompt arg",
             "/afk review",
@@ -612,7 +905,7 @@ mod tests {
                 .iter()
                 .filter(|r| r.rule.as_deref() == Some("command_refused"))
                 .count()
-                >= 9
+                >= 11
         );
     }
 
@@ -763,7 +1056,7 @@ mod tests {
     #[tokio::test]
     async fn a_pairing_waits_for_the_host_and_a_dropped_future_cancels_it() {
         let (surface, _) = surface();
-        let answered = surface.confirm_pairing(&"n1".into(), "laptop");
+        let answered = surface.confirm_pairing(&"n1".into(), "laptop", false);
         let request = surface.take_pairing().expect("a pairing request");
         assert_eq!(
             (request.node.as_str(), request.label.as_str()),
@@ -772,7 +1065,7 @@ mod tests {
         request.reply.send(true).unwrap();
         assert!(answered.await);
 
-        let abandoned = surface.confirm_pairing(&"n2".into(), "phone");
+        let abandoned = surface.confirm_pairing(&"n2".into(), "phone", false);
         drop(abandoned);
         assert!(surface.take_pairing().is_none());
     }

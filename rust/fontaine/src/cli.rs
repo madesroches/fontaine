@@ -226,9 +226,9 @@ pub enum Command {
     /// Internal: applies a staged update once nothing runs from the install (Windows)
     #[command(name = "update-helper", hide = true)]
     UpdateHelper(UpdateHelperArgs),
-    /// Attach to a live session that enabled remote control (`fontaine --remote` or `/remote on`)
+    /// Attach to a live session that showed a ticket (`fontaine --remote`, `/remote-control-session` or `/remote-control-project`)
     Attach(AttachArgs),
-    /// List or revoke the devices paired with remote control
+    /// List or revoke the project bindings that connect sessions to the Android app
     Remote(RemoteArgs),
 }
 
@@ -257,9 +257,9 @@ pub struct UpdateHelperArgs {
 
 #[derive(Args, Debug, Clone)]
 pub struct AttachArgs {
-    /// A ticket, or the label or node id (a prefix of at least 4 characters) of a host paired
-    /// before. Without it the ticket comes from `--ticket-stdin` or `FONTAINE_TICKET`
-    #[arg(value_name = "TICKET|HOST")]
+    /// The ticket or pairing link the session showed. Without it the ticket comes from
+    /// `--ticket-stdin` or `FONTAINE_TICKET`
+    #[arg(value_name = "TICKET")]
     pub target: Option<String>,
     /// Read the ticket from stdin instead of the command line, which shell history and the
     /// process list would keep. Cannot be combined with `--message -`
@@ -272,9 +272,6 @@ pub struct AttachArgs {
     /// What this device calls itself when pairing; the person at the host reads it
     #[arg(long, value_name = "NAME")]
     pub name: Option<String>,
-    /// The label to store the host under when pairing, so `fontaine attach <label>` finds it
-    #[arg(long, value_name = "LABEL")]
-    pub host_name: Option<String>,
 }
 
 #[derive(Args, Debug, Clone)]
@@ -285,13 +282,14 @@ pub struct RemoteArgs {
 
 #[derive(Subcommand, Debug, Clone)]
 pub enum RemoteAction {
-    /// List the paired devices
+    /// List the project bindings
     Devices,
-    /// Remove a paired device by its label or a prefix of its node id; a running host closes its
-    /// connection
+    /// Remove a project binding by its project path or a prefix of its id, or every project
+    /// binding of a controller by its label or a prefix of its node id; a running session in the
+    /// project closes the connection
     Revoke {
-        #[arg(value_name = "DEVICE")]
-        device: String,
+        #[arg(value_name = "PROJECT-PATH|ID-PREFIX|LABEL|NODE-PREFIX")]
+        selector: String,
     },
 }
 

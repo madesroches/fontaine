@@ -1271,10 +1271,10 @@ drafts = "quiet"
 
 | Key | Meaning | Default |
 |---|---|---|
-| `relay` | Which network paths the [remote control](remote.md) endpoint may use: `default` uses the public relays run by the iroh project, so a device behind a NAT can still reach the session (a relay sees connection metadata, never content), and **also publishes the host's node id and home relay URL to iroh's address-lookup service** so paired devices can find it again, a metadata exposure beyond relay use (the attaching device only resolves, never publishes); `disabled` allows direct connections only, publishes nothing, and a device dials the addresses it stored and queries no lookup service. | `default` |
+| `relay` | Which network paths the [remote control](remote.md) endpoint may use: `default` uses the public relays run by the iroh project, so a device behind a NAT can still reach the session (a relay sees connection metadata, never content), and **also publishes node ids to iroh's address-lookup service**: the host its per-endpoint node id while remote control is on (so an id-only ticket resolves), and the Android app its permanent node id while it is open (so a session can find it), a metadata exposure beyond relay use (`fontaine attach` only resolves, never publishes); `disabled` allows direct connections only, publishes nothing, queries no lookup service and turns off controller bindings (a controller pairing is refused and a project binding is not dialed; `fontaine attach` with a ticket still works). | `default` |
 
 Only the user file and `--settings` can set this, and a project file that does is refused. It never
-enables remote control: only `fontaine --remote`, `/remote on` or `/remote-control` in a live terminal session does. `fontaine attach` reads only the user-scope value.
+enables remote control: only `fontaine --remote`, `/remote-control-session` or `/remote-control-project` in a live terminal session does, and a [project binding](remote.md#bind-a-project) you created there turns it on in every interactive session in that project. `fontaine attach` reads only the user-scope value.
 
 ```toml
 [remote]

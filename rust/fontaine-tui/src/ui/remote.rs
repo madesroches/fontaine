@@ -7,28 +7,26 @@ use std::collections::VecDeque;
 use std::ops::ControlFlow;
 use std::path::Path;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use fontaine_remote::{
-    Clock, DeviceStore, Hub, HubLimits, Level, RelayMode, RemoteServer, ServerConfig, SystemClock,
-    sanitize_label,
+    BindingId, BindingScope, Clock, ControllerState, DialError, HostBinding, Hub, HubLimits, Level,
+    MemoryDeviceStore, RelayMode, RemoteServer, SelectorError, ServerConfig, StoredBinding,
+    SystemClock, sanitize_label,
 };
 use fontaine_sdk::core::afk_report::AfkSource;
 use fontaine_sdk::core::agent::AgentRuntime;
 use fontaine_sdk::core::audit::Decision;
 use fontaine_sdk::core::config::RemoteRelay;
-use fontaine_sdk::core::file_lock::{self, FileLock};
 use fontaine_sdk::core::gate::AfkRefusal;
 use fontaine_sdk::core::ledger::{MessageOrigin, RemoteSender};
 use fontaine_sdk::core::notice::Severity;
 use fontaine_sdk::core::steering::Retracted;
 use fontaine_sdk::tools::error_chain::chain;
 
-use crate::remote::surface::{InputWaker, PairingRequest};
+use crate::remote::surface::{BindingContext, InputWaker, PairingRequest};
 use crate::remote::{
     DeviceInput, FileStore, MirrorTracker, RemoteCommand, RemoteSurface, mode_named,
-    parse_remote_command,
 };
 use crate::statusbar;
 use crate::ticket_prompt::TicketPrompt;
@@ -38,9 +36,6 @@ use crate::{Action, App, Input, Ui};
 pub(crate) struct Running {
     surface: Arc<RemoteSurface>,
     server: RemoteServer,
-    /// Held while remote control is on, so one session at a time is the remote host.
-    lock: FileLock,
-    store: Arc<FileStore>,
     mirror: MirrorTracker,
     /// The pairing the open confirmation dialog stands for.
     pairing: Option<PairingRequest>,
@@ -57,14 +52,33 @@ pub(crate) fn device_name(remote: &RemoteState, node: &str) -> String {
     }
 }
 
+/// What a start was asked for.
+pub(crate) struct StartPlan {
+    /// How long the ticket lives; `None` starts with no ticket, as the startup auto-enable does.
+    ticket: Option<Duration>,
+    /// What a controller that pairs on the ticket is bound as.
+    scope: BindingScope,
+    /// The project binding to dial from the start, with the project path it belongs to.
+    binding: Option<(HostBinding, String)>,
+}
+
+impl StartPlan {
+    /// A start that shows a ticket whose pairing makes a session binding, as `--remote` does.
+    pub(crate) fn ticket(ttl: Duration) -> StartPlan {
+        StartPlan {
+            ticket: Some(ttl),
+            scope: BindingScope::Session,
+            binding: None,
+        }
+    }
+}
+
 pub(crate) enum RemoteState {
     Off,
     /// The endpoint is being started on a task; its result waits in the surface for the loop.
     Starting {
         surface: Arc<RemoteSurface>,
-        ttl: Duration,
-        lock: FileLock,
-        store: Arc<FileStore>,
+        plan: Box<StartPlan>,
     },
     Running(Box<Running>),
 }
@@ -74,27 +88,8 @@ fn stored_interrupt(stored: bool, turn_running: bool) -> bool {
     stored || turn_running
 }
 
-/// Endpoints whose shutdown task still holds the host lock.
-static STOPPING: AtomicUsize = AtomicUsize::new(0);
-
-/// The lock is released only once the endpoint has closed, so a quick `/remote on` has to be told
-/// to wait instead of blaming another session.
-fn shut_down_in_background(server: RemoteServer, lock: FileLock) {
-    STOPPING.fetch_add(1, Ordering::SeqCst);
-    tokio::spawn(async move {
-        server.shutdown().await;
-        drop(lock);
-        STOPPING.fetch_sub(1, Ordering::SeqCst);
-    });
-}
-
-/// A start still in flight shuts its own rejected endpoint down; the lock waits for that.
-fn hold_lock_until_start_ends(surface: &RemoteSurface, lock: FileLock) {
-    STOPPING.fetch_add(1, Ordering::SeqCst);
-    surface.after_start_ends(Box::new(move || {
-        drop(lock);
-        STOPPING.fetch_sub(1, Ordering::SeqCst);
-    }));
+fn shut_down_in_background(server: RemoteServer) {
+    tokio::spawn(async move { server.shutdown().await });
 }
 
 fn lifetime_text(ttl: Duration) -> String {
@@ -112,19 +107,23 @@ const AFK_ON_NOTICE: &str = "AFK mode is on: approvals and questions are being a
 const AFK_OFF_NOTICE: &str = "AFK mode is off: approvals and questions are asked again";
 
 impl<R: FnMut(&mut App)> Ui<R> {
-    /// `/remote`. Enabling and minting a ticket are for the terminal only; a command that came in
-    /// as a remote line is refused here as well as at the door.
-    pub(crate) fn remote_command(&mut self, runtime: &AgentRuntime, argument: &str) {
+    /// `/remote` and its siblings. Enabling and minting a ticket are for the terminal only; a
+    /// command that came in as a remote line is refused here as well as at the door.
+    pub(crate) fn remote_command(
+        &mut self,
+        runtime: &AgentRuntime,
+        command: &Result<RemoteCommand, String>,
+    ) {
         if self.current_remote.is_some() {
             self.app
                 .transcript
                 .error("remote control can only be managed at the host terminal");
             return;
         }
-        let command = match parse_remote_command(argument) {
-            Ok(command) => command,
+        let command = match command {
+            Ok(command) => command.clone(),
             Err(usage) => {
-                self.app.transcript.error(usage);
+                self.app.transcript.error(usage.clone());
                 return;
             }
         };
@@ -138,72 +137,232 @@ impl<R: FnMut(&mut App)> Ui<R> {
                     self.app.transcript.notice("remote control off");
                 }
             }
-            RemoteCommand::On(ttl) => match self.remote {
-                RemoteState::Off => self.start_remote(runtime, ttl),
-                _ => self.show_remote_status(),
-            },
-            RemoteCommand::Control(ttl) => match self.remote {
-                RemoteState::Off => self.start_remote(runtime, ttl),
-                _ => self.mint_remote_ticket(runtime, ttl),
-            },
-            RemoteCommand::Ticket(ttl) => self.mint_remote_ticket(runtime, ttl),
+            RemoteCommand::Session(ttl) => {
+                self.enable_with_ticket(runtime, ttl, BindingScope::Session)
+            }
+            RemoteCommand::Project(ttl) => {
+                if self.project_path().is_none() {
+                    self.app
+                        .transcript
+                        .error("this project's path cannot be resolved, so it cannot be bound");
+                    return;
+                }
+                self.enable_with_ticket(runtime, ttl, BindingScope::Project);
+            }
+            RemoteCommand::ProjectOff => self.project_off(runtime),
+            RemoteCommand::Ticket(ttl) => {
+                self.set_pending_scope(BindingScope::Session);
+                self.mint_remote_ticket(runtime, ttl);
+            }
             RemoteCommand::Devices => self.list_devices(),
             RemoteCommand::Revoke(selector) => self.revoke_device(runtime, &selector),
         }
     }
 
+    /// The canonical path a project binding is keyed by.
+    fn project_path(&self) -> Option<String> {
+        std::fs::canonicalize(&self.app.primary_root)
+            .ok()
+            .map(|path| path.display().to_string())
+    }
+
+    fn files(&self) -> FileStore {
+        FileStore::new(&self.data_dir)
+    }
+
+    fn set_pending_scope(&self, scope: BindingScope) {
+        match &self.remote {
+            RemoteState::Running(running) => running.surface.set_pending_scope(scope),
+            RemoteState::Starting { surface, .. } => surface.set_pending_scope(scope),
+            RemoteState::Off => {}
+        }
+    }
+
+    /// `/remote-control-session` and `/remote-control-project`: turn on if off, then show a ticket
+    /// whose pairing makes a binding of `scope`.
+    fn enable_with_ticket(&mut self, runtime: &AgentRuntime, ttl: Duration, scope: BindingScope) {
+        match self.remote {
+            RemoteState::Off => self.start_remote(
+                runtime,
+                StartPlan {
+                    ticket: Some(ttl),
+                    scope,
+                    binding: None,
+                },
+            ),
+            _ => {
+                self.set_pending_scope(scope);
+                self.mint_remote_ticket(runtime, ttl);
+            }
+        }
+    }
+
+    /// `/remote-control-project off`: removes this project's binding and stops its dialer.
+    fn project_off(&mut self, runtime: &AgentRuntime) {
+        let Some(project) = self.project_path() else {
+            self.app
+                .transcript
+                .error("this project's path cannot be resolved");
+            return;
+        };
+        let mut removed = None;
+        if let Err(e) = self.files().update_bindings(&mut |list| {
+            removed = list.for_project(&project).cloned();
+            list.bindings.retain(|b| b.project != project);
+        }) {
+            self.app
+                .transcript
+                .error(format!("could not update the bindings: {}", chain(&e)));
+            return;
+        }
+        let Some(removed) = removed else {
+            self.app.transcript.notice("this project has no binding");
+            return;
+        };
+        self.stop_binding(runtime, &removed.id, &removed.controller_label);
+        self.app.transcript.notice(format!(
+            "removed this project's binding to {}",
+            sanitize_label(&removed.controller_label)
+        ));
+        self.close_if_unused(runtime);
+    }
+
+    /// Stops a binding's dialer in this session, if it has one, and records its removal.
+    fn stop_binding(&mut self, runtime: &AgentRuntime, id: &BindingId, label: &str) {
+        if let RemoteState::Running(running) = &self.remote {
+            running.server.stop_dialer(id);
+            running.surface.drop_bound(id);
+        }
+        runtime.state.record_remote_event(
+            "binding_removed",
+            &format!("binding {id} (\"{label}\") was removed"),
+            Decision::Allow,
+        );
+    }
+
+    /// Remote control stays on only while something uses it: a binding, an attached terminal or a
+    /// live ticket.
+    fn close_if_unused(&mut self, runtime: &AgentRuntime) {
+        let unused = match &self.remote {
+            RemoteState::Running(running) => {
+                // A binding's controller lingers in the hub after its dialer stops.
+                running.surface.bound().is_empty()
+                    && terminal_count(running) == 0
+                    && !running.server.has_live_ticket()
+            }
+            _ => false,
+        };
+        if unused {
+            self.remote_teardown(runtime);
+            self.app.transcript.notice("remote control off");
+        }
+    }
+
+    /// The line of status text for one binding: `project · waiting for Pixel`, `Pixel`, ….
+    fn binding_text(&self, running: &Running) -> Vec<String> {
+        let states = running.server.dialers();
+        running
+            .surface
+            .bound()
+            .into_iter()
+            .map(|b| {
+                let label = running.surface.device_name(&b.node);
+                let state = states.iter().find(|(id, _)| *id == b.id).map(|(_, s)| *s);
+                let prefix = if b.scope == BindingScope::Project {
+                    "project · "
+                } else {
+                    ""
+                };
+                match state {
+                    _ if b.replaced => format!("{prefix}{label} replaced (restart)"),
+                    Some(ControllerState::Inert) | None if b.inert => {
+                        format!("{prefix}{label} unbound")
+                    }
+                    Some(ControllerState::Connected) => format!("{prefix}{label}"),
+                    _ => format!("{prefix}waiting for {label}"),
+                }
+            })
+            .collect()
+    }
+
     fn show_remote_status(&mut self) {
         let text = match &self.remote {
-            RemoteState::Off => "remote control is off; /remote on enables it".to_string(),
+            RemoteState::Off => {
+                "remote control is off; /remote-control-session or /remote-control-project enables it"
+                    .to_string()
+            }
             RemoteState::Starting { .. } => "remote control is starting".to_string(),
             RemoteState::Running(running) => {
-                let devices = running.surface.hub().device_count();
+                let terminals = terminal_count(running);
                 let ticket = if running.server.has_live_ticket() {
                     "a ticket is live"
                 } else {
                     "no live ticket: /remote ticket mints one"
                 };
-                format!("remote control is on; {devices} device(s) attached; {ticket}")
+                let states = running.server.dialers();
+                let mut lines = vec![format!(
+                    "remote control is on; {terminals} terminal device(s) attached; {ticket}"
+                )];
+                for b in running.surface.bound() {
+                    let state = match states.iter().find(|(id, _)| *id == b.id).map(|(_, s)| *s) {
+                        _ if b.replaced => "replaced by a newer pairing (restart to use it)",
+                        Some(ControllerState::Connected) => "connected",
+                        Some(ControllerState::Inert) => "unbound",
+                        _ if b.inert => "unbound",
+                        _ => "waiting",
+                    };
+                    lines.push(format!(
+                        "{} binding {} · {} · {state}",
+                        match b.scope {
+                            BindingScope::Project => "project",
+                            BindingScope::Session => "session",
+                        },
+                        b.id.short(),
+                        running.surface.device_name(&b.node),
+                    ));
+                }
+                lines.join("\n")
             }
         };
         self.app.transcript.notice(text);
     }
 
-    fn store_for_devices(&self) -> Arc<FileStore> {
-        match &self.remote {
-            RemoteState::Running(running) => running.store.clone(),
-            RemoteState::Starting { store, .. } => store.clone(),
-            RemoteState::Off => Arc::new(FileStore::new(&self.data_dir)),
-        }
-    }
-
     fn list_devices(&mut self) {
-        let store = self.store_for_devices();
-        let attached: Vec<String> = match &self.remote {
-            RemoteState::Running(running) => running
+        let mut rows: Vec<String> = Vec::new();
+        if let RemoteState::Running(running) = &self.remote {
+            let attached: Vec<String> = running
                 .surface
                 .hub()
                 .devices()
                 .into_iter()
                 .map(|(node, _)| node)
-                .collect(),
-            _ => Vec::new(),
-        };
-        match store.devices() {
-            Err(e) => self
-                .app
-                .transcript
-                .error(format!("could not read the paired devices: {}", chain(&e))),
-            Ok(list) if list.devices.is_empty() => {
-                self.app.transcript.notice("no devices are paired");
+                .collect();
+            let states = running.server.dialers();
+            for b in running.surface.bound() {
+                let state = match states.iter().find(|(id, _)| *id == b.id).map(|(_, s)| *s) {
+                    Some(ControllerState::Connected) => " · connected",
+                    _ => "",
+                };
+                rows.push(format!(
+                    "{} binding {} · {} · {}{state}",
+                    match b.scope {
+                        BindingScope::Project => "project",
+                        BindingScope::Session => "session",
+                    },
+                    b.id.short(),
+                    sanitize_label(&b.label),
+                    fontaine_remote::short_node(&b.node),
+                ));
             }
-            Ok(list) => {
-                let rows: Vec<String> = list
-                    .devices
-                    .iter()
-                    .map(|device| {
-                        format!(
-                            "{} · {} · paired {} · last seen {}{}",
+            match running.surface.devices().devices() {
+                Err(e) => self.app.transcript.error(format!(
+                    "could not read the attached devices: {}",
+                    chain(&e)
+                )),
+                Ok(list) => {
+                    for device in &list.devices {
+                        rows.push(format!(
+                            "terminal {} · {} · paired {} · last seen {}{}",
                             sanitize_label(&device.label),
                             fontaine_remote::short_node(&device.node),
                             when(device.paired_at),
@@ -213,102 +372,256 @@ impl<R: FnMut(&mut App)> Ui<R> {
                             } else {
                                 ""
                             }
-                        )
-                    })
-                    .collect();
-                self.app
-                    .transcript
-                    .notice(format!("paired devices:\n{}", rows.join("\n")));
+                        ));
+                    }
+                }
             }
+        }
+        match self.files().bindings() {
+            Err(e) => self.app.transcript.error(format!(
+                "could not read the project bindings: {}",
+                chain(&e)
+            )),
+            Ok(list) => {
+                for b in &list.bindings {
+                    rows.push(format!(
+                        "project {} · {} · {}",
+                        b.project,
+                        sanitize_label(&b.controller_label),
+                        b.id.short()
+                    ));
+                }
+            }
+        }
+        if rows.is_empty() {
+            self.app
+                .transcript
+                .notice("no bindings or devices are known");
+        } else {
+            self.app
+                .transcript
+                .notice(format!("bindings and devices:\n{}", rows.join("\n")));
         }
     }
 
+    /// `/remote revoke <label|id-prefix|node-prefix>`: an id prefix removes one binding; a label
+    /// or node prefix names a controller, whose project bindings go from every project and whose
+    /// session binding here is dropped. A matching attached terminal leaves the paired set.
     fn revoke_device(&mut self, runtime: &AgentRuntime, selector: &str) {
-        let store = self.store_for_devices();
-        let mut outcome = None;
-        if let Err(e) = store.update(&mut |list| outcome = Some(list.revoke(selector))) {
+        let session_matches: Vec<_> = match &self.remote {
+            RemoteState::Running(running) => running
+                .surface
+                .bound()
+                .into_iter()
+                .filter(|b| {
+                    b.id.to_hex().starts_with(selector) && selector.len() >= 4
+                        || b.node == selector
+                        || (selector.len() >= 4 && b.node.starts_with(selector))
+                        || b.label == selector
+                })
+                .collect(),
+            _ => Vec::new(),
+        };
+        let session_nodes: std::collections::BTreeSet<String> =
+            session_matches.iter().map(|b| b.node.clone()).collect();
+        // The session's own bindings alone can name several controllers; the file update may
+        // not even run (or fail), so this cannot wait for its outcome.
+        let mut outcome =
+            (session_nodes.len() > 1).then_some(Err(SelectorError::Ambiguous(session_nodes.len())));
+        if outcome.is_none()
+            && let Err(e) = self.files().update_bindings(&mut |list| {
+                // A label shared by two controllers, one in the file and one in this session,
+                // must not revoke both: decide before anything is removed.
+                let mut nodes = session_nodes.clone();
+                match list.clone().remove(selector) {
+                    Ok(would_remove) => {
+                        nodes.extend(would_remove.iter().map(|b| b.controller.to_string()));
+                        if nodes.len() > 1 {
+                            outcome = Some(Err(SelectorError::Ambiguous(nodes.len())));
+                            return;
+                        }
+                    }
+                    Err(SelectorError::Ambiguous(n)) => {
+                        outcome = Some(Err(SelectorError::Ambiguous(n)));
+                        return;
+                    }
+                    Err(SelectorError::NoMatch) => {}
+                }
+                outcome = Some(list.remove(selector));
+            })
+        {
+            // The in-session revocation below still runs.
+            self.app
+                .transcript
+                .error(format!("could not update the bindings: {}", chain(&e)));
+        }
+        let mut revoked: Vec<(String, String)> = Vec::new();
+        let mut revoked_ids = Vec::new();
+        let mut ambiguous = None;
+        match outcome {
+            Some(Ok(removed)) => {
+                for b in removed {
+                    self.stop_binding(runtime, &b.id, &b.controller_label);
+                    revoked_ids.push(b.id);
+                    revoked.push((b.controller_label.clone(), b.controller.to_string()));
+                }
+            }
+            Some(Err(SelectorError::Ambiguous(n))) => ambiguous = Some(n),
+            _ => {}
+        }
+        if ambiguous.is_some() {
             self.app.transcript.error(format!(
-                "could not update the paired devices: {}",
-                chain(&e)
+                "cannot revoke: {} controllers match; use more of the node id",
+                ambiguous.unwrap_or(0)
             ));
             return;
         }
-        match outcome {
-            Some(Ok(device)) => {
-                let live = match &self.remote {
-                    RemoteState::Running(running) => {
-                        running.surface.refresh_names();
-                        running.server.revoke(&device.node)
-                    }
-                    _ => false,
-                };
+        // This session's own bindings and attached terminals.
+        let mut live_closed = std::collections::BTreeSet::new();
+        if let RemoteState::Running(running) = &self.remote {
+            let file_removed: Vec<_> = revoked_ids;
+            for b in session_matches {
+                if file_removed.contains(&b.id) {
+                    continue;
+                }
+                running.server.stop_dialer(&b.id);
+                running.surface.drop_bound(&b.id);
+                runtime.state.record_remote_event(
+                    "binding_removed",
+                    &format!("binding {} (\"{}\") was removed", b.id, b.label),
+                    Decision::Allow,
+                );
+                live_closed.insert(b.node.clone());
+                revoked.push((b.label.clone(), b.node.clone()));
+            }
+            let mut terminal = None;
+            let _ = running
+                .surface
+                .devices()
+                .update(&mut |list| terminal = list.revoke(selector).ok());
+            if let Some(device) = terminal {
+                running.surface.refresh_names();
+                if running.server.revoke(&device.node) {
+                    live_closed.insert(device.node.clone());
+                }
                 runtime.state.record_remote_event(
                     "device_revoked",
                     &format!("device {} (\"{}\") was revoked", device.node, device.label),
                     Decision::Allow,
                 );
-                self.app.transcript.notice(format!(
-                    "revoked {} ({}){}",
-                    sanitize_label(&device.label),
-                    fontaine_remote::short_node(&device.node),
-                    if live {
-                        "; its connection was closed"
-                    } else {
-                        ""
-                    }
-                ));
+                revoked.push((device.label, device.node));
             }
-            Some(Err(e)) => self.app.transcript.error(format!("cannot revoke: {e}")),
-            None => {}
+        }
+        if revoked.is_empty() {
+            self.app
+                .transcript
+                .error(format!("cannot revoke: nothing matches `{selector}`"));
+            return;
+        }
+        for (label, node) in &revoked {
+            self.app.transcript.notice(format!(
+                "revoked {} ({}){}",
+                sanitize_label(label),
+                fontaine_remote::short_node(node),
+                if live_closed.contains(node) {
+                    "; its connection was closed"
+                } else {
+                    ""
+                }
+            ));
+        }
+        self.close_if_unused(runtime);
+    }
+
+    /// The ticket-less startup of a bound project, and `fontaine --remote` in one: starts the
+    /// endpoint, dials the binding's controller, and shows a ticket when `ticket` has a lifetime.
+    pub(crate) fn start_remote_bound(
+        &mut self,
+        runtime: &AgentRuntime,
+        entry: StoredBinding,
+        ticket: Option<Duration>,
+    ) {
+        let Some(binding) = entry.to_binding() else {
+            runtime.approver().warn(&format!(
+                "the binding {} in remote_bindings.json has an unreadable key, so remote control stays off",
+                entry.id.short()
+            ));
+            return;
+        };
+        self.start_remote(
+            runtime,
+            StartPlan {
+                ticket,
+                scope: BindingScope::Session,
+                binding: Some((binding, entry.project)),
+            },
+        );
+    }
+
+    /// The project binding this session is dialing right now, if it still stands in the file.
+    fn running_project_binding(&self) -> Option<StoredBinding> {
+        let RemoteState::Running(running) = &self.remote else {
+            return None;
+        };
+        let project = running.surface.project()?;
+        let entry = self.files().binding_for(project).ok().flatten()?;
+        let states = running.server.dialers();
+        running
+            .surface
+            .bound()
+            .iter()
+            .any(|b| {
+                b.id == entry.id
+                    && !b.inert
+                    && !b.replaced
+                    && states.iter().any(|(id, _)| *id == b.id)
+            })
+            .then_some(entry)
+    }
+
+    /// What a session in a bound project does at its start: the binding for its project, read
+    /// from the user's file. An unreadable file keeps remote control off and says why.
+    pub(crate) fn startup_binding(&self, runtime: &AgentRuntime) -> Option<StoredBinding> {
+        let project = self.project_path()?;
+        match self.files().binding_for(&project) {
+            Ok(found) => found,
+            Err(e) => {
+                runtime.approver().warn(&format!(
+                    "could not read the project bindings, so remote control stays off: {}",
+                    chain(&e)
+                ));
+                None
+            }
         }
     }
 
-    /// Enables remote control: takes the host lock, then starts the endpoint on a task.
-    pub(crate) fn start_remote(&mut self, runtime: &AgentRuntime, ttl: Duration) {
+    /// Enables remote control: starts the endpoint on a task, under a fresh key.
+    pub(crate) fn start_remote(&mut self, runtime: &AgentRuntime, plan: StartPlan) {
         let Some(wake) = self.wake.clone() else {
             self.app
                 .transcript
                 .error("remote control is not available in this terminal session");
             return;
         };
-        let store = Arc::new(FileStore::new(&self.data_dir));
-        if let Err(e) = crate::remote::ensure_dir(&self.data_dir) {
-            self.app.transcript.error(format!(
-                "could not prepare the data directory: {}",
-                chain(&e)
-            ));
-            return;
-        }
-        let lock = match file_lock::try_lock(&store.host_lock_path()) {
-            Ok(Some(lock)) => lock,
-            Ok(None) if STOPPING.load(Ordering::SeqCst) > 0 => {
-                self.app
-                    .transcript
-                    .error("remote control is still shutting down; try again in a moment");
-                return;
-            }
-            Ok(None) => {
-                self.app
-                    .transcript
-                    .error("another session is the remote host; turn it off there first");
-                return;
-            }
-            Err(e) => {
-                self.app.transcript.error(format!(
-                    "could not take the remote host lock: {}",
-                    chain(&e)
-                ));
-                return;
-            }
-        };
+        let store = Arc::new(MemoryDeviceStore::default());
         let hub = Hub::new(HubLimits::default(), Arc::new(InputWaker(wake.clone())));
+        let project = self.project_path();
         let surface = Arc::new(RemoteSurface::new(
             runtime.steering.clone(),
             runtime.state.clone(),
             wake,
             hub.clone(),
             store.clone(),
+            BindingContext {
+                files: Arc::new(FileStore::new(&self.data_dir)),
+                project_label: project_folder(project.as_deref()),
+                project,
+                host_label: crate::host::computer_name()
+                    .unwrap_or("this computer")
+                    .to_string(),
+            },
         ));
+        surface.set_pending_scope(plan.scope);
         surface.set_skills(
             runtime
                 .slash_skills()
@@ -319,18 +632,12 @@ impl<R: FnMut(&mut App)> Ui<R> {
             RemoteRelay::Default => RelayMode::Default,
             RemoteRelay::Disabled => RelayMode::Disabled,
         };
-        let config = ServerConfig::new(
-            store.clone(),
-            surface.clone(),
-            hub,
-            Arc::new(SystemClock),
-            relay,
-        );
+        let mut config =
+            ServerConfig::new(store, surface.clone(), hub, Arc::new(SystemClock), relay);
+        config.address_lookup = self.remote_lookup.clone();
         self.remote = RemoteState::Starting {
             surface: surface.clone(),
-            ttl,
-            lock,
-            store,
+            plan: Box::new(plan),
         };
         self.app.transcript.notice("starting remote control…");
         tokio::spawn(async move {
@@ -344,7 +651,7 @@ impl<R: FnMut(&mut App)> Ui<R> {
             RemoteState::Off => self
                 .app
                 .transcript
-                .error("remote control is off; enable it first: /remote on"),
+                .error("remote control is off; enable it first: /remote-control-session"),
             RemoteState::Starting { .. } => self
                 .app
                 .transcript
@@ -392,56 +699,102 @@ impl<R: FnMut(&mut App)> Ui<R> {
         let Some(result) = surface.take_started() else {
             return;
         };
-        let RemoteState::Starting {
-            surface,
-            ttl,
-            lock,
-            store,
-        } = std::mem::replace(&mut self.remote, RemoteState::Off)
+        let RemoteState::Starting { surface, plan } =
+            std::mem::replace(&mut self.remote, RemoteState::Off)
         else {
             return;
         };
-        match result {
+        let server = match result {
             Err(e) => {
                 self.app
                     .transcript
                     .error(format!("could not start remote control: {e}"));
+                return;
             }
-            Ok(server) => match server.mint_ticket(ttl) {
-                Ok(ticket) => {
-                    self.app.begin_ticket(TicketPrompt::new(
-                        ticket.encode(),
-                        ticket.qr_payload(),
-                        lifetime_text(ttl),
+            Ok(server) => server,
+        };
+        let StartPlan {
+            ticket, binding, ..
+        } = *plan;
+        let mut bound_to = None;
+        if let Some((binding, project)) = binding {
+            let controller = binding.controller.to_string();
+            let label = binding.controller_label.clone();
+            let id = binding.id;
+            let revoked = surface.adopt_project_binding(&binding, &project);
+            match server.start_dialer(binding, revoked) {
+                Ok(()) => bound_to = Some((id, controller, label)),
+                Err(DialError::NoAddressLookup) => {
+                    surface.drop_bound(&id);
+                    let ending = if ticket.is_some() {
+                        "the binding is not dialed; remote control is on for the ticket only"
+                    } else {
+                        "remote control stays off"
+                    };
+                    runtime.approver().warn(&format!(
+                        "this project is bound to {}, but controller bindings need `[remote] relay = \"default\"`; {ending}",
+                        sanitize_label(&label)
                     ));
-                    runtime.state.record_remote_event(
-                        "enabled",
-                        &format!(
-                            "remote control was enabled; a ticket valid for {} was minted",
-                            lifetime_text(ttl)
-                        ),
-                        Decision::Allow,
-                    );
-                    self.remote = RemoteState::Running(Box::new(Running {
-                        surface,
-                        server,
-                        lock,
-                        store,
-                        mirror: MirrorTracker::new(self.app.afk),
-                        pairing: None,
-                        interrupt: false,
-                    }));
-                    self.app.transcript.notice(
-                        "remote control on; the ticket is shown once, in the dialog (it is not kept in the transcript)",
-                    );
+                    if ticket.is_none() {
+                        surface.close();
+                        shut_down_in_background(server);
+                        return;
+                    }
                 }
+            }
+        }
+        let minted = match ticket {
+            Some(ttl) => match server.mint_ticket(ttl) {
+                Ok(minted) => Some((ttl, minted)),
                 Err(e) => {
                     surface.close();
-                    shut_down_in_background(server, lock);
+                    shut_down_in_background(server);
                     self.app.transcript.error(e.to_string());
+                    return;
                 }
             },
+            None => None,
+        };
+        if let Some((ttl, _)) = &minted {
+            runtime.state.record_remote_event(
+                "enabled",
+                &format!(
+                    "remote control was enabled; a ticket valid for {} was minted",
+                    lifetime_text(*ttl)
+                ),
+                Decision::Allow,
+            );
         }
+        if let Some((id, controller, _)) = &bound_to {
+            runtime.state.record_remote_event(
+                "auto_enabled",
+                &format!("binding {id} controller {controller}"),
+                Decision::Allow,
+            );
+        }
+        if let Some((_, _, label)) = &bound_to {
+            self.app.transcript.notice(format!(
+                "remote control is on: this project is bound to {} (/remote-control-project off removes it)",
+                sanitize_label(label)
+            ));
+        }
+        if let Some((ttl, minted)) = minted {
+            self.app.begin_ticket(TicketPrompt::new(
+                minted.encode(),
+                minted.qr_payload(),
+                lifetime_text(ttl),
+            ));
+            self.app.transcript.notice(
+                "remote control on; the ticket is shown once, in the dialog (it is not kept in the transcript)",
+            );
+        }
+        self.remote = RemoteState::Running(Box::new(Running {
+            surface,
+            server,
+            mirror: MirrorTracker::new(self.app.afk),
+            pairing: None,
+            interrupt: false,
+        }));
     }
 
     /// Keeps what the status bar, the command classifier and the pairing dialog know about remote
@@ -453,20 +806,19 @@ impl<R: FnMut(&mut App)> Ui<R> {
         self.app.remote_indicator = match &self.remote {
             RemoteState::Off => None,
             RemoteState::Starting { .. } => Some("remote: starting".to_string()),
-            RemoteState::Running(running) => {
-                let devices = running.surface.hub().device_count();
-                Some(if devices > 0 {
-                    format!("remote: {devices} device(s)")
-                } else if running.server.has_live_ticket() {
-                    "remote: ticket live".to_string()
-                } else {
-                    "remote: no live ticket".to_string()
-                })
-            }
+            RemoteState::Running(running) => Some(indicator_text(
+                &self.binding_text(running),
+                terminal_count(running),
+                running.server.has_live_ticket(),
+            )),
         };
         let RemoteState::Running(running) = &mut self.remote else {
             return;
         };
+        // A newer binding replaced these; their dialers must not keep dialing the controller.
+        for id in running.surface.take_stops() {
+            running.server.stop_dialer(&id);
+        }
         running.surface.set_skills(
             runtime
                 .slash_skills()
@@ -539,9 +891,16 @@ impl<R: FnMut(&mut App)> Ui<R> {
             if replaces_dialog {
                 self.app.ticket_prompt = None;
             }
+            let scope = request.controller.then(|| match request.scope {
+                BindingScope::Session => crate::guardian_prompt::PairScope::Session,
+                BindingScope::Project => crate::guardian_prompt::PairScope::Project(
+                    running.surface.project_label().to_string(),
+                ),
+            });
             self.app.begin_pairing(crate::guardian_prompt::pairing(
                 &fontaine_remote::short_node(&request.node),
                 &request.label,
+                scope,
             ));
             running.pairing = Some(request);
         }
@@ -641,6 +1000,9 @@ impl<R: FnMut(&mut App)> Ui<R> {
                 Decision::Deny
             },
         );
+        if answer {
+            running.surface.confirm_scope(&request.node, request.scope);
+        }
         let _ = request.reply.send(answer);
     }
 
@@ -737,29 +1099,26 @@ impl<R: FnMut(&mut App)> Ui<R> {
 
     /// Takes the endpoint down at once: devices are told goodbye, a request is answered `Closed`,
     /// and the network side finishes closing on its own task. The ticket and what it opened are
-    /// gone; paired devices stay in the file and reattach after the next enable.
+    /// gone, and so is the endpoint's key: attached terminals and session bindings need a new
+    /// ticket, and only a project binding comes back.
     pub(crate) fn remote_teardown(&mut self, runtime: &AgentRuntime) {
         match std::mem::replace(&mut self.remote, RemoteState::Off) {
             RemoteState::Off => return,
-            RemoteState::Starting { surface, lock, .. } => {
+            RemoteState::Starting { surface, .. } => {
                 surface.close();
-                // A start that finished after the last look would otherwise leak its endpoint.
-                match surface.take_started() {
-                    Some(Ok(server)) => shut_down_in_background(server, lock),
-                    Some(Err(_)) => {}
-                    None => hold_lock_until_start_ends(&surface, lock),
+                // A start that finished after the last look would otherwise leak its endpoint; one
+                // still in flight shuts its own rejected endpoint down.
+                if let Some(Ok(server)) = surface.take_started() {
+                    shut_down_in_background(server);
                 }
             }
             RemoteState::Running(running) => {
                 let Running {
-                    surface,
-                    server,
-                    lock,
-                    ..
+                    surface, server, ..
                 } = *running;
                 // Dropping the sender of a pairing still waiting declines it.
                 surface.close();
-                shut_down_in_background(server, lock);
+                shut_down_in_background(server);
             }
         }
         self.app.pairing_prompt = None;
@@ -780,28 +1139,19 @@ impl<R: FnMut(&mut App)> Ui<R> {
         self.app.pairing_prompt = None;
         match std::mem::replace(&mut self.remote, RemoteState::Off) {
             RemoteState::Off => {}
-            RemoteState::Starting { surface, lock, .. } => {
+            RemoteState::Starting { surface, .. } => {
                 surface.close();
-                match surface.take_started() {
-                    Some(Ok(server)) => {
-                        server.shutdown().await;
-                        drop(lock);
-                    }
-                    Some(Err(_)) => drop(lock),
-                    None => hold_lock_until_start_ends(&surface, lock),
+                if let Some(Ok(server)) = surface.take_started() {
+                    server.shutdown().await;
                 }
                 self.record_remote_disabled(runtime);
             }
             RemoteState::Running(running) => {
                 let Running {
-                    surface,
-                    server,
-                    lock,
-                    ..
+                    surface, server, ..
                 } = *running;
                 surface.close();
                 server.shutdown().await;
-                drop(lock);
                 self.record_remote_disabled(runtime);
             }
         }
@@ -810,9 +1160,14 @@ impl<R: FnMut(&mut App)> Ui<R> {
     }
 
     /// `/clear`: the endpoint is torn down first, so nothing more is accepted, then the entries
-    /// already queued are dropped with the context they were meant for.
+    /// already queued are dropped with the context they were meant for. A project binding whose
+    /// dialer was running is started again on a fresh endpoint; after `/remote off` nothing is.
     pub(crate) fn remote_clear(&mut self, runtime: &AgentRuntime) -> usize {
+        let rebind = self.running_project_binding();
         self.remote_teardown(runtime);
+        if let Some(entry) = rebind {
+            self.start_remote_bound(runtime, entry, None);
+        }
         let dropped = runtime.steering.drain_remote();
         let count = dropped.len();
         for entry in &dropped {
@@ -837,6 +1192,47 @@ impl<R: FnMut(&mut App)> Ui<R> {
             },
         }
     }
+}
+
+/// Terminal devices attached: the hub counts a binding's controller too, which is not one.
+fn terminal_count(running: &Running) -> usize {
+    running
+        .surface
+        .hub()
+        .devices()
+        .into_iter()
+        .filter(|(node, _)| !running.surface.is_controller(node))
+        .count()
+}
+
+/// The status bar text: each binding's own text joined with ` · `, the terminal count after.
+fn indicator_text(bindings: &[String], terminals: usize, ticket_live: bool) -> String {
+    let mut text = if bindings.is_empty() {
+        if terminals > 0 {
+            String::new()
+        } else if ticket_live {
+            "remote: ticket live".to_string()
+        } else {
+            "remote: no live ticket".to_string()
+        }
+    } else {
+        format!("remote: {}", bindings.join(" · "))
+    };
+    if terminals > 0 {
+        if text.is_empty() {
+            text = format!("remote: {terminals} device(s)");
+        } else {
+            text.push_str(&format!(" · {terminals} device(s)"));
+        }
+    }
+    text
+}
+
+/// The last component of the project path, for display.
+fn project_folder(path: Option<&str>) -> String {
+    path.and_then(|p| Path::new(p).file_name())
+        .map(|name| sanitize_label(&name.to_string_lossy()))
+        .unwrap_or_default()
 }
 
 fn when(secs: u64) -> String {

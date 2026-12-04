@@ -5,6 +5,7 @@ use std::collections::HashSet;
 use std::ffi::{CString, c_char};
 
 use dear_imgui_sys as sys;
+use fontaine_remote::{BindingId, SessionKey};
 use sys::{ImVec2_c, ImVec4_c};
 
 use crate::app::{AgentChip, AgentHeader, DialogView, Screen, View};
@@ -34,7 +35,10 @@ pub enum Tap {
     GrantCamera,
     ConfirmPairing,
     DeclinePairing,
-    ConnectHost(String),
+    /// Open this live session.
+    OpenSession(SessionKey),
+    /// Delete this binding.
+    ForgetBinding(BindingId),
     Interrupt,
     /// Show this agent's transcript; `None` is the main conversation.
     ViewAgent(Option<String>),
@@ -459,12 +463,13 @@ pub fn draw(view: &View<'_>, frame: &Frame<'_>, state: &mut UiState) -> Vec<Tap>
                 taps.push(Tap::DeclinePairing);
             }
         }
-        Screen::Pairing { host, first_time } => {
-            if *first_time {
+        Screen::Pairing { host, bound } => {
+            if *bound {
+                heading(&format!("Waiting for {host} to connect…"));
+                caption("The session connects to this app while it is open.");
+            } else {
                 heading(&format!("Waiting for {host} to confirm"));
                 caption("Answer y in the host terminal.");
-            } else {
-                heading(&format!("Connecting to {host}..."));
             }
             gap(half_line());
             if secondary_button("Cancel") {
@@ -920,18 +925,39 @@ fn scan(view: &View<'_>, frame: &Frame<'_>, state: &mut UiState, taps: &mut Vec<
     if !frame.field.is_empty() && primary_button("Use this") {
         taps.push(Tap::SubmitField);
     }
-    if !view.hosts.is_empty() {
-        caption("Paired hosts");
-        for (host, name) in view.hosts.iter().zip(&view.host_names) {
-            let label = host_label(name, &fontaine_remote::short_node(&host.node));
+    if !view.sessions.is_empty() {
+        caption("Sessions");
+        for row in &view.sessions {
+            let mut name = row.name.clone();
+            if row.this_session {
+                name.push_str(" (this session)");
+            }
+            if row.down {
+                name.push_str(" · reconnecting");
+            }
+            let label = host_label(&name, &fontaine_remote::short_node(&row.key.0.to_string()));
             if secondary_button(&label) {
-                taps.push(Tap::ConnectHost(host.node.clone()));
+                taps.push(Tap::OpenSession(row.key));
+            }
+        }
+    }
+    if !view.bindings.is_empty() {
+        caption("Bindings");
+        for row in &view.bindings {
+            let mut name = row.label.clone();
+            if row.this_session {
+                name.push_str(" (this session)");
+            }
+            caption(&name);
+            let label = host_label("Forget", &row.id.short());
+            if secondary_button(&label) {
+                taps.push(Tap::ForgetBinding(row.id));
             }
         }
     }
 }
 
-/// A paired-host button label whose visible text is `name` as given and whose ImGui id is the short
+/// A session button label whose visible text is `name` as given and whose ImGui id is the short
 /// id, so two entries never share one. ImGui hides everything from the first `##`, so a host-supplied
 /// name must not hold one: a space goes between consecutive `#`, and another before the `###` id.
 fn host_label(name: &str, short: &str) -> String {
@@ -3118,73 +3144,92 @@ mod tests {
         assert_eq!(h.tap(&view, &mut state, "Allow camera"), [Tap::GrantCamera]);
     }
 
-    #[test]
-    fn paired_hosts_that_differ_only_by_descriptor_each_draw_and_connect() {
-        let node = |seed: u8| fontaine_remote::SecretKey::from_bytes(&[seed; 32]).public();
-        let host = |seed: u8, name: &str| fontaine_remote::StoredHost {
-            node: node(seed).to_string(),
-            label: "l".into(),
-            addr: fontaine_remote::EndpointAddr::new(node(seed)),
-            session: Some(fontaine_remote::SessionIdentity {
-                computer: "box".into(),
-                root: "/p".into(),
-                name: Some(name.into()),
-                task: None,
-            }),
-        };
+    /// A scan screen with one live session per `(computer, task)`, all of one project binding.
+    fn scan_with_sessions(names: &[(&str, &str)]) -> App {
+        use crate::app::fixtures::{binding, event, session_key, up};
+        use fontaine_remote::{BindingScope, ControllerEvent};
         let mut app = App::new();
-        app.set_hosts(vec![host(1, "one"), host(2, "two")]);
+        app.set_bindings(vec![binding(1, BindingScope::Project)]);
+        for (at, (computer, task)) in names.iter().enumerate() {
+            let seed = u8::try_from(at).unwrap() + 5;
+            app.on_controller_event(up(seed, 1));
+            app.on_controller_event(ControllerEvent::Session(
+                session_key(seed),
+                event(serde_json::json!({
+                    "kind": "status",
+                    "status": { "mode": "manual", "model": "m", "session": {
+                        "computer": computer, "root": "/p", "name": null, "task": task,
+                    } },
+                })),
+            ));
+        }
+        app
+    }
+
+    #[test]
+    fn live_sessions_that_differ_only_by_descriptor_each_draw_and_open() {
+        let app = scan_with_sessions(&[("box", "one"), ("box", "two")]);
         let view = app.view();
-        assert_eq!(view.host_names, ["box · p · one", "box · p · two"]);
+        let names: Vec<&str> = view.sessions.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, ["box · p · one", "box · p · two"]);
         let mut h = Harness::new();
         h.camera_ready = false;
         let mut state = UiState::default();
         h.idle(&view, &mut state);
         h.idle(&view, &mut state);
-        let first = fontaine_remote::short_node(&node(1).to_string());
-        let second = fontaine_remote::short_node(&node(2).to_string());
+        let key = |seed: u8| crate::app::fixtures::session_key(seed);
+        let first = fontaine_remote::short_node(&key(5).0.to_string());
+        let second = fontaine_remote::short_node(&key(6).0.to_string());
         assert!(drawn(&first) && drawn(&second));
         assert_eq!(
             h.tap(&view, &mut state, &second),
-            [Tap::ConnectHost(node(2).to_string())]
+            [Tap::OpenSession(key(6))]
         );
     }
 
     #[test]
-    fn paired_host_names_with_hash_marks_are_not_cut_and_still_connect() {
-        let node = |seed: u8| fontaine_remote::SecretKey::from_bytes(&[seed; 32]).public();
-        let host = |seed: u8, folder: &str, task: &str| fontaine_remote::StoredHost {
-            node: node(seed).to_string(),
-            label: "l".into(),
-            addr: fontaine_remote::EndpointAddr::new(node(seed)),
-            session: Some(fontaine_remote::SessionIdentity {
-                computer: "box".into(),
-                root: folder.into(),
-                name: None,
-                task: Some(task.into()),
-            }),
-        };
-        let mut app = App::new();
-        app.set_hosts(vec![host(1, "/C#", "fix"), host(2, "/p", "## x")]);
+    fn session_names_with_hash_marks_are_not_cut_and_still_open() {
+        let app = scan_with_sessions(&[("box", "fix"), ("box", "## x")]);
         let view = app.view();
-        for (name, short) in view.host_names.iter().zip([1u8, 2]) {
-            let short = fontaine_remote::short_node(&node(short).to_string());
-            let label = host_label(name, &short);
+        for row in &view.sessions {
+            let short = fontaine_remote::short_node(&row.key.0.to_string());
+            let label = host_label(&row.name, &short);
             let visible = label.split("##").next().expect("split yields one item");
-            assert_eq!(visible.trim_end(), name.replace("##", "# #"));
-            assert!(visible.contains(name.split('#').next().unwrap()));
+            assert_eq!(visible.trim_end(), row.name.replace("##", "# #"));
         }
         let mut h = Harness::new();
         h.camera_ready = false;
         let mut state = UiState::default();
         h.idle(&view, &mut state);
         h.idle(&view, &mut state);
-        let first = fontaine_remote::short_node(&node(1).to_string());
-        let second = fontaine_remote::short_node(&node(2).to_string());
-        assert!(drawn(&first) && drawn(&second));
+        let first = fontaine_remote::short_node(&view.sessions[0].key.0.to_string());
+        assert!(drawn(&first));
         assert_eq!(
             h.tap(&view, &mut state, &first),
-            [Tap::ConnectHost(node(1).to_string())]
+            [Tap::OpenSession(view.sessions[0].key)]
+        );
+    }
+
+    #[test]
+    fn the_bindings_list_draws_with_a_forget_button_per_binding() {
+        use crate::app::fixtures::binding;
+        use fontaine_remote::{BindingId, BindingScope};
+        let mut app = App::new();
+        app.set_bindings(vec![
+            binding(1, BindingScope::Project),
+            binding(2, BindingScope::Session),
+        ]);
+        let view = app.view();
+        let mut h = Harness::new();
+        h.camera_ready = false;
+        let mut state = UiState::default();
+        h.idle(&view, &mut state);
+        h.idle(&view, &mut state);
+        let second = BindingId([2; 16]).short();
+        assert!(drawn(&second));
+        assert_eq!(
+            h.tap(&view, &mut state, &second),
+            [Tap::ForgetBinding(BindingId([2; 16]))]
         );
     }
 }

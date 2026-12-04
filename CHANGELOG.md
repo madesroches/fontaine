@@ -6,6 +6,29 @@ All notable changes are recorded here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- **Breaking:** remote control binds a project to the Android app (#832). The app is now a
+  controller that sessions dial while it is open, instead of a client that dials a persistent host.
+  `/remote-control-session` binds a phone to one session and `/remote-control-project` binds it to a
+  project: every later interactive session in that project, `--resume` and `--continue` included,
+  turns remote control on by itself, says so in the transcript and the status bar, and connects when
+  the app opens. A session proves itself by signing the app's challenge with a per-binding Ed25519
+  key the app never holds; project bindings live in the user-scope `remote_bindings.json`, owner-only.
+  The app gains a Sessions list and a Bindings list with Forget, keeps every live session's
+  transcript current, and listens only while it is open. Controller bindings need `[remote] relay =
+  "default"`. See `docs/remote.md` and `docs/android.md`.
+- **Breaking:** `/remote-control` is renamed `/remote-control-session` with no alias, and
+  `/remote control` and `/remote on` are removed. `/remote revoke` takes a label, an id prefix or a
+  node-id prefix, and a controller selector removes that controller's project bindings in every
+  project. `fontaine remote devices|revoke` list and remove project bindings.
+- **Breaking:** the host's endpoint key is fresh for each remote-control endpoint and kept in memory:
+  `remote_host.key`, `remote_host.lock` and `paired_devices.json` are no longer used, any number of
+  sessions can be remote hosts at once, and a terminal device needs a new ticket after `/clear` or
+  `/remote off`. `fontaine attach` takes a ticket only: `fontaine attach <label>`, `--host-name` and
+  `attach_hosts.json` are gone. An older app that pairs is treated as a terminal device; a new app
+  pairing with an older Fontaine fails with "this host is too old; update Fontaine".
+
 ### Added
 
 - IDE integration over the Agent Client Protocol (#59): `fontaine acp` serves ACP v1 on stdin and

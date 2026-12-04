@@ -1,16 +1,20 @@
-//! Attach over in-process iroh endpoints: relay disabled, and a local relay for the relayed path.
-//! No external service is contacted.
+//! Attach and control over in-process iroh endpoints: relay disabled, and a local relay for the
+//! relayed path. No external service is contacted.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use fontaine_remote::{
-    AttachError, AttachOptions, BoxFuture, Client, ClientEvent, ClientMsg, ClientStore, Close,
-    DeviceStore, Handled, HostSession, Hub, HubLimits, MemoryClientStore, MemoryDeviceStore,
-    Reason, RelayMode, RemoteServer, Sender, ServerConfig, SystemClock, Target, Ticket, Waker,
-    send_message,
+    AttachError, AttachOptions, Bind, BindError, BindingId, BindingScope, BoxFuture, Client,
+    ClientEvent, ClientMsg, Close, Controller, ControllerBinding, ControllerEvent, ControllerState,
+    ControllerStore, DIAL_ATTEMPT, DIAL_MAX, DeviceStore, DialError, Handled, HostBinding,
+    HostSession, Hub, HubLimits, MemoryClientStore, MemoryControllerStore, MemoryDeviceStore,
+    Reason, RelayMode, RemoteServer, ResumePoints, Sender, ServerConfig, SessionKey, SystemClock,
+    Target, Ticket, Waker, send_message,
 };
 use iroh::TransportAddr;
+use iroh::address_lookup::MemoryLookup;
 use iroh::tls::CaTlsConfig;
 
 #[derive(Default)]
@@ -22,6 +26,17 @@ struct Session {
     refused: Mutex<Vec<Reason>>,
     paired: Mutex<Vec<(Sender, String)>>,
     warnings: Mutex<Vec<String>>,
+    /// Whether each confirmation asked was for a controller.
+    asked: Mutex<Vec<bool>>,
+    states: Mutex<Vec<(BindingId, ControllerState)>>,
+    bindings: Mutex<Vec<HostBinding>>,
+    /// Set to revoke every binding this session minted.
+    revoked: Arc<AtomicBool>,
+    scope: Mutex<Option<BindingScope>>,
+    /// How long `bind` takes, so a test can drop the controller meanwhile.
+    bind_delay: Mutex<Duration>,
+    /// The bindings `bound` was told of.
+    committed: Mutex<Vec<BindingId>>,
 }
 
 impl HostSession for Session {
@@ -38,12 +53,37 @@ impl HostSession for Session {
         reply
     }
 
-    fn confirm_pairing(&self, _node: &Sender, _label: &str) -> BoxFuture<bool> {
+    fn confirm_pairing(&self, _node: &Sender, _label: &str, controller: bool) -> BoxFuture<bool> {
+        self.asked.lock().unwrap().push(controller);
         if *self.hang.lock().unwrap() {
             return Box::pin(std::future::pending());
         }
         let answer = self.confirm.lock().unwrap().unwrap_or(true);
         Box::pin(async move { answer })
+    }
+
+    fn bind(&self, controller: &iroh::PublicKey, label: &str) -> Result<Bind, BindError> {
+        let scope = self.scope.lock().unwrap().unwrap_or(BindingScope::Session);
+        let binding = HostBinding::mint(*controller, label.to_string(), scope, 1);
+        self.bindings.lock().unwrap().push(binding.clone());
+        std::thread::sleep(*self.bind_delay.lock().unwrap());
+        let revoked = self.revoked.clone();
+        Ok(Bind {
+            binding,
+            host_label: "box".into(),
+            project: "proj".into(),
+            project_path: "/p".into(),
+            revoked: Arc::new(move || revoked.load(Ordering::SeqCst)),
+        })
+    }
+
+    fn bound(&self, bind: &Bind) -> Result<(), BindError> {
+        self.committed.lock().unwrap().push(bind.binding.id);
+        Ok(())
+    }
+
+    fn controller_state(&self, binding: &HostBinding, state: ControllerState) {
+        self.states.lock().unwrap().push((binding.id, state));
     }
 
     fn paired(&self, node: &Sender, label: &str) {
@@ -79,9 +119,15 @@ struct Host {
     session: Arc<Session>,
     store: Arc<MemoryDeviceStore>,
     hub: Arc<Hub>,
+    lookup: MemoryLookup,
 }
 
-async fn host_with(relay: RelayMode, ca_tls: Option<CaTlsConfig>, timeout: Duration) -> Host {
+async fn host_with(
+    relay: RelayMode,
+    ca_tls: Option<CaTlsConfig>,
+    timeout: Duration,
+    lookup: Option<MemoryLookup>,
+) -> Host {
     let session = Arc::new(Session::default());
     let store = Arc::new(MemoryDeviceStore::default());
     let hub = Hub::new(HubLimits::default(), Arc::new(NoWake));
@@ -94,17 +140,31 @@ async fn host_with(relay: RelayMode, ca_tls: Option<CaTlsConfig>, timeout: Durat
     );
     config.ca_tls = ca_tls;
     config.pairing_timeout = timeout;
+    let shared_lookup = lookup.clone().unwrap_or_default();
+    config.address_lookup = lookup;
     let server = RemoteServer::start(config).await.expect("start");
     Host {
         server,
         session,
         store,
         hub,
+        lookup: shared_lookup,
     }
 }
 
 async fn host() -> Host {
-    host_with(RelayMode::Disabled, None, Duration::from_secs(60)).await
+    host_with(RelayMode::Disabled, None, Duration::from_secs(60), None).await
+}
+
+/// A host whose endpoint can find a controller by node id, as the default relay lets it.
+async fn lookup_host() -> Host {
+    host_with(
+        RelayMode::Disabled,
+        None,
+        Duration::from_secs(60),
+        Some(MemoryLookup::new()),
+    )
+    .await
 }
 
 fn ticket(host: &Host) -> Box<Ticket> {
@@ -147,14 +207,10 @@ fn failed(event: &ClientEvent) -> Option<&AttachError> {
 }
 
 #[tokio::test]
-async fn a_ticket_pairs_after_confirmation_and_the_device_reattaches_by_node_id_without_one() {
+async fn a_ticket_pairs_after_confirmation_and_the_device_stays_attached() {
     let host = host().await;
     let store = Arc::new(MemoryClientStore::default());
-    let mut client = Client::start(
-        Target::Ticket(ticket(&host)),
-        options("laptop"),
-        store.clone(),
-    );
+    let mut client = Client::start(Target::Ticket(ticket(&host)), options("laptop"), store);
     until(&mut client, |e| {
         matches!(e, ClientEvent::Paired).then_some(())
     })
@@ -165,9 +221,7 @@ async fn a_ticket_pairs_after_confirmation_and_the_device_reattaches_by_node_id_
     .await;
     assert_eq!(host.session.paired.lock().unwrap().len(), 1);
     assert_eq!(host.store.devices().unwrap().devices[0].label, "laptop");
-    let stored = store.hosts().unwrap();
-    assert_eq!(stored.hosts.len(), 1);
-    assert_eq!(stored.hosts[0].node, host.server.node_id());
+    assert_eq!(*host.session.asked.lock().unwrap(), [false]);
     assert!(!host.server.has_live_ticket(), "the secret is spent");
     client.send(ClientMsg::Prompt {
         message_id: "m1".into(),
@@ -179,15 +233,6 @@ async fn a_ticket_pairs_after_confirmation_and_the_device_reattaches_by_node_id_
     })
     .await;
     client.stop();
-
-    // No ticket this time: the stored host and the paired list are enough.
-    let stored = store.hosts().unwrap().hosts[0].clone();
-    let mut again = Client::start(Target::Host(Box::new(stored)), options("laptop"), store);
-    until(&mut again, |e| {
-        matches!(e, ClientEvent::Connected).then_some(())
-    })
-    .await;
-    again.stop();
     host.server.shutdown().await;
 }
 
@@ -201,7 +246,6 @@ async fn a_declined_pairing_is_refused_stores_nothing_and_spends_the_secret() {
     let error = until(&mut client, |e| failed(e).map(|e| format!("{e:?}"))).await;
     assert!(error.contains("PairingDeclined"), "{error}");
     assert!(host.store.devices().unwrap().devices.is_empty());
-    assert!(store.hosts().unwrap().hosts.is_empty());
     assert!(!host.server.has_live_ticket());
     *host.session.confirm.lock().unwrap() = Some(true);
     let mut retry = Client::start(Target::Ticket(ticket), options("x"), store);
@@ -212,36 +256,13 @@ async fn a_declined_pairing_is_refused_stores_nothing_and_spends_the_secret() {
 
 #[tokio::test]
 async fn nobody_confirming_in_time_is_a_pairing_timeout() {
-    let host = host_with(RelayMode::Disabled, None, Duration::from_millis(300)).await;
+    let host = host_with(RelayMode::Disabled, None, Duration::from_millis(300), None).await;
     *host.session.hang.lock().unwrap() = true;
     let store = Arc::new(MemoryClientStore::default());
     let mut client = Client::start(Target::Ticket(ticket(&host)), options("x"), store);
     let error = until(&mut client, |e| failed(e).map(|e| format!("{e:?}"))).await;
     assert!(error.contains("PairingTimeout"), "{error}");
     assert!(host.store.devices().unwrap().devices.is_empty());
-    host.server.shutdown().await;
-}
-
-#[tokio::test]
-async fn an_unpaired_node_without_a_secret_gets_not_paired() {
-    let host = host().await;
-    let stored = fontaine_remote::StoredHost {
-        node: host.server.node_id(),
-        label: "h".into(),
-        addr: ticket(&host).node,
-        session: None,
-    };
-    let store = Arc::new(MemoryClientStore::default());
-    let mut client = Client::start(Target::Host(Box::new(stored)), options("x"), store);
-    let error = until(&mut client, |e| failed(e).map(|e| format!("{e:?}"))).await;
-    assert!(error.contains("NotPaired"), "{error}");
-    assert!(
-        host.session
-            .refused
-            .lock()
-            .unwrap()
-            .contains(&Reason::NotPaired)
-    );
     host.server.shutdown().await;
 }
 
@@ -256,25 +277,9 @@ async fn paired_client(host: &Host, label: &str) -> (Client, Arc<MemoryClientSto
 }
 
 #[tokio::test]
-async fn a_second_connection_from_the_same_device_supersedes_the_first() {
+async fn revoking_closes_the_live_connection() {
     let host = host().await;
-    let (first, store) = paired_client(&host, "a").await;
-    let stored = store.hosts().unwrap().hosts[0].clone();
-    let mut second = Client::start(Target::Host(Box::new(stored)), options("a"), store);
-    until(&mut second, |e| {
-        matches!(e, ClientEvent::Connected).then_some(())
-    })
-    .await;
-    let mut first = first;
-    let error = until(&mut first, |e| failed(e).map(|e| format!("{e:?}"))).await;
-    assert!(error.contains("Superseded"), "{error}");
-    host.server.shutdown().await;
-}
-
-#[tokio::test]
-async fn revoking_closes_the_live_connection_and_the_nodes_resume_gets_not_paired() {
-    let host = host().await;
-    let (mut client, store) = paired_client(&host, "phone").await;
+    let (mut client, _store) = paired_client(&host, "phone").await;
     let node = host.store.devices().unwrap().devices[0].node.clone();
     host.store
         .update(&mut |list| {
@@ -284,19 +289,15 @@ async fn revoking_closes_the_live_connection_and_the_nodes_resume_gets_not_paire
     assert!(host.server.revoke(&node));
     let error = until(&mut client, |e| failed(e).map(|e| format!("{e:?}"))).await;
     assert!(error.contains("Revoked"), "{error}");
-    let stored = store.hosts().unwrap().hosts[0].clone();
-    let mut again = Client::start(Target::Host(Box::new(stored)), options("phone"), store);
-    let error = until(&mut again, |e| failed(e).map(|e| format!("{e:?}"))).await;
-    assert!(error.contains("NotPaired"), "{error}");
     host.server.shutdown().await;
 }
 
 #[tokio::test]
-async fn the_host_notices_a_revocation_in_the_file_on_the_next_client_message() {
+async fn the_host_notices_a_revocation_on_the_next_client_message() {
     let host = host().await;
     let (mut client, _store) = paired_client(&host, "phone").await;
     let node = host.store.devices().unwrap().devices[0].node.clone();
-    // Another process revoked it: the live connection is not told directly.
+    // Revoked behind the connection's back: it is not told directly.
     host.store
         .update(&mut |list| {
             list.revoke(&node).unwrap();
@@ -323,7 +324,7 @@ async fn serve_snapshot(host: &Host, state: &str) {
 #[tokio::test]
 async fn a_first_connection_gets_a_snapshot_then_events_in_order() {
     let host = host().await;
-    let (mut client, store) = paired_client(&host, "a").await;
+    let (mut client, _store) = paired_client(&host, "a").await;
     serve_snapshot(&host, "{\"mirror\":0}").await;
     let (epoch, seq, state) = until(&mut client, |e| match e {
         ClientEvent::Snapshot { epoch, seq, state } => Some((*epoch, *seq, state.clone())),
@@ -347,27 +348,6 @@ async fn a_first_connection_gets_a_snapshot_then_events_in_order() {
         })
         .await;
     }
-    client.stop();
-
-    // A device with no position of its own is given the state as it stands.
-    for n in 4..=6 {
-        host.hub.publish(serde_json::json!({ "n": n }));
-    }
-    let stored = store.hosts().unwrap().hosts[0].clone();
-    let mut again = Client::start(Target::Host(Box::new(stored)), options("a"), store);
-    serve_snapshot(&host, "{\"mirror\":6}").await;
-    let state = until(&mut again, |e| match e {
-        ClientEvent::Snapshot { seq, state, .. } => Some((*seq, state.clone())),
-        _ => None,
-    })
-    .await;
-    assert_eq!(state, (6, "{\"mirror\":6}".to_string()));
-    host.hub.publish(serde_json::json!({ "n": 7 }));
-    until(&mut again, |e| match e {
-        ClientEvent::Event { seq: 7, .. } => Some(()),
-        _ => None,
-    })
-    .await;
     host.server.shutdown().await;
 }
 
@@ -509,15 +489,11 @@ async fn a_connection_that_opens_no_stream_is_closed() {
 async fn shutdown_says_goodbye_and_a_later_attach_cannot_connect() {
     let host = host().await;
     let (mut client, store) = paired_client(&host, "a").await;
-    let ticket_node = ticket(&host).node;
+    let late = ticket(&host);
     host.server.shutdown().await;
     until(&mut client, |e| matches!(e, ClientEvent::Bye).then_some(())).await;
-    let stored = fontaine_remote::StoredHost {
-        addr: ticket_node,
-        ..store.hosts().unwrap().hosts[0].clone()
-    };
     let result = send_message(
-        Target::Host(Box::new(stored)),
+        Target::Ticket(late),
         "late",
         AttachOptions {
             reconnect: false,
@@ -542,6 +518,7 @@ async fn a_relayed_attach_reaches_the_session_through_a_local_relay() {
         RelayMode::Custom(map.clone()),
         Some(CaTlsConfig::insecure_skip_verify()),
         Duration::from_secs(60),
+        None,
     )
     .await;
     let mut ticket = host.server.mint_ticket(Duration::from_secs(60)).unwrap();
@@ -562,4 +539,589 @@ async fn a_relayed_attach_reaches_the_session_through_a_local_relay() {
     })
     .await;
     host.server.shutdown().await;
+}
+
+// Controller bindings.
+
+const CONTROL_WAIT: Duration = Duration::from_secs(30);
+
+async fn controller_with(store: Arc<MemoryControllerStore>, resume: ResumePoints) -> Controller {
+    Controller::start(store, RelayMode::Disabled, "Pixel", resume)
+        .await
+        .expect("the controller starts")
+}
+
+async fn controller() -> (Controller, Arc<MemoryControllerStore>) {
+    let store = Arc::new(MemoryControllerStore::default());
+    let controller = controller_with(store.clone(), ResumePoints::default()).await;
+    (controller, store)
+}
+
+async fn next_event(controller: &mut Controller) -> ControllerEvent {
+    tokio::time::timeout(CONTROL_WAIT, controller.events.recv())
+        .await
+        .expect("a controller event in time")
+        .expect("the controller is running")
+}
+
+async fn until_event<T>(
+    controller: &mut Controller,
+    mut pick: impl FnMut(&ControllerEvent) -> Option<T>,
+) -> T {
+    loop {
+        let event = next_event(controller).await;
+        if let Some(found) = pick(&event) {
+            return found;
+        }
+    }
+}
+
+fn session_up(event: &ControllerEvent) -> Option<(SessionKey, BindingId)> {
+    match event {
+        ControllerEvent::SessionUp {
+            session, binding, ..
+        } => Some((*session, *binding)),
+        _ => None,
+    }
+}
+
+fn session_down(event: &ControllerEvent) -> Option<SessionKey> {
+    match event {
+        ControllerEvent::SessionDown(session) => Some(*session),
+        _ => None,
+    }
+}
+
+/// Tells the host where the controller listens, as address lookup does on the default relay.
+fn publish(host: &Host, controller: &Controller) {
+    host.lookup.set_endpoint_info(controller.addr());
+}
+
+/// Pairs as a controller and waits for the session to dial in, in whichever order the two
+/// arrive.
+async fn bind(host: &Host, controller: &mut Controller) -> (BindingId, SessionKey) {
+    publish(host, controller);
+    controller.pair(*ticket(host));
+    let (mut bound, mut up) = (None, None);
+    while bound.is_none() || up.is_none() {
+        match next_event(controller).await {
+            ControllerEvent::Pairing(ClientEvent::Bound(binding)) => bound = Some(binding.id),
+            ControllerEvent::Pairing(ClientEvent::Failed(error)) => {
+                panic!("pairing failed: {error}")
+            }
+            ControllerEvent::SessionUp { session, .. } => up = Some(session),
+            _ => {}
+        }
+    }
+    (bound.unwrap(), up.unwrap())
+}
+
+async fn state_of(host: &Host, id: &BindingId) -> Option<ControllerState> {
+    host.server
+        .dialers()
+        .into_iter()
+        .find(|(known, _)| known == id)
+        .map(|(_, state)| state)
+}
+
+async fn wait_for_state(host: &Host, id: &BindingId, want: ControllerState) {
+    for _ in 0..600 {
+        if state_of(host, id).await == Some(want) {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("the dialer never reached {want:?}");
+}
+
+#[tokio::test]
+async fn controller_pairing_binds_then_the_session_dials_and_the_app_sees_a_snapshot() {
+    let host = lookup_host().await;
+    let (mut controller, store) = controller().await;
+    let (id, session) = bind(&host, &mut controller).await;
+    assert_eq!(*host.session.asked.lock().unwrap(), [true]);
+    assert!(host.store.devices().unwrap().devices.is_empty());
+    let stored = store.bindings().unwrap();
+    assert_eq!(stored.bindings.len(), 1, "the binding is stored on Bound");
+    assert_eq!(stored.bindings[0].host_label, "box");
+    assert_eq!(stored.bindings[0].scope, BindingScope::Session);
+
+    serve_snapshot(&host, "{\"mirror\":0}").await;
+    let state = until_event(&mut controller, |e| match e {
+        ControllerEvent::Session(key, ClientEvent::Snapshot { state, .. }) if *key == session => {
+            Some(state.clone())
+        }
+        _ => None,
+    })
+    .await;
+    assert_eq!(state, "{\"mirror\":0}");
+    assert_eq!(state_of(&host, &id).await, Some(ControllerState::Connected));
+
+    controller.send(
+        session,
+        ClientMsg::Prompt {
+            message_id: "m1".into(),
+            text: "hi".into(),
+        },
+    );
+    until_event(&mut controller, |e| match e {
+        ControllerEvent::Session(_, ClientEvent::Accepted { message_id }) => {
+            (message_id == "m1").then_some(())
+        }
+        _ => None,
+    })
+    .await;
+    host.server.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pairing_whose_bound_reply_cannot_be_written_commits_nothing() {
+    let host = lookup_host().await;
+    *host.session.bind_delay.lock().unwrap() = Duration::from_secs(1);
+    let (controller, _store) = controller().await;
+    publish(&host, &controller);
+    controller.pair(*ticket(&host));
+    for _ in 0..200 {
+        if !host.session.bindings.lock().unwrap().is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(host.session.bindings.lock().unwrap().len(), 1);
+    // The app goes away while the host is still preparing the binding.
+    drop(controller);
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert!(host.session.committed.lock().unwrap().is_empty());
+    assert!(host.server.dialers().is_empty());
+    host.server.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_binding_the_app_does_not_know_is_rejected_and_the_dialer_goes_inert() {
+    let host = lookup_host().await;
+    let (mut controller, _store) = controller().await;
+    publish(&host, &controller);
+    let unknown = HostBinding::mint(
+        controller.node_id(),
+        "Pixel".into(),
+        BindingScope::Session,
+        1,
+    );
+    let id = unknown.id;
+    host.server
+        .start_dialer(unknown, Arc::new(|| false))
+        .unwrap();
+    wait_for_state(&host, &id, ControllerState::Inert).await;
+    assert!(
+        tokio::time::timeout(Duration::from_millis(500), controller.events.recv())
+            .await
+            .is_err(),
+        "no session surfaced"
+    );
+    host.server.shutdown().await;
+}
+
+#[tokio::test]
+async fn forgetting_a_binding_closes_its_live_session_and_the_next_dial_is_rejected() {
+    let host = lookup_host().await;
+    let (mut controller, store) = controller().await;
+    let (id, _session) = bind(&host, &mut controller).await;
+    controller.forget(&id).unwrap();
+    assert!(store.bindings().unwrap().bindings.is_empty());
+    until_event(&mut controller, session_down).await;
+    wait_for_state(&host, &id, ControllerState::Inert).await;
+    assert!(
+        tokio::time::timeout(Duration::from_secs(3), async {
+            until_event(&mut controller, session_up).await
+        })
+        .await
+        .is_err(),
+        "a forgotten binding was dialed again"
+    );
+    host.server.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_revoked_binding_stops_dialing_and_the_app_sees_no_new_session() {
+    let host = lookup_host().await;
+    let (mut controller, _store) = controller().await;
+    let (id, session) = bind(&host, &mut controller).await;
+    host.session.revoked.store(true, Ordering::SeqCst);
+    // The check runs when a frame arrives.
+    controller.send(session, ClientMsg::Interrupt);
+    until_event(&mut controller, session_down).await;
+    wait_for_state(&host, &id, ControllerState::Inert).await;
+    assert!(
+        tokio::time::timeout(Duration::from_secs(3), async {
+            until_event(&mut controller, session_up).await
+        })
+        .await
+        .is_err(),
+        "a revoked binding was dialed again"
+    );
+    host.server.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_proof_signed_with_the_wrong_key_never_surfaces_a_session() {
+    let host = lookup_host().await;
+    let (mut controller, store) = controller().await;
+    publish(&host, &controller);
+    let imposter = HostBinding::mint(
+        controller.node_id(),
+        "Pixel".into(),
+        BindingScope::Session,
+        1,
+    );
+    let genuine = HostBinding::mint(
+        controller.node_id(),
+        "Pixel".into(),
+        BindingScope::Session,
+        1,
+    );
+    store
+        .update_bindings(&mut |list| {
+            list.upsert(ControllerBinding {
+                id: imposter.id,
+                public_key: genuine.public_key(),
+                host_label: "box".into(),
+                project: "p".into(),
+                project_path: "/p".into(),
+                scope: BindingScope::Session,
+                created_at: 1,
+                last_seen: 1,
+            })
+        })
+        .unwrap();
+    host.server
+        .start_dialer(imposter, Arc::new(|| false))
+        .unwrap();
+    assert!(
+        tokio::time::timeout(Duration::from_secs(3), async {
+            until_event(&mut controller, session_up).await
+        })
+        .await
+        .is_err()
+    );
+    host.server.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_proof_replayed_with_another_nonce_fails() {
+    use fontaine_remote::binding::{decode_nonce, encode_signature, prove};
+    use fontaine_remote::protocol::{CONTROL_FRAME_CAP, ControlMsg, VERSION, Wait, read_frame};
+    use iroh::Endpoint;
+    use iroh::endpoint::presets;
+
+    let (mut controller, store) = controller().await;
+    let binding = HostBinding::mint(
+        controller.node_id(),
+        "Pixel".into(),
+        BindingScope::Session,
+        1,
+    );
+    store
+        .update_bindings(&mut |list| {
+            list.upsert(ControllerBinding {
+                id: binding.id,
+                public_key: binding.public_key(),
+                host_label: "box".into(),
+                project: "p".into(),
+                project_path: "/p".into(),
+                scope: BindingScope::Session,
+                created_at: 1,
+                last_seen: 1,
+            })
+        })
+        .unwrap();
+    // The attacker holds a proof the real session made earlier, for another nonce.
+    let attacker = Endpoint::builder(presets::Minimal)
+        .relay_mode(RelayMode::Disabled)
+        .bind()
+        .await
+        .unwrap();
+    let old = prove(&binding, &[9; 32], &attacker.id());
+    let connection = attacker
+        .connect(controller.addr(), fontaine_remote::CONTROL_ALPN)
+        .await
+        .unwrap();
+    let (mut send, mut recv) = connection.open_bi().await.unwrap();
+    fontaine_remote::protocol::write_frame(&mut send, &ControlMsg::Hello { v: VERSION })
+        .await
+        .unwrap();
+    let challenge = read_frame(&mut recv, CONTROL_FRAME_CAP, Wait::Whole)
+        .await
+        .unwrap();
+    let Ok(ControlMsg::Challenge { nonce }) = serde_json::from_slice(&challenge) else {
+        panic!("a challenge");
+    };
+    assert_ne!(decode_nonce(&nonce).unwrap(), [9; 32]);
+    fontaine_remote::protocol::write_frame(
+        &mut send,
+        &ControlMsg::Proof {
+            binding: binding.id,
+            signature: encode_signature(&old),
+        },
+    )
+    .await
+    .unwrap();
+    assert!(
+        read_frame(&mut recv, CONTROL_FRAME_CAP, Wait::Whole)
+            .await
+            .is_err(),
+        "the controller answered a stale proof"
+    );
+    assert!(
+        tokio::time::timeout(Duration::from_millis(500), controller.events.recv())
+            .await
+            .is_err()
+    );
+    attacker.close().await;
+}
+
+#[tokio::test]
+async fn a_controller_that_comes_back_on_a_new_port_is_redialed_and_resumes_from_the_ring() {
+    let host = lookup_host().await;
+    let store = Arc::new(MemoryControllerStore::default());
+    let resume = ResumePoints::default();
+    let mut first = controller_with(store.clone(), resume.clone()).await;
+    bind(&host, &mut first).await;
+    serve_snapshot(&host, "{}").await;
+    host.hub.publish(serde_json::json!({ "n": 1 }));
+    until_event(&mut first, |e| match e {
+        ControllerEvent::Session(_, ClientEvent::Event { seq: 1, .. }) => Some(()),
+        _ => None,
+    })
+    .await;
+    drop(first);
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    host.hub.publish(serde_json::json!({ "n": 2 }));
+    host.hub.publish(serde_json::json!({ "n": 3 }));
+
+    // The same key, a new endpoint: the app after a resume.
+    let mut second = controller_with(store, resume).await;
+    publish(&host, &second);
+    let seqs = tokio::time::timeout(DIAL_ATTEMPT + DIAL_MAX + Duration::from_secs(10), async {
+        let mut seqs = Vec::new();
+        while seqs.len() < 2 {
+            match next_event(&mut second).await {
+                ControllerEvent::Session(_, ClientEvent::Event { seq, .. }) => seqs.push(seq),
+                ControllerEvent::Session(_, ClientEvent::Snapshot { .. }) => {
+                    panic!("a snapshot where a replay was possible")
+                }
+                _ => {}
+            }
+        }
+        seqs
+    })
+    .await
+    .expect("redialed in time");
+    assert_eq!(seqs, vec![2, 3]);
+    host.server.shutdown().await;
+}
+
+#[tokio::test]
+async fn without_address_lookup_a_controller_is_refused_but_a_terminal_still_pairs() {
+    let host = host().await;
+    let (mut controller, store) = controller().await;
+    controller.pair(*ticket(&host));
+    let error = until_event(&mut controller, |e| match e {
+        ControllerEvent::Pairing(ClientEvent::Failed(error)) => Some(format!("{error:?}")),
+        _ => None,
+    })
+    .await;
+    assert!(error.contains("ControllerNeedsRelay"), "{error}");
+    assert!(
+        host.session.asked.lock().unwrap().is_empty(),
+        "no confirmation was asked"
+    );
+    assert!(
+        host.session
+            .refused
+            .lock()
+            .unwrap()
+            .contains(&Reason::ControllerNeedsRelay)
+    );
+    assert!(!host.session.warnings.lock().unwrap().is_empty());
+    assert!(store.bindings().unwrap().bindings.is_empty());
+
+    let (_client, _store) = paired_client(&host, "laptop").await;
+    let binding = HostBinding::mint(
+        controller.node_id(),
+        "Pixel".into(),
+        BindingScope::Session,
+        1,
+    );
+    assert_eq!(
+        host.server.start_dialer(binding, Arc::new(|| false)),
+        Err(DialError::NoAddressLookup)
+    );
+    host.server.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_host_that_answers_paired_to_a_controller_pairing_is_too_old() {
+    use fontaine_remote::protocol::{CLIENT_FRAME_CAP, HostMsg, Wait, read_frame, write_frame};
+    use iroh::Endpoint;
+    use iroh::endpoint::presets;
+
+    let old_host = Endpoint::builder(presets::Minimal)
+        .relay_mode(RelayMode::Disabled)
+        .alpns(vec![fontaine_remote::ALPN.to_vec()])
+        .bind()
+        .await
+        .unwrap();
+    let serving = old_host.clone();
+    tokio::spawn(async move {
+        while let Some(incoming) = serving.accept().await {
+            let Ok(connection) = incoming.await else {
+                continue;
+            };
+            let Ok((mut send, mut recv)) = connection.accept_bi().await else {
+                continue;
+            };
+            let _ = read_frame(&mut recv, CLIENT_FRAME_CAP, Wait::Whole).await;
+            let _ = write_frame(&mut send, &HostMsg::Paired).await;
+            let _ = connection.closed().await;
+        }
+    });
+    let (mut controller, store) = controller().await;
+    controller.pair(Ticket::new(old_host.addr(), [1; 32], u64::MAX));
+    let error = until_event(&mut controller, |e| match e {
+        ControllerEvent::Pairing(ClientEvent::Failed(error)) => Some(error.to_string()),
+        _ => None,
+    })
+    .await;
+    assert_eq!(error, "this host is too old; update Fontaine");
+    assert!(store.bindings().unwrap().bindings.is_empty());
+    assert!(
+        tokio::time::timeout(Duration::from_millis(300), async {
+            until_event(&mut controller, session_up).await
+        })
+        .await
+        .is_err()
+    );
+    old_host.close().await;
+}
+
+#[tokio::test]
+async fn two_hosts_dialing_one_controller_are_two_independent_sessions() {
+    let first = lookup_host().await;
+    let second = lookup_host().await;
+    let (mut controller, _store) = controller().await;
+    let (_, a) = bind(&first, &mut controller).await;
+    let (_, b) = bind(&second, &mut controller).await;
+    assert_ne!(a, b);
+    first.server.shutdown().await;
+    second.server.shutdown().await;
+}
+
+#[tokio::test]
+async fn an_incoming_control_connection_at_the_host_is_refused() {
+    use iroh::Endpoint;
+    use iroh::endpoint::presets;
+
+    let host = host().await;
+    let client = Endpoint::builder(presets::Minimal)
+        .relay_mode(RelayMode::Disabled)
+        .bind()
+        .await
+        .unwrap();
+    let result = client
+        .connect(ticket(&host).node.clone(), fontaine_remote::CONTROL_ALPN)
+        .await;
+    assert!(result.is_err());
+    client.close().await;
+    host.server.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_host_goodbye_on_the_control_link_removes_a_session_binding_and_nothing_else_does() {
+    // The host's goodbye ends a session binding.
+    let host = lookup_host().await;
+    let (mut controller, store) = controller().await;
+    let (_, session) = bind(&host, &mut controller).await;
+    assert_eq!(
+        store.bindings().unwrap().bindings.len(),
+        1,
+        "the Bye after Bound on the pairing connection leaves it"
+    );
+
+    // A lost connection leaves it. The app sees the session up a moment before the host has
+    // registered it.
+    for _ in 0..100 {
+        if host.hub.device_count() > 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(
+        host.hub
+            .close_device(&controller.node_id().to_string(), Close::Overflow)
+    );
+    assert_eq!(until_event(&mut controller, session_down).await, session);
+    assert_eq!(store.bindings().unwrap().bindings.len(), 1);
+
+    // The session dials again; its goodbye is what ends the binding.
+    until_event(&mut controller, session_up).await;
+    for _ in 0..100 {
+        if host.hub.device_count() > 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    host.server.shutdown().await;
+    for _ in 0..100 {
+        if store.bindings().unwrap().bindings.is_empty() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("a session binding survived the host's goodbye");
+}
+
+#[tokio::test]
+async fn a_project_binding_survives_the_hosts_goodbye() {
+    let host = lookup_host().await;
+    *host.session.scope.lock().unwrap() = Some(BindingScope::Project);
+    let (mut controller, store) = controller().await;
+    bind(&host, &mut controller).await;
+    host.server.shutdown().await;
+    until_event(&mut controller, session_down).await;
+    assert_eq!(store.bindings().unwrap().bindings.len(), 1);
+}
+
+#[tokio::test]
+async fn a_session_binding_unseen_for_a_week_is_pruned_when_the_controller_starts() {
+    let store = Arc::new(MemoryControllerStore::default());
+    let key = iroh::SecretKey::from_bytes(&[3; 32]).public();
+    store
+        .update_bindings(&mut |list| {
+            list.upsert(ControllerBinding {
+                id: BindingId([1; 16]),
+                public_key: key,
+                host_label: "box".into(),
+                project: "p".into(),
+                project_path: "/p".into(),
+                scope: BindingScope::Session,
+                created_at: 1,
+                last_seen: 1,
+            });
+            list.upsert(ControllerBinding {
+                id: BindingId([2; 16]),
+                scope: BindingScope::Project,
+                last_seen: 1,
+                public_key: key,
+                host_label: "box".into(),
+                project: "p".into(),
+                project_path: "/q".into(),
+                created_at: 1,
+            });
+        })
+        .unwrap();
+    let _controller = controller_with(store.clone(), ResumePoints::default()).await;
+    let kept = store.bindings().unwrap().bindings;
+    assert_eq!(kept.len(), 1);
+    assert_eq!(kept[0].scope, BindingScope::Project);
 }

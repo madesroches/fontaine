@@ -22,6 +22,7 @@ fn options() -> DriveOptions {
         on_quit: None,
         wake: None,
         remote: false,
+        remote_lookup: None,
     }
 }
 

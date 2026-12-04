@@ -12,13 +12,16 @@ permission floor, and ways for project files to loosen a permission decision. Th
 for confirmation in the host terminal, and is written to the audit log; a device attached with
 `fontaine attach` can never run it or answer its confirmation. Reports of a way to reach it without the user
 interactively asking (for example from a project file, a subagent, a headless run or a remote
-device) are still in scope. A `/remote` ticket is a bearer secret the user mints on purpose that only
+device) are still in scope. A remote-control ticket is a bearer secret the user mints on purpose that only
 lets a device ask to pair; the user confirms the pairing in the host terminal. Reports of a way to
 attach or pair a device without a valid ticket and that confirmation (a forged, guessed or replayed
 ticket, a device confirming its own pairing, a revoked device still attached), to enable remote
 control from a project file, a subagent, the model or a headless run, to put a device line into the
 user's draft, to have a device answer a local-only dialog or choose "always allow", or to run a
-command outside the device allow-list are in scope.
+command outside the device allow-list are in scope. So are a session reaching the Android app
+without the binding's key (a forged or replayed proof, a proof relayed to another controller or
+connection), and a project binding created or used other than by the host terminal (from a project
+file, a device, a subagent, the model or a headless run).
 
 Include what you did, what you expected and what happened, and the version or commit you tested.
 

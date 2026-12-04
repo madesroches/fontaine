@@ -1,4 +1,4 @@
-//! Remote control driven end to end: `/remote on` in the terminal UI, a client pairing and
+//! Remote control driven end to end: `/remote-control-session` in the terminal UI, a client pairing and
 //! attaching over loopback (relay disabled, no external service), and what the session does with
 //! what the device sends.
 
@@ -22,7 +22,7 @@ const DIRECT_ONLY: &str =
 /// Turns remote control on and returns the ticket, read from the clipboard through the dialog's
 /// `c`.
 async fn enable(ui: &Ui) -> Ticket {
-    ui.send("/remote on");
+    ui.send("/remote-control-session");
     ui.wait_for("Remote ticket (shown once)").await;
     ui.press(KeyCode::Char('c'));
     ui.wait_until("a copied ticket", |_| !ui.clipboard().is_empty())
@@ -196,22 +196,22 @@ async fn a_paired_device_prompts_the_session_and_the_ticket_is_never_recorded() 
     ] {
         assert!(rules.iter().any(|r| r == expected), "{rules:?}");
     }
-    let paired = std::fs::read_to_string(w.data.join("paired_devices.json")).unwrap();
-    assert!(paired.contains("test-laptop"), "{paired}");
+    assert!(!w.data.join("paired_devices.json").exists());
+    assert!(!w.data.join("remote_host.key").exists());
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn remote_control_turns_remote_on_and_a_second_run_revokes_the_earlier_ticket() {
+async fn remote_control_session_turns_remote_on_and_a_second_run_revokes_the_earlier_ticket() {
     let w = World::new(Vec::new()).with_config(DIRECT_ONLY);
     w.run(|ui| async move {
-        let first = open_ticket_dialog(&ui, "/remote-control").await;
+        let first = open_ticket_dialog(&ui, "/remote-control-session").await;
         assert!(ui.live().contains("good for one pairing"), "{}", ui.live());
         ui.press(KeyCode::Enter);
         ui.wait_until("the dialog to close", |_| {
             !ui.live().contains("Remote ticket")
         })
         .await;
-        let second = open_ticket_dialog(&ui, "/remote-control --ttl 2h").await;
+        let second = open_ticket_dialog(&ui, "/remote-control-session --ttl 2h").await;
         assert_ne!(first, second);
         ui.press(KeyCode::Enter);
         let mut stale = Client::start(
@@ -237,7 +237,7 @@ async fn remote_control_turns_remote_on_and_a_second_run_revokes_the_earlier_tic
 async fn a_device_pairing_while_the_ticket_dialog_is_open_closes_it_and_gets_confirmed() {
     let w = World::new(Vec::new()).with_config(DIRECT_ONLY);
     w.run(|ui| async move {
-        let ticket = open_ticket_dialog(&ui, "/remote-control").await;
+        let ticket = open_ticket_dialog(&ui, "/remote-control-session").await;
         let mut client = Client::start(
             fontaine_remote::Target::Ticket(Box::new(ticket)),
             options(),
@@ -253,8 +253,7 @@ async fn a_device_pairing_while_the_ticket_dialog_is_open_closes_it_and_gets_con
         client.stop();
     })
     .await;
-    let paired = std::fs::read_to_string(w.data.join("paired_devices.json")).unwrap();
-    assert!(paired.contains("test-laptop"), "{paired}");
+    assert!(rules(&w).iter().any(|r| r == "device_paired"));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -268,7 +267,7 @@ async fn a_declined_pairing_stores_nothing_and_tells_the_device() {
         ui.idle().await;
     })
     .await;
-    assert!(!w.data.join("paired_devices.json").exists());
+    assert!(!w.data.join("remote_bindings.json").exists());
     assert!(rules(&w).iter().any(|r| r == "pairing_declined"));
 }
 
@@ -301,7 +300,7 @@ async fn a_device_that_left_before_the_answer_is_never_recorded_as_confirmed() {
     let rules = rules(&w);
     assert!(rules.iter().any(|r| r == "pairing_cancelled"), "{rules:?}");
     assert!(!rules.iter().any(|r| r == "pairing_confirmed"), "{rules:?}");
-    assert!(!w.data.join("paired_devices.json").exists());
+    assert!(!rules.iter().any(|r| r == "device_paired"), "{rules:?}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -444,7 +443,8 @@ async fn a_device_cannot_run_guardian_disable_and_the_refusal_is_audited() {
             "/guardian-disable",
             "/guardian-enable",
             "/remote on",
-            "/remote-control",
+            "/remote-control-session",
+            "/remote-control-project",
             "/afk review",
         ] {
             client.send(ClientMsg::Slash {
@@ -475,7 +475,7 @@ async fn a_device_cannot_run_guardian_disable_and_the_refusal_is_audited() {
     .await;
     assert!(w.audit().iter().all(|r| r["rule"] != "guardian_off"));
     let refused = rules(w).iter().filter(|r| *r == "command_refused").count();
-    assert_eq!(refused, 5);
+    assert_eq!(refused, 6);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -540,7 +540,7 @@ async fn an_afk_session_asks_no_device_and_tells_it_so() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn revoking_a_device_closes_its_connection_and_removes_it_from_the_file() {
+async fn revoking_a_terminal_device_closes_its_connection() {
     let w = World::new(Vec::new()).with_config(DIRECT_ONLY);
     w.run(|ui| async move {
         let mut client = attach(&ui).await;
@@ -555,80 +555,67 @@ async fn revoking_a_device_closes_its_connection_and_removes_it_from_the_file() 
         assert!(!screen.contains("test-laptop detached"), "{screen}");
     })
     .await;
-    let paired = std::fs::read_to_string(w.data.join("paired_devices.json")).unwrap();
-    assert!(!paired.contains("test-laptop"), "{paired}");
     assert!(rules(&w).iter().any(|r| r == "device_revoked"));
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_clear_says_goodbye_to_devices_and_keeps_them_paired() {
+async fn a_clear_says_goodbye_to_devices_and_a_terminal_needs_a_new_ticket() {
     let w = World::new(Vec::new()).with_config(DIRECT_ONLY);
     w.run(|ui| async move {
         let mut client = attach(&ui).await;
         ui.send("/clear");
         until(&mut client, |e| matches!(e, ClientEvent::Bye).then_some(())).await;
         ui.wait_for("cleared the conversation").await;
+        assert!(!ui.screen().contains("remote: "), "{}", ui.screen());
+        // The endpoint is gone: the next one is a new node, reached with a new ticket.
+        let ticket = open_ticket_dialog(&ui, "/remote-control-session").await;
+        ui.press(KeyCode::Enter);
+        let mut again = pair(&ui, ticket, 'y').await;
+        until(&mut again, |e| {
+            matches!(e, ClientEvent::Connected).then_some(())
+        })
+        .await;
+        again.stop();
     })
     .await;
-    let paired = std::fs::read_to_string(w.data.join("paired_devices.json")).unwrap();
-    assert!(paired.contains("test-laptop"), "{paired}");
+    let rules = rules(&w);
+    assert_eq!(rules.iter().filter(|r| *r == "device_paired").count(), 2);
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_second_enable_while_on_is_a_no_op_that_shows_status() {
+async fn a_second_enable_while_on_mints_a_new_ticket_and_status_shows_it_is_on() {
     let w = World::new(Vec::new()).with_config(DIRECT_ONLY);
     w.run(|ui| async move {
         enable(&ui).await;
-        ui.send("/remote on");
-        ui.wait_for("remote control is on").await;
         ui.send("/remote status");
-        ui.wait_until("a second status", |s| {
-            s.matches("remote control is on").count() >= 2
-        })
-        .await;
+        ui.wait_for("remote control is on").await;
+        let second = open_ticket_dialog(&ui, "/remote-control-session").await;
+        assert!(!second.node.id.to_string().is_empty());
     })
     .await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn another_session_holding_the_host_lock_refuses_remote_on() {
-    let w = World::new(Vec::new()).with_config(DIRECT_ONLY);
-    let lock_path = w.data.join("remote_host.lock");
-    std::fs::create_dir_all(&w.data).unwrap();
-    let held = fontaine_sdk::core::file_lock::try_lock(&lock_path)
-        .unwrap()
-        .expect("the lock was free");
-    w.run(|ui| async move {
-        ui.send("/remote on");
-        ui.wait_for("another session is the remote host").await;
-    })
-    .await;
-    drop(held);
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn an_unpaired_device_without_a_secret_gets_not_paired() {
-    let w = World::new(Vec::new()).with_config(DIRECT_ONLY);
-    w.run(|ui| async move {
-        let ticket = enable(&ui).await;
-        let stored = fontaine_remote::StoredHost {
-            node: ticket.node.id.to_string(),
-            label: "h".into(),
-            addr: ticket.node.clone(),
-            session: None,
-        };
-        let mut client = Client::start(
-            fontaine_remote::Target::Host(Box::new(stored)),
-            options(),
-            Arc::new(MemoryClientStore::default()),
-        );
-        let error = failure(&mut client).await;
-        assert!(
-            error.contains(&format!("{:?}", Reason::NotPaired)),
-            "{error}"
-        );
-    })
-    .await;
+async fn two_sessions_can_be_remote_hosts_at_once() {
+    let first = World::new(Vec::new()).with_config(DIRECT_ONLY);
+    let second = World::new(Vec::new()).with_config(DIRECT_ONLY);
+    let nodes = std::sync::Mutex::new(Vec::new());
+    let nodes = &nodes;
+    tokio::join!(
+        first.run(|ui| async move {
+            let ticket = enable(&ui).await;
+            ui.wait_for("remote: ticket live").await;
+            nodes.lock().unwrap().push(ticket.node.id.to_string());
+        }),
+        second.run(|ui| async move {
+            let ticket = enable(&ui).await;
+            ui.wait_for("remote: ticket live").await;
+            nodes.lock().unwrap().push(ticket.node.id.to_string());
+        }),
+    );
+    let nodes = nodes.lock().unwrap();
+    assert_eq!(nodes.len(), 2, "both sessions started remote control");
+    assert_ne!(nodes[0], nodes[1], "each endpoint has its own key");
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -41,9 +41,10 @@ pub enum Command {
     GuardianDisable,
     /// `/guardian-enable`: turn the guardian and the permission floor back on.
     GuardianEnable,
-    /// `/remote on [--ttl <dur>] | off | status | ticket [--ttl <dur>] | devices | revoke <device>`:
-    /// remote control of this session from `fontaine attach`.
-    Remote(String),
+    /// `/remote off | status | ticket [--ttl <dur>] | devices | revoke <selector>`,
+    /// `/remote-control-session [--ttl <dur>]` and `/remote-control-project [--ttl <dur>] | off`:
+    /// remote control of this session. The `Err` is the usage or parse error to show.
+    Remote(Result<crate::remote::RemoteCommand, String>),
     /// `/auto-mode-setup`: collect this project's environment facts for the guardian.
     AutoModeSetup,
     /// `/login [account]`.
@@ -496,17 +497,24 @@ pub const BUILTINS: &[Builtin] = &[
         name: "remote",
         aliases: &[],
         hint: Some(
-            "on [--ttl <dur>] | off | status | ticket [--ttl <dur>] | control [--ttl <dur>] | devices | revoke <device>",
+            "off | status | ticket [--ttl <dur>] | devices | revoke <label|id-prefix|node-prefix>",
         ),
-        description: "let paired devices attach to this session with `fontaine attach`",
-        command: Command::Remote,
+        description: "manage remote control: its bindings, tickets and attached devices",
+        command: |argument| Command::Remote(crate::remote::parse_remote_command(&argument)),
     },
     Builtin {
-        name: "remote-control",
+        name: "remote-control-project",
+        aliases: &[],
+        hint: Some("[--ttl <duration>] | off"),
+        description: "bind the Android app to this project: every session here turns remote control on by itself",
+        command: |argument| Command::Remote(crate::remote::parse_project_command(&argument)),
+    },
+    Builtin {
+        name: "remote-control-session",
         aliases: &[],
         hint: Some("[--ttl <duration>]"),
-        description: "turn remote control on and show a QR code a phone can scan to attach",
-        command: |argument| Command::Remote(format!("control {argument}")),
+        description: "turn remote control on for this session and show a QR code the Android app can scan",
+        command: |argument| Command::Remote(crate::remote::parse_session_command(&argument)),
     },
     Builtin {
         name: "rename",
@@ -1257,9 +1265,11 @@ mod tests {
             "/vim",
             "/keybindings",
             "/remote status",
-            "/remote on --ttl 5m",
-            "/remote-control",
-            "/remote-control --ttl 5m",
+            "/remote ticket --ttl 5m",
+            "/remote-control-session",
+            "/remote-control-session --ttl 5m",
+            "/remote-control-project",
+            "/remote-control-project off",
         ] {
             let command = parse_command(immediate).expect("a command");
             assert!(command.runs_mid_turn(), "{immediate}");
@@ -1723,6 +1733,9 @@ mod device_tests {
             "/remote on",
             "/remote",
             "/remote revoke x",
+            "/remote-control-session",
+            "/remote-control-project",
+            "/remote-control-project off",
             "/afk review",
             "/afk report",
             "/theme dark",
@@ -1759,6 +1772,32 @@ mod device_tests {
             "/keybindings",
         ] {
             assert!(!parsed(line).device_allowed(), "{line}");
+        }
+    }
+
+    #[test]
+    fn the_renamed_remote_command_is_gone_and_the_new_ones_parse() {
+        assert!(matches!(
+            parse_command("/remote-control"),
+            Some(Command::Other { name, .. }) if name == "remote-control"
+        ));
+        assert_eq!(
+            parse_command("/remote-control-session --ttl 5m"),
+            Some(Command::Remote(Ok(crate::remote::RemoteCommand::Session(
+                std::time::Duration::from_secs(300)
+            ))))
+        );
+        assert_eq!(
+            parse_command("/remote-control-project off"),
+            Some(Command::Remote(Ok(
+                crate::remote::RemoteCommand::ProjectOff
+            )))
+        );
+        for removed in ["/remote on", "/remote control", "/remote session"] {
+            assert!(matches!(
+                parse_command(removed),
+                Some(Command::Remote(Err(_)))
+            ));
         }
     }
 }

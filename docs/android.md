@@ -1,8 +1,8 @@
 # Android app
 
-The Android app is a [remote control](remote.md) device for your phone. It scans the QR code a
-Fontaine host shows, pairs through the confirmation in the host terminal, and then drives the live
-session: it shows the transcript, sends prompts and slash lines, answers approvals and questions,
+The Android app is a [remote control](remote.md) controller for your phone. It scans the QR code a
+Fontaine host shows, pairs through the confirmation in the host terminal, and then sessions bound to it
+connect to it while it is open. It drives them: it shows the transcript, sends prompts and slash lines, answers approvals and questions,
 sets the permission mode and interrupts a turn. It is a sideloaded APK; there is no store listing.
 
 ## Install
@@ -23,14 +23,21 @@ higher version code, so they update in place.
 
 ## Pair
 
-1. On the host, run `fontaine --remote`, or `/remote-control` or `/remote on` in a session. A QR code
-   appears in the ticket dialog.
+1. On the host, run `/remote-control-session` to control one session, or `/remote-control-project`
+   to control every session in a project (see [Bind a project](remote.md#bind-a-project)). A QR code
+   appears in the ticket dialog. `fontaine --remote` shows one too, and binds the phone to that
+   session only.
 2. Open the app and point the camera at the code, or scan it with the system camera: Android offers
    to open Fontaine and lands on the same screen. The system camera only works when the app is not
    already running; a link opened while it runs is ignored, so use the in-app scanner or paste instead.
 3. The app shows "Pair with `<host id>`?". Nothing connects until you agree.
-4. The host terminal asks you to confirm the device. Press `y` there. The app moves on to the session
-   when the host says the pairing is done.
+4. The host terminal asks you to confirm the device, and says whether it is for this session or for
+   every session in the project. Press `y` there. The app stores a binding (public key only) and shows
+   "Waiting for `<host>` to connect…" until the session dials it, then opens that session.
+
+Pairing with an older Fontaine fails with "this host is too old; update Fontaine". A host with
+`[remote] relay = "disabled"` refuses a controller pairing, and the app says so: bindings need the
+default relay.
 
 The code carries a `fontaine://pair/…` link. A link only asks to pair: any app or web page can open
 it, and the ticket inside is a secret. Only the confirmation in the host terminal authorizes the
@@ -39,27 +46,34 @@ The phone's name on the confirmation line is its model name.
 
 The scan screen keeps clear of the status bar, the display cutout and the keyboard. It shows a card
 with the live camera image behind a "Scanning" label while the camera is live, and "Camera access
-is off" with an "Allow camera" button when it is not, then a paste field and, when the phone is
-already paired, the list of paired hosts. The image is grayscale, taken from the same frames the QR
+is off" with an "Allow camera" button when it is not, then a paste field and the **Sessions** and
+**Bindings** lists. The image is grayscale, taken from the same frames the QR
 decoder reads, kept upright when the phone rotates, and cropped to fill the square. Frames are held
 in memory only until the next one replaces them; nothing is stored.
 
 If the camera is off or denied, copy the link, the prefixed ticket or the bare ticket text, hold the
 field on the scan screen and tap Paste, then "Use this". The camera permission is requested when you tap "Allow camera" on the scan screen.
 
-## Reattach
+## Sessions and bindings
 
-Paired hosts are listed on the scan screen by name: the computer and the project folder, such as
-`laptop · fontaine`. When two paired hosts would read the same, the session's name (from `--name` or
-`/rename`) or a line from its first prompt is added, and a `#1`, `#2` when even that does not tell
-them apart. An entry shows its short id until its host has sent these facts once, and keeps showing
-it for a host that predates them. One entry stands for a machine and data directory, so it reflects
-the session currently hosting there. The host's facts (computer name, project folder path, session
-name and first-prompt line) are kept in the app's paired-hosts file on the phone.
+The app is reachable only while it is open: it starts listening when the activity comes to the
+foreground and stops when it goes to the background, with no background service and no
+notification. A session that holds a binding dials the app for as long as it runs and connects
+within about 16 seconds of the app opening; a session started in a bound project turns remote
+control on by itself. Close the app and its sessions wait again.
 
-Tap a host to connect without scanning again, while the host
-has remote control on. A host that revoked the phone, or no longer knows it, shows the reason (`this
-device was revoked and must pair again`); pair again with a new ticket.
+The **Sessions** list on the scan screen shows the live sessions, named by the computer and the
+project folder, such as `laptop · fontaine`. When two sessions would read the same, the session's
+name (from `--name` or `/rename`) or a line from its first prompt is added, and a `#1`, `#2` when
+even that does not tell them apart. Until a session's first status arrives it is named by the binding's
+host and project. A session bound for this session only shows `(this session)`. Tap a session to open
+it; the app keeps every live session's transcript current in the background, so switching needs no
+reload. Leave a session with the drawer's Leave tile: it stays live in the list.
+
+The **Bindings** list shows what this app is bound to, with a **Forget** button each. Forgetting a
+binding deletes it from the app; its sessions are rejected from then on (the host notices and says so
+in its status bar) until you pair again. A session binding is also removed when its session says
+goodbye, and after 7 days without a connection.
 
 ## Editing the message field
 
@@ -89,7 +103,7 @@ the rest sit in a drawer you pull down.
   way to open it. Touch the pill again, the handle at the drawer's foot or the dimmed transcript, or
   press Back, to close it.
 - The **drawer** spans the full width and is as tall as its contents, up to 85% of the screen, with
-  its own scroll beyond that. It holds the host's name as the paired-hosts list shows it, model and
+  its own scroll beyond that. It holds the session's name as the sessions list shows it, model and
   branch with the chips for the goal, running agents, scheduled work and background shells and
   monitors; the **mode** as a 2x2 grid of radios; the agent list; **Todos**, **Commands** and
   **Leave** tiles; and the messages queued behind the running turn.
@@ -157,7 +171,8 @@ list and attribution by node id apply unchanged, and the ledger records the phon
 - The app has no TalkBack or other accessibility support.
 - The device key lives in the app's private storage, readable only by the app. It is not wrapped by
   the Android Keystore.
-- One session at a time; there is no session list, push notification or LAN-only mode.
+- The app is reachable only while it is open; there is no push notification or LAN-only mode.
+- Bindings need the host's `[remote] relay = "default"`.
 - Questions allow one option each; typed answers and multi-select answers happen at the host.
 - The app reads what the host publishes leniently: an entry kind the app does not know is skipped.
 - What stays at the host, and why, is listed in

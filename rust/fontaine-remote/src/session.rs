@@ -4,6 +4,9 @@
 use std::future::Future;
 use std::pin::Pin;
 
+use std::sync::Arc;
+
+use crate::binding::HostBinding;
 use crate::protocol::{ClientMsg, Level, Reason, Sender};
 
 pub type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + Send>>;
@@ -27,6 +30,32 @@ pub enum Handled {
     Silent,
 }
 
+/// Whether a registration's authority is gone, checked on every frame and keepalive. A source that
+/// cannot be read counts as gone.
+pub type Revoked = Arc<dyn Fn() -> bool + Send + Sync>;
+
+/// What the host made of a controller pairing: the binding it keeps, what the controller is told
+/// about it, and the check that ends the binding's connections once it is gone.
+pub struct Bind {
+    pub binding: HostBinding,
+    pub host_label: String,
+    pub project: String,
+    pub project_path: String,
+    pub revoked: Revoked,
+}
+
+pub type BindError = Box<dyn std::error::Error + Send + Sync>;
+
+/// Where a session's dialer stands with its controller.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ControllerState {
+    /// Not connected; dialing again after a backoff.
+    Waiting,
+    Connected,
+    /// Stopped for good in this session: the controller forgot the binding or it was revoked.
+    Inert,
+}
+
 pub trait HostSession: Send + Sync {
     /// A prompt, a slash line, an answer or an interrupt from an attached device. Must not
     /// block: it runs on the connection's task and the loop applies the effect.
@@ -35,7 +64,19 @@ pub trait HostSession: Send + Sync {
     /// A device presented a valid pairing secret. Resolves to whether the person at the host
     /// terminal confirmed it. Dropping the future is how a client disconnect, or the timeout,
     /// closes the host's dialog.
-    fn confirm_pairing(&self, node: &Sender, label: &str) -> BoxFuture<bool>;
+    /// `controller` is set when the device asks to be bound as the session's controller.
+    fn confirm_pairing(&self, node: &Sender, label: &str, controller: bool) -> BoxFuture<bool>;
+
+    /// A controller pairing was confirmed: mint its binding without keeping it. An `Err` refuses
+    /// the pairing.
+    fn bind(&self, controller: &iroh::PublicKey, label: &str) -> Result<Bind, BindError>;
+
+    /// The controller was told of the binding `bind` made: persist and record it. An `Err` is
+    /// warned of and the binding is not dialed.
+    fn bound(&self, bind: &Bind) -> Result<(), BindError>;
+
+    /// A binding's dialer changed state.
+    fn controller_state(&self, binding: &HostBinding, state: ControllerState);
 
     /// A device paired and was stored.
     fn paired(&self, node: &Sender, label: &str);

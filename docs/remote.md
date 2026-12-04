@@ -5,58 +5,79 @@ a full terminal UI on that machine that mirrors the session and lets you prompt 
 approvals and questions, interrupt it and run a few commands, while the session itself keeps running
 where it started.
 
-Nothing enables it but you. You turn it on with `fontaine --remote` or, in a running session,
-`/remote on` or `/remote-control`. It is off by default, no setting turns it on, a project file cannot turn it on, a
-headless run cannot turn it on, `--resume` never turns it back on, and the model has no tool for it.
+Nothing but you enables it; the one standing switch is a project binding you create at the host
+terminal. You turn it on with `fontaine --remote` or, in a running session, `/remote-control-session`
+or `/remote-control-project`. It is off by default, no setting turns it on, a project file cannot
+turn it on, a headless run cannot turn it on, and the model has no tool for it. A project binding
+turns it on by itself in every interactive session in that project (see
+[Bind a project](#bind-a-project)); without one, `--resume` does not turn it back on.
 
 ## Enabling it and pairing a device
 
 ```text
-fontaine --remote                       start with remote control on and a ticket shown
-/remote on [--ttl <duration>]           turn it on and show a ticket
-/remote-control [--ttl <duration>]      turn it on, or mint a new ticket, and show it as a QR code
-                                        (`/remote control` does the same)
-/remote ticket [--ttl <duration>]       mint a new ticket (revokes the previous one)
-/remote status                          whether it is on, how many devices are attached, whether a ticket is live
-/remote devices                         list the paired devices
-/remote revoke <label|node-prefix>      remove a paired device and close its connection
-/remote off                             turn it off
+fontaine --remote                         start with remote control on and a ticket shown
+/remote-control-session [--ttl <dur>]     turn it on, or mint a new ticket, and show it as a QR code; a
+                                          phone that pairs becomes this session's controller
+/remote-control-project [--ttl <dur>]     the same, and the phone becomes the controller of every session
+                                          in this project
+/remote-control-project off                remove this project's binding
+/remote ticket [--ttl <dur>]              mint a new ticket (revokes the previous one)
+/remote status                            whether it is on, the bindings and their state, attached
+                                          terminals, whether a ticket is live
+/remote devices                           list this session's bindings and terminals, and your project
+                                          bindings
+/remote revoke <label|id-prefix|node-prefix>  remove a binding or a controller and close its connection
+/remote off                               turn it off for this session
 ```
+
+`/remote-control`, `/remote control` and `/remote on` are gone, with no alias.
 
 The ticket is shown once, in a dialog over the input. `c` copies it and Enter dismisses it for good; the dialog also closes
 when a device presents the ticket and the pairing confirmation opens. Closing the dialog redraws
 the transcript, so rows that scrolled away while it was open are not left as a gap.
-A ticket lives 10 minutes unless you give `--ttl` (for example `--ttl 2h`), and at most 24 hours. The
-status bar says `remote: ticket live`, `remote: no live ticket` or `remote: N device(s)`.
+A ticket lives 10 minutes unless you give `--ttl` (for example `--ttl 2h`), and at most 24 hours.
 
-On the other machine:
+The status bar says:
+
+| Situation | Text |
+|---|---|
+| On, no binding | `remote: starting`, `remote: ticket live` or `remote: no live ticket` |
+| A binding waiting for its controller | `remote: waiting for <label>` |
+| A binding connected | `remote: <label>` |
+| A binding the app no longer knows, or one you removed | `remote: <label> unbound` |
+| A project binding replaced by a newer pairing | `remote: project · <label> replaced (restart)` |
+| A project binding | the text is prefixed `project · `, for example `remote: project · waiting for Pixel 8` |
+| Several bindings | each binding's text joined with ` · ` |
+| Terminal devices attached | ` · N device(s)` is appended; controllers are not counted |
+
+Remote control is never on silently: a session that turns it on by a binding says so in the
+transcript and the status bar.
+
+On another terminal:
 
 ```sh
 fontaine attach fontaine-attach1…
 ```
 
-The first connection of a device pairs it. The ticket's one-time secret only lets the device ask: the
+`fontaine attach` takes a ticket, and only a ticket: there is no stored host to reattach to. The first
+connection of a device pairs it. The ticket's one-time secret only lets the device ask: the
 session then opens a **confirmation dialog in the host terminal** showing the device's node id and the
-label it gave itself, and only a local `y` stores the device. A device cannot confirm its own pairing,
+label it gave itself, and only a local `y` accepts the device. A device cannot confirm its own pairing,
 and the dialog cannot be answered from any attached device. An explicit `n` refuses the device
 (`pairing_declined`); no answer within 60 seconds is `pairing_timeout`; a device that disconnects
 while the dialog is open closes it with no reply. In every case the secret is consumed.
 
 `fontaine attach --name <NAME>` sets the label the host's confirmation dialog shows; without it the
-device uses `COMPUTERNAME` or `HOSTNAME`, else `device`. `--host-name <LABEL>` sets the label the
-device stores the host under when pairing, so a later `fontaine attach <LABEL>` finds it; without it
-select the host by a node-id prefix.
+device uses `COMPUTERNAME` or `HOSTNAME`, else `device`.
 
-A paired device is stored by node id in `paired_devices.json` in your user-scope data directory.
-After that it reattaches with no ticket:
-
-```sh
-fontaine attach work-laptop        # the label or a node-id prefix of at least 4 characters of a paired host
-```
-
-The device keeps its own key (`attach_device.key`) and the hosts it paired with
-(`attach_hosts.json`) in its data directory. Both files, and the host's key (`remote_host.key`) and
-`paired_devices.json`, are owner-only; project scope can never read or write them.
+The host's key lives in memory for as long as remote control's endpoint does, so a terminal device
+is remembered by that endpoint only: it reconnects after a dropped connection within the
+endpoint's lifetime with no new ticket, and needs a new one after `/clear` or `/remote off`. The
+device keeps its own key (`attach_device.key`) in its data directory, owner-only; project scope can
+never read or write it. The files remote control keeps in the user-scope data directory are the
+host's `remote_bindings.json` (project bindings, signing keys included) and, on the app, `controller_bindings.json` (public keys only), both
+owner-only. A stale `attach_hosts.json`, `paired_devices.json`, `remote_host.key` or
+`remote_host.lock` from an earlier build is left on disk and ignored.
 
 The ticket on the command line stays in your shell history and is visible in the process list. To
 keep it out of both, pass it in the environment for an interactive attach, or on stdin for a
@@ -70,10 +91,11 @@ printf '%s' "$TICKET" | fontaine attach --ticket-stdin --message "hello"
 
 ## Pair a phone with a QR code
 
-`/remote-control [--ttl <duration>]` turns remote control on, or, when it is already on, mints a new
-ticket and revokes the previous one, and shows the ticket as a QR code in the ticket dialog. A phone
-app scans it instead of you typing the ticket. `/remote on`, `/remote ticket` and `fontaine --remote`
-show the code too; `/remote-control` is the one that always ends at it.
+`/remote-control-session [--ttl <duration>]` and `/remote-control-project [--ttl <duration>]` turn
+remote control on, or, when it is already on, mint a new ticket and revoke the previous one, and
+show the ticket as a QR code in the ticket dialog. A phone app scans it instead of you typing the
+ticket. `/remote ticket` and `fontaine --remote` show the code too, and a phone that pairs on either
+of them becomes the controller of this session only.
 
 The code carries a link, `fontaine://pair/<body>`, where `<body>` is the ticket's base32 text without
 the `fontaine-attach1` prefix, uppercased so the code stays small. The system camera can open the
@@ -84,7 +106,7 @@ confirmation in the host terminal, the ticket still lives 10 minutes unless you 
 good for one pairing, and the ticket and code are never recorded.
 
 The ticket is small because it holds little. On the default relay the host publishes its node id to
-iroh's address lookup, so the ticket carries the id and the one-time secret and the device finds the
+iroh's address lookup while remote control is on, so the ticket carries the id and the one-time secret and the device finds the
 host by lookup; the code is about 41 columns wide and 21 rows tall. A custom relay is not published, so its ticket
 also carries the relay URL, and a host with the relay disabled keeps its direct addresses, which make
 the code larger (for example 57 columns by 29 rows for a relay and three addresses). Resizing redraws the dialog. The code is always drawn
@@ -99,21 +121,78 @@ A link only asks to pair: any app or page can open it, and the ticket in it is a
 confirmation in the host terminal is what authorizes a device, and the Android app asks "Pair with
 `<host id>`?" before it connects.
 
+## Bind a project
+
+The Android app is a **controller**: a stable node id that sessions dial, rather than a client that
+dials a host. Pairing a phone as a controller makes a **binding**, and a session that holds a binding
+dials the phone for as long as the app is open.
+
+1. `/remote-control-session` or `/remote-control-project` shows the QR code.
+2. The app scans it and pairs through the confirmation in the host terminal. The dialog says
+   which scope you are confirming: "as the controller for this session" or "as the controller for
+   every session in `<project>`".
+3. The host hands the app a public key made for that binding, then ends the pairing connection.
+4. The session dials the app's node id and proves itself by signing a challenge the app sends
+   with the binding's private key. The app knows only the public key.
+
+`/remote-control-session` keeps the binding in memory, for this session: it ends when the session
+ends, on `/remote off` or `/clear` here, or when you Forget it in the app. `/remote-control-project`
+saves it, under the project's canonical path, in `remote_bindings.json` in your user-scope data
+directory. From then on **every interactive session in that project turns remote control on by
+itself**, `--resume` and `--continue` included, and keeps dialing the app while it is open. The key
+is the exact canonical path, so a subdirectory, a worktree or the same repository at a new path
+starts unbound. A project has one binding: pairing again replaces it, and its old key is gone.
+Session bindings and project bindings need no setting beyond the ones below, and any number of
+sessions can be remote-controlled at once: each runs its own endpoint.
+
+A headless run and ACP never read the file. A project file cannot create, change or point to a
+binding: the file lives only in your data directory, and no config key reads it.
+
+`/remote-control-project off` removes the project's binding, closes its connection and leaves remote
+control on only if something else still uses it (a session binding, an attached terminal or a live
+ticket). After `/remote off` nothing turns the binding back on within that session; restart the
+session to bring it back. `/clear` ends the endpoint and brings the project binding back on a new
+one, only if its dialer was running before the clear.
+
+Controllers need address lookup, because the app's endpoint gets a new port on every resume and the
+session finds it by node id alone. That means `[remote] relay = "default"`. With `disabled`, a
+controller pairing is refused at the host (the app shows "this host has the relay disabled;
+controller pairing needs it"), and a project binding found at startup is not dialed: a warning says
+why and remote control stays off. `fontaine attach` with a ticket still works either way.
+
+A session that finds its project's binding was replaced by a newer pairing (another session in the
+project paired again) goes inert with a notice and the status text `replaced (restart)`; restart it
+to use the new binding. A binding the app no longer knows (you pressed Forget) makes the dialer
+stop with a notice, and the file is not deleted automatically: remove it with
+`/remote-control-project off` or `fontaine remote revoke`.
+
 ## The Android app
 
-The [Android app](android.md) is a device like `fontaine attach`: it sends the same prompts, slash
-lines, approval and question answers, interrupts and mode changes, subject to the same device command list, and is
-attributed by its node id. It scans the code, pairs through the host confirmation and reattaches to a
-paired host without a new ticket. The status the host mirrors also carries the names and argument
+The [Android app](android.md) is a controller: sessions it is bound to dial it while it is open, and
+it sends the same prompts, slash
+lines, approval and question answers, interrupts and mode changes as `fontaine attach`, subject to the same device command list, and is
+attributed by its node id. It scans the code, pairs through the host confirmation and from then on
+the session reaches the app through its binding, with no new ticket. The status the host mirrors also carries the names and argument
 hints of its user-invocable skills, so the app can offer them after `/`; an older host sends none and
 the app offers the built-in device commands only.
 
-## Revoking a device
+## Revoking a binding
 
-`/remote revoke <label|node-prefix>` removes the entry and closes that device's live connection with
-`revoked`. `fontaine remote devices` and `fontaine remote revoke <device>` do the same offline against
-the file; a running host re-reads the file on every device message and every keepalive and closes a
-now-revoked connection. A revoked node id needs a new pairing: its `Resume` gets `not_paired`.
+`/remote revoke <label|id-prefix|node-prefix>` closes the connection at once. An id prefix (at least
+4 characters) removes that one binding. A label or a node-id prefix names a **controller**: every
+project binding for that controller node, in every project, is removed from the file, this session's
+binding for it is dropped, and a matching attached terminal leaves the paired set. A label two
+different controllers share is an ambiguity error.
+
+`fontaine remote devices` lists the project bindings, and `fontaine remote revoke
+<project-path|id-prefix|label|node-prefix>` removes them offline. A running session re-reads the
+file on every frame and every keepalive while its project binding is connected or waiting, and
+closes a binding that is gone, so revoking a controller closes its connections to every running
+session with no cross-process signal. A session binding in another running session is in memory
+only and is not reached: it ends with that session, on `/remote off` or `/clear` there, or when you
+Forget it in the app. A file that cannot be read counts as revoked.
+
+After re-pairing a project, restart its other running sessions to use the new binding.
 
 ## What a device sees and can do
 
@@ -127,7 +206,7 @@ a line from its first prompt since the last `/clear`, for the device to name the
 that pairs with several hosts uses them to tell the hosts apart.
 
 Host notices (a device attaching or detaching, who answered an approval) name the device by its
-paired label; the audit log and the ledger keep the node id.
+label, a controller by its binding's label; the audit log and the ledger keep the node id.
 
 A device sends a prompt, a slash line, a message to a subagent, a stop for one, or a permission mode:
 
@@ -139,7 +218,7 @@ A device sends a prompt, a slash line, a message to a subagent, a stop for one, 
 - A **slash line** runs only if the command is on the device list: `/btw`, `/cost`, `/recap`,
   `/compact`, `/context`, `/goal`, `/init`, `/rename`, `/help`, `/status` and skills. Every
   other command is refused with a notice to the device, an audit record, and never reaches the
-  dispatcher. That includes `/loop`, `/guardian-disable` and `/guardian-enable`, every `/remote` subcommand, `/remote-control`,
+  dispatcher. That includes `/loop`, `/guardian-disable` and `/guardian-enable`, every `/remote` subcommand, `/remote-control-session`, `/remote-control-project`,
   `/afk`, `/theme`, `/export`, `/config`, `/clear`, `/resume`, `/branch`, `/rewind`, `/model`,
   `/effort`, `/login`, `/exit`, `/add-dir`, `/plugin`, `/mcp` and every panel, toggle or picker of the
   host.
@@ -225,16 +304,15 @@ Leave with Ctrl+D at an empty idle prompt or `/detach`; the session continues. A
 from the same device supersedes the first (`superseded`); several different paired devices can be
 attached at once.
 
-`/clear`, `/resume`, `/branch` and quitting say goodbye to every device and take the endpoint down.
-Paired devices survive in `paired_devices.json` and reattach after the next `/remote on`,
-`/remote-control` or `fontaine --remote`. One session at a time is the remote host: a second session's `/remote on` is
-refused while another holds `remote_host.lock`.
+`/clear`, `/resume`, `/branch` and quitting say goodbye to every device and take the endpoint down,
+and the next endpoint has a new key and node id: attached terminals and session bindings need a new
+ticket, and only a project binding comes back. Any number of sessions can be remote hosts at once.
 
 ## One message, no screen: `attach --message`
 
 ```sh
-fontaine attach <ticket|host> --message "run the tests again and tell me what failed"
-echo "check the build" | fontaine attach work-laptop --message -
+fontaine attach <ticket> --message "run the tests again and tell me what failed"
+echo "check the build" | fontaine attach <ticket> --message -
 ```
 
 This attaches, sends one prompt, waits until the host has queued it, prints `accepted msg-…` and
@@ -248,16 +326,28 @@ fails to parse with an error saying so.
 ## Trust model
 
 A ticket is a bearer secret that only lets a device **ask to pair**; you decide, at the host
-terminal, whether to pair it. Authentication of a paired device is the node id of its iroh
+terminal, whether to pair it. Authentication of a device is the node id of its iroh
 connection, never something the device writes. Pairing is the real authorization, and it is
-revocable. The secret is one-time, expires, is compared in constant time, and is checked before
+revocable.
+
+A binding is a credential in both directions. A session reaches the app only by signing the
+app's fresh nonce, bound to both node ids and the binding id, with the binding's private key, which
+the app never holds: a fake session cannot reach the app, a proof cannot be replayed on another
+connection or to another controller, and a stolen app store cannot impersonate a session. The session
+dials the node id it stored at pairing and QUIC authenticates it, so a fake controller cannot reach
+the session. Only the person at the host terminal creates a binding: the pairing confirmation is
+host-only, no device can run `/remote-control-session` or `/remote-control-project`, and the model
+has no tool for them. The signing key and signatures are never logged or audited; the audit log
+records the binding id and both node ids (`binding_created`, `binding_removed`, `auto_enabled`,
+`controller_connected`, `controller_disconnected` and `binding_inert`). The secret is one-time, expires, is compared in constant time, and is checked before
 expiry or reuse, so a wrong secret learns nothing. After five bad attempts from one node id within 30
 seconds, that node gets `locked` for 30 seconds.
 
 Keep a ticket short-lived and treat it like a password. It is never written to the transcript, the
 ledger, the audit log, the prompt history, an export or telemetry. The audit log records, as tool
 `remote`, each enable, disable, ticket mint, pairing confirmation or refusal, attach, detach, refused
-connection, message, refused command, interrupt, device answer, mode change, refused mode change and revoke, with the node id and ids
+connection, message, refused command, interrupt, device answer, mode change, refused mode change,
+revoke and binding event, with the node id and ids
 but never the secret. In the line-oriented screen-reader renderer the ticket dialog is printed once
 like any dialog, outside the transcript; the terminal's scrollback keeps that one print.
 
@@ -265,13 +355,16 @@ like any dialog, outside the transcript; the terminal's scrollback keeps that on
 
 Devices connect over [iroh](https://www.iroh.computer/): QUIC with end-to-end encryption to the host's
 endpoint, directly when the two machines can reach each other and through a relay when they cannot.
-The host's endpoint key is persistent, so a paired device finds it again by node id.
+The host's endpoint key is fresh for each remote-control endpoint and lives in memory only, so
+its node id changes whenever the endpoint restarts. A session dials its controller on a second
+protocol (`fontaine/control/1`); the host's endpoint accepts only the attach protocol.
 
-By default (`[remote] relay = "default"`) the host uses the iroh project's public relays **and
-publishes its node id and home relay URL to iroh's address-lookup service** under that persistent
-key, so a paired device can find it even when its addresses changed. The attaching device only
-resolves; it never publishes its own node id or relay. That publication is metadata exposure beyond
-relay use: anyone who knows your host's node id can look up where to reach it, though not read
+By default (`[remote] relay = "default"`) both sides use the iroh project's public relays **and
+publish their node ids to iroh's address-lookup service**: the host its per-endpoint node id while
+remote control is on, so an id-only ticket resolves, and the app its permanent node id while it is
+open, so a session can find it. Nothing is published once the app is closed or remote control is
+off. `fontaine attach` only resolves; it never publishes. That publication is metadata exposure
+beyond relay use: anyone who knows a node id can look up where to reach it, though not read
 anything. A relay sees connection metadata such as the two node ids and when they connect, never
 content.
 
@@ -280,9 +373,10 @@ content.
 relay = "disabled"
 ```
 
-With `disabled`, nothing is published, the host listens for direct connections only, and a device
-dials the addresses it stored at its last attach and queries no lookup service. Direct-only users
-reattach through those stored addresses; a self-hosted lookup service is not supported. `relay` is
+With `disabled`, nothing is published, the host listens for direct connections only and a terminal
+device dials the addresses in its ticket; controller bindings are unavailable (a controller
+pairing is refused and a project binding is not dialed), and `fontaine attach` still works. A
+self-hosted lookup service is not supported. `relay` is
 user-scope only, and a project file that sets it is refused. The first pairing of a host on the
 default relay finds it by lookup from the ticket's node id; with a custom or disabled relay the
 ticket carries the addresses. `fontaine attach` reads only the user-scope `[remote] relay`.
@@ -296,7 +390,7 @@ A device with `relay = "disabled"` cannot use a default-relay host's ticket, whi
 | Exit | Reasons |
 |---|---|
 | 0 | `accepted` |
-| 2 | `bad_ticket`, `expired`, `reused`, `locked`, `not_paired`, `pairing_declined`, `pairing_timeout`, `revoked`, a malformed or retired ticket, or a usage error |
+| 2 | `bad_ticket`, `controller_needs_relay`, `expired`, `reused`, `locked`, `not_paired`, `pairing_declined`, `pairing_timeout`, `revoked`, a malformed or retired ticket, or a usage error |
 | 3 | `inbox_full`, `too_large` |
 | 4 | the session could not be reached, the request timed out, `closed`, or `superseded` |
 | 5 | `unsupported_version`, `malformed` (a protocol mismatch) |

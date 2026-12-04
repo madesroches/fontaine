@@ -22,6 +22,9 @@ pub struct DriveOptions {
     pub wake: Option<tokio::sync::mpsc::WeakUnboundedSender<crate::Input>>,
     /// Start with remote control already on, as `fontaine --remote` does. Needs `wake`.
     pub remote: bool,
+    /// Address lookup for the remote endpoint to find a controller by node id, for tests that run
+    /// no relay. Production leaves it `None`.
+    pub remote_lookup: Option<fontaine_remote::MemoryLookup>,
 }
 
 impl Default for DriveOptions {
@@ -31,6 +34,7 @@ impl Default for DriveOptions {
             on_quit: None,
             wake: None,
             remote: false,
+            remote_lookup: None,
         }
     }
 }

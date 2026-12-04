@@ -7,7 +7,7 @@
 //! indicator through one long tool call, so a resize can be tried while it animates. `live_area
 //! user` commits user messages at the top of the screen and then reprints, as an agent switch
 //! does.
-//! `live_area pairing` opens the `/remote-control` ticket dialog and then a pairing prompt while
+//! `live_area pairing` opens the `/remote-control-session` ticket dialog and then a pairing prompt while
 //! notices commit under them, then dismisses both.
 
 use fontaine_sdk::core::config::PermissionMode;
@@ -221,7 +221,9 @@ where
         draw(app, screen);
     }
     app.ticket_prompt = None;
-    app.begin_pairing(fontaine_tui::guardian_prompt::pairing("node", "phone"));
+    app.begin_pairing(fontaine_tui::guardian_prompt::pairing(
+        "node", "phone", None,
+    ));
     draw(app, screen);
     for i in 0..4 {
         app.transcript.notice(format!("while pairing {i}"));
