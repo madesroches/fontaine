@@ -490,7 +490,7 @@ impl App {
     }
 
     /// Gives up on a bound pairing whose session has not dialed in within the pairing window.
-    pub fn tick(&mut self, now: Instant) {
+    pub fn tick(&mut self, now: Instant, notice_visible: bool) {
         self.last_tick = Some(now);
         if matches!(self.screen, Screen::Pairing { bound: true, .. })
             && self.bound_deadline.is_some_and(|deadline| now >= deadline)
@@ -499,8 +499,9 @@ impl App {
             self.awaiting = None;
             self.screen = Screen::Error("the host did not connect; try pairing again".to_string());
         }
-        // Only the mirror on screen ages, so a notice for another session cannot expire undrawn.
-        if self.screen == Screen::Session {
+        // Only the mirror on screen ages, and not while the drawer covers the notice line, so a
+        // notice cannot expire undrawn.
+        if self.screen == Screen::Session && notice_visible {
             self.mirror_mut().age_notice(now);
         }
     }
@@ -1619,9 +1620,9 @@ mod tests {
         app.on_controller_event(ControllerEvent::Pairing(ClientEvent::Bound(Box::new(
             binding(1, BindingScope::Project),
         ))));
-        app.tick(Instant::now());
+        app.tick(Instant::now(), true);
         assert!(matches!(app.screen(), Screen::Pairing { bound: true, .. }));
-        app.tick(Instant::now() + PAIRING_WINDOW);
+        app.tick(Instant::now() + PAIRING_WINDOW, true);
         assert!(matches!(app.screen(), Screen::Error(_)));
     }
 
@@ -2056,9 +2057,9 @@ mod tests {
         for (mode, text) in [("afk", "afk on"), ("manual", "afk off")] {
             with_modes(&mut app, mode, &["manual", "acceptEdits", "auto", "afk"]);
             app.on_client_event(info(text));
-            app.tick(t);
+            app.tick(t, true);
             assert_eq!(app.view().notice, Some(text));
-            app.tick(t + NOTICE_TTL);
+            app.tick(t + NOTICE_TTL, true);
             assert_eq!(app.view().notice, None);
         }
     }
@@ -2068,10 +2069,26 @@ mod tests {
         let t = Instant::now();
         let mut app = paired();
         app.on_client_event(info("hello"));
-        app.tick(t);
-        app.tick(t + NOTICE_TTL - Duration::from_secs(1));
+        app.tick(t, true);
+        app.tick(t + NOTICE_TTL - Duration::from_secs(1), true);
         assert_eq!(app.view().notice, Some("hello"));
-        app.tick(t + NOTICE_TTL);
+        app.tick(t + NOTICE_TTL, true);
+        assert_eq!(app.view().notice, None);
+    }
+
+    #[test]
+    fn a_notice_is_not_aged_behind_the_drawer() {
+        let t = Instant::now();
+        let mut app = paired();
+        app.on_client_event(info("hello"));
+        app.tick(t, false);
+        app.tick(t + NOTICE_TTL * 2, false);
+        assert_eq!(app.view().notice, Some("hello"));
+        let shown = t + NOTICE_TTL * 3;
+        app.tick(shown, true);
+        app.tick(shown + NOTICE_TTL - Duration::from_secs(1), true);
+        assert_eq!(app.view().notice, Some("hello"));
+        app.tick(shown + NOTICE_TTL, true);
         assert_eq!(app.view().notice, None);
     }
 
@@ -2080,12 +2097,15 @@ mod tests {
         let t = Instant::now();
         let mut app = paired();
         app.on_client_event(info("same"));
-        app.tick(t);
+        app.tick(t, true);
         app.on_client_event(info("same"));
-        app.tick(t + Duration::from_secs(5));
-        app.tick(t + Duration::from_secs(5) + NOTICE_TTL - Duration::from_secs(1));
+        app.tick(t + Duration::from_secs(5), true);
+        app.tick(
+            t + Duration::from_secs(5) + NOTICE_TTL - Duration::from_secs(1),
+            true,
+        );
         assert_eq!(app.view().notice, Some("same"));
-        app.tick(t + Duration::from_secs(5) + NOTICE_TTL);
+        app.tick(t + Duration::from_secs(5) + NOTICE_TTL, true);
         assert_eq!(app.view().notice, None);
     }
 
@@ -2097,17 +2117,17 @@ mod tests {
             severity: Level::Warning,
             text: "careful".into(),
         });
-        app.tick(t);
+        app.tick(t, true);
         assert_eq!(app.view().notice, Some("host: careful"));
-        app.tick(t + NOTICE_TTL);
+        app.tick(t + NOTICE_TTL, true);
         assert_eq!(app.view().notice, None);
         app.on_client_event(ClientEvent::PromptRejected {
             message_id: "x".into(),
             reason: Reason::InboxFull,
         });
-        app.tick(t + NOTICE_TTL);
+        app.tick(t + NOTICE_TTL, true);
         assert_eq!(app.view().notice, Some(Reason::InboxFull.describe()));
-        app.tick(t + NOTICE_TTL * 2);
+        app.tick(t + NOTICE_TTL * 2, true);
         assert_eq!(app.view().notice, None);
     }
 
@@ -2117,13 +2137,13 @@ mod tests {
         let mut app = paired();
         app.on_client_event(info("later"));
         let _ = app.back_home();
-        app.tick(t);
-        app.tick(t + NOTICE_TTL * 2);
+        app.tick(t, true);
+        app.tick(t + NOTICE_TTL * 2, true);
         let key = session_key(9);
         app.open_session(key);
-        app.tick(t + NOTICE_TTL * 3);
+        app.tick(t + NOTICE_TTL * 3, true);
         assert_eq!(app.view().notice, Some("later"));
-        app.tick(t + NOTICE_TTL * 4);
+        app.tick(t + NOTICE_TTL * 4, true);
         assert_eq!(app.view().notice, None);
     }
 
@@ -2539,9 +2559,9 @@ mod tests {
         let t = Instant::now();
         app.resume(t);
         assert_eq!(idle(&app), Some(IdleState::Waiting));
-        app.tick(t + DIAL_MAX + DIAL_ATTEMPT);
+        app.tick(t + DIAL_MAX + DIAL_ATTEMPT, true);
         assert_eq!(idle(&app), Some(IdleState::Waiting));
-        app.tick(t + IDLE_CUTOFF);
+        app.tick(t + IDLE_CUTOFF, true);
         assert_eq!(idle(&app), Some(IdleState::NoSession));
         app.pause();
         assert_eq!(idle(&app), Some(IdleState::NoSession));
@@ -2552,19 +2572,19 @@ mod tests {
         let mut app = App::new();
         app.set_bindings(vec![binding(1, BindingScope::Project)]);
         let t = Instant::now();
-        app.tick(t);
+        app.tick(t, true);
         app.on_controller_event(up(5, 1));
         app.pause();
         let t = t + Duration::from_secs(1);
         app.resume(t);
-        app.tick(t + Duration::from_secs(1));
+        app.tick(t + Duration::from_secs(1), true);
         let rows = |app: &App| app.view().groups[0].sessions.len();
         assert_eq!(rows(&app), 1);
         assert_eq!(
             app.view().groups[0].sessions[0].state,
             SessionState::Reconnecting
         );
-        app.tick(t + IDLE_CUTOFF);
+        app.tick(t + IDLE_CUTOFF, true);
         assert_eq!(rows(&app), 0);
         assert_eq!(app.view().groups[0].idle, Some(IdleState::NoSession));
         app.on_controller_event(up(5, 1));
@@ -2583,12 +2603,12 @@ mod tests {
         app.resume(t);
         app.on_controller_event(up(5, 1));
         let later = t + IDLE_CUTOFF * 2;
-        app.tick(later);
+        app.tick(later, true);
         app.on_controller_event(ControllerEvent::SessionDown(session_key(5)));
         assert_eq!(app.view().groups[0].sessions.len(), 1);
-        app.tick(later + IDLE_CUTOFF - Duration::from_secs(1));
+        app.tick(later + IDLE_CUTOFF - Duration::from_secs(1), true);
         assert_eq!(app.view().groups[0].sessions.len(), 1);
-        app.tick(later + IDLE_CUTOFF);
+        app.tick(later + IDLE_CUTOFF, true);
         assert_eq!(app.view().groups[0].sessions.len(), 0);
     }
 
