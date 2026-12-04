@@ -125,18 +125,20 @@ the rest sit in a drawer you pull down.
 - The **drawer** spans the full width and is as tall as its contents, up to 85% of the screen, with
   its own scroll beyond that. It holds the session's full friendly name, model and
   branch with the chips for the goal, running agents, scheduled work and background shells and
-  monitors; the **mode** as a 2x2 grid of radios; the agent list; **Todos**, **Commands** and
+  monitors; the **mode** dropdown; the **agent** dropdown; **Todos**, **Commands** and
   **Leave** tiles; and the messages queued behind the running turn.
-- The **mode** radios list the modes the host offers, in Shift+Tab order, with the current one
-  checked. A tap asks the host, which applies it as Shift+Tab does, so the same refusals hold; the
-  radio moves when the host confirms and follows a change made at the terminal too. Against an older
-  host the mode is shown and not settable.
-- The **agent list** appears when the session has subagents: main and every agent with its status,
-  running ones first, then failed, then the rest. A tap shows that agent's transcript, live, and
-  closes the drawer. An agent that waits on an approval or a question is marked `!`. The view you
-  pick is yours alone and never moves the host's. The composer then writes to that agent, and a
-  slash line is refused with "switch to main to run commands". The agent stays viewable after it
-  leaves the list.
+- The **mode** dropdown's closed box shows the current mode in its color, and its list has the
+  modes the host offers, in Shift+Tab order. Picking one asks the host, which applies it as
+  Shift+Tab does, so the same refusals hold; the drawer stays open, and the box moves when the host
+  confirms and follows a change made at the terminal too. Against an older host the mode is shown
+  and not settable.
+- The **agent** dropdown appears when the session has subagents. Its closed box shows the agent on
+  screen, and its list has main and every agent with its status, running ones first, then failed,
+  then the rest. Picking one shows that agent's transcript, live, and closes the drawer. The closed
+  box is marked `!` when an approval or a question waits on another agent, and the list marks the
+  agent that waits. The view you pick is yours alone and never moves the host's. The composer then
+  writes to that agent, and a slash line is refused with "switch to main to run commands". The
+  agent stays viewable after it leaves the list.
 - **Todos** opens the host's todo list, read-only, in place. **Commands** lists the slash commands
   the host runs for a device, and the host's skills too; a tap closes the drawer and opens the
   composer with the line in it.

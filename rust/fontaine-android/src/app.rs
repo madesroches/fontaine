@@ -270,6 +270,19 @@ pub struct AgentChip<'a> {
     pub waiting: bool,
 }
 
+/// The closed agent dropdown's text: the agent on screen, marked when a dialog waits on another
+/// one so it stays visible. With none selected (the viewed agent left the list) the `fallback`
+/// name stands in, marked when any chip waits.
+pub fn agent_combo_label(chips: &[AgentChip<'_>], fallback: &str) -> String {
+    match chips.iter().find(|c| c.selected) {
+        Some(chip) => {
+            let elsewhere = chips.iter().any(|c| !c.selected && c.waiting);
+            layout::agent_combo_preview(chip.name, chip.status, elsewhere)
+        }
+        None => layout::agent_combo_preview(fallback, "", chips.iter().any(|c| c.waiting)),
+    }
+}
+
 /// The header of the agent on screen.
 pub struct AgentHeader<'a> {
     pub name: &'a str,
@@ -1271,7 +1284,7 @@ impl Mirror {
     }
 }
 
-/// Where a status sorts in the agents bar: running first, then failed, then the rest.
+/// Where a status sorts in the agent dropdown: running first, then failed, then the rest.
 fn rank(agent: &AgentSummary) -> u8 {
     if agent.id.is_none() {
         return 0;
@@ -1416,6 +1429,36 @@ mod tests {
 
     use super::fixtures::*;
     use super::*;
+
+    fn chip<'a>(name: &'a str, selected: bool, waiting: bool) -> AgentChip<'a> {
+        AgentChip {
+            id: None,
+            name,
+            status: "idle",
+            selected,
+            waiting,
+        }
+    }
+
+    #[test]
+    fn the_agent_dropdown_is_marked_when_another_agent_waits() {
+        let chips = [chip("main", true, false), chip("one", false, true)];
+        assert_eq!(agent_combo_label(&chips, "main"), "! main idle");
+    }
+
+    #[test]
+    fn the_agent_dropdown_is_not_marked_for_the_selected_agents_own_dialog() {
+        let chips = [chip("main", false, false), chip("one", true, true)];
+        assert_eq!(agent_combo_label(&chips, "main"), "one idle");
+    }
+
+    #[test]
+    fn the_agent_dropdown_falls_back_to_the_name_when_none_is_selected() {
+        let quiet = [chip("main", false, false)];
+        assert_eq!(agent_combo_label(&quiet, "gone"), "gone");
+        let waiting = [chip("main", false, true)];
+        assert_eq!(agent_combo_label(&waiting, "gone"), "! gone");
+    }
 
     #[test]
     fn a_link_asks_first_and_connects_only_after_the_person_agrees() {
