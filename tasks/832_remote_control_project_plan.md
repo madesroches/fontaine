@@ -176,9 +176,11 @@ pub fn verify(binding: &ControllerBinding, nonce, controller, session, sig: &Sig
   0600.
 - Upsert is by `id`. When a project binding arrives, entries with the same `(host_label, project_path)`
   and `scope = Project` are replaced. The folder name `project` is only for display.
-- A session binding is removed when its session says `Bye` on the `fontaine/control/1` link
-  (`SessionDown`); the `Bye` that follows `Bound` on the pairing connection does not remove it. It is
-  also removed after 7 days without a connection.
+- The `Controller`, which holds the `ControllerStore`, deletes a session binding itself when it reads
+  `HostMsg::Bye` on a `fontaine/control/1` link. A lost connection, the app's own `Bye` on Pause and
+  the `Bye` that follows `Bound` on the pairing connection leave it in place. `SessionDown` carries no
+  reason and is only the UI notification. A session binding is also removed after 7 days without a
+  connection.
 - The app holds no secret.
 
 ### 3. Pairing (both commands)
@@ -233,7 +235,7 @@ for the same controller), `stop_dialer(&BindingId)` and `dialers() -> Vec<(Bindi
 1. Check `revoked()`; if it is true, stop the dialer and mark the binding `Inert`. Then
    `endpoint.connect(controller_addr_or_id, CONTROL_ALPN)`. The QUIC handshake proves the peer
    holds the controller key. Each attempt (connect, open_bi and the Hello/Challenge/Proof exchange
-   of steps 1-4) runs under a timeout of `DIAL_MAX` (8 s); a timed-out attempt counts as lost and
+   of steps 1-4) runs under a timeout of `DIAL_ATTEMPT` (8 s); a timed-out attempt counts as lost and
    goes to the backoff in step 7.
 2. Open a bi stream and write `ControlMsg::Hello { v }`.
 3. Read `ControlMsg::Challenge { nonce }`. The nonce is 32 bytes and the read uses
@@ -252,8 +254,7 @@ for the same controller), `stop_dialer(&BindingId)` and `dialers() -> Vec<(Bindi
      file is not deleted (see Decisions).
    - After a `Reject(Revoked)` from `serve_device`, check `revoked()` again. If it is true, the dialer
      stops and the binding is `Inert` (`controller_state Inert`, as in the `NotPaired` path).
-   - A `Bye` from the app on this link means it went to the background (the app sees `SessionDown`).
-     Backoff resets to 1 s.
+   - A `Bye` from the app on this link means it went to the background. Backoff resets to 1 s.
 
 Notes on the loop:
 - It never blocks the session. It reports through `HostSession` hooks (`attached` and `detached`)
@@ -457,7 +458,7 @@ Each property, and what keeps it:
      scope text only when set.
    - In-memory paired set for terminal devices: the host passes `fontaine_remote::MemoryDeviceStore`.
 4. **`dialer.rs`** (`ControllerDialer`, taking the revocation closure), with the backoff constants `DIAL_FIRST = 1s` and
-   `DIAL_MAX = 8s`, plus the `controller_state` hook. `RemoteServer` owns the dialers: add
+   `DIAL_MAX = 8s` (the backoff cap) and `DIAL_ATTEMPT = 8s` (the per-attempt timeout), plus the `controller_state` hook. `RemoteServer` owns the dialers: add
    `start_dialer(HostBinding, revoked)`, `stop_dialer(&BindingId)` and
    `dialers() -> Vec<(BindingId, ControllerState)>`; the server starts the dialer itself after a
    successful `bind`, passing the `Bind`'s `revoked` (replacing any dialer for the same controller), and
@@ -483,6 +484,10 @@ Each property, and what keeps it:
      `on [--ttl <dur>]` and `control [--ttl <dur>]`) and description (`:501`, "let paired devices attach
      … with `fontaine attach`").
    - `start_remote` with a fresh key and no lock.
+   - Remove the lock-only code in `ui/remote.rs`: the `lock: FileLock` fields in `Running` and
+     `RemoteState::Starting`, `STOPPING`, `shut_down_in_background`'s `lock` param,
+     `hold_lock_until_start_ends`, the "still shutting down" and "another session is the remote host"
+     errors, and `FileStore::host_lock_path` in `remote/store.rs`.
    - `start_remote_bound` (calls `RemoteServer::start_dialer`); `/remote-control-project off` and revoke
      call `stop_dialer`; the status bar and `/remote status` read `dialers()`.
    - The pending scope on the ticket.
@@ -632,6 +637,12 @@ in-process test relay.
   - An incoming `CONTROL_ALPN` connection at the host is refused.
   - A terminal pairing (`controller: false`) reconnects within the session's lifetime and needs no
     new ticket.
+- **`controller.rs` / loopback tests** (`MemoryControllerStore`)
+  - A host `Bye` on the control link removes a session binding.
+  - The `Bye` after `Bound` on the pairing connection does not.
+  - A lost connection does not.
+  - A project binding survives a `Bye`.
+  - A session binding unseen for 7 days is pruned.
 - **`fontaine-tui/tests/remote.rs`**
   - `/remote-control-project` writes `remote_bindings.json`, owner-only, with no secret in the
     audit log or the ledger.
