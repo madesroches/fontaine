@@ -594,9 +594,6 @@ impl HostSession for RemoteSurface {
                     .project
                     .clone()
                     .ok_or("the project's path cannot be resolved")?;
-                self.context.files.update_bindings(&mut |list| {
-                    list.replace(StoredBinding::new(&project, &binding));
-                })?;
                 self.project_revoked(binding.id, project)
             }
             BindingScope::Session => {
@@ -605,7 +602,29 @@ impl HostSession for RemoteSurface {
                 Arc::new(move || !lock(&ids, "session bindings").contains(&id))
             }
         };
-        self.record_bound(&binding, revoked.clone());
+        Ok(Bind {
+            host_label: self.context.host_label.clone(),
+            project: self.context.project_label.clone(),
+            project_path: self.context.project.clone().unwrap_or_default(),
+            binding,
+            revoked,
+        })
+    }
+
+    fn bound(&self, bind: &Bind) -> Result<(), BindError> {
+        let binding = &bind.binding;
+        if binding.scope == BindingScope::Project {
+            let project = self
+                .context
+                .project
+                .clone()
+                .ok_or("the project's path cannot be resolved")?;
+            self.context.files.update_bindings(&mut |list| {
+                list.replace(StoredBinding::new(&project, binding));
+            })?;
+        }
+        self.record_bound(binding, bind.revoked.clone());
+        let scope = binding.scope;
         self.audit(
             "binding_created",
             &format!(
@@ -627,13 +646,7 @@ impl HostSession for RemoteSurface {
                 self.device_name(&binding.controller.to_string())
             ),
         );
-        Ok(Bind {
-            host_label: self.context.host_label.clone(),
-            project: self.context.project_label.clone(),
-            project_path: self.context.project.clone().unwrap_or_default(),
-            binding,
-            revoked,
-        })
+        Ok(())
     }
 
     fn controller_state(&self, binding: &HostBinding, state: ControllerState) {

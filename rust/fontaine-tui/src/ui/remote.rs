@@ -743,25 +743,17 @@ impl<R: FnMut(&mut App)> Ui<R> {
             },
             None => None,
         };
-        match (&minted, &bound_to) {
-            (Some((ttl, _)), _) => runtime.state.record_remote_event(
+        if let Some((ttl, _)) = &minted {
+            runtime.state.record_remote_event(
                 "enabled",
                 &format!(
                     "remote control was enabled; a ticket valid for {} was minted",
                     lifetime_text(*ttl)
                 ),
                 Decision::Allow,
-            ),
-            (None, Some((id, controller, _))) => runtime.state.record_remote_event(
-                "auto_enabled",
-                &format!("binding {id} controller {controller}"),
-                Decision::Allow,
-            ),
-            (None, None) => {}
+            );
         }
-        if let Some((id, controller, _)) = &bound_to
-            && minted.is_some()
-        {
+        if let Some((id, controller, _)) = &bound_to {
             runtime.state.record_remote_event(
                 "auto_enabled",
                 &format!("binding {id} controller {controller}"),

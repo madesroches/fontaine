@@ -33,6 +33,10 @@ struct Session {
     /// Set to revoke every binding this session minted.
     revoked: Arc<AtomicBool>,
     scope: Mutex<Option<BindingScope>>,
+    /// How long `bind` takes, so a test can drop the controller meanwhile.
+    bind_delay: Mutex<Duration>,
+    /// The bindings `bound` was told of.
+    committed: Mutex<Vec<BindingId>>,
 }
 
 impl HostSession for Session {
@@ -62,6 +66,7 @@ impl HostSession for Session {
         let scope = self.scope.lock().unwrap().unwrap_or(BindingScope::Session);
         let binding = HostBinding::mint(*controller, label.to_string(), scope, 1);
         self.bindings.lock().unwrap().push(binding.clone());
+        std::thread::sleep(*self.bind_delay.lock().unwrap());
         let revoked = self.revoked.clone();
         Ok(Bind {
             binding,
@@ -70,6 +75,11 @@ impl HostSession for Session {
             project_path: "/p".into(),
             revoked: Arc::new(move || revoked.load(Ordering::SeqCst)),
         })
+    }
+
+    fn bound(&self, bind: &Bind) -> Result<(), BindError> {
+        self.committed.lock().unwrap().push(bind.binding.id);
+        Ok(())
     }
 
     fn controller_state(&self, binding: &HostBinding, state: ControllerState) {
@@ -661,6 +671,28 @@ async fn controller_pairing_binds_then_the_session_dials_and_the_app_sees_a_snap
         _ => None,
     })
     .await;
+    host.server.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pairing_whose_bound_reply_cannot_be_written_commits_nothing() {
+    let host = lookup_host().await;
+    *host.session.bind_delay.lock().unwrap() = Duration::from_secs(1);
+    let (controller, _store) = controller().await;
+    publish(&host, &controller);
+    controller.pair(*ticket(&host));
+    for _ in 0..200 {
+        if !host.session.bindings.lock().unwrap().is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(host.session.bindings.lock().unwrap().len(), 1);
+    // The app goes away while the host is still preparing the binding.
+    drop(controller);
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert!(host.session.committed.lock().unwrap().is_empty());
+    assert!(host.server.dialers().is_empty());
     host.server.shutdown().await;
 }
 

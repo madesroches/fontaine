@@ -385,8 +385,9 @@ async fn handshake(
     let known = match inner.store.bindings() {
         Ok(list) => list.get(&id).cloned(),
         Err(e) => {
+            // Not an unknown id: stay silent so the host sees a lost connection and backs off.
             let _ = inner.events.send(ControllerEvent::StoreFailed(e));
-            None
+            return None;
         }
     };
     let Some(binding) = known else {

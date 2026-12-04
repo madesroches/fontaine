@@ -67,9 +67,13 @@ pub trait HostSession: Send + Sync {
     /// `controller` is set when the device asks to be bound as the session's controller.
     fn confirm_pairing(&self, node: &Sender, label: &str, controller: bool) -> BoxFuture<bool>;
 
-    /// A controller pairing was confirmed: mint and keep its binding. An `Err` refuses the
-    /// pairing; the implementation has persisted whatever it was meant to.
+    /// A controller pairing was confirmed: mint its binding without keeping it. An `Err` refuses
+    /// the pairing.
     fn bind(&self, controller: &iroh::PublicKey, label: &str) -> Result<Bind, BindError>;
+
+    /// The controller was told of the binding `bind` made: persist and record it. An `Err` is
+    /// warned of and the binding is not dialed.
+    fn bound(&self, bind: &Bind) -> Result<(), BindError>;
 
     /// A binding's dialer changed state.
     fn controller_state(&self, binding: &HostBinding, state: ControllerState);

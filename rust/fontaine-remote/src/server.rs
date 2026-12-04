@@ -437,7 +437,12 @@ async fn bind_controller(
     }
     let _ = write_frame(send, &HostMsg::Bye).await;
     let _ = send.finish();
-    if let Err(e) = shared.start_dialer(bound.binding, bound.revoked) {
+    if let Err(e) = shared.session.bound(&bound) {
+        shared.session.warn(
+            &format!("could not store the binding for device {from}"),
+            e.as_ref(),
+        );
+    } else if let Err(e) = shared.start_dialer(bound.binding, bound.revoked) {
         shared
             .session
             .warn("could not start dialing the new controller", &e);

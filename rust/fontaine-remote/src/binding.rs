@@ -194,8 +194,21 @@ fn current_version() -> u32 {
     BINDINGS_VERSION
 }
 
+impl std::fmt::Debug for StoredBinding {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StoredBinding")
+            .field("project", &self.project)
+            .field("id", &self.id)
+            .field("controller", &self.controller)
+            .field("controller_label", &self.controller_label)
+            .field("signing_key", &"<redacted>")
+            .field("created_at", &self.created_at)
+            .finish()
+    }
+}
+
 /// One project binding as `remote_bindings.json` stores it.
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct StoredBinding {
     /// The project's canonical path.
     pub project: String,
