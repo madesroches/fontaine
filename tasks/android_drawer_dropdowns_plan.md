@@ -64,8 +64,9 @@ Presentation only: no wire, `App` or `View` change. `ModeChoice`, `ModeView`, `A
   visible while the combo is closed. When no chip is selected (the viewed agent left the list), the
   preview is `view.header`'s name, falling back to "main" (the pill uses the same source), marked if
   any chip waits. This restores the pre-#820 combo's logic; the preview computation lives in a
-  portable `layout::agent_combo_label(chips: &[(&str, &str, bool, bool)], fallback: &str) -> String`
-  (tuples are `(name, status, selected, waiting)`), built on `agent_combo_preview`.
+  portable `app::agent_combo_label(chips: &[AgentChip<'_>], fallback: &str) -> String`, built on
+  `layout::agent_combo_preview`. It sits in `app.rs` next to `AgentChip` because `app` already imports
+  `layout`, not the reverse.
 - Popup: one `igSelectable_Bool` per chip, label `agent_combo_preview(name, status, waiting)` with
   id `##agent-{i}`, `selected = chip.selected`. Picking a non-selected chip pushes
   `Tap::ViewAgent(id)` (which closes the drawer, as an agent-row tap does today); picking the
@@ -100,20 +101,27 @@ Presentation only: no wire, `App` or `View` change. `ModeChoice`, `ModeView`, `A
      (only when `igBeginCombo` returns false).
 2. `ui.rs` tests: rewrite the three drawer tests that tap `agent-3`, `agent-0` and `mode-auto` to tap
    the combo first, then the item (new tests listed under Testing Strategy).
-3. `rust/fontaine-android/src/layout.rs`: add `agent_combo_label` (above) with its unit tests; reword
-   the `agents_bar_visible` doc comment ("the agents
+3. `rust/fontaine-android/src/app.rs`: add `agent_combo_label` (above) with its unit tests; reword
+   the doc comment on the agent status sort ("Where a status sorts in the agents bar" → "in the agent
+   dropdown").
+   `rust/fontaine-android/src/layout.rs`: reword the `agents_bar_visible` doc comment ("the agents
    bar" → "the agent dropdown"); the `agent_combo_preview` doc already says "combo box".
+   `rust/fontaine-android/src/chrome.rs`: reword the `dismiss_drawer` doc ("an agent row" → "an agent
+   picked from the dropdown").
 4. `docs/android.md`: the drawer paragraph lists "the **mode** dropdown" and "the **agent**
    dropdown"; the mode and agent-list bullets describe a dropdown whose closed box shows the current
    mode (in its color) or the agent on screen (with `!` when another agent waits), and whose list
    is picked from.
-5. `CHANGELOG.md`: an entry under `[Unreleased]` → `### Changed` → `#### Android`: the drawer's mode radios and
-   agent rows are now one dropdown each (#842).
+5. `CHANGELOG.md`: in the `[Unreleased]` → `### Added` #803 entry, change "as radios" to "as a
+   dropdown". No separate entry: the radios and the drawer's agent rows (#820) are unreleased, and
+   the released app already had an agent dropdown.
 
 ## Files to Modify
 
 - `rust/fontaine-android/src/ui.rs`
-- `rust/fontaine-android/src/layout.rs` (`agent_combo_label`, doc comment)
+- `rust/fontaine-android/src/app.rs` (`agent_combo_label`, doc comment)
+- `rust/fontaine-android/src/layout.rs` (doc comment)
+- `rust/fontaine-android/src/chrome.rs` (doc comment)
 - `docs/android.md`, `CHANGELOG.md`
 
 ## Trade-offs
@@ -121,8 +129,6 @@ Presentation only: no wire, `App` or `View` change. `ModeChoice`, `ModeView`, `A
 - **ImGui combo vs. a custom inline expanding list**: an inline list pushes the rest of the drawer
   down while open; the combo floats over it, is the standard widget, and was used for agents before
   #820, so it is known to work on the device.
-- **Keep the mode readable while closed**: the preview keeps the mode color the radios and the pill
-  use, so the closed dropdown reads like the pill.
 
 ## Decisions
 
@@ -131,7 +137,7 @@ Presentation only: no wire, `App` or `View` change. `ModeChoice`, `ModeView`, `A
 ## Documentation
 
 - `docs/android.md`: the drawer's mode and agent controls become dropdowns.
-- `CHANGELOG.md`: entry for #842.
+- `CHANGELOG.md`: the #803 entry says "as a dropdown".
 
 ## Testing Strategy
 
@@ -154,7 +160,7 @@ Host-side ImGui harness tests in `ui.rs` (the same `Harness` the drawer tests us
   issue's point: one control each).
 - `no_agent_dropdown_with_only_main`: `paired()` draws no `agent-combo`.
 - Existing `layout::agent_combo_preview` tests cover the label text and stay unchanged.
-- `layout.rs` unit tests for `agent_combo_label`: another agent waits → `!`; only the selected
+- `app.rs` unit tests for `agent_combo_label`: another agent waits → `!`; only the selected
   agent waits → no `!`; no chip selected → the fallback name, marked if any chip waits.
 
 Gates from `rust/`: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`,
