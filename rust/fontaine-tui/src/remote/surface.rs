@@ -149,6 +149,9 @@ pub(crate) struct RemoteSurface {
     confirmed_scopes: Mutex<HashMap<String, BindingScope>>,
     /// Dialers the loop must stop because a newer binding replaced theirs.
     stops: Mutex<Vec<BindingId>>,
+    /// Controllers whose binding was dropped: their dialer lingers in the hub for a moment and
+    /// must not count as a terminal meanwhile.
+    dropped_controllers: Mutex<HashSet<String>>,
 }
 
 impl RemoteSurface {
@@ -179,6 +182,7 @@ impl RemoteSurface {
             pending_scope: Mutex::new(BindingScope::Session),
             confirmed_scopes: Mutex::new(HashMap::new()),
             stops: Mutex::new(Vec::new()),
+            dropped_controllers: Mutex::new(HashSet::new()),
         };
         surface.refresh_names();
         surface
@@ -207,6 +211,9 @@ impl RemoteSurface {
     /// Whether the node is a controller this session dials, which is not a terminal device.
     pub(crate) fn is_controller(&self, node: &str) -> bool {
         lock_recovering(&self.bound).iter().any(|b| b.node == node)
+            // Unless it paired as a terminal since.
+            || (lock_recovering(&self.dropped_controllers).contains(node)
+                && !lock_recovering(&self.paired).contains(node))
     }
 
     pub(crate) fn bound(&self) -> Vec<BoundController> {
@@ -286,7 +293,9 @@ impl RemoteSurface {
         lock(&self.session_ids, "session bindings").remove(id);
         let mut bound = lock(&self.bound, "bound controllers");
         let at = bound.iter().position(|b| b.id == *id)?;
-        Some(bound.remove(at))
+        let dropped = bound.remove(at);
+        lock(&self.dropped_controllers, "dropped controllers").insert(dropped.node.clone());
+        Some(dropped)
     }
 
     pub(crate) fn take_stops(&self) -> Vec<BindingId> {

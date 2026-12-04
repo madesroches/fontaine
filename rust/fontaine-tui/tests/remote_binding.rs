@@ -251,8 +251,7 @@ async fn without_address_lookup_a_controller_pairing_is_refused_with_the_relay_n
     w.run(|ui| async move {
         let ticket = ticket_from(&ui, "/remote-control-session").await;
         controller.pair(ticket);
-        ui.wait_for("controller bindings need `[remote] relay = \"default\"`")
-            .await;
+        ui.wait_for("controller bindings need address lookup").await;
         loop {
             if let ControllerEvent::Pairing(ClientEvent::Failed(e)) =
                 next_event(&mut controller).await
