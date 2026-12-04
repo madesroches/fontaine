@@ -221,7 +221,8 @@ pub fn verify(binding: &ControllerBinding, nonce, controller, session, sig: &Sig
 `HostMsg::Bound` is additive. Ticket v3, `ALPN` and `VERSION = 1` are unchanged. An older app that
 pairs is treated as a terminal device, because its `controller` reads as false. It still works for
 the life of that session. A new app pairing with an older host gets `Paired`: it then keeps that
-connection as a single-session attach, as today.
+connection until the app is paused or closed; there is no reattach, so a new ticket is needed. See
+`Controller::pair` in section 4.
 
 ### 4. Session → controller connection (`fontaine/control/1`)
 
@@ -250,8 +251,8 @@ for the same controller), `stop_dialer(&BindingId)` and `dialers() -> Vec<(Bindi
    go back to step 1.
    - A `Rejected { reason: NotPaired }` from the app means the app forgot the binding. The dialer
      stops, the binding is inert for the rest of this session, and a notice says so: "`<label>` no
-     longer knows this project's binding; run /remote-control-project to pair again". The project
-     file is not deleted (see Decisions).
+     longer knows this binding; run /remote-control-project (or /remote-control-session for a session
+     binding) to pair again". The project file is not deleted (see Decisions).
    - After a `Reject(Revoked)` from `serve_device`, check `revoked()` again. If it is true, the dialer
      stops and the binding is `Inert` (`controller_state Inert`, as in the `NotPaired` path).
    - A `Bye` from the app on this link means it went to the background. Backoff resets to 1 s.
@@ -280,8 +281,11 @@ on the host.
      for a bad signature, and never surfaces the session;
   6. on success, sends `Hello { auth: Resume }` with that session's last progress, if the app still
      holds it, then pumps frames like `Client`.
-- Events are `ControllerEvent::{SessionUp { session: SessionKey, binding, host_label, project }, Session(SessionKey, ClientEvent), SessionDown(SessionKey)}`.
+- Events are `ControllerEvent::{SessionUp { session: SessionKey, binding: Option<BindingId>, host_label, project }, Session(SessionKey, ClientEvent), SessionDown(SessionKey)}`.
   `SessionKey` is the session's ephemeral node id.
+- When `Controller::pair` gets `Paired` (an older host, which never dials back), it keeps that link and
+  emits `SessionUp` with the host's node id from the ticket as the `SessionKey`, `binding: None` and the
+  ticket's short node id as the label, then `Session(..)` events from that link like any session.
 - Outgoing messages go through `Controller::send(SessionKey, ClientMsg)`.
 - `Controller::pair(ticket)` dials the host from the Controller's own endpoint, so the app never runs two
   endpoints under the same device key.
@@ -324,6 +328,7 @@ on the host.
 | Dialer waiting | `remote: waiting for <label>` |
 | Controller connected | `remote: <label>` |
 | Project binding inert | `remote: <label> unbound` |
+| Session binding inert | `remote: <label> unbound`, without the `project ·` prefix |
 | Project binding active | the text is prefixed `project ·`, e.g. `remote: project · waiting for Pixel 8` |
 | Terminal devices attached | ` · N device(s)` is appended; the count excludes binding controllers, which `hub().device_count()` would include |
 
@@ -400,7 +405,8 @@ A read error counts as revoked, which keeps today's fail-closed rule.
 - **Screens**:
   - `Scan` gains a **Sessions** list instead of "Paired hosts". The live sessions are grouped by
     project binding as `project · host_label`. A session binding shows `(this session)`.
-  - Tapping a session opens `Session` for it.
+  - Tapping a session opens `Session` for it. A session from an older host (`binding: None`) is a normal
+    Mirror in this list, labelled by the host's short node id.
   - A **Bindings** list (with Forget) deletes a `ControllerBinding`, after which that binding's
     sessions are rejected.
 - `App` holds a `Mirror` per live session, keyed by `SessionKey`. The existing transcript, status,
@@ -449,6 +455,8 @@ Each property, and what keeps it:
 3. **Server refactor.**
    - Split `connect` into authentication and `serve_device`.
    - Accept only `ALPN`.
+   - Remove `ServerError::Key` and its Display/source arms in `fontaine-remote/src/server.rs`; it is
+     unreachable once `DeviceStore::host_key` goes.
    - Take a per-registration revocation closure.
    - Pairing with `controller` calls a new `HostSession::bind(controller, label, addr) -> Result<Bind>`
      hook (`Bind { binding: HostBinding, host_label, project, project_path, revoked }`; the TUI supplies the
