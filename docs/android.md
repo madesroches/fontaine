@@ -136,10 +136,9 @@ the rest sit in a drawer you pull down.
   screen, and its list has main and every agent with its status, running ones first, then failed,
   then the rest. Picking one shows that agent's transcript, live, and closes the drawer. The closed
   box is marked `!` when an approval or a question waits on another agent, and the list marks the
-  agent that waits. The view you
-  pick is yours alone and never moves the host's. The composer then writes to that agent, and a
-  slash line is refused with "switch to main to run commands". The agent stays viewable after it
-  leaves the list.
+  agent that waits. The view you pick is yours alone and never moves the host's. The composer then
+  writes to that agent, and a slash line is refused with "switch to main to run commands". The
+  agent stays viewable after it leaves the list.
 - **Todos** opens the host's todo list, read-only, in place. **Commands** lists the slash commands
   the host runs for a device, and the host's skills too; a tap closes the drawer and opens the
   composer with the line in it.

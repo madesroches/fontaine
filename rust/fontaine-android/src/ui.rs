@@ -2131,7 +2131,8 @@ fn agent_combo(view: &View<'_>, taps: &mut Vec<Tap>) {
 /// A full-width dropdown whose closed box shows `preview`, in `color` when given. Returns whether
 /// the list is open: the caller then draws its items and ends the combo.
 fn combo(id: &str, preview: &str, color: Option<[f32; 4]>) -> bool {
-    let id = c(id);
+    // The `##` hides the id: the box shows only the preview, not a label beside it.
+    let id = c(&format!("##{id}"));
     let preview = c(preview);
     // SAFETY: a frame is open; the text color pushed for the preview is popped right after
     // `igBeginCombo`, so the list items keep the default one, and both strings are NUL-terminated.
