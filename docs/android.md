@@ -118,10 +118,10 @@ the rest sit in a drawer you pull down.
   scrolled sideways, a drag scrolls it until it reaches its right edge; lift, then swipe again to
   leave.
 - The **status pill** at the top shows the mode, the agent on screen and, as `! 2`, how many agents
-  wait on a dialog. While the link is down it reads "reconnecting in 2.1s". A host notice appears as
-  a short line under it. **Touch the pill to pull the drawer down from the top**; that is the only
-  way to open it. Touch the pill again, the handle at the drawer's foot or the dimmed transcript, or
-  press Back, to close it.
+  wait on a dialog. While the link is down it reads "reconnecting in 2.1s". A host notice shows as
+  a short line under it for a few seconds, then goes away. **Touch the pill to pull the drawer
+  down from the top**; that is the only way to open it. Touch the pill again, the handle at the
+  drawer's foot or the dimmed transcript, or press Back, to close it.
 - The **drawer** spans the full width and is as tall as its contents, up to 85% of the screen, with
   its own scroll beyond that. It holds the session's full friendly name, model and
   branch with the chips for the goal, running agents, scheduled work and background shells and

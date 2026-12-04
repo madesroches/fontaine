@@ -1094,7 +1094,8 @@ impl Activity {
         self.input();
         self.push_ime();
         self.drain_controller();
-        self.app.tick(Instant::now());
+        self.app
+            .tick(Instant::now(), self.ui_state.chrome != Chrome::Drawer);
         self.scan();
         self.refresh_insets();
         self.track_keyboard();
