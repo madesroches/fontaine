@@ -136,7 +136,7 @@ Do not touch logic, names or comments while moving.
 
 ## Decisions
 
-- 2026-12-04: Only `evaluate` is decomposed; `ask_human` and `settle` stay whole and no
+- AFK: 2026-12-04: Only `evaluate` is decomposed; `ask_human` and `settle` stay whole and no
   `too_many_lines` deny attribute is added (the crate threshold is 80, enforced only in `core/agent.rs`).
 
 ## Documentation
