@@ -172,7 +172,8 @@ The [Android app](android.md) is a controller: sessions it is bound to dial it w
 it sends the same prompts, slash
 lines, approval and question answers, interrupts and mode changes as `fontaine attach`, subject to the same device command list, and is
 attributed by its node id. It scans the code, pairs through the host confirmation and from then on
-the session reaches the app through its binding, with no new ticket. The status the host mirrors also carries the names and argument
+the session reaches the app through its binding, with no new ticket. The app lists each bound
+project with its sessions and their state on its home screen. The status the host mirrors also carries the names and argument
 hints of its user-invocable skills, so the app can offer them after `/`; an older host sends none and
 the app offers the built-in device commands only.
 
