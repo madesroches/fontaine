@@ -232,6 +232,7 @@ async fn project_off_removes_the_entry_and_closes_the_connection() {
         bind_with(&ui, &mut controller, "/remote-control-project").await;
         ui.send("/remote-control-project off");
         ui.wait_for("removed this project's binding").await;
+        ui.wait_for("remote control off").await;
         until_down(&mut controller).await;
         ui.wait_until("remote control off", |s| !s.contains("remote: project"))
             .await;

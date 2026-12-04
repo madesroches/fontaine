@@ -3,7 +3,7 @@
 //! interrupts and pairing requests for the loop to apply, and audits everything a device does.
 //! Nothing here touches the `App`: the loop owns it.
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -144,6 +144,9 @@ pub(crate) struct RemoteSurface {
     session_ids: Arc<Mutex<HashSet<BindingId>>>,
     /// The scope the latest ticket gives a controller that pairs on it.
     pending_scope: Mutex<BindingScope>,
+    /// The scope each pairing node was confirmed with, so a ticket change between the
+    /// confirmation and the bind cannot alter what the person approved.
+    confirmed_scopes: Mutex<HashMap<String, BindingScope>>,
     /// Dialers the loop must stop because a newer binding replaced theirs.
     stops: Mutex<Vec<BindingId>>,
 }
@@ -174,6 +177,7 @@ impl RemoteSurface {
             bound: Mutex::new(Vec::new()),
             session_ids: Arc::default(),
             pending_scope: Mutex::new(BindingScope::Session),
+            confirmed_scopes: Mutex::new(HashMap::new()),
             stops: Mutex::new(Vec::new()),
         };
         surface.refresh_names();
@@ -211,6 +215,10 @@ impl RemoteSurface {
 
     pub(crate) fn set_pending_scope(&self, scope: BindingScope) {
         *lock(&self.pending_scope, "pending binding scope") = scope;
+    }
+
+    pub(crate) fn confirm_scope(&self, node: &str, scope: BindingScope) {
+        lock(&self.confirmed_scopes, "confirmed binding scopes").insert(node.to_string(), scope);
     }
 
     pub(crate) fn project(&self) -> Option<&str> {
@@ -563,7 +571,10 @@ impl HostSession for RemoteSurface {
         controller: &fontaine_remote::PublicKey,
         label: &str,
     ) -> Result<Bind, BindError> {
-        let scope = *lock(&self.pending_scope, "pending binding scope");
+        let confirmed = lock(&self.confirmed_scopes, "confirmed binding scopes")
+            .remove(&controller.to_string());
+        let scope =
+            confirmed.unwrap_or_else(|| *lock(&self.pending_scope, "pending binding scope"));
         let label = fontaine_remote::sanitize_label(label);
         let now = SystemClock.now_secs();
         let binding = HostBinding::mint(*controller, label, scope, now);

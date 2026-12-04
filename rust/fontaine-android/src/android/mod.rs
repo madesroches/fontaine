@@ -738,6 +738,9 @@ impl Activity {
             // pairing stores its binding there too; the app's list follows the store.
             let stored_changed = !matches!(event, ControllerEvent::Session(..));
             self.app.on_controller_event(event);
+            for key in self.app.take_superseded() {
+                self.resume.forget(&key);
+            }
             if stored_changed {
                 self.refresh_bindings();
             }

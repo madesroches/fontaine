@@ -244,8 +244,9 @@ impl<R: FnMut(&mut App)> Ui<R> {
     fn close_if_unused(&mut self, runtime: &AgentRuntime) {
         let unused = match &self.remote {
             RemoteState::Running(running) => {
+                // A binding's controller lingers in the hub after its dialer stops.
                 running.surface.bound().is_empty()
-                    && running.surface.hub().device_count() == 0
+                    && terminal_count(running) == 0
                     && !running.server.has_live_ticket()
             }
             _ => false,
@@ -448,11 +449,13 @@ impl<R: FnMut(&mut App)> Ui<R> {
             return;
         }
         let mut revoked: Vec<(String, String)> = Vec::new();
+        let mut revoked_ids = Vec::new();
         let mut ambiguous = None;
         match outcome {
             Some(Ok(removed)) => {
                 for b in removed {
                     self.stop_binding(runtime, &b.id, &b.controller_label);
+                    revoked_ids.push(b.id);
                     revoked.push((b.controller_label.clone(), b.controller.to_string()));
                 }
             }
@@ -467,9 +470,13 @@ impl<R: FnMut(&mut App)> Ui<R> {
             return;
         }
         // This session's own bindings and attached terminals.
-        let mut live_closed = false;
+        let mut live_closed = std::collections::BTreeSet::new();
         if let RemoteState::Running(running) = &self.remote {
+            let file_removed: Vec<_> = revoked_ids;
             for b in session_matches {
+                if file_removed.contains(&b.id) {
+                    continue;
+                }
                 running.server.stop_dialer(&b.id);
                 running.surface.drop_bound(&b.id);
                 runtime.state.record_remote_event(
@@ -477,8 +484,8 @@ impl<R: FnMut(&mut App)> Ui<R> {
                     &format!("binding {} (\"{}\") was removed", b.id, b.label),
                     Decision::Allow,
                 );
+                live_closed.insert(b.node.clone());
                 revoked.push((b.label.clone(), b.node.clone()));
-                live_closed = true;
             }
             let mut terminal = None;
             let _ = running
@@ -487,7 +494,9 @@ impl<R: FnMut(&mut App)> Ui<R> {
                 .update(&mut |list| terminal = list.revoke(selector).ok());
             if let Some(device) = terminal {
                 running.surface.refresh_names();
-                live_closed |= running.server.revoke(&device.node);
+                if running.server.revoke(&device.node) {
+                    live_closed.insert(device.node.clone());
+                }
                 runtime.state.record_remote_event(
                     "device_revoked",
                     &format!("device {} (\"{}\") was revoked", device.node, device.label),
@@ -507,7 +516,7 @@ impl<R: FnMut(&mut App)> Ui<R> {
                 "revoked {} ({}){}",
                 sanitize_label(label),
                 fontaine_remote::short_node(node),
-                if live_closed {
+                if live_closed.contains(node) {
                     "; its connection was closed"
                 } else {
                     ""
@@ -987,6 +996,9 @@ impl<R: FnMut(&mut App)> Ui<R> {
                 Decision::Deny
             },
         );
+        if answer {
+            running.surface.confirm_scope(&request.node, request.scope);
+        }
         let _ = request.reply.send(answer);
     }
 

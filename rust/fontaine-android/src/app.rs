@@ -107,6 +107,9 @@ pub struct App {
     pending: Option<Box<Ticket>>,
     bindings: Vec<ControllerBinding>,
     sessions: Vec<Live>,
+    /// Sessions dropped because a newer one of their binding came up; the activity forgets their
+    /// resume points.
+    superseded: Vec<SessionKey>,
     selected: Option<SessionKey>,
     /// What the session screens read while no session is selected.
     idle: Mirror,
@@ -257,6 +260,7 @@ impl App {
             pending: None,
             bindings: Vec::new(),
             sessions: Vec::new(),
+            superseded: Vec::new(),
             selected: None,
             idle: Mirror::new(),
             awaiting: None,
@@ -375,6 +379,11 @@ impl App {
         }
     }
 
+    /// The sessions replaced since the last call, whose resume points the activity forgets.
+    pub fn take_superseded(&mut self) -> Vec<SessionKey> {
+        std::mem::take(&mut self.superseded)
+    }
+
     /// Gives up on a bound pairing whose session has not dialed in within the pairing window.
     pub fn tick(&mut self, now: Instant) {
         if matches!(self.screen, Screen::Pairing { bound: true, .. })
@@ -437,6 +446,20 @@ impl App {
             .iter()
             .find(|b| b.id == binding)
             .map_or(BindingScope::Session, |b| b.scope);
+        // A host session that ended while the app was away never said goodbye: its row stays
+        // down, and the binding's next session comes up under a new key.
+        let before = self.sessions.len();
+        let stale: Vec<SessionKey> = self
+            .sessions
+            .iter()
+            .filter(|s| s.binding == binding && s.down && s.key != key)
+            .map(|s| s.key)
+            .collect();
+        self.sessions.retain(|s| !stale.contains(&s.key));
+        if self.sessions.len() != before && self.selected.is_some_and(|k| stale.contains(&k)) {
+            self.selected = None;
+        }
+        self.superseded.extend(stale);
         match self.sessions.iter_mut().find(|s| s.key == key) {
             Some(live) => live.down = false,
             None => self.sessions.push(Live {
@@ -1277,6 +1300,20 @@ mod tests {
         assert!(app.view().sessions[0].down);
         app.on_controller_event(up(5, 1));
         assert!(!app.view().sessions[0].down, "it came back");
+    }
+
+    #[test]
+    fn a_new_session_of_a_binding_drops_its_down_rows() {
+        let mut app = App::new();
+        app.set_bindings(vec![binding(1, BindingScope::Project)]);
+        app.on_controller_event(up(5, 1));
+        app.pause();
+        app.on_controller_event(up(6, 1));
+        let view = app.view();
+        assert_eq!(view.sessions.len(), 1);
+        assert!(!view.sessions[0].down);
+        assert_eq!(app.take_superseded(), vec![session_key(5)]);
+        assert!(app.take_superseded().is_empty());
     }
 
     #[test]
