@@ -89,7 +89,7 @@ mod tests {
         swipe.release(release_at, horizontal, WIDTH, scale)
     }
 
-    // Slow drags: 0.5 s over the travel, so the release velocity stays under the fling speed.
+    // Slow drags: 1 s over the travel, so the release velocity stays under the fling speed.
     fn slow_to(x: f32) -> Vec<(f32, f32)> {
         let travel = 800.0 - x;
         (1..=10)

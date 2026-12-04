@@ -3665,7 +3665,7 @@ mod tests {
             10,
         );
         assert!(!first.contains(&Tap::Back));
-        let mut leaves = 0;
+        let mut scrolls = 0;
         for _ in 0..30 {
             let taps = drag(
                 &mut h,
@@ -3679,11 +3679,11 @@ mod tests {
                 break;
             }
             assert!(taps.is_empty());
-            leaves += 1;
+            scrolls += 1;
         }
         assert!(
-            (1..30).contains(&leaves),
-            "it scrolled for {leaves} drags before leaving"
+            (1..30).contains(&scrolls),
+            "it scrolled for {scrolls} drags before leaving"
         );
     }
 
