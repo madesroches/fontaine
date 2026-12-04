@@ -422,28 +422,34 @@ impl<R: FnMut(&mut App)> Ui<R> {
                 .collect(),
             _ => Vec::new(),
         };
-        let mut outcome = None;
-        if let Err(e) = self.files().update_bindings(&mut |list| {
-            // A label shared by two controllers, one in the file and one in this session, must
-            // not revoke both: decide before anything is removed.
-            let mut nodes: std::collections::BTreeSet<String> =
-                session_matches.iter().map(|b| b.node.clone()).collect();
-            match list.clone().remove(selector) {
-                Ok(would_remove) => {
-                    nodes.extend(would_remove.iter().map(|b| b.controller.to_string()));
-                    if nodes.len() > 1 {
-                        outcome = Some(Err(SelectorError::Ambiguous(nodes.len())));
+        let session_nodes: std::collections::BTreeSet<String> =
+            session_matches.iter().map(|b| b.node.clone()).collect();
+        // The session's own bindings alone can name several controllers; the file update may
+        // not even run (or fail), so this cannot wait for its outcome.
+        let mut outcome =
+            (session_nodes.len() > 1).then_some(Err(SelectorError::Ambiguous(session_nodes.len())));
+        if outcome.is_none()
+            && let Err(e) = self.files().update_bindings(&mut |list| {
+                // A label shared by two controllers, one in the file and one in this session,
+                // must not revoke both: decide before anything is removed.
+                let mut nodes = session_nodes.clone();
+                match list.clone().remove(selector) {
+                    Ok(would_remove) => {
+                        nodes.extend(would_remove.iter().map(|b| b.controller.to_string()));
+                        if nodes.len() > 1 {
+                            outcome = Some(Err(SelectorError::Ambiguous(nodes.len())));
+                            return;
+                        }
+                    }
+                    Err(SelectorError::Ambiguous(n)) => {
+                        outcome = Some(Err(SelectorError::Ambiguous(n)));
                         return;
                     }
+                    Err(SelectorError::NoMatch) => {}
                 }
-                Err(SelectorError::Ambiguous(n)) => {
-                    outcome = Some(Err(SelectorError::Ambiguous(n)));
-                    return;
-                }
-                Err(SelectorError::NoMatch) => {}
-            }
-            outcome = Some(list.remove(selector));
-        }) {
+                outcome = Some(list.remove(selector));
+            })
+        {
             // The in-session revocation below still runs.
             self.app
                 .transcript

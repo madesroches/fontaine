@@ -337,6 +337,23 @@ async fn revoking_a_label_shared_by_a_file_and_a_session_controller_removes_noth
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn revoking_a_label_shared_by_two_session_controllers_removes_nothing() {
+    let w = World::new(Vec::new()).with_config(DIRECT_ONLY);
+    let lookup = MemoryLookup::new();
+    let mut first = controller_in(Arc::default(), &lookup).await;
+    let mut second = controller_in(Arc::default(), &lookup).await;
+    let w = &w;
+    w.run_with(options(&lookup), |ui, _| async move {
+        bind_with(&ui, &mut first, "/remote-control-session").await;
+        bind_with(&ui, &mut second, "/remote-control-session").await;
+        ui.send("/remote revoke Pixel");
+        ui.wait_for("controllers match").await;
+    })
+    .await;
+    assert!(!rules(w).iter().any(|r| r == "binding_removed"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn an_offline_revoke_closes_a_connected_controller_on_its_next_frame() {
     let w = World::new(Vec::new()).with_config(DIRECT_ONLY);
     let lookup = MemoryLookup::new();

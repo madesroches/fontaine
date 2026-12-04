@@ -371,6 +371,8 @@ impl App {
     pub fn pause(&mut self) {
         for live in &mut self.sessions {
             live.down = true;
+            // No SessionDown arrives for a dropped controller; input stays refused until SessionUp.
+            live.mirror.reconnecting = Some(0);
         }
         self.selected = None;
         self.awaiting = None;
@@ -1389,6 +1391,11 @@ mod tests {
         assert_eq!(*app.screen(), Screen::Scan);
         assert_eq!(app.view().sessions.len(), 1);
         assert!(app.view().sessions[0].down);
+        app.open_session(session_key(9));
+        assert!(app.send_prompt("hi").is_none());
+        assert!(!app.mirror().can_answer());
+        app.on_controller_event(up(9, 1));
+        assert!(app.mirror().can_answer());
     }
 
     #[test]

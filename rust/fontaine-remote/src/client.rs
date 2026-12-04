@@ -333,7 +333,15 @@ async fn attach_with(
             Ok(mut link) => match first_reply(&mut link, pairing, options.controller).await {
                 Err(error) => Ended::Over(Err(error)),
                 Ok(Reply::Bound(binding)) => {
-                    // The host closes this connection itself; this end only has to let go.
+                    // The host commits only once the whole stream, Bye and FIN included, is
+                    // acknowledged; closing early would leave it unacknowledged.
+                    let _ = tokio::time::timeout(crate::server::LINGER, async {
+                        while matches!(
+                            next_frame(&mut link.recv, Some(&link.connection)).await,
+                            Frame::Host(_)
+                        ) {}
+                    })
+                    .await;
                     link.connection.close(0u32.into(), b"bound");
                     let _ = events.send(ClientEvent::Bound(binding));
                     return Ok(());
