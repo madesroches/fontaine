@@ -46,8 +46,10 @@ home shows a pairing-first empty state that leads into the scan view. Authorizat
     other screen Back goes to the system, which closes the app.
   - The loop renders every 16 ms while the surface exists (`:1192`) and drains controller events
     each frame, so a session that dials in already appears without a refresh.
-  - On `Resume` (`:1214`) the activity starts the controller; sessions dial it within
-    `DIAL_MAX + DIAL_ATTEMPT` (16 s, `fontaine-remote/src/dialer.rs:19-21`).
+  - On `Resume` (`:1214`) the activity starts the controller. A session's dial attempt may already
+    be in flight and time out after `DIAL_ATTEMPT` (8 s), then back off up to `DIAL_MAX` (8 s)
+    before a new attempt's connect and handshake (`fontaine-remote/src/dialer.rs:19-21`, `:146`,
+    `:244`); `fontaine-remote/tests/loopback.rs:904` waits `DIAL_ATTEMPT + DIAL_MAX + 10 s` for it.
 - Precedent: `tasks/completed/android_connect_screen_layout_plan.md` (insets, theme, scan card) and
   its mockups; `tasks/completed/832_remote_control_project_plan.md` (bindings, Forget semantics);
   `tasks/completed/android_session_friendly_names_plan.md` (names).
@@ -63,7 +65,7 @@ Screen::Home ──"Connect a new project"/"Scan a QR code"──▶ Screen::Sca
      ▲  ▲                                                     │ link read
      │  └──────────── Back (button or system key) ────────────┤
      │                                                         ▼
-     │                                              Screen::Confirm ── Cancel ──▶ Scan (Back ──▶ Home)
+     │                                              Screen::Confirm ── Cancel ──▶ link origin (Back ──▶ Home)
      │                                                         │ Pair
      │                                                         ▼
      ├──── Cancel / Back ───────────────────────────── Screen::Pairing ── session dials ──▶ Session
@@ -78,10 +80,14 @@ Screen::Home ──"Connect a new project"/"Scan a QR code"──▶ Screen::Sca
   ends on `Home`, still returns `Action::CancelPairing` when leaving `Pairing`. Every former "go to
   Scan" in `forget` and `pause` goes to `Home`; `pause` also moves `Pairing`, `Session` and `Error` to
   `Home`; `Scan` and `Confirm` stay put (so the camera permission dialog, which pauses the
-  activity, returns to the scan view). `decline_pairing` stays on `Scan`
-  (the person was scanning) and a bad link still leaves the person on `Scan` with the notice.
+  activity, returns to the scan view).
 - `submit_link` also accepts `Home`, so a link from the system camera (intent) at launch still
-  reaches the confirmation.
+  reaches the confirmation. `App` gains `link_origin: Screen` (`Home` or `Scan`), set by
+  `submit_link` to `Scan` when the link was submitted on `Scan` and to `Home` when it was submitted
+  on `Home` or `Error` (neither draws the field, so the link came from an intent); a link submitted
+  on `Confirm` keeps the origin already set. `decline_pairing` and a bad link return to
+  `link_origin` (a bad link with the notice), so Cancel or a bad link from an external link never
+  opens the camera view the person did not ask for.
 - `back_home` is also what the system Back key does on `Scan`, `Confirm`, `Pairing` and `Error`
   (see Activity). On `Home` and `Session` Back keeps today's behaviour (system / chrome first).
 
@@ -124,8 +130,18 @@ pub enum IdleState { Waiting, NoSession }
   kept whole. `name` stays the friendly name so the drawer and the docs keep one naming rule.
 - **Session state**: `Reconnecting` when `down`; otherwise `Connecting` until the mirror has a
   status, then `Live`.
-- **Idle state** of a group with no session: `Waiting` while less than `DIAL_MAX + DIAL_ATTEMPT`
-  has passed since the controller started listening, else `NoSession`. `App` gains
+- **Stale down rows**: a host session that ended while the app was away never sends Bye and never
+  comes back. `Live` gains `down_since: Option<Instant>`, set to `last_tick` by `SessionDown` and
+  `pause` and cleared by `SessionUp`. `view()` leaves out a down row once `IDLE_CUTOFF` has elapsed
+  since the later of `down_since` and `listening_since` (a missing one counts as zero elapsed, as
+  below), so a group whose only rows are stale falls to `NoSession`. The row is hidden, not removed:
+  the `Live` and its mirror stay, so a session that dials in later reappears in its place, and
+  `Bye` and `session_up`'s stale sweep still remove it as today.
+- **Idle state** of a group with no session: `Waiting` while less than `IDLE_CUTOFF` has passed
+  since the controller started listening, else `NoSession`. `IDLE_CUTOFF` is a new `app.rs` const,
+  `DIAL_ATTEMPT + DIAL_MAX + 10 s` (26 s): an attempt in flight at resume may time out, back off and
+  dial again, and the 10 s margin for that last connect and handshake matches the loopback test's.
+  A running session should have dialed by then, though a slow network can still exceed it. `App` gains
   `listening_since: Option<Instant>`, set by a new `App::resume(now)` that the activity calls when
   the controller starts, cleared by `pause`; `view()` reads it against a `now` the activity passes
   through `App::tick` (already called every frame, `mod.rs:1076`), stored as `last_tick`, so `view`
@@ -194,8 +210,10 @@ explains that Forget rejects the binding's sessions until the next pairing, and 
 
 1. **State machine** (`app.rs`)
    - Add `Screen::Home`; start there; add `open_scan`, rename `back_to_scan` → `back_home`, retarget
-     `forget`/`pause`; let `submit_link` accept `Home`.
-   - Add `resume(now)`, `listening_since`, `last_tick` (set in `tick`).
+     `forget`/`pause`; let `submit_link` accept `Home`; add `link_origin` for `decline_pairing` and
+     the bad-link branch.
+   - Add `resume(now)`, `listening_since`, `last_tick` (set in `tick`), `IDLE_CUTOFF`, and
+     `Live::down_since` for hiding stale down rows.
    - Replace `View::sessions`/`bindings` and `BindingRow` with `groups: Vec<HomeGroup>`; add
      `SessionState`, `IdleState`, `row_label`, the grouping in `App::view`, and the test-only
      `session_rows()`.
@@ -230,7 +248,10 @@ explains that Forget rejects the binding's sessions until the next pairing, and 
 - 2026-12-04: Forget sits behind Manage rather than inline, so a stray tap on the everyday screen cannot delete a binding.
 - 2026-12-04: groups and rows keep store/arrival order rather than sorting live-first, so rows do not move under a finger.
 - 2026-12-04: the row label is the friendly name minus the group title, not a new descriptor API in `fontaine-remote`, so there is one naming rule.
-- 2026-12-04: the idle "waiting" state is time-based (the 16 s dial window since listening started), as the app cannot ask the host.
+- 2026-12-04: the idle "waiting" state is time-based (the dial window since listening started), as the app cannot ask the host.
+- AFK: 2026-12-04: the idle cutoff is `IDLE_CUTOFF = DIAL_ATTEMPT + DIAL_MAX + 10 s` (26 s), not `DIAL_MAX + DIAL_ATTEMPT` (16 s), because an attempt in flight at resume can time out, back off and dial again; the margin matches `fontaine-remote/tests/loopback.rs`, and the plan no longer claims the cutoff is exact.
+- AFK: 2026-12-04: Cancel on the confirmation and a bad link return to the screen the link was submitted from (`link_origin`: `Scan` from the scan view, `Home` from home or an error screen), rather than always to `Scan`, so an external link never opens the camera the person did not ask for while scanning keeps its current behaviour.
+- AFK: 2026-12-04: a down row is hidden from the view once `IDLE_CUTOFF` has passed since the later of its `down_since` and `listening_since`, so a host session that ended while the app was away stops reading "Reconnecting" and its card falls to `NoSession`; the `Live` is kept (not removed, no new state) so a late redial reappears in place.
 
 ## Documentation
 
@@ -263,14 +284,20 @@ All logic sits in the portable `app.rs` and the headless ImGui harness in `ui.rs
 - `pause` from `Error`, `Session` and `Pairing` lands on `Home`; from `Scan` and `Confirm` the screen
   is unchanged.
 - A link submitted on `Home` reaches `Confirm`; a bad link on `Scan` stays on `Scan` with the notice;
-  `decline_pairing` stays on `Scan`.
+  `decline_pairing` after a link from `Scan` returns to `Scan`. A link on `Home` → Cancel → `Home`;
+  a bad link on `Home` → `Home` with the notice; a link on `Error` → Cancel → `Home`.
 - Grouping: two project bindings and a session binding with sessions spread across them give groups
   in store order with each session under its binding; a session whose binding is unknown gets its own
   trailing group titled from its host and project; forgetting a binding removes its group and rows.
 - Session state: up with no status → `Connecting`; after a status → `Live`; `SessionDown` or `pause`
   → `Reconnecting`; up again → `Live`.
-- Idle state: a binding with no session is `Waiting` just after `resume(t)` and `NoSession` once
-  `tick(t + DIAL_MAX + DIAL_ATTEMPT)` ran; after `pause` (no listening) it is `NoSession`.
+- Idle state: a binding with no session is `Waiting` just after `resume(t)` and still at
+  `tick(t + DIAL_MAX + DIAL_ATTEMPT)`, and `NoSession` once `tick(t + IDLE_CUTOFF)` ran; after
+  `pause` (no listening) it is `NoSession`.
+- Stale rows: a session up, then `pause`, `resume(t)`: its row is `Reconnecting` until
+  `tick(t + IDLE_CUTOFF)`, after which the row is gone and the group is `NoSession`; the same session
+  coming up again restores its row as `Live`. A `SessionDown` long after `resume` keeps its row
+  `Reconnecting` until `IDLE_CUTOFF` past that tick.
 - `row_label`: a name with the title and a descriptor gives the descriptor; a name equal to the title
   gives "Session"; a name with another base is kept whole; a `#n` suffix survives.
 - A session that dials in while on `Home` adds its row and leaves the screen on `Home` (the existing
@@ -305,7 +332,9 @@ the system Back key only exist on a device:
 3. Start a second `fontaine` in that folder while home is on screen → its row appears, amber
    "connecting" then green "live", without touching the screen.
 4. Put the app in the background and reopen it → home, rows "reconnecting" then "live"; a project with
-   nothing running reads "Waiting…" for about 16 s, then "No session running".
+   nothing running reads "Waiting…" for about 26 s, then "No session running". Quit a host session
+   while the app is in the background, then reopen it → its row reads "reconnecting" for about 26 s,
+   then goes, and its card reads "No session running" if it had no other session.
 5. **Manage** → **Forget** a project → its card goes and the host status bar reports the revocation.
 
 ## Open Questions
