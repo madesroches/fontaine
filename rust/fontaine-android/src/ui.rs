@@ -1045,7 +1045,7 @@ fn home_group(at: usize, group: &HomeGroup, managing: bool, taps: &mut Vec<Tap>)
             Some(_) => text_width("Forget") + 2.0 * pad_x,
             None => text_width(tag),
         };
-        let (_, spacing_y) = style_pair(|s| s.ItemSpacing);
+        let (spacing_x, _) = style_pair(|s| s.ItemSpacing);
         // SAFETY: a frame is open inside a child; the pushes are popped below.
         unsafe {
             sys::igPushFont(
@@ -1054,7 +1054,7 @@ fn home_group(at: usize, group: &HomeGroup, managing: bool, taps: &mut Vec<Tap>)
             );
             sys::igPushStyleColor_Vec4(sys::ImGuiCol_Text, rgba(BRIGHT));
             sys::igPushTextWrapPos(
-                sys::igGetCursorPosX() + (avail_width() - reserved - spacing_y).max(1.0),
+                sys::igGetCursorPosX() + (avail_width() - reserved - spacing_x).max(1.0),
             );
         }
         text(&group.title);
