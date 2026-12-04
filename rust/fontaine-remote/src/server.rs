@@ -437,6 +437,14 @@ async fn bind_controller(
     }
     let _ = write_frame(send, &HostMsg::Bye).await;
     let _ = send.finish();
+    // A write only buffers locally: commit only once the controller has acknowledged the whole
+    // stream, so an app that left mid-pairing leaves no binding behind.
+    if !matches!(
+        tokio::time::timeout(LINGER, send.stopped()).await,
+        Ok(Ok(None))
+    ) {
+        return;
+    }
     if let Err(e) = shared.session.bound(&bound) {
         shared.session.warn(
             &format!("could not store the binding for device {from}"),

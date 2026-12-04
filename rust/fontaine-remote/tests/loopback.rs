@@ -722,6 +722,26 @@ async fn a_binding_the_app_does_not_know_is_rejected_and_the_dialer_goes_inert()
 }
 
 #[tokio::test]
+async fn forgetting_a_binding_closes_its_live_session_and_the_next_dial_is_rejected() {
+    let host = lookup_host().await;
+    let (mut controller, store) = controller().await;
+    let (id, _session) = bind(&host, &mut controller).await;
+    controller.forget(&id).unwrap();
+    assert!(store.bindings().unwrap().bindings.is_empty());
+    until_event(&mut controller, session_down).await;
+    wait_for_state(&host, &id, ControllerState::Inert).await;
+    assert!(
+        tokio::time::timeout(Duration::from_secs(3), async {
+            until_event(&mut controller, session_up).await
+        })
+        .await
+        .is_err(),
+        "a forgotten binding was dialed again"
+    );
+    host.server.shutdown().await;
+}
+
+#[tokio::test]
 async fn a_revoked_binding_stops_dialing_and_the_app_sees_no_new_session() {
     let host = lookup_host().await;
     let (mut controller, _store) = controller().await;

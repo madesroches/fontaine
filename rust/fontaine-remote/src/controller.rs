@@ -140,7 +140,7 @@ struct Inner {
     store: Arc<dyn ControllerStore>,
     label: String,
     events: mpsc::UnboundedSender<ControllerEvent>,
-    sessions: Mutex<HashMap<SessionKey, mpsc::UnboundedSender<ClientMsg>>>,
+    sessions: Mutex<HashMap<SessionKey, (BindingId, mpsc::UnboundedSender<ClientMsg>)>>,
     resume: ResumePoints,
 }
 
@@ -277,16 +277,29 @@ impl Controller {
             .sessions
             .lock()
             .expect("the session map lock is poisoned");
-        if let Some(tx) = sessions.get(&session) {
+        if let Some((_, tx)) = sessions.get(&session) {
             let _ = tx.send(message);
         }
     }
 
-    /// Deletes a binding; its sessions are rejected from then on.
+    /// Deletes a binding and says goodbye on its live sessions, so the host's next dial is
+    /// rejected.
     pub fn forget(&self, id: &BindingId) -> std::io::Result<()> {
-        self.inner.store.update_bindings(&mut |list| {
+        let result = self.inner.store.update_bindings(&mut |list| {
             list.remove(id);
-        })
+        });
+        for (binding, tx) in self
+            .inner
+            .sessions
+            .lock()
+            .expect("the session map lock is poisoned")
+            .values()
+        {
+            if binding == id {
+                let _ = tx.send(ClientMsg::Bye);
+            }
+        }
+        result
     }
 }
 
@@ -306,6 +319,7 @@ impl Drop for Controller {
             .lock()
             .expect("the session map lock is poisoned")
             .values()
+            .map(|(_, tx)| tx)
         {
             let _ = tx.send(ClientMsg::Bye);
         }
@@ -450,7 +464,7 @@ async fn run_session(
         .sessions
         .lock()
         .expect("the session map lock is poisoned")
-        .insert(session, input_tx);
+        .insert(session, (binding.id, input_tx));
     let _ = inner.events.send(ControllerEvent::SessionUp {
         session,
         binding: binding.id,
@@ -484,7 +498,7 @@ async fn run_session(
             .expect("the session map lock is poisoned");
         let current = sessions
             .get(&session)
-            .is_some_and(|tx| tx.same_channel(&ours));
+            .is_some_and(|(_, tx)| tx.same_channel(&ours));
         if !current {
             return;
         }

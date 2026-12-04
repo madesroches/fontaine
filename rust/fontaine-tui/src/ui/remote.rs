@@ -207,7 +207,8 @@ impl<R: FnMut(&mut App)> Ui<R> {
         };
         let mut removed = None;
         if let Err(e) = self.files().update_bindings(&mut |list| {
-            removed = list.remove(&project).ok().and_then(|mut v| v.pop());
+            removed = list.for_project(&project).cloned();
+            list.bindings.retain(|b| b.project != project);
         }) {
             self.app
                 .transcript
@@ -443,10 +444,10 @@ impl<R: FnMut(&mut App)> Ui<R> {
             }
             outcome = Some(list.remove(selector));
         }) {
+            // The in-session revocation below still runs.
             self.app
                 .transcript
                 .error(format!("could not update the bindings: {}", chain(&e)));
-            return;
         }
         let mut revoked: Vec<(String, String)> = Vec::new();
         let mut revoked_ids = Vec::new();

@@ -339,8 +339,8 @@ impl App {
     /// Deletes a binding: its sessions are rejected from then on.
     pub fn forget(&mut self, id: BindingId) -> Action {
         self.bindings.retain(|b| b.id != id);
-        // The controller keeps the connection until it ends, but a forgotten binding's sessions
-        // are not shown and cannot be opened.
+        // The controller closes the binding's live sessions; until their rows go down they are
+        // hidden and cannot be opened.
         let gone: Vec<SessionKey> = self
             .sessions
             .iter()
