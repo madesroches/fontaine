@@ -60,7 +60,7 @@ Session notices become timed: each lasts `NOTICE_TTL` (6 s) from the first tick 
 - `App::notice` (the app-level notice: bindings, controller start, clipboard, text size) is
   unchanged. `App::view` passes it as `app_notice`, so on the session screen it draws in the same
   untappable `notice_line` box, takes priority over the session notice, and is cleared only by
-  `submit_link` and `confirm_pairing`. Whether it should expire is in Open Questions.
+  `submit_link` and `confirm_pairing`. It does not expire (see Decisions).
 
 No host or protocol change: the AFK notices remain the way the host tells a device about AFK,
 and the terminal attach client's behaviour is unchanged.
@@ -101,6 +101,10 @@ and the terminal attach client's behaviour is unchanged.
 - **Stamp on first tick** vs. **a clock passed into `on_client_event`**: the mirror's event path
   is clock-free and its tests build events directly; one stamping point in `tick` keeps it so.
 
+## Decisions
+
+- 2026-12-04: AFK: app-level notices (clipboard, text-size save, bindings, controller errors) stay unchanged and do not expire; only the session (host) notice a mode switch raises is in the issue's scope, and those local failures are not raised by a mode switch.
+
 ## Testing Strategy
 
 Unit tests in `app.rs` (constructed events and explicit `Instant`s, no device needed):
@@ -115,12 +119,6 @@ Unit tests in `app.rs` (constructed events and explicit `Instant`s, no device ne
 - A `Warning` notice and a `PromptRejected` expire the same way; the existing
   `a_rejected_prompt_and_host_notices_reach_the_view` keeps passing.
 - A notice on a session that is not on screen is not aged until it is shown.
-
-## Open Questions
-
-- Should app-level notices (clipboard, text-size save, bindings, controller errors) also expire
-  after `NOTICE_TTL` while on the session screen, where they draw in the same box and hide host
-  notices?
 
 ## Manual Verification
 
