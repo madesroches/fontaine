@@ -153,7 +153,9 @@ async fn a_project_binding_is_stored_owner_only_audited_and_never_leaks_its_key(
     .await;
     let file = std::fs::read_to_string(w.data.join("remote_bindings.json")).unwrap();
     let project = project_of(&w);
-    assert!(file.contains(&project), "{file}");
+    // The file is JSON, so a Windows path appears with its backslashes escaped.
+    let escaped = project.replace('\\', "\\\\");
+    assert!(file.contains(&escaped), "{file}");
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
