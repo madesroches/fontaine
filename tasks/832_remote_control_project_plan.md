@@ -270,8 +270,10 @@ Notes on the loop:
 **The app's side** is a new `fontaine-remote/src/controller.rs` holding
 `Controller::start(store: Arc<dyn ControllerStore>, relay) -> Controller`, portable and tested
 on the host.
-- It builds an endpoint under `device_key()` with `presets::N0`. It is reachable and publishes its
-  node id only while it runs, with `alpns([CONTROL_ALPN])`.
+- It builds an endpoint under `device_key()`, picking the preset as `RemoteServer::start` does:
+  `presets::N0` only for `RelayMode::Default`, otherwise `presets::Minimal` with that relay mode, so
+  nothing publishes unless the relay is the default. It is reachable and publishes its
+  node id (default relay only) only while it runs, with `alpns([CONTROL_ALPN])`.
 - For each incoming connection it:
   1. accepts the bi stream and reads `ControlMsg::Hello`;
   2. sends `Challenge` with a fresh nonce;
@@ -315,8 +317,6 @@ on the host.
   - A subagent has no TUI.
 - If the file cannot be read, the session starts without remote control and the error goes through
   `Approver::warn`. This fails closed.
-- The model has no tool for it.
-- A device cannot run `/remote*`: `device_allowed` already refuses `Command::Remote`.
 - Audit: `record_remote_event("auto_enabled", "binding <id> controller <node>", Allow)` at enable.
 - A transcript notice reads "remote control is on: this project is bound to `<label>`
   (/remote-control-project off removes it)".
@@ -397,14 +397,13 @@ A read error counts as revoked, which keeps today's fail-closed rule.
   session bindings need a new ticket. Only a project binding comes back (per the `/clear` rule in §5).
 - The host still asks for confirmation when a terminal attaches. This is unchanged and
   conservative.
-- When the endpoint ends (the session ends, `/clear` or `/remote off`), the next attach needs a new ticket.
 - A stale `attach_hosts.json` is left on disk and ignored.
 
 ### 9. Android app
 
 - **Lifecycle**:
   - `Resume` starts a `Controller` (and a camera, on the scan screen).
-  - `Pause` drops the `Controller` and any pairing `Client`. That is the "only while the app is
+  - `Pause` drops the `Controller` (and with it any pairing in progress). That is the "only while the app is
     open" rule: no background service and no notification.
 - **Screens**:
   - `Scan` gains a **Sessions** list instead of "Paired hosts". The live sessions are grouped by
@@ -600,6 +599,8 @@ Each property, and what keeps it:
     text.
   - Describe the controller connection, the binding credential and the trust model.
   - Add the status-bar texts and the app's address-lookup publication while it is open.
+- `docs/remote.md:73-76` ("Pair a phone with a QR code", which mentions `/remote-control` and `/remote on`): rewrite for
+  `/remote-control-session` and `/remote-control-project`.
 - `docs/android.md`:
   - Pairing now binds; update the pair step at `:26` (it mentions `fontaine --remote`,
     `/remote-control` and `/remote on`).
@@ -678,7 +679,8 @@ in-process test relay.
   - `fontaine --remote` in a bound project starts one endpoint, runs the dialer and shows a ticket.
   - Two `Ui` remote hosts at once both start: this replaces
     `another_session_holding_the_host_lock_refuses_remote_on`.
-  - `/remote-control` and `/remote on` are unknown commands.
+  - `/remote-control` is an unknown command.
+  - `/remote on` is refused with the `/remote` usage text.
   - A device's `/remote-control-project` is refused and audited.
   - An unreadable bindings file starts the session without remote control and warns.
 - **`fontaine` integration**
@@ -713,4 +715,4 @@ relay and address lookup, and the Android lifecycle.
 
 ## Open Questions
 
-None that block implementation. The AFK decisions above settle the open points.
+None.
