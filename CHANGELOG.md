@@ -126,6 +126,9 @@ All notable changes are recorded here. The format follows
 - `claude-subscription` treats a `message_stop` with no stop reason as a cut stream and retries it,
   instead of failing the turn with a request error (#826). A protocol failure's `request_failed`
   ledger record now also keeps the last 8 raw CLI lines, redacted and cut to 1 KiB each.
+- Switching the mode in the Android app no longer leaves a text box at the top of the screen
+  (#839): a host notice, such as the one AFK mode sends when it turns on or off, shows under the
+  status pill for six seconds and then goes away. Its time starts once the drawer is closed.
 
 ## [0.1.0] - 2026-11-30
 
