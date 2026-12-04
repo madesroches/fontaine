@@ -130,7 +130,9 @@ pub enum IdleState { Waiting, NoSession }
   `listening_since: Option<Instant>`, set by a new `App::resume(now)` that the activity calls when
   the controller starts, cleared by `pause`; `view()` reads it against a `now` the activity passes
   through `App::tick` (already called every frame, `mod.rs:1076`), stored as `last_tick`, so `view`
-  stays pure and tests drive time explicitly.
+  stays pure and tests drive time explicitly. A missing `last_tick`, or one earlier than
+  `listening_since`, counts as zero elapsed (`last_tick.map_or(ZERO, |t| t.saturating_duration_since(since))`),
+  so a group is `Waiting` until the first tick after `resume`.
 - `View::is_empty_home()` is true when there are no groups: the renderer draws the empty state.
 - Tests that read `view.sessions` / `view.bindings` move to a small `View::session_rows()` iterator
   over all groups (test helper, `#[cfg(test)]`); `this_session` assertions move to
@@ -149,11 +151,12 @@ explains that Forget rejects the binding's sessions until the next pairing, and 
 - `home(view, frame, state, taps)`:
   - Non-empty: title row ("Sessions" heading, Manage/Done small button at the right), then one
     bordered child per group (`igBeginChild` with `ImGuiChildFlags_Borders |
-    ImGuiChildFlags_AutoResizeY`, the scan card's border colour): the title in bold, the scope tag
-    (`project` / `this session only`) or Forget, then one full-width `secondary_button` per row whose
-    label is the state dot (drawn with `ImDrawList_AddCircleFilled` like `scanning_label`), the row
-    label and the state word right-aligned, built through `host_label` so ids stay unique and a
-    `##` in a name is still safe. An idle group draws its dot and "Waiting for the session to
+    ImGuiChildFlags_AutoResizeY`, the scan card's border colour): the title in BRIGHT (slightly larger, like `heading`), the scope tag
+    (`project` / `this session only`) or Forget, then one full-width row per session drawn like
+    `pill_body`: an `igInvisibleButton` whose id comes from the session's short id (through
+    `host_label` so a `##` in it is safe) and which calls `record_item_rect` so the harness finds it,
+    then on the draw list the state dot (`ImDrawList_AddCircleFilled`, like `scanning_label`), the
+    left-aligned row label and the right-aligned state word. An idle group draws its dot and "Waiting for the session to
     connect…" or "No session running. Start fontaine in this folder." (session-scope: "…Run
     `/remote-control-session` again to pair."). The groups scroll in a child region; **Connect a new
     project** (`secondary_button`) is pinned below it.
@@ -242,7 +245,9 @@ explains that Forget rejects the binding's sessions until the next pairing, and 
     on their own.
   - "Editing the message field": "the scan screen's paste field" wording stays valid; check it reads
     right after the split.
-  - "In a session": Leave returns to the home screen.
+  - "In a session": Leave returns to the home screen; reword the drawer line (~106) that says it
+    holds "the session's name as the sessions list shows it" to say the drawer shows the session's
+    full friendly name.
 - `docs/remote.md` "The Android app": "the app lists each bound project with its sessions" in place
   of the scan-screen lists.
 - `CHANGELOG.md`: one Unreleased line.
@@ -276,7 +281,8 @@ All logic sits in the portable `app.rs` and the headless ImGui harness in `ui.rs
 
 - Empty home draws "Scan a QR code" and tapping it yields `[Tap::OpenScan]`; no "Allow camera" is
   drawn on home.
-- Populated home: each session row is drawn under its id and tapping it yields `OpenSession(key)`
+- Populated home: each session row is found under its short-id item key (recorded by
+  `record_item_rect`) and tapping it yields `OpenSession(key)`
   (the two existing session-list tests, moved); names holding `##` still draw whole and open.
 - Forget is not drawn until Manage is tapped; after it, tapping a binding's Forget yields
   `ForgetBinding(id)` (the existing bindings test, extended); Done hides it again.
