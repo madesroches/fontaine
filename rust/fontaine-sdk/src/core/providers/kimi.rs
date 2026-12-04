@@ -16,6 +16,7 @@ use rig_core::providers::openai::OpenAI as Client;
 
 use super::gateway::{KIMI_DIALECT, ModelsFetcher};
 use super::kimi_quota::KimiQuota;
+use super::list_ids;
 use super::{AccountClient, Billing, ConnectContext, CredentialPolicy, Provider, ServedModel};
 use crate::core::quota::QuotaSource;
 use crate::core::transport::caused_client;
@@ -79,11 +80,7 @@ impl AccountClient for Connected {
     }
 
     fn list(&self) -> BoxFuture<'_, Result<Vec<String>, Box<ProviderError>>> {
-        async move {
-            let list = self.client.list_models().await.map_err(Box::new)?;
-            Ok(list.data.into_iter().map(|m| m.id).collect())
-        }
-        .boxed()
+        list_ids(self.client.list_models()).boxed()
     }
 
     fn served_model(&self, model: &str) -> BoxFuture<'_, Result<Option<ServedModel>, String>> {

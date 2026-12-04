@@ -21,6 +21,7 @@ use rig_core::catalog::Catalog;
 use super::context_editing;
 use super::defer_wire::DeferWire;
 use super::derived_facts::{Price, facts_as, no_facts_notice, notice, unlisted, unlisted_facts};
+use super::list_ids;
 use super::warn::Warn;
 use super::{
     AccountClient, CacheScope, ConnectContext, CredentialPolicy, PromptCaching, Provider, vendor,
@@ -229,11 +230,7 @@ impl AccountClient for Connected {
     }
 
     fn list(&self) -> BoxFuture<'_, Result<Vec<String>, Box<ProviderError>>> {
-        async move {
-            let list = self.client.list_models().await.map_err(Box::new)?;
-            Ok(list.data.into_iter().map(|m| m.id).collect())
-        }
-        .boxed()
+        list_ids(self.client.list_models()).boxed()
     }
 }
 

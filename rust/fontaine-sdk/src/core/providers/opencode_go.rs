@@ -25,6 +25,7 @@ use super::derived_facts::unlisted_facts;
 use super::device_flow::{
     DeviceFlow, DeviceFlowEndpoints, FlowError, REQUEST_TIMEOUT, RefreshError,
 };
+use super::list_ids;
 use super::multi_wire::WireClients;
 use super::token_source::{Refresher, TokenSource};
 use super::{
@@ -227,11 +228,7 @@ impl AccountClient for GoClient {
     }
 
     fn list(&self) -> BoxFuture<'_, Result<Vec<String>, Box<ProviderError>>> {
-        async move {
-            let list = self.listing.list_models().await.map_err(Box::new)?;
-            Ok(list.data.into_iter().map(|m| m.id).collect())
-        }
-        .boxed()
+        list_ids(self.listing.list_models()).boxed()
     }
 }
 

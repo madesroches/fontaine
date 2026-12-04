@@ -12,9 +12,10 @@ use rig_core::{DynModel, Model};
 
 use super::gateway::{GATEWAY, ModelsFetcher};
 use super::kimi_quota::KimiQuota;
+use super::list_ids;
 use super::reasoning_parts::ReasoningPartsWire;
 use super::{AccountClient, ConnectContext, CredentialPolicy, Provider, ServedModel};
-use crate::core::config::{Account, QuotaKind};
+use crate::core::config::QuotaKind;
 use crate::core::quota::QuotaSource;
 use crate::core::transport::caused_client;
 use crate::tools::error_chain::chain;
@@ -36,16 +37,6 @@ impl Provider for OpenAiCompatible {
 
     fn accepts_quota(&self) -> bool {
         true
-    }
-
-    fn validate(&self, account: &Account) -> Result<(), (&'static str, String)> {
-        if account.base_url.as_deref().is_none_or(str::is_empty) {
-            return Err((
-                "base_url",
-                "required for kind = \"openai-compatible\"".to_string(),
-            ));
-        }
-        Ok(())
     }
 
     fn connect(&self, ctx: ConnectContext<'_>) -> Result<Arc<dyn AccountClient>, String> {
@@ -95,11 +86,7 @@ impl AccountClient for Connected {
     }
 
     fn list(&self) -> BoxFuture<'_, Result<Vec<String>, Box<ProviderError>>> {
-        async move {
-            let list = self.client.list_models().await.map_err(Box::new)?;
-            Ok(list.data.into_iter().map(|m| m.id).collect())
-        }
-        .boxed()
+        list_ids(self.client.list_models()).boxed()
     }
 
     fn served_model(&self, model: &str) -> BoxFuture<'_, Result<Option<ServedModel>, String>> {

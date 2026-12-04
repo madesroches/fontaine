@@ -106,13 +106,9 @@ impl Provider for Databricks {
     }
 
     fn validate(&self, account: &Account) -> Result<(), (&'static str, String)> {
+        // check_account has already refused a missing URL.
         let Some(url) = account.base_url.as_deref().filter(|u| !u.is_empty()) else {
-            return Err((
-                "base_url",
-                "required for kind = \"databricks\": the workspace origin, such as \
-                 `https://<workspace>`"
-                    .to_string(),
-            ));
+            return check_model_facts(account);
         };
         let parsed = reqwest::Url::parse(url).map_err(|_| {
             (
@@ -599,10 +595,8 @@ mod tests {
             assert_eq!(key, "base_url", "{bad}");
             assert!(message.contains("without a path"), "{message}");
         }
-        let (key, message) = check(None).unwrap_err();
-        assert_eq!(key, "base_url");
-        assert!(message.contains("required"), "{message}");
-        assert_eq!(check(Some("")).unwrap_err().0, "base_url");
+        assert!(check(None).is_ok());
+        assert!(check(Some("")).is_ok());
         assert_eq!(check(Some("not a url")).unwrap_err().0, "base_url");
     }
 
