@@ -14,7 +14,7 @@ use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
-use crate::binding::{BindingScope, ControllerBinding};
+use crate::binding::ControllerBinding;
 use crate::link::{Ended, Frame, Link, Progress, next_frame, pump};
 use crate::paired::ClientStore;
 use crate::protocol::{
@@ -419,10 +419,7 @@ async fn first_reply(
                     host_label: sanitize_label(&host_label),
                     project: sanitize_label(&project),
                     project_path,
-                    scope: match scope {
-                        BindingScope::Session => BindingScope::Session,
-                        BindingScope::Project => BindingScope::Project,
-                    },
+                    scope,
                     created_at: now,
                     last_seen: now,
                 })))

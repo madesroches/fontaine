@@ -726,8 +726,13 @@ impl<R: FnMut(&mut App)> Ui<R> {
                 Ok(()) => bound_to = Some((id, controller, label)),
                 Err(DialError::NoAddressLookup) => {
                     surface.drop_bound(&id);
+                    let ending = if ticket.is_some() {
+                        "the binding is not dialed; remote control is on for the ticket only"
+                    } else {
+                        "remote control stays off"
+                    };
                     runtime.approver().warn(&format!(
-                        "this project is bound to {}, but controller bindings need `[remote] relay = \"default\"`; remote control stays off",
+                        "this project is bound to {}, but controller bindings need `[remote] relay = \"default\"`; {ending}",
                         sanitize_label(&label)
                     ));
                     if ticket.is_none() {
