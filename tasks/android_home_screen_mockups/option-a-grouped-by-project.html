@@ -1,0 +1,164 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Fontaine Android home screen: option A, grouped by project</title>
+<style>
+  :root {
+    --bg: #0f0f14;
+    --text: #e8e8ec;
+    --dim: #9ea5b3;
+    --frame-bg: #1d2230;
+    --border: #4a5063;
+    --accent: #2b6bd1;
+    --neutral: #383d4d;
+    --warn: #ffcc4d;
+    --live: #4dd98a;
+    --amber: #ffb347;
+    --off: #6b7080;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 24px; background: #222; color: #ccc; font: 14px system-ui, sans-serif; }
+  h1 { font-size: 16px; font-weight: 600; margin: 0 0 4px; }
+  p.note { margin: 0 0 20px; color: #999; max-width: 1100px; }
+  .row { display: flex; gap: 32px; flex-wrap: wrap; align-items: flex-start; }
+  figure { margin: 0; }
+  figcaption { margin-top: 8px; color: #aaa; font-size: 13px; max-width: 360px; }
+  .phone { width: 360px; height: 800px; background: var(--bg); border-radius: 24px; border: 2px solid #444; position: relative; overflow: hidden;
+           font-family: ui-monospace, "DejaVu Sans Mono", Menlo, monospace; color: var(--text); }
+  .status { height: 40px; display: flex; justify-content: space-between; align-items: center; padding: 0 16px; font: 13px system-ui, sans-serif; color: #ddd; }
+  .content { position: absolute; top: 40px; bottom: 24px; left: 0; right: 0; padding: 16px; overflow: hidden; }
+  .hd { font-size: 25px; line-height: 1.2; margin: 4px 0 6px; font-weight: 700; }
+  .cap { font-size: 16px; color: var(--dim); margin: 6px 0 12px; line-height: 1.35; }
+  .btn { display: block; width: 100%; border: 0; border-radius: 8px; padding: 12px 14px; font: inherit; font-size: 18px; color: var(--text); background: var(--neutral); margin-top: 10px; text-align: center; }
+  .btn.primary { background: var(--accent); }
+  .btn.small { display: inline-block; width: auto; font-size: 15px; padding: 6px 12px; margin: 0; }
+  .topbar { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; }
+  .topbar .hd { margin: 0; }
+  .group { border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; margin-top: 12px; background: #14161d; }
+  .ghead { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+  .gname { font-size: 17px; font-weight: 700; }
+  .gscope { font-size: 13px; color: var(--dim); }
+  .sess { display: flex; align-items: center; gap: 10px; border-radius: 8px; background: var(--neutral); padding: 11px 12px; margin-top: 8px; font-size: 16px; }
+  .sess .name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .sess .state { font-size: 13px; color: var(--dim); }
+  .dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; flex: none; }
+  .dot.live { background: var(--live); }
+  .dot.amber { background: var(--amber); animation: pulse 1.2s infinite ease-in-out; }
+  .dot.off { background: var(--off); }
+  @keyframes pulse { 50% { opacity: .25; } }
+  .empty { font-size: 15px; color: var(--dim); margin-top: 8px; display: flex; gap: 10px; align-items: center; }
+  .forget { background: #6b2b2b; }
+  .footer { position: absolute; left: 16px; right: 16px; bottom: 16px; }
+  .steps { font-size: 16px; color: var(--text); margin: 14px 0; padding-left: 22px; line-height: 1.45; }
+  .steps code { color: var(--live); }
+  .card { border: 1px solid var(--border); border-radius: 8px; width: 100%; aspect-ratio: 1 / 1; max-height: 300px; display: flex; flex-direction: column; align-items: center; justify-content: flex-end; gap: 8px; padding: 0 0 14px; text-align: center;
+          background: linear-gradient(160deg, #3a3a3a, #1a1a1a 60%); }
+  .card .strip { background: rgba(0,0,0,.6); width: 100%; padding: 10px; }
+  .field { border: 1px solid var(--border); border-radius: 8px; background: var(--frame-bg); padding: 12px 14px; font-size: 16px; color: #7a7a84; min-height: 46px; }
+  .label { font-size: 16px; color: var(--dim); margin: 16px 0 8px; }
+  .back { font-size: 16px; color: var(--dim); margin-bottom: 8px; }
+</style>
+</head>
+<body>
+<h1>Option A: home grouped by binding, one card per project (360 x 800 dp)</h1>
+<p class="note">Each binding is a card: its project (computer · folder) and scope, then its sessions as one-tap rows with a state dot.
+  A card with no session says why. Forget hides behind "Manage". "Connect a new project" is the secondary action at the foot,
+  and the camera only runs on the scan view. Same theme, sizes and fonts as the current app.</p>
+
+<div class="row">
+  <figure>
+    <div class="phone">
+      <div class="status"><span>12 h 15</span><span>LTE ▂▄▆ 82%</span></div>
+      <div class="content">
+        <div class="topbar"><div class="hd">Sessions</div><button class="btn small">Manage</button></div>
+
+        <div class="group">
+          <div class="ghead"><div class="gname">laptop · fontaine</div><div class="gscope">project</div></div>
+          <div class="sess"><span class="dot live"></span><span class="name">fix login redirect</span><span class="state">live</span></div>
+          <div class="sess"><span class="dot amber"></span><span class="name">android home screen</span><span class="state">reconnecting</span></div>
+        </div>
+
+        <div class="group">
+          <div class="ghead"><div class="gname">desktop · micromegas</div><div class="gscope">project</div></div>
+          <div class="sess"><span class="dot amber"></span><span class="name">Session</span><span class="state">connecting</span></div>
+        </div>
+
+        <div class="group">
+          <div class="ghead"><div class="gname">desktop · dotfiles</div><div class="gscope">project</div></div>
+          <div class="empty"><span class="dot off"></span>No session running. Start fontaine in this folder.</div>
+        </div>
+
+        <div class="group">
+          <div class="ghead"><div class="gname">laptop · scratch</div><div class="gscope">this session only</div></div>
+          <div class="empty"><span class="dot amber"></span>Waiting for the session to connect…</div>
+        </div>
+
+        <div class="footer"><button class="btn">Connect a new project</button></div>
+      </div>
+    </div>
+    <figcaption>Populated: live, reconnecting and connecting sessions; a bound project with nothing running; a session-only binding inside the dial window after the app opened.</figcaption>
+  </figure>
+
+  <figure>
+    <div class="phone">
+      <div class="status"><span>12 h 15</span><span>LTE ▂▄▆ 82%</span></div>
+      <div class="content">
+        <div class="topbar"><div class="hd">Sessions</div><button class="btn small primary">Done</button></div>
+
+        <div class="group">
+          <div class="ghead"><div class="gname">laptop · fontaine</div><button class="btn small forget">Forget</button></div>
+          <div class="sess"><span class="dot live"></span><span class="name">fix login redirect</span><span class="state">live</span></div>
+          <div class="sess"><span class="dot amber"></span><span class="name">android home screen</span><span class="state">reconnecting</span></div>
+        </div>
+
+        <div class="group">
+          <div class="ghead"><div class="gname">desktop · micromegas</div><button class="btn small forget">Forget</button></div>
+          <div class="sess"><span class="dot amber"></span><span class="name">Session</span><span class="state">connecting</span></div>
+        </div>
+
+        <div class="group">
+          <div class="ghead"><div class="gname">desktop · dotfiles</div><button class="btn small forget">Forget</button></div>
+          <div class="empty"><span class="dot off"></span>No session running. Start fontaine in this folder.</div>
+        </div>
+
+        <div class="cap" style="margin-top:14px">Forgetting a project rejects its sessions from then on. Pair again to restore it.</div>
+      </div>
+    </div>
+    <figcaption>Manage mode: a Forget button replaces each card's scope tag, and the footer explains what it does. Done leaves the mode.</figcaption>
+  </figure>
+
+  <figure>
+    <div class="phone">
+      <div class="status"><span>12 h 15</span><span>LTE ▂▄▆ 82%</span></div>
+      <div class="content">
+        <div class="hd">Connect to a Fontaine host</div>
+        <div class="cap">Nothing is paired with this phone yet.</div>
+        <ol class="steps">
+          <li>In a Fontaine terminal on your computer, run <code>/remote-control-project</code> to control every session in that folder, or <code>/remote-control-session</code> for that session only.</li>
+          <li>Scan the QR code it shows.</li>
+          <li>Press <code>y</code> in the terminal to confirm this phone.</li>
+        </ol>
+        <button class="btn primary">Scan a QR code</button>
+      </div>
+    </div>
+    <figcaption>Empty state (first launch): pairing first, with the one action that leads into the scan view. No camera runs here.</figcaption>
+  </figure>
+
+  <figure>
+    <div class="phone">
+      <div class="status"><span>12 h 15</span><span>LTE ▂▄▆ 82%</span></div>
+      <div class="content">
+        <div class="back">‹ Back</div>
+        <div class="hd">Connect a new project</div>
+        <div class="cap">Scan the QR code the host shows, or paste a pairing link.</div>
+        <div class="card"><div class="strip"><span class="dot live" style="margin-right:8px"></span>Scanning<div class="cap" style="margin:4px 0 0">Point the camera at the code in the terminal.</div></div></div>
+        <div class="label">Or paste a pairing link or ticket</div>
+        <div class="field">type here</div>
+      </div>
+    </div>
+    <figcaption>The scan view, reached from either home state. It is today's scan screen minus the lists, plus a Back button; the system Back key returns home too.</figcaption>
+  </figure>
+</div>
+</body>
+</html>
