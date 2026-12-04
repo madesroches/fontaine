@@ -444,6 +444,7 @@ async fn run_session(
         let _ = inner.events.send(ControllerEvent::StoreFailed(e));
     }
     let (input_tx, mut input) = mpsc::unbounded_channel();
+    let ours = input_tx.clone();
     inner
         .sessions
         .lock()
@@ -473,13 +474,23 @@ async fn run_session(
     let ended = pump(link, &client_tx, &mut input, &mut progress).await;
     drop(client_tx);
     let _ = forward.await;
-    inner
-        .sessions
-        .lock()
-        .expect("the session map lock is poisoned")
-        .remove(&session);
-    if let (Some(epoch), Some(last_seq)) = (progress.epoch, progress.last_seq) {
-        inner.resume.set(session, (epoch, last_seq));
+    // A newer connection from the same session replaced this one's sender; what is left of this
+    // one must not remove it, overwrite the newer progress or mark the live session down.
+    {
+        let mut sessions = inner
+            .sessions
+            .lock()
+            .expect("the session map lock is poisoned");
+        let current = sessions
+            .get(&session)
+            .is_some_and(|tx| tx.same_channel(&ours));
+        if !current {
+            return;
+        }
+        sessions.remove(&session);
+        if let (Some(epoch), Some(last_seq)) = (progress.epoch, progress.last_seq) {
+            inner.resume.set(session, (epoch, last_seq));
+        }
     }
     // Only the host's own goodbye ends a session binding; a lost connection or this app's
     // goodbye on its way to the background leaves it.

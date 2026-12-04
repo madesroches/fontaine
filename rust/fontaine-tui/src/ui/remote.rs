@@ -406,11 +406,42 @@ impl<R: FnMut(&mut App)> Ui<R> {
     /// or node prefix names a controller, whose project bindings go from every project and whose
     /// session binding here is dropped. A matching attached terminal leaves the paired set.
     fn revoke_device(&mut self, runtime: &AgentRuntime, selector: &str) {
+        let session_matches: Vec<_> = match &self.remote {
+            RemoteState::Running(running) => running
+                .surface
+                .bound()
+                .into_iter()
+                .filter(|b| {
+                    b.id.to_hex().starts_with(selector) && selector.len() >= 4
+                        || b.node == selector
+                        || (selector.len() >= 4 && b.node.starts_with(selector))
+                        || b.label == selector
+                })
+                .collect(),
+            _ => Vec::new(),
+        };
         let mut outcome = None;
-        if let Err(e) = self
-            .files()
-            .update_bindings(&mut |list| outcome = Some(list.remove(selector)))
-        {
+        if let Err(e) = self.files().update_bindings(&mut |list| {
+            // A label shared by two controllers, one in the file and one in this session, must
+            // not revoke both: decide before anything is removed.
+            let mut nodes: std::collections::BTreeSet<String> =
+                session_matches.iter().map(|b| b.node.clone()).collect();
+            match list.clone().remove(selector) {
+                Ok(would_remove) => {
+                    nodes.extend(would_remove.iter().map(|b| b.controller.to_string()));
+                    if nodes.len() > 1 {
+                        outcome = Some(Err(SelectorError::Ambiguous(nodes.len())));
+                        return;
+                    }
+                }
+                Err(SelectorError::Ambiguous(n)) => {
+                    outcome = Some(Err(SelectorError::Ambiguous(n)));
+                    return;
+                }
+                Err(SelectorError::NoMatch) => {}
+            }
+            outcome = Some(list.remove(selector));
+        }) {
             self.app
                 .transcript
                 .error(format!("could not update the bindings: {}", chain(&e)));
@@ -438,17 +469,6 @@ impl<R: FnMut(&mut App)> Ui<R> {
         // This session's own bindings and attached terminals.
         let mut live_closed = false;
         if let RemoteState::Running(running) = &self.remote {
-            let session_matches: Vec<_> = running
-                .surface
-                .bound()
-                .into_iter()
-                .filter(|b| {
-                    b.id.to_hex().starts_with(selector) && selector.len() >= 4
-                        || b.node == selector
-                        || (selector.len() >= 4 && b.node.starts_with(selector))
-                        || b.label == selector
-                })
-                .collect();
             for b in session_matches {
                 running.server.stop_dialer(&b.id);
                 running.surface.drop_bound(&b.id);

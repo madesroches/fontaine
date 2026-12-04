@@ -316,6 +316,27 @@ async fn revoking_by_label_removes_that_controllers_bindings_in_every_project() 
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn revoking_a_label_shared_by_a_file_and_a_session_controller_removes_nothing() {
+    let w = World::new(Vec::new()).with_config(DIRECT_ONLY);
+    let lookup = MemoryLookup::new();
+    let mut session_controller = controller_in(Arc::default(), &lookup).await;
+    let file_controller = controller_in(Arc::default(), &MemoryLookup::new()).await;
+    seed(&w, "/one", &file_controller);
+    let w = &w;
+    w.run_with(options(&lookup), |ui, _| async move {
+        bind_with(&ui, &mut session_controller, "/remote-control-session").await;
+        ui.send("/remote revoke Pixel");
+        ui.wait_for("controllers match").await;
+    })
+    .await;
+    assert_eq!(
+        FileStore::new(&w.data).bindings().unwrap().bindings.len(),
+        1
+    );
+    assert!(!rules(w).iter().any(|r| r == "binding_removed"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn an_offline_revoke_closes_a_connected_controller_on_its_next_frame() {
     let w = World::new(Vec::new()).with_config(DIRECT_ONLY);
     let lookup = MemoryLookup::new();

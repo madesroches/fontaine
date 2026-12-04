@@ -651,11 +651,11 @@ impl Activity {
         }
     }
 
-    /// Drops the controller, which says goodbye to every session, and forgets the sessions: with
-    /// nothing listening they are gone until they dial again.
+    /// Drops the controller, which says goodbye to every session, and marks the sessions down:
+    /// with nothing listening they are gone until they dial again.
     fn stop_controller(&mut self) {
         self.controller = None;
-        self.app.clear_sessions();
+        self.app.pause();
     }
 
     /// Puts the selection on the clipboard; false, with a notice, when it could not be written or
@@ -709,9 +709,13 @@ impl Activity {
                 }
             }
             Some(Action::Forget(id)) => {
-                if let Err(e) = self.store.update_bindings(&mut |list| {
-                    list.remove(&id);
-                }) {
+                let forgotten = match &self.controller {
+                    Some(controller) => controller.forget(&id),
+                    None => self.store.update_bindings(&mut |list| {
+                        list.remove(&id);
+                    }),
+                };
+                if let Err(e) = forgotten {
                     log::warn!("cannot forget the binding: {}", chain(&e));
                     self.app
                         .set_notice(format!("cannot forget the binding: {}", chain(&e)));
@@ -1066,6 +1070,7 @@ impl Activity {
         self.input();
         self.push_ime();
         self.drain_controller();
+        self.app.tick(Instant::now());
         self.scan();
         self.refresh_insets();
         self.track_keyboard();

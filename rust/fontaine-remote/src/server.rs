@@ -321,7 +321,7 @@ async fn connect(connection: &Connection, shared: &Arc<Shared>, from: &Sender) {
             }
             if controller && !shared.lookup {
                 shared.session.warn(
-                    "a device tried to pair as a controller, but controller bindings need `[remote] relay = \"default\"`",
+                    "a device tried to pair as a controller",
                     &crate::dialer::DialError::NoAddressLookup,
                 );
                 return reject(

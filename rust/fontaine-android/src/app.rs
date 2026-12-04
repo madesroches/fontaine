@@ -3,11 +3,12 @@
 //! the network, the camera or the screen, so all of it runs under host tests.
 
 use std::collections::BTreeMap;
+use std::time::Instant;
 
 use fontaine_remote::{
     AttachError, BindingId, BindingScope, ClientEvent, ClientMsg, ControllerBinding,
-    ControllerEvent, Level, MAX_MESSAGE_BYTES, Reason, SessionKey, StoredHost, Ticket, WireAnswer,
-    fresh_key, friendly_names, short_node,
+    ControllerEvent, Level, MAX_MESSAGE_BYTES, PAIRING_WINDOW, Reason, SessionKey, StoredHost,
+    Ticket, WireAnswer, fresh_key, friendly_names, short_node,
 };
 
 use crate::commands;
@@ -111,6 +112,8 @@ pub struct App {
     idle: Mirror,
     /// The binding a pairing just yielded, until its session dials in.
     awaiting: Option<BindingId>,
+    /// When the bound pairing gives up waiting for its session to dial in.
+    bound_deadline: Option<Instant>,
     notice: Option<String>,
 }
 
@@ -257,6 +260,7 @@ impl App {
             selected: None,
             idle: Mirror::new(),
             awaiting: None,
+            bound_deadline: None,
             notice: None,
         }
     }
@@ -307,6 +311,7 @@ impl App {
         let host = short_node(&ticket.node.id.to_string());
         self.selected = None;
         self.awaiting = None;
+        self.bound_deadline = None;
         self.notice = None;
         self.screen = Screen::Pairing { host, bound: false };
         Some(Action::Pair(ticket))
@@ -358,12 +363,26 @@ impl App {
     }
 
     /// The app went to the background: its sessions dial a controller that is no longer there.
-    pub fn clear_sessions(&mut self) {
-        self.sessions.clear();
+    /// Their mirrors stay, so the gap a resumed connection replays lands on the transcript.
+    pub fn pause(&mut self) {
+        for live in &mut self.sessions {
+            live.down = true;
+        }
         self.selected = None;
         self.awaiting = None;
         if matches!(self.screen, Screen::Session | Screen::Pairing { .. }) {
             self.screen = Screen::Scan;
+        }
+    }
+
+    /// Gives up on a bound pairing whose session has not dialed in within the pairing window.
+    pub fn tick(&mut self, now: Instant) {
+        if matches!(self.screen, Screen::Pairing { bound: true, .. })
+            && self.bound_deadline.is_some_and(|deadline| now >= deadline)
+        {
+            self.bound_deadline = None;
+            self.awaiting = None;
+            self.screen = Screen::Error("the host did not connect; try pairing again".to_string());
         }
     }
 
@@ -436,6 +455,7 @@ impl App {
             && (self.awaiting == Some(binding) || !self.bindings.iter().any(|b| b.id == binding));
         if ours {
             self.awaiting = None;
+            self.bound_deadline = None;
             self.selected = Some(key);
             self.screen = Screen::Session;
         }
@@ -459,6 +479,7 @@ impl App {
                 if let Screen::Pairing { bound, .. } = &mut self.screen {
                     *bound = true;
                     self.awaiting = Some(id);
+                    self.bound_deadline = Some(Instant::now() + PAIRING_WINDOW);
                 }
             }
             ClientEvent::Failed(error) => {
@@ -1319,11 +1340,48 @@ mod tests {
     }
 
     #[test]
-    fn the_app_going_to_the_background_clears_its_sessions() {
+    fn the_app_going_to_the_background_marks_its_sessions_down() {
         let mut app = paired();
-        app.clear_sessions();
+        app.pause();
         assert_eq!(*app.screen(), Screen::Scan);
-        assert!(app.view().sessions.is_empty());
+        assert_eq!(app.view().sessions.len(), 1);
+        assert!(app.view().sessions[0].down);
+    }
+
+    #[test]
+    fn a_session_resumed_after_the_background_keeps_its_transcript() {
+        let mut app = App::new();
+        app.set_bindings(vec![binding(1, BindingScope::Project)]);
+        app.on_controller_event(up(5, 1));
+        app.on_controller_event(ControllerEvent::Session(
+            session_key(5),
+            snapshot(json!({ "entries": [{ "User": "before" }], "dialog": null })),
+        ));
+        app.pause();
+        app.on_controller_event(up(5, 1));
+        app.on_controller_event(ControllerEvent::Session(
+            session_key(5),
+            event(json!({ "kind": "set", "at": 1, "entry": { "User": "gap" } })),
+        ));
+        app.open_session(session_key(5));
+        assert_eq!(
+            app.view().entries,
+            [Entry::User("before".into()), Entry::User("gap".into())]
+        );
+    }
+
+    #[test]
+    fn a_bound_pairing_gives_up_when_the_session_never_dials_in() {
+        let mut app = App::new();
+        app.submit_link(&ticket().link());
+        app.confirm_pairing();
+        app.on_controller_event(ControllerEvent::Pairing(ClientEvent::Bound(Box::new(
+            binding(1, BindingScope::Project),
+        ))));
+        app.tick(Instant::now());
+        assert!(matches!(app.screen(), Screen::Pairing { bound: true, .. }));
+        app.tick(Instant::now() + PAIRING_WINDOW);
+        assert!(matches!(app.screen(), Screen::Error(_)));
     }
 
     #[test]
