@@ -31,9 +31,10 @@ portable `chain` to the crate and an `Activity::report` helper.
    The SDK function cannot be imported (the crate's deps stay `fontaine-remote` only, per the
    layout rule), so this is a deliberate copy of one small function; exporting from
    `fontaine-remote` was rejected, see Trade-offs.
-2. `android/error.rs`: delete its `chain`; `android/mod.rs` imports `crate::error_chain::chain`.
-   Update the module doc comment that mentions `chain`.
-3. `app.rs::describe`: the `other` arm becomes `chain(other)`.
+2. `android/error.rs`: delete its `chain`; in `android/mod.rs` change the `use error::{...}` line to
+   drop `chain` and add `use crate::error_chain::chain;`. Update the module doc comment that
+   mentions `chain` to name `crate::error_chain::chain`.
+3. `app.rs::describe`: add `use crate::error_chain::chain;` and make the `other` arm `chain(other)`.
 4. `Activity::report(&mut self, what: &str, error: &(dyn Error + 'static))` in `android/mod.rs`:
    computes `format!("{what}: {}", chain(error))` once, `log::warn!`s it and
    `self.app.set_notice(...)`s it. Replace the four sites; `what` carries the existing phrases
@@ -69,8 +70,9 @@ None; internal refactor.
 ## Testing Strategy
 
 - Unit tests for `chain` in the portable module (no source, multi-level, repeated source skipped).
-- Unit test in `app.rs` that `describe` of a non-`Rejected` `AttachError` with a source renders the
-  chain (if an `AttachError` with a source is constructible; otherwise covered by `chain` tests).
+- The existing `a_failure_with_causes_lists_them` test in `app.rs` stays. Add one direct `describe`
+  test for repeat-skipping, built with `AttachError::protocol_from` and a source whose text the
+  message repeats.
 - `report` is android-only glue and cannot be built on the host; the Android target compile check
   is the verification, plus `cargo clippy` / `cargo test -p fontaine-android` on the host.
 
