@@ -63,10 +63,10 @@ a source the message repeats.
    `core/scanner_stage.rs:284-288` (`Err(e) => fail(notices, e)`), becomes
    `fail(notices, crate::tools::error_chain::chain(&e))`. `Pg2Scanner::run` renders
    `failed(chain(&e))`.
-4. **`scanner.rs`**: new private `CommandError` enum (`Spawn { source }`, `NoOutput`,
-   `Read { source }`, `Wait { source }`, `Timeout(secs)`). Only `Read` and `Wait` come from the
-   `work` future; `Spawn`, `NoOutput` and `Timeout` are built at their existing early returns in
-   `scanner.rs`. Every site renders with `failed(chain(&error))`. The model-unavailable message stays
+4. **`scanner.rs`**: new private `CommandError` enum (`Read { source }`, `Wait { source }`),
+   carrying only what the `work` block returns, rendered with `failed(chain(&error))`. The spawn,
+   no-output and timeout sites stay `failed(format!(..))`; spawn uses
+   `format!("cannot start the scanner command: {}", chain(&e))`. The model-unavailable message stays
    `failed(format!("the scanner model is unavailable: {reason}"))` (`reason` is a `String`).
 5. **`screen.rs`**: new `ReadError` enum (`Endpoint { source: url::ParseError }`,
    `Request { source: reqwest::Error }`, `Body { source: reqwest::Error }`, `Status { server: &'static str,
@@ -89,7 +89,6 @@ a source the message repeats.
    string — it is the rendering point; `Ran::Failed(_, String)` likewise is built with `chain`.
    `warm_up` returns `Vec<(String, Result<(), ReadError>)>`; its caller
    `fontaine-evals/src/runner.rs` (~l.898, prints failures with `{e}`) renders with `chain`.
-   `Composed::unavailable_reason` (~l.428) likewise renders with `chain`.
 
 Rendering rule: `chain` is called exactly where a `String` reason is created for `Scan::Failed`,
 `Outcome::Failed`, `FailClosed` explanations, or a user warning — never mid-stack.
@@ -100,8 +99,7 @@ Rendering rule: `chain` is called exactly where a `String` reason is created for
    explanation with `chain`.
 2. `systemone.rs`: `ParseError` source; update `fontaine-evals/src/screen.rs`.
 3. `screen.rs`: `ReadError`, delete the private `chain`; migrate functions; update
-   `composition/eval.rs`, `composition/mod.rs` (`warm_up`, `run_script`,
-   `unavailable_reason`) and `fontaine-evals/src/runner.rs`.
+   `composition/eval.rs`, `composition/mod.rs` (`warm_up`, `run_script`) and `fontaine-evals/src/runner.rs`.
 4. `scanner.rs`: `CommandError`.
 5. `scanner/pg2.rs`: `Pg2Error`; update `load` callers.
 6. Update/extend tests (below), then run the gate commands from `rust/`: `cargo fmt --check`,
@@ -113,8 +111,9 @@ Rendering rule: `chain` is called exactly where a `String` reason is created for
 `guardian/structured.rs`, `guardian/guardian.rs`, `guardian/systemone.rs`, `guardian/screen.rs`,
 `guardian/scanner.rs`, `guardian/scanner/pg2.rs`, `guardian/composition/{mod,eval}.rs`,
 `core/scanner_stage.rs`, `fontaine-evals/src/{runner,screen}.rs`, `CHANGELOG.md` (the entry notes the
-signature change of `Reader::read`/`read_detailed`/`warm_up` and
-`Composition::warm_up`).
+signature change of `Reader::read`/`read_detailed`/`warm_up`, `Composition::warm_up` and
+`Pg2Scanner::load` (error type `String` -> `Pg2Error`), and that `systemone::ParseError` drops its
+`PartialEq, Eq` derives and gains a source field).
 
 ## Decisions
 
@@ -139,9 +138,9 @@ Unit tests only, in the existing test modules:
   Tests that touch the new types are rewritten: the `screen.rs` `unwrap_err()` assertions (~850,
   879, 942, 1079, 1098, 1105, 1127) assert on `chain(&err)`, and the `pg2.rs` tests at ~235
   (`assert_eq!(finite_score(..), Ok(..))`) and ~257-261 (`malicious_class`) use `unwrap()` /
-  `matches!` since `Pg2Error` cannot be `PartialEq`.
-- New: each new error type's `source()` returns the cause (`Pg2Error::Config`, `CommandError::Spawn`
-  with a missing program, `ReadError::Request`/`Unparseable`, `ParseError` from `json_body`,
+  `matches!` since `Pg2Error` cannot be `PartialEq`; it derives `Debug`, so existing `.unwrap()`
+  calls stay valid.
+- New: each new error type's `source()` returns the cause (`Pg2Error::Config`, `CommandError::Read`/`Wait`, `ReadError::Request`/`Unparseable`, `ParseError` from `json_body`,
   `ScriptError`), and `chain()` of it includes the cause text.
 - New: `ModelReachability::detail` for an `Unreachable` `PromptError` with a source includes the
   source text.
