@@ -139,8 +139,9 @@ fn request(
 }
 
 #[tokio::test]
-async fn session_start_loads_filters_to_the_current_remotes_and_downgrades_old_public() {
+async fn session_start_loads_filters_to_the_current_remotes_and_downgrades_old_public_when_asked() {
     let w = world_with_remote();
+    w.user_file("[auto_mode]\nfact_expiry_days = 30\n");
     let (runtime, _) = start(&w, PermissionMode::Manual);
     let mut stored = record(&now_minus_days(40), Visibility::Public, &[URL]);
     stored.remotes.push(RemoteFacts {
@@ -163,6 +164,25 @@ async fn session_start_loads_filters_to_the_current_remotes_and_downgrades_old_p
     let rendered = user_message(&request(&runtime, ROOT_AGENT));
     assert!(
         rendered.contains("visibility unknown (last seen public on "),
+        "{rendered}"
+    );
+}
+
+#[tokio::test]
+async fn an_old_public_record_stays_public_and_silent_by_default() {
+    let w = world_with_remote();
+    let (runtime, warnings) = start(&w, PermissionMode::Auto);
+    project_env::store(
+        &w.data,
+        &runtime.primary_root(),
+        &record(&now_minus_days(400), Visibility::Public, &[URL]),
+    )
+    .unwrap();
+    runtime.record_session_start().await;
+    assert!(warnings.about_setup().is_empty());
+    let rendered = user_message(&request(&runtime, ROOT_AGENT));
+    assert!(
+        rendered.contains("visibility public (GitHub API)"),
         "{rendered}"
     );
 }
@@ -270,6 +290,7 @@ async fn the_switch_path_is_silent_while_the_guardian_is_off_and_when_the_remind
 #[tokio::test]
 async fn a_stale_or_unreadable_record_warns_to_rerun_or_about_the_file() {
     let w = world_with_remote();
+    w.user_file("[auto_mode]\nfact_expiry_days = 30\n");
     let (runtime, warnings) = start(&w, PermissionMode::Auto);
     project_env::store(
         &w.data,

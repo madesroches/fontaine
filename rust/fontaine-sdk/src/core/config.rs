@@ -1192,6 +1192,7 @@ pub struct AutoModeSection {
     pub soft_deny: Option<Vec<String>>,
     pub hard_deny: Option<Vec<String>>,
     pub setup_reminder: Option<bool>,
+    pub fact_expiry_days: Option<u32>,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize, JsonSchema)]
@@ -2007,6 +2008,9 @@ fn validate_values(s: &Settings, path: &Path) -> Result<(), ConfigError> {
             return bad(&key, &message);
         }
     }
+    if s.auto_mode.as_ref().and_then(|a| a.fact_expiry_days) == Some(0) {
+        return bad("auto_mode.fact_expiry_days", "must be greater than zero");
+    }
     if let Some(g) = &s.guardian {
         if let Some(model) = g.model.as_deref()
             && !model_ref_ok(model)
@@ -2681,6 +2685,9 @@ pub struct AutoMode {
     pub hard_deny: Vec<String>,
     /// Whether an `auto` session without stored project facts warns to run the setup command.
     pub setup_reminder: bool,
+    /// Days after which a recorded `public` repository visibility stops counting; unset keeps it
+    /// until setup is rerun.
+    pub fact_expiry_days: Option<u32>,
 }
 
 impl Default for AutoMode {
@@ -2691,6 +2698,7 @@ impl Default for AutoMode {
             soft_deny: Vec::new(),
             hard_deny: Vec::new(),
             setup_reminder: true,
+            fact_expiry_days: None,
         }
     }
 }
@@ -3476,6 +3484,9 @@ impl Config {
             union(&mut t.hard_deny, a.hard_deny.as_deref());
             if let Some(v) = a.setup_reminder {
                 t.setup_reminder = v;
+            }
+            if let Some(v) = a.fact_expiry_days {
+                t.fact_expiry_days = Some(v);
             }
         }
         if let Some(a) = &s.agents {
@@ -4876,6 +4887,7 @@ mod tests {
             soft_deny: Vec::new(),
             hard_deny: s(&["extra"]),
             setup_reminder: true,
+            fact_expiry_days: None,
         })
         .effective_auto_mode();
         assert_eq!(environment.entries.len(), DEFAULT_ENVIRONMENT.len() + 1);

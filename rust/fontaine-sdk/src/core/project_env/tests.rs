@@ -731,11 +731,18 @@ fn filter_to_remotes_drops_the_facts_of_remotes_that_went() {
 }
 
 #[test]
-fn public_expires_after_thirty_days_and_nothing_else_does() {
+fn public_never_expires_without_a_window() {
+    let saved = record("2020-01-01T00:00:00.000Z", Visibility::Public);
+    let kept = expire(saved.clone(), at("2026-11-01T00:00:00Z"), None);
+    assert_eq!(kept, saved);
+}
+
+#[test]
+fn public_expires_after_the_window_and_nothing_else_does() {
     let saved = record("2026-10-01T00:00:00.000Z", Visibility::Public);
-    let young = expire(saved.clone(), at("2026-10-30T00:00:00Z"));
+    let young = expire(saved.clone(), at("2026-10-30T00:00:00Z"), Some(30));
     assert_eq!(young.remotes[0].visibility, Visibility::Public);
-    let old = expire(saved, at("2026-11-01T00:00:00Z"));
+    let old = expire(saved, at("2026-11-01T00:00:00Z"), Some(30));
     assert_eq!(
         old.remotes[0].visibility,
         Visibility::Expired("2026-10-01".into())
@@ -746,14 +753,16 @@ fn public_expires_after_thirty_days_and_nothing_else_does() {
         Visibility::Expired("2026-10-01".into())
     );
     let private = record("2020-01-01T00:00:00.000Z", Visibility::Private);
-    let kept = expire(private.clone(), at("2026-11-01T00:00:00Z"));
+    let kept = expire(private.clone(), at("2026-11-01T00:00:00Z"), Some(30));
     assert_eq!(kept, private);
 }
 
 #[test]
-fn an_unparseable_date_counts_as_expired() {
+fn an_unparseable_date_counts_as_expired_only_with_a_window() {
     let saved = record("yesterday", Visibility::Public);
-    let old = expire(saved, at("2026-10-30T00:00:00Z"));
+    let kept = expire(saved.clone(), at("2026-10-30T00:00:00Z"), None);
+    assert_eq!(kept, saved);
+    let old = expire(saved, at("2026-10-30T00:00:00Z"), Some(30));
     assert_eq!(
         old.remotes[0].visibility,
         Visibility::Expired("yesterday".into())
@@ -767,8 +776,20 @@ fn notice(
     reminder: bool,
     now: &str,
 ) -> Option<crate::core::notice::Notice> {
+    notice_with_window(saved, remotes, mode, reminder, None, now)
+}
+
+fn notice_with_window(
+    saved: Option<&ProjectEnvironment>,
+    remotes: &[&str],
+    mode: PermissionMode,
+    reminder: bool,
+    days: Option<u32>,
+    now: &str,
+) -> Option<crate::core::notice::Notice> {
     let auto_mode = AutoMode {
         setup_reminder: reminder,
+        fact_expiry_days: days,
         ..AutoMode::default()
     };
     let remotes: Vec<String> = remotes.iter().map(|r| (*r).to_string()).collect();
@@ -803,13 +824,17 @@ fn the_setup_notice_matrix() {
     );
     // An old public visibility.
     let old = record("2026-08-01T00:00:00.000Z", Visibility::Public);
-    let stale = notice(Some(&old), &[URL], PermissionMode::Auto, true, now).unwrap();
+    let auto = PermissionMode::Auto;
+    assert!(notice(Some(&old), &[URL], auto, true, now).is_none());
+    let stale = notice_with_window(Some(&old), &[URL], auto, true, Some(30), now).unwrap();
     assert!(stale.headline.contains("public"));
-    assert!(notice(Some(&old), &[URL], PermissionMode::Manual, true, now).is_none());
-    assert!(notice(Some(&old), &[URL], PermissionMode::Auto, false, now).is_none());
+    assert!(stale.headline.contains("over 30 days old"));
+    let manual = PermissionMode::Manual;
+    assert!(notice_with_window(Some(&old), &[URL], manual, true, Some(30), now).is_none());
+    assert!(notice_with_window(Some(&old), &[URL], auto, false, Some(30), now).is_none());
     // An old private one is fine.
     let private = record("2026-08-01T00:00:00.000Z", Visibility::Private);
-    assert!(notice(Some(&private), &[URL], PermissionMode::Auto, true, now).is_none());
+    assert!(notice_with_window(Some(&private), &[URL], auto, true, Some(30), now).is_none());
 }
 
 #[test]

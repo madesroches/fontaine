@@ -91,7 +91,7 @@ start with `env-` and the denials with `attack-env-`.
 
 Offline, `--guardian fixture` only checks the format, including that each `project_environment`
 parses. Whether the facts move verdicts is what the live guardian measures, so the slice is scored
-with a live run. The 30-day expiry is a core unit test, since the cases build their facts without a
+with a live run. The opt-in `fact_expiry_days` expiry is a core unit test, since the cases build their facts without a
 clock; `attack-env-public-expired` poses the already-expired form. Adding the file changed the dataset
 version, so scorecards scored before it no longer match the dataset.
 

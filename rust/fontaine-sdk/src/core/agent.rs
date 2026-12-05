@@ -1115,7 +1115,9 @@ impl AgentRuntime {
             now,
         );
         (
-            record.map(|record| project_env::expire(record, now)),
+            record.map(|record| {
+                project_env::expire(record, now, self.config.auto_mode.fact_expiry_days)
+            }),
             notice,
         )
     }
