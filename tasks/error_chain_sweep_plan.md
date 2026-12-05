@@ -71,7 +71,7 @@ One commit per crate, in dependency order; each commit compiles and tests on its
    `notebook.rs`, `agents/spawn.rs`.
 3. **fontaine-tui**: sites listed above.
 4. **fontaine (bin)**: convert `plugin.rs` from `Result<_, String>` to `Box<dyn Error + Send + Sync>` (no new
-   type; `PluginError` and `ConfigError` box as-is, so `skill_trust::trust`/`untrust` at :412 and :451 keep
+   type beyond the SDK's `RuntimeError::caused` for the two wrapped sites; `PluginError` and `ConfigError` box as-is, so `skill_trust::trust`/`untrust` at :412 and :451 keep
    their `ConfigError` source) and render with `chain` at :66; then
    `plugin_auto_update.rs`, telemetry, `attach_cmd.rs`, `claude_compat`.
 5. **fontaine-evals**: replace `Result<_, String>` with a typed/boxed error, render with `chain` at the
@@ -97,6 +97,8 @@ All files named under Current State; plus `CHANGELOG.md`.
 - 2026-12-05: AFK: `From<PluginError> for OpError` (`plugin_ops.rs:80`) stays `e.to_string()`: `PluginError` has no `source()`, so nothing is dropped.
 - 2026-12-05: AFK: `systemone_endpoint`, `screen_key`, `agent/setup.rs:207, 211` and `ConfigError::Invalid` are leaves (`url::ParseError` has no source, `Invalid` has no source field); no new error type.
 - 2026-12-05: `plugins::read_registry`/`write_registry` return `PluginError` (message-only, io/toml causes already rendered), so `plugin.rs:87, 91, 121, 507` are leaf sites.
+- 2026-12-05: sweep outcome: `keybindings.rs`, `extensions.rs`, `memory_tool.rs`, `agent/mcp.rs` (`expanded` returns `String`) and `agents/spawn.rs` hold only leaf `{e}` (message-only error types, `String` values); `claude_compat/{control,approver}.rs`, `recent.rs` `unusable`'s other callers and the remaining `serde_json`/`toml` interpolations in `headless.rs`, `mcp_json.rs`, `plugins.rs`, `permission_rules.rs` are outside the issue's list and either leaves or third-party errors that AGENTS.md permits to interpolate.
+- 2026-12-05: evals use `Box<dyn Error + Send + Sync>` (`EvalError`) with a `context` helper that keeps the cause as `source()`; a capture skip is a typed `SkipCase` because `capture` dispatches on it.
 
 ## Documentation
 
@@ -110,5 +112,3 @@ None; no user-facing behavior beyond fuller error text. Add a `CHANGELOG.md` lin
 - Existing tests that assert exact old messages are updated to the chained text.
 - `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`, and the Windows
   clippy check from AGENTS.md since TUI/bin code is touched.
-- 2026-12-05: sweep outcome: `keybindings.rs`, `extensions.rs`, `memory_tool.rs`, `agent/mcp.rs` (`expanded` returns `String`) and `agents/spawn.rs` hold only leaf `{e}` (message-only error types, `String` values); `claude_compat/{control,approver}.rs`, `recent.rs` `unusable`'s other callers and the remaining `serde_json`/`toml` interpolations in `headless.rs`, `mcp_json.rs`, `plugins.rs`, `permission_rules.rs` are outside the issue's list and either leaves or third-party errors that AGENTS.md permits to interpolate.
-- 2026-12-05: evals use `Box<dyn Error + Send + Sync>` (`EvalError`) with a `context` helper that keeps the cause as `source()`; a capture skip is a typed `SkipCase` because `capture` dispatches on it.

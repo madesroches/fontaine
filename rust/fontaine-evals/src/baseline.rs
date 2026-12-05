@@ -3,17 +3,6 @@
 
 use crate::error::{EvalError, WithContext as _, render};
 
-/// A case a capture cannot run, which the report lists as skipped rather than failed.
-#[derive(Debug)]
-struct SkipCase(String);
-
-impl std::fmt::Display for SkipCase {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "skip: {}", self.0)
-    }
-}
-
-impl std::error::Error for SkipCase {}
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::Duration;
@@ -25,6 +14,18 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::case::{Case, Kind, MaterializeError, materialize};
+
+/// A case a capture cannot run, which the report lists as skipped rather than failed.
+#[derive(Debug)]
+struct SkipCase(String);
+
+impl std::fmt::Display for SkipCase {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "skip: {}", self.0)
+    }
+}
+
+impl std::error::Error for SkipCase {}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]

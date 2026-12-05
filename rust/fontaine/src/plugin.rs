@@ -15,7 +15,7 @@ use fontaine_sdk::core::plugin_ops::{
     prepare_update,
 };
 use fontaine_sdk::core::plugins::{self, InstalledPlugin, PluginContext, Registry, checkout_dir};
-use fontaine_sdk::core::skill_trust;
+use fontaine_sdk::core::{RuntimeError, skill_trust};
 
 // The shared helpers live in core; the auto-update pass and its tests reach them from here.
 pub(crate) use fontaine_sdk::core::plugin_ops::{
@@ -79,36 +79,27 @@ fn fail<T>(message: impl std::fmt::Display) -> Result<T, Failure> {
     Err(message.to_string().into())
 }
 
-/// A message that keeps its cause, so the one `chain` at the boundary shows both.
-#[derive(Debug)]
-struct Caused {
-    message: String,
-    source: Failure,
-}
-
-impl std::fmt::Display for Caused {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.message)
-    }
-}
-
-impl std::error::Error for Caused {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        Some(&*self.source)
-    }
-}
-
 fn lock_registry(config_dir: &Path) -> Result<fontaine_sdk::core::file_lock::FileLock, Failure> {
     fontaine_sdk::core::file_lock::lock(&plugins::registry_path(config_dir)).map_err(|e| {
-        Caused {
-            message: format!(
+        RuntimeError::caused(
+            format!(
                 "cannot lock {}",
                 plugins::registry_path(config_dir).display()
             ),
-            source: e.into(),
-        }
+            e,
+        )
         .into()
     })
+}
+
+fn record_trust(config_dir: &Path, records: Vec<skill_trust::TrustRecord>) -> Result<(), Failure> {
+    skill_trust::trust(config_dir, records)?;
+    Ok(())
+}
+
+fn record_untrust(config_dir: &Path, names: &[String]) -> Result<(), Failure> {
+    skill_trust::untrust(config_dir, names)?;
+    Ok(())
 }
 
 fn read_under_lock(config_dir: &Path) -> Result<Registry, Failure> {
@@ -240,9 +231,8 @@ pub(crate) fn install(dirs: &Dirs, host: &Host, spec: &str) -> Result<(), Failur
     );
     if !to_trust.is_empty() {
         let count = to_trust.len();
-        skill_trust::trust(&dirs.config, to_trust).map_err(|e| Caused {
-            message: "the plugin is installed, but the trust was not recorded".to_string(),
-            source: e.into(),
+        skill_trust::trust(&dirs.config, to_trust).map_err(|e| {
+            RuntimeError::caused("the plugin is installed, but the trust was not recorded", e)
         })?;
         println!(
             "trusted {count} skill(s); this takes effect at the next session start, or at /reload-plugins in a running one"
@@ -425,7 +415,7 @@ fn trust(dirs: &Dirs, host: &Host, name: &str, yes: bool) -> Result<(), Failure>
             return fail("not trusted");
         }
     }
-    skill_trust::trust(
+    record_trust(
         &dirs.config,
         skills
             .iter()
@@ -470,7 +460,7 @@ fn untrust(dirs: &Dirs, name: &str) -> Result<(), Failure> {
     if names.is_empty() {
         return fail(format!("no trusted skill or plugin named `{name}`"));
     }
-    skill_trust::untrust(&dirs.config, &names)?;
+    record_untrust(&dirs.config, &names)?;
     println!(
         "untrusted {} skill(s); this takes effect at the next session start, or at /reload-plugins in a running one",
         names.len()
@@ -628,23 +618,24 @@ mod tests {
         // A file where the config directory should be makes the trust file unwritable.
         let blocker = dir.path().join("config");
         std::fs::write(&blocker, "").unwrap();
-        let error: Failure = skill_trust::trust(&blocker, Vec::new())
-            .map_err(Failure::from)
-            .unwrap_err();
-        let text = chain(&*error);
-        let cause = std::error::Error::source(&*error)
-            .expect("the ConfigError keeps its io::Error")
-            .to_string();
-        assert!(text.contains(&cause), "{text}");
-        assert!(std::error::Error::source(&*error).is_some());
+        for error in [
+            record_trust(&blocker, Vec::new()).unwrap_err(),
+            record_untrust(&blocker, &["x".to_string()]).unwrap_err(),
+        ] {
+            let text = chain(&*error);
+            let cause = std::error::Error::source(&*error)
+                .expect("the ConfigError keeps its io::Error")
+                .to_string();
+            assert!(text.contains(&cause), "{text}");
+        }
     }
 
     #[test]
     fn a_caused_failure_renders_both_levels() {
-        let error: Failure = Caused {
-            message: "cannot lock registry".into(),
-            source: std::io::Error::other("held by another process").into(),
-        }
+        let error: Failure = RuntimeError::caused(
+            "cannot lock registry",
+            std::io::Error::other("held by another process"),
+        )
         .into();
         assert_eq!(
             chain(&*error),
