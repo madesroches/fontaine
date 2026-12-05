@@ -34,6 +34,30 @@ fn a_cancel_removes_the_queued_sign_in_it_cancels() {
     assert_eq!(queue.len(), 1);
 }
 
+#[tokio::test]
+async fn a_cancel_ends_the_sign_in_before_the_queue_can_take_it() {
+    use crate::ui::actions::Deferral;
+    use crate::ui::providers::ends_sign_in;
+    let (runtime, _tmp) = runtime();
+    let mut ui = ui(unbounded_channel().1);
+    assert!(ends_sign_in(&Action::Providers(DialogKey::CancelSignIn)));
+    assert!(ends_sign_in(&Action::Interrupt));
+    assert!(!ends_sign_in(&Action::Providers(DialogKey::LogOut(
+        "a".into()
+    ))));
+    assert!(!ends_sign_in(&Action::CycleMode));
+    // Why the sign-in loop asks first: the shared arms consume the cancel under Queue.
+    let kept = ui
+        .common_action(
+            &runtime,
+            Action::Providers(DialogKey::CancelSignIn),
+            Deferral::Queue,
+            true,
+        )
+        .await;
+    assert!(kept.is_none());
+}
+
 #[test]
 fn a_dropped_draw_trigger_owes_one_trailing_run() {
     let mut ui = ui(unbounded_channel().1);

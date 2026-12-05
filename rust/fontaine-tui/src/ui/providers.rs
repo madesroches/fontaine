@@ -25,6 +25,15 @@ pub(crate) fn queue_provider_request(queue: &mut VecDeque<DialogKey>, request: D
     queue.push_back(request);
 }
 
+/// Whether `action` drops the sign-in under way. The sign-in loop asks this before
+/// `common_action`, which under `Queue` files every provider request, a cancel included.
+pub(crate) fn ends_sign_in(action: &Action) -> bool {
+    matches!(
+        action,
+        Action::Providers(DialogKey::CancelSignIn) | Action::Interrupt
+    )
+}
+
 impl<R: FnMut(&mut App)> Ui<R> {
     /// `/login [account]`: opens the provider dialog, on an account's log-in when one is named.
     pub(crate) async fn login(&mut self, runtime: &mut AgentRuntime, target: &str) {
@@ -234,6 +243,9 @@ impl<R: FnMut(&mut App)> Ui<R> {
                         None => break None,
                         Some(input) => {
                             let action = self.act_on(runtime, input);
+                            if ends_sign_in(&action) {
+                                break None;
+                            }
                             let Some(action) = self
                                 .common_action(runtime, action, Deferral::Queue, true)
                                 .await
@@ -241,9 +253,6 @@ impl<R: FnMut(&mut App)> Ui<R> {
                                 continue;
                             };
                             match action {
-                                Action::Providers(DialogKey::CancelSignIn) | Action::Interrupt => {
-                                    break None;
-                                }
                                 // Leaving is not a cancelled sign-in: the session is over, and the
                                 // idle loop that called this sees the latch.
                                 Action::Quit => break None,
@@ -287,7 +296,8 @@ impl<R: FnMut(&mut App)> Ui<R> {
                                 | Action::PluginApprove(_)
                                 | Action::SetupReview(_)
                                 | Action::SetupComposition(_)
-                                | Action::CancelWakeup => {}
+                                | Action::CancelWakeup
+                                | Action::Interrupt => {}
                             }
                         }
                     },
