@@ -43,27 +43,24 @@ rendered once with `error_chain::chain`, and folds `drive`'s closure parameters 
   have only a message (the router's `Next::Failed(String)`).
 - `run_session` renders the error once: `let message = error_chain::chain(&*error)` then passes it
   to `sink.notice` and `sink.input_failed` (unchanged `&str` signatures — sinks display text).
-- Headless: replace the `String` errors on the input path with a small typed enum
-  `InputReadError` in `headless.rs` (variants: `Stdin(io::Error)`, `PromptIo(io::Error)`,
-  `PromptUtf8(FromUtf8Error)`, `NotJson(serde_json::Error)`, `NotUser`, `UserLine(Malformed)`,
-  `NoPrompt`), hand-written `Display` plus `source()` like `release_signature.rs` (no new
-  dependency; `thiserror` is not in the workspace). Display holds only the prefix (`cannot read
-  stdin`, `input line is not JSON`, `cannot read the prompt from stdin`) and the cause comes from
-  `source()` through `chain`, which reproduces the old `prefix: cause` text; `NotUser` and
-  `NoPrompt` keep their text, and `UserLine` forwards the `Malformed` text with no prefix.
-  `Malformed` (`fontaine/src/user_line.rs`) gains `impl std::error::Error` so it can be a source. `open_input` returns
-  it; its caller renders with `chain` where it prints/exits (exit code 2 preserved).
+- Headless: the input path (`Input::next`, `parse_user_line`, `read_piped_stdin`, `open_input`)
+  returns `fontaine_sdk::core::RuntimeError` instead of `String`. No caller dispatches on the
+  kind, so no new enum (AGENTS.md). Mapping: `cannot read stdin: {e}` →
+  `RuntimeError::caused("cannot read stdin", e)`; likewise `input line is not JSON` and
+  `cannot read the prompt from stdin` (io and utf8 causes); `NotUser` and `NoPrompt` →
+  `RuntimeError::new(..)` with the existing text; a `Malformed` from `user_line` →
+  `RuntimeError::new(malformed.to_string())` (no prefix, as today). `chain` reproduces the old
+  `prefix: cause` text. `open_input`'s caller renders with `chain` where it prints/exits (exit
+  code 2 preserved).
 - `claude_compat`/`acp`/`session.rs` impls change only the signature; `Failed(why)` converts with
   `.into()`.
 
 ### TUI errors
 
-- `pub enum TuiError` in `fontaine-tui`, hand-written `Display` plus `source()`: `Terminal(io::Error)`
-  for raw-mode / screen start, displayed as "could not start the terminal UI", and
-  `Runtime(fontaine_sdk::core::RuntimeError)` for `AgentRuntime::new`, whose Display forwards
-  to the runtime error with no prefix (as today). Callers dispatch on nothing today, so the enum
-  exists to keep the `source()` chain; the binary renders it with `chain` once.
-- `drive` and `run` return `Result<_, TuiError>`.
+- `drive` and `run` return `Result<_, RuntimeError>`. `drive` returns `AgentRuntime::new`'s error
+  as is (no prefix, as today); `run`'s raw-mode and screen-start failures become
+  `RuntimeError::caused("could not start the terminal UI", io_err)`. The binary renders it with
+  `chain` once. Callers dispatch on nothing, so no new enum.
 - `DriveOptions` gains `render: Box<dyn FnMut(&mut App)>`, `clipboard: Box<dyn FnMut(&str) ->
   io::Result<()>>` and `suspend: Suspend`; `drive` becomes
   `drive(setup, launch_dir, notices, input, options)` (five parameters, `#[allow]` removed).
@@ -75,24 +72,23 @@ rendered once with `error_chain::chain`, and folds `drive`'s closure parameters 
 1. SDK: add `InputError`, change `InputSource::next` and its doc, render with `chain` in
    `run_session`; update the SDK impls (`session.rs`) and test impls (`tests/activity.rs`,
    `tests/native_search.rs`).
-2. `fontaine`: update `claude_compat/mod.rs`, `acp/session.rs`; `impl Error for Malformed` in
-   `user_line.rs`; add `InputReadError` in `headless.rs` and convert `Input::next`, `parse_user_line`, `read_piped_stdin`, `open_input`;
-   keep exit codes and rendered message text. Rewrite the `#[cfg(test)]` block at
+2. `fontaine`: update `claude_compat/mod.rs`, `acp/session.rs`; convert `Input::next`, `parse_user_line`, `read_piped_stdin` and `open_input` in `headless.rs` to
+   `RuntimeError`; keep exit codes and rendered message text. Rewrite the `#[cfg(test)]` block at
    `headless.rs:273-297`: the error is no longer a `String` or `PartialEq`, so assert on
-   `Ok(..)` and on the error's `chain()` text.
-3. `fontaine-tui`: add `TuiError`; extend `DriveOptions`; change `drive`/`run`; update
+   `Ok(..)` and on the error's `chain()` text. (`RuntimeError` has no `PartialEq`.)
+3. `fontaine-tui`: return `RuntimeError` from `drive`/`run`; extend `DriveOptions`; change `drive`/`run`; update
    `lib.rs:1005` call; update `tests/common/mod.rs` and tests that build `DriveOptions`.
-4. `fontaine/src/lib.rs`: render `TuiError` with `chain` at the `Err(message)` arm.
+4. `fontaine/src/lib.rs`: render the `RuntimeError` with `chain` at the `Err(message)` arm.
 5. `CHANGELOG.md` under Unreleased → Changed, marked **Breaking**: `InputSource::next` error type,
    `fontaine_tui::drive` signature and error, `DriveOptions` gaining fields, and
-   `fontaine_tui::run` returning `TuiError` (#851).
+   `fontaine_tui::run` returning `RuntimeError` (#851).
 6. Docs: check `docs/` for `InputSource`/`drive` mentions (none found by grep); the crate-root
    docs of `fontaine-sdk` if `InputSource` is described.
 
 ## Files to Modify
 
 `rust/fontaine-sdk/src/run.rs`, `rust/fontaine-sdk/src/session.rs`,
-`rust/fontaine-sdk/tests/{activity,native_search}.rs`, `rust/fontaine/src/headless.rs`, `rust/fontaine/src/user_line.rs`,
+`rust/fontaine-sdk/tests/{activity,native_search}.rs`, `rust/fontaine/src/headless.rs`,
 `rust/fontaine/src/claude_compat/mod.rs`, `rust/fontaine/src/acp/session.rs`,
 `rust/fontaine/src/lib.rs`, `rust/fontaine-tui/src/{lib,shutdown}.rs`,
 `rust/fontaine-tui/tests/*` (harness and option builders), `CHANGELOG.md`.
@@ -101,8 +97,8 @@ rendered once with `error_chain::chain`, and folds `drive`'s closure parameters 
 
 - Boxed error vs an associated `type Error` on `InputSource`: an associated type would force
   `run_session` to be generic over it for no gain, since it only renders the error.
-- One `TuiError` vs separate types for `drive` and `run`: the two share the runtime-start failure,
-  and the binary treats them the same.
+- `RuntimeError` vs new error enums for the TUI and headless input: nothing dispatches on the
+  kind, and `RuntimeError` already keeps a cause and renders once through `chain`.
 - Boxed closures in `DriveOptions` vs generics: boxing costs one indirection per render and lets
   `DriveOptions` stay a plain struct with `Default`.
 
@@ -115,8 +111,8 @@ rendered once with `error_chain::chain`, and folds `drive`'s closure parameters 
 - Unit: `run_session` with a test `InputSource` whose error has a `source()` — the notice and
   `input_failed` text carry the whole chain once (extend the existing failing-input test in
   `fontaine-sdk/tests/activity.rs`), exit code from `failure_code` preserved.
-- Unit: the chain of each `InputReadError` variant renders the old text; the `parse_user_line`
-  cases are rewritten to assert on it.
+- Unit: the `parse_user_line` cases are rewritten to assert on the `chain()` text, which equals
+  the old message.
 - Existing headless integration tests (`fontaine -p`) cover exit code 2 and stderr text for bad
   stdin; the TUI test harness covers `drive` with the new options.
 - Standard gates from `AGENTS.md` (fmt, clippy `-D warnings`, test, doc).
