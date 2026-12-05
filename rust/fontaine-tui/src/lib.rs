@@ -64,6 +64,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use fontaine_sdk::core::RuntimeError;
 use fontaine_sdk::core::agent::{AgentRuntime, AgentSetup, EnvLookup};
 use fontaine_sdk::core::config::PermissionMode;
 use fontaine_sdk::core::gate::AgentViewEvent;
@@ -346,7 +347,8 @@ impl Approver for ChannelApprover {
     }
 }
 
-type ClipboardSink = Box<dyn FnMut(&str) -> std::io::Result<()>>;
+/// Where `/copy` sends text; the write's result comes back to the command.
+pub type ClipboardSink = Box<dyn FnMut(&str) -> std::io::Result<()>>;
 
 /// Hands the terminal to a child process for the duration of the closure: the interface steps
 /// aside, the child owns the terminal, and the interface is redrawn afterwards.
@@ -499,17 +501,13 @@ pub enum StatuslineTrigger {
 /// called once more with `App::flush` set so whatever is still held back reaches the terminal.
 /// `notices.startup` is shown before every other notice; whatever arrives on `notices.feed`
 /// while the session runs is shown as it comes.
-#[allow(clippy::too_many_arguments)] // each is an independent input of the session
 pub async fn drive(
     mut setup: AgentSetup,
     launch_dir: PathBuf,
     notices: Notices,
     input: UnboundedReceiver<Input>,
-    render: impl FnMut(&mut App),
-    clipboard: impl FnMut(&str) -> std::io::Result<()> + 'static,
-    suspend: Suspend,
     options: DriveOptions,
-) -> Result<DriveOutcome, String> {
+) -> Result<DriveOutcome, RuntimeError> {
     let Notices { startup, feed } = notices;
     let DriveOptions {
         budget,
@@ -517,6 +515,9 @@ pub async fn drive(
         wake,
         remote,
         remote_lookup,
+        render,
+        clipboard,
+        suspend,
     } = options;
     let (tx, prompts) = unbounded_channel();
     let feed_tx = tx.clone();
@@ -535,8 +536,7 @@ pub async fn drive(
     let env = setup.env.clone();
     let env_lookup = env.clone();
     let launcher = ui::Launcher::for_platform(setup.git_bash.clone());
-    let mut runtime =
-        AgentRuntime::new(setup).map_err(|e| fontaine_sdk::tools::error_chain::chain(&e))?;
+    let mut runtime = AgentRuntime::new(setup)?;
     let (agent_sink, agent_events) = unbounded_channel();
     runtime.state.set_agent_event_sink(agent_sink);
     // A pause waits for as long as it takes while the human can cancel it; while AFK nobody
@@ -625,7 +625,7 @@ pub async fn drive(
         env,
         mcp_status: Vec::new(),
         prompts_revision: None,
-        clipboard: Box::new(clipboard),
+        clipboard,
         suspend,
         launcher,
         switch: None,
@@ -914,13 +914,8 @@ pub async fn run(
     screen_reader: Option<accessibility::Source>,
     notices: Notices,
     remote: bool,
-) -> Result<RunOutcome, String> {
-    enable_raw_mode().map_err(|e| {
-        format!(
-            "could not start the terminal UI: {}",
-            fontaine_sdk::tools::error_chain::chain(&e)
-        )
-    })?;
+) -> Result<RunOutcome, RuntimeError> {
+    enable_raw_mode().map_err(|e| RuntimeError::caused("could not start the terminal UI", e))?;
     let _ = ratatui::crossterm::execute!(std::io::stdout(), EnableBracketedPaste);
     std::panic::set_hook(terminal_panic_hook(std::panic::take_hook()));
     let screen = if screen_reader.is_some() {
@@ -935,10 +930,7 @@ pub async fn run(
             ))),
             Err(e) => {
                 restore_terminal();
-                return Err(format!(
-                    "could not start the terminal UI: {}",
-                    fontaine_sdk::tools::error_chain::chain(&e)
-                ));
+                return Err(RuntimeError::caused("could not start the terminal UI", e));
             }
         }
     };
@@ -1007,32 +999,32 @@ pub async fn run(
         launch_dir,
         notices,
         rx,
-        move |app| {
-            let rendered = match &screen {
-                Some(screen) => {
-                    app.links.enabled = hyperlinks;
-                    match screen.lock() {
-                        Ok(mut screen) => if app.flush {
-                            screen.commit_all(app)
-                        } else {
-                            screen.render(app)
-                        }
-                        .is_ok(),
-                        Err(_) => false,
-                    }
-                }
-                None => {
-                    app.linear = true;
-                    linear.render(app).is_ok()
-                }
-            };
-            if !rendered {
-                on_error.store(true, Ordering::Relaxed);
-            }
-        },
-        clipboard::copy,
-        suspend,
         DriveOptions {
+            render: Box::new(move |app| {
+                let rendered = match &screen {
+                    Some(screen) => {
+                        app.links.enabled = hyperlinks;
+                        match screen.lock() {
+                            Ok(mut screen) => if app.flush {
+                                screen.commit_all(app)
+                            } else {
+                                screen.render(app)
+                            }
+                            .is_ok(),
+                            Err(_) => false,
+                        }
+                    }
+                    None => {
+                        app.linear = true;
+                        linear.render(app).is_ok()
+                    }
+                };
+                if !rendered {
+                    on_error.store(true, Ordering::Relaxed);
+                }
+            }),
+            clipboard: Box::new(clipboard::copy),
+            suspend,
             budget: FINAL_SHUTDOWN_BUDGET,
             on_quit: Some(Box::new(on_quit)),
             wake: Some(wake),

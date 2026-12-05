@@ -25,6 +25,12 @@ pub struct DriveOptions {
     /// Address lookup for the remote endpoint to find a controller by node id, for tests that run
     /// no relay. Production leaves it `None`.
     pub remote_lookup: Option<fontaine_remote::MemoryLookup>,
+    /// Called with the interface state after every change; see [`drive`](crate::drive).
+    pub render: Box<dyn FnMut(&mut crate::App)>,
+    /// Where `/copy` sends text.
+    pub clipboard: crate::ClipboardSink,
+    /// Hands the terminal to a child process, for the editor `/memory` opens.
+    pub suspend: crate::Suspend,
 }
 
 impl Default for DriveOptions {
@@ -35,6 +41,9 @@ impl Default for DriveOptions {
             wake: None,
             remote: false,
             remote_lookup: None,
+            render: Box::new(|_| {}),
+            clipboard: Box::new(|_| Ok(())),
+            suspend: crate::no_suspend(),
         }
     }
 }

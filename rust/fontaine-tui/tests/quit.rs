@@ -23,6 +23,7 @@ fn options() -> DriveOptions {
         wake: None,
         remote: false,
         remote_lookup: None,
+        ..DriveOptions::default()
     }
 }
 

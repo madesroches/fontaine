@@ -260,7 +260,10 @@ impl InputSource for AcpInput {
         false
     }
 
-    async fn next(&mut self, runtime: &mut AgentRuntime) -> Result<Option<String>, String> {
+    async fn next(
+        &mut self,
+        runtime: &mut AgentRuntime,
+    ) -> Result<Option<String>, fontaine_sdk::run::InputError> {
         loop {
             let woken = self.shared.wake.notified();
             tokio::pin!(woken);

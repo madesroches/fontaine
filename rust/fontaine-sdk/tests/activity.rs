@@ -807,7 +807,10 @@ impl fontaine_sdk::run::InputSource for Failing {
         false
     }
 
-    async fn next(&mut self, _runtime: &mut AgentRuntime) -> Result<Option<String>, String> {
+    async fn next(
+        &mut self,
+        _runtime: &mut AgentRuntime,
+    ) -> Result<Option<String>, fontaine_sdk::run::InputError> {
         Err("the input broke".into())
     }
 }
@@ -870,4 +873,94 @@ async fn a_headless_input_error_exit_delivers_a_final_snapshot_without_running_a
         .expect("the shutdown transition is delivered");
     assert_eq!(shutdown["activity"]["running_agents"], 0, "{shutdown}");
     assert_eq!(shutdown["activity"]["state"], "idle", "{shutdown}");
+}
+
+#[derive(Debug)]
+struct Outer(std::io::Error);
+
+impl std::fmt::Display for Outer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("cannot read the input")
+    }
+}
+
+impl std::error::Error for Outer {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.0)
+    }
+}
+
+struct FailingWithCause;
+
+impl fontaine_sdk::run::InputSource for FailingWithCause {
+    fn is_exhausted(&self) -> bool {
+        false
+    }
+
+    async fn next(
+        &mut self,
+        _runtime: &mut AgentRuntime,
+    ) -> Result<Option<String>, fontaine_sdk::run::InputError> {
+        Err(Box::new(Outer(std::io::Error::other("pipe closed"))))
+    }
+
+    fn failure_code(&self) -> u8 {
+        7
+    }
+}
+
+#[derive(Default)]
+struct Recording {
+    notices: Vec<String>,
+    failed: Vec<String>,
+}
+
+impl fontaine_sdk::run::EventSink for Recording {
+    fn notice(&mut self, message: &str) {
+        self.notices.push(message.to_string());
+    }
+    fn input_failed(&mut self, _session_id: &str, message: &str) {
+        self.failed.push(message.to_string());
+    }
+    fn session_start(&mut self, _runtime: &AgentRuntime, _data_dir: &std::path::Path) {}
+    fn event(&mut self, _session_id: &str, _event: &fontaine_sdk::core::turn::SessionEvent) {}
+    fn wants_account_usage(&self) -> bool {
+        false
+    }
+    fn result(&mut self, _result: &fontaine_sdk::run::ResultInfo<'_>) {}
+    fn usage_observer(&self, _session_id: &str) -> Option<fontaine_sdk::run::PauseObserver> {
+        None
+    }
+}
+
+#[tokio::test]
+async fn an_input_error_reaches_the_sink_with_its_whole_chain_once() {
+    let world = World::new();
+    let mut runtime = runtime(&world);
+    let mut sink = Recording::default();
+
+    let code = fontaine_sdk::run::run_session(
+        fontaine_sdk::run::Options {
+            prompt: None,
+            input_format: fontaine_sdk::run::InputFormat::Text,
+            output_format: fontaine_sdk::run::OutputFormat::StreamJson,
+            include_partial_messages: false,
+            max_turns: None,
+            max_budget_usd: None,
+            on_usage_limit: None,
+            max_usage_wait: None,
+            json_schema: None,
+        },
+        &mut runtime,
+        &world.data,
+        None,
+        FailingWithCause,
+        &mut sink,
+        &fontaine_sdk::run::Cancel::default(),
+    )
+    .await;
+
+    assert_eq!(code, 7);
+    assert_eq!(sink.notices, ["cannot read the input: pipe closed"]);
+    assert_eq!(sink.failed, ["cannot read the input: pipe closed"]);
 }

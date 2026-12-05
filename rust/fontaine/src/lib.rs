@@ -1096,10 +1096,13 @@ async fn run_interactive(
                 Outcome::Switch(target, added.map(Box::new))
             }
         },
-        Err(message) => {
+        Err(error) => {
             print_warnings(&pending.0);
             print_warnings(&pending.1);
-            eprintln!("fontaine: {message}");
+            eprintln!(
+                "fontaine: {}",
+                fontaine_sdk::tools::error_chain::chain(&error)
+            );
             Outcome::Done(1)
         }
     }
