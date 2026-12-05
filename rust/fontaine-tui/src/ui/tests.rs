@@ -20,7 +20,7 @@ use crate::ui::providers::queue_provider_request;
 use crate::ui::turn::{
     CommandOutcome, EndOfTurn, Serve, Submission, TurnEnd, end_of_turn, front_push, restore_block,
 };
-use crate::{App, Input, Prompt, StatuslineTrigger, Ui, transcript};
+use crate::{Action, App, Input, Prompt, StatuslineTrigger, Ui, transcript};
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 #[test]
@@ -32,6 +32,30 @@ fn a_cancel_removes_the_queued_sign_in_it_cancels() {
     assert_eq!(queue, VecDeque::from([DialogKey::LogOut("a".into())]));
     queue_provider_request(&mut queue, DialogKey::CancelSignIn);
     assert_eq!(queue.len(), 1);
+}
+
+#[tokio::test]
+async fn a_cancel_ends_the_sign_in_before_the_queue_can_take_it() {
+    use crate::ui::actions::Deferral;
+    use crate::ui::providers::ends_sign_in;
+    let (runtime, _tmp) = runtime();
+    let mut ui = ui(unbounded_channel().1);
+    assert!(ends_sign_in(&Action::Providers(DialogKey::CancelSignIn)));
+    assert!(ends_sign_in(&Action::Interrupt));
+    assert!(!ends_sign_in(&Action::Providers(DialogKey::LogOut(
+        "a".into()
+    ))));
+    assert!(!ends_sign_in(&Action::CycleMode));
+    // Why the sign-in loop asks first: the shared arms consume the cancel under Queue.
+    let kept = ui
+        .common_action(
+            &runtime,
+            Action::Providers(DialogKey::CancelSignIn),
+            Deferral::Queue,
+            true,
+        )
+        .await;
+    assert!(kept.is_none());
 }
 
 #[test]
@@ -1379,4 +1403,156 @@ async fn the_context_figures_are_read_into_the_app_and_show_once_the_window_is_k
     assert!(ui.app.context.is_none());
     ui.refresh_context(&runtime).await;
     assert!(ui.app.context.is_some());
+}
+
+#[tokio::test]
+async fn common_action_stores_the_session_changing_actions_under_queue() {
+    use crate::config_panel::ConfigKey;
+    use crate::model_picker::PickerPurpose;
+    use crate::ui::actions::Deferral;
+    let (runtime, _tmp) = runtime();
+    let mut ui = ui(unbounded_channel().1);
+    let slot = fontaine_sdk::core::config_catalog::ModelSlot::Main;
+
+    assert!(
+        ui.common_action(
+            &runtime,
+            Action::PickModel(PickerPurpose::Main, "a/b".into()),
+            Deferral::Queue,
+            true
+        )
+        .await
+        .is_none()
+    );
+    assert!(
+        ui.common_action(
+            &runtime,
+            Action::ResumeSession("s".into()),
+            Deferral::Queue,
+            true
+        )
+        .await
+        .is_none()
+    );
+    assert!(
+        ui.common_action(&runtime, Action::OpenPicker(slot), Deferral::Queue, true)
+            .await
+            .is_none()
+    );
+    assert!(ui.pending_pick.is_some());
+    assert_eq!(ui.pending_resume.as_deref(), Some("s"));
+    assert_eq!(ui.pending_config.len(), 1);
+    assert!(matches!(
+        ui.pending_config[0],
+        ConfigKey::OpenPicker(s) if s == slot
+    ));
+}
+
+#[tokio::test]
+async fn common_action_returns_the_session_changing_actions_under_now() {
+    use crate::model_picker::PickerPurpose;
+    use crate::ui::actions::Deferral;
+    let (runtime, _tmp) = runtime();
+    let mut ui = ui(unbounded_channel().1);
+    for action in [
+        Action::PickModel(PickerPurpose::Main, "a/b".into()),
+        Action::ResumeSession("s".into()),
+        Action::OpenPicker(fontaine_sdk::core::config_catalog::ModelSlot::Main),
+        Action::Providers(DialogKey::CancelSignIn),
+        Action::Interrupt,
+        Action::CycleMode,
+    ] {
+        assert!(
+            ui.common_action(&runtime, action, Deferral::Now, true)
+                .await
+                .is_some()
+        );
+    }
+    assert!(ui.pending_pick.is_none() && ui.pending_resume.is_none());
+    assert!(ui.pending_config.is_empty() && ui.pending_provider.is_empty());
+}
+
+#[tokio::test]
+async fn common_action_leaves_a_retry_to_the_caller_when_retrying_is_off() {
+    use crate::ui::actions::Deferral;
+    let (runtime, _tmp) = runtime();
+    let mut ui = ui(unbounded_channel().1);
+    let kept = ui
+        .common_action(&runtime, Action::RetryDenied(0), Deferral::Queue, false)
+        .await;
+    assert!(matches!(kept, Some(Action::RetryDenied(0))));
+    let ran = ui
+        .common_action(&runtime, Action::RetryDenied(0), Deferral::Queue, true)
+        .await;
+    assert!(ran.is_none());
+}
+
+#[tokio::test]
+async fn the_replay_modal_loop_ends_when_the_input_closes_with_a_picker_open() {
+    let (mut runtime, _tmp) = runtime();
+    let (input_tx, input_rx) = unbounded_channel();
+    let mut ui = ui(unbounded_channel().1);
+    ui.input = input_rx;
+    ui.app.resume = Some(crate::resume_picker::ResumePicker::new(
+        Vec::new(),
+        std::time::SystemTime::now(),
+    ));
+    assert!(ui.app.covered());
+    drop(input_tx);
+    let flow = ui.serve_modal(&mut runtime, &VecDeque::new()).await;
+    assert!(flow.is_break());
+}
+
+#[tokio::test]
+async fn cycling_the_mode_during_work_defers_the_afk_review_to_the_turn_end() {
+    let (runtime, _tmp) = runtime();
+    let (input_tx, input_rx) = unbounded_channel();
+    let mut ui = ui(unbounded_channel().1);
+    ui.input = input_rx;
+    ui.app.set_running(true);
+    input_tx
+        .send(Input::Key(KeyEvent::new(
+            KeyCode::BackTab,
+            KeyModifiers::SHIFT,
+        )))
+        .unwrap();
+    ui.pending_afk_review.push(7);
+    let mut ready = Box::pin(std::future::pending::<()>());
+    let serve = ui.serve_while(&runtime, &mut ready, Serve::Queueing);
+    let _ = tokio::time::timeout(std::time::Duration::from_millis(200), serve).await;
+    assert_eq!(ui.pending_afk_review, [7], "only drain_deferred reviews it");
+}
+
+#[tokio::test]
+async fn cycling_the_mode_in_a_dialog_reviews_the_afk_exit_at_once() {
+    let (mut runtime, _tmp) = runtime();
+    let (input_tx, input_rx) = unbounded_channel();
+    let mut ui = ui(unbounded_channel().1);
+    ui.input = input_rx;
+    ui.change_mode(
+        &runtime,
+        PermissionMode::Afk,
+        fontaine_sdk::core::afk_report::AfkSource::Cycle,
+        None,
+    )
+    .expect("AFK mode is allowed");
+    ui.app.resume = Some(crate::resume_picker::ResumePicker::new(
+        Vec::new(),
+        std::time::SystemTime::now(),
+    ));
+    input_tx
+        .send(Input::Key(KeyEvent::new(
+            KeyCode::BackTab,
+            KeyModifiers::SHIFT,
+        )))
+        .unwrap();
+    // The picker stays open, so only the input closing ends the loop after the cycle.
+    drop(input_tx);
+    let flow = ui.serve_modal(&mut runtime, &VecDeque::new()).await;
+    assert!(flow.is_break());
+    assert!(!runtime.state.afk_on(), "the key left AFK mode");
+    assert!(
+        ui.pending_afk_review.is_empty(),
+        "no turn ends here to review it later"
+    );
 }
