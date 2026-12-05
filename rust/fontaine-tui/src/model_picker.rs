@@ -90,7 +90,7 @@ pub struct ModelPicker {
 
 /// A case-insensitive subsequence match of `query` in `text`, scored higher for contiguous runs
 /// and for matches that start the model id or follow a separator. `None` when it does not match.
-fn fuzzy(query: &str, text: &str) -> Option<i32> {
+pub(crate) fn fuzzy(query: &str, text: &str) -> Option<i32> {
     let mut wanted = query.chars().flat_map(char::to_lowercase).peekable();
     let mut score = 0;
     let mut previous: Option<char> = None;

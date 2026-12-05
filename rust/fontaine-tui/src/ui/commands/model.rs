@@ -1,3 +1,4 @@
+use crate::model_match::{Match, NAMED, resolve, unlisted};
 use crate::model_picker::{Group, ModelPicker, PickerPurpose};
 use crate::ui::commands::config::overriding_scope;
 use crate::usage_prompt::UsagePauseAnswer;
@@ -27,14 +28,82 @@ fn signed_out_account(
     None
 }
 
+/// What `/model` does with a name that is not a reference or a role: the model to switch to and
+/// the clause to append to the notice, or the text to append to the error.
+enum Resolved {
+    Pick {
+        target: String,
+        clause: Option<String>,
+    },
+    Unmatched {
+        suffix: String,
+    },
+}
+
 impl<R: FnMut(&mut App)> Ui<R> {
+    /// Matches `name` against the models the accounts list. Only a single entry with no `/` is
+    /// matched, and a role name keeps priority, so every other text goes to the switch unchanged.
+    async fn resolve_model_name(
+        &mut self,
+        runtime: &mut AgentRuntime,
+        name: &str,
+    ) -> Option<Resolved> {
+        if name.contains(['/', ',']) || name.starts_with('$') || runtime.role_chain(name).is_some()
+        {
+            return None;
+        }
+        self.app.transcript.notice("listing models…");
+        self.draw(runtime);
+        // Without a switcher the switch below fails with the error to show.
+        let listings = runtime.model_listings(None).await.ok()?;
+        let recent = self.recent.list(PickerPurpose::Main);
+        Some(match resolve(name, &listings, &recent) {
+            Match::Ranked(found) => {
+                let (best, others) = found.split_first().expect("a ranked match is never empty");
+                let clause = (!others.is_empty()).then(|| {
+                    let names: Vec<String> =
+                        others.iter().take(NAMED).map(ToString::to_string).collect();
+                    format!(
+                        "matched {} models; picked {best}, others: {}",
+                        found.len(),
+                        names.join(", ")
+                    )
+                });
+                Resolved::Pick {
+                    target: best.to_string(),
+                    clause,
+                }
+            }
+            Match::None { close } => {
+                let mut suffix = String::new();
+                if !close.is_empty() {
+                    let names: Vec<String> = close.iter().map(ToString::to_string).collect();
+                    suffix.push_str(&format!("; close: {}", names.join(", ")));
+                }
+                let down = unlisted(&listings);
+                if !down.is_empty() {
+                    suffix.push_str(&format!("; could not list: {}", down.join(", ")));
+                }
+                Resolved::Unmatched { suffix }
+            }
+        })
+    }
+
     /// `/model`: opens the picker, or switches the live session to the model or role named and
-    /// saves the choice, unless the settings give the main model as a role or a list.
+    /// saves the choice, unless the settings give the main model as a role or a list. A name that
+    /// is neither is matched against the listed models.
     pub(crate) async fn model(&mut self, runtime: &mut AgentRuntime, reference: &str) {
+        let reference = reference.trim();
         if reference.is_empty() {
             self.open_model_picker(runtime, None).await;
             return;
         }
+        let (target, clause, suffix) = match self.resolve_model_name(runtime, reference).await {
+            Some(Resolved::Pick { target, clause }) => (target, clause, String::new()),
+            Some(Resolved::Unmatched { suffix }) => (reference.to_string(), None, suffix),
+            None => (reference.to_string(), None, String::new()),
+        };
+        let reference = target.as_str();
         match runtime.switch_main_model(reference).await {
             Ok(switched) => {
                 // The window comes from the main model.
@@ -42,6 +111,9 @@ impl<R: FnMut(&mut App)> Ui<R> {
                 let mut message = format!("model is now {}", switched.reference);
                 if switched.guardian_followed {
                     message.push_str("; the guardian runs on it too");
+                }
+                if let Some(clause) = clause {
+                    message.push_str(&format!(" ({clause})"));
                 }
                 self.remember_model(PickerPurpose::Main, &switched.reference);
                 match switched.session_only {
@@ -64,6 +136,7 @@ impl<R: FnMut(&mut App)> Ui<R> {
                 if let Some(account) = signed_out_account(&e, reference) {
                     text.push_str(&format!("; sign in with `/login {account}`"));
                 }
+                text.push_str(&suffix);
                 self.app.transcript.error(format!("/model: {text}"));
             }
         }
