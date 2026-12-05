@@ -24,7 +24,7 @@ New module `rust/fontaine/src/user_line.rs` (private `mod user_line;` in `lib.rs
 the one content parser, moved verbatim from `wire.rs`:
 
 ```text
-pub(crate) struct Malformed(pub String)      // moved from wire.rs, still Display
+pub struct Malformed(pub String)      // moved from wire.rs with its derives (Debug, PartialEq, Eq) and Display; `pub` because wire re-exports it and parse_line returns it
 pub(crate) fn user_text(value: &Value) -> Result<String, Malformed>   // message.content -> prompt
 ```
 
@@ -80,7 +80,7 @@ headless change (join with newline; non-text blocks rejected) and the issue numb
   `message.content`; blank prompt rejected.
 - Parity regression test (pins #854): feed the same multi-block line, and the same line with an
   image block, to `headless`'s line parser and `claude_compat::wire::parse_line`, asserting equal
-  prompt text and that both reject. Lives in `headless.rs`'s test module (both are in the same
+  prompt text and that both reject. Lives in a new `#[cfg(test)] mod tests` in `headless.rs` (both are in the same
   crate).
 - Existing `headless_*` and `claude_sdk_compat` integration tests must stay green.
 
