@@ -30,9 +30,8 @@ and keep it as a user-scope opt-in, `[auto_mode] fact_expiry_days` (unset by def
 ## Design
 
 - `AutoModeSection.fact_expiry_days: Option<u32>`; `AutoMode.fact_expiry_days: Option<u32>`, default
-  `None`; merge as a scalar override like `setup_reminder`. Reject 0 at config load (a zero window would
-  expire every fact immediately, which is what `setup_reminder = false` plus not trusting is for); follow
-  the validation pattern of neighbouring numeric keys.
+  `None`; merge as a scalar override like `setup_reminder`. Reject 0 at config load with `must be greater than zero`, as
+  `guardian.timeout_secs` does.
 - Scope: `Rule::user_trust("auto_mode.fact_expiry_days", ...)`, user scopes only. Project scope can only
   tighten; setting an expiry tightens (more `Expired` facts), but the issue asks for user scope only and
   it matches `setup_reminder`, so use the same rule and `TIGHTEN` message style.
@@ -40,8 +39,8 @@ and keep it as a user-scope opt-in, `[auto_mode] fact_expiry_days` (unset by def
   returns `false` for `None`. `expire(record, now, days)` and `expire_now(record, days)` take the window.
   `setup_notice` already receives `&AutoMode`; it passes `auto_mode.fact_expiry_days`. The notice text
   uses the configured number of days.
-- Callers pass `config.auto_mode.fact_expiry_days`; `auto_mode.rs` `config` action passes it too and the
-  config report shows the key.
+- Callers pass `config.auto_mode.fact_expiry_days`; `auto_mode.rs` `config` passes
+  `config.auto_mode.fact_expiry_days` to `expire_now`. The key is shown via the `config_catalog` row only.
 - With `None` an unparseable `discovered_at` no longer downgrades anything (no age to judge). With
   `Some(n)` the existing "unparseable counts as expired" behavior stays.
 - Missing record and missing-remote warnings are unchanged.
@@ -54,14 +53,19 @@ and keep it as a user-scope opt-in, `[auto_mode] fact_expiry_days` (unset by def
    remove `PUBLIC_EXPIRY_DAYS`; update the notice text.
 3. Update callers in `core/agent.rs` and `fontaine/src/auto_mode.rs`; check `rg PUBLIC_EXPIRY_DAYS` and any
    JSON schema / config reference generated from `AutoModeSection` (regenerate if checked in).
-4. Tests (below), docs, `CHANGELOG.md`, plan `## Decisions` line in `tasks/fontaine_harness_plan.md`.
+4. Tests (below), docs, `CHANGELOG.md`, plan `## Decisions` in `tasks/fontaine_harness_plan.md`: append a dated line at the end of the Guardian
+   subsection that supersedes the existing 2026-10-30 line (~886, "A `public` visibility expires after 30
+   days ...") with opt-in `[auto_mode] fact_expiry_days`, default none, and mark/edit line 886 so the two
+   do not conflict.
 
 ## Files to Modify
 
 - `rust/fontaine-sdk/src/core/{config.rs,config_catalog.rs,config_scope.rs,agent.rs,project_env.rs,project_env/tests.rs}`
 - `rust/fontaine-sdk/tests/project_environment.rs`, `rust/fontaine/src/auto_mode.rs`, `rust/fontaine/tests/auto_mode_setup.rs`
 - `docs/guardian.md`, `docs/configuration.md`, `docs/headless.md` (if it describes expiry), `CHANGELOG.md`,
-  `tasks/fontaine_harness_plan.md`
+  `tasks/fontaine_harness_plan.md`, `tasks/design/config.md` (annotated TOML example with
+  `setup_reminder = true` ~112: add a `fact_expiry_days` line; scope table row
+  `[auto_mode] environment, allow, setup_reminder` ~192: add the key)
 
 ## Trade-offs
 
@@ -75,7 +79,8 @@ and keep it as a user-scope opt-in, `[auto_mode] fact_expiry_days` (unset by def
 - 2026-12-04: Not expiring `public` is accepted: a repository later made private keeps its recorded
   `public` fact until setup is rerun or `fact_expiry_days` is set. Remote URL changes already drop the
   facts (`filter_to_remotes`), so no extra opportunistic re-check is added. Recorded as a deviation in
-  the master plan's Guardian decisions.
+  the master plan's Guardian decisions (a new dated line that supersedes the 2026-10-30 one, which is
+  marked so they do not conflict).
 
 ## Documentation
 
@@ -83,6 +88,8 @@ and keep it as a user-scope opt-in, `[auto_mode] fact_expiry_days` (unset by def
   stale-private-repo risk) and "The startup warning" (age only warns when the window is set).
 - `docs/configuration.md`: add the `fact_expiry_days` row to the `[auto_mode]` table and the scope table.
 - `docs/headless.md`: adjust only if it refers to expiry.
+- `tasks/design/config.md`: add a `fact_expiry_days` line to the annotated `[auto_mode]` TOML example and
+  the key to the `[auto_mode] environment, allow, setup_reminder` scope-table row.
 - `CHANGELOG.md`: note the behavior change.
 
 ## Testing Strategy
