@@ -121,6 +121,10 @@ pub struct ResultInfo<'a> {
     pub interrupted: bool,
 }
 
+/// Why a source could not produce a message. Boxed so a host brings its own error type; a
+/// `String` or `&str` converts with `.into()` for a source that has only a message.
+pub type InputError = Box<dyn std::error::Error + Send + Sync>;
+
 /// Where the run's user messages come from.
 pub trait InputSource {
     /// Whether no further message can follow. A stream of lines cannot say before it ends.
@@ -130,7 +134,7 @@ pub trait InputSource {
     fn next(
         &mut self,
         runtime: &mut AgentRuntime,
-    ) -> impl std::future::Future<Output = Result<Option<String>, String>>;
+    ) -> impl std::future::Future<Output = Result<Option<String>, InputError>>;
     /// A message is already waiting, so notification turns hold back.
     fn pending(&self) -> bool {
         false
@@ -1136,7 +1140,8 @@ pub async fn run_session<I: InputSource + Sync>(
         let text = match input.next(&mut *runtime).await {
             Ok(Some(text)) => text,
             Ok(None) => break,
-            Err(message) => {
+            Err(error) => {
+                let message = crate::tools::error_chain::chain(&*error);
                 sink.notice(&message);
                 sink.input_failed(&session_id, &message);
                 // The same stop as every other exit, so the final snapshot shows no agent

@@ -6,13 +6,16 @@ use std::io::IsTerminal;
 use std::path::Path;
 use std::sync::Arc;
 
+use fontaine_sdk::core::RuntimeError;
 use fontaine_sdk::core::afk_report::AfkReport;
 use fontaine_sdk::core::agent::AgentRuntime;
 use fontaine_sdk::core::providers::ExternalLogin;
 use fontaine_sdk::core::turn::SessionEvent;
 use fontaine_sdk::core::usage_pause::PauseEvent;
 use fontaine_sdk::events::{self, Event, write_stdout_line};
-use fontaine_sdk::run::{Cancel, EventSink, InputSource, PauseObserver, ResultInfo, run_session};
+use fontaine_sdk::run::{
+    Cancel, EventSink, InputError, InputSource, PauseObserver, ResultInfo, run_session,
+};
 pub use fontaine_sdk::run::{InputFormat, Options, OutputFormat};
 use serde_json::Value;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
@@ -114,31 +117,31 @@ impl InputSource for Input {
         matches!(self, Input::Single(None))
     }
 
-    async fn next(&mut self, _runtime: &mut AgentRuntime) -> Result<Option<String>, String> {
+    async fn next(&mut self, _runtime: &mut AgentRuntime) -> Result<Option<String>, InputError> {
         match self {
             Input::Single(prompt) => Ok(prompt.take()),
             Input::Lines(lines) => loop {
                 let line = lines
                     .next_line()
                     .await
-                    .map_err(|e| format!("cannot read stdin: {e}"))?;
+                    .map_err(|e| RuntimeError::caused("cannot read stdin", e))?;
                 let Some(line) = line else { return Ok(None) };
                 if line.trim().is_empty() {
                     continue;
                 }
-                return parse_user_line(&line).map(Some);
+                return parse_user_line(&line).map(Some).map_err(Into::into);
             },
         }
     }
 }
 
-fn parse_user_line(line: &str) -> Result<String, String> {
-    let value: Value =
-        serde_json::from_str(line).map_err(|e| format!("input line is not JSON: {e}"))?;
+fn parse_user_line(line: &str) -> Result<String, RuntimeError> {
+    let value: Value = serde_json::from_str(line)
+        .map_err(|e| RuntimeError::caused("input line is not JSON", e))?;
     if value.get("type").and_then(Value::as_str) != Some("user") {
-        return Err("input line is not a `user` message".to_string());
+        return Err(RuntimeError::new("input line is not a `user` message"));
     }
-    crate::user_line::user_text(&value).map_err(|e| e.to_string())
+    crate::user_line::user_text(&value).map_err(|e| RuntimeError::new(e.to_string()))
 }
 
 /// How long a prompt argument waits for piped stdin to start before running without it.
@@ -146,7 +149,7 @@ const STDIN_FIRST_DATA_TIMEOUT: std::time::Duration = std::time::Duration::from_
 
 /// Reads stdin on a detached thread: a blocking read on a pipe that never closes would
 /// otherwise keep the runtime from shutting down.
-async fn read_piped_stdin() -> Result<String, String> {
+async fn read_piped_stdin() -> Result<String, RuntimeError> {
     use std::io::Read;
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<std::io::Result<Vec<u8>>>();
     std::thread::spawn(move || {
@@ -170,7 +173,8 @@ async fn read_piped_stdin() -> Result<String, String> {
             }
         }
     });
-    let read_error = |e: std::io::Error| format!("cannot read the prompt from stdin: {e}");
+    let read_error =
+        |e: std::io::Error| RuntimeError::caused("cannot read the prompt from stdin", e);
     let mut bytes = Vec::new();
     match tokio::time::timeout(STDIN_FIRST_DATA_TIMEOUT, rx.recv()).await {
         Err(_) => {
@@ -195,23 +199,26 @@ async fn read_piped_stdin() -> Result<String, String> {
             None => break,
         }
     }
-    String::from_utf8(bytes).map_err(|e| format!("cannot read the prompt from stdin: {e}"))
+    String::from_utf8(bytes)
+        .map_err(|e| RuntimeError::caused("cannot read the prompt from stdin", e))
 }
 
 /// Reads the prompt the run will use, or the stream the prompts come from.
-async fn open_input(options: &mut Options) -> Result<Input, String> {
+async fn open_input(options: &mut Options) -> Result<Input, RuntimeError> {
     match options.input_format {
         InputFormat::StreamJson => Ok(Input::Lines(BufReader::new(tokio::io::stdin()).lines())),
         InputFormat::Text => {
             let piped = if options.prompt.is_none() {
                 if std::io::stdin().is_terminal() {
-                    return Err("no prompt: pass it as an argument or on stdin".to_string());
+                    return Err(RuntimeError::new(
+                        "no prompt: pass it as an argument or on stdin",
+                    ));
                 }
                 let mut text = String::new();
                 tokio::io::stdin()
                     .read_to_string(&mut text)
                     .await
-                    .map_err(|e| format!("cannot read the prompt from stdin: {e}"))?;
+                    .map_err(|e| RuntimeError::caused("cannot read the prompt from stdin", e))?;
                 text
             } else if !std::io::stdin().is_terminal() {
                 read_piped_stdin().await?
@@ -224,7 +231,9 @@ async fn open_input(options: &mut Options) -> Result<Input, String> {
                 None => piped,
             };
             if prompt.trim().is_empty() {
-                return Err("no prompt: pass it as an argument or on stdin".to_string());
+                return Err(RuntimeError::new(
+                    "no prompt: pass it as an argument or on stdin",
+                ));
             }
             Ok(Input::Single(Some(prompt)))
         }
@@ -245,8 +254,11 @@ pub async fn run(
 ) -> u8 {
     let input = match open_input(&mut options).await {
         Ok(input) => input,
-        Err(message) => {
-            eprintln!("fontaine: {message}");
+        Err(error) => {
+            eprintln!(
+                "fontaine: {}",
+                fontaine_sdk::tools::error_chain::chain(&error)
+            );
             return 2;
         }
     };
@@ -273,6 +285,7 @@ pub async fn run(
 mod tests {
     use super::parse_user_line;
     use crate::claude_compat::wire::{Inbound, parse_line};
+    use fontaine_sdk::tools::error_chain::chain;
 
     fn compat_text(line: &str) -> Result<String, String> {
         match parse_line(line.as_bytes()) {
@@ -285,15 +298,21 @@ mod tests {
     #[test]
     fn both_entry_points_read_a_multi_block_line_the_same_way() {
         let line = r#"{"type":"user","message":{"content":[{"type":"text","text":"a"},{"type":"text","text":"b"}]}}"#;
-        assert_eq!(parse_user_line(line), Ok("a\nb".to_string()));
-        assert_eq!(compat_text(line), parse_user_line(line));
+        assert_eq!(parse_user_line(line).unwrap(), "a\nb");
+        assert_eq!(compat_text(line), Ok("a\nb".to_string()));
     }
 
     #[test]
     fn both_entry_points_reject_an_image_block() {
         let line = r#"{"type":"user","message":{"content":[{"type":"text","text":"a"},{"type":"image","source":{}}]}}"#;
-        let headless = parse_user_line(line).unwrap_err();
+        let headless = chain(&parse_user_line(line).unwrap_err());
         assert!(headless.contains("`image` content block"), "{headless}");
         assert_eq!(compat_text(line), Err(headless));
+    }
+
+    #[test]
+    fn a_line_that_is_not_json_names_the_parse_error_once() {
+        let message = chain(&parse_user_line("{nope").unwrap_err());
+        assert!(message.starts_with("input line is not JSON: "), "{message}");
     }
 }

@@ -1,5 +1,6 @@
-//! The final exit's clock: the options `drive` is given for it, and the watchdog that ends the
-//! process at the deadline if the orderly teardown has not.
+//! The options `drive` is given (the final exit's budget and the remote, render, clipboard and
+//! suspend hooks), and the watchdog that ends the process at the deadline if the orderly
+//! teardown has not.
 
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
@@ -10,7 +11,8 @@ use fontaine_sdk::tools::lock::lock_recovering;
 /// quit request. Fixed, not a setting.
 pub const FINAL_SHUTDOWN_BUDGET: Duration = Duration::from_secs(2);
 
-/// What `drive` needs beyond the session itself.
+/// What `drive` needs beyond the session itself: the exit budget and quit hook, the remote
+/// surface's wiring, and the closures that reach the terminal and clipboard.
 pub struct DriveOptions {
     /// The whole-exit budget a final quit shares among every stage.
     pub budget: Duration,
@@ -25,6 +27,12 @@ pub struct DriveOptions {
     /// Address lookup for the remote endpoint to find a controller by node id, for tests that run
     /// no relay. Production leaves it `None`.
     pub remote_lookup: Option<fontaine_remote::MemoryLookup>,
+    /// Called with the interface state after every change; see [`drive`](crate::drive).
+    pub render: Box<dyn FnMut(&mut crate::App)>,
+    /// Where `/copy` sends text.
+    pub clipboard: crate::ClipboardSink,
+    /// Hands the terminal to a child process, for the editor `/memory` opens.
+    pub suspend: crate::Suspend,
 }
 
 impl Default for DriveOptions {
@@ -35,6 +43,9 @@ impl Default for DriveOptions {
             wake: None,
             remote: false,
             remote_lookup: None,
+            render: Box::new(|_| {}),
+            clipboard: Box::new(|_| Ok(())),
+            suspend: crate::no_suspend(),
         }
     }
 }

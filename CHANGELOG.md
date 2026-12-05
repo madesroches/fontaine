@@ -8,6 +8,11 @@ All notable changes are recorded here. The format follows
 
 ### Changed
 
+- **Breaking:** input and TUI drive errors carry their cause instead of a flattened string (#851).
+  `fontaine_sdk::run::InputSource::next` returns the new `InputError` (a boxed error) instead of
+  `String`; `fontaine_tui::drive` returns `RuntimeError` and takes five parameters, its render,
+  clipboard and suspend closures moving into `DriveOptions`, which gains those fields; and
+  `fontaine_tui::run` returns `RuntimeError`.
 - The Android app has one portable error-chain renderer (it now skips a cause its parent's message
   already repeats, as the CLI does) and one `Activity::report` for the warn-then-notice pattern
   (#858).

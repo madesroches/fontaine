@@ -503,6 +503,8 @@ impl World {
             live,
             copied,
         };
+        options.render = Box::new(render);
+        options.clipboard = Box::new(clipboard);
         let finished: Finished = Rc::default();
         let stamp = finished.clone();
         let (result, ()) = tokio::join!(
@@ -515,9 +517,6 @@ impl World {
                         feed: self.feed.clone(),
                     },
                     rx,
-                    render,
-                    clipboard,
-                    fontaine_tui::no_suspend(),
                     options,
                 )
                 .await;
@@ -560,10 +559,10 @@ impl World {
                     feed: self.feed.clone(),
                 },
                 rx,
-                render,
-                |_: &str| Ok(()),
-                fontaine_tui::no_suspend(),
-                fontaine_tui::DriveOptions::default()
+                fontaine_tui::DriveOptions {
+                    render: Box::new(render),
+                    ..fontaine_tui::DriveOptions::default()
+                }
             ),
             script(ui)
         );

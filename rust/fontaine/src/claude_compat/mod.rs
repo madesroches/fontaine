@@ -95,7 +95,7 @@ impl InputSource for SdkInput {
     async fn next(
         &mut self,
         runtime: &mut fontaine_sdk::core::agent::AgentRuntime,
-    ) -> Result<Option<String>, String> {
+    ) -> Result<Option<String>, fontaine_sdk::run::InputError> {
         loop {
             match self.router.next().await {
                 Next::Message(text) => return Ok(Some(text)),
@@ -108,7 +108,7 @@ impl InputSource for SdkInput {
                     // The host may have stopped waiting.
                     let _ = reply.send(switched);
                 }
-                Next::Failed(why) => return Err(why),
+                Next::Failed(why) => return Err(why.into()),
                 Next::Eof => return Ok(None),
             }
         }

@@ -491,7 +491,10 @@ impl InputSource for Once {
         self.0.is_none()
     }
 
-    async fn next(&mut self, _runtime: &mut AgentRuntime) -> Result<Option<String>, String> {
+    async fn next(
+        &mut self,
+        _runtime: &mut AgentRuntime,
+    ) -> Result<Option<String>, fontaine_sdk::run::InputError> {
         Ok(self.0.take())
     }
 }

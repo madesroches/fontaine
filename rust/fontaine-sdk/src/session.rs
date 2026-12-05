@@ -577,7 +577,10 @@ impl InputSource for ChannelInput {
         false
     }
 
-    async fn next(&mut self, _runtime: &mut AgentRuntime) -> Result<Option<String>, String> {
+    async fn next(
+        &mut self,
+        _runtime: &mut AgentRuntime,
+    ) -> Result<Option<String>, crate::run::InputError> {
         let message = self.rx.recv().await;
         // An interrupt is never cleared by the loop itself, so each new message starts clean.
         // Reset first: a drop that lands after this still sets `abandoned` before it triggers.
