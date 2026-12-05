@@ -16,8 +16,13 @@ outermost message. This plan sweeps the sites listed in the issue, crate by crat
   skipping links the outer message already repeats.
 - `RuntimeError::caused(context, source)` keeps a source; `RuntimeError::new(String)` does not
   (`agent/setup.rs:207` uses `new` with an interpolated `{e}` next to `caused` calls).
-- `config::systemone_endpoint` and `config::screen_key` return `Result<_, String>`, so their callers
-  (`agent/setup.rs:206-211`, `config.rs:4500, 4567`, `composition_offer.rs:282`) cannot keep a cause.
+- `config::systemone_endpoint` and `config::screen_key` return `Result<_, String>`; both are leaves: their
+  only third-party cause is `url::ParseError` (no `source()` of its own, interpolated into the message), and
+  `ConfigError::Invalid` has no source field, so a typed error would not survive `config.rs:4500` anyway.
+  `agent/setup.rs:207` interpolates that `String` (a non-error value) into `RuntimeError::new`, and `:211`
+  passes `screen_key`'s `String` to `RuntimeError::new`; both stay as they are.
+- `From<PluginError> for OpError` (`plugin_ops.rs:78`) uses `e.to_string()`, but `PluginError`
+  (`plugins.rs:71`: plugin, file, message; `impl Error` with no `source()`) has no cause to drop.
 - Flattening sites, per the issue:
   - **Binary**: `plugin.rs` (every fn returns `Result<_, String>` with `.map_err(|e| e.to_string())`
     at :87, :91, :121, :187, :296, :306, :412, :451, :507; rendered once at :66). Only :412 and :451
@@ -46,9 +51,8 @@ forces one.
 2. **Site produces a message for a human at the boundary** (eprintln, TUI notice, tool-result text):
    render with `chain(&e)` once there. Where the site is already the boundary, replace `e.to_string()` /
    `{e}` with `chain(&e)`.
-3. **`Result<_, String>` plumbing** (`plugin.rs`, evals): change the error type to a typed error
-   carrying the source (e.g. `PluginError` with `#[source]`, or `Box<dyn Error + Send + Sync>` where no caller
-   dispatches), and render with `chain` at the single boundary (`plugin.rs:66`; the eval entry points).
+3. **`Result<_, String>` plumbing** (`plugin.rs`, evals): change the error type to
+   `Box<dyn Error + Send + Sync>` where no caller dispatches (a typed error carrying the source only where one does), and render with `chain` at the single boundary (`plugin.rs:66`; the eval entry points).
    `fail(message)` helpers that only wrap a message become a variant with no source.
 4. **Third-party errors that drop `source()`**: leave `Display` interpolation as AGENTS.md permits.
 
@@ -60,13 +64,15 @@ left alone and listed under Decisions if non-obvious.
 One commit per crate, in dependency order; each commit compiles and tests on its own.
 
 1. **fontaine-sdk core**: `agent/reload.rs`, `child_runner.rs`, `memory_tool.rs`, `keybindings.rs`,
-   `extensions.rs`, `agent/mcp.rs`, `bug_drafts.rs`, `mcp_auth.rs`, `config.rs`, `agent/setup.rs:207`. Give `config::systemone_endpoint` and
-   `config::screen_key` a source-carrying error type in place of `String` (callers listed under Current State), so
-   `agent/setup.rs:207-211` can use `RuntimeError::caused`.
+   `extensions.rs`, `agent/mcp.rs`, `bug_drafts.rs`, `mcp_auth.rs`, `config.rs`. Also review `plugin_ops.rs` and
+   `plugins.rs` (expected: no change, see Decisions). `config::systemone_endpoint`, `config::screen_key`,
+   `agent/setup.rs:207, 211` and `ConfigError::Invalid` are left unchanged (leaf, see Decisions).
 2. **fontaine-sdk tools/agents**: `websearch.rs`, `webfetch.rs`, `guarded.rs`, `lsp/tool.rs`, `search.rs`,
    `notebook.rs`, `agents/spawn.rs`.
 3. **fontaine-tui**: sites listed above.
-4. **fontaine (bin)**: introduce the typed plugin error and convert `plugin.rs`; then
+4. **fontaine (bin)**: convert `plugin.rs` from `Result<_, String>` to `Box<dyn Error + Send + Sync>` (no new
+   type; `PluginError` and `ConfigError` box as-is, so `skill_trust::trust`/`untrust` at :412 and :451 keep
+   their `ConfigError` source) and render with `chain` at :66; then
    `plugin_auto_update.rs`, telemetry, `attach_cmd.rs`, `claude_compat`.
 5. **fontaine-evals**: replace `Result<_, String>` with a typed/boxed error, render with `chain` at the
    entry points; fix `runner.rs:529, 900`. The crate is internal (`publish = false`, `dist = false`), so
@@ -87,6 +93,9 @@ All files named under Current State; plus `CHANGELOG.md`.
 
 - 2026-12-05: typed error per module only where a caller dispatches; `Box<dyn Error + Send + Sync>` for display-only paths (AGENTS.md).
 - 2026-12-05: a site whose `{e}` is an error without a `source()` or a non-error value is a leaf and stays as is.
+- 2026-12-05: AFK: `plugin.rs` returns `Box<dyn Error + Send + Sync>` rather than a new typed error (nothing dispatches, and the SDK's `PluginError` has no source); only :412/:451 keep a real source.
+- 2026-12-05: AFK: `From<PluginError> for OpError` (`plugin_ops.rs:80`) stays `e.to_string()`: `PluginError` has no `source()`, so nothing is dropped.
+- 2026-12-05: AFK: `systemone_endpoint`, `screen_key`, `agent/setup.rs:207, 211` and `ConfigError::Invalid` are leaves (`url::ParseError` has no source, `Invalid` has no source field); no new error type.
 - 2026-12-05: `plugins::read_registry`/`write_registry` return `PluginError` (message-only, io/toml causes already rendered), so `plugin.rs:87, 91, 121, 507` are leaf sites.
 
 ## Documentation
