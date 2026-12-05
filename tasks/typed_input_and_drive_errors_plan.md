@@ -44,20 +44,22 @@ rendered once with `error_chain::chain`, and folds `drive`'s closure parameters 
 - `run_session` renders the error once: `let message = error_chain::chain(&*error)` then passes it
   to `sink.notice` and `sink.input_failed` (unchanged `&str` signatures — sinks display text).
 - Headless: replace the `String` errors on the input path with a small typed enum
-  `InputReadError` in `headless.rs` (variants: `Stdin(io::Error)`, `Prompt(Utf8Error/io)`,
-  `NotJson(serde_json::Error)`, `NotUser`, `UserLine(<user_text error>)`, `NoPrompt`), each with
-  `#[source]` where a cause exists and the existing message text preserved. `open_input` returns
+  `InputReadError` in `headless.rs` (variants: `Stdin(io::Error)`, `PromptIo(io::Error)`,
+  `PromptUtf8(FromUtf8Error)`, `NotJson(serde_json::Error)`, `NotUser`, `UserLine(Malformed)`,
+  `NoPrompt`), hand-written `Display` plus `source()` like `release_signature.rs` (no new
+  dependency; `thiserror` is not in the workspace), the existing message text preserved.
+  `Malformed` (`fontaine/src/user_line.rs`) gains `impl std::error::Error` so it can be a source. `open_input` returns
   it; its caller renders with `chain` where it prints/exits (exit code 2 preserved).
 - `claude_compat`/`acp`/`session.rs` impls change only the signature; `Failed(why)` converts with
   `.into()`.
 
 ### TUI errors
 
-- `pub enum TuiError` in `fontaine-tui` (`thiserror` if already a dependency of the crate, else a
-  manual impl): `Terminal { source: io::Error }` for raw-mode / screen start, and
-  `Runtime { source }` for `AgentRuntime::new`, with the prefix text the strings carry today
-  ("could not start the terminal UI"). Callers dispatch on nothing today, so the enum exists to keep
-  the `source()` chain; the binary renders it with `chain` once.
+- `pub enum TuiError` in `fontaine-tui`, hand-written `Display` plus `source()`: `Terminal(io::Error)`
+  for raw-mode / screen start, displayed as "could not start the terminal UI", and
+  `Runtime(fontaine_sdk::core::agent::RuntimeError)` for `AgentRuntime::new`, whose Display forwards
+  to the runtime error with no prefix (as today). Callers dispatch on nothing today, so the enum
+  exists to keep the `source()` chain; the binary renders it with `chain` once.
 - `drive` and `run` return `Result<_, TuiError>`.
 - `DriveOptions` gains `render: Box<dyn FnMut(&mut App)>`, `clipboard: Box<dyn FnMut(&str) ->
   io::Result<()>>` and `suspend: Suspend`; `drive` becomes
@@ -70,8 +72,8 @@ rendered once with `error_chain::chain`, and folds `drive`'s closure parameters 
 1. SDK: add `InputError`, change `InputSource::next` and its doc, render with `chain` in
    `run_session`; update the SDK impls (`session.rs`) and test impls (`tests/activity.rs`,
    `tests/native_search.rs`).
-2. `fontaine`: update `claude_compat/mod.rs`, `acp/session.rs`; add `InputReadError` in
-   `headless.rs` and convert `Input::next`, `parse_user_line`, `read_piped_stdin`, `open_input`;
+2. `fontaine`: update `claude_compat/mod.rs`, `acp/session.rs`; `impl Error for Malformed` in
+   `user_line.rs`; add `InputReadError` in `headless.rs` and convert `Input::next`, `parse_user_line`, `read_piped_stdin`, `open_input`;
    keep exit codes and message text.
 3. `fontaine-tui`: add `TuiError`; extend `DriveOptions`; change `drive`/`run`; update
    `lib.rs:1005` call; update `tests/common/mod.rs` and tests that build `DriveOptions`.
@@ -84,7 +86,7 @@ rendered once with `error_chain::chain`, and folds `drive`'s closure parameters 
 ## Files to Modify
 
 `rust/fontaine-sdk/src/run.rs`, `rust/fontaine-sdk/src/session.rs`,
-`rust/fontaine-sdk/tests/{activity,native_search}.rs`, `rust/fontaine/src/headless.rs`,
+`rust/fontaine-sdk/tests/{activity,native_search}.rs`, `rust/fontaine/src/headless.rs`, `rust/fontaine/src/user_line.rs`,
 `rust/fontaine/src/claude_compat/mod.rs`, `rust/fontaine/src/acp/session.rs`,
 `rust/fontaine/src/lib.rs`, `rust/fontaine-tui/src/{lib,shutdown}.rs`,
 `rust/fontaine-tui/tests/*` (harness and option builders), `CHANGELOG.md`.
@@ -112,8 +114,3 @@ rendered once with `error_chain::chain`, and folds `drive`'s closure parameters 
 - Existing headless integration tests (`fontaine -p`) cover exit code 2 and stderr text for bad
   stdin; the TUI test harness covers `drive` with the new options.
 - Standard gates from `AGENTS.md` (fmt, clippy `-D warnings`, test, doc).
-
-## Open Questions
-
-- Whether `AgentRuntime::new`'s error is a concrete type that can be the `Runtime` source directly
-  or needs boxing; implementer decides from the code.
