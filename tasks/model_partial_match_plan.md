@@ -54,16 +54,20 @@ containing `/` keeps today's path straight into `switch_main_model`, so provider
    The natural-compare helper lives in `model_match.rs` (first-party, no new dependency).
 4. The best match is switched to. When more than one matched, the success notice appends
    `(matched N models; picked <ref>, others: a, b, c)`, truncated to 3 names, so the choice is
-   never silent. The saved `[model] model` is the resolved full reference, never the partial.
+   never silent. The clause is appended to `message` before `finish_switch` or the session-only
+   formatting, so it appears in every branch. The saved `[model] model` is the resolved full reference, never the partial.
 5. No match: the existing switch error stays, plus `; close: <up to 3 refs>` where close means
    candidates for which `fuzzy(query, reference)` (the scored subsequence match, free fn
    `fuzzy(query, text) -> Option<i32>` in `model_picker.rs`) is `Some`, best score first, up to 3;
-   omitted when none.
+   omitted when none. When any account's listing was `Err`, the error also gets
+   `; could not list: <accounts>`, since the model may sit on an account that never listed.
 
-`Ui::model` flow: if the text qualifies, call `runtime.model_listings(None)` directly (it returns
-`Vec<AccountListing>`) and post the "listing models…" notice itself, call `resolve`, then call
+`Ui::model` flow: the argument is trimmed first (`switch_main_model` trims), so the qualifying check
+and the query passed to `resolve` use the trimmed text. If it qualifies, call `runtime.model_listings(None)` directly (it returns
+`Vec<AccountListing>`) and post the "listing models…" notice itself, redraw as `list_groups` does (`self.draw(runtime)`), call `resolve`, then call
 `switch_main_model` with the resolved reference. On `Err` it falls back silently to the unmodified
-text so today's error appears. On `Match::None` the original text goes to `switch_main_model`, and the
+text so today's error appears; `model_listings` fails only when the session has no switcher, in which
+`switch_main_model` fails the same way. On `Match::None` the original text goes to `switch_main_model`, and the
 close-candidates list is appended to the resulting error. Do not reuse `list_groups` (private-field `Groups`, prints its own
 error). `apply_pick` and `pending_pick` also go through `Ui::model`, but with exact references
 containing `/`, so they take the unchanged path: no listing fetch, no notice.
@@ -80,8 +84,9 @@ Out of scope: `/guardian-model` (separate issue if wanted), the `--model` flag a
 4. Edit the `/model` builtin hint in `commands.rs` to `[account/model|name|role]`.
 5. Add the `tests/tui.rs` integration tests: `/model son` switches to the resolved model (notice names
    it, saved key is the full reference); a no-match query shows the error with close candidates; a role
-   name is not intercepted; and the `Ui::model` wiring cases: no fetch for a `/` reference, a listings
-   failure falls back to the original error, a picker pick does not re-resolve or fetch.
+   name is not intercepted; and the `Ui::model` wiring cases: no fetch and no "listing models…" notice for a `/`-containing
+   reference (which covers `apply_pick`/`pending_pick` picks), and an account whose listing is `Err` adds
+   `could not list: <account>` to the no-match error.
 6. Docs and Decisions.
 
 ## Files to Modify
@@ -114,6 +119,7 @@ Out of scope: `/guardian-model` (separate issue if wanted), the `--model` flag a
   alternatives.
 - AFK: no-slash queries match the model id only, so an account name never selects a model; use the
   picker or account/model for that.
+- AFK: a no-match error names accounts whose listing failed (`could not list: ...`) instead of reading as "no such model", so a failure the user would care about is not swallowed.
 - When copying these Decisions lines to the master plan, date them (2026-12-04).
 
 ## Documentation
@@ -126,13 +132,13 @@ the notice. `CHANGELOG.md` entry.
 Unit tests for `resolve` (constructed `AccountListing`s and recents): exact id outranks longer partial ids (`gpt-4` vs `gpt-4o`, even when the partial is more recent);
 unique substring; case-insensitivity; recency beats id order; id-descending fallback; account tie-break;
 errored account skipped; refused rows ignored; no match gives close candidates; empty listings;
-ranking with `4-9` vs `4-10`; a role name beats a partial match.
-Also: an unlisted or `/`-containing reference takes the unchanged path (no fetch); a listings
-failure falls back to the original error; a picker pick does not re-resolve or fetch.
+ranking with `4-9` vs `4-10`.
 Fixtures: `tests/tui.rs` `World::with_config` with `[accounts.x] models=[...]`.
 A `fontaine-tui` integration test in `tests/tui.rs` style: `/model son` against a fixture listing
 switches to the resolved model, the notice names it and the saved key is the full reference; a
-no-match query shows the error with close candidates; a role name is not intercepted.
+no-match query shows the error with close candidates; a role name is not intercepted (a role name
+beats a partial match); a `/`-containing reference gives no fetch and no "listing models…" notice;
+an account whose listing is `Err` adds `could not list: <account>` to the no-match error.
 
 ## Open Questions
 
