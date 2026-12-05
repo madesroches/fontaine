@@ -21,6 +21,7 @@ use sha2::{Digest, Sha256};
 
 use crate::app::{Action, App, Screen};
 use crate::chrome::Chrome;
+use crate::error_chain::chain;
 use crate::field::Field;
 use crate::ime::ImeSync;
 use crate::keys::{self, Key};
@@ -31,7 +32,7 @@ use crate::store::DirStore;
 use crate::ui::{self, PreviewView, Tap, UiState};
 use crate::zoom::{self, Route, TouchAction, TouchRouter};
 use camera::{Camera, Luma};
-use error::{Context, Error, chain};
+use error::{Context, Error};
 use jni_bridge::RawInsets;
 
 /// How often a camera frame is decoded: a QR decode costs more than a frame's budget.
@@ -617,13 +618,18 @@ impl Activity {
         self.last_link = Some(digest);
     }
 
+    /// Logs the failure and shows the same text as a notice.
+    fn report(&mut self, what: &str, error: &(dyn std::error::Error + 'static)) {
+        let text = format!("{what}: {}", chain(error));
+        log::warn!("{text}");
+        self.app.set_notice(text);
+    }
+
     fn refresh_bindings(&mut self) {
         match self.store.bindings() {
             Ok(bindings) => self.app.set_bindings(bindings.bindings),
             Err(e) => {
-                log::warn!("cannot read the bindings: {}", chain(&e));
-                self.app
-                    .set_notice(format!("cannot read the bindings: {}", chain(&e)));
+                self.report("cannot read the bindings", &e);
             }
         }
     }
@@ -647,9 +653,7 @@ impl Activity {
                 self.app.resume(Instant::now());
             }
             Err(e) => {
-                log::warn!("cannot start the controller: {}", chain(&e));
-                self.app
-                    .set_notice(format!("cannot start the controller: {}", chain(&e)));
+                self.report("cannot start the controller", &e);
             }
         }
     }
@@ -719,9 +723,7 @@ impl Activity {
                     }),
                 };
                 if let Err(e) = forgotten {
-                    log::warn!("cannot forget the binding: {}", chain(&e));
-                    self.app
-                        .set_notice(format!("cannot forget the binding: {}", chain(&e)));
+                    self.report("cannot forget the binding", &e);
                 }
                 self.refresh_bindings();
             }
@@ -926,9 +928,7 @@ impl Activity {
     /// Saves the text size a pinch ended on. A failure is shown once; the size in memory stays.
     fn save_text_scale(&mut self) {
         if let Err(e) = self.store.set_text_scale(self.text_scale) {
-            log::warn!("cannot save the text size: {}", chain(&e));
-            self.app
-                .set_notice(format!("cannot save the text size: {}", chain(&e)));
+            self.report("cannot save the text size", &e);
         }
     }
 

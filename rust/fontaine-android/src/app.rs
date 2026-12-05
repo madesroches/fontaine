@@ -12,6 +12,7 @@ use fontaine_remote::{
 };
 
 use crate::commands;
+use crate::error_chain::chain;
 use crate::layout;
 use crate::link;
 use crate::model::{
@@ -1306,16 +1307,7 @@ fn age(secs: u64) -> String {
 fn describe(error: &AttachError) -> String {
     match error {
         AttachError::Rejected(reason) => reason.describe().to_string(),
-        other => {
-            let mut text = other.to_string();
-            let mut source = std::error::Error::source(other);
-            while let Some(cause) = source {
-                text.push_str(": ");
-                text.push_str(&cause.to_string());
-                source = cause.source();
-            }
-            text
-        }
+        other => chain(other),
     }
 }
 
@@ -1770,6 +1762,15 @@ mod tests {
             panic!("an error")
         };
         assert!(text.contains("disk full"), "{text}");
+    }
+
+    #[test]
+    fn a_cause_the_message_repeats_is_listed_once() {
+        let error = AttachError::protocol_from("bad frame", std::io::Error::other("bad frame"));
+        assert_eq!(
+            describe(&error),
+            "unexpected reply from the session: bad frame"
+        );
     }
 
     #[test]
