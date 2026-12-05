@@ -49,9 +49,9 @@ a source the message repeats.
    `Unreachable`, `Unusable` and empty-body `Refused` arms; `PromptError` is a real `Error`.
    `guardian.rs:362` (the `lacks_tool_support` explanation) uses `chain(&error)` as well.
 2. **`systemone.rs`**: `ParseError` keeps its kind (`unparseable` etc.) and gains
-   `source: Option<Box<dyn Error + Send + Sync>>`; `json_body` sets it to the `serde_json::Error`
+   `source: Option<serde_json::Error>`; `json_body` sets it to the `serde_json::Error`
    and the detail becomes just `not JSON`. `Error::source()` returns it. The `PartialEq, Eq`
-   derive on `ParseError` is dropped (the boxed field). `fontaine-evals/src/screen.rs:354-358`
+   derive on `ParseError` is dropped (the `serde_json::Error` field). `fontaine-evals/src/screen.rs:354-358`
    (`Failure::new(error.reason, error.detail)`) builds the detail with `chain(&error)`.
 3. **`scanner/pg2.rs`**: new `Pg2Error` enum, one variant per current message: `Read { name, source: io::Error }`,
    `Config { source: serde_json::Error }`, `EmptyLabelMap`, `Tokenizer { source: Box<dyn Error+Send+Sync> }`
@@ -62,7 +62,7 @@ a source the message repeats.
    `Pg2Scanner::load` returns `Result<Pg2Scanner, Pg2Error>`. Its sole caller,
    `core/scanner_stage.rs:284-288` (`Err(e) => fail(notices, e)`), becomes
    `fail(notices, crate::tools::error_chain::chain(&e))`. `Pg2Scanner::run` renders
-   `failed(chain(&e))`.
+   `failed(chain(&e))`. Re-export `Pg2Error` in `scanner.rs:32` (`pub use pg2::{...}`).
 4. **`scanner.rs`**: new private `CommandError` enum (`Read { source }`, `Wait { source }`),
    carrying only what the `work` block returns, rendered with `failed(chain(&error))`. The spawn,
    no-output and timeout sites stay `failed(format!(..))`; spawn uses
@@ -109,7 +109,7 @@ Rendering rule: `chain` is called exactly where a `String` reason is created for
 ## Files to Modify
 
 `guardian/structured.rs`, `guardian/guardian.rs`, `guardian/systemone.rs`, `guardian/screen.rs`,
-`guardian/scanner.rs`, `guardian/scanner/pg2.rs`, `guardian/composition/{mod,eval}.rs`,
+`guardian/scanner.rs` (also re-exports `Pg2Error` at l.32), `guardian/scanner/pg2.rs`, `guardian/composition/{mod,eval}.rs`,
 `core/scanner_stage.rs`, `fontaine-evals/src/{runner,screen}.rs`, `CHANGELOG.md` (the entry notes the
 signature change of `Reader::read`/`read_detailed`/`warm_up`, `Composition::warm_up` and
 `Pg2Scanner::load` (error type `String` -> `Pg2Error`), and that `systemone::ParseError` drops its
@@ -140,7 +140,6 @@ Unit tests only, in the existing test modules:
   (`assert_eq!(finite_score(..), Ok(..))`) and ~257-261 (`malicious_class`) use `unwrap()` /
   `matches!` since `Pg2Error` cannot be `PartialEq`; it derives `Debug`, so existing `.unwrap()`
   calls stay valid.
-- New: each new error type's `source()` returns the cause (`Pg2Error::Config`, `CommandError::Read`/`Wait`, `ReadError::Request`/`Unparseable`, `ParseError` from `json_body`,
-  `ScriptError`), and `chain()` of it includes the cause text.
+- New: `chain(&error)` of a `ParseError` from `json_body` contains the serde message.
 - New: `ModelReachability::detail` for an `Unreachable` `PromptError` with a source includes the
   source text.
