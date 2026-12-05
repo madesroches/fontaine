@@ -133,7 +133,7 @@ without one is refused from project and project-local files. For those scopes:
 | `[permissions] allow` | no | yes | yes |
 | `[permissions] additional_directories` | no | yes | yes |
 | `[permissions] auto_tracked_edits`, `auto_scratch_writes`, `auto_shell_edits` | `false` only | `false` only | yes |
-| `[auto_mode] environment`, `allow`, `setup_reminder` | no | yes | yes |
+| `[auto_mode] environment`, `allow`, `setup_reminder`, `fact_expiry_days` | no | yes | yes |
 | `[auto_mode] soft_deny`, `hard_deny` | add only | add only | add only |
 | `[agents]` keys and `[agents.types]` | no | yes | yes |
 | `[context] autocompact_window` | no | yes | yes |
@@ -1114,6 +1114,7 @@ defaults in where it stands.
 | Key | Meaning | Default |
 |---|---|---|
 | `setup_reminder` | Whether an `auto` session whose project has no stored [environment facts](guardian.md#project-environment) warns to run `fontaine auto-mode setup`. User-trust scopes only: a shared project file cannot set it. | `true` |
+| `fact_expiry_days` | Days after which a recorded `public` repository visibility stops counting, shown as `unknown (last seen public on <date>)` and warned about at startup; at least 1. Unset, it never expires; a repository made private since keeps its `public` fact until you rerun `fontaine auto-mode setup`. User-trust scopes only. | unset |
 
 `fontaine auto-mode config` prints the lists a session would use and which scopes set them, and
 the project's stored environment record, or `none — run fontaine auto-mode setup`;

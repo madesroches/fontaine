@@ -199,6 +199,24 @@ async fn a_project_file_cannot_silence_the_reminder() {
     );
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_project_file_cannot_set_the_fact_expiry() {
+    let model = endpoint().await;
+    let s = sandbox(&model.url());
+    write(
+        &s.work.join(".fontaine/settings.toml"),
+        "[auto_mode]\nfact_expiry_days = 30\n",
+    );
+    let out = headless(&s, "auto").await;
+    assert_ne!(out.code, Some(0));
+    assert!(
+        out.stderr
+            .contains("`auto_mode.fact_expiry_days` cannot be set from project scope"),
+        "{}",
+        out.stderr
+    );
+}
+
 const BENCHMARKED: &str = "qwen3:4b-instruct-2507-q4_K_M";
 
 /// The sandbox's config plus an Ollama account whose model list is explicit, so no network is

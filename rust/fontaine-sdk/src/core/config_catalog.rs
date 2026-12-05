@@ -570,6 +570,9 @@ pub const KEYS: &[KeyRow] = &[
         .auto_mode
         .setup_reminder
         .to_string()),
+    row!("auto_mode.fact_expiry_days", Scalar, |c, _| opt(c
+        .auto_mode
+        .fact_expiry_days)),
     row!("agents.max_parallel", Scalar, |c, _| c
         .agents
         .max_parallel

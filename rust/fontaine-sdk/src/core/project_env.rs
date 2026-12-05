@@ -24,10 +24,6 @@ pub use crate::guardian::env_scan::{self, Evidence, Finding};
 pub const FILE_NAME: &str = "environment.json";
 pub const VERSION: u32 = 1;
 
-/// A `public` visibility older than this renders as unknown: a repository made private since
-/// would otherwise keep a relaxation it no longer earns.
-pub const PUBLIC_EXPIRY_DAYS: i64 = 30;
-
 pub const SETUP_COMMAND: &str = "fontaine auto-mode setup";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -204,19 +200,26 @@ fn collected_on(record: &ProjectEnvironment) -> String {
     )
 }
 
-/// Whether the record's public visibility is too old to rely on. A date that does not parse
-/// counts as old: the relaxation is the side to be wrong on.
-fn public_expired(record: &ProjectEnvironment, now: Timestamp) -> bool {
-    collected_at(record).is_none_or(|at| {
-        now.duration_since(at) > SignedDuration::from_hours(24 * PUBLIC_EXPIRY_DAYS)
-    })
+/// Whether the record's public visibility is too old to rely on, under the user's opt-in
+/// window; with no window nothing expires. A date that does not parse counts as old: the
+/// relaxation is the side to be wrong on.
+fn public_expired(record: &ProjectEnvironment, now: Timestamp, days: Option<u32>) -> bool {
+    let Some(days) = days else {
+        return false;
+    };
+    collected_at(record)
+        .is_none_or(|at| now.duration_since(at) > SignedDuration::from_hours(24 * i64::from(days)))
 }
 
-/// The record as a session uses it: a `public` visibility that has outlived
-/// [`PUBLIC_EXPIRY_DAYS`] downgraded to its expired form. Facts that only tighten, and the
-/// entries the user accepted, do not expire.
-pub fn expire(mut record: ProjectEnvironment, now: Timestamp) -> ProjectEnvironment {
-    if public_expired(&record, now) {
+/// The record as a session uses it: with a window set, a `public` visibility that has outlived
+/// it downgraded to its expired form. Facts that only tighten, and the entries the user
+/// accepted, do not expire.
+pub fn expire(
+    mut record: ProjectEnvironment,
+    now: Timestamp,
+    days: Option<u32>,
+) -> ProjectEnvironment {
+    if public_expired(&record, now, days) {
         let day = collected_on(&record);
         for remote in &mut record.remotes {
             if remote.visibility == Visibility::Public {
@@ -228,8 +231,8 @@ pub fn expire(mut record: ProjectEnvironment, now: Timestamp) -> ProjectEnvironm
 }
 
 /// [`expire`] as of now.
-pub fn expire_now(record: ProjectEnvironment) -> ProjectEnvironment {
-    expire(record, Timestamp::now())
+pub fn expire_now(record: ProjectEnvironment, days: Option<u32>) -> ProjectEnvironment {
+    expire(record, Timestamp::now(), days)
 }
 
 /// What the guardian is told of the record.
@@ -301,14 +304,15 @@ pub fn setup_notice(
             "auto mode has no environment facts for the remote {missing}"
         ));
     }
-    if public_expired(record, now)
+    if public_expired(record, now, auto_mode.fact_expiry_days)
+        && let Some(days) = auto_mode.fact_expiry_days
         && let Some(remote) = record
             .remotes
             .iter()
             .find(|remote| remote.visibility == Visibility::Public)
     {
         return stale(format!(
-            "auto mode's record that {} is public is over {PUBLIC_EXPIRY_DAYS} days old and no longer counts",
+            "auto mode's record that {} is public is over {days} days old and no longer counts",
             remote.url
         ));
     }
