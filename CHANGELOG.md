@@ -14,6 +14,8 @@ All notable changes are recorded here. The format follows
 - The TUI's five copies of the `Action` match share one handler (`ui/actions.rs`), both command
   matches are exhaustive, the `/goal`, `/init` and `/resume` bodies moved out of `dispatch_inner`,
   and `runs_mid_turn` and `device_allowed` read one per-command table in `BUILTINS` (#853).
+- A remote device attaching or detaching no longer prints a line in the transcript; both stay in
+  the audit log (#870).
 - The "who is calling" and "is this the root agent" checks have one home each
   (`tools::agent_id::{caller, is_root}` and `tools::gate::is_main`), and `fontaine-remote` exports
   `ROOT_AGENT` so the Android app no longer hard-codes it (#856).

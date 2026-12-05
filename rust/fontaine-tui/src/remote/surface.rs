@@ -735,7 +735,6 @@ impl HostSession for RemoteSurface {
             &format!("device {node} (\"{label}\") attached"),
             Decision::Allow,
         );
-        self.note(Level::Info, format!("{} attached", self.device_name(node)));
         if self.state.afk_on() {
             self.hub.notice_to(
                 node,
@@ -751,7 +750,6 @@ impl HostSession for RemoteSurface {
             &format!("device {node} detached"),
             Decision::Allow,
         );
-        self.note(Level::Info, format!("{} detached", self.device_name(node)));
     }
 
     fn refused(&self, reason: Reason, node: &Sender) {
@@ -798,7 +796,7 @@ mod tests {
     }
 
     #[test]
-    fn attach_and_detach_notices_name_the_device_by_its_paired_label() {
+    fn attach_and_detach_are_audited_but_never_shown_in_the_transcript() {
         let dir = tempfile::tempdir().expect("a scratch directory");
         let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
         let hub = Hub::new(HubLimits::default(), Arc::new(InputWaker(tx.downgrade())));
@@ -826,15 +824,7 @@ mod tests {
         surface.attached(&node, "hello label");
         surface.detached(&node);
         surface.detached(&stranger);
-        let texts: Vec<String> = surface.take_notices().into_iter().map(|n| n.1).collect();
-        assert_eq!(
-            texts,
-            [
-                "Pixel 6a attached",
-                "Pixel 6a detached",
-                "ffffffffff detached"
-            ]
-        );
+        assert!(surface.take_notices().is_empty());
         let log = std::fs::read_dir(dir.path().join(fontaine_sdk::core::audit::AUDIT_DIR))
             .expect("the audit directory exists")
             .map(|entry| {
