@@ -68,14 +68,14 @@ impl Ui {
 
 - Always handled by `common_action`: `Guardian`, `UsagePause`, `KillAgent`, `MessageAgent`, `KillJob`, `RetryDenied`.
 - Handled per `Deferral`: `PickModel`, `Providers`, `Config`, `OpenPicker`, `ResumeSession`. Under `Queue`, `common_action` stores into the existing `pending_*` fields (`ResumeSession` included); under `Now` it returns them unchanged and the loop calls `common_action_now`, which runs the same calls the idle/replay loops make today. `ResumeSession` under `Now` is returned to the caller (it can `Break`, and the replay loop must refuse when non-remote input is pending).
-- `RetryDenied`: the `retry` guard in `serve_while` is intentional (a prompts-only wait must not retry a denied call mid-flight). It is the `retry: bool` parameter rather than part of `Deferral`, with a comment.
-- Everything else is returned `Some(action)`; each loop's own `match` then covers only its own arms, and ends in an exhaustive list of the variants it ignores so a new `Action` variant still fails to compile.
+- `RetryDenied`: the `retry` guard in `serve_while` is intentional (a prompts-only wait must not retry a denied call mid-flight). It is the `retry: bool` parameter rather than part of `Deferral`, with a comment. When `retry` is false, `common_action` returns `RetryDenied` unchanged, so the caller's ignore list must name it.
+- Everything else is returned `Some(action)`; each loop's own `match` then covers only its own arms, and ends in an exhaustive list of the variants it ignores so a new `Action` variant fails to compile. `serve_while` is not exhaustive today (it ends in `_ => {}`); that wildcard becomes an explicit ignore list, including `RetryDenied`.
 
 `CycleMode` stays in each loop: the turn loops call `cycle_mode(.., true)` (deferred; `drain_deferred` reviews AFK exits at turn end) and the others call `cycle_mode(.., false)` then `review_afk_exits`. Each loop keeps a comment saying why.
 
 ### 2. Exhaustive command matches
 
-- `dispatch_inner`: remove `_ => Continue(Done)`; list the `runs_mid_turn` variants and `Loop` explicitly in one arm that returns `Done`. `Skills` and `Plugin` have only guarded arms (`if !argument.is_empty()`), so the arm lists `Skills(_) | Plugin(_)` too, with a comment that the `if command.runs_mid_turn()` pre-check handles their bare forms. The pre-check stays.
+- `dispatch_inner`: remove `_ => Continue(Done)`; the new exhaustive `Done` arm lists only the `runs_mid_turn` variants that have no arm of their own in `dispatch_inner` (`Help`, `Status`, `Theme(_)`, `Todos`, `Transcript`, `Agents`, `Denied`, `Permissions`, `Hooks`, `Plugins`, `Expand(_)`, `Config`, `Recap`, `Cost`, `Vim`, `Keybindings`, `Remote(_)`). `Loop` and `Mcp` already have arms, so listing them would be unreachable patterns that `clippy -D warnings` rejects. `Skills` and `Plugin` have only guarded arms (`if !argument.is_empty()`), so the arm lists `Skills(_) | Plugin(_)` too, with a comment that the `if command.runs_mid_turn()` pre-check handles their bare forms. The pre-check stays.
 - `run_immediate_inner`: remove `_ => {}`; list every non-immediate variant explicitly.
 - Move the `Goal`, `Init` and `Resume` bodies into `ui/commands/` (`goal` into the existing `ui/goal.rs` or a new `commands/goal.rs`; `init` and `resume` into `commands/session.rs` or `commands/init.rs`), each returning `ControlFlow<(), CommandOutcome>`, so `dispatch_inner` is one-line delegations. Pure move; no behavior change.
 - Keep both `Command::Exit` arms: `dispatch_inner`'s (`exit_now`, `app.rs` ~2641) and `run_immediate_inner`'s, which the turn loops reach via `run_typed_immediate` (`queue_during_turn`, `app.rs` ~2656).
@@ -90,7 +90,7 @@ pub struct Builtin { /* existing */ pub mid_turn: MidTurn, pub device: bool }
 
 - `device_allowed()` and `runs_mid_turn()` become lookups: find the `Builtin` for the variant (via a `fn name(&self) -> Option<&'static str>` or a variant→`BUILTINS` index), then read the field. Argument-dependent cases (`Skills`/`Mcp`/`Plugin` run mid-turn only when the argument is empty; `Other` is device-allowed) stay as small explicit rules, `MidTurn::WhenBare`.
 - `enum MidTurn { Yes, No, WhenBare }`: `Yes` runs mid-turn, `No` queues like a message, `WhenBare` runs mid-turn only with an empty argument.
-- Exhaustiveness on `Command` is kept by a `Command::spec()` match with no wildcard that returns the `Builtin` name (or `None` for `Other`); `BUILTINS` is then tested to contain a row for every named variant.
+- Exhaustiveness on `Command` is kept by a `Command::spec()` match with no wildcard that returns the `Builtin` name (or `None` for `Other`); `BUILTINS` is then tested to contain a row for every named variant. `spec()` returns `"remote"` for `Remote(_)`: the `remote`, `remote-control-project` and `remote-control-session` rows all build `Command::Remote`, so a test asserts those three rows carry identical `mid_turn` and `device`.
 - Android's `DEVICE_COMMANDS` is in a core-free crate that must not depend on `fontaine-tui`, so it stays a literal list. It is *checked* against the table by the existing test (`remote/event.rs` ~1052), which today derives the host list from `builtin_menu()` + `device_allowed()` and sorts both sides; it switches its source to the `device` field and keeps failing with the diff. Recorded under Decisions.
 
 ## Implementation Steps
@@ -100,7 +100,7 @@ pub struct Builtin { /* existing */ pub mid_turn: MidTurn, pub device: bool }
 3. Add `ui/actions.rs` with `common_action`; convert the five loops one at a time, running the tests after each.
 4. Make `dispatch_inner`/`run_immediate_inner` exhaustive; move `Goal`, `Init`, `Resume` bodies into `ui/commands/`.
 5. Add `mid_turn`/`device` to `Builtin`, derive `device_allowed`/`runs_mid_turn`, update the Android pinning test.
-6. Docs/changelog.
+6. Grep `docs/tui.md` for mid-turn/device wording and confirm it still matches.
 
 ## Files to Modify
 
@@ -108,7 +108,6 @@ pub struct Builtin { /* existing */ pub mid_turn: MidTurn, pub device: bool }
 - `rust/fontaine-tui/src/ui/commands/` (new/extended modules for `Goal`, `Init`, `Resume`), `ui/goal.rs`
 - `rust/fontaine-tui/src/commands.rs`
 - `rust/fontaine-tui/src/remote/event.rs` (pinning test), `rust/fontaine-android/src/commands.rs` (comment only if needed)
-- `CHANGELOG.md`
 
 ## Decisions
 
@@ -119,7 +118,7 @@ pub struct Builtin { /* existing */ pub mid_turn: MidTurn, pub device: bool }
 
 ## Documentation
 
-No user-facing docs change. If `docs/` describes which commands run mid-turn or from a device, verify it still matches (grep `docs/` for "mid-turn" and "device"). `CHANGELOG.md` gets an internal-refactor line only if the project lists such changes.
+No user-facing docs change. If `docs/tui.md` describes which commands run mid-turn or from a device, verify it still matches (grep for "mid-turn" and "device"). No `CHANGELOG.md` entry: it does not carry refactor entries.
 
 ## Testing Strategy
 
@@ -128,6 +127,6 @@ Behavior-preserving refactor, so existing `fontaine-tui` tests (`ui/tests.rs`, `
 New unit tests:
 - `common_action` per `Deferral`: each shared action either runs or is stored in the matching `pending_*` field (`ResumeSession` is returned under `Now`), and an unlisted action is returned unchanged.
 - The drifted arms: `RetryDenied` is ignored under a prompts-only wait and runs elsewhere; `Command{Exit}` from the replay (`serve_modal`) and sign-in loops quits, and from the turn loops via `run_typed_immediate`; `CycleMode` reviews AFK exits at once in the non-turn loops and defers them to `drain_deferred` in the turn loops.
-- Table: every `Command` variant with a builtin name has a `BUILTINS` row; `runs_mid_turn`/`device_allowed` results equal the old lists for every builtin (pin the full set once before refactor, then keep as the assertion); the existing Android pinning test (`remote/event.rs` ~1052) compares `DEVICE_COMMANDS` with the `device` rows.
+- Table: every `Command` variant with a builtin name has a `BUILTINS` row; the three `Remote` rows carry identical `mid_turn`/`device`; the existing Android pinning test (`remote/event.rs` ~1052) compares `DEVICE_COMMANDS` with the `device` rows.
 
 Then the CI core steps from `rust/`: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`, and `RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --workspace`. Terminal layout is untouched, so no tmux run is needed.
