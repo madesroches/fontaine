@@ -133,37 +133,12 @@ impl InputSource for Input {
 }
 
 fn parse_user_line(line: &str) -> Result<String, String> {
-    let text = user_line_text(line)?;
-    if text.trim().is_empty() {
-        return Err("input line holds an empty prompt".to_string());
-    }
-    Ok(text)
-}
-
-fn user_line_text(line: &str) -> Result<String, String> {
     let value: Value =
         serde_json::from_str(line).map_err(|e| format!("input line is not JSON: {e}"))?;
     if value.get("type").and_then(Value::as_str) != Some("user") {
         return Err("input line is not a `user` message".to_string());
     }
-    let content = value
-        .pointer("/message/content")
-        .ok_or("input line has no `message.content`")?;
-    match content {
-        Value::String(text) => Ok(text.clone()),
-        Value::Array(blocks) => {
-            let mut text = String::new();
-            for block in blocks {
-                if block.get("type").and_then(Value::as_str) == Some("text")
-                    && let Some(t) = block.get("text").and_then(Value::as_str)
-                {
-                    text.push_str(t);
-                }
-            }
-            Ok(text)
-        }
-        _ => Err("`message.content` must be a string or an array of text blocks".to_string()),
-    }
+    crate::user_line::user_text(&value).map_err(|e| e.to_string())
 }
 
 /// How long a prompt argument waits for piped stdin to start before running without it.
@@ -292,4 +267,33 @@ pub async fn run(
         .fire_session_end("other", fontaine_sdk::core::agent::TRANSITION_CAP)
         .await;
     code
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_user_line;
+    use crate::claude_compat::wire::{Inbound, parse_line};
+
+    fn compat_text(line: &str) -> Result<String, String> {
+        match parse_line(line.as_bytes()) {
+            Ok(Inbound::User(message)) => Ok(message.text),
+            Ok(other) => panic!("not a user line: {other:?}"),
+            Err(e) => Err(e.to_string()),
+        }
+    }
+
+    #[test]
+    fn both_entry_points_read_a_multi_block_line_the_same_way() {
+        let line = r#"{"type":"user","message":{"content":[{"type":"text","text":"a"},{"type":"text","text":"b"}]}}"#;
+        assert_eq!(parse_user_line(line), Ok("a\nb".to_string()));
+        assert_eq!(compat_text(line), parse_user_line(line));
+    }
+
+    #[test]
+    fn both_entry_points_reject_an_image_block() {
+        let line = r#"{"type":"user","message":{"content":[{"type":"text","text":"a"},{"type":"image","source":{}}]}}"#;
+        let headless = parse_user_line(line).unwrap_err();
+        assert!(headless.contains("`image` content block"), "{headless}");
+        assert_eq!(compat_text(line), Err(headless));
+    }
 }
