@@ -63,7 +63,10 @@ impl DebugSink {
                     .into_string()
                     .map_err(|_| UsageError(format!("{LOG_VAR} is not valid unicode")))?;
                 EnvFilter::try_new(&text).map_err(|e| {
-                    UsageError(format!("invalid {LOG_VAR} directive `{text}`: {e}"))
+                    UsageError(format!(
+                        "invalid {LOG_VAR} directive `{text}`: {}",
+                        fontaine_sdk::tools::error_chain::chain(&e)
+                    ))
                 })?;
                 text
             }
@@ -74,8 +77,9 @@ impl DebugSink {
         };
         let file = fontaine_sdk::core::owner_only::open(path, true).map_err(|e| {
             UsageError(format!(
-                "cannot open --debug-file {}: {e}",
-                PathBuf::from(path).display()
+                "cannot open --debug-file {}: {}",
+                PathBuf::from(path).display(),
+                fontaine_sdk::tools::error_chain::chain(&e)
             ))
         })?;
         Ok(Some(DebugSink {
@@ -142,7 +146,8 @@ fn ingestion_key(config: &Config, params: &InstallParams<'_>) -> Result<String, 
             .filter(|v| !v.is_empty())
             .ok_or_else(|| format!("{var} is unset or empty"));
     }
-    let stored = Credentials::load(params.data_dir).map_err(|e| e.to_string())?;
+    let stored = Credentials::load(params.data_dir)
+        .map_err(|e| fontaine_sdk::tools::error_chain::chain(&e))?;
     stored
         .telemetry()
         .map(str::to_string)

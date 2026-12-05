@@ -1,6 +1,7 @@
 //! The single choke point: every tool is registered wrapped, so nothing runs without the gate's
 //! consent and every result passes the result pipeline before the agent sees it.
 
+use crate::tools::error_chain::chain;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -189,34 +190,37 @@ impl<T: Tool> GuardedTool<T> {
             Routing::One => crate::tools::scope::Located { root: 0, args },
             Routing::PerRoot(scope) => scope
                 .locate(T::NAME, &args)
-                .map_err(|e| ToolExecutionError::refused(e.to_string()))?,
+                .map_err(|e| ToolExecutionError::refused(chain(&e)))?,
             Routing::PerRootWithFallback(scope) => match scope.locate(T::NAME, &args) {
                 Ok(located) => located,
                 Err(crate::tools::scope::ScopeError::OutOfScope(_)) => {
                     crate::tools::scope::external_shape(T::NAME, &args)
-                        .map_err(|e| ToolExecutionError::refused(e.to_string()))?;
+                        .map_err(|e| ToolExecutionError::refused(chain(&e)))?;
                     crate::tools::scope::Located {
                         root: self.instances.len() - 1,
                         args,
                     }
                 }
-                Err(e) => return Err(ToolExecutionError::refused(e.to_string())),
+                Err(e) => return Err(ToolExecutionError::refused(chain(&e))),
             },
             Routing::PerRootWithWriteFallback(scope) => match scope.locate(T::NAME, &args) {
                 Ok(located) => located,
                 Err(crate::tools::scope::ScopeError::OutOfScope(_)) => {
                     crate::tools::scope::external_write_shape(T::NAME, &args)
-                        .map_err(|e| ToolExecutionError::refused(e.to_string()))?;
+                        .map_err(|e| ToolExecutionError::refused(chain(&e)))?;
                     crate::tools::scope::Located {
                         root: self.instances.len() - 1,
                         args,
                     }
                 }
-                Err(e) => return Err(ToolExecutionError::refused(e.to_string())),
+                Err(e) => return Err(ToolExecutionError::refused(chain(&e))),
             },
         };
         let typed: T::Args = serde_json::from_value(located.args.clone()).map_err(|e| {
-            ToolExecutionError::invalid_args(format!("failed to parse tool arguments: {e}"))
+            ToolExecutionError::invalid_args(format!(
+                "failed to parse tool arguments: {}",
+                chain(&e)
+            ))
         })?;
         let capture = self.capture(context, &located.args).await;
         let tool = &self.instances[located.root];

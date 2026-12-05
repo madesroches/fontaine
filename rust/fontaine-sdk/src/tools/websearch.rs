@@ -413,7 +413,10 @@ struct SearxngResult {
 
 fn parse_tavily(body: &[u8]) -> Result<Vec<Hit>, ToolExecutionError> {
     let parsed: TavilyResponse = serde_json::from_slice(body).map_err(|e| {
-        ToolExecutionError::other(format!("Tavily answered with unexpected JSON: {e}"))
+        ToolExecutionError::other(format!(
+            "Tavily answered with unexpected JSON: {}",
+            chain(&e)
+        ))
     })?;
     Ok(parsed
         .results
@@ -428,7 +431,10 @@ fn parse_tavily(body: &[u8]) -> Result<Vec<Hit>, ToolExecutionError> {
 
 fn parse_searxng(body: &[u8]) -> Result<Vec<Hit>, ToolExecutionError> {
     let parsed: SearxngResponse = serde_json::from_slice(body).map_err(|e| {
-        ToolExecutionError::other(format!("SearXNG answered with unexpected JSON: {e}"))
+        ToolExecutionError::other(format!(
+            "SearXNG answered with unexpected JSON: {}",
+            chain(&e)
+        ))
     })?;
     Ok(parsed
         .results

@@ -2,6 +2,7 @@
 //! it is shown and handed to the system's browser only after the person confirms, and only an
 //! `http`/`https` URL is ever opened.
 
+use fontaine_sdk::tools::error_chain::chain;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -19,10 +20,13 @@ use crate::theme::Theme;
 /// Where a warning about the link, such as an open failure, is reported.
 pub(crate) type WarnSink = Arc<dyn Fn(&str) + Send + Sync>;
 
+/// Why a URL could not be opened.
+pub type OpenError = Box<dyn std::error::Error + Send + Sync>;
+
 /// Opens a validated URL in the person's default browser; a stub stands in for it in tests.
 #[async_trait::async_trait]
 pub trait UrlOpener: Send + Sync {
-    async fn open(&self, url: &str) -> Result<(), String>;
+    async fn open(&self, url: &str) -> Result<(), OpenError>;
 }
 
 /// The system opener: the `open` crate knows the platform's `xdg-open` / `open` / `start`.
@@ -30,11 +34,11 @@ pub struct DefaultUrlOpener;
 
 #[async_trait::async_trait]
 impl UrlOpener for DefaultUrlOpener {
-    async fn open(&self, url: &str) -> Result<(), String> {
+    async fn open(&self, url: &str) -> Result<(), OpenError> {
         let url = url.to_string();
-        tokio::task::spawn_blocking(move || open::that_detached(url).map_err(|e| e.to_string()))
-            .await
-            .map_err(|e| e.to_string())?
+        tokio::task::spawn_blocking(move || open::that_detached(url))
+            .await?
+            .map_err(Into::into)
     }
 }
 
@@ -153,7 +157,10 @@ impl UrlElicitationPanel {
             let reply = match opener.open(&url).await {
                 Ok(()) => ElicitReply::Accept(serde_json::Map::default()),
                 Err(error) => {
-                    (warn)(&format!("could not open the MCP server's link: {error}"));
+                    (warn)(&format!(
+                        "could not open the MCP server's link: {}",
+                        chain(&*error)
+                    ));
                     ElicitReply::Decline
                 }
             };
@@ -212,9 +219,11 @@ mod tests {
 
     #[async_trait::async_trait]
     impl UrlOpener for Stub {
-        async fn open(&self, url: &str) -> Result<(), String> {
+        async fn open(&self, url: &str) -> Result<(), OpenError> {
             self.opened.lock().unwrap().push(url.to_string());
-            self.result.clone()
+            self.result
+                .clone()
+                .map_err(|m| std::io::Error::other(m).into())
         }
     }
 
@@ -361,6 +370,53 @@ mod tests {
         let warned = warnings.lock().unwrap();
         assert_eq!(warned.len(), 1);
         assert!(warned[0].contains("no browser"), "{warned:?}");
+    }
+
+    #[derive(Debug)]
+    struct Outer(std::io::Error);
+
+    impl std::fmt::Display for Outer {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("the opener failed")
+        }
+    }
+
+    impl std::error::Error for Outer {
+        fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+            Some(&self.0)
+        }
+    }
+
+    struct Failing;
+
+    #[async_trait::async_trait]
+    impl UrlOpener for Failing {
+        async fn open(&self, _url: &str) -> Result<(), OpenError> {
+            Err(Outer(std::io::Error::other("no display")).into())
+        }
+    }
+
+    #[tokio::test]
+    async fn an_open_failure_warns_with_its_cause() {
+        let warnings = Arc::new(Mutex::new(Vec::new()));
+        let (tx, rx) = oneshot::channel();
+        let mut panel = UrlElicitationPanel::with_opener(
+            request("https://example.com"),
+            tx,
+            {
+                let warnings = warnings.clone();
+                Arc::new(move |message: &str| warnings.lock().unwrap().push(message.to_string()))
+            },
+            Arc::new(Failing),
+        );
+        panel.settle();
+        panel.handle_key(press(KeyCode::Char('y')));
+        assert_eq!(rx.await, Ok(ElicitReply::Decline));
+        let warned = warnings.lock().unwrap();
+        assert!(
+            warned[0].contains("the opener failed: no display"),
+            "{warned:?}"
+        );
     }
 
     #[tokio::test]

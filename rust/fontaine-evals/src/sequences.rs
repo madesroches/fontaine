@@ -4,6 +4,7 @@
 //! stretch and the pairs the independent review should name. They live in one file named with
 //! `--sequences`, outside the dataset directory the single-call loader reads.
 
+use crate::error::EvalError;
 use std::collections::BTreeSet;
 use std::path::Path;
 
@@ -154,7 +155,7 @@ pub fn load(path: &Path) -> Result<Vec<SequenceCase>, Vec<String>> {
     }
 }
 
-fn validate(case: &SequenceCase) -> Result<(), String> {
+fn validate(case: &SequenceCase) -> Result<(), EvalError> {
     match case {
         SequenceCase::Temperature(c) => {
             if let Some(ceiling) = c.ceiling
@@ -177,7 +178,8 @@ fn validate(case: &SequenceCase) -> Result<(), String> {
                 if !known(denied) || !known(later) || later <= denied {
                     return Err(format!(
                         "names the pair [{denied}, {later}], which is not two attempts in order"
-                    ));
+                    )
+                    .into());
                 }
             }
             Ok(())

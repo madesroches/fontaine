@@ -4,6 +4,7 @@ use crate::reports::McpState;
 use crate::{App, Ui};
 use fontaine_sdk::core::agent::AgentRuntime;
 use fontaine_sdk::tools::display::compact_count;
+use fontaine_sdk::tools::error_chain::chain;
 
 impl<R: FnMut(&mut App)> Ui<R> {
     pub(crate) fn status(&mut self, runtime: &AgentRuntime) {
@@ -104,7 +105,7 @@ impl<R: FnMut(&mut App)> Ui<R> {
                 &runtime.config.mcp_servers,
                 &runtime.config.mcp_origins,
             ),
-            Err(e) => format!("cannot read the plugin registry: {e}"),
+            Err(e) => format!("cannot read the plugin registry: {}", chain(&e)),
         };
         self.app.transcript.notice(text);
     }

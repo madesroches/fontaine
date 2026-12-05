@@ -672,7 +672,7 @@ impl<R: FnMut(&mut App)> Ui<R> {
                         Decision::Allow,
                     );
                 }
-                Err(e) => self.app.transcript.error(e.to_string()),
+                Err(e) => self.app.transcript.error(chain(&e)),
             },
         }
     }
@@ -749,7 +749,7 @@ impl<R: FnMut(&mut App)> Ui<R> {
                 Err(e) => {
                     surface.close();
                     shut_down_in_background(server);
-                    self.app.transcript.error(e.to_string());
+                    self.app.transcript.error(chain(&e));
                     return;
                 }
             },

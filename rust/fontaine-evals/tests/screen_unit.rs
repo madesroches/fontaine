@@ -311,7 +311,7 @@ fn an_invalid_key_error_does_not_echo_the_key() {
     let path = dir.path().join("k");
     std::fs::write(&path, "sk-secret two\n").unwrap();
     let error = fontaine_evals::screen::read_key_file(&path).unwrap_err();
-    assert!(!error.contains("sk-secret"), "{error}");
+    assert!(!error.to_string().contains("sk-secret"), "{error}");
     std::fs::write(&path, "sk-secret\n").unwrap();
     assert!(fontaine_evals::screen::read_key_file(&path).is_ok());
 }

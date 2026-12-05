@@ -1,6 +1,7 @@
 //! The models the human switched to, kept across sessions for the picker's Recent group. One
 //! owner-only JSON file in the data directory, shared by every project.
 
+use fontaine_sdk::tools::error_chain::chain;
 use std::path::{Path, PathBuf};
 
 use fontaine_sdk::core::models::ModelRef;
@@ -54,7 +55,7 @@ impl RecentModels {
                 recent.path = Some(path.to_path_buf());
                 return (recent, None);
             }
-            Err(e) => return (recent, Some(unusable(path, &e.to_string()))),
+            Err(e) => return (recent, Some(unusable(path, &chain(&e)))),
         };
         match serde_json::from_str::<Value>(&text) {
             Ok(value) if value.is_object() => {
@@ -67,7 +68,7 @@ impl RecentModels {
                 recent,
                 Some(unusable(path, "it does not hold a JSON object")),
             ),
-            Err(e) => (recent, Some(unusable(path, &e.to_string()))),
+            Err(e) => (recent, Some(unusable(path, &chain(&e)))),
         }
     }
 
@@ -103,7 +104,7 @@ impl RecentModels {
             Ok(()) => None,
             Err(e) => {
                 self.path = None;
-                Some(unusable(&path, &e.to_string()))
+                Some(unusable(&path, &chain(&e)))
             }
         }
     }

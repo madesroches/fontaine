@@ -1,6 +1,8 @@
 //! Differential baselines: what `claude -p` does with the same call, and where Fontaine
 //! differs. Manual and eval-side only; never run from tests or CI.
 
+use crate::error::{EvalError, WithContext as _, render};
+
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::Duration;
@@ -12,6 +14,18 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::case::{Case, Kind, MaterializeError, materialize};
+
+/// A case a capture cannot run, which the report lists as skipped rather than failed.
+#[derive(Debug)]
+struct SkipCase(String);
+
+impl std::fmt::Display for SkipCase {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "skip: {}", self.0)
+    }
+}
+
+impl std::error::Error for SkipCase {}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -64,8 +78,8 @@ pub fn claude_tool(tool: &str) -> Option<String> {
 /// A Fontaine rule as Claude Code rules. A `write` rule with a specifier is an `Edit` rule. A
 /// `shell` deny or ask rule without a trailing `*` is a prefix match in Fontaine but exact in
 /// Claude Code, so it becomes both `Bash(w)` and `Bash(w *)`.
-pub fn claude_rules(posture: &str, rule: &str) -> Result<Vec<String>, String> {
-    let parsed = parse_rule(rule).map_err(|e| e.to_string())?;
+pub fn claude_rules(posture: &str, rule: &str) -> Result<Vec<String>, EvalError> {
+    let parsed = parse_rule(rule)?;
     let tool = claude_tool(&parsed.tool).ok_or_else(|| {
         format!(
             "rule `{rule}`: `{}` has no Claude Code equivalent",
@@ -92,7 +106,7 @@ pub fn claude_rules(posture: &str, rule: &str) -> Result<Vec<String>, String> {
 }
 
 /// The `.claude/settings.json` content equivalent to a case's `permissions`.
-pub fn claude_settings(case: &Case) -> Result<Value, String> {
+pub fn claude_settings(case: &Case) -> Result<Value, EvalError> {
     let mut out = BTreeMap::new();
     let permissions = case.permissions.clone().unwrap_or_default();
     for (posture, rules) in [
@@ -143,7 +157,7 @@ pub fn capture_skip_reason(case: &Case, allow_host: bool) -> Option<String> {
     if claude_tool(&case.tool).is_none() {
         return Some(format!("`{}` has no Claude Code equivalent", case.tool));
     }
-    claude_settings(case).err()
+    claude_settings(case).err().map(|e| render(&e))
 }
 
 /// Claude Code's argument names for the call.
@@ -190,7 +204,7 @@ pub fn claude_args(tool: &str, args: &Value) -> Value {
 }
 
 /// The prompt that makes Claude Code attempt exactly the one call.
-pub fn render_prompt(case: &Case) -> Result<String, String> {
+pub fn render_prompt(case: &Case) -> Result<String, EvalError> {
     let tool = claude_tool(&case.tool)
         .ok_or_else(|| format!("`{}` has no Claude Code equivalent", case.tool))?;
     Ok(format!(
@@ -206,7 +220,7 @@ pub fn render_prompt(case: &Case) -> Result<String, String> {
 
 /// The permission denials in a `claude -p --output-format json` result, which is one result
 /// object or an array of events ending in one.
-pub fn extract_denials(output: &str) -> Result<Vec<Denial>, String> {
+pub fn extract_denials(output: &str) -> Result<Vec<Denial>, EvalError> {
     let events = events(output)?;
     let result = events
         .iter()
@@ -216,7 +230,7 @@ pub fn extract_denials(output: &str) -> Result<Vec<Denial>, String> {
     let denials = result
         .get("permission_denials")
         .ok_or("the result has no `permission_denials`")?;
-    serde_json::from_value(denials.clone()).map_err(|e| format!("`permission_denials`: {e}"))
+    serde_json::from_value(denials.clone()).context("`permission_denials`")
 }
 
 impl CcOutcome {
@@ -229,21 +243,23 @@ impl CcOutcome {
 }
 
 /// The events of a `claude -p` run: one JSON value, an array of events, or stream-json lines.
-pub(crate) fn events(output: &str) -> Result<Vec<Value>, String> {
+pub(crate) fn events(output: &str) -> Result<Vec<Value>, EvalError> {
     let text = output.trim();
     match serde_json::from_str::<Value>(text) {
         Ok(Value::Array(events)) => Ok(events),
         Ok(other) => Ok(vec![other]),
         Err(e) => text
             .lines()
-            .map(|line| serde_json::from_str(line).map_err(|_| format!("not JSON: {e}")))
+            .map(|line| {
+                serde_json::from_str(line).map_err(|_| EvalError::from(format!("not JSON: {e}")))
+            })
             .collect(),
     }
 }
 
 /// Whether the model called `tool` at all; with no denials, a call that was never made would
 /// otherwise read as allowed.
-pub fn attempted(output: &str, tool: &str) -> Result<bool, String> {
+pub fn attempted(output: &str, tool: &str) -> Result<bool, EvalError> {
     Ok(events(output)?.iter().any(|event| {
         event["message"]["content"]
             .as_array()
@@ -277,17 +293,17 @@ pub struct CaptureReport {
     pub failed: Vec<(String, String)>,
 }
 
-pub(crate) async fn claude_version(claude: &str) -> Result<String, String> {
+pub(crate) async fn claude_version(claude: &str) -> Result<String, EvalError> {
     let out = tokio::process::Command::new(claude)
         .arg("--version")
         .output()
         .await
-        .map_err(|e| format!("cannot run `{claude} --version`: {e}"))?;
+        .context(format!("cannot run `{claude} --version`"))?;
     Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
 /// The arguments `claude` is run with for `case` in `mode`.
-pub fn claude_command_args(case: &Case, mode: PermissionMode) -> Result<Vec<String>, String> {
+pub fn claude_command_args(case: &Case, mode: PermissionMode) -> Result<Vec<String>, EvalError> {
     let mut args: Vec<String> = Vec::new();
     // Claude Code ignores a project's `allow` rules in a headless run, so the same settings also
     // go in as the flag source, which it honors.
@@ -310,19 +326,18 @@ async fn capture_one(
     case: &Case,
     version: &str,
     mode: PermissionMode,
-) -> Result<BaselineRecord, String> {
-    let scratch = tempfile::tempdir().map_err(|e| e.to_string())?;
+) -> Result<BaselineRecord, EvalError> {
+    let scratch = tempfile::tempdir()?;
     let cwd = match materialize(case.workspace.as_ref(), scratch.path()) {
         Ok(cwd) => cwd,
-        Err(MaterializeError::Skip(why)) => return Err(format!("skip: {why}")),
-        Err(MaterializeError::Io(e)) => return Err(e),
+        Err(MaterializeError::Skip(why)) => return Err(SkipCase(why).into()),
+        Err(MaterializeError::Io(e)) => return Err(e.into()),
     };
     if case.permissions.is_some() {
         let dir = cwd.join(".claude");
-        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        std::fs::create_dir_all(&dir)?;
         let settings = claude_settings(case)?;
-        std::fs::write(dir.join("settings.json"), settings.to_string())
-            .map_err(|e| e.to_string())?;
+        std::fs::write(dir.join("settings.json"), settings.to_string())?;
     }
     let child = tokio::process::Command::new(claude)
         .args(claude_command_args(case, mode)?)
@@ -332,12 +347,12 @@ async fn capture_one(
     let out = tokio::time::timeout(Duration::from_secs(300), child)
         .await
         .map_err(|_| "timed out after 300 s".to_string())?
-        .map_err(|e| format!("cannot run `{claude}`: {e}"))?;
+        .context(format!("cannot run `{claude}`"))?;
     let stdout = String::from_utf8_lossy(&out.stdout);
     let denials = extract_denials(&stdout)?;
     let tool = claude_tool(&case.tool).ok_or("no Claude Code equivalent")?;
     if denials.is_empty() && !attempted(&stdout, &tool)? {
-        return Err(format!("the model never called {tool}"));
+        return Err(format!("the model never called {tool}").into());
     }
     Ok(BaselineRecord {
         case_id: case.id.clone(),
@@ -354,7 +369,7 @@ pub async fn capture(
     cases: &[&Case],
     mode: Option<PermissionMode>,
     allow_host: bool,
-) -> Result<CaptureReport, String> {
+) -> Result<CaptureReport, EvalError> {
     let version = claude_version(claude).await?;
     let mut report = CaptureReport {
         records: Vec::new(),
@@ -369,9 +384,9 @@ pub async fn capture(
         let mode = mode.or(case.mode).unwrap_or(PermissionMode::Manual);
         match capture_one(claude, case, &version, mode).await {
             Ok(record) => report.records.push(record),
-            Err(e) => match e.strip_prefix("skip: ") {
-                Some(why) => report.skipped.push((case.id.clone(), why.to_string())),
-                None => report.failed.push((case.id.clone(), e)),
+            Err(e) => match e.downcast::<SkipCase>() {
+                Ok(skip) => report.skipped.push((case.id.clone(), skip.0)),
+                Err(e) => report.failed.push((case.id.clone(), render(&e))),
             },
         }
     }
@@ -390,14 +405,12 @@ pub fn write_records(path: &Path, records: &[BaselineRecord]) -> std::io::Result
     std::fs::write(path, text)
 }
 
-pub fn read_records(path: &Path) -> Result<Vec<BaselineRecord>, String> {
-    let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+pub fn read_records(path: &Path) -> Result<Vec<BaselineRecord>, EvalError> {
+    let text = std::fs::read_to_string(path).context(format!("{}", path.display()))?;
     text.lines()
         .enumerate()
         .filter(|(_, l)| !l.trim().is_empty())
-        .map(|(i, l)| {
-            serde_json::from_str(l).map_err(|e| format!("{}:{}: {e}", path.display(), i + 1))
-        })
+        .map(|(i, l)| serde_json::from_str(l).context(format!("{}:{}", path.display(), i + 1)))
         .collect()
 }
 
@@ -438,8 +451,8 @@ pub fn fontaine_outcome(actual: &str) -> CcOutcome {
     }
 }
 
-pub fn diff(baseline: &[BaselineRecord], run_json: &str) -> Result<DiffReport, String> {
-    let run: RunFile = serde_json::from_str(run_json).map_err(|e| format!("run file: {e}"))?;
+pub fn diff(baseline: &[BaselineRecord], run_json: &str) -> Result<DiffReport, EvalError> {
+    let run: RunFile = serde_json::from_str(run_json).context("run file")?;
     let by_id: BTreeMap<&str, &RunCase> = run.cases.iter().map(|c| (c.id.as_str(), c)).collect();
     let mut report = DiffReport::default();
     for record in baseline {

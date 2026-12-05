@@ -1350,9 +1350,12 @@ impl<R: FnMut(&mut App)> Ui<R> {
             }
             Ok(Ok(read)) => self.app.attach_notice = Some(crate::clipboard::no_image_notice(&read)),
             Ok(Err(e)) => {
-                self.app.attach_notice = Some(format!("the clipboard could not be read: {e}"));
+                self.app.attach_notice =
+                    Some(format!("the clipboard could not be read: {}", chain(&e)));
             }
-            Err(e) => self.app.attach_notice = Some(format!("the clipboard read failed: {e}")),
+            Err(e) => {
+                self.app.attach_notice = Some(format!("the clipboard read failed: {}", chain(&e)))
+            }
         }
     }
 

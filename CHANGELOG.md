@@ -13,6 +13,9 @@ All notable changes are recorded here. The format follows
   `String`; `fontaine_tui::drive` returns `RuntimeError` and takes five parameters, its render,
   clipboard and suspend closures moving into `DriveOptions`, which gains those fields; and
   `fontaine_tui::run` returns `RuntimeError`.
+- Errors keep their `source()` chain instead of being flattened into a message: `fontaine plugin`,
+  the TUI notices, the eval runner and the tool errors carry each cause as a `source()` and show it
+  once (#852).
 - The Android app has one portable error-chain renderer (it now skips a cause its parent's message
   already repeats, as the CLI does) and one `Activity::report` for the warn-then-notice pattern
   (#858).

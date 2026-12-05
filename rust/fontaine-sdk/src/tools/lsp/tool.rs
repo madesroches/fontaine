@@ -2,6 +2,7 @@
 //! locations and the server's own text only, never file contents Fontaine read, so a location
 //! outside the workspace roots is a pointer the model must follow with the gated `read`.
 
+use crate::tools::error_chain::chain;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -299,7 +300,7 @@ impl LspTool {
         let line = need(args.line, "line")?;
         let character = need(args.character, "character")?;
         to_lsp_position(prepared.client.encoding, &prepared.text, line, character)
-            .map_err(|e| ToolExecutionError::invalid_args(e.to_string()))
+            .map_err(|e| ToolExecutionError::invalid_args(chain(&e)))
     }
 
     async fn ask<R: Request>(

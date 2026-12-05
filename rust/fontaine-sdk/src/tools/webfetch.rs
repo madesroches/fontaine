@@ -8,6 +8,8 @@ use serde::Deserialize;
 use serde_json::json;
 use url::Url;
 
+use crate::tools::error_chain::chain;
+
 /// Redirects within one host that a fetch follows before giving up.
 const MAX_SAME_HOST_REDIRECTS: usize = 10;
 
@@ -176,7 +178,7 @@ impl Webfetch {
 
 /// The error without its URL, which the model already has, and with its causes.
 fn describe(error: reqwest::Error) -> String {
-    crate::tools::error_chain::chain(&error.without_url())
+    chain(&error.without_url())
 }
 
 fn looks_like_html(text: &str) -> bool {
@@ -194,7 +196,9 @@ fn convert(html: &str) -> Result<String, ToolExecutionError> {
         .skip_tags(vec!["script", "style", "head"])
         .build()
         .convert(html)
-        .map_err(|e| ToolExecutionError::other(format!("the page could not be converted: {e}")))
+        .map_err(|e| {
+            ToolExecutionError::other(format!("the page could not be converted: {}", chain(&e)))
+        })
 }
 
 impl Tool for Webfetch {
@@ -238,7 +242,7 @@ impl Tool for Webfetch {
         args: WebfetchArgs,
     ) -> Result<String, ToolExecutionError> {
         let url = Url::parse(&args.url).map_err(|e| {
-            ToolExecutionError::invalid_args(format!("`{}` is not a URL: {e}", args.url))
+            ToolExecutionError::invalid_args(format!("`{}` is not a URL: {}", args.url, chain(&e)))
         })?;
         if !matches!(url.scheme(), "http" | "https") {
             return Err(ToolExecutionError::invalid_args(format!(

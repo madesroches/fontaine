@@ -15,7 +15,7 @@ use fontaine_sdk::core::plugin_ops::{
     prepare_update,
 };
 use fontaine_sdk::core::plugins::{self, InstalledPlugin, PluginContext, Registry, checkout_dir};
-use fontaine_sdk::core::skill_trust;
+use fontaine_sdk::core::{RuntimeError, skill_trust};
 
 // The shared helpers live in core; the auto-update pass and its tests reach them from here.
 pub(crate) use fontaine_sdk::core::plugin_ops::{
@@ -62,33 +62,52 @@ pub fn run(args: &PluginArgs, host: &Host) -> ExitCode {
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
-        Err(message) => {
-            eprintln!("fontaine: {message}");
+        Err(error) => {
+            eprintln!(
+                "fontaine: {}",
+                fontaine_sdk::tools::error_chain::chain(&*error)
+            );
             ExitCode::from(EXIT_CONFIG)
         }
     }
 }
 
-fn fail<T>(message: impl std::fmt::Display) -> Result<T, String> {
-    Err(message.to_string())
+/// Display-only: nothing dispatches on the kind, and boxing keeps each cause's `source()`.
+type Failure = Box<dyn std::error::Error + Send + Sync>;
+
+fn fail<T>(message: impl std::fmt::Display) -> Result<T, Failure> {
+    Err(message.to_string().into())
 }
 
-fn lock_registry(config_dir: &Path) -> Result<fontaine_sdk::core::file_lock::FileLock, String> {
+fn lock_registry(config_dir: &Path) -> Result<fontaine_sdk::core::file_lock::FileLock, Failure> {
     fontaine_sdk::core::file_lock::lock(&plugins::registry_path(config_dir)).map_err(|e| {
-        format!(
-            "cannot lock {}: {}",
-            plugins::registry_path(config_dir).display(),
-            fontaine_sdk::tools::error_chain::chain(&e)
+        RuntimeError::caused(
+            format!(
+                "cannot lock {}",
+                plugins::registry_path(config_dir).display()
+            ),
+            e,
         )
+        .into()
     })
 }
 
-fn read_under_lock(config_dir: &Path) -> Result<Registry, String> {
-    plugins::read_registry(config_dir).map_err(|e| e.to_string())
+fn record_trust(config_dir: &Path, records: Vec<skill_trust::TrustRecord>) -> Result<(), Failure> {
+    skill_trust::trust(config_dir, records)?;
+    Ok(())
 }
 
-fn write_under_lock(config_dir: &Path, registry: &Registry) -> Result<(), String> {
-    plugins::write_registry(config_dir, registry).map_err(|e| e.to_string())
+fn record_untrust(config_dir: &Path, names: &[String]) -> Result<(), Failure> {
+    skill_trust::untrust(config_dir, names)?;
+    Ok(())
+}
+
+fn read_under_lock(config_dir: &Path) -> Result<Registry, Failure> {
+    plugins::read_registry(config_dir).map_err(Into::into)
+}
+
+fn write_under_lock(config_dir: &Path, registry: &Registry) -> Result<(), Failure> {
+    plugins::write_registry(config_dir, registry).map_err(Into::into)
 }
 
 fn plugin_context<'a>(env: EnvRef<'a>, project_root: &'a Path) -> PluginContext<'a> {
@@ -107,7 +126,7 @@ pub(crate) fn marketplace_add(
     dirs: &Dirs,
     host: &Host,
     add: &MarketplaceAddArgs,
-) -> Result<(), String> {
+) -> Result<(), Failure> {
     let fx = host_fetch(dirs, host);
     let added = plugin_ops::add_marketplace(&fx, &add.source, add.name.as_deref(), Workdir::Cli)?;
     println!(
@@ -117,8 +136,8 @@ pub(crate) fn marketplace_add(
     Ok(())
 }
 
-fn marketplace_list(dirs: &Dirs) -> Result<(), String> {
-    let registry = plugins::read_registry(&dirs.config).map_err(|e| e.to_string())?;
+fn marketplace_list(dirs: &Dirs) -> Result<(), Failure> {
+    let registry = plugins::read_registry(&dirs.config)?;
     if registry.marketplace.is_empty() {
         println!("no marketplaces registered");
         return Ok(());
@@ -142,7 +161,7 @@ fn marketplace_list(dirs: &Dirs) -> Result<(), String> {
     Ok(())
 }
 
-fn marketplace_update(dirs: &Dirs, name: Option<&str>) -> Result<(), String> {
+fn marketplace_update(dirs: &Dirs, name: Option<&str>) -> Result<(), Failure> {
     // A marketplace update expands no `${VAR}`, so it needs no environment.
     let no_env = |_: &str| None;
     let fx = Fetch {
@@ -164,13 +183,13 @@ fn marketplace_update(dirs: &Dirs, name: Option<&str>) -> Result<(), String> {
     Ok(())
 }
 
-fn marketplace_remove(dirs: &Dirs, name: &str) -> Result<(), String> {
+fn marketplace_remove(dirs: &Dirs, name: &str) -> Result<(), Failure> {
     plugin_ops::remove_marketplace(&dirs.config, name)?;
     println!("removed marketplace `{name}`");
     Ok(())
 }
 
-pub(crate) fn install(dirs: &Dirs, host: &Host, spec: &str) -> Result<(), String> {
+pub(crate) fn install(dirs: &Dirs, host: &Host, spec: &str) -> Result<(), Failure> {
     let fx = host_fetch(dirs, host);
     let prepared = prepare_install(&fx, spec, Workdir::Cli)?;
     print_warnings_of(&prepared.warnings);
@@ -183,8 +202,7 @@ pub(crate) fn install(dirs: &Dirs, host: &Host, spec: &str) -> Result<(), String
     if let Some(message) = unreadable {
         eprintln!("fontaine: warning: {message}");
     }
-    let trustable = skill_trust::untrusted_with_tools(&prepared.build.dir, &recorded)
-        .map_err(|e| e.to_string())?;
+    let trustable = skill_trust::untrusted_with_tools(&prepared.build.dir, &recorded)?;
     let interactive = std::io::stdin().is_terminal();
     let mut to_trust = Vec::new();
     if interactive && !trustable.is_empty() {
@@ -214,10 +232,7 @@ pub(crate) fn install(dirs: &Dirs, host: &Host, spec: &str) -> Result<(), String
     if !to_trust.is_empty() {
         let count = to_trust.len();
         skill_trust::trust(&dirs.config, to_trust).map_err(|e| {
-            format!(
-                "the plugin is installed, but the trust was not recorded: {}",
-                fontaine_sdk::tools::error_chain::chain(&e)
-            )
+            RuntimeError::caused("the plugin is installed, but the trust was not recorded", e)
         })?;
         println!(
             "trusted {count} skill(s); this takes effect at the next session start, or at /reload-plugins in a running one"
@@ -250,14 +265,14 @@ fn print_summary(summary: &[String], build_warnings: &[String]) {
     );
 }
 
-fn uninstall(dirs: &Dirs, name: &str) -> Result<(), String> {
+fn uninstall(dirs: &Dirs, name: &str) -> Result<(), Failure> {
     let removed = plugin_ops::uninstall(&dirs.config, name)?;
     print_warnings_of(&removed.warnings);
     println!("uninstalled plugin `{name}`");
     Ok(())
 }
 
-pub(crate) fn update(dirs: &Dirs, host: &Host, name: &str) -> Result<(), String> {
+pub(crate) fn update(dirs: &Dirs, host: &Host, name: &str) -> Result<(), Failure> {
     let fx = host_fetch(dirs, host);
     let prepared = prepare_update(&fx, name, Workdir::Cli)?;
     let summary = prepared.summary.clone();
@@ -276,7 +291,7 @@ pub(crate) fn update(dirs: &Dirs, host: &Host, name: &str) -> Result<(), String>
     Ok(())
 }
 
-pub(crate) fn set_enabled(dirs: &Dirs, name: &str, enabled: bool) -> Result<(), String> {
+pub(crate) fn set_enabled(dirs: &Dirs, name: &str, enabled: bool) -> Result<(), Failure> {
     plugin_ops::set_enabled(&dirs.config, name, enabled)?;
     println!(
         "plugin `{name}` is now {}",
@@ -290,10 +305,9 @@ pub(crate) fn set_enabled(dirs: &Dirs, name: &str, enabled: bool) -> Result<(), 
 fn trustable_skills(
     dirs: &Dirs,
     host: &Host,
-) -> Result<(extensions::Extensions, Vec<String>), String> {
+) -> Result<(extensions::Extensions, Vec<String>), Failure> {
     let none = dirs.config.join(".fontaine-skill-trust-enumeration");
-    let contributions = plugins::load_installed(&dirs.config, &plugin_context(&*host.env, &none))
-        .map_err(|e| e.to_string())?;
+    let contributions = plugins::load_installed(&dirs.config, &plugin_context(&*host.env, &none))?;
     let plugin_names = contributions.dirs.iter().map(|d| d.name.clone()).collect();
     let mut warnings = Vec::new();
     let extensions = extensions::load(&mut extensions::LoadParams {
@@ -302,8 +316,7 @@ fn trustable_skills(
         servers: &[],
         plugins: &contributions.dirs,
         warnings: &mut warnings,
-    })
-    .map_err(|e| e.to_string())?;
+    })?;
     print_warnings_of(&contributions.warnings);
     print_warnings_of(&warnings);
     Ok((extensions, plugin_names))
@@ -314,7 +327,7 @@ fn named_skills<'a>(
     extensions: &'a extensions::Extensions,
     plugin_names: &[String],
     name: &str,
-) -> Result<Vec<&'a extensions::Skill>, String> {
+) -> Result<Vec<&'a extensions::Skill>, Failure> {
     let skill = extensions
         .skill(name)
         .filter(|skill| skill.scope != Scope::Project);
@@ -381,7 +394,7 @@ fn print_trust_details(skill: &extensions::Skill) {
     }
 }
 
-fn trust(dirs: &Dirs, host: &Host, name: &str, yes: bool) -> Result<(), String> {
+fn trust(dirs: &Dirs, host: &Host, name: &str, yes: bool) -> Result<(), Failure> {
     use std::io::IsTerminal;
     let (extensions, plugin_names) = trustable_skills(dirs, host)?;
     let skills = named_skills(&extensions, &plugin_names, name)?;
@@ -402,14 +415,13 @@ fn trust(dirs: &Dirs, host: &Host, name: &str, yes: bool) -> Result<(), String> 
             return fail("not trusted");
         }
     }
-    skill_trust::trust(
+    record_trust(
         &dirs.config,
         skills
             .iter()
             .map(|skill| skill_trust::record_of(skill))
             .collect(),
-    )
-    .map_err(|e| e.to_string())?;
+    )?;
     println!(
         "trusted {} skill(s); this takes effect at the next session start, or at /reload-plugins in a running one",
         skills.len()
@@ -417,7 +429,7 @@ fn trust(dirs: &Dirs, host: &Host, name: &str, yes: bool) -> Result<(), String> 
     Ok(())
 }
 
-fn untrust(dirs: &Dirs, name: &str) -> Result<(), String> {
+fn untrust(dirs: &Dirs, name: &str) -> Result<(), Failure> {
     let (trusted, unreadable) = skill_trust::load(&dirs.config);
     if let Some(message) = unreadable {
         return fail(message);
@@ -448,7 +460,7 @@ fn untrust(dirs: &Dirs, name: &str) -> Result<(), String> {
     if names.is_empty() {
         return fail(format!("no trusted skill or plugin named `{name}`"));
     }
-    skill_trust::untrust(&dirs.config, &names).map_err(|e| e.to_string())?;
+    record_untrust(&dirs.config, &names)?;
     println!(
         "untrusted {} skill(s); this takes effect at the next session start, or at /reload-plugins in a running one",
         names.len()
@@ -456,7 +468,7 @@ fn untrust(dirs: &Dirs, name: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn set_marketplace_auto_update(dirs: &Dirs, name: &str, setting: Toggle) -> Result<(), String> {
+fn set_marketplace_auto_update(dirs: &Dirs, name: &str, setting: Toggle) -> Result<(), Failure> {
     let _lock = lock_registry(&dirs.config)?;
     let mut registry = read_under_lock(&dirs.config)?;
     let entry = registry
@@ -473,7 +485,7 @@ fn set_marketplace_auto_update(dirs: &Dirs, name: &str, setting: Toggle) -> Resu
     Ok(())
 }
 
-fn set_plugin_auto_update(dirs: &Dirs, name: &str, setting: Toggle) -> Result<(), String> {
+fn set_plugin_auto_update(dirs: &Dirs, name: &str, setting: Toggle) -> Result<(), Failure> {
     let _lock = lock_registry(&dirs.config)?;
     let mut registry = read_under_lock(&dirs.config)?;
     let entry = registry
@@ -503,8 +515,8 @@ fn toggle_word(setting: Toggle) -> &'static str {
     }
 }
 
-fn list(dirs: &Dirs, host: &Host, format: ReportFormat) -> Result<(), String> {
-    let registry = plugins::read_registry(&dirs.config).map_err(|e| e.to_string())?;
+fn list(dirs: &Dirs, host: &Host, format: ReportFormat) -> Result<(), Failure> {
+    let registry = plugins::read_registry(&dirs.config)?;
     match format {
         ReportFormat::Json => {
             let value = serde_json::json!({
@@ -593,4 +605,41 @@ fn component_counts(
     plugins::build_plugin(&root, &plugin.name, &ctx)
         .ok()
         .map(|build| build.summary)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fontaine_sdk::tools::error_chain::chain;
+
+    #[test]
+    fn a_trust_failure_shows_the_io_cause() {
+        let dir = tempfile::tempdir().unwrap();
+        // A file where the config directory should be makes the trust file unwritable.
+        let blocker = dir.path().join("config");
+        std::fs::write(&blocker, "").unwrap();
+        for error in [
+            record_trust(&blocker, Vec::new()).unwrap_err(),
+            record_untrust(&blocker, &["x".to_string()]).unwrap_err(),
+        ] {
+            let text = chain(&*error);
+            let cause = std::error::Error::source(&*error)
+                .expect("the ConfigError keeps its io::Error")
+                .to_string();
+            assert!(text.contains(&cause), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_caused_failure_renders_both_levels() {
+        let error: Failure = RuntimeError::caused(
+            "cannot lock registry",
+            std::io::Error::other("held by another process"),
+        )
+        .into();
+        assert_eq!(
+            chain(&*error),
+            "cannot lock registry: held by another process"
+        );
+    }
 }

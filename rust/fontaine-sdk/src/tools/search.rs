@@ -1,6 +1,7 @@
 //! `grep` and `ls` with the argument names models know from Claude Code, built on rig's
 //! workspace walker: walking, ignore rules, confinement and reading stay rig's.
 
+use crate::tools::error_chain::chain;
 use std::collections::BTreeSet;
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
@@ -207,7 +208,7 @@ struct Scanned {
 }
 
 fn bad_pattern(error: regex::Error) -> ToolExecutionError {
-    ToolExecutionError::invalid_args(format!("bad pattern: {error}"))
+    ToolExecutionError::invalid_args(format!("bad pattern: {}", chain(&error)))
 }
 
 /// The files `workspace` lists under `root`, with a missing root told apart from an empty one.
@@ -266,7 +267,7 @@ fn scan(
             let mut builder = TypesBuilder::new();
             builder.add_defaults().select(name);
             Some(builder.build().map_err(|error| {
-                ToolExecutionError::invalid_args(format!("bad type {name}: {error}"))
+                ToolExecutionError::invalid_args(format!("bad type {name}: {}", chain(&error)))
             })?)
         }
     };
@@ -470,13 +471,16 @@ impl Ignored {
                 .literal_separator(true)
                 .build()
                 .map_err(|error| {
-                    ToolExecutionError::invalid_args(format!("bad ignore glob {glob}: {error}"))
+                    ToolExecutionError::invalid_args(format!(
+                        "bad ignore glob {glob}: {}",
+                        chain(&error)
+                    ))
                 })?;
             set.add(compiled);
         }
         let build = |set: GlobSetBuilder| {
             set.build().map_err(|error| {
-                ToolExecutionError::invalid_args(format!("bad ignore glob: {error}"))
+                ToolExecutionError::invalid_args(format!("bad ignore glob: {}", chain(&error)))
             })
         };
         Ok(Self {

@@ -69,7 +69,7 @@ fn message_text(args: &AttachArgs) -> Result<Option<String>, String> {
         return Err("--ticket-stdin and `--message -` both read stdin; use one".to_string());
     }
     let text = if message == "-" {
-        read_stdin().map_err(|e| format!("cannot read the message from stdin: {e}"))?
+        read_stdin().map_err(|e| format!("cannot read the message from stdin: {}", chain(&e)))?
     } else {
         message.clone()
     };
@@ -90,8 +90,9 @@ fn target_of(args: &AttachArgs, host: &Host) -> Result<Target, (String, u8)> {
             ));
         }
         (Some(text), false) => text.clone(),
-        (None, true) => read_stdin()
-            .map_err(|e| usage_error(format!("cannot read the ticket from stdin: {e}")))?,
+        (None, true) => read_stdin().map_err(|e| {
+            usage_error(format!("cannot read the ticket from stdin: {}", chain(&e)))
+        })?,
         (None, false) => (host.env)(TICKET_VAR)
             .and_then(|value| value.into_string().ok())
             .ok_or_else(|| {
@@ -239,7 +240,7 @@ pub fn run(args: &AttachArgs, host: &Host) -> ExitCode {
     {
         Ok(runtime) => runtime,
         Err(e) => {
-            eprintln!("fontaine: cannot start the async runtime: {e}");
+            eprintln!("fontaine: cannot start the async runtime: {}", chain(&e));
             return ExitCode::from(1);
         }
     };
@@ -344,7 +345,7 @@ pub fn run_remote(args: &RemoteArgs, host: &Host) -> ExitCode {
                     ExitCode::from(1)
                 }
                 Some(Err(e)) => {
-                    eprintln!("fontaine: cannot revoke `{selector}`: {e}");
+                    eprintln!("fontaine: cannot revoke `{selector}`: {}", chain(&e));
                     ExitCode::from(1)
                 }
                 None => ExitCode::from(1),

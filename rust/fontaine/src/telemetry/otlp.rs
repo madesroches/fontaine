@@ -151,7 +151,9 @@ pub fn build<S>(settings: Settings, policy: ContentPolicy) -> Result<Layers<S>, 
 where
     S: Subscriber + for<'a> LookupSpan<'a> + Send + Sync,
 {
-    let err = |what: &str, e: &dyn std::fmt::Display| format!("{what}: {e}");
+    fn err<E: std::error::Error + 'static>(what: &str, e: &E) -> String {
+        format!("{what}: {}", fontaine_sdk::tools::error_chain::chain(e))
+    }
     let mut attributes = vec![
         KeyValue::new("service.name", "fontaine"),
         KeyValue::new("service.version", crate::VERSION),
