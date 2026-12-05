@@ -15,7 +15,7 @@ outermost message. This plan sweeps the sites listed in the issue, crate by crat
 - `chain` (`rust/fontaine-sdk/src/tools/error_chain.rs`) joins `Display` of each `source()` link,
   skipping links the outer message already repeats.
 - `RuntimeError::caused(context, source)` keeps a source; `RuntimeError::new(String)` does not
-  (`agent/setup.rs:207` uses `new` with an interpolated `{e}` three lines after a `caused`).
+  (`agent/setup.rs:207` uses `new` with an interpolated `{e}` next to `caused` calls).
 - `config::systemone_endpoint` and `config::screen_key` return `Result<_, String>`, so their callers
   (`agent/setup.rs:206-211`, `config.rs:4500, 4567`, `composition_offer.rs:282`) cannot keep a cause.
 - Flattening sites, per the issue:
