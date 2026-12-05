@@ -1,5 +1,6 @@
-//! The final exit's clock: the options `drive` is given for it, and the watchdog that ends the
-//! process at the deadline if the orderly teardown has not.
+//! The options `drive` is given (the final exit's budget and the remote, render, clipboard and
+//! suspend hooks), and the watchdog that ends the process at the deadline if the orderly
+//! teardown has not.
 
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
@@ -10,7 +11,8 @@ use fontaine_sdk::tools::lock::lock_recovering;
 /// quit request. Fixed, not a setting.
 pub const FINAL_SHUTDOWN_BUDGET: Duration = Duration::from_secs(2);
 
-/// What `drive` needs beyond the session itself.
+/// What `drive` needs beyond the session itself: the exit budget and quit hook, the remote
+/// surface's wiring, and the closures that reach the terminal and clipboard.
 pub struct DriveOptions {
     /// The whole-exit budget a final quit shares among every stage.
     pub budget: Duration,
