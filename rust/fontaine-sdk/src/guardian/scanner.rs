@@ -19,6 +19,7 @@ use serde_json::json;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tracing::Instrument;
 
+use crate::chain;
 use crate::cost::CostBasis;
 use crate::guardian::prompt_builder::neutralize;
 use crate::guardian::structured::{
@@ -29,7 +30,7 @@ use crate::procgroup::TreeGuard;
 #[cfg(feature = "pg2")]
 mod pg2;
 #[cfg(feature = "pg2")]
-pub use pg2::{FLAG_THRESHOLD, Pg2Scanner, STRIDE_TOKENS, WINDOW_TOKENS};
+pub use pg2::{FLAG_THRESHOLD, Pg2Error, Pg2Scanner, STRIDE_TOKENS, WINDOW_TOKENS};
 
 const TARGET: &str = "fontaine::telemetry";
 const MAX_TOKENS: u64 = 512;
@@ -226,6 +227,29 @@ pub struct CommandScanner {
     timeout: Duration,
 }
 
+#[derive(Debug)]
+enum CommandError {
+    Read { source: std::io::Error },
+    Wait { source: std::io::Error },
+}
+
+impl std::fmt::Display for CommandError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            CommandError::Read { .. } => f.write_str("cannot read the scanner command's output"),
+            CommandError::Wait { .. } => f.write_str("the scanner command did not finish"),
+        }
+    }
+}
+
+impl std::error::Error for CommandError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            CommandError::Read { source } | CommandError::Wait { source } => Some(source),
+        }
+    }
+}
+
 impl CommandScanner {
     /// `scrub_env` names the variables the program must not inherit.
     pub fn new(
@@ -255,7 +279,9 @@ impl CommandScanner {
         process.process_group(0);
         let mut guard = match process.spawn() {
             Ok(child) => TreeGuard::new(child),
-            Err(e) => return failed(format!("cannot start the scanner command: {e}")),
+            Err(e) => {
+                return failed(format!("cannot start the scanner command: {}", chain(&e)));
+            }
         };
         let input = json!({ "tool": tool, "content": content }).to_string();
         if let Some(mut stdin) = guard.child().stdin.take() {
@@ -274,13 +300,13 @@ impl CommandScanner {
                 .take(MAX_COMMAND_OUTPUT)
                 .read_to_end(&mut printed)
                 .await
-                .map_err(|e| format!("cannot read the scanner command's output: {e}"))?;
+                .map_err(|source| CommandError::Read { source })?;
             let status = guard
                 .child()
                 .wait()
                 .await
-                .map_err(|e| format!("the scanner command did not finish: {e}"))?;
-            Ok::<_, String>((status, printed))
+                .map_err(|source| CommandError::Wait { source })?;
+            Ok::<_, CommandError>((status, printed))
         };
         let finished = tokio::time::timeout(self.timeout, work).await;
         // Only a finished scanner is disarmed: its pid must not be signalled after the reap.
@@ -294,7 +320,7 @@ impl CommandScanner {
                     self.timeout.as_secs()
                 ));
             }
-            Ok(Err(message)) => return failed(message),
+            Ok(Err(error)) => return failed(chain(&error)),
             Ok(Ok(done)) => done,
         };
         if !status.success() {

@@ -21,6 +21,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use tokio::sync::OnceCell;
 
+use crate::chain;
 use crate::guardian::prompt_builder::CLOSING_LINE;
 
 /// How long a probe may take before the call goes ahead on the tool path.
@@ -379,14 +380,14 @@ impl ModelReachability {
     /// the error's own message.
     pub(crate) fn detail(&self, error: &PromptError) -> String {
         match self {
-            ModelReachability::Unreachable => error.to_string(),
+            ModelReachability::Unreachable => chain(error),
             ModelReachability::Refused { status, body } => match (status, body.is_empty()) {
                 (Some(status), false) => format!("HTTP {status}: {body}"),
                 (Some(status), true) => format!("HTTP {status}"),
                 (None, false) => body.clone(),
-                (None, true) => error.to_string(),
+                (None, true) => chain(error),
             },
-            ModelReachability::Unusable => error.to_string(),
+            ModelReachability::Unusable => chain(error),
         }
     }
 }
@@ -590,5 +591,15 @@ mod tests {
         let report = rig_core::error::ErrorReport::from(&ProviderError::ProviderResponse(response));
         let error = StructuredOutputError::Prompt(PromptError::Report(report));
         assert!(refuses_params(&error, &thinking()));
+    }
+
+    #[test]
+    fn an_unreachable_detail_includes_the_error_source() {
+        let cause = serde_json::from_str::<serde_json::Value>("{").unwrap_err();
+        let cause_text = cause.to_string();
+        let error = PromptError::Provider(ProviderError::Json(std::sync::Arc::new(cause)));
+        let reachability = classify_prompt_error(&error);
+        assert_eq!(reachability, ModelReachability::Unreachable);
+        assert!(reachability.detail(&error).contains(&cause_text));
     }
 }

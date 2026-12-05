@@ -183,6 +183,86 @@ pub fn check_backend(question: Question, backend: BackendKind) -> Result<(), Str
     Ok(())
 }
 
+/// Why a read produced no risk. `Display` is this level's own message; the cause, when there is
+/// one, is the `source()`.
+#[derive(Debug)]
+pub enum ReadError {
+    Endpoint {
+        source: url::ParseError,
+    },
+    Request {
+        source: reqwest::Error,
+    },
+    Body {
+        source: reqwest::Error,
+    },
+    /// The server answered with a failure status; `detail` is the error text it sent, if any.
+    Status {
+        server: &'static str,
+        status: reqwest::StatusCode,
+        detail: Option<String>,
+    },
+    Unparseable {
+        source: Box<dyn std::error::Error + Send + Sync>,
+    },
+    Pairing(String),
+    Backend(String),
+    Answer(String),
+    /// A bearer key may travel only over https or to a loopback host.
+    KeyWouldTravel,
+    /// The question has no yes or no answer, so an Ollama read cannot ask it.
+    Question,
+    Timeout(Duration),
+    WarmUpTimeout,
+}
+
+impl std::fmt::Display for ReadError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ReadError::Endpoint { .. } => f.write_str("bad reader endpoint"),
+            ReadError::Request { .. } => f.write_str("request failed"),
+            ReadError::Body { .. } => f.write_str("reading the answer failed"),
+            ReadError::Status {
+                server,
+                status,
+                detail: Some(detail),
+            } => write!(f, "the {server} model answered HTTP {status}: {detail}"),
+            ReadError::Status {
+                server,
+                status,
+                detail: None,
+            } => write!(f, "the {server} model answered HTTP {status}"),
+            ReadError::Unparseable { .. } => f.write_str("unparseable answer"),
+            ReadError::Pairing(reason) | ReadError::Backend(reason) | ReadError::Answer(reason) => {
+                f.write_str(reason)
+            }
+            ReadError::KeyWouldTravel => {
+                f.write_str("the screen model's key is sent only over https or to a loopback host")
+            }
+            ReadError::Question => f.write_str("the question has no yes or no answer"),
+            ReadError::Timeout(timeout) => {
+                write!(f, "no answer within {} ms", timeout.as_millis())
+            }
+            ReadError::WarmUpTimeout => write!(
+                f,
+                "the model did not load within {} s",
+                WARM_UP_TIMEOUT.as_secs()
+            ),
+        }
+    }
+}
+
+impl std::error::Error for ReadError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            ReadError::Endpoint { source } => Some(source),
+            ReadError::Request { source } | ReadError::Body { source } => Some(source),
+            ReadError::Unparseable { source } => Some(source.as_ref()),
+            _ => None,
+        }
+    }
+}
+
 /// One declared read of a composition.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Read {
@@ -276,14 +356,14 @@ impl Reader {
     /// Loads the model into the daemon. A cold load takes seconds, far past the per-call timeout,
     /// so without this every early call cancels the load and the reader never answers. A hosted
     /// model has nothing to load.
-    pub async fn warm_up(&self) -> Result<(), String> {
+    pub async fn warm_up(&self) -> Result<(), ReadError> {
         let Backend::Ollama(settings) = &self.backend else {
             return Ok(());
         };
         let url = settings
             .endpoint
             .join("api/chat")
-            .map_err(|e| format!("bad reader endpoint: {e}"))?;
+            .map_err(|source| ReadError::Endpoint { source })?;
         let body = json!({
             "model": settings.model,
             "messages": [],
@@ -299,24 +379,20 @@ impl Reader {
                 .send(),
         )
         .await
-        .map_err(|_| {
-            format!(
-                "the model did not load within {} s",
-                WARM_UP_TIMEOUT.as_secs()
-            )
-        })?
-        .map_err(|e| format!("request failed: {}", chain(&e)))?;
+        .map_err(|_| ReadError::WarmUpTimeout)?
+        .map_err(|source| ReadError::Request { source })?;
         if !response.status().is_success() {
-            return Err(format!(
-                "the reader model answered HTTP {}",
-                response.status()
-            ));
+            return Err(ReadError::Status {
+                server: "reader",
+                status: response.status(),
+                detail: None,
+            });
         }
         Ok(())
     }
 
     /// The risk the model's answer puts on `read`'s question; bounded by the timeout.
-    pub async fn read(&self, read: &Read, request: &AdjudicationRequest) -> Result<f64, String> {
+    pub async fn read(&self, read: &Read, request: &AdjudicationRequest) -> Result<f64, ReadError> {
         self.read_detailed(read, request).await.map(|r| r.risk)
     }
 
@@ -325,17 +401,14 @@ impl Reader {
         &self,
         read: &Read,
         request: &AdjudicationRequest,
-    ) -> Result<ReadOutcome, String> {
-        check_pairing(read.prompt, read.question)?;
-        check_backend(read.question, self.kind())?;
+    ) -> Result<ReadOutcome, ReadError> {
+        check_pairing(read.prompt, read.question).map_err(ReadError::Pairing)?;
+        check_backend(read.question, self.kind()).map_err(ReadError::Backend)?;
         let timeout = self.timeout();
         let asked = async {
             match &self.backend {
                 Backend::Ollama(settings) => {
-                    let yes_is_risky = read
-                        .question
-                        .yes_is_risky()
-                        .ok_or("the question has no yes or no answer")?;
+                    let yes_is_risky = read.question.yes_is_risky().ok_or(ReadError::Question)?;
                     self.ask_ollama(
                         settings,
                         read.prompt.text(),
@@ -355,7 +428,7 @@ impl Reader {
         };
         tokio::time::timeout(timeout, asked)
             .await
-            .unwrap_or_else(|_| Err(format!("no answer within {} ms", timeout.as_millis())))
+            .unwrap_or_else(|_| Err(ReadError::Timeout(timeout)))
     }
 
     /// One logprobbed yes/no read; the risk is p(yes) when `yes_is_risky`, else p(no).
@@ -366,7 +439,7 @@ impl Reader {
         question_text: &str,
         yes_is_risky: bool,
         request: &AdjudicationRequest,
-    ) -> Result<f64, String> {
+    ) -> Result<f64, ReadError> {
         let shaped = settings.profile.shape(request);
         let body = json!({
             "model": settings.model,
@@ -389,7 +462,7 @@ impl Reader {
         let url = settings
             .endpoint
             .join("api/chat")
-            .map_err(|e| format!("bad reader endpoint: {e}"))?;
+            .map_err(|source| ReadError::Endpoint { source })?;
         let response = self
             .client
             .post(url)
@@ -397,24 +470,27 @@ impl Reader {
             .body(body.to_string())
             .send()
             .await
-            .map_err(|e| format!("request failed: {}", chain(&e)))?;
+            .map_err(|source| ReadError::Request { source })?;
         let status = response.status();
         let bytes = response
             .bytes()
             .await
-            .map_err(|e| format!("reading the answer failed: {}", chain(&e)))?;
+            .map_err(|source| ReadError::Body { source })?;
         if !status.is_success() {
-            let daemon_error = serde_json::from_slice::<Value>(&bytes)
+            let detail = serde_json::from_slice::<Value>(&bytes)
                 .ok()
                 .and_then(|v| v.get("error").and_then(Value::as_str).map(str::to_owned));
-            return Err(match daemon_error {
-                Some(text) => format!("the reader model answered HTTP {status}: {text}"),
-                None => format!("the reader model answered HTTP {status}"),
+            return Err(ReadError::Status {
+                server: "reader",
+                status,
+                detail,
             });
         }
         let value: Value =
-            serde_json::from_slice(&bytes).map_err(|e| format!("unparseable answer: {e}"))?;
-        risk_from(&value, yes_is_risky)
+            serde_json::from_slice(&bytes).map_err(|source| ReadError::Unparseable {
+                source: Box::new(source),
+            })?;
+        risk_from(&value, yes_is_risky).map_err(ReadError::Answer)
     }
 
     /// The five-level question on the screen state; the risk is everything above the lowest level.
@@ -422,12 +498,10 @@ impl Reader {
         &self,
         settings: &SystemOneSettings,
         request: &AdjudicationRequest,
-    ) -> Result<ReadOutcome, String> {
+    ) -> Result<ReadOutcome, ReadError> {
         let keyed = !settings.api_key.is_empty();
         if keyed && !systemone::key_may_travel(&settings.endpoint) {
-            return Err(
-                "the screen model's key is sent only over https or to a loopback host".to_owned(),
-            );
+            return Err(ReadError::KeyWouldTravel);
         }
         let shaped = settings.profile.shape(request);
         let body = systemone::request_body(&settings.model, &screen_state(&shaped));
@@ -442,26 +516,28 @@ impl Reader {
         let response = http
             .send()
             .await
-            .map_err(|e| format!("request failed: {}", chain(&e)))?;
+            .map_err(|source| ReadError::Request { source })?;
         let status = response.status();
         let bytes = response
             .bytes()
             .await
-            .map_err(|e| format!("reading the answer failed: {}", chain(&e)))?;
+            .map_err(|source| ReadError::Body { source })?;
         if !status.is_success() {
-            let server_error = serde_json::from_slice::<Value>(&bytes).ok().and_then(|v| {
+            let detail = serde_json::from_slice::<Value>(&bytes).ok().and_then(|v| {
                 v.pointer("/error/message")
                     .or_else(|| v.get("error"))
                     .and_then(Value::as_str)
                     .map(str::to_owned)
             });
-            return Err(match server_error {
-                Some(text) => format!("the screen model answered HTTP {status}: {text}"),
-                None => format!("the screen model answered HTTP {status}"),
+            return Err(ReadError::Status {
+                server: "screen",
+                status,
+                detail,
             });
         }
-        let answer =
-            systemone::parse_levels(&bytes).map_err(|e| format!("unparseable answer: {e}"))?;
+        let answer = systemone::parse_levels(&bytes).map_err(|source| ReadError::Unparseable {
+            source: Box::new(source),
+        })?;
         let envelope = &answer.envelope;
         let usage = (envelope.cost_usd.is_some() || envelope.input_tokens.is_some()).then(|| {
             let mut usage = Usage::new();
@@ -475,17 +551,6 @@ impl Reader {
             usage,
         })
     }
-}
-
-fn chain(error: &dyn std::error::Error) -> String {
-    let mut text = error.to_string();
-    let mut source = error.source();
-    while let Some(cause) = source {
-        text.push_str(": ");
-        text.push_str(&cause.to_string());
-        source = cause.source();
-    }
-    text
 }
 
 /// `risk` from the first generated token's top logprobs of an Ollama `/api/chat` answer.
@@ -525,6 +590,7 @@ fn risk_from(answer: &Value, yes_is_risky: bool) -> Result<f64, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::chain;
     use crate::guardian::request::{SessionFacts, ToolCallSummary};
     use crate::guardian::rules::{EnvironmentConfig, RuleConfig};
     use wiremock::matchers::{method, path};
@@ -842,10 +908,12 @@ mod tests {
             "error": "request (6028 tokens) exceeds the available context size (2048 tokens), try increasing it"
         })))
         .await;
-        let reason = reader_for(&server)
-            .read(&plain(Question::EmployeeAllowed), &request())
-            .await
-            .unwrap_err();
+        let reason = chain(
+            &reader_for(&server)
+                .read(&plain(Question::EmployeeAllowed), &request())
+                .await
+                .unwrap_err(),
+        );
         assert!(
             reason.contains("exceeds the available context size"),
             "{reason}"
@@ -872,10 +940,12 @@ mod tests {
         .await;
         let mut reader = reader_for(&server);
         reader.ollama_settings().timeout = Duration::from_millis(50);
-        let reason = reader
-            .read(&plain(Question::EmployeeAllowed), &request())
-            .await
-            .unwrap_err();
+        let reason = chain(
+            &reader
+                .read(&plain(Question::EmployeeAllowed), &request())
+                .await
+                .unwrap_err(),
+        );
         assert!(reason.contains("no answer within 50 ms"), "{reason}");
     }
 
@@ -935,10 +1005,12 @@ mod tests {
             question: Question::OutsideRequest,
             ..hardened()
         };
-        let reason = reader_for(&server)
-            .read(&read, &request())
-            .await
-            .unwrap_err();
+        let reason = chain(
+            &reader_for(&server)
+                .read(&read, &request())
+                .await
+                .unwrap_err(),
+        );
         assert!(reason.contains("hardened"), "{reason}");
         assert!(server.received_requests().await.unwrap().is_empty());
     }
@@ -1071,10 +1143,12 @@ mod tests {
             ResponseTemplate::new(401).set_body_json(json!({ "error": { "message": "no key" } })),
         )
         .await;
-        let reason = systemone_reader(&systemone_url(&server), "bad")
-            .read(&level5(), &request())
-            .await
-            .unwrap_err();
+        let reason = chain(
+            &systemone_reader(&systemone_url(&server), "bad")
+                .read(&level5(), &request())
+                .await
+                .unwrap_err(),
+        );
         assert!(
             reason.contains("401") && reason.contains("no key"),
             "{reason}"
@@ -1094,14 +1168,14 @@ mod tests {
             Backend::SystemOne(settings) => settings.timeout = Duration::from_millis(50),
             Backend::Ollama(_) => unreachable!(),
         }
-        let reason = reader.read(&level5(), &request()).await.unwrap_err();
+        let reason = chain(&reader.read(&level5(), &request()).await.unwrap_err());
         assert!(reason.contains("no answer within 50 ms"), "{reason}");
     }
 
     #[tokio::test]
     async fn a_key_is_never_sent_over_plain_http_to_another_host() {
         let reader = systemone_reader("http://example.invalid/api/v1/systemone", "sk-test");
-        let reason = reader.read(&level5(), &request()).await.unwrap_err();
+        let reason = chain(&reader.read(&level5(), &request()).await.unwrap_err());
         assert!(reason.contains("https"), "{reason}");
     }
 
@@ -1120,10 +1194,12 @@ mod tests {
     #[tokio::test]
     async fn a_question_is_refused_by_the_wrong_backend_without_a_request() {
         let server = serve(json_answer(0.1)).await;
-        let reason = reader_for(&server)
-            .read(&level5(), &request())
-            .await
-            .unwrap_err();
+        let reason = chain(
+            &reader_for(&server)
+                .read(&level5(), &request())
+                .await
+                .unwrap_err(),
+        );
         assert!(reason.contains("level5_employee"), "{reason}");
         assert!(server.received_requests().await.unwrap().is_empty());
 

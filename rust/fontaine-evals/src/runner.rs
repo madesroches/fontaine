@@ -898,7 +898,10 @@ fn run_score(args: &RunArgs) -> u8 {
         if let Some(composition) = &connected.composition {
             for (label, warmed) in rt.block_on(composition.warm_up()) {
                 if let Err(e) = warmed {
-                    eprintln!("fontaine-evals: the screen model {label} did not load: {e}");
+                    eprintln!(
+                        "fontaine-evals: the screen model {label} did not load: {}",
+                        fontaine_sdk::chain(&e)
+                    );
                     return EXIT_FAIL;
                 }
             }

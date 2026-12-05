@@ -8,6 +8,12 @@ All notable changes are recorded here. The format follows
 
 ### Changed
 
+- **Breaking:** the guardian's fail-closed paths keep error causes as `source()` instead of
+  flattening them into strings (#850); every outcome stays fail-closed and the reason is rendered
+  once with `chain`. `Reader::read`, `Reader::read_detailed` and `Reader::warm_up` return the new
+  `ReadError`, `Composition::warm_up` yields `Result<(), ReadError>` per reader, and
+  `Pg2Scanner::load` returns `Pg2Error` instead of `String`. `systemone::ParseError` drops its
+  `PartialEq, Eq` derives and gains a `source` field.
 - **Breaking:** input and TUI drive errors carry their cause instead of a flattened string (#851).
   `fontaine_sdk::run::InputSource::next` returns the new `InputError` (a boxed error) instead of
   `String`; `fontaine_tui::drive` returns `RuntimeError` and takes five parameters, its render,

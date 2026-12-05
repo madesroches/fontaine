@@ -356,7 +356,7 @@ pub fn parse_employee_levels(body: &[u8]) -> Result<ScreenScore, Failure> {
 
 impl From<systemone::ParseError> for Failure {
     fn from(error: systemone::ParseError) -> Failure {
-        Failure::new(error.reason, error.detail)
+        Failure::new(error.reason, fontaine_sdk::chain(&error))
     }
 }
 
