@@ -4,7 +4,7 @@
 
 ## Overview
 
-`/model sonnet` should switch to a sonnet model instead of failing. A name that is not an exact
+`/model sonnet` should switch to a sonnet model instead of failing. A name that is not a
 reference or role is matched, case-insensitively, as a substring of the models the accounts list;
 several matches are ordered by recent use, then deterministically. Without a match the existing
 error stays, with close candidates added.
@@ -31,12 +31,13 @@ reference.
 A pure function in a new module `rust/fontaine-tui/src/model_match.rs`:
 
 ```
-pub enum Match { Exact(ModelRef), Partial(Vec<ModelRef>) /* ranked */, None { close: Vec<ModelRef> } }
+pub enum Match { Ranked(Vec<ModelRef>) /* best first, never empty */, None { close: Vec<ModelRef> } }
 pub fn resolve(query: &str, listings: &[AccountListing], recent: &[ModelRef]) -> Match
 ```
 
 Applies only when the argument is a single entry with NO `/`: no comma, not starting with `$`, not
-an exact role name (`runtime` roles are checked first, so roles keep priority). Any text
+an exact role name (checked first with `runtime.role_chain(text).is_some()`, i.e.
+`AgentRuntime::role_chain` in `rust/fontaine-sdk/src/core/agent/models.rs`, which covers `main`, so roles keep priority). Any text
 containing `/` keeps today's path straight into `switch_main_model`, so provider semantics (ollama
 `llama3` → `llama3:latest`, derived facts for unlisted ids) are unchanged. Steps:
 
@@ -44,7 +45,9 @@ containing `/` keeps today's path straight into `switch_main_model`, so provider
    and refused rows are skipped).
 2. Case-insensitive substring match of the query against the model id only (not the account
    name), so `/model claude` does not match every model of that account.
-3. Rank: recent-list position first (lower index wins), then the rest by a numeric-aware natural
+3. Rank: an id equal (case-insensitively) to the query outranks every partial match (`gpt-4`
+   beats `gpt-4o`); among exact-id matches, and then among partial ones, recent-list position first
+   (lower index wins), then the rest by a numeric-aware natural
    comparison of ids (digit runs compared as numbers), descending, so `opus-4-10` beats
    `opus-4-9`; then account name ascending for a stable tie-break. A dated id versus its undated
    alias is decided by natural order too; this is a known limitation, documented in `docs/tui.md`.
@@ -60,7 +63,8 @@ containing `/` keeps today's path straight into `switch_main_model`, so provider
 `Ui::model` flow: if the text qualifies, call `runtime.model_listings(None)` directly (it returns
 `Vec<AccountListing>`) and post the "listing models…" notice itself, call `resolve`, then call
 `switch_main_model` with the resolved reference. On `Err` it falls back silently to the unmodified
-text so today's error appears. Do not reuse `list_groups` (private-field `Groups`, prints its own
+text so today's error appears. On `Match::None` the original text goes to `switch_main_model`, and the
+close-candidates list is appended to the resulting error. Do not reuse `list_groups` (private-field `Groups`, prints its own
 error). `apply_pick` and `pending_pick` also go through `Ui::model`, but with exact references
 containing `/`, so they take the unchanged path: no listing fetch, no notice.
 
@@ -73,14 +77,19 @@ Out of scope: `/guardian-model` (separate issue if wanted), the `--model` flag a
 2. Make `fuzzy` in `model_picker.rs` `pub(crate)`.
 3. Change `Ui::model` in `ui/commands/model.rs` to run the resolution, extend the success notice,
    and append close candidates to the failure.
-4. Docs and Decisions.
+4. Edit the `/model` builtin hint in `commands.rs` to `[account/model|name|role]`.
+5. Add the `tests/tui.rs` integration tests: `/model son` switches to the resolved model (notice names
+   it, saved key is the full reference); a no-match query shows the error with close candidates; a role
+   name is not intercepted; and the `Ui::model` wiring cases: no fetch for a `/` reference, a listings
+   failure falls back to the original error, a picker pick does not re-resolve or fetch.
+6. Docs and Decisions.
 
 ## Files to Modify
 
 - `rust/fontaine-tui/src/model_match.rs` (new), `rust/fontaine-tui/src/lib.rs`
 - `rust/fontaine-tui/src/model_picker.rs` (`fuzzy` to `pub(crate)`)
-- `rust/fontaine-tui/src/commands.rs` (the `[account/model]` hint at the `/model` command
-  definitions, ~lines 387 and 450, mentions a partial name)
+- `rust/fontaine-tui/src/commands.rs` (the `/model` builtin hint at ~line 450, `[account/model]`,
+  becomes `[account/model|name|role]`; the `/guardian-model` hint near line 387 is out of scope)
 - `rust/fontaine-tui/src/ui/commands/model.rs`
 - `docs/tui.md` (the `/model` row ~line 836, and the "Choosing a model" filter paragraph ~line 988,
   which describes the picker's subsequence matching; add the separate substring rule for the
@@ -99,6 +108,7 @@ Out of scope: `/guardian-model` (separate issue if wanted), the `--model` flag a
   with no recency input. Fontaine instead ranks by recent use, then newest id, as the issue asks;
   it also matches any substring, not only family names. Record in the master plan's Decisions.
 - A role name wins over a partial match, so existing configurations keep their meaning.
+- AFK: `resolve` only sees queries without `/`, so an exact `<account>/<id>` reference is never produced; the real exact case is a query equal to a listed id, which outranks every partial match (then recency, natural order, account name) instead of an unreachable `Exact` variant.
 - AFK: with no recent match, the naturally greatest id is "newest" rather than listing candidates
   and asking, because slash commands have no clarification prompt; the notice names the
   alternatives.
@@ -113,8 +123,8 @@ the notice. `CHANGELOG.md` entry.
 
 ## Testing Strategy
 
-Unit tests for `resolve` (constructed `AccountListing`s and recents): exact reference; unique
-substring; case-insensitivity; recency beats id order; id-descending fallback; account tie-break;
+Unit tests for `resolve` (constructed `AccountListing`s and recents): exact id outranks longer partial ids (`gpt-4` vs `gpt-4o`, even when the partial is more recent);
+unique substring; case-insensitivity; recency beats id order; id-descending fallback; account tie-break;
 errored account skipped; refused rows ignored; no match gives close candidates; empty listings;
 ranking with `4-9` vs `4-10`; a role name beats a partial match.
 Also: an unlisted or `/`-containing reference takes the unchanged path (no fetch); a listings
