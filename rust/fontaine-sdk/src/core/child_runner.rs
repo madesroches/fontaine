@@ -453,7 +453,7 @@ impl ChildContext {
                 let Some(switcher) = switcher else {
                     return Err("models cannot be resolved in this session".to_string());
                 };
-                let (handle, _) = switcher.main(text).await.map_err(|e| e.to_string())?;
+                let (handle, _) = switcher.main(text).await.map_err(|e| chain(&e))?;
                 handle
             }
             ModelSpec::Named(name) if self.roles.get(name).is_none() => {
@@ -469,7 +469,7 @@ impl ChildContext {
                 let (handle, _) = switcher
                     .main(&reference.to_string())
                     .await
-                    .map_err(|e| e.to_string())?;
+                    .map_err(|e| chain(&e))?;
                 handle
             }
             ModelSpec::Named(_) | ModelSpec::List(_) => {
@@ -481,7 +481,7 @@ impl ChildContext {
                 let (handle, _) = switcher
                     .main(&chain.entries[at].to_string())
                     .await
-                    .map_err(|e| e.to_string())?;
+                    .map_err(|e| crate::tools::error_chain::chain(&e))?;
                 list = Some(ChildList {
                     chain,
                     index: AtomicUsize::new(at),
@@ -504,7 +504,7 @@ impl ChildContext {
         let (handle, _) = switcher
             .main(&reference.to_string())
             .await
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| chain(&e))?;
         Ok(handle.for_agent(id).deferring(&self.deferral))
     }
 

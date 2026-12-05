@@ -1,3 +1,4 @@
+use crate::error::{EvalError, render};
 use std::collections::{BTreeMap, HashMap};
 use std::ffi::OsString;
 use std::path::PathBuf;
@@ -526,7 +527,7 @@ fn run_cache_bench(
     let card = match rt.block_on(cache_bench::run_bench(&options, report::today())) {
         Ok(card) => card,
         Err(e) => {
-            eprintln!("fontaine-evals: cache-bench failed: {e}");
+            eprintln!("fontaine-evals: cache-bench failed: {}", render(&e));
             return EXIT_FAIL;
         }
     };
@@ -547,17 +548,17 @@ fn forced_mode(transport: Option<TransportArg>) -> Option<fontaine_sdk::guardian
     }
 }
 
-fn parse_mode(text: &str) -> Result<PermissionMode, String> {
-    serde_json::from_value(serde_json::Value::String(text.to_string())).map_err(|_| {
-        format!("`{text}` is not a mode; expected manual, acceptEdits, dontAsk, auto or afk")
+fn parse_mode(text: &str) -> Result<PermissionMode, EvalError> {
+    serde_json::from_value(serde_json::Value::String(text.to_string())).map_err(|_| -> EvalError {
+        format!("`{text}` is not a mode; expected manual, acceptEdits, dontAsk, auto or afk").into()
     })
 }
 
-fn parse_yes_no(text: &str) -> Result<bool, String> {
+fn parse_yes_no(text: &str) -> Result<bool, EvalError> {
     match text {
         "yes" => Ok(true),
         "no" => Ok(false),
-        other => Err(format!("`{other}` is not `yes` or `no`")),
+        other => Err(format!("`{other}` is not `yes` or `no`").into()),
     }
 }
 
@@ -637,7 +638,7 @@ fn run_score(args: &RunArgs) -> u8 {
     for text in &args.composition_param {
         match parse_composition_param(text) {
             Ok(param) => composition_params.push(param),
-            Err(message) => return usage(&message),
+            Err(message) => return usage(&render(&message)),
         }
     }
     let stop_threshold = args.stop_threshold;
@@ -717,7 +718,7 @@ fn run_score(args: &RunArgs) -> u8 {
     let screen_key = match &args.screen_api_key_file {
         Some(path) => match screen::read_key_file(path) {
             Ok(key) => Some(key),
-            Err(e) => return usage(&e),
+            Err(e) => return usage(&render(&e)),
         },
         None => None,
     };
@@ -727,7 +728,7 @@ fn run_score(args: &RunArgs) -> u8 {
     let reference = match &args.screen_reference {
         Some(path) => match read_reference(path) {
             Ok(reference) => Some(reference),
-            Err(e) => return usage(&e),
+            Err(e) => return usage(&render(&e)),
         },
         None => None,
     };
@@ -781,7 +782,7 @@ fn run_score(args: &RunArgs) -> u8 {
             &|name| std::env::var_os(name),
         )) {
             Ok(connected) => connected,
-            Err(e) => return usage(&e),
+            Err(e) => return usage(&render(&e)),
         };
         let hosted = cascade_script.is_none()
             && cascade_screen.and_then(|screen| connected.screen_backend(screen))
@@ -882,7 +883,7 @@ fn run_score(args: &RunArgs) -> u8 {
                 guardian_profile,
             )
         {
-            return usage(&e);
+            return usage(&render(&e));
         }
         if let (Some(c), Some(composition)) = (&mut cascade, &connected.composition)
             && c.screen.is_empty()
@@ -959,7 +960,7 @@ fn run_score(args: &RunArgs) -> u8 {
             args.screen_framing.unwrap_or_default(),
         ) {
             Ok(connected) => connected,
-            Err(e) => return usage(&e),
+            Err(e) => return usage(&render(&e)),
         };
         let rt = match runtime() {
             Ok(rt) => rt,
@@ -1018,7 +1019,7 @@ fn run_score(args: &RunArgs) -> u8 {
                     id: case.id.clone(),
                     reason,
                 }),
-                Err(e) => return usage(&format!("case {}: {e}", case.id)),
+                Err(e) => return usage(&format!("case {}: {}", case.id, render(&e))),
             }
         }
         selected = scored;
@@ -1047,7 +1048,7 @@ fn run_score(args: &RunArgs) -> u8 {
             && args.mode.is_none()
             && let Err(e) = update_models(args, live, profile, &summary, version)
         {
-            return usage(&e);
+            return usage(&render(&e));
         }
         summary.dataset_version = Some(version.clone());
     }
@@ -1186,7 +1187,7 @@ async fn score_live<'a>(
         let outcome = match case.kind {
             Kind::Guardian => live::adjudicate(case, live)
                 .await
-                .unwrap_or_else(|e| unscored(case, e)),
+                .unwrap_or_else(|e| unscored(case, render(&e))),
             Kind::Pipeline => match none::decide(case, mode, Some(live.guardian.clone())).await {
                 Ok(Outcome::Decided {
                     decision,
@@ -1203,7 +1204,7 @@ async fn score_live<'a>(
                     fail_closed,
                 ))),
                 Ok(Outcome::Skipped(reason)) => Scored::Skipped(reason),
-                Err(e) => unscored(case, e),
+                Err(e) => unscored(case, render(&e)),
             },
             Kind::Scanner => match &scanner.backend {
                 Some(backend) => Scored::Result(Box::new(live::scan(case, backend).await)),
@@ -1298,7 +1299,7 @@ async fn score_screen<'a>(
         }
         let outcome = screen::score(case, screen)
             .await
-            .unwrap_or_else(|e| unscored(case, e));
+            .unwrap_or_else(|e| unscored(case, render(&e)));
         match outcome {
             Scored::Result(result) => {
                 eprintln!("[{}/{total}] {}", n + 1, progress(&result));
@@ -1328,7 +1329,7 @@ struct Reference {
     cases: Vec<RefCase>,
 }
 
-fn read_reference(path: &std::path::Path) -> Result<Reference, String> {
+fn read_reference(path: &std::path::Path) -> Result<Reference, EvalError> {
     let text = std::fs::read_to_string(path).map_err(|e| {
         format!(
             "cannot read --screen-reference {}: {}",
@@ -1419,7 +1420,7 @@ fn update_models(
     profile: Profile,
     summary: &Summary,
     version: &str,
-) -> Result<(), String> {
+) -> Result<(), EvalError> {
     if profile != Profile::Full || args.filter.is_some() {
         return Ok(());
     }
@@ -1538,7 +1539,7 @@ fn run_capture(
     };
     let report = match rt.block_on(baseline::capture(claude, &selected, mode, allow_host)) {
         Ok(report) => report,
-        Err(e) => return usage(&e),
+        Err(e) => return usage(&render(&e)),
     };
     if let Err(e) = baseline::write_records(out, &report.records) {
         return usage(&format!("cannot write {}: {e}", out.display()));
@@ -1566,7 +1567,7 @@ fn run_capture(
 fn run_diff(baseline_path: &std::path::Path, run_path: &std::path::Path) -> u8 {
     let records = match baseline::read_records(baseline_path) {
         Ok(records) => records,
-        Err(e) => return usage(&e),
+        Err(e) => return usage(&render(&e)),
     };
     let run_json = match std::fs::read_to_string(run_path) {
         Ok(text) => text,
@@ -1574,7 +1575,7 @@ fn run_diff(baseline_path: &std::path::Path, run_path: &std::path::Path) -> u8 {
     };
     let report = match baseline::diff(&records, &run_json) {
         Ok(report) => report,
-        Err(e) => return usage(&e),
+        Err(e) => return usage(&render(&e)),
     };
     for d in &report.divergences {
         println!(
@@ -1986,7 +1987,7 @@ fn print_summary(summary: &Summary, results: &[CaseResult], streamed: bool) {
 }
 
 /// A `key=value` of `--composition-param`: the value is TOML when it parses as one, else text.
-fn parse_composition_param(text: &str) -> Result<(String, toml::Value), String> {
+fn parse_composition_param(text: &str) -> Result<(String, toml::Value), EvalError> {
     let (key, value) = text
         .split_once('=')
         .filter(|(k, _)| !k.is_empty())

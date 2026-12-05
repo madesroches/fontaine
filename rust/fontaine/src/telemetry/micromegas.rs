@@ -43,7 +43,7 @@ pub fn build_guard(settings: Settings) -> Result<TelemetryGuard, String> {
     for (name, value) in settings.resource_attributes {
         builder = builder.with_process_property(name, value);
     }
-    builder.build().map_err(|e| e.to_string())
+    builder.build().map_err(|e| format!("{e:#}"))
 }
 
 /// Spans are captured only on threads that own a micromegas stream: the runtime's workers and

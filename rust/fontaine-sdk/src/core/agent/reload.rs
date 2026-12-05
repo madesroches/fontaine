@@ -515,7 +515,7 @@ impl AgentRuntime {
     /// current set must stay.
     fn load_changed(&self) -> Result<Loaded, String> {
         // A registry that cannot be read loads no plugin, which would unload them all.
-        plugins::read_registry(&self.setup.config_dir).map_err(|e| e.to_string())?;
+        plugins::read_registry(&self.setup.config_dir).map_err(|e| chain(&e))?;
         let contributions = plugins::load_installed(
             &self.setup.config_dir,
             &PluginContext {
@@ -523,13 +523,13 @@ impl AgentRuntime {
                 env: &*self.setup.env,
             },
         )
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| chain(&e))?;
         // `apply_plugins` strips every plugin entry before it can fail on a name collision, so
         // it runs on a copy that is only kept on success.
         let mut config = self.config.clone();
         config
             .apply_plugins(&contributions)
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| chain(&e))?;
         let servers: Vec<String> = config.mcp_servers.keys().cloned().collect();
         let mut warnings = contributions.warnings.clone();
         let extensions = extensions::load(&mut LoadParams {
@@ -539,7 +539,7 @@ impl AgentRuntime {
             plugins: &contributions.dirs,
             warnings: &mut warnings,
         })
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| chain(&e))?;
         let (types, type_warnings) = setup::build_agent_types_with(
             &config,
             &extensions,

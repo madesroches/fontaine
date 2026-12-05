@@ -110,3 +110,5 @@ None; no user-facing behavior beyond fuller error text. Add a `CHANGELOG.md` lin
 - Existing tests that assert exact old messages are updated to the chained text.
 - `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`, and the Windows
   clippy check from AGENTS.md since TUI/bin code is touched.
+- 2026-12-05: sweep outcome: `keybindings.rs`, `extensions.rs`, `memory_tool.rs`, `agent/mcp.rs` (`expanded` returns `String`) and `agents/spawn.rs` hold only leaf `{e}` (message-only error types, `String` values); `claude_compat/{control,approver}.rs`, `recent.rs` `unusable`'s other callers and the remaining `serde_json`/`toml` interpolations in `headless.rs`, `mcp_json.rs`, `plugins.rs`, `permission_rules.rs` are outside the issue's list and either leaves or third-party errors that AGENTS.md permits to interpolate.
+- 2026-12-05: evals use `Box<dyn Error + Send + Sync>` (`EvalError`) with a `context` helper that keeps the cause as `source()`; a capture skip is a typed `SkipCase` because `capture` dispatches on it.

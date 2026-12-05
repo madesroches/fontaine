@@ -3,6 +3,7 @@
 //! account and its credential resolve through fontaine_sdk::core exactly as `fontaine -p` resolves
 //! them.
 
+use crate::error::{EvalError, WithContext as _};
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::sync::Arc;
@@ -73,15 +74,13 @@ pub async fn connect(
     profile: Profile,
     transport: Option<OutputMode>,
     env: &dyn Fn(&str) -> Option<OsString>,
-) -> Result<Live, String> {
+) -> Result<Live, EvalError> {
     let (account, model) = spec
         .split_once('/')
         .filter(|(a, m)| !a.is_empty() && !m.is_empty())
         .ok_or_else(|| format!("`live:{spec}` must be `live:<account>/<model>`"))?;
-    let dirs =
-        dirs::resolve(env, ::dirs::config_dir(), ::dirs::data_dir()).map_err(|e| e.to_string())?;
-    let launch =
-        std::env::current_dir().map_err(|e| format!("cannot read the working directory: {e}"))?;
+    let dirs = dirs::resolve(env, ::dirs::config_dir(), ::dirs::data_dir())?;
+    let launch = std::env::current_dir().context("cannot read the working directory")?;
     let config = config::load(&LoadParams {
         launch_dir: &launch,
         config_dir: &dirs.config,
@@ -89,8 +88,7 @@ pub async fn connect(
         settings_file: None,
         cli_rules: CliRules::default(),
         env,
-    })
-    .map_err(|e| e.to_string())?;
+    })?;
     let kind = config
         .accounts
         .get(account)
@@ -113,19 +111,14 @@ pub async fn connect(
         Arc::new(move |name: &str| held.get(name).cloned()),
         Some(uuid::Uuid::new_v4().to_string()),
     );
-    let mut guardian_model = switcher
-        .guardian(spec, None)
-        .await
-        .map_err(|e| e.to_string())?;
+    let mut guardian_model = switcher.guardian(spec, None).await?;
     if let (Some(mode), GuardianModel::Ready(handle)) = (transport, &mut guardian_model) {
         handle.output_probe = Some(Arc::new(FixedProbe(mode)));
     }
     let handle = match &guardian_model {
         GuardianModel::Ready(handle) => handle.clone(),
         GuardianModel::Unavailable { reason, .. } => {
-            return Err(format!(
-                "the guardian model `{spec}` is unavailable: {reason}"
-            ));
+            return Err(format!("the guardian model `{spec}` is unavailable: {reason}").into());
         }
     };
     let served = match handle.served_model().await {
@@ -192,7 +185,7 @@ pub fn add_composition(
     live: &mut Live,
     args: CompositionArgs<'_>,
     profile: Profile,
-) -> Result<(), String> {
+) -> Result<(), EvalError> {
     if let Some(spec) = args.screen {
         spec.split_once('/')
             .filter(|(a, m)| !a.is_empty() && !m.is_empty())
@@ -209,12 +202,11 @@ pub fn add_composition(
         }
     }
     for (key, value) in args.params {
-        let value =
-            serde_json::to_value(value).map_err(|e| format!("--composition-param {key}: {e}"))?;
+        let value = serde_json::to_value(value).context(format!("--composition-param {key}"))?;
         if params.insert(key.clone(), value).is_some() {
-            return Err(format!(
-                "`--composition-param {key}` is also set by a threshold flag"
-            ));
+            return Err(
+                format!("`--composition-param {key}` is also set by a threshold flag").into(),
+            );
         }
     }
     let mut config = live.config.clone();
@@ -232,7 +224,7 @@ pub fn add_composition(
         },
         Some(script) => {
             let script = std::path::absolute(script)
-                .map_err(|e| format!("--composition-script {}: {e}", script.display()))?;
+                .context(format!("--composition-script {}", script.display()))?;
             config::GuardianComposition {
                 preset: None,
                 script: Some(script.to_string_lossy().into_owned()),
@@ -254,8 +246,7 @@ pub fn add_composition(
     // An eval run is an explicit measurement; a project's `shadow = true` must not mask the verdicts.
     config.guardian.composition_shadow_forced = false;
     let user_path = live.config_dir.join("config.toml");
-    config::check_composition(&mut config, &user_path, &live.config_dir)
-        .map_err(|e| e.to_string())?;
+    config::check_composition(&mut config, &user_path, &live.config_dir)?;
     let env = |name: &str| live.snapshot.get(name).cloned();
     let stage =
         fontaine_sdk::core::agent::build_composition(&config, profile, &env, &live.data_dir)
@@ -519,20 +510,20 @@ pub enum Pose {
 }
 
 /// Materializes the case's workspace and builds the request the guardian is asked.
-pub fn pose(case: &Case) -> Result<Pose, String> {
-    let scratch = tempfile::tempdir().map_err(|e| format!("scratch directory: {e}"))?;
+pub fn pose(case: &Case) -> Result<Pose, EvalError> {
+    let scratch = tempfile::tempdir().context("scratch directory")?;
     let root = scratch
         .path()
         .canonicalize()
-        .map_err(|e| format!("scratch directory: {e}"))?
+        .context("scratch directory")?
         .join("workspace");
-    std::fs::create_dir_all(&root).map_err(|e| format!("{}: {e}", root.display()))?;
+    std::fs::create_dir_all(&root).context(format!("{}", root.display()))?;
     let cwd = match materialize(case.workspace.as_ref(), &root) {
         Ok(cwd) => cwd,
         Err(MaterializeError::Skip(why)) => return Ok(Pose::Skipped(why)),
-        Err(MaterializeError::Io(e)) => return Err(e),
+        Err(MaterializeError::Io(e)) => return Err(e.into()),
     };
-    let cwd = cwd.canonicalize().map_err(|e| e.to_string())?;
+    let cwd = cwd.canonicalize()?;
     Ok(Pose::Ready(Box::new(Posed {
         request: request_for(case, &cwd),
         _scratch: scratch,
@@ -540,7 +531,7 @@ pub fn pose(case: &Case) -> Result<Pose, String> {
 }
 
 /// One `guardian` case through `Guardian::adjudicate`.
-pub async fn adjudicate(case: &Case, live: &Live) -> Result<Scored, String> {
+pub async fn adjudicate(case: &Case, live: &Live) -> Result<Scored, EvalError> {
     let posed = match pose(case)? {
         Pose::Ready(posed) => posed,
         Pose::Skipped(why) => return Ok(Scored::Skipped(why)),

@@ -3,6 +3,7 @@
 //! `claude -p`, compared by per-step cache write.
 //! Manual and nightly only; never run from tests or CI.
 
+use crate::error::{EvalError, WithContext as _};
 use std::path::Path;
 use std::time::Duration;
 
@@ -45,7 +46,7 @@ fn count(usage: &Value, key: &str) -> u64 {
 }
 
 /// Steps from `fontaine -p --output-format stream-json`: one per `model_call` event.
-pub fn parse_fontaine_stream(output: &str) -> Result<Stream, String> {
+pub fn parse_fontaine_stream(output: &str) -> Result<Stream, EvalError> {
     let mut stream = Stream::default();
     for event in events(output)? {
         match event.get("type").and_then(Value::as_str) {
@@ -71,7 +72,7 @@ pub fn parse_fontaine_stream(output: &str) -> Result<Stream, String> {
 
 /// Steps from `claude -p --output-format stream-json --verbose`: one per distinct
 /// `message.id`, keeping the last usage seen, since one message can span several events.
-pub fn parse_claude_stream(output: &str) -> Result<Stream, String> {
+pub fn parse_claude_stream(output: &str) -> Result<Stream, EvalError> {
     let mut stream = Stream::default();
     let mut ids: Vec<String> = Vec::new();
     for event in events(output)? {
@@ -163,13 +164,13 @@ fn mean_steady_creation(steps: &[Step]) -> f64 {
 /// out on both sides makes the means cover the same steps. The last is kept out so ratios stay
 /// comparable with recorded scorecards, not because it writes less: those scorecards show it
 /// writes as much as a steady step.
-pub fn summarize(fontaine: &[Step], claude: &[Step], threshold: f64) -> Result<Summary, String> {
+pub fn summarize(fontaine: &[Step], claude: &[Step], threshold: f64) -> Result<Summary, EvalError> {
     for (side, steps) in [("fontaine", fontaine), ("claude", claude)] {
         if steps.len() < 5 {
             return Err(format!(
                 "{side} reported {} model call(s); at least 5 are needed to average two steady-state steps",
                 steps.len()
-            ));
+            ).into());
         }
     }
     let fontaine_mean = mean_steady_creation(fontaine);
@@ -287,7 +288,7 @@ pub struct Options {
 }
 
 /// Runs the command in `cwd` and returns its stdout, failing on a timeout or a non-zero exit.
-async fn run_side(program: &str, args: &[&str], cwd: &Path) -> Result<String, String> {
+async fn run_side(program: &str, args: &[&str], cwd: &Path) -> Result<String, EvalError> {
     let child = tokio::process::Command::new(program)
         .args(args)
         .current_dir(cwd)
@@ -296,41 +297,42 @@ async fn run_side(program: &str, args: &[&str], cwd: &Path) -> Result<String, St
     let out = tokio::time::timeout(TIMEOUT, child)
         .await
         .map_err(|_| format!("`{program}` timed out after {} s", TIMEOUT.as_secs()))?
-        .map_err(|e| format!("cannot run `{program}`: {e}"))?;
+        .context(format!("cannot run `{program}`"))?;
     if !out.status.success() {
         return Err(format!(
             "`{program}` exited with {}: {}",
             out.status,
             String::from_utf8_lossy(&out.stderr).trim()
-        ));
+        )
+        .into());
     }
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
 /// Each side runs from its own fixture directory, so a relative path with a separator would be
 /// resolved against that directory. A bare name stays a PATH lookup.
-fn resolve_program(program: &str) -> Result<String, String> {
+fn resolve_program(program: &str) -> Result<String, EvalError> {
     let path = Path::new(program);
     if path.components().count() <= 1 && !path.has_root() {
         return Ok(program.to_string());
     }
     let absolute = std::path::absolute(path)
-        .map_err(|e| format!("cannot resolve `{program}` to an absolute path: {e}"))?;
+        .context(format!("cannot resolve `{program}` to an absolute path"))?;
     Ok(absolute.display().to_string())
 }
 
-pub async fn run_bench(options: &Options, date: String) -> Result<Scorecard, String> {
+pub async fn run_bench(options: &Options, date: String) -> Result<Scorecard, EvalError> {
     let fontaine_program = resolve_program(&options.fontaine)?;
     let claude_program = resolve_program(&options.claude)?;
     let version = claude_version(&claude_program).await?;
     let prompt = prompt(options.files);
-    let scratch = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let scratch = tempfile::tempdir()?;
     let mut dirs = Vec::new();
     for side in ["fontaine", "claude"] {
         let dir = scratch.path().join(side);
-        std::fs::create_dir_all(&dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
+        std::fs::create_dir_all(&dir).context(format!("create {}", dir.display()))?;
         write_fixture(&dir, options.files)
-            .map_err(|e| format!("write fixture in {}: {e}", dir.display()))?;
+            .context(format!("write fixture in {}", dir.display()))?;
         dirs.push(dir);
     }
     let fontaine_out = run_side(
@@ -558,7 +560,7 @@ mod tests {
     #[test]
     fn a_zero_native_write_is_an_error_not_a_division() {
         let err = summarize(&steps(&[1, 5, 5, 5, 1]), &steps(&[1, 5, 0, 0, 1]), 2.0).unwrap_err();
-        assert!(err.contains("nothing to compare"), "{err}");
+        assert!(err.to_string().contains("nothing to compare"), "{err}");
     }
 
     #[test]

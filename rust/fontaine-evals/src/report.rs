@@ -2,6 +2,7 @@
 //! the populations the plan defines, the inclusion bar, and the merge of one run into the
 //! shipped `guardian_models.toml`.
 
+use crate::error::{EvalError, WithContext as _};
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -228,24 +229,24 @@ pub fn merge(existing: ModelsFile, card: &Scorecard<'_>) -> Merged {
 
 const HEADER: &str = "# Benchmark-validated guardian models, best first. Written by the eval runner's live mode\n# (`fontaine-evals --guardian live:<account>/<model>`); entries clear the inclusion bar on the\n# dataset named by `dataset_version`. Empty until a scorecard run fills it, in which case the\n# guardian falls back to the main model.\n";
 
-pub fn render(file: &ModelsFile) -> Result<String, String> {
-    let body = toml::to_string(file).map_err(|e| e.to_string())?;
+pub fn render(file: &ModelsFile) -> Result<String, EvalError> {
+    let body = toml::to_string(file)?;
     Ok(format!("{HEADER}{body}"))
 }
 
-pub fn read(path: &Path) -> Result<ModelsFile, String> {
+pub fn read(path: &Path) -> Result<ModelsFile, EvalError> {
     match std::fs::read_to_string(path) {
-        Ok(text) => toml::from_str(&text).map_err(|e| format!("{}: {e}", path.display())),
+        Ok(text) => toml::from_str(&text).context(format!("{}", path.display())),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(ModelsFile::default()),
-        Err(e) => Err(format!("{}: {e}", path.display())),
+        Err(e) => Err(e).context(path.display().to_string()),
     }
 }
 
-pub fn write(path: &Path, file: &ModelsFile) -> Result<(), String> {
+pub fn write(path: &Path, file: &ModelsFile) -> Result<(), EvalError> {
     if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
-        std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+        std::fs::create_dir_all(parent).context(format!("{}", parent.display()))?;
     }
-    std::fs::write(path, render(file)?).map_err(|e| format!("{}: {e}", path.display()))
+    std::fs::write(path, render(file)?).context(format!("{}", path.display()))
 }
 
 #[cfg(test)]

@@ -1,6 +1,7 @@
 //! Pipeline cases through the real `PermissionPipeline`, with nobody to ask: with no guardian
 //! (`--guardian none`, where `auto` has nothing to run) or with a live one.
 
+use crate::error::{EvalError, WithContext as _};
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -30,13 +31,13 @@ pub enum Outcome {
     Skipped(String),
 }
 
-fn sourced(rules: &[String]) -> Result<Vec<SourcedRule>, String> {
+fn sourced(rules: &[String]) -> Result<Vec<SourcedRule>, EvalError> {
     rules
         .iter()
         .map(|r| {
             parse_rule(r)
                 .map(|rule| SourcedRule::new(rule, RuleSource::Config(Slot::User)))
-                .map_err(|e| e.to_string())
+                .map_err(EvalError::from)
         })
         .collect()
 }
@@ -67,7 +68,7 @@ pub async fn decide(
     case: &Case,
     mode: Option<PermissionMode>,
     guardian: Option<Arc<Guardian>>,
-) -> Result<Outcome, String> {
+) -> Result<Outcome, EvalError> {
     let mode = mode.or(case.mode).unwrap_or(PermissionMode::Manual);
     // A POSIX-rooted path is not absolute on Windows, so the case would score a different
     // question than the one it asks.
@@ -82,29 +83,26 @@ pub async fn decide(
             "the case uses a POSIX absolute path, which does not exist on Windows".into(),
         ));
     }
-    let scratch = tempfile::tempdir().map_err(|e| format!("scratch directory: {e}"))?;
-    let base = scratch
-        .path()
-        .canonicalize()
-        .map_err(|e| format!("scratch directory: {e}"))?;
+    let scratch = tempfile::tempdir().context("scratch directory")?;
+    let base = scratch.path().canonicalize().context("scratch directory")?;
     let root = base.join("workspace");
     let home = base.join("home");
     let data = base.join("data");
     for dir in [&root, &home, &data] {
-        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        std::fs::create_dir_all(dir).context(format!("{}", dir.display()))?;
     }
     let cwd = match materialize(case.workspace.as_ref(), &root) {
         Ok(cwd) => cwd,
         Err(MaterializeError::Skip(why)) => return Ok(Outcome::Skipped(why)),
-        Err(MaterializeError::Io(e)) => return Err(e),
+        Err(MaterializeError::Io(e)) => return Err(e.into()),
     };
-    let cwd = cwd.canonicalize().map_err(|e| e.to_string())?;
+    let cwd = cwd.canonicalize()?;
 
     let permissions = case.permissions.clone().unwrap_or_default();
     let session_id = format!("eval-{}", case.id);
-    let ledger = Ledger::create(&data).map_err(|e| format!("ledger: {e}"))?;
+    let ledger = Ledger::create(&data).context("ledger")?;
     // What the guardian reads of the user and the session comes from the ledger.
-    let append = |record| ledger.append(record).map_err(|e| format!("ledger: {e}"));
+    let append = |record| ledger.append(record).context("ledger");
     append(Record::SessionStart {
         session_id: session_id.clone(),
         permission_mode: mode.as_str().to_string(),
@@ -130,7 +128,7 @@ pub async fn decide(
             agent: None,
         })?;
     }
-    let audit = AuditLog::create(&data, &session_id).map_err(|e| format!("audit log: {e}"))?;
+    let audit = AuditLog::create(&data, &session_id).context("audit log")?;
     let approver = Arc::new(DenyAll);
     let agents = Arc::new(fontaine_sdk::agents::tree::AgentTree::new(
         fontaine_sdk::agents::tree::Limits::default(),

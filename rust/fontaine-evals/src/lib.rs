@@ -4,6 +4,7 @@
 pub mod baseline;
 pub mod cache_bench;
 mod case;
+mod error;
 pub mod live;
 mod none;
 mod output;

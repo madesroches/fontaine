@@ -62,7 +62,12 @@ async fn lock_blocking(data_dir: &Path) -> Result<credentials::Lock, AuthError> 
     let data_dir = data_dir.to_path_buf();
     tokio::task::spawn_blocking(move || credentials::lock(&data_dir))
         .await
-        .map_err(|e| AuthError::CredentialStoreError(format!("lock task failed: {e}")))?
+        .map_err(|e| {
+            AuthError::CredentialStoreError(format!(
+                "lock task failed: {}",
+                crate::tools::error_chain::chain(&e)
+            ))
+        })?
         .map_err(|e| store_error("cannot lock credentials.toml", e))
 }
 
@@ -129,7 +134,7 @@ impl CredentialStore for FileCredentialStore {
 
     async fn save(&self, stored: StoredCredentials) -> Result<(), AuthError> {
         let json = serde_json::to_string(&stored)
-            .map_err(|e| AuthError::CredentialStoreError(e.to_string()))?;
+            .map_err(|e| AuthError::CredentialStoreError(crate::tools::error_chain::chain(&e)))?;
         self.locked(|lock| {
             let mut entry =
                 credentials::mcp_get_locked(&self.data_dir, &self.name, lock)?.unwrap_or_default();
@@ -199,7 +204,7 @@ impl StateStore for FileStateStore {
         state: StoredAuthorizationState,
     ) -> Result<(), AuthError> {
         let json = serde_json::to_string(&state)
-            .map_err(|e| AuthError::CredentialStoreError(e.to_string()))?;
+            .map_err(|e| AuthError::CredentialStoreError(crate::tools::error_chain::chain(&e)))?;
         let lock = lock_blocking(&self.data_dir).await?;
         let mut entry = credentials::mcp_get_locked(&self.data_dir, &self.name, &lock)
             .map_err(|e| store_error("credentials.toml", e))?

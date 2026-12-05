@@ -264,11 +264,13 @@ impl Pass<'_> {
         let Some(_guard) = guard else {
             return Ok(None);
         };
-        let mut registry = plugins::read_registry(&self.dirs.config).map_err(|e| e.to_string())?;
+        let mut registry = plugins::read_registry(&self.dirs.config)
+            .map_err(|e| fontaine_sdk::tools::error_chain::chain(&e))?;
         let Some(value) = change(&mut registry)? else {
             return Ok(None);
         };
-        plugins::write_registry(&self.dirs.config, &registry).map_err(|e| e.to_string())?;
+        plugins::write_registry(&self.dirs.config, &registry)
+            .map_err(|e| fontaine_sdk::tools::error_chain::chain(&e))?;
         Ok(Some(value))
     }
 

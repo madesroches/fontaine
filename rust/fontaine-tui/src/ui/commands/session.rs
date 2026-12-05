@@ -106,7 +106,7 @@ impl<R: FnMut(&mut App)> Ui<R> {
                 Break(())
             }
             Err(e) => {
-                self.app.transcript.error(format!("/resume: {e}"));
+                self.app.transcript.error(format!("/resume: {}", chain(&e)));
                 Continue(())
             }
         }
@@ -126,7 +126,7 @@ impl<R: FnMut(&mut App)> Ui<R> {
             name => match session::validate_name(name) {
                 Ok(name) => Some(name),
                 Err(e) => {
-                    self.app.transcript.error(format!("/branch: {e}"));
+                    self.app.transcript.error(format!("/branch: {}", chain(&e)));
                     return Continue(());
                 }
             },

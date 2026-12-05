@@ -2,6 +2,7 @@
 //! notebook as cells instead of raw JSON. The notebook model is pure functions over a parsed
 //! `serde_json::Value` so key order and fields we do not know survive an edit.
 
+use crate::tools::error_chain::chain;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -91,7 +92,7 @@ pub struct Edited {
 impl Notebook {
     pub fn parse(text: &str) -> Result<Notebook, String> {
         let root: Value = serde_json::from_str(text)
-            .map_err(|e| format!("the file is not valid notebook JSON: {e}"))?;
+            .map_err(|e| format!("the file is not valid notebook JSON: {}", chain(&e)))?;
         let Some(object) = root.as_object() else {
             return Err("the file is not a notebook: its top level is not an object".into());
         };

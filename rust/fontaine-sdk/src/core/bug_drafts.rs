@@ -5,6 +5,7 @@ use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 
 use crate::tools::bug_draft::{DraftArgs, DraftSink, MAX_DRAFTS};
+use crate::tools::error_chain::chain;
 use serde::{Deserialize, Serialize};
 
 use crate::core::owner_only;
@@ -109,7 +110,7 @@ impl DraftSink for FileDrafts {
         }
         let directory = dir(&self.data_dir);
         std::fs::create_dir_all(&directory)
-            .map_err(|e| format!("cannot create the drafts directory: {e}"))?;
+            .map_err(|e| format!("cannot create the drafts directory: {}", chain(&e)))?;
         for n in 1u32.. {
             let id = format!("{}-{n}", self.session);
             let path = directory.join(format!("{id}.json"));
@@ -126,12 +127,12 @@ impl DraftSink for FileDrafts {
                     if let Err(e) = written {
                         drop(file);
                         let _ = std::fs::remove_file(&path);
-                        return Err(format!("cannot write the draft: {e}"));
+                        return Err(format!("cannot write the draft: {}", chain(&e)));
                     }
                     return Ok(id);
                 }
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
-                Err(e) => return Err(format!("cannot write the draft: {e}")),
+                Err(e) => return Err(format!("cannot write the draft: {}", chain(&e))),
             }
         }
         unreachable!("the loop only returns")
@@ -170,6 +171,20 @@ mod tests {
         assert!(drafts[0].description().starts_with("crash\n\nArea: tui"));
         let raw = std::fs::read_to_string(dir(data.path()).join("session--1.json")).unwrap();
         assert!(!raw.contains("super-secret-value"));
+    }
+
+    #[test]
+    fn an_unwritable_directory_error_names_the_io_cause() {
+        let data = tempfile::tempdir().unwrap();
+        let blocker = data.path().join("file");
+        std::fs::write(&blocker, "").unwrap();
+        let sink = FileDrafts::new(blocker, "s", Redactor::new([Secret::new("x")]));
+        let error = sink.save(&args("a")).unwrap_err();
+        assert!(error.starts_with("cannot create the drafts directory: "));
+        assert!(
+            error.len() > "cannot create the drafts directory: ".len(),
+            "{error}"
+        );
     }
 
     #[test]

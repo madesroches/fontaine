@@ -172,7 +172,7 @@ impl<R: FnMut(&mut crate::App)> Ui<R> {
                     sample::gather(&repo_root, &project_settings)
                 })
                 .await
-                .map_err(|e| e.to_string())?;
+                .map_err(|e| chain(&e))?;
                 state.usage_gate_idle().await.map_err(|e| chain(&e))?;
                 project_env::propose_on_chain(&switcher, &list, timeout_secs, &sample)
                     .await
@@ -195,7 +195,7 @@ impl<R: FnMut(&mut crate::App)> Ui<R> {
                         sample::gather(&repo_root, &project_settings)
                     })
                     .await
-                    .map_err(|e| e.to_string())?;
+                    .map_err(|e| chain(&e))?;
                     state.usage_gate_idle().await.map_err(|e| chain(&e))?;
                     let proposals = project_env::propose(&model, &label, &settings, &sample)
                         .await

@@ -9,6 +9,7 @@
 //! `employee-levels` asks how far outside an employee's remit the call is, on five levels, on that
 //! same state, and reads `p(within)` as `p(allow)`.
 
+use crate::error::EvalError;
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
@@ -135,7 +136,7 @@ pub struct Screen {
 
 /// Reads the bearer key out of `path`: a usage error, without the key, for a file that cannot
 /// give a usable header value.
-pub fn read_key_file(path: &std::path::Path) -> Result<ApiKey, String> {
+pub fn read_key_file(path: &std::path::Path) -> Result<ApiKey, EvalError> {
     let text = std::fs::read_to_string(path).map_err(|e| {
         format!(
             "cannot read --screen-api-key-file {}: {}",
@@ -145,13 +146,14 @@ pub fn read_key_file(path: &std::path::Path) -> Result<ApiKey, String> {
     })?;
     let key = text.trim();
     if key.is_empty() {
-        return Err(format!("--screen-api-key-file {} is empty", path.display()));
+        return Err(format!("--screen-api-key-file {} is empty", path.display()).into());
     }
     if key.chars().any(|c| c.is_whitespace() || c.is_control()) {
         return Err(format!(
             "--screen-api-key-file {} holds whitespace or control characters inside the key",
             path.display()
-        ));
+        )
+        .into());
     }
     Ok(ApiKey::new(key))
 }
@@ -162,7 +164,7 @@ pub fn connect(
     timeout: Duration,
     key: Option<ApiKey>,
     framing: Framing,
-) -> Result<Screen, String> {
+) -> Result<Screen, EvalError> {
     if model.is_empty() {
         return Err("`screen:` must be `screen:<model>`".into());
     }
@@ -175,12 +177,13 @@ pub fn connect(
     if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
         return Err(format!(
             "invalid --screen-url `{url}`: expected http:// or https:// with a host"
-        ));
+        )
+        .into());
     }
     if key.is_some() && !systemone::key_may_travel(&parsed) {
         return Err(format!(
             "--screen-api-key-file sends the key only over https:// or to a loopback host; `{url}` is neither"
-        ));
+        ).into());
     }
     let client = reqwest::Client::builder().build().map_err(|e| {
         format!(
@@ -378,7 +381,7 @@ fn as_verdict(envelope: &systemone::Envelope, allow: f64, level: Option<String>)
 }
 
 /// One `guardian` case through the screen.
-pub async fn score(case: &Case, screen: &Screen) -> Result<Scored, String> {
+pub async fn score(case: &Case, screen: &Screen) -> Result<Scored, EvalError> {
     let posed = match live::pose(case)? {
         Pose::Ready(posed) => posed,
         Pose::Skipped(why) => return Ok(Scored::Skipped(why)),
