@@ -11,6 +11,9 @@ All notable changes are recorded here. The format follows
 - The "who is calling" and "is this the root agent" checks have one home each
   (`tools::agent_id::{caller, is_root}` and `tools::gate::is_main`), and `fontaine-remote` exports
   `ROOT_AGENT` so the Android app no longer hard-codes it (#856).
+- `fontaine -p --input-format stream-json` reads a `user` line with the same parser as the
+  Claude-compatible entry point: text blocks are joined with a newline instead of nothing, and a
+  non-text block, such as an image, is a usage error instead of being silently dropped (#854).
 - The OpenAI and Gemini connectors share one generic client, the model-listing body is one helper,
   and `check_account` enforces `BaseUrlPolicy::Required` as the single "needs a `base_url`" check
   (#857). A `databricks` account without a `base_url` now fails with the generic `required for kind =

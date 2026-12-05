@@ -15,6 +15,7 @@ mod stamp;
 mod stdio;
 pub mod telemetry;
 pub mod update;
+mod user_line;
 
 #[cfg(test)]
 #[path = "../build/version.rs"]
