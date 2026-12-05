@@ -567,6 +567,21 @@ fn agent_cost_budgets_must_be_finite_and_non_negative() {
 }
 
 #[test]
+fn fact_expiry_days_is_unset_by_default_parses_and_rejects_zero() {
+    let parse = |text: &str| parse_settings(text, Path::new("u.toml"), Column::User);
+    assert!(parse("[auto_mode]\nfact_expiry_days = 30\n").is_ok());
+    let err = parse("[auto_mode]\nfact_expiry_days = 0\n").unwrap_err();
+    assert!(
+        format!("{err}").contains("must be greater than zero"),
+        "{err}"
+    );
+    assert_eq!(
+        fontaine_sdk::core::config::AutoMode::default().fact_expiry_days,
+        None
+    );
+}
+
+#[test]
 fn guardian_values_are_range_checked() {
     for bad in [
         "timeout_secs = 0",

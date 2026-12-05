@@ -19,6 +19,12 @@ All notable changes are recorded here. The format follows
 - Remote control warns at the host when its endpoint cannot reach a relay within 5 seconds of
   starting, so a QR code no device can use is no longer shown without a word; the warning points
   at the network or a firewall that blocks Fontaine (#866).
+- **Breaking:** a `public` repository visibility recorded by `fontaine auto-mode setup` no longer
+  expires after 30 days, and `auto` sessions no longer warn about its age (#863). A repository made
+  private since keeps the recorded `public` fact until setup is rerun. `[auto_mode] fact_expiry_days`
+  (user scopes only, unset by default) opts back in with a window of your choice. The
+  `project_env::{expire, expire_now}` functions take the window as an `Option<u32>` and
+  `PUBLIC_EXPIRY_DAYS` is gone.
 - The "who is calling" and "is this the root agent" checks have one home each
   (`tools::agent_id::{caller, is_root}` and `tools::gate::is_main`), and `fontaine-remote` exports
   `ROOT_AGENT` so the Android app no longer hard-codes it (#856).
