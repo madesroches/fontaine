@@ -32,3 +32,6 @@ dear-imgui-sys.workspace = true
 qrcode.workspace = true
 tempfile.workspace = true
 tokio.workspace = true
+
+[lints.clippy]
+undocumented_unsafe_blocks = "deny"

@@ -1,0 +1,1224 @@
+use std::sync::{Mutex, MutexGuard};
+
+use serde_json::json;
+
+use fontaine_remote::ClientEvent;
+
+use dear_imgui_sys as sys;
+
+use super::draw;
+use super::imgui::{Col, Ui, VarFloat, VarVec2, cstr, v2};
+use super::state::{Frame, Tap, UiState};
+use super::widgets::ITEM_RECTS;
+use crate::app::App;
+use crate::app::fixtures::{approval, paired, with_agents, with_modes};
+use crate::app::{Screen, View};
+use crate::chrome::Chrome;
+use crate::field::Field;
+use crate::layout::{self, Insets, Rect};
+use crate::select::BlockSelection;
+use crate::zoom;
+
+/// Dear ImGui's current context is a process-wide global, so one harness lives at a time.
+static CONTEXT: Mutex<()> = Mutex::new(());
+
+const DISPLAY: (f32, f32) = (400.0, 800.0);
+
+#[derive(Clone, Copy)]
+enum Input {
+    None,
+    Move(f32, f32),
+    Down(f32, f32),
+    Up(f32, f32),
+}
+
+struct Harness {
+    context: *mut sys::ImGuiContext,
+    field: Field,
+    display: (f32, f32),
+    camera_ready: bool,
+    text_scale: f32,
+    zoom_focus: Option<(f32, f32)>,
+    scroll_to_end: bool,
+    _guard: MutexGuard<'static, ()>,
+}
+
+impl Harness {
+    fn new() -> Harness {
+        // A poisoned guard protects no data.
+        let guard = CONTEXT.lock().unwrap_or_else(|e| e.into_inner());
+        // SAFETY: the guard makes this the only live context; `Drop` destroys it on this
+        // thread.
+        let context = unsafe {
+            let context = sys::igCreateContext(std::ptr::null_mut());
+            let io = sys::igGetIO_Nil();
+            (*io).BackendFlags |= sys::ImGuiBackendFlags_RendererHasTextures;
+            // No imgui.ini written into the crate directory on destroy.
+            (*io).IniFilename = std::ptr::null();
+            (*io).DisplaySize = v2(DISPLAY.0, DISPLAY.1);
+            (*io).DeltaTime = 1.0 / 60.0;
+            context
+        };
+        Harness {
+            context,
+            field: Field::default(),
+            display: DISPLAY,
+            camera_ready: true,
+            text_scale: 1.0,
+            zoom_focus: None,
+            scroll_to_end: true,
+            _guard: guard,
+        }
+    }
+
+    fn frame(&mut self, view: &View<'_>, state: &mut UiState, input: Input) -> Vec<Tap> {
+        let frame = Frame {
+            display: self.display,
+            insets: Insets::default(),
+            margin: layout::margin(1.0),
+            scale: 1.0,
+            field: &self.field,
+            camera_ready: self.camera_ready,
+            camera_denied: false,
+            preview: None,
+            scroll_to_end: self.scroll_to_end,
+            text_scale: self.text_scale,
+            zoom_focus: self.zoom_focus,
+        };
+        // SAFETY: the context is current; one frame, closed by `igRender`.
+        let taps = unsafe {
+            let io = sys::igGetIO_Nil();
+            (*io).DisplaySize = v2(self.display.0, self.display.1);
+            match input {
+                Input::None => {}
+                Input::Move(x, y) => sys::ImGuiIO_AddMousePosEvent(io, x, y),
+                Input::Down(x, y) => {
+                    sys::ImGuiIO_AddMousePosEvent(io, x, y);
+                    sys::ImGuiIO_AddMouseButtonEvent(io, sys::ImGuiMouseButton_Left, true);
+                }
+                Input::Up(x, y) => {
+                    sys::ImGuiIO_AddMousePosEvent(io, x, y);
+                    sys::ImGuiIO_AddMouseButtonEvent(io, sys::ImGuiMouseButton_Left, false);
+                }
+            }
+            sys::igNewFrame();
+            let taps = draw(view, &frame, state);
+            sys::igRender();
+            taps
+        };
+        for tap in &taps {
+            mirror(tap, state);
+        }
+        taps
+    }
+
+    /// Runs `body` inside a bare frame, with no `draw` and so no windows but the debug one.
+    fn with_ui<R>(&mut self, body: impl FnOnce(&Ui<'_>) -> R) -> R {
+        // SAFETY: the context is current and the frame is closed below, on this thread.
+        unsafe {
+            sys::igNewFrame();
+            let ui = Ui::assume_frame_open();
+            let result = body(&ui);
+            sys::igRender();
+            result
+        }
+    }
+
+    fn idle(&mut self, view: &View<'_>, state: &mut UiState) {
+        self.frame(view, state, Input::None);
+    }
+
+    fn press(&mut self, view: &View<'_>, state: &mut UiState, x: f32, y: f32) -> Vec<Tap> {
+        let mut taps = self.frame(view, state, Input::Move(x, y));
+        taps.extend(self.frame(view, state, Input::Down(x, y)));
+        taps.extend(self.frame(view, state, Input::Up(x, y)));
+        taps.extend(self.frame(view, state, Input::None));
+        taps
+    }
+
+    fn tap(&mut self, view: &View<'_>, state: &mut UiState, id: &str) -> Vec<Tap> {
+        let rect = rect_of(id);
+        self.press(view, state, rect.x + rect.w * 0.5, rect.y + rect.h * 0.5)
+    }
+
+    fn open_drawer(&mut self, view: &View<'_>, state: &mut UiState) {
+        state.chrome = Chrome::Drawer;
+        self.idle(view, state);
+        self.idle(view, state);
+    }
+}
+
+impl Drop for Harness {
+    fn drop(&mut self) {
+        // SAFETY: undoes `new`, on the same thread, under the same guard.
+        unsafe { sys::igDestroyContext(self.context) };
+    }
+}
+
+/// What `Activity::handle_tap` does to the chrome.
+fn mirror(tap: &Tap, state: &mut UiState) {
+    state.chrome = match tap {
+        Tap::ToggleDrawer => state.chrome.pill_tap(),
+        Tap::CloseChrome | Tap::ViewAgent(_) => state.chrome.dismiss_drawer(),
+        Tap::InsertCommand(_) | Tap::Compose => state.chrome.compose(),
+        Tap::SubmitField => state.chrome.sent(),
+        Tap::Back => state.chrome.left_session(),
+        _ => state.chrome,
+    };
+}
+
+fn rect_of(id: &str) -> Rect {
+    ITEM_RECTS.with(|rects| {
+        rects
+            .borrow()
+            .iter()
+            .find(|(key, _)| key == id)
+            .unwrap_or_else(|| panic!("no control {id} was drawn"))
+            .1
+    })
+}
+
+fn drawn(id: &str) -> bool {
+    ITEM_RECTS.with(|rects| rects.borrow().iter().any(|(key, _)| key == id))
+}
+
+fn modes_app() -> App {
+    let mut app = paired();
+    with_modes(
+        &mut app,
+        "manual",
+        &["manual", "acceptEdits", "auto", "afk"],
+    );
+    app
+}
+
+#[test]
+fn an_agent_pick_from_the_dropdown_views_it_and_closes_the_drawer() {
+    let app = with_agents();
+    let view = app.view();
+    let mut h = Harness::new();
+    let mut state = UiState::default();
+    h.open_drawer(&view, &mut state);
+    assert!(h.tap(&view, &mut state, "agent-combo").is_empty());
+    assert_eq!(state.chrome, Chrome::Drawer);
+    // The list has main, then the running, then the failed, then the rest: a1 is last.
+    let taps = h.tap(&view, &mut state, "agent-3");
+    assert_eq!(taps, [Tap::ViewAgent(Some("a1".into()))]);
+    assert_eq!(state.chrome, Chrome::Reading);
+}
+
+#[test]
+fn picking_main_from_the_agent_dropdown_views_main() {
+    let mut app = with_agents();
+    app.view_agent(Some("a1"));
+    let view = app.view();
+    let mut h = Harness::new();
+    let mut state = UiState::default();
+    h.open_drawer(&view, &mut state);
+    assert!(h.tap(&view, &mut state, "agent-combo").is_empty());
+    assert_eq!(h.tap(&view, &mut state, "agent-0"), [Tap::ViewAgent(None)]);
+}
+
+#[test]
+fn a_mode_pick_from_the_dropdown_asks_for_that_mode_and_keeps_the_drawer_open() {
+    let app = modes_app();
+    let view = app.view();
+    let mut h = Harness::new();
+    let mut state = UiState::default();
+    h.open_drawer(&view, &mut state);
+    assert!(h.tap(&view, &mut state, "mode-combo").is_empty());
+    assert_eq!(state.chrome, Chrome::Drawer);
+    // A press on the combo list is not a press outside the drawer.
+    let taps = h.tap(&view, &mut state, "mode-auto");
+    assert_eq!(taps, [Tap::SetMode("auto".into())]);
+    assert_eq!(state.chrome, Chrome::Drawer);
+}
+
+#[test]
+fn picking_the_current_mode_sends_nothing() {
+    let app = modes_app();
+    let view = app.view();
+    let mut h = Harness::new();
+    let mut state = UiState::default();
+    h.open_drawer(&view, &mut state);
+    assert!(h.tap(&view, &mut state, "mode-combo").is_empty());
+    assert!(h.tap(&view, &mut state, "mode-manual").is_empty());
+}
+
+#[test]
+fn the_mode_dropdown_cannot_open_while_reconnecting() {
+    let mut app = modes_app();
+    app.on_client_event(ClientEvent::Reconnecting { after_ms: 1000 });
+    let view = app.view();
+    let mut h = Harness::new();
+    let mut state = UiState::default();
+    h.open_drawer(&view, &mut state);
+    h.tap(&view, &mut state, "mode-combo");
+    assert!(!drawn("mode-auto"));
+}
+
+#[test]
+fn an_older_host_shows_the_mode_read_only() {
+    let mut app = paired();
+    with_modes(&mut app, "manual", &[]);
+    let view = app.view();
+    let mut h = Harness::new();
+    let mut state = UiState::default();
+    h.open_drawer(&view, &mut state);
+    assert!(!drawn("mode-combo"));
+}
+
+#[test]
+fn only_one_control_per_list_is_drawn_while_closed() {
+    let mut app = paired();
+    app.on_client_event(crate::app::fixtures::snapshot(json!({
+        "entries": [],
+        "status": { "mode": "manual", "model": "m", "running": false,
+            "modes": ["manual", "acceptEdits", "auto", "afk"], "agents": [
+            { "id": null, "name": "main", "status": "idle" },
+            { "id": "a1", "name": "one", "status": "done" },
+        ]},
+        "dialog": null,
+    })));
+    let view = app.view();
+    let mut h = Harness::new();
+    let mut state = UiState::default();
+    h.open_drawer(&view, &mut state);
+    assert!(drawn("mode-combo"));
+    assert!(drawn("agent-combo"));
+    for choice in &view.mode_choices {
+        assert!(!drawn(&format!("mode-{}", choice.name)));
+    }
+    for i in 0..view.agents.len() {
+        assert!(!drawn(&format!("agent-{i}")));
+    }
+}
+
+#[test]
+fn no_agent_dropdown_with_only_main() {
+    let app = paired();
+    let view = app.view();
+    let mut h = Harness::new();
+    let mut state = UiState::default();
+    h.open_drawer(&view, &mut state);
+    assert!(!drawn("agent-combo"));
+}
+
+#[test]
+fn the_commands_tile_opens_the_list_and_a_command_is_inserted() {
+    let app = paired();
+    let view = app.view();
+    let mut h = Harness::new();
+    let mut state = UiState::default();
+    h.open_drawer(&view, &mut state);
+    assert!(h.tap(&view, &mut state, "commands").is_empty());
+    assert_eq!(state.chrome, Chrome::Drawer);
+    let taps = h.tap(&view, &mut state, "cmd-cost");
+    assert_eq!(taps, [Tap::InsertCommand("/cost".into())]);
+    assert_eq!(state.chrome, Chrome::Composing);
+}
+
+#[test]
+fn the_todos_tile_toggles_the_list_and_leave_goes_back() {
+    let app = paired();
+    let view = app.view();
+    let mut h = Harness::new();
+    let mut state = UiState::default();
+    h.open_drawer(&view, &mut state);
+    assert!(h.tap(&view, &mut state, "todos").is_empty());
+    assert!(state.todos_open);
+    assert_eq!(state.chrome, Chrome::Drawer);
+    assert!(h.tap(&view, &mut state, "todos").is_empty());
+    assert!(!state.todos_open);
+    assert_eq!(h.tap(&view, &mut state, "leave-session"), [Tap::Back]);
+}
+
+#[test]
+fn the_handle_and_a_press_on_the_dimmed_transcript_close_the_drawer() {
+    let app = paired();
+    let view = app.view();
+    let mut h = Harness::new();
+    let mut state = UiState::default();
+    h.open_drawer(&view, &mut state);
+    assert_eq!(
+        h.tap(&view, &mut state, "drawer-handle"),
+        [Tap::CloseChrome]
+    );
+    assert_eq!(state.chrome, Chrome::Reading);
+
+    h.open_drawer(&view, &mut state);
+    let taps = h.press(&view, &mut state, DISPLAY.0 * 0.5, DISPLAY.1 - 10.0);
+    assert_eq!(taps, [Tap::CloseChrome]);
+    assert_eq!(state.chrome, Chrome::Reading);
+}
+
+#[test]
+fn the_pill_on_the_drawer_toggles_it_without_a_close_first() {
+    let app = paired();
+    let view = app.view();
+    let mut h = Harness::new();
+    let mut state = UiState::default();
+    h.open_drawer(&view, &mut state);
+    assert_eq!(h.tap(&view, &mut state, "pill"), [Tap::ToggleDrawer]);
+    assert_eq!(state.chrome, Chrome::Reading);
+}
+
+#[test]
+fn the_pill_while_reading_opens_the_drawer() {
+    let app = paired();
+    let view = app.view();
+    let mut h = Harness::new();
+    let mut state = UiState::default();
+    h.idle(&view, &mut state);
+    assert_eq!(h.tap(&view, &mut state, "pill"), [Tap::ToggleDrawer]);
+    assert_eq!(state.chrome, Chrome::Drawer);
+}
+
+#[test]
+fn the_message_button_opens_the_composer() {
+    let app = paired();
+    let view = app.view();
+    let mut h = Harness::new();
+    let mut state = UiState::default();
+    h.idle(&view, &mut state);
+    assert_eq!(h.tap(&view, &mut state, "Msg"), [Tap::Compose]);
+    assert_eq!(state.chrome, Chrome::Composing);
+}
+
+#[test]
+fn the_stop_button_interrupts_main_and_stops_a_subagent() {
+    let mut app = paired();
+    with_modes(&mut app, "manual", &["manual"]);
+    app.on_client_event(crate::app::fixtures::event(json!({
+        "kind": "status",
+        "status": { "mode": "manual", "model": "m", "running": true },
+    })));
+    let mut h = Harness::new();
+    let mut state = UiState::default();
+    {
+        let view = app.view();
+        h.idle(&view, &mut state);
+        assert_eq!(h.tap(&view, &mut state, "Stop"), [Tap::Interrupt]);
+    }
+
+    let mut app = with_agents();
+    app.view_agent(Some("a2"));
+    let view = app.view();
+    h.idle(&view, &mut state);
+    assert_eq!(h.tap(&view, &mut state, "Stop"), [Tap::StopAgent]);
+}
+
+#[test]
+fn the_composers_send_button_submits_the_field() {
+    let app = paired();
+    let view = app.view();
+    let mut h = Harness::new();
+    h.field.insert("hello");
+    let mut state = UiState {
+        chrome: Chrome::Composing,
+        ..UiState::default()
+    };
+    h.idle(&view, &mut state);
+    h.idle(&view, &mut state);
+    assert_eq!(h.tap(&view, &mut state, "Send"), [Tap::SubmitField]);
+    assert_eq!(state.chrome, Chrome::Reading);
+}
+
+fn composing() -> UiState {
+    UiState {
+        chrome: Chrome::Composing,
+        ..UiState::default()
+    }
+}
+
+fn suggestion_ids() -> Vec<String> {
+    ITEM_RECTS.with(|rects| {
+        rects
+            .borrow()
+            .iter()
+            .filter(|(key, _)| key.starts_with("sug-"))
+            .map(|(key, _)| key.clone())
+            .collect()
+    })
+}
+
+#[test]
+fn a_slash_prefix_offers_matching_commands_and_a_tap_inserts_one() {
+    let app = paired();
+    let view = app.view();
+    let mut h = Harness::new();
+    h.field.insert("/co");
+    let mut state = composing();
+    settle(&mut h, &view, &mut state);
+    assert!(drawn("sug-cost"));
+    assert!(!drawn("sug-btw"));
+    assert_eq!(
+        h.tap(&view, &mut state, "sug-cost"),
+        [Tap::InsertCommand("/cost".into())]
+    );
+    assert_eq!(state.chrome, Chrome::Composing);
+}
+
+#[test]
+fn a_suggestion_for_a_command_with_an_argument_inserts_a_trailing_space() {
+    let app = paired();
+    let view = app.view();
+    let mut h = Harness::new();
+    h.field.insert("/comp");
+    let mut state = composing();
+    settle(&mut h, &view, &mut state);
+    assert_eq!(
+        h.tap(&view, &mut state, "sug-compact"),
+        [Tap::InsertCommand("/compact ".into())]
+    );
+}
+
+#[test]
+fn no_suggestion_is_drawn_after_a_space_or_without_a_slash() {
+    let app = paired();
+    let view = app.view();
+    let mut h = Harness::new();
+    let mut state = composing();
+    for text in ["/btw x", "hello"] {
+        h.field = Field::default();
+        h.field.insert(text);
+        ITEM_RECTS.with(|rects| rects.borrow_mut().clear());
+        settle(&mut h, &view, &mut state);
+        assert!(suggestion_ids().is_empty(), "{text:?}");
+    }
+}
+
+#[test]
+fn no_suggestion_is_drawn_in_a_subagent_view() {
+    let mut app = with_agents();
+    app.view_agent(Some("a1"));
+    let view = app.view();
+    let mut h = Harness::new();
+    h.field.insert("/co");
+    let mut state = composing();
+    ITEM_RECTS.with(|rects| rects.borrow_mut().clear());
+    settle(&mut h, &view, &mut state);
+    assert!(suggestion_ids().is_empty());
+}
+
+#[test]
+fn a_host_skill_is_suggested_by_its_name_prefix() {
+    let mut app = paired();
+    app.on_client_event(crate::app::fixtures::snapshot(json!({
+        "status": { "skills": [{ "name": "review", "hint": "[pr]" }] },
+    })));
+    let view = app.view();
+    let mut h = Harness::new();
+    h.field.insert("/rev");
+    let mut state = composing();
+    settle(&mut h, &view, &mut state);
+    assert_eq!(
+        h.tap(&view, &mut state, "sug-review"),
+        [Tap::InsertCommand("/review ".into())]
+    );
+}
+
+#[test]
+fn the_field_and_send_stay_inside_the_composer_on_a_short_display() {
+    let app = paired();
+    let view = app.view();
+    let mut h = Harness::new();
+    h.display = (400.0, 320.0);
+    h.field.insert("/");
+    let mut state = composing();
+    settle(&mut h, &view, &mut state);
+    let send = rect_of("Send");
+    assert!(send.bottom() <= h.display.1 + 0.5, "{send:?}");
+    assert!(send.y >= h.display.1 * 0.5 - 0.5, "{send:?}");
+    for id in suggestion_ids() {
+        let row = rect_of(&id);
+        assert!(row.bottom() <= send.y + send.h, "{id} {row:?}");
+    }
+    assert!(suggestion_ids().len() < 6);
+}
+
+#[test]
+fn a_docked_approval_choice_answers_the_dialog() {
+    let mut app = paired();
+    app.on_client_event(crate::app::fixtures::snapshot(json!({
+        "dialog": approval(&["allow once", "deny"]),
+    })));
+    let view = app.view();
+    let mut h = Harness::new();
+    let mut state = UiState::default();
+    h.idle(&view, &mut state);
+    h.idle(&view, &mut state);
+    assert_eq!(
+        h.tap(&view, &mut state, "deny"),
+        [Tap::Approval("deny".into())]
+    );
+}
+
+fn long_session(rows: usize) -> App {
+    let mut app = paired();
+    let entries: Vec<_> = (0..rows)
+        .map(|i| json!({ "User": format!("line {i}") }))
+        .collect();
+    app.on_client_event(crate::app::fixtures::snapshot(
+        json!({ "entries": entries }),
+    ));
+    app
+}
+
+fn settle(h: &mut Harness, view: &View<'_>, state: &mut UiState) {
+    for _ in 0..4 {
+        h.idle(view, state);
+    }
+}
+
+#[test]
+fn a_larger_text_scale_grows_the_transcript_rows_and_not_the_buttons() {
+    let app = long_session(40);
+    let view = app.view();
+    let mut h = Harness::new();
+    let mut state = UiState::default();
+    settle(&mut h, &view, &mut state);
+    let msg = rect_of("Msg");
+    let before = state.block_spans[1].0 - state.block_spans[0].0;
+    h.text_scale = 2.0;
+    settle(&mut h, &view, &mut state);
+    let after = state.block_spans[1].0 - state.block_spans[0].0;
+    assert!(after > before * 1.4, "{before} -> {after}");
+    let msg_after = rect_of("Msg");
+    assert_eq!((msg.w, msg.h), (msg_after.w, msg_after.h));
+    let rect = state.transcript_rect().expect("the transcript was drawn");
+    assert!(rect.w > 0.0 && rect.h > 0.0);
+}
+
+#[test]
+fn a_scale_change_keeps_the_block_under_the_focus_in_place_over_many_steps() {
+    let app = long_session(80);
+    let view = app.view();
+    let mut h = Harness::new();
+    let mut state = UiState::default();
+    // Scroll away from the top, off the end.
+    h.scroll_to_end = false;
+    settle(&mut h, &view, &mut state);
+    h.press(&view, &mut state, 200.0, 400.0);
+    let focus = (200.0, 400.0);
+    h.zoom_focus = Some(focus);
+    let mut scale = 1.0;
+    for _ in 0..4 {
+        scale += 0.1;
+        h.text_scale = scale;
+        h.idle(&view, &mut state);
+    }
+    let (at, fraction) = zoom::anchor(&state.block_spans, focus.1).expect("blocks are drawn");
+    let mut points = Vec::new();
+    for _ in 0..15 {
+        scale += 0.1;
+        h.text_scale = scale;
+        h.idle(&view, &mut state);
+        let (top, bottom) = state.block_spans[at];
+        points.push(top + fraction * (bottom - top));
+    }
+    // Each frame is drawn at the new scale with the scroll set for the previous one, so a
+    // pinch lags by a step; the anchor must not accumulate beyond that.
+    for point in &points {
+        assert!((point - points[0]).abs() <= 40.0, "drifted: {points:?}");
+    }
+}
+
+#[test]
+fn a_scale_change_keeps_the_block_under_the_focus_in_place_on_every_frame_of_a_deep_transcript() {
+    let app = long_session(400);
+    let view = app.view();
+    let mut h = Harness::new();
+    let mut state = UiState::default();
+    h.scroll_to_end = false;
+    settle(&mut h, &view, &mut state);
+    let focus = (200.0, 400.0);
+    h.zoom_focus = Some(focus);
+    h.idle(&view, &mut state);
+    let (at, fraction) = zoom::anchor(&state.block_spans, focus.1).expect("blocks are drawn");
+    let mut scale = 1.0;
+    for _ in 0..40 {
+        scale += 0.02;
+        h.text_scale = scale;
+        h.idle(&view, &mut state);
+        let (top, bottom) = state.block_spans[at];
+        let point = top + fraction * (bottom - top);
+        // Rounding the font size moves a row by under a pixel, and the item spacing does not
+        // scale; a frame laid out about the top instead of the focus is hundreds off.
+        assert!(
+            (point - focus.1).abs() <= 8.0,
+            "scale {scale}: the anchored point is at {point}, not {}",
+            focus.1
+        );
+    }
+}
+
+#[test]
+fn a_pinch_from_the_bottom_in_follow_mode_anchors_the_block_under_the_focus() {
+    let app = long_session(80);
+    let view = app.view();
+    let mut h = Harness::new();
+    let mut state = UiState::default();
+    // Follow mode pins the transcript to its end.
+    settle(&mut h, &view, &mut state);
+    let focus = (200.0, 400.0);
+    h.zoom_focus = Some(focus);
+    // This frame follows, so a bottom-edge scroll target is pending at its end; the next
+    // frame reads it as the scroll to anchor against.
+    let (at, fraction) = zoom::anchor(&state.block_spans, focus.1).expect("blocks are drawn");
+    // The activity stops following once the pinch starts.
+    h.scroll_to_end = false;
+    // At the bottom the pending target resolves to the scroll already in effect.
+    assert_eq!(state.scroll_next, state.spans_scroll);
+    let mut scale = 1.0;
+    for _ in 0..8 {
+        scale += 0.1;
+        h.text_scale = scale;
+        h.idle(&view, &mut state);
+    }
+    let (top, bottom) = state.block_spans[at];
+    let point = top + fraction * (bottom - top);
+    assert!(
+        (point - focus.1).abs() <= 40.0,
+        "the anchored point is at {point}, not {}",
+        focus.1
+    );
+}
+
+#[test]
+fn the_first_frame_with_a_non_default_scale_leaves_the_scroll_unchanged() {
+    let app = long_session(80);
+    let view = app.view();
+    let mut h = Harness::new();
+    let mut state = UiState::default();
+    h.text_scale = 2.0;
+    h.zoom_focus = Some((200.0, 400.0));
+    h.scroll_to_end = false;
+    h.idle(&view, &mut state);
+    assert_eq!(state.last_scale, Some(2.0));
+    let top = state.block_spans[0].0;
+    h.idle(&view, &mut state);
+    assert_eq!(state.block_spans[0].0, top);
+}
+
+#[test]
+fn a_cancelled_touch_neither_toggles_a_reasoning_row_nor_flings() {
+    let mut app = paired();
+    app.on_client_event(crate::app::fixtures::snapshot(json!({ "entries": [
+        { "Reasoning": { "text": "t", "live": "", "streaming": false, "clipped": false, "ended": true } },
+    ] })));
+    let view = app.view();
+    let mut h = Harness::new();
+    let mut state = UiState::default();
+    settle(&mut h, &view, &mut state);
+    let row = rect_of("reasoning-0");
+    let (x, y) = (row.x + row.w * 0.5, row.y + row.h * 0.5);
+    h.frame(&view, &mut state, Input::Move(x, y));
+    h.frame(&view, &mut state, Input::Down(x, y));
+    state.cancel_touch();
+    h.frame(&view, &mut state, Input::Move(x, y - 120.0));
+    h.frame(&view, &mut state, Input::Up(x, y - 120.0));
+    h.idle(&view, &mut state);
+    assert!(state.open_reasoning.is_empty());
+    assert!(!state.transcript_scroll.is_active());
+    assert!(!state.touch_cancelled);
+}
+
+#[test]
+fn a_long_hold_after_a_cancelled_touch_starts_no_selection() {
+    let app = long_session(10);
+    let view = app.view();
+    let mut h = Harness::new();
+    let mut state = UiState::default();
+    settle(&mut h, &view, &mut state);
+    let at = state.block_spans[2];
+    let (x, y) = (60.0, (at.0 + at.1) * 0.5);
+    h.frame(&view, &mut state, Input::Move(x, y));
+    h.frame(&view, &mut state, Input::Down(x, y));
+    state.cancel_touch();
+    for _ in 0..45 {
+        h.idle(&view, &mut state);
+    }
+    assert!(state.block_selection.is_none());
+    h.frame(&view, &mut state, Input::Up(x, y));
+    h.idle(&view, &mut state);
+    assert!(state.block_selection.is_none());
+}
+
+#[test]
+fn a_press_and_cancel_in_one_frame_leave_a_selection_alone_on_release() {
+    let app = long_session(10);
+    let view = app.view();
+    let mut h = Harness::new();
+    let mut state = UiState::default();
+    settle(&mut h, &view, &mut state);
+    state.block_selection = Some(BlockSelection::new(3));
+    let at = state.block_spans[5];
+    let (x, y) = (60.0, (at.0 + at.1) * 0.5);
+    h.frame(&view, &mut state, Input::Move(x, y));
+    // ImGui sees the press only on the next frame, after the cancel.
+    state.cancel_touch();
+    h.frame(&view, &mut state, Input::Down(x, y));
+    h.frame(&view, &mut state, Input::Up(x, y));
+    h.idle(&view, &mut state);
+    assert!(state.block_selection.is_some());
+    assert!(!state.touch_cancelled);
+    // The next touch is the transcript's again.
+    h.press(&view, &mut state, x, y);
+    assert!(state.block_selection.is_none());
+}
+
+#[test]
+fn leaving_from_the_drawer_leaves_no_modal_over_the_scan_view() {
+    let app = paired();
+    let view = app.view();
+    let mut h = Harness::new();
+    let mut state = UiState::default();
+    h.open_drawer(&view, &mut state);
+    assert_eq!(h.tap(&view, &mut state, "leave-session"), [Tap::Back]);
+
+    let mut app = App::new();
+    h.camera_ready = false;
+    let view = app.view();
+    assert_eq!(*view.screen, Screen::Home);
+    h.idle(&view, &mut state);
+    h.idle(&view, &mut state);
+    assert!(!drawn("Allow camera"), "home runs no camera");
+    app.open_scan();
+    let view = app.view();
+    h.idle(&view, &mut state);
+    h.idle(&view, &mut state);
+    assert!(drawn("Allow camera"));
+    assert_eq!(h.tap(&view, &mut state, "Allow camera"), [Tap::GrantCamera]);
+    assert_eq!(h.tap(&view, &mut state, "Back"), [Tap::Back]);
+}
+
+#[test]
+fn the_empty_home_leads_into_the_scan_view() {
+    let app = App::new();
+    let view = app.view();
+    assert!(view.is_empty_home());
+    let mut h = Harness::new();
+    let mut state = UiState::default();
+    h.idle(&view, &mut state);
+    h.idle(&view, &mut state);
+    assert!(!drawn("Allow camera"));
+    assert_eq!(h.tap(&view, &mut state, "Scan a QR code"), [Tap::OpenScan]);
+}
+
+#[test]
+fn the_populated_home_offers_connect_a_new_project() {
+    let app = scan_with_sessions(&[("box", "one")]);
+    let view = app.view();
+    let mut h = Harness::new();
+    let mut state = UiState::default();
+    h.idle(&view, &mut state);
+    h.idle(&view, &mut state);
+    assert_eq!(
+        h.tap(&view, &mut state, "Connect a new project"),
+        [Tap::OpenScan]
+    );
+}
+
+/// A home with one live session per `(computer, task)`, all of one project binding.
+fn scan_with_sessions(names: &[(&str, &str)]) -> App {
+    use crate::app::fixtures::{binding, event, session_key, up};
+    use fontaine_remote::{BindingScope, ControllerEvent};
+    let mut app = App::new();
+    app.set_bindings(vec![binding(1, BindingScope::Project)]);
+    for (at, (computer, task)) in names.iter().enumerate() {
+        let seed = u8::try_from(at).unwrap() + 5;
+        app.on_controller_event(up(seed, 1));
+        app.on_controller_event(ControllerEvent::Session(
+            session_key(seed),
+            event(serde_json::json!({
+                "kind": "status",
+                "status": { "mode": "manual", "model": "m", "session": {
+                    "computer": computer, "root": "/p", "name": null, "task": task,
+                } },
+            })),
+        ));
+    }
+    app
+}
+
+#[test]
+fn live_sessions_that_differ_only_by_descriptor_each_draw_and_open() {
+    let app = scan_with_sessions(&[("box", "one"), ("box", "two")]);
+    let view = app.view();
+    let names: Vec<&str> = view.session_rows().map(|s| s.name.as_str()).collect();
+    assert_eq!(names, ["box · p · one", "box · p · two"]);
+    let mut h = Harness::new();
+    h.camera_ready = false;
+    let mut state = UiState::default();
+    h.idle(&view, &mut state);
+    h.idle(&view, &mut state);
+    let key = |seed: u8| crate::app::fixtures::session_key(seed);
+    let first = fontaine_remote::short_node(&key(5).0.to_string());
+    let second = fontaine_remote::short_node(&key(6).0.to_string());
+    assert!(drawn(&first) && drawn(&second));
+    assert_eq!(
+        h.tap(&view, &mut state, &second),
+        [Tap::OpenSession(key(6))]
+    );
+}
+
+#[test]
+fn session_names_with_hash_marks_are_not_cut_and_still_open() {
+    let app = scan_with_sessions(&[("box", "fix"), ("box", "## x")]);
+    let view = app.view();
+    let hashed = view
+        .session_rows()
+        .find(|row| row.name.contains("##"))
+        .expect("a name holding ## stays whole in the row");
+    assert!(hashed.label.contains("## x"));
+    let mut h = Harness::new();
+    h.camera_ready = false;
+    let mut state = UiState::default();
+    h.idle(&view, &mut state);
+    h.idle(&view, &mut state);
+    let first = fontaine_remote::short_node(&hashed.key.0.to_string());
+    assert!(drawn(&first));
+    assert_eq!(
+        h.tap(&view, &mut state, &first),
+        [Tap::OpenSession(hashed.key)]
+    );
+}
+
+#[test]
+fn forget_sits_behind_manage_and_done_hides_it_again() {
+    use crate::app::fixtures::binding;
+    use fontaine_remote::{BindingId, BindingScope};
+    let mut app = App::new();
+    app.set_bindings(vec![
+        binding(1, BindingScope::Project),
+        binding(2, BindingScope::Session),
+    ]);
+    let view = app.view();
+    let mut h = Harness::new();
+    h.camera_ready = false;
+    let mut state = UiState::default();
+    h.idle(&view, &mut state);
+    h.idle(&view, &mut state);
+    let second = BindingId([2; 16]).short();
+    assert!(!drawn(&second), "no Forget until Manage");
+    assert!(h.tap(&view, &mut state, "manage").is_empty());
+    assert!(state.managing);
+    h.idle(&view, &mut state);
+    assert!(drawn(&second));
+    assert_eq!(
+        h.tap(&view, &mut state, &second),
+        [Tap::ForgetBinding(BindingId([2; 16]))]
+    );
+    assert!(h.tap(&view, &mut state, "manage").is_empty());
+    assert!(!state.managing);
+    h.idle(&view, &mut state);
+    assert!(!drawn(&second));
+}
+
+/// A drag from `from` to `to` in `steps` frames, then the release; every frame's taps.
+fn drag(
+    h: &mut Harness,
+    view: &View<'_>,
+    state: &mut UiState,
+    from: (f32, f32),
+    to: (f32, f32),
+    steps: usize,
+) -> Vec<Tap> {
+    let mut taps = h.frame(view, state, Input::Move(from.0, from.1));
+    taps.extend(h.frame(view, state, Input::Down(from.0, from.1)));
+    for i in 1..=steps {
+        let t = i as f32 / steps as f32;
+        let at = (from.0 + (to.0 - from.0) * t, from.1 + (to.1 - from.1) * t);
+        taps.extend(h.frame(view, state, Input::Move(at.0, at.1)));
+    }
+    taps.extend(h.frame(view, state, Input::Up(to.0, to.1)));
+    taps.extend(h.frame(view, state, Input::None));
+    taps
+}
+
+fn wide_session(chars: usize) -> App {
+    let mut app = paired();
+    app.on_client_event(crate::app::fixtures::snapshot(
+        json!({ "entries": [{ "User": "x".repeat(chars) }] }),
+    ));
+    app
+}
+
+#[test]
+fn a_leftward_drag_across_a_narrow_transcript_leaves() {
+    let app = long_session(3);
+    let view = app.view();
+    let mut h = Harness::new();
+    let mut state = UiState::default();
+    settle(&mut h, &view, &mut state);
+    let taps = drag(
+        &mut h,
+        &view,
+        &mut state,
+        (350.0, 400.0),
+        (100.0, 400.0),
+        10,
+    );
+    assert_eq!(taps, [Tap::Back]);
+}
+
+#[test]
+fn a_vertical_drag_and_a_short_leftward_drag_do_not_leave() {
+    let app = long_session(60);
+    let view = app.view();
+    let mut h = Harness::new();
+    let mut state = UiState::default();
+    settle(&mut h, &view, &mut state);
+    let taps = drag(
+        &mut h,
+        &view,
+        &mut state,
+        (200.0, 600.0),
+        (200.0, 200.0),
+        10,
+    );
+    assert!(!taps.contains(&Tap::Back));
+    let taps = drag(
+        &mut h,
+        &view,
+        &mut state,
+        (350.0, 400.0),
+        (300.0, 400.0),
+        10,
+    );
+    assert!(!taps.contains(&Tap::Back));
+    let taps = drag(
+        &mut h,
+        &view,
+        &mut state,
+        (350.0, 600.0),
+        (150.0, 300.0),
+        10,
+    );
+    assert!(!taps.contains(&Tap::Back), "a diagonal drag");
+}
+
+#[test]
+fn a_wide_transcript_scrolls_sideways_until_its_right_edge_and_then_leaves() {
+    let app = wide_session(300);
+    let view = app.view();
+    let mut h = Harness::new();
+    let mut state = UiState::default();
+    settle(&mut h, &view, &mut state);
+    let first = drag(
+        &mut h,
+        &view,
+        &mut state,
+        (350.0, 400.0),
+        (100.0, 400.0),
+        10,
+    );
+    assert!(!first.contains(&Tap::Back));
+    let mut scrolls = 0;
+    for _ in 0..30 {
+        let taps = drag(
+            &mut h,
+            &view,
+            &mut state,
+            (350.0, 400.0),
+            (100.0, 400.0),
+            10,
+        );
+        if taps == [Tap::Back] {
+            break;
+        }
+        assert!(taps.is_empty());
+        scrolls += 1;
+    }
+    assert!(
+        (1..30).contains(&scrolls),
+        "it scrolled for {scrolls} drags before leaving"
+    );
+}
+
+#[test]
+fn a_drag_that_reaches_the_right_edge_part_way_does_not_leave() {
+    // Wider than the view by less than the drag.
+    let app = wide_session(62);
+    let view = app.view();
+    let mut h = Harness::new();
+    let mut state = UiState::default();
+    settle(&mut h, &view, &mut state);
+    let taps = drag(&mut h, &view, &mut state, (380.0, 400.0), (60.0, 400.0), 12);
+    assert!(taps.is_empty(), "{taps:?}");
+}
+
+#[test]
+fn a_long_press_then_a_leftward_drag_selects_and_does_not_leave() {
+    let app = long_session(10);
+    let view = app.view();
+    let mut h = Harness::new();
+    let mut state = UiState::default();
+    settle(&mut h, &view, &mut state);
+    let at = state.block_spans[2];
+    let (x, y) = (350.0, (at.0 + at.1) * 0.5);
+    h.frame(&view, &mut state, Input::Move(x, y));
+    h.frame(&view, &mut state, Input::Down(x, y));
+    for _ in 0..45 {
+        h.idle(&view, &mut state);
+    }
+    assert!(state.block_selection.is_some());
+    let mut taps = Vec::new();
+    for i in 1..=10 {
+        taps.extend(h.frame(&view, &mut state, Input::Move(x - 25.0 * i as f32, y)));
+    }
+    taps.extend(h.frame(&view, &mut state, Input::Up(100.0, y)));
+    taps.extend(h.frame(&view, &mut state, Input::None));
+    assert!(!taps.contains(&Tap::Back));
+    assert!(state.block_selection.is_some());
+}
+
+#[test]
+fn a_drag_in_the_composer_does_not_leave() {
+    let app = long_session(3);
+    let view = app.view();
+    let mut h = Harness::new();
+    let mut state = composing();
+    settle(&mut h, &view, &mut state);
+    let send = rect_of("Send");
+    let y = send.y + send.h * 0.5;
+    let taps = drag(&mut h, &view, &mut state, (send.x - 20.0, y), (10.0, y), 10);
+    assert!(!taps.contains(&Tap::Back), "{taps:?}");
+}
+
+#[test]
+fn a_drag_on_the_transcript_above_the_composer_does_not_leave() {
+    let app = long_session(3);
+    let view = app.view();
+    let mut h = Harness::new();
+    let mut state = composing();
+    settle(&mut h, &view, &mut state);
+    let taps = drag(
+        &mut h,
+        &view,
+        &mut state,
+        (350.0, 200.0),
+        (100.0, 200.0),
+        10,
+    );
+    assert!(!taps.contains(&Tap::Back), "{taps:?}");
+    assert_eq!(state.chrome, Chrome::Composing);
+}
+
+#[test]
+fn a_press_on_an_overlay_after_an_armed_touch_never_leaves() {
+    let app = long_session(3);
+    let view = app.view();
+    let mut h = Harness::new();
+    let mut state = UiState::default();
+    settle(&mut h, &view, &mut state);
+    h.frame(&view, &mut state, Input::Move(350.0, 400.0));
+    h.frame(&view, &mut state, Input::Down(350.0, 400.0));
+    h.frame(&view, &mut state, Input::Move(340.0, 400.0));
+    h.frame(&view, &mut state, Input::Up(340.0, 400.0));
+    h.idle(&view, &mut state);
+    let pill = rect_of("Msg");
+    let (x, y) = (pill.x + pill.w * 0.5, pill.y + pill.h * 0.5);
+    let taps = drag(&mut h, &view, &mut state, (x, y), (x - 300.0, y), 10);
+    assert!(!taps.contains(&Tap::Back), "{taps:?}");
+}
+
+#[test]
+fn an_idle_group_says_why_it_has_no_session() {
+    use crate::app::fixtures::binding;
+    use fontaine_remote::BindingScope;
+    let mut app = App::new();
+    app.set_bindings(vec![binding(1, BindingScope::Project)]);
+    let mut h = Harness::new();
+    let mut state = UiState::default();
+    let view = app.view();
+    assert_eq!(view.groups[0].idle, Some(crate::app::IdleState::NoSession));
+    h.idle(&view, &mut state);
+    h.idle(&view, &mut state);
+    app.resume(std::time::Instant::now());
+    let view = app.view();
+    assert_eq!(view.groups[0].idle, Some(crate::app::IdleState::Waiting));
+    h.idle(&view, &mut state);
+    h.idle(&view, &mut state);
+}
+
+#[test]
+fn style_guards_restore_the_stacks_on_drop_and_on_early_return() {
+    let mut h = Harness::new();
+    h.with_ui(|ui| {
+        let _window = ui.window("guards", 0);
+        let (colors, vars) = (ui.color_stack_len(), ui.style_var_stack_len());
+        {
+            let _one = ui.style_color(Col::Text, [1.0; 4]);
+            let _three = ui.style_colors(&[
+                (Col::Button, [0.0; 4]),
+                (Col::ButtonHovered, [0.0; 4]),
+                (Col::ButtonActive, [0.0; 4]),
+            ]);
+            let _pad = ui.style_var_vec2(VarVec2::WindowPadding, v2(1.0, 1.0));
+            let _round = ui.style_var_float(VarFloat::FrameRounding, 2.0);
+            assert_eq!(ui.color_stack_len(), colors + 4);
+            assert_eq!(ui.style_var_stack_len(), vars + 2);
+        }
+        assert_eq!(ui.color_stack_len(), colors);
+        assert_eq!(ui.style_var_stack_len(), vars);
+
+        let early = |ui: &Ui<'_>| -> Option<()> {
+            let _color = ui.style_color(Col::Text, [1.0; 4]);
+            None?;
+            Some(())
+        };
+        assert!(early(ui).is_none());
+        assert_eq!(ui.color_stack_len(), colors);
+    });
+}
+
+#[test]
+fn a_collapsed_window_is_still_ended() {
+    let mut h = Harness::new();
+    // A window's first frames auto-fit and never skip, so it only reports hidden from the
+    // second frame on.
+    h.with_ui(|ui| {
+        let _window = ui.window("outer", 0);
+    });
+    h.with_ui(|ui| {
+        let depth = ui.window_stack_len();
+        {
+            // SAFETY: a frame is open and the next `igBegin` consumes the setting.
+            unsafe { sys::igSetNextWindowCollapsed(true, sys::ImGuiCond_Always as _) };
+            let window = ui.window("outer", 0);
+            assert!(!window.visible());
+            assert!(ui.window_stack_len() > depth);
+        }
+        assert_eq!(ui.window_stack_len(), depth);
+    });
+    // The frame above would have asserted on a missing end; one more shows the stack is sound.
+    h.with_ui(|ui| {
+        let _window = ui.window("again", 0);
+    });
+}
+
+#[test]
+fn closed_popups_and_combos_give_no_token() {
+    let mut h = Harness::new();
+    h.with_ui(|ui| {
+        let _window = ui.window("closed", 0);
+        assert!(ui.popup("nothing-opened", 0).is_none());
+        assert!(ui.popup_modal("nothing-opened-either", 0).is_none());
+        let combo = ui.combo("##shut", "preview");
+        // Closed until clicked, so the guard-free path ran without calling `igEndCombo`.
+        assert!(combo.is_none());
+    });
+}
+
+#[test]
+fn nul_bytes_are_stripped_not_fatal() {
+    assert_eq!(cstr("a\0b").to_bytes(), b"ab");
+    let mut h = Harness::new();
+    h.with_ui(|ui| {
+        let _window = ui.window("nul\0window", 0);
+        ui.text("te\0xt");
+        assert!(!ui.button("la\0bel", v2(0.0, 0.0)));
+    });
+}

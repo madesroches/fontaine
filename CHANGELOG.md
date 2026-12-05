@@ -73,6 +73,10 @@ All notable changes are recorded here. The format follows
 - `core/permissions.rs` is split by pipeline stage into `approver`, `hooks`, `targets`, `evaluate`,
   `screen`, `prompt` and `record` submodules, and `evaluate` is broken into one method per step;
   behavior and public paths are unchanged (#198).
+- The Android app's `ui.rs` is split into a `ui/` folder, and its raw Dear ImGui calls sit behind a
+  small safe layer (`ui/imgui.rs`): a frame token proves a frame is open and drop guards pair every
+  push and begin with its pop and end. The crate denies `clippy::undocumented_unsafe_blocks`;
+  behavior and pixels are unchanged (#849).
 
 ### Added
 
