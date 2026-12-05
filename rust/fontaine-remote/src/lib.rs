@@ -36,7 +36,7 @@ pub use paired::{
 };
 pub use protocol::{
     ALPN, Auth, CONTROL_ALPN, ClientMsg, ControlMsg, HOST_FRAME_CAP, HostMsg, Level,
-    MAX_FEEDBACK_BYTES, MAX_MESSAGE_BYTES, MAX_TTL, Reason, Sender, SessionIdentity,
+    MAX_FEEDBACK_BYTES, MAX_MESSAGE_BYTES, MAX_TTL, ROOT_AGENT, Reason, Sender, SessionIdentity,
     SnapshotAssembler, WireAnswer, sanitize_label, short_node,
 };
 pub use server::{RemoteServer, ServerConfig, ServerError};

@@ -19,6 +19,7 @@ use rig_tools::{
 use serde::Deserialize;
 use serde_json::json;
 
+use crate::tools::agent_id;
 use crate::tools::error_chain::chain;
 use crate::tools::gate::{AgentId, ROOT_AGENT};
 use crate::tools::git_bash::{COMMAND_VAR, CWD_FILE_VAR, GitBash, RUN_TRACKED_SCRIPT, sh_command};
@@ -1369,9 +1370,7 @@ impl Tool for ReadMcpResource {
     ) -> Result<String, ToolExecutionError> {
         // The read joins the server's in-flight call tracking as this caller's: a subagent's
         // read must not let a server elicitation reach the person.
-        let root = context
-            .require::<AgentId>()
-            .is_ok_and(|agent| agent.0 == ROOT_AGENT);
+        let root = agent_id::is_root(context);
         // The cap rides on the outcome, not only the success: a server error or an
         // unknown-URI diagnostic must reach the model bounded like a tool result.
         let outcome: ToolOutcome = match self

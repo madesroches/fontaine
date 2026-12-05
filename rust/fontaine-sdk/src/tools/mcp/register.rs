@@ -15,8 +15,8 @@ use super::elicitation::CallTracker;
 use super::meta::ToolMeta;
 use super::output::{OutputLimits, cap};
 use super::servers::{McpError, signals_transport_failure};
+use crate::tools::agent_id;
 use crate::tools::error_chain::chain;
-use crate::tools::gate::{AgentId, ROOT_AGENT};
 use crate::tools::guarded::{Guard, guard_callback};
 use crate::tools::lock::lock_recovering;
 use crate::tools::risk::{RiskClass, ToolSource};
@@ -260,9 +260,7 @@ impl<S> GuardedSink<S> {
             let (tracker, transport_failed) = (tracker.clone(), transport_failed.clone());
             let (server_tool, registered) = (server_tool.clone(), registered.clone());
             // A call that does not say who made it counts as a subagent's, the stricter side.
-            let root = context
-                .require::<AgentId>()
-                .is_ok_and(|agent| agent.0 == ROOT_AGENT);
+            let root = agent_id::is_root(context);
             let span = tracing::info_span!(
                 target: TARGET,
                 "fontaine.mcp.call",
@@ -348,7 +346,7 @@ impl<S: ManagedToolSink> ManagedToolSink for GuardedSink<S> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tools::gate::{CallView, GateDecision, ToolGate};
+    use crate::tools::gate::{AgentId, CallView, GateDecision, ROOT_AGENT, ToolGate};
     use crate::tools::result_pipeline::ResultPipeline;
     use rig_core::tool::ToolOutput;
     use serde_json::json;

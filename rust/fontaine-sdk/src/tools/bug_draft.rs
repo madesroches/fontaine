@@ -8,8 +8,8 @@ use rig_core::tool::{Tool, ToolContext, ToolExecutionError};
 use serde::Deserialize;
 use serde_json::json;
 
+use crate::tools::agent_id;
 use crate::tools::descriptor::DRAFT_BUG_REPORT;
-use crate::tools::gate::{AgentId, ROOT_AGENT};
 
 /// Drafts one session may queue.
 pub const MAX_DRAFTS: usize = 3;
@@ -92,12 +92,7 @@ impl Tool for DraftBugReportTool {
         context: &mut ToolContext,
         args: DraftArgs,
     ) -> Result<String, ToolExecutionError> {
-        let root = context
-            .get::<AgentId>()
-            .ok()
-            .flatten()
-            .is_some_and(|id| id.0 == ROOT_AGENT);
-        if !root {
+        if !agent_id::is_root(context) {
             return Err(ToolExecutionError::other(
                 "bug-report drafts are only available to the main agent",
             ));
@@ -115,6 +110,7 @@ impl Tool for DraftBugReportTool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tools::gate::{AgentId, ROOT_AGENT};
     use std::sync::Mutex;
 
     #[derive(Default)]

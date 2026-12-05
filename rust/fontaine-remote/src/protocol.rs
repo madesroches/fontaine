@@ -12,6 +12,8 @@ pub const CONTROL_ALPN: &[u8] = b"fontaine/control/1";
 /// Largest frame of the control handshake: a hello, a nonce or a proof.
 pub const CONTROL_FRAME_CAP: usize = 4 * 1024;
 pub const VERSION: u16 = 1;
+/// The agent id the host gives the main conversation in a dialog.
+pub const ROOT_AGENT: &str = "root";
 /// Longest prompt or slash line a device may send, in bytes.
 pub const MAX_MESSAGE_BYTES: usize = 8 * 1024;
 pub const MAX_TTL: Duration = Duration::from_secs(24 * 60 * 60);

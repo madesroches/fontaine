@@ -492,6 +492,14 @@ mod tests {
     }
 
     #[test]
+    fn the_wire_and_the_host_name_the_root_agent_alike() {
+        assert_eq!(
+            fontaine_remote::ROOT_AGENT,
+            fontaine_sdk::tools::gate::ROOT_AGENT
+        );
+    }
+
+    #[test]
     fn the_status_lists_the_cycle_modes_and_an_old_shape_still_parses() {
         let status = Status::of(&host());
         assert_eq!(status.modes, ["manual", "acceptEdits", "auto", "afk"]);

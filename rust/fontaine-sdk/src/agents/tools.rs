@@ -9,9 +9,10 @@ use serde::Deserialize;
 use serde_json::json;
 
 use crate::agents::root_ledger::{AgentEvent, RootLedger};
-use crate::agents::spawn::{caller_of, task_event};
+use crate::agents::spawn::task_event;
 use crate::agents::tasks::{BoardError, Task, TaskBoard, TaskStatus, Teams};
 use crate::agents::tree::AgentTree;
+use crate::tools::agent_id;
 
 fn board_of(tree: &AgentTree) -> Result<Arc<Teams>, ToolExecutionError> {
     tree.teams().ok_or_else(|| {
@@ -119,7 +120,7 @@ impl Tool for BoardShowTool {
         context: &mut ToolContext,
         args: BoardShowArgs,
     ) -> Result<ToolOutput, ToolExecutionError> {
-        let caller = caller_of(context)?;
+        let caller = agent_id::caller(context)?;
         let teams = board_of(&self.tree)?;
         let parent = self.tree.parent_of(&caller);
         if let Some(id) = args.id {
@@ -266,7 +267,7 @@ impl Tool for BoardUpdateTool {
         context: &mut ToolContext,
         args: BoardUpdateArgs,
     ) -> Result<ToolOutput, ToolExecutionError> {
-        let agent = caller_of(context)?;
+        let agent = agent_id::caller(context)?;
         let teams = board_of(&self.tree)?;
         let (event, task) = match args.action {
             BoardAction::Create => {

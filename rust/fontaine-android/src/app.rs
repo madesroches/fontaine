@@ -7,8 +7,8 @@ use std::time::{Duration, Instant};
 
 use fontaine_remote::{
     AttachError, BindingId, BindingScope, ClientEvent, ClientMsg, ControllerBinding,
-    ControllerEvent, DIAL_ATTEMPT, DIAL_MAX, Level, MAX_MESSAGE_BYTES, PAIRING_WINDOW, Reason,
-    SessionKey, StoredHost, Ticket, WireAnswer, fresh_key, friendly_names, short_node,
+    ControllerEvent, DIAL_ATTEMPT, DIAL_MAX, Level, MAX_MESSAGE_BYTES, PAIRING_WINDOW, ROOT_AGENT,
+    Reason, SessionKey, StoredHost, Ticket, WireAnswer, fresh_key, friendly_names, short_node,
 };
 
 use crate::commands;
@@ -21,9 +21,6 @@ use crate::model::{
 
 /// What a subagent's view says to a slash line: commands run in the main conversation only.
 pub const MAIN_ONLY: &str = "switch to main to run commands";
-
-/// The agent id the host gives the main conversation in a dialog that names no agent.
-const ROOT_AGENT: &str = "root";
 
 /// How the mode control names each mode the host can list; a name not here shows as itself, so a
 /// host that adds a mode still works.
