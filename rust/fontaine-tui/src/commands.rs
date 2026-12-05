@@ -99,6 +99,15 @@ pub enum Command {
     },
 }
 
+/// Whether a command runs while a turn works, or queues like a message.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MidTurn {
+    Yes,
+    No,
+    /// Only the bare form; any argument queues.
+    WhenBare,
+}
+
 pub struct Builtin {
     pub name: &'static str,
     pub aliases: &'static [&'static str],
@@ -106,6 +115,9 @@ pub struct Builtin {
     pub description: &'static str,
     /// Builds the command from the trimmed argument, which commands without one ignore.
     pub command: fn(String) -> Command,
+    pub mid_turn: MidTurn,
+    /// Whether a paired device may send it from `fontaine attach`.
+    pub device: bool,
 }
 
 impl Command {
@@ -134,61 +146,78 @@ impl Command {
         }
     }
 
-    /// Whether a paired device may send this command from `fontaine attach`. Exhaustive with no
-    /// wildcard arm, so a new command fails to compile until someone decides. A refused command
+    /// The name of the `BUILTINS` row that builds this command, `None` for a name no built-in
+    /// has. Exhaustive with no wildcard arm, so a new command fails to compile until it is
+    /// given a row; `Remote` answers for its three rows, which share their facts.
+    pub fn name(&self) -> Option<&'static str> {
+        match self {
+            Command::Exit => Some("exit"),
+            Command::AddDir(_) => Some("add-dir"),
+            Command::Denied => Some("denied"),
+            Command::Agents => Some("agents"),
+            Command::Afk(_) => Some("afk"),
+            Command::Todos => Some("todos"),
+            Command::Transcript => Some("transcript"),
+            Command::Btw(_) => Some("btw"),
+            Command::Cost => Some("cost"),
+            Command::Recap => Some("recap"),
+            Command::Clear(_) => Some("clear"),
+            Command::Compact(_) => Some("compact"),
+            Command::Config => Some("config"),
+            Command::Context(_) => Some("context"),
+            Command::OutputStyle(_) => Some("output-style"),
+            Command::Model(_) => Some("model"),
+            Command::Effort(_) => Some("effort"),
+            Command::GuardianModel(_) => Some("guardian-model"),
+            Command::Bug(_) => Some("bug"),
+            Command::GuardianDisable => Some("guardian-disable"),
+            Command::GuardianEnable => Some("guardian-enable"),
+            Command::Remote(_) => Some("remote"),
+            Command::AutoModeSetup => Some("auto-mode-setup"),
+            Command::Login(_) => Some("login"),
+            Command::Help => Some("help"),
+            Command::Status => Some("status"),
+            Command::Theme(_) => Some("theme"),
+            Command::Permissions => Some("permissions"),
+            Command::Mcp(_) => Some("mcp"),
+            Command::Hooks => Some("hooks"),
+            Command::Skills(_) => Some("skills"),
+            Command::Plugins => Some("plugins"),
+            Command::Plugin(_) => Some("plugin"),
+            Command::ReloadPlugins => Some("reload-plugins"),
+            Command::Loop(_) => Some("loop"),
+            Command::Goal(_) => Some("goal"),
+            Command::Copy(_) => Some("copy"),
+            Command::Init(_) => Some("init"),
+            Command::Memory(_) => Some("memory"),
+            Command::Resume(_) => Some("resume"),
+            Command::Branch(_) => Some("branch"),
+            Command::Rewind(_) => Some("rewind"),
+            Command::Rename(_) => Some("rename"),
+            Command::Expand(_) => Some("expand"),
+            Command::Export(_) => Some("export"),
+            Command::Vim => Some("vim"),
+            Command::Keybindings => Some("keybindings"),
+            Command::Other { .. } => None,
+        }
+    }
+
+    fn row(&self) -> Option<&'static Builtin> {
+        let name = self.name()?;
+        Some(
+            BUILTINS
+                .iter()
+                .find(|b| b.name == name)
+                .expect("every named command has a BUILTINS row"),
+        )
+    }
+
+    /// Whether a paired device may send this command from `fontaine attach`. A refused command
     /// is host-side: it opens a panel, toggles or persists host state, writes a host file, or
     /// weakens or reconfigures the guardian, the permissions or the remote surface itself.
+    /// A name that is no built-in is a skill, which a device may run.
     pub fn device_allowed(&self) -> bool {
-        match self {
-            Command::Btw(_)
-            | Command::Cost
-            | Command::Recap
-            | Command::Compact(_)
-            | Command::Context(_)
-            | Command::Goal(_)
-            | Command::Init(_)
-            | Command::Rename(_)
-            | Command::Help
-            | Command::Status
-            | Command::Other { .. } => true,
-            Command::Exit
-            | Command::Loop(_)
-            | Command::AddDir(_)
-            | Command::Denied
-            | Command::Agents
-            | Command::Afk(_)
-            | Command::Todos
-            | Command::Transcript
-            | Command::Clear(_)
-            | Command::Config
-            | Command::OutputStyle(_)
-            | Command::Model(_)
-            | Command::Effort(_)
-            | Command::GuardianModel(_)
-            | Command::Bug(_)
-            | Command::GuardianDisable
-            | Command::GuardianEnable
-            | Command::Remote(_)
-            | Command::AutoModeSetup
-            | Command::Login(_)
-            | Command::Theme(_)
-            | Command::Permissions
-            | Command::Mcp(_)
-            | Command::Hooks
-            | Command::Skills(_)
-            | Command::Plugins
-            | Command::Plugin(_)
-            | Command::ReloadPlugins
-            | Command::Copy(_)
-            | Command::Memory(_)
-            | Command::Resume(_)
-            | Command::Branch(_)
-            | Command::Rewind(_)
-            | Command::Expand(_)
-            | Command::Export(_)
-            | Command::Vim
-            | Command::Keybindings => false,
-        }
+        self.row().is_none_or(|row| row.device)
     }
 
     /// Whether the command runs immediately, even while a turn works: its handler is
@@ -199,30 +228,18 @@ impl Command {
     /// like a message and executes once the turn ends; `/loop` and unknown names stay refused
     /// mid-turn.
     pub fn runs_mid_turn(&self) -> bool {
-        matches!(
-            self,
-            Command::Help
-                | Command::Status
-                | Command::Theme(_)
-                | Command::Todos
-                | Command::Transcript
-                | Command::Agents
-                | Command::Denied
-                | Command::Permissions
-                | Command::Hooks
-                | Command::Plugins
-                | Command::Expand(_)
-                | Command::Config
-                | Command::Recap
-                | Command::Cost
-                | Command::Vim
-                | Command::Keybindings
-                | Command::Remote(_)
-        ) || matches!(
-            self,
-            Command::Skills(argument) | Command::Mcp(argument) | Command::Plugin(argument)
-                if argument.is_empty()
-        )
+        let Some(row) = self.row() else {
+            return false;
+        };
+        match row.mid_turn {
+            MidTurn::Yes => true,
+            MidTurn::No => false,
+            MidTurn::WhenBare => matches!(
+                self,
+                Command::Skills(argument) | Command::Mcp(argument) | Command::Plugin(argument)
+                    if argument.is_empty()
+            ),
+        }
     }
 }
 
@@ -240,6 +257,8 @@ pub const BUILTINS: &[Builtin] = &[
         hint: Some("<path>"),
         description: "add a workspace root",
         command: Command::AddDir,
+        mid_turn: MidTurn::No,
+        device: false,
     },
     Builtin {
         name: "afk",
@@ -247,6 +266,8 @@ pub const BUILTINS: &[Builtin] = &[
         hint: Some("report [all] | review"),
         description: "the AFK report and the review after a stop",
         command: Command::Afk,
+        mid_turn: MidTurn::No,
+        device: false,
     },
     Builtin {
         name: "agents",
@@ -254,6 +275,8 @@ pub const BUILTINS: &[Builtin] = &[
         hint: None,
         description: "the agents panel",
         command: |_| Command::Agents,
+        mid_turn: MidTurn::Yes,
+        device: false,
     },
     Builtin {
         name: "auto-mode-setup",
@@ -261,6 +284,8 @@ pub const BUILTINS: &[Builtin] = &[
         hint: None,
         description: "teach auto mode about this project's environment",
         command: |_| Command::AutoModeSetup,
+        mid_turn: MidTurn::No,
+        device: false,
     },
     Builtin {
         name: "branch",
@@ -268,6 +293,8 @@ pub const BUILTINS: &[Builtin] = &[
         hint: Some("[name]"),
         description: "carry on in a copy of this session",
         command: Command::Branch,
+        mid_turn: MidTurn::No,
+        device: false,
     },
     Builtin {
         name: "btw",
@@ -275,6 +302,8 @@ pub const BUILTINS: &[Builtin] = &[
         hint: Some("<question>"),
         description: "ask a side question without adding to the context",
         command: Command::Btw,
+        mid_turn: MidTurn::No,
+        device: true,
     },
     Builtin {
         name: "bug",
@@ -282,6 +311,8 @@ pub const BUILTINS: &[Builtin] = &[
         hint: Some("[<description> | <draft id> | discard <draft id>]"),
         description: "file a Fontaine bug report after previewing what is sent",
         command: Command::Bug,
+        mid_turn: MidTurn::No,
+        device: false,
     },
     Builtin {
         name: "clear",
@@ -289,6 +320,8 @@ pub const BUILTINS: &[Builtin] = &[
         hint: None,
         description: "start over with an empty context",
         command: Command::Clear,
+        mid_turn: MidTurn::No,
+        device: false,
     },
     Builtin {
         name: "compact",
@@ -296,6 +329,8 @@ pub const BUILTINS: &[Builtin] = &[
         hint: Some("[focus]"),
         description: "summarize the conversation to free context",
         command: Command::Compact,
+        mid_turn: MidTurn::No,
+        device: true,
     },
     Builtin {
         name: "config",
@@ -303,6 +338,8 @@ pub const BUILTINS: &[Builtin] = &[
         hint: None,
         description: "browse the settings and change a few preferences",
         command: |_| Command::Config,
+        mid_turn: MidTurn::Yes,
+        device: false,
     },
     Builtin {
         name: "context",
@@ -310,6 +347,8 @@ pub const BUILTINS: &[Builtin] = &[
         hint: Some("[all]"),
         description: "show what fills the context window",
         command: Command::Context,
+        mid_turn: MidTurn::No,
+        device: true,
     },
     Builtin {
         name: "copy",
@@ -317,6 +356,8 @@ pub const BUILTINS: &[Builtin] = &[
         hint: Some("[n]"),
         description: "copy the latest assistant reply to the clipboard",
         command: Command::Copy,
+        mid_turn: MidTurn::No,
+        device: false,
     },
     Builtin {
         name: "cost",
@@ -324,6 +365,8 @@ pub const BUILTINS: &[Builtin] = &[
         hint: None,
         description: "show this session's token usage and cost, by source",
         command: |_| Command::Cost,
+        mid_turn: MidTurn::Yes,
+        device: true,
     },
     Builtin {
         name: "denied",
@@ -331,6 +374,8 @@ pub const BUILTINS: &[Builtin] = &[
         hint: None,
         description: "calls the guardian denied",
         command: |_| Command::Denied,
+        mid_turn: MidTurn::Yes,
+        device: false,
     },
     Builtin {
         name: "effort",
@@ -338,6 +383,8 @@ pub const BUILTINS: &[Builtin] = &[
         hint: Some("[off|low|medium|high|max|unset]"),
         description: "show or set the reasoning effort for this session",
         command: Command::Effort,
+        mid_turn: MidTurn::No,
+        device: false,
     },
     Builtin {
         name: "exit",
@@ -345,6 +392,8 @@ pub const BUILTINS: &[Builtin] = &[
         hint: None,
         description: "leave Fontaine",
         command: |_| Command::Exit,
+        mid_turn: MidTurn::No,
+        device: false,
     },
     Builtin {
         name: "expand",
@@ -352,6 +401,8 @@ pub const BUILTINS: &[Builtin] = &[
         hint: Some("[n | thinking]"),
         description: "print a tool call (command, output and diff) or the model's reasoning in full",
         command: Command::Expand,
+        mid_turn: MidTurn::Yes,
+        device: false,
     },
     Builtin {
         name: "export",
@@ -359,6 +410,8 @@ pub const BUILTINS: &[Builtin] = &[
         hint: Some("[path]"),
         description: "write the conversation to a Markdown file, or a folder with subagent transcripts",
         command: Command::Export,
+        mid_turn: MidTurn::No,
+        device: false,
     },
     Builtin {
         name: "goal",
@@ -366,6 +419,8 @@ pub const BUILTINS: &[Builtin] = &[
         hint: Some("[<condition> | clear]"),
         description: "keep working until a condition is met",
         command: Command::Goal,
+        mid_turn: MidTurn::No,
+        device: true,
     },
     Builtin {
         name: "guardian-disable",
@@ -373,6 +428,8 @@ pub const BUILTINS: &[Builtin] = &[
         hint: None,
         description: "turn the guardian off for this session (escape hatch)",
         command: |_| Command::GuardianDisable,
+        mid_turn: MidTurn::No,
+        device: false,
     },
     Builtin {
         name: "guardian-enable",
@@ -380,6 +437,8 @@ pub const BUILTINS: &[Builtin] = &[
         hint: None,
         description: "turn the guardian back on",
         command: |_| Command::GuardianEnable,
+        mid_turn: MidTurn::No,
+        device: false,
     },
     Builtin {
         name: "guardian-model",
@@ -387,6 +446,8 @@ pub const BUILTINS: &[Builtin] = &[
         hint: Some("[account/model]"),
         description: "choose the guardian model",
         command: Command::GuardianModel,
+        mid_turn: MidTurn::No,
+        device: false,
     },
     Builtin {
         name: "help",
@@ -394,6 +455,8 @@ pub const BUILTINS: &[Builtin] = &[
         hint: None,
         description: "list the commands and skills",
         command: |_| Command::Help,
+        mid_turn: MidTurn::Yes,
+        device: true,
     },
     Builtin {
         name: "hooks",
@@ -401,6 +464,8 @@ pub const BUILTINS: &[Builtin] = &[
         hint: None,
         description: "the configured hooks",
         command: |_| Command::Hooks,
+        mid_turn: MidTurn::Yes,
+        device: false,
     },
     Builtin {
         name: "init",
@@ -408,6 +473,8 @@ pub const BUILTINS: &[Builtin] = &[
         hint: None,
         description: "write or improve the project's instruction file",
         command: Command::Init,
+        mid_turn: MidTurn::No,
+        device: true,
     },
     Builtin {
         name: "keybindings",
@@ -415,6 +482,8 @@ pub const BUILTINS: &[Builtin] = &[
         hint: None,
         description: "the effective keybindings and where to change them",
         command: |_| Command::Keybindings,
+        mid_turn: MidTurn::Yes,
+        device: false,
     },
     Builtin {
         name: "login",
@@ -422,6 +491,8 @@ pub const BUILTINS: &[Builtin] = &[
         hint: Some("[account]"),
         description: "manage providers, add accounts and sign in",
         command: Command::Login,
+        mid_turn: MidTurn::No,
+        device: false,
     },
     Builtin {
         name: "loop",
@@ -429,6 +500,8 @@ pub const BUILTINS: &[Builtin] = &[
         hint: Some("[interval] <prompt> | list | stop [id]"),
         description: "run a prompt again and again while the session is idle",
         command: Command::Loop,
+        mid_turn: MidTurn::No,
+        device: false,
     },
     Builtin {
         name: "mcp",
@@ -436,6 +509,8 @@ pub const BUILTINS: &[Builtin] = &[
         hint: Some("[reconnect <name|all>]"),
         description: "the MCP servers and their state, or restart one",
         command: Command::Mcp,
+        mid_turn: MidTurn::WhenBare,
+        device: false,
     },
     Builtin {
         name: "memory",
@@ -443,6 +518,8 @@ pub const BUILTINS: &[Builtin] = &[
         hint: Some("[n]"),
         description: "list the instruction files, or open one in your editor",
         command: Command::Memory,
+        mid_turn: MidTurn::No,
+        device: false,
     },
     Builtin {
         name: "model",
@@ -450,6 +527,8 @@ pub const BUILTINS: &[Builtin] = &[
         hint: Some("[account/model|name|role]"),
         description: "choose the model",
         command: Command::Model,
+        mid_turn: MidTurn::No,
+        device: false,
     },
     Builtin {
         name: "output-style",
@@ -457,6 +536,8 @@ pub const BUILTINS: &[Builtin] = &[
         hint: Some("[name|none]"),
         description: "show or change the output style",
         command: Command::OutputStyle,
+        mid_turn: MidTurn::No,
+        device: false,
     },
     Builtin {
         name: "permissions",
@@ -464,6 +545,8 @@ pub const BUILTINS: &[Builtin] = &[
         hint: None,
         description: "the permission mode and rules in force",
         command: |_| Command::Permissions,
+        mid_turn: MidTurn::Yes,
+        device: false,
     },
     Builtin {
         name: "plugin",
@@ -471,6 +554,8 @@ pub const BUILTINS: &[Builtin] = &[
         hint: Some("install|uninstall|update|enable|disable|marketplace ..."),
         description: "manage plugins and marketplaces, or list them with no argument",
         command: Command::Plugin,
+        mid_turn: MidTurn::WhenBare,
+        device: false,
     },
     Builtin {
         name: "plugins",
@@ -478,6 +563,8 @@ pub const BUILTINS: &[Builtin] = &[
         hint: None,
         description: "the installed plugins",
         command: |_| Command::Plugins,
+        mid_turn: MidTurn::Yes,
+        device: false,
     },
     Builtin {
         name: "recap",
@@ -485,6 +572,8 @@ pub const BUILTINS: &[Builtin] = &[
         hint: None,
         description: "what this session has done so far, from the ledger",
         command: |_| Command::Recap,
+        mid_turn: MidTurn::Yes,
+        device: true,
     },
     Builtin {
         name: "reload-plugins",
@@ -492,6 +581,8 @@ pub const BUILTINS: &[Builtin] = &[
         hint: None,
         description: "apply plugin and skill changes to this session",
         command: |_| Command::ReloadPlugins,
+        mid_turn: MidTurn::No,
+        device: false,
     },
     Builtin {
         name: "remote",
@@ -501,6 +592,8 @@ pub const BUILTINS: &[Builtin] = &[
         ),
         description: "manage remote control: its bindings, tickets and attached devices",
         command: |argument| Command::Remote(crate::remote::parse_remote_command(&argument)),
+        mid_turn: MidTurn::Yes,
+        device: false,
     },
     Builtin {
         name: "remote-control-project",
@@ -508,6 +601,8 @@ pub const BUILTINS: &[Builtin] = &[
         hint: Some("[--ttl <duration>] | off"),
         description: "bind the Android app to this project: every session here turns remote control on by itself",
         command: |argument| Command::Remote(crate::remote::parse_project_command(&argument)),
+        mid_turn: MidTurn::Yes,
+        device: false,
     },
     Builtin {
         name: "remote-control-session",
@@ -515,6 +610,8 @@ pub const BUILTINS: &[Builtin] = &[
         hint: Some("[--ttl <duration>]"),
         description: "turn remote control on for this session and show a QR code the Android app can scan",
         command: |argument| Command::Remote(crate::remote::parse_session_command(&argument)),
+        mid_turn: MidTurn::Yes,
+        device: false,
     },
     Builtin {
         name: "rename",
@@ -522,6 +619,8 @@ pub const BUILTINS: &[Builtin] = &[
         hint: Some("[name]"),
         description: "name this session, or derive a name from the first message",
         command: Command::Rename,
+        mid_turn: MidTurn::No,
+        device: true,
     },
     Builtin {
         name: "resume",
@@ -529,6 +628,8 @@ pub const BUILTINS: &[Builtin] = &[
         hint: Some("[name-or-id]"),
         description: "switch to another session of this directory",
         command: Command::Resume,
+        mid_turn: MidTurn::No,
+        device: false,
     },
     Builtin {
         name: "rewind",
@@ -536,6 +637,8 @@ pub const BUILTINS: &[Builtin] = &[
         hint: None,
         description: "restore the code, the conversation or both to an earlier prompt",
         command: Command::Rewind,
+        mid_turn: MidTurn::No,
+        device: false,
     },
     Builtin {
         name: "skills",
@@ -543,6 +646,8 @@ pub const BUILTINS: &[Builtin] = &[
         hint: Some("[trust <name>]"),
         description: "the loaded skills, or trust one's allowed-tools",
         command: Command::Skills,
+        mid_turn: MidTurn::WhenBare,
+        device: false,
     },
     Builtin {
         name: "status",
@@ -550,6 +655,8 @@ pub const BUILTINS: &[Builtin] = &[
         hint: None,
         description: "version, session, model, mode and guardian",
         command: |_| Command::Status,
+        mid_turn: MidTurn::Yes,
+        device: true,
     },
     Builtin {
         name: "theme",
@@ -557,6 +664,8 @@ pub const BUILTINS: &[Builtin] = &[
         hint: Some("[<name>]"),
         description: "choose the colour theme",
         command: Command::Theme,
+        mid_turn: MidTurn::Yes,
+        device: false,
     },
     Builtin {
         name: "todos",
@@ -564,6 +673,8 @@ pub const BUILTINS: &[Builtin] = &[
         hint: None,
         description: "expand or collapse the task list",
         command: |_| Command::Todos,
+        mid_turn: MidTurn::Yes,
+        device: false,
     },
     Builtin {
         name: "transcript",
@@ -571,6 +682,8 @@ pub const BUILTINS: &[Builtin] = &[
         hint: None,
         description: "show or hide the full transcript view",
         command: |_| Command::Transcript,
+        mid_turn: MidTurn::Yes,
+        device: false,
     },
     Builtin {
         name: "vim",
@@ -578,6 +691,8 @@ pub const BUILTINS: &[Builtin] = &[
         hint: None,
         description: "toggle vim input mode (also: [tui] editor_mode)",
         command: |_| Command::Vim,
+        mid_turn: MidTurn::Yes,
+        device: false,
     },
 ];
 
@@ -1387,6 +1502,45 @@ mod tests {
         let mut sorted = names.clone();
         sorted.sort_unstable();
         assert_eq!(names, sorted);
+    }
+
+    #[test]
+    fn every_row_builds_a_command_that_finds_its_row_back() {
+        for builtin in BUILTINS {
+            let command = (builtin.command)(String::new());
+            let name = command
+                .name()
+                .unwrap_or_else(|| panic!("`{}` builds a command with no name", builtin.name));
+            let found = BUILTINS
+                .iter()
+                .find(|b| b.name == name)
+                .unwrap_or_else(|| panic!("`{name}` has no row"));
+            assert_eq!(found.mid_turn, builtin.mid_turn, "{}", builtin.name);
+            assert_eq!(found.device, builtin.device, "{}", builtin.name);
+        }
+    }
+
+    #[test]
+    fn the_remote_rows_carry_the_same_facts() {
+        let rows: Vec<&Builtin> = BUILTINS
+            .iter()
+            .filter(|b| b.name == "remote" || b.name.starts_with("remote-control-"))
+            .collect();
+        assert_eq!(rows.len(), 3);
+        for row in &rows {
+            assert_eq!(row.mid_turn, rows[0].mid_turn, "{}", row.name);
+            assert_eq!(row.device, rows[0].device, "{}", row.name);
+        }
+    }
+
+    #[test]
+    fn a_name_that_is_no_builtin_is_a_device_skill_that_queues() {
+        let other = Command::Other {
+            name: "deploy".into(),
+            argument: String::new(),
+        };
+        assert!(other.device_allowed());
+        assert!(!other.runs_mid_turn());
     }
 
     #[test]

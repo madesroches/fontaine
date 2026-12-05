@@ -1,10 +1,10 @@
 use std::collections::VecDeque;
 
-use crate::config_panel::ConfigKey;
 use crate::provider_dialog::{
     DialogKey, Outcome, ProviderDialog, Secret, log_out_summary, sign_in_failure,
     stored_key_summary,
 };
+use crate::ui::actions::Deferral;
 use crate::{Action, App, Command, Ui};
 use fontaine_sdk::core::accounts::{self, AccountsError, ExternalCheckError, NewAccount};
 use fontaine_sdk::core::agent::AgentRuntime;
@@ -232,60 +232,64 @@ impl<R: FnMut(&mut App)> Ui<R> {
                     Some(step) = steps.recv() => self.sign_in_step(step),
                     input = self.input.recv() => match input {
                         None => break None,
-                        Some(input) => match self.act_on(runtime, input) {
-                            Action::Providers(DialogKey::CancelSignIn) | Action::Interrupt => {
-                                break None;
+                        Some(input) => {
+                            let action = self.act_on(runtime, input);
+                            let Some(action) = self
+                                .common_action(runtime, action, Deferral::Queue, true)
+                                .await
+                            else {
+                                continue;
+                            };
+                            match action {
+                                Action::Providers(DialogKey::CancelSignIn) | Action::Interrupt => {
+                                    break None;
+                                }
+                                // Leaving is not a cancelled sign-in: the session is over, and the
+                                // idle loop that called this sees the latch.
+                                Action::Quit => break None,
+                                Action::Command { command: Command::Exit, .. } => {
+                                    self.request_quit(runtime);
+                                    break None;
+                                }
+                                // No turn ends here to review AFK exits later, so review them at once.
+                                Action::CycleMode => {
+                                    self.cycle_mode(runtime, false);
+                                    self.review_afk_exits(runtime).await;
+                                }
+                                // A turn or a sign-in is under way, so a rewind cannot start: the picker closes.
+                                Action::SelectRewind(_) => self.app.rewind = None,
+                                Action::OpenRewind | Action::Rewind { .. } => {}
+                                Action::RetryDenied(_)
+                                | Action::Guardian(_)
+                                | Action::UsagePause(_)
+                                | Action::KillAgent(_)
+                                | Action::MessageAgent { .. }
+                                | Action::KillJob(_)
+                                | Action::PickModel(..)
+                                | Action::ResumeSession(_)
+                                | Action::Providers(_)
+                                | Action::Config(_)
+                                | Action::OpenPicker(_)
+                                | Action::Server(_)
+                                | Action::None
+                                | Action::CopyTicket
+                                | Action::Submit(..)
+                                | Action::AttachClipboard
+                                | Action::Queue(_)
+                                | Action::Command { .. }
+                                | Action::EditQueued
+                                | Action::Shell(_)
+                                | Action::GuardianOff(_)
+                                | Action::Pairing(_)
+                                | Action::Bug(_)
+                                | Action::AfkReview(_)
+                                | Action::SkillTrust(_)
+                                | Action::PluginApprove(_)
+                                | Action::SetupReview(_)
+                                | Action::SetupComposition(_)
+                                | Action::CancelWakeup => {}
                             }
-                            // Leaving is not a cancelled sign-in: the session is over, and the
-                            // idle loop that called this sees the latch.
-                            Action::Quit => break None,
-                            Action::Command { command: Command::Exit, .. } => {
-                                self.request_quit(runtime);
-                                break None;
-                            }
-                            Action::CycleMode => {
-                                self.cycle_mode(runtime, false);
-                                self.review_afk_exits(runtime).await;
-                            }
-                            Action::RetryDenied(index) => self.retry_denied(runtime, index),
-                            Action::Guardian(answer) => self.answer_unavailable(runtime, answer).await,
-                            Action::UsagePause(answer) => self.answer_usage_pause(runtime, answer).await,
-                            Action::KillAgent(id) => self.kill_agent(runtime, &id),
-                            Action::MessageAgent { id, text } => {
-                                self.message_agent(runtime, id, text);
-                            }
-                            Action::KillJob(id) => self.kill_job(runtime, &id),
-                            Action::PickModel(purpose, reference) => {
-                                self.pending_pick = Some((purpose, reference));
-                            }
-                            Action::ResumeSession(id) => self.pending_resume = Some(id),
-                            Action::Providers(request) => self.queue_provider(request),
-                            Action::Config(change) => self.pending_config.push_back(change),
-                            Action::OpenPicker(slot) => {
-                                self.pending_config.push_back(ConfigKey::OpenPicker(slot));
-                            }
-                            // A turn or a sign-in is under way, so a rewind cannot start: the picker closes.
-                            Action::SelectRewind(_) => self.app.rewind = None,
-                            Action::OpenRewind | Action::Rewind { .. } => {}
-                            Action::Server(_)
-                            | Action::None
-                            | Action::CopyTicket
-                            | Action::Submit(..)
-                            | Action::AttachClipboard
-                            | Action::Queue(_)
-                            | Action::Command { .. }
-                            | Action::EditQueued
-                            | Action::Shell(_)
-                            | Action::GuardianOff(_)
-                | Action::Pairing(_)
-                            | Action::Bug(_)
-                            | Action::AfkReview(_)
-                            | Action::SkillTrust(_)
-                            | Action::PluginApprove(_)
-                            | Action::SetupReview(_)
-                            | Action::SetupComposition(_)
-                            | Action::CancelWakeup => {}
-                        },
+                        }
                     },
                     Some(prompt) = self.prompts.recv() => self.on_prompt(Some(runtime), prompt),
                     Some(first) = self.agent_events.recv() => self.on_agent_events(runtime, first),

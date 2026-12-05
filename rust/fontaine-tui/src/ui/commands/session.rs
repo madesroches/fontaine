@@ -1,14 +1,81 @@
 use std::ops::ControlFlow::{self, Break, Continue};
 use std::path::{Path, PathBuf};
 
+use crate::resume_picker::ResumePicker;
+use crate::ui::turn::{CommandOutcome, Submission};
 use crate::{App, SessionTarget, Ui};
 use fontaine_sdk::core::agent::AgentRuntime;
+use fontaine_sdk::core::instructions;
 use fontaine_sdk::core::ledger::Record;
+use fontaine_sdk::core::prompt;
 use fontaine_sdk::core::session::{self, Session};
 use fontaine_sdk::tools::error_chain::chain;
 use fontaine_sdk::tools::gate::ROOT_AGENT;
 
 impl<R: FnMut(&mut App)> Ui<R> {
+    /// `/init`: has the agent write or improve the project instruction file.
+    pub(crate) async fn init_command(
+        &mut self,
+        runtime: &mut AgentRuntime,
+        raw: &str,
+        argument: &str,
+    ) -> ControlFlow<(), CommandOutcome> {
+        if !argument.is_empty() {
+            self.app
+                .transcript
+                .error(format!("/init takes no argument, not `{argument}`"));
+            return Continue(CommandOutcome::Done);
+        }
+        if self.refuse_if_stopped(runtime, raw) {
+            return Continue(CommandOutcome::Done);
+        }
+        match self.prompt_passes(runtime, raw).await {
+            Break(()) => return Break(()),
+            Continue(false) => return Continue(CommandOutcome::Done),
+            Continue(true) => {}
+        }
+        let (target, existing) = instructions::init_target(&runtime.primary_root());
+        // Recorded before the turn so the guardian judging the write has this intent.
+        runtime.append(Record::UserMessage {
+            remote: self.current_remote.clone(),
+            origin: Default::default(),
+            text: format!("/init: create or improve {}", target.display()),
+            attachments: Vec::new(),
+            agent: None,
+        });
+        Continue(CommandOutcome::Turn(Submission::Expanded {
+            text: "/init".to_string(),
+            prompt: prompt::init_prompt(&target, existing),
+        }))
+    }
+
+    /// `/resume`: opens the picker, or switches to the named session.
+    pub(crate) fn resume_command(
+        &mut self,
+        runtime: &AgentRuntime,
+        argument: &str,
+        has_pending: bool,
+    ) -> ControlFlow<(), CommandOutcome> {
+        if argument.is_empty() {
+            let others = session::list(&self.data_dir, Some(&self.app.primary_root))
+                .into_iter()
+                .filter(|info| info.id != runtime.session.id)
+                // Every launch writes a start, so a session nothing was said in is only noise.
+                .filter(|info| info.name.is_some() || info.first_prompt.is_some())
+                .collect();
+            self.app.resume = Some(ResumePicker::new(others, std::time::SystemTime::now()));
+            Continue(CommandOutcome::AwaitingModal)
+        } else if has_pending {
+            self.refuse_switch("/resume");
+            Continue(CommandOutcome::Done)
+        } else {
+            match self.switch_to(runtime, argument) {
+                Break(()) => Break(()),
+                Continue(()) => Continue(CommandOutcome::Done),
+            }
+        }
+    }
+
     /// Leaves for the session `text` names (an id or a name), once it is known to exist.
     pub(crate) fn switch_to(&mut self, runtime: &AgentRuntime, text: &str) -> ControlFlow<()> {
         self.switch_from(&runtime.session.id, text)

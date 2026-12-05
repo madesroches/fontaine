@@ -1,9 +1,9 @@
 use std::collections::VecDeque;
 use std::path::Path;
 
-use crate::config_panel::ConfigKey;
 use crate::input::{MAX_ATTACHMENT_BYTES, PendingAttachment};
 use crate::transcript::Transcript;
+use crate::ui::actions::Deferral;
 use crate::{Action, App, Command, Ui, parse_command};
 use fontaine_sdk::core::RuntimeError;
 use fontaine_sdk::core::activity::TurnScope;
@@ -541,40 +541,65 @@ impl<R: FnMut(&mut App)> Ui<R> {
                 // Input before the work: a quit already waiting must not lose a same-poll race.
                 input = self.input.recv() => match input {
                     None => return Err(TurnEnd::InputClosed),
-                    Some(input) => match self.act_on(runtime, input) {
-                        Action::Quit => return Err(TurnEnd::InputClosed),
-                        Action::Interrupt => return Err(TurnEnd::Interrupted),
-                        Action::CycleMode => self.cycle_mode(runtime, true),
-                        Action::RetryDenied(index) if retry => self.retry_denied(runtime, index),
-                        Action::Guardian(answer) => self.answer_unavailable(runtime, answer).await,
-                        Action::UsagePause(answer) => self.answer_usage_pause(runtime, answer).await,
-                        Action::KillAgent(id) => self.kill_agent(runtime, &id),
-                        Action::MessageAgent { id, text } => self.message_agent(runtime, id, text),
-                        Action::KillJob(id) => self.kill_job(runtime, &id),
-                        Action::PickModel(purpose, reference) => {
-                            self.pending_pick = Some((purpose, reference));
-                        }
-                        Action::ResumeSession(id) => self.pending_resume = Some(id),
-                        Action::Providers(request) => self.queue_provider(request),
-                        Action::Config(change) => self.pending_config.push_back(change),
-                        Action::OpenPicker(slot) => {
-                            self.pending_config.push_back(ConfigKey::OpenPicker(slot));
-                        }
-                        Action::Queue(entry) if queueing => {
-                            self.remember(entry.raw());
-                            runtime.steering.queue(entry);
-                        }
-                        Action::AttachClipboard => self.attach_clipboard(runtime).await,
-                        Action::EditQueued if queueing => self.edit_queued(runtime),
-                        Action::Command { command, raw } => {
-                            self.remember(&raw);
-                            self.run_typed_immediate(runtime, &command);
-                            if self.quitting() {
-                                return Err(TurnEnd::InputClosed);
+                    Some(input) => {
+                        let action = self.act_on(runtime, input);
+                        let Some(action) = self
+                            .common_action(runtime, action, Deferral::Queue, retry)
+                            .await
+                        else {
+                            continue;
+                        };
+                        match action {
+                            Action::Quit => return Err(TurnEnd::InputClosed),
+                            Action::Interrupt => return Err(TurnEnd::Interrupted),
+                            // The caller's turn ends through `drain_deferred`, which reviews AFK exits.
+                            Action::CycleMode => self.cycle_mode(runtime, true),
+                            Action::Queue(entry) if queueing => {
+                                self.remember(entry.raw());
+                                runtime.steering.queue(entry);
                             }
+                            Action::AttachClipboard => self.attach_clipboard(runtime).await,
+                            Action::EditQueued if queueing => self.edit_queued(runtime),
+                            Action::Command { command, raw } => {
+                                self.remember(&raw);
+                                self.run_typed_immediate(runtime, &command);
+                                if self.quitting() {
+                                    return Err(TurnEnd::InputClosed);
+                                }
+                            }
+                            // A prompts-only wait must not retry a denied call mid-flight.
+                            Action::RetryDenied(_)
+                            | Action::Queue(_)
+                            | Action::EditQueued
+                            | Action::None
+                            | Action::Submit(..)
+                            | Action::Shell(_)
+                            | Action::ResumeSession(_)
+                            | Action::PickModel(..)
+                            | Action::Providers(_)
+                            | Action::Config(_)
+                            | Action::OpenPicker(_)
+                            | Action::Guardian(_)
+                            | Action::UsagePause(_)
+                            | Action::KillAgent(_)
+                            | Action::MessageAgent { .. }
+                            | Action::KillJob(_)
+                            | Action::SelectRewind(_)
+                            | Action::Rewind { .. }
+                            | Action::OpenRewind
+                            | Action::Server(_)
+                            | Action::CancelWakeup
+                            | Action::GuardianOff(_)
+                            | Action::Pairing(_)
+                            | Action::CopyTicket
+                            | Action::Bug(_)
+                            | Action::AfkReview(_)
+                            | Action::SkillTrust(_)
+                            | Action::PluginApprove(_)
+                            | Action::SetupReview(_)
+                            | Action::SetupComposition(_) => {}
                         }
-                        _ => {}
-                    },
+                    }
                 },
                 result = &mut *fut => return Ok(result),
                 Some(prompt) = self.prompts.recv() => self.on_prompt(Some(runtime), prompt),
@@ -1040,7 +1065,7 @@ impl<R: FnMut(&mut App)> Ui<R> {
     /// Serves a picker or dialog a queued command opened, with the same handlers the idle loop
     /// gives it, applying choices directly; replay stays suspended until it closes. A session
     /// switch is refused while older submissions wait, so typed input is never lost to it.
-    async fn serve_modal(
+    pub(super) async fn serve_modal(
         &mut self,
         runtime: &mut AgentRuntime,
         pending: &VecDeque<Submission>,
@@ -1065,10 +1090,16 @@ impl<R: FnMut(&mut App)> Ui<R> {
                     Action::None
                 }
             };
+            let Some(action) = self
+                .common_action(runtime, action, Deferral::Now, true)
+                .await
+            else {
+                continue;
+            };
+            let Some(action) = self.common_action_now(runtime, action).await else {
+                continue;
+            };
             match action {
-                Action::PickModel(purpose, reference) => {
-                    self.apply_pick(runtime, purpose, &reference).await
-                }
                 Action::ResumeSession(id) => {
                     if pending.iter().any(|s| !s.is_remote()) {
                         self.refuse_switch("/resume");
@@ -1076,9 +1107,6 @@ impl<R: FnMut(&mut App)> Ui<R> {
                     }
                     return self.switch_to(runtime, &id);
                 }
-                Action::Providers(request) => self.provider_request(runtime, request).await,
-                Action::Config(change) => self.config_change(runtime, change),
-                Action::OpenPicker(slot) => self.open_config_picker(runtime, slot).await,
                 Action::SelectRewind(turn) => self.offer_rewind(runtime, turn),
                 Action::Rewind {
                     plan,
@@ -1097,17 +1125,22 @@ impl<R: FnMut(&mut App)> Ui<R> {
                     self.request_quit(runtime);
                     return Break(());
                 }
+                // No turn ends here to review AFK exits later, so review them at once.
                 Action::CycleMode => {
                     self.cycle_mode(runtime, false);
                     self.review_afk_exits(runtime).await;
                 }
-                Action::RetryDenied(index) => self.retry_denied(runtime, index),
-                Action::Guardian(answer) => self.answer_unavailable(runtime, answer).await,
-                Action::UsagePause(answer) => self.answer_usage_pause(runtime, answer).await,
-                Action::KillAgent(id) => self.kill_agent(runtime, &id),
-                Action::MessageAgent { id, text } => self.message_agent(runtime, id, text),
-                Action::KillJob(id) => self.kill_job(runtime, &id),
-                Action::None
+                Action::RetryDenied(_)
+                | Action::Guardian(_)
+                | Action::UsagePause(_)
+                | Action::KillAgent(_)
+                | Action::MessageAgent { .. }
+                | Action::KillJob(_)
+                | Action::PickModel(..)
+                | Action::Providers(_)
+                | Action::Config(_)
+                | Action::OpenPicker(_)
+                | Action::None
                 | Action::Submit(..)
                 | Action::AttachClipboard
                 | Action::Queue(_)
@@ -1478,27 +1511,21 @@ impl<R: FnMut(&mut App)> Ui<R> {
                 // Input first: a quit already waiting must not lose a same-poll race to the run.
                 input = self.input.recv() => match input {
                     None => break TurnEnd::InputClosed,
-                    Some(input) => match self.act_on(runtime, input) {
+                    Some(input) => {
+                        let action = self.act_on(runtime, input);
+                        let Some(action) = self
+                            .common_action(runtime, action, Deferral::Queue, true)
+                            .await
+                        else {
+                            continue;
+                        };
+                        match action {
                         // Leaving is not an interruption: nothing is restored or replayed, and
                         // no hook or continuation follows.
                         Action::Quit => break TurnEnd::InputClosed,
                         Action::Interrupt => break TurnEnd::Interrupted,
+                        // `drain_deferred` reviews AFK exits when the turn ends.
                         Action::CycleMode => self.cycle_mode(runtime, true),
-                        Action::RetryDenied(index) => self.retry_denied(runtime, index),
-                        Action::Guardian(answer) => self.answer_unavailable(runtime, answer).await,
-                        Action::UsagePause(answer) => self.answer_usage_pause(runtime, answer).await,
-                        Action::KillAgent(id) => self.kill_agent(runtime, &id),
-                        Action::MessageAgent { id, text } => self.message_agent(runtime, id, text),
-                        Action::KillJob(id) => self.kill_job(runtime, &id),
-                        Action::PickModel(purpose, reference) => {
-                            self.pending_pick = Some((purpose, reference));
-                        }
-                        Action::ResumeSession(id) => self.pending_resume = Some(id),
-                        Action::Providers(request) => self.queue_provider(request),
-                        Action::Config(change) => self.pending_config.push_back(change),
-                        Action::OpenPicker(slot) => {
-                            self.pending_config.push_back(ConfigKey::OpenPicker(slot));
-                        }
                         Action::Queue(entry) => {
                             self.remember(entry.raw());
                             runtime.steering.queue(entry);
@@ -1515,7 +1542,18 @@ impl<R: FnMut(&mut App)> Ui<R> {
                         // A turn or a sign-in is under way, so a rewind cannot start: the picker closes.
                         Action::SelectRewind(_) => self.app.rewind = None,
                         Action::OpenRewind | Action::Rewind { .. } => {}
-                        Action::Server(_)
+                        Action::RetryDenied(_)
+                        | Action::Guardian(_)
+                        | Action::UsagePause(_)
+                        | Action::KillAgent(_)
+                        | Action::MessageAgent { .. }
+                        | Action::KillJob(_)
+                        | Action::PickModel(..)
+                        | Action::ResumeSession(_)
+                        | Action::Providers(_)
+                        | Action::Config(_)
+                        | Action::OpenPicker(_)
+                        | Action::Server(_)
                         | Action::None
                         | Action::Submit(..)
                         | Action::Shell(_)
@@ -1529,7 +1567,8 @@ impl<R: FnMut(&mut App)> Ui<R> {
                         | Action::SetupComposition(_)
                         | Action::CopyTicket
                         | Action::CancelWakeup => {}
-                    },
+                        }
+                    }
                 },
                 // Before the turn: a stopped session gets no further tool-capable model turn.
                 Ok(()) = self.afk_stops.changed() => break TurnEnd::Stopped,

@@ -1,3 +1,4 @@
+mod actions;
 mod commands;
 mod goal;
 pub(crate) use commands::Launcher;
@@ -22,7 +23,7 @@ use crate::agents_panel::{AgentsPanel, BoardRow, JobRow, PanelRow, trimmed_count
 use crate::config_panel::ConfigKey;
 use crate::denials::{DeniedList, UnavailablePrompt};
 use crate::input::{MAX_ATTACHMENT_BYTES, PendingAttachment, PendingMedia};
-use crate::resume_picker::ResumePicker;
+use crate::ui::actions::Deferral;
 use crate::ui::schedule::IDLE_POLL;
 use crate::ui::turn::{CommandOutcome, SkillRun, Submission};
 use crate::usage_prompt::UsagePausePrompt;
@@ -32,14 +33,9 @@ use fontaine_sdk::core::afk_report::AfkSource;
 use fontaine_sdk::core::agent::{AgentRuntime, Delivered, MessageRefusal, SuggestionInputs};
 use fontaine_sdk::core::config::PermissionMode;
 use fontaine_sdk::core::gate::AfkRefusal;
-use fontaine_sdk::core::goal::{GoalArg, first_turn_prompt, parse_goal_arg};
-use fontaine_sdk::core::instructions;
-use fontaine_sdk::core::ledger::Record;
 use fontaine_sdk::core::ledger::{MessageOrigin, RemoteSender};
 use fontaine_sdk::core::notice::Notice;
-use fontaine_sdk::core::prompt;
 use fontaine_sdk::core::quota::{AccountUsage, Quota, QuotaSource, UsageRole};
-use fontaine_sdk::core::session;
 use fontaine_sdk::core::statusline::{self, StatuslineState};
 use fontaine_sdk::core::usage_ledger::{UsageLedger, UsageSource};
 use fontaine_sdk::tools::error_chain::chain;
@@ -1075,8 +1071,18 @@ impl<R: FnMut(&mut App)> Ui<R> {
             {
                 self.trigger_statusline(StatuslineTrigger::Scheduled);
             }
+            let Some(action) = self
+                .common_action(runtime, action, Deferral::Now, true)
+                .await
+            else {
+                continue;
+            };
+            let Some(action) = self.common_action_now(runtime, action).await else {
+                continue;
+            };
             match action {
                 Action::Quit => return,
+                // Idle: nothing defers the AFK exit to a turn's end, so review it at once.
                 Action::CycleMode => {
                     self.cycle_mode(runtime, false);
                     self.review_afk_exits(runtime).await;
@@ -1100,9 +1106,6 @@ impl<R: FnMut(&mut App)> Ui<R> {
                 }
                 Action::EditQueued => self.edit_queued(runtime),
                 Action::CancelWakeup => self.cancel_wakeup(runtime),
-                Action::RetryDenied(index) => self.retry_denied(runtime, index),
-                Action::Guardian(answer) => self.answer_unavailable(runtime, answer).await,
-                Action::UsagePause(answer) => self.answer_usage_pause(runtime, answer).await,
                 Action::ResumeSession(id) => {
                     if self.switch_to(runtime, &id).is_break() {
                         return;
@@ -1118,16 +1121,17 @@ impl<R: FnMut(&mut App)> Ui<R> {
                     self.run_rewind(runtime, plan, what, overwrite_changed)
                         .await
                 }
-                Action::KillAgent(id) => self.kill_agent(runtime, &id),
-                Action::MessageAgent { id, text } => self.message_agent(runtime, id, text),
-                Action::KillJob(id) => self.kill_job(runtime, &id),
-                Action::PickModel(purpose, reference) => {
-                    self.apply_pick(runtime, purpose, &reference).await;
-                }
-                Action::Providers(request) => self.provider_request(runtime, request).await,
-                Action::Config(change) => self.config_change(runtime, change),
-                Action::OpenPicker(slot) => self.open_config_picker(runtime, slot).await,
                 Action::Server(_)
+                | Action::RetryDenied(_)
+                | Action::Guardian(_)
+                | Action::UsagePause(_)
+                | Action::KillAgent(_)
+                | Action::MessageAgent { .. }
+                | Action::KillJob(_)
+                | Action::PickModel(..)
+                | Action::Providers(_)
+                | Action::Config(_)
+                | Action::OpenPicker(_)
                 | Action::None
                 | Action::Interrupt
                 | Action::Queue(_)
@@ -1467,56 +1471,7 @@ impl<R: FnMut(&mut App)> Ui<R> {
                 // The dialog stays open after the log-in it started; replay waits for it.
                 Continue(CommandOutcome::AwaitingModal)
             }
-            Command::Goal(argument) => match parse_goal_arg(&argument) {
-                GoalArg::Status => {
-                    let status = runtime.session.goal().status(runtime.tree_spend());
-                    self.app.transcript.notice(status.describe());
-                    Continue(CommandOutcome::Done)
-                }
-                GoalArg::Clear => {
-                    match runtime.clear_goal() {
-                        Some(cleared) => self
-                            .app
-                            .transcript
-                            .notice(format!("Goal cleared: {}", cleared.condition)),
-                        None => self.app.transcript.notice("No goal set"),
-                    }
-                    Continue(CommandOutcome::Done)
-                }
-                GoalArg::Set(condition) => {
-                    if self.refuse_if_stopped(runtime, raw) {
-                        return Continue(CommandOutcome::Done);
-                    }
-                    match self.prompt_passes(runtime, raw).await {
-                        Break(()) => return Break(()),
-                        Continue(false) => return Continue(CommandOutcome::Done),
-                        Continue(true) => {}
-                    }
-                    if let Err(e) = runtime.set_goal(&condition) {
-                        runtime.clear_prompt_context();
-                        self.app
-                            .transcript
-                            .error(fontaine_sdk::tools::error_chain::chain(&e));
-                        return Continue(CommandOutcome::Done);
-                    }
-                    self.app
-                        .transcript
-                        .notice(format!("Goal set: {}", condition.trim()));
-                    // The first turn is the user's: the line they typed is the intent the
-                    // guardian reads, and later goal turns are harness notes.
-                    runtime.append(Record::UserMessage {
-                        remote: self.current_remote.clone(),
-                        origin: Default::default(),
-                        text: raw.to_string(),
-                        attachments: Vec::new(),
-                        agent: None,
-                    });
-                    Continue(CommandOutcome::Turn(Submission::Expanded {
-                        text: raw.to_string(),
-                        prompt: first_turn_prompt(&condition),
-                    }))
-                }
-            },
+            Command::Goal(argument) => self.goal_command(runtime, raw, &argument).await,
             Command::Copy(argument) => {
                 self.copy(&argument);
                 Continue(CommandOutcome::Done)
@@ -1525,55 +1480,8 @@ impl<R: FnMut(&mut App)> Ui<R> {
                 self.memory(runtime, &argument);
                 Continue(CommandOutcome::Done)
             }
-            Command::Init(argument) => {
-                if !argument.is_empty() {
-                    self.app
-                        .transcript
-                        .error(format!("/init takes no argument, not `{argument}`"));
-                    return Continue(CommandOutcome::Done);
-                }
-                if self.refuse_if_stopped(runtime, raw) {
-                    return Continue(CommandOutcome::Done);
-                }
-                match self.prompt_passes(runtime, raw).await {
-                    Break(()) => return Break(()),
-                    Continue(false) => return Continue(CommandOutcome::Done),
-                    Continue(true) => {}
-                }
-                let (target, existing) = instructions::init_target(&runtime.primary_root());
-                // Recorded before the turn so the guardian judging the write has this intent.
-                runtime.append(Record::UserMessage {
-                    remote: self.current_remote.clone(),
-                    origin: Default::default(),
-                    text: format!("/init: create or improve {}", target.display()),
-                    attachments: Vec::new(),
-                    agent: None,
-                });
-                Continue(CommandOutcome::Turn(Submission::Expanded {
-                    text: "/init".to_string(),
-                    prompt: prompt::init_prompt(&target, existing),
-                }))
-            }
-            Command::Resume(argument) => {
-                if argument.is_empty() {
-                    let others = session::list(&self.data_dir, Some(&self.app.primary_root))
-                        .into_iter()
-                        .filter(|info| info.id != runtime.session.id)
-                        // Every launch writes a start, so a session nothing was said in is only noise.
-                        .filter(|info| info.name.is_some() || info.first_prompt.is_some())
-                        .collect();
-                    self.app.resume = Some(ResumePicker::new(others, SystemTime::now()));
-                    Continue(CommandOutcome::AwaitingModal)
-                } else if has_pending {
-                    self.refuse_switch("/resume");
-                    Continue(CommandOutcome::Done)
-                } else {
-                    match self.switch_to(runtime, &argument) {
-                        Break(()) => Break(()),
-                        Continue(()) => Continue(CommandOutcome::Done),
-                    }
-                }
-            }
+            Command::Init(argument) => self.init_command(runtime, raw, &argument).await,
+            Command::Resume(argument) => self.resume_command(runtime, &argument, has_pending),
             Command::Rewind(argument) => {
                 if !argument.is_empty() {
                     self.app.transcript.error(format!(
@@ -1669,8 +1577,27 @@ impl<R: FnMut(&mut App)> Ui<R> {
                     Continue(SkillRun::Spent) => Continue(CommandOutcome::Done),
                 }
             }
-            // The immediate UI set, already handled above by `runs_mid_turn`.
-            _ => Continue(CommandOutcome::Done),
+            // The immediate UI set, already run by the `runs_mid_turn` check above. `Skills` and
+            // `Plugin` are here for their bare forms, which that check catches.
+            Command::Help
+            | Command::Status
+            | Command::Theme(_)
+            | Command::Todos
+            | Command::Transcript
+            | Command::Agents
+            | Command::Denied
+            | Command::Permissions
+            | Command::Hooks
+            | Command::Plugins
+            | Command::Expand(_)
+            | Command::Config
+            | Command::Recap
+            | Command::Cost
+            | Command::Vim
+            | Command::Keybindings
+            | Command::Remote(_)
+            | Command::Skills(_)
+            | Command::Plugin(_) => Continue(CommandOutcome::Done),
         }
     }
 
@@ -1731,7 +1658,34 @@ impl<R: FnMut(&mut App)> Ui<R> {
             Command::Keybindings => self.keybindings(),
             Command::Exit => self.request_quit(runtime),
             Command::Remote(command) => self.remote_command(runtime, command),
-            _ => {}
+            // Queued like a message, or needing the runtime mutably: `dispatch_inner` runs them.
+            Command::AddDir(_)
+            | Command::Afk(_)
+            | Command::Btw(_)
+            | Command::Clear(_)
+            | Command::Compact(_)
+            | Command::Context(_)
+            | Command::OutputStyle(_)
+            | Command::Model(_)
+            | Command::Effort(_)
+            | Command::GuardianModel(_)
+            | Command::Bug(_)
+            | Command::GuardianDisable
+            | Command::GuardianEnable
+            | Command::AutoModeSetup
+            | Command::Login(_)
+            | Command::ReloadPlugins
+            | Command::Loop(_)
+            | Command::Goal(_)
+            | Command::Copy(_)
+            | Command::Init(_)
+            | Command::Memory(_)
+            | Command::Resume(_)
+            | Command::Branch(_)
+            | Command::Rewind(_)
+            | Command::Rename(_)
+            | Command::Export(_)
+            | Command::Other { .. } => {}
         }
     }
 

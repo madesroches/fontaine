@@ -1049,21 +1049,15 @@ mod tests {
 
     #[test]
     fn the_device_command_picker_is_exactly_the_hosts_device_list() {
-        use crate::commands::{Command, builtin_menu, parse_command};
-
-        let host_list: Vec<String> = builtin_menu()
-            .into_iter()
-            .filter(|entry| {
-                parse_command(&format!("/{}", entry.name))
-                    .is_some_and(|c| !matches!(c, Command::Other { .. }) && c.device_allowed())
-            })
-            .map(|entry| entry.name)
+        let mut host_list: Vec<String> = crate::commands::BUILTINS
+            .iter()
+            .filter(|builtin| builtin.device)
+            .map(|builtin| builtin.name.to_string())
             .collect();
         let mut picker: Vec<String> = fontaine_android::commands::DEVICE_COMMANDS
             .iter()
             .map(|c| c.name.to_string())
             .collect();
-        let mut host_list = host_list;
         picker.sort_unstable();
         host_list.sort_unstable();
         assert_eq!(picker, host_list);

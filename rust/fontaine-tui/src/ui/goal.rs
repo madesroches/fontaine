@@ -6,14 +6,75 @@ use std::ops::ControlFlow::{self, Break, Continue};
 use std::path::Path;
 
 use fontaine_sdk::core::agent::AgentRuntime;
-use fontaine_sdk::core::goal::{Applied, Due, Judgment, Step};
-use fontaine_sdk::core::ledger::{GoalEvent, MessageOrigin};
+use fontaine_sdk::core::goal::{
+    Applied, Due, GoalArg, Judgment, Step, first_turn_prompt, parse_goal_arg,
+};
+use fontaine_sdk::core::ledger::{GoalEvent, MessageOrigin, Record};
 use fontaine_sdk::core::turn::TurnOutcome;
 
-use crate::ui::turn::{EndOfTurn, Serve, TurnEnd, end_of_turn};
+use crate::ui::turn::{CommandOutcome, EndOfTurn, Serve, Submission, TurnEnd, end_of_turn};
 use crate::{App, Ui};
 
 impl<R: FnMut(&mut App)> Ui<R> {
+    /// `/goal`: shows or clears the goal, or sets one and starts its first turn.
+    pub(crate) async fn goal_command(
+        &mut self,
+        runtime: &mut AgentRuntime,
+        raw: &str,
+        argument: &str,
+    ) -> ControlFlow<(), CommandOutcome> {
+        match parse_goal_arg(argument) {
+            GoalArg::Status => {
+                let status = runtime.session.goal().status(runtime.tree_spend());
+                self.app.transcript.notice(status.describe());
+                Continue(CommandOutcome::Done)
+            }
+            GoalArg::Clear => {
+                match runtime.clear_goal() {
+                    Some(cleared) => self
+                        .app
+                        .transcript
+                        .notice(format!("Goal cleared: {}", cleared.condition)),
+                    None => self.app.transcript.notice("No goal set"),
+                }
+                Continue(CommandOutcome::Done)
+            }
+            GoalArg::Set(condition) => {
+                if self.refuse_if_stopped(runtime, raw) {
+                    return Continue(CommandOutcome::Done);
+                }
+                match self.prompt_passes(runtime, raw).await {
+                    Break(()) => return Break(()),
+                    Continue(false) => return Continue(CommandOutcome::Done),
+                    Continue(true) => {}
+                }
+                if let Err(e) = runtime.set_goal(&condition) {
+                    runtime.clear_prompt_context();
+                    self.app
+                        .transcript
+                        .error(fontaine_sdk::tools::error_chain::chain(&e));
+                    return Continue(CommandOutcome::Done);
+                }
+                self.app
+                    .transcript
+                    .notice(format!("Goal set: {}", condition.trim()));
+                // The first turn is the user's: the line they typed is the intent the
+                // guardian reads, and later goal turns are harness notes.
+                runtime.append(Record::UserMessage {
+                    remote: self.current_remote.clone(),
+                    origin: Default::default(),
+                    text: raw.to_string(),
+                    attachments: Vec::new(),
+                    agent: None,
+                });
+                Continue(CommandOutcome::Turn(Submission::Expanded {
+                    text: raw.to_string(),
+                    prompt: first_turn_prompt(&condition),
+                }))
+            }
+        }
+    }
+
     /// Shows how a turn ended for the goal: a pause the turn caused.
     pub(super) fn goal_after_turn(&mut self, runtime: &AgentRuntime, end: &TurnEnd) {
         let paused = match end {
