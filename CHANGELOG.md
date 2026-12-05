@@ -11,6 +11,9 @@ All notable changes are recorded here. The format follows
 - The Android app has one portable error-chain renderer (it now skips a cause its parent's message
   already repeats, as the CLI does) and one `Activity::report` for the warn-then-notice pattern
   (#858).
+- The TUI's five copies of the `Action` match share one handler (`ui/actions.rs`), both command
+  matches are exhaustive, the `/goal`, `/init` and `/resume` bodies moved out of `dispatch_inner`,
+  and `runs_mid_turn` and `device_allowed` read one per-command table in `BUILTINS` (#853).
 - The "who is calling" and "is this the root agent" checks have one home each
   (`tools::agent_id::{caller, is_root}` and `tools::gate::is_main`), and `fontaine-remote` exports
   `ROOT_AGENT` so the Android app no longer hard-codes it (#856).

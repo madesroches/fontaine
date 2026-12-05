@@ -118,7 +118,7 @@ pub struct Builtin { /* existing */ pub mid_turn: MidTurn, pub device: bool }
 
 ## Documentation
 
-No user-facing docs change. If `docs/tui.md` describes which commands run mid-turn or from a device, verify it still matches (grep for "mid-turn" and "device"). No `CHANGELOG.md` entry: it does not carry refactor entries.
+No user-facing docs change. If `docs/tui.md` describes which commands run mid-turn or from a device, verify it still matches (grep for "mid-turn" and "device"). `CHANGELOG.md` gets one `Changed` entry, as for the other internal refactors.
 
 ## Testing Strategy
 
