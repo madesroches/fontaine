@@ -52,8 +52,7 @@ a source the message repeats.
    `source: Option<Box<dyn Error + Send + Sync>>`; `json_body` sets it to the `serde_json::Error`
    and the detail becomes just `not JSON`. `Error::source()` returns it. The `PartialEq, Eq`
    derive on `ParseError` is dropped (the boxed field). `fontaine-evals/src/screen.rs:354-358`
-   (`Failure::new(error.reason, error.detail)`) builds the detail with `chain(&error)`. Update the
-   `systemone.rs` test at ~:249 (`detail.starts_with("not JSON")`) and `screen_unit.rs`.
+   (`Failure::new(error.reason, error.detail)`) builds the detail with `chain(&error)`.
 3. **`scanner/pg2.rs`**: new `Pg2Error` enum, one variant per current message: `Read { name, source: io::Error }`,
    `Config { source: serde_json::Error }`, `EmptyLabelMap`, `Tokenizer { source: Box<dyn Error+Send+Sync> }`
    (both tokenizer.json sites), `Weights { source: candle_core::Error }`,
@@ -65,17 +64,19 @@ a source the message repeats.
    `fail(notices, crate::tools::error_chain::chain(&e))`. `Pg2Scanner::run` renders
    `failed(chain(&e))`.
 4. **`scanner.rs`**: new private `CommandError` enum (`Spawn { source }`, `NoOutput`,
-   `Read { source }`, `Wait { source }`, `Timeout(secs)`), the `work` future returns it, and the
-   single `failed(chain(&error))` site renders it. The model-unavailable message stays
+   `Read { source }`, `Wait { source }`, `Timeout(secs)`). Only `Read` and `Wait` come from the
+   `work` future; `Spawn`, `NoOutput` and `Timeout` are built at their existing early returns in
+   `scanner.rs`. Every site renders with `failed(chain(&error))`. The model-unavailable message stays
    `failed(format!("the scanner model is unavailable: {reason}"))` (`reason` is a `String`).
 5. **`screen.rs`**: new `ReadError` enum (`Endpoint { source: url::ParseError }`,
-   `Request { source: reqwest::Error }`, `Body { source }`, `Status { server: &'static str,
-   status, detail: Option<String> }`, `Unparseable { source }`, `Pairing(String)`, `Backend(..)`,
-   `Question`, `Timeout(Duration)` (text "no answer within {ms} ms", asserted by `screen.rs:1104`),
+   `Request { source: reqwest::Error }`, `Body { source: reqwest::Error }`, `Status { server: &'static str,
+   status, detail: Option<String> }`, `Unparseable { source: Box<dyn Error + Send + Sync> }`, `Pairing(String)`, `Backend(String)`,
+   `Answer(String)`, `Question`, `Timeout(Duration)` (text "no answer within {ms} ms", asserted by `screen.rs:879`/`1098`),
    `WarmUpTimeout` (uses the `WARM_UP_TIMEOUT` constant)) used by `warm_up`, `read`, `read_detailed`,
-   `ask_ollama`, `ask_systemone`, `risk_from`, `check_pairing`, `check_backend`. `ReadError` is
-   `pub` and re-exported next to `Reader` (as `guardian.rs:43` does for the check fns); the crate
-   root is semver-stable. Existing
+   `ask_ollama`, `ask_systemone`. `check_pairing`, `check_backend` and `risk_from` keep returning
+   `String` (no wrapped cause; `check_*` are `pub` and re-exported at `guardian.rs:43`);
+   `read_detailed`/`ask_ollama` wrap them as `Pairing`/`Backend`/`Answer`. `ReadError` is `pub` and
+   re-exported next to `Reader`; the crate root is semver-stable. Existing
    `format!("request failed: {}", chain(&e))` sites become `ReadError::Request`, whose Display is
    `request failed`.
 6. **`composition/`**: `run_script` returns `Result<VerdictKind, ScriptError>` (`Start { source }`,
@@ -88,8 +89,6 @@ a source the message repeats.
    string — it is the rendering point; `Ran::Failed(_, String)` likewise is built with `chain`.
    `warm_up` returns `Vec<(String, Result<(), ReadError>)>`; its caller
    `fontaine-evals/src/runner.rs` (~l.898, prints failures with `{e}`) renders with `chain`.
-   `composition/mod.rs:215-217` feeds `check_pairing`/`check_backend` errors into
-   `CompositionError::at(name, string)`: render with `chain`.
    `Composed::unavailable_reason` (~l.428) likewise renders with `chain`.
 
 Rendering rule: `chain` is called exactly where a `String` reason is created for `Scan::Failed`,
@@ -99,10 +98,10 @@ Rendering rule: `chain` is called exactly where a `String` reason is created for
 
 1. `structured.rs`/`guardian.rs`: `ModelReachability::detail` and the `lacks_tool_support`
    explanation with `chain`.
-2. `systemone.rs`: `ParseError` source; update `fontaine-evals/src/screen.rs` and tests.
+2. `systemone.rs`: `ParseError` source; update `fontaine-evals/src/screen.rs`.
 3. `screen.rs`: `ReadError`, delete the private `chain`; migrate functions; update
    `composition/eval.rs`, `composition/mod.rs` (`warm_up`, `run_script`,
-   `check_pairing`/`check_backend` call, `unavailable_reason`) and `fontaine-evals/src/runner.rs`.
+   `unavailable_reason`) and `fontaine-evals/src/runner.rs`.
 4. `scanner.rs`: `CommandError`.
 5. `scanner/pg2.rs`: `Pg2Error`; update `load` callers.
 6. Update/extend tests (below), then run the gate commands from `rust/`: `cargo fmt --check`,
@@ -113,8 +112,8 @@ Rendering rule: `chain` is called exactly where a `String` reason is created for
 
 `guardian/structured.rs`, `guardian/guardian.rs`, `guardian/systemone.rs`, `guardian/screen.rs`,
 `guardian/scanner.rs`, `guardian/scanner/pg2.rs`, `guardian/composition/{mod,eval}.rs`,
-`core/scanner_stage.rs`, `fontaine-evals/src/{runner,screen}.rs`, `fontaine-evals/tests/screen_unit.rs`, `CHANGELOG.md` (the entry notes the
-signature change of `Reader::read`/`read_detailed`/`warm_up`, `check_pairing`, `check_backend` and
+`core/scanner_stage.rs`, `fontaine-evals/src/{runner,screen}.rs`, `CHANGELOG.md` (the entry notes the
+signature change of `Reader::read`/`read_detailed`/`warm_up` and
 `Composition::warm_up`).
 
 ## Decisions
@@ -136,8 +135,11 @@ Unreleased. If a docs page quotes an exact reason string that changes, update it
 Unit tests only, in the existing test modules:
 
 - Fail-closed pinning: for each migrated path, existing tests that assert `Scan::Failed` /
-  `FailClosed` / `Outcome::Failed` must stay green unchanged — they are the proof outcomes did not
-  change. Where a test asserts exact reason text, update it only if the chain order changes it.
+  `FailClosed` / `Outcome::Failed` must stay green — they are the proof outcomes did not change.
+  Tests that touch the new types are rewritten: the `screen.rs` `unwrap_err()` assertions (~850,
+  879, 942, 1079, 1098, 1105, 1127) assert on `chain(&err)`, and the `pg2.rs` tests at ~235
+  (`assert_eq!(finite_score(..), Ok(..))`) and ~257-261 (`malicious_class`) use `unwrap()` /
+  `matches!` since `Pg2Error` cannot be `PartialEq`.
 - New: each new error type's `source()` returns the cause (`Pg2Error::Config`, `CommandError::Spawn`
   with a missing program, `ReadError::Request`/`Unparseable`, `ParseError` from `json_body`,
   `ScriptError`), and `chain()` of it includes the cause text.
