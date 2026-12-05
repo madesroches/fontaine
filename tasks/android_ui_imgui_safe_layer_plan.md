@@ -75,6 +75,8 @@ Everything below is a thin wrapper; no new behavior.
   its public signature. The frame bracket (backend shims, `igNewFrame`, `igRender`) stays in
   `android/mod.rs` and `Harness::frame`.
   `Ui` is `!Send`/`!Sync` (PhantomData of a raw pointer) since ImGui state is thread-bound.
+  `'f` is the lifetime of the `draw` call. Every guard and wrapper below (including `DrawList`)
+  holds a `PhantomData<&'ui Ui>` borrowing the token, so it cannot outlive it.
 - Guards, each created by a `Ui` method and undoing on `Drop`:
   - `style_color(&self, idx, rgba) -> StyleColor` (pops 1), plus `style_colors` for the 3-color
     button push (one guard, count n)
@@ -96,9 +98,18 @@ Everything below is a thin wrapper; no new behavior.
   any call-specific argument invariant (NUL-terminated string kept alive for the call).
 - String handling: one `fn cstr(&str) -> CString` (the existing `c`, NULs stripped) used inside
   the layer so callers never see pointers.
-- Calls that take or return raw pointers (draw list, font, `igGetStyle`, `igGetIO_Nil`) get safe
-  accessors returning plain data (`style().frame_padding()`, `io().delta_time()`, …) or a
-  short-lived borrowed wrapper where the code mutates through the pointer. Where an ImGui call
+- Calls that take or return raw pointers (draw list, font, `igGetStyle`, `igGetIO_Nil`) never
+  expose them:
+  - `draw_list(&self) -> DrawList<'ui>` wraps `igGetWindowDrawList`, borrows `&'ui Ui`, and has
+    one method for exactly each `ImDrawList_*` call `ui.rs` uses today (`add_rect_filled`,
+    `add_rect`, `add_line`, `add_circle_filled`, `add_text` (both `FontPtr` and `Vec2` forms),
+    `add_image_quad`, `clip_rect_min`, `clip_rect_max`) and no others.
+  - `style()` and `io()` return read-only value accessors (`style().scrollbar_size()`,
+    `io().delta_time()`, `io().mouse_clicked_pos(0)`, …) that copy plain data out; they hand out
+    no pointer or `&mut`.
+  - The few IO mutations (display size, delta time, backend flags, ini filename; used only in
+    `Harness` setup and per-frame display-size updates) are named `Ui` methods, not a mutable IO
+    handle. Where an ImGui call
   is used exactly once with unusual arguments, it still goes behind a named `Ui` method rather
   than leaving `sys::` in a caller.
 - One audited `unsafe` block per wrapped call, grouped by macro where trivial; the exact count
@@ -153,6 +164,8 @@ which runs on every PR.
 - 2026-12-05 Guards, not closure-style scopes: the code early-returns and mutates `taps`/`state` across scopes.
 - 2026-12-05 Split first as a pure move, then migrate to the safe layer, so the migration review is not mixed with relocation.
 - 2026-12-05 AFK: the frame bracket stays in `android/mod.rs` and `Harness::frame`; `ui::draw` keeps its signature and creates the token via one audited `unsafe fn Ui::assume_frame_open()`; no `Ui::frame`.
+- 2026-12-05 AFK: draw-list, IO and style access: `draw_list()` returns a `DrawList<'ui>` borrowing `&'ui Ui` with methods for exactly the `ImDrawList_*` calls in use; `style()`/`io()` are read-only value accessors and the few IO mutations are named `Ui` methods.
+- 2026-12-05 AFK: every guard and wrapper holds `PhantomData<&'ui Ui>` so it cannot outlive the token; `'f` is the lifetime of the `draw` call.
 - 2026-12-05 The portable controller for `android/mod.rs` tap/input logic is out of scope; file it as a follow-up issue.
 
 ## Documentation
