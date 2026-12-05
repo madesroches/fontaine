@@ -550,7 +550,6 @@ async fn revoking_a_terminal_device_closes_its_connection() {
         let error = failure(&mut client).await;
         assert!(error.contains("Revoked"), "{error}");
         ui.wait_for("revoked test-laptop").await;
-        ui.wait_for("detached").await;
         let screen = ui.screen();
         assert!(!screen.contains("test-laptop detached"), "{screen}");
     })

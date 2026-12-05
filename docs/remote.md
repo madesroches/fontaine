@@ -206,8 +206,10 @@ The mirrored status also carries the host's computer name, the session's primary
 a line from its first prompt since the last `/clear`, for the device to name the session by; a device
 that pairs with several hosts uses them to tell the hosts apart.
 
-Host notices (a device attaching or detaching, who answered an approval) name the device by its
-label, a controller by its binding's label; the audit log and the ledger keep the node id.
+Host notices (who answered an approval) name the device by its label, a controller by its binding's
+label; the audit log and the ledger keep the node id. A device attaching or detaching is recorded in
+the audit log only, so a flaky connection does not fill the transcript; the status bar shows the
+attached count.
 
 A device sends a prompt, a slash line, a message to a subagent, a stop for one, or a permission mode:
 
