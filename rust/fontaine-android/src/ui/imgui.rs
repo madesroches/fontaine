@@ -110,7 +110,7 @@ macro_rules! guard {
         #[must_use = "the push is undone when this is dropped"]
         pub(super) struct $name<'ui> {
             $($field: $ty,)*
-            _ui: PhantomData<&'ui ()>,
+            _ui: PhantomData<(&'ui (), *const ())>,
         }
 
         impl Drop for $name<'_> {
@@ -168,8 +168,10 @@ guard!(
 /// A window begun with `igBegin`, which wants its end whether or not the window is visible.
 #[must_use = "the window ends when this is dropped"]
 pub(super) struct Window<'ui> {
+    // Only tests inspect it; production ends the window the same way either way.
+    #[cfg(test)]
     visible: bool,
-    _ui: PhantomData<&'ui ()>,
+    _ui: PhantomData<(&'ui (), *const ())>,
 }
 
 impl Window<'_> {
@@ -191,7 +193,7 @@ impl Drop for Window<'_> {
 #[must_use = "the child ends when this is dropped"]
 pub(super) struct Child<'ui> {
     visible: bool,
-    _ui: PhantomData<&'ui ()>,
+    _ui: PhantomData<(&'ui (), *const ())>,
 }
 
 impl Child<'_> {
@@ -491,8 +493,10 @@ impl Ui<'_> {
         let name = cstr(name);
         // SAFETY: `&self` proves a frame is open; `name` is NUL-terminated; the guard ends the
         // window whether or not it is visible.
+        #[cfg_attr(not(test), allow(unused_variables))]
         let visible = unsafe { sys::igBegin(name.as_ptr(), std::ptr::null_mut(), flags) };
         Window {
+            #[cfg(test)]
             visible,
             _ui: PhantomData,
         }
