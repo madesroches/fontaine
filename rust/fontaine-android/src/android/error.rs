@@ -1,5 +1,5 @@
 //! The activity's error type: a message that keeps the EGL or camera status it came from as its
-//! `source()`, rendered once with `chain` where it is logged.
+//! `source()`, rendered once with `crate::error_chain::chain` where it is logged.
 
 use std::error::Error as StdError;
 use std::fmt;
@@ -62,15 +62,3 @@ impl fmt::Display for CameraStatus {
 }
 
 impl StdError for CameraStatus {}
-
-/// The message followed by each cause, joined with `: `.
-pub fn chain(error: &(dyn StdError + 'static)) -> String {
-    let mut text = error.to_string();
-    let mut source = error.source();
-    while let Some(cause) = source {
-        text.push_str(": ");
-        text.push_str(&cause.to_string());
-        source = cause.source();
-    }
-    text
-}

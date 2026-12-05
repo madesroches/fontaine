@@ -7,6 +7,7 @@
 pub mod app;
 pub mod chrome;
 pub mod commands;
+pub(crate) mod error_chain;
 pub mod field;
 pub mod ime;
 pub mod keys;
