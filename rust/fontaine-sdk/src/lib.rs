@@ -7,6 +7,7 @@ pub(crate) mod cost;
 pub mod error;
 pub mod events;
 pub mod guardian;
+pub mod procgroup;
 pub mod run;
 pub mod session;
 pub mod tools;
@@ -107,7 +108,7 @@ mod boundary {
         for module in ["core", "tools", "agents"] {
             assert!(
                 !uses("guardian", module),
-                "src/guardian names crate::{module}; it must stay liftable"
+                "src/guardian names crate::{module}; shared helpers belong in dependency-free crate-root modules"
             );
         }
     }

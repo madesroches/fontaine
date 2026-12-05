@@ -24,7 +24,7 @@ pub mod names;
 pub mod notebook;
 pub mod powershell;
 pub mod preclassify;
-pub mod procgroup;
+pub use crate::procgroup;
 pub mod result_pipeline;
 pub mod risk;
 pub mod schedule;
