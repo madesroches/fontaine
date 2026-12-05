@@ -19,7 +19,7 @@ hand-written (`impl Display` + `impl std::error::Error`, e.g. `evasion.rs`, `cri
 The guardian module must not import `core`/`tools`/`agents` (test-enforced, `lib.rs:107-112`), so it
 uses the crate-root re-export `crate::chain` (`lib.rs:20`). `screen.rs` (~l.480) has its own private
 `fn chain` that does not de-dup; delete it and use `crate::chain`. Reason text may change slightly
-from de-duplication; update exact-text tests accordingly.
+from de-duplication; update exact-text tests whose text changes.
 
 - `scanner.rs` ~257/276/280: `CommandScanner::run` builds `failed(format!("...: {e}"))` and an
   inner `Result<_, String>`. `failed()` (l.100) makes `Scan::Failed { reason: String }`.
@@ -34,8 +34,7 @@ from de-duplication; update exact-text tests accordingly.
   `host.rs` `read()` pass the string into the Rune script; `Outcome::Failed(String)`.
 - `systemone.rs` 124: `json_body` wraps `serde_json::Error` into `ParseError { detail: String }`
   via `format!("not JSON: {e}")`.
-- `structured.rs` 115: `ModeResolver::resolve() -> Result<OutputMode, String>` (the string is the
-  probe's `Incapable(reason)`); 380-391: `ModelReachability::detail` uses `error.to_string()` on a
+- `structured.rs` 380-391: `ModelReachability::detail` uses `error.to_string()` on a
   `PromptError`, dropping rig's `source()` chain.
 
 ## Design
@@ -46,48 +45,51 @@ of the module's enum rather than separate types. Types are `#[derive(Debug)]`, i
 (own message only, never the cause's text) and `Error::source()`. `chain()` already de-duplicates
 a source the message repeats.
 
-1. **`structured.rs`**: `ModeResolver::resolve` keeps `Result<_, String>`.
-   `ModelReachability::detail` renders `chain(error)` instead of `error.to_string()` for the
+1. **`structured.rs`**: `ModelReachability::detail` renders `chain(error)` instead of `error.to_string()` for the
    `Unreachable`, `Unusable` and empty-body `Refused` arms; `PromptError` is a real `Error`.
    `guardian.rs:362` (the `lacks_tool_support` explanation) uses `chain(&error)` as well.
 2. **`systemone.rs`**: `ParseError` keeps its kind (`unparseable` etc.) and gains
    `source: Option<Box<dyn Error + Send + Sync>>`; `json_body` sets it to the `serde_json::Error`
-   and the detail becomes just `not JSON`. `Error::source()` returns it.
+   and the detail becomes just `not JSON`. `Error::source()` returns it. The `PartialEq, Eq`
+   derive on `ParseError` is dropped (the boxed field). `fontaine-evals/src/screen.rs:354-358`
+   (`Failure::new(error.reason, error.detail)`) builds the detail with `chain(&error)`. Update the
+   `systemone.rs` test at ~:249 (`detail.starts_with("not JSON")`) and `screen_unit.rs`.
 3. **`scanner/pg2.rs`**: new `Pg2Error` enum, one variant per current message: `Read { name, source: io::Error }`,
    `Config { source: serde_json::Error }`, `EmptyLabelMap`, `Tokenizer { source: Box<dyn Error+Send+Sync> }`
    (both tokenizer.json sites), `Weights { source: candle_core::Error }`,
    `Build { source: candle_core::Error }`, `Tokenize { source: Box<dyn Error+Send+Sync> }`,
    `Abandoned`, `Inference { source: candle_core::Error }`, `NonFinite(f64)`, `LoadTimeout(secs)`,
-   `LoadFailed { source: JoinError }`. Functions return `Result<_, Pg2Error>`;
+   `LoadFailed(String)` (tokio's `JoinError` has no `source()`). Functions return `Result<_, Pg2Error>`;
    `Pg2Scanner::load` returns `Result<Pg2Scanner, Pg2Error>`. Its sole caller,
    `core/scanner_stage.rs:284-288` (`Err(e) => fail(notices, e)`), becomes
    `fail(notices, crate::tools::error_chain::chain(&e))`. `Pg2Scanner::run` renders
    `failed(chain(&e))`.
 4. **`scanner.rs`**: new private `CommandError` enum (`Spawn { source }`, `NoOutput`,
    `Read { source }`, `Wait { source }`, `Timeout(secs)`), the `work` future returns it, and the
-   single `failed(chain(&error))` site renders it. The model-unavailable message becomes
-   `failed(format!("the scanner model is unavailable: {}", chain(&reason)))`.
+   single `failed(chain(&error))` site renders it. The model-unavailable message stays
+   `failed(format!("the scanner model is unavailable: {reason}"))` (`reason` is a `String`).
 5. **`screen.rs`**: new `ReadError` enum (`Endpoint { source: url::ParseError }`,
    `Request { source: reqwest::Error }`, `Body { source }`, `Status { server: &'static str,
    status, detail: Option<String> }`, `Unparseable { source }`, `Pairing(String)`, `Backend(..)`,
-   `Question`, `Timeout`, `WarmUpTimeout`) used by `warm_up`, `read`, `read_detailed`,
+   `Question`, `Timeout(Duration)` (text "no answer within {ms} ms", asserted by `screen.rs:1104`),
+   `WarmUpTimeout` (uses the `WARM_UP_TIMEOUT` constant)) used by `warm_up`, `read`, `read_detailed`,
    `ask_ollama`, `ask_systemone`, `risk_from`, `check_pairing`, `check_backend`. `ReadError` is
    `pub` and re-exported next to `Reader` (as `guardian.rs:43` does for the check fns); the crate
    root is semver-stable. Existing
    `format!("request failed: {}", chain(&e))` sites become `ReadError::Request`, whose Display is
    `request failed`.
 6. **`composition/`**: `run_script` returns `Result<VerdictKind, ScriptError>` (`Start { source }`,
-   `Run { source }`, `NotAVerdict(type)`); `eval.rs` `Answered.result` and `ReadRecord.result`
+   `Run { source }`, `NotAVerdict(String)` wrapping `host.rs` `verdict_of`'s message, which is
+   unchanged); `eval.rs` `Answered.result` and `ReadRecord.result`
    stay `Result<f64, String>`: `send` renders the `ReadError` with `chain` once where it builds
    `Answered`. Its own string errors ("the read was cancelled", "no reader is configured for ...")
-   stay strings; "the read did not finish: {error}" flattens a `JoinError`, so that site renders
-   it with a proper source/chain instead. `host.rs` `read()` renders `chain` for the Rune script's
-   `Result<Score, String>` (the script boundary stays a string). `Outcome::Failed(String)` stays a
+   stay strings; "the read did not finish: {error}" (a `JoinError`, no `source()`) is left as is.
+   `host.rs` is unchanged (`ReadRecord.result` is already a `String`). `Outcome::Failed(String)` stays a
    string — it is the rendering point; `Ran::Failed(_, String)` likewise is built with `chain`.
-   `warm_up` returns `Vec<(String, Result<(), ReadError>)>`; its callers (`core/agent/setup.rs`
-   discards it) render with `chain`, including `fontaine-evals/src/runner.rs` (~l.898, prints
-   `warm_up` failures with `{e}`). `composition/mod.rs:215-217` feeds `check_pairing`/`check_backend`
-   errors into `CompositionError::at(name, string)`: render with `chain`/`to_string`.
+   `warm_up` returns `Vec<(String, Result<(), ReadError>)>`; its caller
+   `fontaine-evals/src/runner.rs` (~l.898, prints failures with `{e}`) renders with `chain`.
+   `composition/mod.rs:215-217` feeds `check_pairing`/`check_backend` errors into
+   `CompositionError::at(name, string)`: render with `chain`.
    `Composed::unavailable_reason` (~l.428) likewise renders with `chain`.
 
 Rendering rule: `chain` is called exactly where a `String` reason is created for `Scan::Failed`,
@@ -97,9 +99,9 @@ Rendering rule: `chain` is called exactly where a `String` reason is created for
 
 1. `structured.rs`/`guardian.rs`: `ModelReachability::detail` and the `lacks_tool_support`
    explanation with `chain`.
-2. `systemone.rs`: `ParseError` source.
+2. `systemone.rs`: `ParseError` source; update `fontaine-evals/src/screen.rs` and tests.
 3. `screen.rs`: `ReadError`, delete the private `chain`; migrate functions; update
-   `composition/eval.rs`, `host.rs`, `composition/mod.rs` (`warm_up`, `run_script`,
+   `composition/eval.rs`, `composition/mod.rs` (`warm_up`, `run_script`,
    `check_pairing`/`check_backend` call, `unavailable_reason`) and `fontaine-evals/src/runner.rs`.
 4. `scanner.rs`: `CommandError`.
 5. `scanner/pg2.rs`: `Pg2Error`; update `load` callers.
@@ -110,24 +112,18 @@ Rendering rule: `chain` is called exactly where a `String` reason is created for
 ## Files to Modify
 
 `guardian/structured.rs`, `guardian/guardian.rs`, `guardian/systemone.rs`, `guardian/screen.rs`,
-`guardian/scanner.rs`, `guardian/scanner/pg2.rs`, `guardian/composition/{mod,eval,host}.rs`,
-`core/scanner_stage.rs`, `fontaine-evals/src/runner.rs`, `CHANGELOG.md` (the entry notes the
+`guardian/scanner.rs`, `guardian/scanner/pg2.rs`, `guardian/composition/{mod,eval}.rs`,
+`core/scanner_stage.rs`, `fontaine-evals/src/{runner,screen}.rs`, `fontaine-evals/tests/screen_unit.rs`, `CHANGELOG.md` (the entry notes the
 signature change of `Reader::read`/`read_detailed`/`warm_up`, `check_pairing`, `check_backend` and
 `Composition::warm_up`).
-
-## Trade-offs
-
-- One shared guardian error enum vs one per module: per-module (as the issue proposes) keeps each
-  variant set meaningful and avoids a catch-all type in a module that must stay dependency-light.
-- `thiserror`: not a current dependency; hand-written impls match neighboring modules and avoid a
-  new dependency (and a `cargo deny` review).
-- Keeping `Outcome::Failed(String)` / `Scan::Failed { reason: String }`: these are the audit-log
-  record shapes (and serialized); the rule is to render once at the point of recording, so they
-  stay strings.
 
 ## Decisions
 
 - 2026-12-05: `ModeResolver::resolve` keeps `Result<_, String>` (the string is the probe's reason, no cause to preserve).
+- 2026-12-05: one error enum per module, not a shared one (keeps variant sets meaningful in a dependency-light module).
+- 2026-12-05: hand-written impls, no `thiserror` (matches neighboring modules, avoids a new dependency and `cargo deny` review).
+- 2026-12-05: `Outcome::Failed(String)` / `Scan::Failed { reason: String }` stay strings (audit-log, serialized shapes; render once at recording).
+- 2026-12-05: flattening sites are in scope only where the type has a real `source()` chain; `JoinError` sites (`composition/mod.rs:557`, pg2 `run` "the scan failed", `eval.rs:217`) and rig `StructuredOutputError` sites (`scanner.rs` "no usable verdict", `guardian.rs:384`) are left alone.
 
 ## Documentation
 
