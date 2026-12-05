@@ -59,7 +59,9 @@ The exact file boundaries follow the function groups above; a function moves wit
 is called from. Items used across files are `pub(super)`; `Tap`, `UiState`, `Frame`,
 `PreviewView` and `draw` stay the only crate-visible API, re-exported from `ui/mod.rs`, so
 `android/mod.rs` and `lib.rs` do not change. Test-only items (`ITEM_RECTS`, `item_key`,
-`record_item_rect`) live in `ui/widgets.rs` under `#[cfg(test)]`; `tests.rs` reads them.
+`record_item_rect`) live in `ui/widgets.rs` under `#[cfg(test)]` as `pub(super)`; `ITEM_RECTS` is
+cleared from `draw` in `screen.rs` and read in `tests.rs`. `record_item_rect` uses the safe `Ui`
+item-rect getters, not raw `sys::`.
 
 ### Safe layer (`ui/imgui.rs`)
 
@@ -99,10 +101,9 @@ Everything below is a thin wrapper; no new behavior.
   short-lived borrowed wrapper where the code mutates through the pointer. Where an ImGui call
   is used exactly once with unusual arguments, it still goes behind a named `Ui` method rather
   than leaving `sys::` in a caller.
-- One audited `unsafe` block per wrapped ImGui call (roughly 60+ across ~120 distinct
-  functions, small getters possibly grouped by a macro), still far fewer than the ~137
-  scattered mentions; no `unsafe` and no `sys::` outside `imgui.rs` except the test harness's
-  context setup and `android/mod.rs`.
+- One audited `unsafe` block per wrapped call, grouped by macro where trivial; the exact count
+  is measured at implementation. No `unsafe` and no `sys::` outside `imgui.rs`, except the test
+  `Harness`'s context/IO setup and `android/mod.rs`.
 - Where today's code relies on the nesting order of pushes (e.g. `heading` pushes font then
   color and pops color then font), guards are bound to named locals so drop order (reverse of
   declaration) matches; `drop(guard)` is used when a push must end before the end of the scope.
@@ -125,16 +126,15 @@ which runs on every PR.
 2. Mechanical split first, no behavior change: convert `ui.rs` to `ui/mod.rs` + files per the
    layout, move functions verbatim, set visibility, move `mod tests` to `ui/tests.rs`. Tests
    green, clippy green. Commit.
-3. Create `ui/imgui.rs` with `Ui`, the guards and leaf helpers; add the host unit tests below.
+3. Create `ui/imgui.rs` with `Ui` (including `Ui::assume_frame_open`, with `ui::draw` creating
+   the token), the guards and leaf helpers; add the host unit tests below.
 4. Migrate callers file by file (`widgets` first, then `home`, `session`, `overlays`, `screen`),
    replacing raw pairs with guards/helpers and threading `ui: &Ui` through the drawing functions.
    Keep tests green after each file.
-5. Add `Ui::assume_frame_open` and have `ui::draw` create the token with it; the frame
-   bracket stays in `android/mod.rs` and `Harness::frame`.
-6. Add `[lints.clippy] undocumented_unsafe_blocks = "deny"`; fix every remaining violation
+5. Add `[lints.clippy] undocumented_unsafe_blocks = "deny"`; fix every remaining violation
    (host and, via the Android target check, `android/`).
-7. Docs: nothing user-facing; add `CHANGELOG.md` entry per repo convention.
-8. Run the Essential Commands (`fmt`, `clippy --all-targets -D warnings`, `test`, `doc`).
+6. Docs: nothing user-facing; add the `CHANGELOG.md` entry per repo convention.
+7. Run the Essential Commands (`fmt`, `clippy --all-targets -D warnings`, `test`, `doc`).
 
 ## Files to Modify
 
@@ -157,8 +157,8 @@ which runs on every PR.
 
 ## Documentation
 
-No `docs/` page covers this internal structure. `CHANGELOG.md` gets a line under Unreleased
-(internal refactor). If `docs/android.md` mentions `ui.rs` by path, update it.
+No `docs/` page covers this internal structure. `CHANGELOG.md` gets a line at the end of the
+matching subject's section under `[Unreleased]` (internal refactor).
 
 ## Testing Strategy
 
@@ -175,7 +175,7 @@ No `docs/` page covers this internal structure. `CHANGELOG.md` gets a line under
   - NUL bytes in labels/text are stripped, not panics (`cstr`)
 - `cargo clippy --all-targets -- -D warnings` enforces the new lint on the host build.
 - Android-only code (`android/*`) is not built on the host; the lint there is checked by the
-  `android.yml` step `cargo ndk -t arm64-v8a --platform 26 clippy -p fontaine-android --all-targets -- -D warnings`.
+  `android.yml` step quoted under Lint.
 
 ## Manual Verification
 
