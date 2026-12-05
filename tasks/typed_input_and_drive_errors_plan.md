@@ -51,7 +51,8 @@ rendered once with `error_chain::chain`, and folds `drive`'s closure parameters 
   `RuntimeError::new(..)` with the existing text; a `Malformed` from `user_line` →
   `RuntimeError::new(malformed.to_string())` (no prefix, as today). `chain` reproduces the old
   `prefix: cause` text. `open_input`'s caller renders with `chain` where it prints/exits (exit
-  code 2 preserved).
+  code 2 preserved). `Input::next` keeps the `InputError` signature and converts the helper's
+  `RuntimeError` with `.map_err(Into::into)`; only the private helpers return `RuntimeError`.
 - `claude_compat`/`acp`/`session.rs` impls change only the signature; `Failed(why)` converts with
   `.into()`.
 
@@ -65,7 +66,9 @@ rendered once with `error_chain::chain`, and folds `drive`'s closure parameters 
   io::Result<()>>` and `suspend: Suspend`; `drive` becomes
   `drive(setup, launch_dir, notices, input, options)` (five parameters, `#[allow]` removed).
   `Default` keeps working for tests: discarding render, `Ok(())` clipboard, `no_suspend()`.
-  Harness code sets the fields it needs with struct-update syntax.
+  `World::run_with` overwrites `render` and `clipboard` on the options it is given; `run_linear`
+  uses struct-update syntax. Full-literal builders (`quit.rs:19`, `remote_binding.rs:435` if
+  complete) add `..DriveOptions::default()`.
 
 ## Implementation Steps
 
@@ -109,8 +112,9 @@ rendered once with `error_chain::chain`, and folds `drive`'s closure parameters 
 ## Testing Strategy
 
 - Unit: `run_session` with a test `InputSource` whose error has a `source()` — the notice and
-  `input_failed` text carry the whole chain once (extend the existing failing-input test in
-  `fontaine-sdk/tests/activity.rs`), exit code from `failure_code` preserved.
+  `input_failed` text carry the whole chain once (a new test beside the failing-input test in
+  `fontaine-sdk/tests/activity.rs`, with a recording sink capturing `notice` and `input_failed`
+  and an `InputSource` whose error has a `source()`), exit code from `failure_code` preserved.
 - Unit: the `parse_user_line` cases are rewritten to assert on the `chain()` text, which equals
   the old message.
 - Existing headless integration tests (`fontaine -p`) cover exit code 2 and stderr text for bad
