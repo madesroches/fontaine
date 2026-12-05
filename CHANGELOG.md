@@ -51,6 +51,10 @@ All notable changes are recorded here. The format follows
 
 ### Added
 
+- `/model <name>` switches to a listed model whose id contains the name (`/model sonnet`), when the
+  name is not a role or a reference. Several matches are ordered by recent use, then newest id; the
+  notice names the others, and the saved `[model] model` is the full reference. With no match the
+  error adds close references and the accounts that could not be listed (#867).
 - In the Android app, swiping left on a session's transcript returns to the home screen, as the
   drawer's Leave tile does; the session stays live in its card. On a transcript wider than the
   screen the swipe works once it is scrolled to its right edge (#838).

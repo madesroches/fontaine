@@ -447,7 +447,7 @@ pub const BUILTINS: &[Builtin] = &[
     Builtin {
         name: "model",
         aliases: &[],
-        hint: Some("[account/model]"),
+        hint: Some("[account/model|name|role]"),
         description: "choose the model",
         command: Command::Model,
     },

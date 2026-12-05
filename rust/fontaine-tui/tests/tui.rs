@@ -573,6 +573,75 @@ async fn model_switches_the_live_session_and_saves_the_choice() {
     assert!(saved.contains("deny = [\"shell(sudo)\"]"), "{saved}");
 }
 
+const SONNETS: &str = "[accounts.other]\nkind = \"openai-compatible\"\nbase_url = \"http://127.0.0.1:9\"\nmodels = [\"claude-sonnet-4-9\", \"claude-sonnet-4-10\", \"claude-opus-4-1\"]\n";
+
+#[tokio::test(flavor = "multi_thread")]
+async fn model_with_a_partial_name_switches_to_the_best_match_and_says_so() {
+    let w = World::new(vec![]).with_config(SONNETS);
+    w.run(|ui| async move {
+        ui.idle().await;
+        ui.send("/model son");
+        ui.wait_for("model is now other/claude-sonnet-4-10").await;
+        let screen = ui.screen();
+        // The notice wraps, so each part is checked on its own.
+        assert!(
+            screen.contains("matched 2 models; picked other/claude-sonnet-4-10"),
+            "{screen}"
+        );
+        assert!(screen.contains("others: other/claude-sonnet-"), "{screen}");
+        assert!(screen.contains("saved to your settings"), "{screen}");
+    })
+    .await;
+    let saved = std::fs::read_to_string(&w.user_config).unwrap();
+    assert!(
+        saved.contains("model = \"other/claude-sonnet-4-10\""),
+        "{saved}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn model_with_an_unmatched_name_keeps_the_error_and_adds_close_candidates() {
+    let w = World::new(vec![]).with_config(&format!(
+        "{SONNETS}\n[accounts.down]\nkind = \"openai-compatible\"\nbase_url = \"http://127.0.0.1:9\"\n"
+    ));
+    w.run(|ui| async move {
+        ui.idle().await;
+        ui.send("/model sonet");
+        ui.wait_for("could not list: down").await;
+        let screen = ui.screen();
+        assert!(screen.contains("; close:"), "{screen}");
+        assert!(screen.contains("other/claude-sonnet-4-10"), "{screen}");
+        assert!(!screen.contains("model is now"), "{screen}");
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn model_does_not_intercept_a_role_name() {
+    let w = World::new(vec![]).with_config(&format!(
+        "{SONNETS}\n[models.roles]\nsonnet = [\"other/claude-opus-4-1\"]\n"
+    ));
+    w.run(|ui| async move {
+        ui.idle().await;
+        ui.send("/model sonnet");
+        ui.wait_for("model is now other/claude-opus-4-1").await;
+        assert!(!ui.screen().contains("matched"), "{}", ui.screen());
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn model_with_a_reference_lists_nothing() {
+    let w = World::new(vec![]).with_config(SONNETS);
+    w.run(|ui| async move {
+        ui.idle().await;
+        ui.send("/model other/claude-opus-4-1");
+        ui.wait_for("model is now other/claude-opus-4-1").await;
+        assert!(!ui.screen().contains("listing models"), "{}", ui.screen());
+    })
+    .await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn effort_sets_and_shows_the_session_level_and_model_revalidates_it() {
     let w = World::new(vec![])
