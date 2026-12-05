@@ -386,6 +386,11 @@ ticket carries the addresses. `fontaine attach` reads only the user-scope `[remo
 A device with `relay = "disabled"` cannot use a default-relay host's ticket, which has no addresses:
 `fontaine attach` refuses it and says to enable the default relay for that first pairing.
 
+When remote control starts, the host waits up to 5 seconds to reach its relay. If it cannot, the
+transcript shows a warning that a device will probably not be able to connect: the network is down,
+or a firewall blocks Fontaine. iroh sends its own DNS queries and much of its traffic over UDP, so a
+firewall that lets Fontaine's HTTPS calls to the model through can still block remote control.
+
 ## Errors and exit codes
 
 `fontaine attach --message` prints one line and exits nonzero on failure:

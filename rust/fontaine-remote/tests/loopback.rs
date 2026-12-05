@@ -538,6 +538,28 @@ async fn a_relayed_attach_reaches_the_session_through_a_local_relay() {
         matches!(e, ClientEvent::Connected).then_some(())
     })
     .await;
+    assert!(host.session.warnings.lock().unwrap().is_empty());
+    host.server.shutdown().await;
+}
+
+#[tokio::test]
+async fn an_unreachable_relay_warns_the_host_at_start() {
+    // Nothing listens on port 1, so the endpoint never finds a home relay.
+    let url: iroh::RelayUrl = "http://127.0.0.1:1".parse().unwrap();
+    let host = host_with(
+        RelayMode::Custom(url.into()),
+        None,
+        Duration::from_secs(60),
+        None,
+    )
+    .await;
+    let warnings = host.session.warnings.lock().unwrap().clone();
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(
+        warnings[0].contains("could not reach its relay"),
+        "{warnings:?}"
+    );
+    assert!(warnings[0].contains("firewall"), "{warnings:?}");
     host.server.shutdown().await;
 }
 

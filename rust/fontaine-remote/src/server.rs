@@ -57,6 +57,21 @@ impl std::error::Error for ServerError {
     }
 }
 
+/// The endpoint found no home relay in time. The ticket names the host by id or by relay, so a
+/// device most likely cannot reach it, and nothing else at the host would say so.
+#[derive(Debug)]
+struct Offline;
+
+impl std::fmt::Display for Offline {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(
+            "a device will probably not be able to connect; check the network, and that no firewall blocks fontaine (UDP included)",
+        )
+    }
+}
+
+impl std::error::Error for Offline {}
+
 pub struct ServerConfig {
     /// The terminal devices that attached to this endpoint; in memory, since the endpoint's key
     /// dies with it.
@@ -144,7 +159,18 @@ impl RemoteServer {
             .is_ok_and(|services| !services.is_empty());
         if relayed {
             // A relay that cannot be reached leaves a direct-only ticket rather than a hang.
-            let _ = tokio::time::timeout(ONLINE_WAIT, endpoint.online()).await;
+            if tokio::time::timeout(ONLINE_WAIT, endpoint.online())
+                .await
+                .is_err()
+            {
+                config.session.warn(
+                    &format!(
+                        "remote control could not reach its relay server within {}s",
+                        ONLINE_WAIT.as_secs()
+                    ),
+                    &Offline,
+                );
+            }
         }
         let shared = Arc::new(Shared {
             store: config.store,
