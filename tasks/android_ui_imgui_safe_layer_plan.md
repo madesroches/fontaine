@@ -52,26 +52,26 @@ src/ui/screen.rs     // draw(), Layout/field_frame/composer field (the root wind
 src/ui/home.rs       // home, home_group, session_row, idle_line, scan, scan_card, draw_preview
 src/ui/session.rs    // session(), scrolling, draw_block, handles, selection gestures, selection_bar
 src/ui/overlays.rs   // overlays, pill, floating buttons, dock, composer, drawer, tiles, dialog_panel
-src/ui/tests.rs      // #[cfg(test)] mod tests (Harness + existing tests), unchanged in content
+src/ui/tests.rs      // #[cfg(test)] mod tests (Harness + existing tests + new guard tests); existing tests unchanged except imports
 ```
 
 The exact file boundaries follow the function groups above; a function moves with the group it
 is called from. Items used across files are `pub(super)`; `Tap`, `UiState`, `Frame`,
 `PreviewView` and `draw` stay the only crate-visible API, re-exported from `ui/mod.rs`, so
-`android/mod.rs` and `lib.rs` do not change. Test-only items (`ITEM_RECTS`, `record_item_rect`)
-live in `ui/tests.rs`/`widgets.rs` under `#[cfg(test)]`.
+`android/mod.rs` and `lib.rs` do not change. Test-only items (`ITEM_RECTS`, `item_key`,
+`record_item_rect`) live in `ui/widgets.rs` under `#[cfg(test)]`; `tests.rs` reads them.
 
 ### Safe layer (`ui/imgui.rs`)
 
 Everything below is a thin wrapper; no new behavior.
 
-- `pub(super) struct Ui<'f>` — a frame token, `Copy`-free, created by the one function that
-  brackets a frame, and borrowed by `draw` and every drawing function (`ui: &Ui`). Its
-  existence proves "a frame is open", which is the SAFETY justification of nearly every call.
-  Construction: `Ui::frame(f: impl FnOnce(&Ui) -> R) -> R` — this calls `igNewFrame`, runs the
-  closure, calls `igRender`. Both the Android loop and the test `Harness` use it. The Android
-  loop's own `igNewFrame`/`igRender` stay `unsafe` in `android/mod.rs` unless trivially movable;
-  `Ui::frame` is `unsafe` only for "a context is current", documented once.
+- `pub(super) struct Ui<'f>` — a frame token, `Copy`-free, created inside `ui::draw` and
+  borrowed by every drawing function (`ui: &Ui`). Its existence proves "a frame is open",
+  which is the SAFETY justification of nearly every call. Construction:
+  `unsafe fn Ui::assume_frame_open() -> Ui` (the one audited constructor; SAFETY contract: the
+  caller is between `igNewFrame` and `igRender` on the thread owning the context). `draw` keeps
+  its public signature. The frame bracket (backend shims, `igNewFrame`, `igRender`) stays in
+  `android/mod.rs` and `Harness::frame`.
   `Ui` is `!Send`/`!Sync` (PhantomData of a raw pointer) since ImGui state is thread-bound.
 - Guards, each created by a `Ui` method and undoing on `Drop`:
   - `style_color(&self, idx, rgba) -> StyleColor` (pops 1), plus `style_colors` for the 3-color
@@ -99,9 +99,10 @@ Everything below is a thin wrapper; no new behavior.
   short-lived borrowed wrapper where the code mutates through the pointer. Where an ImGui call
   is used exactly once with unusual arguments, it still goes behind a named `Ui` method rather
   than leaving `sys::` in a caller.
-- Target: ~10-20 audited `unsafe` blocks in `imgui.rs` for the whole drawing code (the issue's
-  "roughly 10" is a goal, not a gate); no `unsafe` and no `sys::` outside `imgui.rs` except the
-  test harness's context setup and `android/mod.rs`.
+- One audited `unsafe` block per wrapped ImGui call (roughly 60+ across ~120 distinct
+  functions, small getters possibly grouped by a macro), still far fewer than the ~137
+  scattered mentions; no `unsafe` and no `sys::` outside `imgui.rs` except the test harness's
+  context setup and `android/mod.rs`.
 - Where today's code relies on the nesting order of pushes (e.g. `heading` pushes font then
   color and pops color then font), guards are bound to named locals so drop order (reverse of
   declaration) matches; `drop(guard)` is used when a push must end before the end of the scope.
@@ -112,8 +113,10 @@ Add to `fontaine-android/Cargo.toml` a `[lints.clippy]` table with
 `undocumented_unsafe_blocks = "deny"` (the workspace has no `[workspace.lints]`; a crate-local
 table also covers `android/*`). Any `unsafe` in `android/` that lacks a `// SAFETY:` comment is
 fixed with a real comment as part of this change (not an `allow`). The host CI run
-(`cargo clippy --all-targets`) does not compile `android/`, so the Android-only blocks are
-checked with the Android target (see Testing).
+(`cargo clippy --all-targets`) does not compile `android/`; the Android-target check is the
+`.github/workflows/android.yml` step
+`cargo ndk -t arm64-v8a --platform 26 clippy -p fontaine-android --all-targets -- -D warnings`,
+which runs on every PR.
 
 ## Implementation Steps
 
@@ -126,9 +129,8 @@ checked with the Android target (see Testing).
 4. Migrate callers file by file (`widgets` first, then `home`, `session`, `overlays`, `screen`),
    replacing raw pairs with guards/helpers and threading `ui: &Ui` through the drawing functions.
    Keep tests green after each file.
-5. Make `Ui::frame` the single frame bracket; use it in `Harness::frame`; switch
-   `android/mod.rs` to it if that stays a small diff, otherwise leave a documented raw
-   bracket there.
+5. Add `Ui::assume_frame_open` and have `ui::draw` create the token with it; the frame
+   bracket stays in `android/mod.rs` and `Harness::frame`.
 6. Add `[lints.clippy] undocumented_unsafe_blocks = "deny"`; fix every remaining violation
    (host and, via the Android target check, `android/`).
 7. Docs: nothing user-facing; add `CHANGELOG.md` entry per repo convention.
@@ -138,28 +140,20 @@ checked with the Android target (see Testing).
 
 - `rust/fontaine-android/src/ui.rs` → removed; `rust/fontaine-android/src/ui/{mod,imgui,widgets,state,screen,home,session,overlays,tests}.rs` created
 - `rust/fontaine-android/Cargo.toml` (lints table)
-- `rust/fontaine-android/src/android/mod.rs` (frame bracket; SAFETY comments if missing)
+- `rust/fontaine-android/src/android/mod.rs` (SAFETY comments only, if the lint finds gaps)
 - `rust/fontaine-android/src/android/{camera,jni_bridge}.rs` (SAFETY comments only, if the lint finds gaps)
 - `CHANGELOG.md`
 
 `lib.rs` is unchanged (`mod ui;` resolves to `ui/mod.rs`).
 
-## Trade-offs
-
-- **Adopt the `dear-imgui-rs` safe crate** instead of a local layer: rejected — the app is
-  pinned to `dear-imgui-sys` with its Android/GL3 backend shim and a version of ImGui with
-  `PushFont` taking a size; swapping the binding is a far larger change than the issue asks for.
-- **Frame token as a runtime flag checked in each helper**: rejected; a borrowed zero-size token
-  makes misuse a compile error at no cost.
-- **Closure-style scopes (`ui.window(.., |ui| ..)`)** instead of guards: rejected; the code
-  early-returns and mutates `taps`/`state` across scopes, and closures would force large
-  restructuring. Guards keep call sites near-identical.
-- **Split before or after the safe layer**: split first, as a pure move, so the review of the
-  safe-layer migration is not mixed with 4k lines of relocation.
-- **Portable controller for `android/mod.rs` tap/input logic** (the issue's "related" item): out
-  of scope; the issue marks it a possible follow-up. File a follow-up issue instead.
-
 ## Decisions
+
+- 2026-12-05 Keep the local safe layer over `dear-imgui-rs`: the app is pinned to `dear-imgui-sys` with its Android/GL3 shim and a `PushFont`-with-size ImGui.
+- 2026-12-05 Frame token is a borrowed zero-size `Ui`, not a runtime flag: misuse is a compile error at no cost.
+- 2026-12-05 Guards, not closure-style scopes: the code early-returns and mutates `taps`/`state` across scopes.
+- 2026-12-05 Split first as a pure move, then migrate to the safe layer, so the migration review is not mixed with relocation.
+- 2026-12-05 AFK: the frame bracket stays in `android/mod.rs` and `Harness::frame`; `ui::draw` keeps its signature and creates the token via one audited `unsafe fn Ui::assume_frame_open()`; no `Ui::frame`.
+- 2026-12-05 The portable controller for `android/mod.rs` tap/input logic is out of scope; file it as a follow-up issue.
 
 ## Documentation
 
@@ -170,8 +164,8 @@ No `docs/` page covers this internal structure. `CHANGELOG.md` gets a line under
 
 - Existing `ui` tests (~1,000 lines, the `Harness` driving real ImGui frames and asserting taps
   and item rects) are the behavior-preservation net: they must pass unchanged in content after
-  the split and after migration.
-- New host unit tests in `ui/imgui.rs` (real ImGui context via the same harness pattern):
+  the split and after migration (imports aside).
+- New guard tests live in `ui/tests.rs`, sharing the `Harness` and the `CONTEXT` mutex (real ImGui context):
   - each guard restores state on drop: style-color/var stack sizes (read via
     `GImGui->ColorStack.Size` accessors or by observing the resulting color) return to their
     previous values after the guard drops, including on early return paths
@@ -180,10 +174,8 @@ No `docs/` page covers this internal structure. `CHANGELOG.md` gets a line under
   - `popup`/`combo` return `None` when closed and never call `End*` then
   - NUL bytes in labels/text are stripped, not panics (`cstr`)
 - `cargo clippy --all-targets -- -D warnings` enforces the new lint on the host build.
-- Android-only code (`android/*`) is not built on the host. Verify the lint there by
-  `cargo clippy -p fontaine-android --target aarch64-linux-android -- -D warnings` if the NDK
-  toolchain is available locally or in CI; if not available, the Android blocks are reviewed by
-  grep (`unsafe` without a preceding `SAFETY:`) and the gap is reported.
+- Android-only code (`android/*`) is not built on the host; the lint there is checked by the
+  `android.yml` step `cargo ndk -t arm64-v8a --platform 26 clippy -p fontaine-android --all-targets -- -D warnings`.
 
 ## Manual Verification
 
@@ -191,8 +183,3 @@ On a device or emulator, open each screen (home, scan, session with transcript s
 selection handles, drawer, dialog, composer) and compare against the pre-change build. Why not
 automated: GL rendering and touch input exist only on Android; the host harness covers layout
 and taps but not pixels.
-
-## Open Questions
-
-- Does `rust/` CI build the `aarch64-linux-android` target for this crate? If not, is it
-  acceptable that the lint on `android/*` is only checked locally?
