@@ -47,7 +47,10 @@ rendered once with `error_chain::chain`, and folds `drive`'s closure parameters 
   `InputReadError` in `headless.rs` (variants: `Stdin(io::Error)`, `PromptIo(io::Error)`,
   `PromptUtf8(FromUtf8Error)`, `NotJson(serde_json::Error)`, `NotUser`, `UserLine(Malformed)`,
   `NoPrompt`), hand-written `Display` plus `source()` like `release_signature.rs` (no new
-  dependency; `thiserror` is not in the workspace), the existing message text preserved.
+  dependency; `thiserror` is not in the workspace). Display holds only the prefix (`cannot read
+  stdin`, `input line is not JSON`, `cannot read the prompt from stdin`) and the cause comes from
+  `source()` through `chain`, which reproduces the old `prefix: cause` text; `NotUser` and
+  `NoPrompt` keep their text, and `UserLine` forwards the `Malformed` text with no prefix.
   `Malformed` (`fontaine/src/user_line.rs`) gains `impl std::error::Error` so it can be a source. `open_input` returns
   it; its caller renders with `chain` where it prints/exits (exit code 2 preserved).
 - `claude_compat`/`acp`/`session.rs` impls change only the signature; `Failed(why)` converts with
@@ -57,7 +60,7 @@ rendered once with `error_chain::chain`, and folds `drive`'s closure parameters 
 
 - `pub enum TuiError` in `fontaine-tui`, hand-written `Display` plus `source()`: `Terminal(io::Error)`
   for raw-mode / screen start, displayed as "could not start the terminal UI", and
-  `Runtime(fontaine_sdk::core::agent::RuntimeError)` for `AgentRuntime::new`, whose Display forwards
+  `Runtime(fontaine_sdk::core::RuntimeError)` for `AgentRuntime::new`, whose Display forwards
   to the runtime error with no prefix (as today). Callers dispatch on nothing today, so the enum
   exists to keep the `source()` chain; the binary renders it with `chain` once.
 - `drive` and `run` return `Result<_, TuiError>`.
@@ -74,12 +77,15 @@ rendered once with `error_chain::chain`, and folds `drive`'s closure parameters 
    `tests/native_search.rs`).
 2. `fontaine`: update `claude_compat/mod.rs`, `acp/session.rs`; `impl Error for Malformed` in
    `user_line.rs`; add `InputReadError` in `headless.rs` and convert `Input::next`, `parse_user_line`, `read_piped_stdin`, `open_input`;
-   keep exit codes and message text.
+   keep exit codes and rendered message text. Rewrite the `#[cfg(test)]` block at
+   `headless.rs:273-297`: the error is no longer a `String` or `PartialEq`, so assert on
+   `Ok(..)` and on the error's `chain()` text.
 3. `fontaine-tui`: add `TuiError`; extend `DriveOptions`; change `drive`/`run`; update
    `lib.rs:1005` call; update `tests/common/mod.rs` and tests that build `DriveOptions`.
 4. `fontaine/src/lib.rs`: render `TuiError` with `chain` at the `Err(message)` arm.
 5. `CHANGELOG.md` under Unreleased → Changed, marked **Breaking**: `InputSource::next` error type,
-   `fontaine_tui::drive` signature and error (#851).
+   `fontaine_tui::drive` signature and error, `DriveOptions` gaining fields, and
+   `fontaine_tui::run` returning `TuiError` (#851).
 6. Docs: check `docs/` for `InputSource`/`drive` mentions (none found by grep); the crate-root
    docs of `fontaine-sdk` if `InputSource` is described.
 
@@ -109,8 +115,8 @@ rendered once with `error_chain::chain`, and folds `drive`'s closure parameters 
 - Unit: `run_session` with a test `InputSource` whose error has a `source()` — the notice and
   `input_failed` text carry the whole chain once (extend the existing failing-input test in
   `fontaine-sdk/tests/activity.rs`), exit code from `failure_code` preserved.
-- Unit: `InputReadError` messages for each variant match the old text; `parse_user_line` cases
-  keep passing.
+- Unit: the chain of each `InputReadError` variant renders the old text; the `parse_user_line`
+  cases are rewritten to assert on it.
 - Existing headless integration tests (`fontaine -p`) cover exit code 2 and stderr text for bad
   stdin; the TUI test harness covers `drive` with the new options.
 - Standard gates from `AGENTS.md` (fmt, clippy `-D warnings`, test, doc).
