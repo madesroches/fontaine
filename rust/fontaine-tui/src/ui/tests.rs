@@ -1522,3 +1522,37 @@ async fn cycling_the_mode_during_work_defers_the_afk_review_to_the_turn_end() {
     let _ = tokio::time::timeout(std::time::Duration::from_millis(200), serve).await;
     assert_eq!(ui.pending_afk_review, [7], "only drain_deferred reviews it");
 }
+
+#[tokio::test]
+async fn cycling_the_mode_in_a_dialog_reviews_the_afk_exit_at_once() {
+    let (mut runtime, _tmp) = runtime();
+    let (input_tx, input_rx) = unbounded_channel();
+    let mut ui = ui(unbounded_channel().1);
+    ui.input = input_rx;
+    ui.change_mode(
+        &runtime,
+        PermissionMode::Afk,
+        fontaine_sdk::core::afk_report::AfkSource::Cycle,
+        None,
+    )
+    .expect("AFK mode is allowed");
+    ui.app.resume = Some(crate::resume_picker::ResumePicker::new(
+        Vec::new(),
+        std::time::SystemTime::now(),
+    ));
+    input_tx
+        .send(Input::Key(KeyEvent::new(
+            KeyCode::BackTab,
+            KeyModifiers::SHIFT,
+        )))
+        .unwrap();
+    // The picker stays open, so only the input closing ends the loop after the cycle.
+    drop(input_tx);
+    let flow = ui.serve_modal(&mut runtime, &VecDeque::new()).await;
+    assert!(flow.is_break());
+    assert!(!runtime.state.afk_on(), "the key left AFK mode");
+    assert!(
+        ui.pending_afk_review.is_empty(),
+        "no turn ends here to review it later"
+    );
+}

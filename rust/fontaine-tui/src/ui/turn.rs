@@ -1520,53 +1520,53 @@ impl<R: FnMut(&mut App)> Ui<R> {
                             continue;
                         };
                         match action {
-                        // Leaving is not an interruption: nothing is restored or replayed, and
-                        // no hook or continuation follows.
-                        Action::Quit => break TurnEnd::InputClosed,
-                        Action::Interrupt => break TurnEnd::Interrupted,
-                        // `drain_deferred` reviews AFK exits when the turn ends.
-                        Action::CycleMode => self.cycle_mode(runtime, true),
-                        Action::Queue(entry) => {
-                            self.remember(entry.raw());
-                            runtime.steering.queue(entry);
-                        }
-                        Action::AttachClipboard => self.attach_clipboard(runtime).await,
-                        Action::EditQueued => self.edit_queued(runtime),
-                        Action::Command { command, raw } => {
-                            self.remember(&raw);
-                            self.run_typed_immediate(runtime, &command);
-                            if self.quitting() {
-                                break TurnEnd::InputClosed;
+                            // Leaving is not an interruption: nothing is restored or replayed, and
+                            // no hook or continuation follows.
+                            Action::Quit => break TurnEnd::InputClosed,
+                            Action::Interrupt => break TurnEnd::Interrupted,
+                            // `drain_deferred` reviews AFK exits when the turn ends.
+                            Action::CycleMode => self.cycle_mode(runtime, true),
+                            Action::Queue(entry) => {
+                                self.remember(entry.raw());
+                                runtime.steering.queue(entry);
                             }
-                        }
-                        // A turn or a sign-in is under way, so a rewind cannot start: the picker closes.
-                        Action::SelectRewind(_) => self.app.rewind = None,
-                        Action::OpenRewind | Action::Rewind { .. } => {}
-                        Action::RetryDenied(_)
-                        | Action::Guardian(_)
-                        | Action::UsagePause(_)
-                        | Action::KillAgent(_)
-                        | Action::MessageAgent { .. }
-                        | Action::KillJob(_)
-                        | Action::PickModel(..)
-                        | Action::ResumeSession(_)
-                        | Action::Providers(_)
-                        | Action::Config(_)
-                        | Action::OpenPicker(_)
-                        | Action::Server(_)
-                        | Action::None
-                        | Action::Submit(..)
-                        | Action::Shell(_)
-                        | Action::GuardianOff(_)
-                        | Action::Pairing(_)
-                        | Action::Bug(_)
-                        | Action::AfkReview(_)
-                        | Action::SkillTrust(_)
-                        | Action::PluginApprove(_)
-                        | Action::SetupReview(_)
-                        | Action::SetupComposition(_)
-                        | Action::CopyTicket
-                        | Action::CancelWakeup => {}
+                            Action::AttachClipboard => self.attach_clipboard(runtime).await,
+                            Action::EditQueued => self.edit_queued(runtime),
+                            Action::Command { command, raw } => {
+                                self.remember(&raw);
+                                self.run_typed_immediate(runtime, &command);
+                                if self.quitting() {
+                                    break TurnEnd::InputClosed;
+                                }
+                            }
+                            // A turn or a sign-in is under way, so a rewind cannot start: the picker closes.
+                            Action::SelectRewind(_) => self.app.rewind = None,
+                            Action::OpenRewind | Action::Rewind { .. } => {}
+                            Action::RetryDenied(_)
+                            | Action::Guardian(_)
+                            | Action::UsagePause(_)
+                            | Action::KillAgent(_)
+                            | Action::MessageAgent { .. }
+                            | Action::KillJob(_)
+                            | Action::PickModel(..)
+                            | Action::ResumeSession(_)
+                            | Action::Providers(_)
+                            | Action::Config(_)
+                            | Action::OpenPicker(_)
+                            | Action::Server(_)
+                            | Action::None
+                            | Action::Submit(..)
+                            | Action::Shell(_)
+                            | Action::GuardianOff(_)
+                            | Action::Pairing(_)
+                            | Action::Bug(_)
+                            | Action::AfkReview(_)
+                            | Action::SkillTrust(_)
+                            | Action::PluginApprove(_)
+                            | Action::SetupReview(_)
+                            | Action::SetupComposition(_)
+                            | Action::CopyTicket
+                            | Action::CancelWakeup => {}
                         }
                     }
                 },
