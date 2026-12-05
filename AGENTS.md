@@ -96,7 +96,7 @@ all tests pass:
   `rig-tools` / `rig-rmcp`, `rig-cassette` for dev tests), **pinned to exact versions**.
   No custom provider layer; no custom agent loop or history management. Do not adopt rig's
   Bevy-based `rig-harness` / `rig-tui`.
-- Keep the SDK's `guardian` module dependency-light and free of `core`/`tools`/`agents` imports
+- Keep the SDK's `guardian` module dependency-light and free of `core`/`tools`/`agents` imports (it may use the dependency-free crate-root `procgroup`)
   (test-enforced); `tools` and `agents` likewise never import `core`.
 - `docs/` is the standalone, website-ready home for all product documentation (one topic per
   page; `README.md` stays a thin front door; links leaving `docs/` are absolute GitHub URLs and
