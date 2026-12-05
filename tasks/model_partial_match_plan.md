@@ -35,28 +35,34 @@ pub enum Match { Exact(ModelRef), Partial(Vec<ModelRef>) /* ranked */, None { cl
 pub fn resolve(query: &str, listings: &[AccountListing], recent: &[ModelRef]) -> Match
 ```
 
-Applies only when the argument is a single entry: no comma, not starting with `$`, and not an
-exact role name (`runtime` roles are checked first, so roles keep priority). Steps:
+Applies only when the argument is a single entry with NO `/`: no comma, not starting with `$`, not
+an exact role name (`runtime` roles are checked first, so roles keep priority). Any text
+containing `/` keeps today's path straight into `switch_main_model`, so provider semantics (ollama
+`llama3` → `llama3:latest`, derived facts for unlisted ids) are unchanged. Steps:
 
 1. Candidates are every `<account>/<id>` across listings whose `models` is `Ok` (errored accounts
    and refused rows are skipped).
-2. Case-insensitive substring match of the query against the full reference
-   (`claude/sonnet-4-5` matches `claude/son` as well as `sonnet`). A query containing `/` is
-   matched the same way, so `claude/son` works and an exact full reference is `Exact`.
-3. Rank: recent-list position first (lower index wins), then the rest by id descending
-   (lexicographic, which prefers the newest dated or versioned id for typical naming), then
-   account name ascending for a stable tie-break.
+2. Case-insensitive substring match of the query against the model id only (not the account
+   name), so `/model claude` does not match every model of that account.
+3. Rank: recent-list position first (lower index wins), then the rest by a numeric-aware natural
+   comparison of ids (digit runs compared as numbers), descending, so `opus-4-10` beats
+   `opus-4-9`; then account name ascending for a stable tie-break. A dated id versus its undated
+   alias is decided by natural order too; this is a known limitation, documented in `docs/tui.md`.
+   The natural-compare helper lives in `model_match.rs` (first-party, no new dependency).
 4. The best match is switched to. When more than one matched, the success notice appends
    `(matched N models; picked <ref>, others: a, b, c)`, truncated to 3 names, so the choice is
    never silent. The saved `[model] model` is the resolved full reference, never the partial.
 5. No match: the existing switch error stays, plus `; close: <up to 3 refs>` where close means
-   candidates sharing the longest common subsequence prefix with the query (same fuzzy filter the
-   picker uses — reuse it from `model_picker.rs`); omitted when none.
+   candidates for which `fuzzy(query, reference)` (the scored subsequence match, free fn
+   `fuzzy(query, text) -> Option<i32>` in `model_picker.rs`) is `Some`, best score first, up to 3;
+   omitted when none.
 
-`Ui::model` flow: if the text qualifies, `list_groups`-style fetch via `runtime.model_listings(None)`
-(the "listing models…" notice is shown), call `resolve`, then call `switch_main_model` with the
-resolved reference. A listings failure falls back to the unmodified text so today's error appears.
-`apply_pick` is unaffected (picks are exact references).
+`Ui::model` flow: if the text qualifies, call `runtime.model_listings(None)` directly (it returns
+`Vec<AccountListing>`) and post the "listing models…" notice itself, call `resolve`, then call
+`switch_main_model` with the resolved reference. On `Err` it falls back silently to the unmodified
+text so today's error appears. Do not reuse `list_groups` (private-field `Groups`, prints its own
+error). `apply_pick` and `pending_pick` also go through `Ui::model`, but with exact references
+containing `/`, so they take the unchanged path: no listing fetch, no notice.
 
 Out of scope: `/guardian-model` (separate issue if wanted), the `--model` flag and settings
 (exact references only), the Claude-compat `set_model` control request.
@@ -64,7 +70,7 @@ Out of scope: `/guardian-model` (separate issue if wanted), the `--model` flag a
 ## Implementation Steps
 
 1. Add `model_match.rs` with `resolve`, ranking and the unit tests below; export in `lib.rs`.
-2. Expose the picker's fuzzy filter for reuse (`model_picker.rs`) if it is not already a free function.
+2. Make `fuzzy` in `model_picker.rs` `pub(crate)`.
 3. Change `Ui::model` in `ui/commands/model.rs` to run the resolution, extend the success notice,
    and append close candidates to the failure.
 4. Docs and Decisions.
@@ -72,9 +78,13 @@ Out of scope: `/guardian-model` (separate issue if wanted), the `--model` flag a
 ## Files to Modify
 
 - `rust/fontaine-tui/src/model_match.rs` (new), `rust/fontaine-tui/src/lib.rs`
-- `rust/fontaine-tui/src/model_picker.rs` (if the fuzzy helper needs `pub(crate)`)
+- `rust/fontaine-tui/src/model_picker.rs` (`fuzzy` to `pub(crate)`)
+- `rust/fontaine-tui/src/commands.rs` (the `[account/model]` hint at the `/model` command
+  definitions, ~lines 387 and 450, mentions a partial name)
 - `rust/fontaine-tui/src/ui/commands/model.rs`
-- `docs/tui.md`, `CHANGELOG.md`, `tasks/fontaine_harness_plan.md` (Decisions)
+- `docs/tui.md` (the `/model` row ~line 836, and the "Choosing a model" filter paragraph ~line 988,
+  which describes the picker's subsequence matching; add the separate substring rule for the
+  argument), `CHANGELOG.md`, `tasks/fontaine_harness_plan.md` (Decisions)
 
 ## Trade-offs
 
@@ -89,9 +99,12 @@ Out of scope: `/guardian-model` (separate issue if wanted), the `--model` flag a
   with no recency input. Fontaine instead ranks by recent use, then newest id, as the issue asks;
   it also matches any substring, not only family names. Record in the master plan's Decisions.
 - A role name wins over a partial match, so existing configurations keep their meaning.
-- AFK: with no recent match, the lexicographically greatest id is "newest" rather than listing
-  candidates and asking, because the command must work non-interactively; the notice names the
+- AFK: with no recent match, the naturally greatest id is "newest" rather than listing candidates
+  and asking, because slash commands have no clarification prompt; the notice names the
   alternatives.
+- AFK: no-slash queries match the model id only, so an account name never selects a model; use the
+  picker or account/model for that.
+- When copying these Decisions lines to the master plan, date them (2026-12-04).
 
 ## Documentation
 
@@ -102,7 +115,11 @@ the notice. `CHANGELOG.md` entry.
 
 Unit tests for `resolve` (constructed `AccountListing`s and recents): exact reference; unique
 substring; case-insensitivity; recency beats id order; id-descending fallback; account tie-break;
-errored account skipped; refused rows ignored; no match gives close candidates; empty listings.
+errored account skipped; refused rows ignored; no match gives close candidates; empty listings;
+ranking with `4-9` vs `4-10`; a role name beats a partial match.
+Also: an unlisted or `/`-containing reference takes the unchanged path (no fetch); a listings
+failure falls back to the original error; a picker pick does not re-resolve or fetch.
+Fixtures: `tests/tui.rs` `World::with_config` with `[accounts.x] models=[...]`.
 A `fontaine-tui` integration test in `tests/tui.rs` style: `/model son` against a fixture listing
 switches to the resolved model, the notice names it and the saved key is the full reference; a
 no-match query shows the error with close candidates; a role name is not intercepted.
