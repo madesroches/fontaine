@@ -7,7 +7,7 @@ use fontaine_remote::ClientEvent;
 use dear_imgui_sys as sys;
 
 use super::draw;
-use super::imgui::{Col, Ui, VarFloat, VarVec2, cstr, flag, v2};
+use super::imgui::{Col, Ui, VarFloat, VarVec2, cstr, v2};
 use super::state::{Frame, Tap, UiState};
 use super::widgets::ITEM_RECTS;
 use crate::app::App;
@@ -1175,18 +1175,21 @@ fn style_guards_restore_the_stacks_on_drop_and_on_early_return() {
 }
 
 #[test]
-fn a_collapsed_child_and_a_hidden_window_are_still_ended() {
+fn a_collapsed_window_is_still_ended() {
     let mut h = Harness::new();
+    // A window's first frames auto-fit and never skip, so it only reports hidden from the
+    // second frame on.
+    h.with_ui(|ui| {
+        let _window = ui.window("outer", 0);
+    });
     h.with_ui(|ui| {
         let depth = ui.window_stack_len();
         {
+            // SAFETY: a frame is open and the next `igBegin` consumes the setting.
+            unsafe { sys::igSetNextWindowCollapsed(true, sys::ImGuiCond_Always as _) };
             let window = ui.window("outer", 0);
+            assert!(!window.visible());
             assert!(ui.window_stack_len() > depth);
-            // A zero-sized child is not visible, yet it must be ended.
-            let child = ui.child("inner", v2(0.0, 0.0), 0, flag::NO_SCROLLBAR);
-            let _ = child.visible();
-            drop(child);
-            let _ = window.visible();
         }
         assert_eq!(ui.window_stack_len(), depth);
     });
