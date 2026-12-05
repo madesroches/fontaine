@@ -24,6 +24,7 @@ pub mod input;
 pub mod keymap;
 pub mod linear;
 mod markdown;
+pub mod model_match;
 pub mod model_picker;
 mod notify;
 mod paste_burst;

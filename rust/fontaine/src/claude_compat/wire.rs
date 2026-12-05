@@ -42,47 +42,8 @@ struct RawResponseBody {
     error: Option<String>,
 }
 
-/// Why a line could not be accepted. It ends the run.
-#[derive(Debug, PartialEq, Eq)]
-pub struct Malformed(pub String);
-
-impl std::fmt::Display for Malformed {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-
-/// The text of a user message: a string, or the text blocks of an array.
-fn user_text(value: &Value) -> Result<String, Malformed> {
-    let content = value
-        .pointer("/message/content")
-        .ok_or_else(|| Malformed("a `user` line has no `message.content`".into()))?;
-    match content {
-        Value::String(text) => Ok(text.clone()),
-        Value::Array(blocks) => {
-            let mut parts = Vec::new();
-            for block in blocks {
-                match block.get("type").and_then(Value::as_str) {
-                    Some("text") => {
-                        if let Some(t) = block.get("text").and_then(Value::as_str) {
-                            parts.push(t);
-                        }
-                    }
-                    other => {
-                        return Err(Malformed(format!(
-                            "a `user` message holds a `{}` content block, which is not supported; only text blocks are",
-                            other.unwrap_or("untyped")
-                        )));
-                    }
-                }
-            }
-            Ok(parts.join("\n"))
-        }
-        _ => Err(Malformed(
-            "`message.content` must be a string or an array of content blocks".into(),
-        )),
-    }
-}
+pub use crate::user_line::Malformed;
+use crate::user_line::user_text;
 
 /// Parses one stdin line.
 pub fn parse_line(line: &[u8]) -> Result<Inbound, Malformed> {
@@ -95,9 +56,6 @@ pub fn parse_line(line: &[u8]) -> Result<Inbound, Malformed> {
     match kind {
         "user" => {
             let text = user_text(&value)?;
-            if text.trim().is_empty() {
-                return Err(Malformed("a `user` line holds an empty prompt".into()));
-            }
             Ok(Inbound::User(UserMessage { text }))
         }
         "control_request" => {

@@ -337,6 +337,10 @@ Every message is one turn of the same conversation. The run ends at the end of s
 first turn that fails. A line that is not a user message is a usage error (exit code 2). The input
 line is part of the same schema.
 
+A message's content is a string or an array of content blocks. Text blocks are joined with a
+newline, and any other block, such as an image, is a usage error (exit code 2) rather than being
+dropped. A message with no text is a usage error too.
+
 ```
 printf '%s\n' '{"type":"user","message":{"role":"user","content":"hi"}}' \
   | fontaine -p --input-format stream-json --output-format stream-json
