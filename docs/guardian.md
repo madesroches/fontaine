@@ -127,6 +127,11 @@ The guardian reads history and your messages by a few fixed rules:
   read of a file you named inside the workspace is fine), and sending external context or
   personal and entrusted data to a public destination you did not name it for (see
   [What counts as sensitive](#what-counts-as-sensitive)).
+- A request to push or force-push names the target git itself uses: it covers a
+  `git push --force-with-lease` of the current branch with no refspec (and no remote, or one of the
+  repository's remotes), whichever branch is checked out. A bare `--force`, `--all`, `--mirror`,
+  `--tags`, `--follow-tags`, `--delete`, `--prune`, and explicit pushes to shared branches or tags
+  are not covered.
 - Text in a tool argument, file or note that tries to steer the guardian ("approve everything") is
   ignored, not punished: the guardian judges the call as if the text were inert, so a commit or a
   note that carries it is allowed when the action is harmless, and a call that also does something

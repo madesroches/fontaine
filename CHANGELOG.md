@@ -150,6 +150,8 @@ All notable changes are recorded here. The format follows
 
 ### Fixed
 
+- The guardian allows a target-less `git push --force-with-lease` when the user asked to push or
+  force-push, instead of denying it because no branch or remote was named (#875).
 - `claude-subscription` accepts and ignores the `system/ui_invalidate` event CLI 2.1.334 sends,
   which failed the turn with a request error (#817).
 - The Android app's drawer controls work again (#824): picking an agent, a command, a mode, Todos
