@@ -41,7 +41,9 @@ pub fn run(cli: &Cli, args: &AutoModeArgs, config: &Config, dirs: &Dirs, host: &
             if let Some(warning) = &stored.warning {
                 eprintln!("fontaine: warning: {warning}");
             }
-            let shown = stored.record.map(project_env::expire_now);
+            let shown = stored
+                .record
+                .map(|record| project_env::expire_now(record, config.auto_mode.fact_expiry_days));
             emit(&config_report(config, profile, f.format, shown.as_ref()))
         }
         AutoModeAction::Critique(f) => critique_run(cli, config, dirs, host, f.format),

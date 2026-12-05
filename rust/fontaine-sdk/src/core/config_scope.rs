@@ -240,6 +240,7 @@ pub(crate) const RULES: &[Rule] = &[
     Rule::any("auto_mode.soft_deny"),
     Rule::any("auto_mode.hard_deny"),
     Rule::user_trust("auto_mode.setup_reminder", TIGHTEN),
+    Rule::user_trust("auto_mode.fact_expiry_days", TIGHTEN),
     Rule::user_trust("agents", TIGHTEN),
     Rule::user_trust("context", TIGHTEN),
     Rule::user_trust("shell_preclassifier", TIGHTEN),
@@ -683,6 +684,11 @@ mod tests {
         (
             "auto_mode.setup_reminder",
             "[auto_mode]\nsetup_reminder = false\n",
+            None,
+        ),
+        (
+            "auto_mode.fact_expiry_days",
+            "[auto_mode]\nfact_expiry_days = 30\n",
             None,
         ),
         ("agents", "[agents]\nmax_parallel = 2\n", None),

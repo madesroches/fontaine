@@ -1149,12 +1149,15 @@ Naming a remote by its git name (`origin`) does not name it as public, and mater
 confidential, internal or not for publication is never cleared to a `public` destination by
 naming it.
 
-**Expiry.** A `public` fact older than 30 days is shown as `unknown (last seen public on <date>)`,
-because a repository made private since would keep a relaxation it no longer earns. Facts that
-only tighten, and entries you accepted, do not expire.
+**Expiry.** A `public` fact does not expire by default. A repository made private since keeps the
+relaxation until you rerun `fontaine auto-mode setup`; a remote whose URL changed loses its facts
+at once. To bound that, set [`[auto_mode] fact_expiry_days`](configuration.md#auto_mode) in the user
+file: a `public` fact older than that many days is shown as `unknown (last seen public on <date>)`.
+Facts that only tighten, and entries you accepted, do not expire.
 
 **The startup warning.** An `auto` session whose project has no record, or whose record lacks a
-current remote or holds an expired `public`, warns once: run `fontaine auto-mode setup`. In the
+current remote, warns once: run `fontaine auto-mode setup`. With `fact_expiry_days` set, a record
+holding an expired `public` warns too, and the age of a record alone never does otherwise. In the
 terminal UI a session that starts in another mode warns the first time it switches into `auto`.
 `/guardian-disable` silences it while the guardian is off. Set
 [`[auto_mode] setup_reminder = false`](configuration.md#auto_mode) in the user file to silence
