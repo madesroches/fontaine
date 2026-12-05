@@ -150,8 +150,6 @@ All notable changes are recorded here. The format follows
 
 ### Fixed
 
-- The guardian allows a target-less `git push --force-with-lease` when the user asked to push or
-  force-push, instead of denying it because no branch or remote was named (#875).
 - `claude-subscription` accepts and ignores the `system/ui_invalidate` event CLI 2.1.334 sends,
   which failed the turn with a request error (#817).
 - The Android app's drawer controls work again (#824): picking an agent, a command, a mode, Todos
@@ -163,6 +161,8 @@ All notable changes are recorded here. The format follows
 - Switching the mode in the Android app no longer leaves a text box at the top of the screen
   (#839): a host notice, such as the one AFK mode sends when it turns on or off, shows under the
   status pill for six seconds and then goes away. Its time starts once the drawer is closed.
+- The guardian allows a target-less `git push --force-with-lease` when the user asked to push or
+  force-push, instead of denying it because no branch or remote was named (#875).
 
 ## [0.1.0] - 2026-11-30
 
