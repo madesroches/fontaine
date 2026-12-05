@@ -1455,10 +1455,10 @@ spot; add a subsection, in alphabetical order, when no existing one fits.
 - 2026-12-03: (#832) No compatibility path for a new app pairing with an older host: the app treats `Paired` in reply to a controller pairing as a failed pairing with "this host is too old; update Fontaine". Reason: backward compatibility is not a goal yet.
 - 2026-12-04: (#867) `/model <name>` matches a name with no `/` that is not a role, case-insensitively, as a substring of the listed model ids, and switches to the best match; Claude Code resolves only the `sonnet`/`opus`/`haiku` aliases, to the latest of the family with no recency input. Fontaine ranks an id equal to the name first, then recent use, then the naturally greatest id (digit runs as numbers), then the account name, and the notice names the others. Reason: the issue asks for recency, and a live listing needs no per-provider alias table that goes stale.
 - 2026-12-04: (#867) A role name wins over a partial match, so existing configurations keep their meaning.
-- 2026-12-04: AFK: (#867) `resolve` only sees queries without `/`, so an exact `<account>/<id>` reference is never produced; the real exact case is a query equal to a listed id, which outranks every partial match (then recency, natural order, account name).
-- 2026-12-04: AFK: (#867) With no recent match the naturally greatest id is "newest" rather than listing candidates and asking, because slash commands have no clarification prompt; the notice names the alternatives. A dated id against its undated alias is decided by natural order too, a documented limitation.
-- 2026-12-04: AFK: (#867) No-slash queries match the model id only, so an account name never selects a model; use the picker or `<account>/<model>` for that.
-- 2026-12-04: AFK: (#867) A no-match error names accounts whose listing failed (`could not list: ...`) instead of reading as "no such model", so a failure the user would care about is not swallowed.
+- 2026-12-04: (#867) AFK: `resolve` only sees queries without `/`, so an exact `<account>/<id>` reference is never produced; the real exact case is a query equal to a listed id, which outranks every partial match (then recency, natural order, account name).
+- 2026-12-04: (#867) AFK: With no recent match the naturally greatest id is "newest" rather than listing candidates and asking, because slash commands have no clarification prompt; the notice names the alternatives. A dated id against its undated alias is decided by natural order too, a documented limitation.
+- 2026-12-04: (#867) AFK: No-slash queries match the model id only, so an account name never selects a model; use the picker or `<account>/<model>` for that.
+- 2026-12-04: (#867) AFK: A no-match error names accounts whose listing failed (`could not list: ...`) instead of reading as "no such model", so a failure the user would care about is not swallowed.
 
 ## Open Questions
 
