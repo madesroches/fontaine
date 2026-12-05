@@ -371,6 +371,11 @@ beyond relay use: anyone who knows a node id can look up where to reach it, thou
 anything. A relay sees connection metadata such as the two node ids and when they connect, never
 content.
 
+When remote control starts, the host waits up to 5 seconds to reach its relay. If it cannot, the
+transcript shows a warning that a device will probably not be able to connect: the network is down,
+or a firewall blocks Fontaine. iroh sends its own DNS queries and much of its traffic over UDP, so a
+firewall that lets Fontaine's HTTPS calls to the model through can still block remote control.
+
 ```toml
 [remote]
 relay = "disabled"

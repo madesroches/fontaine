@@ -16,6 +16,9 @@ All notable changes are recorded here. The format follows
   and `runs_mid_turn` and `device_allowed` read one per-command table in `BUILTINS` (#853).
 - A remote device attaching or detaching no longer prints a line in the transcript; both stay in
   the audit log (#870).
+- Remote control warns at the host when its endpoint cannot reach a relay within 5 seconds of
+  starting, instead of showing a QR code no device can use; the warning points at the network or a
+  firewall that blocks Fontaine (#866).
 - The "who is calling" and "is this the root agent" checks have one home each
   (`tools::agent_id::{caller, is_root}` and `tools::gate::is_main`), and `fontaine-remote` exports
   `ROOT_AGENT` so the Android app no longer hard-codes it (#856).
