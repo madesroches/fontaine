@@ -49,7 +49,10 @@ prints the latest card whole there.
   summary shows JSON for tools without a `SUMMARY_KEYS` argument (`:142`), so `job_output` reads
   `job_output {"id":"plan-review-r1"}`. A subagent's events already reach
   `App::agent_views[id].transcript` while it runs (`ui/turn.rs:1776`). The attach client gets the
-  same mirror (2026-11-23 #746 decision).
+  same mirror (2026-11-23 #746 decision). `App::agent_summaries` holds every tree agent with its
+  `name` and `id`; the host fills it, but `client_ui::apply_status`
+  (`rust/fontaine-tui/src/remote/client_ui.rs:37`) ignores `Status.agents`, so on a device it
+  stays empty.
 - **Status line.** `statusbar::snapshot` (`rust/fontaine-tui/src/statusbar.rs:354`) fills named
   segments. The default Rune template is
   `rust/fontaine-sdk/src/core/statusline/default.rn`, and the segment list is documented in
@@ -128,7 +131,7 @@ keep using the lines; the cache key gains a `folded` generation counter.
 - `focus: Option<usize>`, a card number. `/clear` empties the transcript, so the view clamps
   `focus` and drops `folded` numbers at or above the new card count.
 - `folded: HashSet<usize>`, empty at open, so every card starts whole as the view shows them today.
-- `opened_by: Opener`, one of `Toggle`, `Card` or `ScrollBack`.
+- `close_at_bottom: bool`, set by `page_back()`.
 
 `TranscriptView::focus_latest(card: usize)` and `TranscriptView::page_back()` are constructors
 alongside `new()`. Since `window(&self)` cannot write the plain `scroll`, they set a pending request
@@ -141,8 +144,12 @@ against the fresh render into a `Cell`-backed `scroll`. `handle_key` gains these
   following, and focusing the last card while it fits resumes following, through the existing
   `scroll_to`.
 - **Enter, Space.** Toggle `focus` in `folded`, then keep the card's first row where it was.
-- **PgDn.** When the view was opened by `scroll_back` and is already at the bottom, close it. A
+- **PgDn.** When `close_at_bottom` is set and the view is already at the bottom, close it. A
   view opened another way keeps today's PgDn.
+
+The existing `KeyCode::PageUp/PageDown` arms ignore modifiers, so `handle_key` checks
+`mapped == Some(CardPrevious | CardNext)` before `match key.code`, as `Transcript` already is;
+otherwise Alt+PgUp would page instead of moving focus.
 
 `window` takes the spans from the render. A focused card's first row is drawn `REVERSED`, the
 selection convention in `theme.rs`. The footer becomes
@@ -155,7 +162,9 @@ under the same guards (no approval or question up, not typing a reason, agents p
 - `card_previous` with no view open: `latest_card()` gives `(card, _)` and
   `transcript_view = Some(TranscriptView::focus_latest(card))`. When there is no card, it does
   nothing and sets `attach_notice` to `no tool call or reasoning yet`, which shows until the next
-  input whether or not a turn runs (`App::refusal` shows only while running). In linear mode, which
+  input or the start or end of a turn (`handle_input`, `run_turn` and `settle_turn` clear it),
+  whether or not a turn runs (`App::refusal` shows only while running). The doc comment on
+  `attach_notice` (`app.rs:296`) is updated to cover this use. In linear mode, which
   has no status bar, it writes that text as a transcript notice instead.
 - `scroll_back` with no view open: `TranscriptView::page_back()`. The first `window` call resolves
   the pending request to `scroll = max_scroll - page`.
@@ -175,8 +184,10 @@ under the same guards (no approval or question up, not typing a reason, agents p
 - `App::live_tail(&self, entry: &Entry, width: usize) -> Option<Vec<Line<'static>>>` returns
   `Some` for a `Tool` entry that is `Pending`, has `tool == "job_output"`, and whose `call` (the
   bare id) does not start with `job-` (the SDK's `is_subagent_ref` rule). The id is resolved to an
-  `agent_views` key: directly, or through `agent_list` rows whose `name` matches. The result is the
-  last `REASONING_ROWS` rows of that agent's transcript, rendered at `width - 4`. `App::live_tail` calls
+  `agent_views` key: directly, or through the `agent_summaries` entry whose `name` matches (its
+  `id`). On a device, `apply_status` stores `status.agents` into `app.agent_summaries`, the same
+  `AgentSummary` type. The result is the last `REASONING_ROWS` rows of that agent's transcript,
+  rendered at `width - 4`. `App::live_tail` calls
   `Transcript::tail_rows(width, theme, rows) -> Vec<Line>` in `transcript.rs`, which walks entries
   from the end with the private `entry_lines` until enough rows exist, so a long agent transcript
   costs only its tail. Each row is dim behind `  {live_gutter}`. An agent with no transcript yet yields
@@ -241,6 +252,7 @@ under the same guards (no approval or question up, not typing a reason, agents p
    `default.rn`.
 10. **Live tail.** Add the `job_output`/`job_cancel` special case in `summarize` and `call_text`,
     `Glyphs::live_gutter`, `live_lines_with`, `Transcript::tail_rows`, `App::live_tail`, and the three call sites (`view.rs`, `screen.rs`).
+    Make `apply_status` store `status.agents` into `app.agent_summaries` (`remote/client_ui.rs`).
 11. **Docs and plan.** Update the pages listed under Documentation, add the Decisions lines to the
     master plan, add a CHANGELOG entry, and move this plan to `tasks/completed/`.
 
@@ -264,6 +276,7 @@ under the same guards (no approval or question up, not typing a reason, agents p
 - `rust/fontaine-tui/src/ui/mod.rs`
 - `rust/fontaine-tui/src/ui/tests.rs`
 - `rust/fontaine-tui/src/remote/event.rs`
+- `rust/fontaine-tui/src/remote/client_ui.rs`
 - `rust/fontaine-tui/examples/live_area.rs`
 - `rust/fontaine-android/src/model.rs`
 - `docs/tui.md`, `docs/terminal.md`, `docs/configuration.md`, `docs/index.md`
@@ -297,7 +310,7 @@ under the same guards (no approval or question up, not typing a reason, agents p
 ## Documentation
 
 - **`docs/tui.md`.**
-  - The card paragraph (lines 46-58) loses the `expand:` row and `/expand`, and points to the
+  - The card paragraph (lines 51-59) loses the `expand:` row and `/expand`, and points to the
     status segment and Alt+PgUp.
   - The model-reasoning paragraph (64-70) describes the `… +N rows` marker and drops
     `/expand thinking`.
@@ -310,7 +323,8 @@ under the same guards (no approval or question up, not typing a reason, agents p
   - The status-line segment list (201) and the default template (176) gain `expand`.
   - A pending `job_output` live tail is described next to the card paragraph.
 - **`docs/terminal.md`.** The linear table rows for `thinking:` and `tool:` (230-235) describe
-  ` · cut`, the reasoning marker and the card key printing the latest card. A note covers
+  ` · cut`, the reasoning marker and the card key printing the latest card, and the
+  `no transcript` row (235) reads "in full" instead of "the whole form `/expand` prints". A note covers
   terminals that intercept Alt+PgUp (use `[` and `]` in the view, or rebind).
 - **`docs/configuration.md`.** The `[keybindings]` action table gains the three actions; the
   `show_reasoning` row (1460) drops `/expand thinking`.
@@ -338,6 +352,8 @@ All checks are unit tests in `fontaine-tui` and `fontaine-sdk`; nothing needs a 
     `expand_thinking_prints…`). Keep the ordinal-outlives-`/clear` assertion as a `settle` test.
 - **Live tail (`transcript.rs` / `app.rs`).**
   - `live_lines_with` puts a tail after a pending card only.
+  - On a device, after `apply_status` with `Status.agents` set, `App::live_tail` resolves an agent
+    by name (`remote/client_ui.rs`).
   - `App::live_tail` resolves an agent by id and by name, ignores `job-` ids and settled calls,
     and returns at most `REASONING_ROWS` rows from the end of a long transcript.
   - The tail never reaches `commit` or `commit_within` output, which pins that it stays out of
@@ -352,11 +368,12 @@ All checks are unit tests in `fontaine-tui` and `fontaine-sdk`; nothing needs a 
   - Enter folds and unfolds and keeps the card's first row in place.
   - Focusing up stops following, and focusing the last card resumes it.
   - PgDn at the bottom closes a `page_back` view but not a `new` one.
+  - Alt+PgUp moves focus and does not page.
   - The focused header row is `REVERSED`.
 - **App (`app.rs`).**
   - Alt+PgUp on the main screen opens a focused view; with no card it opens nothing and shows
-    `no tool call or reasoning yet` until the next input, whether or not a turn runs (in linear
-    mode as a transcript notice).
+    `no tool call or reasoning yet` until the next input or the start or end of a turn, whether
+    or not a turn runs (in linear mode as a transcript notice).
   - PgUp opens a view one page up.
   - Both are ignored under an approval or question, as Ctrl-O is.
   - Rebinding `card_previous` moves the behavior.
