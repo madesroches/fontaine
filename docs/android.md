@@ -69,8 +69,9 @@ folder, such as `laptop · fontaine`, and tagged `project` or `this session only
 order the bindings were made in and rows keep the order sessions came up, so nothing moves under
 your finger. Each card lists its sessions as one-tap rows: tap one to open it. The app keeps every
 live session's transcript current in the background, so switching needs no reload, and a session
-that dials in while home is open appears on its own. Leave a session with the drawer's Leave tile
-or by swiping left on its transcript: it returns to home and stays live in its card.
+that dials in while home is open appears on its own. Leave a session with the drawer's Leave tile,
+the system Back, or by swiping left on its transcript: it returns to home and stays live in its card.
+Back on home sends the app to the background.
 
 A row's label is the session's friendly name without the card title: when two sessions of a project
 would read the same, the session's name (from `--name` or `/rename`) or a line from its first prompt
@@ -154,7 +155,8 @@ the rest sit in a drawer you pull down.
   holds a space. There is no list while a subagent is on screen.
   Closing the keyboard or pressing Back closes the composer and keeps the draft; touching the
   status pill hides the keyboard, keeps the draft and opens the drawer.
-- Back closes the drawer or the composer first. With neither open it does what it did before.
+- Back closes the drawer or the composer first. With neither open it leaves the session, as **Leave**
+  does; on a phone with gesture navigation, the back swipe from the screen edge does the same.
 - An approval or question docks as a card at the bottom, above the floating buttons, which move up
   by its height, and above the composer when that is open. It is never hidden. It shows the tool, the
   reason and any diff, with the choices the host offered: allow once, allow for the session, deny.

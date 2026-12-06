@@ -20,6 +20,7 @@ use khronos_egl as egl;
 use sha2::{Digest, Sha256};
 
 use crate::app::{Action, App, Screen};
+use crate::back::{self, BackAction, BackKey};
 use crate::chrome::Chrome;
 use crate::error_chain::chain;
 use crate::field::Field;
@@ -546,6 +547,7 @@ struct Activity {
     display_quadrant: i32,
     /// The keyboard was showing as of the last frame, so its closing is an edge.
     keyboard_visible: bool,
+    back_key: BackKey,
 }
 
 impl Activity {
@@ -944,15 +946,11 @@ impl Activity {
         };
         let mut submitted = ime_submit;
         let mut pressed: Vec<Key> = Vec::new();
-        // The system Back key closes the drawer or the composer; with neither open it is left to
-        // the system as before.
-        let chrome_open = self.ui_state.chrome.handles_back();
+        // The system Back (key, button or edge swipe) closes the drawer or the composer, then
+        // leaves any screen but home for home; on home it is left to the system, which sends the
+        // app to the background.
+        let back_route = back::route(self.app.screen(), self.ui_state.chrome);
         let mut back = false;
-        // Off home and the session, Back returns home instead of closing the app.
-        let screen_back = matches!(
-            self.app.screen(),
-            Screen::Scan | Screen::Confirm { .. } | Screen::Pairing { .. } | Screen::Error(_)
-        );
         let mut leave = false;
         let imgui = self.surface.as_ref().map(|s| &s.imgui);
         let mut pinch_ended = false;
@@ -1021,16 +1019,28 @@ impl Activity {
                 InputStatus::Handled
             }
             InputEvent::KeyEvent(key) => {
-                if key.action() != KeyAction::Down {
-                    return InputStatus::Handled;
-                }
                 let code = key.key_code();
-                if code == Keycode::Back && chrome_open {
-                    back = true;
-                    return InputStatus::Handled;
+                if code == Keycode::Back {
+                    let taken = match key.action() {
+                        KeyAction::Down if key.repeat_count() > 0 => self.back_key.repeat(),
+                        KeyAction::Down => {
+                            match back_route {
+                                BackAction::CloseChrome => back = true,
+                                BackAction::Home => leave = true,
+                                BackAction::System => {}
+                            }
+                            self.back_key.down(back_route)
+                        }
+                        KeyAction::Up => self.back_key.up(),
+                        _ => false,
+                    };
+                    return if taken {
+                        InputStatus::Handled
+                    } else {
+                        InputStatus::Unhandled
+                    };
                 }
-                if code == Keycode::Back && screen_back {
-                    leave = true;
+                if key.action() != KeyAction::Down {
                     return InputStatus::Handled;
                 }
                 pressed.push(match code {
@@ -1206,6 +1216,7 @@ fn android_main(app: AndroidApp) {
         insets_stale: true,
         display_quadrant: 0,
         keyboard_visible: false,
+        back_key: BackKey::default(),
     };
     activity.refresh_bindings();
     activity.take_intent_link();
