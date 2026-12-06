@@ -5,6 +5,7 @@
 //! input glue that only runs on a phone.
 
 pub mod app;
+pub mod back;
 pub mod chrome;
 pub mod commands;
 pub(crate) mod error_chain;

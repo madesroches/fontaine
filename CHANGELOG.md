@@ -106,7 +106,9 @@ All notable changes are recorded here. The format follows
   error adds close references and the accounts that could not be listed (#867).
 - In the Android app, swiping left on a session's transcript returns to the home screen, as the
   drawer's Leave tile does; the session stays live in its card. On a transcript wider than the
-  screen the swipe works once it is scrolled to its right edge (#838).
+  screen the swipe works once it is scrolled to its right edge. The system Back (the button, or the
+  edge swipe on a phone with gesture navigation) leaves a session for home the same way, and on home
+  it sends the app to the background; on both screens it used to do nothing (#838).
 - IDE integration over the Agent Client Protocol (#59): `fontaine acp` serves ACP v1 on stdin and
   stdout, so Zed and other editors run Fontaine as an external agent. Sessions stream text, thoughts,
   tool calls with diffs and plans; approvals go to the editor as `session/request_permission` cards
