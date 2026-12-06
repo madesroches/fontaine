@@ -91,8 +91,9 @@ else is left byte-for-byte, including `${CLAUDE_PLUGIN_DATA}`, unknown names and
 ### `allowed-tools` rules
 
 `map_tool_entry` parses its entry, and `parse_rule` rejects a shell word holding a parameter
-expansion. So for an entry that holds a known `${CLAUDE_*}` name, `load_skill` replaces those names
-with a placeholder literal path and passes the result to `map_tool_entry` only to validate it (the
+expansion. So for an entry that holds a `${CLAUDE_*}` name, `load_skill` replaces all six names
+(`CLAUDE_SKILL_DIR`, `CLAUDE_PROJECT_DIR`, `CLAUDE_SESSION_ID`, `CLAUDE_EFFORT`,
+`CLAUDE_PLUGIN_ROOT`, `CLAUDE_PLUGIN_DATA`) with a placeholder literal path and passes the result to `map_tool_entry` only to validate it (the
 function itself is unchanged). The mapped text of the original entry, variable intact, is kept
 unparsed as a string in a new `Skill` field `var_entries: Vec<String>`. `declared_tools` and
 `allowed_tools` keep the parsed `Rule`s of entries without a variable.
@@ -100,9 +101,13 @@ unparsed as a string in a new `Skill` field `var_entries: Vec<String>`. `declare
 The trust paths must see `var_entries` too, shown as written: `skill_trust.rs`
 `untrusted_with_tools`, `split_tools` and `record_of` (the trust prompt and the stored record), and
 the untrusted-plugin warning in `lend_rules`. The doc comment on `Skill.declared_tools` is updated.
-Keeping variable entries in `declared_tools` as placeholder-substituted `Rule`s was weighed and
-rejected: the trust prompt would show a placeholder path and `lend_rules` would have to tell
-placeholder rules from real ones, so it is no fewer changes.
+
+`split_tools` (trust prompt, `fontaine plugin trust`, trust record) and `lend_rules` classify a
+`var_entries` string as specific or wildcard by parsing its placeholder-substituted form, the form
+`load_skill` validated, and applying `is_wildcard_shell`. The original text is shown in the chosen
+list. The real substitution at lend time cannot move an entry between the lists: if the real
+substituted rule's wildcard class differs from the placeholder's, the entry is refused like any
+other bad substitution. The character refusal below should make that impossible.
 
 In `lend_rules`, each `var_entries` string is substituted with `substitute_vars` and only then
 parsed into a `Rule`. This applies to user-scope entries and to a trusted plugin skill's entries.
@@ -111,8 +116,10 @@ runs: specific rules are lent, and wildcard rules go to `TrustedSkillNote.declar
 `declared_tools` today. Trust is unchanged: a plugin skill still lends nothing until trusted, and
 the digest still pins the file as written. Fontaine refuses to lend an entry, and warns through
 `state.warn`, if any substituted value contains `*`, `?`, `[`, `]`, `\`, whitespace or a quote
-character, or if the substituted text no longer parses with `parse_rule`. It never panics. The
-warning is deduplicated per skill and entry, the way `warn_skill_not_trusted` uses `skill_warned`.
+character, or if the substituted text no longer parses with `parse_rule`. A name that cannot be
+resolved at lend time (`CLAUDE_PLUGIN_DATA`, `CLAUDE_EFFORT` unset, `CLAUDE_PLUGIN_ROOT` in a
+non-plugin skill) is refused the same way, not at load. It never panics. The warning is
+deduplicated per skill and entry, the way `warn_skill_not_trusted` uses `skill_warned`.
 
 ## Implementation Steps
 
@@ -123,7 +130,8 @@ warning is deduplicated per skill and entry, the way `warn_skill_not_trusted` us
    others the compiler finds).
 2. `core/skills.rs`: add `SkillVars` and `substitute_vars` with unit tests. Wire them into `expand`
    and `lend_rules` (substitute `var_entries`, then `parse_rule`) as described in Design, and add
-   the base-directory prefix. Make `skill_trust.rs` (`untrusted_with_tools`, `split_tools`,
+   the base-directory prefix. Add a `SessionState` method in `core/gate.rs`, next to
+   `warn_skill_not_trusted`, that warns once per (skill, entry). Make `skill_trust.rs` (`untrusted_with_tools`, `split_tools`,
    `record_of`) and the untrusted-plugin warning in `lend_rules` cover `var_entries`.
 3. Update existing tests that assert exact expanded text (`fontaine-sdk/tests/extensions.rs`,
    `trusted_skills.rs`) for the prefix.
@@ -135,6 +143,7 @@ warning is deduplicated per skill and entry, the way `warn_skill_not_trusted` us
 - `rust/fontaine-sdk/src/core/skills.rs`
 - `rust/fontaine-sdk/src/core/extensions.rs`
 - `rust/fontaine-sdk/src/core/skill_trust.rs`
+- `rust/fontaine-sdk/src/core/gate.rs`
 - `rust/fontaine-sdk/tests/extensions.rs`, `rust/fontaine-sdk/tests/trusted_skills.rs`
 - `rust/fontaine-tui/src/{confirm_prompt,linear,reports,skill_trust_prompt}.rs` (struct literals)
 - `docs/extensions.md`, `docs/plugins.md`, `docs/guardian.md`
@@ -148,6 +157,8 @@ warning is deduplicated per skill and entry, the way `warn_skill_not_trusted` us
   effort are session state.
 - 2026-12-05: A one-pass scanner is used, not `expand_plugin_dirs`, so substituted values are
   never re-scanned.
+- 2026-12-05: Variable `allowed-tools` entries are not kept in `declared_tools` as
+  placeholder-substituted `Rule`s, because the trust prompt would show placeholder paths.
 - 2026-12-05: `${CLAUDE_PLUGIN_DATA}` stays literal. Fontaine has no persistent per-plugin data
   directory, and inventing one is out of scope.
 - 2026-12-05: `${CLAUDE_EFFORT}` stays literal when the session has no effort set. Fontaine's
