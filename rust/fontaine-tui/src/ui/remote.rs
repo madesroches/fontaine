@@ -558,27 +558,6 @@ impl<R: FnMut(&mut App)> Ui<R> {
         );
     }
 
-    /// The project binding this session is dialing right now, if it still stands in the file.
-    fn running_project_binding(&self) -> Option<StoredBinding> {
-        let RemoteState::Running(running) = &self.remote else {
-            return None;
-        };
-        let project = running.surface.project()?;
-        let entry = self.files().binding_for(project).ok().flatten()?;
-        let states = running.server.dialers();
-        running
-            .surface
-            .bound()
-            .iter()
-            .any(|b| {
-                b.id == entry.id
-                    && !b.inert
-                    && !b.replaced
-                    && states.iter().any(|(id, _)| *id == b.id)
-            })
-            .then_some(entry)
-    }
-
     /// What a session in a bound project does at its start: the binding for its project, read
     /// from the user's file. An unreadable file keeps remote control off and says why.
     pub(crate) fn startup_binding(&self, runtime: &AgentRuntime) -> Option<StoredBinding> {
@@ -1159,15 +1138,9 @@ impl<R: FnMut(&mut App)> Ui<R> {
         self.drop_remote_entries(runtime, dropped, why);
     }
 
-    /// `/clear`: the endpoint is torn down first, so nothing more is accepted, then the entries
-    /// already queued are dropped with the context they were meant for. A project binding whose
-    /// dialer was running is started again on a fresh endpoint; after `/remote off` nothing is.
+    /// `/clear`: the entries already queued are dropped with the context they were meant for.
+    /// The endpoint, its pairings and its bindings carry on, since the session survives.
     pub(crate) fn remote_clear(&mut self, runtime: &AgentRuntime) -> usize {
-        let rebind = self.running_project_binding();
-        self.remote_teardown(runtime);
-        if let Some(entry) = rebind {
-            self.start_remote_bound(runtime, entry, None);
-        }
         let dropped = runtime.steering.drain_remote();
         let count = dropped.len();
         for entry in &dropped {

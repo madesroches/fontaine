@@ -18,6 +18,10 @@ pub const DEVICE_COMMANDS: &[DeviceCommand] = &[
         hint: "<question>",
     },
     DeviceCommand {
+        name: "clear",
+        hint: "",
+    },
+    DeviceCommand {
         name: "compact",
         hint: "[focus]",
     },

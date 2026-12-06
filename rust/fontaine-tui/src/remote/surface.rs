@@ -228,10 +228,6 @@ impl RemoteSurface {
         lock(&self.confirmed_scopes, "confirmed binding scopes").insert(node.to_string(), scope);
     }
 
-    pub(crate) fn project(&self) -> Option<&str> {
-        self.context.project.as_deref()
-    }
-
     pub(crate) fn project_label(&self) -> &str {
         &self.context.project_label
     }

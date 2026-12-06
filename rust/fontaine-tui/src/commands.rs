@@ -321,7 +321,7 @@ pub const BUILTINS: &[Builtin] = &[
         description: "start over with an empty context",
         command: Command::Clear,
         mid_turn: MidTurn::No,
-        device: false,
+        device: true,
     },
     Builtin {
         name: "compact",
@@ -1877,6 +1877,9 @@ mod device_tests {
             "/help",
             "/status",
             "/review 1",
+            "/clear",
+            "/reset",
+            "/new",
         ] {
             assert!(parsed(line).device_allowed(), "{line}");
         }
@@ -1895,7 +1898,6 @@ mod device_tests {
             "/theme dark",
             "/export /tmp/x",
             "/config",
-            "/clear",
             "/resume",
             "/branch",
             "/rewind",
