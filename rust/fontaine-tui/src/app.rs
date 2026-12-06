@@ -273,7 +273,8 @@ enum GhostAccept {
     Word,
 }
 
-/// What the status bar shows besides the input: counts, the goal, the line a script rendered and where the session is.
+/// What the status bar shows besides the input: counts, the goal, the line a script rendered and
+/// where the session is.
 #[derive(Default)]
 pub struct StatusFigures {
     /// Subagents running right now, for the status bar.
@@ -433,7 +434,7 @@ pub struct App {
     /// The one-off dialogs: the ticket, the unavailable-guardian and usage-pause prompts, and the
     /// confirmations. Only the host terminal answers a pairing.
     pub dialogs: Dialogs,
-    /// What the status bar shows besides the input: counts, the goal, the line a script rendered and where the session is.
+    /// The status-bar figures.
     pub status: StatusFigures,
     /// The prompt suggestion, its back-off and the turn bookkeeping that drives both.
     pub suggest: SuggestionState,
