@@ -20,6 +20,7 @@ use khronos_egl as egl;
 use sha2::{Digest, Sha256};
 
 use crate::app::{Action, App, Screen};
+use crate::back::{self, BackAction};
 use crate::chrome::Chrome;
 use crate::error_chain::chain;
 use crate::field::Field;
@@ -944,15 +945,10 @@ impl Activity {
         };
         let mut submitted = ime_submit;
         let mut pressed: Vec<Key> = Vec::new();
-        // The system Back key closes the drawer or the composer; with neither open it is left to
-        // the system as before.
-        let chrome_open = self.ui_state.chrome.handles_back();
+        // The system Back (key, button or edge swipe) closes the drawer or the composer, then
+        // leaves any screen but home for home; on home it is left to the system.
+        let back_route = back::route(self.app.screen(), self.ui_state.chrome);
         let mut back = false;
-        // Off home and the session, Back returns home instead of closing the app.
-        let screen_back = matches!(
-            self.app.screen(),
-            Screen::Scan | Screen::Confirm { .. } | Screen::Pairing { .. } | Screen::Error(_)
-        );
         let mut leave = false;
         let imgui = self.surface.as_ref().map(|s| &s.imgui);
         let mut pinch_ended = false;
@@ -1025,13 +1021,18 @@ impl Activity {
                     return InputStatus::Handled;
                 }
                 let code = key.key_code();
-                if code == Keycode::Back && chrome_open {
-                    back = true;
-                    return InputStatus::Handled;
-                }
-                if code == Keycode::Back && screen_back {
-                    leave = true;
-                    return InputStatus::Handled;
+                if code == Keycode::Back {
+                    match back_route {
+                        BackAction::CloseChrome => {
+                            back = true;
+                            return InputStatus::Handled;
+                        }
+                        BackAction::Home => {
+                            leave = true;
+                            return InputStatus::Handled;
+                        }
+                        BackAction::System => {}
+                    }
                 }
                 pressed.push(match code {
                     Keycode::Enter | Keycode::NumpadEnter => Key::Enter,
