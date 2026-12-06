@@ -76,21 +76,27 @@ Constants shared across children (`ENV_RESERVED_PREFIX`, `MAX_GOAL_*`, `MAX_RETR
 `MAX_SHELL_TIMEOUT_SECS`, `MIN_OLLAMA_CONTEXT_TOKENS`) go with the type they bound and become
 `pub(super)` where a sibling reads them. Private helpers a sibling calls become `pub(super)`;
 nothing becomes `pub` that was not already, and nothing `pub` becomes narrower. Each file carries
-its own `use` lines.
+its own `use` lines. The root tests import the private `case_colliding_env_name` from
+`super`, so it becomes `pub(super)` in `validate.rs` and the root gets
+`#[cfg(test)] use self::validate::case_colliding_env_name;`; `Config::apply`, which the root
+tests call, also becomes `pub(super)`.
 
 Impl blocks of `Config` may live in any child module (child modules see the root's private items),
 so the merge and load methods move with their concern without widening field visibility.
 
 ### Splitting `Config::apply`
 
-`apply` becomes a sequence of calls, in today's order, one per section, each a method
+`apply` becomes a sequence of calls, one per section, each a method
 `fn apply_<section>(&mut self, s: &<Section>, …)` (or a free function on the target type when it
 touches one field) living in `merged.rs` beside the merged section type. Sections whose body is
 one `if let Some` stay inline in the dispatcher. Methods take `slot`, `column` or `origin` only
-where today's body reads them (accounts, guardian composition, permissions, hooks, MCP, afk,
-env). The keybinding canonicalisation and the Windows env-name fold move verbatim, comments
-included. Today's order is preserved exactly; it matters for `accounts` before `shadowed_accounts`
-and for the guardian composition's `composition_shadow_forced`.
+where today's body reads them (guardian composition (`column`), permissions (`slot`), hooks and
+MCP servers (`origin`), afk (`column`)). The keybinding canonicalisation and the Windows env-name
+fold move verbatim, comments included. Today's `[model]`/`[models]` pieces (model.model,
+models.roles, then model.effort/max_output_tokens) and the two `[mcp]` pieces (mcp.servers after
+hooks; mcp.tool_search/native_tool_search later, after remote) are each grouped into one
+per-section call: they write disjoint fields that no code in between reads, so it is
+behaviour-neutral. Order is preserved exactly within each section.
 
 ### Splitting `validate_values`
 
@@ -104,12 +110,13 @@ failing section still wins, so the reported error for a multiply-broken file is 
 
 `load` becomes three stages:
 
-1. `read_layers(params) -> Result<(Vec<Layer>, ReadLayers), ConfigError>`: read and parse the
+1. `read_layers(params) -> Result<([Layer; 4], ReadLayers), ConfigError>`: read and parse the
    user, project, project-local and `--settings` files, fold `--allowed-tools`,
    `--disallowed-tools` and `--afk-temperature-ceiling` into the CLI layer (its own helper
    `fold_cli_flags`), and build the four `Layer`s in precedence order. Returns what the merge
-   needs besides the layers (workspace, user path, whether the CLI layer is flags-only).
-2. `merge_layers(params, &layers, …) -> Config`: scope entries, `mcp-local.toml` and `.mcp.json`
+   needs besides the layers: `ReadLayers { workspace: PathBuf, user_path: PathBuf, flag_rules: bool }`
+(the CLI path comes from `params.settings_file`).
+2. `merge_layers(params, &layers, &read) -> Config`: scope entries, `mcp-local.toml` and `.mcp.json`
    servers, `apply` per layer, `sources`.
 3. `post_merge_checks(&mut config, &layers, params, &user_path) -> Result<(), ConfigError>`:
    `main_source` through `websearch_config`, in today's order.
@@ -161,9 +168,6 @@ comments are untouched until steps 7-10, which each keep their own commit so
 
 ## Trade-offs
 
-- **Root file vs. `mod.rs`**: `config.rs` as root matches `permissions.rs` and `agent.rs`.
-- **Five files vs. the issue's four**: see Design; `merged.rs` keeps every file well under the
-  size that prompted the issue.
 - **`apply`/`validate_values` helpers beside each type vs. per-section `impl` on `*Section`**:
   the issue says "next to each `*Section` type"; the merge helpers sit in `merged.rs` next to the
   merged type they write and the validate helpers in `validate.rs`, so settings types stay plain
@@ -186,7 +190,7 @@ choke-point test and the architecture import tests),
 `IMGUI_SYS_SKIP_CC=1 cargo clippy --all-targets --target x86_64-pc-windows-gnu -- -D warnings`
 (the env-name case fold is `cfg!(windows)`), `cargo fmt --check`,
 `RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --workspace` (intra-doc links such as
-[`load`] and [`Config::network_for`] must still resolve from their new modules), the fixture
-guardian evals from AGENTS.md, and `cargo check -p fontaine-evals` (uses `check_composition`).
+[`load`] and [`Config::network_for`] must still resolve from their new modules), and the fixture
+guardian evals from AGENTS.md.
 A diff review with `git diff --color-moved=dimmed-zebra` confirms steps 2-6 are verbatim. No new
 tests: nothing new is behaviour.
