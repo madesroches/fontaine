@@ -99,7 +99,7 @@ that purpose.
   unbound and in linear mode.
 - `"expand"` is added to `SEGMENTS` (`rust/fontaine-sdk/src/core/statusline/snapshot.rs`), which
   `StatuslineSnapshot::segment` and the default-script check read.
-- `default.rn` gains `{expand}` after `{hint}`. It is listed with the other segments in
+- `default.rn` gains `{expand}` before `{hint}`. It is listed with the other segments in
   `docs/tui.md`, and custom scripts can place it.
 
 ### 4. Card navigation in the transcript view (keys F and G)
@@ -306,6 +306,9 @@ under the same guards (no approval or question up, not typing a reason, agents p
   `(ctrl+o to expand)`, by owner decision on #274; `card_previous`, `card_next` and `scroll_back`
   default to Alt+PgUp, Alt+PgDn and PgUp; a pending `job_output` on a subagent shows that agent's
   live tail.
+- 2026-12-06: AFK: `{expand}` goes before `{hint}` in the default status line, not after it as the
+  mockup shows, because the idle hint is drawn whole and anything after it is clipped on terminals
+  under about 120 columns.
 
 ## Documentation
 
@@ -387,7 +390,8 @@ All checks are unit tests in `fontaine-tui` and `fontaine-sdk`; nothing needs a 
 - **Status line (`statusbar.rs`).** The `expand` segment is present for a cut latest card, empty
   for a card that fits, when `card_previous` is unbound, and at `columns == 0`. The `populated()`
   fixture gets a cut latest card and nonzero `columns`, so the every-segment-non-empty test holds.
-  The default-template tests are updated.
+  The default-template tests are updated. The default program rendered at 100 columns with the
+  idle hint keeps the `expand` segment visible.
 - **Commands (`commands.rs`, `ui/tests.rs`).** `/expand` parses as unknown. Delete the
   `expand_target` test and remove `/expand` from the immediate-set and menu tests, and from the
   `!parsed("/expand").device_allowed()` list in `device_tests`. Delete the three `ui/tests.rs`
