@@ -198,7 +198,7 @@ under the same guards (no approval or question up, not typing a reason, agents p
 
 ## Mockups
 
-`tasks/expand_affordance_mockups/` (open `index.html`):
+`tasks/completed/expand_affordance_mockups/` (open `index.html`):
 
 - `option-0-today.html`: today's layout, with the rows this removes highlighted.
 - `option-a-header-tag.html` … `option-e-gutter-ordinals.html`: alternative transcript treatments
