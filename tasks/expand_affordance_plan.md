@@ -85,9 +85,9 @@ that purpose.
 ### 3. Status-line `expand` segment
 
 - `Transcript::latest_card(&self) -> Option<(usize, &Entry)>` returns the last `Tool` or settled
-  `Reasoning` entry in `listed()` with its index into `entries`, skipping reasoning while
-  `show_reasoning` is off. A follow-up copy and its original hold the same state, so either one
-  serves.
+  `Reasoning` entry in `listed()` with its card number (its position among those entries in
+  `listed()` order), skipping reasoning while `show_reasoning` is off. A follow-up copy and its
+  original hold the same state, so either one serves.
 - `App` gains `columns: usize`, written by `Screen::render` from the frame width; linear mode
   leaves it at 0, which disables the segment.
 - `statusbar::snapshot` puts a new `expand` segment: dim `<keys> expand`, where `<keys>` is the
@@ -96,7 +96,7 @@ that purpose.
   unbound and in linear mode.
 - `"expand"` is added to `SEGMENTS` (`rust/fontaine-sdk/src/core/statusline/snapshot.rs`), which
   `StatuslineSnapshot::segment` and the default-script check read.
-- `default.rn` gains `{expand}` before `{hint}`. It is listed with the other segments in
+- `default.rn` gains `{expand}` after `{hint}`. It is listed with the other segments in
   `docs/tui.md`, and custom scripts can place it.
 
 ### 4. Card navigation in the transcript view (keys F and G)
@@ -116,20 +116,24 @@ the focused card.
 
 **Cards in the view.** `verbose_lines` becomes
 `verbose_render(&self, width, theme, folded: &HashSet<usize>) -> VerboseRender`, which returns
-`{ lines, cards: Vec<CardSpan { entry: usize, start: usize, len: usize }> }`. `entry` is the index
-into `entries`, so it stays valid while entries are only appended. `cards` holds one span per
-`Tool` or shown `Reasoning` entry in `listed()`. A folded card renders with the folded form
+`{ lines, cards: Vec<CardSpan { card: usize, start: usize, len: usize }> }`. `card` is the card
+number: the position among the `Tool` and shown `Reasoning` entries in `listed()` order. It is not
+an `entries` index, which `recommit` shifts when it drops follow-up copies on a reprint. `cards`
+holds one span per such entry. A folded card renders with the folded form
 (`full = false`); every other card renders whole, as today. The linear renderer and the cache key
 keep using the lines; the cache key gains a `folded` generation counter.
 
 **`TranscriptView` state.** It gains these fields:
 
-- `focus: Option<usize>`, an entry index.
+- `focus: Option<usize>`, a card number. `/clear` empties the transcript, so the view clamps
+  `focus` and drops `folded` numbers at or above the new card count.
 - `folded: HashSet<usize>`, empty at open, so every card starts whole as the view shows them today.
 - `opened_by: Opener`, one of `Toggle`, `Card` or `ScrollBack`.
 
-`TranscriptView::focus_latest(entry: usize)` and `TranscriptView::page_back()` are constructors alongside
-`new()`. `handle_key` gains these arms:
+`TranscriptView::focus_latest(card: usize)` and `TranscriptView::page_back()` are constructors
+alongside `new()`. Since `window(&self)` cannot write the plain `scroll`, they set a pending request
+in a `Cell`, like `follow`: page up from the end, or reveal the focused card. `window` resolves it
+against the fresh render into a `Cell`-backed `scroll`. `handle_key` gains these arms:
 
 - **`card_previous`, `card_next`, `[`, `]`.** Move the focus to the previous or next span. With no
   focus they start from the last span. The window then scrolls so the focused card's first row is
@@ -148,13 +152,13 @@ keymap.
 **`App` wiring.** In the global key dispatch, next to the `Transcript` arm (`app.rs:1938`), and
 under the same guards (no approval or question up, not typing a reason, agents panel closed):
 
-- `card_previous` with no view open: `latest_card()` gives `(index, _)` and
-  `transcript_view = Some(TranscriptView::focus_latest(index))`. When there is no card, it does
+- `card_previous` with no view open: `latest_card()` gives `(card, _)` and
+  `transcript_view = Some(TranscriptView::focus_latest(card))`. When there is no card, it does
   nothing and sets `attach_notice` to `no tool call or reasoning yet`, which shows until the next
   input whether or not a turn runs (`App::refusal` shows only while running). In linear mode, which
   has no status bar, it writes that text as a transcript notice instead.
 - `scroll_back` with no view open: `TranscriptView::page_back()`. The first `window` call resolves
-  `scroll = max_scroll - page`.
+  the pending request to `scroll = max_scroll - page`.
 - Linear mode: `card_previous` sets a new `card_print` flag. The linear renderer then prints
   the `latest_card()` entry through `expanded_card`, which replaces the screen reader's `/expand`.
   `scroll_back` does nothing there, as Ctrl-O opens no view.
@@ -183,15 +187,16 @@ under the same guards (no approval or question up, not typing a reason, agents p
   `Screen::render` (`screen.rs:508`, so the commit budget counts the tail rows) and
   `view::height`'s transcript rows (`view.rs:130`). `commit_within` and `commit` never add a tail:
   a card released to scrollback while pending is written as its bare row, as today, and the
-  settled card that follows is folded like any other.
+  settled card that follows is folded like any other. `commit_within` subtracts only the bare row,
+  so it over-commits by the tail's rows (see Decisions).
 
 ### 6. Screen reader (I)
 
 - The `expand:` lines in `linear::label` are deleted. A tool line whose card is cut gains
   ` · cut` after its status: `tool: shell cargo test — done · cut`. "Cut" covers the same
   conditions as today's hint: a multi-line call, a shown diff, or skipped or clipped output.
-- A cut reasoning card ends with `… N more lines` in place of the hint, mirroring the screen
-  renderer's marker.
+- A cut reasoning card ends with `… N more lines` in place of the hint, only when rows were
+  skipped (`skipped > 0`); a clip-only card prints no marker line, as in the screen renderer.
 - The Ctrl-O print path (`linear.rs:385`) is unchanged, and `card_print` (section 4) reuses
   `expanded_card`.
 
@@ -214,7 +219,8 @@ under the same guards (no approval or question up, not typing a reason, agents p
    names `card_previous`, `card_next`, `scroll_back`, `ALL` growing to 16, and defaults
    `alt+pageup`, `alt+pagedown`, `pageup`. Update the SDK keybinding tests.
 2. **TUI default table.** Add the three defaults to `rust/fontaine-tui/src/keymap.rs`, and the
-   bound keys to `/help`'s `keys_line` (`reports.rs:58`) as `<keys> cards`.
+   bound keys to `/help`'s `keys_line` (`reports.rs:58`) as `<keys> cards`, which lists the
+   `card_previous` and `card_next` bindings and goes right after the `transcript` part of the line.
 3. **Folded renderers.** `tool_lines` and `reasoning_lines` return `cut` and stop pushing hint
    rows. Add the reasoning `… +N rows` marker, `card_cut` and `latest_card`
    (`transcript.rs`).
@@ -265,21 +271,9 @@ under the same guards (no approval or question up, not typing a reason, agents p
 
 ## Trade-offs
 
-- **Status-line hint (C) over an inline hint (A, B, D, E).** Any inline text still adds chrome to
-  every cut card. The status line costs one segment and only names the latest card. Older cards
-  are reached by walking cards in the view, which replaces addressing them by number. Claude Code
-  puts `(ctrl+o to expand)` inline. That deviation is recorded below.
-- **Card focus in the view (F), not in scrollback.** Lines written to the terminal's scrollback
-  cannot be redrawn, so focus, highlight and fold can only live in the in-memory view. That is the
-  same reason the view exists (2026-11-04 decision).
 - **Alt as the card modifier.** Many terminals take Shift+PgUp/PgDn for their own scrollback, and
   Ctrl+PgUp/PgDn switches tabs in GNOME Terminal and others. Alt reaches the app in more terminals
-  than either. The `[` and `]` fallback covers terminals where it does not, and all three actions
-  can be rebound.
-- **PgUp opens the view (G) instead of scrolling the terminal.** The TUI draws inline, so the
-  terminal's own scrollback is reached with the terminal's keys or the mouse. A dead PgUp in the
-  app is better spent on the scrollable view of the same conversation. PgDn at the bottom closes
-  that view again, so the pair feels like scrolling.
+  than either, and all three actions can be rebound.
 - **Live tail only for `job_output` on a subagent (H).** That transcript already exists in memory.
   A shell or background-job tail would need a new progress event from the SDK tools, which is its
   own change.
@@ -292,6 +286,8 @@ under the same guards (no approval or question up, not typing a reason, agents p
   from an older host whose transcript holds an `/expand` card, and the attach fails with
   `undecodable snapshot`. This is accepted because no release has shipped. The Android parser
   maps unknown tags to `Other` and is unaffected.
+- 2026-12-06: `commit_within` over-commits by the tail rows of a pending `job_output` card it
+  releases to scrollback, because it subtracts only the bare row. This is accepted as small.
 - 2026-12-06: Master-plan TUI lines to add: `/expand` is removed and supersedes the 2026-10-26
   `/expand` lines; the transcript carries no expand text, unlike Claude Code's inline
   `(ctrl+o to expand)`, by owner decision on #274; `card_previous`, `card_next` and `scroll_back`
@@ -358,8 +354,9 @@ All checks are unit tests in `fontaine-tui` and `fontaine-sdk`; nothing needs a 
   - PgDn at the bottom closes a `page_back` view but not a `new` one.
   - The focused header row is `REVERSED`.
 - **App (`app.rs`).**
-  - Alt+PgUp on the main screen opens a focused view; with no card it opens nothing and, while
-    idle, shows `no tool call or reasoning yet` (in linear mode as a transcript notice).
+  - Alt+PgUp on the main screen opens a focused view; with no card it opens nothing and shows
+    `no tool call or reasoning yet` until the next input, whether or not a turn runs (in linear
+    mode as a transcript notice).
   - PgUp opens a view one page up.
   - Both are ignored under an approval or question, as Ctrl-O is.
   - Rebinding `card_previous` moves the behavior.
@@ -375,9 +372,16 @@ All checks are unit tests in `fontaine-tui` and `fontaine-sdk`; nothing needs a 
   fixture gets a cut latest card and nonzero `columns`, so the every-segment-non-empty test holds.
   The default-template tests are updated.
 - **Commands (`commands.rs`, `ui/tests.rs`).** `/expand` parses as unknown. Delete the
-  `expand_target` test and remove `/expand` from the immediate-set and menu tests. Delete the three `ui/tests.rs` expand tests, but keep the `/copy`
-  half of `expand_and_copy_act_on_the_transcript_on_screen`.
-- **Remote (`remote/event.rs`).** Mirror round-trips still pass.
+  `expand_target` test and remove `/expand` from the immediate-set and menu tests, and from the
+  `!parsed("/expand").device_allowed()` list in `device_tests`. Delete the three `ui/tests.rs`
+  expand tests, but keep the `/copy` half of `expand_and_copy_act_on_the_transcript_on_screen`, and
+  keep the second half of `expand_thinking_acts_on_the_reasoning_and_view_transcripts_honor_show_reasoning`
+  (agent views inherit `show_reasoning = false`) as its own test,
+  `view_transcripts_honor_show_reasoning`.
+- **Keys line (`reports.rs`).** Update `the_keys_line_renders_the_effective_bindings` for the new
+  `cards` part.
+- **Remote (`remote/event.rs`).** Mirror round-trips still pass. In `fontaine-android`, delete the
+  `"Expanded"` case of `the_entry_kinds_the_host_added_decode_to_their_own_rows` (`model.rs`).
 - **SDK keybindings.** The new actions parse by name, `ALL` has 16 entries, and the defaults
   resolve.
 
