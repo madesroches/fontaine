@@ -153,7 +153,7 @@ impl Dialogs {
 }
 ```
 
-Each prompt type keeps its `pub id` field; `Dialog::id`/`set_id` forward to it, so the prompt
+Each prompt type keeps its `id` field (`pub` or `pub(crate)`); `Dialog::id`/`set_id` forward to it, so the prompt
 modules do not change. Callers that need a typed prompt match on the variant, for example
 `if let Some(Dialog::Bug(p)) = app.dialogs.get_mut(DialogKind::Bug)`. There are no per-kind
 accessor methods, since those would bring back the per-kind boilerplate.
@@ -163,7 +163,8 @@ accessor methods, since those would bring back the per-kind boilerplate.
 - Remove the 12 slot fields and their 12 counters. Add `pub dialogs: Dialogs`.
 - Remove the 12 `begin_*` methods. Callers use `app.dialogs.begin(Dialog::Server(prompt))`.
   `begin_guardian_off()` becomes `dialogs.begin(Dialog::GuardianOff(guardian_prompt::new()))`
-  at its two call sites.
+  at its one production call site (`ui/commands/guardian.rs`) and three test call sites
+  (`notify.rs`, `linear.rs`, `app.rs`).
 - `pending_prompt`: `self.dialogs.open().find_map(|d| Some((d.kind().prompt_kind()?, d.id())))`,
   then approval, question, elicitation as now.
 - The three "is open" checks all derive from `dialogs`:
@@ -191,13 +192,15 @@ accessor methods, since those would bring back the per-kind boilerplate.
   then one branch on `app.dialogs.front()`. That branch builds `Overlay::new(kind.title(), body,
   footer).with_instance(id)`, matching the variant only for the body call. The usage pause body
   takes `usage_pause_text`; the others take `(width, theme)`. The struct-update form and
-  `with_instance` give the same `Overlay`; check this in `view.rs` before relying on it.
+  `Overlay::with_instance` (`view.rs`) give the same `Overlay`.
 
 ### Drift fix (the one behaviour change)
 
 Because all three checks now derive from one list, `covered()` becomes true while the plugin or
 setup-composition dialog is open, as it already is for the other ten. This fixes the remote
-pairing hole and the completion/menu cases described in Current State. Nothing else changes.
+pairing hole and the completion/menu cases described in Current State. Two other `covered()`
+consumers change with it: `view::draw_input` now dims the input box while either dialog is open, and
+the Ctrl+C `!self.covered() && self.close_palette()` check now behaves as under the other ten.
 
 ### Sub-structs (`app.rs`)
 
@@ -208,9 +211,8 @@ site changes from `app.x` to `app.group.x`:
 - `pub suggest: SuggestionState`: the suggestion cluster listed above.
 - `pub slash: SlashState`: the menu and completion cluster listed above.
 
-`App`'s methods stay on `App`. Fields that `App::new` sets to a value other than the default
-(`menu: builtin_menu()`, `slash_selected: (0, String::new(), 0)`, which is already the default)
-are set in the struct's constructor or by `App::new`. Private fields stay private: the sub-structs
+`App`'s methods stay on `App`. The only field `App::new` sets to a non-default value is `menu`;
+`App::new` sets it as `SlashState { menu: builtin_menu(), ..Default::default() }`. Private fields stay private: the sub-structs
 live in `app.rs`, so `App`'s methods can still reach them.
 
 ## Implementation Steps
@@ -233,9 +235,10 @@ live in `app.rs`, so `App`'s methods can still reach them.
 6. **Sub-structs.** Add `StatusFigures`, `SuggestionState` and `SlashState`, and move the fields.
    Update every access in `fontaine-tui` (`statusbar.rs`, `remote/event.rs`,
    `remote/client_ui.rs`, `ui/mod.rs`, `ui/turn.rs`, `ui/commands/plugin.rs`, `view.rs`,
-   `linear.rs`, tests) and `fontaine/src/lib.rs` (`ui.app.menu`).
+   `linear.rs`, tests), including `fontaine-tui/src/lib.rs` (`ui.app.menu`).
 7. **Checks.** From `rust/`, run `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`,
-   `cargo test -p fontaine-tui -p fontaine`, and
+   `cargo test -p fontaine-tui -p fontaine`,
+   `RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --workspace`, and
    `IMGUI_SYS_SKIP_CC=1 cargo clippy --all-targets --target x86_64-pc-windows-gnu -- -D warnings`.
 
 ## Files to Modify
@@ -246,7 +249,6 @@ live in `app.rs`, so `App`'s methods can still reach them.
 - `rust/fontaine-tui/src/ui/{mod,mcp,remote,turn,tests}.rs`
 - `rust/fontaine-tui/src/ui/commands/{guardian,skills,afk,bug,plugin,auto_mode_setup,model}.rs`
 - `rust/fontaine-tui/examples/live_area.rs`
-- `rust/fontaine/src/lib.rs`
 
 ## Trade-offs
 
