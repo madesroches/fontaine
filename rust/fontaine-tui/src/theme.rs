@@ -11,6 +11,8 @@ pub struct Glyphs {
     pub warning: &'static str,
     /// Starts each row of a tool call's output.
     pub gutter: &'static str,
+    /// Starts each row of a pending call's live tail.
+    pub live_gutter: &'static str,
     /// Starts each item of a bullet list in a reply.
     pub bullet: &'static str,
     /// Between the columns of a table in a reply.
@@ -26,6 +28,7 @@ impl Glyphs {
         info: "· ",
         warning: "⚠ ",
         gutter: "│ ",
+        live_gutter: "┊ ",
         bullet: "• ",
         col_sep: "│",
         rule: "─",
@@ -35,6 +38,7 @@ impl Glyphs {
         info: "- ",
         warning: "* ",
         gutter: "| ",
+        live_gutter: ": ",
         bullet: "- ",
         col_sep: "|",
         rule: "-",

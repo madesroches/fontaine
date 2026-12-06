@@ -111,7 +111,6 @@ pub(crate) fn capped(entry: &Entry) -> Entry {
             cap(text);
             cap(live);
         }
-        Entry::Expanded(inner) => **inner = capped(inner),
         Entry::Notice { headline, hint, .. } => {
             cap(headline);
             if let Some(hint) = hint {

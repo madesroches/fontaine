@@ -1,6 +1,6 @@
 //! Drives the real `Screen` on a real terminal, with no session behind it: sixty settled notes,
 //! then eighty streamed reply lines with tool calls (a shell call with fifteen rows of output, an
-//! edit with a diff) starting and finishing between them, and an `/expand` at the end. Run it
+//! edit with a diff) starting and finishing between them. Run it
 //! inside tmux to see what the live area does to the terminal's scrollback (see
 //! `tasks/design/testing.md`, "Reproducing terminal layout bugs"). `live_area popup` holds the `/`
 //! menu open mid-turn so a tmux resize can be tried. `live_area spinner` runs the working
@@ -134,11 +134,6 @@ fn main() {
         app.on_event(SessionEvent::AssistantDelta(piece.iter().collect()));
         draw(&mut app, &mut screen);
     }
-    // The full form of the latest call, printed above the live area like a command would.
-    app.transcript
-        .expand(fontaine_tui::commands::ExpandTarget::Latest)
-        .expect("a call to expand");
-    draw(&mut app, &mut screen);
     app.flush = true;
     screen.commit_all(&mut app).expect("final commit");
     disable_raw_mode().expect("restore the terminal");

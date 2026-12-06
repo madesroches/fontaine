@@ -1611,7 +1611,6 @@ impl<R: FnMut(&mut App)> Ui<R> {
             | Command::Permissions
             | Command::Hooks
             | Command::Plugins
-            | Command::Expand(_)
             | Command::Config
             | Command::Recap
             | Command::Cost
@@ -1672,7 +1671,6 @@ impl<R: FnMut(&mut App)> Ui<R> {
             // Only the bare `/mcp` runs here; `reconnect` waits on the servers and is dispatched
             // where the runtime can be borrowed mutably.
             Command::Mcp(_) => self.mcp(runtime),
-            Command::Expand(argument) => self.expand(argument),
             Command::Config => self.open_config(runtime),
             Command::Recap => self.recap(runtime),
             Command::Cost => self.cost(runtime),

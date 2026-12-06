@@ -52,6 +52,9 @@ fn defaults() -> Vec<(Keystroke, TuiAction)> {
         ("shift+enter", TuiAction::Newline),
         ("alt+enter", TuiAction::Newline),
         ("ctrl+j", TuiAction::Newline),
+        ("alt+pageup", TuiAction::CardPrevious),
+        ("alt+pagedown", TuiAction::CardNext),
+        ("pageup", TuiAction::ScrollBack),
     ]
     .into_iter()
     .map(|(stroke, action)| (k(stroke).expect("default keystrokes parse"), action))

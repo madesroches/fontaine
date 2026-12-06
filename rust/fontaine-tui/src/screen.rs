@@ -505,7 +505,10 @@ impl<B: Backend + Anchor> Screen<B> {
             let (shown, theme) = app.shown_with_theme();
             let mut lines = shown.take_retired(columns, theme);
             let chrome = view::chrome(app, width, terminal_height);
-            let held = app.shown().live_lines(columns, &app.theme).len();
+            let held = app
+                .shown()
+                .live_lines_with(columns, &app.theme, &|entry| app.live_tail(entry, columns))
+                .len();
             let over = (held + chrome).saturating_sub(usize::from(terminal_height));
             let (shown, theme) = app.shown_with_theme();
             let released = shown.commit_within(columns, theme, over);
@@ -1076,6 +1079,52 @@ mod tests {
             assert_eq!(history, expected, "{late} late notices");
             assert_eq!(screen.area().bottom(), 10);
         }
+    }
+
+    #[test]
+    fn a_pending_job_output_with_a_tail_on_a_short_screen_keeps_every_line_once() {
+        let mut screen = screen(30, 10);
+        let mut app = app();
+        for i in 0..6 {
+            app.transcript.notice(format!("n{i}"));
+            screen.render(&mut app).unwrap();
+        }
+        for i in 0..8 {
+            app.view_of("worker".into())
+                .transcript
+                .notice(format!("said {i}"));
+        }
+        app.transcript.on_event(SessionEvent::ToolCall {
+            id: "j".into(),
+            tool: "job_output".into(),
+            args: serde_json::json!({ "id": "worker" }),
+        });
+        screen.render(&mut app).unwrap();
+        app.transcript.on_event(SessionEvent::ToolResult {
+            id: "j".into(),
+            tool: "job_output".into(),
+            success: true,
+            text: String::new(),
+        });
+        screen.render(&mut app).unwrap();
+        let history = nonblank(everything(&screen));
+        for i in 0..6 {
+            let note = format!("· n{i}");
+            assert_eq!(
+                history.iter().filter(|r| **r == note).count(),
+                1,
+                "{history:?}"
+            );
+        }
+        assert_eq!(
+            history
+                .iter()
+                .filter(|r| r.starts_with("• job_output worker"))
+                .count(),
+            1,
+            "{history:?}"
+        );
+        assert!(history.iter().all(|r| !r.contains("said")), "{history:?}");
     }
 
     #[test]

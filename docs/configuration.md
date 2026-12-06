@@ -1457,7 +1457,7 @@ project or project-local file that has a `[tui]` table is an error.
 |---|---|---|
 | `theme` | The colour theme: `dark-ansi`, `light-ansi`, `dark`, `light`, `dark-daltonized` or `light-daltonized`. `/theme` writes it. See [Terminal setup](terminal.md#colours). | `dark-ansi` |
 | `screen_reader` | Turns on screen-reader mode. `--ax-screen-reader` turns it on and `FONTAINE_AX_SCREEN_READER=0` keeps it off over this setting. See [Terminal setup](terminal.md#screen-reader-mode). | `false` |
-| `show_reasoning` | Shows the model's reasoning in the conversation: it streams live, then folds to a few rows once it settles, and `/expand thinking` prints it in full. `false` hides it. See [Terminal UI](tui.md#model-reasoning). | `true` |
+| `show_reasoning` | Shows the model's reasoning in the conversation: it streams live, then folds to a few rows once it settles, and the [transcript view](tui.md#the-transcript-view) shows it in full. `false` hides it. See [Terminal UI](tui.md#model-reasoning). | `true` |
 | `notify` | How a prompt that waits for your answer (an approval, a question, an MCP server or skill prompt, the guardian-unavailable prompt) signals the terminal: `bell` (the default), `osc9` or `osc777` (a desktop notification, on terminals that support the sequence) or `off`. Screen-reader mode keeps its own bell. See [Notifications](terminal.md#notifications). | `bell` |
 | `prompt_suggestions` | After a turn, asks the main model for the message you are likely to type next and shows it dimmed in the empty input; Tab or Right fills it in. It is an extra model call per turn, shown as `suggestions` in `/cost`. See [Prompt suggestions and history completion](tui.md#prompt-suggestions-and-history-completion). | `false` |
 | `history_completion` | Shows the newest earlier input that extends what you are typing as dimmed text after the cursor; Tab or Right accepts it. No model call. | `true` |
@@ -1516,6 +1516,9 @@ The actions and their default keystrokes:
 | `todos` | `ctrl+t` | Expand or collapse the task list. |
 | `transcript` | `ctrl+o` | Open or close the transcript view. |
 | `reprint` | `ctrl+l` | Redraw the screen from the transcript. |
+| `card_previous` | `alt+pageup` | Open the transcript view on the latest tool call or reasoning card; inside the view, focus the previous card. |
+| `card_next` | `alt+pagedown` | Inside the transcript view, focus the next card. |
+| `scroll_back` | `pageup` | Open the transcript view one page above the end. |
 | `attach_clipboard` | `ctrl+v`, `alt+v` | Attach the clipboard's image. |
 | `history_search` | `ctrl+r` | Search the prompt history. |
 | `history_previous` | `up` | Recall the previous input on the input's first line. |

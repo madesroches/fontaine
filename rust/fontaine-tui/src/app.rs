@@ -40,13 +40,15 @@ use crate::resume_picker::{ResumeKey, ResumePicker};
 use crate::rewind::{RewindKey, RewindPicker};
 use crate::theme::Theme;
 use crate::todo_panel::TodoPanel;
-use crate::transcript::Transcript;
+use crate::transcript::{Entry, ToolStatus, Transcript};
 use crate::transcript_view::{TranscriptKey, TranscriptView};
 use crate::url_elicitation::{ElicitKey, UrlElicitationPanel, WarnSink};
 use crate::usage_prompt::UsagePauseAnswer;
 use fontaine_sdk::core::checkpoint::{RewindPlan, RewindWhat};
 use fontaine_sdk::core::config_catalog::ModelSlot;
 use fontaine_sdk::core::keybindings::TuiAction;
+use ratatui::style::{Modifier, Style};
+use ratatui::text::{Line, Span};
 
 pub use crate::commands::Command;
 
@@ -379,9 +381,9 @@ pub struct App {
     /// A one-line reason Enter did nothing, shown in the status bar until the next input event or
     /// the end of the turn. Kept out of the transcript so repeated Enters add no history.
     pub refusal: Option<String>,
-    /// A one-line attach result (a clipboard notice or the model-capability warning), shown in
-    /// the status bar until the next input event. Kept apart from `refusal`, which shows only
-    /// while a turn runs.
+    /// A one-line result (a clipboard notice, the model-capability warning, or that there is no
+    /// card to open), shown in the status bar until the next input event or the start or end of
+    /// a turn. Kept apart from `refusal`, which shows only while a turn runs.
     pub attach_notice: Option<String>,
     /// The screen wrote transcript rows into scrollback while an overlay covered the live
     /// area, which leaves the last messages out of sight when it closes.
@@ -431,6 +433,9 @@ pub struct App {
     /// The next render of the linear renderer prints the settled transcript in full; it opens
     /// no overlay.
     pub transcript_print: bool,
+    /// The next render of the linear renderer prints the latest tool call or reasoning card in
+    /// full.
+    pub card_print: bool,
     /// The one-off dialogs: the ticket, the unavailable-guardian and usage-pause prompts, and the
     /// confirmations. Only the host terminal answers a pairing.
     pub dialogs: Dialogs,
@@ -583,6 +588,7 @@ impl App {
             todos: TodoPanel::default(),
             transcript_view: None,
             transcript_print: false,
+            card_print: false,
             dialogs: Dialogs::default(),
             status: StatusFigures::default(),
             suggest: SuggestionState::default(),
@@ -666,6 +672,55 @@ impl App {
             view.transcript.show_reasoning = show_reasoning;
             view
         })
+    }
+
+    /// The last rows of the subagent a pending `job_output` waits on, dim behind the live
+    /// gutter, for the card to show while it waits. `None` for any other entry and for an agent
+    /// that has no transcript yet.
+    pub(crate) fn live_tail(&self, entry: &Entry, width: usize) -> Option<Vec<Line<'static>>> {
+        let Entry::Tool {
+            tool,
+            call,
+            status: ToolStatus::Pending,
+            ..
+        } = entry
+        else {
+            return None;
+        };
+        // Job ids share the id space with subagents; a subagent name never starts with `job-`.
+        if tool != "job_output" || call.starts_with("job-") {
+            return None;
+        }
+        let id = call.trim();
+        let view = self.agent_views.get(id).or_else(|| {
+            let summary = self
+                .agent_summaries
+                .iter()
+                .find(|summary| summary.name == id)?;
+            self.agent_views.get(summary.id.as_deref()?)
+        })?;
+        let glyphs = self.transcript.glyphs;
+        let gutter = format!("  {}", glyphs.live_gutter);
+        let body = width.saturating_sub(4).max(1);
+        let dim = Style::default().add_modifier(Modifier::DIM);
+        let rows = view
+            .transcript
+            .tail_rows(body, &self.theme, crate::transcript::REASONING_ROWS);
+        if rows.is_empty() {
+            return None;
+        }
+        Some(
+            rows.into_iter()
+                .map(|row| {
+                    let mut spans = vec![Span::styled(gutter.clone(), dim)];
+                    spans.extend(row.spans.into_iter().map(|mut span| {
+                        span.style = span.style.add_modifier(Modifier::DIM);
+                        span
+                    }));
+                    Line::from(spans)
+                })
+                .collect(),
+        )
     }
 
     /// Shows `target`'s transcript, `None` for the main conversation. The screen is erased and
@@ -1412,6 +1467,25 @@ impl App {
         }
     }
 
+    /// Opens the transcript view on the latest tool call or reasoning card; the screen-reader
+    /// renderer prints that card instead. With no card it says so.
+    fn open_latest_card(&mut self) {
+        const NONE: &str = "no tool call or reasoning yet";
+        let Some((card, _)) = self.shown().latest_card() else {
+            if self.linear {
+                self.shown_mut().notice(NONE);
+            } else {
+                self.attach_notice = Some(NONE.to_string());
+            }
+            return;
+        };
+        if self.linear {
+            self.card_print = true;
+        } else {
+            self.transcript_view = Some(TranscriptView::focus_latest(card));
+        }
+    }
+
     fn close_transcript(&mut self) {
         self.transcript_view = None;
         // Rows the screen wrote into scrollback while the view was tall left the last messages
@@ -1701,6 +1775,22 @@ impl App {
             && self.elicitations.is_empty()
         {
             self.toggle_transcript();
+            return Action::None;
+        }
+        if matches!(
+            mapped,
+            Some(TuiAction::CardPrevious | TuiAction::ScrollBack)
+        ) && !typing_reason
+            && self.approval.is_none()
+            && self.questions.is_empty()
+            && self.elicitations.is_empty()
+            && self.transcript_view.is_none()
+        {
+            if mapped == Some(TuiAction::CardPrevious) {
+                self.open_latest_card();
+            } else if !self.linear {
+                self.transcript_view = Some(TranscriptView::page_back());
+            }
             return Action::None;
         }
         if mapped == Some(TuiAction::Reprint) && !typing_reason {
@@ -4910,6 +5000,168 @@ mod tests {
         assert!(app.transcript_view.is_some());
         press(&mut app, KeyCode::F(4));
         assert!(app.transcript_view.is_none());
+    }
+
+    fn alt(app: &mut App, code: KeyCode) -> Action {
+        app.handle_input(key(code, KeyModifiers::ALT))
+    }
+
+    fn with_a_call(app: &mut App) {
+        app.transcript.on_event(SessionEvent::ToolCall {
+            id: "a".into(),
+            tool: "shell".into(),
+            args: serde_json::json!({ "command": "go" }),
+        });
+        app.transcript.on_event(SessionEvent::ToolResult {
+            id: "a".into(),
+            tool: "shell".into(),
+            success: true,
+            text: "out".into(),
+        });
+    }
+
+    #[test]
+    fn alt_pageup_opens_a_view_focused_on_the_latest_card() {
+        let mut app = app();
+        with_a_call(&mut app);
+        assert_eq!(alt(&mut app, KeyCode::PageUp), Action::None);
+        assert!(app.transcript_view.is_some());
+        // Alt+PgUp inside the view moves focus rather than closing or opening another view.
+        alt(&mut app, KeyCode::PageUp);
+        assert!(app.transcript_view.is_some());
+    }
+
+    #[test]
+    fn alt_pageup_with_no_card_says_so_until_the_next_input() {
+        let mut app = app();
+        alt(&mut app, KeyCode::PageUp);
+        assert!(app.transcript_view.is_none());
+        assert_eq!(
+            app.attach_notice.as_deref(),
+            Some("no tool call or reasoning yet")
+        );
+        app.running = true;
+        press(&mut app, KeyCode::Char('x'));
+        assert_eq!(app.attach_notice, None);
+    }
+
+    #[test]
+    fn alt_pageup_with_no_card_is_a_transcript_notice_in_linear_mode() {
+        let mut app = app();
+        app.linear = true;
+        alt(&mut app, KeyCode::PageUp);
+        assert_eq!(app.attach_notice, None);
+        assert!(matches!(
+            app.transcript.entries.last(),
+            Some(crate::transcript::Entry::Notice { headline, .. })
+                if headline == "no tool call or reasoning yet"
+        ));
+    }
+
+    #[test]
+    fn alt_pageup_in_linear_mode_prints_the_card_and_opens_no_view() {
+        let mut app = app();
+        app.linear = true;
+        with_a_call(&mut app);
+        alt(&mut app, KeyCode::PageUp);
+        assert!(app.transcript_view.is_none());
+        assert!(app.card_print);
+    }
+
+    #[test]
+    fn pageup_opens_a_view_one_page_up_and_the_card_keys_ignore_an_approval() {
+        let mut app = app();
+        press(&mut app, KeyCode::PageUp);
+        assert!(app.transcript_view.is_some());
+        let mut app = App::new(PermissionMode::Manual, "m".into());
+        app.approval = Some(approval());
+        with_a_call(&mut app);
+        press(&mut app, KeyCode::PageUp);
+        alt(&mut app, KeyCode::PageUp);
+        assert!(app.transcript_view.is_none());
+        assert_eq!(app.attach_notice, None);
+    }
+
+    #[test]
+    fn rebinding_card_previous_moves_the_behavior() {
+        let mut app = app();
+        with_a_call(&mut app);
+        app.keymap = Keymap::resolve(
+            &[("f6".to_string(), "card_previous".to_string())]
+                .into_iter()
+                .collect(),
+        )
+        .unwrap();
+        press(&mut app, KeyCode::F(6));
+        assert!(app.transcript_view.is_some());
+    }
+
+    fn job_output_call(app: &mut App, call: &str) -> Entry {
+        app.transcript.on_event(SessionEvent::ToolCall {
+            id: "j".into(),
+            tool: "job_output".into(),
+            args: serde_json::json!({ "id": call }),
+        });
+        app.transcript.entries.last().cloned().expect("the call")
+    }
+
+    fn agent_says(app: &mut App, id: &str, lines: usize) {
+        for i in 0..lines {
+            app.view_of(id.into())
+                .transcript
+                .notice(format!("said {i}"));
+        }
+    }
+
+    fn texts(lines: &[Line<'static>]) -> Vec<String> {
+        lines
+            .iter()
+            .map(|l| l.spans.iter().map(|s| s.content.as_ref()).collect())
+            .collect()
+    }
+
+    #[test]
+    fn a_pending_job_output_tails_its_agent_by_id_and_by_name() {
+        let mut app = app();
+        agent_says(&mut app, "agent-7", 12);
+        let by_id = job_output_call(&mut app, "agent-7");
+        let rows = texts(&app.live_tail(&by_id, 40).expect("a tail"));
+        assert_eq!(rows.len(), crate::transcript::REASONING_ROWS);
+        assert_eq!(rows[0], "  ┊ · said 7");
+        assert_eq!(rows[4], "  ┊ · said 11");
+
+        app.agent_summaries = vec![crate::remote::AgentSummary {
+            id: Some("agent-7".into()),
+            name: "plan-review".into(),
+            parent: None,
+            agent_type: String::new(),
+            model: String::new(),
+            status: "running".into(),
+            depth: 1,
+            spend: String::new(),
+            idle: false,
+        }];
+        let by_name = job_output_call(&mut app, "plan-review");
+        assert_eq!(app.live_tail(&by_name, 40).expect("a tail").len(), 5);
+        let unknown = job_output_call(&mut app, "nobody");
+        assert!(app.live_tail(&unknown, 40).is_none());
+    }
+
+    #[test]
+    fn a_job_id_a_settled_call_and_a_quiet_agent_get_no_tail() {
+        let mut app = app();
+        agent_says(&mut app, "job-1", 3);
+        let job = job_output_call(&mut app, "job-1");
+        assert!(app.live_tail(&job, 40).is_none());
+        app.view_of("quiet".into());
+        let quiet = job_output_call(&mut app, "quiet");
+        assert!(app.live_tail(&quiet, 40).is_none());
+        agent_says(&mut app, "quiet", 2);
+        let mut settled = job_output_call(&mut app, "quiet");
+        if let Entry::Tool { status, .. } = &mut settled {
+            *status = ToolStatus::Done;
+        }
+        assert!(app.live_tail(&settled, 40).is_none());
     }
 
     #[test]

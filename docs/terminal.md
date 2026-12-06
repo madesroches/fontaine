@@ -62,6 +62,13 @@ config.keys = {
 ]
 ```
 
+## Alt+PageUp and Alt+PageDown
+
+Alt+PageUp opens the transcript view on the latest tool call or reasoning card, and Alt+PageDown
+moves on to the next one there. Some terminals keep these keys for their own scrollback. Inside the
+view `[` and `]` do the same and always arrive; or rebind `card_previous` and `card_next` in
+[`[keybindings]`](configuration.md). Plain PageUp opens the view one page up.
+
 ## tmux
 
 tmux swallows modifiers on keys such as Shift+Enter unless extended keys are on. Add to
@@ -227,12 +234,12 @@ What is printed:
 |---|---|
 | `you: ...` | A message you sent. |
 | `assistant: ...` | The model's reply, printed a line at a time as it streams. The label appears once. |
-| `thinking: ...` | The model's reasoning, once it has settled (it is not streamed). Long reasoning is cut to its first five lines, then `expand: /expand thinking`; that command prints all of it. A `… clipped: only the start and end of the reasoning are kept` line marks reasoning too large to keep whole. `[tui] show_reasoning = false` leaves it out. |
-| `tool: <tool> <summary> — done` | A tool call that finished; `— interrupted` for one that did not. Its last ten output lines follow as plain lines, after `… N earlier lines`. `expand: /expand N` ends the card when the output was cut, the call spans several lines, or an `edit`, `write` or `notebook_edit` has a diff on a call that did not fail; a `… clipped: only the start and end of the output are kept` line marks output too large to keep whole. `/expand N` prints the card whole: a `tool: <tool> — done` line, the call's lines, a diff header (path, added and removed counts) with `+` and `-` lines and no line numbers, then all the kept output. |
+| `thinking: ...` | The model's reasoning, once it has settled (it is not streamed). Long reasoning is cut to its first five lines, then `… N more lines`; Alt+PageUp prints the latest card whole. A `… clipped: only the start and end of the reasoning are kept` line marks reasoning too large to keep whole. `[tui] show_reasoning = false` leaves it out. |
+| `tool: <tool> <summary> — done` | A tool call that finished; `— interrupted` for one that did not. Its last ten output lines follow as plain lines, after `… N earlier lines`. The call's line ends `· cut` when the output was cut, the call spans several lines, or an `edit`, `write` or `notebook_edit` has a diff on a call that did not fail; a `… clipped: only the start and end of the output are kept` line marks output too large to keep whole. Alt+PageUp (`card_previous`) prints the latest tool call or reasoning card whole: a `tool: <tool> — done` line, the call's lines, a diff header (path, added and removed counts) with `+` and `-` lines and no line numbers, then all the kept output. |
 | `tool error: <tool> <summary> — failed: ...` | A tool call that failed, or `— denied: ...` for one that was refused. A failed call's output follows like a finished one's. |
 | `error: ...`, `notice: ...` and `warning: ...` | Errors, notices and warnings. A warning's advice follows on its own `hint: ...` line. |
 | `shell: <command>` | A `!` command you ran, followed by its output. |
-| `no transcript` | Printed by Ctrl-O or `/transcript` when no entry has settled yet. Otherwise those print every settled entry once: calls and reasoning in the whole form `/expand` prints, the rest as above. No view opens. |
+| `no transcript` | Printed by Ctrl-O or `/transcript` when no entry has settled yet. Otherwise those print every settled entry once: calls and reasoning in full, the rest as above. No view opens. |
 | `Permission Required:` | An approval prompt opened. Its question, the call (for an `edit`, `write` or `notebook_edit`, its diff as plain text: line numbers, then `+` or `-` and the line), the choices and the rule the lasting answers would add follow. |
 | `<name>:` | Another dialog opened, for example `model:`, `providers:`, `denied:` or `MCP server:`. |
 | `remote:` | The [remote control](remote.md) ticket dialog. The ticket is printed once, like any dialog, outside the transcript model; a line-oriented terminal cannot erase it, so your terminal's scrollback keeps that one print until you clear it. The dialog never prints the QR code here, only the text ticket (`fontaine-attach1…`, which `fontaine attach` reads like the `fontaine://pair/…` link the code carries). In the graphical renderer dismissing the dialog, or a device presenting the ticket, removes it from the screen. |

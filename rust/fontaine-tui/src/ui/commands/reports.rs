@@ -136,19 +136,4 @@ impl<R: FnMut(&mut App)> Ui<R> {
             )),
         }
     }
-
-    /// `/expand`: prints call `n` (the latest by default) or the latest reasoning card in full,
-    /// as new transcript lines.
-    pub(crate) fn expand(&mut self, argument: &str) {
-        let target = match commands::expand_target(argument) {
-            Ok(target) => target,
-            Err(e) => {
-                self.app.shown_mut().error(e);
-                return;
-            }
-        };
-        if let Err(e) = self.app.shown_mut().expand(target) {
-            self.app.shown_mut().error(e);
-        }
-    }
 }
