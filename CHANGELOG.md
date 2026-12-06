@@ -8,6 +8,9 @@ All notable changes are recorded here. The format follows
 
 ### Changed
 
+- `core/config.rs` is split by concern into `config/{settings,validate,composition,merged,load}.rs`,
+  and `Config::apply`, `validate_values`, `load` and `check_account` are broken into per-section
+  steps (#845); every public path, error message and error precedence is unchanged.
 - **Breaking:** the guardian's fail-closed paths keep error causes as `source()` instead of
   flattening them into strings (#850); every outcome stays fail-closed and the reason is rendered
   once with `chain`. `Reader::read`, `Reader::read_detailed` and `Reader::warm_up` return the new
