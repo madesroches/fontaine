@@ -77,6 +77,10 @@ All notable changes are recorded here. The format follows
   small safe layer (`ui/imgui.rs`): a frame token proves a frame is open and drop guards pair every
   push and begin with its pop and end. The crate denies `clippy::undocumented_unsafe_blocks`;
   behavior and pixels are unchanged (#849).
+- `fontaine-sdk`'s `tools/mcp/elicitation.rs` is split into `elicitation/mod.rs` (the tap and the
+  router), `form.rs` (schema description and validation) and `tasks.rs` (the driver for
+  `input_required` retries and tasks), with the tests moved alongside; behavior and public paths
+  are unchanged (#847).
 
 ### Added
 
