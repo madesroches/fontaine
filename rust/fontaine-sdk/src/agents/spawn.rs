@@ -18,8 +18,8 @@ use crate::agents::root_ledger::{AgentEvent, RootLedger};
 use crate::agents::runner::{ChildHandle, ChildReport, ChildRunner, ChildStatus, SpawnRequest};
 use crate::agents::tasks::Reminder;
 use crate::agents::tree::{
-    AgentTree, Attach, DeliverError, Killed, Notification, NotificationKind, Refusal, Retired,
-    RevivalEnd, WakeBlocker,
+    AgentTree, Attach, DeliverError, Killed, Notification, NotificationKind, Refusal, Reservation,
+    Retired, RevivalEnd, WakeBlocker,
 };
 
 const TARGET: &str = "fontaine::telemetry";
@@ -1132,14 +1132,14 @@ impl Tool for AgentTool {
         let mode = Posture::child(ceiling, self.tree.parent_posture(&caller)).mode;
         let id = self
             .tree
-            .reserve_named(
-                &caller,
-                &agent_type.name,
-                &model.as_text(),
-                tools.clone(),
+            .reserve_named(Reservation {
+                parent: &caller,
+                agent_type: &agent_type.name,
+                model: &model.as_text(),
+                tools: tools.clone(),
                 ceiling,
-                args.name.as_deref(),
-            )
+                name: args.name.as_deref(),
+            })
             .map_err(|refusal| match refusal {
                 Refusal::Parallel(max) => ToolExecutionError::refused(format!(
                     "concurrent subagent limit reached (max_parallel = {max}). Do not retry this call: wait for a running subagent to finish, or do the work yourself."
