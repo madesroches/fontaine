@@ -141,6 +141,8 @@ mod tests {
             disable_model_invocation: false,
             allowed_tools: Vec::new(),
             declared_tools: tools.iter().map(|t| parse_rule(t).unwrap()).collect(),
+            var_entries: Vec::new(),
+            plugin_root: None,
             digest: "sha256:new".into(),
             scope: Scope::Plugin,
             path: "/c/pr/SKILL.md".into(),

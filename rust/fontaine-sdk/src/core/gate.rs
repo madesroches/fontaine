@@ -1558,6 +1558,17 @@ impl SessionState {
             .warn(&format!("skill {skill} declares allowed-tools but {why}"));
     }
 
+    /// Tells the human, once per skill and entry, that an `allowed-tools` entry naming a
+    /// `${CLAUDE_*}` variable is not lent, and why.
+    pub fn warn_skill_entry_refused(&self, skill: &str, entry: &str, reason: &str) {
+        let key = format!("{skill}\u{0}{entry}");
+        if !lock(&self.skill_warned, "skill warning").insert(key) {
+            return;
+        }
+        self.approver
+            .warn(&format!("skill {skill} does not lend `{entry}`: {reason}"));
+    }
+
     /// A user turn ended: the rules skills lent for it end too.
     pub fn end_turn(&self) {
         lock(&self.skill_grants, "skill grants").clear();

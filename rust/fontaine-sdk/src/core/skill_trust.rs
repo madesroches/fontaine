@@ -102,10 +102,21 @@ pub fn split_tools(skill: &crate::core::extensions::Skill) -> (Vec<String>, Vec<
         .declared_tools
         .iter()
         .partition(|rule| crate::core::skills::is_wildcard_shell(rule));
-    let text = |rules: Vec<&crate::core::permission_rules::Rule>| {
-        rules.into_iter().map(ToString::to_string).collect()
-    };
-    (text(specific), text(wildcard))
+    let mut specific: Vec<String> = specific.into_iter().map(ToString::to_string).collect();
+    let mut wildcard: Vec<String> = wildcard.into_iter().map(ToString::to_string).collect();
+    // Shown as written, but sorted by the placeholder form `load_skill` validated.
+    for entry in &skill.var_entries {
+        let wide = crate::core::permission_rules::parse_rule(
+            &crate::core::skills::placeholder_form(entry),
+        )
+        .is_ok_and(|rule| crate::core::skills::is_wildcard_shell(&rule));
+        if wide {
+            wildcard.push(entry.clone());
+        } else {
+            specific.push(entry.clone());
+        }
+    }
+    (specific, wildcard)
 }
 
 /// The skills of a plugin checkout an install should ask about: those declaring `allowed-tools`
@@ -116,7 +127,7 @@ pub fn untrusted_with_tools(
 ) -> Result<Vec<crate::core::extensions::Skill>, crate::core::extensions::ExtensionError> {
     Ok(crate::core::extensions::load_plugin_skills(plugin)?
         .into_iter()
-        .filter(|skill| !skill.declared_tools.is_empty())
+        .filter(|skill| !skill.declared_tools.is_empty() || !skill.var_entries.is_empty())
         .filter(|skill| {
             recorded.state(&skill.name, skill.scope, &skill.digest) != TrustState::Trusted
         })
@@ -132,6 +143,7 @@ pub fn record_of(skill: &crate::core::extensions::Skill) -> TrustRecord {
             .declared_tools
             .iter()
             .map(ToString::to_string)
+            .chain(skill.var_entries.iter().cloned())
             .collect(),
         commands: command_lines(&skill.body),
     }

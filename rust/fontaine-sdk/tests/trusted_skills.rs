@@ -608,3 +608,106 @@ async fn a_subagent_carries_no_invoked_skill_and_a_long_body_is_cut() {
         fontaine_sdk::guardian::INVOKED_SKILL_CHARS
     );
 }
+
+#[tokio::test]
+async fn a_plugin_skill_expands_its_variables_to_absolute_paths() {
+    let s = setup(Manual, "");
+    let text = invoked_text(
+        "Bash(git status)",
+        "${CLAUDE_SKILL_DIR} ${CLAUDE_PLUGIN_ROOT}",
+    );
+    let file = install_plugin_skill(&s.rig, &text);
+    let rt = runtime(&s.rig);
+    let out = rt
+        .expand(PLUGIN_SKILL, "", ROOT_AGENT, false)
+        .await
+        .unwrap();
+    let dir = file.parent().unwrap().display().to_string();
+    let root = checkout_dir(&s.rig.world.config, "team", "p")
+        .display()
+        .to_string();
+    assert_eq!(
+        out,
+        format!("Base directory for this skill: {dir}\n\n{dir} {root}")
+    );
+}
+
+#[test]
+fn trust_paths_list_a_variable_entry_as_written_and_ask_about_a_skill_with_only_that() {
+    let s = setup(Manual, "");
+    let text =
+        plugin_skill_text("Bash(echo ${CLAUDE_SKILL_DIR}), Bash(rm -rf ${CLAUDE_PLUGIN_ROOT} *)");
+    install_plugin_skill(&s.rig, &text);
+    let (extensions, _) = load(&s.rig);
+    let skill = extensions.skill(PLUGIN_SKILL).unwrap();
+    assert!(skill.declared_tools.is_empty());
+    let (specific, wildcard) = skill_trust::split_tools(skill);
+    assert_eq!(specific, ["shell(echo ${CLAUDE_SKILL_DIR})"]);
+    assert_eq!(wildcard, ["shell(rm -rf ${CLAUDE_PLUGIN_ROOT} *)"]);
+    assert_eq!(skill_trust::record_of(skill).tools.len(), 2);
+
+    let root = checkout_dir(&s.rig.world.config, "team", "p");
+    let ctx = PluginContext {
+        project_root: &s.rig.world.work,
+        env: &no_env,
+    };
+    let dir = build_plugin(&root, "p", &ctx).unwrap().dir;
+    let asked = skill_trust::untrusted_with_tools(&dir, &Default::default()).unwrap();
+    assert_eq!(asked.len(), 1);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_trusted_plugin_skill_lends_its_substituted_specific_rule_and_notes_the_wildcard_one() {
+    let s = setup(Manual, "");
+    let text =
+        plugin_skill_text("Bash(echo ${CLAUDE_SKILL_DIR}), Bash(ls ${CLAUDE_PLUGIN_ROOT} *)");
+    let file = install_plugin_skill(&s.rig, &text);
+    trust_text(&s.rig, PLUGIN_SKILL, &text);
+    runtime(&s.rig)
+        .expand(PLUGIN_SKILL, "", ROOT_AGENT, false)
+        .await
+        .unwrap();
+    let dir = file.parent().unwrap().display().to_string();
+    let grants = s.rig.state.skill_grants(ROOT_AGENT);
+    assert_eq!(grants.len(), 1, "{grants:?}");
+    assert!(allowed(
+        &s.rig.check("shell", shell(&format!("echo {dir}"))).await
+    ));
+    let notes = s.rig.state.trusted_skill_notes(ROOT_AGENT);
+    assert_eq!(notes.len(), 1);
+    assert!(notes[0].declared[0].starts_with("ls /"), "{notes:?}");
+}
+
+#[tokio::test]
+async fn an_unresolvable_variable_is_refused_with_exactly_one_warning() {
+    for entry in [
+        "Bash(echo ${CLAUDE_PLUGIN_DATA})",
+        "Bash(echo ${CLAUDE_EFFORT})",
+    ] {
+        let s = setup(Manual, "");
+        let text = plugin_skill_text(entry);
+        install_plugin_skill(&s.rig, &text);
+        trust_text(&s.rig, PLUGIN_SKILL, &text);
+        let rt = runtime(&s.rig);
+        for _ in 0..2 {
+            rt.expand(PLUGIN_SKILL, "", ROOT_AGENT, false)
+                .await
+                .unwrap();
+        }
+        assert!(s.rig.state.skill_grants(ROOT_AGENT).is_empty(), "{entry}");
+        assert_eq!(s.warnings.0.lock().unwrap().len(), 1, "{entry}");
+    }
+
+    let s = setup(Manual, "");
+    user_skill(
+        &s.rig,
+        "---\ndescription: m\nallowed-tools: Bash(echo ${CLAUDE_PLUGIN_ROOT})\n---\nbody\n",
+    );
+    let rt = runtime(&s.rig);
+    for _ in 0..2 {
+        rt.expand("mine", "", ROOT_AGENT, false).await.unwrap();
+    }
+    assert!(s.rig.state.skill_grants(ROOT_AGENT).is_empty());
+    assert_eq!(s.warnings.0.lock().unwrap().len(), 1);
+}

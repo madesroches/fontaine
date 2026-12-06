@@ -1155,6 +1155,8 @@ mod tests {
             disable_model_invocation: false,
             allowed_tools: Vec::new(),
             declared_tools: Vec::new(),
+            var_entries: Vec::new(),
+            plugin_root: None,
             digest: format!("sha256:{name}"),
             scope,
             path: PathBuf::new(),

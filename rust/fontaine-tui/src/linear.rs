@@ -1345,6 +1345,8 @@ mod tests {
             disable_model_invocation: false,
             allowed_tools: Vec::new(),
             declared_tools: Vec::new(),
+            var_entries: Vec::new(),
+            plugin_root: None,
             digest: "sha256:new".into(),
             scope: fontaine_sdk::core::extensions::Scope::Plugin,
             path: "/c/pr/SKILL.md".into(),
