@@ -58,8 +58,9 @@ prints the latest card whole there.
 
 ### 1. No affordance rows in the transcript
 
-- `tool_lines` and `reasoning_lines` keep computing `cut`, but return it (`-> bool`) instead of
-  pushing a row. The existing markers stay: `… (+N rows)`, `… N earlier rows` and
+- `tool_lines` and `reasoning_lines` stop pushing a hint row. `tool_lines` drops its now-unused
+  `cut` tracking, and `reasoning_lines` keeps `cut` internally for its marker. The existing
+  markers stay: `… (+N rows)`, `… N earlier rows` and
   `… N more changed lines`. A clip with nothing skipped already sets `cut` and still prints no
   marker. That is acceptable, because the view shows the clip notice.
 - A settled reasoning card cut at `REASONING_ROWS` gets no marker today besides the hint. It now
@@ -106,8 +107,8 @@ the focused card.
 number: the position among the `Tool` and shown `Reasoning` entries in `listed()` order. It is not
 an `entries` index, which `recommit` shifts when it drops follow-up copies on a reprint. `cards`
 holds one span per such entry. A folded card renders with the folded form
-(`full = false`); every other card renders whole, as today. The linear renderer and the cache key
-keep using the lines; the cache key gains a `folded` generation counter.
+(`full = false`); every other card renders whole, as today. The cache key
+keeps using the lines; the cache key gains a `folded` generation counter.
 
 **`TranscriptView` state.** It gains these fields:
 
@@ -145,7 +146,7 @@ under the same guards (no approval or question up, not typing a reason, agents p
 - `card_previous` with no view open: `latest_card()` gives `(card, _)` and
   `transcript_view = Some(TranscriptView::focus_latest(card))`. When there is no card, it does
   nothing and sets `attach_notice` to `no tool call or reasoning yet`, which shows until the next
-  input or the start or end of a turn (`handle_input`, `run_turn` and `settle_turn` clear it),
+  input or the start or end of a turn (`handle_input`, `attempt` and `settle_turn` clear it),
   whether or not a turn runs (`App::refusal` shows only while running). The doc comment on
   `attach_notice` (`app.rs:296`) is updated to cover this use. In linear mode, which
   has no status bar, it writes that text as a transcript notice instead.
@@ -160,7 +161,8 @@ under the same guards (no approval or question up, not typing a reason, agents p
 ### 5. Live tail for a pending `job_output` (H)
 
 - `summarize` and `call_text` special-case `job_output` and `job_cancel`, as they do `todo_write`,
-  and use their `id` argument, so they read `job_output plan-review-r1` instead of JSON.
+  and use their `id` argument, so they read `job_output plan-review-r1` instead of JSON. A
+  `job_output` without `id` lists jobs (`JobOutputArgs.id` is optional) and keeps today's summary.
   `SUMMARY_KEYS` is unchanged, so `board_update` and other tools with an `id` argument keep their
   summaries.
 - `Glyphs` gains `live_gutter`: `┊ `, with ASCII `: `.
@@ -216,8 +218,9 @@ under the same guards (no approval or question up, not typing a reason, agents p
 2. **TUI default table.** Add the three defaults to `rust/fontaine-tui/src/keymap.rs`, and the
    bound keys to `/help`'s `keys_line` (`reports.rs:58`) as `<keys> cards`, which lists the
    `card_previous` and `card_next` bindings and goes right after the `transcript` part of the line.
-3. **Folded renderers.** `tool_lines` and `reasoning_lines` return `cut` and stop pushing hint
-   rows. Add the reasoning `… +N rows` marker and `latest_card` (`transcript.rs`).
+3. **Folded renderers.** `tool_lines` and `reasoning_lines` stop pushing hint rows, and
+   `tool_lines` drops its `cut` tracking. Add the reasoning `… +N rows` marker and `latest_card`
+   (`transcript.rs`).
 4. **Remove `/expand`.** Make the deletions listed in Design section 2 in `commands.rs`,
    `ui/commands/reports.rs`, `ui/mod.rs`, `transcript.rs`, `linear.rs`, `remote/event.rs`,
    `fontaine-android/src/model.rs` and `examples/live_area.rs`, and update the `ordinal` doc
@@ -225,7 +228,7 @@ under the same guards (no approval or question up, not typing a reason, agents p
 5. **Linear renderer.** Add ` · cut` on the call line and `… N more lines` for reasoning, and print
    the latest card on `card_print` (`linear.rs`, `app.rs`).
 6. **Verbose render with spans.** Add `verbose_render`, which takes `folded` and returns the card
-   spans. Keep a thin `verbose_lines` wrapper for the linear and test callers.
+   spans. Keep a thin `verbose_lines` wrapper for the tests.
 7. **`TranscriptView`.** Add focus, fold, `close_at_bottom`, the new constructors and key arms, the focus
    highlight in `window`, and the footer (`transcript_view.rs`).
 8. **`App` dispatch.** Handle `card_previous` and `scroll_back` from the main screen under the
@@ -286,6 +289,13 @@ under the same guards (no approval or question up, not typing a reason, agents p
   `(ctrl+o to expand)`, by owner decision on #274; `card_previous`, `card_next` and `scroll_back`
   default to Alt+PgUp, Alt+PgDn and PgUp; a pending `job_output` on a subagent shows that agent's
   live tail.
+- 2026-12-06: AFK: The chosen mockup shows no marker row on a cut reasoning card on screen, but
+  the plan keeps a dim `  … +N rows` marker in the old hint row's place, a deviation from the
+  mockup: the card keeps its height, a reader still sees it was folded, tool cards carry the same
+  kind of marker, and the screen-reader form shows `… N more lines`.
+- 2026-12-06: AFK: The F/G mockups' `▌` marker and `#N` tag on the focused header, `· folded` tag,
+  `transcript · 1 page up` title and per-opener footers are not built. The view marks focus with a
+  `REVERSED` header row (the selection convention) and uses one footer.
 
 ## Documentation
 
@@ -389,7 +399,7 @@ the terminals the docs name, inside tmux and outside it:
    more, closes it.
 4. Ask for a subagent, then `job_output` on it. Expected: the pending card shows up to five dim
    rows behind `┊` that update as the agent works; the settled card folds with no tail.
-5. Repeat 1–3 inside tmux, per `tasks/design/testing.md` "Reproducing terminal layout bugs".
+5. Repeat 1–4 inside tmux, per `tasks/design/testing.md` "Reproducing terminal layout bugs".
    Expected: the live-area height and scrollback stay correct while the tail grows and shrinks.
 
 ## Open Questions
