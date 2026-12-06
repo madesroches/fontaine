@@ -2,9 +2,11 @@ use super::composition::{
     CompositionRead, DEFAULT_HF_TOKEN_ENV, DEFAULT_SCREEN_TIMEOUT_MS, Guardian, GuardianComposition,
 };
 use super::settings::{
-    AgentType, DraftsMode, EditorMode, GuardianProfile, Hook, HookEvent, LspTable, NativeSearch,
-    NotifyMethod, OnUsageLimit, RemoteRelay, Scanner, Settings, TelemetryBackend, ThemeName,
-    ToolSearch, WebsearchBackend,
+    AgentType, AgentsSection, AutoModeSection, CheckpointsSection, DraftsMode, EditorMode,
+    GoalSection, GuardianProfile, GuardianSection, HeadlessSection, Hook, HookEvent, HooksSection,
+    LspTable, NativeSearch, NotifyMethod, OnUsageLimit, PermissionsSection, RemoteRelay,
+    RetrySection, Scanner, Settings, StatuslineSection, TelemetryBackend, TelemetrySection,
+    ThemeName, ToolSearch, TuiSection, WebsearchBackend, WebsearchSection,
 };
 use super::{Column, Config, MainSource, Origin, PermissionMode, Slot};
 use crate::core::permission_rules::RuleSource;
@@ -595,191 +597,27 @@ impl Config {
             self.network = self.network.overlaid_by(&network.settings());
         }
         if let Some(tui) = &s.tui {
-            if let Some(v) = tui.theme {
-                self.tui.theme = v;
-            }
-            if let Some(v) = tui.screen_reader {
-                self.tui.screen_reader = Some(v);
-            }
-            if let Some(v) = tui.show_reasoning {
-                self.tui.show_reasoning = v;
-            }
-            if let Some(v) = tui.editor_mode {
-                self.tui.editor_mode = v;
-            }
-            if let Some(v) = tui.notify {
-                self.tui.notify = v;
-            }
-            if let Some(v) = tui.prompt_suggestions {
-                self.tui.prompt_suggestions = v;
-            }
-            if let Some(v) = tui.history_completion {
-                self.tui.history_completion = v;
-            }
+            self.apply_tui(tui);
         }
-        if let Some(model) = s.model.as_ref().and_then(|m| m.model.clone()) {
-            self.model = Some(model);
-        }
-        for (name, list) in s.models.iter().flat_map(|m| m.roles.iter().flatten()) {
-            self.roles.insert(name.clone(), list.clone());
-        }
-        if let Some(effort) = s.model.as_ref().and_then(|m| m.effort) {
-            self.effort = Some(effort);
-        }
-        if let Some(cap) = s.model.as_ref().and_then(|m| m.max_output_tokens) {
-            self.max_output_tokens = Some(cap);
-        }
+        self.apply_model(s);
         if let Some(g) = &s.guardian {
-            let t = &mut self.guardian;
-            if let Some(v) = &g.model {
-                t.model = Some(v.clone());
-            }
-            if let Some(v) = g.profile {
-                t.profile = v;
-            }
-            if let Some(v) = g.timeout_secs {
-                t.timeout_secs = v;
-            }
-            if let Some(v) = g.confidence_threshold {
-                t.confidence_threshold = v;
-            }
-            if let Some(v) = g.cache {
-                t.cache = v;
-            }
-            if let Some(v) = g.scanner {
-                t.scanner = v;
-            }
-            if let Some(v) = &g.scanner_command {
-                t.scanner_command = Some(v.clone());
-            }
-            if let Some(v) = &g.scanner_model_path {
-                t.scanner_model_path = Some(v.clone());
-            }
-            if let Some(v) = &g.scanner_hf_token_env {
-                t.scanner_hf_token_env = v.clone();
-            }
-            if let Some(composition) = &g.composition {
-                if column != Column::User && composition.shadow == Some(true) {
-                    t.composition_shadow_forced = true;
-                }
-                if composition.loosens() {
-                    let merged = t.composition.get_or_insert_with(|| GuardianComposition {
-                        preset: None,
-                        script: None,
-                        script_source: None,
-                        model: None,
-                        shadow: true,
-                        timeout_ms: DEFAULT_SCREEN_TIMEOUT_MS,
-                        params: BTreeMap::new(),
-                        reads: BTreeMap::new(),
-                    });
-                    if let Some(v) = &composition.preset {
-                        merged.preset = Some(v.clone());
-                    }
-                    if let Some(v) = &composition.script {
-                        merged.script = Some(v.clone());
-                    }
-                    if let Some(v) = &composition.model {
-                        merged.model = Some(v.clone());
-                    }
-                    if let Some(v) = composition.timeout_ms {
-                        merged.timeout_ms = v;
-                    }
-                    if let Some(v) = composition.shadow {
-                        merged.shadow = v;
-                    }
-                    if let Some(v) = &composition.params {
-                        merged.params = v.clone();
-                    }
-                    if let Some(v) = &composition.reads {
-                        merged.reads = v
-                            .iter()
-                            .map(|(name, read)| {
-                                (
-                                    name.clone(),
-                                    CompositionRead {
-                                        model: read.model.clone(),
-                                        prompt: read.prompt.unwrap_or_default(),
-                                        question: read.question.unwrap_or_default(),
-                                    },
-                                )
-                            })
-                            .collect();
-                    }
-                }
-            }
+            self.apply_guardian(g, column);
         }
         if let Some(p) = &s.permissions {
-            let t = &mut self.permissions;
-            if let Some(v) = p.default_mode {
-                t.default_mode = Some(v);
-            }
-            let source = RuleSource::Config(slot);
-            union_rules(&mut t.deny, p.deny.as_deref(), source);
-            union_rules(&mut t.ask, p.ask.as_deref(), source);
-            union_rules(&mut t.allow, p.allow.as_deref(), source);
-            union(
-                &mut t.additional_directories,
-                p.additional_directories.as_deref(),
-            );
-            if let Some(v) = p.auto_tracked_edits {
-                t.auto_tracked_edits = v;
-            }
-            if let Some(v) = p.auto_scratch_writes {
-                t.auto_scratch_writes = v;
-            }
-            if let Some(v) = p.auto_shell_edits {
-                t.auto_shell_edits = v;
-            }
+            self.apply_permissions(p, slot);
         }
         if let Some(h) = &s.hooks {
-            for (event, hooks) in &h.0 {
-                union_hooks(self.hooks.list_mut(*event), Some(hooks), origin);
-            }
+            self.apply_hooks(h, origin);
         }
-        for (name, server) in s.mcp.iter().flat_map(|m| m.servers.iter().flatten()) {
-            self.mcp_servers.insert(name.clone(), server.clone());
-            self.mcp_origins.insert(name.clone(), origin);
-        }
+        self.apply_mcp(s, origin);
         for (name, server) in s.lsp.iter().flat_map(|l| l.servers.iter().flatten()) {
             self.lsp_servers.insert(name.clone(), server.clone());
         }
         if let Some(a) = &s.auto_mode {
-            let t = &mut self.auto_mode;
-            union(&mut t.environment, a.environment.as_deref());
-            union(&mut t.allow, a.allow.as_deref());
-            union(&mut t.soft_deny, a.soft_deny.as_deref());
-            union(&mut t.hard_deny, a.hard_deny.as_deref());
-            if let Some(v) = a.setup_reminder {
-                t.setup_reminder = v;
-            }
-            if let Some(v) = a.fact_expiry_days {
-                t.fact_expiry_days = Some(v);
-            }
+            self.apply_auto_mode(a);
         }
         if let Some(a) = &s.agents {
-            let t = &mut self.agents;
-            if let Some(v) = a.max_parallel {
-                t.max_parallel = v;
-            }
-            if let Some(v) = a.subagent_token_budget {
-                t.subagent_token_budget = Some(v);
-            }
-            if let Some(v) = a.subagent_cost_budget_usd {
-                t.subagent_cost_budget_usd = Some(v);
-            }
-            if let Some(v) = a.session_token_budget {
-                t.session_token_budget = Some(v);
-            }
-            if let Some(v) = a.session_cost_budget_usd {
-                t.session_cost_budget_usd = Some(v);
-            }
-            if let Some(v) = a.teams {
-                t.teams = v;
-            }
-            for (name, ty) in a.types.iter().flatten() {
-                t.types.insert(name.clone(), ty.clone());
-            }
+            self.apply_agents(a);
         }
         if let Some(v) = s.context.as_ref().and_then(|c| c.autocompact_window) {
             self.context.autocompact_window = Some(v);
@@ -791,15 +629,7 @@ impl Config {
             self.memory.auto = v;
         }
         if let Some(c) = &s.checkpoints {
-            if let Some(v) = c.enabled {
-                self.checkpoints.enabled = v;
-            }
-            if let Some(v) = c.max_file_bytes {
-                self.checkpoints.max_file_bytes = v;
-            }
-            if let Some(v) = c.max_session_bytes {
-                self.checkpoints.max_session_bytes = v;
-            }
+            self.apply_checkpoints(c);
         }
         if let Some(v) = s.plugins.as_ref().and_then(|c| c.auto_update) {
             self.plugins.auto_update = v;
@@ -808,54 +638,14 @@ impl Config {
             self.updates.auto_update = v;
         }
         if let Some(g) = &s.goal {
-            if let Some(v) = g.max_turns {
-                self.goal.max_turns = v;
-            }
-            if let Some(v) = g.max_cost_usd {
-                self.goal.max_cost_usd = Some(v);
-            }
-            if let Some(v) = g.max_tokens {
-                self.goal.max_tokens = Some(v);
-            }
-            if let Some(v) = g.max_duration_secs {
-                self.goal.max_duration_secs = Some(v);
-            }
-            if let Some(v) = g.checkin_minutes {
-                self.goal.checkin_minutes = v;
-            }
+            self.apply_goal(g);
         }
         if let Some(r) = &s.retry {
-            if let Some(v) = r.max_retries {
-                self.retry.max_retries = v;
-            }
-            if let Some(v) = r.base_delay_ms {
-                self.retry.base_delay_ms = v;
-            }
-            if let Some(v) = r.max_delay_secs {
-                self.retry.max_delay_secs = v;
-            }
-            if let Some(v) = r.max_total_delay_secs {
-                self.retry.max_total_delay_secs = v;
-            }
+            self.apply_retry(r);
         }
-        if let Some(v) = s.afk.as_ref().and_then(|afk| afk.temperature_ceiling) {
-            if matches!(column, Column::Project | Column::ProjectLocal) {
-                let cap = self.afk.ceiling_project_cap.map_or(v, |held| held.min(v));
-                self.afk.ceiling_project_cap = Some(cap);
-            } else {
-                self.afk.temperature_ceiling = v;
-            }
-        }
+        self.apply_afk(s, column);
         if let Some(h) = &s.headless {
-            if let Some(v) = h.max_usage_wait_secs {
-                self.headless.max_usage_wait_secs = v;
-            }
-            if let Some(v) = h.on_usage_limit {
-                self.headless.on_usage_limit = v;
-            }
-            if let Some(v) = h.require_trust {
-                self.headless.require_trust = v;
-            }
+            self.apply_headless(h);
         }
         if let Some(v) = s.shell.as_ref().and_then(|sh| sh.max_timeout_secs) {
             self.shell.max_timeout_secs = v;
@@ -872,86 +662,367 @@ impl Config {
         if let Some(v) = s.remote.as_ref().and_then(|r| r.relay) {
             self.remote.relay = v;
         }
+        if let Some(sl) = &s.statusline {
+            self.apply_statusline(sl);
+        }
+        if let Some(tel) = &s.telemetry {
+            self.apply_telemetry(tel);
+        }
+        if let Some(web) = &s.websearch {
+            self.apply_websearch(web);
+        }
+        self.apply_env(s);
+        self.apply_keybindings(s);
+    }
+
+    fn apply_tui(&mut self, tui: &TuiSection) {
+        if let Some(v) = tui.theme {
+            self.tui.theme = v;
+        }
+        if let Some(v) = tui.screen_reader {
+            self.tui.screen_reader = Some(v);
+        }
+        if let Some(v) = tui.show_reasoning {
+            self.tui.show_reasoning = v;
+        }
+        if let Some(v) = tui.editor_mode {
+            self.tui.editor_mode = v;
+        }
+        if let Some(v) = tui.notify {
+            self.tui.notify = v;
+        }
+        if let Some(v) = tui.prompt_suggestions {
+            self.tui.prompt_suggestions = v;
+        }
+        if let Some(v) = tui.history_completion {
+            self.tui.history_completion = v;
+        }
+    }
+
+    fn apply_guardian(&mut self, g: &GuardianSection, column: Column) {
+        let t = &mut self.guardian;
+        if let Some(v) = &g.model {
+            t.model = Some(v.clone());
+        }
+        if let Some(v) = g.profile {
+            t.profile = v;
+        }
+        if let Some(v) = g.timeout_secs {
+            t.timeout_secs = v;
+        }
+        if let Some(v) = g.confidence_threshold {
+            t.confidence_threshold = v;
+        }
+        if let Some(v) = g.cache {
+            t.cache = v;
+        }
+        if let Some(v) = g.scanner {
+            t.scanner = v;
+        }
+        if let Some(v) = &g.scanner_command {
+            t.scanner_command = Some(v.clone());
+        }
+        if let Some(v) = &g.scanner_model_path {
+            t.scanner_model_path = Some(v.clone());
+        }
+        if let Some(v) = &g.scanner_hf_token_env {
+            t.scanner_hf_token_env = v.clone();
+        }
+        if let Some(composition) = &g.composition {
+            if column != Column::User && composition.shadow == Some(true) {
+                t.composition_shadow_forced = true;
+            }
+            if composition.loosens() {
+                let merged = t.composition.get_or_insert_with(|| GuardianComposition {
+                    preset: None,
+                    script: None,
+                    script_source: None,
+                    model: None,
+                    shadow: true,
+                    timeout_ms: DEFAULT_SCREEN_TIMEOUT_MS,
+                    params: BTreeMap::new(),
+                    reads: BTreeMap::new(),
+                });
+                if let Some(v) = &composition.preset {
+                    merged.preset = Some(v.clone());
+                }
+                if let Some(v) = &composition.script {
+                    merged.script = Some(v.clone());
+                }
+                if let Some(v) = &composition.model {
+                    merged.model = Some(v.clone());
+                }
+                if let Some(v) = composition.timeout_ms {
+                    merged.timeout_ms = v;
+                }
+                if let Some(v) = composition.shadow {
+                    merged.shadow = v;
+                }
+                if let Some(v) = &composition.params {
+                    merged.params = v.clone();
+                }
+                if let Some(v) = &composition.reads {
+                    merged.reads = v
+                        .iter()
+                        .map(|(name, read)| {
+                            (
+                                name.clone(),
+                                CompositionRead {
+                                    model: read.model.clone(),
+                                    prompt: read.prompt.unwrap_or_default(),
+                                    question: read.question.unwrap_or_default(),
+                                },
+                            )
+                        })
+                        .collect();
+                }
+            }
+        }
+    }
+
+    fn apply_permissions(&mut self, p: &PermissionsSection, slot: Slot) {
+        let t = &mut self.permissions;
+        if let Some(v) = p.default_mode {
+            t.default_mode = Some(v);
+        }
+        let source = RuleSource::Config(slot);
+        union_rules(&mut t.deny, p.deny.as_deref(), source);
+        union_rules(&mut t.ask, p.ask.as_deref(), source);
+        union_rules(&mut t.allow, p.allow.as_deref(), source);
+        union(
+            &mut t.additional_directories,
+            p.additional_directories.as_deref(),
+        );
+        if let Some(v) = p.auto_tracked_edits {
+            t.auto_tracked_edits = v;
+        }
+        if let Some(v) = p.auto_scratch_writes {
+            t.auto_scratch_writes = v;
+        }
+        if let Some(v) = p.auto_shell_edits {
+            t.auto_shell_edits = v;
+        }
+    }
+
+    fn apply_hooks(&mut self, h: &HooksSection, origin: Origin) {
+        for (event, hooks) in &h.0 {
+            union_hooks(self.hooks.list_mut(*event), Some(hooks), origin);
+        }
+    }
+
+    fn apply_auto_mode(&mut self, a: &AutoModeSection) {
+        let t = &mut self.auto_mode;
+        union(&mut t.environment, a.environment.as_deref());
+        union(&mut t.allow, a.allow.as_deref());
+        union(&mut t.soft_deny, a.soft_deny.as_deref());
+        union(&mut t.hard_deny, a.hard_deny.as_deref());
+        if let Some(v) = a.setup_reminder {
+            t.setup_reminder = v;
+        }
+        if let Some(v) = a.fact_expiry_days {
+            t.fact_expiry_days = Some(v);
+        }
+    }
+
+    fn apply_agents(&mut self, a: &AgentsSection) {
+        let t = &mut self.agents;
+        if let Some(v) = a.max_parallel {
+            t.max_parallel = v;
+        }
+        if let Some(v) = a.subagent_token_budget {
+            t.subagent_token_budget = Some(v);
+        }
+        if let Some(v) = a.subagent_cost_budget_usd {
+            t.subagent_cost_budget_usd = Some(v);
+        }
+        if let Some(v) = a.session_token_budget {
+            t.session_token_budget = Some(v);
+        }
+        if let Some(v) = a.session_cost_budget_usd {
+            t.session_cost_budget_usd = Some(v);
+        }
+        if let Some(v) = a.teams {
+            t.teams = v;
+        }
+        for (name, ty) in a.types.iter().flatten() {
+            t.types.insert(name.clone(), ty.clone());
+        }
+    }
+
+    fn apply_checkpoints(&mut self, c: &CheckpointsSection) {
+        if let Some(v) = c.enabled {
+            self.checkpoints.enabled = v;
+        }
+        if let Some(v) = c.max_file_bytes {
+            self.checkpoints.max_file_bytes = v;
+        }
+        if let Some(v) = c.max_session_bytes {
+            self.checkpoints.max_session_bytes = v;
+        }
+    }
+
+    fn apply_goal(&mut self, g: &GoalSection) {
+        if let Some(v) = g.max_turns {
+            self.goal.max_turns = v;
+        }
+        if let Some(v) = g.max_cost_usd {
+            self.goal.max_cost_usd = Some(v);
+        }
+        if let Some(v) = g.max_tokens {
+            self.goal.max_tokens = Some(v);
+        }
+        if let Some(v) = g.max_duration_secs {
+            self.goal.max_duration_secs = Some(v);
+        }
+        if let Some(v) = g.checkin_minutes {
+            self.goal.checkin_minutes = v;
+        }
+    }
+
+    fn apply_retry(&mut self, r: &RetrySection) {
+        if let Some(v) = r.max_retries {
+            self.retry.max_retries = v;
+        }
+        if let Some(v) = r.base_delay_ms {
+            self.retry.base_delay_ms = v;
+        }
+        if let Some(v) = r.max_delay_secs {
+            self.retry.max_delay_secs = v;
+        }
+        if let Some(v) = r.max_total_delay_secs {
+            self.retry.max_total_delay_secs = v;
+        }
+    }
+
+    fn apply_headless(&mut self, h: &HeadlessSection) {
+        if let Some(v) = h.max_usage_wait_secs {
+            self.headless.max_usage_wait_secs = v;
+        }
+        if let Some(v) = h.on_usage_limit {
+            self.headless.on_usage_limit = v;
+        }
+        if let Some(v) = h.require_trust {
+            self.headless.require_trust = v;
+        }
+    }
+
+    fn apply_statusline(&mut self, sl: &StatuslineSection) {
+        if let Some(v) = &sl.command {
+            self.statusline.command = Some(v.clone());
+        }
+        if let Some(v) = &sl.script {
+            self.statusline.script = Some(v.clone());
+        }
+        if let Some(v) = sl.refresh_interval_secs {
+            self.statusline.refresh_interval_secs = Some(v);
+        }
+    }
+
+    fn apply_telemetry(&mut self, tel: &TelemetrySection) {
+        let t = &mut self.telemetry;
+        if let Some(v) = tel.enabled {
+            t.enabled = v;
+        }
+        if let Some(v) = tel.backend {
+            t.backend = v;
+        }
+        if let Some(v) = &tel.endpoint {
+            t.endpoint = Some(v.clone());
+        }
+        if let Some(v) = &tel.api_key_env {
+            t.api_key_env = Some(v.clone());
+        }
+        if let Some(v) = tel.traces {
+            t.traces = v;
+        }
+        if let Some(v) = tel.log_user_prompts {
+            t.log_user_prompts = v;
+        }
+        if let Some(v) = tel.log_assistant_responses {
+            t.log_assistant_responses = v;
+        }
+        if let Some(v) = tel.log_tool_details {
+            t.log_tool_details = v;
+        }
+        if let Some(v) = tel.log_tool_content {
+            t.log_tool_content = v;
+        }
+        if let Some(v) = tel.content_max_bytes {
+            t.content_max_bytes = v;
+        }
+        for (k, v) in tel.resource_attributes.iter().flatten() {
+            t.resource_attributes.insert(k.clone(), v.clone());
+        }
+    }
+
+    fn apply_websearch(&mut self, web: &WebsearchSection) {
+        let w = &mut self.websearch;
+        if let Some(v) = web.backend {
+            w.backend = Some(v);
+        }
+        if let Some(v) = &web.base_url {
+            w.base_url = Some(v.clone());
+        }
+        if let Some(v) = &web.command {
+            w.command = Some(v.clone());
+        }
+        if let Some(v) = web.startup_timeout_secs {
+            w.startup_timeout_secs = Some(v);
+        }
+        if let Some(v) = web.native {
+            w.native = v;
+        }
+        if let Some(v) = &web.api_key_env {
+            w.api_key_env = Some(v.clone());
+        }
+        if let Some(v) = web.max_results {
+            w.max_results = v;
+        }
+        if let Some(v) = web.timeout_secs {
+            w.timeout_secs = v;
+        }
+    }
+
+    fn apply_model(&mut self, s: &Settings) {
+        if let Some(model) = s.model.as_ref().and_then(|m| m.model.clone()) {
+            self.model = Some(model);
+        }
+        for (name, list) in s.models.iter().flat_map(|m| m.roles.iter().flatten()) {
+            self.roles.insert(name.clone(), list.clone());
+        }
+        if let Some(effort) = s.model.as_ref().and_then(|m| m.effort) {
+            self.effort = Some(effort);
+        }
+        if let Some(cap) = s.model.as_ref().and_then(|m| m.max_output_tokens) {
+            self.max_output_tokens = Some(cap);
+        }
+    }
+
+    fn apply_mcp(&mut self, s: &Settings, origin: Origin) {
+        for (name, server) in s.mcp.iter().flat_map(|m| m.servers.iter().flatten()) {
+            self.mcp_servers.insert(name.clone(), server.clone());
+            self.mcp_origins.insert(name.clone(), origin);
+        }
         if let Some(v) = s.mcp.as_ref().and_then(|m| m.tool_search) {
             self.mcp.tool_search = v;
         }
         if let Some(v) = s.mcp.as_ref().and_then(|m| m.native_tool_search) {
             self.mcp.native_tool_search = v;
         }
-        if let Some(sl) = &s.statusline {
-            if let Some(v) = &sl.command {
-                self.statusline.command = Some(v.clone());
-            }
-            if let Some(v) = &sl.script {
-                self.statusline.script = Some(v.clone());
-            }
-            if let Some(v) = sl.refresh_interval_secs {
-                self.statusline.refresh_interval_secs = Some(v);
-            }
-        }
-        if let Some(tel) = &s.telemetry {
-            let t = &mut self.telemetry;
-            if let Some(v) = tel.enabled {
-                t.enabled = v;
-            }
-            if let Some(v) = tel.backend {
-                t.backend = v;
-            }
-            if let Some(v) = &tel.endpoint {
-                t.endpoint = Some(v.clone());
-            }
-            if let Some(v) = &tel.api_key_env {
-                t.api_key_env = Some(v.clone());
-            }
-            if let Some(v) = tel.traces {
-                t.traces = v;
-            }
-            if let Some(v) = tel.log_user_prompts {
-                t.log_user_prompts = v;
-            }
-            if let Some(v) = tel.log_assistant_responses {
-                t.log_assistant_responses = v;
-            }
-            if let Some(v) = tel.log_tool_details {
-                t.log_tool_details = v;
-            }
-            if let Some(v) = tel.log_tool_content {
-                t.log_tool_content = v;
-            }
-            if let Some(v) = tel.content_max_bytes {
-                t.content_max_bytes = v;
-            }
-            for (k, v) in tel.resource_attributes.iter().flatten() {
-                t.resource_attributes.insert(k.clone(), v.clone());
+    }
+
+    fn apply_afk(&mut self, s: &Settings, column: Column) {
+        if let Some(v) = s.afk.as_ref().and_then(|afk| afk.temperature_ceiling) {
+            if matches!(column, Column::Project | Column::ProjectLocal) {
+                let cap = self.afk.ceiling_project_cap.map_or(v, |held| held.min(v));
+                self.afk.ceiling_project_cap = Some(cap);
+            } else {
+                self.afk.temperature_ceiling = v;
             }
         }
-        if let Some(web) = &s.websearch {
-            let w = &mut self.websearch;
-            if let Some(v) = web.backend {
-                w.backend = Some(v);
-            }
-            if let Some(v) = &web.base_url {
-                w.base_url = Some(v.clone());
-            }
-            if let Some(v) = &web.command {
-                w.command = Some(v.clone());
-            }
-            if let Some(v) = web.startup_timeout_secs {
-                w.startup_timeout_secs = Some(v);
-            }
-            if let Some(v) = web.native {
-                w.native = v;
-            }
-            if let Some(v) = &web.api_key_env {
-                w.api_key_env = Some(v.clone());
-            }
-            if let Some(v) = web.max_results {
-                w.max_results = v;
-            }
-            if let Some(v) = web.timeout_secs {
-                w.timeout_secs = v;
-            }
-        }
+    }
+
+    fn apply_env(&mut self, s: &Settings) {
         for (k, v) in s.env.iter().flatten() {
             // Windows names are case-insensitive: `Path` from a higher scope replaces `PATH`.
             if cfg!(windows) {
@@ -960,6 +1031,9 @@ impl Config {
             }
             self.env.insert(k.clone(), v.clone());
         }
+    }
+
+    fn apply_keybindings(&mut self, s: &Settings) {
         for (k, v) in s.keybindings.iter().flatten() {
             // Spellings that parse to the same keystroke (`ctrl+t`, `Ctrl+T`) are one
             // binding: store the canonical form so a higher-precedence layer replaces the
