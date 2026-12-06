@@ -39,7 +39,7 @@ pub(super) fn name_problem(name: &str) -> Option<String> {
 
 /// `agent_type` as the stem of a generated name: lowercase, anything outside `[a-z0-9]` a dash,
 /// led by a letter and never a stem that only reserved names grow from.
-pub(super) fn slug(agent_type: &str) -> String {
+fn slug(agent_type: &str) -> String {
     let mut slug: String = agent_type
         .chars()
         .map(|c| {
@@ -60,7 +60,7 @@ pub(super) fn slug(agent_type: &str) -> String {
 }
 
 impl Inner {
-    pub(super) fn name_free(&self, name: &str) -> bool {
+    fn name_free(&self, name: &str) -> bool {
         name_problem(name).is_none() && !self.names.contains(name)
     }
 

@@ -90,6 +90,9 @@ All notable changes are recorded here. The format follows
 - `fontaine-evals`'s `runner.rs` is split into `runner/cli.rs` (the command line), `score.rs` and
   `summary.rs`, and `run_score` is broken into stage functions (`validate`, `select`, one scoring
   function per guardian mode, `finish`); the eval output and exit codes are unchanged (#848).
+- **Breaking:** `agents/tree.rs` is split into submodules by concern (names, inbox, spend,
+  lifecycle, waits) with every `agents::tree` path unchanged, and `AgentTree::reserve_named` takes
+  an `agents::tree::Reservation` instead of six arguments (#846).
 
 ### Added
 

@@ -137,7 +137,7 @@ impl WakeBlocker {
 }
 
 /// Makes `node` final without a kill and takes its mail.
-pub(super) fn retire_node(node: &mut Node, why: &str) -> Retired {
+fn retire_node(node: &mut Node, why: &str) -> Retired {
     let was_done = node.status == ChildStatus::Done;
     node.retired = Some(why.to_string());
     Retired {
@@ -154,7 +154,7 @@ impl Inner {
     /// Ends everything below `id` for good, as `id`'s own final end requires: a running agent is
     /// killed (its handle is collected for the caller to stop) and an idle one retired, at every
     /// depth.
-    pub(super) fn end_below(
+    fn end_below(
         &mut self,
         id: &str,
         why: &str,

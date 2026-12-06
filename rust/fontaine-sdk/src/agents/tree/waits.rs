@@ -2,11 +2,7 @@ use super::*;
 
 impl Inner {
     /// The resolved id and node of `to`, which `caller` must have started.
-    pub(super) fn owned_node(
-        &self,
-        caller: &str,
-        to: &str,
-    ) -> Result<(String, &Node), AgentWaitError> {
+    fn owned_node(&self, caller: &str, to: &str) -> Result<(String, &Node), AgentWaitError> {
         let id = self.resolve_target(to);
         let node = self.nodes.get(id.as_str()).ok_or(AgentWaitError::Unknown)?;
         if node.info.parent.as_deref() != Some(caller) {
