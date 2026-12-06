@@ -141,11 +141,11 @@ fn dir_label(cwd: &Path, home: Option<&Path>) -> String {
 
 /// `<dir> (<branch>)`, or nothing before the first draw has set a directory.
 fn location(app: &App) -> String {
-    if app.cwd.as_os_str().is_empty() {
+    if app.status.cwd.as_os_str().is_empty() {
         return String::new();
     }
-    let dir = dir_label(&app.cwd, app.home.as_deref());
-    match &app.branch {
+    let dir = dir_label(&app.status.cwd, app.status.home.as_deref());
+    match &app.status.branch {
         Some(branch) => format!(
             "{dir} ({})",
             crate::transcript::truncate(branch, BRANCH_COLUMNS)
@@ -346,7 +346,7 @@ fn quota_runs(app: &App, role: UsageRole) -> Vec<StyledText> {
 
 /// The share of the context window in use, rounded; unknown until the window is.
 fn context_percentage(app: &App) -> Option<u32> {
-    let figures = app.context.as_ref()?;
+    let figures = app.status.context.as_ref()?;
     used_percentage(figures.used, figures.window?)
 }
 
@@ -357,12 +357,13 @@ pub fn snapshot(app: &App, data: &SnapshotData) -> StatuslineSnapshot {
         snapshot.segments.insert(name, runs);
     };
     let dim = |text: String| vec![StyledText::new(text, Role::Dim)];
-    let dir = if app.cwd.as_os_str().is_empty() {
+    let dir = if app.status.cwd.as_os_str().is_empty() {
         String::new()
     } else {
-        dir_label(&app.cwd, app.home.as_deref())
+        dir_label(&app.status.cwd, app.status.home.as_deref())
     };
     let branch = app
+        .status
         .branch
         .as_deref()
         .map(|branch| crate::transcript::truncate(branch, BRANCH_COLUMNS));
@@ -400,7 +401,7 @@ pub fn snapshot(app: &App, data: &SnapshotData) -> StatuslineSnapshot {
     );
     put(
         "agents",
-        dim(match app.running_agents {
+        dim(match app.status.running_agents {
             0 => String::new(),
             1 => "1 agent running".to_string(),
             n => format!("{n} agents running"),
@@ -409,14 +410,14 @@ pub fn snapshot(app: &App, data: &SnapshotData) -> StatuslineSnapshot {
     put(
         "jobs",
         dim(jobs_clause(
-            app.background_shells,
-            app.background_monitors,
+            app.status.background_shells,
+            app.status.background_monitors,
             panel_keys.as_deref(),
         )),
     );
     put(
         "scheduled",
-        dim(match app.scheduled {
+        dim(match app.status.scheduled {
             0 => String::new(),
             n => format!("⏱ {n}"),
         }),
@@ -429,7 +430,7 @@ pub fn snapshot(app: &App, data: &SnapshotData) -> StatuslineSnapshot {
     );
     put(
         "goal",
-        dim(match app.goal {
+        dim(match app.status.goal {
             None => String::new(),
             Some((_, true)) => "◎ goal paused".to_string(),
             Some((age, false)) => format!("◎ goal {}", goal::duration_text(age)),
@@ -441,7 +442,7 @@ pub fn snapshot(app: &App, data: &SnapshotData) -> StatuslineSnapshot {
     );
     put(
         "hint",
-        hint(app, app.command_line.as_deref(), data.scripted)
+        hint(app, app.status.command_line.as_deref(), data.scripted)
             .into_iter()
             .collect(),
     );
@@ -454,7 +455,8 @@ pub fn snapshot(app: &App, data: &SnapshotData) -> StatuslineSnapshot {
     put("version", dim(data.version.clone()));
     put(
         "command",
-        app.command_line
+        app.status
+            .command_line
             .iter()
             .map(|line| StyledText::new(line.as_str(), Role::Dim).tail())
             .collect(),
@@ -466,15 +468,19 @@ pub fn snapshot(app: &App, data: &SnapshotData) -> StatuslineSnapshot {
     snapshot.values = Values {
         context_used_percentage: context,
         context_remaining_percentage: used.map(|used| 100 - used),
-        context_total_tokens: app.context.as_ref().map(|figures| figures.used),
-        context_window_size: app.context.as_ref().and_then(|figures| figures.window),
+        context_total_tokens: app.status.context.as_ref().map(|figures| figures.used),
+        context_window_size: app
+            .status
+            .context
+            .as_ref()
+            .and_then(|figures| figures.window),
         cost_total_cost_usd: data.cost_total_usd,
     };
     snapshot.mode = app.mode.as_str().to_string();
     snapshot.model = app.model.clone();
     snapshot.dir = dir;
     snapshot.branch = branch;
-    snapshot.cwd = app.cwd.display().to_string();
+    snapshot.cwd = app.status.cwd.display().to_string();
     snapshot.project_dir = app.primary_root.display().to_string();
     snapshot.session_id = data.session_id.clone();
     snapshot.version = data.version.clone();
@@ -483,15 +489,15 @@ pub fn snapshot(app: &App, data: &SnapshotData) -> StatuslineSnapshot {
     snapshot.afk = app.afk;
     snapshot.afk_stopped = app.afk_stopped;
     snapshot.guardian_off = app.guardian_off;
-    snapshot.running_agents = app.running_agents;
-    snapshot.background_shells = app.background_shells;
-    snapshot.background_monitors = app.background_monitors;
-    snapshot.scheduled = app.scheduled;
+    snapshot.running_agents = app.status.running_agents;
+    snapshot.background_shells = app.status.background_shells;
+    snapshot.background_monitors = app.status.background_monitors;
+    snapshot.scheduled = app.status.scheduled;
     snapshot.bug_drafts = app.bug_drafts;
-    snapshot.goal = app.goal.map(|(age, paused)| (age.as_secs(), paused));
+    snapshot.goal = app.status.goal.map(|(age, paused)| (age.as_secs(), paused));
     snapshot.remote = app.remote_indicator.clone();
     snapshot.cost_is_estimate = data.cost_estimated;
-    snapshot.command_line = app.command_line.clone();
+    snapshot.command_line = app.status.command_line.clone();
     snapshot
 }
 
@@ -524,13 +530,14 @@ fn default_runs(app: &App) -> Vec<StyledText> {
 /// Caches the default program's line in `app`, for a surface that draws the bar without a
 /// `Ui` to do it.
 pub(crate) fn render_default(app: &mut App) {
-    app.statusline = Some(StatuslineState {
+    app.status.statusline = Some(StatuslineState {
         runs: default_runs(app),
     });
 }
 
 pub fn render(frame: &mut Frame, area: Rect, app: &App) {
     let runs = app
+        .status
         .statusline
         .as_ref()
         .map_or(&[][..], |state| state.runs.as_slice());
@@ -672,8 +679,8 @@ mod tests {
 
     fn located(cwd: &str, branch: Option<&str>) -> App {
         let mut app = App::new(PermissionMode::Manual, "m".into());
-        app.cwd = PathBuf::from(cwd);
-        app.branch = branch.map(str::to_string);
+        app.status.cwd = PathBuf::from(cwd);
+        app.status.branch = branch.map(str::to_string);
         app
     }
 
@@ -698,7 +705,7 @@ mod tests {
             "/home/u/some/deeply/nested/project/directory/with/a/long/path",
             None,
         );
-        app.home = Some(PathBuf::from("/elsewhere"));
+        app.status.home = Some(PathBuf::from("/elsewhere"));
         let text = bar(&app);
         let shown = text.split("· ").nth(1).unwrap();
         assert!(shown.starts_with('…'), "{text}");
@@ -706,10 +713,10 @@ mod tests {
         assert!(shown.trim_end().chars().count() >= DIR_COLUMNS, "{text}");
 
         let mut app = located("/home/u/proj", Some("main"));
-        app.home = Some(PathBuf::from("/home/u"));
+        app.status.home = Some(PathBuf::from("/home/u"));
         let tilde_proj = format!("· ~{}proj (main) ·", std::path::MAIN_SEPARATOR);
         assert!(bar(&app).contains(&tilde_proj), "{}", bar(&app));
-        app.cwd = PathBuf::from("/home/u");
+        app.status.cwd = PathBuf::from("/home/u");
         assert!(bar(&app).contains("· ~ (main) ·"));
     }
 
@@ -746,13 +753,13 @@ mod tests {
         std::fs::write(&head, "ref: refs/heads/main\n").unwrap();
         let mut app = App::new(PermissionMode::Manual, "m".into());
         app.set_cwd(&dir);
-        assert_eq!(app.branch.as_deref(), Some("main"));
+        assert_eq!(app.status.branch.as_deref(), Some("main"));
         std::fs::write(&head, "ref: refs/heads/scratch\n").unwrap();
         app.set_cwd(&dir);
-        assert_eq!(app.branch.as_deref(), Some("scratch"));
+        assert_eq!(app.status.branch.as_deref(), Some("scratch"));
         std::fs::remove_dir_all(dir.join(".git")).unwrap();
         app.set_cwd(&dir);
-        assert_eq!(app.branch, None);
+        assert_eq!(app.status.branch, None);
     }
 
     #[test]
@@ -1094,7 +1101,7 @@ mod tests {
     fn a_background_job_shows_idle_and_during_a_turn_with_the_panel_key() {
         let mut app = App::new(PermissionMode::Manual, "m".into());
         assert!(!bar(&app).contains("running"), "{}", bar(&app));
-        app.background_shells = 1;
+        app.status.background_shells = 1;
         let text = bar(&app);
         assert!(text.contains("· 1 shell running"), "{text}");
         assert!(!text.contains("to manage"), "{text}");
@@ -1116,9 +1123,9 @@ mod tests {
     #[test]
     fn a_background_job_follows_the_agents_and_shows_beside_a_command_line() {
         let mut app = App::new(PermissionMode::Manual, "m".into());
-        app.running_agents = 2;
-        app.background_monitors = 1;
-        app.command_line = Some("CUSTOM".into());
+        app.status.running_agents = 2;
+        app.status.background_monitors = 1;
+        app.status.command_line = Some("CUSTOM".into());
         let text = bar(&app);
         assert!(
             text.contains("· 2 agents running · 1 monitor running · CUSTOM"),
@@ -1129,7 +1136,7 @@ mod tests {
     #[test]
     fn a_command_line_replaces_the_idle_hint_and_shows_while_a_turn_runs() {
         let mut app = App::new(PermissionMode::Manual, "m".into());
-        app.command_line = Some("CUSTOM".into());
+        app.status.command_line = Some("CUSTOM".into());
         let text = bar(&app);
         assert!(text.contains("CUSTOM"), "{text}");
         assert!(!text.contains("/add-dir"), "{text}");
@@ -1140,7 +1147,7 @@ mod tests {
     #[test]
     fn a_message_replaces_the_command_line() {
         let mut app = App::new(PermissionMode::Manual, "m".into());
-        app.command_line = Some("CUSTOM".into());
+        app.status.command_line = Some("CUSTOM".into());
         app.attach_notice = Some("NOTICE".into());
         let text = bar(&app);
         assert!(
@@ -1161,7 +1168,7 @@ mod tests {
     fn a_command_line_keeps_the_guardian_off_badge_first() {
         let mut app = App::new(PermissionMode::Manual, "m".into());
         app.guardian_off = true;
-        app.command_line = Some("custom".into());
+        app.status.command_line = Some("custom".into());
         let text = bar(&app);
         let guardian_pos = text.find("guardian off").expect("guardian badge");
         let custom_pos = text.find("custom").expect("custom line");
@@ -1171,7 +1178,7 @@ mod tests {
     #[test]
     fn a_long_command_line_is_truncated_from_the_left() {
         let mut app = App::new(PermissionMode::Manual, "m".into());
-        app.command_line = Some("a".repeat(200));
+        app.status.command_line = Some("a".repeat(200));
         let text = bar(&app);
         assert!(text.contains('…'), "{text}");
         assert!(!text.contains(&"a".repeat(200)), "{text}");
@@ -1181,7 +1188,7 @@ mod tests {
     #[test]
     fn a_scripted_bar_leaves_the_command_line_to_the_command_segment() {
         let mut app = App::new(PermissionMode::Manual, "m".into());
-        app.command_line = Some("CUSTOM".into());
+        app.status.command_line = Some("CUSTOM".into());
         let hinted = scripted(
             &app,
             r#"pub fn statusline(ctx) { ctx.format("{hint}") }"#,
@@ -1212,17 +1219,17 @@ mod tests {
             view(vec![window("5h", 0.4, None)]),
             usage(UsageRole::Guardian, vec![window("5h", 0.8, None)]),
         ];
-        app.running_agents = 1;
-        app.background_shells = 1;
-        app.scheduled = 2;
+        app.status.running_agents = 1;
+        app.status.background_shells = 1;
+        app.status.scheduled = 2;
         app.bug_drafts = Some(3);
-        app.goal = Some((std::time::Duration::from_secs(240), false));
+        app.status.goal = Some((std::time::Duration::from_secs(240), false));
         app.remote_indicator = Some("attached".into());
-        app.context = Some(crate::app::ContextFigures {
+        app.status.context = Some(crate::app::ContextFigures {
             used: 420,
             window: Some(1000),
         });
-        app.command_line = Some("CMD".into());
+        app.status.command_line = Some("CMD".into());
         app
     }
 
@@ -1321,12 +1328,12 @@ mod tests {
         let mut app = App::new(PermissionMode::Manual, "m".into());
         let text = bar(&app);
         assert!(!text.contains("ctx") && !text.contains('$'), "{text}");
-        app.context = Some(crate::app::ContextFigures {
+        app.status.context = Some(crate::app::ContextFigures {
             used: 500,
             window: None,
         });
         assert!(!bar(&app).contains("ctx"), "{}", bar(&app));
-        app.context = Some(crate::app::ContextFigures {
+        app.status.context = Some(crate::app::ContextFigures {
             used: 420,
             window: Some(1000),
         });
@@ -1348,7 +1355,7 @@ mod tests {
         };
         let text = bar_with(&app, &estimated);
         assert!(text.contains("· $0.1234 est. · shift+tab mode"), "{text}");
-        app.context = None;
+        app.status.context = None;
         let text = bar_with(&app, &estimated);
         assert!(text.contains("· m · $0.1234 est. · "), "{text}");
         assert!(!text.contains("ctx"), "{text}");
@@ -1463,7 +1470,7 @@ mod tests {
     #[test]
     fn the_command_run_is_cut_to_what_the_other_runs_leave() {
         let mut app = App::new(PermissionMode::Manual, "m".into());
-        app.command_line = Some("0123456789".repeat(10));
+        app.status.command_line = Some("0123456789".repeat(10));
         app.guardian_off = true;
         let text = scripted(
             &app,

@@ -1,4 +1,5 @@
 use crate::commands::{McpRequest, parse_mcp};
+use crate::dialogs::Dialog;
 use crate::reports::McpState;
 use crate::server_prompt;
 use crate::{Action, App, Ui};
@@ -81,8 +82,10 @@ impl<R: FnMut(&mut App)> Ui<R> {
             }
         }
         for plan in runtime.mcp_plan().into_iter().filter(|p| p.needs_approval) {
-            self.app
-                .begin_server(server_prompt::new(&plan.name, &plan.description));
+            self.app.dialogs.begin(Dialog::Server(server_prompt::new(
+                &plan.name,
+                &plan.description,
+            )));
             let answer = loop {
                 self.draw(runtime);
                 let Some(input) = self.input.recv().await else {

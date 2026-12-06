@@ -14,6 +14,7 @@ use fontaine_sdk::core::config::PermissionMode;
 use fontaine_sdk::core::preview::{DiffKind, DiffLine, DiffPreview};
 use fontaine_sdk::core::turn::SessionEvent;
 use fontaine_tui::app::App;
+use fontaine_tui::dialogs::{Dialog, DialogKind};
 use fontaine_tui::screen::{Anchored, FrameWriter, Screen, Tty};
 use ratatui::backend::CrosstermBackend;
 use ratatui::crossterm::terminal::{disable_raw_mode, enable_raw_mode};
@@ -210,26 +211,29 @@ fn pairing<S, D>(app: &mut App, screen: &mut S, draw: &D)
 where
     D: Fn(&mut App, &mut S),
 {
-    app.begin_ticket(fontaine_tui::ticket_prompt::TicketPrompt::new(
-        "ticket-text".into(),
-        "qr".repeat(40),
-        "10 minutes".into(),
+    app.dialogs.begin(Dialog::Ticket(
+        fontaine_tui::ticket_prompt::TicketPrompt::new(
+            "ticket-text".into(),
+            "qr".repeat(40),
+            "10 minutes".into(),
+        ),
     ));
     draw(app, screen);
     for i in 0..4 {
         app.transcript.notice(format!("while ticket {i}"));
         draw(app, screen);
     }
-    app.ticket_prompt = None;
-    app.begin_pairing(fontaine_tui::guardian_prompt::pairing(
-        "node", "phone", None,
-    ));
+    app.dialogs.close(DialogKind::Ticket);
+    app.dialogs
+        .begin(Dialog::Pairing(fontaine_tui::guardian_prompt::pairing(
+            "node", "phone", None,
+        )));
     draw(app, screen);
     for i in 0..4 {
         app.transcript.notice(format!("while pairing {i}"));
         draw(app, screen);
     }
-    app.pairing_prompt = None;
+    app.dialogs.close(DialogKind::Pairing);
     draw(app, screen);
 }
 

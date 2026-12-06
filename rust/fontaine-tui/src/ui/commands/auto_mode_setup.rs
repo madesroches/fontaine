@@ -1,5 +1,6 @@
 use std::ops::ControlFlow;
 
+use crate::dialogs::{Dialog, DialogKind};
 use crate::setup_prompt::{self, CompositionPrompt};
 use crate::{Action, Ui};
 use fontaine_sdk::core::agent::AgentRuntime;
@@ -134,11 +135,12 @@ impl<R: FnMut(&mut crate::App)> Ui<R> {
         candidates: Vec<Candidate>,
     ) -> Option<Option<Offer>> {
         self.app
-            .begin_setup_composition(CompositionPrompt::new(candidates));
+            .dialogs
+            .begin(Dialog::SetupComposition(CompositionPrompt::new(candidates)));
         loop {
             self.draw(runtime);
             let Some(input) = self.input.recv().await else {
-                self.app.setup_composition = None;
+                self.app.dialogs.close(DialogKind::SetupComposition);
                 return Some(None);
             };
             match self.dialog_input(runtime, input) {
@@ -259,11 +261,12 @@ impl<R: FnMut(&mut crate::App)> Ui<R> {
         count: usize,
     ) -> Option<bool> {
         self.app
-            .begin_setup_review(setup_prompt::new(review, count));
+            .dialogs
+            .begin(Dialog::SetupReview(setup_prompt::new(review, count)));
         loop {
             self.draw(runtime);
             let Some(input) = self.input.recv().await else {
-                self.app.setup_review = None;
+                self.app.dialogs.close(DialogKind::SetupReview);
                 return Some(false);
             };
             match self.dialog_input(runtime, input) {

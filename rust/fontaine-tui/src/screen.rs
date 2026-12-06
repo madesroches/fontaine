@@ -649,6 +649,7 @@ fn rows(buffer: &ratatui::buffer::Buffer) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::dialogs::{Dialog, DialogKind};
     use fontaine_sdk::core::config::PermissionMode;
     use fontaine_sdk::core::permissions::{ApprovalRequest, Offers};
     use fontaine_sdk::core::turn::SessionEvent;
@@ -2308,10 +2309,10 @@ mod tests {
         let mut screen = screen(40, 14);
         let mut app = app();
         tall_transcript(&mut screen, &mut app);
-        app.begin_ticket(ticket());
+        app.dialogs.begin(Dialog::Ticket(ticket()));
         screen.render(&mut app).unwrap();
         assert!(app.committed_under_overlay);
-        app.ticket_prompt = None;
+        app.dialogs.close(DialogKind::Ticket);
         screen.render(&mut app).unwrap();
         assert_each_note_once(&screen);
     }
@@ -2321,13 +2322,16 @@ mod tests {
         let mut screen = screen(40, 14);
         let mut app = app();
         tall_transcript(&mut screen, &mut app);
-        app.begin_ticket(ticket());
+        app.dialogs.begin(Dialog::Ticket(ticket()));
         screen.render(&mut app).unwrap();
-        app.ticket_prompt = None;
-        app.begin_pairing(crate::guardian_prompt::pairing("node", "phone", None));
+        app.dialogs.close(DialogKind::Ticket);
+        app.dialogs
+            .begin(Dialog::Pairing(crate::guardian_prompt::pairing(
+                "node", "phone", None,
+            )));
         screen.render(&mut app).unwrap();
         assert!(app.committed_under_overlay, "no gap to close yet");
-        app.pairing_prompt = None;
+        app.dialogs.close(DialogKind::Pairing);
         screen.render(&mut app).unwrap();
         assert_each_note_once(&screen);
     }
@@ -2338,9 +2342,12 @@ mod tests {
         let mut app = app();
         app.transcript.notice("only");
         screen.render(&mut app).unwrap();
-        app.begin_pairing(crate::guardian_prompt::pairing("node", "phone", None));
+        app.dialogs
+            .begin(Dialog::Pairing(crate::guardian_prompt::pairing(
+                "node", "phone", None,
+            )));
         screen.render(&mut app).unwrap();
-        app.pairing_prompt = None;
+        app.dialogs.close(DialogKind::Pairing);
         screen.render(&mut app).unwrap();
         assert!(!app.reprint);
         assert!(!app.committed_under_overlay);
@@ -2392,10 +2399,10 @@ mod tests {
         tall_transcript(&mut screen, &mut app);
         let (tx, _rx) = oneshot::channel();
         app.begin_approval(approval_request("ls"), tx);
-        app.begin_ticket(ticket());
+        app.dialogs.begin(Dialog::Ticket(ticket()));
         screen.render(&mut app).unwrap();
         assert!(app.committed_under_overlay);
-        app.ticket_prompt = None;
+        app.dialogs.close(DialogKind::Ticket);
         screen.render(&mut app).unwrap();
         assert!(app.approval.is_some());
         assert_each_note_once(&screen);

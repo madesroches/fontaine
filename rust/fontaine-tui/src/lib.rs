@@ -14,6 +14,7 @@ pub mod complete;
 pub mod config_panel;
 pub mod confirm_prompt;
 pub mod denials;
+pub mod dialogs;
 pub mod diff;
 pub mod elicitation;
 pub mod guardian_prompt;
@@ -701,13 +702,13 @@ pub async fn drive(
     }
     let (skill_rows, hidden_skills) = commands::skill_menu(runtime.slash_skills());
     ui.app.device_skills = commands::skill_summaries(&skill_rows);
-    ui.app.menu.extend(skill_rows);
+    ui.app.slash.menu.extend(skill_rows);
     for name in hidden_skills {
         ui.app.transcript.notice(format!(
             "skill /{name} is hidden by the built-in command of the same name"
         ));
     }
-    ui.app.menu.sort_by(|a, b| a.name.cmp(&b.name));
+    ui.app.slash.menu.sort_by(|a, b| a.name.cmp(&b.name));
     if mode.rules() == PermissionMode::Auto {
         ui.announce_auto(&runtime);
     } else {

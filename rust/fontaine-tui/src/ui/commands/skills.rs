@@ -1,5 +1,6 @@
 use std::ops::ControlFlow;
 
+use crate::dialogs::{Dialog, DialogKind};
 use fontaine_sdk::core::agent::AgentRuntime;
 use fontaine_sdk::core::extensions::Scope;
 use fontaine_sdk::core::skill_trust::{self, TrustState};
@@ -42,15 +43,17 @@ impl<R: FnMut(&mut crate::App)> Ui<R> {
                 .notice(format!("`{name}` is already trusted at this version"));
             return ControlFlow::Continue(());
         }
-        self.app.begin_skill_trust(skill_trust_prompt::new(
-            skill,
-            extensions.trusted.record(name),
-            SkillTrustFooter::Command,
-        ));
+        self.app
+            .dialogs
+            .begin(Dialog::SkillTrust(skill_trust_prompt::new(
+                skill,
+                extensions.trusted.record(name),
+                SkillTrustFooter::Command,
+            )));
         loop {
             self.draw(runtime);
             let Some(input) = self.input.recv().await else {
-                self.app.skill_trust_prompt = None;
+                self.app.dialogs.close(DialogKind::SkillTrust);
                 return ControlFlow::Continue(());
             };
             match self.dialog_input(runtime, input) {

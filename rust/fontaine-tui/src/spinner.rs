@@ -10,6 +10,7 @@ use ratatui::text::{Line, Span};
 use std::time::Duration;
 
 use crate::app::App;
+use crate::dialogs::DialogKind;
 use crate::theme::{Glyphs, Theme};
 
 /// Milliseconds per animation frame, also the redraw tick while the spinner shows.
@@ -66,8 +67,8 @@ pub fn active(app: &App) -> bool {
         || app.approval.is_some()
         || !app.questions.is_empty()
         || !app.elicitations.is_empty()
-        || app.unavailable.is_some()
-        || app.usage_pause_prompt.is_some()
+        || app.dialogs.is_open(DialogKind::Unavailable)
+        || app.dialogs.is_open(DialogKind::UsagePause)
     {
         return false;
     }
@@ -251,6 +252,7 @@ pub fn tick(app: &App) -> Option<Duration> {
 mod tests {
     use super::*;
     use crate::agent_list::ListRow;
+    use crate::dialogs::Dialog;
     use fontaine_sdk::agents::runner::ChildStatus;
     use fontaine_sdk::core::config::{PermissionMode, ThemeName};
     use rig_core::completion::Usage;
@@ -481,13 +483,14 @@ mod tests {
             reason: "no key".into(),
             tool: "shell".into(),
         };
-        app.unavailable = Some(crate::denials::UnavailablePrompt::new(
-            info,
-            Vec::new(),
-            reply,
-        ));
+        app.dialogs
+            .begin(Dialog::Unavailable(crate::denials::UnavailablePrompt::new(
+                info,
+                Vec::new(),
+                reply,
+            )));
         assert!(!active(&app));
-        app.unavailable = None;
+        app.dialogs.close(DialogKind::Unavailable);
         app.resume = Some(crate::resume_picker::ResumePicker::new(
             Vec::new(),
             std::time::SystemTime::now(),
@@ -503,14 +506,16 @@ mod tests {
         app.turn_elapsed = Some(Duration::from_secs(65));
         assert_eq!(text(&lines(&app, 120)[0]), format!("· {line} (1m05s)"));
         let (reply, _choice) = tokio::sync::oneshot::channel();
-        app.usage_pause_prompt = Some(crate::usage_prompt::UsagePausePrompt::new(
-            fontaine_sdk::core::usage_pause::PauseInfo::new(
-                fontaine_sdk::core::quota::UsageRole::Main,
-                "work",
-                None,
+        app.dialogs.begin(Dialog::UsagePause(
+            crate::usage_prompt::UsagePausePrompt::new(
+                fontaine_sdk::core::usage_pause::PauseInfo::new(
+                    fontaine_sdk::core::quota::UsageRole::Main,
+                    "work",
+                    None,
+                ),
+                Vec::new(),
+                reply,
             ),
-            Vec::new(),
-            reply,
         ));
         assert!(!active(&app));
     }

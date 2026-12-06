@@ -8,6 +8,12 @@ All notable changes are recorded here. The format follows
 
 ### Changed
 
+- **Breaking:** the TUI `App`'s twelve one-off dialog slots are one `fontaine_tui::dialogs::Dialogs`
+  list with a single `begin`, per-kind ids and one priority order that key routing, drawing,
+  notifications and every "is a dialog open" check read (#844). The per-dialog `App` fields and
+  `begin_*` methods are gone, and the status-bar, suggestion and slash-menu fields move into
+  `app.status`, `app.suggest` and `app.slash`. The plugin and auto-mode-setup composition dialogs
+  now cover the input like every other dialog, so a device pairing request no longer opens over them.
 - `core/config.rs` is split by concern into `config/{settings,validate,composition,merged,load}.rs`,
   and `Config::apply`, `validate_values`, `load` and `check_account` are broken into per-section
   steps (#845); every public path, error message and error precedence is unchanged.

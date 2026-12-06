@@ -36,7 +36,7 @@ pub struct UsagePausePrompt {
     selected: usize,
     reply: Option<oneshot::Sender<PauseChoice>>,
     opened: Instant,
-    /// Set by `App::begin_usage_pause`; tells two openings of this prompt apart.
+    /// Set by `Dialogs::begin`; tells two openings of this prompt apart.
     pub id: u64,
 }
 

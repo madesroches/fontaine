@@ -47,13 +47,13 @@ fn apply_status(app: &mut App, status: Status) {
     app.guardian_off = status.guardian_off;
     app.queued = status.queued;
     app.todos.set_items(status.todos);
-    app.cwd = PathBuf::from(status.cwd);
-    app.branch = status.branch;
-    app.running_agents = status.running_agents;
-    app.background_shells = status.background_shells;
-    app.background_monitors = status.background_monitors;
-    app.scheduled = status.scheduled;
-    app.goal = status
+    app.status.cwd = PathBuf::from(status.cwd);
+    app.status.branch = status.branch;
+    app.status.running_agents = status.running_agents;
+    app.status.background_shells = status.background_shells;
+    app.status.background_monitors = status.background_monitors;
+    app.status.scheduled = status.scheduled;
+    app.status.goal = status
         .goal
         .map(|(secs, waiting)| (Duration::from_secs(secs), waiting));
 }

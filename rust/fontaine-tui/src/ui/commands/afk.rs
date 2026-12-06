@@ -1,6 +1,7 @@
 use std::ops::ControlFlow;
 
 use crate::commands::{AfkRequest, parse_afk};
+use crate::dialogs::{Dialog, DialogKind};
 use crate::reports;
 use crate::{Action, App, Ui};
 use fontaine_sdk::core::agent::AgentRuntime;
@@ -115,11 +116,14 @@ impl<R: FnMut(&mut App)> Ui<R> {
             None => "The session was stopped by the AFK temperature ceiling.".to_string(),
         };
         self.app
-            .begin_afk_review(crate::guardian_prompt::afk_review(headline));
+            .dialogs
+            .begin(Dialog::AfkReview(crate::guardian_prompt::afk_review(
+                headline,
+            )));
         loop {
             self.draw(runtime);
             let Some(input) = self.input.recv().await else {
-                self.app.afk_review_prompt = None;
+                self.app.dialogs.close(DialogKind::AfkReview);
                 return ControlFlow::Continue(());
             };
             match self.dialog_input(runtime, input) {

@@ -14,6 +14,7 @@ use fontaine_sdk::tools::gate::ROOT_AGENT;
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 use tokio::sync::oneshot;
 
+use crate::dialogs::DialogKind;
 use crate::provider_dialog::DialogKey;
 use crate::recent::RecentModels;
 use crate::ui::providers::queue_provider_request;
@@ -478,20 +479,20 @@ fn a_settled_turn_feeds_the_suggestion_inputs() {
     let (_tx, rx) = unbounded_channel();
     let mut ui = ui(rx);
     ui.settle_turn(&TurnEnd::Finished(TurnOutcome::Answer("done".into())));
-    assert!(ui.app.suggestion_due && ui.app.last_turn_finished);
-    assert_eq!(ui.app.completed_turns, 1);
+    assert!(ui.app.suggest.suggestion_due && ui.app.suggest.last_turn_finished);
+    assert_eq!(ui.app.suggest.completed_turns, 1);
 
-    ui.app.suggestion_due = false;
+    ui.app.suggest.suggestion_due = false;
     ui.settle_turn(&TurnEnd::Interrupted);
-    assert!(ui.app.suggestion_due && !ui.app.last_turn_finished);
+    assert!(ui.app.suggest.suggestion_due && !ui.app.suggest.last_turn_finished);
     assert_eq!(
-        ui.app.completed_turns, 1,
+        ui.app.suggest.completed_turns, 1,
         "an interrupted turn is not counted"
     );
 
-    ui.app.suggestion_due = false;
+    ui.app.suggest.suggestion_due = false;
     ui.settle_turn(&TurnEnd::Finished(TurnOutcome::Failed("boom".into())));
-    assert!(!ui.app.last_turn_finished);
+    assert!(!ui.app.suggest.last_turn_finished);
 }
 
 #[test]
@@ -928,7 +929,7 @@ fn prompts_that_arrive_during_afk_mode_are_answered_without_an_overlay() {
     ui.drain_prompts();
     assert_eq!(subagent.try_recv(), Ok(Answer::Deny { feedback: None }));
     assert!(ui.app.approval.is_none() && ui.app.questions.is_empty());
-    assert!(ui.app.unavailable.is_none());
+    assert!(!ui.app.dialogs.is_open(DialogKind::Unavailable));
 }
 
 #[tokio::test]
@@ -1118,7 +1119,7 @@ fn entering_afk_mode_closes_every_open_and_queued_prompt() {
         None,
         Prompt::Elicit(Box::new(ElicitRequest::Form(elicit_form())), reply),
     );
-    assert!(ui.app.approval.is_some() && ui.app.unavailable.is_some());
+    assert!(ui.app.approval.is_some() && ui.app.dialogs.is_open(DialogKind::Unavailable));
     assert_eq!(ui.app.elicitations.len(), 1);
 
     assert_eq!(ui.app.answer_for_afk(), 5);
@@ -1131,7 +1132,7 @@ fn entering_afk_mode_closes_every_open_and_queued_prompt() {
     ));
     assert_eq!(choice.try_recv(), Ok(UnavailableChoice::Deny));
     assert!(ui.app.approval.is_none() && ui.app.queued_approvals.is_empty());
-    assert!(ui.app.questions.is_empty() && ui.app.unavailable.is_none());
+    assert!(ui.app.questions.is_empty() && !ui.app.dialogs.is_open(DialogKind::Unavailable));
 }
 
 #[tokio::test]
@@ -1295,7 +1296,8 @@ fn background_jobs_split_into_shells_and_monitors() {
 }
 
 fn bar_text(app: &App) -> String {
-    app.statusline
+    app.status
+        .statusline
         .as_ref()
         .expect("the bar was rendered")
         .runs
@@ -1383,7 +1385,7 @@ async fn a_failing_script_warns_once_per_session() {
 async fn the_command_line_reaches_the_bar_through_the_default_hint_or_the_command_segment() {
     let (runtime, _tmp) = runtime();
     let mut ui = ui(unbounded_channel().1);
-    ui.app.command_line = Some("FROM-COMMAND".into());
+    ui.app.status.command_line = Some("FROM-COMMAND".into());
     ui.draw(&runtime);
     assert!(bar_text(&ui.app).contains("FROM-COMMAND"));
     ui.statusline_program = Some(
@@ -1400,9 +1402,9 @@ async fn the_command_line_reaches_the_bar_through_the_default_hint_or_the_comman
 async fn the_context_figures_are_read_into_the_app_and_show_once_the_window_is_known() {
     let (runtime, _tmp) = runtime();
     let mut ui = ui(unbounded_channel().1);
-    assert!(ui.app.context.is_none());
+    assert!(ui.app.status.context.is_none());
     ui.refresh_context(&runtime).await;
-    assert!(ui.app.context.is_some());
+    assert!(ui.app.status.context.is_some());
 }
 
 #[tokio::test]

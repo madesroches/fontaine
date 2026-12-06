@@ -24,8 +24,8 @@ use crate::approval::Approval;
 use crate::commands::{MenuEntry, builtin_menu, common_prefix, match_menu, parse_command};
 use crate::complete::{self, Token};
 use crate::config_panel::{ConfigKey, ConfigPanel};
-use crate::confirm_prompt::ConfirmPrompt;
-use crate::denials::{DeniedKey, DeniedList, UnavailableAnswer, UnavailablePrompt};
+use crate::denials::{DeniedKey, DeniedList, UnavailableAnswer};
+use crate::dialogs::{Dialog, DialogKind, Dialogs};
 use crate::elicitation::ElicitDialog;
 use crate::history::History;
 use crate::input::{
@@ -38,13 +38,12 @@ use crate::provider_dialog::{DialogKey, ProviderDialog};
 use crate::question::QuestionPanel;
 use crate::resume_picker::{ResumeKey, ResumePicker};
 use crate::rewind::{RewindKey, RewindPicker};
-use crate::setup_prompt::CompositionPrompt;
 use crate::theme::Theme;
 use crate::todo_panel::TodoPanel;
 use crate::transcript::Transcript;
 use crate::transcript_view::{TranscriptKey, TranscriptView};
 use crate::url_elicitation::{ElicitKey, UrlElicitationPanel, WarnSink};
-use crate::usage_prompt::{UsagePauseAnswer, UsagePausePrompt};
+use crate::usage_prompt::UsagePauseAnswer;
 use fontaine_sdk::core::checkpoint::{RewindPlan, RewindWhat};
 use fontaine_sdk::core::config_catalog::ModelSlot;
 use fontaine_sdk::core::keybindings::TuiAction;
@@ -274,6 +273,94 @@ enum GhostAccept {
     Word,
 }
 
+/// What the status bar shows besides the input: counts, the goal, the line a script rendered and
+/// where the session is.
+#[derive(Default)]
+pub struct StatusFigures {
+    /// Subagents running right now, for the status bar.
+    pub running_agents: usize,
+    /// Background shells still running, for the status bar.
+    pub background_shells: usize,
+    /// Monitors still running, for the status bar.
+    pub background_monitors: usize,
+    /// Scheduled tasks, for the status bar.
+    pub scheduled: usize,
+    /// The active goal's age and whether it waits for the user, for the status bar.
+    pub goal: Option<(std::time::Duration, bool)>,
+    /// The status bar's line as the script last rendered it; drawn as it stands, never
+    /// re-evaluated by the frame. Empty until the first draw.
+    pub statusline: Option<StatuslineState>,
+    /// The context window as of the last refresh, for the status bar: read, never awaited, when
+    /// the bar is built.
+    pub context: Option<ContextFigures>,
+    /// The last good line produced by a configured `[statusline]` command, if any.
+    pub command_line: Option<String>,
+    /// Last gate decisions carrying a guardian verdict, oldest first, capped at 5.
+    recent_verdicts: std::collections::VecDeque<RecentVerdict>,
+    /// Where the main agent's next shell call starts, for the status bar. Empty until the
+    /// first draw.
+    pub cwd: PathBuf,
+    /// What a remote device names this session by; refreshed on every draw.
+    pub session_identity: fontaine_remote::SessionIdentity,
+    /// The git branch (or the short commit of a detached `HEAD`) checked out at `cwd`.
+    pub branch: Option<String>,
+    /// The home directory, which the status bar writes as `~`.
+    pub home: Option<PathBuf>,
+    /// The `HEAD` file found for a directory, so a redraw reads it again without a new walk. A
+    /// directory with no repository is searched again at every draw, so a `git init` shows.
+    head_cache: Option<(PathBuf, Option<PathBuf>)>,
+}
+
+/// The prompt suggestion, its back-off and the turn bookkeeping that drives both.
+#[derive(Default)]
+pub struct SuggestionState {
+    /// The model's proposed next prompt, drawn dimmed in the empty input until the human types,
+    /// presses Esc or starts a turn.
+    pub suggestion: Option<String>,
+    /// What is left of a partly accepted suggestion, shown while the input is still `anchor`.
+    suggestion_rest: Option<SuggestionRest>,
+    /// Suggestions dismissed unused since one was last accepted.
+    pub unused_suggestions: u32,
+    /// Human turns that ended while the back-off held; it expires after
+    /// `SUGGESTION_BACKOFF_TURNS`.
+    pub backed_off_turns: u32,
+    /// The next turn is started by the harness, not typed by the human.
+    pub automatic_next: bool,
+    /// The turn running or last run was started by the harness.
+    pub automatic_turn: bool,
+    /// The suggestion call in flight; dropping it ends the call.
+    pub pending_suggestion: Option<PendingSuggestion>,
+    /// A turn ended and the next idle moment may ask for a suggestion.
+    pub suggestion_due: bool,
+    /// The last turn ended in an answer, not an error or an interrupt.
+    pub last_turn_finished: bool,
+    /// Model turns that ended in an answer in this conversation.
+    pub completed_turns: u32,
+}
+
+/// The `/` menu and the `@` completion list with what keeps them closed or current.
+#[derive(Default)]
+pub struct SlashState {
+    /// The commands and user-invocable skills the `/` menu lists.
+    pub menu: Vec<MenuEntry>,
+    /// The MCP prompt rows the menu was last built with, which a divergence rebuilds it.
+    pub menu_prompts: Vec<(String, Option<String>, String)>,
+    /// Prompt shadowing notices already shown, so a rebuild does not repeat them.
+    hidden_prompt_notices: std::collections::HashSet<String>,
+    /// Where the `/` token starts and the name typed after it, which the menu selection applies
+    /// to, and the selected row. A different token reads as row 0, so typing needs no reset.
+    slash_selected: (usize, String, usize),
+    /// The input text the human closed the `/` menu on, which keeps it closed until it changes.
+    slash_dismissed: Option<String>,
+    pub completion: Option<CompletionList>,
+    /// The mention whose list the human closed, which stays closed until the token changes.
+    dismissed: Option<(usize, String)>,
+    /// The workspace files `@` completes, as paths under the roots.
+    files: Arc<Vec<String>>,
+    /// The MCP resources `@` completes, copied from the runtime each draw.
+    mcp_mentions: Arc<Vec<fontaine_sdk::core::agent::McpResourceSummary>>,
+}
+
 pub struct App {
     /// The main conversation.
     pub transcript: Transcript,
@@ -344,33 +431,23 @@ pub struct App {
     /// The next render of the linear renderer prints the settled transcript in full; it opens
     /// no overlay.
     pub transcript_print: bool,
-    /// A repository's MCP server waiting for the human's say-so.
-    pub server: Option<ConfirmPrompt>,
-    /// The `/guardian-disable` confirmation while it is open.
-    pub guardian_off_prompt: Option<ConfirmPrompt>,
-    /// The confirmation of a device pairing while it is open. Only the host terminal answers it.
-    pub pairing_prompt: Option<ConfirmPrompt>,
-    /// The remote-control ticket dialog while it is open.
-    pub ticket_prompt: Option<crate::ticket_prompt::TicketPrompt>,
+    /// The one-off dialogs: the ticket, the unavailable-guardian and usage-pause prompts, and the
+    /// confirmations. Only the host terminal answers a pairing.
+    pub dialogs: Dialogs,
+    /// The status-bar figures.
+    pub status: StatusFigures,
+    /// The prompt suggestion, its back-off and the turn bookkeeping that drives both.
+    pub suggest: SuggestionState,
+    /// The `/` menu and the `@` completion list with what keeps them closed or current.
+    pub slash: SlashState,
     /// What the status bar says of remote control and attached devices; `None` when it is off.
     pub remote_indicator: Option<String>,
     /// This UI is a `fontaine attach` device: the panel and its keys are the host's alone.
     pub attached_device: bool,
-    /// The `/bug` preview while it is open.
-    pub bug_prompt: Option<crate::bug_prompt::BugPrompt>,
     /// Warnings shown this session, newest last, for the bug report. Display-only state.
     pub recent_warnings: std::collections::VecDeque<String>,
     /// Bug-report drafts the model queued, for the footer; `None` keeps the footer silent.
     pub bug_drafts: Option<usize>,
-    /// The `/afk review` confirmation while it is open.
-    pub afk_review_prompt: Option<ConfirmPrompt>,
-    pub skill_trust_prompt: Option<ConfirmPrompt>,
-    /// The `/plugin install` or `/plugin update` confirmation while it is open.
-    pub plugin_prompt: Option<ConfirmPrompt>,
-    /// The `/auto-mode-setup` review of the repository scan's proposals while it is open.
-    pub setup_review: Option<ConfirmPrompt>,
-    /// The `/auto-mode-setup` offer of the guardian composition while it is open.
-    pub setup_composition: Option<CompositionPrompt>,
     /// The subscription quota of each account that has a source, from the pollers' last
     /// snapshots.
     pub usage: Vec<fontaine_sdk::core::quota::AccountUsage>,
@@ -394,48 +471,10 @@ pub struct App {
     pub config: Option<ConfigPanel>,
     /// The `/login` dialog while it is open.
     pub providers: Option<ProviderDialog>,
-    /// The commands and user-invocable skills the `/` menu lists.
-    pub menu: Vec<MenuEntry>,
-    /// Subagents running right now, for the status bar.
-    pub running_agents: usize,
-    /// Background shells still running, for the status bar.
-    pub background_shells: usize,
-    /// Monitors still running, for the status bar.
-    pub background_monitors: usize,
-    /// Scheduled tasks, for the status bar.
-    pub scheduled: usize,
-    /// The active goal's age and whether it waits for the user, for the status bar.
-    pub goal: Option<(std::time::Duration, bool)>,
-    /// The status bar's line as the script last rendered it; drawn as it stands, never
-    /// re-evaluated by the frame. Empty until the first draw.
-    pub statusline: Option<StatuslineState>,
-    /// The context window as of the last refresh, for the status bar: read, never awaited, when
-    /// the bar is built.
-    pub context: Option<ContextFigures>,
-    /// The last good line produced by a configured `[statusline]` command, if any.
-    pub command_line: Option<String>,
-    /// Last gate decisions carrying a guardian verdict, oldest first, capped at 5.
-    recent_verdicts: std::collections::VecDeque<RecentVerdict>,
-    /// Where the main agent's next shell call starts, for the status bar. Empty until the
-    /// first draw.
-    pub cwd: PathBuf,
-    /// What a remote device names this session by; refreshed on every draw.
-    pub session_identity: fontaine_remote::SessionIdentity,
-    /// The git branch (or the short commit of a detached `HEAD`) checked out at `cwd`.
-    pub branch: Option<String>,
-    /// The home directory, which the status bar writes as `~`.
-    pub home: Option<PathBuf>,
-    /// The `HEAD` file found for a directory, so a redraw reads it again without a new walk. A
-    /// directory with no repository is searched again at every draw, so a `git init` shows.
-    head_cache: Option<(PathBuf, Option<PathBuf>)>,
     /// A self-paced loop has its next iteration pending, which Esc at the idle prompt cancels.
     pub wakeup_pending: bool,
     /// `/denied` while it is open.
     pub denied: Option<DeniedList>,
-    /// The pinned guardian cannot be used, and the human has to say what to do.
-    pub unavailable: Option<UnavailablePrompt>,
-    /// The run is held for a spent usage window, and the human may resume, cancel or switch.
-    pub usage_pause_prompt: Option<UsagePausePrompt>,
     /// `paused — work usage window spent, resets 14:30 (in 2h 14m)` while a pause is in force,
     /// as of the last redraw so rendering reads no clock.
     pub usage_pause_text: Option<String>,
@@ -451,64 +490,14 @@ pub struct App {
     pub history: History,
     /// Show the most recent history entry that extends the typed text as ghost text.
     pub history_completion: bool,
-    /// The model's proposed next prompt, drawn dimmed in the empty input until the human types,
-    /// presses Esc or starts a turn.
-    pub suggestion: Option<String>,
-    /// What is left of a partly accepted suggestion, shown while the input is still `anchor`.
-    suggestion_rest: Option<SuggestionRest>,
-    /// Suggestions dismissed unused since one was last accepted.
-    pub unused_suggestions: u32,
-    /// Human turns that ended while the back-off held; it expires after
-    /// `SUGGESTION_BACKOFF_TURNS`.
-    pub backed_off_turns: u32,
-    /// The next turn is started by the harness, not typed by the human.
-    pub automatic_next: bool,
-    /// The turn running or last run was started by the harness.
-    pub automatic_turn: bool,
-    /// The suggestion call in flight; dropping it ends the call.
-    pub pending_suggestion: Option<PendingSuggestion>,
-    /// A turn ended and the next idle moment may ask for a suggestion.
-    pub suggestion_due: bool,
-    /// The last turn ended in an answer, not an error or an interrupt.
-    pub last_turn_finished: bool,
-    /// Model turns that ended in an answer in this conversation.
-    pub completed_turns: u32,
     pub search: Option<HistorySearch>,
-    pub completion: Option<CompletionList>,
-    /// The mention whose list the human closed, which stays closed until the token changes.
-    dismissed: Option<(usize, String)>,
-    /// Where the `/` token starts and the name typed after it, which the menu selection applies
-    /// to, and the selected row. A different token reads as row 0, so typing needs no reset.
-    slash_selected: (usize, String, usize),
-    /// The input text the human closed the `/` menu on, which keeps it closed until it changes.
-    slash_dismissed: Option<String>,
     /// The exact input whose `!` shell ghost Esc dismissed; it stays hidden until the text changes.
     ghost_dismissed: Option<String>,
-    /// The workspace files `@` completes, as paths under the roots.
-    files: Arc<Vec<String>>,
-    /// The MCP resources `@` completes, copied from the runtime each draw.
-    mcp_mentions: Arc<Vec<fontaine_sdk::core::agent::McpResourceSummary>>,
-    /// The MCP prompt rows the menu was last built with, which a divergence rebuilds it.
-    pub menu_prompts: Vec<(String, Option<String>, String)>,
-    /// Prompt shadowing notices already shown, so a rebuild does not repeat them.
-    hidden_prompt_notices: std::collections::HashSet<String>,
     pub primary_root: PathBuf,
     pub theme: Theme,
     approvals_opened: u64,
-    servers_opened: u64,
-    guardian_off_opened: u64,
-    pairing_opened: u64,
-    ticket_opened: u64,
-    bug_opened: u64,
-    afk_review_opened: u64,
-    skill_trust_opened: u64,
-    plugin_opened: u64,
-    setup_review_opened: u64,
-    setup_composition_opened: u64,
     questions_opened: u64,
     elicitations_opened: u64,
-    unavailable_opened: u64,
-    usage_pause_opened: u64,
 }
 
 /// The `/` menu while it is open.
@@ -594,21 +583,18 @@ impl App {
             todos: TodoPanel::default(),
             transcript_view: None,
             transcript_print: false,
-            server: None,
-            guardian_off_prompt: None,
-            pairing_prompt: None,
-            ticket_prompt: None,
+            dialogs: Dialogs::default(),
+            status: StatusFigures::default(),
+            suggest: SuggestionState::default(),
+            slash: SlashState {
+                menu: builtin_menu(),
+                ..Default::default()
+            },
             remote_indicator: None,
             attached_device: false,
-            bug_prompt: None,
             recent_warnings: Default::default(),
             warn_sink: Arc::new(|message| eprintln!("fontaine: warning: {message}")),
             bug_drafts: None,
-            afk_review_prompt: None,
-            skill_trust_prompt: None,
-            plugin_prompt: None,
-            setup_review: None,
-            setup_composition: None,
             usage: Vec::new(),
             usage_as_of: std::time::SystemTime::UNIX_EPOCH,
             guardian_off: false,
@@ -620,27 +606,8 @@ impl App {
             last_esc: None,
             config: None,
             providers: None,
-            menu: builtin_menu(),
-            menu_prompts: Vec::new(),
-            hidden_prompt_notices: std::collections::HashSet::new(),
-            running_agents: 0,
-            background_shells: 0,
-            background_monitors: 0,
-            scheduled: 0,
-            goal: None,
-            statusline: None,
-            context: None,
-            command_line: None,
-            recent_verdicts: std::collections::VecDeque::new(),
-            cwd: PathBuf::new(),
-            session_identity: Default::default(),
-            branch: None,
-            home: None,
-            head_cache: None,
             wakeup_pending: false,
             denied: None,
-            unavailable: None,
-            usage_pause_prompt: None,
             usage_pause_text: None,
             pending_notices: Vec::new(),
             flush: false,
@@ -648,41 +615,13 @@ impl App {
             queued: Vec::new(),
             history: History::in_memory(""),
             history_completion: true,
-            suggestion: None,
-            unused_suggestions: 0,
-            backed_off_turns: 0,
-            automatic_next: false,
-            automatic_turn: false,
-            pending_suggestion: None,
-            suggestion_due: false,
-            last_turn_finished: false,
-            completed_turns: 0,
             search: None,
-            completion: None,
-            dismissed: None,
-            slash_selected: (0, String::new(), 0),
-            slash_dismissed: None,
             ghost_dismissed: None,
-            suggestion_rest: None,
-            files: Arc::default(),
-            mcp_mentions: Arc::default(),
             primary_root: PathBuf::new(),
             theme: Theme::default(),
             approvals_opened: 0,
-            servers_opened: 0,
-            guardian_off_opened: 0,
-            pairing_opened: 0,
-            ticket_opened: 0,
-            bug_opened: 0,
-            afk_review_opened: 0,
-            skill_trust_opened: 0,
-            plugin_opened: 0,
-            setup_review_opened: 0,
-            setup_composition_opened: 0,
             questions_opened: 0,
             elicitations_opened: 0,
-            unavailable_opened: 0,
-            usage_pause_opened: 0,
         }
     }
 
@@ -789,7 +728,7 @@ impl App {
             && self.viewing.is_none()
             && !self.covered()
             && self.search.is_none()
-            && self.completion.is_none()
+            && self.slash.completion.is_none()
             && !self.history.navigating()
             && !self.input.has_attachments()
             && !matches!(self.input.vim, crate::input::VimState::Normal { .. })
@@ -803,9 +742,9 @@ impl App {
             return None;
         }
         if self.input.is_empty() {
-            return self.suggestion.as_deref();
+            return self.suggest.suggestion.as_deref();
         }
-        if let Some(rest) = &self.suggestion_rest
+        if let Some(rest) = &self.suggest.suggestion_rest
             && self.input.cursor() == self.input.text().chars().count()
             && self.input.text() == rest.anchor
         {
@@ -827,40 +766,40 @@ impl App {
     /// Shows `text` as the next prompt suggestion, unless the human has already moved on.
     pub fn set_suggestion(&mut self, text: String) {
         if !self.running && self.input.is_empty() {
-            self.suggestion = Some(text);
+            self.suggest.suggestion = Some(text);
         }
     }
 
     /// Drops the suggestion because the human went another way, which counts toward the
     /// back-off.
     pub fn dismiss_suggestion(&mut self) {
-        if self.suggestion.take().is_some() {
-            self.unused_suggestions += 1;
+        if self.suggest.suggestion.take().is_some() {
+            self.suggest.unused_suggestions += 1;
         }
     }
 
     /// Forgets everything about suggestions because the conversation they were made for is
     /// gone.
     pub fn reset_suggestions(&mut self) {
-        self.suggestion = None;
-        self.suggestion_rest = None;
-        self.pending_suggestion = None;
-        self.suggestion_due = false;
-        self.completed_turns = 0;
-        self.unused_suggestions = 0;
-        self.backed_off_turns = 0;
+        self.suggest.suggestion = None;
+        self.suggest.suggestion_rest = None;
+        self.suggest.pending_suggestion = None;
+        self.suggest.suggestion_due = false;
+        self.suggest.completed_turns = 0;
+        self.suggest.unused_suggestions = 0;
+        self.suggest.backed_off_turns = 0;
     }
 
     /// A turn ended: while the back-off holds, human turns count toward its expiry, so a
     /// few ignored suggestions silence the feature for a while and not for the session.
     pub fn note_turn_settled(&mut self) {
-        if self.automatic_turn || self.unused_suggestions < SUGGESTION_BACKOFF {
+        if self.suggest.automatic_turn || self.suggest.unused_suggestions < SUGGESTION_BACKOFF {
             return;
         }
-        self.backed_off_turns += 1;
-        if self.backed_off_turns >= SUGGESTION_BACKOFF_TURNS {
-            self.unused_suggestions = 0;
-            self.backed_off_turns = 0;
+        self.suggest.backed_off_turns += 1;
+        if self.suggest.backed_off_turns >= SUGGESTION_BACKOFF_TURNS {
+            self.suggest.unused_suggestions = 0;
+            self.suggest.backed_off_turns = 0;
         }
     }
 
@@ -906,13 +845,14 @@ impl App {
         let accepted: String = ghost.chars().take(take).collect();
         let rest: String = ghost.chars().skip(take).collect();
         let from_rest = self
+            .suggest
             .suggestion_rest
             .take()
             .is_some_and(|r| r.rest == ghost && self.input.text() == r.anchor);
-        let from_suggestion = self.suggestion.take().is_some();
+        let from_suggestion = self.suggest.suggestion.take().is_some();
         if from_suggestion {
-            self.unused_suggestions = 0;
-            self.backed_off_turns = 0;
+            self.suggest.unused_suggestions = 0;
+            self.suggest.backed_off_turns = 0;
         }
         for c in accepted.chars() {
             self.input.insert(c);
@@ -920,7 +860,7 @@ impl App {
         // A history completion needs no bookkeeping: its entry still extends the longer text.
         // A suggestion is dropped once the input is non-empty, so its rest is kept apart.
         if !rest.is_empty() && (from_suggestion || from_rest) {
-            self.suggestion_rest = Some(SuggestionRest {
+            self.suggest.suggestion_rest = Some(SuggestionRest {
                 anchor: self.input.text(),
                 rest,
             });
@@ -939,24 +879,26 @@ impl App {
     /// `git switch` from another terminal shows at the next redraw.
     pub fn set_cwd(&mut self, cwd: &std::path::Path) {
         let known = self
+            .status
             .head_cache
             .as_ref()
             .is_some_and(|(dir, head)| dir == cwd && head.is_some());
         if !known {
-            self.head_cache = Some((
+            self.status.head_cache = Some((
                 cwd.to_path_buf(),
                 fontaine_sdk::core::git_head::discover(cwd),
             ));
         }
-        if self.cwd != cwd {
-            self.cwd = cwd.to_path_buf();
+        if self.status.cwd != cwd {
+            self.status.cwd = cwd.to_path_buf();
         }
         let head = self
+            .status
             .head_cache
             .as_ref()
             .and_then(|(_, head)| head.as_deref())
             .and_then(fontaine_sdk::core::git_head::parse);
-        self.branch = head.map(|head| head.label().to_string());
+        self.status.branch = head.map(|head| head.label().to_string());
     }
 
     /// Relative paths in the transcript resolve against the primary root, as file tools and the
@@ -966,8 +908,8 @@ impl App {
     }
 
     pub fn set_files(&mut self, files: Arc<Vec<String>>) {
-        if !Arc::ptr_eq(&self.files, &files) {
-            self.files = files;
+        if !Arc::ptr_eq(&self.slash.files, &files) {
+            self.slash.files = files;
             self.refresh_completion();
         }
     }
@@ -978,44 +920,45 @@ impl App {
         &mut self,
         mentions: Arc<Vec<fontaine_sdk::core::agent::McpResourceSummary>>,
     ) {
-        if !Arc::ptr_eq(&self.mcp_mentions, &mentions) {
-            self.mcp_mentions = mentions;
+        if !Arc::ptr_eq(&self.slash.mcp_mentions, &mentions) {
+            self.slash.mcp_mentions = mentions;
             self.refresh_completion();
         }
     }
 
     /// Whether a prompt shadowing notice for `name` was shown already.
     pub fn noticed_hidden_prompt(&self, name: &str) -> bool {
-        self.hidden_prompt_notices.contains(name)
+        self.slash.hidden_prompt_notices.contains(name)
     }
 
     /// Remembers that the prompt shadowing notice for `name` was shown.
     pub fn mark_hidden_prompt_noticed(&mut self, name: &str) {
-        self.hidden_prompt_notices.insert(name.to_string());
+        self.slash.hidden_prompt_notices.insert(name.to_string());
     }
 
     /// Search and completion yield to anything that needs an answer.
     fn refresh_completion(&mut self) {
-        let previous = self.completion.take();
+        let previous = self.slash.completion.take();
         if self.search.is_some() || self.covered() {
             return;
         }
         let Some(mention) = complete::mention_at(&self.input.text(), self.input.cursor()) else {
-            self.dismissed = None;
+            self.slash.dismissed = None;
             return;
         };
         if self
+            .slash
             .dismissed
             .as_ref()
             .is_some_and(|(start, query)| *start == mention.start && *query == mention.query)
         {
             return;
         }
-        self.dismissed = None;
+        self.slash.dismissed = None;
         let matches = complete::rank(
             &mention.query,
-            &self.files,
-            &self.mcp_mentions,
+            &self.slash.files,
+            &self.slash.mcp_mentions,
             &self.primary_root,
         );
         if matches.is_empty() {
@@ -1024,7 +967,7 @@ impl App {
         let selected = previous
             .filter(|list| list.mention.query == mention.query)
             .map_or(0, |list| list.selected.min(matches.len() - 1));
-        self.completion = Some(CompletionList {
+        self.slash.completion = Some(CompletionList {
             mention,
             matches,
             selected,
@@ -1032,7 +975,7 @@ impl App {
     }
 
     fn accept_completion(&mut self) {
-        let Some(list) = self.completion.take() else {
+        let Some(list) = self.slash.completion.take() else {
             return;
         };
         let candidate = &list.matches[list.selected];
@@ -1045,15 +988,15 @@ impl App {
         self.input.replace_range(
             list.mention.start,
             list.mention.end,
-            &format!("@{}{space}", candidate.accepted(&self.mcp_mentions)),
+            &format!("@{}{space}", candidate.accepted(&self.slash.mcp_mentions)),
         );
         self.history.reset();
         self.refresh_completion();
     }
 
     fn dismiss_completion(&mut self) {
-        if let Some(list) = self.completion.take() {
-            self.dismissed = Some((list.mention.start, list.mention.query));
+        if let Some(list) = self.slash.completion.take() {
+            self.slash.dismissed = Some((list.mention.start, list.mention.query));
         }
     }
 
@@ -1121,15 +1064,17 @@ impl App {
         if record.guardian_verdict.is_none() {
             return;
         }
-        if self.recent_verdicts.len() >= 5 {
-            self.recent_verdicts.pop_front();
+        if self.status.recent_verdicts.len() >= 5 {
+            self.status.recent_verdicts.pop_front();
         }
-        self.recent_verdicts.push_back(RecentVerdict::from(record));
+        self.status
+            .recent_verdicts
+            .push_back(RecentVerdict::from(record));
     }
 
     /// The recent verdicts, oldest first, for the status-line payload.
     pub fn recent_verdicts(&self) -> Vec<RecentVerdict> {
-        self.recent_verdicts.iter().cloned().collect()
+        self.status.recent_verdicts.iter().cloned().collect()
     }
 
     /// Shows the approval, or queues it behind the one the human is answering.
@@ -1219,44 +1164,12 @@ impl App {
         }
         self.questions.retain(|panel| !panel.is_closed());
         self.elicitations.retain(|panel| !panel.is_closed());
-        if self
-            .usage_pause_prompt
-            .as_ref()
-            .is_some_and(UsagePausePrompt::is_closed)
-        {
-            self.usage_pause_prompt = None;
+        if matches!(
+            self.dialogs.get(DialogKind::UsagePause),
+            Some(Dialog::UsagePause(prompt)) if prompt.is_closed()
+        ) {
+            self.dialogs.close(DialogKind::UsagePause);
         }
-    }
-
-    pub fn begin_server(&mut self, mut prompt: ConfirmPrompt) {
-        self.servers_opened += 1;
-        prompt.id = self.servers_opened;
-        self.server = Some(prompt);
-    }
-
-    pub fn begin_guardian_off(&mut self) {
-        self.guardian_off_opened += 1;
-        let mut prompt = crate::guardian_prompt::new();
-        prompt.id = self.guardian_off_opened;
-        self.guardian_off_prompt = Some(prompt);
-    }
-
-    pub fn begin_pairing(&mut self, mut prompt: ConfirmPrompt) {
-        self.pairing_opened += 1;
-        prompt.id = self.pairing_opened;
-        self.pairing_prompt = Some(prompt);
-    }
-
-    pub fn begin_ticket(&mut self, mut prompt: crate::ticket_prompt::TicketPrompt) {
-        self.ticket_opened += 1;
-        prompt.id = self.ticket_opened;
-        self.ticket_prompt = Some(prompt);
-    }
-
-    pub fn begin_bug(&mut self, mut prompt: crate::bug_prompt::BugPrompt) {
-        self.bug_opened += 1;
-        prompt.id = self.bug_opened;
-        self.bug_prompt = Some(prompt);
     }
 
     /// Points warnings a dialog raises, such as a link the browser refused, at the prompt
@@ -1273,84 +1186,16 @@ impl App {
         self.recent_warnings.push_back(message.to_string());
     }
 
-    pub fn begin_afk_review(&mut self, mut prompt: ConfirmPrompt) {
-        self.afk_review_opened += 1;
-        prompt.id = self.afk_review_opened;
-        self.afk_review_prompt = Some(prompt);
-    }
-
-    pub fn begin_skill_trust(&mut self, mut prompt: ConfirmPrompt) {
-        self.skill_trust_opened += 1;
-        prompt.id = self.skill_trust_opened;
-        self.skill_trust_prompt = Some(prompt);
-    }
-
-    pub fn begin_plugin_prompt(&mut self, mut prompt: ConfirmPrompt) {
-        self.plugin_opened += 1;
-        prompt.id = self.plugin_opened;
-        self.plugin_prompt = Some(prompt);
-    }
-
-    pub fn begin_setup_review(&mut self, mut prompt: ConfirmPrompt) {
-        self.setup_review_opened += 1;
-        prompt.id = self.setup_review_opened;
-        self.setup_review = Some(prompt);
-    }
-
-    pub fn begin_setup_composition(&mut self, mut prompt: CompositionPrompt) {
-        self.setup_composition_opened += 1;
-        prompt.id = self.setup_composition_opened;
-        self.setup_composition = Some(prompt);
-    }
-
-    pub fn begin_unavailable(&mut self, mut prompt: UnavailablePrompt) {
-        self.unavailable_opened += 1;
-        prompt.id = self.unavailable_opened;
-        self.unavailable = Some(prompt);
-    }
-
-    pub fn begin_usage_pause(&mut self, mut prompt: UsagePausePrompt) {
-        self.usage_pause_opened += 1;
-        prompt.id = self.usage_pause_opened;
-        self.usage_pause_prompt = Some(prompt);
-    }
-
     /// The first prompt that waits for an answer, in `view::overlay`'s order, with its id. It
     /// looks at pending state rather than the displayed overlay, so a prompt under a panel that
     /// outranks it still counts.
     pub(crate) fn pending_prompt(&self) -> Option<(PromptKind, u64)> {
-        if let Some(p) = &self.unavailable {
-            return Some((PromptKind::Unavailable, p.id));
-        }
-        if let Some(p) = &self.usage_pause_prompt {
-            return Some((PromptKind::UsagePause, p.id));
-        }
-        if let Some(p) = &self.server {
-            return Some((PromptKind::Server, p.id));
-        }
-        if let Some(p) = &self.pairing_prompt {
-            return Some((PromptKind::Pairing, p.id));
-        }
-        if let Some(p) = &self.guardian_off_prompt {
-            return Some((PromptKind::GuardianOff, p.id));
-        }
-        if let Some(p) = &self.bug_prompt {
-            return Some((PromptKind::Bug, p.id));
-        }
-        if let Some(p) = &self.afk_review_prompt {
-            return Some((PromptKind::AfkReview, p.id));
-        }
-        if let Some(p) = &self.skill_trust_prompt {
-            return Some((PromptKind::Skills, p.id));
-        }
-        if let Some(p) = &self.plugin_prompt {
-            return Some((PromptKind::Plugin, p.id));
-        }
-        if let Some(p) = &self.setup_review {
-            return Some((PromptKind::SetupReview, p.id));
-        }
-        if let Some(p) = &self.setup_composition {
-            return Some((PromptKind::SetupComposition, p.id));
+        if let Some(found) = self
+            .dialogs
+            .open()
+            .find_map(|d| Some((d.kind().prompt_kind()?, d.id())))
+        {
+            return Some(found);
         }
         if let Some(p) = &self.approval {
             return Some((PromptKind::Approval, p.id));
@@ -1377,11 +1222,11 @@ impl App {
             approval.reply(Answer::Deny { feedback: None });
             closed += 1;
         }
-        if let Some(mut prompt) = self.unavailable.take() {
+        if let Some(Dialog::Unavailable(mut prompt)) = self.dialogs.close(DialogKind::Unavailable) {
             prompt.reply(UnavailableChoice::Deny);
             closed += 1;
         }
-        if let Some(mut prompt) = self.usage_pause_prompt.take() {
+        if let Some(Dialog::UsagePause(mut prompt)) = self.dialogs.close(DialogKind::UsagePause) {
             // Nobody can answer while AFK: the pause runs to its deadline.
             prompt.reply(PauseChoice::Wait);
             closed += 1;
@@ -1417,7 +1262,7 @@ impl App {
         }
         self.approval = kept.pop_front();
         self.queued_approvals = kept;
-        if let Some(mut prompt) = self.unavailable.take() {
+        if let Some(Dialog::Unavailable(mut prompt)) = self.dialogs.close(DialogKind::Unavailable) {
             prompt.reply(UnavailableChoice::Deny);
         }
         let (root, background): (VecDeque<_>, VecDeque<_>) = self
@@ -1437,14 +1282,14 @@ impl App {
 
     /// Tells the pause what the human chose.
     pub fn finish_usage_pause(&mut self, choice: PauseChoice) {
-        if let Some(mut prompt) = self.usage_pause_prompt.take() {
+        if let Some(Dialog::UsagePause(mut prompt)) = self.dialogs.close(DialogKind::UsagePause) {
             prompt.reply(choice);
         }
     }
 
     /// Tells the waiting pipeline what the human chose about the unavailable guardian.
     pub fn finish_unavailable(&mut self, choice: UnavailableChoice) {
-        if let Some(mut prompt) = self.unavailable.take() {
+        if let Some(Dialog::Unavailable(mut prompt)) = self.dialogs.close(DialogKind::Unavailable) {
             prompt.reply(choice);
         }
     }
@@ -1472,19 +1317,8 @@ impl App {
             Input::Paste(text) => {
                 // A pasted key lands in the dialog's masked field, never in the message box.
                 // Overlays that take keys before the dialog also own the paste.
-                let above_dialog = self.ticket_prompt.is_some()
+                let above_dialog = self.dialogs.any_open()
                     || self.denied.is_some()
-                    || self.unavailable.is_some()
-                    || self.usage_pause_prompt.is_some()
-                    || self.server.is_some()
-                    || self.guardian_off_prompt.is_some()
-                    || self.pairing_prompt.is_some()
-                    || self.bug_prompt.is_some()
-                    || self.afk_review_prompt.is_some()
-                    || self.skill_trust_prompt.is_some()
-                    || self.plugin_prompt.is_some()
-                    || self.setup_review.is_some()
-                    || self.setup_composition.is_some()
                     || self.models.is_some()
                     || self.resume.is_some()
                     || self.rewind.is_some()
@@ -1540,11 +1374,11 @@ impl App {
     /// count begin with it.
     pub fn set_running(&mut self, running: bool) {
         if running {
-            self.suggestion_rest = None;
-            self.pending_suggestion = None;
-            if self.automatic_turn {
+            self.suggest.suggestion_rest = None;
+            self.suggest.pending_suggestion = None;
+            if self.suggest.automatic_turn {
                 // Nobody saw it to ignore it.
-                self.suggestion = None;
+                self.suggest.suggestion = None;
             } else {
                 self.dismiss_suggestion();
             }
@@ -1589,7 +1423,7 @@ impl App {
 
     /// Whether an overlay has the keyboard.
     pub fn covered(&self) -> bool {
-        self.ticket_prompt.is_some() || self.covered_by_other_than_ticket()
+        self.dialogs.is_open(DialogKind::Ticket) || self.covered_by_other_than_ticket()
     }
 
     /// Whether a one-off dialog covers the live area. The per-call dialogs are left out: closing
@@ -1597,10 +1431,7 @@ impl App {
     /// A one-off dialog counts even with a per-call dialog pending: it is drawn ahead of it. The
     /// transcript view is the exception to "drawn": it is hidden while one is pending, yet counts.
     pub(crate) fn overlay_open(&self) -> bool {
-        self.ticket_prompt.is_some()
-            || self.one_off_other_than_ticket()
-            || self.plugin_prompt.is_some()
-            || self.setup_composition.is_some()
+        self.dialogs.any_open() || self.one_off_other_than_ticket()
     }
 
     /// Whether an overlay other than the ticket dialog has the keyboard.
@@ -1612,16 +1443,8 @@ impl App {
     }
 
     fn one_off_other_than_ticket(&self) -> bool {
-        self.denied.is_some()
-            || self.unavailable.is_some()
-            || self.usage_pause_prompt.is_some()
-            || self.server.is_some()
-            || self.guardian_off_prompt.is_some()
-            || self.pairing_prompt.is_some()
-            || self.bug_prompt.is_some()
-            || self.afk_review_prompt.is_some()
-            || self.skill_trust_prompt.is_some()
-            || self.setup_review.is_some()
+        self.dialogs.open().any(|d| d.kind() != DialogKind::Ticket)
+            || self.denied.is_some()
             || self.models.is_some()
             || self.resume.is_some()
             || self.rewind.is_some()
@@ -1661,12 +1484,12 @@ impl App {
             .approval
             .as_ref()
             .is_some_and(Approval::is_typing_feedback);
-        if let Some(prompt) = &mut self.ticket_prompt {
+        if let Some(Dialog::Ticket(prompt)) = self.dialogs.get_mut(DialogKind::Ticket) {
             return match prompt.handle_key(key) {
                 crate::ticket_prompt::TicketKey::None => Action::None,
                 crate::ticket_prompt::TicketKey::Copy => Action::CopyTicket,
                 crate::ticket_prompt::TicketKey::Dismiss => {
-                    self.ticket_prompt = None;
+                    self.dialogs.close(DialogKind::Ticket);
                     Action::None
                 }
             };
@@ -1681,100 +1504,36 @@ impl App {
                 DeniedKey::Retry(index) => Action::RetryDenied(index),
             };
         }
-        if let Some(prompt) = &mut self.unavailable {
-            return match prompt.handle_key(key) {
-                Some(answer) => Action::Guardian(answer),
-                None => Action::None,
-            };
-        }
-        if let Some(prompt) = &mut self.usage_pause_prompt {
-            return match prompt.handle_key(key) {
-                Some(answer) => Action::UsagePause(answer),
-                None => Action::None,
-            };
-        }
-        if let Some(prompt) = &mut self.server {
-            return match prompt.handle_key(key) {
-                Some(answer) => {
-                    self.server = None;
-                    Action::Server(answer)
-                }
-                None => Action::None,
-            };
-        }
-        if let Some(prompt) = &mut self.pairing_prompt {
-            return match prompt.handle_key(key) {
-                Some(answer) => {
-                    self.pairing_prompt = None;
-                    Action::Pairing(answer)
-                }
-                None => Action::None,
-            };
-        }
-        if let Some(prompt) = &mut self.guardian_off_prompt {
-            return match prompt.handle_key(key) {
-                Some(answer) => {
-                    self.guardian_off_prompt = None;
-                    Action::GuardianOff(answer)
-                }
-                None => Action::None,
-            };
-        }
-        if let Some(prompt) = &mut self.bug_prompt {
-            return match prompt.handle_key(key) {
-                Some(answer) => {
-                    if !matches!(answer, crate::bug_prompt::BugAnswer::Level(_)) {
-                        self.bug_prompt = None;
+        if let Some(dialog) = self.dialogs.front_mut() {
+            let kind = dialog.kind();
+            let (action, close) = match dialog {
+                // The driver's `finish_*` closes these once the answer is carried out.
+                Dialog::Unavailable(p) => (p.handle_key(key).map(Action::Guardian), false),
+                Dialog::UsagePause(p) => (p.handle_key(key).map(Action::UsagePause), false),
+                Dialog::Server(p) => (p.handle_key(key).map(Action::Server), true),
+                Dialog::Pairing(p) => (p.handle_key(key).map(Action::Pairing), true),
+                Dialog::GuardianOff(p) => (p.handle_key(key).map(Action::GuardianOff), true),
+                Dialog::Bug(p) => match p.handle_key(key) {
+                    Some(answer) => {
+                        let close = !matches!(answer, crate::bug_prompt::BugAnswer::Level(_));
+                        (Some(Action::Bug(answer)), close)
                     }
-                    Action::Bug(answer)
+                    None => (None, false),
+                },
+                Dialog::AfkReview(p) => (p.handle_key(key).map(Action::AfkReview), true),
+                Dialog::SkillTrust(p) => (p.handle_key(key).map(Action::SkillTrust), true),
+                Dialog::Plugin(p) => (p.handle_key(key).map(Action::PluginApprove), true),
+                Dialog::SetupReview(p) => (p.handle_key(key).map(Action::SetupReview), true),
+                Dialog::SetupComposition(p) => {
+                    (p.handle_key(key).map(Action::SetupComposition), true)
                 }
-                None => Action::None,
+                // The ticket's branch above returns whenever it is open.
+                Dialog::Ticket(_) => (None, false),
             };
-        }
-        if let Some(prompt) = &mut self.afk_review_prompt {
-            return match prompt.handle_key(key) {
-                Some(answer) => {
-                    self.afk_review_prompt = None;
-                    Action::AfkReview(answer)
-                }
-                None => Action::None,
-            };
-        }
-        if let Some(prompt) = &mut self.skill_trust_prompt {
-            return match prompt.handle_key(key) {
-                Some(answer) => {
-                    self.skill_trust_prompt = None;
-                    Action::SkillTrust(answer)
-                }
-                None => Action::None,
-            };
-        }
-        if let Some(prompt) = &mut self.plugin_prompt {
-            return match prompt.handle_key(key) {
-                Some(answer) => {
-                    self.plugin_prompt = None;
-                    Action::PluginApprove(answer)
-                }
-                None => Action::None,
-            };
-        }
-        if let Some(prompt) = &mut self.setup_review {
-            return match prompt.handle_key(key) {
-                Some(answer) => {
-                    self.setup_review = None;
-                    Action::SetupReview(answer)
-                }
-                None => Action::None,
-            };
-        }
-        if let Some(prompt) = &mut self.setup_composition {
-            return match prompt.handle_key(key) {
-                Some(answer) => {
-                    self.setup_composition = None;
-                    Action::SetupComposition(answer)
-                }
-                None => Action::None,
-            };
+            if close {
+                self.dialogs.close(kind);
+            }
+            return action.unwrap_or(Action::None);
         }
         if let Some(picker) = &mut self.models {
             let purpose = picker.purpose();
@@ -1970,7 +1729,7 @@ impl App {
             self.search_key(key);
             return Action::None;
         }
-        if self.completion.is_some() && self.completion_key(key) {
+        if self.slash.completion.is_some() && self.completion_key(key) {
             return Action::None;
         }
         if let Some(action) = self.slash_key(key) {
@@ -1984,9 +1743,11 @@ impl App {
             self.dismiss_suggestion();
             return Action::None;
         }
-        if key.code == KeyCode::Esc && self.suggestion_rest.is_some() && self.ghost_text().is_some()
+        if key.code == KeyCode::Esc
+            && self.suggest.suggestion_rest.is_some()
+            && self.ghost_text().is_some()
         {
-            self.suggestion_rest = None;
+            self.suggest.suggestion_rest = None;
             return Action::None;
         }
         if key.code == KeyCode::Esc
@@ -2062,23 +1823,29 @@ impl App {
     /// so neither resurfaces when the same text is typed again.
     fn refresh_slash(&mut self) {
         let text = self.input.text();
-        if self.slash_dismissed.as_deref() != Some(&text) {
-            self.slash_dismissed = None;
+        if self.slash.slash_dismissed.as_deref() != Some(&text) {
+            self.slash.slash_dismissed = None;
         }
         if self.ghost_dismissed.as_deref() != Some(&text) {
             self.ghost_dismissed = None;
         }
         if self
+            .suggest
             .suggestion_rest
             .as_ref()
             .is_some_and(|r| r.anchor != text)
         {
-            self.suggestion_rest = None;
+            self.suggest.suggestion_rest = None;
         }
         let token = complete::token_at(&text, '/', self.input.cursor());
         let current = token.as_ref().map(|t| (t.start, t.query.as_str()));
-        if current != Some((self.slash_selected.0, self.slash_selected.1.as_str())) {
-            self.slash_selected = (0, String::new(), 0);
+        if current
+            != Some((
+                self.slash.slash_selected.0,
+                self.slash.slash_selected.1.as_str(),
+            ))
+        {
+            self.slash.slash_selected = (0, String::new(), 0);
         }
     }
 
@@ -2088,12 +1855,12 @@ impl App {
             self.refresh_completion();
             return true;
         }
-        if self.completion.is_some() {
+        if self.slash.completion.is_some() {
             self.dismiss_completion();
             return true;
         }
         if self.slash_menu().is_some() {
-            self.slash_dismissed = Some(self.input.text());
+            self.slash.slash_dismissed = Some(self.input.text());
             return true;
         }
         false
@@ -2104,7 +1871,7 @@ impl App {
     pub fn slash_menu(&self) -> Option<SlashMenu<'_>> {
         if self.covered()
             || self.search.is_some()
-            || self.completion.is_some()
+            || self.slash.completion.is_some()
             || self.history.navigating()
             || self.shell_mode()
         {
@@ -2112,19 +1879,20 @@ impl App {
         }
         let text = self.input.text();
         let token = complete::token_at(&text, '/', self.input.cursor())?;
-        if self.slash_dismissed.as_deref() == Some(&text) {
+        if self.slash.slash_dismissed.as_deref() == Some(&text) {
             return None;
         }
-        let matches = match_menu(&self.menu, &token.query);
+        let matches = match_menu(&self.slash.menu, &token.query);
         if matches.is_empty() {
             return None;
         }
-        let selected =
-            if self.slash_selected.0 == token.start && self.slash_selected.1 == token.query {
-                self.slash_selected.2.min(matches.len() - 1)
-            } else {
-                0
-            };
+        let selected = if self.slash.slash_selected.0 == token.start
+            && self.slash.slash_selected.1 == token.query
+        {
+            self.slash.slash_selected.2.min(matches.len() - 1)
+        } else {
+            0
+        };
         let bare = token.start == 0 && token.end == text.chars().count();
         Some(SlashMenu {
             token,
@@ -2164,10 +1932,11 @@ impl App {
             .intersects(KeyModifiers::SHIFT | KeyModifiers::ALT | KeyModifiers::CONTROL);
         match key.code {
             KeyCode::Up if plain => {
-                self.slash_selected = (token.start, token.query, selected.saturating_sub(1));
+                self.slash.slash_selected = (token.start, token.query, selected.saturating_sub(1));
             }
             KeyCode::Down if plain => {
-                self.slash_selected = (token.start, token.query, (selected + 1).min(count - 1));
+                self.slash.slash_selected =
+                    (token.start, token.query, (selected + 1).min(count - 1));
             }
             KeyCode::Tab if plain && narrows => {
                 self.input
@@ -2210,7 +1979,7 @@ impl App {
 
     /// Keys the completion list takes; false when the key is for the input.
     fn completion_key(&mut self, key: KeyEvent) -> bool {
-        let Some(list) = &mut self.completion else {
+        let Some(list) = &mut self.slash.completion else {
             return false;
         };
         match key.code {
@@ -2471,7 +2240,7 @@ impl App {
             }
             Some(TuiAction::HistorySearch) => {
                 self.search = Some(HistorySearch::default());
-                self.completion = None;
+                self.slash.completion = None;
                 self.search_step(false);
             }
             // The guarded history arms: Up recalls on the first line, Down walks the recalled
@@ -2611,7 +2380,7 @@ impl App {
                 Action::None
             }
             Some(Command::Other { name, .. })
-                if self.menu.iter().any(|entry| entry.name == name) =>
+                if self.slash.menu.iter().any(|entry| entry.name == name) =>
             {
                 self.shown_mut().notice(MAIN_ONLY);
                 Action::None
@@ -2661,7 +2430,7 @@ impl App {
                 }
             }
             Some(Command::Other { name, argument })
-                if self.menu.iter().any(|entry| entry.name == name) =>
+                if self.slash.menu.iter().any(|entry| entry.name == name) =>
             {
                 self.input.take();
                 Action::Queue(Queued::Skill {
@@ -2695,6 +2464,9 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::confirm_prompt::ConfirmPrompt;
+    use crate::denials::UnavailablePrompt;
+    use crate::usage_prompt::UsagePausePrompt;
 
     fn key(code: KeyCode, modifiers: KeyModifiers) -> Input {
         Input::Key(KeyEvent::new(code, modifiers))
@@ -3047,7 +2819,7 @@ mod tests {
     fn viewing_app() -> App {
         let mut app = with_agent_list();
         app.view(Some("agent-1".into()));
-        app.menu.push(MenuEntry {
+        app.slash.menu.push(MenuEntry {
             name: "review".into(),
             description: String::new(),
             hint: None,
@@ -3627,21 +3399,25 @@ mod tests {
     #[test]
     fn the_host_only_confirmations_cannot_be_answered_by_a_device() {
         let mut app = app();
-        app.begin_pairing(crate::guardian_prompt::pairing("node", "label", None));
-        let id = app.pairing_prompt.as_ref().unwrap().id;
+        app.dialogs
+            .begin(Dialog::Pairing(crate::guardian_prompt::pairing(
+                "node", "label", None,
+            )));
+        let id = app.dialogs.get(DialogKind::Pairing).unwrap().id();
         assert_eq!(
             app.device_answer(id, pick("allow once"), device()),
             Err(DeviceRefusal::LocalOnly)
         );
-        assert!(app.pairing_prompt.is_some(), "left pending");
-        app.pairing_prompt = None;
-        app.begin_guardian_off();
-        let id = app.guardian_off_prompt.as_ref().unwrap().id;
+        assert!(app.dialogs.is_open(DialogKind::Pairing), "left pending");
+        app.dialogs.close(DialogKind::Pairing);
+        app.dialogs
+            .begin(Dialog::GuardianOff(crate::guardian_prompt::new()));
+        let id = app.dialogs.get(DialogKind::GuardianOff).unwrap().id();
         assert_eq!(
             app.device_answer(id, pick("allow once"), device()),
             Err(DeviceRefusal::LocalOnly)
         );
-        assert!(app.guardian_off_prompt.is_some());
+        assert!(app.dialogs.is_open(DialogKind::GuardianOff));
         let dialog = app.device_dialog().expect("something is pending");
         assert!(matches!(dialog, crate::remote::Dialog::HostOnly { .. }));
     }
@@ -3853,7 +3629,7 @@ mod tests {
     fn a_message_during_a_turn_is_queued_and_an_unknown_command_is_refused() {
         let mut app = app();
         app.running = true;
-        app.menu.push(MenuEntry {
+        app.slash.menu.push(MenuEntry {
             name: "review".into(),
             hint: Some("[pr-number]".into()),
             description: "Review a pull request".into(),
@@ -4225,7 +4001,7 @@ mod tests {
     fn a_completion_list_inserts_the_selected_path() {
         let mut app = app_with_files();
         type_text(&mut app, "read @ma");
-        let list = app.completion.as_ref().expect("a list");
+        let list = app.slash.completion.as_ref().expect("a list");
         assert_eq!(
             list.matches,
             vec![
@@ -4236,7 +4012,7 @@ mod tests {
         press(&mut app, KeyCode::Down);
         assert_eq!(press(&mut app, KeyCode::Tab), Action::None);
         assert_eq!(app.input.text(), "read @src/manual.md ");
-        assert!(app.completion.is_none());
+        assert!(app.slash.completion.is_none());
 
         app.input.take();
         type_text(&mut app, "@read");
@@ -4256,7 +4032,7 @@ mod tests {
             },
         ]));
         type_text(&mut app, "read @repo");
-        let list = app.completion.as_ref().expect("a list");
+        let list = app.slash.completion.as_ref().expect("a list");
         assert_eq!(
             list.matches,
             vec![complete::Candidate::Resource {
@@ -4281,7 +4057,7 @@ mod tests {
             },
         ]));
         type_text(&mut app, "@new");
-        let list = app.completion.as_ref().expect("the refreshed list");
+        let list = app.slash.completion.as_ref().expect("the refreshed list");
         assert_eq!(list.matches.len(), 1, "{list:?}");
         assert_eq!(list.matches[0].insertion(), "repo://new");
     }
@@ -4322,11 +4098,11 @@ mod tests {
         app.running = true;
         type_text(&mut app, "@ma");
         assert_eq!(press(&mut app, KeyCode::Esc), Action::None);
-        assert!(app.completion.is_none());
+        assert!(app.slash.completion.is_none());
         assert_eq!(app.input.text(), "@ma");
         assert_eq!(press(&mut app, KeyCode::Esc), Action::Interrupt);
         type_text(&mut app, "i");
-        assert!(app.completion.is_some());
+        assert!(app.slash.completion.is_some());
     }
 
     #[test]
@@ -4334,7 +4110,7 @@ mod tests {
         let mut app = app_with_files();
         app.handle_input(Input::Paste("see @READ".into()));
         assert_eq!(app.input.text(), "see @READ");
-        assert!(app.completion.is_some());
+        assert!(app.slash.completion.is_some());
     }
 
     #[test]
@@ -4511,14 +4287,14 @@ mod tests {
         for open in ["approval", "denied", "unavailable", "question"] {
             let mut app = app_with_files();
             type_text(&mut app, "@ma");
-            assert!(app.completion.is_some());
+            assert!(app.slash.completion.is_some());
             match open {
                 "approval" => app.approval = Some(approval()),
                 "denied" => app.denied = Some(DeniedList::new(Vec::new())),
                 "question" => {
                     app.begin_question("root".into(), vec![ask(false)], oneshot::channel().0);
                 }
-                _ => app.unavailable = Some(unavailable()),
+                _ => app.dialogs.begin(Dialog::Unavailable(unavailable())),
             }
             for code in [
                 KeyCode::Down,
@@ -4529,7 +4305,7 @@ mod tests {
                 let action = press(&mut app, code);
                 assert!(matches!(action, Action::None), "{open}: {action:?}");
                 assert_eq!(app.input.text(), "@ma", "{open}");
-                assert_eq!(app.completion.as_ref().unwrap().selected, 0, "{open}");
+                assert_eq!(app.slash.completion.as_ref().unwrap().selected, 0, "{open}");
             }
         }
     }
@@ -4548,7 +4324,7 @@ mod tests {
     fn an_open_usage_pause_prompt_owns_the_keys_so_typing_never_reaches_the_message_box() {
         let mut app = app();
         let (prompt, _choice) = usage_pause_prompt();
-        app.begin_usage_pause(prompt);
+        app.dialogs.begin(Dialog::UsagePause(prompt));
         app.usage_pause_text = Some("paused — work usage window spent, reset time unknown".into());
         let overlay = crate::view::overlay(&app, 80, 24, false);
         assert_eq!(overlay.title, "usage paused");
@@ -4561,26 +4337,26 @@ mod tests {
             Some(PromptKind::UsagePause)
         );
         app.finish_usage_pause(PauseChoice::Resume);
-        assert!(app.usage_pause_prompt.is_none());
+        assert!(!app.dialogs.is_open(DialogKind::UsagePause));
     }
 
     #[test]
     fn a_pause_that_ends_on_its_own_closes_its_prompt() {
         let mut app = app();
         let (prompt, choice) = usage_pause_prompt();
-        app.begin_usage_pause(prompt);
+        app.dialogs.begin(Dialog::UsagePause(prompt));
         app.prune_closed();
-        assert!(app.usage_pause_prompt.is_some());
+        assert!(app.dialogs.is_open(DialogKind::UsagePause));
         drop(choice);
         app.prune_closed();
-        assert!(app.usage_pause_prompt.is_none());
+        assert!(!app.dialogs.is_open(DialogKind::UsagePause));
     }
 
     #[test]
     fn afk_leaves_the_pause_to_run_to_its_deadline() {
         let mut app = app();
         let (prompt, mut choice) = usage_pause_prompt();
-        app.begin_usage_pause(prompt);
+        app.dialogs.begin(Dialog::UsagePause(prompt));
         assert_eq!(app.answer_for_afk(), 1);
         assert_eq!(choice.try_recv(), Ok(PauseChoice::Wait));
     }
@@ -4607,7 +4383,7 @@ mod tests {
         app.denied = Some(DeniedList::new(Vec::new()));
         assert_eq!(press(&mut app, KeyCode::Esc), Action::None);
         assert!(app.denied.is_none());
-        assert!(app.completion.is_some());
+        assert!(app.slash.completion.is_some());
     }
 
     #[test]
@@ -4645,7 +4421,7 @@ mod tests {
 
     fn with_zork(app: &mut App) {
         for name in ["zork-alpha", "zork-alphabet", "zork-beta"] {
-            app.menu.push(MenuEntry {
+            app.slash.menu.push(MenuEntry {
                 name: name.into(),
                 hint: None,
                 description: "d".into(),
@@ -4775,7 +4551,7 @@ mod tests {
     fn completion_list_down_clamps_at_the_last_match() {
         let mut app = app_with_many_files();
         type_text(&mut app, "@f");
-        let list = app.completion.as_ref().expect("completion is open");
+        let list = app.slash.completion.as_ref().expect("completion is open");
         let total = list.matches.len();
         assert!(total > 8, "need more than 8 matches, got {total}");
         // Press Down more times than there are entries.
@@ -4783,7 +4559,7 @@ mod tests {
             press(&mut app, KeyCode::Down);
         }
         assert_eq!(
-            app.completion.as_ref().unwrap().selected,
+            app.slash.completion.as_ref().unwrap().selected,
             total - 1,
             "selected must clamp at the last match"
         );
@@ -4803,10 +4579,13 @@ mod tests {
         type_text(&mut app, "@src/m");
         assert_eq!(press(&mut app, KeyCode::Tab), Action::None);
         assert_eq!(app.input.text(), "@src/ma");
-        assert_eq!(app.completion.as_ref().unwrap().mention.query, "src/ma");
+        assert_eq!(
+            app.slash.completion.as_ref().unwrap().mention.query,
+            "src/ma"
+        );
         assert_eq!(press(&mut app, KeyCode::Tab), Action::None);
         assert_eq!(app.input.text(), "@src/main.rs ");
-        assert!(app.completion.is_none());
+        assert!(app.slash.completion.is_none());
     }
 
     #[test]
@@ -4839,7 +4618,11 @@ mod tests {
         type_text(&mut app, "@task");
         assert_eq!(press(&mut app, KeyCode::Tab), Action::None);
         assert_eq!(app.input.text(), "@tasks/");
-        let list = app.completion.as_ref().expect("the children are listed");
+        let list = app
+            .slash
+            .completion
+            .as_ref()
+            .expect("the children are listed");
         assert_eq!(
             list.matches,
             vec![complete::Candidate::File("tasks/plan.md".into())]
@@ -5047,7 +4830,7 @@ mod tests {
         let mut app = app();
         app.running = true;
         ctrl(&mut app, 'o');
-        app.unavailable = Some(unavailable());
+        app.dialogs.begin(Dialog::Unavailable(unavailable()));
         assert_eq!(ctrl(&mut app, 'c'), Action::Interrupt);
         assert!(app.transcript_view.is_some());
     }
@@ -5144,7 +4927,10 @@ mod tests {
             |a| a.approval = Some(approval()),
             |a| a.agents = Some(AgentsPanel::new()),
             |a| a.providers = Some(dialog_on_key_screen()),
-            |a| a.server = Some(crate::server_prompt::new("s", "d")),
+            |a| {
+                a.dialogs
+                    .begin(Dialog::Server(crate::server_prompt::new("s", "d")))
+            },
             |a| a.denied = Some(DeniedList::new(Vec::new())),
             |a| a.begin_question("root".into(), vec![ask(false)], oneshot::channel().0),
         ];
@@ -5170,7 +4956,7 @@ mod tests {
 
         app.input.set_text("/mod @ma");
         app.refresh_completion();
-        assert!(app.completion.is_some());
+        assert!(app.slash.completion.is_some());
         assert!(app.slash_menu().is_none());
 
         let mut app = app_with_files();
@@ -5244,10 +5030,10 @@ mod tests {
         // A pending loop wakeup: Esc cancels it even with a suggestion shown.
         let mut app = self::app();
         app.wakeup_pending = true;
-        app.suggestion = Some("next".into());
+        app.suggest.suggestion = Some("next".into());
         assert_eq!(press(&mut app, KeyCode::Esc), Action::CancelWakeup);
-        assert_eq!(app.unused_suggestions, 0);
-        app.suggestion = None;
+        assert_eq!(app.suggest.unused_suggestions, 0);
+        app.suggest.suggestion = None;
         // The second Esc is a first press.
         let mut app = self::app();
         app.wakeup_pending = true;
@@ -5372,11 +5158,14 @@ mod tests {
             for code in [KeyCode::Tab, KeyCode::Right] {
                 let mut app = suggesting("run the tests");
                 assert_eq!(app.ghost_text(), Some("run the tests"));
-                app.unused_suggestions = 2;
+                app.suggest.unused_suggestions = 2;
                 assert_eq!(press(&mut app, code), Action::None);
                 assert_eq!(app.input.text(), "run the tests");
-                assert!(app.suggestion.is_none());
-                assert_eq!(app.unused_suggestions, 0, "accepting resets the back-off");
+                assert!(app.suggest.suggestion.is_none());
+                assert_eq!(
+                    app.suggest.unused_suggestions, 0,
+                    "accepting resets the back-off"
+                );
                 assert_eq!(
                     press(&mut app, KeyCode::Enter),
                     Action::Submit("run the tests".into(), Vec::new())
@@ -5389,8 +5178,8 @@ mod tests {
             let mut app = suggesting("run the tests");
             type_text(&mut app, "x");
             assert_eq!(app.input.text(), "x");
-            assert!(app.suggestion.is_none());
-            assert_eq!(app.unused_suggestions, 1);
+            assert!(app.suggest.suggestion.is_none());
+            assert_eq!(app.suggest.unused_suggestions, 1);
             press(&mut app, KeyCode::Backspace);
             assert_eq!(app.ghost_text(), None, "it does not come back");
         }
@@ -5399,8 +5188,8 @@ mod tests {
         fn escape_dismisses_the_suggestion() {
             let mut app = suggesting("run the tests");
             assert_eq!(press(&mut app, KeyCode::Esc), Action::None);
-            assert!(app.suggestion.is_none());
-            assert_eq!(app.unused_suggestions, 1);
+            assert!(app.suggest.suggestion.is_none());
+            assert_eq!(app.suggest.unused_suggestions, 1);
             assert!(
                 app.last_esc.is_none(),
                 "it is not the first of a double press"
@@ -5411,7 +5200,7 @@ mod tests {
         fn starting_a_turn_drops_the_suggestion() {
             let mut app = suggesting("run the tests");
             app.set_running(true);
-            assert!(app.suggestion.is_none());
+            assert!(app.suggest.suggestion.is_none());
             app.set_running(false);
             assert_eq!(app.ghost_text(), None);
         }
@@ -5419,27 +5208,27 @@ mod tests {
         #[test]
         fn an_automatic_turn_start_does_not_count_the_unseen_suggestion() {
             let mut app = suggesting("run the tests");
-            app.automatic_turn = true;
+            app.suggest.automatic_turn = true;
             app.set_running(true);
-            assert!(app.suggestion.is_none());
-            assert_eq!(app.unused_suggestions, 0);
+            assert!(app.suggest.suggestion.is_none());
+            assert_eq!(app.suggest.unused_suggestions, 0);
         }
 
         #[test]
         fn the_back_off_expires_after_human_turns_only() {
             let mut app = app();
-            app.unused_suggestions = SUGGESTION_BACKOFF;
-            app.automatic_turn = true;
+            app.suggest.unused_suggestions = SUGGESTION_BACKOFF;
+            app.suggest.automatic_turn = true;
             for _ in 0..SUGGESTION_BACKOFF_TURNS {
                 app.note_turn_settled();
             }
-            assert_eq!(app.unused_suggestions, SUGGESTION_BACKOFF);
-            app.automatic_turn = false;
+            assert_eq!(app.suggest.unused_suggestions, SUGGESTION_BACKOFF);
+            app.suggest.automatic_turn = false;
             for _ in 0..SUGGESTION_BACKOFF_TURNS {
-                assert_eq!(app.unused_suggestions, SUGGESTION_BACKOFF);
+                assert_eq!(app.suggest.unused_suggestions, SUGGESTION_BACKOFF);
                 app.note_turn_settled();
             }
-            assert_eq!(app.unused_suggestions, 0);
+            assert_eq!(app.suggest.unused_suggestions, 0);
         }
 
         #[test]
@@ -5447,11 +5236,11 @@ mod tests {
             let mut busy = app();
             type_text(&mut busy, "abc");
             busy.set_suggestion("late".into());
-            assert!(busy.suggestion.is_none());
+            assert!(busy.suggest.suggestion.is_none());
             let mut running = app();
             running.set_running(true);
             running.set_suggestion("late".into());
-            assert!(running.suggestion.is_none());
+            assert!(running.suggest.suggestion.is_none());
         }
 
         #[test]
@@ -5482,7 +5271,11 @@ mod tests {
             assert_eq!(app.ghost_text(), None);
             app.input.take_attachments();
             assert_eq!(app.ghost_text(), Some("run the tests"));
-            app.server = Some(ConfirmPrompt::new("t".into(), Vec::new(), ""));
+            app.dialogs.begin(Dialog::Server(ConfirmPrompt::new(
+                "t".into(),
+                Vec::new(),
+                "",
+            )));
             assert_eq!(app.ghost_text(), None);
             // Tab does not fill an input the ghost is hidden behind.
             press(&mut app, KeyCode::Tab);
@@ -5527,12 +5320,12 @@ mod tests {
             for history_completion in [true, false] {
                 let mut app = suggesting("run the tests");
                 app.history_completion = history_completion;
-                app.unused_suggestions = 2;
+                app.suggest.unused_suggestions = 2;
                 app.handle_input(key(KeyCode::Right, KeyModifiers::ALT));
                 assert_eq!(app.input.text(), "run");
                 assert_eq!(app.ghost_text(), Some(" the tests"));
-                assert!(app.suggestion.is_none());
-                assert_eq!(app.unused_suggestions, 0);
+                assert!(app.suggest.suggestion.is_none());
+                assert_eq!(app.suggest.unused_suggestions, 0);
                 app.handle_input(key(KeyCode::Right, KeyModifiers::CONTROL));
                 assert_eq!(app.input.text(), "run the");
                 assert_eq!(app.ghost_text(), Some(" tests"));
@@ -5551,10 +5344,10 @@ mod tests {
             let mut app = suggesting("run the tests");
             app.handle_input(key(KeyCode::Right, KeyModifiers::ALT));
             type_text(&mut app, "x");
-            assert!(app.suggestion_rest.is_none());
+            assert!(app.suggest.suggestion_rest.is_none());
             press(&mut app, KeyCode::Backspace);
             assert_eq!(app.ghost_text(), None);
-            assert_eq!(app.unused_suggestions, 0);
+            assert_eq!(app.suggest.unused_suggestions, 0);
         }
 
         #[test]
@@ -5562,13 +5355,13 @@ mod tests {
             let mut app = suggesting("run the tests");
             app.handle_input(key(KeyCode::Right, KeyModifiers::ALT));
             assert_eq!(press(&mut app, KeyCode::Esc), Action::None);
-            assert!(app.suggestion_rest.is_none());
+            assert!(app.suggest.suggestion_rest.is_none());
             assert_eq!(app.ghost_text(), None);
 
             let mut app = suggesting("run the tests");
             app.handle_input(key(KeyCode::Right, KeyModifiers::ALT));
             app.set_running(true);
-            assert!(app.suggestion_rest.is_none());
+            assert!(app.suggest.suggestion_rest.is_none());
         }
 
         #[test]
@@ -5726,12 +5519,80 @@ mod tests {
         #[test]
         fn a_reset_forgets_the_suggestion_and_the_counts() {
             let mut app = suggesting("run the tests");
-            app.completed_turns = 4;
-            app.unused_suggestions = 2;
-            app.suggestion_due = true;
+            app.suggest.completed_turns = 4;
+            app.suggest.unused_suggestions = 2;
+            app.suggest.suggestion_due = true;
             app.reset_suggestions();
-            assert!(app.suggestion.is_none() && !app.suggestion_due);
-            assert_eq!((app.completed_turns, app.unused_suggestions), (0, 0));
+            assert!(app.suggest.suggestion.is_none() && !app.suggest.suggestion_due);
+            assert_eq!(
+                (app.suggest.completed_turns, app.suggest.unused_suggestions),
+                (0, 0)
+            );
         }
+    }
+
+    fn hosted() -> fontaine_sdk::core::composition_offer::Candidate {
+        fontaine_sdk::core::composition_offer::Candidate::Jev {
+            account: "a".into(),
+        }
+    }
+
+    #[test]
+    fn the_plugin_and_setup_composition_dialogs_cover_the_input_like_every_other() {
+        let plugin = Dialog::Plugin(ConfirmPrompt::new("t".into(), Vec::new(), ""));
+        let composition =
+            Dialog::SetupComposition(crate::setup_prompt::CompositionPrompt::new(vec![hosted()]));
+        for dialog in [plugin, composition] {
+            let mut app = app();
+            assert!(!app.covered() && !app.covered_by_other_than_ticket());
+            app.dialogs.begin(dialog);
+            assert!(app.covered());
+            assert!(app.covered_by_other_than_ticket());
+            assert!(app.overlay_open());
+        }
+    }
+
+    #[test]
+    fn pending_prompts_and_overlays_step_through_the_dialogs_in_one_priority_order() {
+        let confirm = || ConfirmPrompt::new("t".into(), Vec::new(), "");
+        let mut app = app();
+        let (pause, _choice) = usage_pause_prompt();
+        for dialog in [
+            Dialog::SetupComposition(crate::setup_prompt::CompositionPrompt::new(vec![hosted()])),
+            Dialog::SetupReview(confirm()),
+            Dialog::Plugin(confirm()),
+            Dialog::SkillTrust(confirm()),
+            Dialog::AfkReview(confirm()),
+            Dialog::Bug(crate::bug_prompt::BugPrompt::new(
+                "t".into(),
+                "b".into(),
+                fontaine_sdk::core::bug_report::Level::Minimal,
+                false,
+            )),
+            Dialog::GuardianOff(confirm()),
+            Dialog::Pairing(confirm()),
+            Dialog::Server(confirm()),
+            Dialog::UsagePause(pause),
+            Dialog::Unavailable(unavailable()),
+            Dialog::Ticket(crate::ticket_prompt::TicketPrompt::new(
+                "t".into(),
+                "q".into(),
+                "1m".into(),
+            )),
+        ] {
+            app.dialogs.begin(dialog);
+        }
+        for kind in DialogKind::ALL {
+            assert_eq!(app.dialogs.front().map(Dialog::kind), Some(kind));
+            assert_eq!(
+                crate::view::overlay(&app, 80, 40, false).title,
+                kind.title()
+            );
+            if let Some(prompt) = kind.prompt_kind() {
+                assert_eq!(app.pending_prompt().map(|(k, _)| k), Some(prompt));
+            }
+            app.dialogs.close(kind);
+        }
+        assert!(app.pending_prompt().is_none());
     }
 }

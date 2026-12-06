@@ -13,6 +13,7 @@ pub(crate) mod test_support;
 mod tests;
 mod turn;
 
+use crate::dialogs::{Dialog, DialogKind};
 use std::collections::{HashSet, VecDeque};
 use std::path::Path;
 use std::sync::Arc;
@@ -118,7 +119,7 @@ impl<R: FnMut(&mut App)> Ui<R> {
         if let Some(task) = self.statusline_task.take() {
             task.abort();
         }
-        self.app.pending_suggestion = None;
+        self.app.suggest.pending_suggestion = None;
         let deadline = started + self.quit_budget;
         if let Some(on_quit) = self.on_quit.as_mut() {
             on_quit(deadline);
@@ -156,9 +157,12 @@ impl<R: FnMut(&mut App)> Ui<R> {
     pub(crate) fn copy_ticket(&mut self) {
         let Some(ticket) = self
             .app
-            .ticket_prompt
-            .as_ref()
-            .map(|p| p.ticket().to_string())
+            .dialogs
+            .get(DialogKind::Ticket)
+            .and_then(|d| match d {
+                Dialog::Ticket(p) => Some(p.ticket().to_string()),
+                _ => None,
+            })
         else {
             return;
         };
@@ -189,19 +193,21 @@ impl<R: FnMut(&mut App)> Ui<R> {
             .is_some_and(|spec| spec.input.image);
         self.sync_usage(runtime);
         self.app.prune_closed();
-        self.app.home = runtime.home().map(Path::to_path_buf);
+        self.app.status.home = runtime.home().map(Path::to_path_buf);
         self.app.set_cwd(&runtime.shell_cwd());
         self.app.set_link_root(&runtime.primary_root());
-        self.app.session_identity = fontaine_remote::SessionIdentity {
+        self.app.status.session_identity = fontaine_remote::SessionIdentity {
             computer: crate::host::computer_name().unwrap_or_default().to_string(),
             root: runtime.primary_root().display().to_string(),
             name: runtime.session.current_name(),
             task: runtime.session.suggested_name(),
         };
         let rows = runtime.state.agents().rows();
-        self.app.running_agents = rows.iter().filter(|r| r.status.is_running()).count();
-        (self.app.background_shells, self.app.background_monitors) =
-            split(&runtime.jobs().running_background());
+        self.app.status.running_agents = rows.iter().filter(|r| r.status.is_running()).count();
+        (
+            self.app.status.background_shells,
+            self.app.status.background_monitors,
+        ) = split(&runtime.jobs().running_background());
         let main_writing = runtime.state.agents().writing_of(ROOT_AGENT);
         let task_owners: HashSet<String> = runtime
             .state
@@ -239,9 +245,9 @@ impl<R: FnMut(&mut App)> Ui<R> {
             == fontaine_sdk::core::config::DraftsMode::On)
             .then(|| self.pending_drafts.count(&self.data_dir))
             .filter(|n| *n > 0);
-        self.app.scheduled = if scheduling { scheduler.count() } else { 0 };
+        self.app.status.scheduled = if scheduling { scheduler.count() } else { 0 };
         self.app.wakeup_pending = scheduling && scheduler.wakeup_pending();
-        self.app.goal = runtime.session.goal().indicator();
+        self.app.status.goal = runtime.session.goal().indicator();
         self.app.spinner_frame =
             (self.spinner_epoch.elapsed().as_millis() / TICK.as_millis()) as u64;
         let pause = runtime.state.usage_pause();
@@ -295,7 +301,7 @@ impl<R: FnMut(&mut App)> Ui<R> {
     /// Reads the context window's figures into `App`, where every snapshot reads them: the
     /// bar never awaits it. They hold their last value between refreshes.
     pub(crate) async fn refresh_context(&mut self, runtime: &AgentRuntime) {
-        self.app.context =
+        self.app.status.context =
             runtime
                 .context_usage()
                 .await
@@ -340,7 +346,7 @@ impl<R: FnMut(&mut App)> Ui<R> {
             )
             .expect("the embedded status line renders over any snapshot")
         });
-        self.app.statusline = Some(StatuslineState { runs });
+        self.app.status.statusline = Some(StatuslineState { runs });
     }
 
     fn warn_statusline_failed(&mut self, reason: &str) {
@@ -405,7 +411,7 @@ impl<R: FnMut(&mut App)> Ui<R> {
     async fn build_statusline_payload(&self, runtime: &AgentRuntime) -> statusline::Payload {
         let app = &self.app;
         let model = app.model.clone();
-        let cwd = app.cwd.clone();
+        let cwd = app.status.cwd.clone();
         let project_dir = app.primary_root.clone();
         let added_dirs: Vec<String> = runtime
             .state
@@ -458,7 +464,7 @@ impl<R: FnMut(&mut App)> Ui<R> {
     }
 
     /// Runs the configured command with the given payload, publishing the result back to
-    /// `app.command_line`. Spawns a `'static` task so the run loop never awaits the script.
+    /// `app.status.command_line`. Spawns a `'static` task so the run loop never awaits the script.
     fn run_statusline(&mut self, payload: statusline::Payload) {
         if self.statusline_running {
             return;
@@ -486,7 +492,7 @@ impl<R: FnMut(&mut App)> Ui<R> {
             // its own result causes.
             self.statusline_last_run = Some(std::time::Instant::now());
             if let Some(line) = line {
-                self.app.command_line = Some(line);
+                self.app.status.command_line = Some(line);
                 landed = true;
             }
         }
@@ -669,13 +675,19 @@ impl<R: FnMut(&mut App)> Ui<R> {
             Prompt::Unavailable(info, reply) => {
                 let candidates = runtime.map_or_else(Vec::new, AgentRuntime::guardian_candidates);
                 self.app
-                    .begin_unavailable(UnavailablePrompt::new(*info, candidates, reply));
+                    .dialogs
+                    .begin(Dialog::Unavailable(UnavailablePrompt::new(
+                        *info, candidates, reply,
+                    )));
             }
             Prompt::UsagePaused(info, reply) => {
                 let candidates =
                     runtime.map_or_else(Vec::new, |runtime| runtime.usage_switch_candidates(&info));
                 self.app
-                    .begin_usage_pause(UsagePausePrompt::new(*info, candidates, reply));
+                    .dialogs
+                    .begin(Dialog::UsagePause(UsagePausePrompt::new(
+                        *info, candidates, reply,
+                    )));
             }
             Prompt::Notice(severity, message) => {
                 if severity == fontaine_sdk::core::notice::Severity::Warning {
@@ -726,7 +738,12 @@ impl<R: FnMut(&mut App)> Ui<R> {
                 // The pause outlives the turn that met it.
                 Prompt::UsagePaused(info, reply) if !reply.is_closed() => {
                     self.app
-                        .begin_usage_pause(UsagePausePrompt::new(*info, Vec::new(), reply));
+                        .dialogs
+                        .begin(Dialog::UsagePause(UsagePausePrompt::new(
+                            *info,
+                            Vec::new(),
+                            reply,
+                        )));
                 }
                 Prompt::Ask(..)
                 | Prompt::Unavailable(..)
@@ -950,7 +967,7 @@ impl<R: FnMut(&mut App)> Ui<R> {
                 }
                 continue;
             }
-            if !held && std::mem::take(&mut self.app.suggestion_due) {
+            if !held && std::mem::take(&mut self.app.suggest.suggestion_due) {
                 self.start_suggestion(runtime).await;
             }
             // Elapsed times in the agent list, and the end of an ended row's 30 seconds there,
@@ -981,6 +998,7 @@ impl<R: FnMut(&mut App)> Ui<R> {
             let mut activity_changed = false;
             let mut suggestion_reply = self
                 .app
+                .suggest
                 .pending_suggestion
                 .as_mut()
                 .map(|pending| &mut pending.reply);
@@ -1023,7 +1041,7 @@ impl<R: FnMut(&mut App)> Ui<R> {
                         self.statusline_result_redraw = true;
                         self.statusline_last_run = Some(std::time::Instant::now());
                         if let Some(line) = line {
-                            self.app.command_line = Some(line);
+                            self.app.status.command_line = Some(line);
                         }
                         Action::None
                     }
@@ -1034,7 +1052,7 @@ impl<R: FnMut(&mut App)> Ui<R> {
                             None => std::future::pending().await,
                         }
                     } => {
-                        self.app.pending_suggestion = None;
+                        self.app.suggest.pending_suggestion = None;
                         if let Some(text) = reply {
                             self.app.set_suggestion(text);
                         }
@@ -1162,10 +1180,10 @@ impl<R: FnMut(&mut App)> Ui<R> {
         let inputs = SuggestionInputs {
             enabled: runtime.config.tui.prompt_suggestions,
             mode: runtime.state.mode(),
-            last_turn_finished: self.app.last_turn_finished,
-            completed_turns: self.app.completed_turns,
-            unused_streak: self.app.unused_suggestions,
-            last_turn_automatic: self.app.automatic_turn,
+            last_turn_finished: self.app.suggest.last_turn_finished,
+            completed_turns: self.app.suggest.completed_turns,
+            unused_streak: self.app.suggest.unused_suggestions,
+            last_turn_automatic: self.app.suggest.automatic_turn,
         };
         let Some(prepared) = runtime.prepare_prompt_suggestion(&inputs).await else {
             return;
@@ -1174,7 +1192,8 @@ impl<R: FnMut(&mut App)> Ui<R> {
         let task = tokio::spawn(async move {
             let _ = reply.send(prepared.run().await);
         });
-        self.app.pending_suggestion = Some(crate::app::PendingSuggestion::new(task, answer));
+        self.app.suggest.pending_suggestion =
+            Some(crate::app::PendingSuggestion::new(task, answer));
     }
 
     /// The notice lands where the human is looking: an agent's view, or the main chat.

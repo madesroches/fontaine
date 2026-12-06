@@ -3,6 +3,7 @@
 //! that devices render from, the idle drain of remote lines, and teardown. The terminal is the
 //! only place remote control can be enabled; a headless run never reaches any of this.
 
+use crate::dialogs::{Dialog, DialogKind};
 use std::collections::VecDeque;
 use std::ops::ControlFlow;
 use std::path::Path;
@@ -637,11 +638,11 @@ impl<R: FnMut(&mut App)> Ui<R> {
                 .notice("remote control is still starting; try again in a moment"),
             RemoteState::Running(running) => match running.server.mint_ticket(ttl) {
                 Ok(ticket) => {
-                    self.app.begin_ticket(TicketPrompt::new(
+                    self.app.dialogs.begin(Dialog::Ticket(TicketPrompt::new(
                         ticket.encode(),
                         ticket.qr_payload(),
                         lifetime_text(ttl),
-                    ));
+                    )));
                     runtime.state.record_remote_event(
                         "ticket_minted",
                         &format!(
@@ -758,11 +759,11 @@ impl<R: FnMut(&mut App)> Ui<R> {
             ));
         }
         if let Some((ttl, minted)) = minted {
-            self.app.begin_ticket(TicketPrompt::new(
+            self.app.dialogs.begin(Dialog::Ticket(TicketPrompt::new(
                 minted.encode(),
                 minted.qr_payload(),
                 lifetime_text(ttl),
-            ));
+            )));
             self.app.transcript.notice(
                 "remote control on; the ticket is shown once, in the dialog (it is not kept in the transcript)",
             );
@@ -848,7 +849,7 @@ impl<R: FnMut(&mut App)> Ui<R> {
             .is_some_and(|pairing| pairing.reply.is_closed())
         {
             let gone = running.pairing.take().expect("checked above");
-            self.app.pairing_prompt = None;
+            self.app.dialogs.close(DialogKind::Pairing);
             running.surface.audit(
                 "pairing_cancelled",
                 &format!("device {} left before the pairing was confirmed", gone.node),
@@ -858,7 +859,7 @@ impl<R: FnMut(&mut App)> Ui<R> {
         // A ticket dialog over a consumed ticket shows a dead code, so a pairing request replaces
         // it; over a live ticket the request waits, since a confirmation opened under the dialog
         // could not be answered.
-        let replaces_dialog = self.app.ticket_prompt.is_some()
+        let replaces_dialog = self.app.dialogs.is_open(DialogKind::Ticket)
             && !self.app.covered_by_other_than_ticket()
             && !running.server.has_live_ticket();
         // Otherwise only when nothing else holds the keyboard, so the confirmation is never
@@ -868,7 +869,7 @@ impl<R: FnMut(&mut App)> Ui<R> {
             && let Some(request) = running.surface.take_pairing()
         {
             if replaces_dialog {
-                self.app.ticket_prompt = None;
+                self.app.dialogs.close(DialogKind::Ticket);
             }
             let scope = request.controller.then(|| match request.scope {
                 BindingScope::Session => crate::guardian_prompt::PairScope::Session,
@@ -876,11 +877,13 @@ impl<R: FnMut(&mut App)> Ui<R> {
                     running.surface.project_label().to_string(),
                 ),
             });
-            self.app.begin_pairing(crate::guardian_prompt::pairing(
-                &fontaine_remote::short_node(&request.node),
-                &request.label,
-                scope,
-            ));
+            self.app
+                .dialogs
+                .begin(Dialog::Pairing(crate::guardian_prompt::pairing(
+                    &fontaine_remote::short_node(&request.node),
+                    &request.label,
+                    scope,
+                )));
             running.pairing = Some(request);
         }
         // Needs `&mut self`, which the borrow of the running surface above did not allow.
@@ -1100,7 +1103,7 @@ impl<R: FnMut(&mut App)> Ui<R> {
                 shut_down_in_background(server);
             }
         }
-        self.app.pairing_prompt = None;
+        self.app.dialogs.close(DialogKind::Pairing);
         self.record_remote_disabled(runtime);
     }
 
@@ -1115,7 +1118,7 @@ impl<R: FnMut(&mut App)> Ui<R> {
     /// The end of a session, or a switch to another: the endpoint closes for good, and entries
     /// still queued are dropped instead of crossing into the next context.
     pub(crate) async fn remote_shutdown(&mut self, runtime: &AgentRuntime, why: &str) {
-        self.app.pairing_prompt = None;
+        self.app.dialogs.close(DialogKind::Pairing);
         match std::mem::replace(&mut self.remote, RemoteState::Off) {
             RemoteState::Off => {}
             RemoteState::Starting { surface, .. } => {

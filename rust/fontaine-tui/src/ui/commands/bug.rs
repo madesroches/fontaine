@@ -1,6 +1,7 @@
 use std::ops::ControlFlow;
 
 use crate::bug_prompt::{BugAnswer, BugPrompt};
+use crate::dialogs::{Dialog, DialogKind};
 use crate::{Action, Ui};
 use fontaine_sdk::core::agent::AgentRuntime;
 use fontaine_sdk::core::bug_report::{BugReport, DEFAULT_TURNS, Facts, Level, Rendered};
@@ -66,16 +67,16 @@ impl<R: FnMut(&mut crate::App)> Ui<R> {
                 .await
                 .unwrap_or(false);
         let rendered = render(&facts, level, &redactor);
-        self.app.begin_bug(BugPrompt::new(
+        self.app.dialogs.begin(Dialog::Bug(BugPrompt::new(
             rendered.title.clone(),
             rendered.body.clone(),
             level,
             gh,
-        ));
+        )));
         loop {
             self.draw(runtime);
             let Some(input) = self.input.recv().await else {
-                self.app.bug_prompt = None;
+                self.app.dialogs.close(DialogKind::Bug);
                 return ControlFlow::Continue(());
             };
             match self.dialog_input(runtime, input) {
@@ -96,7 +97,7 @@ impl<R: FnMut(&mut crate::App)> Ui<R> {
                         }
                     }
                     let rendered = render(&facts, level, &redactor);
-                    if let Some(prompt) = &mut self.app.bug_prompt {
+                    if let Some(Dialog::Bug(prompt)) = self.app.dialogs.get_mut(DialogKind::Bug) {
                         prompt.set_text(rendered.title, rendered.body, level);
                     }
                 }
