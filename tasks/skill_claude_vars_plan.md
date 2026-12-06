@@ -90,38 +90,41 @@ else is left byte-for-byte, including `${CLAUDE_PLUGIN_DATA}`, unknown names and
 
 ### `allowed-tools` rules
 
-`load_skill` validates each `allowed-tools` entry (after `map_tool_entry`) only once the known
-`${CLAUDE_*}` names in it are replaced with a placeholder literal path, because `parse_rule`
-rejects a shell word holding a parameter expansion. `declared_tools` and `allowed_tools` keep the
-parsed `Rule`s of entries without a `${CLAUDE_*}` name. A new `Skill` field `var_entries:
-Vec<String>` keeps the mapped text of entries that have one, unparsed.
+`map_tool_entry` parses its entry, and `parse_rule` rejects a shell word holding a parameter
+expansion. So for an entry that holds a known `${CLAUDE_*}` name, `load_skill` replaces those names
+with a placeholder literal path and passes the result to `map_tool_entry` only to validate it (the
+function itself is unchanged). The mapped text of the original entry, variable intact, is kept
+unparsed as a string in a new `Skill` field `var_entries: Vec<String>`. `declared_tools` and
+`allowed_tools` keep the parsed `Rule`s of entries without a variable.
+
+The trust paths must see `var_entries` too, shown as written: `skill_trust.rs`
+`untrusted_with_tools`, `split_tools` and `record_of` (the trust prompt and the stored record), and
+the untrusted-plugin warning in `lend_rules`. The doc comment on `Skill.declared_tools` is updated.
+Keeping variable entries in `declared_tools` as placeholder-substituted `Rule`s was weighed and
+rejected: the trust prompt would show a placeholder path and `lend_rules` would have to tell
+placeholder rules from real ones, so it is no fewer changes.
 
 In `lend_rules`, each `var_entries` string is substituted with `substitute_vars` and only then
-parsed into a `Rule`. This applies to user-scope entries and to a trusted plugin skill's
-specific entries, and the substituted rules join the `declared` strings sent to the guardian as
-context, so the guardian sees the same text the command will have. Trust is unchanged: a plugin
-skill still lends nothing until trusted, and the digest still pins the file as written. Fontaine
-refuses to lend an entry, and warns once through `state.warn`, if any substituted value contains
-`*`, `?`, `[`, `]`, `\`, whitespace or a quote character, or if the substituted text no longer
-parses with `parse_rule`. It never panics. Such a character would turn a specific rule into a
-wildcard or break the shell word.
-
-### No environment export
-
-Bare `$CLAUDE_SKILL_DIR` in a `!` command is not exported, as in Claude Code. The base-directory
-line is what lets a model resolve a sibling file when a skill uses the bare form, as the dev-skills
-loop skills do. With it, the model does not search the filesystem.
+parsed into a `Rule`. This applies to user-scope entries and to a trusted plugin skill's entries.
+Each substituted rule is added to the parsed rules before the existing specific/wildcard split
+runs: specific rules are lent, and wildcard rules go to `TrustedSkillNote.declared`, as for
+`declared_tools` today. Trust is unchanged: a plugin skill still lends nothing until trusted, and
+the digest still pins the file as written. Fontaine refuses to lend an entry, and warns through
+`state.warn`, if any substituted value contains `*`, `?`, `[`, `]`, `\`, whitespace or a quote
+character, or if the substituted text no longer parses with `parse_rule`. It never panics. The
+warning is deduplicated per skill and entry, the way `warn_skill_not_trusted` uses `skill_warned`.
 
 ## Implementation Steps
 
 1. `core/extensions.rs`: add `plugin_root: Option<PathBuf>` and `var_entries: Vec<String>` to
    `Skill`. Set `plugin_root` in `load_plugin_skills` and `None` in `load_skill`'s default path.
-   Validate entries with variables against a placeholder path, as in Design. Update every struct literal
-   in the tests (`fontaine-tui/src/{confirm_prompt,linear,reports,skill_trust_prompt}.rs` and any
+   Validate entries with variables against a placeholder path, as in Design. Update the doc
+   comment on `declared_tools`. Update every struct literal in the tests (`fontaine-tui/src/{confirm_prompt,linear,reports,skill_trust_prompt}.rs` and any
    others the compiler finds).
 2. `core/skills.rs`: add `SkillVars` and `substitute_vars` with unit tests. Wire them into `expand`
    and `lend_rules` (substitute `var_entries`, then `parse_rule`) as described in Design, and add
-   the base-directory prefix.
+   the base-directory prefix. Make `skill_trust.rs` (`untrusted_with_tools`, `split_tools`,
+   `record_of`) and the untrusted-plugin warning in `lend_rules` cover `var_entries`.
 3. Update existing tests that assert exact expanded text (`fontaine-sdk/tests/extensions.rs`,
    `trusted_skills.rs`) for the prefix.
 4. Docs (see Documentation). Add a Decisions line to the master plan's `### Extensibility`
@@ -131,25 +134,20 @@ loop skills do. With it, the model does not search the filesystem.
 
 - `rust/fontaine-sdk/src/core/skills.rs`
 - `rust/fontaine-sdk/src/core/extensions.rs`
+- `rust/fontaine-sdk/src/core/skill_trust.rs`
 - `rust/fontaine-sdk/tests/extensions.rs`, `rust/fontaine-sdk/tests/trusted_skills.rs`
 - `rust/fontaine-tui/src/{confirm_prompt,linear,reports,skill_trust_prompt}.rs` (struct literals)
 - `docs/extensions.md`, `docs/plugins.md`, `docs/guardian.md`
 - `tasks/fontaine_harness_plan.md` (Decisions)
 
-## Trade-offs
-
-- **Export the bare form as environment variables (issue item 2)** was rejected. Claude Code
-  does not do it (observed above), and doing it would make Fontaine-only skills that break in
-  Claude Code. The base-directory line covers the stall the issue reports.
-- **Substituting at load time** (in `extensions.rs`) was rejected. The project dir, session id
-  and effort are session state, and a `/reload-plugins` or a `/effort` change would leave them
-  stale. Substituting in `expand` costs one string scan per invocation.
-- **Reusing `expand_plugin_dirs`** was rejected. It uses chained `replace`, which re-scans
-  substituted values and does not know the skill-only names. One small scanner keeps the
-  single-pass guarantee.
-
 ## Decisions
 
+- 2026-12-05: Bare `$CLAUDE_*` is not exported to `!` commands, matching Claude Code. The
+  base-directory line covers the stall.
+- 2026-12-05: Substitution happens in `expand`, not at load, because project dir, session id and
+  effort are session state.
+- 2026-12-05: A one-pass scanner is used, not `expand_plugin_dirs`, so substituted values are
+  never re-scanned.
 - 2026-12-05: `${CLAUDE_PLUGIN_DATA}` stays literal. Fontaine has no persistent per-plugin data
   directory, and inventing one is out of scope.
 - 2026-12-05: `${CLAUDE_EFFORT}` stays literal when the session has no effort set. Fontaine's
