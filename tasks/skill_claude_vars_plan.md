@@ -110,7 +110,10 @@ substituted rule's wildcard class differs from the placeholder's, the entry is r
 other bad substitution. The character refusal below should make that impossible.
 
 In `lend_rules`, each `var_entries` string is substituted with `substitute_vars` and only then
-parsed into a `Rule`. This applies to user-scope entries and to a trusted plugin skill's entries.
+parsed into a `Rule`. Only shell-class rules (`Specifier::Shell`: `Bash`, `Monitor`) are substituted. A variable
+entry for any other specifier class (a path tool such as `Read(${CLAUDE_SKILL_DIR}/**)`, where a
+leading `/` anchors to the workspace roots, not the filesystem) is refused at lend time with the
+warning below; it is never rewritten to a `//` filesystem anchor. This applies to user-scope entries and to a trusted plugin skill's entries.
 Each substituted rule is added to the parsed rules before the existing specific/wildcard split
 runs: specific rules are lent, and wildcard rules go to `TrustedSkillNote.declared`, as for
 `declared_tools` today. Trust is unchanged: a plugin skill still lends nothing until trusted, and
@@ -120,6 +123,10 @@ character, or if the substituted text no longer parses with `parse_rule`. A name
 resolved at lend time (`CLAUDE_PLUGIN_DATA`, `CLAUDE_EFFORT` unset, `CLAUDE_PLUGIN_ROOT` in a
 non-plugin skill) is refused the same way, not at load. It never panics. The warning is
 deduplicated per skill and entry, the way `warn_skill_not_trusted` uses `skill_warned`.
+
+On Windows every skill, project and plugin directory contains `\`, so the character refusal
+means no variable rule is ever lent there. There is no Windows exception for `\` and no `/`
+rendering for rule text. Body and `!` command substitution is unaffected.
 
 ## Implementation Steps
 
@@ -167,13 +174,20 @@ deduplicated per skill and entry, the way `warn_skill_not_trusted` uses `skill_w
 - 2026-12-05: A rule whose substituted value contains `* ? [ ] \`, whitespace or a quote, or
   whose substituted specifier fails `parse_rule`, is not lent (one warning). This is stricter than
   Claude Code, which keeps a path from widening a specific rule or breaking its parse.
+- AFK: 2026-12-05: On Windows no variable `allowed-tools` rule is lent, because every path
+  holds `\` and the character refusal stands (fail closed); lending tests are `#[cfg(unix)]`.
+- AFK: 2026-12-05: Variables are substituted only in shell-class `allowed-tools` rules; a
+  variable entry in a path-class (or other non-shell) rule is refused at lend time with one
+  warning, not rendered with a `//` anchor, which would widen grants outside the workspace.
 
 ## Documentation
 
 - `docs/extensions.md`, "Slash commands and arguments" and "Commands in a skill": list the
   `${CLAUDE_*}` variables, the ordering (arguments first), the plugin-only ones, that the bare
   shell form is not exported, and the base-directory line. In "`allowed-tools`", note that
-  specifiers are substituted.
+  shell-rule specifiers are substituted, that a variable in any other rule (such as
+  `Read(${CLAUDE_SKILL_DIR}/**)`) is refused with a warning, and that on Windows no variable
+  rule is lent.
 - `docs/guardian.md`: the `invoked_skill` text is the skill text after argument and `${CLAUDE_*}`
   substitution and before its `!` commands run; it excludes the base-directory line.
 - `docs/plugins.md`: under the `${CLAUDE_PLUGIN_ROOT}` paragraph, note that it also expands in
@@ -194,8 +208,10 @@ SDK integration tests (`fontaine-sdk/tests/extensions.rs`, `trusted_skills.rs`, 
   `` !`echo ${CLAUDE_SKILL_DIR}` `` expands to absolute paths, and its output starts with the
   base-directory line.
 - A user skill whose `allowed-tools` has `Bash(echo ${CLAUDE_SKILL_DIR})` lends a rule that
-  allows the substituted command with no prompt, and such an entry loads without error. A skill
-  dir containing `*` (or whitespace) lends nothing and warns.
+  allows the substituted command with no prompt, and such an entry loads without error
+  (`#[cfg(unix)]`). A skill dir containing whitespace lends nothing and warns (both OSes).
+- A user skill whose `allowed-tools` has `Read(${CLAUDE_SKILL_DIR}/**)` loads, lends nothing, and
+  warns exactly once; a read of a file in the skill dir is not allowed by it.
 - The `InvokedSkill` excerpt holds substituted text and no base-directory line.
 - `${CLAUDE_PROJECT_DIR}` and `${CLAUDE_SESSION_ID}` expand to the rig's primary root and session
   id.
@@ -204,7 +220,8 @@ SDK integration tests (`fontaine-sdk/tests/extensions.rs`, `trusted_skills.rs`, 
   - `split_tools` and `record_of` list a variable entry as written, classified by its placeholder
     form.
   - `untrusted_with_tools` returns a plugin skill whose only `allowed-tools` entry has a variable.
-  - A trusted plugin skill lends its substituted specific rule and notes its wildcard one.
+  - A trusted plugin skill lends its substituted specific rule and notes its wildcard one
+    (`#[cfg(unix)]`).
   - Each unresolvable name (`CLAUDE_PLUGIN_DATA`, `CLAUDE_EFFORT` unset, `CLAUDE_PLUGIN_ROOT` in a
     non-plugin skill) is refused with exactly one warning.
 
