@@ -87,6 +87,9 @@ All notable changes are recorded here. The format follows
   router), `form.rs` (schema description and validation) and `tasks.rs` (the driver for
   `input_required` retries and tasks), with the tests moved alongside; behavior and public paths
   are unchanged (#847).
+- `fontaine-evals`'s `runner.rs` is split into `runner/cli.rs` (the command line), `score.rs` and
+  `summary.rs`, and `run_score` is broken into stage functions (`validate`, `select`, one scoring
+  function per guardian mode, `finish`); the eval output and exit codes are unchanged (#848).
 
 ### Added
 
