@@ -63,7 +63,7 @@ The match on `Screen` has no wildcard arm, so a new screen variant must be route
 
 ### Android layer: `android/mod.rs`
 
-`input` computes `let back = back::route(self.app.screen(), self.ui_state.chrome);` once before
+`input` computes `let route = back::route(self.app.screen(), self.ui_state.chrome);` once before
 the event loop, which replaces `chrome_open` and `screen_back`. On a `Keycode::Back` down:
 `CloseChrome` sets the existing `back` flag, `Home` sets `leave`, and both return `Handled`;
 `System` falls through to the existing `Unhandled` path. After the loop nothing changes: the chrome
@@ -95,10 +95,6 @@ in-app swipe. Nothing new reaches `App` or the host, and the session is not ende
   glue in `FontaineActivity` plus a JNI callback, and it would replace the key path that `Scan`,
   `Confirm`, `Pairing` and `Error` already use. Handling the key covers the button, the edge swipe
   and hardware keys with one change and no new bridge.
-- **Keep #840's in-app swipe.** It still serves a swipe that starts away from the edge, and it
-  goes through the same `Tap::Back` path, so it does not conflict with this change.
-- **A pure routing function vs. editing the inline conditions.** The bug lived in an untested
-  inline condition. Moving the decision out makes it a unit-tested regression pin.
 
 ## Documentation
 
