@@ -79,11 +79,6 @@ remote_clear(runtime) -> usize
   protocol change, protocol `VERSION` stays 1. A device that reconnects later resumes under the
   same epoch. Its replay contains the `Truncate`. A device past the ring gets a snapshot of the
   current (empty) state.
-- Rationale: the endpoint ended at `/clear` only because of the original remote-inbox rule that
-  nothing crosses a context boundary (#627). The queued entries are what could cross it, and
-  they are still drained. Pairings and bindings belong to the session, which `/clear` keeps.
-  Keeping them is what lets the device that asked for the clear stay attached; a session binding
-  would otherwise be gone and the app would show the session as closed.
 
 ### 3. Attach TUI scrollback
 
@@ -104,7 +99,9 @@ with audit records, and those queued before it run first, in arrival order.
    `"/clear"` from the refused list to the allowed list, and add `"/reset"` and `"/new"` to it.
 2. `rust/fontaine-android/src/commands.rs`: add the `clear` entry after `btw`.
 3. `rust/fontaine-tui/src/ui/remote.rs`: reduce `remote_clear` to the drain + audit; update its
-   doc comment; delete `running_project_binding` if unused.
+   doc comment; delete `running_project_binding`.
+   `rust/fontaine-tui/src/ui/commands/context.rs`: update the comment at lines 22-23 ("Only a
+   clear that happened tears the inbox down"), which no longer holds.
 4. `rust/fontaine-tui/src/remote/client_ui.rs`: reprint on a main truncate to 0 that cut entries.
 5. Tests (see Testing Strategy).
 6. Docs and the master plan's Decisions (see Documentation).
@@ -114,6 +111,7 @@ with audit records, and those queued before it run first, in arrival order.
 - `rust/fontaine-tui/src/commands.rs`
 - `rust/fontaine-android/src/commands.rs`
 - `rust/fontaine-tui/src/ui/remote.rs`
+- `rust/fontaine-tui/src/ui/commands/context.rs`
 - `rust/fontaine-tui/src/remote/client_ui.rs`
 - `rust/fontaine-tui/src/remote/event.rs` (test)
 - `rust/fontaine-tui/tests/remote.rs`, `rust/fontaine-tui/tests/remote_binding.rs`
@@ -133,6 +131,8 @@ with audit records, and those queued before it run first, in arrival order.
   a client-side fallback for older apps for no gain.
 
 ## Decisions
+
+- 2026-12-05: `/clear` keeps the remote-control endpoint: the queued remote entries, still drained, are what could cross the context boundary (#627); pairings and bindings belong to the session, which `/clear` keeps.
 
 ## Documentation
 
@@ -171,15 +171,13 @@ the endpoint is not torn down, which a unit test with a fake surface cannot obse
   with `a_device_clear_clears_the_host_and_keeps_the_device_attached`. An attached client sends
   `Slash "/clear"` and gets `Accepted`. The host shows "cleared the conversation", the client sees
   no `Bye` and its mirror applies a `Truncate { len: 0 }`, and a prompt sent afterwards is accepted
-  on the same connection. The ledger has `context_cleared`.
-- `tests/remote.rs`: a host-typed `/clear` keeps an attached terminal attached (no `Bye`, the
-  remote indicator still shows).
+  on the same connection. The ledger has `context_cleared`, and the remote indicator still shows.
+- `tests/remote.rs`: an attached client queues a prompt while a turn runs, then `/clear` runs;
+  assert a `message_dropped` audit record and the "dropped 1 queued remote message(s)" notice.
 - `tests/remote_binding.rs`: rewrite
   `a_clear_in_a_bound_project_brings_remote_control_back_and_off_then_clear_does_not`. A `/clear`
   in a bound project keeps the binding up without a redial (the controller sees no second
   `SessionUp`), and `/remote off` then `/clear` stays off.
-- The existing remote-drop audit test for `/clear` (entries queued before a clear get a drop
-  record) keeps passing.
 
 ## Manual Verification
 
