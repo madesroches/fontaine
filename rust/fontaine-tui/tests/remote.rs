@@ -558,27 +558,72 @@ async fn revoking_a_terminal_device_closes_its_connection() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_clear_says_goodbye_to_devices_and_a_terminal_needs_a_new_ticket() {
-    let w = World::new(Vec::new()).with_config(DIRECT_ONLY);
+async fn a_device_clear_clears_the_host_and_keeps_the_device_attached() {
+    let w = World::new(vec![text_turn("got it"), text_turn("and again")]).with_config(DIRECT_ONLY);
     w.run(|ui| async move {
         let mut client = attach(&ui).await;
-        ui.send("/clear");
-        until(&mut client, |e| matches!(e, ClientEvent::Bye).then_some(())).await;
-        ui.wait_for("cleared the conversation").await;
-        assert!(!ui.screen().contains("remote: "), "{}", ui.screen());
-        // The endpoint is gone: the next one is a new node, reached with a new ticket.
-        let ticket = open_ticket_dialog(&ui, "/remote-control-session").await;
-        ui.press(KeyCode::Enter);
-        let mut again = pair(&ui, ticket, 'y').await;
-        until(&mut again, |e| {
-            matches!(e, ClientEvent::Connected).then_some(())
+        client.send(prompt("m1", "hello from afar"));
+        ui.wait_for("got it").await;
+        ui.idle().await;
+        client.send(ClientMsg::Slash {
+            message_id: "s1".into(),
+            line: "/clear".into(),
+        });
+        until(&mut client, |e| {
+            matches!(e, ClientEvent::Accepted { message_id } if message_id == "s1").then_some(())
         })
         .await;
-        again.stop();
+        ui.wait_for("cleared the conversation").await;
+        until(&mut client, |e| match e {
+            ClientEvent::Bye => panic!("the clear ended the endpoint"),
+            ClientEvent::Event { event, .. }
+                if event["kind"] == "truncate" && event["len"] == 0 =>
+            {
+                Some(())
+            }
+            _ => None,
+        })
+        .await;
+        ui.idle().await;
+        assert!(ui.screen().contains("remote: "), "{}", ui.screen());
+        client.send(prompt("m2", "still here"));
+        until(&mut client, |e| match e {
+            ClientEvent::Bye => panic!("the clear ended the endpoint"),
+            ClientEvent::Accepted { message_id } => (message_id == "m2").then_some(()),
+            _ => None,
+        })
+        .await;
+        ui.wait_for("and again").await;
+        client.stop();
     })
     .await;
+    assert!(w.ledger_text().contains("context_cleared"));
     let rules = rules(&w);
-    assert_eq!(rules.iter().filter(|r| *r == "device_paired").count(), 2);
+    assert_eq!(rules.iter().filter(|r| *r == "device_paired").count(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_device_clear_drops_the_remote_messages_queued_behind_it() {
+    let w = World::new(vec![
+        tool_turn("c1", "shell", json!({"command": "sleep 3"})),
+        text_turn("all done"),
+    ])
+    .with_config(DIRECT_ONLY);
+    w.run(|ui| async move {
+        let client = attach(&ui).await;
+        ui.send("wait a bit");
+        ui.wait_until("a running shell", |s| s.contains("sleep 3"))
+            .await;
+        client.send(ClientMsg::Slash {
+            message_id: "s1".into(),
+            line: "/clear".into(),
+        });
+        client.send(prompt("m1", "after the clear"));
+        ui.wait_for("dropped 1 queued remote message(s)").await;
+        client.stop();
+    })
+    .await;
+    assert!(rules(&w).iter().any(|r| r == "message_dropped"));
 }
 
 #[tokio::test(flavor = "multi_thread")]

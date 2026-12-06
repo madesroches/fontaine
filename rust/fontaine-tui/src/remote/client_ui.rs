@@ -70,7 +70,12 @@ pub(crate) fn apply_event(app: &mut App, event: RemoteEvent) -> Option<Option<Di
             agent,
         } => transcript_of(app, agent).mirror_append(at, &text, streaming),
         RemoteEvent::Truncate { len, agent } => {
-            transcript_of(app, agent).mirror_truncate(len);
+            let main = agent.is_none();
+            let cut = transcript_of(app, agent).mirror_truncate(len);
+            // A clear on the host; a rewind keeps a non-zero length and does not reprint.
+            if main && len == 0 && cut {
+                app.reprint = true;
+            }
         }
         RemoteEvent::AgentGone { agent } => {
             app.agent_views.remove(&agent);
@@ -677,6 +682,26 @@ mod tests {
         let mut all = rows(screen.backend().scrollback());
         all.extend(rows(screen.backend().buffer()));
         all
+    }
+
+    #[test]
+    fn only_a_main_truncate_to_zero_that_cut_entries_reprints() {
+        let truncate = |len, agent: Option<&str>| RemoteEvent::Truncate {
+            len,
+            agent: agent.map(String::from),
+        };
+        let mut device = app();
+        device.transcript.error("a");
+        device.transcript.error("b");
+        apply_event(&mut device, truncate(1, None));
+        assert!(!device.reprint);
+        apply_event(&mut device, truncate(0, Some("a1")));
+        assert!(!device.reprint);
+        apply_event(&mut device, truncate(0, None));
+        assert!(device.reprint);
+        device.reprint = false;
+        apply_event(&mut device, truncate(0, None));
+        assert!(!device.reprint);
     }
 
     #[test]

@@ -397,7 +397,7 @@ async fn a_newer_pairing_makes_a_running_session_say_replaced_not_removed() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_clear_in_a_bound_project_brings_remote_control_back_and_off_then_clear_does_not() {
+async fn a_clear_in_a_bound_project_keeps_the_binding_up_and_off_then_clear_stays_off() {
     let w = World::new(Vec::new()).with_config(DIRECT_ONLY);
     let lookup = MemoryLookup::new();
     let store = Arc::new(MemoryControllerStore::default());
@@ -408,10 +408,21 @@ async fn a_clear_in_a_bound_project_brings_remote_control_back_and_off_then_clea
         until_up(&mut controller).await;
         ui.send("/clear");
         ui.wait_for("cleared the conversation").await;
-        // A new endpoint, a new session node: the controller is dialed again.
-        until_up(&mut controller).await;
-        ui.wait_until("on again", |s| s.contains("remote: project ·"))
+        ui.wait_until("still bound", |s| s.contains("remote: project ·"))
             .await;
+        // The endpoint was not replaced, so the controller is not dialed a second time.
+        let second = tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                if matches!(
+                    next_event(&mut controller).await,
+                    ControllerEvent::SessionUp { .. }
+                ) {
+                    return;
+                }
+            }
+        })
+        .await;
+        assert!(second.is_err(), "a clear redialed the controller");
         ui.send("/remote off");
         ui.wait_for("remote control off").await;
         ui.send("/clear");

@@ -72,7 +72,7 @@ device uses `COMPUTERNAME` or `HOSTNAME`, else `device`.
 
 The host's key lives in memory for as long as remote control's endpoint does, so a terminal device
 is remembered by that endpoint only: it reconnects after a dropped connection within the
-endpoint's lifetime with no new ticket, and needs a new one after `/clear` or `/remote off`. The
+endpoint's lifetime with no new ticket, and needs a new one after `/remote off`. The
 device keeps its own key (`attach_device.key`) in its data directory, owner-only; project scope can
 never read or write it. The files remote control keeps in the user-scope data directory are the
 host's `remote_bindings.json` (project bindings, signing keys included) and, on the app, `controller_bindings.json` (public keys only), both
@@ -136,7 +136,7 @@ dials the phone for as long as the app is open.
    with the binding's private key. The app knows only the public key.
 
 `/remote-control-session` keeps the binding in memory, for this session: it ends when the session
-ends, on `/remote off` or `/clear` here, or when you Forget it in the app. `/remote-control-project`
+ends, on `/remote off` here, or when you Forget it in the app. `/remote-control-project`
 saves it, under the project's canonical path, in `remote_bindings.json` in your user-scope data
 directory. From then on **every interactive session in that project turns remote control on by
 itself**, `--resume` and `--continue` included, and keeps dialing the app while it is open. The key
@@ -151,8 +151,8 @@ binding: the file lives only in your data directory, and no config key reads it.
 `/remote-control-project off` removes the project's binding, closes its connection and leaves remote
 control on only if something else still uses it (a session binding, an attached terminal or a live
 ticket). After `/remote off` nothing turns the binding back on within that session; restart the
-session to bring it back. `/clear` ends the endpoint and brings the project binding back on a new
-one, only if its dialer was running before the clear.
+session to bring it back. `/clear` keeps remote control running: the endpoint, its bindings and
+every attached device carry on, and each device's view empties to the new conversation.
 
 Controllers need address lookup, because the app's endpoint gets a new port on every resume and the
 session finds it by node id alone. That means `[remote] relay = "default"`. With `disabled`, a
@@ -190,7 +190,7 @@ different controllers share is an ambiguity error.
 file on every frame and every keepalive while its project binding is connected or waiting, and
 closes a binding that is gone, so revoking a controller closes its connections to every running
 session with no cross-process signal. A session binding in another running session is in memory
-only and is not reached: it ends with that session, on `/remote off` or `/clear` there, or when you
+only and is not reached: it ends with that session, on `/remote off` there, or when you
 Forget it in the app. A file that cannot be read counts as revoked.
 
 After re-pairing a project, restart its other running sessions to use the new binding.
@@ -218,11 +218,11 @@ A device sends a prompt, a slash line, a message to a subagent, a stop for one, 
   your draft, your queued input or your prompt history; the transcript marks it `[remote <name>]`, where the name is the device's paired label (the short
   node id when the device is not paired, `label · id` when two paired devices share a label), and
   the ledger records `remote: { node, message_id }`.
-- A **slash line** runs only if the command is on the device list: `/btw`, `/cost`, `/recap`,
+- A **slash line** runs only if the command is on the device list: `/btw`, `/clear`, `/cost`, `/recap`,
   `/compact`, `/context`, `/goal`, `/init`, `/rename`, `/help`, `/status` and skills. Every
   other command is refused with a notice to the device, an audit record, and never reaches the
   dispatcher. That includes `/loop`, `/guardian-disable` and `/guardian-enable`, every `/remote` subcommand, `/remote-control-session`, `/remote-control-project`,
-  `/afk`, `/theme`, `/export`, `/config`, `/clear`, `/resume`, `/branch`, `/rewind`, `/model`,
+  `/afk`, `/theme`, `/export`, `/config`, `/resume`, `/branch`, `/rewind`, `/model`,
   `/effort`, `/login`, `/exit`, `/add-dir`, `/plugin`, `/mcp` and every panel, toggle or picker of the
   host.
 - **Interrupt** (Esc on the device) interrupts the main turn when one is running, and does nothing
@@ -267,7 +267,7 @@ agent asked and is answered like any other.
 
 | Feature | Why |
 |---|---|
-| `/resume`, `/branch`, `/rewind`, `/clear` | They replace or rewrite the session the device is attached to |
+| `/resume`, `/branch`, `/rewind` | They replace or rewrite the session the device is attached to |
 | `/model`, `/effort`, `/config`, `/permissions`, `/mcp`, `/hooks`, `/plugin`, `/login`, `/theme`, `/output-style`, `/guardian-model`, `/add-dir`, `/export`, `/copy`, `/memory`, `/bug`, `/exit`, `/loop` | They change permissions, credentials, host files or host UI |
 | `/afk` | Its report and review are read and confirmed at the host; the mode itself is a device's to set |
 | `/guardian-disable`, `/guardian-enable`, every `/remote` subcommand | Security invariants |
@@ -298,7 +298,7 @@ either off.
 If the connection drops, the device shows `reconnecting…` and retries with backoff. It resumes from
 the last event it applied: the host keeps a ring of recent events (4096 events or 16 MiB, whichever
 comes first) under a stream epoch, replays the gap, and falls back to a full snapshot when the gap fell
-out of the ring or the epoch changed (after `/clear`, `/resume`, `/branch` or a re-enable). Each
+out of the ring or the epoch changed (after `/resume`, `/branch` or a re-enable). Each
 device has a bounded outbound queue; a device that falls too far behind is disconnected with a notice
 and reconnects. Both sides ping every 15 seconds and call the connection lost after 45 seconds of
 silence.
@@ -307,7 +307,7 @@ Leave with Ctrl+D at an empty idle prompt or `/detach`; the session continues. A
 from the same device supersedes the first (`superseded`); several different paired devices can be
 attached at once.
 
-`/clear`, `/resume`, `/branch` and quitting say goodbye to every device and take the endpoint down,
+`/resume`, `/branch` and quitting say goodbye to every device and take the endpoint down,
 and the next endpoint has a new key and node id: attached terminals and session bindings need a new
 ticket, and only a project binding comes back. Any number of sessions can be remote hosts at once.
 

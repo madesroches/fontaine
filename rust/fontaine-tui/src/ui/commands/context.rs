@@ -19,8 +19,8 @@ impl<R: FnMut(&mut App)> Ui<R> {
         let had_goal = runtime.session.goal().is_active();
         match runtime.clear_conversation().await {
             Ok(()) => {
-                // Only a clear that happened tears the inbox down; a failed one keeps both it
-                // and its queue, which still belong to the surviving conversation.
+                // Only a clear that happened drops the queue; a failed one keeps it, since it
+                // still belongs to the surviving conversation.
                 let dropped = self.remote_clear(runtime);
                 self.refresh_context(runtime).await;
                 self.app.transcript.clear();
@@ -37,6 +37,9 @@ impl<R: FnMut(&mut App)> Ui<R> {
                 if self.app.viewing.is_some() {
                     self.app.view(None);
                 }
+                // Before the notices, so devices get a truncate to zero (which the attach TUI
+                // reprints on) rather than one that keeps the notices' length.
+                self.publish_remote();
                 self.app.transcript.notice(
                     "cleared the conversation; the session, its permissions and its mode carry on",
                 );
