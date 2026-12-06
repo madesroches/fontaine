@@ -780,11 +780,6 @@ impl Transcript {
             .last()
     }
 
-    /// How many cards the transcript view lists.
-    pub fn card_count(&self) -> usize {
-        self.cards().count()
-    }
-
     /// The size of the newest entry's text, which grows while a reply or reasoning streams.
     pub(crate) fn last_len(&self) -> usize {
         match self.entries.last() {
@@ -952,9 +947,12 @@ impl Transcript {
     pub fn tail_rows(&self, width: usize, theme: &Theme, rows: usize) -> Vec<Line<'static>> {
         let mut tail: Vec<Vec<Line<'static>>> = Vec::new();
         let mut count = 0;
-        for entry in self.entries.iter().rev() {
+        for (at, entry) in self.entries.iter().enumerate().rev() {
             if count >= rows {
                 break;
+            }
+            if self.follow_ups.contains(&at) {
+                continue;
             }
             let mut lines = Vec::new();
             entry_lines(entry, width, 0, theme, self.glyphs, &mut lines);
@@ -3093,7 +3091,7 @@ mod tests {
         let (card, entry) = t.latest_card().expect("a card");
         assert_eq!(card, 0);
         assert!(matches!(entry, Entry::Tool { .. }));
-        assert_eq!(t.card_count(), 1);
+        assert_eq!(t.cards().count(), 1);
     }
 
     #[test]
@@ -3174,6 +3172,16 @@ mod tests {
             text(&Transcript::default().tail_rows(40, &theme(), 3)).len(),
             0
         );
+    }
+
+    #[test]
+    fn tail_rows_show_a_card_with_a_follow_up_once() {
+        let mut t = Transcript::default();
+        call_with(&mut t, "a", "shell", serde_json::json!({"command": "go"}));
+        let copy = t.entries[0].clone();
+        t.follow_ups.push(t.entries.len());
+        t.entries.push(copy);
+        assert_eq!(text(&t.tail_rows(40, &theme(), 5)), ["• shell go …"]);
     }
 
     #[test]

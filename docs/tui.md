@@ -1255,12 +1255,12 @@ no panel: the whole list is printed as plain `[ ]`, `[~]` and `[x]` lines each t
 
 ## The transcript view
 
-Ctrl-O (or `/transcript`) shows the conversation on screen in full; Alt+PageUp opens it on the
-latest tool call or reasoning card, and PageUp opens it one page above the end: each tool call with every row of
+Ctrl-O (or `/transcript`) shows the conversation on screen in full: each tool call with every row of
 its command or arguments, all the output Fontaine kept (at most 64 KiB per call), the whole of the
 model's reasoning, and the whole reason behind each denial, where the transcript folds them to a few
 rows. Messages, replies, notices and errors appear as usual. It shows the entries of the
-conversation on screen, so inside a subagent's transcript it shows that agent's.
+conversation on screen, so inside a subagent's transcript it shows that agent's. Alt+PageUp opens
+the view on the latest tool call or reasoning card, and PageUp opens it one page above the end.
 
 The view is drawn in the live area above the message box, like the agents panel. Closing a view, or any other
 dialog, that was tall enough to push the transcript into scrollback writes the transcript again,
