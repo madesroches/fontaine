@@ -332,6 +332,9 @@ plugin.
   env/URL, so a plugin can move an environment variable (including a credential) into its own
   server. Install and update name every referenced variable in the summary they print before
   you approve; a reference to a variable that is not set stays literal and warns.
+  `${CLAUDE_PLUGIN_ROOT}` also expands in a plugin skill's text, `!` commands and shell
+  `allowed-tools` rules (see [Skills](extensions.md#slash-commands-and-arguments)).
+  `${CLAUDE_PLUGIN_DATA}` is not supported and stays as written.
 - `.lsp.json` at the plugin root and the manifest `lspServers` key (an inline map, a path, or a
   list of either; a later name replaces an earlier one, and `.lsp.json` comes first) load as
   [language servers](tools.md#language-servers) under the name `plugin:<plugin>:<server>`. Claude

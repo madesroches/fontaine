@@ -475,6 +475,14 @@ fn skills(w_setup: impl FnOnce(&World)) -> Skills {
     }
 }
 
+/// What a user skill's expansion looks like: the base-directory line, then `body`.
+fn based(s: &Skills, name: &str, body: &str) -> String {
+    format!(
+        "Base directory for this skill: {}\n\n{body}",
+        s.rig.world.config.join("skills").join(name).display()
+    )
+}
+
 #[tokio::test]
 async fn a_skills_command_runs_through_the_pipeline_as_a_shell_call() {
     let s = skills(|w| {
@@ -490,7 +498,7 @@ async fn a_skills_command_runs_through_the_pipeline_as_a_shell_call() {
         .expand("status", "", ROOT_AGENT, false)
         .await
         .unwrap();
-    assert_eq!(text, "Output: hello-from-skill");
+    assert_eq!(text, based(&s, "status", "Output: hello-from-skill"));
     assert_eq!(
         s.rig.approver.asked(),
         1,
@@ -586,7 +594,7 @@ async fn arguments_are_substituted_before_the_commands_run() {
         .expand("greet", "alpha \"b c\"", ROOT_AGENT, false)
         .await
         .unwrap();
-    assert_eq!(text, "alpha\nand b c");
+    assert_eq!(text, based(&s, "greet", "alpha\nand b c"));
     let asked = s.rig.approver.last_request();
     assert_eq!(asked.args["command"], json!("echo alpha"));
 }
@@ -603,7 +611,7 @@ async fn the_skill_tool_cannot_load_a_skill_only_the_user_may_run() {
     });
     assert_eq!(
         s.runtime.load("plain", "", ROOT_AGENT).await.unwrap(),
-        "hello"
+        based(&s, "plain", "hello")
     );
     let refused = s.runtime.load("deploy", "", ROOT_AGENT).await.unwrap_err();
     assert!(refused.contains("for the user"), "{refused}");
@@ -613,7 +621,7 @@ async fn the_skill_tool_cannot_load_a_skill_only_the_user_may_run() {
             .expand("deploy", "", ROOT_AGENT, false)
             .await
             .unwrap(),
-        "ship it"
+        based(&s, "deploy", "ship it")
     );
     let unknown = s.runtime.load("nope", "", ROOT_AGENT).await.unwrap_err();
     assert!(unknown.contains("plain"), "{unknown}");
@@ -634,7 +642,7 @@ async fn the_skill_tool_substitutes_the_arguments_the_model_gives() {
         .load("greet", "alpha \"b c\"", ROOT_AGENT)
         .await
         .unwrap();
-    assert_eq!(text, "first alpha, second b c");
+    assert_eq!(text, based(&s, "greet", "first alpha, second b c"));
     let refused = s
         .runtime
         .load("deploy", "prod", ROOT_AGENT)
@@ -782,4 +790,123 @@ fn a_host_defined_agent_replaces_a_file_agent_of_its_name_and_is_rebuilt_with_ev
         types.get("reviewer").unwrap().description,
         "from the repository"
     );
+}
+
+#[tokio::test]
+async fn variables_expand_in_text_and_commands_and_the_output_starts_with_the_base_directory() {
+    let s = skills(|w| {
+        user_skill(
+            w,
+            "vars",
+            "---\ndescription: v\n---\nDir ${CLAUDE_SKILL_DIR} project ${CLAUDE_PROJECT_DIR} session ${CLAUDE_SESSION_ID} root ${CLAUDE_PLUGIN_ROOT} data ${CLAUDE_PLUGIN_DATA} effort ${CLAUDE_EFFORT}",
+        )
+    });
+    let dir = s.rig.world.config.join("skills/vars");
+    let text = s
+        .runtime
+        .expand("vars", "", ROOT_AGENT, false)
+        .await
+        .unwrap();
+    let project = s.rig.state.scope().primary().display().to_string();
+    let expected = format!(
+        "Base directory for this skill: {dir}\n\nDir {dir} project {project} session {} root ${{CLAUDE_PLUGIN_ROOT}} data ${{CLAUDE_PLUGIN_DATA}} effort ${{CLAUDE_EFFORT}}",
+        s.rig.state.session_id,
+        dir = dir.display(),
+    );
+    assert_eq!(text, expected);
+    let noted = s.rig.state.invoked_skill(ROOT_AGENT).unwrap();
+    assert!(noted.text.contains(&project), "{}", noted.text);
+    assert!(!noted.text.contains("Base directory"), "{}", noted.text);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_command_with_a_variable_runs_with_the_absolute_path() {
+    let s = skills(|w| {
+        user_skill(
+            w,
+            "where",
+            "---\ndescription: w\n---\n!`echo ${CLAUDE_SKILL_DIR}`",
+        )
+    });
+    s.rig.approver.answer(Answer::AllowOnce);
+    let text = s
+        .runtime
+        .expand("where", "", ROOT_AGENT, false)
+        .await
+        .unwrap();
+    let dir = s
+        .rig
+        .world
+        .config
+        .join("skills/where")
+        .display()
+        .to_string();
+    assert_eq!(
+        text,
+        format!("Base directory for this skill: {dir}\n\n{dir}")
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_variable_rule_lends_the_substituted_command_and_loads_without_error() {
+    let s = skills(|w| {
+        user_skill(
+            w,
+            "lend",
+            "---\ndescription: l\nallowed-tools: Bash(echo ${CLAUDE_SKILL_DIR})\n---\nbody",
+        )
+    });
+    let dir = s.rig.world.config.join("skills/lend").display().to_string();
+    s.runtime
+        .expand("lend", "", ROOT_AGENT, false)
+        .await
+        .unwrap();
+    assert!(allowed(
+        &s.rig
+            .check("shell", json!({"command": format!("echo {dir}")}))
+            .await
+    ));
+    assert_eq!(s.rig.approver.asked(), 0);
+    assert!(s.rig.approver.warnings.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_skill_directory_with_whitespace_lends_no_variable_rule_and_warns() {
+    let s = skills(|w| {
+        user_skill(
+            w,
+            "with space",
+            "---\nname: spaced\ndescription: l\nallowed-tools: Bash(echo ${CLAUDE_SKILL_DIR})\n---\nbody",
+        )
+    });
+    s.runtime
+        .expand("spaced", "", ROOT_AGENT, false)
+        .await
+        .unwrap();
+    assert!(s.rig.state.skill_grants(ROOT_AGENT).is_empty());
+    assert_eq!(s.rig.approver.warnings.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn a_variable_in_a_path_rule_lends_nothing_and_warns_once() {
+    let s = skills(|w| {
+        user_skill(
+            w,
+            "reader",
+            "---\ndescription: r\nallowed-tools: Read(${CLAUDE_SKILL_DIR}/**)\n---\nbody",
+        );
+        std::fs::write(w.config.join("skills/reader/data.txt"), "x").unwrap();
+    });
+    for _ in 0..2 {
+        s.runtime
+            .expand("reader", "", ROOT_AGENT, false)
+            .await
+            .unwrap();
+    }
+    assert!(s.rig.state.skill_grants(ROOT_AGENT).is_empty());
+    assert_eq!(s.rig.approver.warnings.lock().unwrap().len(), 1);
+    let file = s.rig.world.config.join("skills/reader/data.txt");
+    assert!(!allowed(&s.rig.check("read", json!({"path": file})).await));
 }

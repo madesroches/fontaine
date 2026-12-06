@@ -134,6 +134,14 @@ line as its arguments:
   argument counting from 0 (words, with single or double quotes keeping one together); one past the
   end is empty.
 - A body with no such placeholder gets `ARGUMENTS: <arguments>` appended when there are arguments.
+- Arguments are substituted first, then these variables, in the text, in `!` commands and in
+  `allowed-tools` shell rules: `${CLAUDE_SKILL_DIR}` (the directory holding the skill file),
+  `${CLAUDE_PROJECT_DIR}` (the primary root), `${CLAUDE_SESSION_ID}`, `${CLAUDE_EFFORT}` (only when
+  the session has an effort set) and, in a [plugin](plugins.md) skill only, `${CLAUDE_PLUGIN_ROOT}`.
+  A name with no value, an unknown name and `${CLAUDE_PLUGIN_DATA}` (Fontaine has no per-plugin data
+  directory) stay as written. A substituted value is never scanned again, so a placeholder or
+  variable inside an argument is not expanded a second time.
+- The text the model reads starts with `Base directory for this skill: <dir>` and a blank line.
 
 A built-in command wins over a skill of the same name or alias. The skill gets no `/` menu entry,
 startup names it, and the model can still load it with the `skill` tool.
@@ -150,6 +158,8 @@ loaded the skill**: it asks, is judged by the guardian or is denied exactly as i
 called `shell`. A denied command's place shows `[command failed: ...]` and the skill still loads.
 On Windows without Git Bash there is no `shell`, so each command is reported as not run
 (`[command not run: the shell tool is not available]`) and the skill still loads.
+The bare shell form `$CLAUDE_SKILL_DIR` is not exported to a command, as in Claude Code; write
+`${CLAUDE_SKILL_DIR}` and it is replaced before the command runs.
 A repository's skill commands run only when the workspace is trusted; a headless run
 (`fontaine -p`) runs them without asking, as it does for hooks and MCP servers, unless
 `[headless] require_trust = true` and the workspace is not trusted.
@@ -172,6 +182,15 @@ the `skill` tool. They belong to the invoking agent only: a subagent it starts d
 repository's skill cannot approve calls, so its `allowed-tools` is checked and then ignored, and
 it can never be trusted. A [plugin](plugins.md) skill's `allowed-tools` is checked and ignored
 until you trust it.
+
+The specifier of a shell rule (`Bash`, `Monitor`) may name the `${CLAUDE_*}` variables above, as in
+`Bash(${CLAUDE_SKILL_DIR}/run.sh *)`; they are substituted when the skill is loaded. A rule is not
+lent, with one warning, when a substituted value holds `*`, `?`, `[`, `]`, `\`, whitespace or a
+quote, when the result no longer parses, or when a name has no value. This is stricter than Claude
+Code. A variable in any other rule, such as `Read(${CLAUDE_SKILL_DIR}/**)`, is refused with a
+warning, because a leading `/` in a path rule anchors to the workspace roots. On Windows every
+directory holds a `\`, so no rule naming a directory variable (`${CLAUDE_SKILL_DIR}`,
+`${CLAUDE_PROJECT_DIR}`, `${CLAUDE_PLUGIN_ROOT}`) is lent there.
 
 ### Trusted skills
 

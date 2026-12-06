@@ -3,6 +3,7 @@
 //! the rest of the turn. Both the `skill` tool and a `/name` command come through here, so the
 //! two behave the same.
 
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use crate::tools::descriptor::is_shell_class;
@@ -14,9 +15,10 @@ use futures::future::BoxFuture;
 use rig_core::tool::{DynamicTool, ToolContext};
 use serde_json::json;
 
+use crate::core::effort::Effort;
 use crate::core::extensions::{Extensions, Scope, Skill};
 use crate::core::gate::{SessionState, TrustedSkillNote};
-use crate::core::permission_rules::{Rule, is_broad_code_execution};
+use crate::core::permission_rules::{Rule, is_broad_code_execution, parse_rule};
 use crate::core::skill_trust::TrustState;
 use crate::guardian::{INVOKED_SKILL_CHARS, InvokedSkill, leading_chars};
 use crate::tools::live::Live;
@@ -107,6 +109,140 @@ pub fn substitute(body: &str, arguments: &str) -> String {
         out.push_str(&format!("\n\nARGUMENTS: {}", arguments.trim()));
     }
     out
+}
+
+/// The names `substitute_vars` can replace. `CLAUDE_PLUGIN_DATA` is here so an `allowed-tools`
+/// entry naming it is recognised as a variable entry, though no value ever resolves it.
+const VAR_NAMES: [&str; 6] = [
+    "CLAUDE_SKILL_DIR",
+    "CLAUDE_PROJECT_DIR",
+    "CLAUDE_SESSION_ID",
+    "CLAUDE_EFFORT",
+    "CLAUDE_PLUGIN_ROOT",
+    "CLAUDE_PLUGIN_DATA",
+];
+
+/// What `${CLAUDE_*}` names stand for in one skill run.
+pub struct SkillVars<'a> {
+    pub skill_dir: &'a Path,
+    pub project_dir: &'a Path,
+    pub session_id: &'a str,
+    pub effort: Option<Effort>,
+    pub plugin_root: Option<&'a Path>,
+}
+
+impl SkillVars<'_> {
+    fn value(&self, name: &str) -> Option<String> {
+        match name {
+            "CLAUDE_SKILL_DIR" => Some(self.skill_dir.display().to_string()),
+            "CLAUDE_PROJECT_DIR" => Some(self.project_dir.display().to_string()),
+            "CLAUDE_SESSION_ID" => Some(self.session_id.to_string()),
+            "CLAUDE_EFFORT" => self.effort.map(|e| e.to_string()),
+            "CLAUDE_PLUGIN_ROOT" => self.plugin_root.map(|p| p.display().to_string()),
+            _ => None,
+        }
+    }
+}
+
+/// One left-to-right pass over the `${NAME}` spans of `text`. A span `resolve` declines, and an
+/// unclosed `${`, stay byte for byte; a replacement is never scanned again.
+fn scan(text: &str, mut resolve: impl FnMut(&str) -> Option<String>) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find("${") {
+        out.push_str(&rest[..at]);
+        let after = &rest[at + 2..];
+        let Some(end) = after.find('}') else {
+            out.push_str(&rest[at..]);
+            rest = "";
+            break;
+        };
+        match resolve(&after[..end]) {
+            Some(value) => {
+                out.push_str(&value);
+                rest = &after[end + 1..];
+            }
+            None => {
+                out.push_str("${");
+                rest = after;
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// `text` with the `${CLAUDE_*}` names `vars` can resolve replaced. A name it cannot resolve
+/// (`CLAUDE_PLUGIN_ROOT` outside a plugin, `CLAUDE_EFFORT` with no effort set, any unknown
+/// name) stays as written.
+pub fn substitute_vars(text: &str, vars: &SkillVars<'_>) -> String {
+    scan(text, |name| vars.value(name))
+}
+
+/// Whether `text` names any of the `${CLAUDE_*}` variables a skill can use.
+pub fn has_var(text: &str) -> bool {
+    let mut found = false;
+    scan(text, |name| {
+        found |= VAR_NAMES.contains(&name);
+        None
+    });
+    found
+}
+
+const PLACEHOLDER_PATH: &str = "/placeholder";
+
+/// `text` with every `${CLAUDE_*}` name replaced by a stand-in path, so an `allowed-tools`
+/// entry can be parsed before the real values are known.
+pub fn placeholder_form(text: &str) -> String {
+    scan(text, |name| {
+        VAR_NAMES
+            .contains(&name)
+            .then(|| PLACEHOLDER_PATH.to_string())
+    })
+}
+
+/// Whether a substituted value could change what a rule matches or how it parses.
+fn unsafe_in_rule(value: &str) -> bool {
+    value
+        .chars()
+        .any(|c| matches!(c, '*' | '?' | '[' | ']' | '\\' | '"' | '\'' | '`') || c.is_whitespace())
+}
+
+/// The rule a variable `allowed-tools` entry stands for in this run, or why it cannot be lent.
+/// Only shell-class rules are rendered: in a path rule a leading `/` anchors to the workspace
+/// roots, so a substituted absolute path would not mean the filesystem path it names.
+pub fn resolve_var_entry(entry: &str, vars: &SkillVars<'_>) -> Result<Rule, String> {
+    let tool = entry.split('(').next().unwrap_or(entry).trim();
+    if !is_shell_class(tool) {
+        return Err(format!(
+            "variables are only substituted in shell rules, not in `{tool}` rules"
+        ));
+    }
+    let mut problem = None;
+    let rendered = scan(entry, |name| {
+        if !VAR_NAMES.contains(&name) {
+            return None;
+        }
+        let Some(value) = vars.value(name) else {
+            problem.get_or_insert(format!("`${{{name}}}` has no value here"));
+            return None;
+        };
+        if unsafe_in_rule(&value) {
+            problem.get_or_insert(format!(
+                "`${{{name}}}` is `{value}`, which holds a character a rule cannot take safely"
+            ));
+        }
+        Some(value)
+    });
+    if let Some(problem) = problem {
+        return Err(problem);
+    }
+    let rule = parse_rule(&rendered).map_err(|e| e.to_string())?;
+    let expected = parse_rule(&placeholder_form(entry)).map_err(|e| e.to_string())?;
+    if is_wildcard_shell(&rule) != is_wildcard_shell(&expected) {
+        return Err("the substituted rule is not the kind of rule the file declares".to_string());
+    }
+    Ok(rule)
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -242,16 +378,32 @@ impl SkillRuntime {
     fn lend_rules(&self, skill: &Skill, agent: &str) -> bool {
         let extensions = self.extensions.get();
         let trusted = extensions.trust_state(skill) == TrustState::Trusted;
+        let mut declared_rules = skill.declared_tools.clone();
+        if skill.scope == Scope::User || skill.scope == Scope::Plugin && trusted {
+            let scope = self.state.scope();
+            let vars = self.vars(skill, &scope);
+            for entry in &skill.var_entries {
+                match resolve_var_entry(entry, &vars) {
+                    Ok(rule) => declared_rules.push(rule),
+                    Err(reason) => self
+                        .state
+                        .warn_skill_entry_refused(&skill.name, entry, &reason),
+                }
+            }
+        }
         match skill.scope {
             Scope::User => {
-                if !skill.allowed_tools.is_empty() {
-                    self.state
-                        .grant_skill_rules(agent, skill.allowed_tools.clone());
+                let rules = if skill.var_entries.is_empty() {
+                    skill.allowed_tools.clone()
+                } else {
+                    declared_rules.clone()
+                };
+                if !rules.is_empty() {
+                    self.state.grant_skill_rules(agent, rules);
                 }
             }
             Scope::Plugin if trusted => {
-                let specific = skill
-                    .declared_tools
+                let specific = declared_rules
                     .iter()
                     .filter(|rule| !is_wildcard_shell(rule))
                     .cloned()
@@ -261,7 +413,7 @@ impl SkillRuntime {
                 }
             }
             Scope::Plugin => {
-                if !skill.declared_tools.is_empty() {
+                if !skill.declared_tools.is_empty() || !skill.var_entries.is_empty() {
                     let stale = extensions.trust_state(skill) == TrustState::Stale;
                     self.state.warn_skill_not_trusted(&skill.name, stale);
                 }
@@ -269,8 +421,7 @@ impl SkillRuntime {
             Scope::Project => {}
         }
         if trusted {
-            let declared: Vec<String> = skill
-                .declared_tools
+            let declared: Vec<String> = declared_rules
                 .iter()
                 .filter(|rule| is_wildcard_shell(rule))
                 .map(|rule| match &rule.specifier {
@@ -290,6 +441,20 @@ impl SkillRuntime {
             }
         }
         trusted
+    }
+
+    fn vars<'a>(
+        &'a self,
+        skill: &'a Skill,
+        scope: &'a crate::tools::scope::Scope,
+    ) -> SkillVars<'a> {
+        SkillVars {
+            skill_dir: skill.path.parent().unwrap_or(Path::new("")),
+            project_dir: scope.primary(),
+            session_id: &self.state.session_id,
+            effort: self.state.effort(),
+            plugin_root: skill.plugin_root.as_deref(),
+        }
     }
 
     /// The text of skill `name` for `agent`: arguments substituted first, then its commands
@@ -325,7 +490,9 @@ impl SkillRuntime {
             ));
         }
         let trusted = self.lend_rules(skill, agent);
-        let body = substitute(&skill.body, arguments);
+        let scope = self.state.scope();
+        let vars = self.vars(skill, &scope);
+        let body = substitute_vars(&substitute(&skill.body, arguments), &vars);
         // A user-scope skill's trust state can be Stale, so `trusted` alone would wrongly exclude
         // it. The `!` commands are still unrun here, so their output never reaches the block.
         if !by_model && (skill.scope == Scope::User || (skill.scope == Scope::Plugin && trusted)) {
@@ -346,7 +513,11 @@ impl SkillRuntime {
                 }
             }
         }
-        Ok(out.trim().to_string())
+        Ok(format!(
+            "Base directory for this skill: {}\n\n{}",
+            vars.skill_dir.display(),
+            out.trim()
+        ))
     }
 }
 
@@ -431,6 +602,92 @@ mod tests {
                 Part::Command("git rev-parse main".into())
             ]
         );
+    }
+
+    fn vars<'a>(plugin_root: Option<&'a Path>, effort: Option<Effort>) -> SkillVars<'a> {
+        SkillVars {
+            skill_dir: Path::new("/s/dir"),
+            project_dir: Path::new("/proj"),
+            session_id: "sess-1",
+            effort,
+            plugin_root,
+        }
+    }
+
+    #[test]
+    fn every_known_variable_is_replaced() {
+        let v = vars(Some(Path::new("/plug")), Some(Effort::Medium));
+        assert_eq!(
+            substitute_vars(
+                "${CLAUDE_SKILL_DIR} ${CLAUDE_PROJECT_DIR} ${CLAUDE_SESSION_ID} ${CLAUDE_EFFORT} ${CLAUDE_PLUGIN_ROOT}",
+                &v
+            ),
+            "/s/dir /proj sess-1 medium /plug"
+        );
+    }
+
+    #[test]
+    fn names_without_a_value_and_unknown_names_stay_as_written() {
+        let v = vars(None, None);
+        let text = "${CLAUDE_PLUGIN_ROOT} ${CLAUDE_EFFORT} ${CLAUDE_PLUGIN_DATA} ${CLAUDE_FOO} ${CLAUDE_SKILL_DIR";
+        assert_eq!(substitute_vars(text, &v), text);
+        assert_eq!(
+            substitute_vars("a${CLAUDE_FOO}b${CLAUDE_SKILL_DIR}", &v),
+            "a${CLAUDE_FOO}b/s/dir"
+        );
+    }
+
+    #[test]
+    fn a_substituted_value_is_not_scanned_again() {
+        let v = SkillVars {
+            skill_dir: Path::new("/a/${CLAUDE_PROJECT_DIR}"),
+            ..vars(None, None)
+        };
+        assert_eq!(
+            substitute_vars("${CLAUDE_SKILL_DIR}", &v),
+            "/a/${CLAUDE_PROJECT_DIR}"
+        );
+    }
+
+    #[test]
+    fn arguments_go_first_and_a_placeholder_in_an_argument_stays_literal() {
+        let v = vars(None, None);
+        let text = substitute_vars(&substitute("$ARGUMENTS", "x${CLAUDE_SKILL_DIR}y $1"), &v);
+        assert_eq!(text, "x/s/diry $1");
+    }
+
+    #[test]
+    fn a_command_written_with_a_variable_reaches_parts_with_the_path() {
+        let v = vars(None, None);
+        let body = substitute_vars("Out: !`ls ${CLAUDE_SKILL_DIR}/x`", &v);
+        assert_eq!(
+            parts(&body),
+            [
+                Part::Text("Out: ".into()),
+                Part::Command("ls /s/dir/x".into())
+            ]
+        );
+    }
+
+    #[test]
+    fn a_variable_rule_is_resolved_only_for_shell_rules_and_safe_values() {
+        let v = vars(Some(Path::new("/plug")), None);
+        assert_eq!(
+            resolve_var_entry("shell(echo ${CLAUDE_SKILL_DIR})", &v)
+                .unwrap()
+                .to_string(),
+            "shell(echo /s/dir)"
+        );
+        assert!(resolve_var_entry("read(${CLAUDE_SKILL_DIR}/**)", &v).is_err());
+        assert!(resolve_var_entry("shell(echo ${CLAUDE_EFFORT})", &v).is_err());
+        assert!(resolve_var_entry("shell(echo ${CLAUDE_PLUGIN_DATA})", &v).is_err());
+        let spaced = SkillVars {
+            skill_dir: Path::new("/a b"),
+            ..vars(None, None)
+        };
+        assert!(resolve_var_entry("shell(echo ${CLAUDE_SKILL_DIR})", &spaced).is_err());
+        let none = vars(None, None);
+        assert!(resolve_var_entry("shell(echo ${CLAUDE_PLUGIN_ROOT})", &none).is_err());
     }
 
     #[test]

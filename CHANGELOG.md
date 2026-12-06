@@ -90,6 +90,10 @@ All notable changes are recorded here. The format follows
 
 ### Added
 
+- Skills substitute `${CLAUDE_SKILL_DIR}`, `${CLAUDE_PROJECT_DIR}`, `${CLAUDE_SESSION_ID}`,
+  `${CLAUDE_EFFORT}` and, in plugin skills, `${CLAUDE_PLUGIN_ROOT}` in their text, `!` commands and
+  shell `allowed-tools` rules, and the rendered skill starts with `Base directory for this skill:`,
+  so skills written for Claude Code find their bundled files without searching the disk (#879).
 - `/model <name>` switches to a listed model whose id contains the name (`/model sonnet`), when the
   name is not a role or a reference. Several matches are ordered by recent use, then newest id; the
   notice names the others, and the saved `[model] model` is the full reference. With no match the

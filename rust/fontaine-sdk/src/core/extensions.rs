@@ -17,6 +17,7 @@ use crate::core::frontmatter::{self, Document, Value};
 use crate::core::permission_rules::{Rule, parse_rule};
 use crate::core::plugins::{PluginDir, rewrite_mcp_reference};
 use crate::core::skill_trust::{self, TrustState, TrustedSkills};
+use crate::core::skills;
 
 pub const SKILLS_DIR: &str = "skills";
 pub const SKILL_FILE: &str = "SKILL.md";
@@ -75,9 +76,15 @@ pub struct Skill {
     /// Rules the skill lends to the agent that runs it for the rest of the turn without any
     /// trust. Empty for a project or plugin skill: neither can approve calls on its own.
     pub allowed_tools: Vec<Rule>,
-    /// Every `allowed-tools` entry the file declares, whatever its scope. Honoured only for a
-    /// skill the user trusted.
+    /// Every `allowed-tools` entry without a `${CLAUDE_*}` variable the file declares, whatever
+    /// its scope. Honoured only for a skill the user trusted. Entries with a variable are in
+    /// `var_entries`, which a rule cannot hold until the session knows the values.
     pub declared_tools: Vec<Rule>,
+    /// The `allowed-tools` entries that name a `${CLAUDE_*}` variable, in Fontaine's tool names
+    /// with the variable as written. The skill runtime substitutes and parses them when it lends.
+    pub var_entries: Vec<String>,
+    /// The plugin checkout a plugin skill came from, for `${CLAUDE_PLUGIN_ROOT}`.
+    pub plugin_root: Option<PathBuf>,
     /// `sha256:<hex>` of the file as loaded, which the trust record pins.
     pub digest: String,
     pub scope: Scope,
@@ -160,13 +167,42 @@ pub fn map_tool_entry(entry: &str) -> Result<String, String> {
     Ok(rule)
 }
 
-fn map_tool_list(doc: &Document, key: &str) -> Result<Option<Vec<String>>, String> {
+/// A skill's `allowed-tools`, split into the entries that parse now and those that hold a
+/// `${CLAUDE_*}` variable. A variable entry is checked with a placeholder path in its place, then
+/// kept as written, because only the session knows the real values.
+fn map_allowed_tools(doc: &Document) -> Result<(Vec<String>, Vec<String>), String> {
+    let mut plain = Vec::new();
+    let mut with_vars = Vec::new();
+    for entry in map_tool_list_raw(doc, "allowed-tools")?
+        .into_iter()
+        .flatten()
+    {
+        if !skills::has_var(&entry) {
+            plain.push(map_tool_entry(&entry).map_err(|e| format!("`allowed-tools`: {e}"))?);
+            continue;
+        }
+        let checked = map_tool_entry(&skills::placeholder_form(&entry))
+            .map_err(|e| format!("`allowed-tools`: {e}"))?;
+        let tool = checked.split('(').next().unwrap_or(&checked);
+        let entry = entry.trim();
+        let rest = entry.find('(').map_or("", |open| &entry[open..]);
+        with_vars.push(format!("{tool}{rest}"));
+    }
+    Ok((plain, with_vars))
+}
+
+/// The entries of a tool list as written, before they are mapped.
+fn map_tool_list_raw(doc: &Document, key: &str) -> Result<Option<Vec<String>>, String> {
     if matches!(doc.get(key), Some(Value::Nested)) {
         return Err(format!(
             "`{key}` must be a list or a comma-separated string"
         ));
     }
-    let Some(items) = doc.list(key) else {
+    Ok(doc.list(key))
+}
+
+fn map_tool_list(doc: &Document, key: &str) -> Result<Option<Vec<String>>, String> {
+    let Some(items) = map_tool_list_raw(doc, key)? else {
         return Ok(None);
     };
     items
@@ -258,10 +294,9 @@ fn load_skill(path: &Path, default_name: &str, scope: Scope) -> Result<Skill, Ex
         )));
     }
     model_of(&doc).map_err(fail)?;
-    let allowed = map_tool_list(&doc, "allowed-tools").map_err(fail)?;
-    let declared_tools: Vec<Rule> = allowed
+    let (plain, var_entries) = map_allowed_tools(&doc).map_err(fail)?;
+    let declared_tools: Vec<Rule> = plain
         .iter()
-        .flatten()
         .map(|entry| parse_rule(entry).expect("validated when the definition was loaded"))
         .collect();
     // A repository's or a plugin's skill cannot approve anything unless the user trusts it.
@@ -292,6 +327,8 @@ fn load_skill(path: &Path, default_name: &str, scope: Scope) -> Result<Skill, Ex
         body: doc.body.clone(),
         allowed_tools,
         declared_tools,
+        var_entries,
+        plugin_root: None,
         digest: skill_trust::digest_of(text.as_bytes()),
         scope,
         path: path.to_path_buf(),
@@ -751,6 +788,7 @@ pub fn load_plugin_skills(plugin: &PluginDir) -> Result<Vec<Skill>, ExtensionErr
                 .unwrap_or_default()
         };
         let mut skill = load_skill(&file.path, &default_name, Scope::Plugin)?;
+        skill.plugin_root = Some(plugin.root.clone());
         let name = namespaced(&plugin.name, &file.segments, &skill.name);
         take_name(&mut seen, &name, &file.path)?;
         skill.name = name;
@@ -763,6 +801,7 @@ pub fn load_plugin_skills(plugin: &PluginDir) -> Result<Vec<Skill>, ExtensionErr
             .map(|s| s.to_string_lossy().into_owned())
             .unwrap_or_default();
         let mut skill = load_skill(&file.path, &stem, Scope::Plugin)?;
+        skill.plugin_root = Some(plugin.root.clone());
         let name = namespaced(&plugin.name, &file.segments, &skill.name);
         take_name(&mut seen, &name, &file.path)?;
         skill.name = name;
