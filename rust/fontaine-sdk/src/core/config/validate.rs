@@ -131,69 +131,61 @@ pub(crate) fn check_account(name: &str, account: &Account) -> Result<(), (String
         ));
     }
     let provider = account.kind.provider();
-    if account.wires.is_some() && !provider.accepts_wires() {
-        return Err((
-            format!("accounts.{name}.wires"),
-            format!("not used by kind = \"{}\"", provider.name()),
-        ));
-    }
-    if account.model_facts.is_some() && !provider.accepts_model_facts() {
-        return Err((
-            format!("accounts.{name}.model_facts"),
-            format!("not used by kind = \"{}\"", provider.name()),
-        ));
-    }
-    for (key, set) in [
-        ("prompt_caching", account.prompt_caching.is_some()),
-        ("cache_ttl", account.cache_ttl.is_some()),
-    ] {
-        if set && !provider.accepts_prompt_caching() {
-            return Err((
-                format!("accounts.{name}.{key}"),
-                format!("not used by kind = \"{}\"", provider.name()),
-            ));
-        }
-    }
+    not_used(
+        name,
+        provider,
+        &[
+            ("wires", account.wires.is_some(), provider.accepts_wires()),
+            (
+                "model_facts",
+                account.model_facts.is_some(),
+                provider.accepts_model_facts(),
+            ),
+            (
+                "prompt_caching",
+                account.prompt_caching.is_some(),
+                provider.accepts_prompt_caching(),
+            ),
+            (
+                "cache_ttl",
+                account.cache_ttl.is_some(),
+                provider.accepts_prompt_caching(),
+            ),
+            (
+                "context_editing",
+                account.context_editing.is_some(),
+                provider.accepts_context_editing(),
+            ),
+        ],
+    )?;
     if let Some(editing) = &account.context_editing {
-        if !provider.accepts_context_editing() {
-            return Err((
-                format!("accounts.{name}.context_editing"),
-                format!("not used by kind = \"{}\"", provider.name()),
-            ));
-        }
         check_context_editing(editing).map_err(|(key, message)| {
             (format!("accounts.{name}.context_editing.{key}"), message)
         })?;
     }
-    if account.quota.is_some() && !provider.accepts_quota() {
-        return Err((
-            format!("accounts.{name}.quota"),
-            format!("not used by kind = \"{}\"", provider.name()),
-        ));
-    }
-    if account.auth.is_some() && !provider.accepts_auth() {
-        return Err((
-            format!("accounts.{name}.auth"),
-            format!("not used by kind = \"{}\"", provider.name()),
-        ));
-    }
-    for (key, set) in [
-        ("context_tokens", account.context_tokens.is_some()),
-        ("think", account.think.is_some()),
-    ] {
-        if set && !provider.accepts_model_options() {
-            return Err((
-                format!("accounts.{name}.{key}"),
-                format!("not used by kind = \"{}\"", provider.name()),
-            ));
-        }
-    }
-    if account.thinking_off.is_some() && !provider.accepts_thinking_off() {
-        return Err((
-            format!("accounts.{name}.thinking_off"),
-            format!("not used by kind = \"{}\"", provider.name()),
-        ));
-    }
+    not_used(
+        name,
+        provider,
+        &[
+            ("quota", account.quota.is_some(), provider.accepts_quota()),
+            ("auth", account.auth.is_some(), provider.accepts_auth()),
+            (
+                "context_tokens",
+                account.context_tokens.is_some(),
+                provider.accepts_model_options(),
+            ),
+            (
+                "think",
+                account.think.is_some(),
+                provider.accepts_model_options(),
+            ),
+            (
+                "thinking_off",
+                account.thinking_off.is_some(),
+                provider.accepts_thinking_off(),
+            ),
+        ],
+    )?;
     if let Some(tokens) = account.context_tokens
         && tokens < MIN_OLLAMA_CONTEXT_TOKENS
     {
@@ -202,17 +194,20 @@ pub(crate) fn check_account(name: &str, account: &Account) -> Result<(), (String
             format!("must be at least {MIN_OLLAMA_CONTEXT_TOKENS}"),
         ));
     }
-    for (key, set) in [
-        ("cli_path", account.cli_path.is_some()),
-        ("claude_config_dir", account.claude_config_dir.is_some()),
-    ] {
-        if set && provider.credential() != crate::core::providers::CredentialPolicy::ExternalCli {
-            return Err((
-                format!("accounts.{name}.{key}"),
-                format!("not used by kind = \"{}\"", provider.name()),
-            ));
-        }
-    }
+    let external_cli =
+        provider.credential() == crate::core::providers::CredentialPolicy::ExternalCli;
+    not_used(
+        name,
+        provider,
+        &[
+            ("cli_path", account.cli_path.is_some(), external_cli),
+            (
+                "claude_config_dir",
+                account.claude_config_dir.is_some(),
+                external_cli,
+            ),
+        ],
+    )?;
     check_network_shape(&account.network())
         .map_err(|(key, message)| (format!("accounts.{name}.{key}"), message))?;
     if provider.base_url_policy() == providers::BaseUrlPolicy::Required
@@ -226,6 +221,24 @@ pub(crate) fn check_account(name: &str, account: &Account) -> Result<(), (String
     provider
         .validate(account)
         .map_err(|(key, message)| (format!("accounts.{name}.{key}"), message))
+}
+
+/// The first row whose key is set although the provider does not accept it, as the error
+/// `check_account` reports. Rows are `(key, is_set, accepts)`, checked in order.
+fn not_used(
+    name: &str,
+    provider: &dyn providers::Provider,
+    rows: &[(&str, bool, bool)],
+) -> Result<(), (String, String)> {
+    for &(key, is_set, accepts) in rows {
+        if is_set && !accepts {
+            return Err((
+                format!("accounts.{name}.{key}"),
+                format!("not used by kind = \"{}\"", provider.name()),
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn check_context_editing(editing: &ContextEditing) -> Result<(), (&'static str, String)> {
