@@ -783,7 +783,8 @@ async fn dropping_the_registry_terminates_its_jobs() {
     {
         let pid = pid_in(&pid_file).await;
         drop(jobs);
-        assert!(gone(pid));
+        // The drop waits for the leader only; the backgrounded sleeper's end can lag it.
+        until("the child to be stopped", || gone(pid)).await;
     }
     #[cfg(not(target_os = "linux"))]
     drop(jobs);
