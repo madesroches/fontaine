@@ -189,7 +189,8 @@ lent, with one warning, when a substituted value holds `*`, `?`, `[`, `]`, `\`, 
 quote, when the result no longer parses, or when a name has no value. This is stricter than Claude
 Code. A variable in any other rule, such as `Read(${CLAUDE_SKILL_DIR}/**)`, is refused with a
 warning, because a leading `/` in a path rule anchors to the workspace roots. On Windows every
-directory holds a `\`, so no variable rule is lent there.
+directory holds a `\`, so no rule naming a directory variable (`${CLAUDE_SKILL_DIR}`,
+`${CLAUDE_PROJECT_DIR}`, `${CLAUDE_PLUGIN_ROOT}`) is lent there.
 
 ### Trusted skills
 

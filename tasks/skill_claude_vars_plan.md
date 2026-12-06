@@ -125,7 +125,7 @@ non-plugin skill) is refused the same way, not at load. It never panics. The war
 deduplicated per skill and entry, the way `warn_skill_not_trusted` uses `skill_warned`.
 
 On Windows every skill, project and plugin directory contains `\`, so the character refusal
-means no variable rule is ever lent there. There is no Windows exception for `\` and no `/`
+means no rule naming a directory variable is ever lent there. There is no Windows exception for `\` and no `/`
 rendering for rule text. Body and `!` command substitution is unaffected.
 
 ## Implementation Steps
@@ -174,8 +174,8 @@ rendering for rule text. Body and `!` command substitution is unaffected.
 - 2026-12-05: A rule whose substituted value contains `* ? [ ] \`, whitespace or a quote, or
   whose substituted specifier fails `parse_rule`, is not lent (one warning). This is stricter than
   Claude Code, which keeps a path from widening a specific rule or breaking its parse.
-- AFK: 2026-12-05: On Windows no variable `allowed-tools` rule is lent, because every path
-  holds `\` and the character refusal stands (fail closed); lending tests are `#[cfg(unix)]`.
+- AFK: 2026-12-05: On Windows no `allowed-tools` rule naming a directory variable (`SKILL_DIR`,
+  `PROJECT_DIR`, `PLUGIN_ROOT`) is lent, because every path holds `\` and the character refusal stands (fail closed); lending tests are `#[cfg(unix)]`.
 - AFK: 2026-12-05: Variables are substituted only in shell-class `allowed-tools` rules; a
   variable entry in a path-class (or other non-shell) rule is refused at lend time with one
   warning, not rendered with a `//` anchor, which would widen grants outside the workspace.

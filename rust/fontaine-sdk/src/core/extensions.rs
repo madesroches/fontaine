@@ -202,12 +202,7 @@ fn map_tool_list_raw(doc: &Document, key: &str) -> Result<Option<Vec<String>>, S
 }
 
 fn map_tool_list(doc: &Document, key: &str) -> Result<Option<Vec<String>>, String> {
-    if matches!(doc.get(key), Some(Value::Nested)) {
-        return Err(format!(
-            "`{key}` must be a list or a comma-separated string"
-        ));
-    }
-    let Some(items) = doc.list(key) else {
+    let Some(items) = map_tool_list_raw(doc, key)? else {
         return Ok(None);
     };
     items
