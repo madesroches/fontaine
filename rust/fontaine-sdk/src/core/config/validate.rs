@@ -23,7 +23,7 @@ const ENV_RESERVED_PREFIX: &str = "FONTAINE_";
 
 /// Parses one settings file and runs every check that does not depend on the rest of the
 /// environment: schema, per-scope key rules and value shapes. Phase-gated value rules and
-/// env/credential resolution are left to [`load`].
+/// env/credential resolution are left to [`super::load`].
 pub fn parse_settings(text: &str, path: &Path, column: Column) -> Result<Settings, ConfigError> {
     parse_settings_with_hint(text, path, column, None).map(|(settings, _)| settings)
 }
