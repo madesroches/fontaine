@@ -1,0 +1,65 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8">
+<title>F — Keyboard navigation between cards in the transcript view</title><style>
+:root{--bg:#1d1f21;--fg:#d0d0d0;--dim:#7a7f86;--green:#4ec96b;--red:#e05561;--cyan:#38c2d6;
+--yellow:#e3c34a;--magenta:#c678dd;--link:#6cb6ff;--sel:#2f3a46;--page:#111315}
+*{box-sizing:border-box}
+body{margin:0;background:var(--page);color:#c9ccd1;font:14px/1.45 -apple-system,Segoe UI,sans-serif;padding:28px}
+h1{font-size:20px;margin:0 0 4px;color:#eef}
+h2{font-size:15px;margin:28px 0 8px;color:#dde}
+p.lede{margin:0 0 18px;color:#9aa3ad;max-width:980px}
+.note{color:#9aa3ad;max-width:980px;margin:6px 0 0}
+.pair{display:flex;gap:22px;flex-wrap:wrap;align-items:flex-start}
+.term{background:var(--bg);border-radius:8px;box-shadow:0 6px 24px #0008;overflow:hidden;width:min(100%,860px)}
+.bar{background:#2a2d31;padding:6px 10px;font:12px sans-serif;color:#8a9099;display:flex;gap:6px;align-items:center}
+.bar i{width:11px;height:11px;border-radius:50%;display:inline-block;background:#555}
+.bar i:nth-child(1){background:#ff5f57}.bar i:nth-child(2){background:#febc2e}.bar i:nth-child(3){background:#28c840}
+.bar span{margin-left:10px}
+pre{margin:0;padding:10px 12px 12px;font:13px/1.38 "JetBrains Mono","Cascadia Code","DejaVu Sans Mono",Menlo,monospace;color:var(--fg);white-space:pre;overflow-x:auto}
+.d{color:var(--dim)}.g{color:var(--green)}.r{color:var(--red)}.c{color:var(--cyan)}.y{color:var(--yellow)}
+.m{color:var(--magenta)}.b{font-weight:700}.i{font-style:italic}.l{color:var(--link);text-decoration:underline}
+.sel{background:var(--sel);display:inline-block;width:100%}
+.hl{outline:1px dashed #e3c34a88;outline-offset:1px}
+.rev{background:var(--fg);color:var(--bg)}
+.sb{color:var(--dim)}
+.tag{font-size:11px;padding:1px 6px;border-radius:9px;background:#2d3640;color:#9cc;margin-left:6px;vertical-align:middle}
+table{border-collapse:collapse;margin-top:8px;font-size:13px}
+td,th{border:1px solid #333a42;padding:5px 9px;text-align:left;vertical-align:top}
+th{background:#22272d;color:#dde}
+code{font-family:"JetBrains Mono",Menlo,monospace;font-size:12.5px;color:#cfe}
+a{color:#7cc4ff}
+ul{margin:6px 0;padding-left:20px;max-width:980px}
+</style></head><body>
+<h1>F — Keyboard navigation between cards in the transcript view</h1><p class="lede">The view gains a focused card (tool calls and reasoning). Alt+PgUp from the main screen opens the view focused on the latest card, which is shown whole: that keystroke is the new expand. Enter folds a card back to its transcript form, so a long session can be skimmed.</p>
+<h2>1 · Alt+PgUp from the main screen: view opens on the latest card, whole</h2><div class="term"><div class="bar"><i></i><i></i><i></i><span>fontaine — ~/src/fontaine</span></div><pre>┌ transcript ──────────────────────────────────────────────────────────────────────────────────┐
+│ <span class="d">• read rust/fontaine-tui/src/transcript.rs</span><span class="g"> ✓</span>
+│ <span class="sel"><span class="y b">▌</span><span class="d">• shell cargo test -p fontaine-tui</span><span class="g"> ✓</span><span class="d">  #11</span></span>
+│ <span class="d">  │    Compiling fontaine-tui v0.9.0</span>
+│ <span class="d">  │     Finished `test` profile in 41.2s</span>
+│ <span class="d">  │      Running unittests src/lib.rs</span>
+│ <span class="d">  │ </span>
+│ <span class="d">  │ running 413 tests</span>
+│ <span class="d">  │ …</span>
+│ <span class="d">↑↓ PgUp/PgDn scroll · alt+PgUp/PgDn or [ ] card · enter fold/unfold · esc close</span>
+└──────────────────────────────────────────────────────────────────────────────────────────────┘
+<span class="d">┌ message · Enter sends · Alt+Enter new line ──────────────────────────────────────────────────┐</span>
+<span class="d">│                                                                                              │</span>
+<span class="d">└──────────────────────────────────────────────────────────────────────────────────────────────┘</span>
+<span class="y b"> ⏵⏵ auto mode on</span><span class="sb"> · ~/src/fontaine (tui-expand-hint) · opus · ctx 38% · shift+tab mode</span></pre></div><h2>2 · Enter folds the focused card; Alt+PgDn moves on</h2><div class="term"><div class="bar"><i></i><i></i><i></i><span>fontaine — ~/src/fontaine</span></div><pre>┌ transcript ──────────────────────────────────────────────────────────────────────────────────┐
+│ <span class="d">• read rust/fontaine-tui/src/transcript.rs</span><span class="g"> ✓</span>
+│ <span class="sel"><span class="y b">▌</span><span class="d">• shell cargo test -p fontaine-tui</span><span class="g"> ✓</span><span class="d">  #11 · folded</span></span>
+│ <span class="d">  │ … 412 earlier rows</span>
+│ <span class="d">  │ test result: FAILED. 412 passed; 1 failed</span>
+│ <span class="d">• edit rust/fontaine-tui/src/transcript.rs</span><span class="g"> ✓</span>
+│   <span class="b">rust/fontaine-tui/src/transcript.rs  +27 -9</span>
+│ <span class="d">↑↓ PgUp/PgDn scroll · alt+PgUp/PgDn or [ ] card · enter fold/unfold · esc close</span>
+└──────────────────────────────────────────────────────────────────────────────────────────────┘</pre></div><h2>Keys</h2><table><tr><th>Key</th><th>Main screen</th><th>Transcript view</th></tr>
+<tr><td>PgUp</td><td>Open the view, one page above the end</td><td>Scroll a page (today)</td></tr>
+<tr><td>PgDn</td><td>— (nothing below the live area)</td><td>Scroll a page (today)</td></tr>
+<tr><td>Alt+PgUp</td><td>Open the view focused on the latest tool / reasoning card</td><td>Focus the previous card, scrolled into view</td></tr>
+<tr><td>Alt+PgDn</td><td>—</td><td>Focus the next card</td></tr>
+<tr><td><code>[</code> <code>]</code></td><td>(typing)</td><td>Same as Alt+PgUp / Alt+PgDn, for terminals that eat Alt+PgUp</td></tr>
+<tr><td>Enter / Space</td><td>(submit / typing)</td><td>Fold or unfold the focused card</td></tr>
+<tr><td>Ctrl-O, Esc, q</td><td>Ctrl-O opens</td><td>Close (today)</td></tr>
+</table><p class="note">Modifier choice: Shift+PgUp/PgDn is taken by most terminals for their own scrollback, and Ctrl+PgUp/PgDn switches tabs in GNOME Terminal and several others. Alt+PgUp/PgDn is the least contended, so it is the proposed default (to be checked per terminal before shipping). Both are new bindable <code>[keybindings]</code> actions (<code>card_previous</code>, <code>card_next</code>), with <code>[</code> <code>]</code> as a fallback inside the view.</p>
+<p class="note"><a href="index.html">← all options</a></p>
+</body></html>
