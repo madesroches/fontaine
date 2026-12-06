@@ -90,13 +90,21 @@ else is left byte-for-byte, including `${CLAUDE_PLUGIN_DATA}`, unknown names and
 
 ### `allowed-tools` rules
 
-In `lend_rules`, before granting, map each rule's `specifier` through `substitute_vars`. This
-applies to user-scope `allowed_tools` and to a trusted plugin skill's specific rules, and to the
-`declared` strings sent to the guardian as context, so the guardian sees the same text the
-command will have. Trust is unchanged: a plugin skill still lends nothing until trusted, and the
-digest still pins the file as written. One check comes first. If a substituted value contains a
-`*`, Fontaine refuses to lend that rule and warns once through `state.warn`. A `*` in a path would
-turn a specific rule into a wildcard.
+`load_skill` validates each `allowed-tools` entry (after `map_tool_entry`) only once the known
+`${CLAUDE_*}` names in it are replaced with a placeholder literal path, because `parse_rule`
+rejects a shell word holding a parameter expansion. `declared_tools` and `allowed_tools` keep the
+parsed `Rule`s of entries without a `${CLAUDE_*}` name. A new `Skill` field `var_entries:
+Vec<String>` keeps the mapped text of entries that have one, unparsed.
+
+In `lend_rules`, each `var_entries` string is substituted with `substitute_vars` and only then
+parsed into a `Rule`. This applies to user-scope entries and to a trusted plugin skill's
+specific entries, and the substituted rules join the `declared` strings sent to the guardian as
+context, so the guardian sees the same text the command will have. Trust is unchanged: a plugin
+skill still lends nothing until trusted, and the digest still pins the file as written. Fontaine
+refuses to lend an entry, and warns once through `state.warn`, if any substituted value contains
+`*`, `?`, `[`, `]`, `\`, whitespace or a quote character, or if the substituted text no longer
+parses with `parse_rule`. It never panics. Such a character would turn a specific rule into a
+wildcard or break the shell word.
 
 ### No environment export
 
@@ -106,16 +114,17 @@ loop skills do. With it, the model does not search the filesystem.
 
 ## Implementation Steps
 
-1. `core/extensions.rs`: add `plugin_root: Option<PathBuf>` to `Skill`. Set it in
-   `load_plugin_skills` and set `None` in `load_skill`'s default path. Update every struct literal
+1. `core/extensions.rs`: add `plugin_root: Option<PathBuf>` and `var_entries: Vec<String>` to
+   `Skill`. Set `plugin_root` in `load_plugin_skills` and `None` in `load_skill`'s default path.
+   Validate entries with variables against a placeholder path, as in Design. Update every struct literal
    in the tests (`fontaine-tui/src/{confirm_prompt,linear,reports,skill_trust_prompt}.rs` and any
    others the compiler finds).
 2. `core/skills.rs`: add `SkillVars` and `substitute_vars` with unit tests. Wire them into `expand`
-   and `lend_rules` as described in Design, and add the base-directory prefix.
+   and `lend_rules` (substitute `var_entries`, then `parse_rule`) as described in Design, and add
+   the base-directory prefix.
 3. Update existing tests that assert exact expanded text (`fontaine-sdk/tests/extensions.rs`,
    `trusted_skills.rs`) for the prefix.
-4. Add the integration test (see Testing Strategy).
-5. Docs (see Documentation). Add a Decisions line to the master plan's `### Extensibility`
+4. Docs (see Documentation). Add a Decisions line to the master plan's `### Extensibility`
    section.
 
 ## Files to Modify
@@ -124,8 +133,7 @@ loop skills do. With it, the model does not search the filesystem.
 - `rust/fontaine-sdk/src/core/extensions.rs`
 - `rust/fontaine-sdk/tests/extensions.rs`, `rust/fontaine-sdk/tests/trusted_skills.rs`
 - `rust/fontaine-tui/src/{confirm_prompt,linear,reports,skill_trust_prompt}.rs` (struct literals)
-- `rust/fontaine/tests/` (new headless test, in an existing skills/plugin test file)
-- `docs/extensions.md`, `docs/plugins.md`
+- `docs/extensions.md`, `docs/plugins.md`, `docs/guardian.md`
 - `tasks/fontaine_harness_plan.md` (Decisions)
 
 ## Trade-offs
@@ -146,8 +154,9 @@ loop skills do. With it, the model does not search the filesystem.
   directory, and inventing one is out of scope.
 - 2026-12-05: `${CLAUDE_EFFORT}` stays literal when the session has no effort set. Fontaine's
   "none" has no Claude Code word.
-- 2026-12-05: A rule whose substituted specifier contains `*` is not lent. This is stricter than
-  Claude Code, which keeps a path from widening a specific rule into a wildcard.
+- 2026-12-05: A rule whose substituted value contains `* ? [ ] \`, whitespace or a quote, or
+  whose substituted specifier fails `parse_rule`, is not lent (one warning). This is stricter than
+  Claude Code, which keeps a path from widening a specific rule or breaking its parse.
 
 ## Documentation
 
@@ -155,6 +164,8 @@ loop skills do. With it, the model does not search the filesystem.
   `${CLAUDE_*}` variables, the ordering (arguments first), the plugin-only ones, that the bare
   shell form is not exported, and the base-directory line. In "`allowed-tools`", note that
   specifiers are substituted.
+- `docs/guardian.md`: the `invoked_skill` text is the skill text after argument and `${CLAUDE_*}`
+  substitution and before its `!` commands run; it excludes the base-directory line.
 - `docs/plugins.md`: under the `${CLAUDE_PLUGIN_ROOT}` paragraph, note that it also expands in
   plugin skill text and rules, and that `${CLAUDE_PLUGIN_DATA}` is not supported.
 
@@ -173,16 +184,11 @@ SDK integration tests (`fontaine-sdk/tests/extensions.rs`, `trusted_skills.rs`, 
   `` !`echo ${CLAUDE_SKILL_DIR}` `` expands to absolute paths, and its output starts with the
   base-directory line.
 - A user skill whose `allowed-tools` has `Bash(echo ${CLAUDE_SKILL_DIR})` lends a rule that
-  allows the substituted command with no prompt. A skill dir containing `*` lends nothing and
-  warns.
+  allows the substituted command with no prompt, and such an entry loads without error. A skill
+  dir containing `*` (or whitespace) lends nothing and warns.
 - The `InvokedSkill` excerpt holds substituted text and no base-directory line.
-
-Headless regression for the reported stall (`rust/fontaine/tests/`, through `fontaine -p` with
-fixture models): a user skill `loop` whose `!` command reads its sibling,
-`` !`cat "${CLAUDE_SKILL_DIR}/../sibling/SKILL.md"` ``, renders the sibling's text with no approval
-requested. This pins the bug that happened in the wild end to end, through the real surface.
-That covers what a unit test against `SkillRuntime` cannot: the `-p` wiring of the session's
-project dir and session id.
+- `${CLAUDE_PROJECT_DIR}` and `${CLAUDE_SESSION_ID}` expand to the rig's primary root and session
+  id.
 
 ## Open Questions
 
