@@ -135,8 +135,8 @@ deduplicated per skill and entry, the way `warn_skill_not_trusted` uses `skill_w
    `record_of`) and the untrusted-plugin warning in `lend_rules` cover `var_entries`.
 3. Update existing tests that assert exact expanded text (`fontaine-sdk/tests/extensions.rs`,
    `trusted_skills.rs`) for the prefix.
-4. Docs (see Documentation). Add a Decisions line to the master plan's `### Extensibility`
-   section.
+4. Docs (see Documentation) and a `CHANGELOG.md` `[Unreleased]` entry for #879. Add a Decisions
+   line to the master plan's `### Extensibility` section.
 
 ## Files to Modify
 
@@ -147,6 +147,7 @@ deduplicated per skill and entry, the way `warn_skill_not_trusted` uses `skill_w
 - `rust/fontaine-sdk/tests/extensions.rs`, `rust/fontaine-sdk/tests/trusted_skills.rs`
 - `rust/fontaine-tui/src/{confirm_prompt,linear,reports,skill_trust_prompt}.rs` (struct literals)
 - `docs/extensions.md`, `docs/plugins.md`, `docs/guardian.md`
+- `CHANGELOG.md`
 - `tasks/fontaine_harness_plan.md` (Decisions)
 
 ## Decisions
@@ -198,6 +199,14 @@ SDK integration tests (`fontaine-sdk/tests/extensions.rs`, `trusted_skills.rs`, 
 - The `InvokedSkill` excerpt holds substituted text and no base-directory line.
 - `${CLAUDE_PROJECT_DIR}` and `${CLAUDE_SESSION_ID}` expand to the rig's primary root and session
   id.
+- Trust paths (`skill(...)` fixture in `fontaine-tui/src/skill_trust_prompt.rs`, the
+  `trusted_skills.rs` setup):
+  - `split_tools` and `record_of` list a variable entry as written, classified by its placeholder
+    form.
+  - `untrusted_with_tools` returns a plugin skill whose only `allowed-tools` entry has a variable.
+  - A trusted plugin skill lends its substituted specific rule and notes its wildcard one.
+  - Each unresolvable name (`CLAUDE_PLUGIN_DATA`, `CLAUDE_EFFORT` unset, `CLAUDE_PLUGIN_ROOT` in a
+    non-plugin skill) is refused with exactly one warning.
 
 ## Open Questions
 
