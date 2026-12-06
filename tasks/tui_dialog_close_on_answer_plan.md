@@ -5,7 +5,7 @@
 ## Overview
 
 Since #889 the one-off confirmation dialogs in the TUI close on any key, including keys they
-ignore: keys inside the 400 ms answer grace, keys that are not `y`/`n`/`Esc`, key releases and
+ignore: keys inside the 400 ms answer grace, keys that are not `y`/`n`/`Esc` and
 Ctrl chords. The key is dropped and the dialog vanishes unanswered. That defeats the grace period,
 which exists so that typed-ahead keys cannot dismiss a pairing or MCP-server confirmation, and it
 makes `fontaine-tui`'s `a_pairing_confirmed_during_the_auto_mode_setup_scan_is_answered`
@@ -89,17 +89,16 @@ fully (the bug is in `App::handle_key`'s close decision, reachable with construc
 - New test in `app.rs` `tests`, e.g.
   `a_one_off_confirmation_stays_open_on_keys_it_does_not_answer` (pins #891). For each of the
   eight closing variants (`Server`, `Pairing`, `GuardianOff`, `AfkReview`, `SkillTrust`,
-  `Plugin`, `SetupReview`, `SetupComposition`), open the dialog on a fresh `app()` and:
+  `Plugin`, `SetupReview`, `SetupComposition`), use eight separate `App`s, one dialog each. Open all eight, press the in-grace key on each, sleep
+  once for `ANSWER_GRACE`, then run steps 2–3 on each:
   1. press a key inside the grace period (e.g. `y`) → `Action::None`, dialog still open;
   2. after `std::thread::sleep(crate::confirm_prompt::ANSWER_GRACE)` (the pattern existing
-     `app.rs` tests use), press a non-answer key (e.g. `Char('p')`, `Enter`) and a Ctrl chord
+     `app.rs` tests use), press a non-answer key (e.g. `Char('p')`, `Enter`) and a Ctrl chord (`Ctrl+Y`)
      → `Action::None`, dialog still open;
   3. press `n` (or `Esc`) → the matching answer action, dialog closed — proves the guard did not
      stop real answers from closing.
   To keep the test under a second, open all eight dialogs' prompts before a single sleep, or
-  loop with one sleep: one `ANSWER_GRACE` sleep for the whole test, not one per variant. Since
-  only the front dialog receives keys, drive them in `DialogKind` priority order, closing each
-  with its answer before the next.
+  loop with one sleep: one `ANSWER_GRACE` sleep for the whole test, not one per variant.
 - The existing integration test
   `rust/fontaine-tui/tests/remote.rs::a_pairing_confirmed_during_the_auto_mode_setup_scan_is_answered`
   is the end-to-end reproducer; it must pass. Run it repeatedly (e.g. 10 runs via a shell loop
