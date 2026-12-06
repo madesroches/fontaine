@@ -34,14 +34,16 @@ resets to the new, empty conversation through the existing event stream.
 - `/clear` keeps the session: same id, ledger, audit log, grants and mode (Sessions Decisions,
   2026-10-24). Only the conversation, transcript, todos, goal, schedule and idle agents go.
 - Mirror: `MirrorTracker::diff` (`rust/fontaine-tui/src/remote/event.rs:357`) compares the host
-  `App` with what was last published. After `Ui::clear` empties `app.transcript` and
-  `app.agent_views`, the next `publish_remote` diff emits `Truncate { len: 0, agent: None }`, a
-  `Set` for each notice the clear wrote, `AgentGone` for each mirrored agent, and a `Status` whose
-  `session.task` (`suggested_name`, reset by the clear) changed. Android applies these in
+  `App` with what was last published; `publish_remote` (`remote.rs:1011`) runs it only at draw.
+  `Ui::clear` empties `app.transcript` and `app.agent_views` and then writes its notices (1 to 3)
+  before any draw, so the next diff emits `Truncate { len: 1..=3 }` (or no `Truncate` at all when
+  the old transcript was no longer than the notices) plus `Set`s, `AgentGone` for each mirrored
+  agent, and a `Status` whose `session.task` (`suggested_name`, reset by the clear) changed.
+  `/rewind` (`rewind.rs:56`) has the same shape and, at the host, does not reprint. Android applies these in
   `Mirror::apply` (`rust/fontaine-android/src/app.rs:1101-1107`); the attach TUI applies them in
   `client_ui::apply_event` (`rust/fontaine-tui/src/remote/client_ui.rs:63`). The only gap is
   that `mirror_truncate` on the attach TUI does not request a reprint, so the old rows stay in the
-  terminal's scrollback. A snapshot (`apply_snapshot`, `client_ui.rs:97`) sets `app.reprint`.
+  terminal's scrollback, and nothing in the stream tells a clear apart from a rewind. A snapshot (`apply_snapshot`, `client_ui.rs:97`) sets `app.reprint`.
 - Mid-turn: a device slash line is a `Queued::Command` in `Steering`. Like a typed `/clear` queued
   during a turn, it runs once the turn ends (`turn.rs:979-1004`). `CommandOutcome::Cleared` then
   drops every remote submission behind it with an audit record. `/clear` stays refused while a
@@ -82,6 +84,11 @@ remote_clear(runtime) -> usize
 
 ### 3. Attach TUI scrollback
 
+In `Ui::clear`, call `self.publish_remote()` right after the transcript, `agent_views` and view
+are cleared and before the first notice, so the diff publishes `Truncate { len: 0, agent: None }`
+(and the `AgentGone`s) for the clear, and the notices follow as `Set`s at the next draw. A rewind
+is untouched and still truncates to a non-zero length or not at all.
+
 In `client_ui::apply_event`, a `Truncate { len: 0, agent: None }` that actually cut entries
 (`mirror_truncate` returns `true`) sets `app.reprint = true`, as `apply_snapshot` does. The device's
 terminal then drops the old conversation from screen and scrollback the way the host's `/clear`
@@ -102,7 +109,9 @@ with audit records, and those queued before it run first, in arrival order.
    doc comment; delete `running_project_binding`.
    `rust/fontaine-tui/src/ui/commands/context.rs`: update the comment at lines 22-23 ("Only a
    clear that happened tears the inbox down"), which no longer holds.
-4. `rust/fontaine-tui/src/remote/client_ui.rs`: reprint on a main truncate to 0 that cut entries.
+4. `rust/fontaine-tui/src/ui/commands/context.rs`: in `Ui::clear`, `self.publish_remote()` after
+   the clears and before the notices.
+   `rust/fontaine-tui/src/remote/client_ui.rs`: reprint on a main truncate to 0 that cut entries.
 5. Tests (see Testing Strategy).
 6. Docs and the master plan's Decisions (see Documentation).
 
@@ -127,12 +136,14 @@ with audit records, and those queued before it run first, in arrival order.
 - **Keep the endpoint only for a device-sent `/clear`.** Rejected: two behaviours for one command,
   and the host-typed case has the same reason to keep devices attached.
 - **A dedicated `Cleared` event or a forced snapshot.** Rejected: the diff already emits
-  `Truncate{0}` + `AgentGone` + `Status`, which both clients apply. A new event variant would need
+  `Truncate{0}` (once `Ui::clear` publishes before its notices) + `AgentGone` + `Status`, which both
+  clients apply. A new event variant would need
   a client-side fallback for older apps for no gain.
 
 ## Decisions
 
 - 2026-12-05: `/clear` keeps the remote-control endpoint: the queued remote entries, still drained, are what could cross the context boundary (#627); pairings and bindings belong to the session, which `/clear` keeps.
+- AFK: 2026-12-05: `Ui::clear` publishes the mirror diff right after emptying the transcript so devices get `Truncate { len: 0 }`, and the attach TUI reprints only on that; rejected reprinting on any main `Truncate`, because it would reprint on rewinds (which the host does not) and misses a clear that emits no `Truncate` at all.
 
 ## Documentation
 
@@ -159,9 +170,9 @@ Unit:
 - `fontaine-android/src/commands.rs`: `names_are_unique` and the picker tests still pass; a
   `/cl` prefix suggests `clear`.
 - `event.rs`: the pinning test passes. A new test: host with entries, diff delivered to a
-  device app, then the host `transcript.clear()` followed by the clear notice (as `Ui::clear`
-  does), and the next diff delivered. The device's main transcript then holds only what the host
-  shows.
+  device app, then the host `transcript.clear()` and a diff (as `Ui::clear`'s publish does), which
+  is exactly `Truncate { len: 0, agent: None }`, then the clear notice and the next diff
+  delivered. The device's main transcript then holds only what the host shows.
 - `client_ui.rs`: a `Truncate { len: 0 }` that cuts entries sets `reprint`; a non-zero truncate
   and a truncate on an empty transcript do not.
 
