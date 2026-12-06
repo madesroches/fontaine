@@ -247,19 +247,22 @@ impl Status {
             guardian_off: app.guardian_off,
             queued: app.queued.clone(),
             todos: app.todos.items().to_vec(),
-            cwd: app.cwd.display().to_string(),
-            branch: app.branch.clone(),
-            running_agents: app.running_agents,
-            background_shells: app.background_shells,
-            background_monitors: app.background_monitors,
-            scheduled: app.scheduled,
-            goal: app.goal.map(|(age, waiting)| (age.as_secs(), waiting)),
+            cwd: app.status.cwd.display().to_string(),
+            branch: app.status.branch.clone(),
+            running_agents: app.status.running_agents,
+            background_shells: app.status.background_shells,
+            background_monitors: app.status.background_monitors,
+            scheduled: app.status.scheduled,
+            goal: app
+                .status
+                .goal
+                .map(|(age, waiting)| (age.as_secs(), waiting)),
             modes: crate::statusbar::cycle_modes()
                 .iter()
                 .map(|mode| mode.as_str().to_string())
                 .collect(),
             skills: app.device_skills.clone(),
-            session: Some(app.session_identity.clone()),
+            session: Some(app.status.session_identity.clone()),
         }
     }
 }
@@ -527,14 +530,14 @@ mod tests {
     #[test]
     fn the_status_carries_the_session_identity_and_an_old_shape_still_parses() {
         let mut app = host();
-        app.session_identity = SessionIdentity {
+        app.status.session_identity = SessionIdentity {
             computer: "box".into(),
             root: "/w/proj".into(),
             name: Some("docs".into()),
             task: None,
         };
         let status = Status::of(&app);
-        assert_eq!(status.session.as_ref(), Some(&app.session_identity));
+        assert_eq!(status.session.as_ref(), Some(&app.status.session_identity));
         let mut json = serde_json::to_value(&status).unwrap();
         json.as_object_mut().unwrap().remove("session");
         let old: Status = serde_json::from_value(json).unwrap();
@@ -1143,8 +1146,8 @@ mod tests {
     #[test]
     fn the_background_job_counts_round_trip_and_default_when_absent() {
         let mut app = host();
-        app.background_shells = 2;
-        app.background_monitors = 1;
+        app.status.background_shells = 2;
+        app.status.background_monitors = 1;
         let status = Status::of(&app);
         let wire = serde_json::to_value(&status).expect("a status serializes");
         let back: Status = serde_json::from_value(wire.clone()).expect("a status parses");

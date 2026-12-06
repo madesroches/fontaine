@@ -1,5 +1,6 @@
 use std::ops::ControlFlow;
 
+use crate::dialogs::{Dialog, DialogKind};
 use crate::{Action, Ui};
 use fontaine_sdk::core::agent::AgentRuntime;
 
@@ -35,11 +36,13 @@ impl<R: FnMut(&mut crate::App)> Ui<R> {
             self.app.transcript.error(message);
             return ControlFlow::Continue(());
         }
-        self.app.begin_guardian_off();
+        self.app
+            .dialogs
+            .begin(Dialog::GuardianOff(crate::guardian_prompt::new()));
         loop {
             self.draw(runtime);
             let Some(input) = self.input.recv().await else {
-                self.app.guardian_off_prompt = None;
+                self.app.dialogs.close(DialogKind::GuardianOff);
                 return ControlFlow::Continue(());
             };
             let action = self.dialog_input(runtime, input);

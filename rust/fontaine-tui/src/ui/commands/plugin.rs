@@ -1,3 +1,4 @@
+use crate::dialogs::{Dialog, DialogKind};
 use std::ops::ControlFlow;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -75,11 +76,11 @@ impl<R: FnMut(&mut crate::App)> Ui<R> {
         let (skill_rows, _hidden_skills) = crate::commands::skill_menu(skills.clone());
         let (prompt_rows, hidden_prompts) = crate::commands::prompt_menu(prompts.to_vec(), &skills);
         self.app.device_skills = crate::commands::skill_summaries(&skill_rows);
-        self.app.menu = crate::commands::builtin_menu();
-        self.app.menu.extend(skill_rows);
-        self.app.menu.extend(prompt_rows);
-        self.app.menu.sort_by(|a, b| a.name.cmp(&b.name));
-        self.app.menu_prompts = prompts.to_vec();
+        self.app.slash.menu = crate::commands::builtin_menu();
+        self.app.slash.menu.extend(skill_rows);
+        self.app.slash.menu.extend(prompt_rows);
+        self.app.slash.menu.sort_by(|a, b| a.name.cmp(&b.name));
+        self.app.slash.menu_prompts = prompts.to_vec();
         for name in hidden_prompts {
             if !self.app.noticed_hidden_prompt(&name) {
                 self.app.mark_hidden_prompt_noticed(&name);
@@ -211,12 +212,16 @@ impl<R: FnMut(&mut crate::App)> Ui<R> {
     ) -> Option<bool> {
         // The dialog is cut to fit; the transcript keeps all of it.
         self.app.transcript.notice(summary.join("\n"));
-        self.app
-            .begin_plugin_prompt(plugin_prompt::new(change, plugin, summary, fingerprint));
+        self.app.dialogs.begin(Dialog::Plugin(plugin_prompt::new(
+            change,
+            plugin,
+            summary,
+            fingerprint,
+        )));
         loop {
             self.draw(runtime);
             let Some(input) = self.input.recv().await else {
-                self.app.plugin_prompt = None;
+                self.app.dialogs.close(DialogKind::Plugin);
                 return None;
             };
             match self.dialog_input(runtime, input) {
@@ -235,15 +240,17 @@ impl<R: FnMut(&mut crate::App)> Ui<R> {
         skill: &Skill,
         previous: Option<&skill_trust::TrustRecord>,
     ) -> Option<bool> {
-        self.app.begin_skill_trust(skill_trust_prompt::new(
-            skill,
-            previous,
-            SkillTrustFooter::Install,
-        ));
+        self.app
+            .dialogs
+            .begin(Dialog::SkillTrust(skill_trust_prompt::new(
+                skill,
+                previous,
+                SkillTrustFooter::Install,
+            )));
         loop {
             self.draw(runtime);
             let Some(input) = self.input.recv().await else {
-                self.app.skill_trust_prompt = None;
+                self.app.dialogs.close(DialogKind::SkillTrust);
                 return None;
             };
             match self.dialog_input(runtime, input) {

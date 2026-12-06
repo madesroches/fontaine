@@ -557,6 +557,7 @@ mod tests {
     use super::*;
     use crate::app::Input;
     use crate::commands::ExpandTarget;
+    use crate::dialogs::Dialog;
     use crate::model_picker::{Group, ModelPicker, PickerPurpose};
     use fontaine_sdk::core::models::ModelRef;
     use fontaine_sdk::core::permissions::{ApprovalRequest, Offers};
@@ -888,7 +889,7 @@ mod tests {
         assert!(rows[0].contains("llama3"), "{rows:?}");
 
         let mut app = App::new(PermissionMode::Manual, "m".into());
-        app.completion = Some(crate::app::CompletionList {
+        app.slash.completion = Some(crate::app::CompletionList {
             mention: crate::complete::Token {
                 start: 0,
                 end: 1,
@@ -1291,7 +1292,8 @@ mod tests {
         rig.app.running = true;
         rig.render();
         rig.app
-            .begin_server(crate::server_prompt::new("github", "d"));
+            .dialogs
+            .begin(Dialog::Server(crate::server_prompt::new("github", "d")));
         let out = rig.render();
         assert!(
             out.contains('\x07') && out.contains("MCP server:"),
@@ -1301,7 +1303,9 @@ mod tests {
         let mut rig = Rig::new();
         rig.app.running = true;
         rig.render();
-        rig.app.begin_guardian_off();
+        rig.app
+            .dialogs
+            .begin(Dialog::GuardianOff(crate::guardian_prompt::new()));
         let out = rig.render();
         assert!(out.contains('\x07') && out.contains("guardian:"), "{out:?}");
 
@@ -1315,7 +1319,12 @@ mod tests {
             tool: "shell".into(),
         };
         rig.app
-            .begin_unavailable(crate::denials::UnavailablePrompt::new(info, Vec::new(), tx));
+            .dialogs
+            .begin(Dialog::Unavailable(crate::denials::UnavailablePrompt::new(
+                info,
+                Vec::new(),
+                tx,
+            )));
         let out = rig.render();
         assert!(
             out.contains('\x07') && out.contains("guardian unavailable:"),
@@ -1326,7 +1335,8 @@ mod tests {
         rig.app.running = true;
         rig.render();
         rig.app
-            .begin_setup_review(crate::setup_prompt::new("r".into(), 1));
+            .dialogs
+            .begin(Dialog::SetupReview(crate::setup_prompt::new("r".into(), 1)));
         let out = rig.render();
         assert!(
             out.contains('\x07') && out.contains("auto-mode setup:"),
@@ -1351,11 +1361,13 @@ mod tests {
             scope: fontaine_sdk::core::extensions::Scope::Plugin,
             path: "/c/pr/SKILL.md".into(),
         };
-        rig.app.begin_skill_trust(crate::skill_trust_prompt::new(
-            &skill,
-            None,
-            crate::skill_trust_prompt::SkillTrustFooter::Command,
-        ));
+        rig.app
+            .dialogs
+            .begin(Dialog::SkillTrust(crate::skill_trust_prompt::new(
+                &skill,
+                None,
+                crate::skill_trust_prompt::SkillTrustFooter::Command,
+            )));
         let out = rig.render();
         assert!(out.contains('\x07'), "{out:?}");
 
@@ -1402,7 +1414,9 @@ mod tests {
         rig.app.running = true;
         rig.render();
         for name in ["github", "linear"] {
-            rig.app.begin_server(crate::server_prompt::new(name, "d"));
+            rig.app
+                .dialogs
+                .begin(Dialog::Server(crate::server_prompt::new(name, "d")));
             let out = rig.render();
             assert!(
                 out.contains('\x07') && out.contains("MCP server:"),

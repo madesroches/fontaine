@@ -1,3 +1,4 @@
+use crate::dialogs::{Dialog, DialogKind};
 use crate::model_match::{Match, NAMED, resolve, unlisted};
 use crate::model_picker::{Group, ModelPicker, PickerPurpose};
 use crate::ui::commands::config::overriding_scope;
@@ -382,7 +383,10 @@ impl<R: FnMut(&mut App)> Ui<R> {
         runtime: &AgentRuntime,
         answer: UsagePauseAnswer,
     ) {
-        let role = self.app.usage_pause_prompt.as_ref().map(|p| p.info.role);
+        let role = match self.app.dialogs.get(DialogKind::UsagePause) {
+            Some(Dialog::UsagePause(p)) => Some(p.info.role),
+            _ => None,
+        };
         let choice = match answer {
             UsagePauseAnswer::Resume => PauseChoice::Resume,
             UsagePauseAnswer::Cancel => PauseChoice::Cancel,

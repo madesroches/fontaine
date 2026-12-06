@@ -142,7 +142,7 @@ pub struct UnavailablePrompt {
     selected: usize,
     reply: Option<oneshot::Sender<UnavailableChoice>>,
     opened: Instant,
-    /// Set by `App::begin_unavailable`; tells two openings of this prompt apart.
+    /// Set by `Dialogs::begin`; tells two openings of this prompt apart.
     pub id: u64,
 }
 

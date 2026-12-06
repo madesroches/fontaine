@@ -9,6 +9,7 @@ use ratatui::widgets::{Block, Borders, Paragraph};
 use crate::agent_list::ListRow;
 use crate::agents_panel::row_label;
 use crate::app::App;
+use crate::dialogs::{Dialog, DialogKind};
 use crate::input::{InputBuffer, PendingMedia, wrap};
 use crate::model_picker::PickerPurpose;
 use crate::transcript::link_style;
@@ -363,19 +364,8 @@ impl Overlay {
 /// in [`overlay`]'s precedence is. Key routing and drawing both ask, so they cannot drift.
 pub(crate) fn transcript_has_keys(app: &App) -> bool {
     app.transcript_view.is_some()
-        && app.ticket_prompt.is_none()
+        && !app.dialogs.any_open()
         && app.denied.is_none()
-        && app.unavailable.is_none()
-        && app.usage_pause_prompt.is_none()
-        && app.server.is_none()
-        && app.guardian_off_prompt.is_none()
-        && app.pairing_prompt.is_none()
-        && app.bug_prompt.is_none()
-        && app.afk_review_prompt.is_none()
-        && app.skill_trust_prompt.is_none()
-        && app.plugin_prompt.is_none()
-        && app.setup_review.is_none()
-        && app.setup_composition.is_none()
         && app.models.is_none()
         && app.resume.is_none()
         && app.rewind.is_none()
@@ -409,7 +399,7 @@ pub(crate) fn overlay_in(
     linear: bool,
 ) -> Overlay {
     let theme = &app.theme;
-    if let Some(prompt) = &app.ticket_prompt {
+    if let Some(Dialog::Ticket(prompt)) = app.dialogs.get(DialogKind::Ticket) {
         let footer = prompt.footer();
         let rows = body_rows(app, width, terminal_height, footer.len());
         return Overlay {
@@ -420,84 +410,26 @@ pub(crate) fn overlay_in(
     if let Some(list) = &app.denied {
         return Overlay::new("denied", list.body(width, theme), list.footer());
     }
-    if let Some(prompt) = &app.unavailable {
-        return Overlay::new(
-            "guardian unavailable",
-            prompt.body(width, theme),
-            prompt.footer(),
-        )
-        .with_instance(prompt.id);
-    }
-    if let Some(prompt) = &app.usage_pause_prompt {
-        let status = app.usage_pause_text.as_deref().unwrap_or_default();
-        return Overlay::new(
-            "usage paused",
-            prompt.body(width, theme, status),
-            prompt.footer(),
-        )
-        .with_instance(prompt.id);
-    }
-    if let Some(prompt) = &app.server {
-        return Overlay {
-            instance: Some(prompt.id),
-            ..Overlay::new("MCP server", prompt.body(width, theme), prompt.footer())
+    if let Some(dialog) = app.dialogs.front() {
+        let (body, footer) = match dialog {
+            Dialog::Unavailable(p) => (p.body(width, theme), p.footer()),
+            Dialog::UsagePause(p) => {
+                let status = app.usage_pause_text.as_deref().unwrap_or_default();
+                (p.body(width, theme, status), p.footer())
+            }
+            Dialog::Server(p)
+            | Dialog::Pairing(p)
+            | Dialog::GuardianOff(p)
+            | Dialog::AfkReview(p)
+            | Dialog::SkillTrust(p)
+            | Dialog::Plugin(p)
+            | Dialog::SetupReview(p) => (p.body(width, theme), p.footer()),
+            Dialog::Bug(p) => (p.body(width, theme), p.footer()),
+            Dialog::SetupComposition(p) => (p.body(width, theme), p.footer()),
+            // Drawn by the branch above, which returns whenever it is open.
+            Dialog::Ticket(_) => unreachable!("the ticket dialog is drawn ahead of the rest"),
         };
-    }
-    if let Some(prompt) = &app.pairing_prompt {
-        return Overlay {
-            instance: Some(prompt.id),
-            ..Overlay::new("pairing", prompt.body(width, theme), prompt.footer())
-        };
-    }
-    if let Some(prompt) = &app.guardian_off_prompt {
-        return Overlay {
-            instance: Some(prompt.id),
-            ..Overlay::new("guardian", prompt.body(width, theme), prompt.footer())
-        };
-    }
-    if let Some(prompt) = &app.bug_prompt {
-        return Overlay {
-            instance: Some(prompt.id),
-            ..Overlay::new("bug report", prompt.body(width, theme), prompt.footer())
-        };
-    }
-    if let Some(prompt) = &app.afk_review_prompt {
-        return Overlay {
-            instance: Some(prompt.id),
-            ..Overlay::new("afk", prompt.body(width, theme), prompt.footer())
-        };
-    }
-    if let Some(prompt) = &app.skill_trust_prompt {
-        return Overlay {
-            instance: Some(prompt.id),
-            ..Overlay::new("skills", prompt.body(width, theme), prompt.footer())
-        };
-    }
-    if let Some(prompt) = &app.plugin_prompt {
-        return Overlay {
-            instance: Some(prompt.id),
-            ..Overlay::new("plugins", prompt.body(width, theme), prompt.footer())
-        };
-    }
-    if let Some(prompt) = &app.setup_review {
-        return Overlay {
-            instance: Some(prompt.id),
-            ..Overlay::new(
-                "auto-mode setup",
-                prompt.body(width, theme),
-                prompt.footer(),
-            )
-        };
-    }
-    if let Some(prompt) = &app.setup_composition {
-        return Overlay {
-            instance: Some(prompt.id),
-            ..Overlay::new(
-                "auto-mode setup",
-                prompt.body(width, theme),
-                prompt.footer(),
-            )
-        };
+        return Overlay::new(dialog.kind().title(), body, footer).with_instance(dialog.id());
     }
     if let Some(picker) = &app.models {
         let title = match picker.purpose() {
@@ -598,7 +530,7 @@ pub(crate) fn overlay_in(
             )],
         );
     }
-    if let Some(list) = &app.completion {
+    if let Some(list) = &app.slash.completion {
         let first = window_first(list.selected, MAX_MENU_ROWS);
         let body = list
             .matches
@@ -897,11 +829,12 @@ mod tests {
             return;
         }
         let mut app = App::new(PermissionMode::Manual, "m".into());
-        app.begin_ticket(crate::ticket_prompt::TicketPrompt::new(
-            "fontaine-attach1abc".into(),
-            crate::qr::sample_payload(639),
-            "10m".into(),
-        ));
+        app.dialogs
+            .begin(Dialog::Ticket(crate::ticket_prompt::TicketPrompt::new(
+                "fontaine-attach1abc".into(),
+                crate::qr::sample_payload(639),
+                "10m".into(),
+            )));
         let has_code = |o: Overlay| o.body.iter().any(|l| l.to_string().contains('█'));
         // `chrome` sees the whole terminal; the draw path sees a viewport one row shorter.
         assert!(has_code(overlay(&app, 78, 50, false)));
@@ -959,7 +892,7 @@ mod tests {
     #[test]
     fn a_long_list_is_windowed_to_eight_rows_around_the_selection() {
         let mut app = typed("/");
-        assert!(app.menu.len() > MAX_MENU_ROWS);
+        assert!(app.slash.menu.len() > MAX_MENU_ROWS);
         let rows = body(&app);
         assert_eq!(rows.len(), MAX_MENU_ROWS);
         assert!(rows[0].starts_with("> /add-dir"), "{rows:?}");

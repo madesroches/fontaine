@@ -115,6 +115,7 @@ mod tests {
     use super::*;
     use crate::app::App;
     use crate::denials::UnavailablePrompt;
+    use crate::dialogs::{Dialog, DialogKind};
     use fontaine_sdk::core::permissions::{ApprovalRequest, Offers, UnavailableChoice};
     use tokio::sync::oneshot;
 
@@ -194,10 +195,11 @@ mod tests {
         let (tx, _rx) = oneshot::channel();
         app.begin_approval(request(), tx);
         assert_eq!(app.pending_prompt(), Some((PromptKind::Approval, 1)));
-        app.begin_guardian_off();
+        app.dialogs
+            .begin(Dialog::GuardianOff(crate::guardian_prompt::new()));
         assert_eq!(app.pending_prompt(), Some((PromptKind::GuardianOff, 1)));
         let (tx, _rx) = oneshot::channel();
-        app.begin_unavailable(unavailable(tx));
+        app.dialogs.begin(Dialog::Unavailable(unavailable(tx)));
         assert_eq!(app.pending_prompt(), Some((PromptKind::Unavailable, 1)));
     }
 
@@ -209,9 +211,9 @@ mod tests {
         app.begin_approval(request(), tx);
         assert!(n.observe(app.pending_prompt()).is_some());
         let (tx, _rx) = oneshot::channel();
-        app.begin_unavailable(unavailable(tx));
+        app.dialogs.begin(Dialog::Unavailable(unavailable(tx)));
         assert!(n.observe(app.pending_prompt()).is_some());
-        app.unavailable = None;
+        app.dialogs.close(DialogKind::Unavailable);
         assert!(n.observe(app.pending_prompt()).is_none());
     }
 
