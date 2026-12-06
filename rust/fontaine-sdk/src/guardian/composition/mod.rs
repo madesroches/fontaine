@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use rig_core::completion::Usage;
-use rune::runtime::{RuntimeContext, ToValue, Value, budget};
+use rune::runtime::{RuntimeContext, ToValue, Value, VmError, budget};
 use rune::termcolor::NoColor;
 use rune::{Context, Diagnostics, Source, Sources, Unit, Vm};
 use tracing::Instrument;
@@ -22,9 +22,10 @@ pub use preset::{JEV_ALLOW_THRESHOLD, NAMES as PRESETS, SCREEN, has_default_thre
 use eval::EvalCtx;
 use host::{Call, VerdictKind, verdict_of};
 
+use crate::chain;
 use crate::guardian::guardian::{Adjudication, Cause, Guardian};
 use crate::guardian::request::AdjudicationRequest;
-use crate::guardian::screen::{BackendKind, Read, Reader, check_backend, check_pairing};
+use crate::guardian::screen::{BackendKind, Read, ReadError, Reader, check_backend, check_pairing};
 use crate::guardian::verdict::{Decision, FailClosed};
 
 const TARGET: &str = "fontaine::telemetry";
@@ -243,7 +244,7 @@ impl Composition {
     }
 
     /// Loads every reader's model into its daemon, together; each result is keyed by the label.
-    pub async fn warm_up(&self) -> Vec<(String, Result<(), String>)> {
+    pub async fn warm_up(&self) -> Vec<(String, Result<(), ReadError>)> {
         futures::future::join_all(
             self.readers
                 .iter()
@@ -483,20 +484,46 @@ pub async fn adjudicate(
     composed
 }
 
+#[derive(Debug)]
+enum ScriptError {
+    Start { source: VmError },
+    Run { source: VmError },
+    NotAVerdict(String),
+}
+
+impl std::fmt::Display for ScriptError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ScriptError::Start { .. } => f.write_str("starting the composition failed"),
+            ScriptError::Run { .. } => f.write_str("the composition failed"),
+            ScriptError::NotAVerdict(message) => f.write_str(message),
+        }
+    }
+}
+
+impl std::error::Error for ScriptError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            ScriptError::Start { source } | ScriptError::Run { source } => Some(source),
+            ScriptError::NotAVerdict(_) => None,
+        }
+    }
+}
+
 async fn run_script(
     composition: Arc<Composition>,
     ctx: Arc<EvalCtx>,
-) -> Result<VerdictKind, String> {
+) -> Result<VerdictKind, ScriptError> {
     let vm = Vm::new(composition.runtime.clone(), composition.unit.clone());
     let args = (Call { ctx }, composition.params.clone());
     let execution = vm
         .send_execute(["guardian"], args)
-        .map_err(|e| format!("starting the composition failed: {e}"))?;
+        .map_err(|source| ScriptError::Start { source })?;
     let value = budget::with(INSTRUCTION_BUDGET, execution.async_complete())
         .await
         .into_result()
-        .map_err(|e| format!("the composition failed: {e}"))?;
-    verdict_of(&value)
+        .map_err(|source| ScriptError::Run { source })?;
+    verdict_of(&value).map_err(ScriptError::NotAVerdict)
 }
 
 struct CancelOnDrop {
@@ -548,7 +575,7 @@ async fn run(
     let evaluation = async {
         match tokio::time::timeout(bound, task).await {
             Ok(Ok(Ok(kind))) => Ran::Verdict(kind),
-            Ok(Ok(Err(message))) => Ran::Failed(FailClosed::Error, message),
+            Ok(Ok(Err(error))) => Ran::Failed(FailClosed::Error, chain(&error)),
             Ok(Err(error)) => Ran::Failed(
                 FailClosed::Error,
                 if error.is_panic() {

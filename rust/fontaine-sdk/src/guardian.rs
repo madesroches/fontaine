@@ -39,7 +39,7 @@ pub use rule_label::RuleLabel;
 pub use rules::{EnvironmentConfig, List, RuleConfig};
 pub use scanner::{CommandScanner, LlmScanner, Scan, Scanner};
 pub use screen::{
-    BackendKind, DEFAULT_STEERING_VETO, Prompt, Question, Read, ReadOutcome, Reader,
+    BackendKind, DEFAULT_STEERING_VETO, Prompt, Question, Read, ReadError, ReadOutcome, Reader,
     ReaderSettings, SystemOneSettings, check_backend, check_pairing,
 };
 pub use structured::{

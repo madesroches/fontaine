@@ -13,6 +13,7 @@ use tokio::task::AbortHandle;
 use tracing::Instrument;
 
 use super::Composition;
+use crate::chain;
 use crate::guardian::guardian::{Adjudication, Guardian};
 use crate::guardian::request::AdjudicationRequest;
 use crate::guardian::screen::{Prompt, Question, Read};
@@ -185,7 +186,10 @@ impl EvalCtx {
             async move {
                 let began = Instant::now();
                 let outcome = match reader {
-                    Some(reader) => reader.read_detailed(&sent, &request).await,
+                    Some(reader) => reader
+                        .read_detailed(&sent, &request)
+                        .await
+                        .map_err(|e| chain(&e)),
                     None => Err(format!("no reader is configured for {}", sent.model)),
                 };
                 let latency_ms = began.elapsed().as_millis() as u64;

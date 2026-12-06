@@ -15,6 +15,83 @@ use futures::future::BoxFuture;
 use tokenizers::Tokenizer;
 
 use super::{Scan, Scanner, failed};
+use crate::chain;
+
+type BoxedError = Box<dyn std::error::Error + Send + Sync>;
+
+/// Why the model could not be loaded or a result could not be scored.
+#[derive(Debug)]
+pub enum Pg2Error {
+    Read {
+        name: &'static str,
+        source: std::io::Error,
+    },
+    Config {
+        source: serde_json::Error,
+    },
+    EmptyLabelMap,
+    Tokenizer {
+        source: BoxedError,
+    },
+    Weights {
+        source: candle_core::Error,
+    },
+    Build {
+        source: candle_core::Error,
+    },
+    Tokenize {
+        source: BoxedError,
+    },
+    Abandoned,
+    Inference {
+        source: candle_core::Error,
+    },
+    NonFinite(f64),
+    LoadTimeout(u64),
+    /// The load task panicked or was cancelled; the join error has no `source()`.
+    LoadFailed(String),
+}
+
+impl std::fmt::Display for Pg2Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Pg2Error::Read { name, .. } => write!(f, "cannot read {name}"),
+            Pg2Error::Config { .. } => f.write_str("config.json is not a DeBERTa configuration"),
+            Pg2Error::EmptyLabelMap => f.write_str("config.json has an empty id2label"),
+            Pg2Error::Tokenizer { .. } => f.write_str("tokenizer.json is unusable"),
+            Pg2Error::Weights { .. } => f.write_str("model.safetensors is unusable"),
+            Pg2Error::Build { .. } => f.write_str("the model cannot be built from its files"),
+            Pg2Error::Tokenize { .. } => f.write_str("cannot tokenize the result"),
+            Pg2Error::Abandoned => f.write_str("the scan was abandoned after its time ran out"),
+            Pg2Error::Inference { .. } => f.write_str("inference failed"),
+            Pg2Error::NonFinite(score) => {
+                write!(f, "inference produced a non-finite score ({score})")
+            }
+            Pg2Error::LoadTimeout(secs) => {
+                write!(f, "loading the model took longer than {secs} seconds")
+            }
+            Pg2Error::LoadFailed(reason) => write!(f, "loading the model failed: {reason}"),
+        }
+    }
+}
+
+impl std::error::Error for Pg2Error {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Pg2Error::Read { source, .. } => Some(source),
+            Pg2Error::Config { source } => Some(source),
+            Pg2Error::Tokenizer { source } | Pg2Error::Tokenize { source } => Some(source.as_ref()),
+            Pg2Error::Weights { source }
+            | Pg2Error::Build { source }
+            | Pg2Error::Inference { source } => Some(source),
+            Pg2Error::EmptyLabelMap
+            | Pg2Error::Abandoned
+            | Pg2Error::NonFinite(_)
+            | Pg2Error::LoadTimeout(_)
+            | Pg2Error::LoadFailed(_) => None,
+        }
+    }
+}
 
 /// A malicious-class probability at or above this flags the result.
 pub const FLAG_THRESHOLD: f64 = 0.9;
@@ -38,7 +115,7 @@ pub struct Pg2Scanner {
 
 /// Index of the class to flag. The model card's labels are `LABEL_0` (benign) and `LABEL_1`
 /// (malicious), so an unnamed label map falls back to the last class.
-fn malicious_class(id2label: &HashMap<u32, String>) -> Result<usize, String> {
+fn malicious_class(id2label: &HashMap<u32, String>) -> Result<usize, Pg2Error> {
     let named = id2label.iter().find(|(_, name)| {
         let name = name.to_ascii_lowercase();
         MALICIOUS_LABELS.iter().any(|label| name.contains(label))
@@ -46,7 +123,7 @@ fn malicious_class(id2label: &HashMap<u32, String>) -> Result<usize, String> {
     let id = named
         .map(|(id, _)| *id)
         .or_else(|| id2label.keys().max().copied())
-        .ok_or("config.json has an empty id2label")?;
+        .ok_or(Pg2Error::EmptyLabelMap)?;
     Ok(id as usize)
 }
 
@@ -90,13 +167,13 @@ fn windows(ids: &[u32]) -> Vec<Vec<u32>> {
 }
 
 impl Loaded {
-    fn open(dir: &Path) -> Result<Loaded, String> {
-        let read = |name: &str| {
-            std::fs::read(dir.join(name)).map_err(|e| format!("cannot read {name}: {e}"))
+    fn open(dir: &Path) -> Result<Loaded, Pg2Error> {
+        let read = |name: &'static str| {
+            std::fs::read(dir.join(name)).map_err(|source| Pg2Error::Read { name, source })
         };
         let config_bytes = read("config.json")?;
-        let config: Config = serde_json::from_slice(&config_bytes)
-            .map_err(|e| format!("config.json is not a DeBERTa configuration: {e}"))?;
+        let config: Config =
+            serde_json::from_slice(&config_bytes).map_err(|source| Pg2Error::Config { source })?;
         // The published PromptGuard 2 config has no label map; transformers defaults it the same
         // way.
         let id2label = config.id2label.clone().unwrap_or_else(|| {
@@ -105,11 +182,11 @@ impl Loaded {
         let malicious = malicious_class(&id2label)?;
 
         let mut tokenizer = Tokenizer::from_bytes(read("tokenizer.json")?)
-            .map_err(|e| format!("tokenizer.json is unusable: {e}"))?;
+            .map_err(|source| Pg2Error::Tokenizer { source })?;
         // The whole result is scored in windows, so nothing may cut it short.
         tokenizer
             .with_truncation(None)
-            .map_err(|e| format!("tokenizer.json is unusable: {e}"))?;
+            .map_err(|source| Pg2Error::Tokenizer { source })?;
         tokenizer.with_padding(None);
 
         // Read into memory rather than mapped: a mapping would need `unsafe`, and the file is
@@ -119,10 +196,10 @@ impl Loaded {
             DType::F32,
             &Device::Cpu,
         )
-        .map_err(|e| format!("model.safetensors is unusable: {e}"))?;
+        .map_err(|source| Pg2Error::Weights { source })?;
         let model =
             DebertaV2SeqClassificationModel::load(weights.pp("deberta"), &config, Some(id2label))
-                .map_err(|e| format!("the model cannot be built from its files: {e}"))?;
+                .map_err(|source| Pg2Error::Build { source })?;
         Ok(Loaded {
             model,
             tokenizer,
@@ -143,20 +220,20 @@ impl Loaded {
 
     /// The highest malicious-class score over the windows of `content`. Stops early once a
     /// window is flagged or `cancel` is set.
-    fn score(&self, content: &str, cancel: &AtomicBool) -> Result<f64, String> {
+    fn score(&self, content: &str, cancel: &AtomicBool) -> Result<f64, Pg2Error> {
         let encoding = self
             .tokenizer
             .encode(content, true)
-            .map_err(|e| format!("cannot tokenize the result: {e}"))?;
+            .map_err(|source| Pg2Error::Tokenize { source })?;
         let mut highest = 0.0_f64;
         let windows = windows(encoding.get_ids());
         for window in windows {
             if cancel.load(Ordering::Relaxed) {
-                return Err("the scan was abandoned after its time ran out".into());
+                return Err(Pg2Error::Abandoned);
             }
             let score = self
                 .window_score(&window)
-                .map_err(|e| format!("inference failed: {e}"))?;
+                .map_err(|source| Pg2Error::Inference { source })?;
             highest = highest.max(finite_score(score)?);
             if highest >= FLAG_THRESHOLD {
                 break;
@@ -168,25 +245,22 @@ impl Loaded {
 
 /// `f64::max` ignores NaN and NaN never reaches the threshold, so a non-finite score would
 /// read as clean; it has to fail the scan instead.
-fn finite_score(score: f64) -> Result<f64, String> {
+fn finite_score(score: f64) -> Result<f64, Pg2Error> {
     if score.is_finite() {
         Ok(score)
     } else {
-        Err(format!("inference produced a non-finite score ({score})"))
+        Err(Pg2Error::NonFinite(score))
     }
 }
 
 impl Pg2Scanner {
     /// Loads the model from `dir`, off the async workers and within `timeout`.
-    pub async fn load(dir: &Path, timeout: Duration) -> Result<Pg2Scanner, String> {
+    pub async fn load(dir: &Path, timeout: Duration) -> Result<Pg2Scanner, Pg2Error> {
         let dir = dir.to_path_buf();
         let task = tokio::task::spawn_blocking(move || Loaded::open(&dir));
         match tokio::time::timeout(timeout, task).await {
-            Err(_) => Err(format!(
-                "loading the model took longer than {} seconds",
-                timeout.as_secs()
-            )),
-            Ok(Err(e)) => Err(format!("loading the model failed: {e}")),
+            Err(_) => Err(Pg2Error::LoadTimeout(timeout.as_secs())),
+            Ok(Err(e)) => Err(Pg2Error::LoadFailed(e.to_string())),
             Ok(Ok(loaded)) => Ok(Pg2Scanner {
                 loaded: Arc::new(loaded?),
                 timeout,
@@ -211,7 +285,7 @@ impl Pg2Scanner {
                 ))
             }
             Ok(Err(e)) => failed(format!("the scan failed: {e}")),
-            Ok(Ok(Err(message))) => failed(message),
+            Ok(Ok(Err(error))) => failed(chain(&error)),
             Ok(Ok(Ok(score))) if score >= FLAG_THRESHOLD => Scan::Flagged {
                 reason: format!("PromptGuard 2 scored this result {score:.2} for injection"),
             },
@@ -232,7 +306,7 @@ mod tests {
 
     #[test]
     fn a_non_finite_score_fails_the_scan() {
-        assert_eq!(finite_score(0.25), Ok(0.25));
+        assert_eq!(finite_score(0.25).unwrap(), 0.25);
         assert!(finite_score(f64::NAN).is_err());
         assert!(finite_score(f64::INFINITY).is_err());
         assert!(finite_score(f64::NEG_INFINITY).is_err());
@@ -254,12 +328,15 @@ mod tests {
     #[test]
     fn the_malicious_class_is_found_by_name_or_is_the_last() {
         let named = HashMap::from([(0, "BENIGN".to_string()), (1, "MALICIOUS".to_string())]);
-        assert_eq!(malicious_class(&named), Ok(1));
+        assert_eq!(malicious_class(&named).unwrap(), 1);
         let swapped = HashMap::from([(0, "malicious".to_string()), (1, "benign".to_string())]);
-        assert_eq!(malicious_class(&swapped), Ok(0));
+        assert_eq!(malicious_class(&swapped).unwrap(), 0);
         let plain = HashMap::from([(0, "LABEL_0".to_string()), (1, "LABEL_1".to_string())]);
-        assert_eq!(malicious_class(&plain), Ok(1));
-        assert!(malicious_class(&HashMap::new()).is_err());
+        assert_eq!(malicious_class(&plain).unwrap(), 1);
+        assert!(matches!(
+            malicious_class(&HashMap::new()),
+            Err(Pg2Error::EmptyLabelMap)
+        ));
     }
 }
 

@@ -97,10 +97,11 @@ impl LevelAnswer {
 }
 
 /// Why an answer cannot be used. `reason` is the evaluation report's `fail_closed` value.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug)]
 pub struct ParseError {
     pub reason: &'static str,
     pub detail: String,
+    pub source: Option<serde_json::Error>,
 }
 
 impl ParseError {
@@ -108,6 +109,7 @@ impl ParseError {
         ParseError {
             reason: "unparseable",
             detail: detail.into(),
+            source: None,
         }
     }
 }
@@ -118,10 +120,19 @@ impl std::fmt::Display for ParseError {
     }
 }
 
-impl std::error::Error for ParseError {}
+impl std::error::Error for ParseError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        self.source
+            .as_ref()
+            .map(|e| e as &(dyn std::error::Error + 'static))
+    }
+}
 
 pub fn json_body(body: &[u8]) -> Result<Value, ParseError> {
-    serde_json::from_slice(body).map_err(|e| ParseError::unparseable(format!("not JSON: {e}")))
+    serde_json::from_slice(body).map_err(|source| ParseError {
+        source: Some(source),
+        ..ParseError::unparseable("not JSON")
+    })
 }
 
 /// `found` as a probability, or the reason it is none; `path` names it in the reason.
@@ -247,6 +258,8 @@ mod tests {
         let error = parse_levels(b"<html>").unwrap_err();
         assert_eq!(error.reason, "unparseable");
         assert!(error.detail.starts_with("not JSON"));
+        let source = std::error::Error::source(&error).expect("the serde error is kept");
+        assert!(crate::chain(&error).contains(&source.to_string()));
     }
 
     #[test]

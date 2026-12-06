@@ -286,6 +286,6 @@ async fn start_pg2(params: &StartParams<'_>, timeout: Duration) -> ScannerStart 
             backend: Some(Backend::Ready(Arc::new(scanner))),
             notices,
         },
-        Err(e) => fail(notices, e),
+        Err(e) => fail(notices, crate::tools::error_chain::chain(&e)),
     }
 }

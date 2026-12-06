@@ -11,6 +11,7 @@ use rig_core::completion::Usage;
 use rig_core::operation::Completion;
 use tracing::Instrument;
 
+use crate::chain;
 use crate::cost::CostBasis;
 use crate::guardian::cache::{CacheKey, VerdictCache, digest};
 use crate::guardian::profile::Profile;
@@ -361,7 +362,8 @@ impl Guardian {
                 let reachability = classify_prompt_error(&error);
                 let explanation = if lacks_tool_support(&error) {
                     format!(
-                        "the guardian model could not be used: this model does not support tool calls, so the guardian could not use the `submit` output tool: {error}"
+                        "the guardian model could not be used: this model does not support tool calls, so the guardian could not use the `submit` output tool: {}",
+                        chain(&error)
                     )
                 } else {
                     format!(
