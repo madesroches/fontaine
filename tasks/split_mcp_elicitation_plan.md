@@ -50,8 +50,8 @@ Line numbers below are for `elicitation.rs` today.
   - form validation tests (:3289-end) with `form` and `answer`
 - Callers: `tools/mcp.rs:18` re-exports `CallGuard, CancelAll, Choice, ElicitForm, ElicitReply,
   ElicitRequest, ElicitUrl, Elicitor, Field, FieldKind, TextFormat, openable_url`.
-  `servers.rs:39` and `register.rs:14` use `CallGuard, CallTracker, CancelAll,
-  ElicitationTap, Elicitor`. `fontaine/src/acp/approver.rs`, `fontaine-tui` and the SDK
+  `servers.rs:39` uses `CallGuard, CallTracker, CancelAll, ElicitationTap, Elicitor`;
+  `register.rs:14` uses `CallTracker`. `fontaine/src/acp/approver.rs`, `fontaine-tui` and the SDK
   integration tests use `elicitation::{ElicitForm, ElicitReply, ElicitationSchema}`.
 
 ## Design
@@ -64,7 +64,7 @@ modules and one test-only support module:
 | `elicitation/mod.rs` | module doc, `TARGET`, the public dialog types, `CallTracker`/`InFlight`/`CallGuard`, `Pending`, `Answer`, `ElicitationTap` and `new`, `action_name`, the dialog methods (`respond` … `end_calls`), the call-ending methods (`drop_call`, `fail`, `finish`, `finish_error`), the router (`route`, `outgoing`, `take`), `impl Transport`, and the tap and dialog tests |
 | `elicitation/form.rs` | schema description and validation (:110-605) and the form validation tests |
 | `elicitation/tasks.rs` | driver state (:691-811) and an `impl<T: Transport<RoleClient>> ElicitationTap<T>` block holding the driver methods (:1111-1516), plus the `input_required` and task tests and their helpers |
-| `elicitation/test_support.rs` (`#[cfg(test)]`) | the shared fixtures (:1723-1956) and the `input_required` helpers that the task tests also use |
+| `elicitation/test_support.rs` (`#[cfg(test)]`) | the shared fixtures (:1723-1956) |
 
 `form.rs` is a child of `elicitation`, so its inherent `impl ElicitForm { fields, validate }`
 still resolves `ElicitForm` with `use super::ElicitForm`.
@@ -81,18 +81,19 @@ Visibility rules:
 - The reverse direction is not automatic. Whatever `mod.rs` uses from `tasks.rs` gets
   `pub(super)`:
   - types: `Driven`, `Phase`, `TaskState`, `PollKind`, `Event`
-  - the `Driven`/`TaskState` fields that `route`, `drop_call` and `end_calls` read
+  - every `Driven` field (`route` builds a full `Driven` literal and `outgoing` reads
+    `driven.retry`), and `TaskState::poll` (read by `drop_call`)
   - functions: `is_eligible`
   - methods: `input_required`, `task_created`, `task_answered`, `on_event`, `cancel_task`,
-    `task_cancel_message`
-- In the same way, `tasks.rs` `use`s `super::TARGET` only if it needs it, and the router
-  `use`s `tasks::{...}`.
+    `task_cancel_message`, `record_answer` (called from `respond`)
+- In the same way, the router `use`s `tasks::{...}`.
 - Nothing becomes `pub` that was not `pub` before.
 
 Test modules:
 
-- Each file's `mod tests` has `use super::*;` plus `use super::test_support::*;` (or
-  `crate::tools::mcp::elicitation::test_support::*`, whichever compiles).
+- `mod.rs` tests: `use super::*; use super::test_support::*;`. `tasks.rs` tests: `use super::*;`
+  plus `use crate::tools::mcp::elicitation::{test_support::*, ...};` for the `mod.rs` items they
+  use (e.g. `CallTracker`, `CancelAll`, `ElicitForm`). `form.rs` tests: `use super::*;` only.
 - `test_support` items get `pub(super)`, and so does every `Script`/`Scripted`/`Rig` field the
   tests read.
 - Only `use` lines and these visibility markers may change in test code. Test bodies move
@@ -111,10 +112,10 @@ Code is cut and pasted verbatim. Logic, names and comments do not change, apart 
 3. Move the schema and validation code (:110-605) and its tests (`form`, `answer` and the five
    `validation_*`/`fields_*`/`typed_text_*` tests) into `form.rs`. Add the `pub use` and fix the
    imports. Build.
-4. Move the shared fixtures and the `input_required` helpers into `test_support.rs`, behind
+4. Move the shared fixtures into `test_support.rs`, behind
    `#[cfg(test)] mod test_support;` in `mod.rs`. Build the tests.
 5. Move the driver state and methods into `tasks.rs`, with their `input_required` and task tests
-   and the task-only helpers. Add the `pub(super)` markers. Build.
+   and the helpers of both (the `input_required` helpers move with the tests). Add the `pub(super)` markers. Build.
 6. Prune the imports in `mod.rs` that the move left unused.
 7. Run the checks in Testing Strategy. Confirm that the passing count matches step 1 and that
    `git diff -M --color-moved=dimmed-zebra` shows only moved blocks, `use` lines and visibility
@@ -137,7 +138,7 @@ Code is cut and pasted verbatim. Logic, names and comments do not change, apart 
   conventions (`tools/lsp/mod.rs`, `core/permissions.rs`), and no clippy lint picks one, so
   this follows the issue.
 - **Where the tests go.** The issue asks for tests to move with the code they test. The shared
-  fixtures need one home that all three test modules can import, so they go in a `#[cfg(test)]`
+  fixtures need one home that the `mod.rs` and `tasks.rs` test modules can import, so they go in a `#[cfg(test)]`
   support module. The repo already has precedent for this (`mod test_support;`).
 
 ## Decisions
