@@ -12,8 +12,7 @@ or reasoning card, shown whole, and walks between cards there. Plain PgUp, which
 the main screen today, scrolls back into the view. While a `job_output` call waits on a subagent,
 its pending card shows a live tail of that agent's transcript, the way a streaming reasoning card
 does. The screen-reader renderer keeps the word `cut` on the call's own line, and the card key
-prints the latest card whole there. The maintainer chose this combination (options C + F + G + H +
-I of the mockups) and asked for `/expand` to be removed.
+prints the latest card whole there.
 
 ## Current State
 
@@ -67,8 +66,8 @@ I of the mockups) and asked for `/expand` to be removed.
 - A settled reasoning card cut at `REASONING_ROWS` gets no marker today besides the hint. It now
   ends with a dim italic `  … +N rows` row in the hint's place, so the card keeps the same height
   and a reader still sees that it was folded. A clip-only cut gets no row.
-- A new `pub(crate) fn card_cut(entry: &Entry, width: usize, glyphs: Glyphs) -> bool` returns that
-  bool by running the folded renderer into a scratch buffer. It is used only for the latest card,
+- A new `pub(crate) fn card_cut(entry: &Entry, width: usize, glyphs: Glyphs, theme: &Theme) -> bool`
+  returns that bool by running the folded renderer into a scratch buffer. It is used only for the latest card,
   so the cost is one card's render per status refresh.
 
 ### 2. `/expand` removed
@@ -85,15 +84,18 @@ that purpose.
 
 ### 3. Status-line `expand` segment
 
-- `Transcript::latest_card(&self) -> Option<&Entry>` returns the last `Tool` or settled
-  `Reasoning` entry in `listed()`, skipping reasoning while `show_reasoning` is off. A follow-up
-  copy and its original hold the same state, so either one serves.
+- `Transcript::latest_card(&self) -> Option<(usize, &Entry)>` returns the last `Tool` or settled
+  `Reasoning` entry in `listed()` with its index into `entries`, skipping reasoning while
+  `show_reasoning` is off. A follow-up copy and its original hold the same state, so either one
+  serves.
 - `App` gains `columns: usize`, written by `Screen::render` from the frame width; linear mode
   leaves it at 0, which disables the segment.
 - `statusbar::snapshot` puts a new `expand` segment: dim `<keys> expand`, where `<keys>` is the
   `card_previous` binding through the existing `binding` helper. It shows only when
-  `app.shown().latest_card()` is `card_cut` at `app.columns`. It is empty when the action is
-  unbound, on an attached device (whose view is its own), and in linear mode.
+  `app.shown().latest_card()` is `card_cut` at `app.columns` (passing `app.theme`). It is empty when the action is
+  unbound and in linear mode.
+- `"expand"` is added to `SEGMENTS` (`rust/fontaine-sdk/src/core/statusline/snapshot.rs`), which
+  `StatuslineSnapshot::segment` and the default-script check read.
 - `default.rn` gains `{expand}` before `{hint}`. It is listed with the other segments in
   `docs/tui.md`, and custom scripts can place it.
 
@@ -126,7 +128,7 @@ keep using the lines; the cache key gains a `folded` generation counter.
 - `folded: HashSet<usize>`, empty at open, so every card starts whole as the view shows them today.
 - `opened_by: Opener`, one of `Toggle`, `Card` or `ScrollBack`.
 
-`TranscriptView::focus_latest()` and `TranscriptView::page_back()` are constructors alongside
+`TranscriptView::focus_latest(entry: usize)` and `TranscriptView::page_back()` are constructors alongside
 `new()`. `handle_key` gains these arms:
 
 - **`card_previous`, `card_next`, `[`, `]`.** Move the focus to the previous or next span. With no
@@ -146,33 +148,35 @@ keymap.
 **`App` wiring.** In the global key dispatch, next to the `Transcript` arm (`app.rs:1938`), and
 under the same guards (no approval or question up, not typing a reason, agents panel closed):
 
-- `card_previous` with no view open: `transcript_view = Some(TranscriptView::focus_latest())`. When
-  there is no card, it does nothing and shows the transient status hint `no tool call or reasoning
-  yet`.
+- `card_previous` with no view open: `latest_card()` gives `(index, _)` and
+  `transcript_view = Some(TranscriptView::focus_latest(index))`. When there is no card, it does
+  nothing and sets `attach_notice` to `no tool call or reasoning yet`, which shows until the next
+  input whether or not a turn runs (`App::refusal` shows only while running). In linear mode, which
+  has no status bar, it writes that text as a transcript notice instead.
 - `scroll_back` with no view open: `TranscriptView::page_back()`. The first `window` call resolves
   `scroll = max_scroll - page`.
 - Linear mode: `card_previous` sets a new `card_print` flag. The linear renderer then prints
-  `latest_card()` through `expanded_card`, which replaces the screen reader's `/expand`.
+  the `latest_card()` entry through `expanded_card`, which replaces the screen reader's `/expand`.
   `scroll_back` does nothing there, as Ctrl-O opens no view.
 
 `card_next` on the main screen does nothing.
 
 ### 5. Live tail for a pending `job_output` (H)
 
-- `SUMMARY_KEYS` gains `"id"` (last), so `job_output`, `job_cancel` and the other id-taking tools
-  read `job_output plan-review-r1` instead of JSON.
+- `summarize` and `call_text` special-case `job_output` and `job_cancel`, as they do `todo_write`,
+  and use their `id` argument, so they read `job_output plan-review-r1` instead of JSON.
+  `SUMMARY_KEYS` is unchanged, so `board_update` and other tools with an `id` argument keep their
+  summaries.
 - `Glyphs` gains `live_gutter`: `┊ `, with ASCII `: `.
 - `App::live_tail(&self, entry: &Entry, width: usize) -> Option<Vec<Line<'static>>>` returns
-  `Some` for a `Tool` entry that is `Pending`, has `tool == "job_output"`, and has an `id` argument
-  that does not start with `job-` (the SDK's `is_subagent_ref` rule). The id is resolved to an
+  `Some` for a `Tool` entry that is `Pending`, has `tool == "job_output"`, and whose `call` (the
+  bare id) does not start with `job-` (the SDK's `is_subagent_ref` rule). The id is resolved to an
   `agent_views` key: directly, or through `agent_list` rows whose `name` matches. The result is the
-  last `REASONING_ROWS` rows of that agent's transcript, rendered at `width - 4`. Rendering walks
-  entries from the end with `entry_lines` until enough rows exist, so a long agent transcript costs
-  only its tail. Each row is dim behind `  {live_gutter}`. An agent with no transcript yet yields
+  last `REASONING_ROWS` rows of that agent's transcript, rendered at `width - 4`. `App::live_tail` calls
+  `Transcript::tail_rows(width, theme, rows) -> Vec<Line>` in `transcript.rs`, which walks entries
+  from the end with the private `entry_lines` until enough rows exist, so a long agent transcript
+  costs only its tail. Each row is dim behind `  {live_gutter}`. An agent with no transcript yet yields
   `None`, which leaves today's bare pending row.
-- So the tail can be found, the `ToolCall` handler stores the call's `args["id"]` string on the
-  entry: `Entry::Tool` gains `#[serde(default)] target: Option<String>`. That field is additive on
-  the wire.
 - `Transcript::live_lines_with(width, theme, tail: &dyn Fn(&Entry) -> Option<Vec<Line>>)` appends
   the tail after a pending card's row. `live_lines` becomes `live_lines_with(.., &|_| None)`. Three
   callers pass `|e| app.live_tail(e, width)`: `view::draw_transcript`, the `held` measurement in
@@ -227,9 +231,10 @@ under the same guards (no approval or question up, not typing a reason, agents p
 8. **`App` dispatch.** Handle `card_previous` and `scroll_back` from the main screen under the
    `Transcript` guards, and `card_print` in linear mode (`app.rs`).
 9. **Status segment.** Add `App::columns`, set it in `Screen::render`, add the `expand` segment in
-   `statusbar.rs`, and add `{expand}` to `default.rn`.
-10. **Live tail.** Add `"id"` to `SUMMARY_KEYS`, the `target` field, `Glyphs::live_gutter`,
-    `live_lines_with`, `App::live_tail`, and the three call sites (`view.rs`, `screen.rs`).
+   `statusbar.rs`, register `"expand"` in `SEGMENTS` (`snapshot.rs`), and add `{expand}` to
+   `default.rn`.
+10. **Live tail.** Add the `job_output`/`job_cancel` special case in `summarize` and `call_text`,
+    `Glyphs::live_gutter`, `live_lines_with`, `Transcript::tail_rows`, `App::live_tail`, and the three call sites (`view.rs`, `screen.rs`).
 11. **Docs and plan.** Update the pages listed under Documentation, add the Decisions lines to the
     master plan, add a CHANGELOG entry, and move this plan to `tasks/completed/`.
 
@@ -237,6 +242,7 @@ under the same guards (no approval or question up, not typing a reason, agents p
 
 - `rust/fontaine-sdk/src/core/keybindings.rs`
 - `rust/fontaine-sdk/src/core/statusline/default.rn`
+- `rust/fontaine-sdk/src/core/statusline/snapshot.rs`
 - `rust/fontaine-tui/src/keymap.rs`
 - `rust/fontaine-tui/src/reports.rs`
 - `rust/fontaine-tui/src/transcript.rs`
@@ -277,8 +283,6 @@ under the same guards (no approval or question up, not typing a reason, agents p
 - **Live tail only for `job_output` on a subagent (H).** That transcript already exists in memory.
   A shell or background-job tail would need a new progress event from the SDK tools, which is its
   own change.
-- **Keep `ordinal`.** Removing it would change how `settle` pairs follow-ups and change the wire
-  shape, for no gain.
 
 ## Decisions
 
@@ -302,6 +306,8 @@ under the same guards (no approval or question up, not typing a reason, agents p
   - The model-reasoning paragraph (64-70) describes the `… +N rows` marker and drops
     `/expand thinking`.
   - The `/expand` row of the commands table (~819) is deleted.
+  - Line 1461 ("`/expand` and `/copy` act on the transcript on screen") drops `/expand`, and the
+    Ctrl-O linear print at 1281 reads "in full" instead of "in their `/expand` form".
   - The keys table (~352) gains Alt+PgUp, Alt+PgDn and PgUp.
   - The transcript view section (1252+) describes card focus, fold, `[` and `]`, and PgDn closing
     a view opened by PgUp.
@@ -329,6 +335,8 @@ All checks are unit tests in `fontaine-tui` and `fontaine-sdk`; nothing needs a 
   - `latest_card` skips hidden reasoning and returns the newest card.
   - `verbose_render` spans cover exactly each card's rows, and a folded card renders as its folded
     form.
+  - Update `verbose_lines_do_not_repeat_an_expanded_card_or_a_follow_up`: drop the expand step and
+    keep the follow-up assertion.
   - Delete the `/expand` tests (`expand_prints_the_whole_call…`,
     `expand_prefers_the_settled_follow_up…`, `bare_expand_still_means…`,
     `expand_thinking_prints…`). Keep the ordinal-outlives-`/clear` assertion as a `settle` test.
@@ -340,7 +348,8 @@ All checks are unit tests in `fontaine-tui` and `fontaine-sdk`; nothing needs a 
     scrollback.
   - The `screen.rs` budget test: a pending `job_output` with a tail on a short screen keeps every
     line exactly once (extends `shrinking_and_committing_in_one_render…`).
-- **Summary.** `job_output {"id":"x"}` summarizes to `job_output x`.
+- **Summary.** `job_output {"id":"x"}` summarizes to `job_output x`, and `board_update` keeps its
+  JSON summary.
 - **Transcript view (`transcript_view.rs`).**
   - `focus_latest` scrolls the last card into view.
   - The card keys and `[`/`]` move focus and clamp at the ends.
@@ -349,7 +358,8 @@ All checks are unit tests in `fontaine-tui` and `fontaine-sdk`; nothing needs a 
   - PgDn at the bottom closes a `page_back` view but not a `new` one.
   - The focused header row is `REVERSED`.
 - **App (`app.rs`).**
-  - Alt+PgUp on the main screen opens a focused view; with no card it opens nothing.
+  - Alt+PgUp on the main screen opens a focused view; with no card it opens nothing and, while
+    idle, shows `no tool call or reasoning yet` (in linear mode as a transcript notice).
   - PgUp opens a view one page up.
   - Both are ignored under an approval or question, as Ctrl-O is.
   - Rebinding `card_previous` moves the behavior.
@@ -358,15 +368,16 @@ All checks are unit tests in `fontaine-tui` and `fontaine-sdk`; nothing needs a 
   - `a_call_with_long_output_prints_its_last_lines…` expects ` · cut` on the call line and no
     `expand:` line.
   - `reasoning_prints_once_settled_folded…` expects `… N more lines`.
+  - The Ctrl-O print test (~680) drops its `expand` call.
   - A new test checks that `card_print` prints the latest card in the `expanded_card` form.
 - **Status line (`statusbar.rs`).** The `expand` segment is present for a cut latest card, empty
-  for a card that fits, when `card_previous` is unbound, on an attached device, and at
-  `columns == 0`. The default-template tests are updated.
-- **Commands (`commands.rs`, `ui/tests.rs`).** `/expand` parses as unknown. Remove it from the
-  immediate-set and menu tests. Delete the three `ui/tests.rs` expand tests, but keep the `/copy`
+  for a card that fits, when `card_previous` is unbound, and at `columns == 0`. The `populated()`
+  fixture gets a cut latest card and nonzero `columns`, so the every-segment-non-empty test holds.
+  The default-template tests are updated.
+- **Commands (`commands.rs`, `ui/tests.rs`).** `/expand` parses as unknown. Delete the
+  `expand_target` test and remove `/expand` from the immediate-set and menu tests. Delete the three `ui/tests.rs` expand tests, but keep the `/copy`
   half of `expand_and_copy_act_on_the_transcript_on_screen`.
-- **Remote (`remote/event.rs`).** Mirror round-trips still pass. A `ToolCall` entry with the new
-  `target` field round-trips, and an older entry without it parses.
+- **Remote (`remote/event.rs`).** Mirror round-trips still pass.
 - **SDK keybindings.** The new actions parse by name, `ALL` has 16 entries, and the defaults
   resolve.
 
@@ -389,4 +400,4 @@ the terminals the docs name, inside tmux and outside it:
 
 ## Open Questions
 
-None. The maintainer chose the combination and the removal of `/expand`.
+None.
