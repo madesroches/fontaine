@@ -60,8 +60,8 @@ Private items of `tree` are visible to its child modules, so submodules can hold
 ## Design
 
 `tree.rs` stays the module root (no `mod.rs`, as with `core/agent.rs` and
-`core/permissions.rs`). It keeps the shared shape: `Limits`, `Refusal`, `WakeBlocker`,
-`NodeInfo`, `Node` and its helpers (`is_idle`, `retire_node`, `blocker_of`, `live_status`),
+`core/permissions.rs`). It keeps the shared shape: `Limits`, `Refusal`,
+`NodeInfo`, `Node` and its helpers (`is_idle`, `blocker_of`, `live_status`),
 `Inner` with its traversal and lookup helpers (`paused`, `paused_in`, `running_descendants`,
 `descendants`, `resolve_target`, `name_of`), `AgentRow`, `WakeHold`, `AgentTree`, the
 setup/accessor/posture methods, the running-state queries, `rows`, and the tests. Each
@@ -73,16 +73,13 @@ resolves.
 | `tree/names.rs` | `MAIN`, `MAX_NAME_CHARS`, `name_problem`, `slug`, `Inner::name_free`, `Inner::generated_name`, `AgentTree::seed_names` |
 | `tree/inbox.rs` | `NotificationKind`, `Notification` (+ `render`), `DeliverError`, `Flight`, `PendingNotes`, and every inbox method listed above |
 | `tree/spend.rs` | `WRITING_WAKE_INTERVAL` and the spend methods listed above |
-| `tree/lifecycle.rs` | `Reservation` (new), `RevivalEnd`, `Attach`, `Killed`, `Retired`, `KillOutcome`, `Finish`, `RebuildRecord`, `revivable_ids`, `Inner::end_below`, and the lifecycle methods listed above |
+| `tree/lifecycle.rs` | `Reservation` (new), `RevivalEnd`, `Attach`, `Killed`, `Retired`, `KillOutcome`, `Finish`, `RebuildRecord`, `revivable_ids`, `WakeBlocker`, `retire_node` (private), `Inner::end_below`, and the lifecycle methods listed above |
 | `tree/waits.rs` | `Inner::owned_node`, `AgentTree::owned_child`, `AgentTree::agent_state`, `impl AgentWaits for AgentTree` |
 
 Placement rule for a helper not listed: it goes to the submodule that uses it alone; one that
 several submodules use stays in the root, private or `pub(super)`. Moved items that were private
 and are used by a sibling or the root become `pub(super)`. Nothing becomes `pub` that was not
 already. `push` stays `pub(crate)` and `set_watcher` stays `pub(crate)`.
-
-`lifecycle.rs` comes out at roughly 750 lines. It is still one seam, and the issue lists it as
-one, so it is not split further.
 
 ### `Reservation`
 
@@ -112,13 +109,12 @@ the tree test at :2508 move to the struct.
 
 1. Baseline: from `rust/`, `cargo test -p fontaine-sdk` and
    `cargo clippy --all-targets -- -D warnings` are green on the branch.
-2. Create `agents/tree/` and add `mod names; mod inbox; mod spend; mod lifecycle; mod waits;`
-   plus the `pub use` re-exports to `tree.rs`.
-3. Move the names items to `tree/names.rs`; build.
-4. Move the spend items to `tree/spend.rs`; build.
-5. Move the inbox items to `tree/inbox.rs`; build.
-6. Move the wait items to `tree/waits.rs`; build.
-7. Move the lifecycle items to `tree/lifecycle.rs`; build.
+2. Create `agents/tree/`.
+3. Move the names items to `tree/names.rs`, adding its `mod names;` and `pub use self::names::{...}` lines to `tree.rs`; build.
+4. Move the spend items to `tree/spend.rs`, adding its `mod` and `pub use` lines; build.
+5. Move the inbox items to `tree/inbox.rs`, adding its `mod` and `pub use` lines; build.
+6. Move the wait items to `tree/waits.rs`, adding its `mod` line; build.
+7. Move the lifecycle items to `tree/lifecycle.rs`, adding its `mod` and `pub use` lines; build.
 8. Add `Reservation`, change `reserve_named` and `reserve`, and update `agents/spawn.rs:1135`
    and the test call at `tree.rs:2508`.
 9. The tests stay in `tree.rs` behind `use super::*`, so the root keeps the private
@@ -144,8 +140,6 @@ except the `reserve_named` signature and its doc comment.
   run under the one `Inner` lock, and their atomicity (a kill and its outcome under one lock, a
   report queued before the node leaves running) is load-bearing. Submodules split the file
   without touching that.
-- **Keep `reserve` positional vs. make it take `Reservation` too**: it sits under clippy's limit,
-  and changing it would edit about 40 test call sites for no gain.
 - **Tests stay in `tree.rs`**: they use `super::*` and private items. Moving them risks the "test
   bodies unchanged" rule for no gain, as in the `permissions.rs` split.
 
