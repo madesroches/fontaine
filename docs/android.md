@@ -71,6 +71,7 @@ your finger. Each card lists its sessions as one-tap rows: tap one to open it. T
 live session's transcript current in the background, so switching needs no reload, and a session
 that dials in while home is open appears on its own. Leave a session with the drawer's Leave tile,
 the system Back, or by swiping left on its transcript: it returns to home and stays live in its card.
+Back on home sends the app to the background.
 
 A row's label is the session's friendly name without the card title: when two sessions of a project
 would read the same, the session's name (from `--name` or `/rename`) or a line from its first prompt

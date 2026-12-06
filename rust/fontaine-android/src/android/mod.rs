@@ -20,7 +20,7 @@ use khronos_egl as egl;
 use sha2::{Digest, Sha256};
 
 use crate::app::{Action, App, Screen};
-use crate::back::{self, BackAction};
+use crate::back::{self, BackAction, BackKey};
 use crate::chrome::Chrome;
 use crate::error_chain::chain;
 use crate::field::Field;
@@ -547,6 +547,7 @@ struct Activity {
     display_quadrant: i32,
     /// The keyboard was showing as of the last frame, so its closing is an edge.
     keyboard_visible: bool,
+    back_key: BackKey,
 }
 
 impl Activity {
@@ -946,7 +947,8 @@ impl Activity {
         let mut submitted = ime_submit;
         let mut pressed: Vec<Key> = Vec::new();
         // The system Back (key, button or edge swipe) closes the drawer or the composer, then
-        // leaves any screen but home for home; on home it is left to the system.
+        // leaves any screen but home for home; on home it is left to the system, which sends the
+        // app to the background.
         let back_route = back::route(self.app.screen(), self.ui_state.chrome);
         let mut back = false;
         let mut leave = false;
@@ -1017,22 +1019,29 @@ impl Activity {
                 InputStatus::Handled
             }
             InputEvent::KeyEvent(key) => {
-                if key.action() != KeyAction::Down {
-                    return InputStatus::Handled;
-                }
                 let code = key.key_code();
                 if code == Keycode::Back {
-                    match back_route {
-                        BackAction::CloseChrome => {
-                            back = true;
-                            return InputStatus::Handled;
+                    let taken = match key.action() {
+                        KeyAction::Down if key.repeat_count() > 0 => self.back_key.repeat(),
+                        KeyAction::Down => {
+                            match back_route {
+                                BackAction::CloseChrome => back = true,
+                                BackAction::Home => leave = true,
+                                BackAction::System => {}
+                            }
+                            self.back_key.down(back_route)
                         }
-                        BackAction::Home => {
-                            leave = true;
-                            return InputStatus::Handled;
-                        }
-                        BackAction::System => {}
-                    }
+                        KeyAction::Up => self.back_key.up(),
+                        _ => false,
+                    };
+                    return if taken {
+                        InputStatus::Handled
+                    } else {
+                        InputStatus::Unhandled
+                    };
+                }
+                if key.action() != KeyAction::Down {
+                    return InputStatus::Handled;
                 }
                 pressed.push(match code {
                     Keycode::Enter | Keycode::NumpadEnter => Key::Enter,
@@ -1207,6 +1216,7 @@ fn android_main(app: AndroidApp) {
         insets_stale: true,
         display_quadrant: 0,
         keyboard_visible: false,
+        back_key: BackKey::default(),
     };
     activity.refresh_bindings();
     activity.take_intent_link();

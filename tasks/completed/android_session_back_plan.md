@@ -8,10 +8,11 @@ Reopened #838: on a device, the back swipe in a session does not return to the h
 screen. #840 added an in-app leftward swipe on the transcript, but the gesture people make is the
 system's: on a gesture-navigation phone, a swipe in from either screen edge is the system Back,
 which Android delivers to the app as `KEYCODE_BACK` (button-navigation phones send the same key
-from the Back button). The app hands that key back to the system on the session screen, so the
-system sends the whole app to the background instead. This plan makes the system Back leave the
-session for home, as the drawer's Leave tile does, and moves the Back routing into a pure function
-so it gets unit tests.
+from the Back button). On the session screen and on home, Back did nothing at all: the app handed
+the key-down to the system but kept every key-up, and the system acts on Back only at a key-up
+whose key-down it also got. This plan makes the system Back leave a session for home, as the
+drawer's Leave tile does, makes Back on home send the app to the background, and moves the Back
+routing into pure, unit-tested code.
 
 ## Current State
 
@@ -21,10 +22,10 @@ so it gets unit tests.
     Back closes it (`Chrome::back`, and the keyboard is hidden when the composer was open).
   - `screen_back`: the screen is `Scan`, `Confirm`, `Pairing` or `Error`, so Back calls
     `handle_tap(Tap::Back)`, which goes home.
-  - Any other case returns `InputStatus::Unhandled`, so the system's default runs. On a root
-    launcher activity that default moves the task to the background (Android 12+) or finishes it.
-    This is right for `Home`. On `Session` it is the bug: the app leaves the screen, `Pause` runs
-    `stop_controller` and `App::pause`, and the session is never shown going home.
+  - Any other case returns `InputStatus::Unhandled` for the key-down only. Every key-up, Back's
+    included, returns `Handled` before the key code is read. The system's Back fires at the
+    key-up and only when it was handed the key-down too, so on `Session` and `Home` the gesture
+    shows its feedback and nothing happens.
 - `Tap::Back` (`handle_tap`) runs `chrome.left_session()`, `App::back_home()`, `refresh_bindings()`
   and `perform(action)`. From `Session` that clears `selected` and sets `Screen::Home`; the session
   stays live in its card and nothing is sent to the host (`app.rs` tests around `back_home`).
@@ -63,20 +64,28 @@ The match on `Screen` has no wildcard arm, so a new screen variant must be route
 
 ### Android layer: `android/mod.rs`
 
-`input` computes `let route = back::route(self.app.screen(), self.ui_state.chrome);` once before
-the event loop, which replaces `chrome_open` and `screen_back`. On a `Keycode::Back` down:
-`CloseChrome` sets the existing `back` flag, `Home` sets `leave`, and both return `Handled`;
-`System` falls through to the existing `Unhandled` path. After the loop nothing changes: the chrome
-close and `handle_tap(Tap::Back)` already run there.
+`input` computes `let back_route = back::route(self.app.screen(), self.ui_state.chrome);` once
+before the event loop, which replaces `chrome_open` and `screen_back`. A `Keycode::Back` event is
+handled before the key-down-only filter, so its key-up is no longer swallowed. On the key-down,
+`CloseChrome` sets the existing `back` flag and `Home` sets `leave`. After the loop nothing changes:
+the chrome close and `handle_tap(Tap::Back)` already run there.
+
+Both halves of one Back get the same answer through `back::BackKey`, kept on the activity:
+`down(action)` records whether the app took the key-down (`CloseChrome` or `Home`), `repeat()`
+answers a held key's repeats the same way without acting again, and `up()` returns that record.
+The key-up is decided by its key-down, not by the screen at the key-up: a Back that left a session
+is on home by its key-up, and handing that key-up to the system would background the app. A Back
+the app does not take (`System`, on home) goes to the system whole, which backgrounds the app.
 
 The system Back on a session therefore takes the same `Tap::Back` path as the Leave tile and the
 in-app swipe. Nothing new reaches `App` or the host, and the session is not ended or detached.
 
 ## Implementation Steps
 
-1. Add `back.rs` with `BackAction`, `route` and unit tests, and declare `pub mod back;` in `lib.rs`.
-2. `android/mod.rs`: replace `chrome_open` and `screen_back` with `back::route`, and update the
-   comments there.
+1. Add `back.rs` with `BackAction`, `route`, `BackKey` and unit tests, and declare
+   `pub mod back;` in `lib.rs`.
+2. `android/mod.rs`: replace `chrome_open` and `screen_back` with `back::route`, route both halves
+   of the Back key through a `BackKey` field, and update the comments there.
 3. `docs/android.md`: update the Back bullet in "In a session" and the home-screen sentence on
    leaving a session (see Documentation).
 4. `CHANGELOG.md` entry (written by the `pr` step).
@@ -91,6 +100,9 @@ in-app swipe. Nothing new reaches `App` or the host, and the session is not ende
 
 ## Trade-offs
 
+- **Pair key-up with key-down vs. route the key-up by the screen at the key-up.** By the key-up
+  of a Back that left a session the screen is home, so routing it afresh would background the app
+  on the same gesture.
 - **Handle the Back key vs. opt in to `OnBackInvokedCallback`.** The predictive-back API needs Java
   glue in `FontaineActivity` plus a JNI callback, and it would replace the key path that `Scan`,
   `Confirm`, `Pairing` and `Error` already use. Handling the key covers the button, the edge swipe
@@ -114,6 +126,9 @@ Unit tests in `back.rs` (host, every OS):
 - `Session` with `Composing` or `Drawer` gives `CloseChrome`.
 - `Scan`, `Confirm`, `Pairing` and `Error` give `Home` with `Reading`.
 - `Home` with `Reading` gives `System`.
+- Regression pin for Back on home doing nothing: a `System` key-down leaves its key-up to the
+  system; a taken key-down takes its key-up and repeats; a key-up follows its own key-down, not
+  an earlier one; a key-up with no key-down is left to the system.
 
 That `Tap::Back` from a session keeps it live is already pinned by the `app.rs` `back_home` tests.
 The key-to-route glue in `android/mod.rs` is Android-only, and the next on-device Back would show a
@@ -129,5 +144,5 @@ system's gesture and button navigation only happens on a device.
 2. Open the composer and press or swipe Back: the composer closes and the session stays. Back again:
    home shows.
 3. Open the drawer and press Back: the drawer closes. Back again: home shows.
-4. On home, Back: the app goes to the background, as before.
+4. On home, Back: the app goes to the background. Reopen it: home shows.
 5. Button navigation (if available): repeat step 1 with the Back button.
