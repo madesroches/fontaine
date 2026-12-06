@@ -1064,6 +1064,35 @@ mod tests {
     }
 
     #[test]
+    fn a_clear_publishes_a_truncate_to_zero_before_its_notice_and_the_device_follows() {
+        let mut host = host();
+        let mut client = host_like();
+        let mut tracker = MirrorTracker::new(false);
+        host.transcript.user("one".into());
+        host.transcript.error("two");
+        host.transcript.user("three".into());
+        deliver(&mut client, tracker.diff(&host));
+        host.transcript.clear();
+        let events = tracker.diff(&host);
+        assert!(
+            matches!(
+                events.as_slice(),
+                [RemoteEvent::Truncate {
+                    len: 0,
+                    agent: None
+                }]
+            ),
+            "{events:?}"
+        );
+        deliver(&mut client, events);
+        assert!(client.reprint);
+        host.transcript.notice("cleared the conversation");
+        deliver(&mut client, tracker.diff(&host));
+        assert_eq!(lines(&host), lines(&client));
+        assert_eq!(client.transcript.entries.len(), 1);
+    }
+
+    #[test]
     fn a_snapshot_reproduces_the_transcript_for_a_device_that_joins_late() {
         let mut host = host();
         let mut tracker = MirrorTracker::new(false);

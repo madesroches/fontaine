@@ -71,7 +71,7 @@ All notable changes are recorded here. The format follows
   project. `fontaine remote devices|revoke` list and remove project bindings.
 - **Breaking:** the host's endpoint key is fresh for each remote-control endpoint and kept in memory:
   `remote_host.key`, `remote_host.lock` and `paired_devices.json` are no longer used, any number of
-  sessions can be remote hosts at once, and a terminal device needs a new ticket after `/clear` or
+  sessions can be remote hosts at once, and a terminal device needs a new ticket after
   `/remote off`. `fontaine attach` takes a ticket only: `fontaine attach <label>`, `--host-name` and
   `attach_hosts.json` are gone. An older app that pairs is treated as a terminal device; a new app
   pairing with an older Fontaine fails with "this host is too old; update Fontaine".
@@ -179,6 +179,10 @@ All notable changes are recorded here. The format follows
   instead of the short node id, with the short id when the device is not paired and `label · id`
   when two paired devices share a label. The audit log, the ledger and the model's input keep the
   node id. See `docs/remote.md`.
+- `/clear` (and its aliases `/reset` and `/new`) is a device command (#843): a paired device, the
+  Android app or `fontaine attach`, can run it, and the app's `/` completion offers it. It no longer
+  ends the remote-control endpoint: devices and bindings stay attached and their view resets to the
+  empty conversation. Queued remote messages are still dropped. See `docs/remote.md`.
 
 ### Fixed
 
