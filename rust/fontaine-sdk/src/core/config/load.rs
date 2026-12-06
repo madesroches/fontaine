@@ -338,6 +338,22 @@ pub fn diagnose(params: &LoadParams<'_>) -> Vec<LayerDiagnosis> {
 }
 
 pub fn load(params: &LoadParams<'_>) -> Result<Config, ConfigError> {
+    let (layers, read) = read_layers(params)?;
+    let mut config = merge_layers(params, &layers, &read);
+    post_merge_checks(&mut config, &layers, params, &read.user_path)?;
+    Ok(config)
+}
+
+/// What the merge needs besides the layers themselves.
+struct ReadLayers {
+    workspace: PathBuf,
+    user_path: PathBuf,
+    flag_rules: bool,
+}
+
+/// Reads and parses every settings file, then folds the CLI flags into the CLI layer. Layers come in
+/// precedence order; a failure here stops before any merge.
+fn read_layers(params: &LoadParams<'_>) -> Result<([Layer; 4], ReadLayers), ConfigError> {
     let files = project_files(params.launch_dir)?;
 
     let user_path = params.config_dir.join(USER_FILE);
@@ -381,55 +397,7 @@ pub fn load(params: &LoadParams<'_>) -> Result<Config, ConfigError> {
         || !params.cli_rules.deny.is_empty()
         || params.cli_rules.afk_temperature_ceiling.is_some();
     let cli = if flag_rules {
-        let (mut settings, mut table) = cli.unwrap_or_default();
-        let permissions = settings.permissions.get_or_insert_with(Default::default);
-        for (flag, key, from, into) in [
-            (
-                "--allowed-tools",
-                "allow",
-                params.cli_rules.allow,
-                &mut permissions.allow,
-            ),
-            (
-                "--disallowed-tools",
-                "deny",
-                params.cli_rules.deny,
-                &mut permissions.deny,
-            ),
-        ] {
-            for text in from {
-                parse_rule(text).map_err(|e| ConfigError::usage(format!("{flag}: {e}")))?;
-                into.get_or_insert_with(Vec::new).push(text.clone());
-                table
-                    .entry("permissions")
-                    .or_insert_with(|| toml::Value::Table(toml::Table::new()))
-                    .as_table_mut()
-                    .expect("a CLI settings file's `permissions` already parsed as a table")
-                    .entry(key)
-                    .or_insert_with(|| toml::Value::Array(Vec::new()))
-                    .as_array_mut()
-                    .expect("a CLI settings file's rule list already parsed as an array")
-                    .push(toml::Value::String(text.clone()));
-            }
-        }
-        if let Some(ceiling) = params.cli_rules.afk_temperature_ceiling {
-            if !(ceiling.is_finite() && ceiling > 0.0) {
-                return Err(ConfigError::usage(
-                    "--afk-temperature-ceiling: must be a finite number above zero",
-                ));
-            }
-            settings
-                .afk
-                .get_or_insert_with(Default::default)
-                .temperature_ceiling = Some(ceiling);
-            table
-                .entry("afk")
-                .or_insert_with(|| toml::Value::Table(toml::Table::new()))
-                .as_table_mut()
-                .expect("a CLI settings file's `afk` already parsed as a table")
-                .insert("temperature_ceiling".into(), toml::Value::Float(ceiling));
-        }
-        Some((settings, table))
+        fold_cli_flags(params, cli)?
     } else {
         cli
     };
@@ -469,6 +437,77 @@ pub fn load(params: &LoadParams<'_>) -> Result<Config, ConfigError> {
         },
     ];
 
+    Ok((
+        layers,
+        ReadLayers {
+            workspace,
+            user_path,
+            flag_rules,
+        },
+    ))
+}
+
+/// Folds `--allowed-tools`, `--disallowed-tools` and `--afk-temperature-ceiling` into the CLI layer,
+/// as if `--settings` held them, so provenance and precedence treat them like file content.
+fn fold_cli_flags(
+    params: &LoadParams<'_>,
+    cli: Option<(Settings, toml::Table)>,
+) -> Result<Option<(Settings, toml::Table)>, ConfigError> {
+    let (mut settings, mut table) = cli.unwrap_or_default();
+    let permissions = settings.permissions.get_or_insert_with(Default::default);
+    for (flag, key, from, into) in [
+        (
+            "--allowed-tools",
+            "allow",
+            params.cli_rules.allow,
+            &mut permissions.allow,
+        ),
+        (
+            "--disallowed-tools",
+            "deny",
+            params.cli_rules.deny,
+            &mut permissions.deny,
+        ),
+    ] {
+        for text in from {
+            parse_rule(text).map_err(|e| ConfigError::usage(format!("{flag}: {e}")))?;
+            into.get_or_insert_with(Vec::new).push(text.clone());
+            table
+                .entry("permissions")
+                .or_insert_with(|| toml::Value::Table(toml::Table::new()))
+                .as_table_mut()
+                .expect("a CLI settings file's `permissions` already parsed as a table")
+                .entry(key)
+                .or_insert_with(|| toml::Value::Array(Vec::new()))
+                .as_array_mut()
+                .expect("a CLI settings file's rule list already parsed as an array")
+                .push(toml::Value::String(text.clone()));
+        }
+    }
+    if let Some(ceiling) = params.cli_rules.afk_temperature_ceiling {
+        if !(ceiling.is_finite() && ceiling > 0.0) {
+            return Err(ConfigError::usage(
+                "--afk-temperature-ceiling: must be a finite number above zero",
+            ));
+        }
+        settings
+            .afk
+            .get_or_insert_with(Default::default)
+            .temperature_ceiling = Some(ceiling);
+        table
+            .entry("afk")
+            .or_insert_with(|| toml::Value::Table(toml::Table::new()))
+            .as_table_mut()
+            .expect("a CLI settings file's `afk` already parsed as a table")
+            .insert("temperature_ceiling".into(), toml::Value::Float(ceiling));
+    }
+    Ok(Some((settings, table)))
+}
+
+fn merge_layers(params: &LoadParams<'_>, layers: &[Layer; 4], read: &ReadLayers) -> Config {
+    let workspace = &read.workspace;
+    let flag_rules = read.flag_rules;
+    let cli_path = params.settings_file;
     let mut config = Config::defaults(workspace.clone());
     config.scopes.push(ScopeEntry {
         slot: Slot::Managed,
@@ -477,8 +516,8 @@ pub fn load(params: &LoadParams<'_>) -> Result<Config, ConfigError> {
         loaded: false,
     });
     let local_path = params.config_dir.join(crate::core::mcp_config::LOCAL_FILE);
-    let local_servers = crate::core::mcp_config::read_local(&local_path, &workspace);
-    let json_path = crate::core::mcp_config::json_path(&workspace);
+    let local_servers = crate::core::mcp_config::read_local(&local_path, workspace);
+    let json_path = crate::core::mcp_config::json_path(workspace);
     let json_servers = crate::core::mcp_config::read_project_json(&json_path);
     config
         .warnings
@@ -487,7 +526,7 @@ pub fn load(params: &LoadParams<'_>) -> Result<Config, ConfigError> {
         .warnings
         .extend(json_servers.warnings.iter().cloned());
 
-    for layer in &layers {
+    for layer in layers {
         let flags_only = layer.slot == Slot::Cli && cli_path.is_none();
         if flags_only && !flag_rules {
             continue;
@@ -565,13 +604,21 @@ pub fn load(params: &LoadParams<'_>) -> Result<Config, ConfigError> {
             .iter()
             .filter_map(|l| l.table.as_ref().map(|t| (l.slot, t))),
     );
+    config
+}
 
-    config.main_source = main_source(&config, &layers)?;
-    check_network(&config)?;
-    check_scanner(&config.guardian, &user_path)?;
-    check_composition(&mut config, &user_path, params.config_dir)?;
-    check_statusline(&config, &user_path)?;
-    let roles = crate::core::model_roles::Roles::from_config(&config)?;
+fn post_merge_checks(
+    config: &mut Config,
+    layers: &[Layer; 4],
+    params: &LoadParams<'_>,
+    user_path: &Path,
+) -> Result<(), ConfigError> {
+    config.main_source = main_source(config, layers)?;
+    check_network(config)?;
+    check_scanner(&config.guardian, user_path)?;
+    check_composition(config, user_path, params.config_dir)?;
+    check_statusline(config, user_path)?;
+    let roles = crate::core::model_roles::Roles::from_config(config)?;
     for (name, ty) in &config.agents.types {
         if let Some(model) = &ty.model
             && let Ok(spec @ (ModelSpec::Named(_) | ModelSpec::List(_))) =
@@ -582,11 +629,11 @@ pub fn load(params: &LoadParams<'_>) -> Result<Config, ConfigError> {
             })?;
         }
     }
-    check_composition_credentials(&config, &user_path, params)?;
+    check_composition_credentials(config, user_path, params)?;
     resolve_telemetry(&config.telemetry, params)?;
     check_websearch(&config.websearch)?;
     config.websearch_config(params.env, params.data_dir)?;
-    Ok(config)
+    Ok(())
 }
 
 /// Whether `[model] model` or `[models.roles] main` names the main models. Both are the one
