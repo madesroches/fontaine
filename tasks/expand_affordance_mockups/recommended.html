@@ -1,5 +1,5 @@
 <!doctype html><html lang="en"><head><meta charset="utf-8">
-<title>Chosen — C + F + G + H + I, no /expand</title><style>
+<title>Chosen — F + G + H + I, no /expand, no status hint</title><style>
 :root{--bg:#1d1f21;--fg:#d0d0d0;--dim:#7a7f86;--green:#4ec96b;--red:#e05561;--cyan:#38c2d6;
 --yellow:#e3c34a;--magenta:#c678dd;--link:#6cb6ff;--sel:#2f3a46;--page:#111315}
 *{box-sizing:border-box}
@@ -29,7 +29,7 @@ code{font-family:"JetBrains Mono",Menlo,monospace;font-size:12.5px;color:#cfe}
 a{color:#7cc4ff}
 ul{margin:6px 0;padding-left:20px;max-width:980px}
 </style></head><body>
-<h1>Chosen — C + F + G + H + I, no /expand</h1><p class="lede">The transcript loses its hint rows and <code>/expand</code> is removed (C). Alt+PgUp opens the view on the latest card, whole, and walks cards (F); PgUp scrolls back into the view (G); a <code>job_output</code> on a subagent shows a live tail (H); the screen reader hears <code>cut</code> on the call line, Alt+PgUp prints the latest card whole and Ctrl-O prints them all (I).</p>
+<h1>Chosen — F + G + H + I, no /expand, no status hint</h1><p class="lede">The transcript loses its hint rows and <code>/expand</code> is removed; the status line is unchanged. Alt+PgUp opens the view on the latest card, whole, and walks cards (F); PgUp scrolls back into the view (G); a <code>job_output</code> on a subagent shows a live tail (H); the screen reader hears <code>cut</code> on the call line, Alt+PgUp prints the latest card whole and Ctrl-O prints them all (I).</p>
 <div class="term"><div class="bar"><i></i><i></i><i></i><span>fontaine — ~/src/fontaine</span></div><pre><span class="c b">&gt; run the tui tests and fix the flaky one</span>
 
 <span class="d i">thinking</span>
@@ -68,7 +68,7 @@ fix passes the theme through `pending_rows` so the measured height matches the p
 <span>┌ message · Enter sends · Alt+Enter new line ──────────────────────────────────────────────────┐</span>
 <span>│                                                                                              │</span>
 <span>└──────────────────────────────────────────────────────────────────────────────────────────────┘</span>
-<span class="y b"> ⏵⏵ auto mode on</span><span class="sb"> · ~/src/fontaine (tui-expand-hint) · opus · ctx 38% · shift+tab mode · alt+pageup expand</span></pre></div><h2>Screen reader</h2><div class="term"><div class="bar"><i></i><i></i><i></i><span>fontaine --screen-reader</span></div><pre>tool: shell cargo test -p fontaine-tui — done · cut
+<span class="y b"> ⏵⏵ auto mode on</span><span class="sb"> · ~/src/fontaine (tui-expand-hint) · opus · ctx 38% · shift+tab mode</span></pre></div><h2>Screen reader</h2><div class="term"><div class="bar"><i></i><i></i><i></i><span>fontaine --screen-reader</span></div><pre>tool: shell cargo test -p fontaine-tui — done · cut
 … 412 earlier lines
 test result: FAILED. 412 passed; 1 failed; 0 ignored; finished in 3.81s
 thinking: The flaky test is probably the one racing the spinner tick against the commit cursor.

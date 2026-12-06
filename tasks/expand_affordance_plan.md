@@ -6,8 +6,8 @@
 
 Every cut card in the transcript ends with a separate `expand: /expand N` row (`expand: /expand
 thinking` for reasoning), a row of UI chrome per collapsed call. This plan removes those rows and
-the `/expand` command with them, and replaces both with keys. The status line names the expand key
-while the latest card is cut. Alt+PgUp opens the Ctrl-O transcript view focused on the latest tool
+the `/expand` command with them, and replaces both with keys, named in `/help` and the docs rather
+than on screen. Alt+PgUp opens the Ctrl-O transcript view focused on the latest tool
 or reasoning card, shown whole, and walks between cards there. Plain PgUp, which does nothing on
 the main screen today, scrolls back into the view. While a `job_output` call waits on a subagent,
 its pending card shows a live tail of that agent's transcript, the way a streaming reasoning card
@@ -53,10 +53,6 @@ prints the latest card whole there.
   `name` and `id`; the host fills it, but `client_ui::apply_status`
   (`rust/fontaine-tui/src/remote/client_ui.rs:37`) ignores `Status.agents`, so on a device it
   stays empty.
-- **Status line.** `statusbar::snapshot` (`rust/fontaine-tui/src/statusbar.rs:354`) fills named
-  segments. The default Rune template is
-  `rust/fontaine-sdk/src/core/statusline/default.rn`, and the segment list is documented in
-  `docs/tui.md:201`.
 
 ## Design
 
@@ -69,9 +65,6 @@ prints the latest card whole there.
 - A settled reasoning card cut at `REASONING_ROWS` gets no marker today besides the hint. It now
   ends with a dim italic `  … +N rows` row in the hint's place, so the card keeps the same height
   and a reader still sees that it was folded. A clip-only cut gets no row.
-- A new `pub(crate) fn card_cut(entry: &Entry, width: usize, glyphs: Glyphs, theme: &Theme) -> bool`
-  returns that bool by running the folded renderer into a scratch buffer. It is used only for the latest card,
-  so the cost is one card's render per status refresh.
 
 ### 2. `/expand` removed
 
@@ -85,22 +78,12 @@ The `ordinal` field and the `calls` counter stay. `settle` needs them to match a
 original, and the field is on the wire. Their doc comments change from "what `/expand` takes" to
 that purpose.
 
-### 3. Status-line `expand` segment
+### 3. The latest card
 
-- `Transcript::latest_card(&self) -> Option<(usize, &Entry)>` returns the last `Tool` or settled
-  `Reasoning` entry in `listed()` with its card number (its position among those entries in
-  `listed()` order), skipping reasoning while `show_reasoning` is off. A follow-up copy and its
-  original hold the same state, so either one serves.
-- `App` gains `columns: usize`, written by `Screen::render` from the frame width; linear mode
-  leaves it at 0, which disables the segment.
-- `statusbar::snapshot` puts a new `expand` segment: dim `<keys> expand`, where `<keys>` is the
-  `card_previous` binding through the existing `binding` helper. It shows only when
-  `app.shown().latest_card()` is `card_cut` at `app.columns` (passing `app.theme`). It is empty when the action is
-  unbound and in linear mode.
-- `"expand"` is added to `SEGMENTS` (`rust/fontaine-sdk/src/core/statusline/snapshot.rs`), which
-  `StatuslineSnapshot::segment` and the default-script check read.
-- `default.rn` gains `{expand}` before `{hint}`. It is listed with the other segments in
-  `docs/tui.md`, and custom scripts can place it.
+`Transcript::latest_card(&self) -> Option<(usize, &Entry)>` returns the last `Tool` or settled
+`Reasoning` entry in `listed()` with its card number (its position among those entries in
+`listed()` order), skipping reasoning while `show_reasoning` is off. A follow-up copy and its
+original hold the same state, so either one serves. The status line is unchanged.
 
 ### 4. Card navigation in the transcript view (keys F and G)
 
@@ -222,7 +205,8 @@ under the same guards (no approval or question up, not typing a reason, agents p
 - `option-g-pgup-entry.html`: PgUp opening the view one page up.
 - `option-h-live-tail.html`: the pending `job_output` card today, while it waits, and once settled.
 - `option-i-screen-reader.html`: the linear renderer before and after.
-- `recommended.html`: the chosen combination, C + F + G + H + I without `/expand`.
+- `recommended.html`: the chosen combination, F + G + H + I without `/expand` and with no
+  status-line hint.
 
 ## Implementation Steps
 
@@ -233,8 +217,7 @@ under the same guards (no approval or question up, not typing a reason, agents p
    bound keys to `/help`'s `keys_line` (`reports.rs:58`) as `<keys> cards`, which lists the
    `card_previous` and `card_next` bindings and goes right after the `transcript` part of the line.
 3. **Folded renderers.** `tool_lines` and `reasoning_lines` return `cut` and stop pushing hint
-   rows. Add the reasoning `… +N rows` marker, `card_cut` and `latest_card`
-   (`transcript.rs`).
+   rows. Add the reasoning `… +N rows` marker and `latest_card` (`transcript.rs`).
 4. **Remove `/expand`.** Make the deletions listed in Design section 2 in `commands.rs`,
    `ui/commands/reports.rs`, `ui/mod.rs`, `transcript.rs`, `linear.rs`, `remote/event.rs`,
    `fontaine-android/src/model.rs` and `examples/live_area.rs`, and update the `ordinal` doc
@@ -243,24 +226,20 @@ under the same guards (no approval or question up, not typing a reason, agents p
    the latest card on `card_print` (`linear.rs`, `app.rs`).
 6. **Verbose render with spans.** Add `verbose_render`, which takes `folded` and returns the card
    spans. Keep a thin `verbose_lines` wrapper for the linear and test callers.
-7. **`TranscriptView`.** Add focus, fold, the opener, the new constructors and key arms, the focus
+7. **`TranscriptView`.** Add focus, fold, `close_at_bottom`, the new constructors and key arms, the focus
    highlight in `window`, and the footer (`transcript_view.rs`).
 8. **`App` dispatch.** Handle `card_previous` and `scroll_back` from the main screen under the
    `Transcript` guards, and `card_print` in linear mode (`app.rs`).
-9. **Status segment.** Add `App::columns`, set it in `Screen::render`, add the `expand` segment in
-   `statusbar.rs`, register `"expand"` in `SEGMENTS` (`snapshot.rs`), and add `{expand}` to
-   `default.rn`.
-10. **Live tail.** Add the `job_output`/`job_cancel` special case in `summarize` and `call_text`,
-    `Glyphs::live_gutter`, `live_lines_with`, `Transcript::tail_rows`, `App::live_tail`, and the three call sites (`view.rs`, `screen.rs`).
-    Make `apply_status` store `status.agents` into `app.agent_summaries` (`remote/client_ui.rs`).
-11. **Docs and plan.** Update the pages listed under Documentation, add the Decisions lines to the
+9. **Live tail.** Add the `job_output`/`job_cancel` special case in `summarize` and `call_text`,
+   `Glyphs::live_gutter`, `live_lines_with`, `Transcript::tail_rows`, `App::live_tail`, and the
+   three call sites (`view.rs`, `screen.rs`). Make `apply_status` store `status.agents` into
+   `app.agent_summaries` (`remote/client_ui.rs`).
+10. **Docs and plan.** Update the pages listed under Documentation, add the Decisions lines to the
     master plan, add a CHANGELOG entry, and move this plan to `tasks/completed/`.
 
 ## Files to Modify
 
 - `rust/fontaine-sdk/src/core/keybindings.rs`
-- `rust/fontaine-sdk/src/core/statusline/default.rn`
-- `rust/fontaine-sdk/src/core/statusline/snapshot.rs`
 - `rust/fontaine-tui/src/keymap.rs`
 - `rust/fontaine-tui/src/reports.rs`
 - `rust/fontaine-tui/src/transcript.rs`
@@ -269,7 +248,6 @@ under the same guards (no approval or question up, not typing a reason, agents p
 - `rust/fontaine-tui/src/app.rs`
 - `rust/fontaine-tui/src/view.rs`
 - `rust/fontaine-tui/src/screen.rs`
-- `rust/fontaine-tui/src/statusbar.rs`
 - `rust/fontaine-tui/src/theme.rs`
 - `rust/fontaine-tui/src/commands.rs`
 - `rust/fontaine-tui/src/ui/commands/reports.rs`
@@ -293,8 +271,10 @@ under the same guards (no approval or question up, not typing a reason, agents p
 
 ## Decisions
 
-- 2026-12-06 (user): Chosen combination C + F + G + H + I, as shown in `recommended.html`.
+- 2026-12-06 (user): Chosen combination F + G + H + I, as shown in `recommended.html`.
 - 2026-12-06 (user): `/expand` is removed outright and is not kept as an alias.
+- 2026-12-06 (user): No status-line hint for the card keys (option C dropped): the bar is long
+  enough already. The keys are named in `/help` and the docs.
 - 2026-12-06: Removing `Entry::Expanded` means a device on this build cannot decode a snapshot
   from an older host whose transcript holds an `/expand` card, and the attach fails with
   `undecodable snapshot`. This is accepted because no release has shipped. The Android parser
@@ -306,15 +286,12 @@ under the same guards (no approval or question up, not typing a reason, agents p
   `(ctrl+o to expand)`, by owner decision on #274; `card_previous`, `card_next` and `scroll_back`
   default to Alt+PgUp, Alt+PgDn and PgUp; a pending `job_output` on a subagent shows that agent's
   live tail.
-- 2026-12-06: AFK: `{expand}` goes before `{hint}` in the default status line, not after it as the
-  mockup shows, because the idle hint is drawn whole and anything after it is clipped on terminals
-  under about 120 columns.
 
 ## Documentation
 
 - **`docs/tui.md`.**
-  - The card paragraph (lines 51-59) loses the `expand:` row and `/expand`, and points to the
-    status segment and Alt+PgUp.
+  - The card paragraph (lines 51-59) loses the `expand:` row and `/expand`, and points to
+    Alt+PgUp and the transcript view.
   - The model-reasoning paragraph (64-70) describes the `… +N rows` marker and drops
     `/expand thinking`.
   - The `/expand` row of the commands table (~819) is deleted.
@@ -323,7 +300,6 @@ under the same guards (no approval or question up, not typing a reason, agents p
   - The keys table (~352) gains Alt+PgUp, Alt+PgDn and PgUp.
   - The transcript view section (1252+) describes card focus, fold, `[` and `]`, and PgDn closing
     a view opened by PgUp.
-  - The status-line segment list (201) and the default template (176) gain `expand`.
   - A pending `job_output` live tail is described next to the card paragraph.
 - **`docs/terminal.md`.** The linear table rows for `thinking:` and `tool:` (230-235) describe
   ` · cut`, the reasoning marker and the card key printing the latest card, and the
@@ -343,8 +319,6 @@ All checks are unit tests in `fontaine-tui` and `fontaine-sdk`; nothing needs a 
   (`a_long_command_folds_to_three_rows…`, `output_shows_its_last_ten_rows…`,
   `output_over_the_cap…`, `a_long_diff_folds…`, the reasoning-fold tests at ~2954) to expect no
   hint row. A cut reasoning card ends with `  … +N rows`. Add:
-  - `card_cut` is true for each cut kind (folded command, skipped output, clip only, diff over
-    the cap) and false for a card that fits.
   - `latest_card` skips hidden reasoning and returns the newest card.
   - `verbose_render` spans cover exactly each card's rows, and a folded card renders as its folded
     form.
@@ -387,11 +361,6 @@ All checks are unit tests in `fontaine-tui` and `fontaine-sdk`; nothing needs a 
   - `reasoning_prints_once_settled_folded…` expects `… N more lines`.
   - The Ctrl-O print test (~680) drops its `expand` call.
   - A new test checks that `card_print` prints the latest card in the `expanded_card` form.
-- **Status line (`statusbar.rs`).** The `expand` segment is present for a cut latest card, empty
-  for a card that fits, when `card_previous` is unbound, and at `columns == 0`. The `populated()`
-  fixture gets a cut latest card and nonzero `columns`, so the every-segment-non-empty test holds.
-  The default-template tests are updated. The default program rendered at 100 columns with the
-  idle hint keeps the `expand` segment visible.
 - **Commands (`commands.rs`, `ui/tests.rs`).** `/expand` parses as unknown. Delete the
   `expand_target` test and remove `/expand` from the immediate-set and menu tests, and from the
   `!parsed("/expand").device_allowed()` list in `device_tests`. Delete the three `ui/tests.rs`
@@ -412,7 +381,7 @@ Terminals differ on whether Alt+PgUp reaches the app, and that cannot be unit-te
 the terminals the docs name, inside tmux and outside it:
 
 1. `cargo run -p fontaine`, then ask for `run cargo test -p fontaine-tui`. Expected: the cut
-   output card has no `expand:` row, and the status line shows `alt+pageup expand`.
+   output card has no `expand:` row, and the status line is unchanged.
 2. Press Alt+PgUp. Expected: the transcript view opens with the shell card focused (reversed
    header) and shown whole. Alt+PgDn, `[` and `]` move between cards, and Enter folds the focused
    card.
