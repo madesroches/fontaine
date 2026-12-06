@@ -1,5 +1,7 @@
 # Expand Affordance Plan (#274)
 
+**GitHub Issue**: https://github.com/madesroches/fontaine/issues/274
+
 ## Overview
 
 Every cut card in the transcript ends with a separate `expand: /expand N` row (`expand: /expand
