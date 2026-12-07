@@ -83,7 +83,7 @@ impl Transcript {
 
 Walk `conversation.entries()`. A turn starts at an entry replay would show as a user line (`Speaker::User`
 whose text is not a harness note or marker, so not `RETRY_NOTE`, an `Unsettled` marker, a stop-hook
-note or a `[Harness note` message); `typed_by_user` also counts those, so `tail_start` uses this narrower test. Count the
+note or a `[Harness note` message, after stripping leading hook notes); `typed_by_user` also counts those, so `tail_start` uses this narrower test. Count the
 turns with a new `pub fn tail_start(conversation,
 turns) -> Option<(usize, usize)>` in `export` (`render_tail` is left as is): the start index of the last `turns` turns and the number of
 earlier turns cut, `None` when nothing is cut. Start at entry 0 when no turns are cut (so a
@@ -94,23 +94,19 @@ Per entry:
 
 - `Message::System` → nothing.
 - `Message::User`, by `speaker`:
-  - `User`: the whole text of the first `Text` part is tested before any stripping, in this order. First,
-    exact matches (both start with `[Harness note`, so the general test would swallow them): a text that is `RETRY_NOTE` becomes an info
-    notice (`retrying after a failed model call`), as does a text that equals one of the three
-    `Unsettled::marker()` strings (`turn interrupted`,
-    `turn stopped by the AFK temperature ceiling`, `the session ended before this turn finished`)
-    after `interrupt_pending()`. Then the general harness test: a text that is entirely harness text (a multi-reason stop-hook note, whose
-    reasons are joined by blank lines; a scheduled-task prompt, an agent or job notification, a goal
-    continuation or check-in, each starting `[Harness note`) never becomes `self.user` nor a turn
-    start; it becomes one info notice (`harness note`, the first line as its hint; a stop-hook note
-    keeps its live notice below). Otherwise only the first `Text` part is the person's message → `self.user(text)`, after
-    stripping leading hook-context notes (`[Hook context from …, not the user's words: …]`
-    followed by a blank line) from it; later `Text` parts (the `[attachment: … not sent …]`
-    notes) are dropped. When the text left after stripping is empty or is itself a harness note
-    (a stop-hook continuation, which has no prompt after its note), push the info notice
-    `a stop hook asked the agent to keep working` (as live) instead of `self.user`. A new `pub` `is_harness_text` (`core/goal.rs`: `is_harness_note` or text starting with
-    `[Harness note`; `is_harness_note` itself stays unchanged so `last_user_text` and the prompt
-    suggestion keep their behavior), with a sibling that strips the leading notes, decides what is harness text. Each `ToolResult` part → `on_event(SessionEvent::ToolResult { id:
+  - `User`: only the first `Text` part is considered; later `Text` parts (the `[attachment: … not sent …]`
+    notes) are dropped. (a) Strip the leading `[Hook context from …]` notes, each cut at the `]` that is
+    followed by a blank line or by the end of the text (so a multi-reason stop note, whose reasons are joined
+    by blank lines, is removed whole). (b) Classify the remainder: empty → info notice `a stop hook asked the
+    agent to keep working` (as live); exactly `RETRY_NOTE` → info notice `retrying after a failed model call`;
+    exactly an `Unsettled::marker()` → its notice (`interrupted`; `stopped: the AFK temperature ceiling was
+    reached, so the turn was cut short`; `the session ended before this turn finished`) after
+    `interrupt_pending()`; starts with `[Harness note` (scheduled-task prompt, agent or job notification, goal
+    continuation or check-in) → one info notice `harness note`, the first line as its hint; anything else → the
+    person's prompt, `self.user(remainder)`. Only that last case is a turn start for `tail_start`. A new `pub`
+    `is_harness_text` (`core/goal.rs`: `is_harness_note` or text starting with `[Harness note`; `is_harness_note`
+    itself stays unchanged so `last_user_text` and the prompt suggestion keep their behavior), with a sibling
+    that strips the leading notes, implements this. Each `ToolResult` part → `on_event(SessionEvent::ToolResult { id:
     call id, tool: name, success: !is_error, text })`, with `text` from `tool_text`
     (`core/turn.rs`, made `pub`) as the live event builds it. Non-text, non-result parts (images, files) → one
     `attached`-style marker line per message counting them, as the export's
@@ -193,9 +189,10 @@ drive ─▶ record_session_start (folds unsettled turn) ─▶ build Ui
 - 2026-12-06: a stop-hook continuation replays as the live notice, not as the person's message,
   since its text is a harness note with no prompt.
 - 2026-12-06: harness-authored `[Harness note …]` user messages replay as a notice, not as the
-  person's words, and replay tests the whole text before stripping leading notes.
-- 2026-12-06: replay checks the exact `RETRY_NOTE` and `Unsettled` marker strings before the general
-  `[Harness note` test, and uses a new `is_harness_text` so `is_harness_note` and `last_user_text` are unchanged.
+  person's words; replay strips leading `[Hook context from …]` notes first, then classifies the
+  remainder (empty, exact `RETRY_NOTE`, exact `Unsettled` marker, `[Harness note` prefix, else the prompt),
+  so a prompt carrying a hook note still replays as a turn.
+- 2026-12-06: replay uses a new `is_harness_text` so `is_harness_note` and `last_user_text` are unchanged.
 
 ## Documentation
 
@@ -221,7 +218,7 @@ Unit (`transcript.rs`, building `Conversation`s like `export.rs`'s `sample()`):
   leftover fragment as a user message.
 - A scheduled-task prompt and an agent notification (`[Harness note …]` user messages) each become
   a `harness note` notice, not a user message nor a turn.
-- A prompt with a leading hook-context note shows only the prompt; a trailing
+- A prompt with a leading hook-context note shows only the prompt, as a turn start; a trailing
   `[attachment: … not sent …]` text part is dropped.
 - A log that starts with a compaction summary and has fewer than `REPLAY_TURNS` turns still shows
   the compaction notice.
