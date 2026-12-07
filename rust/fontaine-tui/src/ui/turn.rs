@@ -2,7 +2,7 @@ use std::collections::VecDeque;
 use std::path::Path;
 
 use crate::input::{MAX_ATTACHMENT_BYTES, PendingAttachment};
-use crate::transcript::Transcript;
+use crate::transcript::{AFK_STOPPED_NOTICE, STOP_HOOK_NOTICE, Transcript};
 use crate::ui::actions::Deferral;
 use crate::{Action, App, Command, Ui, parse_command};
 use fontaine_sdk::core::RuntimeError;
@@ -1284,9 +1284,7 @@ impl<R: FnMut(&mut App)> Ui<R> {
             if let TurnEnd::Finished(outcome) = &end {
                 match self.hooks_after_turn(runtime, outcome).await {
                     Ok(Some(note)) => {
-                        self.app
-                            .transcript
-                            .notice("a stop hook asked the agent to keep working");
+                        self.app.transcript.notice(STOP_HOOK_NOTICE);
                         // The mode or rules may have changed during the turn, as for any other turn.
                         if let Some(refused) = self.refresh_before_turn(runtime) {
                             // The turn that ran still ends here, so the goal hears of it.
@@ -1844,9 +1842,7 @@ impl<R: FnMut(&mut App)> Ui<R> {
             }
             TurnEnd::Finished(_) | TurnEnd::InputClosed => {}
             TurnEnd::Interrupted => self.app.transcript.notice("interrupted"),
-            TurnEnd::Stopped => self.app.transcript.notice(
-                "stopped: the AFK temperature ceiling was reached, so the turn was cut short",
-            ),
+            TurnEnd::Stopped => self.app.transcript.notice(AFK_STOPPED_NOTICE),
         }
     }
 }

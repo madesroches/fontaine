@@ -97,6 +97,8 @@ pub struct World {
     scratch: bool,
     /// The main model's requests carry prompt-cache markers.
     prompt_caching: bool,
+    /// The conversation the session continues, seeded as its main log.
+    continued: Option<rig_core::conversation::Conversation>,
 }
 
 /// The instant the scheduler's clock starts at in a test world: 2026-01-15 12:00 UTC.
@@ -166,6 +168,7 @@ impl World {
             clock: Arc::new(ManualClock::new(CLOCK_START_MS)),
             scratch: false,
             prompt_caching: false,
+            continued: None,
         };
         world.mock = MockCompletionModel::from_stream_turns(turns(&world));
         world
@@ -174,6 +177,12 @@ impl World {
     /// Gives the session a scratch directory, as the binary does.
     pub fn with_scratch(mut self) -> World {
         self.scratch = true;
+        self
+    }
+
+    /// Starts the session as a continuation of one whose main conversation is `conversation`.
+    pub fn continuing(mut self, conversation: rig_core::conversation::Conversation) -> World {
+        self.continued = Some(conversation);
         self
     }
 
@@ -388,6 +397,26 @@ impl World {
             std::fs::create_dir_all(&dir).unwrap();
             dir
         });
+        let session = Session::create(&self.data, &session_id(self.runs.get()))
+            .unwrap()
+            .with_clock(self.clock.clone());
+        let origin = match &self.continued {
+            Some(conversation) => {
+                let mut conversation = conversation.clone();
+                futures::executor::block_on(rig_memory::save_async(
+                    &session.store(),
+                    fontaine_sdk::core::session::CONVERSATION_LOG,
+                    &mut conversation,
+                ))
+                .unwrap();
+                fontaine_sdk::core::agent::SessionOrigin::Continued {
+                    source: "earlier".to_string(),
+                    how: "resume".to_string(),
+                    record_resume: true,
+                }
+            }
+            None => fontaine_sdk::core::agent::SessionOrigin::Fresh,
+        };
         AgentSetup {
             config,
             config_dir: self.config_dir.clone(),
@@ -406,9 +435,7 @@ impl World {
                 },
                 notices: Vec::new(),
             }),
-            session: Session::create(&self.data, &session_id(self.runs.get()))
-                .unwrap()
-                .with_clock(self.clock.clone()),
+            session,
             roots: std::iter::once(self.work.clone())
                 .chain(scratch.clone())
                 .collect(),
@@ -442,7 +469,7 @@ impl World {
             plugins: Default::default(),
             project_executables: self.project_executables,
             confirm_project_servers: self.confirm_servers,
-            origin: fontaine_sdk::core::agent::SessionOrigin::Fresh,
+            origin,
             env,
             warn_no_search: true,
             explicit_budget_cap: false,

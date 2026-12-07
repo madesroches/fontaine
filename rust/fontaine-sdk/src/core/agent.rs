@@ -97,6 +97,7 @@ pub use messaging::{Delivered, MessageRefusal};
 pub use model_source::{GuardianRef, SessionModels};
 pub use models::{CredentialEffect, GuardianQuota, Switched};
 use reload::PluginState;
+pub use reload::STALE_NOTE;
 pub use rewind::{RewindError, RewindOutcome};
 use setup::ChildDeps;
 use setup::extension_runtimes as ext_runtimes;

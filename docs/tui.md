@@ -747,10 +747,15 @@ unknown account), nothing is substituted silently. A prompt offers:
 `fontaine --continue` reopens the most recently updated session that was started in this folder,
 `--resume <id-or-name>` a session by id or by name, and `--fork-session` with either starts a copy
 under a new id. `--name <name>` names the session you start (the copy, with `--fork-session`) so
-`--resume` can find it later. The transcript starts empty with a note saying which session
-continues; the model has the earlier conversation, including a turn that was still running when
-the session's process died, kept and marked as unfinished, so the model continues the interrupted
-task. The session starts in the mode your settings
+`--resume` can find it later. The transcript shows the earlier conversation as it appeared live
+(prompts, replies, tool cards and reasoning, minus diff previews), then a note saying which session
+continues. Only the last 50 turns show, with a notice pointing to `/export` when earlier ones are
+cut; a compaction appears as a one-line notice, and an interrupted turn is marked. Remote devices
+see the same history. A message you sent mid-turn shows only inside its tool card's output (not on
+`read` and `todo_write` cards), and a skill, MCP prompt, `/init`, `/goal` or `/loop` shows as the
+prompt it expanded to, not the command you typed. The model has the earlier conversation, including
+a turn that was still running when the session's process died, kept and marked as unfinished, so
+the model continues the interrupted task. The session starts in the mode your settings
 give, with no grants from before. See [Headless runs](headless.md#continuing-a-session) for the
 details.
 
