@@ -101,8 +101,9 @@ must call `chain(&e)` or keep it as a source:
 
 - `tree_hash`, `content_hash`, `skill_commands`, `approval_fingerprint` return
   `Result<_, RuntimeError>` (`core/runtime_error.rs`, already used across core).
-- Each `format!("cannot read {}: {}", path, e)` becomes
-  `RuntimeError::caused(format!("cannot read {}", path), e)`. This covers `read_dir`,
+- Each `format!("<context> {}: {e}", path)` becomes
+  `RuntimeError::caused(format!("<context> {}", path), e)`, keeping its current context text
+  ("cannot read", "cannot follow", "cannot resolve", "is not JSON"). This covers `read_dir`,
   `metadata`, `canonicalize`, `read_to_string` and `serde_json`. `entry.file_type()` becomes
   `RuntimeError::caused(format!("cannot stat {}", path), e)`; it used to be a bare `e.to_string()` with no path.
   The `build_plugin` error becomes `RuntimeError::caused("cannot build the plugin", e)`. The "has no `name`"
@@ -151,7 +152,7 @@ must call `chain(&e)` or keep it as a source:
 
 - **Change the `Result<_, String>` helpers to return `RuleError` or a new enum (the issue's
   step 3)** vs. **render with `chain` at the `String` boundary.** `map_tool_entry` alone has
-  about 30 call sites in three crates, and its `String` errors also carry reasons that have
+  about 30 call sites in two crates, and its `String` errors also carry reasons that have
   nothing to do with `RuleError` (unknown Claude tool names, variable substitution). A new enum
   would spread through all of them for a message that is only ever shown. Rendering with `chain`
   at the boundary keeps the cause's text and is the smallest change. The `RuleError` itself
@@ -167,6 +168,8 @@ must call `chain(&e)` or keep it as a source:
 
 ## Decisions
 
+- 2026-12-06: the issue's step 3 (retype the `Result<_, String>` rule helpers) is not done; they render the `RuleError` with `chain` at the `String` boundary instead (see Trade-offs).
+
 ## Documentation
 
 Add a **Breaking** entry under `CHANGELOG.md` `[Unreleased]` listing the changed signatures:
@@ -180,18 +183,17 @@ names the bad pattern, now as `â€¦: invalid path pattern: error parsing glob 'â€
 
 Unit tests, all in-crate:
 
-- `permission_rules.rs`: a path rule whose glob `ignore` rejects (e.g. `read(a[)`; confirm the
-  exact input against globset when writing the test) gives a `RuleError` whose `source()` is
+- `permission_rules.rs`: a path rule whose glob `ignore` rejects (e.g. `read({a)`) gives a `RuleError` whose `source()` is
   `Some`. `chain(&e)` contains the bad pattern's glob text. A plain grammar error
   (`read(`) has `source()` = `None`. The existing `parse_rule(..).is_err()` tables stay green,
   so outcomes are unchanged.
-- `config/validate.rs`: a settings file with `deny = ["read(a[)"]` fails validation with a
+- `config/validate.rs`: a settings file with `deny = ["read({a)"]` fails validation with a
   message that still holds the glob detail. This is a regression guard: rendering the
   `ConfigError` must not drop the cause now that the reason no longer repeats it.
 - `plugins.rs`: `content_hash` of a missing directory returns a `RuntimeError` whose
   `source()` downcasts to an `io::Error` with `ErrorKind::NotFound`. `validate_plugins_toml("x =")`
-  returns an error whose source chain holds a `toml::de::Error`.
-- `extensions.rs`: `map_tool_entry("Read(a[)")` error text contains the glob detail. This checks
+  returns a box that downcasts to `toml::de::Error` (`e.downcast_ref::<toml::de::Error>().is_some()`).
+- `extensions.rs`: `map_tool_entry("Read({a)")` error text contains the glob detail. This checks
   the `chain` rendering at the `String` boundary.
 
 ## Open Questions
