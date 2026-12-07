@@ -94,8 +94,12 @@ Per entry:
 
 - `Message::System` → nothing.
 - `Message::User`, by `speaker`:
-  - `User`: the whole text of the first `Text` part is first tested with the harness test, before
-    any stripping: a text that is entirely harness text (a multi-reason stop-hook note, whose
+  - `User`: the whole text of the first `Text` part is tested before any stripping, in this order. First,
+    exact matches (both start with `[Harness note`, so the general test would swallow them): a text that is `RETRY_NOTE` becomes an info
+    notice (`retrying after a failed model call`), as does a text that equals one of the three
+    `Unsettled::marker()` strings (`turn interrupted`,
+    `turn stopped by the AFK temperature ceiling`, `the session ended before this turn finished`)
+    after `interrupt_pending()`. Then the general harness test: a text that is entirely harness text (a multi-reason stop-hook note, whose
     reasons are joined by blank lines; a scheduled-task prompt, an agent or job notification, a goal
     continuation or check-in, each starting `[Harness note`) never becomes `self.user` nor a turn
     start; it becomes one info notice (`harness note`, the first line as its hint; a stop-hook note
@@ -104,12 +108,9 @@ Per entry:
     followed by a blank line) from it; later `Text` parts (the `[attachment: … not sent …]`
     notes) are dropped. When the text left after stripping is empty or is itself a harness note
     (a stop-hook continuation, which has no prompt after its note), push the info notice
-    `a stop hook asked the agent to keep working` (as live) instead of `self.user`. `is_harness_note` (`core/goal.rs`, made `pub`, widened to also match text starting with
-    `[Harness note`, with a sibling that strips the leading notes) decides what is harness text. A text that is `RETRY_NOTE` becomes an info
-    notice (`retrying after a failed model call`), as does a text that equals one of the three
-    `Unsettled::marker()` strings (`turn interrupted`,
-    `turn stopped by the AFK temperature ceiling`, `the session ended before this turn finished`)
-    after `interrupt_pending()`. Each `ToolResult` part → `on_event(SessionEvent::ToolResult { id:
+    `a stop hook asked the agent to keep working` (as live) instead of `self.user`. A new `pub` `is_harness_text` (`core/goal.rs`: `is_harness_note` or text starting with
+    `[Harness note`; `is_harness_note` itself stays unchanged so `last_user_text` and the prompt
+    suggestion keep their behavior), with a sibling that strips the leading notes, decides what is harness text. Each `ToolResult` part → `on_event(SessionEvent::ToolResult { id:
     call id, tool: name, success: !is_error, text })`, with `text` from `tool_text`
     (`core/turn.rs`, made `pub`) as the live event builds it. Non-text, non-result parts (images, files) → one
     `attached`-style marker line per message counting them, as the export's
@@ -159,7 +160,7 @@ drive ─▶ record_session_start (folds unsettled turn) ─▶ build Ui
 ## Implementation Steps
 
 1. `fontaine-sdk/src/core/export.rs`: add `Speaker`, `speaker`, `compaction_summaries`,
-   `tail_start`; make `core/goal.rs` `is_harness_note` (plus a leading-note stripper) and
+   `tail_start`; add `core/goal.rs` `pub` `is_harness_text` (`is_harness_note` or a `[Harness note` prefix; `is_harness_note` unchanged), a leading-note stripper, and make
    `core/turn.rs` `tool_text` `pub`; rewrite `render_messages_from` and `typed_by_user` on them. Unit
    tests for `speaker` (user, summary, agent note, plugin note).
 2. `fontaine-tui/src/transcript.rs`: `REPLAY_TURNS`, `Transcript::replay` as above, with unit
@@ -193,6 +194,8 @@ drive ─▶ record_session_start (folds unsettled turn) ─▶ build Ui
   since its text is a harness note with no prompt.
 - 2026-12-06: harness-authored `[Harness note …]` user messages replay as a notice, not as the
   person's words, and replay tests the whole text before stripping leading notes.
+- 2026-12-06: replay checks the exact `RETRY_NOTE` and `Unsettled` marker strings before the general
+  `[Harness note` test, and uses a new `is_harness_text` so `is_harness_note` and `last_user_text` are unchanged.
 
 ## Documentation
 
