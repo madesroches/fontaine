@@ -131,9 +131,9 @@ Per entry:
     `interrupt_pending()`; starts with one of the two notes the TUI prepends to a typed prompt (`[Harness note,
     not the user's words: the user ran this command in their own shell.` or `… the user reviewed your denied `)
     → the prompt is the longest `typed` entry `T` (non-empty) with remainder ending in `"\n\n" + T`: info notice
-    `harness note` (first line as hint), then `self.user(T)`; with no match, the notice only; any other start with
+    `harness note: {first line}`, then `self.user(T)`; with no match, the notice only; any other start with
     `[Harness note` (scheduled-task prompt, agent or job notification, goal
-    continuation or check-in) → one info notice `harness note`, the first line as its hint; anything else → the
+    continuation or check-in) → one info notice `harness note: {first line}`; anything else → the
     person's prompt, `self.user(remainder)`. Only the two `self.user` cases are turn starts for `tail_start`;
     `user_text` returns exactly this classification (`Prompt` for both). A new `pub`
     `is_harness_text` (`core/goal.rs`: `is_harness_note`, text starting with `[Harness note`, or text exactly equal to an `Unsettled::marker()`), with a sibling
@@ -144,7 +144,7 @@ Per entry:
     `[N attachments omitted]` does — `Entry::Attachment` with `[1 attachment]` / `[{n} attachments]`.
   - `CompactionSummary`: info notice `the conversation before this point was compacted into a
     summary`; the summary text itself is not shown (it is model-facing and long; `/export` has it).
-  - `Note(label)`: info notice `note from {label}` with the text's first line as its hint.
+  - `Note(label)`: info notice `note from {label}: {first line}`.
 - `Message::Assistant`: `Text` → `on_event(SessionEvent::Assistant(text))`; `ToolCall` →
   `on_event(SessionEvent::ToolCall { id, tool, args: Value::Object(arguments) })`; `Reasoning` →
   `on_event(SessionEvent::Reasoning(text))`, so `show_reasoning` applies as live; other parts

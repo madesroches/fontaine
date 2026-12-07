@@ -120,7 +120,7 @@ All notable changes are recorded here. The format follows
   earlier conversation in the transcript, its last 50 turns, with a notice pointing to `/export`
   when earlier ones are cut (#893). `fontaine_sdk::core::export` gains `Speaker`, `speaker`,
   `compaction_summaries`, `UserText`, `user_text` and `tail_start`, and `core::goal::is_harness_text`,
-  `core::turn::tool_text`, `core::agent::STALE_NOTE` and `Unsettled::from_marker` become public.
+  `core::goal::strip_notes`, `core::turn::tool_text`, `Unsettled::ALL`, `core::agent::STALE_NOTE` and `Unsettled::from_marker` become public.
 - Skills substitute `${CLAUDE_SKILL_DIR}`, `${CLAUDE_PROJECT_DIR}`, `${CLAUDE_SESSION_ID}`,
   `${CLAUDE_EFFORT}` and, in plugin skills, `${CLAUDE_PLUGIN_ROOT}` in their text, `!` commands and
   shell `allowed-tools` rules, and the rendered skill starts with `Base directory for this skill:`,

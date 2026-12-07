@@ -245,8 +245,9 @@ impl Transcript {
     pub fn replay(&mut self, conversation: &Conversation, typed: &[String]) {
         let from = match tail_start(conversation, REPLAY_TURNS, typed) {
             Some((start, cut)) => {
+                let turns = if cut == 1 { "turn" } else { "turns" };
                 self.notice(format!(
-                    "{cut} earlier turns not shown; /export writes the whole conversation"
+                    "{cut} earlier {turns} not shown; /export writes the whole conversation"
                 ));
                 start
             }
@@ -264,14 +265,20 @@ impl Transcript {
                         );
                     }
                     Speaker::Note(label) => {
-                        let hint = content.iter().find_map(|part| match part {
+                        let first = content.iter().find_map(|part| match part {
                             UserContent::Text(text) => Some(first_line(&text.text)),
                             _ => None,
                         });
+                        let headline = match first {
+                            Some(first) => {
+                                format!("note from {label}: {}", display_text(&first))
+                            }
+                            None => format!("note from {label}"),
+                        };
                         self.push_notice(Notice {
                             severity: Severity::Info,
-                            headline: format!("note from {label}"),
-                            hint,
+                            headline,
+                            hint: None,
                         });
                     }
                 },
@@ -360,8 +367,8 @@ impl Transcript {
     fn harness_note(&mut self, first_line: String) {
         self.push_notice(Notice {
             severity: Severity::Info,
-            headline: "harness note".to_string(),
-            hint: Some(first_line),
+            headline: format!("harness note: {}", display_text(&first_line)),
+            hint: None,
         });
     }
 
@@ -3745,10 +3752,7 @@ mod tests {
             let t = replayed(&c, &[]);
             assert_eq!(
                 notices(&t),
-                vec![(
-                    "note from agent a1b2c3d4".to_string(),
-                    Some("all done".to_string())
-                )]
+                vec![("note from agent a1b2c3d4: all done".to_string(), None)]
             );
             assert!(users(&t).is_empty());
         }
@@ -3774,7 +3778,13 @@ mod tests {
             assert_eq!(heads[0], "retrying after a failed model call");
             assert_eq!(heads[1], "a stop hook asked the agent to keep working");
             assert_eq!(heads[2], "a stop hook asked the agent to keep working");
-            assert_eq!(&heads[3..], ["harness note", "harness note"]);
+            assert_eq!(
+                &heads[3..],
+                [
+                    "harness note: [Harness note, not the user's words: scheduled task t1 is due.]",
+                    "harness note: [Harness note, not the user's words: agent a1 finished.]"
+                ]
+            );
             assert_eq!(heads.len(), 5);
         }
 
@@ -3786,7 +3796,13 @@ mod tests {
             let typed = vec!["what now?".to_string(), "retry it".to_string()];
             let t = replayed(&c, &typed);
             assert_eq!(users(&t), vec!["what now?", "retry it"]);
-            assert_eq!(headlines(&t), vec!["harness note", "harness note"]);
+            assert_eq!(
+                headlines(&t),
+                vec![
+                    format!("harness note: {SHELL_NOTE}"),
+                    format!("harness note: {DENIED_NOTE}")
+                ]
+            );
             let t = replayed(&c, &[]);
             assert!(users(&t).is_empty());
             assert_eq!(headlines(&t).len(), 2);
