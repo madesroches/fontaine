@@ -217,6 +217,9 @@ All notable changes are recorded here. The format follows
 
 ### Fixed
 
+- Update `serde_json` to 1.0.157, which fixes `RawValue` deserialization skipping JSON validation
+  (RUSTSEC-2026-0649) and bypassing the nesting-depth limit (RUSTSEC-2026-0650) that `cargo deny`
+  flagged.
 - `claude-subscription` accepts and ignores the `system/ui_invalidate` event CLI 2.1.334 sends,
   which failed the turn with a request error (#817).
 - The Android app's drawer controls work again (#824): picking an agent, a command, a mode, Todos
