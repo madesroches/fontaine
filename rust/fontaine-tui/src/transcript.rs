@@ -36,6 +36,10 @@ pub enum ToolStatus {
 
 /// Most bytes of one call's result a transcript keeps, so a huge `cat` cannot grow memory.
 pub const OUTPUT_KEEP_BYTES: usize = 64 * 1024;
+/// Notice texts shared by the live turn and the replay of a resumed session.
+pub(crate) const STOP_HOOK_NOTICE: &str = "a stop hook asked the agent to keep working";
+pub(crate) const AFK_STOPPED_NOTICE: &str =
+    "stopped: the AFK temperature ceiling was reached, so the turn was cut short";
 /// Wrapped rows of a call a card shows before folding the rest.
 const CALL_ROWS: usize = 3;
 /// Wrapped rows of output a card shows, the last ones.
@@ -348,15 +352,13 @@ impl Transcript {
                 }
                 self.user(text);
             }
-            UserText::StopHook => self.notice("a stop hook asked the agent to keep working"),
+            UserText::StopHook => self.notice(STOP_HOOK_NOTICE),
             UserText::Retry => self.notice("retrying after a failed model call"),
             UserText::Unsettled(cause) => {
                 self.interrupt_pending();
                 self.notice(match cause {
                     Unsettled::User => "interrupted",
-                    Unsettled::AfkStop => {
-                        "stopped: the AFK temperature ceiling was reached, so the turn was cut short"
-                    }
+                    Unsettled::AfkStop => AFK_STOPPED_NOTICE,
                     Unsettled::SessionEnded => "the session ended before this turn finished",
                 });
             }
