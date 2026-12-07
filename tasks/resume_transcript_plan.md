@@ -201,6 +201,7 @@ drive ─▶ record_session_start (folds unsettled turn) ─▶ build Ui
 - 2026-12-06: replay uses a new `is_harness_text` so `is_harness_note` and `last_user_text` are unchanged.
 - 2026-12-06: `is_harness_text` also matches each `Unsettled::marker()` text, so `tail_start` and replay agree on what a turn start is.
 - 2026-12-06: leading hook and stale-plugin notes are stripped in any order, since `take_hook_context` returns them in insertion order.
+- 2026-12-06: a hook note is cut at the first `]` followed by a blank line or the end of the text; hook text that itself contains `]` plus a blank line is cut early and the rest replays as the person's words, since the note has no length or delimiter to find its end by (replay-only display, no effect on the model's context).
 
 ## Documentation
 
@@ -229,6 +230,7 @@ Unit (`transcript.rs`, building `Conversation`s like `export.rs`'s `sample()`):
   a `harness note` notice, not a user message nor a turn.
 - A prompt with a leading stale-plugin note (`{names}: {STALE_NOTE}`) shows only the prompt, as a turn start.
 - A prompt with leading notes in mixed order (hook note, stale-plugin note, hook note) shows only the prompt.
+- A hook note whose text contains `]` followed by a blank line (`see [docs]\n\nmore`) is cut at that first `]\n\n`; the remainder shows as the prompt text (pins the accepted limitation).
 - The `Unsettled` marker after an interrupted turn does not count as a turn of its own (the interrupted prompt does).
 - A `/loop` prompt with a trailing `SELF_PACED_NOTE` shows only the prompt.
 - A prompt with a leading hook-context note shows only the prompt, as a turn start; a trailing
