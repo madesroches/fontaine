@@ -29,7 +29,7 @@ pub(crate) fn parse_document(text: &str, path: &Path) -> io::Result<DocumentMut>
 /// the table and the array as needed. A rule already listed is left alone. The file keeps its
 /// comments, ordering and layout.
 pub fn append_allow_rule(path: &Path, rule: &str) -> io::Result<()> {
-    parse_rule(rule).map_err(|e| invalid(e.to_string()))?;
+    parse_rule(rule).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
     let _lock = locked(path)?;
     let text = match std::fs::read_to_string(path) {
         Ok(text) => text,

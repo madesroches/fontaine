@@ -623,7 +623,10 @@ pub fn summary_lines(
                         lines.push(format!("  skill command in {file}: {command}"));
                     }
                 }
-                Err(e) => lines.push(format!("  skill commands could not be listed: {e}")),
+                Err(e) => lines.push(format!(
+                    "  skill commands could not be listed: {}",
+                    chain(&e)
+                )),
             }
         }
         None => {
@@ -671,7 +674,8 @@ pub fn approval_of(root: &Path, name: &str) -> Approval {
         Err(e) => Approval {
             fingerprint: None,
             warning: Some(format!(
-                "plugin `{name}` will not auto-update: cannot fingerprint it: {e}"
+                "plugin `{name}` will not auto-update: cannot fingerprint it: {}",
+                chain(&e)
             )),
         },
     }
@@ -1127,7 +1131,7 @@ pub fn add_marketplace(
         return fail(format!("a marketplace named `{key}` is already registered"));
     }
     let pin = if local {
-        content_hash(&temp).map_err(OpError::msg)?
+        content_hash(&temp).map_err(|e| OpError::caused("cannot hash the marketplace", e))?
     } else {
         git(&temp, &["rev-parse", "HEAD"], fx.git)?
     };
@@ -1200,8 +1204,9 @@ pub fn fetch_marketplace(
     }
     let temp = workdir(&marketplaces_parent(fx.config_dir), kind)?;
     let fetched = if local {
-        copy_tree(Path::new(&entry.url), &temp)
-            .and_then(|()| content_hash(&temp).map_err(OpError::msg))
+        copy_tree(Path::new(&entry.url), &temp).and_then(|()| {
+            content_hash(&temp).map_err(|e| OpError::caused("cannot hash the marketplace", e))
+        })
     } else {
         clone_git(&entry.url, &temp, fx.git).and_then(|()| {
             let sha = remote_head(&temp, fx.git)?;

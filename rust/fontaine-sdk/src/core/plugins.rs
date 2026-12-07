@@ -21,6 +21,7 @@ use crate::core::config::{
 };
 use crate::core::mcp_json::{self, expand_vars};
 use crate::core::permission_rules::{RuleSource, SourcedRule, parse_rule};
+use crate::core::runtime_error::RuntimeError;
 
 pub const REGISTRY_FILE: &str = "plugins.toml";
 pub const PLUGINS_DIR: &str = "plugins";
@@ -344,9 +345,10 @@ pub fn write_registry(config_dir: &Path, registry: &Registry) -> Result<(), Plug
 }
 
 /// Schema check for `plugins.toml` text, used by the docs check.
-pub fn validate_plugins_toml(text: &str) -> Result<(), String> {
-    let registry: Registry = toml::from_str(text).map_err(|e| e.to_string())?;
-    registry_names_valid(&registry)
+pub fn validate_plugins_toml(text: &str) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let registry: Registry = toml::from_str(text)?;
+    registry_names_valid(&registry)?;
+    Ok(())
 }
 
 /// Whether every registry name is a valid path component and composed MCP name. A corrupt or
@@ -1564,11 +1566,11 @@ fn single_matcher(
         } else {
             return Ok(None);
         };
-        parse_rule(&rule).map_err(|e| e.to_string())?;
+        parse_rule(&rule).map_err(|e| crate::tools::error_chain::chain(&e))?;
         return Ok(Some(rule));
     }
     if is_mcp_tool_name(&rewritten) {
-        parse_rule(&rewritten).map_err(|e| e.to_string())?;
+        parse_rule(&rewritten).map_err(|e| crate::tools::error_chain::chain(&e))?;
         return Ok(Some(rewritten));
     }
     if rewritten.contains('(') {
@@ -1652,7 +1654,10 @@ fn parse_permissions(
                         PluginError::in_plugin(
                             plugin,
                             path.to_path_buf(),
-                            format!("`permissions.{key}`: {e}"),
+                            format!(
+                                "`permissions.{key}`: {}",
+                                crate::tools::error_chain::chain(&e)
+                            ),
                         )
                     })?;
                     into.push(SourcedRule::new(rule, RuleSource::Plugin));
@@ -1949,7 +1954,7 @@ impl crate::core::config::Config {
 /// pin. A content change moves the pin even when the catalog file is untouched; a metadata-only
 /// git operation does not. Symlinks are followed, so the hash covers what `copy_tree` copies;
 /// directory cycles through symlinks are cut at the second visit.
-pub fn content_hash(dir: &Path) -> Result<String, String> {
+pub fn content_hash(dir: &Path) -> Result<String, RuntimeError> {
     tree_hash(dir, &|_| false, &|_, bytes| bytes)
 }
 
@@ -1959,33 +1964,36 @@ fn tree_hash(
     dir: &Path,
     skip: &dyn Fn(&Path) -> bool,
     normalize: &dyn Fn(&Path, Vec<u8>) -> Vec<u8>,
-) -> Result<String, String> {
+) -> Result<String, RuntimeError> {
     let mut files: Vec<PathBuf> = Vec::new();
     let mut stack = vec![dir.to_path_buf()];
     let mut visited = std::collections::HashSet::new();
     while let Some(current) = stack.pop() {
         let entries = std::fs::read_dir(&current)
-            .map_err(|e| format!("cannot read {}: {}", current.display(), e))?;
+            .map_err(|e| RuntimeError::caused(format!("cannot read {}", current.display()), e))?;
         for entry in entries.flatten() {
             let path = entry.path();
             let name = entry.file_name();
             if name == ".git" {
                 continue;
             }
-            let kind = entry.file_type().map_err(|e| e.to_string())?;
+            let kind = entry
+                .file_type()
+                .map_err(|e| RuntimeError::caused(format!("cannot stat {}", path.display()), e))?;
             // `symlink_metadata`-based `file_type` does not follow links; `metadata` does,
             // matching the copy that `copy_tree` makes of the tree.
             let (is_dir, is_file) = if kind.is_symlink() {
-                let followed = std::fs::metadata(&path)
-                    .map_err(|e| format!("cannot follow {}: {}", path.display(), e))?;
+                let followed = std::fs::metadata(&path).map_err(|e| {
+                    RuntimeError::caused(format!("cannot follow {}", path.display()), e)
+                })?;
                 (followed.is_dir(), followed.is_file())
             } else {
                 (kind.is_dir(), kind.is_file())
             };
             if is_dir {
-                let real = path
-                    .canonicalize()
-                    .map_err(|e| format!("cannot resolve {}: {}", path.display(), e))?;
+                let real = path.canonicalize().map_err(|e| {
+                    RuntimeError::caused(format!("cannot resolve {}", path.display()), e)
+                })?;
                 if visited.insert(real) {
                     stack.push(path);
                 }
@@ -2004,8 +2012,8 @@ fn tree_hash(
             .replace('\\', "/");
         hasher.update(rel.as_bytes());
         hasher.update([0]);
-        let bytes =
-            std::fs::read(&file).map_err(|e| format!("cannot read {}: {}", file.display(), e))?;
+        let bytes = std::fs::read(&file)
+            .map_err(|e| RuntimeError::caused(format!("cannot read {}", file.display()), e))?;
         hasher.update(normalize(&file, bytes));
         hasher.update([0]);
     }
@@ -2079,15 +2087,15 @@ fn referenced_vars(text: &str, into: &mut BTreeSet<String>) {
 /// The `!` command lines of the plugin's skills and commands, as (file relative to the plugin
 /// root, command), read from the raw bodies before any argument substitution and sorted. A skill
 /// runs these through the shell tool when it is invoked.
-pub fn skill_commands(dir: &PluginDir) -> Result<Vec<(String, String)>, String> {
+pub fn skill_commands(dir: &PluginDir) -> Result<Vec<(String, String)>, RuntimeError> {
     let canonical_root = dir
         .root
         .canonicalize()
-        .map_err(|e| format!("cannot resolve {}: {e}", dir.root.display()))?;
+        .map_err(|e| RuntimeError::caused(format!("cannot resolve {}", dir.root.display()), e))?;
     let mut out = Vec::new();
     for file in dir.skills.iter().chain(&dir.commands) {
         let text = std::fs::read_to_string(&file.path)
-            .map_err(|e| format!("cannot read {}: {e}", file.path.display()))?;
+            .map_err(|e| RuntimeError::caused(format!("cannot read {}", file.path.display()), e))?;
         let rel = file
             .path
             .strip_prefix(&canonical_root)
@@ -2115,12 +2123,12 @@ pub fn skill_commands(dir: &PluginDir) -> Result<Vec<(String, String)>, String> 
 ///
 /// The built [`PluginBuild`] is deliberately not hashed: its values are already expanded against
 /// the per-run checkout path and the environment, so they would never match between runs.
-pub fn approval_fingerprint(plugin_root: &Path) -> Result<String, String> {
+pub fn approval_fingerprint(plugin_root: &Path) -> Result<String, RuntimeError> {
     let manifest_path = plugin_root.join(MANIFEST_FILE);
     let manifest_text = std::fs::read_to_string(&manifest_path)
-        .map_err(|e| format!("cannot read {}: {e}", manifest_path.display()))?;
+        .map_err(|e| RuntimeError::caused(format!("cannot read {}", manifest_path.display()), e))?;
     let manifest: Value = serde_json::from_str(&manifest_text)
-        .map_err(|e| format!("{} is not JSON: {e}", manifest_path.display()))?;
+        .map_err(|e| RuntimeError::caused(format!("{} is not JSON", manifest_path.display()), e))?;
 
     let mut hasher = Sha256::new();
     let mut section = |label: &str, text: &str| {
@@ -2165,12 +2173,13 @@ pub fn approval_fingerprint(plugin_root: &Path) -> Result<String, String> {
     let name = manifest
         .get("name")
         .and_then(Value::as_str)
-        .ok_or_else(|| format!("{} has no `name`", manifest_path.display()))?;
+        .ok_or_else(|| RuntimeError::new(format!("{} has no `name`", manifest_path.display())))?;
     let ctx = PluginContext {
         project_root: Path::new("."),
         env: &|_| None,
     };
-    let build = build_plugin(plugin_root, name, &ctx).map_err(|e| e.to_string())?;
+    let build = build_plugin(plugin_root, name, &ctx)
+        .map_err(|e| RuntimeError::caused("cannot build the plugin", e))?;
     let mut lines: Vec<String> = skill_commands(&build.dir)?
         .into_iter()
         .map(|(rel, command)| format!("{rel}\0{command}"))
@@ -2181,9 +2190,9 @@ pub fn approval_fingerprint(plugin_root: &Path) -> Result<String, String> {
     // Markdown under the component bases is prompt text; markdown elsewhere (a script's
     // template, a file a hook reads) can be executable surface, so it is hashed.
     // Component paths are canonical (verbatim `\\?\` on Windows), so strip the canonical root.
-    let canonical_root = plugin_root
-        .canonicalize()
-        .map_err(|e| format!("cannot resolve {}: {e}", plugin_root.display()))?;
+    let canonical_root = plugin_root.canonicalize().map_err(|e| {
+        RuntimeError::caused(format!("cannot resolve {}", plugin_root.display()), e)
+    })?;
     let mut bases: Vec<PathBuf> = Vec::new();
     for (files, depth) in [
         (&build.dir.skills, 1),
@@ -2374,6 +2383,24 @@ mod tests {
             path
         )
         .is_ok());
+    }
+
+    #[test]
+    fn content_hash_of_a_missing_directory_keeps_the_io_error() {
+        use std::error::Error;
+        let dir = tempfile::tempdir().unwrap();
+        let e = content_hash(&dir.path().join("absent")).unwrap_err();
+        let cause = e
+            .source()
+            .and_then(|s| s.downcast_ref::<std::io::Error>())
+            .expect("the io error is the source");
+        assert_eq!(cause.kind(), std::io::ErrorKind::NotFound);
+    }
+
+    #[test]
+    fn invalid_plugins_toml_keeps_the_toml_error() {
+        let e = validate_plugins_toml("x =").unwrap_err();
+        assert!(e.downcast_ref::<toml::de::Error>().is_some());
     }
 
     #[test]

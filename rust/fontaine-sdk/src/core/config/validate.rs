@@ -943,5 +943,23 @@ pub(crate) fn check_handler_fields(hook: &Hook) -> Result<(), String> {
 }
 
 fn rule_error(path: &Path, key: &str, e: RuleError) -> ConfigError {
-    ConfigError::invalid(path, key, e.to_string())
+    ConfigError::invalid(path, key, crate::tools::error_chain::chain(&e))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_bad_glob_in_a_rule_keeps_its_detail_in_the_config_error() {
+        let err = validate_settings(
+            "[permissions]\ndeny = [\"read({a)\"]\n",
+            Path::new("settings.toml"),
+            Column::User,
+        )
+        .expect_err("an unclosed alternation is rejected");
+        let text = crate::tools::error_chain::chain(&err);
+        assert!(text.contains("invalid path pattern"), "{text}");
+        assert!(text.contains("{a"), "{text}");
+    }
 }

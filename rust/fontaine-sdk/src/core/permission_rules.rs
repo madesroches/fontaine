@@ -83,10 +83,11 @@ impl fmt::Display for SourcedRule {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub struct RuleError {
     pub rule: String,
     pub reason: String,
+    source: Option<ignore::Error>,
 }
 
 impl fmt::Display for RuleError {
@@ -99,12 +100,34 @@ impl fmt::Display for RuleError {
     }
 }
 
-impl std::error::Error for RuleError {}
+impl std::error::Error for RuleError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        self.source.as_ref().map(|e| e as _)
+    }
+}
+
+/// Why a specifier is invalid, with the glob library's error when that is the cause.
+struct Reason {
+    text: String,
+    source: Option<ignore::Error>,
+}
+
+impl From<String> for Reason {
+    fn from(text: String) -> Self {
+        Reason { text, source: None }
+    }
+}
 
 pub fn parse_rule(text: &str) -> Result<Rule, RuleError> {
     let fail = |reason: &str| RuleError {
         rule: text.to_string(),
         reason: reason.to_string(),
+        source: None,
+    };
+    let fail_with = |reason: Reason| RuleError {
+        rule: text.to_string(),
+        reason: reason.text,
+        source: reason.source,
     };
 
     let (tool, specifier) = match text.find('(') {
@@ -145,7 +168,7 @@ pub fn parse_rule(text: &str) -> Result<Rule, RuleError> {
     }
 
     if let Some(spec) = specifier {
-        validate_specifier(tool, spec).map_err(|reason| fail(&reason))?;
+        validate_specifier(tool, spec).map_err(fail_with)?;
     }
 
     Ok(Rule {
@@ -154,18 +177,18 @@ pub fn parse_rule(text: &str) -> Result<Rule, RuleError> {
     })
 }
 
-fn validate_specifier(tool: &str, spec: &str) -> Result<(), String> {
+fn validate_specifier(tool: &str, spec: &str) -> Result<(), Reason> {
     match specifier_of(tool) {
-        Some(Specifier::Shell) => shell_spec(spec).map(drop),
-        Some(Specifier::Domain) => validate_domain_specifier(spec),
+        Some(Specifier::Shell) => shell_spec(spec).map(drop).map_err(Reason::from),
+        Some(Specifier::Domain) => validate_domain_specifier(spec).map_err(Reason::from),
         Some(Specifier::Name) => {
             if spec.trim() != spec || spec.contains(char::is_whitespace) {
-                Err(format!("`{tool}` rules take one name"))
+                Err(format!("`{tool}` rules take one name").into())
             } else {
                 Ok(())
             }
         }
-        Some(Specifier::None) => Err(format!("`{tool}` rules take no specifier")),
+        Some(Specifier::None) => Err(format!("`{tool}` rules take no specifier").into()),
         Some(Specifier::Path) => path_spec(spec).map(drop),
         None => Ok(()),
     }
@@ -278,23 +301,28 @@ struct PathSpec {
     matcher: Gitignore,
 }
 
-fn gitignore(line: &str) -> Result<Gitignore, String> {
+fn gitignore(line: &str) -> Result<Gitignore, Reason> {
+    let invalid = |e| Reason {
+        text: "invalid path pattern".into(),
+        source: Some(e),
+    };
     let mut builder = GitignoreBuilder::new(".");
     builder
         .case_insensitive(crate::core::floor::FOLD_CASE)
-        .map_err(|e| e.to_string())?;
-    builder.add_line(None, line).map_err(|e| e.to_string())?;
-    let matcher = builder.build().map_err(|e| e.to_string())?;
+        .map_err(invalid)?;
+    builder.add_line(None, line).map_err(invalid)?;
+    let matcher = builder.build().map_err(invalid)?;
     if matcher.num_ignores() != 1 {
         return Err(
             "the pattern matches nothing (a comment or a `!` negation); escape a leading `#` or `!` with `\\`"
-                .to_string(),
+                .to_string()
+                .into(),
         );
     }
     Ok(matcher)
 }
 
-fn path_spec(spec: &str) -> Result<PathSpec, String> {
+fn path_spec(spec: &str) -> Result<PathSpec, Reason> {
     let (anchor, line) = if let Some(rest) = spec.strip_prefix("//") {
         let bytes = rest.as_bytes();
         if bytes.len() >= 3
@@ -722,6 +750,17 @@ mod tests {
             home: None,
         };
         matches(&ok(rule), &call, Posture::Deny)
+    }
+
+    #[test]
+    fn a_rejected_glob_keeps_its_cause() {
+        use crate::tools::error_chain::chain;
+        use std::error::Error;
+        let e = parse_rule("read({a)").expect_err("unclosed alternation is rejected");
+        assert!(e.source().is_some());
+        assert!(chain(&e).contains("{a"), "{}", chain(&e));
+        let plain = parse_rule("read(").expect_err("grammar error");
+        assert!(plain.source().is_none());
     }
 
     #[test]

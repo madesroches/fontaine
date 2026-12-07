@@ -237,8 +237,9 @@ pub fn resolve_var_entry(entry: &str, vars: &SkillVars<'_>) -> Result<Rule, Stri
     if let Some(problem) = problem {
         return Err(problem);
     }
-    let rule = parse_rule(&rendered).map_err(|e| e.to_string())?;
-    let expected = parse_rule(&placeholder_form(entry)).map_err(|e| e.to_string())?;
+    let rule = parse_rule(&rendered).map_err(|e| crate::tools::error_chain::chain(&e))?;
+    let expected =
+        parse_rule(&placeholder_form(entry)).map_err(|e| crate::tools::error_chain::chain(&e))?;
     if is_wildcard_shell(&rule) != is_wildcard_shell(&expected) {
         return Err("the substituted rule is not the kind of rule the file declares".to_string());
     }

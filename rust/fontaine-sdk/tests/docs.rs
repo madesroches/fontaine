@@ -7,6 +7,7 @@ use fontaine_sdk::core::config::{Column, validate_settings};
 use fontaine_sdk::core::credentials::validate_credentials_toml;
 use fontaine_sdk::core::plugins::validate_plugins_toml;
 use fontaine_sdk::core::trust::validate_trust_toml;
+use fontaine_sdk::tools::error_chain::chain;
 
 fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -94,7 +95,7 @@ fn every_toml_block_validates() {
             let result = match schema {
                 Some("trust.toml") => validate_trust_toml(&fence.body),
                 Some("credentials.toml") => validate_credentials_toml(&fence.body),
-                Some("plugins.toml") => validate_plugins_toml(&fence.body),
+                Some("plugins.toml") => validate_plugins_toml(&fence.body).map_err(|e| chain(&*e)),
                 Some("Cargo.toml") => toml::from_str::<toml::Table>(&fence.body)
                     .map(drop)
                     .map_err(|e| e.to_string()),
