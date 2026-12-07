@@ -8,6 +8,12 @@ All notable changes are recorded here. The format follows
 
 ### Changed
 
+- **Breaking:** permission-rule parsing and plugin hashing keep error causes as `source()` instead
+  of flattening them into strings (#894); every allow/ask/deny outcome is unchanged and every
+  place that shows a `RuleError` renders it with `chain`. `RuleError` drops its `PartialEq, Eq`
+  derives and gains a private `source` field; `plugins::content_hash`,
+  `plugins::approval_fingerprint` and `plugins::skill_commands` return `RuntimeError` instead of
+  `String`; and `plugins::validate_plugins_toml` returns a boxed error instead of `String`.
 - **Breaking:** the TUI `App`'s twelve one-off dialog slots are one `fontaine_tui::dialogs::Dialogs`
   list with a single `begin`, per-kind ids and one priority order that key routing, drawing,
   notifications and every "is a dialog open" check read (#844). The per-dialog `App` fields and

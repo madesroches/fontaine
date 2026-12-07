@@ -470,7 +470,9 @@ fn fold_cli_flags(
         ),
     ] {
         for text in from {
-            parse_rule(text).map_err(|e| ConfigError::usage(format!("{flag}: {e}")))?;
+            parse_rule(text).map_err(|e| {
+                ConfigError::usage(format!("{flag}: {}", crate::tools::error_chain::chain(&e)))
+            })?;
             into.get_or_insert_with(Vec::new).push(text.clone());
             table
                 .entry("permissions")

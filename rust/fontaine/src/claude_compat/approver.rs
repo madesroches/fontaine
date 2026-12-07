@@ -75,7 +75,7 @@ fn rule_of(entry: &Value) -> Result<Rule, String> {
         _ => tool.to_string(),
     };
     let mapped = fontaine_sdk::core::extensions::map_tool_entry(&text)?;
-    parse_rule(&mapped).map_err(|e| e.to_string())
+    parse_rule(&mapped).map_err(|e| fontaine_sdk::tools::error_chain::chain(&e))
 }
 
 /// What a valid `updatedPermissions` list asks for.

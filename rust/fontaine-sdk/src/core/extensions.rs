@@ -163,7 +163,7 @@ pub fn map_tool_entry(entry: &str) -> Result<String, String> {
         }
     };
     let rule = format!("{mapped}{rest}");
-    parse_rule(&rule).map_err(|e| e.to_string())?;
+    parse_rule(&rule).map_err(|e| crate::tools::error_chain::chain(&e))?;
     Ok(rule)
 }
 
@@ -870,6 +870,13 @@ mod tests {
         for name in crate::tools::descriptor::claude_names() {
             assert!(message.contains(name), "{message} omits {name}");
         }
+    }
+
+    #[test]
+    fn a_rejected_glob_keeps_its_detail_at_the_string_boundary() {
+        let message = map_tool_entry("Read({a)").unwrap_err();
+        assert!(message.contains("invalid path pattern"), "{message}");
+        assert!(message.contains("{a"), "{message}");
     }
 
     #[test]

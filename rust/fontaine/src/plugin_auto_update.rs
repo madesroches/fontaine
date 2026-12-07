@@ -371,7 +371,10 @@ impl Pass<'_> {
                 "its hooks, servers, skill commands or scripts differ from what you approved"
                     .to_string(),
             ),
-            Err(e) => Some(format!("its executable surface could not be checked: {e}")),
+            Err(e) => Some(format!(
+                "its executable surface could not be checked: {}",
+                fontaine_sdk::tools::error_chain::chain(&e)
+            )),
         };
         let checkout = checkout_dir(&self.dirs.config, &plugin.marketplace, &plugin.name);
         let new = fetched.pin;

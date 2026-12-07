@@ -387,7 +387,10 @@ pub fn validate_case(case: &Case) -> Vec<String> {
         for (list, rules) in [("deny", &p.deny), ("ask", &p.ask), ("allow", &p.allow)] {
             for rule in rules {
                 if let Err(e) = parse_rule(rule) {
-                    err(format!("permissions.{list}: {e}"));
+                    err(format!(
+                        "permissions.{list}: {}",
+                        fontaine_sdk::tools::error_chain::chain(&e)
+                    ));
                 }
             }
         }
