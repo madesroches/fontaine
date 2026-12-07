@@ -64,17 +64,15 @@ This changes only what error messages carry. No allow/ask/deny outcome changes.
 pub struct RuleError {
     pub rule: String,
     pub reason: String,
-    source: Option<Arc<ignore::Error>>,
+    source: Option<ignore::Error>,
 }
 impl Error for RuleError {
-    fn source(&self) -> Option<&(dyn Error + 'static)> { self.source.as_deref().map(|e| e as _) }
+    fn source(&self) -> Option<&(dyn Error + 'static)> { self.source.as_ref().map(|e| e as _) }
 }
 ```
 
-- `Arc` keeps `Clone`. `PartialEq`/`Eq` are dropped unless the compiler shows a user. If one
-  exists, write a manual `PartialEq` that compares `rule` and `reason` only.
-- The field is concrete (`ignore::Error`) because that is the only cause this grammar can have
-  today. It stays private, so it can later become a boxed `dyn Error` without breaking callers.
+- `ignore::Error` is `Clone`, so `RuleError` keeps `Clone`. `PartialEq`/`Eq` are dropped (no user
+  compares a `RuleError`).
 - `Display` stays `invalid permission rule `{rule}`: {reason}`.
 
 Private plumbing: add a `struct Reason { text: String, source: Option<ignore::Error> }` with
@@ -99,32 +97,16 @@ must call `chain(&e)` or keep it as a source:
   `skills.rs:240-241`, `approver.rs:78`) → `.map_err(|e| chain(&e))`
 - `fontaine-evals/src/case.rs:389` → `chain(&e)`
 
-These helpers' `String` errors are validation messages. Callers prefix them and put them into
-other messages that end up on screen, so rendering the full chain at the `String` boundary is
-"render once where it reaches a human". See Trade-offs for why their signatures stay as they are.
-
 ### 3. Plugin hashing keeps its causes
 
-Add a small error type in `plugins.rs`, modeled on `OpError`:
-
-```rust
-#[derive(Debug)]
-pub struct FingerprintError { message: String, source: Option<Box<dyn Error + Send + Sync>> }
-impl FingerprintError {
-    fn msg(message: impl Into<String>) -> Self;
-    fn caused(message: impl Into<String>, source: impl Error + Send + Sync + 'static) -> Self;
-}
-// Display = message; source() = source
-```
-
 - `tree_hash`, `content_hash`, `skill_commands`, `approval_fingerprint` return
-  `Result<_, FingerprintError>`.
+  `Result<_, RuntimeError>` (`core/runtime_error.rs`, already used across core).
 - Each `format!("cannot read {}: {}", path, e)` becomes
-  `FingerprintError::caused(format!("cannot read {}", path), e)`. This covers `read_dir`,
+  `RuntimeError::caused(format!("cannot read {}", path), e)`. This covers `read_dir`,
   `metadata`, `canonicalize`, `read_to_string` and `serde_json`. `entry.file_type()` becomes
-  `caused(format!("cannot stat {}", path), e)`; it used to be a bare `e.to_string()` with no path.
-  The `build_plugin` error becomes `caused("cannot build the plugin", e)`. The "has no `name`"
-  error becomes `msg(..)`.
+  `RuntimeError::caused(format!("cannot stat {}", path), e)`; it used to be a bare `e.to_string()` with no path.
+  The `build_plugin` error becomes `RuntimeError::caused("cannot build the plugin", e)`. The "has no `name`"
+  error becomes `RuntimeError::new(..)`.
 - Callers:
   - `plugin_ops.rs:1130, 1204`: `content_hash(&temp).map_err(OpError::msg)` →
     `.map_err(|e| OpError::caused("cannot hash the marketplace", e))`
@@ -135,17 +117,15 @@ impl FingerprintError {
   is passed through with `?`, and `registry_names_valid`'s `String` goes in with `.into()`.
   `tests/docs.rs:97` adds `.map_err(|e| chain(&*e))` to that arm.
 
-`PluginError` itself is unchanged. Its messages are already rendered with `chain` at the sites
-the issue does not list, and giving it a source would break its `PartialEq`/`Eq` derives for no
-cause the issue names.
+`PluginError` itself is unchanged.
 
 ## Implementation Steps
 
 1. `permission_rules.rs`: add `Reason`, change `gitignore` / `path_spec` / `validate_specifier`
    signatures, add the `source` field and `Error::source` to `RuleError`, and adjust
-   `parse_rule`'s `fail`. Fix any compile errors from the dropped `PartialEq`/`Eq`.
+   `parse_rule`'s `fail`.
 2. Update the `RuleError` renderers listed in Design §2.
-3. `plugins.rs`: add `FingerprintError`, convert `tree_hash` / `content_hash` /
+3. `plugins.rs`: convert `tree_hash` / `content_hash` /
    `skill_commands` / `approval_fingerprint`, and convert `validate_plugins_toml`.
 4. Update the callers in `plugin_ops.rs`, `plugin_auto_update.rs` and `tests/docs.rs`.
 5. Add the tests below. Run `cargo fmt --check`,
@@ -165,6 +145,7 @@ cause the issue names.
 - `rust/fontaine/src/claude_compat/approver.rs`
 - `rust/fontaine/src/plugin_auto_update.rs`
 - `rust/fontaine-evals/src/case.rs`
+- `CHANGELOG.md`
 
 ## Trade-offs
 
@@ -178,9 +159,9 @@ cause the issue names.
 - **Keep `reason = e.to_string()` and also store the source.** `chain` would de-duplicate the
   repeated text, but that is exactly the `format!("{e}")`-into-another-message pattern
   `AGENTS.md` forbids. Rejected.
-- **Box `dyn Error` in `RuleError`.** That loses `Clone`. `Arc<ignore::Error>` keeps it, and the
-  field is private, so it can be widened later.
-- **Put a source on `PluginError` instead of adding `FingerprintError`.** `PluginError` needs a
+- **Box `dyn Error` in `RuleError`.** That loses `Clone`. `ignore::Error` is `Clone`, so the
+  concrete field keeps it, and the field is private, so it can be widened later.
+- **Put a source on `PluginError` instead of using `RuntimeError`.** `PluginError` needs a
   `file` and derives `PartialEq`/`Eq`, and the fingerprint errors are not tied to one file.
   Rejected.
 
@@ -188,7 +169,11 @@ cause the issue names.
 
 ## Documentation
 
-None. No user-facing behavior or documented message changes. A glob error in a rule still
+Add a **Breaking** entry under `CHANGELOG.md` `[Unreleased]` listing the changed signatures:
+`content_hash`, `approval_fingerprint` and `skill_commands` now return `RuntimeError`,
+`validate_plugins_toml` returns a boxed error, and `RuleError` drops `PartialEq`/`Eq` and gains a
+private `source` field. No `docs/` pages change: no user-facing behavior or documented message
+changes. A glob error in a rule still
 names the bad pattern, now as `…: invalid path pattern: error parsing glob '…': …`.
 
 ## Testing Strategy
@@ -203,7 +188,7 @@ Unit tests, all in-crate:
 - `config/validate.rs`: a settings file with `deny = ["read(a[)"]` fails validation with a
   message that still holds the glob detail. This is a regression guard: rendering the
   `ConfigError` must not drop the cause now that the reason no longer repeats it.
-- `plugins.rs`: `content_hash` of a missing directory returns a `FingerprintError` whose
+- `plugins.rs`: `content_hash` of a missing directory returns a `RuntimeError` whose
   `source()` downcasts to an `io::Error` with `ErrorKind::NotFound`. `validate_plugins_toml("x =")`
   returns an error whose source chain holds a `toml::de::Error`.
 - `extensions.rs`: `map_tool_entry("Read(a[)")` error text contains the glob detail. This checks
