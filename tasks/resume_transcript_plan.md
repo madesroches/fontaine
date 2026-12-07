@@ -82,10 +82,10 @@ impl Transcript {
 ```
 
 Walk `conversation.entries()`. A turn starts at an entry replay would show as a user line (`Speaker::User`
-whose text is not a harness note or marker, so not `RETRY_NOTE`, an `Unsettled` marker or a stop-hook
-note); `typed_by_user` also counts those, so `tail_start` uses this narrower test. Reuse the
-`render_tail` index computation, exposed from `export` as `pub fn tail_start(conversation,
-turns) -> Option<(usize, usize)>`: the start index of the last `turns` turns and the number of
+whose text is not a harness note or marker, so not `RETRY_NOTE`, an `Unsettled` marker, a stop-hook
+note or a `[Harness note` message); `typed_by_user` also counts those, so `tail_start` uses this narrower test. Count the
+turns with a new `pub fn tail_start(conversation,
+turns) -> Option<(usize, usize)>` in `export` (`render_tail` is left as is): the start index of the last `turns` turns and the number of
 earlier turns cut, `None` when nothing is cut. Start at entry 0 when no turns are cut (so a
 compaction summary spliced at the front of the log is not skipped), and at the tail start only
 when earlier turns are dropped; then first push an info notice `N earlier turns not shown;
@@ -94,13 +94,18 @@ Per entry:
 
 - `Message::System` → nothing.
 - `Message::User`, by `speaker`:
-  - `User`: only the first `Text` part is the person's message → `self.user(text)`, after
+  - `User`: the whole text of the first `Text` part is first tested with the harness test, before
+    any stripping: a text that is entirely harness text (a multi-reason stop-hook note, whose
+    reasons are joined by blank lines; a scheduled-task prompt, an agent or job notification, a goal
+    continuation or check-in, each starting `[Harness note`) never becomes `self.user` nor a turn
+    start; it becomes one info notice (`harness note`, the first line as its hint; a stop-hook note
+    keeps its live notice below). Otherwise only the first `Text` part is the person's message → `self.user(text)`, after
     stripping leading hook-context notes (`[Hook context from …, not the user's words: …]`
     followed by a blank line) from it; later `Text` parts (the `[attachment: … not sent …]`
     notes) are dropped. When the text left after stripping is empty or is itself a harness note
     (a stop-hook continuation, which has no prompt after its note), push the info notice
-    `a stop hook asked the agent to keep working` (as live) instead of `self.user`. `is_harness_note` (`core/goal.rs`, made `pub`, with a sibling that strips
-    the leading notes) decides what is harness text. A text that is `RETRY_NOTE` becomes an info
+    `a stop hook asked the agent to keep working` (as live) instead of `self.user`. `is_harness_note` (`core/goal.rs`, made `pub`, widened to also match text starting with
+    `[Harness note`, with a sibling that strips the leading notes) decides what is harness text. A text that is `RETRY_NOTE` becomes an info
     notice (`retrying after a failed model call`), as does a text that equals one of the three
     `Unsettled::marker()` strings (`turn interrupted`,
     `turn stopped by the AFK temperature ceiling`, `the session ended before this turn finished`)
@@ -155,7 +160,7 @@ drive ─▶ record_session_start (folds unsettled turn) ─▶ build Ui
 
 1. `fontaine-sdk/src/core/export.rs`: add `Speaker`, `speaker`, `compaction_summaries`,
    `tail_start`; make `core/goal.rs` `is_harness_note` (plus a leading-note stripper) and
-   `core/turn.rs` `tool_text` `pub`; rewrite `render_messages_from`, `typed_by_user` and `render_tail` on them. Unit
+   `core/turn.rs` `tool_text` `pub`; rewrite `render_messages_from` and `typed_by_user` on them. Unit
    tests for `speaker` (user, summary, agent note, plugin note).
 2. `fontaine-tui/src/transcript.rs`: `REPLAY_TURNS`, `Transcript::replay` as above, with unit
    tests (see Testing Strategy).
@@ -186,6 +191,8 @@ drive ─▶ record_session_start (folds unsettled turn) ─▶ build Ui
 - 2026-12-06: a compaction summary shows as a one-line notice; its text is model-facing and long.
 - 2026-12-06: a stop-hook continuation replays as the live notice, not as the person's message,
   since its text is a harness note with no prompt.
+- 2026-12-06: harness-authored `[Harness note …]` user messages replay as a notice, not as the
+  person's words, and replay tests the whole text before stripping leading notes.
 
 ## Documentation
 
@@ -207,6 +214,10 @@ Unit (`transcript.rs`, building `Conversation`s like `export.rs`'s `sample()`):
 - `RETRY_NOTE` becomes a notice, not a user message.
 - A stop-hook continuation (user text that is only a `[Hook context from stop, …]` note) becomes
   the `a stop hook asked the agent to keep working` notice, not a user message.
+- A two-reason stop-hook note (reasons joined by a blank line) becomes that one notice, with no
+  leftover fragment as a user message.
+- A scheduled-task prompt and an agent notification (`[Harness note …]` user messages) each become
+  a `harness note` notice, not a user message nor a turn.
 - A prompt with a leading hook-context note shows only the prompt; a trailing
   `[attachment: … not sent …]` text part is dropped.
 - A log that starts with a compaction summary and has fewer than `REPLAY_TURNS` turns still shows
@@ -219,7 +230,6 @@ Unit (`transcript.rs`, building `Conversation`s like `export.rs`'s `sample()`):
 Integration (`fontaine-tui/tests/sessions.rs`, the `World` harness on a test terminal):
 - A continued session whose log holds a prompt, a shell call and a reply shows all three on
   screen before the `continuing session` note.
-- A fresh session shows no replay.
 
 ## Manual Verification
 
