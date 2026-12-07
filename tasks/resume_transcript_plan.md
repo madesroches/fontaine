@@ -81,8 +81,10 @@ impl Transcript {
 }
 ```
 
-Walk `conversation.entries()`. A turn starts at an entry `typed_by_user`, as `render_tail` counts
-them; reuse that index computation, exposed from `export` as `pub fn tail_start(conversation,
+Walk `conversation.entries()`. A turn starts at an entry replay would show as a user line (`Speaker::User`
+whose text is not a harness note or marker, so not `RETRY_NOTE`, an `Unsettled` marker or a stop-hook
+note); `typed_by_user` also counts those, so `tail_start` uses this narrower test. Reuse the
+`render_tail` index computation, exposed from `export` as `pub fn tail_start(conversation,
 turns) -> Option<(usize, usize)>`: the start index of the last `turns` turns and the number of
 earlier turns cut, `None` when nothing is cut. Start at entry 0 when no turns are cut (so a
 compaction summary spliced at the front of the log is not skipped), and at the tail start only
@@ -95,7 +97,9 @@ Per entry:
   - `User`: only the first `Text` part is the person's message → `self.user(text)`, after
     stripping leading hook-context notes (`[Hook context from …, not the user's words: …]`
     followed by a blank line) from it; later `Text` parts (the `[attachment: … not sent …]`
-    notes) are dropped. `is_harness_note` (`core/goal.rs`, made `pub`, with a sibling that strips
+    notes) are dropped. When the text left after stripping is empty or is itself a harness note
+    (a stop-hook continuation, which has no prompt after its note), push the info notice
+    `a stop hook asked the agent to keep working` (as live) instead of `self.user`. `is_harness_note` (`core/goal.rs`, made `pub`, with a sibling that strips
     the leading notes) decides what is harness text. A text that is `RETRY_NOTE` becomes an info
     notice (`retrying after a failed model call`), as does a text that equals one of the three
     `Unsettled::marker()` strings (`turn interrupted`,
@@ -114,9 +118,7 @@ Per entry:
   skipped.
 - After the last entry, `interrupt_pending()` marks any call that never got a result.
 
-Driving the same `on_event` path the live turn uses keeps cards, summaries, redaction
-(`display_text`), output capping and ordinals (`/expand N` works on replayed calls) identical to
-live without a second rendering path. `keep_output` returns `None` for `read` and `todo_write`, so
+`keep_output` returns `None` for `read` and `todo_write`, so
 replayed cards for them show no output block, as live. Nothing is written to the ledger or
 history.
 
@@ -161,7 +163,8 @@ drive ─▶ record_session_start (folds unsettled turn) ─▶ build Ui
    failure.
 4. `fontaine-tui/tests/common/mod.rs`: a `World` builder that sets `origin` to `Continued` and
    seeds the session's main conversation; integration tests in `tests/sessions.rs`.
-5. Docs: `docs/tui.md` Resuming paragraph; `CHANGELOG.md` `[Unreleased]` entry.
+5. Docs: `docs/tui.md` Resuming paragraph; `CHANGELOG.md` `[Unreleased]` entry; the master plan
+   Decisions entry in `tasks/fontaine_harness_plan.md` (sessions subsection).
 
 ## Files to Modify
 
@@ -170,7 +173,7 @@ drive ─▶ record_session_start (folds unsettled turn) ─▶ build Ui
 - `rust/fontaine-tui/src/transcript.rs`
 - `rust/fontaine-tui/src/lib.rs`
 - `rust/fontaine-tui/tests/common/mod.rs`, `rust/fontaine-tui/tests/sessions.rs`
-- `docs/tui.md`, `CHANGELOG.md`
+- `docs/tui.md`, `CHANGELOG.md`, `tasks/fontaine_harness_plan.md`
 
 ## Decisions
 
@@ -181,6 +184,8 @@ drive ─▶ record_session_start (folds unsettled turn) ─▶ build Ui
 - 2026-12-06: replay shows the last 50 turns with an `/export` pointer, to keep startup and
   scrollback bounded.
 - 2026-12-06: a compaction summary shows as a one-line notice; its text is model-facing and long.
+- 2026-12-06: a stop-hook continuation replays as the live notice, not as the person's message,
+  since its text is a harness note with no prompt.
 
 ## Documentation
 
@@ -200,6 +205,8 @@ Unit (`transcript.rs`, building `Conversation`s like `export.rs`'s `sample()`):
 - A compaction summary becomes the compaction notice; its text is absent.
 - An agent-authored note becomes `note from agent …`.
 - `RETRY_NOTE` becomes a notice, not a user message.
+- A stop-hook continuation (user text that is only a `[Hook context from stop, …]` note) becomes
+  the `a stop hook asked the agent to keep working` notice, not a user message.
 - A prompt with a leading hook-context note shows only the prompt; a trailing
   `[attachment: … not sent …]` text part is dropped.
 - A log that starts with a compaction summary and has fewer than `REPLAY_TURNS` turns still shows
