@@ -97,17 +97,20 @@ Per entry:
 - `Message::System` → nothing.
 - `Message::User`, by `speaker`:
   - `User`: only the first `Text` part is considered; later `Text` parts (the `[attachment: … not sent …]`
-    notes) are dropped. (a) Strip the leading `[Hook context from …]` notes, each cut at the `]` that is
+    notes) are dropped. (a) Strip, repeatedly and in any order until neither matches at the front (session-start hook notes, the
+    stale-plugin note and prompt-submit hook notes arrive interleaved, joined by blank lines), leading
+    `[Hook context from …]` notes, each cut at the `]` that is
     followed by a blank line or by the end of the text (so a multi-reason stop note, whose reasons are joined
-    by blank lines, is removed whole), a leading stale-plugin note (a paragraph ending with `STALE_NOTE`,
-    made `pub` in `core/agent/reload.rs`), and a trailing `"\n\n"` + `SELF_PACED_NOTE` (a `/loop` prompt). (b) Classify the remainder: empty → info notice `a stop hook asked the
+    by blank lines, is removed whole), and stale-plugin notes (a paragraph ending with `STALE_NOTE`,
+    made `pub` in `core/agent/reload.rs` and re-exported as `core::agent::STALE_NOTE`, the path the stripper
+    uses); then strip a trailing `"\n\n"` + `SELF_PACED_NOTE` (a `/loop` prompt). (b) Classify the remainder: empty → info notice `a stop hook asked the
     agent to keep working` (as live); exactly `RETRY_NOTE` → info notice `retrying after a failed model call`;
     exactly an `Unsettled::marker()` → its notice (`interrupted`; `stopped: the AFK temperature ceiling was
     reached, so the turn was cut short`; `the session ended before this turn finished`) after
     `interrupt_pending()`; starts with `[Harness note` (scheduled-task prompt, agent or job notification, goal
     continuation or check-in) → one info notice `harness note`, the first line as its hint; anything else → the
     person's prompt, `self.user(remainder)`. Only that last case is a turn start for `tail_start`. A new `pub`
-    `is_harness_text` (`core/goal.rs`: `is_harness_note` or text starting with `[Harness note`), with a sibling
+    `is_harness_text` (`core/goal.rs`: `is_harness_note`, text starting with `[Harness note`, or text exactly equal to an `Unsettled::marker()`), with a sibling
     that strips the notes, implements this. Each `ToolResult` part → `on_event(SessionEvent::ToolResult { id:
     call id, tool: name, success: !is_error, text })`, with `text` from `tool_text`
     (`core/turn.rs`, made `pub`) as the live event builds it. Non-text, non-result parts (images, files) → one
@@ -158,7 +161,7 @@ drive ─▶ record_session_start (folds unsettled turn) ─▶ build Ui
 ## Implementation Steps
 
 1. `fontaine-sdk/src/core/export.rs`: add `Speaker`, `speaker`, `compaction_summaries`,
-   `tail_start`; add `core/goal.rs` `pub` `is_harness_text` (`is_harness_note` or a `[Harness note` prefix), a note stripper, and make
+   `tail_start`; add `core/goal.rs` `pub` `is_harness_text` (`is_harness_note`, a `[Harness note` prefix, or an exact `Unsettled::marker()`), a note stripper, and make
    `core/turn.rs` `tool_text` `pub`; rewrite `render_messages_from` and `typed_by_user` on them. Unit
    tests for `speaker` (user, summary, agent note, plugin note).
 2. `fontaine-tui/src/transcript.rs`: `REPLAY_TURNS`, `Transcript::replay` as above, with unit
@@ -194,6 +197,8 @@ drive ─▶ record_session_start (folds unsettled turn) ─▶ build Ui
 - 2026-12-06: harness-authored `[Harness note …]` user messages replay as a notice, not as the
   person's words; leading hook notes are stripped first.
 - 2026-12-06: replay uses a new `is_harness_text` so `is_harness_note` and `last_user_text` are unchanged.
+- 2026-12-06: `is_harness_text` also matches each `Unsettled::marker()` text, so `tail_start` and replay agree on what a turn start is.
+- 2026-12-06: leading hook and stale-plugin notes are stripped in any order, since `take_hook_context` returns them in insertion order.
 
 ## Documentation
 
@@ -220,6 +225,8 @@ Unit (`transcript.rs`, building `Conversation`s like `export.rs`'s `sample()`):
 - A scheduled-task prompt and an agent notification (`[Harness note …]` user messages) each become
   a `harness note` notice, not a user message nor a turn.
 - A prompt with a leading stale-plugin note (`{names}: {STALE_NOTE}`) shows only the prompt, as a turn start.
+- A prompt with leading notes in mixed order (hook note, stale-plugin note, hook note) shows only the prompt.
+- An interrupted turn (its prompt followed by an `Unsettled` marker message) inside the window does not count toward `REPLAY_TURNS`.
 - A `/loop` prompt with a trailing `SELF_PACED_NOTE` shows only the prompt.
 - A prompt with a leading hook-context note shows only the prompt, as a turn start; a trailing
   `[attachment: … not sent …]` text part is dropped.
