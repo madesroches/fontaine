@@ -1152,6 +1152,43 @@ fn is_harness_note(text: &str) -> bool {
         || (text.starts_with("[Hook context from ") && text.contains(", not the user's words:"))
 }
 
+/// Whether a user-role text is the harness's and not a person's: a retry or hook note, any
+/// other `[Harness note` message, or an unsettled-turn marker.
+pub fn is_harness_text(text: &str) -> bool {
+    is_harness_note(text)
+        || text.starts_with("[Harness note")
+        || crate::core::turn_recovery::Unsettled::from_marker(text).is_some()
+}
+
+/// `text` without the notes the harness puts around a prompt: leading hook-context and
+/// stale-plugin notes, in any order, and a trailing self-paced-loop note.
+pub fn strip_notes(text: &str) -> &str {
+    let mut rest = text;
+    loop {
+        let end = if rest.starts_with("[Hook context from ") {
+            hook_note_end(rest)
+        } else {
+            let paragraph = rest.find("\n\n").map_or(rest, |at| &rest[..at]);
+            paragraph
+                .ends_with(crate::core::agent::STALE_NOTE)
+                .then_some(paragraph.len())
+        };
+        let Some(end) = end else { break };
+        rest = rest[end..].trim_start_matches('\n');
+    }
+    let tail = format!("\n\n{}", crate::core::schedule::SELF_PACED_NOTE);
+    rest.strip_suffix(tail.as_str()).unwrap_or(rest)
+}
+
+/// Where the first hook note ends: after the first `]` that a blank line or the end follows,
+/// so a multi-reason note whose reasons are joined by blank lines goes whole.
+fn hook_note_end(text: &str) -> Option<usize> {
+    text.match_indices(']').find_map(|(at, _)| {
+        let after = &text[at + 1..];
+        (after.is_empty() || after.starts_with("\n\n")).then_some(at + 1)
+    })
+}
+
 /// rig's structured-output errors carry no usage, so every billed response is tallied as it
 /// arrives; a failed evaluation still spent those tokens.
 struct UsageTally(Arc<Mutex<Usage>>);

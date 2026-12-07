@@ -671,6 +671,21 @@ pub async fn drive(
             .as_deref(),
     );
     ui.app.transcript.show_reasoning = runtime.config.tui.show_reasoning;
+    if matches!(
+        runtime.origin(),
+        fontaine_sdk::core::agent::SessionOrigin::Continued { .. }
+    ) {
+        match fontaine_sdk::core::export::load_conversation(&runtime.session).await {
+            Ok(conversation) => {
+                let typed = runtime.session.ledger.view().user_messages.clone();
+                ui.app.transcript.replay(&conversation, &typed);
+            }
+            Err(e) => ui.app.transcript.warning(
+                "the earlier conversation could not be shown",
+                Some(fontaine_sdk::tools::error_chain::chain(&e)),
+            ),
+        }
+    }
     ui.app.history = history;
     ui.app.history_completion = runtime.config.tui.history_completion;
     ui.app.primary_root = primary_root;

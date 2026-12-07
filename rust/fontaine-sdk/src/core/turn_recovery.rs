@@ -103,6 +103,13 @@ pub enum Unsettled {
 }
 
 impl Unsettled {
+    pub const ALL: [Unsettled; 3] = [Unsettled::User, Unsettled::AfkStop, Unsettled::SessionEnded];
+
+    /// The cause whose marker is exactly `text`.
+    pub fn from_marker(text: &str) -> Option<Unsettled> {
+        Self::ALL.into_iter().find(|cause| cause.marker() == text)
+    }
+
     /// What follows the kept turn in the conversation. The user's interrupt reads as Claude
     /// Code's; the other causes are not the user's doing, so they are harness notes.
     pub fn marker(self) -> &'static str {

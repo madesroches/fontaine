@@ -11,6 +11,11 @@ use fontaine_sdk::core::ledger::Record;
 use fontaine_sdk::core::session::Session;
 use fontaine_tui::{DriveOutcome, SessionTarget};
 use ratatui::crossterm::event::KeyCode;
+use rig_core::conversation::Conversation;
+use rig_core::message::{
+    AssistantContent, AssistantMessage, CallId, Message, Text, ToolCall, ToolFunction, ToolName,
+    ToolResult, ToolResultContent, UserContent,
+};
 use serde_json::json;
 
 const OLD: &str = "00000000-0000-4000-8000-0000000000a1";
@@ -71,6 +76,51 @@ fn mentions(dir: &Path, needle: &str) -> bool {
                 .unwrap_or(false)
         }
     })
+}
+
+/// A prompt, a shell call with its result and a reply, as an earlier run's log holds them.
+fn earlier_conversation() -> Conversation {
+    let mut conversation = Conversation::default();
+    conversation.push(Message::user("list the files please"));
+    conversation.push(Message::Assistant(AssistantMessage::new(vec![
+        AssistantContent::ToolCall(ToolCall::new(
+            CallId::from_wire("c1"),
+            ToolFunction::new(
+                ToolName::new("shell").unwrap(),
+                json!({ "command": "ls -la" }),
+            ),
+        )),
+    ])));
+    conversation.push(Message::User {
+        content: vec![UserContent::ToolResult(ToolResult {
+            call: CallId::from_wire("c1"),
+            name: ToolName::new("shell").unwrap(),
+            content: vec![ToolResultContent::Text(Text::from("alpha.txt\nbeta.txt"))],
+            is_error: false,
+        })],
+    });
+    conversation.push(Message::assistant("Two files found."));
+    conversation
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_continued_session_shows_the_earlier_conversation_before_the_continuing_note() {
+    let w = World::new(vec![]).continuing(earlier_conversation());
+    w.run(|ui| async move {
+        ui.wait_for("continuing session").await;
+        let screen = ui.screen();
+        for needle in [
+            "list the files please",
+            "ls -la",
+            "alpha.txt",
+            "Two files found.",
+        ] {
+            let at = screen.find(needle);
+            let note = screen.find("continuing session");
+            assert!(at.is_some() && at < note, "{needle}: {screen}");
+        }
+    })
+    .await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

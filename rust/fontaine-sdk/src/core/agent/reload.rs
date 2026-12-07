@@ -23,7 +23,7 @@ use crate::core::skill_trust;
 use crate::core::user_hooks::{self, HookLayer};
 
 /// The note a reload leaves for the next turn, since the conversation is never edited.
-const STALE_NOTE: &str =
+pub const STALE_NOTE: &str =
     "skill content or tool results from these earlier in this conversation may be stale";
 
 /// Marks a held-revision entry among the messages already shown.

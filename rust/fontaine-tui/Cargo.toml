@@ -35,6 +35,7 @@ fontaine-android.workspace = true
 fontaine-testkit.workspace = true
 rig-agent = { workspace = true, features = ["test-utils"] }
 rig-core = { workspace = true, features = ["test-utils"] }
+rig-memory.workspace = true
 tempfile.workspace = true
 wiremock.workspace = true
 vt100.workspace = true

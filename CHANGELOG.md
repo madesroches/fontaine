@@ -116,6 +116,11 @@ All notable changes are recorded here. The format follows
   and Enter folds the focused card. PageUp (`scroll_back`) opens the view one page up. A pending
   `job_output` on a subagent shows a live tail of that agent's transcript. In screen-reader mode
   Alt+PageUp prints the latest card whole (#274).
+- Resuming a session (`--continue`, `--resume`, `--fork-session`, `/resume`, `/branch`) shows the
+  earlier conversation in the transcript, its last 50 turns, with a notice pointing to `/export`
+  when earlier ones are cut (#893). `fontaine_sdk::core::export` gains `Speaker`, `speaker`,
+  `compaction_summaries`, `UserText`, `user_text` and `tail_start`, and `core::goal::is_harness_text`,
+  `core::turn::tool_text`, `core::agent::STALE_NOTE` and `Unsettled::from_marker` become public.
 - Skills substitute `${CLAUDE_SKILL_DIR}`, `${CLAUDE_PROJECT_DIR}`, `${CLAUDE_SESSION_ID}`,
   `${CLAUDE_EFFORT}` and, in plugin skills, `${CLAUDE_PLUGIN_ROOT}` in their text, `!` commands and
   shell `allowed-tools` rules, and the rendered skill starts with `Base directory for this skill:`,

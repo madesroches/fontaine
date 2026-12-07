@@ -260,7 +260,8 @@ pub fn user_message(prompt: &str, attachments: &[Attachment], modalities: &Modal
     Message::User { content }
 }
 
-fn tool_text(content: &[ToolResultContent]) -> String {
+/// A tool result as the live event carries it: text and JSON as is, an image as a marker.
+pub fn tool_text(content: &[ToolResultContent]) -> String {
     content
         .iter()
         .map(|part| match part {
