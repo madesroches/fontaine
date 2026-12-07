@@ -242,54 +242,55 @@ fn label(settled: &Settled<'_>, out: &mut Vec<String>) {
                 out.extend(piece.split('\n').map(str::to_string));
             }
         }
-        Entry::Reasoning { text, clipped, .. } => {
+        Entry::Reasoning { text, .. } => {
             let (rows, skipped) = head_lines(text.trim_end_matches('\n'), REASONING_ROWS);
             labelled("thinking:", &rows.join("\n"), out);
-            if skipped > 0 || *clipped {
-                out.push("expand: /expand thinking".into());
+            if skipped > 0 {
+                out.push(format!("… {skipped} more lines"));
             }
         }
         Entry::Tool {
             tool,
             summary,
             status,
-            ordinal,
             call: full_call,
             output,
             diff,
             ..
         } => {
             let call = format!("{tool} {summary}");
+            let settled = matches!(status, ToolStatus::Done | ToolStatus::Failed(_));
+            let mut cut = settled
+                && (full_call.contains('\n')
+                    || (diff.is_some() && !matches!(status, ToolStatus::Failed(_))));
+            let tail = output
+                .as_ref()
+                .filter(|_| settled)
+                .map(|output| (tail_lines(&output.text, OUTPUT_ROWS), output.clipped));
+            if let Some(((_, skipped), clipped)) = &tail {
+                cut |= *skipped > 0 || *clipped;
+            }
+            let mark = if cut { " · cut" } else { "" };
             let line = match status {
                 ToolStatus::Pending => format!("tool: {call} — pending"),
-                ToolStatus::Done => format!("tool: {call} — done"),
+                ToolStatus::Done => format!("tool: {call} — done{mark}"),
                 ToolStatus::Interrupted => format!("tool: {call} — interrupted"),
-                ToolStatus::Failed(why) => format!("tool error: {call} — failed: {why}"),
+                ToolStatus::Failed(why) => format!("tool error: {call} — failed: {why}{mark}"),
                 ToolStatus::Denied(why) => {
                     format!("tool error: {call} — denied: {}", first_line(why))
                 }
             };
             out.push(line);
-            if matches!(status, ToolStatus::Done | ToolStatus::Failed(_)) {
-                let mut cut = full_call.contains('\n')
-                    || (diff.is_some() && !matches!(status, ToolStatus::Failed(_)));
-                if let Some(output) = output {
-                    let (rows, skipped) = tail_lines(&output.text, OUTPUT_ROWS);
-                    if skipped > 0 {
-                        out.push(format!("… {skipped} earlier lines"));
-                    }
-                    out.extend(rows.into_iter().map(str::to_string));
-                    if output.clipped {
-                        out.push("… clipped: only the start and end of the output are kept".into());
-                    }
-                    cut |= skipped > 0 || output.clipped;
+            if let Some(((rows, skipped), clipped)) = tail {
+                if skipped > 0 {
+                    out.push(format!("… {skipped} earlier lines"));
                 }
-                if cut {
-                    out.push(format!("expand: /expand {ordinal}"));
+                out.extend(rows.into_iter().map(str::to_string));
+                if clipped {
+                    out.push("… clipped: only the start and end of the output are kept".into());
                 }
             }
         }
-        Entry::Expanded(card) => expanded_card(card, out),
         Entry::Notice {
             severity: Severity::Info,
             headline,
@@ -312,7 +313,7 @@ fn label(settled: &Settled<'_>, out: &mut Vec<String>) {
     }
 }
 
-/// A call or reasoning card in full, the way `/expand` prints it.
+/// A call or reasoning card in full.
 fn expanded_card(card: &Entry, out: &mut Vec<String>) {
     if let Entry::Reasoning { text, clipped, .. } = card {
         labelled("thinking:", text.trim_end_matches('\n'), out);
@@ -375,8 +376,8 @@ fn printable(lines: &[String]) -> impl Iterator<Item = String> + '_ {
     })
 }
 
-/// The settled entries of a transcript, each once: calls and reasoning in the full form
-/// `/expand` prints, the rest as they print when they settle.
+/// The settled entries of a transcript, each once: calls and reasoning in full, the rest as
+/// they print when they settle.
 fn transcript_print(transcript: &Transcript) -> Vec<String> {
     let mut out = Vec::new();
     for entry in transcript.listed().filter(|entry| is_settled(entry)) {
@@ -458,6 +459,14 @@ impl<W: Write> Linear<W> {
 
         if std::mem::take(&mut app.transcript_print) {
             lines.extend(printable(&transcript_print(app.shown())));
+        }
+
+        if std::mem::take(&mut app.card_print) {
+            let mut card = Vec::new();
+            if let Some((_, entry)) = app.shown().latest_card() {
+                expanded_card(entry, &mut card);
+            }
+            lines.extend(printable(&card));
         }
 
         // The list prints in full each time it changes, since there is no panel to look at.
@@ -556,7 +565,6 @@ impl<W: Write> Linear<W> {
 mod tests {
     use super::*;
     use crate::app::Input;
-    use crate::commands::ExpandTarget;
     use crate::dialogs::Dialog;
     use crate::model_picker::{Group, ModelPicker, PickerPurpose};
     use fontaine_sdk::core::models::ModelRef;
@@ -678,7 +686,6 @@ mod tests {
                 .collect::<Vec<_>>()
                 .join("\n"),
         ));
-        t.expand(crate::commands::ExpandTarget::Latest).unwrap();
         tool_call(t, "p", serde_json::json!({ "command": "sleep 9" }));
         t.on_event(SessionEvent::AssistantDelta("typing".into()));
         rig.render();
@@ -1084,7 +1091,7 @@ mod tests {
     }
 
     #[test]
-    fn a_call_with_long_output_prints_its_last_lines_and_the_expand_hint() {
+    fn a_call_with_long_output_prints_its_last_lines_and_says_it_is_cut() {
         let mut rig = Rig::new();
         rig.render();
         let t = &mut rig.app.transcript;
@@ -1098,12 +1105,15 @@ mod tests {
         });
         let out = rig.render();
         let lines: Vec<&str> = out.split("\r\n").collect();
-        assert!(lines[0].ends_with("tool: shell go — done"), "{lines:?}");
+        assert!(
+            lines[0].ends_with("tool: shell go — done · cut"),
+            "{lines:?}"
+        );
         assert_eq!(lines[1], "… 4 earlier lines");
         assert_eq!(lines[2], "row 5");
         assert_eq!(lines[11], "row 14");
-        assert_eq!(lines[12], "expand: /expand 1");
-        rig.app.transcript.expand(ExpandTarget::Latest).unwrap();
+        assert!(!out.contains("expand"), "{out:?}");
+        rig.app.card_print = true;
         let out = rig.render();
         let lines: Vec<&str> = out.split("\r\n").collect();
         assert!(lines[0].ends_with("tool: shell — done"), "{lines:?}");
@@ -1113,7 +1123,7 @@ mod tests {
     }
 
     #[test]
-    fn reasoning_prints_once_settled_folded_with_an_expand_hint() {
+    fn reasoning_prints_once_settled_folded_with_a_count_of_the_rest() {
         let mut rig = Rig::new();
         rig.render();
         let rows: Vec<String> = (1..=7).map(|i| format!("step {i}")).collect();
@@ -1129,8 +1139,8 @@ mod tests {
         let lines: Vec<&str> = out.split("\r\n").collect();
         assert!(lines[0].ends_with("thinking: step 1"), "{lines:?}");
         assert_eq!(lines[4], "step 5");
-        assert_eq!(lines[5], "expand: /expand thinking");
-        rig.app.transcript.expand(ExpandTarget::Thinking).unwrap();
+        assert_eq!(lines[5], "… 2 more lines");
+        rig.app.card_print = true;
         let out = rig.render();
         assert!(out.contains("step 7"), "{out:?}");
     }

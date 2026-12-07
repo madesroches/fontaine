@@ -48,15 +48,18 @@ expanded, a line redrawn with a carriage return keeps its last drawing and crede
 redacted. At most 64 KiB of a result is kept (its start and its end), so the transcript stays small
 after a huge `cat`.
 
-When a card was cut, its last row reads `expand: /expand N`. `/expand [n]` prints call `n` in
-full as new transcript lines (the whole command, all the retained output and the whole diff);
-without a number it prints the latest call. Numbers count the session's calls from 1 and are not
-reset by `/clear`, which empties the transcript, so a cleared call is an unknown call. It does not
-touch the model's context. `/expand thinking` does the same for the model's
-[reasoning](#model-reasoning). To read every call, its whole output and the whole reasoning without
-adding anything to the terminal's scrollback, open the [transcript view](#the-transcript-view). In
-screen-reader mode a call is still one labelled line, followed by the last ten lines of its output
-as plain lines and the same `expand:` hint.
+A cut card carries no hint row: where rows were left out, the card says how many (`… (+N rows)`,
+`… N earlier rows`, `… N more changed lines`). Alt+PgUp opens the [transcript view](#the-transcript-view)
+on the latest tool call or reasoning card, shown whole, and Alt+PgUp and Alt+PgDn walk between
+cards there; plain PgUp opens the view one page up. The view adds nothing to the terminal's
+scrollback and does not touch the model's context. In screen-reader mode a call is still one
+labelled line, marked `· cut` when it was cut, followed by the last ten lines of its output as
+plain lines; Alt+PgUp prints the latest card whole.
+
+While a `job_output` call waits on a subagent (named by its name or id), its pending card shows up
+to five dim rows behind a `┊` gutter: the end of that agent's transcript, updating as the agent
+works. The tail is gone once the call settles, and the card then folds like any other. A
+`job_output` on a background job, or an agent with no transcript yet, shows no tail.
 
 A long command under approval scrolls inside
 half the screen, so the call it asks about stays visible above the input.
@@ -66,11 +69,10 @@ half the screen, so the call it asks about stays visible above the input.
 The model's reasoning shows as a dim, italic card behind a `thinking` header. While it streams, the
 card shows the last five wrapped rows live and is not written to scrollback; once the reasoning
 settles it is written folded to its first five rows, so a long trace does not push the answer off
-screen; when the card was cut, `expand: /expand thinking` is its last row. `/expand thinking` prints the latest
-settled card in full as new transcript lines; it is an error while that card is still streaming,
-and when there is no reasoning. Like tool output, reasoning is made safe to paint (control
-characters blanked, credential-shaped text redacted) and at most 64 KiB of it is kept, its start
-and its end, which the expanded card notes. A model that withholds its reasoning shows no card.
+screen; when rows were left out, a dim `… +N rows` marker is its last row. The [transcript
+view](#the-transcript-view) shows the whole settled card. Like tool output, reasoning is made safe
+to paint (control characters blanked, credential-shaped text redacted) and at most 64 KiB of it is
+kept, its start and its end, which the view notes. A model that withholds its reasoning shows no card.
 
 A subagent's reasoning shows in that agent's own transcript when you open it in the
 [agent view](#the-agent-list-and-the-agent-view), never inline in the main conversation.
@@ -350,6 +352,9 @@ cursor keys (see [Vim input mode](#vim-input-mode)).
 | Ctrl-U, Ctrl-K, Ctrl-Y | Delete to the start or end of the line, and paste the last deleted text back. One entry is kept, and it survives submitting. |
 | Ctrl-L (`reprint`) | Redraw the screen from the transcript, keeping the conversation. Like switching to a subagent, it erases the terminal's scrollback first. Does nothing in screen-reader mode. |
 | Ctrl-O (`transcript`) | Open or close the [transcript view](#the-transcript-view): every call, output, reasoning and denial reason in full. Ignored while the agents panel is open. |
+| Alt-PageUp (`card_previous`) | Open the transcript view focused on the latest tool call or reasoning card, shown whole; with no card yet, the status bar says `no tool call or reasoning yet`. In screen-reader mode it prints that card whole. Ignored under an approval or a question. |
+| Alt-PageDown (`card_next`) | Focus the next card in the transcript view; does nothing elsewhere. |
+| PageUp (`scroll_back`) | Open the transcript view one page above the end. PageDown at the bottom of a view opened this way closes it. Does nothing in screen-reader mode. |
 | Ctrl-T (`todos`) | Expand or collapse the [task list](#the-task-panel); with no tasks it prints `no tasks`. Ignored while the agents panel is open. |
 | (`agents_panel`, no default key) | Open or close the [agents panel](#the-agents-panel), even over an approval prompt, once you [bind a key](#remapping-the-keys) to it; `/agents` always opens it. Enter on an agent row there shows its transcript. |
 | `/` at the start of the input or after a space | Opens the [slash-command menu](#slash-command-menu). |
@@ -816,7 +821,6 @@ error: an export never overwrites.
 | `/denied` | Lists the calls the guardian denied this session, with their rule label and explanation. Up and Down select; `r` approves the selected call once, as if you had approved it at a prompt, and tells the agent on its next turn that it may retry exactly that call. The retry runs without asking the guardian, never enters the verdict cache and does not count toward the denial limits. The deterministic floor still runs first, so an `ask` rule still prompts. Esc closes the list. |
 | `/bug [<description> \| <draft id> \| discard <draft id>]` | Files a Fontaine bug report as a GitHub issue on `madesroches/fontaine`. It first shows the exact text that will be sent; nothing is written or sent until you confirm, and Esc cancels. The default `minimal` level holds the environment, a redacted settings snapshot, recent warnings and guardian verdict summaries; `full` adds the last turns of the transcript, and you toggle it in the preview. Known secret values (stored credentials, API-key environment values, MCP environment values) are scrubbed, plus a token-pattern pass. With `gh` installed and authenticated it runs `gh issue create`; otherwise it prints a prefilled new-issue URL and keeps the full report in an owner-only file under the data directory's `bug-reports/` folder. The transcript never goes in the URL. The submission is recorded in the ledger and audit log. The URL carries the report without the transcript, cut so the encoded URL stays under 8000 bytes, and names the bundle file rather than its path. Drafts the model queued with `draft_bug_report` are listed by a bare `/bug` and can be loaded as the description with `/bug <draft id>`; a draft is deleted once the report built from it is filed, and `/bug discard <draft id>` deletes one without filing. The footer counts the drafts still pending. Main conversation only. |
 | `/exit`, `/quit` | Leave, at once, even while a turn, a `!` command or a subagent runs; see [Quitting](#quitting). |
-| `/expand [<n> \| thinking]` | Prints tool call `n` in full (command, retained output, diff) as new transcript lines; the latest call without a number. `n` is the number in the card's `expand:` hint, counted from the start of the session. It is an error for a call that does not exist or that `/clear` removed. `/expand thinking` prints the latest [reasoning card](#model-reasoning) in full instead. |
 | `/export [<path>]` | Writes the conversation to a Markdown file, owner-only, never over an existing file; with subagents it is a folder — `main.md` plus one `<agent-id>.md` per subagent. See [Sessions](#sessions). |
 | `/goal [<condition> \| clear]` | Keeps working until the condition is met; see [Goals](#goals). Bare `/goal` shows the goal's status. |
 | `/effort [off\|low\|medium\|high\|max\|unset]` | Without an argument, shows the session's reasoning effort and the levels the current model takes. With a level, sets it for the rest of this session; `unset` goes back to the model's own default. It is not saved: `[model] effort` is the standing choice. The next turn sends it with no rebuild, and a subagent started afterwards inherits it. A level the model cannot take is left out with a one-time warning. The status bar shows `effort <level>` beside the model while one is set. On an account that caches prompts, changing the level once the conversation has content prints a second notice: a changed effort can invalidate the prompt cache, so the next request may re-read the conversation uncached. |
@@ -1255,7 +1259,8 @@ Ctrl-O (or `/transcript`) shows the conversation on screen in full: each tool ca
 its command or arguments, all the output Fontaine kept (at most 64 KiB per call), the whole of the
 model's reasoning, and the whole reason behind each denial, where the transcript folds them to a few
 rows. Messages, replies, notices and errors appear as usual. It shows the entries of the
-conversation on screen, so inside a subagent's transcript it shows that agent's.
+conversation on screen, so inside a subagent's transcript it shows that agent's. Alt+PageUp opens
+the view on the latest tool call or reasoning card, and PageUp opens it one page above the end.
 
 The view is drawn in the live area above the message box, like the agents panel. Closing a view, or any other
 dialog, that was tall enough to push the transcript into scrollback writes the transcript again,
@@ -1267,7 +1272,9 @@ follows again.
 | Key | Effect |
 |---|---|
 | Up, Down | Scroll by a row. |
-| PageUp, PageDown | Scroll by a page. |
+| PageUp, PageDown | Scroll by a page. In a view opened by PageUp from the main screen, PageDown at the bottom closes it. |
+| Alt-PageUp, Alt-PageDown (`card_previous`, `card_next`), `[`, `]` | Focus the previous or next tool call or reasoning card and scroll it into view. The focused card's first row is drawn reversed. With nothing focused they start from the last card. Some terminals keep Alt+PageUp for themselves; `[` and `]` always arrive. |
+| Enter, Space | Fold or unfold the focused card: a folded card shows as it does in the transcript, a whole one as the view shows every card at first. The card's first row stays where it was. |
 | Home, End | Jump to the start or the end. |
 | Ctrl-O (`transcript`), Esc, `q`, Ctrl-C | Close the view. Ctrl-C closes it and does not interrupt the turn. |
 
@@ -1278,8 +1285,8 @@ pickers likewise take the keys when they are open. Ctrl-O does nothing while an 
 under it nor closes one that is open. `/transcript` is also accepted mid-turn.
 
 In [screen-reader mode](terminal.md#screen-reader-mode) no view opens: Ctrl-O and `/transcript`
-print every settled entry once, calls and reasoning in their `/expand` form, or `no transcript` when
-there is nothing yet.
+print every settled entry once, calls and reasoning in full, or `no transcript` when there is
+nothing yet.
 
 ## Scheduled prompts
 
@@ -1458,7 +1465,7 @@ conversation:
 Built-in commands that only show or set something run as usual against the main conversation, and
 their notices appear in the view. Commands that act on or change the main conversation (`/btw`,
 `/clear`, `/compact`, `/rewind`, `/branch`, `/resume`, `/model`, `/effort`, `/goal`, `/loop`, `/init`, and `/output-style` with an argument), skills and `!` lines are refused there with `switch back to main to run this`,
-and the text stays in the input. `/expand` and `/copy` act on the transcript on screen. Ctrl-C
+and the text stays in the input. `/copy` acts on the transcript on screen. Ctrl-C
 interrupts the main turn, which keeps running while you look at an agent; Esc does not.
 
 In [screen-reader mode](terminal.md#screen-reader-mode) there is no list, and the same switch

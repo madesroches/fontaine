@@ -105,6 +105,11 @@ All notable changes are recorded here. The format follows
 
 ### Added
 
+- Alt+PageUp (`card_previous`) opens the transcript view on the latest tool call or reasoning
+  card, shown whole; Alt+PageUp, Alt+PageDown (`card_next`), `[` and `]` walk between cards there
+  and Enter folds the focused card. PageUp (`scroll_back`) opens the view one page up. A pending
+  `job_output` on a subagent shows a live tail of that agent's transcript. In screen-reader mode
+  Alt+PageUp prints the latest card whole (#274).
 - Skills substitute `${CLAUDE_SKILL_DIR}`, `${CLAUDE_PROJECT_DIR}`, `${CLAUDE_SESSION_ID}`,
   `${CLAUDE_EFFORT}` and, in plugin skills, `${CLAUDE_PLUGIN_ROOT}` in their text, `!` commands and
   shell `allowed-tools` rules, and the rendered skill starts with `Base directory for this skill:`,
@@ -158,6 +163,9 @@ All notable changes are recorded here. The format follows
 
 ### Removed
 
+- `/expand` and the `expand: /expand N` row that ended every cut card: a cut card now ends in its
+  own `… +N rows` or `… N earlier rows` marker, and the screen-reader renderer marks the call
+  line `· cut` (#274).
 - macOS builds: releases and dev builds ship no macOS archives or installer, and macOS is no longer
   tested in CI. macOS installs should switch to `cargo install --git
   https://github.com/madesroches/fontaine fontaine`. Existing macOS installs keep failing

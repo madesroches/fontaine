@@ -80,6 +80,14 @@ fn keys_line(keymap: &Keymap) -> String {
             strokes(keymap, TuiAction::Transcript)
         ));
     }
+    let cards: Vec<String> = [TuiAction::CardPrevious, TuiAction::CardNext]
+        .into_iter()
+        .map(|action| strokes(keymap, action))
+        .filter(|keys| !keys.is_empty())
+        .collect();
+    if !cards.is_empty() {
+        parts.push(format!("{} cards", cards.join("/")));
+    }
     if !strokes(keymap, TuiAction::Todos).is_empty() {
         parts.push(format!("{} todos", strokes(keymap, TuiAction::Todos)));
     }
@@ -1213,7 +1221,7 @@ mod tests {
         let text = help(&[], &Keymap::default());
         assert!(
             text.contains(
-                "shift+tab mode · ctrl+o transcript · ctrl+t todos · ctrl+r history · ! shell · @ file"
+                "shift+tab mode · ctrl+o transcript · alt+pageup/alt+pagedown cards · ctrl+t todos · ctrl+r history · ! shell · @ file"
             ),
             "{text}"
         );

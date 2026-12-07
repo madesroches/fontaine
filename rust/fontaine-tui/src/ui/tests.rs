@@ -521,70 +521,9 @@ fn a_session_whose_ledger_cannot_be_read_is_refused_in_the_live_session() {
 }
 
 #[test]
-fn expand_prints_a_call_and_reports_an_unknown_one() {
+fn view_transcripts_honor_show_reasoning() {
     let (_tx, rx) = unbounded_channel();
     let mut ui = ui(rx);
-    ui.expand("");
-    ui.app.on_event(SessionEvent::ToolCall {
-        id: "c1".into(),
-        tool: "shell".into(),
-        args: serde_json::json!({ "command": "ls" }),
-    });
-    ui.app.on_event(SessionEvent::ToolResult {
-        id: "c1".into(),
-        tool: "shell".into(),
-        success: true,
-        text: "a\nb".into(),
-    });
-    ui.expand("1");
-    ui.expand("7");
-    ui.expand("x");
-    let shown: Vec<String> = ui
-        .app
-        .transcript
-        .lines(80, &crate::theme::Theme::default())
-        .iter()
-        .map(|l| l.spans.iter().map(|s| s.content.to_string()).collect())
-        .collect();
-    let all = shown.join("\n");
-    assert!(all.contains("there is no tool call to expand"), "{all}");
-    assert!(all.contains("there is no tool call number 7"), "{all}");
-    assert!(
-        all.contains("/expand takes a call number or `thinking`"),
-        "{all}"
-    );
-    assert_eq!(
-        shown.iter().filter(|l| l.as_str() == "  │ a").count(),
-        2,
-        "{all}"
-    );
-}
-
-#[test]
-fn expand_thinking_acts_on_the_reasoning_and_view_transcripts_honor_show_reasoning() {
-    let (_tx, rx) = unbounded_channel();
-    let mut ui = ui(rx);
-    ui.expand("thinking");
-    ui.app
-        .transcript
-        .on_event(SessionEvent::Reasoning("pondering".into()));
-    ui.expand("thinking");
-    let all = ui
-        .app
-        .transcript
-        .lines(80, &crate::theme::Theme::default())
-        .iter()
-        .map(|l| {
-            l.spans
-                .iter()
-                .map(|s| s.content.to_string())
-                .collect::<String>()
-        })
-        .collect::<Vec<_>>()
-        .join("\n");
-    assert!(all.contains("there is no reasoning to expand"), "{all}");
-    assert_eq!(all.matches("pondering").count(), 2, "{all}");
-
     ui.app.transcript.show_reasoning = false;
     let view = ui.app.view_of("agent-1".into());
     view.transcript
@@ -595,7 +534,7 @@ fn expand_thinking_acts_on_the_reasoning_and_view_transcripts_honor_show_reasoni
 }
 
 #[test]
-fn expand_and_copy_act_on_the_transcript_on_screen() {
+fn copy_acts_on_the_transcript_on_screen() {
     let (_tx, rx) = unbounded_channel();
     let mut ui = ui(rx);
     ui.app.view(Some("agent-1".into()));
@@ -615,8 +554,6 @@ fn expand_and_copy_act_on_the_transcript_on_screen() {
         view.transcript
             .on_event(SessionEvent::Assistant("the agent's reply".into()));
     }
-    ui.expand("1");
-    ui.expand("9");
     ui.copy("");
     let lines = |transcript: &crate::transcript::Transcript| -> String {
         transcript
@@ -632,7 +569,6 @@ fn expand_and_copy_act_on_the_transcript_on_screen() {
             .join("\n")
     };
     let shown = lines(ui.app.shown());
-    assert!(shown.contains("there is no tool call number 9"), "{shown}");
     assert!(shown.contains("copied reply 1"), "{shown}");
     assert!(ui.app.transcript.entries.is_empty());
 }

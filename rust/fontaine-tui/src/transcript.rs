@@ -9,8 +9,8 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::collections::HashSet;
 
-use crate::commands::ExpandTarget;
 use crate::diff::diff_rows;
 use crate::hyperlink::Kinds;
 use crate::input::wrap;
@@ -60,8 +60,8 @@ pub enum Entry {
         tool: String,
         summary: String,
         status: ToolStatus,
-        /// Counts the session's calls from 1; what `/expand` takes. A settled follow-up keeps
-        /// the ordinal of the row it follows.
+        /// Counts the session's calls from 1, so a settled follow-up (which keeps the ordinal of
+        /// the row it follows) is told apart from an unrelated call that reuses a provider id.
         ordinal: usize,
         /// The whole call: every line of the command, path or URL.
         call: String,
@@ -79,9 +79,6 @@ pub enum Entry {
         /// The provider's settled copy of the text has been applied.
         ended: bool,
     },
-    /// A call or reasoning card printed in full by `/expand`; wraps an `Entry::Tool` or an
-    /// `Entry::Reasoning`.
-    Expanded(Box<Entry>),
     Notice {
         severity: Severity,
         headline: String,
@@ -105,7 +102,8 @@ pub struct Transcript {
     committed: usize,
     /// Chars of `entries[committed]`'s text already written, when it is a streaming reply.
     committed_chars: usize,
-    /// Calls seen this session; `/clear` does not reset it, so an ordinal never names two calls.
+    /// Calls seen this session; `/clear` does not reset it, so an ordinal never names two calls
+    /// and a reused provider call id cannot reach a call from before the clear.
     calls: usize,
     /// Entries that `/clear` removed before they reached scrollback, with the chars of each
     /// already written. The screen writes them out before anything newer so the conversation
@@ -154,6 +152,9 @@ fn summarize(tool: &str, args: &Value) -> String {
             .count();
         return format!("{} tasks, {done} done", items.len());
     }
+    if let Some(id) = job_id(tool, args) {
+        return first_line(id);
+    }
     let named = SUMMARY_KEYS
         .iter()
         .find_map(|key| args.get(*key).and_then(Value::as_str));
@@ -161,10 +162,24 @@ fn summarize(tool: &str, args: &Value) -> String {
     first_line(&text)
 }
 
+/// The job or agent a `job_output` or `job_cancel` call names; a `job_output` with no `id`
+/// lists jobs and keeps the JSON summary.
+fn job_id<'a>(tool: &str, args: &'a Value) -> Option<&'a str> {
+    if !matches!(tool, "job_output" | "job_cancel") {
+        return None;
+    }
+    args.get("id")
+        .and_then(Value::as_str)
+        .filter(|id| !id.trim().is_empty())
+}
+
 /// The call whole, where `summarize` keeps its first line.
 fn call_text(tool: &str, args: &Value) -> String {
     if tool == "todo_write" && args.get("todos").is_some() {
         return summarize(tool, args);
+    }
+    if let Some(id) = job_id(tool, args) {
+        return display_text(id.trim());
     }
     let named = SUMMARY_KEYS
         .iter()
@@ -727,69 +742,42 @@ impl Transcript {
         }
     }
 
-    /// Prints call `n` (the latest by default) or the latest reasoning card in full as new
-    /// lines. The last tool entry with that ordinal wins, so a settled follow-up is chosen over
-    /// its stale pending row.
-    pub fn expand(&mut self, target: ExpandTarget) -> Result<(), String> {
-        let at = match target {
-            ExpandTarget::Thinking => {
-                let Some(i) = self
-                    .entries
-                    .iter()
-                    .rposition(|e| matches!(e, Entry::Reasoning { .. }))
-                else {
-                    return Err("there is no reasoning to expand".to_string());
-                };
-                if matches!(
-                    self.entries[i],
-                    Entry::Reasoning {
-                        streaming: true,
-                        ..
-                    }
-                ) {
-                    return Err(
-                        "the reasoning is still streaming; /expand thinking works once it settles"
-                            .to_string(),
-                    );
-                }
-                i
-            }
-            ExpandTarget::Latest | ExpandTarget::Call(_) => {
-                let ordinal = match target {
-                    ExpandTarget::Call(n) => Some(n),
-                    _ => None,
-                };
-                let at = self.entries.iter().rposition(|e| {
-                    matches!(e, Entry::Tool { ordinal: o, .. } if ordinal.is_none_or(|n| n == *o))
-                });
-                let Some(i) = at else {
-                    return Err(match ordinal {
-                        Some(n) => format!(
-                            "there is no tool call number {n} to expand; numbers count from the start of the session and the calls /clear removed are gone"
-                        ),
-                        None => "there is no tool call to expand".to_string(),
-                    });
-                };
-                i
-            }
-        };
-        let card = self.entries[at].clone();
-        self.touch();
-        self.finish_streaming();
-        self.entries.push(Entry::Expanded(Box::new(card)));
-        Ok(())
-    }
-
-    /// The entries a full listing shows: not the `/expand` snapshots, which repeat a card, nor
-    /// the follow-up copies of calls whose original holds the final state.
+    /// The entries a full listing shows: not the follow-up copies of calls whose original holds
+    /// the final state.
     pub(crate) fn listed(&self) -> impl Iterator<Item = &Entry> {
         self.entries
             .iter()
             .enumerate()
-            .filter(|(i, entry)| {
-                !matches!(entry, Entry::Expanded(_)) && !self.follow_ups.contains(i)
-            })
+            .filter(|(i, _)| !self.follow_ups.contains(i))
             .map(|(_, entry)| entry)
+    }
+
+    /// The listed tool calls and shown reasoning cards, numbered from 0 in listing order. A card's
+    /// number survives `recommit`, which shifts entry indexes when it drops follow-up copies.
+    fn cards(&self) -> impl Iterator<Item = (usize, &Entry)> {
+        self.listed()
+            .filter(|entry| match entry {
+                Entry::Tool { .. } => true,
+                Entry::Reasoning { .. } => self.show_reasoning,
+                _ => false,
+            })
+            .enumerate()
+    }
+
+    /// The newest tool call or settled reasoning card with its card number. A follow-up copy and
+    /// its original hold the same state, so either would serve.
+    pub fn latest_card(&self) -> Option<(usize, &Entry)> {
+        self.cards()
+            .filter(|(_, entry)| {
+                !matches!(
+                    entry,
+                    Entry::Reasoning {
+                        streaming: true,
+                        ..
+                    }
+                )
+            })
+            .last()
     }
 
     /// The size of the newest entry's text, which grows while a reply or reasoning streams.
@@ -802,18 +790,47 @@ impl Transcript {
     }
 
     /// Every listed entry in its full form: whole calls, whole kept output, whole reasoning and
-    /// whole denial reasons, folding nothing. Reasoning stays hidden while it is switched off.
-    pub fn verbose_lines(&self, width: usize, theme: &Theme) -> Vec<Line<'static>> {
-        let mut out = Vec::new();
+    /// whole denial reasons. A card whose number is in `folded` renders in its folded form.
+    /// Reasoning stays hidden while it is switched off.
+    pub fn verbose_render(
+        &self,
+        width: usize,
+        theme: &Theme,
+        folded: &HashSet<usize>,
+    ) -> VerboseRender {
+        let mut lines = Vec::new();
+        let mut cards = Vec::new();
+        let mut next = 0;
         for entry in self.listed() {
+            let start = lines.len();
             match entry {
-                Entry::Tool { .. } => tool_lines(entry, width, true, theme, self.glyphs, &mut out),
-                Entry::Reasoning { .. } if !self.show_reasoning => {}
-                Entry::Reasoning { .. } => reasoning_lines(entry, width, true, &mut out),
-                _ => entry_lines(entry, width, 0, theme, self.glyphs, &mut out),
+                Entry::Tool { .. } => {
+                    let full = !folded.contains(&next);
+                    tool_lines(entry, width, full, theme, self.glyphs, &mut lines);
+                }
+                Entry::Reasoning { .. } if !self.show_reasoning => continue,
+                Entry::Reasoning { .. } => {
+                    reasoning_lines(entry, width, !folded.contains(&next), &mut lines);
+                }
+                _ => {
+                    entry_lines(entry, width, 0, theme, self.glyphs, &mut lines);
+                    continue;
+                }
             }
+            cards.push(CardSpan {
+                card: next,
+                start,
+                len: lines.len() - start,
+            });
+            next += 1;
         }
-        out
+        VerboseRender { lines, cards }
+    }
+
+    /// The whole listing without card spans.
+    #[cfg(test)]
+    pub fn verbose_lines(&self, width: usize, theme: &Theme) -> Vec<Line<'static>> {
+        self.verbose_render(width, theme, &HashSet::new()).lines
     }
 
     /// The `n`th latest non-empty assistant entry (1 is the latest). A reply split by a tool
@@ -893,6 +910,16 @@ impl Transcript {
 
     /// What is not in scrollback yet.
     pub fn live_lines(&self, width: usize, theme: &Theme) -> Vec<Line<'static>> {
+        self.live_lines_with(width, theme, &|_| None)
+    }
+
+    /// `live_lines`, with the rows `tail` gives for a pending call placed after its own row.
+    pub fn live_lines_with(
+        &self,
+        width: usize,
+        theme: &Theme,
+        tail: &dyn Fn(&Entry) -> Option<Vec<Line<'static>>>,
+    ) -> Vec<Line<'static>> {
         let mut out = Vec::new();
         for (i, entry) in self.entries.iter().enumerate().skip(self.committed) {
             let skip = if i == self.committed {
@@ -901,8 +928,40 @@ impl Transcript {
                 0
             };
             entry_lines(entry, width, skip, theme, self.glyphs, &mut out);
+            if matches!(
+                entry,
+                Entry::Tool {
+                    status: ToolStatus::Pending,
+                    ..
+                }
+            ) && let Some(rows) = tail(entry)
+            {
+                out.extend(rows);
+            }
         }
         out
+    }
+
+    /// The last `rows` rows of the listing, rendered at `width`; entries are walked from the end,
+    /// so a long transcript costs only its tail.
+    pub fn tail_rows(&self, width: usize, theme: &Theme, rows: usize) -> Vec<Line<'static>> {
+        let mut tail: Vec<Vec<Line<'static>>> = Vec::new();
+        let mut count = 0;
+        for (at, entry) in self.entries.iter().enumerate().rev() {
+            if count >= rows {
+                break;
+            }
+            if self.follow_ups.contains(&at) {
+                continue;
+            }
+            let mut lines = Vec::new();
+            entry_lines(entry, width, 0, theme, self.glyphs, &mut lines);
+            count += lines.len();
+            tail.push(lines);
+        }
+        let all: Vec<Line<'static>> = tail.into_iter().rev().flatten().collect();
+        let from = all.len().saturating_sub(rows);
+        all[from..].to_vec()
     }
 
     /// The rows `/clear` retired, for the terminal's scrollback.
@@ -983,6 +1042,22 @@ impl Transcript {
         self.committed_chars = 0;
         out
     }
+}
+
+/// The rows of one card in a [`VerboseRender`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CardSpan {
+    /// The card's number among the tool calls and shown reasoning cards.
+    pub card: usize,
+    pub start: usize,
+    pub len: usize,
+}
+
+/// The transcript view's listing and where each card sits in it.
+#[derive(Clone, Debug, Default)]
+pub struct VerboseRender {
+    pub lines: Vec<Line<'static>>,
+    pub cards: Vec<CardSpan>,
 }
 
 /// Where a streaming reply is cut when it is committed.
@@ -1250,13 +1325,6 @@ fn entry_lines(
         }
         Entry::Tool { .. } => tool_lines(entry, width, false, theme, glyphs, out),
         Entry::Reasoning { .. } => reasoning_lines(entry, width, false, out),
-        Entry::Expanded(card) => {
-            match &**card {
-                Entry::Reasoning { .. } => reasoning_lines(card, width, true, out),
-                _ => tool_lines(card, width, true, theme, glyphs, out),
-            }
-            out.push(Line::default());
-        }
         Entry::Notice {
             severity: Severity::Info,
             headline,
@@ -1305,8 +1373,8 @@ pub(crate) fn tail_lines(text: &str, rows: usize) -> (Vec<&str>, usize) {
 }
 
 /// The reasoning card: a `thinking` header over dim italic rows. A streaming card shows its last
-/// rows, a settled one its first rows and an `expand:` footer when it was cut; `full` is the
-/// `/expand` form, which folds nothing.
+/// rows, a settled one its first rows and a `… +N rows` marker when rows were left out; `full`
+/// folds nothing.
 fn reasoning_lines(entry: &Entry, width: usize, full: bool, out: &mut Vec<Line<'static>>) {
     let Entry::Reasoning {
         text,
@@ -1332,7 +1400,7 @@ fn reasoning_lines(entry: &Entry, width: usize, full: bool, out: &mut Vec<Line<'
             Span::styled(piece.to_string(), style),
         ]));
     };
-    let mut cut = false;
+    let mut skipped = 0;
     if full {
         for line in &lines {
             for piece in wrap(line, body) {
@@ -1366,20 +1434,19 @@ fn reasoning_lines(entry: &Entry, width: usize, full: bool, out: &mut Vec<Line<'
         }
     } else {
         let mut shown = 0;
-        'lines: for line in &lines {
+        for line in &lines {
             for piece in wrap(line, body) {
                 if shown == REASONING_ROWS {
-                    cut = true;
-                    break 'lines;
+                    skipped += 1;
+                } else {
+                    push(out, &piece);
+                    shown += 1;
                 }
-                push(out, &piece);
-                shown += 1;
             }
         }
-        cut |= *clipped;
     }
-    if cut {
-        out.push(Line::styled("  expand: /expand thinking", style));
+    if skipped > 0 {
+        out.push(Line::styled(format!("  … +{skipped} rows"), style));
     }
 }
 
@@ -1391,7 +1458,7 @@ pub(crate) fn head_lines(text: &str, rows: usize) -> (Vec<&str>, usize) {
 }
 
 /// A tool call: its outcome row and, once it has settled, the whole call, its diff and the end of
-/// its output. `full` is the `/expand` form, which folds nothing.
+/// its output. `full` folds nothing.
 fn tool_lines(
     entry: &Entry,
     width: usize,
@@ -1404,7 +1471,6 @@ fn tool_lines(
         tool,
         summary,
         status,
-        ordinal,
         call,
         output,
         diff,
@@ -1442,8 +1508,7 @@ fn tool_lines(
         },
         width.saturating_sub(2),
     );
-    let mut cut = false;
-    let mut call_rows = |out: &mut Vec<Line<'static>>| {
+    let call_rows = |out: &mut Vec<Line<'static>>| {
         if !wide {
             return;
         }
@@ -1460,7 +1525,6 @@ fn tool_lines(
             out.push(Line::raw(format!("    {row}")));
         }
         if shown < rows.len() {
-            cut = true;
             out.push(Line::styled(
                 format!("    … (+{} rows)", rows.len() - shown),
                 dim,
@@ -1495,7 +1559,7 @@ fn tool_lines(
     if let Some(preview) = show_diff {
         let mut rows = Vec::new();
         let limit = if full { None } else { Some(DIFF_ROWS) };
-        cut |= diff_rows(
+        diff_rows(
             preview,
             width.saturating_sub(2).max(1),
             theme,
@@ -1543,25 +1607,17 @@ fn tool_lines(
         };
         let plain = |text: &str| vec![Span::styled(text.to_string(), dim)];
         if skipped > 0 {
-            cut = true;
             push(plain(&format!("… {skipped} earlier rows")));
         }
         for row in rows {
             push(row.clone());
         }
-        if output.clipped {
-            if full {
-                push(plain(&format!(
-                    "… clipped: only the first and last {} KiB of the output are kept",
-                    OUTPUT_KEEP_BYTES / 2048
-                )));
-            } else {
-                cut = true;
-            }
+        if output.clipped && full {
+            push(plain(&format!(
+                "… clipped: only the first and last {} KiB of the output are kept",
+                OUTPUT_KEEP_BYTES / 2048
+            )));
         }
-    }
-    if cut {
-        out.push(Line::styled(format!("  expand: /expand {ordinal}"), dim));
     }
 }
 
@@ -2307,12 +2363,11 @@ mod tests {
     }
 
     #[test]
-    fn verbose_lines_do_not_repeat_an_expanded_card_or_a_follow_up() {
+    fn verbose_lines_do_not_repeat_a_follow_up() {
         let mut t = Transcript::default();
         shell_call(&mut t, "a", "ls");
         assert_eq!(t.commit_within(40, &theme(), 1).len(), 1);
         result(&mut t, "a", "shell");
-        t.expand(ExpandTarget::Latest).unwrap();
         let all = text(&t.verbose_lines(60, &theme()));
         assert_eq!(
             all.iter().filter(|l| l.contains("• shell")).count(),
@@ -2443,7 +2498,6 @@ mod tests {
                 "    echo 2",
                 "    echo 3",
                 "    … (+9 rows)",
-                "  expand: /expand 1",
             ]
         );
     }
@@ -2458,12 +2512,11 @@ mod tests {
         assert_eq!(rows[1], "  │ … 20 earlier rows");
         assert_eq!(rows[2], "  │ row 21");
         assert_eq!(rows[11], "  │ row 30");
-        assert_eq!(rows[12], "  expand: /expand 1");
-        assert_eq!(rows.len(), 13);
+        assert_eq!(rows.len(), 12);
     }
 
     #[test]
-    fn output_that_fits_has_no_expand_footer() {
+    fn output_that_fits_has_no_marker_row() {
         let mut t = Transcript::default();
         call_with(&mut t, "a", "shell", serde_json::json!({"command": "go"}));
         result_with(&mut t, "a", "shell", true, "one\ntwo\n");
@@ -2580,7 +2633,7 @@ mod tests {
         assert!(output.text.len() <= OUTPUT_KEEP_BYTES + 1);
         assert!(output.text.starts_with("head") && output.text.ends_with("tail"));
         let shown = text(&t.lines(40, &theme()));
-        assert_eq!(shown.last().unwrap(), "  expand: /expand 1");
+        assert!(!shown.iter().any(|r| r.contains("expand")), "{shown:?}");
     }
 
     #[test]
@@ -2592,7 +2645,7 @@ mod tests {
             t
         };
         let expected = text(&build().lines(40, &theme()));
-        assert_eq!(expected.len(), 13);
+        assert_eq!(expected.len(), 12);
         assert_eq!(text(&build().commit(40, &theme())), expected);
         assert_eq!(text(&build().commit_within(40, &theme(), 1)), expected);
         assert_eq!(text(&build().live_lines(40, &theme())), expected);
@@ -2635,9 +2688,8 @@ mod tests {
         });
         result_with(&mut t, "a", "write", true, "wrote");
         let rows = text(&t.lines(40, &theme()));
-        assert_eq!(rows.len(), 1 + 1 + 20 + 1 + 1);
-        assert_eq!(rows[rows.len() - 2], "  … 8 more changed lines");
-        assert_eq!(rows[rows.len() - 1], "  expand: /expand 1");
+        assert_eq!(rows.len(), 1 + 1 + 20 + 1);
+        assert_eq!(rows[rows.len() - 1], "  … 8 more changed lines");
     }
 
     #[test]
@@ -2662,75 +2714,36 @@ mod tests {
     }
 
     #[test]
-    fn expand_prints_the_whole_call_output_and_diff_and_defaults_to_the_latest() {
-        let mut t = Transcript::default();
-        call_with(
-            &mut t,
-            "a",
-            "shell",
-            serde_json::json!({"command": "first"}),
-        );
-        result_with(&mut t, "a", "shell", true, "one");
-        let command: Vec<String> = (1..=5).map(|i| format!("echo {i}")).collect();
-        call_with(
-            &mut t,
-            "b",
-            "shell",
-            serde_json::json!({"command": command.join("\n")}),
-        );
-        result_with(&mut t, "b", "shell", true, &numbered(14));
-        t.commit(40, &theme());
-        t.expand(ExpandTarget::Latest).unwrap();
-        let rows = text(&t.commit(40, &theme()));
-        assert_eq!(rows[0], "• shell ✓");
-        assert_eq!(
-            &rows[1..6],
-            [
-                "    echo 1",
-                "    echo 2",
-                "    echo 3",
-                "    echo 4",
-                "    echo 5"
-            ]
-        );
-        assert_eq!(rows[6], "  │ row 1");
-        assert_eq!(rows[19], "  │ row 14");
-        assert_eq!(rows[20], "");
-        assert_eq!(rows.len(), 21);
-        t.expand(ExpandTarget::Call(1)).unwrap();
-        assert_eq!(
-            text(&t.commit(40, &theme())),
-            vec!["• shell first ✓", "  │ one", ""]
-        );
-        assert!(t.expand(ExpandTarget::Call(9)).is_err());
-    }
-
-    #[test]
-    fn expand_prefers_the_settled_follow_up_and_an_ordinal_outlives_clear() {
+    fn an_ordinal_outlives_clear() {
         let mut t = Transcript::default();
         call_with(&mut t, "a", "shell", serde_json::json!({"command": "go"}));
-        t.notice("after");
-        t.commit_within(40, &theme(), 1);
-        result_with(&mut t, "a", "shell", true, "out");
-        t.expand(ExpandTarget::Call(1)).unwrap();
-        let Some(Entry::Expanded(inner)) = t.entries.last() else {
-            panic!("an expanded entry");
-        };
-        assert!(matches!(
-            &**inner,
-            Entry::Tool {
-                status: ToolStatus::Done,
-                output: Some(_),
-                ..
-            }
-        ));
         t.clear();
-        assert!(t.expand(ExpandTarget::Call(1)).is_err());
         call_with(&mut t, "b", "shell", serde_json::json!({"command": "go"}));
         let Entry::Tool { ordinal, .. } = &t.entries[0] else {
             panic!("a tool entry");
         };
         assert_eq!(*ordinal, 2);
+    }
+
+    #[test]
+    fn a_reused_call_id_does_not_reach_an_unrelated_call() {
+        let mut t = Transcript::default();
+        call_with(&mut t, "a", "shell", serde_json::json!({"command": "go"}));
+        t.clear();
+        call_with(
+            &mut t,
+            "a",
+            "shell",
+            serde_json::json!({"command": "again"}),
+        );
+        assert!(matches!(
+            &t.entries[0],
+            Entry::Tool {
+                status: ToolStatus::Pending,
+                ordinal: 2,
+                ..
+            }
+        ));
     }
 
     #[test]
@@ -2951,7 +2964,7 @@ mod tests {
                 "  line 3",
                 "  line 4",
                 "  line 5",
-                "  expand: /expand thinking"
+                "  … +3 rows"
             ]
         );
     }
@@ -3052,33 +3065,10 @@ mod tests {
     }
 
     #[test]
-    fn expand_thinking_prints_the_whole_settled_text_and_the_clip_notice() {
-        let mut t = Transcript::default();
-        assert_eq!(
-            t.expand(ExpandTarget::Thinking),
-            Err("there is no reasoning to expand".to_string())
-        );
-        think(&mut t, "one\ntwo");
-        assert_eq!(
-            t.expand(ExpandTarget::Thinking),
-            Err(
-                "the reasoning is still streaming; /expand thinking works once it settles"
-                    .to_string()
-            )
-        );
-        t.on_event(SessionEvent::Reasoning(numbered_lines(9)));
-        t.commit(40, &theme());
-        t.expand(ExpandTarget::Thinking).unwrap();
-        let rows = text(&t.commit(40, &theme()));
-        assert_eq!(rows.len(), 1 + 9 + 1);
-        assert_eq!(rows[0], "thinking");
-        assert_eq!(rows[9], "  line 9");
-        assert_eq!(rows[10], "");
-
+    fn the_full_reasoning_form_carries_the_clip_notice() {
         let mut big = Transcript::default();
         big.on_event(SessionEvent::Reasoning("w\n".repeat(OUTPUT_KEEP_BYTES)));
-        big.expand(ExpandTarget::Thinking).unwrap();
-        let shown = text(&big.lines(40, &theme()));
+        let shown = text(&big.verbose_lines(40, &theme()));
         assert!(
             shown
                 .iter()
@@ -3089,15 +3079,126 @@ mod tests {
     }
 
     #[test]
-    fn bare_expand_still_means_the_latest_tool_call_when_reasoning_is_newer() {
+    fn latest_card_skips_hidden_reasoning_and_returns_the_newest_card() {
         let mut t = Transcript::default();
+        assert!(t.latest_card().is_none());
         call_with(&mut t, "a", "shell", serde_json::json!({"command": "go"}));
         t.on_event(SessionEvent::Reasoning("later".into()));
-        t.expand(ExpandTarget::Latest).unwrap();
-        assert!(matches!(
-            t.entries.last(),
-            Some(Entry::Expanded(card)) if matches!(**card, Entry::Tool { .. })
-        ));
+        let (card, entry) = t.latest_card().expect("a card");
+        assert_eq!(card, 1);
+        assert!(matches!(entry, Entry::Reasoning { .. }));
+        t.show_reasoning = false;
+        let (card, entry) = t.latest_card().expect("a card");
+        assert_eq!(card, 0);
+        assert!(matches!(entry, Entry::Tool { .. }));
+        assert_eq!(t.cards().count(), 1);
+    }
+
+    #[test]
+    fn verbose_render_spans_cover_exactly_each_cards_rows() {
+        let mut t = Transcript::default();
+        t.user("hi".into());
+        call_with(&mut t, "a", "shell", serde_json::json!({"command": "go"}));
+        result_with(&mut t, "a", "shell", true, &numbered(30));
+        t.notice("between");
+        t.on_event(SessionEvent::Reasoning(numbered_lines(9)));
+        let none = HashSet::new();
+        let whole = t.verbose_render(60, &theme(), &none);
+        assert_eq!(whole.cards.len(), 2);
+        let rows = text(&whole.lines);
+        let first = whole.cards[0];
+        assert_eq!(rows[first.start], "• shell go ✓");
+        assert_eq!(first.len, 1 + 30);
+        let second = whole.cards[1];
+        assert_eq!(rows[second.start], "thinking");
+        assert_eq!(second.len, 1 + 9);
+        assert_eq!(second.start + second.len, rows.len());
+
+        let folded: HashSet<usize> = [0, 1].into();
+        let cut = t.verbose_render(60, &theme(), &folded);
+        let rows = text(&cut.lines);
+        assert_eq!(cut.cards[0].len, 1 + 1 + OUTPUT_ROWS);
+        assert_eq!(rows[cut.cards[0].start + 1], "  │ … 20 earlier rows");
+        assert_eq!(cut.cards[1].len, 1 + REASONING_ROWS + 1);
+        assert_eq!(rows.last().unwrap(), "  … +4 rows");
+    }
+
+    #[test]
+    fn a_pending_job_output_gets_a_tail_after_its_row_and_nothing_else_does() {
+        let mut t = Transcript::default();
+        call_with(&mut t, "a", "job_output", serde_json::json!({"id": "w1"}));
+        call_with(&mut t, "b", "shell", serde_json::json!({"command": "go"}));
+        result_with(&mut t, "b", "shell", true, "");
+        let tail = |entry: &Entry| match entry {
+            Entry::Tool { tool, .. } => Some(vec![Line::raw(format!("tail of {tool}"))]),
+            _ => None,
+        };
+        let rows = text(&t.live_lines_with(40, &theme(), &tail));
+        assert_eq!(
+            rows,
+            ["• job_output w1 …", "tail of job_output", "• shell go ✓"]
+        );
+    }
+
+    #[test]
+    fn a_tail_never_reaches_scrollback() {
+        let mut t = Transcript::default();
+        call_with(&mut t, "a", "job_output", serde_json::json!({"id": "w1"}));
+        t.notice("after");
+        let released = text(&t.commit_within(40, &theme(), 1));
+        assert_eq!(released, ["• job_output w1 …"]);
+        let mut t = Transcript::default();
+        call_with(&mut t, "a", "job_output", serde_json::json!({"id": "w1"}));
+        t.on_event(SessionEvent::ToolResult {
+            id: "a".into(),
+            tool: "job_output".into(),
+            success: true,
+            text: String::new(),
+        });
+        assert_eq!(text(&t.commit(40, &theme())), ["• job_output w1 ✓"]);
+    }
+
+    #[test]
+    fn tail_rows_are_the_last_rows_of_the_entries() {
+        let mut t = Transcript::default();
+        for i in 0..20 {
+            t.notice(format!("n{i}"));
+        }
+        assert_eq!(
+            text(&t.tail_rows(40, &theme(), 3)),
+            ["· n17", "· n18", "· n19"]
+        );
+        assert_eq!(
+            text(&Transcript::default().tail_rows(40, &theme(), 3)).len(),
+            0
+        );
+    }
+
+    #[test]
+    fn tail_rows_show_a_card_with_a_follow_up_once() {
+        let mut t = Transcript::default();
+        call_with(&mut t, "a", "shell", serde_json::json!({"command": "go"}));
+        let copy = t.entries[0].clone();
+        t.follow_ups.push(t.entries.len());
+        t.entries.push(copy);
+        assert_eq!(text(&t.tail_rows(40, &theme(), 5)), ["• shell go …"]);
+    }
+
+    #[test]
+    fn job_calls_summarize_by_their_id() {
+        let mut t = Transcript::default();
+        call_with(&mut t, "a", "job_output", serde_json::json!({"id": "x"}));
+        call_with(&mut t, "b", "job_output", serde_json::json!({}));
+        call_with(&mut t, "c", "board_update", serde_json::json!({"id": "x"}));
+        let summaries: Vec<&str> = t
+            .entries
+            .iter()
+            .map(|e| match e {
+                Entry::Tool { summary, .. } => summary.as_str(),
+                _ => "",
+            })
+            .collect();
+        assert_eq!(summaries, ["x", "{}", "{\"id\":\"x\"}"]);
     }
 
     fn link_theme() -> Theme {

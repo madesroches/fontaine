@@ -84,8 +84,6 @@ pub enum Command {
     Rewind(String),
     /// `/rename [name]`.
     Rename(String),
-    /// `/expand [n | thinking]`.
-    Expand(String),
     /// `/export [path]`.
     Export(String),
     /// `/vim`: toggles the input box between emacs and vim editing.
@@ -194,7 +192,6 @@ impl Command {
             Command::Branch(_) => Some("branch"),
             Command::Rewind(_) => Some("rewind"),
             Command::Rename(_) => Some("rename"),
-            Command::Expand(_) => Some("expand"),
             Command::Export(_) => Some("export"),
             Command::Vim => Some("vim"),
             Command::Keybindings => Some("keybindings"),
@@ -393,15 +390,6 @@ pub const BUILTINS: &[Builtin] = &[
         description: "leave Fontaine",
         command: |_| Command::Exit,
         mid_turn: MidTurn::No,
-        device: false,
-    },
-    Builtin {
-        name: "expand",
-        aliases: &[],
-        hint: Some("[n | thinking]"),
-        description: "print a tool call (command, output and diff) or the model's reasoning in full",
-        command: Command::Expand,
-        mid_turn: MidTurn::Yes,
         device: false,
     },
     Builtin {
@@ -1002,34 +990,6 @@ pub fn reply_number(argument: &str) -> Result<usize, String> {
     }
 }
 
-/// What `/expand` is asked to print.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ExpandTarget {
-    /// The latest tool call.
-    Latest,
-    /// The call whose card shows this ordinal.
-    Call(usize),
-    /// The latest reasoning card.
-    Thinking,
-}
-
-pub fn expand_target(argument: &str) -> Result<ExpandTarget, String> {
-    if argument.is_empty() {
-        return Ok(ExpandTarget::Latest);
-    }
-    if argument == "thinking" {
-        return Ok(ExpandTarget::Thinking);
-    }
-    argument
-        .parse::<usize>()
-        .map(ExpandTarget::Call)
-        .map_err(|_| {
-            format!(
-                "/expand takes a call number or `thinking`, such as `/expand 3`, not `{argument}`"
-            )
-        })
-}
-
 /// What `/mcp` is asked to do.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum McpRequest {
@@ -1214,16 +1174,10 @@ mod tests {
         assert_eq!(parse_command("/mcp x"), Some(Command::Mcp("x".into())));
         assert_eq!(parse_command("/mcp"), Some(Command::Mcp(String::new())));
         assert_eq!(parse_command("/copy 2"), Some(Command::Copy("2".into())));
-        assert_eq!(
+        assert!(matches!(
             parse_command("/expand 3"),
-            Some(Command::Expand("3".into()))
-        );
-        assert_eq!(expand_target(""), Ok(ExpandTarget::Latest));
-        assert_eq!(expand_target("3"), Ok(ExpandTarget::Call(3)));
-        assert_eq!(expand_target("thinking"), Ok(ExpandTarget::Thinking));
-        assert!(expand_target("x").is_err());
-        assert!(expand_target("Thinking").is_err());
-        assert!(expand_target("thinking now").is_err());
+            Some(Command::Other { name, .. }) if name == "expand"
+        ));
         assert_eq!(
             parse_command("/loop 5m check the build"),
             Some(Command::Loop("5m check the build".into()))
@@ -1372,7 +1326,6 @@ mod tests {
             "/skills",
             "/plugins",
             "/mcp",
-            "/expand 2",
             "/config",
             "/recap",
             "/cost",
@@ -1919,7 +1872,6 @@ mod device_tests {
             "/agents",
             "/transcript",
             "/todos",
-            "/expand",
             "/denied",
             "/auto-mode-setup",
             "/memory",

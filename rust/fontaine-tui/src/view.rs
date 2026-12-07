@@ -14,6 +14,7 @@ use crate::input::{InputBuffer, PendingMedia, wrap};
 use crate::model_picker::PickerPurpose;
 use crate::transcript::link_style;
 use crate::{spinner, statusbar};
+use fontaine_sdk::core::keybindings::TuiAction;
 
 const MAX_INPUT_ROWS: usize = 6;
 const MAX_MENU_ROWS: usize = 8;
@@ -126,9 +127,10 @@ pub fn chrome(app: &App, width: u16, max_height: u16) -> usize {
 
 /// The rows the live area needs for the next frame, at most `max_height`.
 pub fn height(app: &App, width: u16, max_height: u16) -> u16 {
+    let columns = usize::from(width).max(1);
     let live = app
         .shown()
-        .live_lines(usize::from(width).max(1), &app.theme)
+        .live_lines_with(columns, &app.theme, &|entry| app.live_tail(entry, columns))
         .len();
     let total = live + chrome(app, width, max_height);
     u16::try_from(total).unwrap_or(u16::MAX).min(max_height)
@@ -508,7 +510,13 @@ pub(crate) fn overlay_in(
     if transcript_has_keys(app)
         && let Some(open) = &app.transcript_view
     {
-        let footer = open.footer();
+        let card_keys: Vec<String> = [TuiAction::CardPrevious, TuiAction::CardNext]
+            .into_iter()
+            .flat_map(|action| app.keymap.keys_for(action))
+            .map(|key| key.to_string())
+            .chain(["[".to_string(), "]".to_string()])
+            .collect();
+        let footer = open.footer(&card_keys.join("/"));
         let rows = body_rows(app, width, height, footer.len());
         let body = open.window(app.shown(), app.viewing.as_deref(), width, theme, rows);
         return Overlay::new("transcript", body, footer);
@@ -648,9 +656,10 @@ pub(crate) fn draw_overlay(
 }
 
 fn draw_transcript(frame: &mut Frame, area: Rect, app: &App) {
+    let columns = usize::from(area.width).max(1);
     let lines = app
         .shown()
-        .live_lines(usize::from(area.width).max(1), &app.theme);
+        .live_lines_with(columns, &app.theme, &|entry| app.live_tail(entry, columns));
     let start = lines.len().saturating_sub(usize::from(area.height));
     let shown = lines[start..].to_vec();
     // A short transcript sits on the row above the input; the empty rows are above it.

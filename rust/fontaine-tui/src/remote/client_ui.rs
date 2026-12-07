@@ -50,6 +50,12 @@ fn apply_status(app: &mut App, status: Status) {
     app.status.cwd = PathBuf::from(status.cwd);
     app.status.branch = status.branch;
     app.status.running_agents = status.running_agents;
+    // The host's list leads with a `main` row it adds in `Status::of`, which is not a tree agent.
+    app.agent_summaries = status
+        .agents
+        .into_iter()
+        .filter(|agent| agent.id.is_some())
+        .collect();
     app.status.background_shells = status.background_shells;
     app.status.background_monitors = status.background_monitors;
     app.status.scheduled = status.scheduled;
@@ -1058,6 +1064,40 @@ mod tests {
         let mut ui = RemoteClientUi::new(app());
         ui.event(status_in("manual", false, false, false));
         assert_eq!(ui.input(back_tab()), Outcome::Nothing);
+    }
+
+    #[test]
+    fn a_devices_live_tail_resolves_an_agent_by_name_from_the_status() {
+        let mut host = app();
+        host.agent_summaries = vec![crate::remote::AgentSummary {
+            id: Some("agent-3".into()),
+            name: "worker".into(),
+            parent: None,
+            agent_type: String::new(),
+            model: String::new(),
+            status: "running".into(),
+            depth: 1,
+            spend: String::new(),
+            idle: false,
+        }];
+        let mut device = RemoteClientUi::new(app());
+        device.event(RemoteEvent::Status {
+            status: Box::new(Status::of(&host)),
+        });
+        assert_eq!(device.app.agent_summaries.len(), 1);
+        assert_eq!(device.app.agent_summaries[0].name, "worker");
+        device
+            .app
+            .view_of("agent-3".into())
+            .transcript
+            .notice("working");
+        device.app.transcript.on_event(SessionEvent::ToolCall {
+            id: "j".into(),
+            tool: "job_output".into(),
+            args: json!({ "id": "worker" }),
+        });
+        let call = device.app.transcript.entries[0].clone();
+        assert_eq!(device.app.live_tail(&call, 40).expect("a tail").len(), 1);
     }
 
     #[test]

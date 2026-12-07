@@ -1,0 +1,78 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8">
+<title>Chosen — F + G + H + I, no /expand, no status hint</title><style>
+:root{--bg:#1d1f21;--fg:#d0d0d0;--dim:#7a7f86;--green:#4ec96b;--red:#e05561;--cyan:#38c2d6;
+--yellow:#e3c34a;--magenta:#c678dd;--link:#6cb6ff;--sel:#2f3a46;--page:#111315}
+*{box-sizing:border-box}
+body{margin:0;background:var(--page);color:#c9ccd1;font:14px/1.45 -apple-system,Segoe UI,sans-serif;padding:28px}
+h1{font-size:20px;margin:0 0 4px;color:#eef}
+h2{font-size:15px;margin:28px 0 8px;color:#dde}
+p.lede{margin:0 0 18px;color:#9aa3ad;max-width:980px}
+.note{color:#9aa3ad;max-width:980px;margin:6px 0 0}
+.pair{display:flex;gap:22px;flex-wrap:wrap;align-items:flex-start}
+.term{background:var(--bg);border-radius:8px;box-shadow:0 6px 24px #0008;overflow:hidden;width:min(100%,860px)}
+.bar{background:#2a2d31;padding:6px 10px;font:12px sans-serif;color:#8a9099;display:flex;gap:6px;align-items:center}
+.bar i{width:11px;height:11px;border-radius:50%;display:inline-block;background:#555}
+.bar i:nth-child(1){background:#ff5f57}.bar i:nth-child(2){background:#febc2e}.bar i:nth-child(3){background:#28c840}
+.bar span{margin-left:10px}
+pre{margin:0;padding:10px 12px 12px;font:13px/1.38 "JetBrains Mono","Cascadia Code","DejaVu Sans Mono",Menlo,monospace;color:var(--fg);white-space:pre;overflow-x:auto}
+.d{color:var(--dim)}.g{color:var(--green)}.r{color:var(--red)}.c{color:var(--cyan)}.y{color:var(--yellow)}
+.m{color:var(--magenta)}.b{font-weight:700}.i{font-style:italic}.l{color:var(--link);text-decoration:underline}
+.sel{background:var(--sel);display:inline-block;width:100%}
+.hl{outline:1px dashed #e3c34a88;outline-offset:1px}
+.rev{background:var(--fg);color:var(--bg)}
+.sb{color:var(--dim)}
+.tag{font-size:11px;padding:1px 6px;border-radius:9px;background:#2d3640;color:#9cc;margin-left:6px;vertical-align:middle}
+table{border-collapse:collapse;margin-top:8px;font-size:13px}
+td,th{border:1px solid #333a42;padding:5px 9px;text-align:left;vertical-align:top}
+th{background:#22272d;color:#dde}
+code{font-family:"JetBrains Mono",Menlo,monospace;font-size:12.5px;color:#cfe}
+a{color:#7cc4ff}
+ul{margin:6px 0;padding-left:20px;max-width:980px}
+</style></head><body>
+<h1>Chosen — F + G + H + I, no /expand, no status hint</h1><p class="lede">The transcript loses its hint rows and <code>/expand</code> is removed; the status line is unchanged. Alt+PgUp opens the view on the latest card, whole, and walks cards (F); PgUp scrolls back into the view (G); a <code>job_output</code> on a subagent shows a live tail (H); the screen reader hears <code>cut</code> on the call line, Alt+PgUp prints the latest card whole and Ctrl-O prints them all (I).</p>
+<div class="term"><div class="bar"><i></i><i></i><i></i><span>fontaine — ~/src/fontaine</span></div><pre><span class="c b">&gt; run the tui tests and fix the flaky one</span>
+
+<span class="d i">thinking</span>
+<span class="d i">  The flaky test is probably the one racing the spinner tick against the commit cursor.</span>
+<span class="d i">  Let me run the TUI crate's tests first to see which one fails, then read it.</span>
+<span class="d i">  If it is `a_card_is_the_same_rows_committed_budgeted_or_live`, the budget path may</span>
+<span class="d i">  commit a pending call before its result lands, which would explain the extra row.</span>
+<span class="d i">  I should check whether commit_within releases pending cards oldest-first as documented.</span>
+<span class="d">• shell cargo test -p fontaine-tui</span><span class="g"> ✓</span>
+<span class="d">  │ </span><span class="d">… 412 earlier rows</span>
+<span class="d">  │ </span><span class="d">test transcript::tests::output_shows_its_last_ten_rows_behind_a_gutter ... ok</span>
+<span class="d">  │ </span><span class="d">test transcript::tests::a_long_diff_folds_at_twenty_lines ... ok</span>
+<span class="d">  │ </span><span class="r">test transcript::tests::a_card_is_the_same_rows_committed_budgeted_or_live ... FAILED</span>
+<span class="d">  │ </span><span class="d">test transcript_view::tests::it_opens_pinned_to_the_tail ... ok</span>
+<span class="d">  │ </span><span class="d"></span>
+<span class="d">  │ </span><span class="d">failures:</span>
+<span class="d">  │ </span><span class="d">    transcript::tests::a_card_is_the_same_rows_committed_budgeted_or_live</span>
+<span class="d">  │ </span><span class="d"></span>
+<span class="d">  │ </span><span class="r">test result: FAILED. 412 passed; 1 failed; 0 ignored; finished in 3.81s</span>
+<span class="d">  │ </span><span class="r">error: test failed, to rerun pass `-p fontaine-tui --lib`</span>
+<span class="d">• read rust/fontaine-tui/src/transcript.rs</span><span class="g"> ✓</span>
+<span class="d">• grep fn commit_within</span><span class="g"> ✓</span>
+<span class="d">  │ rust/fontaine-tui/src/transcript.rs:926:    pub fn commit_within(</span>
+<span class="d">• edit rust/fontaine-tui/src/transcript.rs</span><span class="g"> ✓</span>
+  <span class="b">rust/fontaine-tui/src/transcript.rs  +27 -9</span>
+  <span class="d">1288      /// Commits the oldest rows that fit `budget`.</span>
+  <span class="r">1289 -        let pending = self.pending_rows(width);</span>
+  <span class="g">1289 +        let pending = self.pending_rows(width, theme);</span>
+  <span class="g">1290 +        // A pending card releases only once nothing older is left.</span>
+  <span class="d">1291          if pending &gt; budget {</span>
+  <span class="d">… 31 more changed lines</span>
+
+The failing test commits a pending card twice when the budget is exactly one row; the
+fix passes the theme through `pending_rows` so the measured height matches the painted one.
+
+<span>┌ message · Enter sends · Alt+Enter new line ──────────────────────────────────────────────────┐</span>
+<span>│                                                                                              │</span>
+<span>└──────────────────────────────────────────────────────────────────────────────────────────────┘</span>
+<span class="y b"> ⏵⏵ auto mode on</span><span class="sb"> · ~/src/fontaine (tui-expand-hint) · opus · ctx 38% · shift+tab mode</span></pre></div><h2>Screen reader</h2><div class="term"><div class="bar"><i></i><i></i><i></i><span>fontaine --screen-reader</span></div><pre>tool: shell cargo test -p fontaine-tui — done · cut
+… 412 earlier lines
+test result: FAILED. 412 passed; 1 failed; 0 ignored; finished in 3.81s
+thinking: The flaky test is probably the one racing the spinner tick against the commit cursor.
+…
+… 18 more lines</pre></div>
+<p class="note"><a href="index.html">← all options</a></p>
+</body></html>

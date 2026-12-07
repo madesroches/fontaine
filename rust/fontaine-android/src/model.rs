@@ -129,8 +129,6 @@ impl Entry {
                 output: text_of(field("output")),
             },
             "Attachment" => Entry::Attachment(text_of(Some(body))),
-            // A card printed in full by `/expand` is the call or reasoning it wraps.
-            "Expanded" => Entry::from_value(body),
             other => Entry::Other(other.to_string()),
         }
     }
@@ -478,8 +476,6 @@ mod tests {
                 "clipped": false, "ended": false } }),
             json!({ "Shell": { "command": "ls", "output": "a\n[exit 0]", "exit_code": 0 } }),
             json!({ "Attachment": "notes.txt" }),
-            json!({ "Expanded": { "Reasoning": { "text": "full", "live": "", "streaming": false,
-                "clipped": false, "ended": true } } }),
         ]
         .map(|value| serde_json::from_value::<Entry>(value).unwrap());
         assert_eq!(
@@ -497,13 +493,6 @@ mod tests {
             }
         );
         assert_eq!(entries[2], Entry::Attachment("notes.txt".into()));
-        assert_eq!(
-            entries[3],
-            Entry::Reasoning {
-                text: "full".into(),
-                streaming: false
-            }
-        );
     }
 
     #[test]

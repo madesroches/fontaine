@@ -212,6 +212,9 @@ pub enum TuiAction {
     HistoryNext,
     Submit,
     Newline,
+    CardPrevious,
+    CardNext,
+    ScrollBack,
 }
 
 impl TuiAction {
@@ -231,11 +234,14 @@ impl TuiAction {
             TuiAction::HistoryNext => "history_next",
             TuiAction::Submit => "submit",
             TuiAction::Newline => "newline",
+            TuiAction::CardPrevious => "card_previous",
+            TuiAction::CardNext => "card_next",
+            TuiAction::ScrollBack => "scroll_back",
         }
     }
 
     /// Every action, in definition order.
-    pub const ALL: [TuiAction; 13] = [
+    pub const ALL: [TuiAction; 16] = [
         TuiAction::CycleMode,
         TuiAction::Interrupt,
         TuiAction::Quit,
@@ -249,6 +255,9 @@ impl TuiAction {
         TuiAction::HistoryNext,
         TuiAction::Submit,
         TuiAction::Newline,
+        TuiAction::CardPrevious,
+        TuiAction::CardNext,
+        TuiAction::ScrollBack,
     ];
 
     /// The default keystroke for this action, `None` for an action with no default key
@@ -304,6 +313,18 @@ impl TuiAction {
             TuiAction::Newline => Keystroke {
                 code: KeyCode::Char('j'),
                 modifiers: KeyModifiers::CONTROL,
+            },
+            TuiAction::CardPrevious => Keystroke {
+                code: KeyCode::PageUp,
+                modifiers: KeyModifiers::ALT,
+            },
+            TuiAction::CardNext => Keystroke {
+                code: KeyCode::PageDown,
+                modifiers: KeyModifiers::ALT,
+            },
+            TuiAction::ScrollBack => Keystroke {
+                code: KeyCode::PageUp,
+                modifiers: KeyModifiers::NONE,
             },
         })
     }
@@ -494,6 +515,23 @@ mod tests {
     fn action_parsing_round_trips() {
         for action in TuiAction::ALL {
             assert_eq!(TuiAction::from_str(action.as_str()).unwrap(), action);
+        }
+    }
+
+    #[test]
+    fn the_card_actions_parse_and_default_to_the_page_keys() {
+        assert_eq!(TuiAction::ALL.len(), 16);
+        for (name, key) in [
+            ("card_previous", "alt+pageup"),
+            ("card_next", "alt+pagedown"),
+            ("scroll_back", "pageup"),
+        ] {
+            let action = TuiAction::from_str(name).unwrap();
+            assert_eq!(
+                action.default_keystroke(),
+                Some(parse_keystroke(key).unwrap()),
+                "{name}"
+            );
         }
     }
 
