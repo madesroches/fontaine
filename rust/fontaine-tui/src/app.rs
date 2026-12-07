@@ -1604,7 +1604,8 @@ impl App {
                 // The ticket's branch above returns whenever it is open.
                 Dialog::Ticket(_) => (None, false),
             };
-            if close {
+            // A key the dialog ignores must not dismiss it: the answer grace depends on this.
+            if close && action.is_some() {
                 self.dialogs.close(kind);
             }
             return action.unwrap_or(Action::None);
@@ -5801,6 +5802,56 @@ mod tests {
             assert!(app.covered());
             assert!(app.covered_by_other_than_ticket());
             assert!(app.overlay_open());
+        }
+    }
+
+    #[test]
+    fn a_one_off_confirmation_stays_open_on_keys_it_does_not_answer() {
+        // Pins #891: the dialog closed on any key, answered or not.
+        let confirm = || ConfirmPrompt::new("t".into(), Vec::new(), "");
+        let mut cases = vec![
+            (DialogKind::Server, Dialog::Server(confirm())),
+            (DialogKind::Pairing, Dialog::Pairing(confirm())),
+            (DialogKind::GuardianOff, Dialog::GuardianOff(confirm())),
+            (DialogKind::AfkReview, Dialog::AfkReview(confirm())),
+            (DialogKind::SkillTrust, Dialog::SkillTrust(confirm())),
+            (DialogKind::Plugin, Dialog::Plugin(confirm())),
+            (DialogKind::SetupReview, Dialog::SetupReview(confirm())),
+            (
+                DialogKind::SetupComposition,
+                Dialog::SetupComposition(crate::setup_prompt::CompositionPrompt::new(vec![
+                    hosted(),
+                ])),
+            ),
+        ]
+        .into_iter()
+        .map(|(kind, dialog)| {
+            let mut app = app();
+            app.dialogs.begin(dialog);
+            (kind, app)
+        })
+        .collect::<Vec<_>>();
+        for (kind, app) in &mut cases {
+            assert!(matches!(press(app, KeyCode::Char('y')), Action::None));
+            assert!(
+                app.dialogs.is_open(*kind),
+                "{kind:?} closed inside the grace"
+            );
+        }
+        std::thread::sleep(crate::confirm_prompt::ANSWER_GRACE);
+        for (kind, app) in &mut cases {
+            assert!(matches!(press(app, KeyCode::Char('p')), Action::None));
+            assert!(matches!(press(app, KeyCode::Enter), Action::None));
+            assert!(matches!(ctrl(app, 'y'), Action::None));
+            assert!(
+                app.dialogs.is_open(*kind),
+                "{kind:?} closed on a non-answer"
+            );
+            assert!(!matches!(press(app, KeyCode::Char('n')), Action::None));
+            assert!(
+                !app.dialogs.is_open(*kind),
+                "{kind:?} stayed open on an answer"
+            );
         }
     }
 

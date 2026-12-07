@@ -224,6 +224,10 @@ All notable changes are recorded here. The format follows
   status pill for six seconds and then goes away. Its time starts once the drawer is closed.
 - The guardian allows a target-less `git push --force-with-lease` when the user asked to push or
   force-push, instead of denying it because no branch or remote was named (#875).
+- The TUI's one-off confirmations (MCP server, device pairing, `/guardian-disable`, `/afk review`,
+  skill trust, plugin, and the `/auto-mode-setup` review and composition) close only when a key
+  answers them again (#891). Since #844, any key closed them unanswered, including keys typed
+  during the answer grace period.
 
 ## [0.1.0] - 2026-11-30
 
