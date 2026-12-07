@@ -115,7 +115,7 @@ Per entry:
     call id, tool: name, success: !is_error, text })`, with `text` from `tool_text`
     (`core/turn.rs`, made `pub`) as the live event builds it. Non-text, non-result parts (images, files) → one
     `attached`-style marker line per message counting them, as the export's
-    `[N attachments omitted]` does — `Entry::Attachment(format!("[{n} attachment(s)]"))`.
+    `[N attachments omitted]` does — `Entry::Attachment` with `[1 attachment]` / `[{n} attachments]`.
   - `CompactionSummary`: info notice `the conversation before this point was compacted into a
     summary`; the summary text itself is not shown (it is model-facing and long; `/export` has it).
   - `Note(label)`: info notice `note from {label}` with the text's first line as its hint.
@@ -157,11 +157,13 @@ drive ─▶ record_session_start (folds unsettled turn) ─▶ build Ui
 
 - Subagent views: the main transcript only; `/agents` and `/export` still reach subagent work.
 - Diff previews: the log does not keep diffs.
+- Steered mid-turn user messages: the log appends them to a tool result, so they replay only inside that
+  tool card's output, and not at all on `read`/`todo_write` cards.
 
 ## Implementation Steps
 
 1. `fontaine-sdk/src/core/export.rs`: add `Speaker`, `speaker`, `compaction_summaries`,
-   `tail_start`; add `core/goal.rs` `pub` `is_harness_text` (`is_harness_note`, a `[Harness note` prefix, or an exact `Unsettled::marker()`), a note stripper, and make
+   `tail_start`; re-export `STALE_NOTE` in `core/agent.rs`; add `core/goal.rs` `pub` `is_harness_text` (`is_harness_note`, a `[Harness note` prefix, or an exact `Unsettled::marker()`), a note stripper, and make
    `core/turn.rs` `tool_text` `pub`; rewrite `render_messages_from` and `typed_by_user` on them. Unit
    tests for `speaker` (user, summary, agent note, plugin note).
 2. `fontaine-tui/src/transcript.rs`: `REPLAY_TURNS`, `Transcript::replay` as above, with unit
@@ -175,7 +177,7 @@ drive ─▶ record_session_start (folds unsettled turn) ─▶ build Ui
 
 ## Files to Modify
 
-- `rust/fontaine-sdk/src/core/export.rs`
+- `rust/fontaine-sdk/src/core/export.rs`, `rust/fontaine-sdk/src/core/agent.rs`
 - `rust/fontaine-sdk/src/core/goal.rs`, `rust/fontaine-sdk/src/core/turn.rs`,
   `rust/fontaine-sdk/src/core/agent/reload.rs`
 - `rust/fontaine-tui/src/transcript.rs`
@@ -204,7 +206,8 @@ drive ─▶ record_session_start (folds unsettled turn) ─▶ build Ui
 
 - `docs/tui.md` "Resuming": the transcript now shows the earlier conversation (its last 50 turns,
   with a note when earlier ones are cut), compaction appears as a notice, an interrupted turn is
-  marked, then the "continuing session" note. Remote devices see the same history.
+  marked, then the "continuing session" note. Remote devices see the same history. Steered
+  mid-turn messages show only inside their tool card's output (not on `read`/`todo_write` cards).
 - Master plan `## Decisions` (sessions subsection): resume replays only the last 50 turns, with a
   notice pointing to `/export` (deviation from Claude Code, which redraws everything).
 
@@ -226,7 +229,7 @@ Unit (`transcript.rs`, building `Conversation`s like `export.rs`'s `sample()`):
   a `harness note` notice, not a user message nor a turn.
 - A prompt with a leading stale-plugin note (`{names}: {STALE_NOTE}`) shows only the prompt, as a turn start.
 - A prompt with leading notes in mixed order (hook note, stale-plugin note, hook note) shows only the prompt.
-- An interrupted turn (its prompt followed by an `Unsettled` marker message) inside the window does not count toward `REPLAY_TURNS`.
+- The `Unsettled` marker after an interrupted turn does not count as a turn of its own (the interrupted prompt does).
 - A `/loop` prompt with a trailing `SELF_PACED_NOTE` shows only the prompt.
 - A prompt with a leading hook-context note shows only the prompt, as a turn start; a trailing
   `[attachment: … not sent …]` text part is dropped.
