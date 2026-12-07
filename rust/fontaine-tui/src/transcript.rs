@@ -3852,6 +3852,34 @@ mod tests {
             );
         }
 
+        fn attachment_only() -> Message {
+            Message::User {
+                content: vec![
+                    UserContent::Text(Text::from("")),
+                    UserContent::Image(rig_core::message::Image::default()),
+                ],
+            }
+        }
+
+        #[test]
+        fn an_attachment_only_message_replays_as_an_empty_user_line_and_its_marker() {
+            let t = replayed(&conversation(vec![attachment_only()]), &[]);
+            assert_eq!(users(&t), vec![""]);
+            assert!(headlines(&t).is_empty());
+            assert!(matches!(&t.entries[1], Entry::Attachment(m) if m == "[1 attachment]"));
+        }
+
+        #[test]
+        fn an_attachment_only_message_counts_as_a_turn() {
+            let mut messages = Vec::new();
+            for _ in 0..REPLAY_TURNS + 1 {
+                messages.push(attachment_only());
+                messages.push(Message::assistant("a"));
+            }
+            let t = replayed(&conversation(messages), &[]);
+            assert_eq!(users(&t).len(), REPLAY_TURNS);
+        }
+
         #[test]
         fn a_log_that_starts_with_a_summary_keeps_its_notice_when_nothing_is_cut() {
             let mut c = conversation(vec![Message::user("old")]);

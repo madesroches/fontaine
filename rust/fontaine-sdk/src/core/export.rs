@@ -301,6 +301,7 @@ pub fn compaction_summaries(conversation: &Conversation) -> Vec<MessageId> {
         .collect()
 }
 
+/// Who wrote `entry`; `summaries` is `compaction_summaries` of its conversation.
 pub fn speaker(entry: &EntryRef<'_>, summaries: &[MessageId]) -> Speaker {
     if entry.author == Some(&summary_author()) && summaries.contains(&entry.id) {
         return Speaker::CompactionSummary;
@@ -318,13 +319,12 @@ pub fn speaker(entry: &EntryRef<'_>, summaries: &[MessageId]) -> Speaker {
 pub enum UserText {
     /// The person's prompt, leading notes stripped. `note` is the first line of a TUI harness
     /// note (`!` output, denied-call approval) that preceded it. The only turn start.
-    Prompt {
-        text: String,
-        note: Option<String>,
-    },
+    Prompt { text: String, note: Option<String> },
     /// A stop-hook continuation: nothing left after stripping.
     StopHook,
+    /// The note added when a failed model call is retried.
     Retry,
+    /// The note that closes a turn that never finished, with its cause.
     Unsettled(Unsettled),
     /// Any other `[Harness note` message; its first line.
     HarnessNote(String),
@@ -341,7 +341,15 @@ const TUI_NOTE_STARTS: [&str; 2] = [
 pub fn user_text(text: &str, typed: &[String]) -> UserText {
     let rest = strip_notes(text);
     if rest.is_empty() {
-        return UserText::StopHook;
+        // An attachments-only submission has an empty first text part, not a stripped note.
+        return if text.trim().is_empty() {
+            UserText::Prompt {
+                text: String::new(),
+                note: None,
+            }
+        } else {
+            UserText::StopHook
+        };
     }
     if rest == RETRY_NOTE {
         return UserText::Retry;
@@ -828,6 +836,7 @@ mod tests {
             note: None,
         };
         assert_eq!(user_text("fix it", &[]), prompt("fix it"));
+        assert_eq!(user_text("", &[]), prompt(""));
         let hook = "[Hook context from stop, not the user's words: keep going]";
         assert_eq!(user_text(hook, &[]), UserText::StopHook);
         assert_eq!(

@@ -103,6 +103,7 @@ pub enum Unsettled {
 }
 
 impl Unsettled {
+    /// Every cause, for matching a marker back to its cause.
     pub const ALL: [Unsettled; 3] = [Unsettled::User, Unsettled::AfkStop, Unsettled::SessionEnded];
 
     /// The cause whose marker is exactly `text`.
