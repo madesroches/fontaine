@@ -180,8 +180,7 @@ The replay loop's `Submission::Shell` arm already runs it. Add these on top:
     transcript, through `clipboard::copy`), and `/theme` (a local notice: "the theme is set in this
     terminal's own config", since the mirror carries no theme switch).
   - `Queued::Shell` and `Action::Shell` become a `Line` with the `!` text instead of the local
-    refusal. They are refused locally only for an old host, or while a subagent view is open
-    (main-only, as `enter_in_view` does on the host).
+    refusal. They are refused locally only for an old host.
 - **Android** (`app.rs::send_prompt`): with `status.lines`, send `Line` for all main-view text.
   Without it, keep today's `Prompt`/`Slash` split for non-`!` text and refuse a `!` line locally with
   "this host is too old to run shell lines from a device". Refuse a `!` line locally in a subagent
@@ -196,7 +195,9 @@ The replay loop's `Submission::Shell` arm already runs it. Add these on top:
 
 1. **Protocol** — `fontaine-remote/src/protocol.rs`: add `ClientMsg::Line`. `server.rs::precheck`:
    add the `Line` arm. Add a serde round-trip test and a `precheck_tests` unit test in `server.rs`
-   (`a_line_is_checked_like_a_prompt`: empty id, over `MAX_MESSAGE_BYTES`).
+   (`a_line_is_checked_like_a_prompt`: empty id, over `MAX_MESSAGE_BYTES`). Add a placeholder `Line` arm
+   in `RemoteSurface::client_message` (`remote/surface.rs`) that rejects with `Malformed`; step 3
+   replaces it, so each step builds.
 2. **Gate** — `fontaine-tui/src/commands.rs`: add `DeviceRefusal` and `Command::device_refused`
    (exhaustive), remove `Builtin::device` and `device_allowed`, and add `device_offered`. Update the
    existing tests at L1472-1495 and L1837-1882 into table tests over §3. In the same step, switch the
@@ -219,11 +220,11 @@ The replay loop's `Submission::Shell` arm already runs it. Add these on top:
    through `audit_remote_drop` plus a transcript notice. `ui/commands/workspace.rs::shell`: show the
    remote marker and use the device-specific harness note.
 7. **attach client** — `remote/client_ui.rs`: the local commands, `Line` sending, the old-host
-   fallback, and `!` main-only in a subagent view.
+   fallback.
 8. **Android** — `app.rs::send_prompt`: send `Line` when `lines`; without it refuse `!` locally; `!` is
    main-only.
-9. **Docs and Decisions** — `docs/remote.md`, `docs/android.md`, `docs/permissions.md`, `SECURITY.md`, and the master plan's
-   `### TUI` Decisions (see below).
+9. **Docs and Decisions** — `docs/remote.md`, `docs/android.md`, `docs/permissions.md`, `docs/afk.md`, `SECURITY.md`,
+   `CHANGELOG.md`, and the master plan's `### TUI` Decisions (see below).
 
 ## Files to Modify
 
@@ -237,8 +238,8 @@ The replay loop's `Submission::Shell` arm already runs it. Add these on top:
 - `rust/fontaine-sdk/src/core/ledger.rs`, `rust/fontaine-sdk/src/core/user_shell.rs`
 - `rust/fontaine-android/src/app.rs`, `rust/fontaine-android/src/commands.rs`,
   `rust/fontaine-android/src/model.rs`
-- `docs/remote.md`, `docs/android.md`, `docs/permissions.md`, `SECURITY.md`,
-  `tasks/fontaine_harness_plan.md`
+- `docs/remote.md`, `docs/android.md`, `docs/permissions.md`, `docs/afk.md`, `SECURITY.md`,
+  `CHANGELOG.md`, `tasks/fontaine_harness_plan.md`
 
 ## Trade-offs
 
@@ -271,6 +272,10 @@ The replay loop's `Submission::Shell` arm already runs it. Add these on top:
 - `docs/remote.md`, "## Trust model" (L329): a paired device can run shell commands on the host as the
   user, and pairing is the trust boundary; add `shell_accepted` to the list of audited device events
   (L351-354).
+- `docs/afk.md` (device-input paragraph, L51) and `docs/remote.md` "### AFK" (L282-288): a device `!`
+  line is dropped, with an audit record, while AFK is on or stopped.
+- `CHANGELOG.md`: device `!` lines and host-side classification, the slash deny-list, and a
+  **Breaking:** note for `Record::UserShell.remote` and the new `record_user_shell` parameter.
 - `docs/permissions.md`, "Your own shell commands" (L299-305): device `!` lines run as user shell
   lines, and the ledger's `remote` field on `UserShell`.
 - Master plan `### TUI` Decisions, appended at the end of the subsection:
