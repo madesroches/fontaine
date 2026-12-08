@@ -1112,6 +1112,94 @@ async fn an_afk_stopped_expansion_does_not_leave_its_skill_text_for_the_next_tur
     assert!(runtime.state.invoked_skill(ROOT_AGENT).is_none());
 }
 
+fn remote_shell(command: &str) -> Submission {
+    Submission::Remote(Box::new(super::turn::RemoteLine {
+        from: fontaine_sdk::core::ledger::RemoteSender {
+            node: "phone-node".into(),
+            message_id: "m1".into(),
+        },
+        seq: 1,
+        entry: Queued::Shell(command.into()),
+    }))
+}
+
+fn user_shell_records(
+    runtime: &fontaine_sdk::core::agent::AgentRuntime,
+) -> Vec<fontaine_sdk::core::ledger::Record> {
+    runtime
+        .session
+        .ledger
+        .read()
+        .unwrap()
+        .into_iter()
+        .map(|entry| entry.record)
+        .filter(|record| matches!(record, fontaine_sdk::core::ledger::Record::UserShell { .. }))
+        .collect()
+}
+
+#[tokio::test]
+async fn a_remote_shell_line_runs_as_a_user_shell_line_attributed_to_the_device() {
+    use fontaine_sdk::core::ledger::{MessageOrigin, Record};
+    let (mut runtime, tmp) = runtime();
+    let mut ui = ui(unbounded_channel().1);
+    // A closed input would end the shell as interrupted.
+    let (_keys, input) = unbounded_channel();
+    ui.input = input;
+    let pending = VecDeque::from(vec![remote_shell("!echo from-device")]);
+    let _ = ui
+        .converse(&mut runtime, tmp.path(), pending, MessageOrigin::Other)
+        .await;
+    let records = user_shell_records(&runtime);
+    assert!(
+        matches!(
+            records.as_slice(),
+            [Record::UserShell { command, exit_code: Some(0), remote: Some(from) }]
+                if command == "echo from-device" && from.node == "phone-node"
+        ),
+        "{records:?}"
+    );
+    assert!(
+        ui.app
+            .pending_notices
+            .iter()
+            .any(|n| n.contains("from their paired device") && n.contains("from-device")),
+        "{:?}",
+        ui.app.pending_notices
+    );
+}
+
+#[tokio::test]
+async fn a_remote_shell_line_is_dropped_while_afk_is_on_but_a_typed_one_runs() {
+    use fontaine_sdk::core::afk_report::AfkSource;
+    use fontaine_sdk::core::ledger::MessageOrigin;
+    let (mut runtime, tmp) = runtime();
+    let mut ui = ui(unbounded_channel().1);
+    let (_keys, input) = unbounded_channel();
+    ui.input = input;
+    runtime
+        .state
+        .set_mode(PermissionMode::Afk, AfkSource::Cycle, None)
+        .expect("AFK can start");
+    let pending = VecDeque::from(vec![remote_shell("!echo from-device")]);
+    let _ = ui
+        .converse(&mut runtime, tmp.path(), pending, MessageOrigin::Other)
+        .await;
+    assert!(user_shell_records(&runtime).is_empty());
+    let dropped = runtime
+        .state
+        .audit
+        .read()
+        .unwrap()
+        .iter()
+        .any(|r| r.rule.as_deref() == Some("message_dropped"));
+    assert!(dropped);
+    let pending = VecDeque::from(vec![Submission::Shell("!echo typed".into())]);
+    let _ = ui
+        .converse(&mut runtime, tmp.path(), pending, MessageOrigin::Other)
+        .await;
+    assert_eq!(user_shell_records(&runtime).len(), 1);
+}
+
 #[tokio::test]
 async fn a_quit_latches_once_drops_what_was_pending_and_arms_the_exit_clock() {
     let (mut runtime, _tmp) = runtime();

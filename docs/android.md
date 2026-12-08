@@ -138,7 +138,8 @@ the rest sit in a drawer you pull down.
   then the rest. Picking one shows that agent's transcript, live, and closes the drawer. The closed
   box is marked `!` when an approval or a question waits on another agent, and the list marks the
   agent that waits. The view you pick is yours alone and never moves the host's. The composer then
-  writes to that agent, and a slash line is refused with "switch to main to run commands". The
+  writes to that agent, and a slash line or a `!` line is refused with "switch to main to run
+  commands". The
   agent stays viewable after it leaves the list.
 - **Todos** opens the host's todo list, read-only, in place. **Commands** lists the slash commands
   the host runs for a device, and the host's skills too; a tap closes the drawer and opens the
@@ -148,8 +149,11 @@ the rest sit in a drawer you pull down.
   left in the field. The **stop button** beside it appears while the agent on screen runs: it
   interrupts the main turn, or stops a subagent.
 - The **composer** shows only while you type, docked on the keyboard with a round send button. It
-  sends a prompt; a message that starts with `/` is sent as a slash line and runs only if the command
-  is on the [device list](remote.md#what-a-device-sees-and-can-do). A message is at most 8 KiB.
+  sends a line, and the host classifies it as its terminal does: a `/` line is a command or a skill
+  and runs unless it is one of the [exceptions](remote.md#what-stays-at-the-host), a `!` line is a shell command the
+  host runs as you (marked with the phone's name in the host's transcript, and refused while AFK is
+  on), and anything else is a message. A host too old to classify lines gets the text as a prompt or a
+  slash line, and the app refuses a `!` line for it. A message is at most 8 KiB.
   While the field holds only `/` and a name prefix, the matching commands and skills list above it
   (up to six, fewer on a short screen); a tap fills the line, and the list closes once the line
   holds a space. There is no list while a subagent is on screen.

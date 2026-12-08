@@ -5,7 +5,7 @@ mod bug;
 mod config;
 mod context;
 mod guardian;
-mod keybindings;
+pub(crate) mod keybindings;
 mod memory;
 mod model;
 mod plugin;

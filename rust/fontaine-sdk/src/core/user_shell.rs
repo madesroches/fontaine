@@ -9,7 +9,7 @@ use serde_json::json;
 
 use crate::core::agent::AgentRuntime;
 use crate::core::audit::{Decision, DecisionRecord, args_digest};
-use crate::core::ledger::Record;
+use crate::core::ledger::{Record, RemoteSender};
 use crate::core::permissions::record_decision;
 use crate::core::tier::Tier;
 use crate::core::tools;
@@ -68,11 +68,25 @@ impl AgentRuntime {
     }
 
     /// The ledger record and the audit record of a `!` command, for one that finished
-    /// (`exit_code` its code) and for one that was interrupted (`None`).
-    pub fn record_user_shell(&self, command: &str, exit_code: Option<i32>, latency_ms: u64) {
+    /// (`exit_code` its code) and for one that was interrupted (`None`). `remote` names the paired
+    /// device that sent the line, `None` for one typed at the host.
+    pub fn record_user_shell(
+        &self,
+        command: &str,
+        exit_code: Option<i32>,
+        latency_ms: u64,
+        remote: Option<RemoteSender>,
+    ) {
+        let explanation = remote.as_ref().map(|sender| {
+            format!(
+                "the user ran this command from their paired device {}",
+                sender.node
+            )
+        });
         self.append(Record::UserShell {
             command: command.to_string(),
             exit_code,
+            remote,
         });
         let mut record = DecisionRecord::new(
             self.session.id.clone(),
@@ -85,6 +99,7 @@ impl AgentRuntime {
             false,
         );
         record.rule = Some("user_shell".to_string());
+        record.explanation = explanation;
         record.latency_ms = latency_ms;
         record_decision(&self.state, &record);
     }

@@ -304,6 +304,10 @@ audit log gets one record with `tier = human`, `decision = allow`, `rule = user_
 shell` and `agent_id = user`, and the session ledger gets a `user_shell` record. See
 [Shell commands](tui.md#shell-commands).
 
+A `!` line from a paired device [runs the same way](remote.md#what-a-device-sees-and-can-do), unless
+AFK is on or stopped. Its ledger `user_shell` record carries `remote` (the device's node and message
+id), and its audit explanation names the node.
+
 ## Rewinding
 
 [`/rewind`](checkpoints.md) restores files from the copies `write` and `edit` saved. Like a `!`

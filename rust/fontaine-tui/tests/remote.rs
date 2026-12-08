@@ -479,6 +479,35 @@ async fn a_device_cannot_run_guardian_disable_and_the_refusal_is_audited() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_device_shell_line_runs_at_the_host_without_a_model_turn() {
+    let w = World::new(Vec::new()).with_config(DIRECT_ONLY);
+    let w = &w;
+    w.run(|ui| async move {
+        let mut client = attach(&ui).await;
+        client.send(ClientMsg::Line {
+            message_id: "l1".into(),
+            text: "!echo hi-from-device".into(),
+        });
+        until(&mut client, |e| {
+            matches!(e, ClientEvent::Accepted { message_id } if message_id == "l1").then_some(())
+        })
+        .await;
+        ui.wait_for("hi-from-device").await;
+        ui.idle().await;
+        assert!(
+            ui.screen().contains("!echo hi-from-device"),
+            "{}",
+            ui.screen()
+        );
+        client.stop();
+    })
+    .await;
+    assert!(w.requests().is_empty(), "no model turn started");
+    assert!(w.ledger_text().contains("user_shell"));
+    assert!(rules(w).iter().any(|r| r == "shell_accepted"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_message_or_stop_for_an_unknown_agent_is_refused_with_a_notice_and_audited() {
     let w = World::new(Vec::new()).with_config(DIRECT_ONLY);
     let w = &w;

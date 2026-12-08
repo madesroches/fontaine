@@ -18,7 +18,10 @@ attach or pair a device without a valid ticket and that confirmation (a forged, 
 ticket, a device confirming its own pairing, a revoked device still attached), to enable remote
 control from a project file, a subagent, the model or a headless run, to put a device line into the
 user's draft, to have a device answer a local-only dialog or choose "always allow", or to run a
-command outside the device allow-list are in scope. So are a session reaching the Android app
+command a device is refused (the host's device deny-list) are in scope. A paired device can run
+shell commands on the host as the user through `!` lines, so pairing is the trust boundary; a
+device `!` line that runs while AFK is on, or that is not attributed to its device in the ledger,
+is in scope. So are a session reaching the Android app
 without the binding's key (a forged or replayed proof, a proof relayed to another controller or
 connection), and a project binding created or used other than by the host terminal (from a project
 file, a device, a subagent, the model or a headless run).

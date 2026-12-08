@@ -309,6 +309,9 @@ pub enum Record {
     UserShell {
         command: String,
         exit_code: Option<i32>,
+        /// The paired device that sent the line; absent for a command typed at the host.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        remote: Option<RemoteSender>,
     },
     /// The human emptied the model's context with `/clear`. The guardian's view of what the
     /// human asked starts again here.
@@ -1365,6 +1368,7 @@ mod tests {
                 .append(Record::UserShell {
                     command: "make".into(),
                     exit_code,
+                    remote: None,
                 })
                 .unwrap();
         }
@@ -1373,17 +1377,44 @@ mod tests {
             entries[0].record,
             Record::UserShell {
                 command: "make".into(),
-                exit_code: Some(2)
+                exit_code: Some(2),
+                remote: None,
             }
         );
         assert_eq!(
             entries[1].record,
             Record::UserShell {
                 command: "make".into(),
-                exit_code: None
+                exit_code: None,
+                remote: None,
             }
         );
         assert!(ledger.view().user_messages.is_empty());
+    }
+
+    #[test]
+    fn a_user_shell_record_decodes_without_remote_and_round_trips_with_it() {
+        let old: Record =
+            serde_json::from_str(r#"{"kind":"user_shell","command":"make","exit_code":0}"#)
+                .unwrap();
+        assert_eq!(
+            old,
+            Record::UserShell {
+                command: "make".into(),
+                exit_code: Some(0),
+                remote: None,
+            }
+        );
+        let sent = Record::UserShell {
+            command: "make".into(),
+            exit_code: Some(0),
+            remote: Some(RemoteSender {
+                node: "n1".into(),
+                message_id: "m1".into(),
+            }),
+        };
+        let json = serde_json::to_string(&sent).unwrap();
+        assert_eq!(serde_json::from_str::<Record>(&json).unwrap(), sent);
     }
 
     #[test]

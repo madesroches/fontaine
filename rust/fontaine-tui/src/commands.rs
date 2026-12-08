@@ -106,6 +106,46 @@ pub enum MidTurn {
     WhenBare,
 }
 
+/// Why a device may not run a command.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DeviceRefusal {
+    /// Never from a device: a security invariant or a host-presence decision.
+    HostOnly(&'static str),
+    /// About the device's own terminal; a client runs it locally.
+    ClientLocal,
+    /// Opens a host picker, panel or form a device cannot show yet, or awaits a trust decision;
+    /// the issue tracks it.
+    NotMirrored { what: &'static str, issue: u32 },
+}
+
+impl DeviceRefusal {
+    /// The text a device is shown for the refused command `name` (without its slash).
+    pub fn render(&self, name: &str) -> String {
+        match self {
+            DeviceRefusal::HostOnly(reason) => {
+                format!("/{name} can only be run at the host terminal: {reason}")
+            }
+            DeviceRefusal::ClientLocal => {
+                format!("/{name} is about the device's own terminal; it does nothing on the host")
+            }
+            DeviceRefusal::NotMirrored { what, issue } => {
+                format!("/{name} {what} (#{issue})")
+            }
+        }
+    }
+}
+
+/// Whether a device's command picker lists the built-in: its bare or its argument form is one a
+/// device may run.
+pub fn device_offered(builtin: &Builtin) -> bool {
+    [
+        (builtin.command)(String::new()),
+        (builtin.command)("x".into()),
+    ]
+    .iter()
+    .any(|command| command.device_refused().is_none())
+}
+
 pub struct Builtin {
     pub name: &'static str,
     pub aliases: &'static [&'static str],
@@ -114,8 +154,6 @@ pub struct Builtin {
     /// Builds the command from the trimmed argument, which commands without one ignore.
     pub command: fn(String) -> Command,
     pub mid_turn: MidTurn,
-    /// Whether a paired device may send it from `fontaine attach`.
-    pub device: bool,
 }
 
 impl Command {
@@ -209,12 +247,79 @@ impl Command {
         )
     }
 
-    /// Whether a paired device may send this command from `fontaine attach`. A refused command
-    /// is host-side: it opens a panel, toggles or persists host state, writes a host file, or
-    /// weakens or reconfigures the guardian, the permissions or the remote surface itself.
-    /// A name that is no built-in is a skill, which a device may run.
-    pub fn device_allowed(&self) -> bool {
-        self.row().is_none_or(|row| row.device)
+    /// Why a paired device may not run this command, `None` when it may. Exhaustive with no
+    /// wildcard arm, so a new command fails to compile until it is classified. `Other` is a skill
+    /// or an unknown name; the surface decides which.
+    pub fn device_refused(&self) -> Option<DeviceRefusal> {
+        use DeviceRefusal::{ClientLocal, HostOnly, NotMirrored};
+        let picker = |what, issue| Some(NotMirrored { what, issue });
+        match self {
+            Command::GuardianDisable | Command::GuardianEnable => Some(HostOnly(
+                "a device never switches the guardian or the permission floor",
+            )),
+            Command::Remote(_) => Some(HostOnly("a device must not authorize or revoke devices")),
+            Command::Afk(_) => Some(HostOnly(
+                "its report and review are decisions for whoever is at the host",
+            )),
+            Command::Exit
+            | Command::Vim
+            | Command::Keybindings
+            | Command::Theme(_)
+            | Command::Copy(_)
+            | Command::Todos
+            | Command::Transcript => Some(ClientLocal),
+            Command::Model(_) => picker(
+                "opens a picker a device cannot show yet, and its argument form can move the guardian",
+                905,
+            ),
+            Command::GuardianModel(_) => picker(
+                "reconfigures the guardian, which waits for an explicit decision about devices",
+                905,
+            ),
+            Command::Resume(_) | Command::Branch(_) | Command::Rewind(_) => picker(
+                "switches the session, and how a device follows it is not decided yet",
+                905,
+            ),
+            Command::Agents | Command::Denied => {
+                picker("opens a panel a device cannot show yet", 906)
+            }
+            Command::Mcp(argument) | Command::Memory(argument) if !argument.is_empty() => picker(
+                "acts on a row of a host panel a device cannot show yet",
+                906,
+            ),
+            Command::Skills(argument) | Command::Plugin(argument) if !argument.is_empty() => {
+                picker("is a form a device cannot show yet", 907)
+            }
+            Command::Config
+            | Command::Login(_)
+            | Command::AutoModeSetup
+            | Command::Bug(_)
+            | Command::ReloadPlugins => picker("is a form or flow a device cannot show yet", 907),
+            Command::AddDir(_) | Command::Export(_) | Command::Loop(_) => {
+                picker("waits for a trust decision about devices", 907)
+            }
+            Command::Btw(_)
+            | Command::Cost
+            | Command::Recap
+            | Command::Clear(_)
+            | Command::Compact(_)
+            | Command::Context(_)
+            | Command::Goal(_)
+            | Command::Init(_)
+            | Command::Rename(_)
+            | Command::Help
+            | Command::Status
+            | Command::Effort(_)
+            | Command::OutputStyle(_)
+            | Command::Permissions
+            | Command::Hooks
+            | Command::Plugins
+            | Command::Mcp(_)
+            | Command::Skills(_)
+            | Command::Plugin(_)
+            | Command::Memory(_)
+            | Command::Other { .. } => None,
+        }
     }
 
     /// Whether the command runs immediately, even while a turn works: its handler is
@@ -255,7 +360,6 @@ pub const BUILTINS: &[Builtin] = &[
         description: "add a workspace root",
         command: Command::AddDir,
         mid_turn: MidTurn::No,
-        device: false,
     },
     Builtin {
         name: "afk",
@@ -264,7 +368,6 @@ pub const BUILTINS: &[Builtin] = &[
         description: "the AFK report and the review after a stop",
         command: Command::Afk,
         mid_turn: MidTurn::No,
-        device: false,
     },
     Builtin {
         name: "agents",
@@ -273,7 +376,6 @@ pub const BUILTINS: &[Builtin] = &[
         description: "the agents panel",
         command: |_| Command::Agents,
         mid_turn: MidTurn::Yes,
-        device: false,
     },
     Builtin {
         name: "auto-mode-setup",
@@ -282,7 +384,6 @@ pub const BUILTINS: &[Builtin] = &[
         description: "teach auto mode about this project's environment",
         command: |_| Command::AutoModeSetup,
         mid_turn: MidTurn::No,
-        device: false,
     },
     Builtin {
         name: "branch",
@@ -291,7 +392,6 @@ pub const BUILTINS: &[Builtin] = &[
         description: "carry on in a copy of this session",
         command: Command::Branch,
         mid_turn: MidTurn::No,
-        device: false,
     },
     Builtin {
         name: "btw",
@@ -300,7 +400,6 @@ pub const BUILTINS: &[Builtin] = &[
         description: "ask a side question without adding to the context",
         command: Command::Btw,
         mid_turn: MidTurn::No,
-        device: true,
     },
     Builtin {
         name: "bug",
@@ -309,7 +408,6 @@ pub const BUILTINS: &[Builtin] = &[
         description: "file a Fontaine bug report after previewing what is sent",
         command: Command::Bug,
         mid_turn: MidTurn::No,
-        device: false,
     },
     Builtin {
         name: "clear",
@@ -318,7 +416,6 @@ pub const BUILTINS: &[Builtin] = &[
         description: "start over with an empty context",
         command: Command::Clear,
         mid_turn: MidTurn::No,
-        device: true,
     },
     Builtin {
         name: "compact",
@@ -327,7 +424,6 @@ pub const BUILTINS: &[Builtin] = &[
         description: "summarize the conversation to free context",
         command: Command::Compact,
         mid_turn: MidTurn::No,
-        device: true,
     },
     Builtin {
         name: "config",
@@ -336,7 +432,6 @@ pub const BUILTINS: &[Builtin] = &[
         description: "browse the settings and change a few preferences",
         command: |_| Command::Config,
         mid_turn: MidTurn::Yes,
-        device: false,
     },
     Builtin {
         name: "context",
@@ -345,7 +440,6 @@ pub const BUILTINS: &[Builtin] = &[
         description: "show what fills the context window",
         command: Command::Context,
         mid_turn: MidTurn::No,
-        device: true,
     },
     Builtin {
         name: "copy",
@@ -354,7 +448,6 @@ pub const BUILTINS: &[Builtin] = &[
         description: "copy the latest assistant reply to the clipboard",
         command: Command::Copy,
         mid_turn: MidTurn::No,
-        device: false,
     },
     Builtin {
         name: "cost",
@@ -363,7 +456,6 @@ pub const BUILTINS: &[Builtin] = &[
         description: "show this session's token usage and cost, by source",
         command: |_| Command::Cost,
         mid_turn: MidTurn::Yes,
-        device: true,
     },
     Builtin {
         name: "denied",
@@ -372,7 +464,6 @@ pub const BUILTINS: &[Builtin] = &[
         description: "calls the guardian denied",
         command: |_| Command::Denied,
         mid_turn: MidTurn::Yes,
-        device: false,
     },
     Builtin {
         name: "effort",
@@ -381,7 +472,6 @@ pub const BUILTINS: &[Builtin] = &[
         description: "show or set the reasoning effort for this session",
         command: Command::Effort,
         mid_turn: MidTurn::No,
-        device: false,
     },
     Builtin {
         name: "exit",
@@ -390,7 +480,6 @@ pub const BUILTINS: &[Builtin] = &[
         description: "leave Fontaine",
         command: |_| Command::Exit,
         mid_turn: MidTurn::No,
-        device: false,
     },
     Builtin {
         name: "export",
@@ -399,7 +488,6 @@ pub const BUILTINS: &[Builtin] = &[
         description: "write the conversation to a Markdown file, or a folder with subagent transcripts",
         command: Command::Export,
         mid_turn: MidTurn::No,
-        device: false,
     },
     Builtin {
         name: "goal",
@@ -408,7 +496,6 @@ pub const BUILTINS: &[Builtin] = &[
         description: "keep working until a condition is met",
         command: Command::Goal,
         mid_turn: MidTurn::No,
-        device: true,
     },
     Builtin {
         name: "guardian-disable",
@@ -417,7 +504,6 @@ pub const BUILTINS: &[Builtin] = &[
         description: "turn the guardian off for this session (escape hatch)",
         command: |_| Command::GuardianDisable,
         mid_turn: MidTurn::No,
-        device: false,
     },
     Builtin {
         name: "guardian-enable",
@@ -426,7 +512,6 @@ pub const BUILTINS: &[Builtin] = &[
         description: "turn the guardian back on",
         command: |_| Command::GuardianEnable,
         mid_turn: MidTurn::No,
-        device: false,
     },
     Builtin {
         name: "guardian-model",
@@ -435,7 +520,6 @@ pub const BUILTINS: &[Builtin] = &[
         description: "choose the guardian model",
         command: Command::GuardianModel,
         mid_turn: MidTurn::No,
-        device: false,
     },
     Builtin {
         name: "help",
@@ -444,7 +528,6 @@ pub const BUILTINS: &[Builtin] = &[
         description: "list the commands and skills",
         command: |_| Command::Help,
         mid_turn: MidTurn::Yes,
-        device: true,
     },
     Builtin {
         name: "hooks",
@@ -453,7 +536,6 @@ pub const BUILTINS: &[Builtin] = &[
         description: "the configured hooks",
         command: |_| Command::Hooks,
         mid_turn: MidTurn::Yes,
-        device: false,
     },
     Builtin {
         name: "init",
@@ -462,7 +544,6 @@ pub const BUILTINS: &[Builtin] = &[
         description: "write or improve the project's instruction file",
         command: Command::Init,
         mid_turn: MidTurn::No,
-        device: true,
     },
     Builtin {
         name: "keybindings",
@@ -471,7 +552,6 @@ pub const BUILTINS: &[Builtin] = &[
         description: "the effective keybindings and where to change them",
         command: |_| Command::Keybindings,
         mid_turn: MidTurn::Yes,
-        device: false,
     },
     Builtin {
         name: "login",
@@ -480,7 +560,6 @@ pub const BUILTINS: &[Builtin] = &[
         description: "manage providers, add accounts and sign in",
         command: Command::Login,
         mid_turn: MidTurn::No,
-        device: false,
     },
     Builtin {
         name: "loop",
@@ -489,7 +568,6 @@ pub const BUILTINS: &[Builtin] = &[
         description: "run a prompt again and again while the session is idle",
         command: Command::Loop,
         mid_turn: MidTurn::No,
-        device: false,
     },
     Builtin {
         name: "mcp",
@@ -498,7 +576,6 @@ pub const BUILTINS: &[Builtin] = &[
         description: "the MCP servers and their state, or restart one",
         command: Command::Mcp,
         mid_turn: MidTurn::WhenBare,
-        device: false,
     },
     Builtin {
         name: "memory",
@@ -507,7 +584,6 @@ pub const BUILTINS: &[Builtin] = &[
         description: "list the instruction files, or open one in your editor",
         command: Command::Memory,
         mid_turn: MidTurn::No,
-        device: false,
     },
     Builtin {
         name: "model",
@@ -516,7 +592,6 @@ pub const BUILTINS: &[Builtin] = &[
         description: "choose the model",
         command: Command::Model,
         mid_turn: MidTurn::No,
-        device: false,
     },
     Builtin {
         name: "output-style",
@@ -525,7 +600,6 @@ pub const BUILTINS: &[Builtin] = &[
         description: "show or change the output style",
         command: Command::OutputStyle,
         mid_turn: MidTurn::No,
-        device: false,
     },
     Builtin {
         name: "permissions",
@@ -534,7 +608,6 @@ pub const BUILTINS: &[Builtin] = &[
         description: "the permission mode and rules in force",
         command: |_| Command::Permissions,
         mid_turn: MidTurn::Yes,
-        device: false,
     },
     Builtin {
         name: "plugin",
@@ -543,7 +616,6 @@ pub const BUILTINS: &[Builtin] = &[
         description: "manage plugins and marketplaces, or list them with no argument",
         command: Command::Plugin,
         mid_turn: MidTurn::WhenBare,
-        device: false,
     },
     Builtin {
         name: "plugins",
@@ -552,7 +624,6 @@ pub const BUILTINS: &[Builtin] = &[
         description: "the installed plugins",
         command: |_| Command::Plugins,
         mid_turn: MidTurn::Yes,
-        device: false,
     },
     Builtin {
         name: "recap",
@@ -561,7 +632,6 @@ pub const BUILTINS: &[Builtin] = &[
         description: "what this session has done so far, from the ledger",
         command: |_| Command::Recap,
         mid_turn: MidTurn::Yes,
-        device: true,
     },
     Builtin {
         name: "reload-plugins",
@@ -570,7 +640,6 @@ pub const BUILTINS: &[Builtin] = &[
         description: "apply plugin and skill changes to this session",
         command: |_| Command::ReloadPlugins,
         mid_turn: MidTurn::No,
-        device: false,
     },
     Builtin {
         name: "remote",
@@ -581,7 +650,6 @@ pub const BUILTINS: &[Builtin] = &[
         description: "manage remote control: its bindings, tickets and attached devices",
         command: |argument| Command::Remote(crate::remote::parse_remote_command(&argument)),
         mid_turn: MidTurn::Yes,
-        device: false,
     },
     Builtin {
         name: "remote-control-project",
@@ -590,7 +658,6 @@ pub const BUILTINS: &[Builtin] = &[
         description: "bind the Android app to this project: every session here turns remote control on by itself",
         command: |argument| Command::Remote(crate::remote::parse_project_command(&argument)),
         mid_turn: MidTurn::Yes,
-        device: false,
     },
     Builtin {
         name: "remote-control-session",
@@ -599,7 +666,6 @@ pub const BUILTINS: &[Builtin] = &[
         description: "turn remote control on for this session and show a QR code the Android app can scan",
         command: |argument| Command::Remote(crate::remote::parse_session_command(&argument)),
         mid_turn: MidTurn::Yes,
-        device: false,
     },
     Builtin {
         name: "rename",
@@ -608,7 +674,6 @@ pub const BUILTINS: &[Builtin] = &[
         description: "name this session, or derive a name from the first message",
         command: Command::Rename,
         mid_turn: MidTurn::No,
-        device: true,
     },
     Builtin {
         name: "resume",
@@ -617,7 +682,6 @@ pub const BUILTINS: &[Builtin] = &[
         description: "switch to another session of this directory",
         command: Command::Resume,
         mid_turn: MidTurn::No,
-        device: false,
     },
     Builtin {
         name: "rewind",
@@ -626,7 +690,6 @@ pub const BUILTINS: &[Builtin] = &[
         description: "restore the code, the conversation or both to an earlier prompt",
         command: Command::Rewind,
         mid_turn: MidTurn::No,
-        device: false,
     },
     Builtin {
         name: "skills",
@@ -635,7 +698,6 @@ pub const BUILTINS: &[Builtin] = &[
         description: "the loaded skills, or trust one's allowed-tools",
         command: Command::Skills,
         mid_turn: MidTurn::WhenBare,
-        device: false,
     },
     Builtin {
         name: "status",
@@ -644,7 +706,6 @@ pub const BUILTINS: &[Builtin] = &[
         description: "version, session, model, mode and guardian",
         command: |_| Command::Status,
         mid_turn: MidTurn::Yes,
-        device: true,
     },
     Builtin {
         name: "theme",
@@ -653,7 +714,6 @@ pub const BUILTINS: &[Builtin] = &[
         description: "choose the colour theme",
         command: Command::Theme,
         mid_turn: MidTurn::Yes,
-        device: false,
     },
     Builtin {
         name: "todos",
@@ -662,7 +722,6 @@ pub const BUILTINS: &[Builtin] = &[
         description: "expand or collapse the task list",
         command: |_| Command::Todos,
         mid_turn: MidTurn::Yes,
-        device: false,
     },
     Builtin {
         name: "transcript",
@@ -671,7 +730,6 @@ pub const BUILTINS: &[Builtin] = &[
         description: "show or hide the full transcript view",
         command: |_| Command::Transcript,
         mid_turn: MidTurn::Yes,
-        device: false,
     },
     Builtin {
         name: "vim",
@@ -680,7 +738,6 @@ pub const BUILTINS: &[Builtin] = &[
         description: "toggle vim input mode (also: [tui] editor_mode)",
         command: |_| Command::Vim,
         mid_turn: MidTurn::Yes,
-        device: false,
     },
 ];
 
@@ -1469,7 +1526,6 @@ mod tests {
                 .find(|b| b.name == name)
                 .unwrap_or_else(|| panic!("`{name}` has no row"));
             assert_eq!(found.mid_turn, builtin.mid_turn, "{}", builtin.name);
-            assert_eq!(found.device, builtin.device, "{}", builtin.name);
         }
     }
 
@@ -1482,17 +1538,22 @@ mod tests {
         assert_eq!(rows.len(), 3);
         for row in &rows {
             assert_eq!(row.mid_turn, rows[0].mid_turn, "{}", row.name);
-            assert_eq!(row.device, rows[0].device, "{}", row.name);
+            assert_eq!(
+                (row.command)(String::new()).device_refused(),
+                (rows[0].command)(String::new()).device_refused(),
+                "{}",
+                row.name
+            );
         }
     }
 
     #[test]
-    fn a_name_that_is_no_builtin_is_a_device_skill_that_queues() {
+    fn a_name_that_is_no_builtin_may_run_from_a_device_and_queues() {
         let other = Command::Other {
             name: "deploy".into(),
             argument: String::new(),
         };
-        assert!(other.device_allowed());
+        assert_eq!(other.device_refused(), None);
         assert!(!other.runs_mid_turn());
     }
 
@@ -1814,12 +1875,24 @@ mod device_tests {
         parse_command(line).expect(line)
     }
 
+    fn kind(line: &str) -> Option<&'static str> {
+        match parsed(line).device_refused() {
+            None => None,
+            Some(DeviceRefusal::HostOnly(_)) => Some("host"),
+            Some(DeviceRefusal::ClientLocal) => Some("local"),
+            Some(DeviceRefusal::NotMirrored { .. }) => Some("not mirrored"),
+        }
+    }
+
     #[test]
-    fn a_device_may_send_only_the_listed_commands() {
+    fn the_device_gate_classifies_every_command_form() {
         for line in [
             "/btw why",
             "/cost",
             "/recap",
+            "/clear",
+            "/reset",
+            "/new",
             "/compact",
             "/compact fix",
             "/context",
@@ -1829,58 +1902,113 @@ mod device_tests {
             "/rename x",
             "/help",
             "/status",
+            "/effort",
+            "/effort low",
+            "/output-style",
+            "/output-style x",
+            "/permissions",
+            "/hooks",
+            "/plugins",
+            "/mcp",
+            "/skills",
+            "/plugin",
+            "/memory",
             "/review 1",
-            "/clear",
-            "/reset",
-            "/new",
         ] {
-            assert!(parsed(line).device_allowed(), "{line}");
+            assert_eq!(kind(line), None, "{line}");
         }
         for line in [
-            "/loop 5m x",
             "/guardian-disable",
             "/guardian-enable",
-            "/remote on",
             "/remote",
+            "/remote on",
             "/remote revoke x",
             "/remote-control-session",
             "/remote-control-project",
             "/remote-control-project off",
+            "/afk",
             "/afk review",
             "/afk report",
-            "/theme dark",
-            "/export /tmp/x",
-            "/config",
-            "/resume",
-            "/branch",
-            "/rewind",
-            "/model x",
-            "/effort low",
-            "/guardian-model x",
-            "/output-style x",
-            "/login",
+        ] {
+            assert_eq!(kind(line), Some("host"), "{line}");
+        }
+        for line in [
             "/exit",
-            "/add-dir x",
-            "/bug",
-            "/plugin install x",
-            "/plugins",
-            "/reload-plugins",
-            "/skills trust x",
-            "/mcp",
-            "/hooks",
-            "/permissions",
-            "/agents",
-            "/transcript",
-            "/todos",
-            "/denied",
-            "/auto-mode-setup",
-            "/memory",
-            "/copy",
+            "/quit",
             "/vim",
             "/keybindings",
+            "/theme",
+            "/theme dark",
+            "/copy",
+            "/copy 2",
+            "/todos",
+            "/transcript",
         ] {
-            assert!(!parsed(line).device_allowed(), "{line}");
+            assert_eq!(kind(line), Some("local"), "{line}");
         }
+        for line in [
+            "/model",
+            "/model x",
+            "/guardian-model",
+            "/guardian-model x",
+            "/resume",
+            "/resume x",
+            "/branch",
+            "/rewind",
+            "/agents",
+            "/denied",
+            "/mcp x",
+            "/memory 1",
+            "/config",
+            "/login",
+            "/auto-mode-setup",
+            "/bug",
+            "/reload-plugins",
+            "/skills trust x",
+            "/plugin install x",
+            "/add-dir x",
+            "/export /tmp/x",
+            "/loop 5m x",
+        ] {
+            assert_eq!(kind(line), Some("not mirrored"), "{line}");
+        }
+    }
+
+    #[test]
+    fn the_security_commands_are_host_only_for_every_form() {
+        for builtin in BUILTINS.iter().filter(|b| {
+            b.name.starts_with("guardian-") && b.name != "guardian-model"
+                || b.name == "remote"
+                || b.name.starts_with("remote-")
+                || b.name == "afk"
+        }) {
+            for argument in ["", "x", "on", "off"] {
+                assert!(
+                    matches!(
+                        (builtin.command)(argument.into()).device_refused(),
+                        Some(DeviceRefusal::HostOnly(_))
+                    ),
+                    "/{} {argument}",
+                    builtin.name
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_refusal_names_its_reason_and_issue() {
+        let text = parsed("/model x")
+            .device_refused()
+            .expect("refused")
+            .render("model");
+        assert!(
+            text.starts_with("/model ") && text.ends_with("(#905)"),
+            "{text}"
+        );
+        let text = DeviceRefusal::HostOnly("why").render("afk");
+        assert_eq!(text, "/afk can only be run at the host terminal: why");
+        let text = DeviceRefusal::ClientLocal.render("vim");
+        assert!(text.contains("the device's own terminal"), "{text}");
     }
 
     #[test]
