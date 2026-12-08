@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Usage: build-apk.sh <out.apk> [--debug-sign]
 # Builds the arm64 APK without Gradle: cargo-ndk compiles the library, javac and d8 turn the Java
-# activity into classes.dex, aapt2 packs the manifest, zipalign aligns it.
+# activity into classes.dex, aapt2 compiles the resources and packs them with the manifest, zipalign
+# aligns it.
 # The result is unsigned unless --debug-sign is given; a release APK is signed
 # by the release or dev workflow's `sign` job, which alone holds the keystore.
 # The version comes from rust/Cargo.toml; FONTAINE_APK_VERSION_CODE and FONTAINE_APK_VERSION_NAME
@@ -71,9 +72,13 @@ mkdir -p "$work/classes" "$work/dex"
 find "$here/java" -name '*.java' -print0 | xargs -0 javac --release 8 -Xlint:-options -cp "$platform" -d "$work/classes"
 find "$work/classes" -name '*.class' -print0 | xargs -0 "$tools/d8" --lib "$platform" --min-api 26 --output "$work/dex"
 
+"$tools/aapt2" compile --dir "$here/res" -o "$work/res.zip"
 "$tools/aapt2" link -o "$work/base.apk" --manifest "$here/AndroidManifest.xml" \
   -I "$platform" --min-sdk-version 26 --target-sdk-version 34 \
-  --version-name "$name" --version-code "$code"
+  --version-name "$name" --version-code "$code" "$work/res.zip"
+badging="$("$tools/aapt2" dump badging "$work/base.apk")"
+grep -q "^application: .*icon='res/mipmap-anydpi-v26/ic_launcher.xml'" <<<"$badging" \
+  || { echo "build-apk: $work/base.apk has no launcher icon" >&2; exit 1; }
 (cd "$work/stage" && zip -q -r "$work/base.apk" lib)
 zip -q -j "$work/base.apk" "$work/dex/classes.dex"
 "$tools/zipalign" -p -f 4 "$work/base.apk" "$work/aligned.apk"

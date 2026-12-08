@@ -164,6 +164,8 @@ All notable changes are recorded here. The format follows
 
 #### Android
 
+- The Android app has a Fontaine launcher icon (#900): an adaptive icon with the logo's nib on a
+  dark slate background, drawn as vectors.
 - The Android app names a paired host by its computer and project folder instead of its node id
   (#831): the paired-hosts list and the drawer show `computer · folder`, with the session name or a
   line from the first prompt added when two hosts would read the same, and `#n` when even that does
