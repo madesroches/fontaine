@@ -199,8 +199,8 @@ After re-pairing a project, restart its other running sessions to use the new bi
 
 The device runs a terminal UI with no agent, no provider credentials and no project config. It paints
 the host's transcript, status bar, todo list and the one dialog that wants an answer, with the same
-renderers the host uses. Local-only features (editor handoff, clipboard images, `/config`, shell
-lines) say they are host-side.
+renderers the host uses. Local-only features (editor handoff, clipboard images, `/config`) say
+they are host-side.
 
 The mirrored status also carries the host's computer name, the session's primary root, its name and
 a line from its first prompt since the last `/clear`, for the device to name the session by; a device
@@ -211,20 +211,32 @@ label; the audit log and the ledger keep the node id. A device attaching or deta
 the audit log only, so a flaky connection does not fill the transcript; the status bar shows the
 attached count.
 
-A device sends a prompt, a slash line, a message to a subagent, a stop for one, or a permission mode:
+A device sends a line, a prompt, a slash line, a message to a subagent, a stop for one, or a permission mode:
 
-- A **prompt** is plain text for the model. A line that starts with `!` or `/` is still plain text,
-  never a shell line or a command. It queues like a line you typed during a turn, but it never enters
-  your draft, your queued input or your prompt history; the transcript marks it `[remote <name>]`, where the name is the device's paired label (the short
+- A **line** is classified by the host the way the host terminal classifies what you type: a `!` is
+  a shell line, a `/` is a command or a skill, and anything else is a message. A host that
+  predates lines gets the older prompt and slash messages instead, below, and `fontaine attach`
+  and the Android app refuse a `!` line for it with "this host is too old to run shell lines from a
+  device". A message queues like a line you typed during a turn, but it never enters your draft, your
+  queued input or your prompt history; the transcript marks it `[remote <name>]`, where the name is the device's paired label (the short
   node id when the device is not paired, `label · id` when two paired devices share a label), and
   the ledger records `remote: { node, message_id }`.
-- A **slash line** runs only if the command is on the device list: `/btw`, `/clear`, `/cost`, `/recap`,
-  `/compact`, `/context`, `/goal`, `/init`, `/rename`, `/help`, `/status` and skills. Every
-  other command is refused with a notice to the device, an audit record, and never reaches the
-  dispatcher. That includes `/loop`, `/guardian-disable` and `/guardian-enable`, every `/remote` subcommand, `/remote-control-session`, `/remote-control-project`,
-  `/afk`, `/theme`, `/export`, `/config`, `/resume`, `/branch`, `/rewind`, `/model`,
-  `/effort`, `/login`, `/exit`, `/add-dir`, `/plugin`, `/mcp` and every panel, toggle or picker of the
-  host.
+- A **`!` line** runs on the host as your own shell command, the way a `!` line you typed does: in the
+  session's primary root, outside the guardian and the floor, its output going into your next
+  message. The transcript marks it `[remote <name>] !command` before the shell card, the harness
+  note says the command came from a paired device, and the ledger's `UserShell` record carries the
+  device in `remote`. It is audited as `shell_accepted`. Esc on the host or the device interrupts
+  it. While [AFK mode](afk.md) is on, or after a temperature stop, it is dropped with a
+  `message_dropped` audit record and a transcript notice. A bare `!` is malformed.
+- A **slash line** runs unless it is one of the exceptions in [What stays at the host](#what-stays-at-the-host).
+  A refused command gets a notice to the device saying why, and an audit record, and never reaches
+  the dispatcher. A name that is no built-in runs when it is a skill or an MCP prompt, and is refused as
+  an unknown command otherwise. `/vim`, `/keybindings`, `/copy`, `/theme`, `/todos`, `/transcript`,
+  `/exit` and `/detach` are about the device's own terminal: `fontaine attach` runs them
+  on the device and sends nothing, and the Android app has no such terminal, so a host that gets one
+  refuses it.
+- A **prompt** (an older client, and `fontaine attach --message`) is plain text for the model. A
+  line that starts with `!` or `/` is still plain text, never a shell line or a command.
 - **Interrupt** (Esc on the device) interrupts the main turn when one is running, and does nothing
   otherwise. It is main-only.
 - An **agent message** goes to one subagent, named by the id the host lists for it, the way typing in
@@ -265,15 +277,38 @@ agent asked and is answered like any other.
 
 ### What stays at the host
 
-| Feature | Why |
+Every command not listed here runs from a device. The list is the one the host enforces: a new
+command is refused until it is classified.
+
+**Host only**, never from a device:
+
+| Command | Why |
 |---|---|
-| `/resume`, `/branch`, `/rewind` | They replace or rewrite the session the device is attached to |
-| `/model`, `/effort`, `/config`, `/permissions`, `/mcp`, `/hooks`, `/plugin`, `/login`, `/theme`, `/output-style`, `/guardian-model`, `/add-dir`, `/export`, `/copy`, `/memory`, `/bug`, `/exit`, `/loop` | They change permissions, credentials, host files or host UI |
-| `/afk` | Its report and review are read and confirmed at the host; the mode itself is a device's to set |
-| `/guardian-disable`, `/guardian-enable`, every `/remote` subcommand | Security invariants |
-| `/agents` panel jobs and the board | Agents are covered by the agent list; killing a background job stays at the host |
-| Multi-select questions, elicitations, trust prompts, the usage pause, pairing | Answered at the host |
-| Image paste, `@` file mentions, editor handoff | No host file or image path from a device |
+| `/guardian-disable`, `/guardian-enable` | Security invariant: a device never switches the guardian or the floor |
+| every `/remote` subcommand, `/remote-control-session`, `/remote-control-project` | A device must not authorize or revoke devices |
+| `/afk` | Its report and review are decisions for whoever is at the host (the mode itself is a device's to set) |
+
+**About the device's own terminal**, which a client runs locally:
+
+| Command | Why |
+|---|---|
+| `/exit`, `/vim`, `/keybindings`, `/theme`, `/copy`, `/todos`, `/transcript` | They act on the terminal the person is typing in |
+
+**Not mirrored yet**, which open a host picker, panel or form a device cannot show, or wait for a
+decision about trust:
+
+| Command | Why | Tracked |
+|---|---|---|
+| `/model`, `/guardian-model` | A picker; the argument form can move the guardian | #905 |
+| `/resume`, `/branch`, `/rewind` | They switch the session; how a device follows is not decided | #905 |
+| `/agents`, `/denied`, `/mcp <argument>`, `/memory <n>` | A host panel, or a row action in one | #906 |
+| `/config`, `/login`, `/auto-mode-setup`, `/bug`, `/reload-plugins`, `/skills <argument>`, `/plugin <argument>` | A form or flow | #907 |
+| `/add-dir`, `/export`, `/loop` | They wait for a trust decision about devices | #907 |
+
+Also host-side: the `/agents` panel jobs and the board (agents are covered by the agent list; killing a
+background job stays at the host), multi-select questions, elicitations, trust prompts, the usage pause
+and pairing (answered at the host), and image paste, `@` file mentions and editor handoff (no host
+file or image path from a device).
 
 The device that answered an approval or question is recorded: its node id is in the ledger
 (`Approval`, `Denial` and the dialog's user message carry `remote`, with the dialog id as
@@ -282,7 +317,7 @@ The device that answered an approval or question is recorded: its node id is in 
 ### AFK
 
 An attached device is not human presence. While [AFK mode](afk.md) is on, every approval and question
-is still answered unattended on the host (denied or unavailable) and no device is asked. Devices get a
+is still answered unattended on the host (denied or unavailable) and no device is asked. A `!` line from a device is dropped while AFK is on or stopped, with an audit record. Devices get a
 notice when AFK turns on or off, and on attach while it is on. A device may turn AFK on or off with
 its mode control, as Shift+Tab does, which still makes it no one's presence: a device that can approve
 each call gains nothing by choosing a mode whose calls the floor and guardian still gate.
@@ -290,8 +325,9 @@ each call gains nothing by choosing a mode whose calls the floor and guardian st
 ### What the floor still does
 
 Every tool call a device induces crosses the same deterministic floor, guardian, workspace scope and
-result pipeline as a call you typed. The guardian and the floor stay host-side, and no device can turn
-either off.
+result pipeline as a call you typed. A device `!` line is not a tool call: like one you typed, it is
+the user's own action and runs outside the floor and the guardian. The guardian and the floor stay
+host-side, and no device can turn either off.
 
 ## Reconnecting and leaving
 
@@ -329,7 +365,8 @@ fails to parse with an error saying so.
 ## Trust model
 
 A ticket is a bearer secret that only lets a device **ask to pair**; you decide, at the host
-terminal, whether to pair it. Authentication of a device is the node id of its iroh
+terminal, whether to pair it. A paired device can run shell commands on the host as you, through `!`
+lines, so pairing is the trust boundary. Authentication of a device is the node id of its iroh
 connection, never something the device writes. Pairing is the real authorization, and it is
 revocable.
 
@@ -349,7 +386,7 @@ seconds, that node gets `locked` for 30 seconds.
 Keep a ticket short-lived and treat it like a password. It is never written to the transcript, the
 ledger, the audit log, the prompt history, an export or telemetry. The audit log records, as tool
 `remote`, each enable, disable, ticket mint, pairing confirmation or refusal, attach, detach, refused
-connection, message, refused command, interrupt, device answer, mode change, refused mode change,
+connection, message, shell line, refused command, interrupt, device answer, mode change, refused mode change,
 revoke and binding event, with the node id and ids
 but never the secret. In the line-oriented screen-reader renderer the ticket dialog is printed once
 like any dialog, outside the transcript; the terminal's scrollback keeps that one print.

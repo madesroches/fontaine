@@ -22,6 +22,7 @@ use crate::model::{
 
 /// What a subagent's view says to a slash line: commands run in the main conversation only.
 pub const MAIN_ONLY: &str = "switch to main to run commands";
+pub const OLD_HOST_SHELL: &str = "this host is too old to run shell lines from a device";
 
 /// How the mode control names each mode the host can list; a name not here shows as itself, so a
 /// host that adds a mode still works.
@@ -866,9 +867,10 @@ impl Mirror {
         format!("a-{}-{}", self.session_tag, self.next_id)
     }
 
-    /// A prompt, or a slash line when it starts with `/` (the host's device list decides whether
-    /// it runs). While a subagent is on screen the text goes to that agent, and a slash line is
-    /// refused here.
+    /// A line for the host. A host that classifies lines gets everything as one `Line`; an older
+    /// one gets a slash line as `Slash` and the rest as `Prompt`, and a `!` line is refused here
+    /// because it would reach that host as plain text for the model. While a subagent is on
+    /// screen the text goes to that agent, and a `/` or `!` line is refused here.
     fn send_prompt(&mut self, text: &str) -> Option<Action> {
         let text = text.trim();
         if text.is_empty() || self.reconnecting.is_some() {
@@ -881,8 +883,13 @@ impl Mirror {
             ));
             return None;
         }
-        if self.viewing.is_some() && text.starts_with('/') {
+        if self.viewing.is_some() && text.starts_with(['/', '!']) {
             self.set_notice(MAIN_ONLY.to_string());
+            return None;
+        }
+        let lines = self.status.as_ref().is_some_and(|s| s.lines);
+        if text.starts_with('!') && !lines {
+            self.set_notice(OLD_HOST_SHELL.to_string());
             return None;
         }
         self.notice = None;
@@ -894,7 +901,12 @@ impl Mirror {
                 text: text.to_string(),
             }));
         }
-        Some(Action::Send(if text.starts_with('/') {
+        Some(Action::Send(if lines {
+            ClientMsg::Line {
+                message_id,
+                text: text.to_string(),
+            }
+        } else if text.starts_with('/') {
             ClientMsg::Slash {
                 message_id,
                 line: text.to_string(),
@@ -2068,6 +2080,35 @@ mod tests {
         ));
     }
 
+    fn with_lines(app: &mut App) {
+        app.on_client_event(event(json!({
+            "kind": "status",
+            "status": { "mode": "manual", "model": "m", "lines": true },
+        })));
+    }
+
+    #[test]
+    fn a_host_that_classifies_lines_gets_every_line_as_a_line() {
+        let mut app = paired();
+        with_lines(&mut app);
+        for (typed, sent) in [("  hello ", "hello"), ("/cost", "/cost"), ("!ls", "!ls")] {
+            assert!(
+                matches!(
+                    app.send_prompt(typed),
+                    Some(Action::Send(ClientMsg::Line { text, .. })) if text == sent
+                ),
+                "{typed}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_shell_line_to_an_older_host_is_refused_locally() {
+        let mut app = paired();
+        assert!(app.send_prompt("!ls").is_none());
+        assert_eq!(app.view().notice, Some(OLD_HOST_SHELL));
+    }
+
     #[test]
     fn message_ids_differ() {
         let mut app = paired();
@@ -2310,6 +2351,15 @@ mod tests {
         let mut app = with_agents();
         app.view_agent(Some("a1"));
         assert!(app.send_prompt("/cost").is_none());
+        assert_eq!(app.view().notice, Some(MAIN_ONLY));
+    }
+
+    #[test]
+    fn a_shell_line_in_a_subagent_view_is_refused_locally() {
+        let mut app = with_agents();
+        with_lines(&mut app);
+        app.view_agent(Some("a1"));
+        assert!(app.send_prompt("!ls").is_none());
         assert_eq!(app.view().notice, Some(MAIN_ONLY));
     }
 

@@ -8,6 +8,14 @@ All notable changes are recorded here. The format follows
 
 ### Changed
 
+- The device slash gate is an exhaustive deny-list with a reason for each exception
+  (`Command::device_refused`, replacing `Builtin::device` and `Command::device_allowed`), so more
+  commands run from a device: the read-only notice commands (`/permissions`, `/hooks`, `/plugins`,
+  bare `/mcp`, `/skills`, `/plugin` and `/memory`) and `/effort` and `/output-style`. MCP prompts run
+  too. `/model` and `/guardian-model` stay refused until #905. A refused command tells the device why
+  (#903).
+- **Breaking:** `Record::UserShell` gains `remote: Option<RemoteSender>` (absent in older ledgers), and
+  `AgentRuntime::record_user_shell` takes a fourth `remote` parameter (#903).
 - **Breaking:** permission-rule parsing and plugin hashing keep error causes as `source()` instead
   of flattening them into strings (#894); every allow/ask/deny outcome is unchanged and every
   place that shows a `RuleError` renders it with `chain`. `RuleError` drops its `PartialEq, Eq`
@@ -111,6 +119,13 @@ All notable changes are recorded here. The format follows
 
 ### Added
 
+- A line typed on a paired device (the Android app or `fontaine attach`) behaves as if it were typed
+  in the host terminal (#903): the host classifies a new `ClientMsg::Line` the way the terminal does,
+  so `!` is a shell line, `/` is a command or a skill, and anything else is a message. A device `!`
+  line runs as your own shell command, is shown as `[remote <name>] !command`, is audited as
+  `shell_accepted`, and is refused while AFK is on or stopped. `Status.lines` advertises it, and a
+  client sends `Line` only to a host that does; `Prompt` stays plain text.
+- `fontaine attach` runs `/vim`, `/keybindings`, `/copy` and `/theme` on the device.
 - A logo: a steel fountain-pen nib engraved with a `>_` prompt beside a Source Serif 4
   wordmark, in horizontal and stacked layouts for light and dark backgrounds, under
   `docs/assets/logo/`. The README header shows it, following the viewer's theme, and the

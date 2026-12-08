@@ -12,6 +12,7 @@ use fontaine_remote::{
     DeviceStore, Handled, HostBinding, HostSession, Hub, Level, PairedDevices, Reason,
     RemoteServer, Revoked, Sender, StoredBinding, SystemClock, Waker,
 };
+use fontaine_sdk::core::agent::AgentRuntime;
 use fontaine_sdk::core::audit::Decision;
 use fontaine_sdk::core::gate::SessionState;
 use fontaine_sdk::core::ledger::RemoteSender;
@@ -127,6 +128,11 @@ pub(crate) struct RemoteSurface {
     wake: WeakUnboundedSender<Input>,
     hub: Arc<Hub>,
     skills: Mutex<HashSet<String>>,
+    /// MCP prompt names the host terminal runs as `/name`; kept apart from skills because the
+    /// dispatcher tries a skill first.
+    prompts: Mutex<HashSet<String>>,
+    /// The listing revision `prompts` was read at, so the draw loop re-reads only on a change.
+    prompts_revision: Mutex<Option<u64>>,
     closed: AtomicBool,
     inputs: Mutex<VecDeque<DeviceInput>>,
     pairings: Mutex<VecDeque<PairingRequest>>,
@@ -169,6 +175,8 @@ impl RemoteSurface {
             wake,
             hub,
             skills: Mutex::new(HashSet::new()),
+            prompts: Mutex::new(HashSet::new()),
+            prompts_revision: Mutex::new(None),
             closed: AtomicBool::new(false),
             inputs: Mutex::new(VecDeque::new()),
             pairings: Mutex::new(VecDeque::new()),
@@ -321,6 +329,28 @@ impl RemoteSurface {
         *lock(&self.skills, "remote skill list") = names.into_iter().collect();
     }
 
+    /// Re-reads the MCP prompt names when the runtime's listing moved since the last read.
+    pub(crate) fn refresh_prompts(&self, runtime: &AgentRuntime) {
+        // Sampled before the read: a bump landing in between must leave the revision stale, not
+        // mark rows this surface never saw as consumed.
+        let revision = runtime.slash_prompts_revision();
+        let mut seen = lock(&self.prompts_revision, "remote prompt revision");
+        if *seen == Some(revision) {
+            return;
+        }
+        *lock(&self.prompts, "remote prompt list") = runtime
+            .slash_prompts()
+            .into_iter()
+            .map(|(name, ..)| name)
+            .collect();
+        *seen = Some(revision);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_prompts(&self, names: impl IntoIterator<Item = String>) {
+        *lock(&self.prompts, "remote prompt list") = names.into_iter().collect();
+    }
+
     pub(crate) fn wake(&self) {
         if let Some(tx) = self.wake.upgrade() {
             let _ = tx.send(Input::Remote);
@@ -385,17 +415,111 @@ impl RemoteSurface {
         self.wake();
     }
 
-    fn refused_command(&self, from: &Sender, line: &str) -> Handled {
+    /// Refuses a device's command with the rendered reason, which the device is shown.
+    fn refused_command(&self, from: &Sender, line: &str, reason: String) -> Handled {
         let name = line.split_whitespace().next().unwrap_or("/");
         self.audit(
             "command_refused",
-            &format!("device {from} sent {name}, which only the host terminal may run"),
+            &format!("device {from} sent {name}, which a device may not run: {reason}"),
             Decision::Deny,
         );
         Handled::Notice {
             severity: Level::Warning,
-            text: format!("{name} can only be run at the host terminal"),
+            text: reason,
         }
+    }
+
+    fn queue_line(
+        &self,
+        from: &Sender,
+        message_id: String,
+        entry: Queued,
+        rule: &str,
+        what: &str,
+    ) -> Handled {
+        let size = entry.raw().len();
+        let by = RemoteSender {
+            node: from.clone(),
+            message_id: message_id.clone(),
+        };
+        match self.steering.queue_remote(by, entry) {
+            Ok(_) => {
+                self.audit(
+                    rule,
+                    &format!("{what} {message_id} ({size} bytes) from {from} queued"),
+                    Decision::Allow,
+                );
+                self.wake();
+                Handled::Accepted { message_id }
+            }
+            Err(_) => Handled::Rejected {
+                message_id,
+                reason: Reason::InboxFull,
+            },
+        }
+    }
+
+    /// Reads a line the way the host terminal does: a `!` prefix, then a command, else a message.
+    fn classify(&self, from: &Sender, message_id: String, text: String) -> Handled {
+        let line = text.trim().to_string();
+        if let Some(command) = line.strip_prefix('!') {
+            if command.trim().is_empty() {
+                return Handled::Rejected {
+                    message_id,
+                    reason: Reason::Malformed,
+                };
+            }
+            return self.queue_line(
+                from,
+                message_id,
+                Queued::Shell(line),
+                "shell_accepted",
+                "shell line",
+            );
+        }
+        if parse_command(&line).is_some() {
+            return self.classify_command(from, message_id, line);
+        }
+        self.queue_line(
+            from,
+            message_id,
+            Queued::Message(text),
+            "message_accepted",
+            "message",
+        )
+    }
+
+    /// The device slash gate: the one path a `/` line takes, whichever message carried it.
+    fn classify_command(&self, from: &Sender, message_id: String, line: String) -> Handled {
+        let Some(command) = parse_command(&line) else {
+            return Handled::Rejected {
+                message_id,
+                reason: Reason::Malformed,
+            };
+        };
+        if let Some(refusal) = command.device_refused() {
+            // The name as typed, so an alias or a `/remote-control-*` row is echoed back as sent.
+            let name = line[1..].split_whitespace().next().unwrap_or_default();
+            return self.refused_command(from, &line, refusal.render(name));
+        }
+        let entry = match command {
+            Command::Other { name, argument } => {
+                if lock(&self.skills, "remote skill list").contains(&name) {
+                    Queued::Skill {
+                        raw: line.clone(),
+                        name,
+                        argument,
+                    }
+                } else if lock(&self.prompts, "remote prompt list").contains(&name) {
+                    Queued::Command(line.clone())
+                } else {
+                    let reason = format!("unknown command /{name}");
+                    return self.refused_command(from, &line, reason);
+                }
+            }
+            _ => Queued::Command(line.clone()),
+        };
+        self.queue_line(from, message_id, entry, "message_accepted", "command")
     }
 }
 
@@ -412,72 +536,19 @@ impl HostSession for RemoteSurface {
             message_id: id.to_string(),
         };
         match message {
-            // A prompt that starts with `!` or `/` is plain text for the model, never a shell
-            // line or a command.
-            ClientMsg::Prompt { message_id, text } => {
-                let size = text.len();
-                match self
-                    .steering
-                    .queue_remote(sender(&message_id), Queued::Message(text))
-                {
-                    Ok(_) => {
-                        self.audit(
-                            "message_accepted",
-                            &format!("message {message_id} ({size} bytes) from {from} queued"),
-                            Decision::Allow,
-                        );
-                        self.wake();
-                        Handled::Accepted { message_id }
-                    }
-                    Err(_) => Handled::Rejected {
-                        message_id,
-                        reason: Reason::InboxFull,
-                    },
-                }
-            }
+            // `Prompt` is a message by its name: it stays plain text for the model whatever it
+            // starts with, so an older client's `!` line never becomes execution it did not ask for.
+            ClientMsg::Prompt { message_id, text } => self.queue_line(
+                from,
+                message_id,
+                Queued::Message(text),
+                "message_accepted",
+                "message",
+            ),
             ClientMsg::Slash { message_id, line } => {
-                let line = line.trim().to_string();
-                let Some(command) = parse_command(&line) else {
-                    return Handled::Rejected {
-                        message_id,
-                        reason: Reason::Malformed,
-                    };
-                };
-                if !command.device_allowed() {
-                    return self.refused_command(from, &line);
-                }
-                let entry = match command {
-                    Command::Other { name, argument } => {
-                        if !lock(&self.skills, "remote skill list").contains(&name) {
-                            return self.refused_command(from, &line);
-                        }
-                        Queued::Skill {
-                            raw: line.clone(),
-                            name,
-                            argument,
-                        }
-                    }
-                    _ => Queued::Command(line.clone()),
-                };
-                match self.steering.queue_remote(sender(&message_id), entry) {
-                    Ok(_) => {
-                        self.audit(
-                            "message_accepted",
-                            &format!(
-                                "command {message_id} ({} bytes) from {from} queued",
-                                line.len()
-                            ),
-                            Decision::Allow,
-                        );
-                        self.wake();
-                        Handled::Accepted { message_id }
-                    }
-                    Err(_) => Handled::Rejected {
-                        message_id,
-                        reason: Reason::InboxFull,
-                    },
-                }
+                self.classify_command(from, message_id, line.trim().to_string())
             }
+            ClientMsg::Line { message_id, text } => self.classify(from, message_id, text),
             ClientMsg::ApprovalAnswer { id, answer } => {
                 let by = sender(&id.to_string());
                 lock(&self.inputs, "device inputs").push_back(DeviceInput::Answer {
@@ -846,6 +917,31 @@ mod tests {
         }
     }
 
+    fn line(text: &str) -> ClientMsg {
+        ClientMsg::Line {
+            message_id: "l".into(),
+            text: text.into(),
+        }
+    }
+
+    fn notice_text(handled: Handled) -> String {
+        match handled {
+            Handled::Notice { text, .. } => text,
+            other => panic!("expected a notice, got {other:?}"),
+        }
+    }
+
+    fn refusals(surface: &RemoteSurface) -> usize {
+        surface
+            .state
+            .audit
+            .read()
+            .unwrap()
+            .iter()
+            .filter(|r| r.rule.as_deref() == Some("command_refused"))
+            .count()
+    }
+
     #[test]
     fn a_prompt_that_looks_like_a_command_or_a_shell_line_is_plain_text() {
         let (surface, steering) = surface();
@@ -862,6 +958,88 @@ mod tests {
     }
 
     #[test]
+    fn a_line_is_classified_like_the_terminal_does() {
+        let (surface, steering) = surface();
+        surface.set_skills(["review".to_string()]);
+        surface.set_prompts(["mcp__server__prompt".to_string()]);
+        let node: Sender = "node".into();
+        for text in [
+            "!ls",
+            "  !ls -l  ",
+            "/cost",
+            "/review 1",
+            "/mcp__server__prompt arg",
+            "hello",
+        ] {
+            assert!(
+                matches!(
+                    surface.client_message(&node, "l", line(text)),
+                    Handled::Accepted { .. }
+                ),
+                "{text}"
+            );
+        }
+        let entries: Vec<Queued> = steering.retract().into_iter().map(|r| r.entry).collect();
+        assert_eq!(entries[0], Queued::Shell("!ls".into()));
+        assert_eq!(entries[1], Queued::Shell("!ls -l".into()));
+        assert_eq!(entries[2], Queued::Command("/cost".into()));
+        assert!(matches!(entries[3], Queued::Skill { .. }));
+        assert_eq!(
+            entries[4],
+            Queued::Command("/mcp__server__prompt arg".into())
+        );
+        assert_eq!(entries[5], Queued::Message("hello".into()));
+        let audit = surface.state.audit.read().unwrap();
+        assert!(
+            audit
+                .iter()
+                .any(|r| r.rule.as_deref() == Some("shell_accepted"))
+        );
+    }
+
+    #[test]
+    fn a_bare_bang_is_malformed() {
+        let (surface, steering) = surface();
+        for text in ["!", " ! "] {
+            assert!(matches!(
+                surface.client_message(&"n".into(), "l", line(text)),
+                Handled::Rejected {
+                    reason: Reason::Malformed,
+                    ..
+                }
+            ));
+        }
+        assert!(steering.queued().is_empty());
+    }
+
+    #[test]
+    fn a_line_command_that_a_device_may_not_run_or_that_is_unknown_is_refused_and_audited() {
+        let (surface, steering) = surface();
+        let node: Sender = "node".into();
+        let text = notice_text(surface.client_message(&node, "l", line("/guardian-disable")));
+        assert!(text.contains("host terminal"), "{text}");
+        let text = notice_text(surface.client_message(&node, "l", line("/nope")));
+        assert_eq!(text, "unknown command /nope");
+        let text = notice_text(surface.client_message(&node, "l", line("/vim")));
+        assert!(text.contains("the device's own terminal"), "{text}");
+        assert!(steering.queued().is_empty());
+        assert_eq!(refusals(&surface), 3);
+    }
+
+    #[test]
+    fn a_picker_command_is_refused_with_its_tracking_issue() {
+        let (surface, steering) = surface();
+        let node: Sender = "node".into();
+        for text in ["/model", "/model x"] {
+            for message in [slash(text), line(text)] {
+                let text = notice_text(surface.client_message(&node, "l", message));
+                assert!(text.contains("(#905)"), "{text}");
+            }
+        }
+        assert!(steering.queued().is_empty());
+    }
+
+    #[test]
     fn a_refused_command_never_reaches_the_queue_and_is_audited() {
         let (surface, steering) = surface();
         let node: Sender = "node".into();
@@ -872,11 +1050,11 @@ mod tests {
             "/remote-control-session",
             "/remote-control-project",
             "/remote-inbox on",
-            "/mcp__server__prompt arg",
             "/afk review",
             "/export x",
             "/theme dark",
             "/model x",
+            "/nope",
         ] {
             let handled = surface.client_message(&node, "l", slash(line));
             assert!(

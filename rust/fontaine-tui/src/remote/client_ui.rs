@@ -15,7 +15,7 @@ use fontaine_remote::{
     AttachError, AttachOptions, Client, ClientEvent, ClientMsg, ClientStore, Level, Target,
     WireAnswer,
 };
-use fontaine_sdk::core::config::PermissionMode;
+use fontaine_sdk::core::config::{EditorMode, PermissionMode};
 use fontaine_sdk::core::permissions::{Answer, ApprovalRequest, Offers};
 use fontaine_sdk::core::tier::Tier;
 use fontaine_sdk::tools::ask_user::QuestionReply;
@@ -34,6 +34,7 @@ use crate::{
 };
 
 const HOST_SIDE: &str = "that runs at the host";
+const OLD_HOST_SHELL: &str = "this host is too old to run shell lines from a device";
 
 fn apply_status(app: &mut App, status: Status) {
     app.mode = super::mode_named(&status.mode).unwrap_or(PermissionMode::Manual);
@@ -168,6 +169,9 @@ pub(crate) struct RemoteClientUi {
     session: String,
     /// The modes the host lets a device pick, from its last status; empty for an older host.
     modes: Vec<String>,
+    /// Whether the host classifies a `Line`, from its last status; an older host would drop the
+    /// connection on one.
+    lines: bool,
 }
 
 impl RemoteClientUi {
@@ -182,6 +186,7 @@ impl RemoteClientUi {
             next_id: 0,
             session: uuid::Uuid::new_v4().to_string(),
             modes: Vec::new(),
+            lines: false,
         }
     }
 
@@ -208,6 +213,7 @@ impl RemoteClientUi {
     pub(crate) fn event(&mut self, event: RemoteEvent) {
         if let RemoteEvent::Status { status } = &event {
             self.modes.clone_from(&status.modes);
+            self.lines = status.lines;
         }
         if let Some(dialog) = apply_event(&mut self.app, event) {
             self.install(dialog);
@@ -217,6 +223,7 @@ impl RemoteClientUi {
     pub(crate) fn snapshot(&mut self, snapshot: Snapshot) {
         if let Some(status) = &snapshot.status {
             self.modes.clone_from(&status.modes);
+            self.lines = status.lines;
         }
         let dialog = apply_snapshot(&mut self.app, snapshot);
         self.install(dialog);
@@ -398,15 +405,65 @@ impl RemoteClientUi {
             return Outcome::Nothing;
         }
         let message_id = self.message_id();
+        if text.starts_with('!') {
+            if !self.lines {
+                return self.local(OLD_HOST_SHELL);
+            }
+            return Outcome::Send(ClientMsg::Line { message_id, text });
+        }
         match parse_command(&text) {
             Some(Command::Other { name, .. }) if name == "detach" => Outcome::Detach,
             Some(Command::Exit) => Outcome::Detach,
+            Some(Command::Todos) => {
+                self.app.toggle_todos();
+                Outcome::Nothing
+            }
+            Some(Command::Transcript) => {
+                self.app.toggle_transcript();
+                Outcome::Nothing
+            }
+            Some(Command::Vim) => {
+                self.app.input.mode = match self.app.input.mode {
+                    EditorMode::Emacs => EditorMode::Vim,
+                    EditorMode::Vim => EditorMode::Emacs,
+                };
+                self.app.input.vim = Default::default();
+                let message = format!("{} editing on this device", self.app.input.mode.as_str());
+                self.local(&message)
+            }
+            Some(Command::Keybindings) => {
+                // The status bar holds one line, and the mirrored transcript takes nothing local.
+                let flat = self
+                    .app
+                    .keymap
+                    .rows()
+                    .into_iter()
+                    .filter(|(_, keys, _)| !keys.is_empty())
+                    .map(|(action, keys, _)| {
+                        let keys = keys.iter().map(ToString::to_string).collect::<Vec<_>>();
+                        format!("{action}={}", keys.join(","))
+                    })
+                    .collect::<Vec<_>>()
+                    .join("; ");
+                self.local(&flat)
+            }
+            Some(Command::Copy(argument)) => self.copy(&argument),
+            Some(Command::Theme(_)) => self.local("the theme is set in this terminal's own config"),
+            Some(_) if self.lines => Outcome::Send(ClientMsg::Line { message_id, text }),
             Some(_) => Outcome::Send(ClientMsg::Slash {
                 message_id,
                 line: text,
             }),
+            None if self.lines => Outcome::Send(ClientMsg::Line { message_id, text }),
             None => Outcome::Send(ClientMsg::Prompt { message_id, text }),
         }
+    }
+
+    fn copy(&mut self, argument: &str) -> Outcome {
+        let message =
+            crate::commands::copy_reply(argument, self.app.shown(), crate::clipboard::copy)
+                .unwrap_or_else(|e| e);
+        self.local(&message)
     }
 
     fn action(&mut self, action: Action) -> Outcome {
@@ -422,22 +479,11 @@ impl RemoteClientUi {
                 use fontaine_sdk::core::steering::Queued;
                 match queued {
                     Queued::Message(text) => self.line(text),
-                    Queued::Shell(_) => self.local("shell lines run at the host terminal"),
+                    Queued::Shell(raw) => self.line(raw),
                     Queued::Command(raw) | Queued::Skill { raw, .. } => self.line(raw),
                 }
             }
-            Action::Command { command, raw } => match command {
-                Command::Exit => Outcome::Detach,
-                Command::Todos => {
-                    self.app.toggle_todos();
-                    Outcome::Nothing
-                }
-                Command::Transcript => {
-                    self.app.toggle_transcript();
-                    Outcome::Nothing
-                }
-                _ => self.line(raw),
-            },
+            Action::Command { raw, .. } => self.line(raw),
             Action::Interrupt => Outcome::Send(ClientMsg::Interrupt),
             Action::Quit => Outcome::Detach,
             Action::CycleMode => match self.next_mode() {
@@ -447,7 +493,7 @@ impl RemoteClientUi {
                 }),
                 None => self.local("the mode is changed at the host"),
             },
-            Action::Shell(_) => self.local("shell lines run at the host terminal"),
+            Action::Shell(command) => self.line(format!("!{command}")),
             Action::AttachClipboard => self.local("attachments are host-side"),
             Action::EditQueued => self.local("queued messages are edited at the host"),
             _ => self.local(HOST_SIDE),
@@ -779,13 +825,69 @@ mod tests {
             Outcome::Send(ClientMsg::Slash { line, .. }) if line == "/compact"
         ));
         assert_eq!(type_line(&mut ui, "/detach"), Outcome::Detach);
-        // A shell line is the host's: it is neither sent nor run here.
+        // An older host cannot classify a line, so a shell line is refused here.
         assert_eq!(type_line(&mut ui, "!ls"), Outcome::Nothing);
         assert!(
             ui.app
                 .attach_notice
                 .as_deref()
-                .is_some_and(|n| n.contains("host"))
+                .is_some_and(|n| n.contains("too old"))
+        );
+    }
+
+    fn with_lines() -> RemoteClientUi {
+        let mut ui = RemoteClientUi::new(app());
+        ui.lines = true;
+        ui
+    }
+
+    #[test]
+    fn a_host_that_classifies_lines_gets_every_line_as_typed() {
+        let mut ui = with_lines();
+        for (typed, sent) in [
+            ("!ls", "!ls"),
+            ("/cost", "/cost"),
+            ("hello", "hello"),
+            ("/model x", "/model x"),
+        ] {
+            assert!(
+                matches!(
+                    type_line(&mut ui, typed),
+                    Outcome::Send(ClientMsg::Line { text, .. }) if text == sent
+                ),
+                "{typed}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_commands_about_this_terminal_run_here_and_send_nothing() {
+        let mut ui = with_lines();
+        let before = ui.app.input.mode;
+        assert_eq!(type_line(&mut ui, "/vim"), Outcome::Nothing);
+        assert_ne!(ui.app.input.mode, before);
+        assert_eq!(type_line(&mut ui, "/vim"), Outcome::Nothing);
+        assert_eq!(ui.app.input.mode, before);
+        assert_eq!(type_line(&mut ui, "/keybindings"), Outcome::Nothing);
+        assert!(
+            ui.app
+                .attach_notice
+                .as_deref()
+                .is_some_and(|n| n.contains('=') && !n.contains(";;") && !n.contains("; ;"))
+        );
+        assert_eq!(type_line(&mut ui, "/copy"), Outcome::Nothing);
+        assert!(
+            ui.app
+                .attach_notice
+                .as_deref()
+                .is_some_and(|n| n.contains("no assistant reply"))
+        );
+        assert_eq!(type_line(&mut ui, "/theme dark"), Outcome::Nothing);
+        assert!(
+            ui.app
+                .attach_notice
+                .as_deref()
+                .is_some_and(|n| n.contains("own config"))
         );
     }
 
@@ -1125,6 +1227,7 @@ mod tests {
                 modes: Vec::new(),
                 skills: Vec::new(),
                 session: None,
+                lines: false,
             }),
         });
         assert!(ui.app.running && ui.app.mode == PermissionMode::Auto);

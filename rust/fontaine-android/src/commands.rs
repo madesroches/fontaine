@@ -1,6 +1,6 @@
 //! The slash commands the host runs for a device, for the picker beside the prompt field and the
 //! completion above it. The host decides what runs; this list only saves typing, and a test in
-//! `fontaine-tui` pins it to the host's own device list.
+//! `fontaine-tui` pins it to the host's own gate.
 
 use crate::model::SkillSummary;
 
@@ -34,6 +34,10 @@ pub const DEVICE_COMMANDS: &[DeviceCommand] = &[
         hint: "",
     },
     DeviceCommand {
+        name: "effort",
+        hint: "[off|low|medium|high|max|unset]",
+    },
+    DeviceCommand {
         name: "goal",
         hint: "[<condition> | clear]",
     },
@@ -42,7 +46,35 @@ pub const DEVICE_COMMANDS: &[DeviceCommand] = &[
         hint: "",
     },
     DeviceCommand {
+        name: "hooks",
+        hint: "",
+    },
+    DeviceCommand {
         name: "init",
+        hint: "",
+    },
+    DeviceCommand {
+        name: "mcp",
+        hint: "",
+    },
+    DeviceCommand {
+        name: "memory",
+        hint: "",
+    },
+    DeviceCommand {
+        name: "output-style",
+        hint: "[name|none]",
+    },
+    DeviceCommand {
+        name: "permissions",
+        hint: "",
+    },
+    DeviceCommand {
+        name: "plugin",
+        hint: "",
+    },
+    DeviceCommand {
+        name: "plugins",
         hint: "",
     },
     DeviceCommand {
@@ -52,6 +84,10 @@ pub const DEVICE_COMMANDS: &[DeviceCommand] = &[
     DeviceCommand {
         name: "rename",
         hint: "[name]",
+    },
+    DeviceCommand {
+        name: "skills",
+        hint: "",
     },
     DeviceCommand {
         name: "status",

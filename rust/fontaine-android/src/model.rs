@@ -201,6 +201,9 @@ pub struct Status {
     pub skills: Vec<SkillSummary>,
     /// What the host says about its own session, for naming it; `None` from an older host.
     pub session: Option<SessionIdentity>,
+    /// Whether the host classifies a `Line` like a terminal line; `false` from an older host,
+    /// which would drop the connection on a `Line`.
+    pub lines: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]

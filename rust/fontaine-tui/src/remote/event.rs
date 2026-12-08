@@ -213,6 +213,10 @@ pub(crate) struct Status {
     /// that predates the field.
     #[serde(default)]
     pub session: Option<SessionIdentity>,
+    /// Whether the host classifies a `Line` like a terminal line. A client sends `Line` only when
+    /// this is set: an older host drops the connection on a message it does not know.
+    #[serde(default)]
+    pub lines: bool,
 }
 
 impl Status {
@@ -262,6 +266,7 @@ impl Status {
                 .collect(),
             skills: app.device_skills.clone(),
             session: Some(app.status.session_identity.clone()),
+            lines: true,
         }
     }
 }
@@ -1050,10 +1055,19 @@ mod tests {
     }
 
     #[test]
-    fn the_device_command_picker_is_exactly_the_hosts_device_list() {
+    fn a_status_without_lines_decodes_as_false() {
+        let host = host();
+        let mut wire = serde_json::to_value(Status::of(&host)).unwrap();
+        assert_eq!(wire["lines"], true);
+        wire.as_object_mut().unwrap().remove("lines");
+        assert!(!serde_json::from_value::<Status>(wire).unwrap().lines);
+    }
+
+    #[test]
+    fn the_device_command_picker_is_exactly_what_the_host_offers() {
         let mut host_list: Vec<String> = crate::commands::BUILTINS
             .iter()
-            .filter(|builtin| builtin.device)
+            .filter(|builtin| crate::commands::device_offered(builtin))
             .map(|builtin| builtin.name.to_string())
             .collect();
         let mut picker: Vec<String> = fontaine_android::commands::DEVICE_COMMANDS

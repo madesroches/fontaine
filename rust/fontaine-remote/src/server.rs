@@ -583,6 +583,7 @@ fn precheck(message: &ClientMsg) -> Result<(), (String, Reason)> {
     let line = match message {
         ClientMsg::Prompt { message_id, text } => Some((message_id, text.as_str())),
         ClientMsg::Slash { message_id, line } => Some((message_id, line.as_str())),
+        ClientMsg::Line { message_id, text } => Some((message_id, text.as_str())),
         ClientMsg::AgentMessage {
             message_id,
             agent,
@@ -777,6 +778,19 @@ mod precheck_tests {
             precheck(&agent_message("m", "a", &long)).unwrap_err().1,
             Reason::TooLarge
         );
+    }
+
+    #[test]
+    fn a_line_is_checked_like_a_prompt() {
+        let line = |id: &str, text: &str| ClientMsg::Line {
+            message_id: id.into(),
+            text: text.into(),
+        };
+        assert!(precheck(&line("m", "!ls")).is_ok());
+        assert_eq!(precheck(&line("", "!ls")).unwrap_err().1, Reason::Malformed);
+        assert_eq!(precheck(&line("m", "  ")).unwrap_err().1, Reason::Malformed);
+        let long = "x".repeat(MAX_MESSAGE_BYTES + 1);
+        assert_eq!(precheck(&line("m", &long)).unwrap_err().1, Reason::TooLarge);
     }
 
     #[test]

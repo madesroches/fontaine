@@ -1473,6 +1473,10 @@ spot; add a subsection, in alphabetical order, when no existing one fits.
 - 2026-12-06: (#274) `commit_within` over-commits by the tail rows of a pending `job_output` card it releases to scrollback, because it subtracts only the bare row; accepted as small.
 - 2026-12-06: (#274) AFK: a settled reasoning card cut at five rows ends in a dim `  … +N rows` marker in the old hint row's place, a deviation from the chosen mockup: the card keeps its height and a reader still sees it was folded.
 - 2026-12-06: (#274) AFK: the mockups' `▌` marker, `#N` tag, `· folded` tag, `transcript · 1 page up` title and per-opener footers are not built; the view marks focus with a `REVERSED` header row and uses one footer.
+- 2026-12-08: (#903) device lines are classified on the host like terminal lines through `ClientMsg::Line`, advertised by `Status.lines`; `Prompt` stays plain text for older clients; reverses the "never a shell line or a command" part of #627/#664.
+- 2026-12-08: (#903) a device `!` line runs as a user shell line (no guardian, no floor), attributed with `remote` on `Record::UserShell`; reason: terminal parity, pairing is host-confirmed, and a device can already choose `auto` and approve any call (#803).
+- 2026-12-08: (#903) a device `!` line is refused while AFK is on or stopped; reason: an attached device is not human presence (#664).
+- 2026-12-08: (#903) the device slash gate is an exhaustive `device_refused()` deny-list (`HostOnly`, `ClientLocal`, `NotMirrored`) that replaces the `device` allow-list; read-only notice commands and the argument forms of `/effort` and `/output-style` now run from a device; `/model` and `/guardian-model` stay refused until #905.
 
 ## Open Questions
 

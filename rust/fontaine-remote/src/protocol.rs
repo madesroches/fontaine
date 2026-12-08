@@ -194,6 +194,13 @@ pub enum ClientMsg {
         message_id: String,
         line: String,
     },
+    /// A line typed as at the host terminal: the host decides whether it is a shell line (`!`), a
+    /// command or skill (`/`) or a message. Sent only to a host whose status says `lines`; an older
+    /// host would drop the connection on an unknown variant.
+    Line {
+        message_id: String,
+        text: String,
+    },
     /// A message to one subagent, addressed by the id the host published in its agent list.
     AgentMessage {
         message_id: String,
@@ -533,6 +540,17 @@ mod tests {
         let json = serde_json::to_string(&stop).unwrap();
         assert_eq!(json, r#"{"type":"stop_agent","agent":"a1"}"#);
         assert_eq!(serde_json::from_str::<ClientMsg>(&json).unwrap(), stop);
+    }
+
+    #[test]
+    fn line_round_trips_flat() {
+        let message = ClientMsg::Line {
+            message_id: "m1".into(),
+            text: "!ls".into(),
+        };
+        let json = serde_json::to_string(&message).unwrap();
+        assert_eq!(json, r#"{"type":"line","message_id":"m1","text":"!ls"}"#);
+        assert_eq!(serde_json::from_str::<ClientMsg>(&json).unwrap(), message);
     }
 
     #[test]

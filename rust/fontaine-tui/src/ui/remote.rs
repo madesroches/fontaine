@@ -608,6 +608,7 @@ impl<R: FnMut(&mut App)> Ui<R> {
                 .into_iter()
                 .map(|(name, ..)| name.to_string()),
         );
+        surface.refresh_prompts(runtime);
         let relay = match runtime.config.remote.relay {
             RemoteRelay::Default => RelayMode::Default,
             RemoteRelay::Disabled => RelayMode::Disabled,
@@ -805,6 +806,7 @@ impl<R: FnMut(&mut App)> Ui<R> {
                 .into_iter()
                 .map(|(name, ..)| name.to_string()),
         );
+        running.surface.refresh_prompts(runtime);
         for (level, text) in running.surface.take_notices() {
             match level {
                 Level::Info => self.app.transcript.notice(text),

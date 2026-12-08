@@ -1,5 +1,5 @@
 mod actions;
-mod commands;
+pub(crate) mod commands;
 mod goal;
 pub(crate) use commands::Launcher;
 mod mcp;
