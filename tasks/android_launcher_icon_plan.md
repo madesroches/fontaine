@@ -44,11 +44,10 @@ res/
   drawable/ic_launcher_foreground.xml  the nib (vector, 108dp × 108dp, viewport 108 × 108)
   mipmap-anydpi-v26/ic_launcher.xml    <adaptive-icon> background=@color/ic_launcher_background,
                                        foreground=@drawable/ic_launcher_foreground
-  mipmap-anydpi-v26/ic_launcher_round.xml   same content
 ```
 
 The colours are the dark-background variant of the logo: a light-slate nib (`#CBD5E1`) on slate-900
-(`#0F172A`). This matches the app's dark imgui UI and the `fontaine-mark-dark` art.
+(`#0F172A`). This matches the app's dark imgui UI and the dark-scheme colour of `fontaine-icon.svg`.
 
 ### Foreground geometry
 
@@ -74,11 +73,11 @@ Contents of the group, in order:
    It runs past the tip, as the SVG's does, so the tip is split cleanly. The part past the nib is
    drawn in the background colour on the background, so it does not show.
 3. Breather hole: `<path android:fillColor="@color/ic_launcher_background" android:pathData="M86,108 A14,14 0 1,0 114,108 A14,14 0 1,0 86,108 Z"/>`
-4. Chevron: `<path android:strokeColor="@color/ic_launcher_background" android:strokeWidth="11" android:strokeLineCap="round" android:strokeLineJoin="round" android:fillColor="#00000000" android:pathData="M80,46 L102,62 L80,78"/>`
+4. Chevron: `<path android:strokeColor="@color/ic_launcher_background" android:strokeWidth="11" android:strokeLineCap="round" android:strokeLineJoin="round" android:pathData="M80,46 L102,62 L80,78"/>`
 
 ### Manifest
 
-On `<application>`, add `android:icon="@mipmap/ic_launcher"` and `android:roundIcon="@mipmap/ic_launcher_round"`.
+On `<application>`, add `android:icon="@mipmap/ic_launcher"`.
 
 ### Build
 
@@ -101,8 +100,8 @@ Update the header comment so it says aapt2 compiles the resources and packs them
 
 ## Implementation Steps
 
-1. Create the four files under `rust/fontaine-android/res/` as specified above.
-2. Edit `rust/fontaine-android/AndroidManifest.xml` to add `android:icon` and `android:roundIcon`.
+1. Create the three files under `rust/fontaine-android/res/` as specified above.
+2. Edit `rust/fontaine-android/AndroidManifest.xml` to add `android:icon`.
 3. Edit `rust/fontaine-android/build-apk.sh`: add the `aapt2 compile` step, the `res.zip` input to
    `aapt2 link`, the `dump badging` icon check, and the header comment line.
 4. Run `bash -n build-apk.sh`, and `shellcheck` if it is available, plus `xmllint --noout` on the new XML
@@ -114,7 +113,6 @@ Update the header comment so it says aapt2 compiles the resources and packs them
 - `rust/fontaine-android/res/values/ic_launcher_colors.xml` (new)
 - `rust/fontaine-android/res/drawable/ic_launcher_foreground.xml` (new)
 - `rust/fontaine-android/res/mipmap-anydpi-v26/ic_launcher.xml` (new)
-- `rust/fontaine-android/res/mipmap-anydpi-v26/ic_launcher_round.xml` (new)
 - `rust/fontaine-android/AndroidManifest.xml`
 - `rust/fontaine-android/build-apk.sh`
 - `CHANGELOG.md`
@@ -126,6 +124,7 @@ Update the header comment so it says aapt2 compiles the resources and packs them
   optional ("consider"). It can follow as a separate issue.
 - 2026-12-08: Rasterised per-density PNGs declined; minSdk 26 makes the vector adaptive icon universal.
 - 2026-12-08: True-transparency cutouts via `evenOdd` outlines declined; the look is identical on a solid background.
+- 2026-12-08: `android:roundIcon` omitted; at minSdk 26 the adaptive `android:icon` is already masked to every launcher shape.
 
 ## Documentation
 
