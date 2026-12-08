@@ -89,11 +89,11 @@ In `build-apk.sh`, before `aapt2 link`:
 ```
 
 Pass `"$work/res.zip"` to `aapt2 link` as a positional input. After linking, add a check that fails the
-build if the icon is missing, in the same style as the existing JNI-export check. The point is that a
-broken resource reference fails CI instead of shipping an icon-less APK:
+build if the icon is missing, in the same style as the existing JNI-export check:
 
 ```sh
-"$tools/aapt2" dump badging "$work/base.apk" | grep -q "^application: .*icon='res/mipmap-anydpi-v26/ic_launcher.xml'" \
+badging="$("$tools/aapt2" dump badging "$work/base.apk")"
+grep -q "^application: .*icon='res/mipmap-anydpi-v26/ic_launcher.xml'" <<<"$badging" \
   || { echo "build-apk: $work/base.apk has no launcher icon" >&2; exit 1; }
 ```
 
@@ -119,27 +119,17 @@ Update the header comment so it says aapt2 compiles the resources and packs them
 - `rust/fontaine-android/build-apk.sh`
 - `CHANGELOG.md`
 
-## Trade-offs
-
-- **Vector adaptive icon over rasterised PNGs.** PNGs would need either checked-in renders (mdpi through
-  xxxhdpi, five or more files to keep in sync with the logo) or a rasteriser in CI. minSdk 26 makes
-  adaptive icons universal for this app, so vectors are enough.
-- **Cutouts painted in the background colour, not true transparency.** VectorDrawable cannot subtract
-  shapes. To make real holes, the stroked chevron and slit would have to be converted by hand into
-  filled outlines combined with `evenOdd`. That is error-prone geometry, and the result looks the same
-  on a solid background.
-- **Dark variant.** It matches the app's dark UI. The light variant (slate nib on a near-white
-  background) would also work, and changing it later only means changing the two colours.
-
 ## Decisions
 
 - 2026-12-08: Monochrome (Android 13 themed icon) layer is out of scope. Because the cutouts are painted
   rather than cut out, a monochrome layer would need its own outline geometry. The issue lists it as
   optional ("consider"). It can follow as a separate issue.
+- 2026-12-08: Rasterised per-density PNGs declined; minSdk 26 makes the vector adaptive icon universal.
+- 2026-12-08: True-transparency cutouts via `evenOdd` outlines declined; the look is identical on a solid background.
 
 ## Documentation
 
-- `CHANGELOG.md`: one line under Unreleased saying the Android app has a Fontaine launcher icon (#900).
+- `CHANGELOG.md`: one line under `## [Unreleased]` → `### Added` → `#### Android` saying the Android app has a Fontaine launcher icon (#900).
 - `docs/android.md` needs no change, because it does not describe the app's appearance.
 
 ## Testing Strategy
@@ -148,10 +138,9 @@ Update the header comment so it says aapt2 compiles the resources and packs them
   `aapt2` can check.
 - `build-apk.sh` checks that the linked APK declares the launcher icon, using `aapt2 dump badging`. The
   `android.yml` workflow runs it on every PR, so CI catches a broken resource reference or a dropped
-  `res.zip` input. A unit test against a fake could not catch these, since only the real aapt2 resolves
-  `@mipmap`/`@drawable` references and fails on a malformed vector.
-- `aapt2 compile` itself rejects malformed XML and unknown attributes, so the same CI step covers that
-  too.
+  `res.zip` input.
+- `aapt2 compile` rejects malformed XML and `aapt2 link` rejects unknown attributes and unresolved
+  references, both in the same CI step.
 
 ## Manual Verification
 
