@@ -92,7 +92,10 @@ The surface keeps the MCP prompt names (`runtime.slash_prompts()`) in their own 
 names (`runtime.slash_skills()`), and both are filled at the `set_skills` call sites (`ui/remote.rs:605`,
 `:803`). A name in the skill set queues as `Queued::Skill`; a name only in the prompt set queues as
 `Queued::Command` (skill first, like the dispatcher), and the replay's `Other` arm dispatches it. So an
-`mcp__server__prompt` command that the host terminal runs also runs from a device.
+`mcp__server__prompt` command that the host terminal runs also runs from a device. Because
+`sync_remote` (`ui/remote.rs:802`) runs on every draw, the prompt-name set is refreshed only when
+`runtime.slash_prompts_revision()` moves, following the `prompts_revision` pattern in
+`ui/mod.rs:275-291`.
 
 `refused_command` takes the rendered reason text (the caller renders a §3 `DeviceRefusal`) and builds its notice from it, so the device
 learns *why*, for example: "/model without an argument opens a picker, which a device cannot show yet
@@ -128,19 +131,19 @@ The table:
 | `Remote(_)` (every `/remote*` row) | HostOnly | a device must not authorize or revoke devices |
 | `Afk(_)` | HostOnly | its report and review are host-presence decisions (#664) |
 | `Exit`, `Vim`, `Keybindings`, `Theme(_)`, `Copy(_)`, `Todos`, `Transcript` | ClientLocal | about the client's own terminal |
-| `Model("")` | NotMirrored picker #905 | the argument form runs |
+| `Model(_)` | NotMirrored picker #905 | both forms: the argument form saves `[model] model` to the user settings and can move a main-fallback guardian |
 | `GuardianModel(_)` | NotMirrored picker #905 | both forms: it reconfigures the guardian, so it waits for #905's explicit call |
 | `Resume(_)`, `Branch(_)`, `Rewind(_)` | NotMirrored #905 | session switches; #905 decides how a binding follows |
 | `Agents`, `Denied` | NotMirrored panel #906 | |
 | `Mcp(arg)` with arg, `Memory(arg)` with arg | NotMirrored #906 | per-row actions; `/memory n` opens a host editor |
 | `Config`, `Login(_)`, `AutoModeSetup`, `Bug(_)`, `ReloadPlugins`, `Skills(arg)` with arg, `Plugin(arg)` with arg | NotMirrored form/flow #907 | each needs #907's trust call |
 | `AddDir(_)`, `Export(_)`, `Loop(_)` | NotMirrored a trust decision #907 makes | they open no form; #907 holds them back for the trust call |
-| everything else: `Btw`, `Cost`, `Recap`, `Clear`, `Compact`, `Context`, `Goal`, `Init`, `Rename`, `Help`, `Status`, `Model(arg)`, `Effort(_)`, `OutputStyle(_)`, `Permissions`, `Hooks`, `Plugins`, bare `Mcp`/`Skills`/`Plugin`/`Memory`, `Other { .. }` | runs | `Other` is then a skill or an unknown command (§2) |
+| everything else: `Btw`, `Cost`, `Recap`, `Clear`, `Compact`, `Context`, `Goal`, `Init`, `Rename`, `Help`, `Status`, `Effort(_)`, `OutputStyle(_)`, `Permissions`, `Hooks`, `Plugins`, bare `Mcp`/`Skills`/`Plugin`/`Memory`, `Other { .. }` | runs | `Other` is then a skill or an unknown command (§2) |
 
 The newly allowed commands either print a read-only transcript notice, which the device already sees
 through the mirror (`/permissions`, `/hooks`, `/plugins`, bare `/mcp`, `/skills`, `/plugin`,
 `/memory`, bare `/effort`, bare `/output-style`), or change this session the way a host-typed line
-would (`/model <ref>`, `/effort <level>`, `/output-style <name>`). Their handlers stay as they are.
+would (`/effort <level>`, `/output-style <name>`). Their handlers stay as they are.
 They are dispatched through the existing replay, so the `current_remote`-tagged audit and the
 remote-sender plumbing already apply.
 
@@ -175,8 +178,10 @@ The replay loop's `Submission::Shell` arm already runs it. Add these on top:
 - **attach** (`client_ui.rs`):
   - `line()` sends `ClientMsg::Line` when the host's status has `lines`, after handling the
     client-local commands. The local set is `/exit`, `/detach`, `/todos` and `/transcript` (today),
-    plus `/vim` (toggles `app.input.mode`, unpersisted), `/keybindings` (the same report from
-    `app.keymap`, as a local notice), `/copy [n]` (the n-th latest assistant reply in the mirrored
+    plus `/vim` (toggles `app.input.mode`, unpersisted), `/keybindings` (the same table from
+    `app.keymap`, as a local notice: the table text moves into a free function over `&Keymap`, called
+    by both `Ui::keybindings` (`ui/commands/keybindings.rs`, which reads `self.user_config`) and the
+    client, which leaves out the "edit them in …" path line), `/copy [n]` (the n-th latest assistant reply in the mirrored
     transcript, through `clipboard::copy`), and `/theme` (a local notice: "the theme is set in this
     terminal's own config", since the mirror carries no theme switch).
   - `Queued::Shell` and `Action::Shell` become a `Line` with the `!` text instead of the local
@@ -213,7 +218,8 @@ The replay loop's `Submission::Shell` arm already runs it. Add these on top:
    for `Line`.
 4. **Status** — `remote/event.rs`: `Status.lines` (`serde(default)`), set from the host. Update the
    Android mirror `fontaine-android/src/model.rs` to match.
-5. **Ledger** — `fontaine-sdk/src/core/ledger.rs`: `UserShell.remote`. `user_shell.rs`:
+5. **Ledger** — `fontaine-sdk/src/core/ledger.rs`: `UserShell.remote`, and update the
+   `Record::UserShell` struct literals in its tests (L1365-1381). `user_shell.rs`:
    `record_user_shell(.., remote)` with the node in the audit explanation. Update the callers in
    `ui/commands/workspace.rs`.
 6. **Replay** — `ui/turn.rs` `Submission::Shell` arm: refuse a remote line under AFK on or stopped,
@@ -250,10 +256,10 @@ The replay loop's `Submission::Shell` arm already runs it. Add these on top:
   host-confirmed and a device can already pick `auto` (#803), so a gate adds no real boundary.
 - **Old `Prompt` stays plain text** rather than being reclassified: a `!` line from an old client
   would otherwise become remote execution its sender never opted into.
-- **Bare-form-only refusal for `/model`** vs refusing every form until #905: the argument forms
-  open no modal.
 
 ## Decisions
+
+- AFK: `/model <ref>` stays refused for a device until #905, because it saves `[model] model` to the user settings and can move a main-fallback guardian, which is the reason `/guardian-model` is held back.
 
 ## Documentation
 
@@ -272,6 +278,9 @@ The replay loop's `Submission::Shell` arm already runs it. Add these on top:
 - `docs/remote.md`, "## Trust model" (L329): a paired device can run shell commands on the host as the
   user, and pairing is the trust boundary; add `shell_accepted` to the list of audited device events
   (L351-354).
+- `docs/remote.md`, "### What the floor still does" (L290-294): a device `!` line, like a typed one, is
+  the user's own action outside the floor and guardian; every tool call a device induces still crosses
+  them.
 - `docs/afk.md` (device-input paragraph, L51) and `docs/remote.md` "### AFK" (L282-288): a device `!`
   line is dropped, with an audit record, while AFK is on or stopped.
 - `CHANGELOG.md`: device `!` lines and host-side classification, the slash deny-list, and a
@@ -289,7 +298,7 @@ The replay loop's `Submission::Shell` arm already runs it. Add these on top:
     human presence (#664).
   - (#903) the device slash gate is an exhaustive `device_refused()` deny-list (`HostOnly`,
     `ClientLocal`, `NotMirrored`) that replaces the `device` allow-list; read-only notice commands
-    and the argument forms of `/model`, `/effort` and `/output-style` now run from a device;
+    and the argument forms of `/effort` and `/output-style` now run from a device;
     `/guardian-model` stays refused until #905.
 
 ## Testing Strategy
@@ -306,8 +315,8 @@ loopback the crate already uses.
   `/cost` → `Command`; a known skill → `Skill`; an unknown name → refused with an audit record;
   `/guardian-disable` → refused with an audit record; a listed MCP prompt (`/mcp__server__prompt`) →
   `Command`; `hello` → `Message`. `Prompt("!rm x")` and
-  `Prompt("/guardian-disable")` are still `Message`. `Slash("/model")` is refused with the #905
-  reason; `Slash("/model x")` is queued.
+  `Prompt("/guardian-disable")` are still `Message`. `Slash("/model")` and `Slash("/model x")` are refused with the #905
+  reason.
 - `ui/tests.rs` (replay): a remote `Queued::Shell` runs through `run_user_shell` and produces the
   device-attributed harness note and a `UserShell` ledger record with `remote` set. With AFK on, it is
   dropped with a `message_dropped` audit record and not run. A typed `!` line under AFK still runs.
