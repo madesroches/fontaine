@@ -88,12 +88,13 @@ text.trim()
 The classification is the same as `App::enter`'s (`app.rs:2420-2445`): a `!` prefix, then
 `parse_command`. It reuses `parse_command`; no second parser.
 
-The surface's runnable-name set is filled from `runtime.slash_skills()` and also from
-`runtime.slash_prompts()` (`ui/remote.rs`), so an `mcp__server__prompt` command that the host terminal
-runs also runs from a device. A listed MCP prompt is queued as `Queued::Command`; the replay's `Other`
-arm dispatches it.
+The surface keeps the MCP prompt names (`runtime.slash_prompts()`) in their own set, beside the skill
+names (`runtime.slash_skills()`), and both are filled at the `set_skills` call sites (`ui/remote.rs:605`,
+`:803`). A name in the skill set queues as `Queued::Skill`; a name only in the prompt set queues as
+`Queued::Command` (skill first, like the dispatcher), and the replay's `Other` arm dispatches it. So an
+`mcp__server__prompt` command that the host terminal runs also runs from a device.
 
-`refused_command` takes the refusal reason from §3 and builds its notice from it, so the device
+`refused_command` takes the rendered reason text (the caller renders a §3 `DeviceRefusal`) and builds its notice from it, so the device
 learns *why*, for example: "/model without an argument opens a picker, which a device cannot show yet
 (#905)".
 
@@ -182,7 +183,9 @@ The replay loop's `Submission::Shell` arm already runs it. Add these on top:
     refusal. They are refused locally only for an old host, or while a subagent view is open
     (main-only, as `enter_in_view` does on the host).
 - **Android** (`app.rs::send_prompt`): with `status.lines`, send `Line` for all main-view text.
-  Without it, keep today's split. Refuse a `!` line locally in a subagent view, as `/` is today.
+  Without it, keep today's `Prompt`/`Slash` split for non-`!` text and refuse a `!` line locally with
+  "this host is too old to run shell lines from a device". Refuse a `!` line locally in a subagent
+  view, as `/` is today.
   `DEVICE_COMMANDS` gains the newly runnable built-ins with their hints.
 - **Picker parity test**: rewrite
   `the_device_command_picker_is_exactly_the_hosts_device_list` against
@@ -192,15 +195,18 @@ The replay loop's `Submission::Shell` arm already runs it. Add these on top:
 ## Implementation Steps
 
 1. **Protocol** — `fontaine-remote/src/protocol.rs`: add `ClientMsg::Line`. `server.rs::precheck`:
-   add the `Line` arm. Add a serde round-trip test, and a loopback test (`tests/loopback.rs`) showing
-   that a `Line` reaches `HostSession::client_message`.
+   add the `Line` arm. Add a serde round-trip test and a `precheck_tests` unit test in `server.rs`
+   (`a_line_is_checked_like_a_prompt`: empty id, over `MAX_MESSAGE_BYTES`).
 2. **Gate** — `fontaine-tui/src/commands.rs`: add `DeviceRefusal` and `Command::device_refused`
    (exhaustive), remove `Builtin::device` and `device_allowed`, and add `device_offered`. Update the
    existing tests at L1472-1495 and L1837-1882 into table tests over §3. In the same step, switch the
    surface's existing `Slash` gate (`remote/surface.rs:446`) to `device_refused` and rewrite the
-   parity test (`remote/event.rs:1056`) against `device_offered`, so the workspace builds.
+   parity test (`remote/event.rs:1056`) against `device_offered`, extending
+   `fontaine-android/src/commands.rs::DEVICE_COMMANDS` so it passes, so the workspace builds.
 3. **Surface** — `remote/surface.rs`: add `classify` and the `Line` arm, route `Slash` through the
-   same gate, fill the runnable-name set from `slash_prompts()` too (`ui/remote.rs`), and make `refused_command` take a `DeviceRefusal` and render its reason. Add
+   same gate, keep the MCP prompt names in their own set beside the skill names, filled at the `set_skills`
+   call sites (`ui/remote.rs`), and make `refused_command` take the rendered reason text (the caller
+   renders the `DeviceRefusal`; the "unknown command" refusal has none). Add
    `"shell_accepted"` audit. Keep `Prompt` plain text and update its comment. Replace the test
    `a_prompt_that_looks_like_a_command_or_a_shell_line_is_plain_text` with one for `Prompt` and one
    for `Line`.
@@ -214,15 +220,14 @@ The replay loop's `Submission::Shell` arm already runs it. Add these on top:
    remote marker and use the device-specific harness note.
 7. **attach client** — `remote/client_ui.rs`: the local commands, `Line` sending, the old-host
    fallback, and `!` main-only in a subagent view.
-8. **Android** — `app.rs::send_prompt`: send `Line` when `lines`; `!` is main-only. `commands.rs`:
-   extend `DEVICE_COMMANDS`.
-9. **Docs and Decisions** — `docs/remote.md`, `docs/android.md`, `SECURITY.md`, and the master plan's `### TUI` Decisions (see
-   below).
+8. **Android** — `app.rs::send_prompt`: send `Line` when `lines`; without it refuse `!` locally; `!` is
+   main-only.
+9. **Docs and Decisions** — `docs/remote.md`, `docs/android.md`, `docs/permissions.md`, `SECURITY.md`, and the master plan's
+   `### TUI` Decisions (see below).
 
 ## Files to Modify
 
-- `rust/fontaine-remote/src/protocol.rs`, `rust/fontaine-remote/src/server.rs`,
-  `rust/fontaine-remote/tests/loopback.rs`
+- `rust/fontaine-remote/src/protocol.rs`, `rust/fontaine-remote/src/server.rs`
 - `rust/fontaine-tui/src/commands.rs`
 - `rust/fontaine-tui/src/remote/surface.rs`, `rust/fontaine-tui/src/remote/event.rs`,
   `rust/fontaine-tui/src/remote/client_ui.rs`
@@ -232,7 +237,8 @@ The replay loop's `Submission::Shell` arm already runs it. Add these on top:
 - `rust/fontaine-sdk/src/core/ledger.rs`, `rust/fontaine-sdk/src/core/user_shell.rs`
 - `rust/fontaine-android/src/app.rs`, `rust/fontaine-android/src/commands.rs`,
   `rust/fontaine-android/src/model.rs`
-- `docs/remote.md`, `docs/android.md`, `SECURITY.md`, `tasks/fontaine_harness_plan.md`
+- `docs/remote.md`, `docs/android.md`, `docs/permissions.md`, `SECURITY.md`,
+  `tasks/fontaine_harness_plan.md`
 
 ## Trade-offs
 
@@ -250,20 +256,23 @@ The replay loop's `Submission::Shell` arm already runs it. Add these on top:
 
 ## Documentation
 
-- `docs/remote.md`, "What a device sees and can do": replace the "A prompt is plain text … never a
+- `docs/remote.md`, "What a device sees and can do" (L198): replace the "A prompt is plain text … never a
   shell line or a command" bullet with the classification rule. Add a `!` bullet (user shell line,
   refused under AFK, attributed in the transcript and ledger). Rewrite the slash-line bullet as "runs
-  unless it is one of the exceptions below". List the client-local commands. In "What stays at the
-  host" (L201-203), drop "shell lines" from the host-side local-only features.
+  unless it is one of the exceptions below". List the client-local commands. Drop "shell lines" from the host-side local-only features sentence
+  (L201-203).
 - `docs/android.md` (L141, L151-152): the `/` message no longer runs "only if the command is on the
   device list"; describe the `!` behaviour and the classification rule, and that `!` as well as `/` is
   main-only in a subagent view.
 - `SECURITY.md` (L19-21): reword "to run a command outside the device allow-list" for the deny-list,
   and list device shell lines as a trust surface.
-- `docs/remote.md`, "What stays at the host": regroup the table by `DeviceRefusal` kind, each row
+- `docs/remote.md`, "What stays at the host" (L266): regroup the table by `DeviceRefusal` kind, each row
   with its reason and, for not-mirrored rows, the tracking issue.
-- The security note in `docs/remote.md`: a paired device can run shell commands on the host as the
-  user, and pairing is the trust boundary.
+- `docs/remote.md`, "## Trust model" (L329): a paired device can run shell commands on the host as the
+  user, and pairing is the trust boundary; add `shell_accepted` to the list of audited device events
+  (L351-354).
+- `docs/permissions.md`, "Your own shell commands" (L299-305): device `!` lines run as user shell
+  lines, and the ledger's `remote` field on `UserShell`.
 - Master plan `### TUI` Decisions, appended at the end of the subsection:
   - (#903) device lines are classified on the host like terminal lines through `ClientMsg::Line`,
     advertised by `Status.lines`; `Prompt` stays plain text for older clients; reverses the
@@ -283,6 +292,8 @@ The replay loop's `Submission::Shell` arm already runs it. Add these on top:
 All of the following are unit or crate-integration tests with no network beyond the in-process iroh
 loopback the crate already uses.
 
+- `server.rs` (`precheck_tests`): `a_line_is_checked_like_a_prompt` (empty id and over
+  `MAX_MESSAGE_BYTES` are rejected), next to the serde round-trip.
 - `commands.rs`: a table test asserting `device_refused` for every row of §3, both bare and argument
   forms. Plus a test that `GuardianDisable`, `GuardianEnable`, every `/remote*` row and `Afk` are
   `HostOnly`, pinning the security invariant.
@@ -300,8 +311,8 @@ loopback the crate already uses.
 - `client_ui.rs`: `!ls` with `lines` → `Outcome::Send(Line)`; without `lines` → a local refusal;
   `/vim`, `/keybindings` and `/copy` are handled locally and nothing is sent; `/vim` flips
   `app.input.mode` and returns `Outcome::Nothing`; `/cost` → `Line`.
-- Android `app.rs`: `send_prompt` sends `Line` when `lines`; `Slash`/`Prompt` otherwise; `!` in a
-  subagent view is refused locally.
+- Android `app.rs`: `send_prompt` sends `Line` when `lines`; `Slash`/`Prompt` otherwise; `!` without `lines`
+  is refused locally with the too-old-host notice; `!` in a subagent view is refused locally.
 - `event.rs`: the rewritten picker parity test; `Status` without `lines` decodes as `false`.
 - **Regression for the trigger bug** (`fontaine-tui/tests/remote.rs`, the existing end-to-end
   harness): a device sends `Line { text: "!echo hi" }` to a real host session over the loopback. The
@@ -315,8 +326,3 @@ loopback the crate already uses.
    `!git status` from the phone. Expected: the host shows `[remote <phone>] !git status` and the
    shell card at once, with no model turn. This is not automated because it needs a real phone and
    the Android build.
-
-## Open Questions
-
-- Should `/guardian-model <ref>` from a device be allowed now rather than in #905? Left refused here
-  (conservative); #905 owns the call.
