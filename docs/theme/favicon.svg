@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="15 20 170 170" width="170" height="170" role="img" aria-label="Fontaine">
+<title>Fontaine</title>
+<style>.nib{fill:#334155}@media (prefers-color-scheme: dark){.nib{fill:#cbd5e1}}</style>
+<defs>
+  <mask id="cut" maskUnits="userSpaceOnUse" x="40" y="16" width="120" height="180">
+    <rect x="40" y="16" width="120" height="180" fill="#fff"/>
+    <line x1="100" y1="112" x2="100" y2="192" stroke="#000" stroke-width="9"/>
+    <circle cx="100" cy="108" r="14" fill="#000"/>
+    <polyline points="80,46 102,62 80,78" fill="none" stroke="#000" stroke-width="11" stroke-linecap="round" stroke-linejoin="round"/>
+  </mask>
+</defs>
+<path class="nib" mask="url(#cut)" d="M62 24 H138 L152 92 Q140 132 100 186 Q60 132 48 92 Z"/>
+</svg>

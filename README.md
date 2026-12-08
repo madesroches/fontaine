@@ -1,4 +1,9 @@
-# Fontaine
+<h1>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/logo/fontaine-horizontal-dark.svg">
+    <img alt="Fontaine" src="docs/assets/logo/fontaine-horizontal-light.svg" height="72">
+  </picture>
+</h1>
 
 A terminal AI coding agent for any model, with a guardian that judges risky tool calls, and an AFK
 mode that runs unattended without YOLO.

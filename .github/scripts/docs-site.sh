@@ -39,8 +39,9 @@ fi
 
 rm -rf "$out"
 mdbook build "$docs" -d "$out"
-# src = "." publishes the book config alongside the pages.
+# src = "." publishes the book config and the theme overrides alongside the pages.
 rm -f "$out/book.toml" "$out/SUMMARY.md"
+rm -rf "$out/theme"
 # ... and so does a stale docs/book from a local `mdbook serve docs`.
 rm -rf "$out/book"
 

@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="42 18 116 174" width="116" height="174" role="img" aria-label="Fontaine">
+<title>Fontaine</title>
+<defs>
+  <linearGradient id="fl-steel" x1="0" y1="0" x2="1" y2="0">
+    <stop offset="0" stop-color="#334155"/><stop offset=".45" stop-color="#cbd5e1"/><stop offset="1" stop-color="#475569"/>
+  </linearGradient>
+  <mask id="fl-cut" maskUnits="userSpaceOnUse" x="40" y="16" width="120" height="180">
+    <rect x="40" y="16" width="120" height="180" fill="#fff"/>
+    <line x1="100" y1="116" x2="100" y2="190" stroke="#000" stroke-width="4"/>
+    <circle cx="100" cy="108" r="9" fill="#000"/>
+  </mask>
+</defs>
+  <g transform="translate(0 0)">
+    <path d="M62 24 H138 L152 92 Q140 132 100 186 Q60 132 48 92 Z" fill="url(#fl-steel)" stroke="#1e293b" stroke-width="2" mask="url(#fl-cut)"/>
+    <polyline points="84,52 100,64 84,76" fill="none" stroke="#0f172a" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/>
+    <line x1="104" y1="76" x2="120" y2="76" stroke="#0f172a" stroke-width="6" stroke-linecap="round"/>
+  </g>
+</svg>
