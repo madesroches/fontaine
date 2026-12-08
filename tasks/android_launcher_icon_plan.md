@@ -31,7 +31,7 @@ icon: an adaptive icon built from the nib in the new logo (#899). It adds a smal
 ### Adaptive icon, vector only
 
 minSdk is 26, which is the API level that introduced adaptive icons, so one
-`mipmap-anydpi-v26/ic_launcher.xml` covers every device the app supports. No per-density PNGs are needed.
+`mipmap-anydpi-v26/ic_launcher.xml` covers every device the app supports.
 Both layers are VectorDrawables, so the build needs no rasteriser and the icon stays sharp at every
 size.
 
@@ -52,8 +52,7 @@ The colours are the dark-background variant of the logo: a light-slate nib (`#CB
 ### Foreground geometry
 
 VectorDrawable has no masks, so the cutouts are drawn on top of the nib in the background colour
-(`@color/ic_launcher_background`). The foreground is opaque over a solid background, so this looks the
-same as a real cutout.
+(`@color/ic_launcher_background`).
 
 The paths reuse the SVG coordinates unchanged, inside one `<group>` that maps them onto the 108-unit
 adaptive canvas:
@@ -147,7 +146,8 @@ Whether the icon looks right (centred, inside the safe zone under circle and squ
 legible cutouts) has to be judged by eye.
 
 1. Download the `fontaine-android-debug-apk` artifact from the PR's Android workflow run, then run
-   `adb install -r fontaine-android-debug.apk`. Expected: the launcher and the app info screen show the
+   `adb uninstall dev.fontaine.remote` (ignore the failure if it is not installed), then
+   `adb install fontaine-android-debug.apk`. Expected: the launcher and the app info screen show the
    light nib with a `>` prompt on slate. The nib is not clipped by the launcher's mask.
 2. In Android Studio's emulator, or with a launcher that changes icon shape, check the circle and
    squircle masks. Expected: the nib's corners and tip stay inside the mask.
