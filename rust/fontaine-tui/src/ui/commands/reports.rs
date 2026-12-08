@@ -3,7 +3,6 @@ use crate::reports;
 use crate::reports::McpState;
 use crate::{App, Ui};
 use fontaine_sdk::core::agent::AgentRuntime;
-use fontaine_sdk::tools::display::compact_count;
 use fontaine_sdk::tools::error_chain::chain;
 
 impl<R: FnMut(&mut App)> Ui<R> {
@@ -112,28 +111,9 @@ impl<R: FnMut(&mut App)> Ui<R> {
 
     /// `/copy`: puts the `n`th latest assistant reply on the clipboard.
     pub(crate) fn copy(&mut self, argument: &str) {
-        let n = match commands::reply_number(argument) {
-            Ok(n) => n,
-            Err(e) => {
-                self.app.shown_mut().error(e);
-                return;
-            }
-        };
-        let Some(reply) = self.app.shown().assistant_reply(n).map(str::to_string) else {
-            self.app
-                .shown_mut()
-                .error(format!("there is no assistant reply number {n} to copy"));
-            return;
-        };
-        match (self.clipboard)(&reply) {
-            Ok(()) => self.app.shown_mut().notice(format!(
-                "copied reply {n} ({} characters) to the clipboard",
-                compact_count(reply.chars().count() as u64)
-            )),
-            Err(e) => self.app.shown_mut().error(format!(
-                "could not copy to the clipboard: {}",
-                fontaine_sdk::tools::error_chain::chain(&e)
-            )),
+        match commands::copy_reply(argument, self.app.shown(), &mut self.clipboard) {
+            Ok(message) => self.app.shown_mut().notice(message),
+            Err(e) => self.app.shown_mut().error(e),
         }
     }
 }

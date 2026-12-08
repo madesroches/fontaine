@@ -6,16 +6,6 @@ All notable changes are recorded here. The format follows
 
 ## [Unreleased]
 
-### Added
-
-- A line typed on a paired device (the Android app or `fontaine attach`) behaves as if it were typed
-  in the host terminal (#903): the host classifies a new `ClientMsg::Line` the way the terminal does,
-  so `!` is a shell line, `/` is a command or a skill, and anything else is a message. A device `!`
-  line runs as your own shell command, is shown as `[remote <name>] !command`, is audited as
-  `shell_accepted`, and is refused while AFK is on or stopped. `Status.lines` advertises it, and a
-  client sends `Line` only to a host that does; `Prompt` stays plain text.
-- `fontaine attach` runs `/vim`, `/keybindings`, `/copy` and `/theme` on the device.
-
 ### Changed
 
 - The device slash gate is an exhaustive deny-list with a reason for each exception
@@ -128,6 +118,13 @@ All notable changes are recorded here. The format follows
 
 ### Added
 
+- A line typed on a paired device (the Android app or `fontaine attach`) behaves as if it were typed
+  in the host terminal (#903): the host classifies a new `ClientMsg::Line` the way the terminal does,
+  so `!` is a shell line, `/` is a command or a skill, and anything else is a message. A device `!`
+  line runs as your own shell command, is shown as `[remote <name>] !command`, is audited as
+  `shell_accepted`, and is refused while AFK is on or stopped. `Status.lines` advertises it, and a
+  client sends `Line` only to a host that does; `Prompt` stays plain text.
+- `fontaine attach` runs `/vim`, `/keybindings`, `/copy` and `/theme` on the device.
 - A logo: a steel fountain-pen nib engraved with a `>_` prompt beside a Source Serif 4
   wordmark, in horizontal and stacked layouts for light and dark backgrounds, under
   `docs/assets/logo/`. The README header shows it, following the viewer's theme, and the

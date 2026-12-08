@@ -1047,6 +1047,29 @@ pub fn reply_number(argument: &str) -> Result<usize, String> {
     }
 }
 
+/// `/copy`: puts the `n`th latest assistant reply on the clipboard. Both the host and an
+/// attached device run it; the message is the notice on success and the error text otherwise.
+pub fn copy_reply(
+    argument: &str,
+    transcript: &crate::transcript::Transcript,
+    clipboard: impl FnOnce(&str) -> std::io::Result<()>,
+) -> Result<String, String> {
+    let n = reply_number(argument)?;
+    let Some(reply) = transcript.assistant_reply(n) else {
+        return Err(format!("there is no assistant reply number {n} to copy"));
+    };
+    match clipboard(reply) {
+        Ok(()) => Ok(format!(
+            "copied reply {n} ({} characters) to the clipboard",
+            fontaine_sdk::tools::display::compact_count(reply.chars().count() as u64)
+        )),
+        Err(e) => Err(format!(
+            "could not copy to the clipboard: {}",
+            fontaine_sdk::tools::error_chain::chain(&e)
+        )),
+    }
+}
+
 /// What `/mcp` is asked to do.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum McpRequest {

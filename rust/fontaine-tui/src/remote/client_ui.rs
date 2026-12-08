@@ -433,8 +433,18 @@ impl RemoteClientUi {
             }
             Some(Command::Keybindings) => {
                 // The status bar holds one line, and the mirrored transcript takes nothing local.
-                let table = crate::ui::commands::keybindings::table(&self.app.keymap);
-                let flat = table.lines().map(str::trim).collect::<Vec<_>>().join("; ");
+                let flat = self
+                    .app
+                    .keymap
+                    .rows()
+                    .into_iter()
+                    .filter(|(_, keys, _)| !keys.is_empty())
+                    .map(|(action, keys, _)| {
+                        let keys = keys.iter().map(ToString::to_string).collect::<Vec<_>>();
+                        format!("{action}={}", keys.join(","))
+                    })
+                    .collect::<Vec<_>>()
+                    .join("; ");
                 self.local(&flat)
             }
             Some(Command::Copy(argument)) => self.copy(&argument),
@@ -450,23 +460,10 @@ impl RemoteClientUi {
     }
 
     fn copy(&mut self, argument: &str) -> Outcome {
-        let n = match crate::commands::reply_number(argument) {
-            Ok(n) => n,
-            Err(e) => return self.local(&e),
-        };
-        let Some(reply) = self.app.shown().assistant_reply(n).map(str::to_string) else {
-            return self.local(&format!("there is no assistant reply number {n} to copy"));
-        };
-        match crate::clipboard::copy(&reply) {
-            Ok(()) => self.local(&format!(
-                "copied reply {n} ({} characters) to the clipboard",
-                reply.chars().count()
-            )),
-            Err(e) => self.local(&format!(
-                "could not copy to the clipboard: {}",
-                fontaine_sdk::tools::error_chain::chain(&e)
-            )),
-        }
+        let message =
+            crate::commands::copy_reply(argument, self.app.shown(), crate::clipboard::copy)
+                .unwrap_or_else(|e| e);
+        self.local(&message)
     }
 
     fn action(&mut self, action: Action) -> Outcome {
@@ -876,7 +873,7 @@ mod tests {
             ui.app
                 .attach_notice
                 .as_deref()
-                .is_some_and(|n| n.contains("keybindings"))
+                .is_some_and(|n| n.contains('=') && !n.contains(";;") && !n.contains("; ;"))
         );
         assert_eq!(type_line(&mut ui, "/copy"), Outcome::Nothing);
         assert!(
