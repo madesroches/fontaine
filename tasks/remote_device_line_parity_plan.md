@@ -64,7 +64,7 @@ until #904–#907 mirror those modals.
   refuses `!` locally with "this host is too old to run shell lines from a device". An old host would
   reject an unknown variant as `Malformed` and drop the connection, so the client must not send one.
 - **Old messages keep their meaning.** `Prompt` stays plain text for the model whatever it starts
-  with, because an older client that sends it never meant a shell line. `Slash` goes through the new
+  with. `Slash` goes through the new
   gate in §3, the same one a `/` `Line` uses. `fontaine attach --message` keeps sending `Prompt`: it
   is a message by its flag's name.
 
@@ -79,13 +79,19 @@ text.trim()
  │                    else          → queue Queued::Shell(trimmed text)           audit "shell_accepted"
  ├─ parse_command(.) → Some(cmd)    → cmd.device_refused()? → refused_command(reason)
  │                                   Other{name} & skill?  → Queued::Skill
- │                                   Other{name} not skill → refused ("unknown command /name")
+ │                                   Other{name} & MCP prompt → Queued::Command
+ │                                   Other{name} neither   → refused ("unknown command /name")
  │                                   else                  → Queued::Command
  └─ None             → Queued::Message                                            audit "message_accepted"
 ```
 
 The classification is the same as `App::enter`'s (`app.rs:2420-2445`): a `!` prefix, then
 `parse_command`. It reuses `parse_command`; no second parser.
+
+The surface's runnable-name set is filled from `runtime.slash_skills()` and also from
+`runtime.slash_prompts()` (`ui/remote.rs`), so an `mcp__server__prompt` command that the host terminal
+runs also runs from a device. A listed MCP prompt is queued as `Queued::Command`; the replay's `Other`
+arm dispatches it.
 
 `refused_command` takes the refusal reason from §3 and builds its notice from it, so the device
 learns *why*, for example: "/model without an argument opens a picker, which a device cannot show yet
@@ -101,7 +107,8 @@ pub enum DeviceRefusal {
     HostOnly(&'static str),
     /// About the device's own terminal; a client runs it locally.
     ClientLocal,
-    /// Opens a host picker, panel or form a device cannot show yet; the issue tracks the mirroring.
+    /// Opens a host picker, panel or form a device cannot show yet, or awaits the trust decision the
+    /// issue makes; the issue tracks it.
     NotMirrored { what: &'static str, issue: u32 },
 }
 
@@ -125,7 +132,8 @@ The table:
 | `Resume(_)`, `Branch(_)`, `Rewind(_)` | NotMirrored #905 | session switches; #905 decides how a binding follows |
 | `Agents`, `Denied` | NotMirrored panel #906 | |
 | `Mcp(arg)` with arg, `Memory(arg)` with arg | NotMirrored #906 | per-row actions; `/memory n` opens a host editor |
-| `Config`, `Login(_)`, `AutoModeSetup`, `Bug(_)`, `AddDir(_)`, `Export(_)`, `Loop(_)`, `ReloadPlugins`, `Skills(arg)` with arg, `Plugin(arg)` with arg | NotMirrored form/flow #907 | each needs #907's trust call |
+| `Config`, `Login(_)`, `AutoModeSetup`, `Bug(_)`, `ReloadPlugins`, `Skills(arg)` with arg, `Plugin(arg)` with arg | NotMirrored form/flow #907 | each needs #907's trust call |
+| `AddDir(_)`, `Export(_)`, `Loop(_)` | NotMirrored a trust decision #907 makes | they open no form; #907 holds them back for the trust call |
 | everything else: `Btw`, `Cost`, `Recap`, `Clear`, `Compact`, `Context`, `Goal`, `Init`, `Rename`, `Help`, `Status`, `Model(arg)`, `Effort(_)`, `OutputStyle(_)`, `Permissions`, `Hooks`, `Plugins`, bare `Mcp`/`Skills`/`Plugin`/`Memory`, `Other { .. }` | runs | `Other` is then a skill or an unknown command (§2) |
 
 The newly allowed commands either print a read-only transcript notice, which the device already sees
@@ -178,8 +186,8 @@ The replay loop's `Submission::Shell` arm already runs it. Add these on top:
   `DEVICE_COMMANDS` gains the newly runnable built-ins with their hints.
 - **Picker parity test**: rewrite
   `the_device_command_picker_is_exactly_the_hosts_device_list` against
-  `commands::device_offered(builtin)`: true when `parse_command("/name")` or
-  `parse_command("/name x")` is not refused for `/name` and the refusal is not `ClientLocal`.
+  `commands::device_offered(builtin)`: true when the bare or the argument form of the builtin has
+  `device_refused() == None` (`ClientLocal` rows are then excluded automatically).
 
 ## Implementation Steps
 
@@ -188,9 +196,11 @@ The replay loop's `Submission::Shell` arm already runs it. Add these on top:
    that a `Line` reaches `HostSession::client_message`.
 2. **Gate** — `fontaine-tui/src/commands.rs`: add `DeviceRefusal` and `Command::device_refused`
    (exhaustive), remove `Builtin::device` and `device_allowed`, and add `device_offered`. Update the
-   existing tests at L1472-1495 and L1837-1882 into table tests over §3.
+   existing tests at L1472-1495 and L1837-1882 into table tests over §3. In the same step, switch the
+   surface's existing `Slash` gate (`remote/surface.rs:446`) to `device_refused` and rewrite the
+   parity test (`remote/event.rs:1056`) against `device_offered`, so the workspace builds.
 3. **Surface** — `remote/surface.rs`: add `classify` and the `Line` arm, route `Slash` through the
-   same gate, and make `refused_command` take a `DeviceRefusal` and render its reason. Add
+   same gate, fill the runnable-name set from `slash_prompts()` too (`ui/remote.rs`), and make `refused_command` take a `DeviceRefusal` and render its reason. Add
    `"shell_accepted"` audit. Keep `Prompt` plain text and update its comment. Replace the test
    `a_prompt_that_looks_like_a_command_or_a_shell_line_is_plain_text` with one for `Prompt` and one
    for `Line`.
@@ -205,8 +215,9 @@ The replay loop's `Submission::Shell` arm already runs it. Add these on top:
 7. **attach client** — `remote/client_ui.rs`: the local commands, `Line` sending, the old-host
    fallback, and `!` main-only in a subagent view.
 8. **Android** — `app.rs::send_prompt`: send `Line` when `lines`; `!` is main-only. `commands.rs`:
-   extend `DEVICE_COMMANDS`. Rewrite the parity test in `fontaine-tui/src/remote/event.rs`.
-9. **Docs and Decisions** — `docs/remote.md`, and the master plan's `### TUI` Decisions (see below).
+   extend `DEVICE_COMMANDS`.
+9. **Docs and Decisions** — `docs/remote.md`, `docs/android.md`, `SECURITY.md`, and the master plan's `### TUI` Decisions (see
+   below).
 
 ## Files to Modify
 
@@ -215,29 +226,25 @@ The replay loop's `Submission::Shell` arm already runs it. Add these on top:
 - `rust/fontaine-tui/src/commands.rs`
 - `rust/fontaine-tui/src/remote/surface.rs`, `rust/fontaine-tui/src/remote/event.rs`,
   `rust/fontaine-tui/src/remote/client_ui.rs`
-- `rust/fontaine-tui/src/ui/turn.rs`, `rust/fontaine-tui/src/ui/commands/workspace.rs`,
+- `rust/fontaine-tui/src/ui/turn.rs`, `rust/fontaine-tui/src/ui/remote.rs`,
+  `rust/fontaine-tui/src/ui/commands/workspace.rs`,
   `rust/fontaine-tui/src/ui/tests.rs`, `rust/fontaine-tui/tests/remote.rs`
 - `rust/fontaine-sdk/src/core/ledger.rs`, `rust/fontaine-sdk/src/core/user_shell.rs`
 - `rust/fontaine-android/src/app.rs`, `rust/fontaine-android/src/commands.rs`,
   `rust/fontaine-android/src/model.rs`
-- `docs/remote.md`, `tasks/fontaine_harness_plan.md`
+- `docs/remote.md`, `docs/android.md`, `SECURITY.md`, `tasks/fontaine_harness_plan.md`
 
 ## Trade-offs
 
-- **`Line` vs an added `ClientMsg::Shell`.** `Line` puts classification in one place, on the host,
-  with the terminal's own parser. That is what the issue's principle asks for, and it stops the
-  clients from drifting apart. `Shell` would keep client-side classification, which is exactly the
-  divergence that caused the trigger bug.
-- **Device `!` as a user shell line vs a gated `shell` tool call.** A user shell line is chosen.
-  The principle is terminal parity. Pairing is confirmed at the host terminal, and a device can
-  already pick `auto` and approve any call (#803), so a gated path adds an approval round-trip
-  without a real boundary. AFK refusal (§4) covers the one case where a device must not stand in for
-  the human.
-- **Old `Prompt` stays plain text** rather than being reclassified. Reclassifying it would turn a
-  `!` line from an old client into remote execution that its sender never opted into.
-- **Bare-form-only refusal for `/model`** vs refusing every form until #905. The argument forms open
-  no modal, so the principle says they run. `/guardian-model` is the exception, kept back because it
-  reconfigures the guardian.
+- **`Line` vs an added `ClientMsg::Shell`.** `Line` keeps classification on the host with the
+  terminal's own parser; `Shell` would keep client-side classification, the divergence that caused
+  the trigger bug.
+- **Device `!` as a user shell line vs a gated `shell` tool call.** Terminal parity; pairing is
+  host-confirmed and a device can already pick `auto` (#803), so a gate adds no real boundary.
+- **Old `Prompt` stays plain text** rather than being reclassified: a `!` line from an old client
+  would otherwise become remote execution its sender never opted into.
+- **Bare-form-only refusal for `/model`** vs refusing every form until #905: the argument forms
+  open no modal.
 
 ## Decisions
 
@@ -246,7 +253,13 @@ The replay loop's `Submission::Shell` arm already runs it. Add these on top:
 - `docs/remote.md`, "What a device sees and can do": replace the "A prompt is plain text … never a
   shell line or a command" bullet with the classification rule. Add a `!` bullet (user shell line,
   refused under AFK, attributed in the transcript and ledger). Rewrite the slash-line bullet as "runs
-  unless it is one of the exceptions below". List the client-local commands.
+  unless it is one of the exceptions below". List the client-local commands. In "What stays at the
+  host" (L201-203), drop "shell lines" from the host-side local-only features.
+- `docs/android.md` (L141, L151-152): the `/` message no longer runs "only if the command is on the
+  device list"; describe the `!` behaviour and the classification rule, and that `!` as well as `/` is
+  main-only in a subagent view.
+- `SECURITY.md` (L19-21): reword "to run a command outside the device allow-list" for the deny-list,
+  and list device shell lines as a trust surface.
 - `docs/remote.md`, "What stays at the host": regroup the table by `DeviceRefusal` kind, each row
   with its reason and, for not-mirrored rows, the tracking issue.
 - The security note in `docs/remote.md`: a paired device can run shell commands on the host as the
@@ -275,7 +288,8 @@ loopback the crate already uses.
   `HostOnly`, pinning the security invariant.
 - `surface.rs`: `Line` classification: `!ls` → `Queued::Shell("!ls")`; a bare `!` → `Malformed`;
   `/cost` → `Command`; a known skill → `Skill`; an unknown name → refused with an audit record;
-  `/guardian-disable` → refused with an audit record; `hello` → `Message`. `Prompt("!rm x")` and
+  `/guardian-disable` → refused with an audit record; a listed MCP prompt (`/mcp__server__prompt`) →
+  `Command`; `hello` → `Message`. `Prompt("!rm x")` and
   `Prompt("/guardian-disable")` are still `Message`. `Slash("/model")` is refused with the #905
   reason; `Slash("/model x")` is queued.
 - `ui/tests.rs` (replay): a remote `Queued::Shell` runs through `run_user_shell` and produces the
@@ -284,7 +298,8 @@ loopback the crate already uses.
 - `ledger.rs`: `UserShell` without `remote` still decodes (an older ledger), and with `remote` it
   round-trips.
 - `client_ui.rs`: `!ls` with `lines` → `Outcome::Send(Line)`; without `lines` → a local refusal;
-  `/vim`, `/keybindings` and `/copy` are handled locally and nothing is sent; `/cost` → `Line`.
+  `/vim`, `/keybindings` and `/copy` are handled locally and nothing is sent; `/vim` flips
+  `app.input.mode` and returns `Outcome::Nothing`; `/cost` → `Line`.
 - Android `app.rs`: `send_prompt` sends `Line` when `lines`; `Slash`/`Prompt` otherwise; `!` in a
   subagent view is refused locally.
 - `event.rs`: the rewritten picker parity test; `Status` without `lines` decodes as `false`.
@@ -300,8 +315,6 @@ loopback the crate already uses.
    `!git status` from the phone. Expected: the host shows `[remote <phone>] !git status` and the
    shell card at once, with no model turn. This is not automated because it needs a real phone and
    the Android build.
-2. Send `/vim` from `fontaine attach`. Expected: the attach terminal's input mode toggles and the host
-   shows nothing. This checks the terminal rendering by eye.
 
 ## Open Questions
 
