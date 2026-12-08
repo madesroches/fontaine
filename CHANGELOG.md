@@ -12,7 +12,8 @@ All notable changes are recorded here. The format follows
   (`Command::device_refused`, replacing `Builtin::device` and `Command::device_allowed`), so more
   commands run from a device: the read-only notice commands (`/permissions`, `/hooks`, `/plugins`,
   bare `/mcp`, `/skills`, `/plugin` and `/memory`) and `/effort` and `/output-style`. MCP prompts run
-  too. `/model` and `/guardian-model` stay refused until #905. A refused command tells the device why.
+  too. `/model` and `/guardian-model` stay refused until #905. A refused command tells the device why
+  (#903).
 - **Breaking:** `Record::UserShell` gains `remote: Option<RemoteSender>` (absent in older ledgers), and
   `AgentRuntime::record_user_shell` takes a fourth `remote` parameter (#903).
 - **Breaking:** permission-rule parsing and plugin hashing keep error causes as `source()` instead
