@@ -95,11 +95,12 @@ names (`runtime.slash_skills()`), and both are filled at the `set_skills` call s
 `mcp__server__prompt` command that the host terminal runs also runs from a device. Because
 `sync_remote` (`ui/remote.rs:802`) runs on every draw, the prompt-name set is refreshed only when
 `runtime.slash_prompts_revision()` moves, following the `prompts_revision` pattern in
-`ui/mod.rs:275-291`.
+`ui/mod.rs:275-291`. The surface stores its own last-seen prompt revision on `RemoteSurface`, so
+`lib.rs` and the `Ui` literal in `ui/tests.rs` stay unchanged.
 
 `refused_command` takes the rendered reason text (the caller renders a §3 `DeviceRefusal`) and builds its notice from it, so the device
 learns *why*, for example: "/model without an argument opens a picker, which a device cannot show yet
-(#905)".
+(#905)". A `HostOnly` refusal renders as "{name} can only be run at the host terminal: {reason}".
 
 ### 3. The gate: an exhaustive deny-list with reasons (`commands.rs`)
 
@@ -131,7 +132,7 @@ The table:
 | `Remote(_)` (every `/remote*` row) | HostOnly | a device must not authorize or revoke devices |
 | `Afk(_)` | HostOnly | its report and review are host-presence decisions (#664) |
 | `Exit`, `Vim`, `Keybindings`, `Theme(_)`, `Copy(_)`, `Todos`, `Transcript` | ClientLocal | about the client's own terminal |
-| `Model(_)` | NotMirrored picker #905 | both forms: the argument form saves `[model] model` to the user settings and can move a main-fallback guardian |
+| `Model(_)` | NotMirrored picker #905 | both forms: the argument form can move a main-fallback guardian, so it waits for #905's explicit call |
 | `GuardianModel(_)` | NotMirrored picker #905 | both forms: it reconfigures the guardian, so it waits for #905's explicit call |
 | `Resume(_)`, `Branch(_)`, `Rewind(_)` | NotMirrored #905 | session switches; #905 decides how a binding follows |
 | `Agents`, `Denied` | NotMirrored panel #906 | |
@@ -226,7 +227,7 @@ The replay loop's `Submission::Shell` arm already runs it. Add these on top:
    through `audit_remote_drop` plus a transcript notice. `ui/commands/workspace.rs::shell`: show the
    remote marker and use the device-specific harness note.
 7. **attach client** — `remote/client_ui.rs`: the local commands, `Line` sending, the old-host
-   fallback.
+   fallback. `ui/commands/keybindings.rs`: move the table text into a free function over `&Keymap`.
 8. **Android** — `app.rs::send_prompt`: send `Line` when `lines`; without it refuse `!` locally; `!` is
    main-only.
 9. **Docs and Decisions** — `docs/remote.md`, `docs/android.md`, `docs/permissions.md`, `docs/afk.md`, `SECURITY.md`,
@@ -240,6 +241,7 @@ The replay loop's `Submission::Shell` arm already runs it. Add these on top:
   `rust/fontaine-tui/src/remote/client_ui.rs`
 - `rust/fontaine-tui/src/ui/turn.rs`, `rust/fontaine-tui/src/ui/remote.rs`,
   `rust/fontaine-tui/src/ui/commands/workspace.rs`,
+  `rust/fontaine-tui/src/ui/commands/keybindings.rs`,
   `rust/fontaine-tui/src/ui/tests.rs`, `rust/fontaine-tui/tests/remote.rs`
 - `rust/fontaine-sdk/src/core/ledger.rs`, `rust/fontaine-sdk/src/core/user_shell.rs`
 - `rust/fontaine-android/src/app.rs`, `rust/fontaine-android/src/commands.rs`,
@@ -259,7 +261,7 @@ The replay loop's `Submission::Shell` arm already runs it. Add these on top:
 
 ## Decisions
 
-- AFK: `/model <ref>` stays refused for a device until #905, because it saves `[model] model` to the user settings and can move a main-fallback guardian, which is the reason `/guardian-model` is held back.
+- AFK: `/model <ref>` stays refused for a device until #905, because it can move a main-fallback guardian, which is the reason `/guardian-model` is held back.
 
 ## Documentation
 
@@ -299,7 +301,7 @@ The replay loop's `Submission::Shell` arm already runs it. Add these on top:
   - (#903) the device slash gate is an exhaustive `device_refused()` deny-list (`HostOnly`,
     `ClientLocal`, `NotMirrored`) that replaces the `device` allow-list; read-only notice commands
     and the argument forms of `/effort` and `/output-style` now run from a device;
-    `/guardian-model` stays refused until #905.
+    `/model` and `/guardian-model` stay refused until #905.
 
 ## Testing Strategy
 
