@@ -111,6 +111,10 @@ All notable changes are recorded here. The format follows
 
 ### Added
 
+- A logo: a steel fountain-pen nib engraved with a `>_` prompt beside a Source Serif 4
+  wordmark, in horizontal and stacked layouts for light and dark backgrounds, under
+  `docs/assets/logo/`. The README header shows it, following the viewer's theme, and the
+  documentation site uses the nib as its favicon.
 - Alt+PageUp (`card_previous`) opens the transcript view on the latest tool call or reasoning
   card, shown whole; Alt+PageUp, Alt+PageDown (`card_next`), `[` and `]` walk between cards there
   and Enter folds the focused card. PageUp (`scroll_back`) opens the view one page up. A pending
