@@ -52,6 +52,8 @@ Two branches and two PRs, matching the two PRs the issue names. Their merge orde
    - The PR body includes the maintainer's remaining steps (tag, approve, publish, SDK publish),
      notes that the first `fontaine update` check moves to 0.3.0, and says the date in the heading should be corrected if the tag is cut on
      another day.
+   - The PR body says `Refs #902`, not `Closes`: the maintainer closes #902 once the release is
+     published and the bump PR is merged.
 2. **Version-bump PR** (a second branch, `902-bump-version-0-3-0`, cut from `origin/main`, because squash merges
    would otherwise make it carry the release commits and conflict later):
    - `rust/Cargo.toml` `[workspace.package] version = "0.3.0"`, then run
@@ -59,19 +61,19 @@ Two branches and two PRs, matching the two PRs the issue names. Their merge orde
    - Open it as a **draft** PR whose body names the release PR and the `v0.2.0` tag as merge
      prerequisites (not as a base dependency): merge it only after the release PR is merged and
      `v0.2.0` is tagged and released. dist requires the tag to match the workspace version, so merging it before the tag
-     would block the release.
+     would block the release. Its body also says `Refs #902`, not `Closes`.
 
 ## Implementation Steps
 
 1. Edit `CHANGELOG.md` (rename the section and add the new Unreleased heading).
 2. Review the Breaking entries and add the missing "callers must..." wording, if any.
 3. Edit `docs/embedding.md:31`.
-4. Run the `dist plan` check from `rust/` and remove the temporary `rust/CHANGELOG.md` copy.
-5. Commit, and open the release-commit PR (through the `pr` skill). The `pr` stage moves
+4. Run the `dist plan` check from `rust/` and remove the temporary `rust/CHANGELOG.md` copy only (the plan JSON lives outside the repo).
+5. Commit, and open the release-commit PR (through the `pr` skill), with `Refs #902` in the body, not `Closes`. The `pr` stage moves
    `tasks/902_release_0_2_0_plan.md` to `tasks/completed/` with the release PR.
 6. Create `902-bump-version-0-3-0` from `origin/main`. Bump the version, run
    `cargo update --workspace`, run `cargo check` there, commit and push, then open a draft PR that
-   names the release PR and the `v0.2.0` tag as merge prerequisites.
+   names the release PR and the `v0.2.0` tag as merge prerequisites and says `Refs #902`, not `Closes`.
 
 ## Files to Modify
 
@@ -92,10 +94,10 @@ Two branches and two PRs, matching the two PRs the issue names. Their merge orde
 
 ## Testing Strategy
 
-- From `rust/`: `cp ../CHANGELOG.md CHANGELOG.md && dist plan --tag v0.2.0 --output-format=json > plan.json`,
-  then `jq .announcement_changelog plan.json` returns non-null text that starts with the 0.2.0
-  section, and `jq '[.artifacts[]|select(.kind=="executable-zip")|.assets|map(.name)]' plan.json`
-  lists `LICENSE`, `README.md` and `CHANGELOG.md` for each archive. Remove `plan.json` too. Then `rm CHANGELOG.md`. This checks dist's own parsing of the
+- From `rust/`: `cp ../CHANGELOG.md CHANGELOG.md && dist plan --tag v0.2.0 --output-format=json > "$TMPDIR/plan.json"`,
+  then `jq .announcement_changelog "$TMPDIR/plan.json"` returns non-null text that starts with the 0.2.0
+  section, and `jq '[.artifacts[]|select(.kind=="executable-zip")|.assets|map(.name)]' "$TMPDIR/plan.json"`
+  lists `LICENSE`, `README.md` and `CHANGELOG.md` for each archive. Then `rm CHANGELOG.md`. This checks dist's own parsing of the
   heading, which no unit test reaches.
 - The `docs/embedding.md` change is covered by the docs-site check (`.github/scripts/docs-site.sh`)
   in CI.
