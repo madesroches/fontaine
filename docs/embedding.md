@@ -28,7 +28,7 @@ promise. The crate is `0.x` and published on [crates.io](https://crates.io/crate
 
 ```toml Cargo.toml
 [dependencies]
-fontaine-sdk = "0.1"
+fontaine-sdk = "0.2"
 ```
 
 The PromptGuard 2 tool-result scanner needs the `pg2` feature; see
