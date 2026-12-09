@@ -2187,7 +2187,7 @@ checksum = "77ce24cb58228fbb8aa041425bb1050850ac19177686ea6e0f41a70416f56fdb"
 
 [[package]]
 name = "fontaine"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "agent-client-protocol",
  "agent-client-protocol-schema",
@@ -2233,7 +2233,7 @@ dependencies = [
 
 [[package]]
 name = "fontaine-android"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "android-activity",
  "android_logger",
@@ -2255,7 +2255,7 @@ dependencies = [
 
 [[package]]
 name = "fontaine-evals"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "clap",
  "dirs",
@@ -2273,7 +2273,7 @@ dependencies = [
 
 [[package]]
 name = "fontaine-remote"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "data-encoding",
  "iroh",
@@ -2287,7 +2287,7 @@ dependencies = [
 
 [[package]]
 name = "fontaine-sdk"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "async-lsp",
  "async-trait",
@@ -2345,14 +2345,14 @@ dependencies = [
 
 [[package]]
 name = "fontaine-testkit"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "serde_json",
 ]
 
 [[package]]
 name = "fontaine-tui"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
