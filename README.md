@@ -31,7 +31,7 @@ phone.
 
 <!-- screenshot: the terminal UI with AFK mode on and `remote: project` in the status bar; save the capture as docs/assets/screenshots/tui-afk.png and replace this comment with an <img> of it -->
 
-> Early days: no tagged release yet; installers ship the latest build of `main`.
+> Early days: the one-line installers below ship the latest `dev` build of `main`; tagged releases are on the [releases page](https://github.com/madesroches/fontaine/releases).
 
 ## Install
 
