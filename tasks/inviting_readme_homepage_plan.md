@@ -97,12 +97,13 @@ replaces its comment with an `<img>` of that name:
    - the horizontal logo, large, with one `<img>` for each colour scheme;
    - the tagline in a larger font under it.
 
-   It keeps a `# Fontaine` heading visually hidden, so the page title and the search index are
-   unchanged.
+   The page heading becomes `# Fontaine {.visually-hidden}` (replacing "Fontaine documentation"),
+   and `hero.css` defines `.visually-hidden`, since mdBook renders the class but ships no CSS for it.
 
    mdBook switches themes with a class on `<html>` (`light`, `rust`, `coal`, `navy`, `ayu`), not with
    `prefers-color-scheme`. So the light and dark logos are swapped by CSS keyed on those classes,
-   in a new `docs/theme/hero.css` registered with `additional-css` in `docs/book.toml`. The images
+   in a new `docs/assets/hero.css` (next to the logos; `docs-site.sh` deletes `$out/theme` after the
+   build, so a stylesheet there would vanish) registered with `additional-css` in `docs/book.toml`. The images
    reference `assets/logo/fontaine-horizontal-{light,dark}.svg`, which are already inside `docs/`.
 2. **Get started.** Three numbered steps: [install](installing.md), pick a model
    ([providers](providers.md)), and pair your phone ([Android app](android.md)).
@@ -115,13 +116,15 @@ replaces its comment with an `<img>` of that name:
    - **Extend it:** skills and agent files, plugins, user hooks, MCP servers.
    - **Integrate it:** IDE (ACP), headless runs, embedding, Claude Agent SDK compatibility,
      Claude subscription, telemetry.
-   - **Reference and project:** architecture, verifying releases, then the existing "Evaluating
-     the guardian" and "Project" groups.
+   - **Reference:** architecture, verifying releases.
+
+   Then the existing "Evaluating the guardian" and "Project" groups stay as their own sibling `##`
+   sections.
 
 ### `docs/SUMMARY.md`
 
 Mirror the same grouping of `docs/` pages as mdBook part titles, so the sidebar matches the
-homepage. Every page stays listed, so the `docs-site.sh` checks still hold. Entries that are
+homepage, with parts for "Reference" and "Evaluating the guardian" and no "Project" part. Every page stays listed, so the `docs-site.sh` checks still hold. Entries that are
 external URLs (the evals README, `CONTRIBUTING.md`, `SECURITY.md`, absolute GitHub links ending in
 `.md`) stay on `index.md` only: in `SUMMARY.md` they would break the script's page regex and its
 `cp`. "Evaluating the guardian" and "Project" remain their own `##` sections on `index.md`.
@@ -149,7 +152,7 @@ The GitHub repo description also holds the old tagline. The PR body lists
 
 1. Rewrite `README.md` as described under Design.
 2. Rewrite `docs/index.md` with the logo hero, the pitch, Get started, and the grouped topic list,
-   keeping every entry. Add `docs/theme/hero.css` and register it in `docs/book.toml`.
+   keeping every entry. Add `docs/assets/hero.css` and register it in `docs/book.toml`.
 3. Regroup `docs/SUMMARY.md` to match.
 4. Add the why paragraphs to `docs/remote.md` and `docs/android.md`.
 5. Update the tagline in `docs/book.toml` and `.github/scripts/docs-site.sh`.
@@ -167,7 +170,7 @@ The GitHub repo description also holds the old tagline. The PR body lists
 - `docs/remote.md`
 - `docs/android.md`
 - `docs/book.toml` (description, `additional-css`)
-- `docs/theme/hero.css` (new)
+- `docs/assets/hero.css` (new)
 - `.github/scripts/docs-site.sh` (tagline string only)
 - `tasks/design/documentation.md` (README outline)
 - `tasks/fontaine_harness_plan.md` (`### Project` Decisions: one dated line)
@@ -180,8 +183,6 @@ The GitHub repo description also holds the old tagline. The PR body lists
 - **Duplicate the pitch in the README and the homepage.** They serve different audiences: GitHub
   visitors and site visitors. Each must stand alone, and the README stays a thin front door, with
   the pitch plus pointers.
-- **Placeholder comments, not placeholder images.** A broken or fake image makes a page less
-  inviting than no image at all.
 
 ## Decisions
 
