@@ -90,9 +90,6 @@ replaces its comment with an `<img>` of that name:
 - phone: `Screenshot_20261209-085206.png` (the sessions home) beside
   `Screenshot_20261209-085154.png` (the session drawer in AFK mode), each about 280 px wide.
 
-Once the files are in `docs/assets/screenshots/`, process them with Pillow (already installed)
-before linking: crop the phone status bar, and downscale every image to at most 1600 px wide.
-
 ### `docs/index.md`
 
 1. **A hero with the logo**, then the same tagline, the pitch paragraph and the four pillars as in the
@@ -149,7 +146,9 @@ Update the same one-line tagline in the other two places it appears, so search r
 - the `docs-site.sh` `llms.txt` blockquote.
 
 The GitHub repo description also holds the old tagline. The PR body lists
-`gh repo edit madesroches/fontaine --description "<new tagline>"` as a maintainer step.
+`gh repo edit madesroches/fontaine --description "<new tagline>"` as a maintainer step, next to
+the screenshot step: copy the captures into `docs/assets/screenshots/`, crop the phone status bar,
+downscale to at most 1600 px wide, and swap each placeholder comment for its `<img>`.
 
 ## Implementation Steps
 
