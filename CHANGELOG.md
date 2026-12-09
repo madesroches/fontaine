@@ -6,6 +6,8 @@ All notable changes are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-08
+
 ### Changed
 
 - The device slash gate is an exhaustive deny-list with a reason for each exception
