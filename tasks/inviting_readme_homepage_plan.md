@@ -82,6 +82,13 @@ the following, in order.
 
 Add an HTML comment `<!-- screenshot: ... -->` where each visual will go: one TUI capture after the
 pillars and one phone capture in the phone section. No image is linked until a real capture exists.
+The maintainer's captures (in `/mnt/d/temp/screenshots`, outside the workspace) are picked as
+follows. Each comment names its file under `docs/assets/screenshots/`, so a capture copied there
+replaces its comment with an `<img>` of that name:
+- TUI: `WindowsTerminal_phSaacpROG.png`, which shows AFK mode on and `remote: project` in the
+  status bar;
+- phone: `Screenshot_20261209-085206.png` (the sessions home) beside
+  `Screenshot_20261209-085154.png` (the session drawer in AFK mode), each about 280 px wide.
 
 ### `docs/index.md`
 
@@ -180,6 +187,9 @@ The GitHub repo description also holds the old tagline. The PR body lists
 
 - User request: the homepage opens with the logo, made to look good. That is the hero block
   under Design.
+- AFK: the screenshots stay as placeholder comments naming their target file. The agent cannot copy
+  files from outside the workspace, and a link to an image that does not exist would fail the
+  link checks.
 
 ## Documentation
 
