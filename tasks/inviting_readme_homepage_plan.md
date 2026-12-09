@@ -63,8 +63,9 @@ the following, in order.
      over. Links: `instructions.md`, `extensions.md`, `plugins.md`.
 3. **A short early-days note** with one line: "Early days: no tagged release yet; installers ship
    the latest build of `main`." It replaces the closing "under construction" line.
-4. **Install.** Keep the Linux and Windows one-liners and the macOS line. Move the Android APK
-   under its own `### On your phone` subheading.
+4. **Install.** Keep the Linux and Windows one-liners and the macOS line. Delete Install's
+   "There is no tagged release yet…" sentence, which the early-days note replaces, and keep its link
+   to `installing.md`. Move the Android APK under its own `### On your phone` subheading.
 5. **Quickstart.** Unchanged, apart from a lead-in saying it takes five lines of config.
 6. **Drive it from your phone.** A new section:
    - three numbered steps: run `/remote-control-project`, scan the code in the app, press `y` in
@@ -76,7 +77,8 @@ the following, in order.
 7. **More** (replaces "Why Fontaine"). Short links to what the pillars don't cover: permission
    modes, subagents and task boards, IDE integration (ACP), headless runs and embedding, and the
    guardian scorecard.
-8. **Documentation** and **Project** sections, unchanged.
+8. **Documentation** and **Project** sections, unchanged except that Project drops its "under
+   construction" line.
 
 Add an HTML comment `<!-- screenshot: ... -->` where each visual will go: one TUI capture after the
 pillars and one phone capture in the phone section. No image is linked until a real capture exists.
@@ -111,8 +113,11 @@ pillars and one phone capture in the phone section. No image is linked until a r
 
 ### `docs/SUMMARY.md`
 
-Mirror the same grouping as mdBook part titles, so the sidebar matches the homepage. Every page
-stays listed, so the `docs-site.sh` checks still hold.
+Mirror the same grouping of `docs/` pages as mdBook part titles, so the sidebar matches the
+homepage. Every page stays listed, so the `docs-site.sh` checks still hold. Entries that are
+external URLs (the evals README, `CONTRIBUTING.md`, `SECURITY.md`, absolute GitHub links ending in
+`.md`) stay on `index.md` only: in `SUMMARY.md` they would break the script's page regex and its
+`cp`. "Evaluating the guardian" and "Project" remain their own `##` sections on `index.md`.
 
 ### `docs/remote.md` and `docs/android.md`
 
@@ -120,10 +125,8 @@ Add one short "why" paragraph after each title, before the existing intro. Nothi
 pages changes.
 - `remote.md`: start a long task at your desk and steer it from your phone or a laptop elsewhere.
   It connects peer to peer over iroh, through NAT and most firewalls, with no port forwarding,
-  VPN or account, falls back to a relay that cannot read the session, and nothing turns it on
-  but you.
-- `android.md`: your sessions in your pocket. Approve or deny a tool call, answer a question,
-  send the next prompt, switch modes or stop a turn, from anywhere.
+  VPN or account, and falls back to a relay that cannot read the session.
+- `android.md`: your sessions in your pocket, from anywhere.
 
 ### Taglines elsewhere
 
@@ -131,6 +134,9 @@ Update the same one-line tagline in the other two places it appears, so search r
 `llms.txt` match the homepage:
 - the `docs/book.toml` `description`;
 - the `docs-site.sh` `llms.txt` blockquote.
+
+The GitHub repo description also holds the old tagline. The PR body lists
+`gh repo edit madesroches/fontaine --description "<new tagline>"` as a maintainer step.
 
 ## Implementation Steps
 
@@ -140,7 +146,11 @@ Update the same one-line tagline in the other two places it appears, so search r
 3. Regroup `docs/SUMMARY.md` to match.
 4. Add the why paragraphs to `docs/remote.md` and `docs/android.md`.
 5. Update the tagline in `docs/book.toml` and `.github/scripts/docs-site.sh`.
-6. Run `.github/scripts/docs-site.sh <scratch dir>` and fix any failing check or link.
+6. Update the README outline in `tasks/design/documentation.md` (the "Root `README.md`" sentence)
+   and append a 2026-12-09 line at the end of the master plan's `### Project` Decisions
+   subsection superseding the 2026-11-08 (#530) README outline.
+7. Run `.github/scripts/docs-site.sh <scratch dir>` and, from `rust/`,
+   `cargo test -p fontaine-sdk --test docs`; fix any failing check or link.
 
 ## Files to Modify
 
@@ -152,6 +162,8 @@ Update the same one-line tagline in the other two places it appears, so search r
 - `docs/book.toml` (description, `additional-css`)
 - `docs/theme/hero.css` (new)
 - `.github/scripts/docs-site.sh` (tagline string only)
+- `tasks/design/documentation.md` (README outline)
+- `tasks/fontaine_harness_plan.md` (`### Project` Decisions: one dated line)
 
 ## Trade-offs
 
@@ -180,9 +192,11 @@ This change is documentation. `CHANGELOG.md` gets an entry when the PR is finali
   - links leaving `docs/`;
   - broken internal links and anchors, offline.
 
-  It is the only automated check that applies. If those tools are not installed locally, CI's
-  docs job runs it.
-- No Rust code changes, so `cargo` gates are unaffected.
+  If those tools are not installed locally, CI's docs job runs it.
+- `cargo test -p fontaine-sdk --test docs` (from `rust/`) checks that every relative link in
+  `README.md` and `docs/*.md` resolves and rejects standalone TODO/TBD markers, so the screenshot
+  comments must not contain them.
+- No Rust code changes, so the other `cargo` gates are unaffected.
 
 ## Manual Verification
 
