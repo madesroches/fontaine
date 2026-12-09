@@ -42,7 +42,8 @@ Two branches and two PRs, matching the two PRs the issue names. Their merge orde
 
 1. **Release-commit PR** (this branch, `902-cut-the-0-2-0-release`):
    - `CHANGELOG.md`: rename `## [Unreleased]` to `## [0.2.0] - 2026-12-08`, and insert a fresh,
-     empty `## [Unreleased]` above it.
+     empty `## [Unreleased]` above it. The release commit adds no changelog entry, so the `pr`
+     skill's changelog phase is skipped and the new `## [Unreleased]` stays empty.
    - Review the Breaking entries the issue names (#844, #850, #851, #894) and the other
      Breaking entries in the section (#903, #863, #832, #846, the remote-control renames). Each
      one must say what a caller has to change. Rewrite an entry only where it leaves that unsaid.
@@ -68,18 +69,20 @@ Two branches and two PRs, matching the two PRs the issue names. Their merge orde
 1. Edit `CHANGELOG.md` (rename the section and add the new Unreleased heading).
 2. Review the Breaking entries and add the missing "callers must..." wording, if any.
 3. Edit `docs/embedding.md:31`.
-4. Run the `dist plan` check from `rust/` and remove the temporary `rust/CHANGELOG.md` copy only (the plan JSON lives outside the repo).
-5. Commit, and open the release-commit PR (through the `pr` skill), with `Refs #902` in the body, not `Closes`. The `pr` stage moves
-   `tasks/902_release_0_2_0_plan.md` to `tasks/completed/` with the release PR.
+4. Run the `dist plan` check from `rust/` and remove the temporary `rust/CHANGELOG.md` copy with a separate `rm -f` even if the check fails (the plan JSON lives outside the repo).
+5. Commit, and open the release-commit PR (through the `pr` skill, skipping its changelog phase: the release commit adds no entry and the new `## [Unreleased]` stays empty), with `Refs #902` in the body, not `Closes`. Before invoking `pr`, commit the move of
+   `tasks/902_release_0_2_0_plan.md` to `tasks/completed/` on the release branch (`pr` moves it only when every step is done, and step 6 is on a separate branch).
 6. Create `902-bump-version-0-3-0` from `origin/main`. Bump the version, run
-   `cargo update --workspace`, run `cargo check` there, commit and push, then open a draft PR that
+   `cargo update --workspace`, run `cargo check --workspace` there, commit and push, then open a draft PR that
    names the release PR and the `v0.2.0` tag as merge prerequisites and says `Refs #902`, not `Closes`.
+
+Step 6 and the maintainer steps are tracked on #902, not by this plan.
 
 ## Files to Modify
 
 - `CHANGELOG.md`
 - `docs/embedding.md`
-- `tasks/902_release_0_2_0_plan.md` (moved to `tasks/completed/`)
+- `tasks/902_release_0_2_0_plan.md` (moved to `tasks/completed/` by an explicit commit on the release branch)
 - `rust/Cargo.toml`, `rust/Cargo.lock` (bump PR only)
 
 ## Decisions
@@ -94,10 +97,10 @@ Two branches and two PRs, matching the two PRs the issue names. Their merge orde
 
 ## Testing Strategy
 
-- From `rust/`: `cp ../CHANGELOG.md CHANGELOG.md && dist plan --tag v0.2.0 --output-format=json > "$TMPDIR/plan.json"`,
-  then `jq .announcement_changelog "$TMPDIR/plan.json"` returns non-null text that starts with the 0.2.0
-  section, and `jq '[.artifacts[]|select(.kind=="executable-zip")|.assets|map(.name)]' "$TMPDIR/plan.json"`
-  lists `LICENSE`, `README.md` and `CHANGELOG.md` for each archive. Then `rm CHANGELOG.md`. This checks dist's own parsing of the
+- From `rust/`: `plan_json=$(mktemp)`, then `cp ../CHANGELOG.md CHANGELOG.md && dist plan --tag v0.2.0 --output-format=json > "$plan_json"`,
+  then `jq .announcement_changelog "$plan_json"` returns non-null text that starts with the 0.2.0
+  section, and `jq '[.artifacts[]|select(.kind=="executable-zip")|.assets|map(.name)]' "$plan_json"`
+  lists `LICENSE`, `README.md` and `CHANGELOG.md` for each archive. Then run `rm -f CHANGELOG.md` as a separate step, even if the check failed. This checks dist's own parsing of the
   heading, which no unit test reaches.
 - The `docs/embedding.md` change is covered by the docs-site check (`.github/scripts/docs-site.sh`)
   in CI.
