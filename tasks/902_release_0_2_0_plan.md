@@ -6,8 +6,8 @@
 
 Cut 0.2.0 by following `CONTRIBUTING.md` `## Releasing`. An agent can do the repository work: the
 release-commit PR, the checks before tagging, and the follow-up PR that bumps `main` to 0.3.0. It
-stops before tagging. Tagging, approving the signing deployment, publishing to crates.io and the
-first `fontaine update` check from 0.1.0 are left to the maintainer.
+stops before tagging. Tagging, approving the signing deployment, and publishing to crates.io
+are left to the maintainer.
 
 ## Current State
 
@@ -19,6 +19,11 @@ first `fontaine update` check from 0.1.0 are left to the maintainer.
   `### Added`, `### Removed` and `### Fixed` blocks, because a 0.1.0-era layout was merged in. For
   now `dist plan --tag v0.2.0` reports `announcement_changelog: null`, so `release.yml`'s plan job
   would reject the tag (`.github/workflows/release.yml:125-129`).
+- `v0.1.0` has no GitHub release: all three `release.yml` runs for that tag failed before `sign`
+  (`sign`, `host`, `verify-draft` and `publish` were skipped). So 0.2.0 is the first published
+  GitHub release, with no installer or `latest.json` to update from. Per `CONTRIBUTING.md`
+  §After the release, the first `fontaine update` check moves to 0.3.0, and the release PR body
+  tells the maintainer so.
 - The archives (from `dist plan`) carry `CHANGELOG.md`, `LICENSE`, `README.md` and the binary on
   both targets.
 - `gh run list --workflow pg2.yml --branch main`: the latest three nightly runs are green (the most
@@ -44,14 +49,16 @@ Two branches and two PRs, matching the two PRs the issue names. Their merge orde
    - `docs/embedding.md`: change `fontaine-sdk = "0.1"` to `fontaine-sdk = "0.2"`.
    - Verify with `dist plan` (see Testing) that the notes are non-null and that the archives still
      carry LICENSE, README and CHANGELOG.
-   - The PR body includes the maintainer's remaining steps (tag, approve, publish, SDK publish,
-     update check) and says the date in the heading should be corrected if the tag is cut on
+   - The PR body includes the maintainer's remaining steps (tag, approve, publish, SDK publish),
+     notes that the first `fontaine update` check moves to 0.3.0, and says the date in the heading should be corrected if the tag is cut on
      another day.
-2. **Version-bump PR** (a second branch, `902-bump-version-0-3-0`, cut from this branch's tip):
+2. **Version-bump PR** (a second branch, `902-bump-version-0-3-0`, cut from `origin/main`, because squash merges
+   would otherwise make it carry the release commits and conflict later):
    - `rust/Cargo.toml` `[workspace.package] version = "0.3.0"`, then run
      `cargo update --workspace` from `rust/`. As in #806, this adds no changelog entry.
-   - Open it as a **draft** PR whose body says to merge it only after `v0.2.0` is tagged and
-     released. dist requires the tag to match the workspace version, so merging it before the tag
+   - Open it as a **draft** PR whose body names the release PR and the `v0.2.0` tag as merge
+     prerequisites (not as a base dependency): merge it only after the release PR is merged and
+     `v0.2.0` is tagged and released. dist requires the tag to match the workspace version, so merging it before the tag
      would block the release.
 
 ## Implementation Steps
@@ -60,30 +67,24 @@ Two branches and two PRs, matching the two PRs the issue names. Their merge orde
 2. Review the Breaking entries and add the missing "callers must..." wording, if any.
 3. Edit `docs/embedding.md:31`.
 4. Run the `dist plan` check from `rust/` and remove the temporary `rust/CHANGELOG.md` copy.
-5. Commit, and open the release-commit PR (through the `pr` skill).
-6. Create `902-bump-version-0-3-0` from the release branch. Bump the version, run
+5. Commit, and open the release-commit PR (through the `pr` skill). The `pr` stage moves
+   `tasks/902_release_0_2_0_plan.md` to `tasks/completed/` with the release PR.
+6. Create `902-bump-version-0-3-0` from `origin/main`. Bump the version, run
    `cargo update --workspace`, run `cargo check` there, commit and push, then open a draft PR that
-   names the release PR as its base dependency.
+   names the release PR and the `v0.2.0` tag as merge prerequisites.
 
 ## Files to Modify
 
 - `CHANGELOG.md`
 - `docs/embedding.md`
+- `tasks/902_release_0_2_0_plan.md` (moved to `tasks/completed/`)
 - `rust/Cargo.toml`, `rust/Cargo.lock` (bump PR only)
 
-## Trade-offs
-
-- **Bump PR as a draft, not deferred.** The issue asks for the bump. If it waited until after the
-  tag, an agent session that has already ended could never open it. A draft PR keeps it ready
-  without risking a merge before the tag.
-- **The release date is today**, not a placeholder. dist parses the heading, and a placeholder
-  would fail `announcement_changelog`. If the tag lands on another day, fixing the date is a
-  one-line change.
-- **The duplicated Changed/Added/Removed/Fixed blocks inside Unreleased stay as they are.**
-  `CONTRIBUTING.md` says released sections keep the layout they shipped with. Merging the blocks
-  would be a large rewrite of reviewed text, out of scope for the release commit.
-
 ## Decisions
+
+- 2026-12-08: The bump PR is opened as a draft, not deferred, so it exists even after the agent session ends and cannot merge before the tag.
+- 2026-12-08: The release date in the heading is today, not a placeholder, because dist parses the heading and a placeholder would fail `announcement_changelog`.
+- 2026-12-08: The duplicated Changed/Added/Removed/Fixed blocks inside Unreleased stay as they are, because `CONTRIBUTING.md` says released sections keep the layout they shipped with.
 
 ## Documentation
 
@@ -91,9 +92,10 @@ Two branches and two PRs, matching the two PRs the issue names. Their merge orde
 
 ## Testing Strategy
 
-- From `rust/`: `cp ../CHANGELOG.md CHANGELOG.md && dist plan --tag v0.2.0 --output-format=json | jq .announcement_changelog`
-  returns non-null text that starts with the 0.2.0 section. The archive assets list `LICENSE`,
-  `README.md` and `CHANGELOG.md`. Then `rm CHANGELOG.md`. This checks dist's own parsing of the
+- From `rust/`: `cp ../CHANGELOG.md CHANGELOG.md && dist plan --tag v0.2.0 --output-format=json > plan.json`,
+  then `jq .announcement_changelog plan.json` returns non-null text that starts with the 0.2.0
+  section, and `jq '[.artifacts[]|select(.kind=="executable-zip")|.assets|map(.name)]' plan.json`
+  lists `LICENSE`, `README.md` and `CHANGELOG.md` for each archive. Remove `plan.json` too. Then `rm CHANGELOG.md`. This checks dist's own parsing of the
   heading, which no unit test reaches.
 - The `docs/embedding.md` change is covered by the docs-site check (`.github/scripts/docs-site.sh`)
   in CI.
@@ -112,6 +114,4 @@ live installs, none of which an agent or CI may do:
    archive plus its `.minisig`, and `latest.json` names `v0.2.0`. The installers work.
 4. `git checkout v0.2.0`, then from `rust/` run `cargo publish -p fontaine-sdk --dry-run` followed
    by `cargo publish -p fontaine-sdk`.
-5. On Linux x86_64 and Windows x86_64: install 0.1.0 with its installer, run `fontaine update`, and
-   confirm that the receipt's `version` and `fontaine --version` both show `0.2.0`.
-6. Mark the version-bump draft PR ready and merge it.
+5. Mark the version-bump draft PR ready and merge it.
