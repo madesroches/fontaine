@@ -24,7 +24,7 @@ phone.
   over. See [instructions](instructions.md), [extensions](extensions.md) and
   [plugins](plugins.md).
 
-<!-- screenshot: the terminal UI with AFK mode on and `remote: project` in the status bar; save the capture as assets/screenshots/tui-afk.png and replace this comment with an <img> of it -->
+<img alt="The Fontaine terminal UI in AFK mode, with a subagent running and the session bound to a phone" src="assets/screenshots/tui-afk.png">
 
 ## Get started
 
