@@ -1,5 +1,9 @@
 # Remote control
 
+Start a long task at your desk and steer it from your phone or a laptop elsewhere. The connection runs
+peer to peer over iroh, through NAT and most firewalls, with no port forwarding, VPN or account, and
+falls back to a relay that cannot read the session.
+
 Remote control lets a second machine drive a live terminal session. `fontaine attach <ticket>` opens
 a full terminal UI on that machine that mirrors the session and lets you prompt it, answer its
 approvals and questions, interrupt it and run a few commands, while the session itself keeps running

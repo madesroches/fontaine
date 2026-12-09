@@ -1133,6 +1133,7 @@ spot; add a subsection, in alphabetical order, when no existing one fits.
 - 2026-10-23 (user): Every phase is done, so the phase plans moved to `tasks/completed/phases/` and the live-checks plan to `tasks/completed/`; the master plan, `tasks/design/` and `## Decisions` stay live, and remaining work is tracked as GitHub issues (`release-blocker` for the first release).
 - 2026-11-08 (#530): `docs/` is published as an mdBook site on GitHub Pages with `llms.txt`/`llms-full.txt`, built and link-checked in CI. This supersedes "no site tooling ships in v1" (`design/documentation.md`), because a site is what search engines and agents index.
 - 2026-11-08 (#530): the README is a short front door (pitch with auto and AFK mode, installers, quickstart with the installed binary, why-list, links). Install caveats, the mode table and build-from-source live only in `docs/` and `CONTRIBUTING.md`. Repository settings (description, topics, homepage, Pages source, the `FONTAINE_DOCS_SITE` variable) are left to the maintainer.
+- 2026-12-09 (#914): supersedes the 2026-11-08 (#530) README outline: the README and docs homepage are pitch pages (outcome-first tagline, four pillars, a phone-control section, grouped topics) because a front door that opens with guardian internals does not sell the product; precision stays in the linked reference pages.
 
 ### Providers
 
