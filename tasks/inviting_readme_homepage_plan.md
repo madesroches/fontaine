@@ -83,8 +83,18 @@ pillars and one phone capture in the phone section. No image is linked until a r
 
 ### `docs/index.md`
 
-1. A `# Fontaine` heading, the same tagline, the pitch paragraph and the four pillars as in the
-   README. Pillar links are relative `.md` links, as on the docs site.
+1. **A hero with the logo**, then the same tagline, the pitch paragraph and the four pillars as in the
+   README. Pillar links are relative `.md` links, as on the docs site. The hero is a centred block:
+   - the horizontal logo, large, with one `<img>` for each colour scheme;
+   - the tagline in a larger font under it.
+
+   It keeps a `# Fontaine` heading visually hidden, so the page title and the search index are
+   unchanged.
+
+   mdBook switches themes with a class on `<html>` (`light`, `rust`, `coal`, `navy`, `ayu`), not with
+   `prefers-color-scheme`. So the light and dark logos are swapped by CSS keyed on those classes,
+   in a new `docs/theme/hero.css` registered with `additional-css` in `docs/book.toml`. The images
+   reference `assets/logo/fontaine-horizontal-{light,dark}.svg`, which are already inside `docs/`.
 2. **Get started.** Three numbered steps: [install](installing.md), pick a model
    ([providers](providers.md)), and pair your phone ([Android app](android.md)).
 3. **The topic list, grouped.** Keep every existing entry and its description; reorder them under
@@ -125,8 +135,8 @@ Update the same one-line tagline in the other two places it appears, so search r
 ## Implementation Steps
 
 1. Rewrite `README.md` as described under Design.
-2. Rewrite `docs/index.md` with the pitch, Get started, and the grouped topic list, keeping every
-   entry.
+2. Rewrite `docs/index.md` with the logo hero, the pitch, Get started, and the grouped topic list,
+   keeping every entry. Add `docs/theme/hero.css` and register it in `docs/book.toml`.
 3. Regroup `docs/SUMMARY.md` to match.
 4. Add the why paragraphs to `docs/remote.md` and `docs/android.md`.
 5. Update the tagline in `docs/book.toml` and `.github/scripts/docs-site.sh`.
@@ -139,7 +149,8 @@ Update the same one-line tagline in the other two places it appears, so search r
 - `docs/SUMMARY.md`
 - `docs/remote.md`
 - `docs/android.md`
-- `docs/book.toml`
+- `docs/book.toml` (description, `additional-css`)
+- `docs/theme/hero.css` (new)
 - `.github/scripts/docs-site.sh` (tagline string only)
 
 ## Trade-offs
@@ -154,6 +165,9 @@ Update the same one-line tagline in the other two places it appears, so search r
   inviting than no image at all.
 
 ## Decisions
+
+- User request: the homepage opens with the logo, made to look good. That is the hero block
+  under Design.
 
 ## Documentation
 
@@ -172,5 +186,7 @@ This change is documentation. `CHANGELOG.md` gets an entry when the PR is finali
 
 ## Manual Verification
 
+- Run `mdbook serve docs` and open the homepage in a light theme (`light`, `rust`) and a dark one
+  (`coal`, `navy`, `ayu`). The right logo shows, centred and large, with the tagline under it.
 - Render `README.md` on the PR's GitHub file view and read the top screen. This checks the visual
   impression a human sees, which no tool scores.
