@@ -52,7 +52,7 @@ done
 {
   echo "# Fontaine"
   echo
-  echo "> A terminal AI coding agent for any model, with a guardian that judges risky tool calls, and an AFK mode that runs unattended without YOLO."
+  echo "> A coding agent you can walk away from: any model, a guardian that checks every risky move, unattended runs without YOLO, and control from your phone."
   echo
   echo "## Docs"
   echo

@@ -9,8 +9,8 @@ relative cross-links (links that leave `docs/` are absolute `https://github.com/
 `docs/` is published as an mdBook site on GitHub Pages (`docs/book.toml`, `docs/SUMMARY.md`,
 `.github/scripts/docs-site.sh`, `.github/workflows/docs.yml`) with `llms.txt` and `llms-full.txt`
 for coding agents; every page is listed in both `SUMMARY.md` and `index.md`, and the script fails
-otherwise. Root `README.md` is the thin front door (pitch with auto and AFK mode, install,
-quickstart with the installed binary, why-list, links) that links into `docs/`, not a second copy of
+otherwise. Root `README.md` is the thin front door (outcome-first tagline, four pillars, install,
+quickstart with the installed binary, a phone-control section, more links) that links into `docs/`, not a second copy of
 it; its quickstart leads with the local setup — an Ollama agent model run with the installed
 binary, no cloud key. Each page is
 delivered (or extended) by the docs step of the phase named with it — see the phase plans.

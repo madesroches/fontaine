@@ -1,0 +1,56 @@
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.hero {
+  text-align: center;
+  margin: 2rem auto 3rem;
+}
+
+.hero img {
+  display: block;
+  margin: 0 auto;
+  width: min(30rem, 90%);
+  height: auto;
+}
+
+.hero .hero-dark {
+  display: none;
+}
+
+.hero .tagline {
+  margin: 1.75rem 0 0;
+  font-size: 2.4rem;
+  font-weight: 700;
+  line-height: 1.2;
+}
+
+.hero .tagline strong {
+  font-weight: inherit;
+}
+
+html.coal .hero .hero-light,
+html.navy .hero .hero-light,
+html.ayu .hero .hero-light {
+  display: none;
+}
+
+html.coal .hero .hero-dark,
+html.navy .hero .hero-dark,
+html.ayu .hero .hero-dark {
+  display: block;
+}
+
+@media (max-width: 600px) {
+  .hero .tagline {
+    font-size: 1.7rem;
+  }
+}

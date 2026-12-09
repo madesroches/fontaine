@@ -1,12 +1,13 @@
 [book]
 title = "Fontaine"
-description = "Documentation for Fontaine, a terminal AI coding agent with a guardian that judges risky tool calls and an AFK mode that runs unattended."
+description = "Documentation for Fontaine, a coding agent you can walk away from: any model, a guardian that checks every risky move, unattended runs without YOLO, and control from your phone."
 src = "."
 
 [build]
 create-missing = false
 
 [output.html]
+additional-css = ["assets/hero.css"]
 site-url = "/fontaine/"
 git-repository-url = "https://github.com/madesroches/fontaine"
 edit-url-template = "https://github.com/madesroches/fontaine/edit/main/docs/{path}"

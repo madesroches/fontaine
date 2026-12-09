@@ -1,5 +1,8 @@
 # Android app
 
+Your sessions in your pocket, from anywhere: check in on a long run, approve a prompt or stop a turn
+without going back to your desk.
+
 The Android app is a [remote control](remote.md) controller for your phone. It scans the QR code a
 Fontaine host shows, pairs through the confirmation in the host terminal, and then sessions bound to it
 connect to it while it is open. It drives them: it shows the transcript, sends prompts and slash lines, answers approvals and questions,
