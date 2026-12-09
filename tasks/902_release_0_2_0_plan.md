@@ -15,8 +15,8 @@ are left to the maintainer.
   `cargo-dist-version = "0.32.0"`. The targets are `x86_64-unknown-linux-gnu` and
   `x86_64-pc-windows-msvc` (macOS dropped in #821).
 - `CHANGELOG.md:7`: `## [Unreleased]` holds everything since 0.1.0. The next released section is
-  `## [0.1.0] - 2026-11-30` at line 268. The Unreleased section has two sets of `### Changed`,
-  `### Added`, `### Removed` and `### Fixed` blocks, because a 0.1.0-era layout was merged in. For
+  `## [0.1.0] - 2026-11-30` at line 268. The Unreleased section has two `### Changed`
+  blocks (the first has no `####` subject sections), because a 0.1.0-era layout was merged in. For
   now `dist plan --tag v0.2.0` reports `announcement_changelog: null`, so `release.yml`'s plan job
   would reject the tag (`.github/workflows/release.yml:125-129`).
 - `v0.1.0` has no GitHub release: all three `release.yml` runs for that tag failed before `sign`
@@ -69,14 +69,14 @@ Two branches and two PRs, matching the two PRs the issue names. Their merge orde
 1. Edit `CHANGELOG.md` (rename the section and add the new Unreleased heading).
 2. Review the Breaking entries and add the missing "callers must..." wording, if any.
 3. Edit `docs/embedding.md:31`.
-4. Run the `dist plan` check from `rust/` and remove the temporary `rust/CHANGELOG.md` copy with a separate `rm -f` even if the check fails (the plan JSON lives outside the repo).
-5. Commit, and open the release-commit PR (through the `pr` skill, skipping its changelog phase: the release commit adds no entry and the new `## [Unreleased]` stays empty), with `Refs #902` in the body, not `Closes`. Before invoking `pr`, commit the move of
+4. Run the `dist plan` check from `rust/` (see Testing Strategy).
+5. Commit, and open the release-commit PR (through the `pr` skill). Before invoking `pr`, commit the move of
    `tasks/902_release_0_2_0_plan.md` to `tasks/completed/` on the release branch (`pr` moves it only when every step is done, and step 6 is on a separate branch).
 6. Create `902-bump-version-0-3-0` from `origin/main`. Bump the version, run
    `cargo update --workspace`, run `cargo check --workspace` there, commit and push, then open a draft PR that
    names the release PR and the `v0.2.0` tag as merge prerequisites and says `Refs #902`, not `Closes`.
 
-Step 6 and the maintainer steps are tracked on #902, not by this plan.
+Step 6 runs after the plan has moved to `tasks/completed/` in step 5; step 6 and the maintainer steps are tracked on #902.
 
 ## Files to Modify
 
@@ -88,8 +88,9 @@ Step 6 and the maintainer steps are tracked on #902, not by this plan.
 ## Decisions
 
 - 2026-12-08: The bump PR is opened as a draft, not deferred, so it exists even after the agent session ends and cannot merge before the tag.
+- 2026-12-08: The plan moves to `tasks/completed/` with the release-commit PR rather than after publication, because the bump branch is cut from origin/main and cannot carry the move, and the remaining steps are tracked on #902.
 - 2026-12-08: The release date in the heading is today, not a placeholder, because dist parses the heading and a placeholder would fail `announcement_changelog`.
-- 2026-12-08: The duplicated Changed/Added/Removed/Fixed blocks inside Unreleased stay as they are, because `CONTRIBUTING.md` says released sections keep the layout they shipped with.
+- 2026-12-08: The duplicated `### Changed` blocks inside Unreleased stay as they are, because `CONTRIBUTING.md` says released sections keep the layout they shipped with.
 
 ## Documentation
 
