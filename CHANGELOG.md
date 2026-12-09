@@ -6,6 +6,13 @@ All notable changes are recorded here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- The README and the docs homepage are pitch pages: an outcome-first tagline, four pillars, a
+  "Drive it from your phone" section on the Android app and the peer-to-peer remote connection,
+  and a logo hero on the homepage. The homepage and sidebar group the topics under headings, and
+  `remote.md` and `android.md` open with why you would use them (#914).
+
 ## [0.2.0] - 2026-12-08
 
 ### Changed
