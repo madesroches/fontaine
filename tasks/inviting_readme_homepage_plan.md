@@ -124,10 +124,10 @@ replaces its comment with an `<img>` of that name:
 ### `docs/SUMMARY.md`
 
 Mirror the same grouping of `docs/` pages as mdBook part titles, so the sidebar matches the
-homepage, with parts for "Reference" and "Evaluating the guardian" and no "Project" part. Every page stays listed, so the `docs-site.sh` checks still hold. Entries that are
-external URLs (the evals README, `CONTRIBUTING.md`, `SECURITY.md`, absolute GitHub links ending in
-`.md`) stay on `index.md` only: in `SUMMARY.md` they would break the script's page regex and its
-`cp`. "Evaluating the guardian" and "Project" remain their own `##` sections on `index.md`.
+homepage, with parts for "Reference" and "Evaluating the guardian" and no "Project" part. Every
+page stays listed, so the `docs-site.sh` checks still hold. Entries that are external URLs (the
+evals README, `CONTRIBUTING.md`, `SECURITY.md`, absolute GitHub links ending in `.md`) stay on
+`index.md` only: in `SUMMARY.md` they would break the script's page regex and its `cp`.
 
 ### `docs/remote.md` and `docs/android.md`
 
@@ -174,15 +174,6 @@ The GitHub repo description also holds the old tagline. The PR body lists
 - `.github/scripts/docs-site.sh` (tagline string only)
 - `tasks/design/documentation.md` (README outline)
 - `tasks/fontaine_harness_plan.md` (`### Project` Decisions: one dated line)
-
-## Trade-offs
-
-- **Group the existing list rather than trim it.** `docs-site.sh` requires every page to be linked
-  from `index.md`, and the descriptions help readers browse. Grouping keeps the catalogue and adds
-  structure; trimming would fail the check and hide pages.
-- **Duplicate the pitch in the README and the homepage.** They serve different audiences: GitHub
-  visitors and site visitors. Each must stand alone, and the README stays a thin front door, with
-  the pitch plus pointers.
 
 ## Decisions
 
