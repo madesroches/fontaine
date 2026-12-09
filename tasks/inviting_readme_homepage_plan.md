@@ -90,6 +90,9 @@ replaces its comment with an `<img>` of that name:
 - phone: `Screenshot_20261209-085206.png` (the sessions home) beside
   `Screenshot_20261209-085154.png` (the session drawer in AFK mode), each about 280 px wide.
 
+Once the files are in `docs/assets/screenshots/`, process them with Pillow (already installed)
+before linking: crop the phone status bar, and downscale every image to at most 1600 px wide.
+
 ### `docs/index.md`
 
 1. **A hero with the logo**, then the same tagline, the pitch paragraph and the four pillars as in the
