@@ -210,7 +210,7 @@ async fn bare_warns_that_the_cli_adds_the_account_email_and_init_says_so() {
     assert_eq!(out.code, Some(0), "{}", out.stderr);
     assert!(
         out.stderr
-            .contains("adds the account email to every request"),
+            .contains("provider adds account_email, date to every request"),
         "{}",
         out.stderr
     );

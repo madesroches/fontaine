@@ -74,7 +74,7 @@ pub(crate) fn provider_available(config: &Config, models: &Models) -> bool {
 
 /// Whether the root toolset leaves `websearch` in: the provider's search is a tool like any
 /// other, so `--tools` that does not name it withholds it.
-fn toolset_allows(root_tools: Option<&[String]>) -> bool {
+pub(crate) fn toolset_allows(root_tools: Option<&[String]>) -> bool {
     root_tools.is_none_or(|only| only.iter().any(|name| name == TOOL))
 }
 

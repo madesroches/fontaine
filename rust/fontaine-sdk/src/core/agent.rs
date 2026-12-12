@@ -390,10 +390,7 @@ pub(crate) struct Setup {
 /// configured backend and no container runtime for the default one.
 fn warn_if_no_search(setup: &AgentSetup) {
     if setup.warn_no_search
-        && setup
-            .root_tools
-            .as_ref()
-            .is_none_or(|only| only.iter().any(|name| name == "websearch"))
+        && native_search::toolset_allows(setup.root_tools.as_deref())
         && !native_search::provider_available(&setup.config, &setup.models)
         && setup.config.websearch.backend.is_none()
         && setup.config.default_search_runtime(&*setup.env).is_none()
@@ -406,18 +403,14 @@ fn warn_if_no_search(setup: &AgentSetup) {
 
 /// A bare session cannot keep out what the provider adds itself, so it says so once.
 fn warn_if_provider_injects(setup: &AgentSetup) {
-    if setup.bare
-        && !setup
-            .models
-            .main
-            .kind
-            .provider()
-            .injected_context()
-            .is_empty()
-    {
-        setup.approver.warn(
-            "--bare: the claude-subscription account's CLI adds the account email to every request; use an API-key account for an identity-free context",
-        );
+    let provider = setup.models.main.kind.provider();
+    let injected = provider.injected_context();
+    if setup.bare && !injected.is_empty() {
+        setup.approver.warn(&format!(
+            "--bare: the {} provider adds {} to every request; use an API-key account for an identity-free context",
+            provider.name(),
+            injected.join(", "),
+        ));
     }
 }
 
