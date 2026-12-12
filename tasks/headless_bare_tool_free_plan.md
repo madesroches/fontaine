@@ -124,6 +124,7 @@ keeps what gates.**
 | `SubagentStart` hook `additionalContext` (prepended to the child's prompt) | Dropped when bare |
 | `Stop`/`SubagentStop` block reason | Kept: blocking the stop is gating, and the continuation text is how the block takes effect |
 | `Stop`/`SubagentStop` context-only (non-blocking `additionalContext`) | Dropped when bare: only blocked reasons are collected |
+| `pre_compact` | Plain output dropped as compaction focus; a block is kept |
 | Settings files (accounts, rules, mode, guardian) | Loaded as usual |
 | Guardian's own context (project instructions, environment) | Unchanged |
 | `--append-system-prompt` | Kept: the caller gives it |

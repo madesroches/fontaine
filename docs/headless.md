@@ -110,7 +110,7 @@ instruction files (`CLAUDE.md`, `FONTAINE.md`, including the ones that join a `r
 prompt), auto memory (the prompt layer, the `(memory)` root and the `memory` tool), skills, agent files and output
 styles, configured and plugin MCP and LSP servers, and the text hooks inject: `session_start` and
 `user_prompt_submit` context, `post_tool_use` `additionalContext`, `subagent_start` context and the context-only answer of a `stop` or
-`subagent_stop` hook. The first time hook context is dropped a warning goes to stderr.
+`subagent_stop` hook, and a `pre_compact` hook's plain output (a block still blocks). The first time hook context is dropped a warning goes to stderr.
 
 It keeps what gates: settings files, permission rules and mode, the guardian and every hook (a hook that blocks still blocks, and a
 `stop` hook that blocks still keeps the turn going). `--append-system-prompt` is kept, because the caller gave it.

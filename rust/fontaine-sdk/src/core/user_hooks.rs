@@ -1844,6 +1844,9 @@ impl LifecycleHooks {
             if answer.blocked.is_some() {
                 return CompactGate::Blocked(hook.block_text(answer));
             }
+            if self.inner.bare {
+                continue;
+            }
             if let Some(plain) = answer
                 .plain
                 .as_deref()
