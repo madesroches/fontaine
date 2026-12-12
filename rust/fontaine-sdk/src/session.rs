@@ -100,6 +100,7 @@ pub struct SessionBuilder {
     allowed_tools: Vec<String>,
     disallowed_tools: Vec<String>,
     builtin_tools: Option<Vec<String>>,
+    bare: bool,
     include_partial_messages: bool,
     add_dirs: Vec<PathBuf>,
     resume: Option<SessionRef>,
@@ -145,6 +146,7 @@ impl SessionBuilder {
             allowed_tools: Vec::new(),
             disallowed_tools: Vec::new(),
             builtin_tools: None,
+            bare: false,
             include_partial_messages: false,
             add_dirs: Vec::new(),
             resume: None,
@@ -223,6 +225,14 @@ impl SessionBuilder {
     /// The tools the root agent is built with. The list must also name every host tool to keep.
     pub fn builtin_tools(mut self, names: Vec<String>) -> Self {
         self.builtin_tools = Some(names);
+        self
+    }
+
+    /// Keeps what the user or project would add out of the model's context: instruction files,
+    /// auto memory, skills, configured MCP and LSP servers and the text hooks inject. Settings
+    /// and hooks still gate.
+    pub fn bare(mut self, bare: bool) -> Self {
+        self.bare = bare;
         self
     }
 
@@ -362,6 +372,7 @@ impl SessionBuilder {
             hooks: self.hooks.clone(),
             host_tools,
             root_tools: self.builtin_tools.clone(),
+            bare: self.bare,
         }
     }
 
@@ -414,6 +425,7 @@ impl SessionBuilder {
                 mode: assemble::session_mode(requested),
                 project_executables,
                 record_resume: true,
+                bare: self.bare,
             },
             &mut config,
             &mut warnings,
@@ -550,6 +562,7 @@ struct Wiring {
     hooks: Vec<CallbackHook>,
     host_tools: Vec<(&'static str, Arc<dyn HostTool>)>,
     root_tools: Option<Vec<String>>,
+    bare: bool,
 }
 
 impl Wiring {
@@ -559,6 +572,7 @@ impl Wiring {
         setup.callback_hooks.extend(self.hooks);
         setup.host_tools = self.host_tools;
         setup.root_tools = self.root_tools;
+        setup.bare = self.bare;
         setup.confirm_project_servers = false;
         setup.scheduling = false;
     }

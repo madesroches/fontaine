@@ -196,7 +196,41 @@ pub struct PromptPieces {
     pub append: Option<String>,
 }
 
+/// One layer of the built system prompt, as the `init` event reports it.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct PromptLayer {
+    pub layer: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+}
+
 impl PromptPieces {
+    /// The layers present, in the order they are joined. `replaced` is whether `base` holds a
+    /// `--system-prompt` replacement instead of the default base.
+    pub fn layer_list(&self, replaced: bool) -> Vec<PromptLayer> {
+        let plain = |layer| PromptLayer { layer, path: None };
+        let mut out = vec![plain(if replaced { "system_prompt" } else { "base" })];
+        out.extend(self.instructions.iter().map(|(path, _)| PromptLayer {
+            layer: "instructions",
+            path: Some(path.display().to_string()),
+        }));
+        let optional = [
+            ("memory", &self.memory),
+            ("skills", &self.skills),
+            ("scheduling", &self.scheduling),
+            ("mcp", &self.mcp),
+            ("output_style", &self.output_style),
+            ("append", &self.append),
+        ];
+        out.extend(
+            optional
+                .into_iter()
+                .filter(|(_, text)| text.is_some())
+                .map(|(layer, _)| plain(layer)),
+        );
+        out
+    }
+
     pub fn join(&self) -> String {
         self.texts().collect::<Vec<_>>().join("\n\n")
     }
@@ -279,6 +313,46 @@ mod tests {
             server.to_string(),
             names.iter().map(|n| n.to_string()).collect(),
         )
+    }
+
+    #[test]
+    fn the_layer_list_names_each_layer_present_in_join_order() {
+        let mut pieces = PromptPieces {
+            base: "b".into(),
+            ..PromptPieces::default()
+        };
+        let names = |pieces: &PromptPieces, replaced| {
+            pieces
+                .layer_list(replaced)
+                .into_iter()
+                .map(|l| l.layer)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(names(&pieces, false), ["base"]);
+        assert_eq!(names(&pieces, true), ["system_prompt"]);
+        pieces.instructions = vec![(PathBuf::from("/p/CLAUDE.md"), "x".into())];
+        pieces.memory = Some("m".into());
+        pieces.skills = Some("s".into());
+        pieces.scheduling = Some("c".into());
+        pieces.mcp = Some("p".into());
+        pieces.output_style = Some("o".into());
+        pieces.append = Some("a".into());
+        assert_eq!(
+            names(&pieces, false),
+            [
+                "base",
+                "instructions",
+                "memory",
+                "skills",
+                "scheduling",
+                "mcp",
+                "output_style",
+                "append"
+            ]
+        );
+        let list = pieces.layer_list(false);
+        assert_eq!(list[1].path.as_deref(), Some("/p/CLAUDE.md"));
+        assert_eq!(list[0].path, None);
     }
 
     #[test]

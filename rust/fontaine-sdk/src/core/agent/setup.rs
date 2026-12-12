@@ -635,6 +635,7 @@ pub(super) fn gates(
 ) -> Result<Gates, RuntimeError> {
     configure_state(setup, state);
     super::warn_if_no_search(setup);
+    super::warn_if_provider_injects(setup);
     let mut retained = retained(setup, state)?;
     let HookStages {
         pipeline,
@@ -658,8 +659,10 @@ pub(super) fn gates(
         state,
         PostHookStage::new(post, state.clone())
             .with_failure_hooks(post_failure)
-            .with_plugins(plugins),
-        &instruction_stage,
+            .with_plugins(plugins)
+            .bare(setup.bare),
+        // A bare session never attaches nested instruction files to a result.
+        (!setup.bare).then_some(&instruction_stage),
         retained.lsp.is_active().then(|| DiagnosticsStage {
             servers: retained.lsp.clone(),
             workspace: super::lsp::workspace(state),
@@ -859,7 +862,8 @@ pub(super) fn permission_pipeline(
         state.clone(),
         setup.approver.clone(),
     )
-    .with_plugins(plugins.clone());
+    .with_plugins(plugins.clone())
+    .bare(setup.bare);
     state.agents().set_lifecycle(Arc::new(subagents));
     let pipeline = Arc::new(PermissionPipeline::new(PipelineParams {
         state: state.clone(),
@@ -881,7 +885,8 @@ pub(super) fn permission_pipeline(
             setup.approver.clone(),
         )
         .with_plugins(plugins.clone())
-        .with_guardian(guardian.clone()),
+        .with_guardian(guardian.clone())
+        .bare(setup.bare),
         plugins,
         elicitation: std::mem::take(&mut hooks.elicitation),
     })
@@ -895,15 +900,16 @@ pub(super) fn result_pipeline(
     tree: &Arc<AgentTree>,
     state: &Arc<SessionState>,
     post_hooks: PostHookStage,
-    instructions: &Arc<InstructionStage>,
+    instructions: Option<&Arc<InstructionStage>>,
     diagnostics: Option<DiagnosticsStage>,
 ) -> (Arc<ResultPipeline>, Option<Arc<RwLock<Backend>>>) {
-    let mut results = ResultPipeline::new()
-        .with_stage(
-            StageKind::Notifications,
-            Arc::new(NotificationStage { tree: tree.clone() }),
-        )
-        .with_stage(StageKind::Instructions, instructions.clone());
+    let mut results = ResultPipeline::new().with_stage(
+        StageKind::Notifications,
+        Arc::new(NotificationStage { tree: tree.clone() }),
+    );
+    if let Some(instructions) = instructions {
+        results = results.with_stage(StageKind::Instructions, instructions.clone());
+    }
     if let Some(stage) = diagnostics {
         results = results.with_stage(StageKind::Diagnostics, Arc::new(stage));
     }
@@ -978,6 +984,8 @@ pub(super) fn retained(
         host_mcp: setup.host_mcp.clone(),
         host_tools: setup.host_tools.clone(),
         root_tools: setup.root_tools.clone(),
+        bare: setup.bare,
+        bare_hook_warned: std::sync::atomic::AtomicBool::new(false),
         env: setup.env.clone(),
         searxng: Arc::default(),
         jobs: Arc::default(),
@@ -1080,6 +1088,7 @@ fn child_runner(
     let preamble_home = retained.home.clone();
     let preamble_system = retained.system_prompt.clone();
     let preamble_posix_shell = super::posix_shell(&retained.git_bash);
+    let preamble_bare = retained.bare;
     Arc::new(CoreChildRunner {
         context: Arc::new(ChildContext {
             state: state.clone(),
@@ -1092,12 +1101,16 @@ fn child_runner(
             max_output_tokens: retained.max_output_tokens,
             preamble: Arc::new(move |agent_type: &AgentType| {
                 let roots: Vec<PathBuf> = preamble_state.scope().roots().to_vec();
-                let sources = Sources::for_state(
-                    &preamble_state,
-                    &preamble_config_dir,
-                    preamble_home.as_deref(),
-                );
-                let instructions = instructions::load(&sources).files;
+                let instructions = if preamble_bare {
+                    Vec::new()
+                } else {
+                    let sources = Sources::for_state(
+                        &preamble_state,
+                        &preamble_config_dir,
+                        preamble_home.as_deref(),
+                    );
+                    instructions::load(&sources).files
+                };
                 let layer = if agent_type.inherits_context {
                     prompt::fork_layer()
                 } else {

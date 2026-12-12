@@ -79,6 +79,7 @@ rest is optional.
 | `max_turns(n)`, `max_budget_usd(usd)` | The same limits as `--max-turns` and `--max-budget-usd`. A budget needs a main model with a known price. |
 | `allowed_tools(rules)`, `disallowed_tools(rules)` | Rules at the command-line scope, below the permission floor. |
 | `builtin_tools(names)` | The tools the root agent is built with. The list must also name every host tool you want to keep. |
+| `bare(on)` | Keeps instruction files, auto memory, skills, configured MCP and LSP servers and hook-injected text out of the model's context, as headless [`--bare`](headless.md#clean-model-probes) does. Settings and hooks still gate. |
 | `include_partial_messages(on)` | Emit `assistant_delta` events as the answer streams. Off by default. |
 | `add_dir(dir)` | An extra workspace root. |
 | `resume(SessionRef::Continue \| SessionRef::Id(..))`, `fork()` | Start from a stored session; `fork` copies it. |

@@ -195,6 +195,32 @@ async fn a_mid_stream_denial_does_not_fail_the_turn() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn bare_warns_that_the_cli_adds_the_account_email_and_init_says_so() {
+    let claude = Claude::new(json!({"responses": [{"text": "done"}]}));
+    let out = claude
+        .headless(&[
+            "--bare",
+            "--tools",
+            "",
+            "--output-format",
+            "stream-json",
+            "hi",
+        ])
+        .await;
+    assert_eq!(out.code, Some(0), "{}", out.stderr);
+    assert!(
+        out.stderr
+            .contains("adds the account email to every request"),
+        "{}",
+        out.stderr
+    );
+    let lines = out.lines();
+    let init = of_type(&lines, "init")[0];
+    assert_eq!(init["bare"], json!(true));
+    assert_eq!(init["provider_context"], json!(["account_email", "date"]));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_thinking_turn_with_an_estimate_answers() {
     let claude = Claude::new(json!({"responses": [
         {"thinking": {"thinking": "hmm", "signature": "sig"}, "thinking_tokens": true,

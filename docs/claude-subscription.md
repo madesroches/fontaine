@@ -302,6 +302,8 @@ and no switch in 2.1.319 removes them without also breaking sign-in:
 - the current date and a token-budget line after it.
 
 These come from the CLI, not from Fontaine, which still does not present itself as Claude Code.
+Because the email and the date cannot be removed, a headless [`--bare`](headless.md#clean-model-probes)
+run on this account prints a warning, and `init.provider_context` lists `account_email` and `date`.
 Measured on 2.1.319 over a 5-step tool loop of about 8200-token tool results: a native session
 writes about one tool result per step; with the earlier layout the adapter writes about 25300 per
 step (the previous message again, without the reminder, plus the new one); with the current layout

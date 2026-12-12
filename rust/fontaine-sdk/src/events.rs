@@ -126,6 +126,12 @@ pub struct Init {
     pub project_executables: bool,
     pub suspended_allow_rules: Vec<String>,
     pub tools: Vec<String>,
+    /// Whether `--bare` keeps user and project context out of the model's view.
+    pub bare: bool,
+    /// The layers of the system prompt the session was built with.
+    pub prompt_layers: Vec<crate::core::prompt::PromptLayer>,
+    /// What the provider adds to every request that Fontaine cannot remove.
+    pub provider_context: Vec<&'static str>,
 }
 
 /// An `assistant` or `assistant_delta` payload.
@@ -542,6 +548,9 @@ pub fn init_event(runtime: &AgentRuntime, data_dir: &Path) -> Event {
                 Vec::new()
             },
             tools: runtime.tool_names(),
+            bare: runtime.is_bare(),
+            prompt_layers: runtime.prompt_layers(),
+            provider_context: runtime.provider_context().to_vec(),
         },
     ))
 }
@@ -961,11 +970,17 @@ mod tests {
                 project_executables: true,
                 suspended_allow_rules: Vec::new(),
                 tools: vec!["read".into()],
+                bare: true,
+                prompt_layers: vec![crate::core::prompt::PromptLayer {
+                    layer: "system_prompt",
+                    path: None,
+                }],
+                provider_context: vec!["account_email"],
             },
         ));
         assert_eq!(
             json_of(&init),
-            r#"{"model":"a/m","guardian_model":null,"guardian_available":null,"guardian_profile":"full","permission_mode":"manual","workspace_roots":["/w"],"config_sources":[{"scope":"user","path":"/c/settings.toml","loaded":true}],"workspace_trust":"trusted","project_executables":true,"suspended_allow_rules":[],"tools":["read"],"type":"init","schema_version":1,"session_id":"sid-1"}"#
+            r#"{"model":"a/m","guardian_model":null,"guardian_available":null,"guardian_profile":"full","permission_mode":"manual","workspace_roots":["/w"],"config_sources":[{"scope":"user","path":"/c/settings.toml","loaded":true}],"workspace_trust":"trusted","project_executables":true,"suspended_allow_rules":[],"tools":["read"],"bare":true,"prompt_layers":[{"layer":"system_prompt"}],"provider_context":["account_email"],"type":"init","schema_version":1,"session_id":"sid-1"}"#
         );
     }
 

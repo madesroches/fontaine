@@ -175,6 +175,34 @@ fn session_name(cli: &Cli) -> Result<Option<String>, u8> {
         .transpose()
 }
 
+/// The built-in tool list `--tools` names. MCP tools are not built-in, so `mcp__*` entries are
+/// refused here rather than silently doing nothing.
+fn tool_list(cli: &Cli) -> Result<Option<Vec<String>>, String> {
+    let Some(text) = cli.tools.as_deref() else {
+        return Ok(None);
+    };
+    let tools = fontaine_sdk::core::extensions::parse_tool_list(text)?;
+    if let Some(tool) = tools
+        .iter()
+        .flatten()
+        .find(|tool| tool.starts_with("mcp__"))
+    {
+        return Err(format!(
+            "`--tools`: `{tool}` is an MCP tool; `--tools` names built-in tools, and MCP servers are governed by the MCP configuration"
+        ));
+    }
+    Ok(tools)
+}
+
+/// What `--tools` and `--bare` ask for.
+fn check_context_flags(cli: &Cli) -> Result<(), ExitCode> {
+    tool_list(cli).map_err(usage)?;
+    if cli.bare && !cli.print {
+        return Err(usage("--bare needs -p: it exists for scripted runs"));
+    }
+    Ok(())
+}
+
 /// What the session flags ask for.
 fn check_session_flags(cli: &Cli) -> Result<(), ExitCode> {
     session_name(cli).map_err(ExitCode::from)?;
@@ -371,6 +399,11 @@ pub fn run(args: impl IntoIterator<Item = OsString>, mut host: Host) -> ExitCode
         return attach_cmd::run_remote(args, &host);
     }
     if let Err(code) = check_session_flags(&cli) {
+        return code;
+    }
+    if cli.command.is_none()
+        && let Err(code) = check_context_flags(&cli)
+    {
         return code;
     }
     if let Err(code) = apply_cd(&cli, &mut host) {
@@ -817,6 +850,7 @@ fn prepare_session(
             mode,
             project_executables,
             record_resume,
+            bare: cli.bare,
         },
         config,
         &mut warnings,
@@ -908,6 +942,8 @@ fn setup_params(
         max_budget_usd: cli.max_budget_usd,
         system_prompt: cli.system_prompt.clone(),
         append_system_prompt: cli.append_system_prompt.clone(),
+        root_tools: tool_list(cli).expect("--tools was checked at startup"),
+        bare: cli.bare,
         json_schema,
         headless,
         afk: requested_mode(cli, config) == PermissionMode::Afk,

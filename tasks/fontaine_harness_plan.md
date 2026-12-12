@@ -964,6 +964,10 @@ spot; add a subsection, in alphabetical order, when no existing one fits.
 - 2026-12-01 (#59): ACP diffs stay hunk-level (deviation from the whole-file `oldText`/`newText`): reconstructing whole files would re-implement each edit tool's logic outside the tool and race the write. Provider warnings go to stderr in ACP, because the provider warn sink is process-global and would misroute warnings between concurrent sessions. ACP v1 has no agent-initiated turn, so idle notes arrive with the next prompt.
 - 2026-12-01 (#59): Tool kind is an SDK-side `ToolKind` column in `tools/descriptor.rs`, mapped to ACP's kind in the binary, so the SDK does not depend on the ACP schema; `ask_user` maps to an elicitation form with a titled property per question and an optional free-text companion; the effort option's unset entry is the value `default`; `usage_update` is sent only when the window and the last call's input tokens are both known.
 - 2026-12-01 (#59): The ACP `model` option lists the configured model roles plus the current model and does not query provider listings, because they need network calls at session start.
+- 2026-12-12 (#916): Fontaine's `--bare` drops the skill index (Claude Code keeps skills, resolved via `/skill-name`).
+- 2026-12-12 (#916): Fontaine's `--bare` keeps hooks running but drops their model-visible text (Claude Code skips hooks): a hook can still gate.
+- 2026-12-12 (#916): `--bare` is headless-only (Claude Code also accepts it interactively): it exists for scripted probes, and a TUI session without instruction files, memory or skills has no use case yet.
+- 2026-12-12 (#916): `init` gains `bare`, `prompt_layers` and `provider_context`, additive within `headless-v1`; a `claude-subscription` main model under `--bare` is warned about, not refused, because its CLI adds the account email and date and `provider_context` lets a caller fail its own probe.
 
 ### MCP
 

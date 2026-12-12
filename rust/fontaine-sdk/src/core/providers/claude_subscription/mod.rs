@@ -363,6 +363,10 @@ impl Provider for ClaudeSubscription {
         Ok(())
     }
 
+    fn injected_context(&self) -> &'static [&'static str] {
+        &["account_email", "date"]
+    }
+
     fn external_login(&self, account: &Account, env: &SharedEnv) -> Option<ExternalLogin> {
         Some(login_command(
             account.cli_path.as_deref(),

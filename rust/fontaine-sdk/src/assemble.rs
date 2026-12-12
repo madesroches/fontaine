@@ -359,6 +359,9 @@ pub struct PrepareParams<'a> {
     pub mode: PermissionMode,
     pub project_executables: bool,
     pub record_resume: bool,
+    /// Keep what the user or project would add out of the model's context: auto memory,
+    /// configured and plugin MCP and LSP servers, and the extension files.
+    pub bare: bool,
 }
 
 /// Opens the session and gathers what the first model call needs: the roots, the scratch and
@@ -406,7 +409,7 @@ pub fn prepare_session(
         }
     };
     let scratch_path = scratch.as_ref().map(|s| s.path().to_path_buf());
-    let memory_root = if config.memory.auto {
+    let memory_root = if config.memory.auto && !p.bare {
         match memory::ensure_dir(&memory::dir(&p.dirs.data, &roots.roots[0])) {
             Ok(dir) => {
                 roots.roots.push(dir.clone());
@@ -439,6 +442,12 @@ pub fn prepare_session(
     config
         .apply_plugins(&contributions)
         .map_err(EmbedError::config_from)?;
+    if p.bare {
+        config.mcp_servers.clear();
+        config.mcp_origins.clear();
+        config.lsp_servers.clear();
+        config.plugin_lsp_servers.clear();
+    }
     for text in config
         .warnings
         .iter()
@@ -451,14 +460,18 @@ pub fn prepare_session(
     // name their tools: toolset cutting drops them.
     let servers: Vec<String> = config.mcp_servers.keys().cloned().collect();
     let mut extension_warnings = Vec::new();
-    let extensions = extensions::load(&mut extensions::LoadParams {
-        config_dir: &p.dirs.config,
-        project_root: &config.workspace,
-        servers: &servers,
-        plugins: &contributions.dirs,
-        warnings: &mut extension_warnings,
-    })
-    .map_err(EmbedError::config_from)?;
+    let extensions = if p.bare {
+        extensions::Extensions::default()
+    } else {
+        extensions::load(&mut extensions::LoadParams {
+            config_dir: &p.dirs.config,
+            project_root: &config.workspace,
+            servers: &servers,
+            plugins: &contributions.dirs,
+            warnings: &mut extension_warnings,
+        })
+        .map_err(EmbedError::config_from)?
+    };
     warnings.extend(
         extension_warnings
             .into_iter()
@@ -569,6 +582,10 @@ pub struct SetupParams {
     pub max_budget_usd: Option<f64>,
     pub system_prompt: Option<String>,
     pub append_system_prompt: Option<String>,
+    /// The built-in tools the root agent is built with; `None` is all of them.
+    pub root_tools: Option<Vec<String>>,
+    /// Keep instruction files, skills and hook-added text out of the model's context.
+    pub bare: bool,
     pub json_schema: Option<Schema>,
     pub headless: bool,
     /// The session asked to start in AFK mode.
@@ -645,7 +662,8 @@ pub fn agent_setup(
         session_agents: Vec::new(),
         host_mcp: None,
         host_tools: Vec::new(),
-        root_tools: None,
+        root_tools: p.root_tools,
+        bare: p.bare,
         afk: p.afk,
         approver: Arc::new(DenyAll),
         home: prep.home,

@@ -72,9 +72,23 @@ pub(crate) fn provider_available(config: &Config, models: &Models) -> bool {
     provider_entry(config, models).is_some()
 }
 
+/// Whether the root toolset leaves `websearch` in: the provider's search is a tool like any
+/// other, so `--tools` that does not name it withholds it.
+fn toolset_allows(root_tools: Option<&[String]>) -> bool {
+    root_tools.is_none_or(|only| only.iter().any(|name| name == TOOL))
+}
+
 /// The tool entry the request carries now, or `None` when the client-side backend (if any)
-/// serves searches.
-pub(crate) fn offered(config: &Config, models: &Models, state: &SessionState) -> Option<Value> {
+/// serves searches or the root toolset leaves `websearch` out.
+pub(crate) fn offered(
+    config: &Config,
+    models: &Models,
+    state: &SessionState,
+    root_tools: Option<&[String]>,
+) -> Option<Value> {
+    if !toolset_allows(root_tools) {
+        return None;
+    }
     let entry = provider_entry(config, models)?;
     if hook_covers(config) {
         return None;
@@ -98,6 +112,14 @@ mod tests {
             ask: list(ask),
             allow: list(allow),
         }
+    }
+
+    #[test]
+    fn the_toolset_gates_the_provider_search() {
+        assert!(toolset_allows(None));
+        assert!(!toolset_allows(Some(&[])));
+        assert!(!toolset_allows(Some(&["read".to_string()])));
+        assert!(toolset_allows(Some(&["websearch".to_string()])));
     }
 
     fn provider_available_for(kind: &str, base_url: Option<&str>, native: &str) -> bool {

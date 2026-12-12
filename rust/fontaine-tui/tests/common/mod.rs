@@ -455,6 +455,7 @@ impl World {
             host_mcp: None,
             host_tools: Vec::new(),
             root_tools: None,
+            bare: false,
             afk: false,
             scheduling: true,
             approver: Arc::new(DenyAll),

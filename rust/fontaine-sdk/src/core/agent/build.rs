@@ -223,7 +223,11 @@ fn scheduling(p: &Parts<'_>) -> bool {
 
 fn prompt_layers(p: &Parts<'_>) -> (prompt::PromptPieces, Sources, Loaded) {
     let sources = Sources::for_state(p.state, &p.setup.config_dir, p.setup.home.as_deref());
-    let loaded = instructions::load(&sources);
+    let loaded = if p.setup.bare {
+        Loaded::default()
+    } else {
+        instructions::load(&sources)
+    };
     let skill_index = skills::index(&p.skills.extensions());
     let memory = p.state.memory_root.as_deref().map(|dir| {
         let notes = memory::load(dir);
@@ -469,7 +473,7 @@ fn finish_builder(p: &Parts<'_>, preamble: String) -> (Agent, bool) {
     if let Some(options) = p.models.main.provider_options() {
         builder = builder.provider_options(options);
     }
-    let native = native_search::offered(p.config, p.models, p.state);
+    let native = native_search::offered(p.config, p.models, p.state, p.setup.root_tools.as_deref());
     if let Some(entry) = &native {
         builder = builder.additional_params(serde_json::json!({ "tools": [entry] }));
     }
