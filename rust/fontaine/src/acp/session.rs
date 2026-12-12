@@ -668,6 +668,7 @@ pub async fn open(
             mode: assemble::session_mode(requested),
             project_executables,
             record_resume: true,
+            bare: false,
         },
         &mut config,
         &mut warnings,

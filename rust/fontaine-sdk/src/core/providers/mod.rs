@@ -213,6 +213,12 @@ pub trait Provider: Send + Sync + 'static {
     fn external_login(&self, _account: &Account, _env: &SharedEnv) -> Option<ExternalLogin> {
         None
     }
+
+    /// What the provider adds to every request that Fontaine cannot remove, such as an account
+    /// email a program adds on its own; empty for a plain API.
+    fn injected_context(&self) -> &'static [&'static str] {
+        &[]
+    }
 }
 
 /// An external program's own sign-in, to run with the terminal's stdin and stdout.
@@ -510,6 +516,18 @@ mod tests {
             assert_eq!(find(name).map(|p| p.name()), Some(name));
         }
         assert!(find("nope").is_none());
+    }
+
+    #[test]
+    fn only_the_claude_cli_injects_context() {
+        for name in names() {
+            let injected = find(name).expect("listed").injected_context();
+            if name == "claude-subscription" {
+                assert_eq!(injected, ["account_email", "date"]);
+            } else {
+                assert!(injected.is_empty(), "{name}");
+            }
+        }
     }
 
     #[tokio::test]

@@ -944,7 +944,8 @@ impl ChildRunner for CoreChildRunner {
             } else {
                 request.prompt
             };
-            // Ahead of the task, as notes the parent did not write.
+            // Ahead of the task, as notes the parent did not write. A bare session's gate
+            // returns none.
             let notes = state
                 .agents()
                 .lifecycle()

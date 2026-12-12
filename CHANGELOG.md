@@ -6,8 +6,22 @@ All notable changes are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- `--tools <list>` picks the built-in tools the main agent is built with (`default`, `""` for none, or
+  a list such as `read,grep`), interactive and headless; the provider's own web search follows
+  `websearch`. `--bare` (headless only) keeps instruction files, auto memory, skills, configured MCP
+  and LSP servers and hook-injected text out of the model's context while settings and hooks still
+  gate, and warns on a `claude-subscription` main model, whose CLI adds the account email. The
+  `init` event gains `bare`, `prompt_layers` and `provider_context`, and `SessionBuilder::bare`
+  mirrors the flag (#916).
+
 ### Changed
 
+- **Breaking:** `SetupParams` gains `root_tools` and `bare`, `PrepareParams` gains `bare`,
+  `AgentSetup` gains `bare`, and `events::Init` gains `bare`, `prompt_layers` and `provider_context`
+  (#916). `split_list` moves from the binary's SDK-compat parser to
+  `fontaine_sdk::core::extensions`, next to the new `parse_tool_list`.
 - The README and the docs homepage are pitch pages: an outcome-first tagline, four pillars, a
   "Drive it from your phone" section on the Android app and the peer-to-peer remote connection,
   and a logo hero on the homepage. The homepage and sidebar group the topics under headings, and

@@ -55,6 +55,14 @@ Tools of MCP servers join these at run time, always as arbitrary tools named
 `mcp__<server>__<tool>`; see [MCP servers](mcp.md). `agent`, `send_message`, `board_show` and `board_update` are described in
 [Subagents](agents.md), and `skill` in [Skills](extensions.md#skills).
 
+### Choosing the built-in tools
+
+`--tools <list>` narrows the built-in set the main agent is built with: `default` keeps all of them, an empty
+value (`--tools ""`) none, and a comma-separated list such as `read,grep` just those. A tool left out is
+not advertised to the model, and a subagent never has a tool its parent lacks. Leaving out `websearch` also
+leaves out the provider's own search. MCP tools are not built-in tools: MCP configuration governs them, and
+`mcp__*` names are refused here. With no tools the turn loop still runs, so `--max-turns 1` is a usable cap.
+
 ## Risk classes
 
 Each tool has a risk class, assigned when it is registered. The class never comes from a hint the

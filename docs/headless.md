@@ -53,6 +53,8 @@ after the prompt on a new line, as in Claude Code; empty piped input leaves the 
 | `--fork-session` | With `--continue` or `--resume`, starts a new session that is a copy of the one that would have been reopened. Alone it is a usage error. |
 | `--system-prompt <text>` | Replaces the base system prompt. |
 | `--append-system-prompt <text>` | Appends to the system prompt after every other layer. |
+| `--tools <list>` | The built-in tools the main agent is built with: `default` for all, `""` for none, or a comma-separated list such as `read,grep` (Fontaine or Claude Code names). A name with a specifier, an unknown name or an `mcp__*` name is a usage error. A tool left out is not advertised to the model at all, and the provider's own web search goes with `websearch`. MCP tools are governed by the MCP configuration. With none, `--max-turns 1` is a usable cap. Works interactively too. |
+| `--bare` | Keeps what the user or project would add out of the model's context; see [Clean model probes](#clean-model-probes). Without `-p` it is a usage error (exit code 2). |
 | `--settings <file>` | A settings file layered over the others (CLI scope). |
 | `--debug-file <path>` | Writes diagnostics to a local, owner-only file. |
 
@@ -100,6 +102,30 @@ time, and re-trust after an update that changed one.
 The budget is checked between model calls, and before each goal evaluation and goal turn. A call that pushes the spend over the cap stops the
 run before its tool calls execute; an answer that was already complete is kept. The spend includes
 the guardian's calls, the goal evaluator's calls and the subagents' model calls.
+
+## Clean model probes
+
+`--bare` is for a run whose model must see only what the caller passed. It drops from the model's context:
+instruction files (`CLAUDE.md`, `FONTAINE.md`, including the ones that join a `read` result and a subagent's
+prompt), auto memory (the prompt layer, the `(memory)` root and the `memory` tool), skills, agent files and output
+styles, configured and plugin MCP and LSP servers, and the text hooks inject: `session_start` and
+`user_prompt_submit` context, `post_tool_use` `additionalContext`, `subagent_start` context and the context-only answer of a `stop` or
+`subagent_stop` hook, and a `pre_compact` hook's plain output (a block still blocks). The first time `session_start` or `user_prompt_submit` context is dropped a warning goes to stderr; the other hook text is dropped without a warning.
+
+It keeps what gates: settings files, permission rules and mode, the guardian and every hook (a hook that blocks still blocks, and a
+`stop` hook that blocks still keeps the turn going). `--append-system-prompt` is kept, because the caller gave it.
+
+The default base prompt stays unless `--system-prompt` replaces it, and it names the workspace roots. For a probe with no paths, pass
+`--system-prompt` too:
+
+```sh
+fontaine -p "list your tools" --bare --tools "" --system-prompt "You are a helpful assistant." --max-turns 1
+```
+
+The [`init`](#output) event reports what the prompt carries so a caller can check it: `bare`, `prompt_layers` (one entry per layer, with
+the path of each instruction file) and `provider_context`. A `claude-subscription` main model
+cannot be made clean: the Claude CLI adds the account's email and the date to every request. `--bare` then prints a warning and
+`provider_context` is `["account_email", "date"]`, so a caller can fail its own probe. Use an API-key account for an identity-free context.
 
 ## Scheduled prompts
 
@@ -277,7 +303,7 @@ these is one line, in the order the run produces them. The table lists the kinds
 
 | `type` | When | Main fields |
 |---|---|---|
-| `init` | Once, first | `model`, `guardian_model` and `guardian_profile` (the guardian and profile in force, which may differ from the configured ones: a default pick, the main model, or `full` after a failed containment check), `guardian_available`, `permission_mode`, `workspace_roots` (the session's [scratch directory](tools.md#the-scratch-directory) is the last entry when it could be created), `config_sources` (scope, path, whether loaded), `workspace_trust`, `project_executables` (whether project hooks, MCP servers and skill commands loaded), `suspended_allow_rules` (the broad allow rules `auto` sets aside; empty outside `auto`), `tools` |
+| `init` | Once, first | `model`, `guardian_model` and `guardian_profile` (the guardian and profile in force, which may differ from the configured ones: a default pick, the main model, or `full` after a failed containment check), `guardian_available`, `permission_mode`, `workspace_roots` (the session's [scratch directory](tools.md#the-scratch-directory) is the last entry when it could be created), `config_sources` (scope, path, whether loaded), `workspace_trust`, `project_executables` (whether project hooks, MCP servers and skill commands loaded), `suspended_allow_rules` (the broad allow rules `auto` sets aside; empty outside `auto`), `tools`, `bare`, `prompt_layers` (the system prompt's layers in order, each `{"layer": "base"\|"system_prompt"\|"instructions"\|"memory"\|"skills"\|"scheduling"\|"mcp"\|"output_style"\|"append"}`, with `path` on an instruction file), `provider_context` (what the provider adds to every request that Fontaine cannot remove, such as `["account_email", "date"]` for `claude-subscription`; empty otherwise) |
 | `assistant` | A complete assistant message | `text` |
 | `assistant_delta` | With `--include-partial-messages`, for each text fragment | `text` |
 | `model_call` | A model call finished: after its `assistant` text and before its `tool_call` events. Main-conversation calls in call order; subagent usage is in `result.usage.subagents` and guardian calls are not events | `input_tokens`, `output_tokens`, `cache_read_input_tokens`, `cache_creation_input_tokens`, `calls_tool` (whether the call asked for a tool) |

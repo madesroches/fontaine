@@ -86,8 +86,25 @@ impl AgentRuntime {
     }
 
     /// The harness notes hooks added for the next root prompt, in order.
+    ///
+    /// A bare session drops them, and says so once: the hooks ran, but the model does not see
+    /// what they added.
     pub fn take_hook_context(&self) -> Vec<String> {
-        self.state.take_hook_context()
+        let notes = self.state.take_hook_context();
+        if self.setup.bare {
+            if !notes.is_empty()
+                && !self
+                    .setup
+                    .bare_hook_warned
+                    .swap(true, std::sync::atomic::Ordering::Relaxed)
+            {
+                self.approver.warn(
+                    "--bare: context added by hooks is not sent to the model; the hooks still run",
+                );
+            }
+            return Vec::new();
+        }
+        notes
     }
 
     /// A root turn ended: a `stop` hook that blocks, or an error that fires `stop_failure`.

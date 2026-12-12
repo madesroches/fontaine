@@ -165,6 +165,9 @@ pub struct AgentSetup {
     /// The builtin tools the root agent is built with; `None` is all of them. A subagent can
     /// never have a tool its parent lacks, so this bounds every agent.
     pub root_tools: Option<Vec<String>>,
+    /// Keep what the user or project would add out of the model's context: instruction files,
+    /// and the text hooks inject. Hooks still run and gate.
+    pub bare: bool,
     /// Enter AFK mode before the agent is built, for a session asked to start in it.
     pub afk: bool,
     /// Whether this surface runs scheduled prompts when the conversation is idle, so the
@@ -353,6 +356,9 @@ pub(crate) struct Setup {
     host_mcp: Option<HostMcp>,
     host_tools: Vec<(&'static str, Arc<dyn crate::tools::host::HostTool>)>,
     root_tools: Option<Vec<String>>,
+    pub(crate) bare: bool,
+    /// Whether the one warning about dropped hook context has been sent.
+    pub(crate) bare_hook_warned: std::sync::atomic::AtomicBool,
     env: EnvLookup,
     /// The SearXNG process `[websearch] command` starts, created once so a registry rebuild
     /// reuses it. Dropping the runtime stops it.
@@ -384,6 +390,7 @@ pub(crate) struct Setup {
 /// configured backend and no container runtime for the default one.
 fn warn_if_no_search(setup: &AgentSetup) {
     if setup.warn_no_search
+        && native_search::toolset_allows(setup.root_tools.as_deref())
         && !native_search::provider_available(&setup.config, &setup.models)
         && setup.config.websearch.backend.is_none()
         && setup.config.default_search_runtime(&*setup.env).is_none()
@@ -391,6 +398,19 @@ fn warn_if_no_search(setup: &AgentSetup) {
         setup.approver.warn(
             "web search is unavailable: install docker or podman, or set `[websearch] backend`",
         );
+    }
+}
+
+/// A bare session cannot keep out what the provider adds itself, so it says so once.
+fn warn_if_provider_injects(setup: &AgentSetup) {
+    let provider = setup.models.main.kind.provider();
+    let injected = provider.injected_context();
+    if setup.bare && !injected.is_empty() {
+        setup.approver.warn(&format!(
+            "--bare: the {} provider adds {} to every request; use an API-key account for an identity-free context",
+            provider.name(),
+            injected.join(", "),
+        ));
     }
 }
 
@@ -546,7 +566,12 @@ impl AgentRuntime {
     }
 
     fn native_search_entry(&self) -> Option<serde_json::Value> {
-        native_search::offered(&self.config, &self.models, &self.state)
+        native_search::offered(
+            &self.config,
+            &self.models,
+            &self.state,
+            self.setup.root_tools.as_deref(),
+        )
     }
 
     /// Rebuilds the agent when the live mode and rules change what the built agent carries: the
@@ -577,6 +602,22 @@ impl AgentRuntime {
             }
             Ok(()) => Ok(()),
         }
+    }
+
+    /// The layers of the system prompt the agent was built with, for the `init` event.
+    pub(crate) fn prompt_layers(&self) -> Vec<prompt::PromptLayer> {
+        self.prompt_pieces
+            .layer_list(self.setup.system_prompt.is_some())
+    }
+
+    /// Whether the session keeps user and project context out of the model's view.
+    pub(crate) fn is_bare(&self) -> bool {
+        self.setup.bare
+    }
+
+    /// What the main model's provider adds to every request that Fontaine cannot remove.
+    pub(crate) fn provider_context(&self) -> &'static [&'static str] {
+        self.models.main.kind.provider().injected_context()
     }
 
     /// Whether the agent carries the provider's search tool now.

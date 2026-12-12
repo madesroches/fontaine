@@ -1004,6 +1004,7 @@ fn runtime() -> (fontaine_sdk::core::agent::AgentRuntime, tempfile::TempDir) {
         host_mcp: None,
         host_tools: Vec::new(),
         root_tools: None,
+        bare: false,
         afk: false,
         scheduling: false,
         approver: Arc::new(DenyAll),

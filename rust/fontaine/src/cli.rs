@@ -145,6 +145,17 @@ pub struct Cli {
     #[arg(long, value_name = "TEXT")]
     pub append_system_prompt: Option<String>,
 
+    /// The built-in tools the main agent is built with: `default` for all, `""` for none, or a
+    /// comma-separated list such as `read,grep`. MCP tools are governed by the MCP configuration
+    #[arg(long, value_name = "TOOLS")]
+    pub tools: Option<String>,
+
+    /// Keep everything the user or project would add out of the model's context: instruction
+    /// files, auto memory, skills, configured MCP servers and hook-injected text. Settings and
+    /// hooks still gate. Headless runs only
+    #[arg(long)]
+    pub bare: bool,
+
     /// Describe the interface as plain labelled lines for a screen reader, instead of drawing
     /// it. Ignored by a headless run
     #[arg(long)]
@@ -163,7 +174,7 @@ impl Cli {
     /// not `global`, so clap accepts `fontaine --afk acp`, and a flag the user believes is in
     /// force must not be ignored.
     pub fn first_run_flag(&self) -> Option<&'static str> {
-        let flags: [(&'static str, bool); 28] = [
+        let flags: [(&'static str, bool); 30] = [
             ("--remote", self.remote),
             ("--print", self.print),
             ("--permission-mode", self.permission_mode.is_some()),
@@ -196,6 +207,8 @@ impl Cli {
                 "--append-system-prompt",
                 self.append_system_prompt.is_some(),
             ),
+            ("--tools", self.tools.is_some()),
+            ("--bare", self.bare),
             ("--ax-screen-reader", self.ax_screen_reader),
             ("PROMPT", self.prompt.is_some()),
         ];

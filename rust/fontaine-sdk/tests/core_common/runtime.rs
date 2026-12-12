@@ -535,6 +535,7 @@ fn build_with_origin(
         host_mcp: None,
         host_tools: Vec::new(),
         root_tools: None,
+        bare: false,
         afk: false,
         scheduling,
         approver,

@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 
 use fontaine_sdk::core::config::{McpServer, PermissionMode};
+use fontaine_sdk::core::extensions::split_list;
 
 /// The Claude Code version whose protocol the conformance suite was captured against. `init`
 /// reports it so the SDKs' feature gates read the protocol level served.
@@ -511,31 +512,6 @@ pub fn parse_mode(text: &str) -> Result<PermissionMode, String> {
     }
 }
 
-/// Splits a comma list, leaving commas inside parentheses alone.
-pub fn split_list(text: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let (mut depth, mut current) = (0usize, String::new());
-    for c in text.chars() {
-        match c {
-            '(' => {
-                depth += 1;
-                current.push(c);
-            }
-            ')' => {
-                depth = depth.saturating_sub(1);
-                current.push(c);
-            }
-            ',' if depth == 0 => out.push(std::mem::take(&mut current)),
-            _ => current.push(c),
-        }
-    }
-    out.push(current);
-    out.into_iter()
-        .map(|entry| entry.trim().to_string())
-        .filter(|entry| !entry.is_empty())
-        .collect()
-}
-
 /// Maps the entries of `--allowedTools` or `--disallowedTools` to Fontaine's rule syntax.
 fn map_rules(text: &str, name: &str) -> Result<Vec<String>, Refusal> {
     split_list(text)
@@ -548,26 +524,7 @@ fn map_rules(text: &str, name: &str) -> Result<Vec<String>, Refusal> {
 }
 
 fn root_tools(text: &str) -> Result<Option<Vec<String>>, Refusal> {
-    match text.trim() {
-        "default" => Ok(None),
-        "" => Ok(Some(Vec::new())),
-        list => {
-            let mut tools = Vec::new();
-            for entry in split_list(list) {
-                if entry.contains('(') {
-                    return Err(refuse(format!(
-                        "`--tools` entry `{entry}` has a specifier: it names tools, not calls; use `--allowedTools` for rules"
-                    )));
-                }
-                let mapped = fontaine_sdk::core::extensions::map_tool_entry(&entry)
-                    .map_err(|why| refuse(format!("`--tools`: {why}")))?;
-                if !tools.contains(&mapped) {
-                    tools.push(mapped);
-                }
-            }
-            Ok(Some(tools))
-        }
-    }
+    fontaine_sdk::core::extensions::parse_tool_list(text).map_err(refuse)
 }
 
 /// What `--mcp-config` holds: inline JSON or the path of a file with it.

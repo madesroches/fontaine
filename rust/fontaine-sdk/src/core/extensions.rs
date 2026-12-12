@@ -167,6 +167,55 @@ pub fn map_tool_entry(entry: &str) -> Result<String, String> {
     Ok(rule)
 }
 
+/// Splits a comma list, leaving commas inside parentheses alone.
+pub fn split_list(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let (mut depth, mut current) = (0usize, String::new());
+    for c in text.chars() {
+        match c {
+            '(' => {
+                depth += 1;
+                current.push(c);
+            }
+            ')' => {
+                depth = depth.saturating_sub(1);
+                current.push(c);
+            }
+            ',' if depth == 0 => out.push(std::mem::take(&mut current)),
+            _ => current.push(c),
+        }
+    }
+    out.push(current);
+    out.into_iter()
+        .map(|entry| entry.trim().to_string())
+        .filter(|entry| !entry.is_empty())
+        .collect()
+}
+
+/// A `--tools` value in Fontaine's names: `default` is every tool (`None`), the empty string is
+/// none, anything else a comma list of tool names without specifiers.
+pub fn parse_tool_list(text: &str) -> Result<Option<Vec<String>>, String> {
+    match text.trim() {
+        "default" => Ok(None),
+        "" => Ok(Some(Vec::new())),
+        list => {
+            let mut tools = Vec::new();
+            for entry in split_list(list) {
+                if entry.contains('(') {
+                    return Err(format!(
+                        "`--tools` entry `{entry}` has a specifier: it names tools, not calls; use `--allowedTools` for rules"
+                    ));
+                }
+                let mapped = map_tool_entry(&entry).map_err(|why| format!("`--tools`: {why}"))?;
+                if !tools.contains(&mapped) {
+                    tools.push(mapped);
+                }
+            }
+            Ok(Some(tools))
+        }
+    }
+}
+
 /// A skill's `allowed-tools`, split into the entries that parse now and those that hold a
 /// `${CLAUDE_*}` variable. A variable entry is checked with a placeholder path in its place, then
 /// kept as written, because only the session knows the real values.
@@ -863,6 +912,40 @@ fn valid_namespaced(name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_tool_list_is_default_none_or_names() {
+        assert_eq!(parse_tool_list("default"), Ok(None));
+        assert_eq!(parse_tool_list(""), Ok(Some(Vec::new())));
+        assert_eq!(parse_tool_list("  "), Ok(Some(Vec::new())));
+        assert_eq!(
+            parse_tool_list("Read, Bash,grep"),
+            Ok(Some(vec!["read".into(), "shell".into(), "grep".into()]))
+        );
+        assert_eq!(
+            parse_tool_list("read,Read"),
+            Ok(Some(vec!["read".to_string()]))
+        );
+    }
+
+    #[test]
+    fn a_tool_list_refuses_specifiers_and_unknown_names_but_keeps_mcp_names() {
+        assert!(
+            parse_tool_list("Bash(git *)")
+                .unwrap_err()
+                .contains("specifier")
+        );
+        assert!(parse_tool_list("Nope").unwrap_err().contains("`Nope`"));
+        assert_eq!(
+            parse_tool_list("mcp__repo__x"),
+            Ok(Some(vec!["mcp__repo__x".to_string()]))
+        );
+    }
+
+    #[test]
+    fn a_comma_list_keeps_commas_inside_parentheses() {
+        assert_eq!(split_list("a(b,c), d,,"), ["a(b,c)", "d"]);
+    }
 
     #[test]
     fn an_unknown_tool_error_names_every_claude_code_alias() {

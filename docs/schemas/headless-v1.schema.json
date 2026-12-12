@@ -118,7 +118,32 @@
               "type": "array",
               "items": { "type": "string" }
             },
-            "tools": { "type": "array", "items": { "type": "string" } }
+            "tools": { "type": "array", "items": { "type": "string" } },
+            "bare": { "type": "boolean" },
+            "prompt_layers": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": ["layer"],
+                "properties": {
+                  "layer": {
+                    "enum": [
+                      "base",
+                      "system_prompt",
+                      "instructions",
+                      "memory",
+                      "skills",
+                      "scheduling",
+                      "mcp",
+                      "output_style",
+                      "append"
+                    ]
+                  },
+                  "path": { "type": "string" }
+                }
+              }
+            },
+            "provider_context": { "type": "array", "items": { "type": "string" } }
           }
         }
       ]

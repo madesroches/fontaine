@@ -1101,6 +1101,7 @@ pub struct PostHookStage {
     failure_hooks: Vec<UserHook>,
     plugins: Option<LivePlugins>,
     state: Arc<SessionState>,
+    bare: bool,
 }
 
 impl PostHookStage {
@@ -1110,7 +1111,15 @@ impl PostHookStage {
             failure_hooks: Vec::new(),
             plugins: None,
             state,
+            bare: false,
         }
+    }
+
+    /// Keeps what the hooks add out of the result: they still run, and a block still reaches
+    /// the agent, but `additionalContext` does not.
+    pub fn bare(mut self, bare: bool) -> PostHookStage {
+        self.bare = bare;
+        self
     }
 
     /// Adds the hooks plugins bring, read at each call so a reload swaps them.
@@ -1201,6 +1210,9 @@ impl PostHookStage {
         // The call already ran, so a block can only tell the agent why.
         if answer.blocked.is_some() {
             return Some(hook.block_text(&answer)).map(|r| cap_context(&r));
+        }
+        if self.bare {
+            return None;
         }
         match answer.context(hook.event) {
             Ok(context) => context,
@@ -1407,6 +1419,7 @@ pub struct SubagentGate {
     state: Arc<SessionState>,
     approver: Arc<dyn Approver>,
     streaks: Mutex<HashMap<String, Streak>>,
+    bare: bool,
 }
 
 impl SubagentGate {
@@ -1423,7 +1436,15 @@ impl SubagentGate {
             state,
             approver,
             streaks: Mutex::new(HashMap::new()),
+            bare: false,
         }
+    }
+
+    /// Keeps the context the hooks add out of a child's prompt and stop notes; a block still
+    /// keeps the child working.
+    pub fn bare(mut self, bare: bool) -> SubagentGate {
+        self.bare = bare;
+        self
     }
 
     /// Adds the hooks plugins bring, read at each call so a reload swaps them.
@@ -1452,6 +1473,9 @@ impl LifecycleGate for SubagentGate {
                 let Some(answer) = hook.run_told(Value::Object(input)).await else {
                     continue;
                 };
+                if self.bare {
+                    continue;
+                }
                 match answer.context(HookEvent::SubagentStart) {
                     Ok(Some(context)) => notes.push(hook_note(HookEvent::SubagentStart, &context)),
                     Ok(None) => {}
@@ -1507,7 +1531,7 @@ impl LifecycleGate for SubagentGate {
                 }
                 if answer.blocked.is_some() {
                     reasons.push(cap_context(&hook.block_text(&answer)));
-                } else {
+                } else if !self.bare {
                     match answer.context(HookEvent::SubagentStop) {
                         Ok(Some(context)) => reasons.push(context),
                         Ok(None) => {}
@@ -1569,6 +1593,8 @@ struct LifecycleInner {
     state: Arc<SessionState>,
     approver: Arc<dyn Approver>,
     stop: Mutex<Streak>,
+    /// Only a blocking `stop` hook reaches the model; context-only answers are dropped.
+    bare: bool,
 }
 
 impl LifecycleHooks {
@@ -1585,8 +1611,17 @@ impl LifecycleHooks {
                 state,
                 approver,
                 stop: Mutex::new(Streak::default()),
+                bare: false,
             }),
         }
+    }
+
+    /// Drops the context hooks add for the model; blocking a stop still takes effect.
+    pub fn bare(mut self, bare: bool) -> LifecycleHooks {
+        Arc::get_mut(&mut self.inner)
+            .expect("the hooks are not shared before they are installed")
+            .bare = bare;
+        self
     }
 
     /// Adds the hooks plugins bring. The layer lives inside the shared state, so every clone of
@@ -1760,7 +1795,7 @@ impl LifecycleHooks {
             }
             if answer.blocked.is_some() {
                 reasons.push(cap_context(&hook.block_text(answer)));
-            } else {
+            } else if !self.inner.bare {
                 match answer.context(HookEvent::Stop) {
                     Ok(Some(context)) => reasons.push(context),
                     Ok(None) => {}
@@ -1808,6 +1843,9 @@ impl LifecycleHooks {
         for (hook, answer) in &answers {
             if answer.blocked.is_some() {
                 return CompactGate::Blocked(hook.block_text(answer));
+            }
+            if self.inner.bare {
+                continue;
             }
             if let Some(plain) = answer
                 .plain

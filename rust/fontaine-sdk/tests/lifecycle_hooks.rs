@@ -395,6 +395,31 @@ async fn pre_compact_blocks_or_adds_focus_and_post_compact_gets_the_summary() {
 }
 
 #[tokio::test]
+async fn a_bare_pre_compact_drops_plain_output_but_a_block_still_blocks() {
+    let f = Fixture::new();
+    let focus = f
+        .lifecycle(vec![(
+            HookEvent::PreCompact,
+            hook(&["--reply", "keep the API names"]),
+        )])
+        .bare(true);
+    assert_eq!(
+        focus.pre_compact("auto", None).await,
+        CompactGate::Proceed { focus: None }
+    );
+    let blocking = f
+        .lifecycle(vec![(
+            HookEvent::PreCompact,
+            hook(&["--exit", "2", "--stderr", "not while I work"]),
+        )])
+        .bare(true);
+    assert_eq!(
+        blocking.pre_compact("auto", None).await,
+        CompactGate::Blocked("not while I work".into())
+    );
+}
+
+#[tokio::test]
 async fn a_compaction_with_no_hooks_proceeds_untouched() {
     let f = Fixture::new();
     let none = f.lifecycle(Vec::new());
