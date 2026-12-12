@@ -242,6 +242,7 @@ every request; use an API-key account for an identity-free context`) and reports
 - 2026-12-12: Fontaine's `--bare` drops the skill index (Claude Code keeps skills, resolved via `/skill-name`).
 - 2026-12-12: Fontaine's `--bare` keeps hooks running but drops their model-visible text (Claude Code skips hooks): a hook can still gate.
 - 2026-12-12: `--bare` is headless-only (Claude Code also accepts it interactively): it exists for scripted probes, and a TUI session without instruction files, memory or skills has no use case yet.
+- AFK: 2026-12-12: kept the condensed `## Trade-offs` section rather than replacing it with two Decisions lines, because round 1 already trimmed it and its entries record design rationale, not deviations from Claude Code.
 
 ## Documentation
 
