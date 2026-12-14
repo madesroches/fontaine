@@ -269,9 +269,17 @@ pub fn check_edit(&self, name: &str, after: &Account) -> Result<(), AccountsErro
 
 **`account_renamed`** rewrites the in-memory references to the new name in:
 
-- `config.accounts`, `config.roles`, `config.model`, `config.guardian.model` and the composition
-  models;
-- the `Switcher` config, `self.setup.roles` and `models.main_chain` entries;
+- `config.accounts`, `config.roles`, `config.model`, `config.guardian.model`, the composition
+  models and `config.agents.types[*].model`;
+- the model roles, which cannot be edited in place (`Switcher.roles` is a private `Arc<Roles>`
+  built once in `Switcher::new`, and `RoleChains` caches each `ModelChain` behind an `Arc`). It
+  builds `Roles::from_config` from the renamed config with a fresh `RoleChains` and installs
+  them through a new `Switcher` setter (`models.rs`), then in `self.setup.roles` and
+  `self.setup.role_chains`. The subagent runner's `ChildContext` (`child_runner.rs`) stops
+  holding its own `roles` / `chains` copies and reads them through its `switcher`, so a
+  subagent on a role resolves on the new name;
+- `models.main_chain`, replaced by a new `ModelChain` from the new roles, and the shared
+  `MainModel`;
 - `models.main.reference`.
 
 When the guardian is on `from`, it rebuilds the guardian with `guardian_for(to/<model>)`, calls
@@ -403,7 +411,7 @@ the footer "defined in --settings; edit it there". Log in, log out and test stil
 session, with no `AgentRuntime` effects. Each success re-resolves the main model, as the screen
 already does after an add or log-in. `setup.rs` keeps its own `self.config` and
 `self.model_override`: it applies the same `Config` rewrite as `account_renamed` (one shared
-function, not duplicated), including `model_override`, and installs the returned `Account` into
+function, not duplicated, covering `config.agents.types[*].model` too), including `model_override`, and installs the returned `Account` into
 `self.config.accounts` after every edit, before re-resolving.
 
 ### 5. Entry points and commands (`fontaine-tui/src/commands.rs`, `ui/`)
@@ -487,12 +495,17 @@ These are self-contained HTML files in `tasks/918_accounts_screen_mockups/`, dra
 6. `agent/models.rs`:
    - extract `rebuild_on` from `credentials_changed`;
    - add `account_changed`, `account_renamed` and `check_edit`.
+   - `account_renamed` also installs fresh roles: a `Switcher` setter in `models.rs`, a new
+     `ModelChain` and `MainModel` swap, `setup.roles` / `setup.role_chains`, and `ChildContext`
+     reading roles and chains through its switcher in `child_runner.rs` (`model_roles.rs` only
+     if `RoleChains` needs a constructor).
 
 **Phase B — TUI**
 
 7. Rename `provider_dialog.rs` → `accounts_screen.rs` and `ProviderDialog` → `AccountsScreen`;
    update `lib.rs` (`pub mod provider_dialog` `:34`, `use` `:95`), `app.rs`, `view.rs`,
-   `linear.rs`, `setup.rs` and `ui/tests.rs`. A mechanical commit on its own.
+   `linear.rs`, `setup.rs` and `ui/tests.rs`. A mechanical commit on its own. The overlay title
+   (`view.rs:474`) becomes `accounts`.
 8. Add the detail pane, field focus, field editors, the rename flow, the models editor, the probe
    and the wide and narrow layouts to `AccountsScreen`.
 9. `ui/providers.rs` → `ui/accounts.rs`: handlers for the new requests and the live effects.
@@ -500,7 +513,8 @@ These are self-contained HTML files in `tasks/918_accounts_screen_mockups/`, dra
     rewrite (including `model_override`) on rename and install the returned `Account` after every
     edit.
 11. `commands.rs`: add `Accounts` and `Logout` (parse, `BUILTINS`, `name`, `device_refused`; the
-    last two matches are exhaustive). Keep `the_table_is_sorted_by_name` (`:1532`) green:
+    last two matches are exhaustive), and the `dispatch_inner` / `run_immediate_inner` arms in
+    `ui/mod.rs` (as `Login`, returning `AwaitingModal`). Keep `the_table_is_sorted_by_name` (`:1532`) green:
     `accounts` sorts before `add-dir`, `logout` between `login` and `loop`. Add `/accounts` and
     `/logout` to the hand-written list in `the_device_gate_classifies_every_command_form`
     (`:1910`). Update `/login`'s description to "log in to an account (opens /accounts)".
@@ -525,6 +539,7 @@ These are self-contained HTML files in `tasks/918_accounts_screen_mockups/`, dra
 - `rust/fontaine-sdk/src/core/credentials.rs`
 - `rust/fontaine-sdk/src/core/models.rs`
 - `rust/fontaine-sdk/src/core/agent/models.rs`
+- `rust/fontaine-sdk/src/core/child_runner.rs`, `core/model_roles.rs`, `core/agent/setup.rs`
 - `rust/fontaine-sdk/src/core/config_catalog.rs`
 - `rust/fontaine-sdk/src/core.rs`
 - `rust/fontaine-tui/src/provider_dialog.rs` → `accounts_screen.rs`
@@ -535,16 +550,13 @@ These are self-contained HTML files in `tasks/918_accounts_screen_mockups/`, dra
 - `rust/fontaine-tui/src/config_panel.rs`
 - `rust/fontaine-tui/src/model_picker.rs`, `ui/commands/model.rs`
 - `rust/fontaine-tui/tests/providers.rs` → `tests/accounts.rs`
+- `rust/fontaine-tui/tests/setup.rs` (the overlay title assertion, `providers:` → `accounts:`)
 - `docs/tui.md`, `docs/configuration.md`, `docs/providers.md`, `docs/remote.md`,
   `docs/architecture.md`, `docs/terminal.md`, `docs/index.md`, `CHANGELOG.md`
 - `tasks/fontaine_harness_plan.md` (Decisions)
 
 ## Trade-offs
 
-- **Field rows from a table, or a screen per kind.** Per-kind screens would restate what
-  `check_account` already knows. The table's `applies` calls the same provider hooks, and two
-  tests pin it to the schema and to `check_account`, so a new account key cannot ship without a
-  row.
 - **No CLI (`fontaine accounts …`).** Automation already edits the file and sets `api_key_env`;
   the plan's 2026-10-24 provider decision rules out a command-line credential path.
 
@@ -627,7 +639,8 @@ All unit and integration tests run with no live provider: `wiremock` for listing
   - name rule, `NameTaken` when the credentials file has the target, `Dangling` when a
     `--settings` role or a project-local `model` names the old account, shadowed refused, `from` with no table in the user
     file refused;
-  - **write ordering:** with the settings write made to fail (a read-only user file), the
+  - **write ordering:** with the settings write made to fail (`#[cfg(unix)]`: a read-only parent directory, since the
+    atomic write replaces a read-only file), the
     credential exists under both names and the settings are unchanged; with the final credential
     removal made to fail, the result is `CredentialKept` and the settings are renamed. This is a
     silent-failure class (a lost key), so it is pinned automatically.
@@ -646,7 +659,8 @@ All unit and integration tests run with no live provider: `wiremock` for listing
 - `AgentRuntime`:
   - `account_renamed` moves `models.main.reference`, `main_chain`, roles and the guardian label,
     rebuilds the main model on the new name, drops the `from` listing and rebuilds the agent
-    types (no `from/…` model left in either);
+    types, including `agents.types[*].model` (no `from/…` model left in either), and a subagent on
+    a role resolves to the new name;
   - `account_changed` / `account_renamed` rebuild and reinstall the guardian composition when a
     composition reader uses the account;
   - for an OAuth account, the rebuilt client's `TokenSource` is the one registered under the new
