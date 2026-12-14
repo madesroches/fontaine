@@ -491,7 +491,7 @@ impl Session {
     }
 
     /// Compacts the conversation once it passes `window` tokens, when that is sooner than the
-    /// model's window less the summarizer's reserve. The kept tail and the summary are capped
+    /// model's own trigger. The kept tail and the summary are capped
     /// at a quarter of it, so a compaction leaves the conversation under it.
     pub fn set_autocompact_window(&mut self, window: Option<u64>) {
         self.autocompact_window = window;
@@ -507,38 +507,32 @@ impl Session {
         self.policy = policy;
     }
 
-    /// Whether a conversation of `tokens` has outgrown the model's window or the configured one.
+    /// Whether a conversation of `tokens` has passed the model's trigger or the configured window.
     pub fn over_threshold(&self, tokens: u64, spec: &ModelSpec) -> bool {
-        fitted_policy(&self.policy, spec.context_window).over_threshold(tokens, spec)
-            || self.autocompact_window.is_some_and(|w| tokens > w)
+        self.autocompact_at(Some(spec))
+            .is_some_and(|at| tokens > at)
     }
 
     /// The conversation size above which a threshold compaction runs, `None` when it never
-    /// does: the model is not in the catalog, or neither its window nor a setting gives a limit.
+    /// does: the model is not in the catalog, or neither its input limit nor a setting gives a limit.
     pub fn autocompact_at(&self, spec: Option<&ModelSpec>) -> Option<u64> {
         let spec = spec?;
-        let reserve = self.reserve(Some(spec));
-        let reserved = spec
-            .context_window
-            .map(|window| u64::from(window).saturating_sub(reserve));
-        match (reserved, self.autocompact_window) {
+        let modelled = window_trigger(spec).map(|(_, at)| at);
+        match (modelled, self.autocompact_window) {
             (Some(a), Some(b)) => Some(a.min(b)),
             (a, b) => a.or(b),
         }
     }
 
-    /// The summarizer's reserve: the part of the model's window a threshold compaction keeps free,
-    /// smaller for a small window.
-    pub fn reserve(&self, spec: Option<&ModelSpec>) -> u64 {
-        let window = spec.and_then(|spec| spec.context_window);
-        fitted_policy(&self.policy, window)
-            .summarizer
-            .limits
-            .reserve
+    /// The share of the model's input limit its own trigger uses, in percent; `None` when the
+    /// limit is not known.
+    pub fn autocompact_percent(&self, spec: Option<&ModelSpec>) -> Option<u8> {
+        window_trigger(spec?).map(|(percent, _)| percent)
     }
 
-    /// Compacts the conversation when it has outgrown the model's window. Nothing happens
-    /// when the model's window is not known and no window is configured. `cost` is
+    /// Compacts the conversation when it has passed the model's trigger (a share of its
+    /// input limit) or the configured window. Nothing happens when the input limit is not
+    /// known and no window is configured. `cost` is
     /// `ModelHandle::cost_basis`: the summarizer call runs outside a turn, so it drops an
     /// unpriced model's cost and tells the telemetry bridge itself.
     pub async fn compact_if_needed(
@@ -639,10 +633,7 @@ impl Session {
             }
             return CompactResult::Skipped;
         };
-        if reason == CompactReason::Threshold
-            && spec.context_window.is_none()
-            && self.autocompact_window.is_none()
-        {
+        if reason == CompactReason::Threshold && self.autocompact_at(Some(spec)).is_none() {
             return CompactResult::Skipped;
         }
         let mut conversation = match load_async(&self.store, CONVERSATION_LOG).await {
@@ -1173,10 +1164,30 @@ fn compaction_policy() -> CompactionPolicy {
     policy
 }
 
-/// The default reserve and summary size leave no room on a small window: the threshold falls
-/// to zero and the summarizer is sent nothing. Below twice their sum each is capped at a quarter
-/// of the window, so compaction starts by three quarters full and the summarizer gets at
-/// least half.
+/// Context windows from this size up compact at half the input limit; smaller ones at three quarters.
+const LARGE_WINDOW: u32 = 1_000_000;
+
+/// Below this input limit, half the limit could be under what a compaction leaves behind
+/// (kept tail 20,000 + summary 32,000), so it would compact again at once.
+const MIN_HALF_LIMIT: u32 = 2 * (20_000 + 32_000);
+
+/// The share of `spec`'s input limit at which a threshold compaction runs, in percent, and the
+/// token count it gives. `None` when the limit is not known. The size test uses the context
+/// window, falling back to the input limit when the window is unknown.
+fn window_trigger(spec: &ModelSpec) -> Option<(u8, u64)> {
+    let limit = spec.input_limit()?;
+    let window = spec.context_window.unwrap_or(limit);
+    let percent = if window >= LARGE_WINDOW && limit >= MIN_HALF_LIMIT {
+        50
+    } else {
+        75
+    };
+    Some((percent, u64::from(limit) * u64::from(percent) / 100))
+}
+
+/// Sizes the summarizer's request for a small window. The default reserve and summary size leave
+/// it no room there: it would be sent nothing. Below twice their sum each is capped at a quarter
+/// of the window, so the summarizer gets at least half.
 fn fitted_policy(policy: &CompactionPolicy, window: Option<u32>) -> CompactionPolicy {
     let mut fitted = policy.clone();
     let Some(window) = window else {
@@ -1205,11 +1216,8 @@ mod tests {
     }
 
     #[test]
-    fn default_window_compacts_only_a_long_conversation_with_a_budget() {
+    fn a_small_window_leaves_the_summarizer_a_budget() {
         let policy = fitted_policy(&CompactionPolicy::default(), Some(16_384));
-        let spec = spec(16_384);
-        assert!(!policy.over_threshold(1_000, &spec));
-        assert!(policy.over_threshold(13_000, &spec));
         let limits = &policy.summarizer.limits;
         assert!(16_384 - limits.reserve - limits.summary_tokens > 0);
     }
@@ -1242,6 +1250,31 @@ mod tests {
         assert_eq!(prompts.system, defaults.system);
         assert_eq!(prompts.in_place, defaults.in_place);
         assert_eq!(prompts.notes, defaults.notes);
+    }
+
+    fn trigger(window: Option<u32>, input: Option<u32>) -> Option<(u8, u64)> {
+        let mut spec = spec(0);
+        spec.context_window = window;
+        spec.max_input_tokens = input;
+        window_trigger(&spec)
+    }
+
+    #[test]
+    fn the_trigger_is_half_the_limit_from_a_million_tokens_and_three_quarters_below() {
+        assert_eq!(trigger(Some(1_000_000), None), Some((50, 500_000)));
+        assert_eq!(trigger(Some(2_000_000), None), Some((50, 1_000_000)));
+        assert_eq!(trigger(Some(999_999), None), Some((75, 749_999)));
+        assert_eq!(trigger(Some(200_000), None), Some((75, 150_000)));
+        assert_eq!(trigger(Some(16_384), None), Some((75, 12_288)));
+        assert_eq!(trigger(None, Some(16_384)), Some((75, 12_288)));
+        assert_eq!(trigger(None, None), None);
+    }
+
+    #[test]
+    fn the_size_test_uses_the_window_and_the_share_applies_to_the_input_limit() {
+        assert_eq!(trigger(Some(1_000_000), Some(150_000)), Some((50, 75_000)));
+        assert_eq!(trigger(Some(1_050_000), Some(922_000)), Some((50, 461_000)));
+        assert_eq!(trigger(Some(1_000_000), Some(100_000)), Some((75, 75_000)));
     }
 
     #[test]

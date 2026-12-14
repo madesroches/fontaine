@@ -1013,28 +1013,21 @@ pub fn context(usage: &ContextUsage, all: bool) -> String {
         let _ = write!(out, "\n  {:<14}{:>width$}", "free", compact_count(free));
     }
 
-    let reserved = usage
-        .window
-        .map(|window| u64::from(window).saturating_sub(usage.reserve));
     out.push('\n');
     match (usage.listed, usage.autocompact_at) {
         (false, _) => out.push_str("no automatic compaction: the model is not in the catalog"),
         (true, None) => out.push_str("no automatic compaction: the model's window is unknown"),
         (true, Some(at)) => {
-            let configured = usage.configured == Some(at) && reserved.is_none_or(|r| at <= r);
             let _ = write!(
                 out,
                 "auto-compacts when messages pass ~{} (",
                 compact_count(at)
             );
-            if configured {
-                out.push_str("[context] autocompact_window)");
-            } else {
-                let _ = write!(
-                    out,
-                    "window minus a {} reserve)",
-                    compact_count(usage.reserve)
-                );
+            match usage.window_percent {
+                Some(percent) if usage.configured != Some(at) => {
+                    let _ = write!(out, "{percent}% of the model's input limit)");
+                }
+                _ => out.push_str("[context] autocompact_window)"),
             }
         }
     }
@@ -1660,9 +1653,9 @@ mod tests {
         ContextUsage {
             model: "anthropic/claude-sonnet-5-5".into(),
             window: Some(200_000),
-            autocompact_at: Some(183_616),
+            autocompact_at: Some(150_000),
             configured: None,
-            reserve: 16_384,
+            window_percent: Some(75),
             listed: true,
             system_prompt: 2_100,
             output_style: 0,
@@ -1936,11 +1929,11 @@ mod tests {
     }
 
     #[test]
-    fn context_shows_the_window_the_rows_and_the_reserve() {
+    fn context_shows_the_window_the_rows_and_the_trigger_share() {
         let text = context(&usage(), false);
         assert_eq!(
             text,
-            "context ~43.6k of 200.0k tokens (21%), estimated · anthropic/claude-sonnet-5-5\n  system prompt   2.1k\n  instructions    1.3k\n  skills           400\n  tools           1.2k  (2)\n  MCP tools       2.9k  (1)\n  messages       35.7k\n  free          156.4k\nauto-compacts when messages pass ~183.6k (window minus a 16.4k reserve)"
+            "context ~43.6k of 200.0k tokens (21%), estimated · anthropic/claude-sonnet-5-5\n  system prompt   2.1k\n  instructions    1.3k\n  skills           400\n  tools           1.2k  (2)\n  MCP tools       2.9k  (1)\n  messages       35.7k\n  free          156.4k\nauto-compacts when messages pass ~150.0k (75% of the model's input limit)"
         );
     }
 
@@ -2028,8 +2021,17 @@ mod tests {
             )
         );
         u.configured = Some(900_000);
-        u.autocompact_at = Some(183_616);
-        assert!(context(&u, false).ends_with("(window minus a 16.4k reserve)"));
+        u.autocompact_at = Some(150_000);
+        assert!(context(&u, false).ends_with("~150.0k (75% of the model's input limit)"));
+    }
+
+    #[test]
+    fn context_names_the_half_share_for_a_large_window() {
+        let mut u = usage();
+        u.window = Some(1_000_000);
+        u.autocompact_at = Some(500_000);
+        u.window_percent = Some(50);
+        assert!(context(&u, false).ends_with("~500.0k (50% of the model's input limit)"));
     }
 
     #[test]

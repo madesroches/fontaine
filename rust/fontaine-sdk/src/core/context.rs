@@ -23,8 +23,9 @@ pub struct ContextUsage {
     pub autocompact_at: Option<u64>,
     /// `[context] autocompact_window`.
     pub configured: Option<u64>,
-    /// The summarizer's reserve of the window.
-    pub reserve: u64,
+    /// The share of the model's input limit its own trigger uses, in percent (chosen by the
+    /// size of its context window); `None` when the limit is unknown.
+    pub window_percent: Option<u8>,
     /// Whether the model is in the catalog at all.
     pub listed: bool,
     /// The base layer (or `--system-prompt`) and `--append-system-prompt`.

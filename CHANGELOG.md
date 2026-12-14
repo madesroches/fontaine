@@ -18,6 +18,12 @@ All notable changes are recorded here. The format follows
 
 ### Changed
 
+- Automatic compaction now runs at 50% of the model's input limit when its context window is
+  1,000,000 tokens or more and at 75% otherwise, instead of the window less a 16,384-token reserve.
+  `[context] autocompact_window` still wins when it is lower, and a model with a known maximum
+  input but no context window now compacts by threshold (#919).
+- **Breaking:** `ContextUsage.reserve` is replaced by `ContextUsage.window_percent`, and
+  `Session::reserve` by `Session::autocompact_percent` (#919).
 - **Breaking:** `SetupParams` gains `root_tools` and `bare`, `PrepareParams` gains `bare`,
   `AgentSetup` gains `bare`, and `events::Init` gains `bare`, `prompt_layers` and `provider_context`
   (#916). `split_list` moves from the binary's SDK-compat parser to

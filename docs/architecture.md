@@ -200,7 +200,8 @@ and only a failure that outlives the retries reaches you.
 Each session keeps two stores, plus a task list, a schedule and a goal file, in `<data dir>/sessions/<session id>/`:
 
 - the **model context**, the conversation the model sees, kept in `logs/` by rig's memory store.
-  Compaction rewrites it: when the conversation outgrows the model's context window, or the
+  Compaction rewrites it: when the conversation passes a share of the model's input limit (see
+  [`[context]`](configuration.md#context)), or the
   `[context] autocompact_window` setting, or when you run `/compact`, the older part is replaced
   by a summary the model wrote. `/clear` empties it. The same directory holds one `agent-<n>.jsonl`
   per subagent, that agent's conversation, kept for the session's life. A run saves on completion,
