@@ -530,8 +530,9 @@ impl Session {
         window_trigger(spec?).map(|(percent, _)| percent)
     }
 
-    /// Compacts the conversation when it has outgrown the model's window. Nothing happens
-    /// when the model's window is not known and no window is configured. `cost` is
+    /// Compacts the conversation when it has passed the model's trigger (a share of its
+    /// input limit) or the configured window. Nothing happens when the input limit is not
+    /// known and no window is configured. `cost` is
     /// `ModelHandle::cost_basis`: the summarizer call runs outside a turn, so it drops an
     /// unpriced model's cost and tells the telemetry bridge itself.
     pub async fn compact_if_needed(
