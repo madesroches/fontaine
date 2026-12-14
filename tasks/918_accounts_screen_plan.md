@@ -177,6 +177,10 @@ pub struct Renamed { pub account: Account, pub rewritten: Vec<String> /* keys re
 **Changing `base_url` drops the stored credential first** (`credentials::remove`), then writes,
 in the order `add` uses:
 
+- Before the removal, `set_field` applies the change to a copy of the account and runs
+  `check_account` and the kind's `validate` on it, so a refused `base_url` never deletes the key
+  (`user_config::set_value` validates only after the credential is gone).
+
 - A crash between the two steps leaves an account with no key. It never leaves a key on an
   endpoint it was not stored for.
 - An unchanged value (after trimming) is a no-op and keeps the key.
@@ -196,8 +200,9 @@ to the same host.
    - a model key outside the user file still names `from`: for each model key whose merged value
      names `from` and that the user file itself does not hold (read from the file, since
      `Config.sources` is stale for keys the session wrote), report it `Dangling`
-     (`--settings` may set `model.model`, `guardian.model`, `models.roles.*` and
-     `agents.types.*.model`; composition keys are user-file only). The error lists those keys;
+     (`--settings` or a project-local file may set `model.model`, `guardian.model` and
+     `agents.types.*.model`, and `--settings` also `models.roles.*`; composition keys are
+     user-file only). The error lists those keys;
    - a user-file agent type (markdown frontmatter `model: <account>/<model>`, `TypeOrigin::UserFile`)
      names `from`: report it `Dangling`, naming the file to edit by hand.
 2. Under `credentials.lock`, copy `from`'s entry (API key or OAuth pair) to `to`. Nothing stored
@@ -207,8 +212,9 @@ to the same host.
    - move `[accounts.from]` to `[accounts.to]`, keeping its decor and position;
    - rewrite every `from/<model>` value that `model_keys_naming` (below) finds;
    - validate the whole document, then do one atomic write.
-4. Remove `from`'s credential entry. If that fails, return `AccountsError::CredentialKept`, as
-   `remove` does. That outcome is safe: the old name is no longer an account, and `add` clears a
+4. Remove `from`'s credential entry. If that fails, the rename host words the outcome itself
+   ("renamed; the old name's stored copy could not be removed"), not `AccountsError::CredentialKept`
+   (its text says the account "was removed"). That outcome is safe: the old name is no longer an account, and `add` clears a
    leftover before reuse.
 
 A crash after step 2 leaves an extra copy under an unused name. A crash after step 3 leaves the
@@ -257,6 +263,9 @@ pub fn check_edit(&self, name: &str, after: &Account) -> Result<(), AccountsErro
 - Then runs the body of `credentials_changed`: drop the cached listing, rebuild the main model
   when it is on the account, retry the guardian. That body is extracted as
   `rebuild_on(name)`, so both callers share it.
+- `rebuild_on` also rebuilds and reinstalls the guardian composition (`build_composition`,
+  `state.set_composition`) when `config.guardian.composition.models()` names the account, since
+  that stage is built once at startup and would otherwise keep the old reader.
 
 **`account_renamed`** rewrites the in-memory references to the new name in:
 
@@ -392,7 +401,10 @@ the footer "defined in --settings; edit it there". Log in, log out and test stil
 
 **The setup host** (`setup.rs`) gets every request. Renames and edits write the files as in
 session, with no `AgentRuntime` effects. Each success re-resolves the main model, as the screen
-already does after an add or log-in.
+already does after an add or log-in. `setup.rs` keeps its own `self.config` and
+`self.model_override`: it applies the same `Config` rewrite as `account_renamed` (one shared
+function, not duplicated), including `model_override`, and installs the returned `Account` into
+`self.config.accounts` after every edit, before re-resolving.
 
 ### 5. Entry points and commands (`fontaine-tui/src/commands.rs`, `ui/`)
 
@@ -417,9 +429,9 @@ already does after an add or log-in.
 
 ### Security
 
-- **Edits never widen what a project file can do.** Writes go only to the user file, which is
-  already the only scope where `[accounts]` is legal, and the screen never writes `--settings` or
-  project files.
+- **Edits never widen what a project file can do.** Writes go only to the user file, the only
+  writable scope where `[accounts]` is legal (besides `--settings`), and the screen never writes
+  `--settings` or project files.
 - **A credential only ever reaches the endpoint it was stored for.** Changing `base_url` deletes
   the credential before the write. A rename moves it only to a name with no existing entry.
   `kind` is not editable.
@@ -465,7 +477,7 @@ These are self-contained HTML files in `tasks/918_accounts_screen_mockups/`, dra
 2. `credentials.rs`: add `copy_entry_locked(data_dir, from, to, &Lock)`, which refuses when `to`
    exists.
 3. `account_fields.rs` (new) with `FIELDS` and its two coverage tests. Export it from
-   `core/mod.rs`.
+   `core.rs`.
 4. `accounts.rs`:
    - add `set_field`, `set_table`, `set_models`, `rename`, `detail` and `AccountDetail`;
    - add `AccountsError::NameTaken` and `AccountsError::Dangling { keys: Vec<String> }` (the
@@ -484,7 +496,9 @@ These are self-contained HTML files in `tasks/918_accounts_screen_mockups/`, dra
 8. Add the detail pane, field focus, field editors, the rename flow, the models editor, the probe
    and the wide and narrow layouts to `AccountsScreen`.
 9. `ui/providers.rs` → `ui/accounts.rs`: handlers for the new requests and the live effects.
-10. `setup.rs`: route the new requests with no runtime effects.
+10. `setup.rs`: route the new requests with no runtime effects; apply the shared `Config`
+    rewrite (including `model_override`) on rename and install the returned `Account` after every
+    edit.
 11. `commands.rs`: add `Accounts` and `Logout` (parse, `BUILTINS`, `name`, `device_refused`; the
     last two matches are exhaustive). Keep `the_table_is_sorted_by_name` (`:1532`) green:
     `accounts` sorts before `add-dir`, `logout` between `login` and `loop`. Add `/accounts` and
@@ -512,7 +526,7 @@ These are self-contained HTML files in `tasks/918_accounts_screen_mockups/`, dra
 - `rust/fontaine-sdk/src/core/models.rs`
 - `rust/fontaine-sdk/src/core/agent/models.rs`
 - `rust/fontaine-sdk/src/core/config_catalog.rs`
-- `rust/fontaine-sdk/src/core/mod.rs`
+- `rust/fontaine-sdk/src/core.rs`
 - `rust/fontaine-tui/src/provider_dialog.rs` → `accounts_screen.rs`
 - `rust/fontaine-tui/src/ui/providers.rs` → `ui/accounts.rs`
 - `rust/fontaine-tui/src/setup.rs`
@@ -553,6 +567,9 @@ Lines to add to `tasks/fontaine_harness_plan.md` `## Decisions` (dated at merge)
 - **Providers.** Another running session still on the old name may refresh and rotate the moved
   OAuth token (`token_source.rs:146-160`, `:261`), leaving `to` signed out; the user logs in
   again. Accepted (#918).
+- **TUI.** In-app account editing via `/accounts` supersedes the account part of the 2026-10-25
+  `/config` read-only decision (the `accounts` row opens `/accounts`). Reason: the screen
+  validates every edit like a config load and writes only the user file (#918).
 - **TUI.** `/accounts` replaces the `/login` dialog, and `/logout` is added as a shortcut into it.
   This supersedes the 2026-10-24 line "`/logout` is not implemented, because the `/login` dialog
   already logs out". Claude Code has `/logout`, and it has no multi-account manager to compare
@@ -566,7 +583,10 @@ Lines to add to `tasks/fontaine_harness_plan.md` `## Decisions` (dated at merge)
     `:1030` say the accounts screen): the two layouts, the keys, the field
     editors, rename, the models editor, test, read-only accounts;
   - `/login` and `/logout` described as shortcuts;
-  - the slash-command table gains `/accounts` and `/logout`.
+  - the slash-command table gains `/accounts` and `/logout`;
+  - "Settings panel" (`:1077-1080`): the row count ("Thirteen rows can be changed") gains the
+    `accounts` row, the read-only sentence that says account keys take a deliberate
+    settings-file edit goes, and the editable-keys table gains `accounts`.
 - **`docs/configuration.md`:**
   - replace "the account setup flow … writes only `kind` and `base_url`" (`:213-215`, below the
     `[accounts.<name>]` key table) with what
@@ -605,7 +625,7 @@ All unit and integration tests run with no live provider: `wiremock` for listing
   - leaves the file untouched on a parse error.
 - `accounts::rename`:
   - name rule, `NameTaken` when the credentials file has the target, `Dangling` when a
-    `--settings` role names the old account, shadowed refused, `from` with no table in the user
+    `--settings` role or a project-local `model` names the old account, shadowed refused, `from` with no table in the user
     file refused;
   - **write ordering:** with the settings write made to fail (a read-only user file), the
     credential exists under both names and the settings are unchanged; with the final credential
@@ -614,6 +634,7 @@ All unit and integration tests run with no live provider: `wiremock` for listing
 - `accounts::set_field`:
   - changing `base_url` removes the credential and the file holds the new URL;
   - a removal failure aborts before the write, and the key stays on the old URL;
+  - an invalid `base_url` is refused and the credential is kept;
   - an unchanged `base_url` keeps the credential;
   - `api_key_env` and network keys keep it;
   - a key where `applies` is false is refused;
@@ -626,6 +647,8 @@ All unit and integration tests run with no live provider: `wiremock` for listing
   - `account_renamed` moves `models.main.reference`, `main_chain`, roles and the guardian label,
     rebuilds the main model on the new name, drops the `from` listing and rebuilds the agent
     types (no `from/…` model left in either);
+  - `account_changed` / `account_renamed` rebuild and reinstall the guardian composition when a
+    composition reader uses the account;
   - for an OAuth account, the rebuilt client's `TokenSource` is the one registered under the new
     name (the OAuth hazard, pinned);
   - `check_edit` refuses a `models` narrowing that drops the main model, the guardian or a role
@@ -649,7 +672,10 @@ today):
 - edit `base_url`, and check that `credentials.toml` has no entry for the account and the next
   request reaches the new `base_url`'s wiremock without an `Authorization` header
   (`openai-compatible` takes an optional key);
-- narrow `models` through the editor, and check that `/model` lists only those.
+- narrow `models` through the editor, and check that `/model` lists only those;
+- rename an `opencode-go` account whose stored tokens have `extra["server"]` pointing at
+  wiremock (`GoRefresher` uses it, `opencode_go.rs:250-268`) and an expired `expires_at`, run a
+  turn, and check that `credentials.toml` holds the rotated pair under `to` only.
 
 These need the real host wiring between the screen, the SDK and the runtime, which no unit test
 spans.
@@ -662,8 +688,3 @@ spans.
    - Neither layout leaves stray rows in scrollback when the overlay closes.
    - Why not automated: `AGENTS.md` requires terminal layout bugs to be reproduced in tmux, and
      scrollback behaviour is not visible in `TestBackend`.
-2. With an `opencode-go` account signed in, rename it with `r`, then run a prompt and wait past
-   the access token's expiry (or edit `expires_at` in the past by hand).
-   - Expected: the refresh succeeds, and `credentials.toml` holds the rotated pair under the new
-     name only.
-   - Why not automated: a real device sign-in and refresh against the Go console.
