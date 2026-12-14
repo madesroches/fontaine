@@ -81,8 +81,8 @@ fn window_trigger(spec: &ModelSpec) -> Option<(u8, u64)> {
   the `context_window`-only test, so a model with a known `max_input_tokens` but no
   `context_window` now gets a threshold. rig already treats that as its input limit.
 - `fitted_policy` keeps its job of sizing the summarizer (reserve and `summary_tokens` on small
-  windows). Its doc comment drops the "compaction starts by three quarters full" claim, because
-  the trigger no longer comes from it.
+  windows). Its whole doc comment is reworded to cover only summarizer sizing, because the trigger no
+  longer comes from it.
 - `Session::reserve` is removed, since nothing reads it once `/context` stops showing it.
   `Session::autocompact_percent(spec) -> Option<u8>` is added and returns
   `window_trigger(spec).map(|(p, _)| p)`, for `/context`.
@@ -111,13 +111,16 @@ The "not in the catalog" and "window unknown" lines are unchanged.
    `autocompact_percent`, and update `fitted_policy`'s and `set_autocompact_window`'s doc
    comments ("when that is sooner than the model's window less the summarizer's reserve" →
    "when that is sooner than the model's own trigger").
-2. Unit tests in `session.rs` (see Testing Strategy). The existing
-   `default_window_compacts_only_a_long_conversation_with_a_budget` still tests
-   `fitted_policy` and stays.
+2. Unit tests in `session.rs` (see Testing Strategy). In the existing
+   `default_window_compacts_only_a_long_conversation_with_a_budget` (l. 1208), drop the two
+   `policy.over_threshold` assertions (Fontaine no longer calls it) and rename the test to say it
+   tests the summarizer budget.
 3. `context.rs`: replace `reserve` with `window_percent`, with a doc comment. `agent.rs`: fill
    it.
 4. `reports.rs`: render the new label, and update `usage()` (`autocompact_at: Some(150_000)`,
-   `window_percent: Some(75)`) and the tests at l. 1997-2056.
+   `window_percent: Some(75)`) and the tests at l. 1997-2056. Also update `context_shows_the_window_the_rows_and_the_reserve`
+   (l. 1939), which asserts the whole output: expect `~150.0k (75% of the model's input limit)`
+   and rename it so it no longer mentions the reserve.
 5. `tests/ledger.rs`: rewrite the l. 496 test as
    `the_autocompact_trigger_is_the_lower_of_the_window_share_and_the_configured_window`, and
    rename l. 527 `a_configured_window_compacts_a_conversation_the_reserve_would_leave_alone` to
@@ -139,17 +142,12 @@ The "not in the catalog" and "window unknown" lines are unchanged.
 - `rust/fontaine-tui/src/reports.rs`
 - `rust/fontaine-sdk/tests/ledger.rs`
 - `docs/configuration.md`, `docs/tui.md`, `docs/headless.md`, `docs/architecture.md`
+- `tasks/design/config.md`
 - `CHANGELOG.md`
 - `tasks/fontaine_harness_plan.md` (Decisions)
 
 ## Trade-offs
 
-- **Fraction of `input_limit` vs. of `context_window`.** `input_limit` is the binding limit
-  (the provider refuses beyond it), and rig's check already uses it. Using it for both the
-  check and `autocompact_at` removes the current disagreement between them. The `/context`
-  window row still shows `context_window`. The 1M test also applies to it, so a
-  model with a 1M `context_window` but a smaller `max_input_tokens` gets 75% of the smaller
-  limit.
 - **Own trigger vs. tuning rig's reserve per call.** A large-window reserve such as
   `reserve = limit/2` would also move rig's `over_threshold`. But the reserve also sizes the
   summarizer's request (`room = limit - reserve`), so a half-window reserve would shrink what the
@@ -183,6 +181,9 @@ The "not in the catalog" and "window unknown" lines are unchanged.
 - `docs/headless.md` l. 171 and `docs/architecture.md` l. 204: replace "outgrows the model's
   context window less a reserve" / "outgrows the model's context window" with the share
   wording, linking to `configuration.md#context` for the numbers.
+- `tasks/design/config.md` l. 126-128 (the `[context]` example comment): unset = 50% of the
+  model's input limit at ≥ 1M tokens and 75% below; a model with no known input limit compacts
+  only when set.
 
 ## Testing Strategy
 
@@ -193,7 +194,6 @@ All unit or integration tests with constructed `ModelSpec`s. No live model.
     200,000 → (75, 150,000); 16,384 → (75, 12,288).
   - `max_input_tokens = 150_000` with `context_window = 1_000_000` gives 75% of 150,000. This
     pins the shared `input_limit` choice.
-  - `max_input_tokens` below `context_window` uses `max_input_tokens`.
   - No limit gives `None`.
 - `tests/ledger.rs` (rewritten l. 496 test):
   - 200k window: `autocompact_at == 150_000`; `over_threshold(150_001)` is true and
