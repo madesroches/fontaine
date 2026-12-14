@@ -155,8 +155,12 @@ pub fn set_table(user_file: &Path, name: &str, key: &str, table: Table, config: 
                  -> Result<Account, AccountsError>;          // context_editing, model_facts, wires
 pub fn set_models(user_file: &Path, name: &str, models: Option<Vec<String>>, config: &Config)
                  -> Result<Account, AccountsError>;          // None removes the key: discover
-pub fn rename(user_file: &Path, data_dir: &Path, from: &str, to: &str, config: &Config)
+pub fn rename(user_file: &Path, data_dir: &Path, from: &str, to: &str, config: &Config,
+              user_agents: &[(PathBuf, String)] /* user-file agent types: (file, model) */)
                  -> Result<Renamed, AccountsError>;
+/// Renames an account inside a Config: accounts, roles, model, guardian.model, composition
+/// models and agents.types[*].model. Pure; no I/O.
+pub fn rename_in_config(config: &mut Config, from: &str, to: &str);
 pub struct Renamed { pub account: Account, pub rewritten: Vec<String> /* keys rewritten */ }
 ```
 
@@ -203,8 +207,11 @@ to the same host.
      (`--settings` or a project-local file may set `model.model`, `guardian.model` and
      `agents.types.*.model`, and `--settings` also `models.roles.*`; composition keys are
      user-file only). The error lists those keys;
-   - a user-file agent type (markdown frontmatter `model: <account>/<model>`, `TypeOrigin::UserFile`)
-     names `from`: report it `Dangling`, naming the file to edit by hand.
+   - a user-file agent type names `from` in `user_agents`: report it `Dangling`, naming the file to
+     edit by hand. Agent types live in `Extensions` (`TypeOrigin::UserFile`), not in `Config`, so
+     the caller passes `user_agents`: the in-session host builds it from `runtime.extensions`; the
+     setup host, which loads no extensions, calls `extensions::load` (with the config's MCP server
+     names and no plugins) and keeps the `UserFile` types, and a load error refuses the rename.
 2. Under `credentials.lock`, copy `from`'s entry (API key or OAuth pair) to `to`. Nothing stored
    means nothing to copy.
 3. Rename in the user file with `user_config::rename_account(path, from, to)` (new), all in one
@@ -212,13 +219,16 @@ to the same host.
    - move `[accounts.from]` to `[accounts.to]`, keeping its decor and position;
    - rewrite every `from/<model>` value that `model_keys_naming` (below) finds;
    - validate the whole document, then do one atomic write.
+
+   If this step fails, best-effort remove the `to` copy from step 2 before returning the error, so
+   a retry is not refused `NameTaken`.
 4. Remove `from`'s credential entry. If that fails, the rename host words the outcome itself
    ("renamed; the old name's stored copy could not be removed"), not `AccountsError::CredentialKept`
    (its text says the account "was removed"). That outcome is safe: the old name is no longer an account, and `add` clears a
    leftover before reuse.
 
-A crash after step 2 leaves an extra copy under an unused name. A crash after step 3 leaves the
-same. Neither leaves an account without its key.
+A crash after step 2, or a step 3 failure whose cleanup cannot run, leaves an extra copy under an
+unused name (`add` clears it before reuse). A crash after step 3 leaves the same. Neither leaves an account without its key.
 
 There is no alias and the history is not rewritten. A resumed session's main model comes from the
 rewritten settings; a revived subagent on the old name fails as for a removed account
@@ -291,7 +301,11 @@ It drops the `from` listing from `AgentRuntime.listings` (`listings.retain(|l| l
 and rebuilds the agent types from the renamed config, as `reload.rs:594` does
 (`self.agent_types.set(..)`), so `/model` and the types no longer offer `from/<model>`.
 
-It then calls `rebuild_on(to)`. The rebuild is required, not cosmetic: an OAuth client keeps the
+It then calls `rebuild_on(to)`, which rebuilds the agent only when the main model is on the
+account. When any role was rewritten it also calls `self.rebuild()` after installing the fresh
+roles, since `advisor_tool` (`agent/build.rs:202-206`) captures the advisor role's `ModelChain`
+and the system prompt's roles text is fixed at build; otherwise an advisor role naming `from`
+would keep a chain on a gone account while the main model is elsewhere. The rebuild is required, not cosmetic: an OAuth client keeps the
 `TokenSource` registered under the old name, and a refresh would write the rotated pair back under
 that name, orphaning the new name's copy. Clients on the new name register a new source, and the
 old name's registry entry stays, unused, for the rest of the process.
@@ -410,8 +424,8 @@ the footer "defined in --settings; edit it there". Log in, log out and test stil
 **The setup host** (`setup.rs`) gets every request. Renames and edits write the files as in
 session, with no `AgentRuntime` effects. Each success re-resolves the main model, as the screen
 already does after an add or log-in. `setup.rs` keeps its own `self.config` and
-`self.model_override`: it applies the same `Config` rewrite as `account_renamed` (one shared
-function, not duplicated, covering `config.agents.types[*].model` too), including `model_override`, and installs the returned `Account` into
+`self.model_override`: it applies the same `Config` rewrite as `account_renamed`
+(`accounts::rename_in_config`, one shared function, not duplicated), plus `model_override`, and installs the returned `Account` into
 `self.config.accounts` after every edit, before re-resolving.
 
 ### 5. Entry points and commands (`fontaine-tui/src/commands.rs`, `ui/`)
@@ -434,6 +448,10 @@ function, not duplicated, covering `config.agents.types[*].model` too), includin
   - "renamed account `work` to `anthropic` (2 settings rewritten; the stored key moved)";
   - "`work`: base_url saved; the stored key was removed, log in again";
   - with `CredentialEffect` text appended as `credential_effects` does now.
+
+  The rename handler also rewrites `from/…` entries in `RecentModels` (`recent.rs`, new
+  `rename_account(from, to)`, saved like `record`), since `ModelPicker::recent_rows` skips
+  entries whose account has no group.
 
 ### Security
 
@@ -463,9 +481,7 @@ These are self-contained HTML files in `tasks/918_accounts_screen_mockups/`, dra
   - a failed test;
   - a read-only `--settings` account;
   - the 80-column list → detail fallback.
-- **`option-b-expanding-rows.html`:** an alternative. Today's `/login` list stays as it is, and
-  Space expands the selected account's fields in place, under its row. One layout serves every
-  width and screen-reader mode. Its file is kept as the record of the alternative.
+- **`option-b-expanding-rows.html`:** the rejected alternative (see Decisions).
 - **`flows-models-rename.html`:** what both options share:
   - the models editor (live listing, names the listing lacks, refusing to drop a model in use, a
     failed listing, `claude-subscription`);
@@ -487,14 +503,16 @@ These are self-contained HTML files in `tasks/918_accounts_screen_mockups/`, dra
 3. `account_fields.rs` (new) with `FIELDS` and its two coverage tests. Export it from
    `core.rs`.
 4. `accounts.rs`:
-   - add `set_field`, `set_table`, `set_models`, `rename`, `detail` and `AccountDetail`;
+   - add `set_field`, `set_table`, `set_models`, `rename` (taking the user-file agent types as
+     `user_agents`), `rename_in_config`, `detail` and `AccountDetail`;
    - add `AccountsError::NameTaken` and `AccountsError::Dangling { keys: Vec<String> }` (the
      screen dispatches on both).
 5. `models.rs`: add `Switcher::probe` and `Probe`, sharing the per-account listing body with
    `listings_within`.
 6. `agent/models.rs`:
    - extract `rebuild_on` from `credentials_changed`;
-   - add `account_changed`, `account_renamed` and `check_edit`.
+   - add `account_changed`, `account_renamed` (calling `accounts::rename_in_config`, and
+     `self.rebuild()` when a role was rewritten) and `check_edit`.
    - `account_renamed` also installs fresh roles: a `Switcher` setter in `models.rs`, a new
      `ModelChain` and `MainModel` swap, `setup.roles` / `setup.role_chains`, and `ChildContext`
      reading roles and chains through its switcher in `child_runner.rs` (`model_roles.rs` only
@@ -509,9 +527,10 @@ These are self-contained HTML files in `tasks/918_accounts_screen_mockups/`, dra
 8. Add the detail pane, field focus, field editors, the rename flow, the models editor, the probe
    and the wide and narrow layouts to `AccountsScreen`.
 9. `ui/providers.rs` → `ui/accounts.rs`: handlers for the new requests and the live effects.
-10. `setup.rs`: route the new requests with no runtime effects; apply the shared `Config`
-    rewrite (including `model_override`) on rename and install the returned `Account` after every
-    edit.
+10. `setup.rs`: route the new requests with no runtime effects; on rename, load the user-file agent
+    types itself (`extensions::load`) for `accounts::rename`, apply `accounts::rename_in_config`
+    to `self.config` (`model_override` is rewritten setup-locally) and install the returned
+    `Account` after every edit.
 11. `commands.rs`: add `Accounts` and `Logout` (parse, `BUILTINS`, `name`, `device_refused`; the
     last two matches are exhaustive), and the `dispatch_inner` / `run_immediate_inner` arms in
     `ui/mod.rs` (as `Login`, returning `AwaitingModal`). Keep `the_table_is_sorted_by_name` (`:1532`) green:
@@ -548,7 +567,7 @@ These are self-contained HTML files in `tasks/918_accounts_screen_mockups/`, dra
 - `rust/fontaine-tui/src/lib.rs`, `app.rs`, `view.rs`, `linear.rs`, `ui/mod.rs`, `ui/tests.rs`
 - `rust/fontaine-tui/src/commands.rs`
 - `rust/fontaine-tui/src/config_panel.rs`
-- `rust/fontaine-tui/src/model_picker.rs`, `ui/commands/model.rs`
+- `rust/fontaine-tui/src/model_picker.rs`, `ui/commands/model.rs`, `recent.rs`
 - `rust/fontaine-tui/tests/providers.rs` → `tests/accounts.rs`
 - `rust/fontaine-tui/tests/setup.rs` (the overlay title assertion, `providers:` → `accounts:`)
 - `docs/tui.md`, `docs/configuration.md`, `docs/providers.md`, `docs/remote.md`,
@@ -631,17 +650,21 @@ All unit and integration tests run with no live provider: `wiremock` for listing
   - leaves an unrelated `other/work-x` value alone;
   - refuses a file that would not validate, and then writes nothing.
 - `model_keys_naming` returns every match; `remove` still refuses on the first.
+- `RecentModels::rename_account` rewrites `from/…` entries of both lists and keeps the rest.
 - `credentials::copy_entry_locked`:
   - copies API-key and OAuth entries;
   - refuses an existing target;
   - leaves the file untouched on a parse error.
 - `accounts::rename`:
   - name rule, `NameTaken` when the credentials file has the target, `Dangling` when a
-    `--settings` role or a project-local `model` names the old account, shadowed refused, `from` with no table in the user
-    file refused;
+    `--settings` role, a project-local `model` or a `user_agents` entry names the old account,
+    shadowed refused, `from` with no table in the user file refused;
+  - `rename_in_config` rewrites every reference shape (accounts, roles, model, `guardian.model`,
+    composition models, `agents.types[*].model`) and leaves `other/…` values alone;
   - **write ordering:** with the settings write made to fail (`#[cfg(unix)]`: a read-only parent directory, since the
     atomic write replaces a read-only file), the
-    credential exists under both names and the settings are unchanged; with the final credential
+    credential exists only under `from` (the `to` copy is cleaned up, so a retry is not
+    `NameTaken`) and the settings are unchanged; with the final credential
     removal made to fail, the result is `CredentialKept` and the settings are renamed. This is a
     silent-failure class (a lost key), so it is pinned automatically.
 - `accounts::set_field`:
@@ -661,6 +684,8 @@ All unit and integration tests run with no live provider: `wiremock` for listing
     rebuilds the main model on the new name, drops the `from` listing and rebuilds the agent
     types, including `agents.types[*].model` (no `from/…` model left in either), and a subagent on
     a role resolves to the new name;
+  - `account_renamed` with the advisor role on the renamed account and the main model on another
+    account: the rebuilt advisor resolves to the new name;
   - `account_changed` / `account_renamed` rebuild and reinstall the guardian composition when a
     composition reader uses the account;
   - for an OAuth account, the rebuilt client's `TokenSource` is the one registered under the new
