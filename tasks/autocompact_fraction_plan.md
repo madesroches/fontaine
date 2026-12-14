@@ -47,9 +47,10 @@ The trigger check and `/context` will share one computation.
   `docs/headless.md` l. 171, `docs/architecture.md` l. 204.
 
 Compaction never leaves a conversation above the new trigger. After a threshold compaction
-the conversation holds at most `keep_recent` (20,000, capped at limit/4) plus the summary
-(`summary_tokens`, 32,000, capped at window/4 below 96,768). That is under 75% of every window,
-and under 50% of a 1M window. So no new compaction loop is possible.
+the conversation holds at most the kept tail, min(`keep_recent` 20,000, input_limit/4) (rig
+`CompactionPolicy::keep`), plus a summary of at most min(`summary_tokens` 32,000, room/2) with
+room = max(limit − reserve, limit/2) (rig `Summarizer::request`). That is under 0.75 × limit,
+and under 50% of a limit of 1M or more. So no new compaction loop is possible.
 
 ## Design
 
@@ -97,7 +98,9 @@ from `Session::autocompact_percent`.
 - `configured` is used when `usage.configured == Some(at)`. That covers both a lower setting
   and an equal one, and either way the setting is the binding limit:
   `auto-compacts when messages pass ~X ([context] autocompact_window)`.
-- Otherwise: `auto-compacts when messages pass ~X (P% of the window)`.
+- Otherwise: `auto-compacts when messages pass ~X (P% of the model's input limit)`.
+
+`ContextUsage.window` and the `free` row still come from `context_window`.
 
 The "not in the catalog" and "window unknown" lines are unchanged.
 
@@ -116,12 +119,17 @@ The "not in the catalog" and "window unknown" lines are unchanged.
 4. `reports.rs`: render the new label, and update `usage()` (`autocompact_at: Some(150_000)`,
    `window_percent: Some(75)`) and the tests at l. 1997-2056.
 5. `tests/ledger.rs`: rewrite the l. 496 test as
-   `the_autocompact_trigger_is_the_lower_of_the_window_share_and_the_configured_window`.
+   `the_autocompact_trigger_is_the_lower_of_the_window_share_and_the_configured_window`, and
+   rename l. 527 `a_configured_window_compacts_a_conversation_the_reserve_would_leave_alone` to
+   `a_configured_window_compacts_a_conversation_the_model_trigger_would_leave_alone`.
 6. Run the workspace tests. Fix any fixture whose expectations assumed the near-full trigger,
    for example a test that counted on a 100k window not compacting a short history (still true
    at 75k).
 7. Docs (see Documentation).
-8. Master plan: add the Decisions line (see Decisions) at the end of `### Sessions`.
+8. `CHANGELOG.md` `[Unreleased]`: a Changed entry for the new 50%/75% default trigger (#919),
+   and a `**Breaking:**` entry: `ContextUsage.reserve` is replaced by `window_percent`, and
+   `Session::reserve` by `Session::autocompact_percent`.
+9. Master plan: add the Decisions line (see Decisions) at the end of `### Sessions`.
 
 ## Files to Modify
 
@@ -131,13 +139,15 @@ The "not in the catalog" and "window unknown" lines are unchanged.
 - `rust/fontaine-tui/src/reports.rs`
 - `rust/fontaine-sdk/tests/ledger.rs`
 - `docs/configuration.md`, `docs/tui.md`, `docs/headless.md`, `docs/architecture.md`
+- `CHANGELOG.md`
 - `tasks/fontaine_harness_plan.md` (Decisions)
 
 ## Trade-offs
 
 - **Fraction of `input_limit` vs. of `context_window`.** `input_limit` is the binding limit
   (the provider refuses beyond it), and rig's check already uses it. Using it for both the
-  check and `/context` removes the current disagreement. The 1M test also applies to it, so a
+  check and `autocompact_at` removes the current disagreement between them. The `/context`
+  window row still shows `context_window`. The 1M test also applies to it, so a
   model with a 1M `context_window` but a smaller `max_input_tokens` gets 75% of the smaller
   limit.
 - **Own trigger vs. tuning rig's reserve per call.** A large-window reserve such as
@@ -168,8 +178,8 @@ The "not in the catalog" and "window unknown" lines are unchanged.
     or more and three quarters below that. Replace "window less the reserve" in the next
     paragraph.
 - `docs/tui.md` Context section (l. 892-894): "once the conversation passes half the model's
-  window (1M tokens or more) or three quarters of it (smaller windows), or earlier if you
-  set …". Mention that `/context` names which rule applies.
+  input limit (1M tokens or more) or three quarters of it (smaller limits), or earlier if you
+  set …". The input limit is the smaller of the model's context window and its maximum input. Mention that `/context` names which rule applies.
 - `docs/headless.md` l. 171 and `docs/architecture.md` l. 204: replace "outgrows the model's
   context window less a reserve" / "outgrows the model's context window" with the share
   wording, linking to `configuration.md#context` for the numbers.
@@ -178,11 +188,12 @@ The "not in the catalog" and "window unknown" lines are unchanged.
 
 All unit or integration tests with constructed `ModelSpec`s. No live model.
 
-- `session.rs` unit tests for `window_trigger` and `Session::autocompact_at`:
+- `session.rs` unit tests for `window_trigger`:
   - 1,000,000 → (50, 500,000); 2,000,000 → (50, 1,000,000); 999,999 → (75, 749,999);
     200,000 → (75, 150,000); 16,384 → (75, 12,288).
   - `max_input_tokens = 150_000` with `context_window = 1_000_000` gives 75% of 150,000. This
     pins the shared `input_limit` choice.
+  - `max_input_tokens` below `context_window` uses `max_input_tokens`.
   - No limit gives `None`.
 - `tests/ledger.rs` (rewritten l. 496 test):
   - 200k window: `autocompact_at == 150_000`; `over_threshold(150_001)` is true and
@@ -193,7 +204,7 @@ All unit or integration tests with constructed `ModelSpec`s. No live model.
 - `tests/ledger.rs` new async test: with a `max_input_tokens`-only spec (no `context_window`),
   `compact_if_needed` compacts a history over 75% of the limit. This pins the early-skip change.
 - `reports.rs` tests:
-  - `(75% of the window)`, and `(50% of the window)` for a 1M usage.
+  - `(75% of the model's input limit)`, and `(50% of the model's input limit)` for a 1M usage.
   - The configured label when `configured == Some(at)`.
   - The existing unknown-window and not-in-catalog lines are unchanged.
 - The existing threshold-compaction tests in `tests/ledger.rs` and `headless_contract.rs`
