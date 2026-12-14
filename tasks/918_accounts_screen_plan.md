@@ -161,7 +161,8 @@ pub fn rename(user_file: &Path, data_dir: &Path, from: &str, to: &str, config: &
 /// Renames an account inside a Config: accounts, roles, model, guardian.model, composition
 /// models and agents.types[*].model. Pure; no I/O.
 pub fn rename_in_config(config: &mut Config, from: &str, to: &str);
-pub struct Renamed { pub account: Account, pub rewritten: Vec<String> /* keys rewritten */ }
+pub struct Renamed { pub account: Account, pub rewritten: Vec<String> /* keys rewritten */,
+                     pub old_entry_kept: Option<ConfigError> /* step 4 failed */ }
 ```
 
 **Every write follows the same steps:**
@@ -222,9 +223,11 @@ to the same host.
 
    If this step fails, best-effort remove the `to` copy from step 2 before returning the error, so
    a retry is not refused `NameTaken`.
-4. Remove `from`'s credential entry. If that fails, the rename host words the outcome itself
-   ("renamed; the old name's stored copy could not be removed"), not `AccountsError::CredentialKept`
-   (its text says the account "was removed"). That outcome is safe: the old name is no longer an account, and `add` clears a
+4. Remove `from`'s credential entry. If that fails, `rename` still returns `Ok(Renamed)` with the
+   error in `old_entry_kept`, since the settings are already renamed: the host installs the rename
+   (`account_renamed`) and words the warning itself ("renamed; the old name's stored copy could
+   not be removed"), not `AccountsError::CredentialKept` (its text says the account "was
+   removed"). That outcome is safe: the old name is no longer an account, and `add` clears a
    leftover before reuse.
 
 A crash after step 2, or a step 3 failure whose cleanup cannot run, leaves an extra copy under an
@@ -252,10 +255,20 @@ pub enum Probe { Listed(Listing), Unauthorized, Failed(String), TimedOut }
 - The models editor fills its checklist from it, and the `t` key calls it.
 - It uses only the account's own client, credential and network settings, the rule the quota
   call follows.
-- The `Switcher` cannot reach `AgentRuntime.listings`. The host refreshes that cache after a
-  probe, dropping the account's entry (`listings.retain(|l| l.account != name)`, as
-  `credentials_changed` does); the next `/model` refills it, so an unfiltered probe never leaks
-  models into `/model`.
+- The `Switcher` cannot reach `AgentRuntime.listings`, and a TUI host can reach neither it nor
+  `AgentRuntime::switcher()` (`pub(super)`). So `AgentRuntime` gains a public
+  `probe_account(&mut self, name, timeout) -> Result<Probe, RuntimeError>` next to
+  `model_listings` (`agent/models.rs`): it runs `Switcher::probe` and drops the account's cached
+  listing (`listings.retain(|l| l.account != name)`, as `credentials_changed` does); the next
+  `/model` refills it, so an unfiltered probe never leaks models into `/model`. The in-session
+  host calls it; the setup host, which has no runtime and already builds its own `Switcher`
+  (`setup.rs:825`), calls `Switcher::probe` directly.
+
+**Removing a credential forgets its OAuth source.** `credentials::remove` also evicts the
+`(data_dir, name)` entry from the process-wide `TokenSource` registry (a new
+`token_source::forget`). Otherwise `TokenSource::shared` would hand a later account under that
+name (a rename target, an `add`, a `base_url` change) the old source and its cached access token,
+sent to the new account's endpoint. Clients already holding the old `Arc` keep it until rebuilt.
 
 ### 3. Live session (`fontaine-sdk/src/core/agent/models.rs`)
 
@@ -312,7 +325,7 @@ and the system prompt's roles text is fixed at build; otherwise an advisor role 
 would keep a chain on a gone account while the main model is elsewhere. The rebuild is required, not cosmetic: an OAuth client keeps the
 `TokenSource` registered under the old name, and a refresh would write the rotated pair back under
 that name, orphaning the new name's copy. Clients on the new name register a new source, and the
-old name's registry entry stays, unused, for the rest of the process.
+old name's registry entry is evicted when step 4 removes its credential.
 
 **`check_edit`** runs before any write that changes the account's clients (`rebuilds_clients`, a
 narrowed `models` list, a rename). It refuses when:
@@ -443,10 +456,10 @@ already does after an add or log-in. `setup.rs` keeps its own `self.config` and
 - **`/logout [account]`** (new) opens the screen at the log-out confirmation. With no argument it
   opens the list like bare `/accounts`, where `o` logs out the chosen account.
 - **`/model`** gets a last row in the picker, `manage accounts…`, that opens `/accounts`.
-- **`/config`'s** `accounts` row becomes `Edit::Open(..)`, a new `Edit` variant next to `Picker`
-  in `fontaine-sdk` (`config_catalog.rs:32-39`) whose target is an SDK-side enum, mapped by
-  `config_panel` to opening `/accounts`, like `ModelSlot` (`config_panel.rs:223`). Enter on it
-  opens `/accounts`.
+- **`/config`'s** `accounts` row becomes `Edit::OpenAccounts`, a new unit `Edit` variant next to
+  `Picker` in `fontaine-sdk` (`config_catalog.rs:32-39`), mapped by `config_panel` to opening
+  `/accounts`, as `Picker(ModelSlot)` is mapped (`config_panel.rs:223`). Enter on it opens
+  `/accounts`.
 - **`device_refused`:** `Accounts` and `Logout` join `Login` in the #907 arm, "is a form or flow a
   device cannot show yet". No new remote surface.
 - **`ui/providers.rs` → `ui/accounts.rs`:** the host gains handlers for the new requests. Each
@@ -506,7 +519,8 @@ These are self-contained HTML files in `tasks/918_accounts_screen_mockups/`, dra
    - add `rename_account(path, from, to)` (table move plus reference rewrite, validated, one
      write).
 2. `credentials.rs`: add `copy_entry_locked(data_dir, from, to, &Lock)`, which refuses when `to`
-   exists.
+   exists; `remove` also calls `token_source::forget(data_dir, name)` (new, in
+   `providers/token_source.rs`).
 3. `account_fields.rs` (new) with `FIELDS` and its two coverage tests. Export it from
    `core.rs`.
 4. `accounts.rs`:
@@ -515,7 +529,8 @@ These are self-contained HTML files in `tasks/918_accounts_screen_mockups/`, dra
    - add `AccountsError::NameTaken` and `AccountsError::Dangling { keys: Vec<String> }` (the
      screen dispatches on both).
 5. `models.rs`: add `Switcher::probe` and `Probe`, sharing the per-account listing body with
-   `listings_within`.
+   `listings_within`. `agent/models.rs`: add `AgentRuntime::probe_account` (probe, then drop the
+   account's cached listing).
 6. `agent/models.rs`:
    - extract `rebuild_on` from `credentials_changed`;
    - add `account_changed`, `account_renamed` (calling `accounts::rename_in_config`, and
@@ -533,7 +548,8 @@ These are self-contained HTML files in `tasks/918_accounts_screen_mockups/`, dra
    (`view.rs:474`) becomes `accounts`.
 8. Add the detail pane, field focus, field editors, the rename flow, the models editor, the probe
    and the wide and narrow layouts to `AccountsScreen`.
-9. `ui/providers.rs` → `ui/accounts.rs`: handlers for the new requests and the live effects.
+9. `ui/providers.rs` → `ui/accounts.rs`: handlers for the new requests and the live effects;
+   `Probe` goes through `runtime.probe_account`.
 10. `setup.rs`: route the new requests with no runtime effects; on rename, load the user-file agent
     types itself (`extensions::load`) for `accounts::rename`, apply `accounts::rename_in_config`
     to `self.config` (`model_override` is rewritten setup-locally) and install the returned
@@ -545,8 +561,7 @@ These are self-contained HTML files in `tasks/918_accounts_screen_mockups/`, dra
     `/logout` to the hand-written list in `the_device_gate_classifies_every_command_form`
     (`:1910`). Update `/login`'s description to "log in to an account (opens /accounts)".
 12. `model_picker.rs` / `ui/commands/model.rs`: the `manage accounts…` row.
-13. `config_catalog.rs` / `config_panel.rs`: `Edit::Open(..)` on the `accounts` row, with its
-    SDK-side target enum. Add a `row!` arm for an editable `Shape::Map` row (the editable arm of
+13. `config_catalog.rs` / `config_panel.rs`: `Edit::OpenAccounts` on the `accounts` row. Add a `row!` arm for an editable `Shape::Map` row (the editable arm of
     the `row!` macro at `config_catalog.rs:247-265` hard-codes `Shape::Scalar`; the accounts row
     is at `:358`). Wire the dispatch the way `ConfigKey::OpenPicker` → `Action::OpenPicker`
     (`app.rs:128`, `:1669`) → `ui/mod.rs:1735` is: a `ConfigKey` variant, an `Action` variant
@@ -563,7 +578,7 @@ These are self-contained HTML files in `tasks/918_accounts_screen_mockups/`, dra
 - `rust/fontaine-sdk/src/core/accounts.rs`
 - `rust/fontaine-sdk/src/core/account_fields.rs` (new)
 - `rust/fontaine-sdk/src/core/user_config.rs`
-- `rust/fontaine-sdk/src/core/credentials.rs`
+- `rust/fontaine-sdk/src/core/credentials.rs`, `core/providers/token_source.rs`
 - `rust/fontaine-sdk/src/core/models.rs`
 - `rust/fontaine-sdk/src/core/agent/models.rs`
 - `rust/fontaine-sdk/src/core/child_runner.rs`, `core/model_roles.rs`, `core/agent/setup.rs`
@@ -590,6 +605,10 @@ Settled for this plan:
   columns and in screen-reader mode; option B, expanding rows, is not built.
 - No CLI (`fontaine accounts …`): the master plan's 2026-10-24 provider decision rules out a
   command-line credential path.
+- AFK: a failed step-4 removal of `from`'s credential returns `Ok(Renamed)` with `old_entry_kept: Option<ConfigError>`, not `Err(CredentialKept)` — the settings are already renamed, so the host must still install the rename and words the warning itself.
+- AFK: the in-session probe goes through a new public `AgentRuntime::probe_account` (probe, then drop the account's cached listing); the setup host calls `Switcher::probe` on the `Switcher` it already builds — `listings` is private and `switcher()` is `pub(super)`, so a TUI host can reach neither.
+- AFK: the `/config` accounts row uses a unit variant `Edit::OpenAccounts`, with no target enum — one value needs no enum.
+- AFK: `credentials::remove` evicts the `(data_dir, name)` `TokenSource` registry entry (new `token_source::forget`), with a test — one choke point covers rename, `base_url` changes, `remove`, log-out and `add` reusing a name, so a new account never inherits an old cached access token.
 
 Lines to add to `tasks/fontaine_harness_plan.md` `## Decisions` (dated at merge):
 
@@ -662,6 +681,9 @@ All unit and integration tests run with no live provider: `wiremock` for listing
   - copies API-key and OAuth entries;
   - refuses an existing target;
   - leaves the file untouched on a parse error.
+- `credentials::remove` evicts the registry entry: register an OAuth `TokenSource` under
+  `(data_dir, name)`, remove the credential, then `TokenSource::shared` for that name with other
+  tokens returns a new source serving the new tokens, not the old cached access token.
 - `accounts::rename`:
   - name rule, `NameTaken` when the credentials file has the target, `Dangling` when a
     `--settings` role, a project-local `model` or a `user_agents` entry names the old account,
@@ -672,7 +694,8 @@ All unit and integration tests run with no live provider: `wiremock` for listing
     atomic write replaces a read-only file), the
     credential exists only under `from` (the `to` copy is cleaned up, so a retry is not
     `NameTaken`) and the settings are unchanged; with the final credential
-    removal made to fail, the result is `CredentialKept` and the settings are renamed. This is a
+    removal made to fail, the result is `Ok(Renamed)` with `old_entry_kept` set, and the settings
+    are renamed. This is a
     silent-failure class (a lost key), so it is pinned automatically.
 - `accounts::set_field`:
   - changing `base_url` removes the credential and the file holds the new URL;
@@ -685,7 +708,7 @@ All unit and integration tests run with no live provider: `wiremock` for listing
 - `account_fields`: the two coverage tests (every field has a row; `applies` agrees with
   `check_account` for every kind).
 - `Switcher::probe` against `wiremock`: listed, 401 → `Unauthorized`, timeout, explicit `models`
-  ignored.
+  ignored. `AgentRuntime::probe_account` drops the account's cached listing.
 - `AgentRuntime`:
   - `account_renamed` moves `models.main.reference`, `main_chain`, roles and the guardian label,
     rebuilds the main model on the new name, drops the `from` listing and rebuilds the agent
