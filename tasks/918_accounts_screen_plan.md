@@ -253,9 +253,9 @@ pub enum Probe { Listed(Listing), Unauthorized, Failed(String), TimedOut }
 - It uses only the account's own client, credential and network settings, the rule the quota
   call follows.
 - The `Switcher` cannot reach `AgentRuntime.listings`. The host refreshes that cache after a
-  probe, either dropping the account's entry (`listings.retain`) or storing the result narrowed
-  by the account's explicit `models` list, so an unfiltered probe never leaks models into
-  `/model`.
+  probe, dropping the account's entry (`listings.retain(|l| l.account != name)`, as
+  `credentials_changed` does); the next `/model` refills it, so an unfiltered probe never leaks
+  models into `/model`.
 
 ### 3. Live session (`fontaine-sdk/src/core/agent/models.rs`)
 
@@ -370,7 +370,7 @@ the focused field announced through the existing `OverlayEcho` / `is_field_line`
   On a field, Enter opens that field's editor, selected by its `FieldEdit`. The editors reuse the
   `config_panel` behavior: `Choice` cycles, `PositiveInt` opens a digits field, `Text` and `Path`
   open a one-line field with paste handling, and `Map` and `Table` open a small key-to-value list.
-  `Backspace` on a field removes the key (back to its default) after a confirmation, when the key
+  `Del` on a field removes the key (back to its default) after a confirmation, when the key
   is set.
 - **Account actions.**
   - `l` logs in; `o` logs out; `a` adds; `d` removes; `m` picks a model. These are the existing
@@ -529,7 +529,7 @@ These are self-contained HTML files in `tasks/918_accounts_screen_mockups/`, dra
 
 7. Rename `provider_dialog.rs` → `accounts_screen.rs` and `ProviderDialog` → `AccountsScreen`;
    update `lib.rs` (`pub mod provider_dialog` `:34`, `use` `:95`), `app.rs`, `view.rs`,
-   `linear.rs`, `setup.rs` and `ui/tests.rs`. A mechanical commit on its own. The overlay title
+   `linear.rs`, `setup.rs`, `ui/providers.rs` and `ui/tests.rs`. A mechanical commit on its own. The overlay title
    (`view.rs:474`) becomes `accounts`.
 8. Add the detail pane, field focus, field editors, the rename flow, the models editor, the probe
    and the wide and narrow layouts to `AccountsScreen`.
@@ -550,7 +550,8 @@ These are self-contained HTML files in `tasks/918_accounts_screen_mockups/`, dra
     the `row!` macro at `config_catalog.rs:247-265` hard-codes `Shape::Scalar`; the accounts row
     is at `:358`). Wire the dispatch the way `ConfigKey::OpenPicker` → `Action::OpenPicker`
     (`app.rs:128`, `:1669`) → `ui/mod.rs:1735` is: a `ConfigKey` variant, an `Action` variant
-    (`app.rs`) and a `ui/mod.rs` dispatch arm that open `/accounts`. Update `editable_rows_are_exactly_the_preference_set` (`:995-1018`) to add `"accounts"`.
+    (`app.rs`) and a `ui/mod.rs` dispatch arm that open `/accounts`; the exhaustive `ConfigKey`
+    match in `ui/commands/config.rs:49` gains the new variant. Update `editable_rows_are_exactly_the_preference_set` (`:995-1018`) to add `"accounts"`.
 
 **Phase C — Docs and plan**
 
@@ -573,7 +574,7 @@ These are self-contained HTML files in `tasks/918_accounts_screen_mockups/`, dra
 - `rust/fontaine-tui/src/setup.rs`
 - `rust/fontaine-tui/src/lib.rs`, `app.rs`, `view.rs`, `linear.rs`, `ui/mod.rs`, `ui/tests.rs`
 - `rust/fontaine-tui/src/commands.rs`
-- `rust/fontaine-tui/src/config_panel.rs`
+- `rust/fontaine-tui/src/config_panel.rs`, `ui/commands/config.rs`
 - `rust/fontaine-tui/src/model_picker.rs`, `ui/commands/model.rs`, `recent.rs`
 - `rust/fontaine-tui/tests/providers.rs` → `tests/accounts.rs`
 - `rust/fontaine-tui/tests/setup.rs` (the overlay title assertion, `providers:` → `accounts:`)
@@ -705,7 +706,7 @@ All unit and integration tests run with no live provider: `wiremock` for listing
 today):
 
 - the key flows emit the right requests (field focus, each editor kind, rename with its
-  confirmation, models toggling and the empty-list refusal, `Backspace` resets);
+  confirmation, models toggling and the empty-list refusal, `Del` resets);
 - read-only accounts emit no edit requests;
 - the narrow and wide renders at fixed widths;
 - `parse_command` for `/accounts`, `/logout` and `/login`;
