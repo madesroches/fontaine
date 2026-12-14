@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Fontaine /accounts: option B, expanding rows</title>
+<style>
+  :root {
+    --bg: #1e1e1e; --fg: #cccccc; --dim: #767676; --border: #8a8a8a;
+    --cyan: #11a8cd; --yellow: #e5e510; --green: #0dbc79; --red: #f14c4c;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 24px; background: #2b2b2b; color: #ccc; font: 14px system-ui, sans-serif; }
+  h1 { font-size: 17px; margin: 0 0 4px; }
+  h2 { font-size: 14px; margin: 28px 0 6px; color: #ddd; }
+  p.note { margin: 0 0 10px; color: #a8a8a8; max-width: 1000px; line-height: 1.45; }
+  .term { background: var(--bg); color: var(--fg); font: 13px/1.38 "DejaVu Sans Mono", ui-monospace, Menlo, monospace;
+          padding: 8px 10px; border-radius: 6px; border: 1px solid #444; display: inline-block; white-space: pre; }
+  .w80 { width: calc(80ch + 22px); } .w120 { width: calc(120ch + 22px); }
+  .box { border: 1px solid var(--border); position: relative; padding: 0.9em 1ch 0; margin-top: 10px; }
+  .box > .t { position: absolute; top: -0.75em; left: 1ch; background: var(--bg); padding: 0 1ch; line-height: 1.2; }
+  .foot { border-top: 1px solid var(--border); margin: 2px -1ch 0; padding: 0 1ch; }
+  .open { border-left: 2px solid var(--cyan); margin-left: 2ch; padding-left: 1ch; }
+  .b { font-weight: bold; } .d { color: var(--dim); } .c { color: var(--cyan); } .y { color: var(--yellow); }
+  .g { color: var(--green); } .r { color: var(--red); }
+  .sel { background: var(--fg); color: var(--bg); font-weight: bold; }
+  .cur { background: var(--fg); color: var(--bg); }
+</style>
+</head>
+<body>
+<h1>Option B: one column, the selected account expands in place</h1>
+<p class="note">Today's <code>/login</code> list stays as it is; <b>Space</b> (or →) expands the selected row into its fields,
+directly under it, and ↑↓ then walk the fields before moving on to the next account. One layout serves every width and screen-reader mode.
+<b>Trade-off:</b> it is the smallest change from today's dialog and has a single code path, but an expanded account pushes the
+rest of the list down, so comparing two accounts means collapsing one.</p>
+
+<h2>1. Collapsed: identical to today's /login list (80×24)</h2>
+<div class="term w80">
+<div class="box"><span class="t"> accounts </span>▸ claude  claude-subscription  CLI login
+▸ dbx     databricks           key from $DBX_TOKEN
+▸ go      opencode-go          <span class="g">signed in (me@example.com)</span>
+▸ kimi    kimi                 key stored
+▸ local   ollama               no key needed
+<span class="sel">▸ work    anthropic            key stored                                     </span>
+▸ ci      openai-compatible    <span class="d">--settings</span>
+  <span class="c">+ add account</span>
+<div class="foot"><span class="d">↑↓ · Space expand · Enter log in · e models · r rename · t test · m pick model
+a add · o log out · d remove · Esc close</span></div></div></div>
+
+<h2>2. Expanded: the fields open under the row; ↑↓ walk them, Enter edits</h2>
+<div class="term w80">
+<div class="box"><span class="t"> accounts </span>▸ claude  claude-subscription  CLI login
+▸ dbx     databricks           key from $DBX_TOKEN
+▸ go      opencode-go          <span class="g">signed in (me@example.com)</span>
+▸ kimi    kimi                 key stored
+▸ local   ollama               no key needed
+<span class="b">▾ work    anthropic            key stored</span>
+<div class="open"><span class="y">endpoint</span>   <span class="sel">base_url  https://api.anthropic.com (default)         </span>
+           auth      x-api-key <span class="d">(default)</span>
+<span class="y">models</span>     claude-opus-5-5, claude-sonnet-5-5, claude-haiku-5-5
+<span class="y">behavior</span>   prompt_caching on <span class="d">(default)</span> · cache_ttl 5m · context_editing off
+<span class="y">network</span>    <span class="d">from [network]</span>
+<span class="y">used by</span>    [model] model, [models.roles] coding, the guardian
+<span class="y">status</span>     <span class="g">✓ 11 models</span> <span class="d">· checked 2m ago</span></div>▸ ci      openai-compatible    <span class="d">--settings</span>
+  <span class="c">+ add account</span>
+<div class="foot"><span class="d">↑↓ field · Enter edit · Backspace reset · Space collapse · Esc close</span></div></div></div>
+
+<h2>3. A behavior field being edited: a choice cycles in place</h2>
+<div class="term w80">
+<div class="box"><span class="t"> accounts </span><span class="b">▾ work    anthropic            key stored</span>
+<div class="open"><span class="y">endpoint</span>   base_url  https://api.anthropic.com <span class="d">(default)</span>
+           auth      x-api-key <span class="d">(default)</span>
+<span class="y">models</span>     claude-opus-5-5, claude-sonnet-5-5, claude-haiku-5-5
+<span class="y">behavior</span>   prompt_caching  on <span class="d">(default)</span>
+           <span class="sel">cache_ttl       ◂ 1h ▸                              </span>
+           <span class="d">one-hour cache writes cost more; saved to your user file</span>
+           context_editing off
+<span class="y">network</span>    <span class="d">from [network]</span></div>▸ ci      openai-compatible    <span class="d">--settings</span>
+  <span class="c">+ add account</span>
+<div class="foot"><span class="d">←→ choose · Enter save · Esc cancel</span></div></div></div>
+
+<h2>4. The same screen at 120 columns: rows grow wider, the layout does not change</h2>
+<div class="term w120">
+<div class="box"><span class="t"> accounts </span>▸ claude  claude-subscription  CLI login
+▸ dbx     databricks           key from $DBX_TOKEN
+<span class="b">▾ go      opencode-go          signed in (me@example.com)</span>
+<div class="open"><span class="y">endpoint</span>   base_url  https://opencode.ai/inference/go <span class="d">(default)</span>
+<span class="y">models</span>     <span class="d">every model Go lists</span> · wires: glm-5 → chat
+<span class="y">behavior</span>   prompt_caching off <span class="d">(default)</span> · cache_ttl 5m <span class="d">(default)</span>
+<span class="y">used by</span>    <span class="d">nothing</span>
+<span class="y">status</span>     <span class="g">✓ 14 models</span> <span class="d">· checked 40s ago</span></div>▸ kimi    kimi                 key stored
+▸ local   ollama               no key needed
+▸ work    anthropic            key stored
+▸ ci      openai-compatible    <span class="d">--settings</span>
+  <span class="c">+ add account</span>
+<div class="foot"><span class="d">↑↓ field · Enter edit · Backspace reset · Space collapse · Esc close</span></div></div></div>
+</body>
+</html>

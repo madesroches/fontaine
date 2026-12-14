@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Fontaine /accounts: models editor, rename and refusals (shared by both options)</title>
+<style>
+  :root {
+    --bg: #1e1e1e; --fg: #cccccc; --dim: #767676; --border: #8a8a8a;
+    --cyan: #11a8cd; --yellow: #e5e510; --green: #0dbc79; --red: #f14c4c;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 24px; background: #2b2b2b; color: #ccc; font: 14px system-ui, sans-serif; }
+  h1 { font-size: 17px; margin: 0 0 4px; }
+  h2 { font-size: 14px; margin: 28px 0 6px; color: #ddd; }
+  p.note { margin: 0 0 10px; color: #a8a8a8; max-width: 1000px; line-height: 1.45; }
+  .term { background: var(--bg); color: var(--fg); font: 13px/1.38 "DejaVu Sans Mono", ui-monospace, Menlo, monospace;
+          padding: 8px 10px; border-radius: 6px; border: 1px solid #444; display: inline-block; white-space: pre; }
+  .w80 { width: calc(80ch + 22px); }
+  .box { border: 1px solid var(--border); position: relative; padding: 0.9em 1ch 0; margin-top: 10px; }
+  .box > .t { position: absolute; top: -0.75em; left: 1ch; background: var(--bg); padding: 0 1ch; line-height: 1.2; }
+  .foot { border-top: 1px solid var(--border); margin: 2px -1ch 0; padding: 0 1ch; }
+  .b { font-weight: bold; } .d { color: var(--dim); } .c { color: var(--cyan); } .y { color: var(--yellow); }
+  .g { color: var(--green); } .r { color: var(--red); }
+  .sel { background: var(--fg); color: var(--bg); font-weight: bold; }
+  .cur { background: var(--fg); color: var(--bg); }
+</style>
+</head>
+<body>
+<h1>The flows both options share: models editor, rename, and the refusals</h1>
+<p class="note">These open as their own screen inside the overlay, whichever layout is chosen, so they are drawn once here at 80 columns.</p>
+
+<h2>1. Models editor (e): filled from a live listing, with names the listing lacks kept and marked</h2>
+<div class="term w80">
+<div class="box"><span class="t"> accounts › work › models </span>work · anthropic · <span class="g">listed 11 models just now</span>
+
+  ( ) every model the provider lists               <span class="d">removes `models`</span>
+  <span class="b">(•) only these</span>
+      [x] claude-opus-5-5
+      [x] claude-sonnet-5-5
+<span class="sel">      [ ] claude-haiku-5-5                                                     </span>
+      [ ] claude-opus-4-7
+      [ ] claude-sonnet-4-6
+      [x] prod-opus                               <span class="y">not in the listing</span>
+      <span class="d">… 5 more</span>
+      <span class="c">+ add a name…</span>
+
+<div class="foot"><span class="d">↑↓ · Space toggle · a add a name · / filter · Enter save · Esc cancel</span></div></div></div>
+
+<h2>2. Unticking a model the session uses: refused on save, naming the key</h2>
+<div class="term w80">
+<div class="box"><span class="t"> accounts › work › models </span>work · anthropic · <span class="g">listed 11 models just now</span>
+
+  ( ) every model the provider lists               <span class="d">removes `models`</span>
+  <span class="b">(•) only these</span>
+<span class="sel">      [ ] claude-opus-5-5                                                      </span>
+      [x] claude-sonnet-5-5
+      [x] claude-haiku-5-5
+      [x] prod-opus                               <span class="y">not in the listing</span>
+
+<span class="r">  cannot save: claude-opus-5-5 is the main model ([model] model).</span>
+<span class="d">  Switch with /model first, or keep it ticked.</span>
+<div class="foot"><span class="d">↑↓ · Space toggle · a add a name · / filter · Enter save · Esc cancel</span></div></div></div>
+
+<h2>3. Listing failed: the editor still opens on the current list, names are typed</h2>
+<div class="term w80">
+<div class="box"><span class="t"> accounts › foundry › models </span>foundry · anthropic · <span class="y">could not list: 404 Not Found (GET /v1/models)</span>
+
+  ( ) every model the provider lists               <span class="d">removes `models`</span>
+  <span class="b">(•) only these</span>
+      [x] prod-opus
+      [x] team-haiku
+      <span class="c">+ add a name…</span> <span class="sel">eu-sonnet</span><span class="cur"> </span>
+
+<span class="d">  This host does not list its deployments; type each name it serves.</span>
+<div class="foot"><span class="d">Enter add · Esc cancel the name</span></div></div></div>
+
+<h2>4. claude-subscription: the list narrows what the CLI offers</h2>
+<div class="term w80">
+<div class="box"><span class="t"> accounts › claude › models </span>claude · claude-subscription · <span class="g">the CLI offers 3 models</span>
+
+  <span class="b">(•) every model the CLI offers</span>
+  ( ) narrow to these
+      <span class="d">[x] opus
+      [x] sonnet
+      [x] haiku</span>
+
+<div class="foot"><span class="d">↑↓ · Space choose · Enter save · Esc cancel</span></div></div></div>
+
+<h2>5. Rename (r): the name is checked as you type</h2>
+<div class="term w80">
+<div class="box"><span class="t"> accounts › rename </span>rename `work` (anthropic)
+new name: anthropic<span class="cur"> </span>
+<span class="d">letters, digits, `-` and `_`</span>
+<div class="foot"><span class="d">Enter continue · Esc cancel</span></div></div></div>
+<div style="height:8px"></div>
+<div class="term w80">
+<div class="box"><span class="t"> accounts › rename </span>rename `work` (anthropic)
+new name: go<span class="cur"> </span>
+<span class="y">an account named `go` already exists</span>
+<div class="foot"><span class="d">Enter continue · Esc cancel</span></div></div></div>
+
+<h2>6. Rename confirmation: everything that moves is listed</h2>
+<div class="term w80">
+<div class="box"><span class="t"> accounts › rename </span><span class="b">Rename `work` to `anthropic`?</span>
+
+  in ~/.config/fontaine/config.toml
+    [accounts.work]               → [accounts.anthropic]
+    [model] model                 work/claude-opus-5-5 → anthropic/…
+    [models.roles] coding         work/claude-sonnet-5-5 → anthropic/…
+    [guardian] model              work/claude-haiku-5-5 → anthropic/…
+  in credentials.toml
+    the stored key moves to `anthropic`
+  in this session
+    the main model and the guardian reconnect under the new name
+
+<span class="d">  Saved sessions, the usage ledger and the audit log keep the old name.</span>
+<div class="foot"><span class="d">y rename · n cancel</span></div></div></div>
+
+<h2>7. Rename refused: another settings file names the account</h2>
+<div class="term w80">
+<div class="box"><span class="t"> accounts › rename </span><span class="r">Cannot rename `work`: these settings name it and are not your user file.</span>
+
+  /etc/fontaine/ci.toml (--settings)
+    [models.roles] review         work/claude-sonnet-5-5
+
+<span class="d">  Change them to `anthropic/…` by hand, or drop them, then rename again.</span>
+<div class="foot"><span class="d">any key back</span></div></div></div>
+
+<h2>8. Edits refused while background agents run</h2>
+<div class="term w80">
+<div class="box"><span class="t"> accounts </span><span class="r">Cannot change `work` while 2 background agents run on it.</span>
+<span class="d">  They hold its current connection until they finish. /agents shows them.</span>
+<div class="foot"><span class="d">any key back</span></div></div></div>
+</body>
+</html>

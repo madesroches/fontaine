@@ -1,0 +1,644 @@
+# In-App Account Management (`/accounts`) Plan
+
+**GitHub Issue**: https://github.com/madesroches/fontaine/issues/918
+
+## Overview
+
+Replace the narrow `/login` provider dialog with an account manager, `/accounts`. It lists every
+account and shows the selected one in full: endpoint, credential, models, the keys its kind
+accepts, which settings use it, and whether it answers. From there the user can rename an
+account, edit its model list and every per-account key the user file may hold, test the
+connection, and do what `/login` already does (add, log in, log out, remove).
+
+Every edit goes to the user settings file through the format-preserving editor, is validated like
+a config load before it is written, and applies to the running session. `/login`, `/login
+<account>` and a new `/logout` stay as shortcuts into the same screen. Today, anything beyond
+`kind` and `base_url` means hand-editing TOML, and renaming an account means editing two files
+and every model reference by hand.
+
+## Current State
+
+- **The dialog.** `rust/fontaine-tui/src/provider_dialog.rs` holds `ProviderDialog`, a pure state
+  machine: keys and host results (`Outcome`) go in, requests (`DialogKey`) come out, and it does
+  no I/O. Its screens are `List`, `Kind`, `Name`, `BaseUrl`, `Key`, `Waiting`, `Confirm`,
+  `OfferLogin` and `Message`; the list keys are Enter, `a`, `m`, `o` and `d`. Two hosts drive it:
+  - `rust/fontaine-tui/src/ui/providers.rs` (`Ui::login`, `provider_request`), in session;
+  - `rust/fontaine-tui/src/setup.rs:182,301`, the pre-session screen shown when no main model
+    resolves.
+  It is drawn by `view.rs` `overlay_in` (`view.rs:396`), and `App::providers` holds it
+  (`app.rs:478`).
+- **The command.** `rust/fontaine-tui/src/commands.rs` has `Command::Login(String)`, its
+  `Builtin` row (`commands.rs:557`, "manage providers, add accounts and sign in",
+  `MidTurn::No`), and `device_refused` puts `Login` with the #907 form commands
+  (`commands.rs:294`). There is no `/logout`: the master plan's TUI decision of 2026-10-24 says
+  the `/login` dialog already logs out.
+- **Account operations** live in `rust/fontaine-sdk/src/core/accounts.rs`: `rows`,
+  `check_name[_in]`, `build`, `add`, `store_key`, `sign_in`, `external_check`, `log_out`,
+  `remove`, and the refusals `check_defined_only_in_user_file` (from `config.shadowed_accounts`)
+  and `check_roles_survive`. `add` deletes any credential stored under the new name *before*
+  writing the table, so a leftover is never sent to a new endpoint.
+- **Settings edits.** `rust/fontaine-sdk/src/core/user_config.rs`:
+  - `set_value` / `set_table` take the file lock, edit with `toml_edit`, run
+    `validate_settings(.., Column::User)` on the result, and refuse to write a file that would
+    not load.
+  - `add_account` / `remove_account` touch `[accounts.<name>]`.
+  - `model_key_naming` (`user_config.rs:248`) returns the *first* model key in the user file that
+    names an account. It looks at `[model] model`, `[guardian] model`, `[guardian.composition]
+    model` and `reads.*.model`, `[models.roles].*`, and `[agents.types.*] model`.
+- **Credentials.** `rust/fontaine-sdk/src/core/credentials.rs`:
+  - `store`, `store_oauth[_locked]` and `remove` do a locked (`credentials.lock`)
+    read-modify-write through `owner_only::write_atomic`.
+  - There is no rename.
+  - OAuth clients share a process-wide `TokenSource` keyed by `(data_dir, account)`
+    (`providers/token_source.rs:146`), which writes rotated tokens back under that name.
+- **Account shape.** `Account` (`config/settings.rs:156`) has 22 fields.
+  `config/validate.rs:126` `check_account` is the one rule set for which kinds accept which keys,
+  driven by the `Provider::accepts_*` hooks (`providers/mod.rs:112-195`: `accepts_wires`,
+  `accepts_model_facts`, `accepts_prompt_caching`, `accepts_context_editing`, `accepts_quota`,
+  `accepts_auth`, `accepts_thinking_off`, `accepts_model_options`, `base_url_policy`,
+  `credential`).
+- **The live session.** `rust/fontaine-sdk/src/core/agent/models.rs`:
+  - `account_added` and `account_removed` (`:526`, `:539`) update `config.accounts` and the
+    shared `Switcher`'s copy.
+  - `removable` (`:552`) refuses while the main model, the guardian or the composition uses the
+    account.
+  - `credentials_changed` (`:582`) drops the cached listing, rebuilds the main model when it is on
+    the account (`install_main_entry`), and retries the guardian.
+  - `model_listings` (`:468`) caches per account. `Switcher::listings` (`models.rs:1237`) returns
+    an explicit `models` list *without* a call, except for kinds that `requires_discovery`.
+- **`/config`.** `config_catalog.rs:358` lists `accounts` as a read-only `Map` row. The panel
+  (`config_panel.rs`) edits only scalar preference keys. The catalog's
+  `every_settings_leaf_has_a_row` test (`config_catalog.rs:812`) is the pattern this plan reuses
+  for account keys.
+- **Docs.**
+  - `docs/tui.md:1114` "Managing providers" documents the dialog.
+  - `docs/configuration.md:185` documents `[accounts.<name>]` and says "the account setup flow in
+    the terminal UI writes only `kind` and `base_url`".
+  - `docs/configuration.md:1641` describes the dialog's writes.
+- **Precedent:** `tasks/completed/tui_provider_dialog_plan.md` (#140) and
+  `tasks/completed/config_panel_plan.md`.
+
+## Design
+
+### Overview
+
+```
+ /accounts  /login [acct]  /logout [acct]  /model "manage accounts…"  /config accounts row
+      └───────────────┬──────────────┘
+                AccountsScreen  (fontaine-tui, pure state machine, replaces ProviderDialog)
+                      │ AccountsKey requests            ▲ Outcome results
+             ┌────────┴────────────┐
+   ui/accounts.rs (in session)   setup.rs (pre-session, no live effects)
+             │                         │
+   fontaine_sdk::core::accounts  ── edit / rename / set_models / probe (new)
+             │            │                    │
+       user_config   credentials        account_fields (new: per-kind key table)
+             │
+   AgentRuntime::account_changed / account_renamed (new) → rebuild main, retry guardian
+```
+
+The state-machine and host split stays as it is: `ProviderDialog` is renamed to `AccountsScreen`
+and grows. It is not a second widget next to it. One screen means one place for the
+credential-safety rules.
+
+### 1. The per-kind key table (`fontaine-sdk/src/core/account_fields.rs`, new)
+
+This table drives the detail pane, the editors and the validation, in the style of
+`config_catalog.rs`:
+
+```rust
+pub enum FieldEdit {
+    Choice(fn() -> Vec<ChoiceValue>),   // bools, cache_ttl, auth, quota; a None entry removes the key
+    Text { validate: fn(&str) -> Result<(), String> },          // base_url, proxies, api_key_env
+    Path,                                                      // ca_bundle, client_*, cli_path, claude_config_dir
+    PositiveInt { min: u32 },                                  // context_tokens (2048)
+    Models,                                                    // the checklist editor (§4)
+    Map { value: MapValue },                                   // model_facts (catalog id), wires (wire name)
+    Table,                                                     // context_editing: sub-rows, written with set_table
+}
+
+pub struct FieldRow {
+    pub key: &'static str,                     // as in [accounts.<name>]
+    pub group: Group,                          // Endpoint, Credential, Models, Behavior, Network
+    pub applies: fn(&dyn Provider) -> bool,    // the same accepts_* hook check_account uses
+    pub edit: FieldEdit,
+    pub effective: fn(&Account, AccountKind) -> String,  // value or "<kind default> (default)"
+    pub rebuilds_clients: bool,                // endpoint, auth, network, caching: rebuild live clients
+}
+pub static FIELDS: &[FieldRow] = &[ … ];
+```
+
+- `kind` has no row; it is read-only (see Trade-offs).
+- `applies` calls the provider hook that `check_account` already calls; there is no second list
+  of which kind accepts what.
+- Two tests pin the table:
+  - every `Account` field except `kind` has exactly one row (read from `Account`'s
+    `schemars` schema, as `every_settings_leaf_has_a_row` reads `Settings`);
+  - for every kind and every row, setting a sample value passes `check_account` exactly when
+    `applies` is true.
+
+### 2. SDK operations (`fontaine-sdk/src/core/accounts.rs`, extended)
+
+```rust
+/// Sets or removes one key of [accounts.<name>] in the user file, and returns the account as the
+/// file now defines it.
+pub fn set_field(user_file: &Path, data_dir: &Path, name: &str, key: &str,
+                 value: Option<toml_edit::Value>, config: &Config) -> Result<Account, AccountsError>;
+pub fn set_table(user_file: &Path, name: &str, key: &str, table: Table, config: &Config)
+                 -> Result<Account, AccountsError>;          // context_editing, model_facts, wires
+pub fn set_models(user_file: &Path, name: &str, models: Option<Vec<String>>, config: &Config)
+                 -> Result<Account, AccountsError>;          // None removes the key: discover
+pub fn rename(user_file: &Path, data_dir: &Path, from: &str, to: &str, config: &Config)
+                 -> Result<Renamed, AccountsError>;
+pub struct Renamed { pub account: Account, pub rewritten: Vec<String> /* keys rewritten */ }
+```
+
+**Every write follows the same steps:**
+
+1. Refuse an account defined outside the user file (`check_defined_only_in_user_file`).
+2. Refuse a key where `applies` is false.
+3. Write through `user_config::set_value` / `set_table`, under `["accounts", name, key]`.
+   These already take the lock, run `validate_settings(Column::User)` on the whole document, and
+   refuse a file that would not load.
+4. Re-read `[accounts.<name>]` from the user file and deserialize it into the returned `Account`.
+   The file is the one source of truth for the live install. The account is not patched in
+   memory.
+
+**Changing `base_url` drops the stored credential first** (`credentials::remove`), then writes,
+in the order `add` uses:
+
+- A crash between the two steps leaves an account with no key. It never leaves a key on an
+  endpoint it was not stored for.
+- An unchanged value (after trimming) is a no-op and keeps the key.
+- `set_field` does this itself, so no host can forget it.
+- The screen asks for confirmation before sending the request (§5).
+
+Changing `api_key_env`, `auth` or a network key keeps the stored credential: the credential goes
+to the same host.
+
+**`rename`, in this order:**
+
+1. Refuse when:
+   - `to` fails `check_name` (the dialog's stricter name rule);
+   - `from` is shadowed (defined in another layer);
+   - the credentials file already holds an entry under `to`;
+   - the renamed config would leave a model reference in another layer dangling. This is checked
+     by building the config with `from` replaced by `to`, as `check_roles_survive` does, and the
+     error lists those keys.
+2. Under `credentials.lock`, copy `from`'s entry (API key or OAuth pair) to `to`. Nothing stored
+   means nothing to copy.
+3. Rename in the user file with `user_config::rename_account(path, from, to)` (new), all in one
+   `toml_edit` document:
+   - move `[accounts.from]` to `[accounts.to]`, keeping its decor and position;
+   - rewrite every `from/<model>` value that `model_keys_naming` (below) finds;
+   - validate the whole document, then do one atomic write.
+4. Remove `from`'s credential entry. If that fails, return `AccountsError::CredentialKept`, as
+   `remove` does. That outcome is safe: the old name is no longer an account, and `add` clears a
+   leftover before reuse.
+
+A crash after step 2 leaves an extra copy under an unused name. A crash after step 3 leaves the
+same. Neither leaves an account without its key.
+
+**Finding the model keys.** `model_key_naming` becomes `model_keys_naming` and returns
+`Vec<KeyPath>`: each match with its path and, for a list, the index. `remove` keeps its current
+behavior by taking the first match. The rewrite edits only the matched strings, so comments and
+layout survive.
+
+**`probe`** asks the account for its models, ignoring the `models` list:
+
+```rust
+pub async fn probe(&self /* Switcher */, name: &str, timeout: Duration) -> Probe;
+pub enum Probe { Listed(Listing), Unauthorized, Failed(String), TimedOut }
+```
+
+- It is the same `client.list()` that `listings_within` makes, with the explicit-list shortcut
+  skipped.
+- The models editor fills its checklist from it, and the `t` key calls it.
+- It uses only the account's own client, credential and network settings, the rule the quota
+  call follows.
+- On success it also refreshes the runtime's listing cache.
+
+### 3. Live session (`fontaine-sdk/src/core/agent/models.rs`)
+
+```rust
+/// Installs the account as the user file now defines it, and rebuilds the live clients on it.
+pub async fn account_changed(&mut self, name: &str, account: Account) -> CredentialEffect;
+/// Moves every live reference from `from` to `to` and rebuilds the clients on the account.
+pub async fn account_renamed(&mut self, from: &str, to: &str, account: Account) -> CredentialEffect;
+/// Whether the change may be saved: the main model and the guardian must still resolve on it.
+pub fn check_edit(&self, name: &str, after: &Account) -> Result<(), AccountsError>;
+```
+
+**`account_changed`:**
+
+- Replaces `config.accounts[name]` and the `Switcher`'s copy, as `account_added` does.
+- Then runs the body of `credentials_changed`: drop the cached listing, rebuild the main model
+  when it is on the account, retry the guardian. That body is extracted as
+  `rebuild_on(name)`, so both callers share it.
+
+**`account_renamed`** rewrites the in-memory references to the new name in:
+
+- `config.accounts`, `config.roles`, `config.model`, `config.guardian.model` and the composition
+  models;
+- the `Switcher` config, `self.setup.roles` and `models.main_chain` entries;
+- `models.main.reference`.
+
+It then calls `rebuild_on(to)`. The rebuild is required, not cosmetic: an OAuth client keeps the
+`TokenSource` registered under the old name, and a refresh would write the rotated pair back under
+that name, orphaning the new name's copy. Clients on the new name register a new source, and the
+old source drops with its clients.
+
+**`check_edit`** runs before any write that changes the account's clients (`rebuilds_clients`, a
+narrowed `models` list, a rename). It refuses when:
+
+- the edit narrows `models` and drops the live main model, a model of the main chain, the
+  guardian, a composition model or a role entry (reported like `InUse` / `InSettings`);
+- any background subagent or job is running: the screen opens only between turns, but a
+  background agent's client would keep the old endpoint or name until it ends. The refusal reads
+  "wait for N running agents".
+
+**A main model that no longer builds** after an endpoint or auth change is not refused up front,
+because the user may be fixing a broken endpoint. It is reported through
+`CredentialEffect.main_error`, the existing text "keeps the credential it started with until you
+switch models or restart".
+
+**A guardian that cannot be built** becomes `Unavailable`, which fails closed. The screen shows it
+as a warning line, through the same `guardian_ready` path `/login` reports today.
+
+### 4. The screen (`fontaine-tui/src/accounts_screen.rs`, renamed from `provider_dialog.rs`)
+
+Wide layout (width ≥ 100), drawn in the existing overlay area:
+
+```
+ accounts ─────────────────────────────┬───────────────────────────────────────────────
+    claude   CLI login                 │ work · anthropic                    user file
+    go       signed in                 │ Endpoint
+    local    no key needed             │   base_url    https://api.anthropic.com (default)
+  > work     key stored                │   auth        x-api-key (default)
+    + add account                      │ Credential    key stored
+                                       │ Models        3 listed: claude-opus-5-5, claude-so…
+                                       │ Behavior
+                                       │   prompt_caching  on (default)   cache_ttl  5m
+                                       │   context_editing off
+                                       │ Network       from [network]
+                                       │ Used by       [model] model, [models.roles] coding
+                                       │ Status        ✓ 11 models · 2m ago
+ ──────────────────────────────────────┴───────────────────────────────────────────────
+  ↑↓ account · Tab fields · Enter edit · l log in · o log out · r rename · e models
+  t test · m pick model · a add · d remove · Esc close
+```
+
+In the wide layout the list shows name and state only. The kind heads the detail pane, which keeps
+the list within 39 columns, as `option-a-two-pane.html` draws it.
+
+**Narrow layout** (width < 100): the list alone, with the kind column. Enter (or `→`) opens the detail as its own screen
+and Esc goes back. **Screen-reader (linear) mode** uses the narrow flow, with the selected row and
+the focused field announced through the existing `OverlayEcho` / `is_field_line` path.
+
+**Keys:**
+
+- **Moving and editing.** `Tab` / `Shift-Tab` move focus between the list and the detail fields.
+  On a field, Enter opens that field's editor, selected by its `FieldEdit`. The editors reuse the
+  `config_panel` behavior: `Choice` cycles, `PositiveInt` opens a digits field, `Text` and `Path`
+  open a one-line field with paste handling, and `Map` and `Table` open a small key-to-value list.
+  `Backspace` on a field removes the key (back to its default) after a confirmation, when the key
+  is set.
+- **Account actions.**
+  - `l` logs in; `o` logs out; `a` adds; `d` removes; `m` picks a model. These are the existing
+    screens and requests, moved unchanged.
+  - `r` renames: a `Name` screen pre-filled with the current name, checked live with
+    `check_name_in`, then a confirmation that names the keys to be rewritten and says "the stored
+    credential moves with it".
+  - `e` opens the models editor.
+  - `t` tests the connection.
+- **On the list,** Enter still logs in. `/login` users keep their muscle memory, and Enter on
+  `+ add account` still adds.
+
+**The models editor:**
+
+```
+ models · work (anthropic) ──────────────────────────────────────
+  ( ) every model the provider lists        removes `models`
+  (•) only these
+      [x] claude-opus-5-5
+      [x] claude-sonnet-5-5
+      [ ] claude-haiku-5-5
+      [x] prod-opus                          not in the listing
+      + add a name…
+ ────────────────────────────────────────────────────────────────
+  Space toggle · a add a name · Enter save · Esc cancel
+```
+
+- **The list.** It is the union of the `probe` listing and the current `models` entries, sorted.
+  An entry the listing lacks is kept and marked "not in the listing" (a Foundry deployment, a
+  `model_facts` alias). A probe failure opens the editor anyway, with the current list and the
+  failure on one line.
+- **Toggling** to "every model" removes the key. A `claude-subscription` account labels the
+  options "every model the CLI offers" and "narrow to these", since its list only narrows.
+- **Saving.** `check_edit` runs first (§3). Saving an empty "only these" is refused: an empty
+  list loads but offers nothing.
+
+**Requests and outcomes.** `DialogKey` becomes `AccountsKey` and gains:
+
+- `SetField { account, key, value: Option<Value> }`
+- `SetTable { account, key, table }`
+- `SetModels { account, models: Option<Vec<String>> }`
+- `Rename { from, to }`
+- `Probe(account)`
+- `OpenModels(account)`
+
+`Outcome` gains `Detail(AccountDetail)`, `Listed { account, probe }` and
+`Renamed { from, to }`. `AccountDetail` is built host-side (by `accounts::detail`, new): the
+`FIELDS` rows with their effective values, where the account comes from (`user file` or
+`--settings`, read-only), `used_by` from `model_keys_naming` plus the live session's main and
+guardian, and the last probe result. The state machine still does no I/O.
+
+**A read-only account** (shadowed or `--settings`) shows its detail with every field dimmed and
+the footer "defined in --settings; edit it there". Log in, log out and test still work.
+
+**The setup host** (`setup.rs`) gets every request. Renames and edits write the files as in
+session, with no `AgentRuntime` effects. Each success re-resolves the main model, as the screen
+already does after an add or log-in.
+
+### 5. Entry points and commands (`fontaine-tui/src/commands.rs`, `ui/`)
+
+- **`/accounts [account]`** (new `Command::Accounts`, `MidTurn::No`) opens the screen, on the
+  named account's detail when one is given.
+- **`/login [account]`** opens the same screen and starts the log-in, as today.
+- **`/logout [account]`** (new) opens the screen at the log-out confirmation. With no argument it
+  confirms on the selected account.
+- **`/model`** gets a last row in the picker, `manage accounts…`, that opens `/accounts`.
+- **`/config`'s** `accounts` row becomes `Edit::Open(Panel::Accounts)`, a new `Edit` variant next
+  to `Picker`. Enter on it opens `/accounts`.
+- **`device_refused`:** `Accounts` and `Logout` join `Login` in the #907 arm, "is a form or flow a
+  device cannot show yet". No new remote surface.
+- **`ui/providers.rs` → `ui/accounts.rs`:** the host gains handlers for the new requests. Each
+  one calls the SDK operation, then `runtime.account_changed` / `account_renamed`, then posts a
+  transcript notice. The notices:
+  - "renamed account `work` to `anthropic` (2 settings rewritten; the stored key moved)";
+  - "`work`: base_url saved; the stored key was removed, log in again";
+  - with `CredentialEffect` text appended as `credential_effects` does now.
+
+### Security
+
+- **Edits never widen what a project file can do.** Writes go only to the user file, which is
+  already the only scope where `[accounts]` is legal, and the screen never writes `--settings` or
+  project files.
+- **A credential only ever reaches the endpoint it was stored for.** Changing `base_url` deletes
+  the credential before the write. A rename moves it only to a name with no existing entry.
+  `kind` is not editable.
+- **Secrets stay hidden.** The secret field is unchanged: a `Secret` with a redacted `Debug`,
+  masked rendering, and a key that never reaches the transcript. `probe` and the detail pane
+  never render a key, only its state.
+- **The guardian stays fail-closed.** A guardian whose account edit breaks it fails closed
+  (`Unavailable`). Nothing here touches the floor or the guardian's decision path.
+
+## Mockups
+
+These are self-contained HTML files in `tasks/918_accounts_screen_mockups/`, drawn in the
+`dark-ansi` palette with the overlay's real border, title and footer conventions.
+
+- **`option-a-two-pane.html`:** the layout in §4. The account list is on the left and the
+  selected account's fields are on the right; Tab moves focus into the fields. Frames cover:
+  - browsing;
+  - field focus;
+  - editing `base_url`, with the warning that the key will be dropped;
+  - the result after saving, with its transcript lines;
+  - a failed test;
+  - a read-only `--settings` account;
+  - the 80-column list → detail fallback.
+- **`option-b-expanding-rows.html`:** an alternative. Today's `/login` list stays as it is, and
+  Space expands the selected account's fields in place, under its row. One layout serves every
+  width and screen-reader mode.
+- **`flows-models-rename.html`:** what both options share:
+  - the models editor (live listing, names the listing lacks, refusing to drop a model in use, a
+    failed listing, `claude-subscription`);
+  - rename (live name check, the confirmation listing everything that moves, the refusal when
+    `--settings` names the account);
+  - the refusal while background agents run.
+
+**Trade-off between A and B.**
+
+- **A** shows the account and its fields side by side, and comparing accounts takes one
+  keypress. It needs ≥ 100 columns, though, and has two render paths.
+- **B** is the smallest change from today's dialog, with one render path. An expanded account
+  pushes the list down, so comparing two accounts means collapsing one.
+
+The user chose A (see Decisions). B's file is kept as the record of the alternative.
+
+## Implementation Steps
+
+**Phase A — SDK**
+
+1. `user_config.rs`:
+   - `model_key_naming` → `model_keys_naming` (all matches, with list indices); `remove` uses the
+     first one;
+   - add `rename_account(path, from, to)` (table move plus reference rewrite, validated, one
+     write).
+2. `credentials.rs`: add `copy_entry_locked(data_dir, from, to, &Lock)`, which refuses when `to`
+   exists.
+3. `account_fields.rs` (new) with `FIELDS` and its two coverage tests. Export it from
+   `core/mod.rs`.
+4. `accounts.rs`:
+   - add `set_field`, `set_table`, `set_models`, `rename`, `detail` and `AccountDetail`;
+   - add `AccountsError::NameTaken` and `AccountsError::Dangling { keys: Vec<String> }` (the
+     screen dispatches on both).
+5. `models.rs`: add `Switcher::probe` and `Probe`, sharing the per-account listing body with
+   `listings_within`.
+6. `agent/models.rs`:
+   - extract `rebuild_on` from `credentials_changed`;
+   - add `account_changed`, `account_renamed` and `check_edit`.
+
+**Phase B — TUI**
+
+7. Rename `provider_dialog.rs` → `accounts_screen.rs` and `ProviderDialog` → `AccountsScreen`;
+   update `app.rs`, `view.rs`, `linear.rs` and `setup.rs`. A mechanical commit on its own.
+8. Add the detail pane, field focus, field editors, the rename flow, the models editor, the probe
+   and the wide and narrow layouts to `AccountsScreen`.
+9. `ui/providers.rs` → `ui/accounts.rs`: handlers for the new requests and the live effects.
+10. `setup.rs`: route the new requests with no runtime effects.
+11. `commands.rs`: add `Accounts` and `Logout` (parse, `BUILTINS`, `name`, `device_refused`).
+    Update `/login`'s description to "log in to an account (opens /accounts)".
+12. `model_picker.rs` / `ui/commands/model.rs`: the `manage accounts…` row.
+13. `config_catalog.rs` / `config_panel.rs`: `Edit::Open(Panel::Accounts)` on the `accounts` row.
+
+**Phase C — Docs and plan**
+
+14. Docs (see Documentation).
+15. Master plan Decisions (see Decisions), and a CHANGELOG entry.
+
+## Files to Modify
+
+- `rust/fontaine-sdk/src/core/accounts.rs`
+- `rust/fontaine-sdk/src/core/account_fields.rs` (new)
+- `rust/fontaine-sdk/src/core/user_config.rs`
+- `rust/fontaine-sdk/src/core/credentials.rs`
+- `rust/fontaine-sdk/src/core/models.rs`
+- `rust/fontaine-sdk/src/core/agent/models.rs`
+- `rust/fontaine-sdk/src/core/config_catalog.rs`
+- `rust/fontaine-sdk/src/core/mod.rs`
+- `rust/fontaine-tui/src/provider_dialog.rs` → `accounts_screen.rs`
+- `rust/fontaine-tui/src/ui/providers.rs` → `ui/accounts.rs`
+- `rust/fontaine-tui/src/setup.rs`
+- `rust/fontaine-tui/src/app.rs`, `view.rs`, `linear.rs`
+- `rust/fontaine-tui/src/commands.rs`
+- `rust/fontaine-tui/src/config_panel.rs`
+- `rust/fontaine-tui/src/model_picker.rs`, `ui/commands/model.rs`
+- `rust/fontaine-tui/tests/providers.rs` → `tests/accounts.rs`
+- `docs/tui.md`, `docs/configuration.md`, `docs/providers.md`, `CHANGELOG.md`
+- `tasks/fontaine_harness_plan.md` (Decisions)
+
+## Trade-offs
+
+- **Grow `ProviderDialog` into one screen, or add a separate one.** A second widget beside
+  `/login` would duplicate the add, log-in and remove flows, and with them the credential-ordering
+  rules. One state machine with two hosts already exists, so extending it is cheaper and keeps
+  one place to get those rules right.
+- **Field rows from a table, or a screen per kind.** Per-kind screens would restate what
+  `check_account` already knows. The table's `applies` calls the same provider hooks, and two
+  tests pin it to the schema and to `check_account`, so a new account key cannot ship without a
+  row.
+- **Re-read the account from the file, or patch it in memory.** Re-reading costs a parse per save
+  but makes the user file the one source of truth. A comment-preserving edit that `toml_edit`
+  handles differently from what we expected would then show up immediately, instead of the
+  session and the file drifting apart.
+- **Rename by rebuilding clients, or by keeping a live alias for the old name.** An alias is
+  simpler, but it breaks OAuth: the shared `TokenSource` keyed by the old name would write rotated
+  tokens back under it and invalidate the new name's copy. Rebuilding avoids that.
+- **`kind` read-only.** A kind change is a different endpoint and credential type. Remove and add
+  says so honestly, and already clears the credential.
+- **Changing `base_url` drops the key rather than asking whether to keep it.** Keeping it would
+  send a secret to a host it was not issued for, on one keypress. Logging in again is cheap.
+- **No CLI (`fontaine accounts …`).** Automation already edits the file and sets `api_key_env`;
+  the plan's 2026-10-24 provider decision rules out a command-line credential path.
+
+## Decisions
+
+Settled for this plan:
+
+- 2026-12-14 (user): the layout is option A, two panes with a list → detail fallback under 100
+  columns and in screen-reader mode; option B, expanding rows, is not built.
+
+Lines to add to `tasks/fontaine_harness_plan.md` `## Decisions` (dated at merge):
+
+- **Providers.** In-app account editing writes only the user file. Changing an account's
+  `base_url` deletes its stored credential before the write. A rename copies the credential to
+  the new name under `credentials.lock`, refuses when the new name already has an entry, and
+  then removes the old entry. Reason: a credential only ever reaches the endpoint it was stored
+  for (#918).
+- **Providers.** A rename rebuilds every live client on the account instead of aliasing the old
+  name. Reason: the shared OAuth `TokenSource` is keyed by account name (#918).
+- **TUI.** `/accounts` replaces the `/login` dialog, and `/logout` is added as a shortcut into it.
+  This supersedes the 2026-10-24 line "`/logout` is not implemented, because the `/login` dialog
+  already logs out". Claude Code has `/logout`, and it has no multi-account manager to compare
+  `/accounts` with (#918).
+
+## Documentation
+
+- **`docs/tui.md`:**
+  - "Managing providers" becomes "Managing accounts": the two layouts, the keys, the field
+    editors, rename, the models editor, test, read-only accounts;
+  - `/login` and `/logout` described as shortcuts;
+  - the slash-command table gains `/accounts` and `/logout`.
+- **`docs/configuration.md`:**
+  - replace "the account setup flow … writes only `kind` and `base_url`" (below the
+    `[accounts.<name>]` key table) with what
+    `/accounts` writes and that `kind` and accounts defined in `--settings` stay hand-edited;
+  - the Credentials section (`:1641`) gains rename and the `base_url` rule.
+- **`docs/providers.md`:** point "add an account" to `/accounts`.
+- **`docs/remote.md`:** add `/accounts` and `/logout` to the #907 "form or flow" row of the
+  refused-commands table (`:309`).
+- **`CHANGELOG.md`:** an entry.
+
+## Testing Strategy
+
+All unit and integration tests run with no live provider: `wiremock` for listings and
+`rig_core::test_utils` models.
+
+**Unit tests, SDK:**
+
+- `user_config::rename_account`:
+  - moves the table with its comments and position;
+  - rewrites every reference shape: `[model] model` string and list, `[guardian] model`,
+    composition `model` and `reads`, `[models.roles]` lists, `[agents.types.*] model`;
+  - leaves an unrelated `other/work-x` value alone;
+  - refuses a file that would not validate, and then writes nothing.
+- `model_keys_naming` returns every match; `remove` still refuses on the first.
+- `credentials::copy_entry_locked`:
+  - copies API-key and OAuth entries;
+  - refuses an existing target;
+  - leaves the file untouched on a parse error.
+- `accounts::rename`:
+  - name rule, `NameTaken` when the credentials file has the target, `Dangling` when a
+    `--settings` role names the old account, shadowed refused;
+  - **write ordering:** with the settings write made to fail (a read-only user file), the
+    credential exists under both names and the settings are unchanged; with the final credential
+    removal made to fail, the result is `CredentialKept` and the settings are renamed. This is a
+    silent-failure class (a lost key), so it is pinned automatically.
+- `accounts::set_field`:
+  - changing `base_url` removes the credential and the file holds the new URL;
+  - a removal failure aborts before the write, and the key stays on the old URL;
+  - an unchanged `base_url` keeps the credential;
+  - `api_key_env` and network keys keep it;
+  - a key where `applies` is false is refused;
+  - the returned `Account` equals the user file's table.
+- `account_fields`: the two coverage tests (every field has a row; `applies` agrees with
+  `check_account` for every kind).
+- `Switcher::probe` against `wiremock`: listed, 401 → `Unauthorized`, timeout, explicit `models`
+  ignored.
+- `AgentRuntime`:
+  - `account_renamed` moves `models.main.reference`, `main_chain`, roles and the guardian label,
+    and rebuilds the main model on the new name;
+  - for an OAuth account, the rebuilt client's `TokenSource` is the one registered under the new
+    name (the OAuth hazard, pinned);
+  - `check_edit` refuses a `models` narrowing that drops the main model, the guardian or a role
+    entry, and refuses any edit while a background agent runs.
+
+**Unit tests, TUI** (`accounts_screen.rs`, the pure state machine as the provider dialog is tested
+today):
+
+- the key flows emit the right requests (field focus, each editor kind, rename with its
+  confirmation, models toggling and the empty-list refusal, `Backspace` resets);
+- read-only accounts emit no edit requests;
+- the narrow and wide renders at fixed widths;
+- `parse_command` for `/accounts`, `/logout` and `/login`;
+- `device_refused` for the new commands.
+
+**Integration tests** (`fontaine-tui/tests/accounts.rs`, the `ui.send` harness of today's
+`tests/providers.rs`): a session on a wiremock `openai-compatible` account, then:
+
+- rename it, and check that the next turn goes out (the live rebuild) and that the user file and
+  `credentials.toml` hold the new name;
+- edit `base_url`, and check that the credential is gone and the next turn reports the missing
+  key;
+- narrow `models` through the editor, and check that `/model` lists only those.
+
+These need the real host wiring between the screen, the SDK and the runtime, which no unit test
+spans.
+
+## Manual Verification
+
+1. In a real tmux at 120×40 and at 80×24, run `cargo run -p fontaine`, then `/accounts`.
+   - Expected: the wide layout with two panes at 120 columns. At 80 columns, the list alone, and
+     Enter opens the detail.
+   - Neither layout leaves stray rows in scrollback when the overlay closes.
+   - Why not automated: `AGENTS.md` requires terminal layout bugs to be reproduced in tmux, and
+     scrollback behaviour is not visible in `TestBackend`.
+2. With an `opencode-go` account signed in, rename it with `r`, then run a prompt and wait past
+   the access token's expiry (or edit `expires_at` in the past by hand).
+   - Expected: the refresh succeeds, and `credentials.toml` holds the rotated pair under the new
+     name only.
+   - Why not automated: a real device sign-in and refresh against the Go console.
+
+## Open Questions
+
+Each has a default the plan assumes; implementation can start on the defaults.
+
+1. **The provider dialog's fate.** Default: replaced; `/login` is a shortcut into `/accounts`.
+2. **How much the first version covers.** Default: every key group. The table makes the later
+   rows cheap, but the `Map` and `Table` editors (`model_facts`, `wires`, `context_editing`) are
+   the costliest part of step 8 and could ship in a follow-up if the PR grows too large.
+3. **Rename with references in `--settings`.** Default: refuse (`Dangling`), listing the keys to
+   fix by hand.
+4. **Resuming a session that names a renamed account.** Default: no change. The resumed session
+   reports the account as missing, as it already does for a removed one; no alias is stored.

@@ -1,0 +1,218 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Fontaine /accounts: option A, two panes</title>
+<style>
+  /* dark-ansi theme: the terminal's own 16-colour palette (VS Code defaults stand in for it) */
+  :root {
+    --bg: #1e1e1e; --fg: #cccccc; --dim: #767676; --border: #8a8a8a;
+    --cyan: #11a8cd; --yellow: #e5e510; --green: #0dbc79; --red: #f14c4c;
+    --blue: #3b8eea; --magenta: #bc3fbc;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 24px; background: #2b2b2b; color: #ccc; font: 14px system-ui, sans-serif; }
+  h1 { font-size: 17px; margin: 0 0 4px; }
+  h2 { font-size: 14px; margin: 28px 0 6px; color: #ddd; }
+  p.note { margin: 0 0 10px; color: #a8a8a8; max-width: 1000px; line-height: 1.45; }
+  .term { background: var(--bg); color: var(--fg); font: 13px/1.38 "DejaVu Sans Mono", ui-monospace, Menlo, monospace;
+          padding: 8px 10px; border-radius: 6px; border: 1px solid #444; display: inline-block; white-space: pre; }
+  .w120 { width: calc(120ch + 22px); } .w80 { width: calc(80ch + 22px); }
+  .box { border: 1px solid var(--border); position: relative; padding: 0.9em 1ch 0; margin-top: 10px; }
+  .box > .t { position: absolute; top: -0.75em; left: 1ch; background: var(--bg); padding: 0 1ch; line-height: 1.2; }
+  .panes { display: flex; }
+  .panes > .lp { flex: 0 0 39ch; padding-right: 1ch; }
+  .panes > .rp { flex: 1; border-left: 1px solid var(--border); padding-left: 1ch; }
+  .foot { border-top: 1px solid var(--border); margin: 2px -1ch 0; padding: 0 1ch; }
+  .input { border: 1px solid var(--border); margin-top: 6px; padding: 0 1ch; }
+  .b { font-weight: bold; } .d { color: var(--dim); } .c { color: var(--cyan); } .y { color: var(--yellow); }
+  .g { color: var(--green); } .r { color: var(--red); } .u { color: var(--blue); text-decoration: underline; }
+  .sel { background: var(--fg); color: var(--bg); font-weight: bold; }
+  .focus { background: #3a3a3a; }
+  .cur { background: var(--fg); color: var(--bg); }
+</style>
+</head>
+<body>
+<h1>Option A: two panes (list on the left, the selected account on the right)</h1>
+<p class="note">At 100 columns or more, the overlay shows the account list and the selected account's detail side by side.
+Moving through the list updates the detail pane at once, and <b>Tab</b> moves focus into the fields, where <b>Enter</b> edits one.
+Narrower terminals and screen-reader mode drop to a list → detail flow (last frame). The wide list drops the kind column, which the detail pane heads with.
+<b>Trade-off:</b> everything is visible without navigating, and comparing accounts is one keypress, but the layout needs a wide
+terminal and has two code paths (wide and narrow).</p>
+
+<h2>1. Browsing: focus on the list (120×30)</h2>
+<div class="term w120"><span class="d">notice: added account `kimi` to ~/.config/fontaine/config.toml</span>
+<div class="box"><span class="t"> accounts </span><div class="panes"><div class="lp">  claude  CLI login
+  dbx     key from $DBX_TOKEN
+  go      <span class="g">signed in</span>
+  kimi    key stored
+  local   no key needed
+<span class="sel">&gt; work    key stored         </span>
+  ci      <span class="d">--settings</span>
+  <span class="c">+ add account</span>
+
+
+
+</div><div class="rp"><span class="b">work</span> · anthropic                                <span class="d">user file</span>
+<span class="y">Endpoint</span>
+  base_url        https://api.anthropic.com <span class="d">(default)</span>
+  auth            x-api-key <span class="d">(default)</span>
+<span class="y">Credential</span>      key stored
+  api_key_env     <span class="d">unset</span>
+<span class="y">Models</span>          3 listed: claude-opus-5-5, claude-sonnet-5-5, …
+  model_facts     <span class="d">none</span>
+<span class="y">Behavior</span>
+  prompt_caching  on <span class="d">(default)</span>      cache_ttl  5m <span class="d">(default)</span>
+  context_editing off
+<span class="y">Network</span>         <span class="d">from [network]</span>
+<span class="y">Used by</span>         [model] model, [models.roles] coding, the guardian
+<span class="y">Status</span>          <span class="g">✓ 11 models</span> <span class="d">· checked 2m ago</span></div></div><div class="foot"><span class="d">↑↓ account · Tab fields · l log in · o log out · e models · r rename · t test · m pick model
+a add · d remove · Esc close</span></div></div>
+<div class="input">&gt; <span class="cur"> </span></div>
+<span class="d"> manual · work/claude-opus-5-5 · guardian work/claude-haiku-5-5 · $0.42</span></div>
+
+<h2>2. Focus in the detail pane: Enter edits the focused field</h2>
+<div class="term w120">
+<div class="box"><span class="t"> accounts </span><div class="panes"><div class="lp"><span class="d">  claude  CLI login
+  dbx     key from $DBX_TOKEN
+  go      signed in
+  kimi    key stored
+  local   no key needed
+&gt; work    key stored
+  ci      --settings
+  + add account</span>
+
+
+
+</div><div class="rp"><span class="b">work</span> · anthropic                                <span class="d">user file</span>
+<span class="y">Endpoint</span>
+<span class="sel">  base_url        https://api.anthropic.com (default)              </span>
+  auth            x-api-key <span class="d">(default)</span>
+<span class="y">Credential</span>      key stored
+  api_key_env     <span class="d">unset</span>
+<span class="y">Models</span>          3 listed: claude-opus-5-5, claude-sonnet-5-5, …
+  model_facts     <span class="d">none</span>
+<span class="y">Behavior</span>
+  prompt_caching  on <span class="d">(default)</span>      cache_ttl  5m <span class="d">(default)</span>
+  context_editing off
+<span class="y">Network</span>         <span class="d">from [network]</span>
+<span class="y">Used by</span>         [model] model, [models.roles] coding, the guardian
+<span class="y">Status</span>          <span class="g">✓ 11 models</span> <span class="d">· checked 2m ago</span></div></div><div class="foot"><span class="d">↑↓ field · Enter edit · Backspace reset to default · Shift-Tab accounts · Esc close</span>
+</div></div></div>
+
+<h2>3. Editing base_url: the field opens in place, with the credential rule spelled out</h2>
+<div class="term w120">
+<div class="box"><span class="t"> accounts </span><div class="panes"><div class="lp"><span class="d">  claude  CLI login
+  dbx     key from $DBX_TOKEN
+  go      signed in
+  kimi    key stored
+  local   no key needed
+&gt; work    key stored
+  ci      --settings
+  + add account</span>
+
+</div><div class="rp"><span class="b">work</span> · anthropic                                <span class="d">user file</span>
+<span class="y">Endpoint</span>
+  base_url        https://my-res.services.ai.azure.com/anthropic<span class="cur"> </span>
+                  <span class="d">empty for the default, https://api.anthropic.com</span>
+                  <span class="y">saving removes the stored key, which was</span>
+                  <span class="y">stored for the old endpoint; log in again.</span>
+  auth            x-api-key <span class="d">(default)</span>
+<span class="y">Credential</span>      key stored
+<span class="y">Models</span>          3 listed: claude-opus-5-5, claude-sonnet-5-5, …
+<span class="y">Behavior</span>
+  prompt_caching  on <span class="d">(default)</span>      cache_ttl  5m <span class="d">(default)</span>
+<span class="y">Used by</span>         [model] model, [models.roles] coding, the guardian</div></div><div class="foot"><span class="d">Enter save · Esc cancel</span>
+</div></div></div>
+
+<h2>4. After saving: the result line, and the session effects in the transcript</h2>
+<div class="term w120"><span class="d">notice: `work`: base_url saved to ~/.config/fontaine/config.toml; the stored key was removed, log in again</span>
+<span class="y">warning: the guardian is unavailable, so calls that need it are denied until it has a credential</span>
+<div class="box"><span class="t"> accounts </span><div class="panes"><div class="lp">  claude  CLI login
+  dbx     key from $DBX_TOKEN
+  go      <span class="g">signed in</span>
+  kimi    key stored
+  local   no key needed
+<span class="sel">&gt; work    not signed in      </span>
+  ci      <span class="d">--settings</span>
+  <span class="c">+ add account</span>
+</div><div class="rp"><span class="b">work</span> · anthropic                                <span class="d">user file</span>
+<span class="y">Endpoint</span>
+  base_url        https://my-res.services.ai.azure.com/anthropic
+  auth            x-api-key <span class="d">(default)</span>
+<span class="y">Credential</span>      <span class="r">not signed in</span>                <span class="d">l to log in</span>
+<span class="y">Models</span>          3 listed: claude-opus-5-5, claude-sonnet-5-5, …
+<span class="y">Status</span>          <span class="d">not checked since the change</span></div></div><div class="foot"><span class="d">↑↓ account · Tab fields · l log in · o log out · e models · r rename · t test · m pick model
+a add · d remove · Esc close</span></div></div></div>
+
+<h2>5. Test connection (t) on an account whose key was revoked</h2>
+<div class="term w120">
+<div class="box"><span class="t"> accounts </span><div class="panes"><div class="lp">  claude  CLI login
+<span class="sel">&gt; dbx     key from $DBX_TOKEN</span>
+  go      <span class="g">signed in</span>
+  kimi    key stored
+  local   no key needed
+  work    key stored
+  ci      <span class="d">--settings</span>
+  <span class="c">+ add account</span>
+</div><div class="rp"><span class="b">dbx</span> · databricks                                <span class="d">user file</span>
+<span class="y">Endpoint</span>
+  base_url        https://adb-1234567890.12.azuredatabricks.net
+<span class="y">Credential</span>      key from $DBX_TOKEN
+<span class="y">Models</span>          <span class="d">every model the workspace lists</span>
+  wires           databricks-gpt-5-2 → responses
+  thinking_off    sent <span class="d">(default)</span>
+<span class="y">Used by</span>         [guardian.composition] model
+<span class="y">Status</span>          <span class="r">✗ 403 Forbidden: the token was rejected</span>
+                  <span class="d">GET /serving-endpoints · just now</span></div></div><div class="foot"><span class="d">↑↓ account · Tab fields · l log in · o log out · e models · r rename · t test · m pick model
+a add · d remove · Esc close</span></div></div></div>
+
+<h2>6. An account defined in --settings: read-only, but log-in and test still work</h2>
+<div class="term w120">
+<div class="box"><span class="t"> accounts </span><div class="panes"><div class="lp">  claude  CLI login
+  dbx     key from $DBX_TOKEN
+  go      <span class="g">signed in</span>
+  kimi    key stored
+  local   no key needed
+  work    key stored
+<span class="sel">&gt; ci      --settings </span>
+  <span class="c">+ add account</span>
+</div><div class="rp"><span class="b">ci</span> · openai-compatible             <span class="y">read-only: defined in --settings</span>
+<span class="d">Endpoint
+  base_url        http://litellm.internal:4000/v1
+Credential      no key needed
+Models          gpt-5.2, deepseek-v4
+Network
+  https_proxy     http://proxy.corp:3128</span>
+<span class="y">Used by</span>         [models.roles] review</div></div><div class="foot"><span class="d">↑↓ account · l log in · t test · m pick model · Esc close · edit it in /etc/fontaine/ci.toml</span>
+</div></div></div>
+
+<h2>7. Narrow terminal (80 columns) or screen-reader mode: list first, Enter opens the detail</h2>
+<div class="term w80">
+<div class="box"><span class="t"> accounts </span>  claude  claude-subscription  CLI login
+  dbx     databricks           key from $DBX_TOKEN
+  go      opencode-go          <span class="g">signed in</span>
+  kimi    kimi                 key stored
+  local   ollama               no key needed
+<span class="sel">&gt; work    anthropic            key stored                                    </span>
+  ci      openai-compatible    <span class="d">--settings</span>
+  <span class="c">+ add account</span>
+<div class="foot"><span class="d">↑↓ account · Enter details · l log in · r rename · e models · t test · a add
+d remove · Esc close</span></div></div></div>
+<div style="height:10px"></div>
+<div class="term w80">
+<div class="box"><span class="t"> accounts › work </span><span class="b">work</span> · anthropic                                       <span class="d">user file</span>
+<span class="y">Endpoint</span>
+<span class="sel">  base_url        https://api.anthropic.com (default)                      </span>
+  auth            x-api-key <span class="d">(default)</span>
+<span class="y">Credential</span>      key stored
+<span class="y">Models</span>          3 listed: claude-opus-5-5, claude-sonnet-5-5, …
+<span class="y">Behavior</span>
+  prompt_caching  on <span class="d">(default)</span>
+  cache_ttl       5m <span class="d">(default)</span>
+  context_editing off
+<span class="y">Used by</span>         [model] model, [models.roles] coding
+<span class="y">Status</span>          <span class="g">✓ 11 models</span> <span class="d">· checked 2m ago</span>
+<div class="foot"><span class="d">↑↓ field · Enter edit · Backspace reset · e models · r rename · Esc back</span></div></div></div>
+</body>
+</html>
