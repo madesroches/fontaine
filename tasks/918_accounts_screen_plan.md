@@ -235,7 +235,8 @@ rewritten settings; a revived subagent on the old name fails as for a removed ac
 (`revive_failed`, `spawn.rs:876`).
 
 **Finding the model keys.** `model_key_naming` becomes `model_keys_naming` and returns
-`Vec<KeyPath>`: each match with its path and, for a list, the index. `remove` keeps its current
+`Vec<KeyPath>`: each match with its path and, for a list, the index. `KeyPath` holds the display
+key (such as `[models.roles] coding`), the TOML path segments and an optional list index. `remove` keeps its current
 behavior by taking the first match. The rewrite edits only the matched strings, so comments and
 layout survive.
 
@@ -277,7 +278,10 @@ pub fn check_edit(&self, name: &str, after: &Account) -> Result<(), AccountsErro
   `state.set_composition`) when `config.guardian.composition.models()` names the account, since
   that stage is built once at startup and would otherwise keep the old reader.
 
-**`account_renamed`** rewrites the in-memory references to the new name in:
+**`account_renamed`** first applies `accounts::rename_in_config` to `self.config` and, under the
+write lock, to the shared `Switcher`'s own config copy (as `account_added` does), before it
+installs roles or rebuilds anything: `install_main_entry` and `guardian_for` resolve through
+`self.switcher()`, whose config is separate. It rewrites the in-memory references to the new name in:
 
 - `config.accounts`, `config.roles`, `config.model`, `config.guardian.model`, the composition
   models and `config.agents.types[*].model`;
@@ -347,7 +351,7 @@ Wide layout (width ≥ 100), drawn in the existing overlay area:
                                        │ Used by       [model] model, [models.roles] coding
                                        │ Status        ✓ 11 models · 2m ago
  ──────────────────────────────────────┴───────────────────────────────────────────────
-  ↑↓ account · Tab fields · Enter edit · l log in · o log out · r rename · e models
+  ↑↓ account · Tab fields · Enter log in · l log in · o log out · r rename · e models
   t test · m pick model · a add · d remove · Esc close
 ```
 
@@ -356,8 +360,8 @@ the list within 39 columns, as `option-a-two-pane.html` draws it.
 
 The first version covers every key group, including the `Map` and `Table` editors.
 
-**Narrow layout** (width < 100): the list alone, with the kind column. Enter (or `→`) opens the detail as its own screen
-and Esc goes back. **Screen-reader (linear) mode** uses the narrow flow, with the selected row and
+**Narrow layout** (width < 100): the list alone, with the kind column. Enter (or `→`) opens the detail as its own screen,
+`l` logs in, and Esc goes back. **Screen-reader (linear) mode** uses the narrow flow, with the selected row and
 the focused field announced through the existing `OverlayEcho` / `is_field_line` path.
 
 **Keys:**
@@ -376,8 +380,9 @@ the focused field announced through the existing `OverlayEcho` / `is_field_line`
     credential moves with it".
   - `e` opens the models editor.
   - `t` tests the connection.
-- **On the list,** Enter still logs in. `/login` users keep their muscle memory, and Enter on
-  `+ add account` still adds.
+- **On the list,** in the wide layout Enter still logs in. `/login` users keep their muscle
+  memory, and Enter on `+ add account` still adds. In the narrow and linear layouts Enter (or `→`)
+  opens the detail and `l` logs in.
 
 **The models editor:**
 
@@ -403,7 +408,9 @@ the focused field announced through the existing `OverlayEcho` / `is_field_line`
 - **Saving.** `check_edit` runs first (§3). Saving an empty "only these" is refused: an empty
   list loads but offers nothing.
 
-**Requests and outcomes.** `DialogKey` becomes `AccountsKey` and gains:
+**Requests and outcomes.** `DialogKey` becomes `AccountsKey` (it carries `toml_edit::Value` and
+`Table`, so it gets a hand-written `PartialEq` comparing rendered values, as `ConfigKey` does,
+`config_panel.rs:33-34`) and gains:
 
 - `SetField { account, key, value: Option<Value> }`
 - `SetTable { account, key, table }`
@@ -434,7 +441,7 @@ already does after an add or log-in. `setup.rs` keeps its own `self.config` and
   named account's detail when one is given.
 - **`/login [account]`** opens the same screen and starts the log-in, as today.
 - **`/logout [account]`** (new) opens the screen at the log-out confirmation. With no argument it
-  confirms on the selected account.
+  opens the list like bare `/accounts`, where `o` logs out the chosen account.
 - **`/model`** gets a last row in the picker, `manage accounts…`, that opens `/accounts`.
 - **`/config`'s** `accounts` row becomes `Edit::Open(..)`, a new `Edit` variant next to `Picker`
   in `fontaine-sdk` (`config_catalog.rs:32-39`) whose target is an SDK-side enum, mapped by
@@ -574,17 +581,14 @@ These are self-contained HTML files in `tasks/918_accounts_screen_mockups/`, dra
   `docs/architecture.md`, `docs/terminal.md`, `docs/index.md`, `CHANGELOG.md`
 - `tasks/fontaine_harness_plan.md` (Decisions)
 
-## Trade-offs
-
-- **No CLI (`fontaine accounts …`).** Automation already edits the file and sets `api_key_env`;
-  the plan's 2026-10-24 provider decision rules out a command-line credential path.
-
 ## Decisions
 
 Settled for this plan:
 
 - 2026-12-14 (user): the layout is option A, two panes with a list → detail fallback under 100
   columns and in screen-reader mode; option B, expanding rows, is not built.
+- No CLI (`fontaine accounts …`): the master plan's 2026-10-24 provider decision rules out a
+  command-line credential path.
 
 Lines to add to `tasks/fontaine_harness_plan.md` `## Decisions` (dated at merge):
 
@@ -615,6 +619,8 @@ Lines to add to `tasks/fontaine_harness_plan.md` `## Decisions` (dated at merge)
     editors, rename, the models editor, test, read-only accounts;
   - `/login` and `/logout` described as shortcuts;
   - the slash-command table gains `/accounts` and `/logout`;
+  - "Choosing a model" (`:990-1006`) gains a bullet for the picker's last row, `manage
+    accounts…`, which opens `/accounts`;
   - "Settings panel" (`:1077-1080`): the row count ("Thirteen rows can be changed") gains the
     `accounts` row, the read-only sentence that says account keys take a deliberate
     settings-file edit goes, and the editable-keys table gains `accounts`.
@@ -684,6 +690,8 @@ All unit and integration tests run with no live provider: `wiremock` for listing
     rebuilds the main model on the new name, drops the `from` listing and rebuilds the agent
     types, including `agents.types[*].model` (no `from/…` model left in either), and a subagent on
     a role resolves to the new name;
+  - `account_renamed` updates the shared `Switcher`'s config copy: the guardian and the main
+    model rebuild on `to` and succeed;
   - `account_renamed` with the advisor role on the renamed account and the main model on another
     account: the rebuilt advisor resolves to the new name;
   - `account_changed` / `account_renamed` rebuild and reinstall the guardian composition when a
