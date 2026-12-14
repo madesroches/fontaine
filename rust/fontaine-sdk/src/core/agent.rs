@@ -1395,7 +1395,7 @@ impl AgentRuntime {
             window: spec.and_then(|spec| spec.context_window),
             autocompact_at: self.session.autocompact_at(spec),
             configured: self.config.context.autocompact_window,
-            reserve: self.session.reserve(spec),
+            window_percent: self.session.autocompact_percent(spec),
             listed: spec.is_some(),
             system_prompt: context::text_tokens(&pieces.base)
                 + count(&pieces.append)

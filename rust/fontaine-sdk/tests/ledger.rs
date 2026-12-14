@@ -493,20 +493,23 @@ fn a_ledger_can_be_created_only_once_per_session_directory() {
 }
 
 #[test]
-fn the_autocompact_trigger_is_the_lower_of_the_reserve_and_the_configured_window() {
+fn the_autocompact_trigger_is_the_lower_of_the_window_share_and_the_configured_window() {
     let w = World::new();
     let mut session = Session::create(&w.data, SESSION_ID).unwrap();
-    let reserve = session.reserve(Some(&small_window_spec(200_000)));
     let known = small_window_spec(200_000);
     let mut unknown = small_window_spec(1);
     unknown.context_window = None;
 
-    assert_eq!(
-        session.autocompact_at(Some(&known)),
-        Some(200_000 - reserve)
-    );
+    assert_eq!(session.autocompact_at(Some(&known)), Some(150_000));
+    assert!(session.over_threshold(150_001, &known));
+    assert!(!session.over_threshold(150_000, &known));
     assert_eq!(session.autocompact_at(Some(&unknown)), None);
     assert_eq!(session.autocompact_at(None), None);
+
+    let large = small_window_spec(1_000_000);
+    assert_eq!(session.autocompact_at(Some(&large)), Some(500_000));
+    assert!(session.over_threshold(500_001, &large));
+    assert!(!session.over_threshold(500_000, &large));
 
     session.set_autocompact_window(Some(50_000));
     assert_eq!(session.autocompact_at(Some(&known)), Some(50_000));
@@ -516,15 +519,30 @@ fn the_autocompact_trigger_is_the_lower_of_the_reserve_and_the_configured_window
     assert!(!session.over_threshold(50_000, &known));
 
     session.set_autocompact_window(Some(900_000));
-    assert_eq!(
-        session.autocompact_at(Some(&known)),
-        Some(200_000 - reserve)
-    );
-    assert!(session.over_threshold(200_000 - reserve + 1, &known));
+    assert_eq!(session.autocompact_at(Some(&known)), Some(150_000));
+    assert!(session.over_threshold(150_001, &known));
 }
 
 #[tokio::test]
-async fn a_configured_window_compacts_a_conversation_the_reserve_would_leave_alone() {
+async fn a_model_with_only_an_input_limit_compacts_past_three_quarters_of_it() {
+    let w = World::new();
+    let (session, _) = session_with_history(&w, 8);
+    let mut spec = small_window_spec(1_000);
+    spec.context_window = None;
+    spec.max_input_tokens = Some(4_000);
+    let (mock, dynamic) = model(Some(spec), vec![MockTurn::text("SUMMARY")]);
+    let result = session
+        .compact_if_needed(&dynamic, CostBasis::Billed, &DenyAll)
+        .await;
+    assert!(
+        matches!(result, CompactResult::Compacted { .. }),
+        "{result:?}"
+    );
+    assert_eq!(mock.request_count(), 1);
+}
+
+#[tokio::test]
+async fn a_configured_window_compacts_a_conversation_the_model_trigger_would_leave_alone() {
     let w = World::new();
     let (mut session, _) = session_with_history(&w, 8);
     let spec = small_window_spec(100_000);

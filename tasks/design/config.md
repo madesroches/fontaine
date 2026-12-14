@@ -123,9 +123,9 @@ max_parallel = 4                  # concurrent subagents (v1 requirement, Claude
   worker  = { model = "$main", tools = ["ls", "read", "glob", "grep", "edit", "write", "shell"] }
 
 [context]
-autocompact_window = 150000       # tokens; unset = the model's window minus the summarizer's reserve. Compaction runs once the
+autocompact_window = 150000       # tokens; unset = 50% of the model's input limit when its context window is >= 1M and 75% otherwise. Compaction runs once the
                                   #   conversation's messages pass the lower of the two. Positive integer, else load error (exit 2).
-                                  #   Not from shared project scope; a catalog-listed model with no known window compacts only when set
+                                  #   Not from shared project scope; a catalog-listed model with no known input limit compacts only when set
 
 [shell_preclassifier]
 allow_extra = []                  # user extensions to the curated read-only command set — one

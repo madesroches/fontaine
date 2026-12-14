@@ -889,9 +889,11 @@ reply as it is, and replaces the older part with the summary. It shows
 `compacted the conversation: ~41.2k → ~6.3k tokens`, or `nothing to compact` when there is nothing
 older to summarize. Esc interrupts it and leaves the conversation as it was. Messages you type
 meanwhile are put back in the input box when it ends instead of being sent. The model must be one
-the catalog lists (a derived or mapped model counts as listed). Compaction also runs on its own before a turn once the conversation outgrows
-the model's window less a reserve, or earlier if you set
-[`[context] autocompact_window`](configuration.md#context).
+the catalog lists (a derived or mapped model counts as listed). Compaction also runs on its own before a turn once the conversation passes
+half the model's input limit (context window of 1M tokens or more) or three quarters of it (smaller windows),
+or earlier if you set
+[`[context] autocompact_window`](configuration.md#context). The input limit is the smaller of the
+model's context window and its maximum input; `/context` names which rule applies.
 
 `/context` shows what the next request would carry: the system prompt, instruction files, the
 skill index, the tool definitions (MCP tools apart), the messages and what is free of the window,

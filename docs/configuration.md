@@ -470,7 +470,7 @@ CPU on a small card. A prompt longer than the window is refused, not truncated: 
 daemon not to cut it, so the guardian denies the call with the daemon's message ("exceeds the
 available context size ... try increasing it") and the main agent shows that error. Raise
 `context_tokens` to fit the prompt. For a model in rig's catalog, compaction uses this window, starting
-when the conversation fills three quarters of a window under about 57k tokens; a
+when the conversation fills three quarters of the window; a
 model the catalog does not list (a derived or mapped model counts as listed) never
 compacts by threshold, so a long session ends with that error at the window.
 
@@ -1165,10 +1165,10 @@ mode = "inherit"
 
 | Key | Meaning | Default |
 |---|---|---|
-| `autocompact_window` | A token count. Before a turn, the conversation is summarized once its messages pass it. The model's own limit still applies, so the effective trigger is the lower of this and the model's window less a 16,384-token reserve. At least 1. | unset |
+| `autocompact_window` | A token count. Before a turn, the conversation is summarized once its messages pass it. The model's own limit still applies, so the effective trigger is the lower of this and the model's own trigger: half the model's input limit for a context window of 1,000,000 tokens or more, three quarters of it otherwise. The input limit is the smaller of the model's context window and its maximum input. At least 1. | unset |
 
-Unset, compaction runs when the model's window less the reserve is passed, and only for a model
-whose window the catalog knows. Set, it also runs for a catalog-listed model whose window is not
+Unset, compaction runs when the model's own trigger is passed, and only for a model
+whose input limit the catalog knows. Set, it also runs for a catalog-listed model whose window is not
 known. A model the catalog does not list (a gateway or local alias; a derived or mapped model counts as
 listed) is never compacted
 automatically, with or without the setting; `/compact` cannot summarize with it either. A small
