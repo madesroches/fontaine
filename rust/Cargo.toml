@@ -38,8 +38,8 @@ serde_json = { version = "1.0.154", features = ["preserve_order"] }
 postcard = { version = "1.1.3", default-features = false, features = ["use-std"] }
 tempfile = "3.27.0"
 toml = "1.1.8"
-tracing = "=0.1.44"
-tracing-subscriber = { version = "=0.3.23", features = ["env-filter", "fmt"] }
+tracing = "=0.1.45"
+tracing-subscriber = { version = "=0.3.24", features = ["env-filter", "fmt"] }
 windows-sys = { version = "=0.61.2", features = [
     "Win32_Foundation",
     "Win32_Security",
@@ -57,13 +57,13 @@ rig-reqwest = "=0.46.0"
 rig-memory = { version = "=0.46.0", features = ["fs"] }
 rig-tools = "=0.46.0"
 rig-rmcp = "=0.46.0"
-webpki-root-certs = "=1.0.10"
-rmcp = { version = "=3.9.0", default-features = false, features = ["auth", "client", "transport-child-process", "transport-streamable-http-client-reqwest"] }
+webpki-root-certs = "=1.0.12"
+rmcp = { version = "=3.14.0", default-features = false, features = ["auth", "client", "transport-child-process", "transport-streamable-http-client-reqwest"] }
 rig-cassette = { version = "=0.46.0", features = ["http", "agent"] }
 # The Agent Client Protocol wire types only: the connection layer is Fontaine's own. The SDK crate is
 # a test-only client, and it pins this schema crate, so the two pins move together.
-agent-client-protocol-schema = { version = "=1.22.0", default-features = false }
-agent-client-protocol = { version = "=5.6.1", features = ["process"] }
+agent-client-protocol-schema = { version = "=1.25.0", default-features = false }
+agent-client-protocol = { version = "=5.9.0", features = ["process"] }
 micromegas-tracing = "=0.33.0"
 micromegas-telemetry-sink = "=0.33.0"
 micromegas-transit = "=0.33.0"
@@ -83,27 +83,27 @@ jsonschema = "=0.59.0"
 wiremock = "=0.6.5"
 rune = { version = "=0.14.2", default-features = false, features = ["std", "emit"] }
 vt100 = "=0.18.1"
-rcgen = { version = "=0.14.10", default-features = false, features = ["crypto", "pem", "aws_lc_rs"] }
+rcgen = { version = "=0.14.12", default-features = false, features = ["crypto", "pem", "aws_lc_rs"] }
 tokio-rustls = { version = "=0.26.6", default-features = false, features = ["aws-lc-rs"] }
-rustls = { version = "=0.23.46", default-features = false, features = ["aws-lc-rs", "std"] }
+rustls = { version = "=0.23.49", default-features = false, features = ["aws-lc-rs", "std"] }
 reqwest = { version = "=0.13.5", default-features = false, features = ["rustls", "charset", "http2", "system-proxy"] }
 candle-core = { version = "=0.11.1", default-features = false }
 candle-nn = { version = "=0.11.1", default-features = false }
 candle-transformers = { version = "=0.11.1", default-features = false }
 tokenizers = { version = "=0.23.2", default-features = false, features = ["fancy-regex"] }
-htmd = "=0.6.0"
-ignore = "=0.4.33"
-globset = "=0.4.20"
-regex = "=1.13.1"
+htmd = "=0.6.1"
+ignore = "=0.4.35"
+globset = "=0.4.22"
+regex = "=1.13.2"
 brush-parser = "=0.4.0"
-toml_edit = "=0.25.17"
-yaml-rust2 = "=0.13.0"
-sha2 = "=0.11.1"
-minisign-verify = "=0.3.0"
-tar = { version = "=0.4.46", default-features = false }
+toml_edit = "=0.25.21"
+yaml-rust2 = "=0.13.2"
+sha2 = "=0.11.3"
+minisign-verify = "=0.3.2"
+tar = { version = "=0.4.47", default-features = false }
 lzma-rs = "=0.3.0"
-zip = { version = "=9.6.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
-minisign = "=0.10.0"
+zip = { version = "=9.9.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+minisign = "=0.10.1"
 serde_jcs = "=0.2.0"
 async-lsp = { version = "=0.2.4", default-features = false, features = ["omni-trait", "tracing"] }
 lsp-types = "=0.95.1"
@@ -122,7 +122,7 @@ prost = "0.14.4"
 tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread", "io-std", "io-util", "net", "process", "time", "sync", "signal"] }
 uuid = { version = "1.28.0", features = ["v4"] }
 data-encoding = "=2.11.1"
-iroh = { version = "=1.4.1", default-features = false, features = ["tls-ring"] }
+iroh = { version = "=1.7.0", default-features = false, features = ["tls-ring"] }
 libc = "0.2.191"
 rqrr = { version = "=0.11.0", default-features = false }
 android-activity = { version = "=0.6.1", features = ["native-activity"] }

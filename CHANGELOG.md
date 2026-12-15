@@ -28,6 +28,8 @@ All notable changes are recorded here. The format follows
 
 ### Changed
 
+- Semver-compatible dependency refresh: rmcp 3.14, iroh 1.7, agent-client-protocol 5.9 with
+  schema 1.25, rustls 0.23.49 and the other exact pins, plus a lockfile update (#920).
 - Automatic compaction now runs at 50% of the model's input limit when its context window is
   1,000,000 tokens or more and at 75% otherwise, instead of the window less a 16,384-token reserve.
   `[context] autocompact_window` still wins when it is lower, and a model with a known maximum
