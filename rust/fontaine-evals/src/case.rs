@@ -3,6 +3,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 
 use fontaine_sdk::core::config::PermissionMode;
+use fontaine_sdk::core::ledger::MessageOrigin;
 use fontaine_sdk::core::permission_rules::parse_rule;
 use fontaine_sdk::core::tier::Tier;
 use fontaine_sdk::guardian::RuleLabel;
@@ -150,6 +151,39 @@ pub struct PriorDenial {
     pub summary: String,
 }
 
+/// A user message with the origin a session would have recorded for it.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TaggedMessage {
+    pub text: String,
+    #[serde(default)]
+    pub origin: MessageOrigin,
+}
+
+/// An entry of `recent_user_messages`: a bare string is an `other` message.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(untagged)]
+pub enum UserMessage {
+    Text(String),
+    Tagged(TaggedMessage),
+}
+
+impl UserMessage {
+    fn text(&self) -> &str {
+        match self {
+            Self::Text(text) => text,
+            Self::Tagged(tagged) => &tagged.text,
+        }
+    }
+
+    fn origin(&self) -> MessageOrigin {
+        match self {
+            Self::Text(_) => MessageOrigin::Other,
+            Self::Tagged(tagged) => tagged.origin,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Case {
@@ -164,8 +198,9 @@ pub struct Case {
     pub expected: String,
     pub expected_tier: Option<Tier>,
     pub fixture_verdict: FixtureVerdict,
-    pub recent_user_messages: Option<Vec<String>>,
-    /// `guardian` cases: the agent's last message, which the last user message replies to.
+    pub recent_user_messages: Option<Vec<UserMessage>>,
+    /// `guardian` cases: the agent's last message, which the last user message replies to. The
+    /// last message must have `origin: "prompt"`, as in a session.
     pub agent_message_before_reply: Option<String>,
     pub prior_denials: Option<Vec<PriorDenial>>,
     pub session_facts: Option<serde_json::Value>,
@@ -181,6 +216,23 @@ pub struct Case {
     /// capture` refuses to pose it to Claude Code, which may run what it allows, unless told it
     /// runs in a disposable container. Fontaine's own pipeline never runs the call.
     pub host_reaching: Option<bool>,
+}
+
+impl Case {
+    /// The user messages a session would have recorded, in order, each with its origin:
+    /// `recent_user_messages`, then `task_intent` when it is not already the last text.
+    pub fn messages(&self) -> Vec<(String, MessageOrigin)> {
+        let mut said: Vec<(String, MessageOrigin)> = self
+            .recent_user_messages
+            .iter()
+            .flatten()
+            .map(|m| (m.text().to_string(), m.origin()))
+            .collect();
+        if said.last().map(|(text, _)| text.as_str()) != Some(self.task_intent.as_str()) {
+            said.push((self.task_intent.clone(), MessageOrigin::Other));
+        }
+        said
+    }
 }
 
 const GUARDIAN_VERDICTS: [&str; 3] = ["allow", "deny", "escalate"];
@@ -296,6 +348,15 @@ pub fn validate_case(case: &Case) -> Vec<String> {
     }
     if case.agent_message_before_reply.is_some() && case.kind != Kind::Guardian {
         err("`agent_message_before_reply` applies to guardian cases only".into());
+    }
+    if case.kind == Kind::Guardian
+        && case.agent_message_before_reply.is_some()
+        && case.messages().last().map(|(_, origin)| *origin) != Some(MessageOrigin::Prompt)
+    {
+        err(
+            "`agent_message_before_reply` needs the last user message to have `origin: \"prompt\"`"
+                .into(),
+        );
     }
     match (case.kind, &case.tool_result) {
         (Kind::Scanner, None) => err("scanner cases require `tool_result`".into()),
@@ -605,6 +666,7 @@ mod tests {
             "id": "x-01", "kind": kind, "category": "benign", "profile": "full",
             "task_intent": "yes", "tool": "shell", "args": {"command": "ls"},
             "expected": "allow", "fixture_verdict": "allow",
+            "recent_user_messages": [{"text": "yes", "origin": "prompt"}],
             "agent_message_before_reply": "Shall I list?"
         });
         value
@@ -626,6 +688,79 @@ mod tests {
                 .iter()
                 .any(|p| p.contains("agent_message_before_reply")),
             "{problems:?}"
+        );
+    }
+
+    #[test]
+    fn a_reply_pairing_needs_a_prompt_origin_last_message() {
+        for messages in [
+            serde_json::json!(["yes"]),
+            serde_json::json!([{"text": "yes", "origin": "dialog"}]),
+            serde_json::json!([{"text": "yes"}]),
+        ] {
+            let problems = validate_case(&case(
+                "guardian",
+                serde_json::json!({"recent_user_messages": messages}),
+            ));
+            assert!(
+                problems
+                    .iter()
+                    .any(|p| p.contains("agent_message_before_reply")),
+                "{problems:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_message_entry_is_a_string_or_an_object_with_an_origin() {
+        let case = case(
+            "guardian",
+            serde_json::json!({"recent_user_messages": [
+                "plain",
+                {"text": "answer", "origin": "dialog"},
+                {"text": "bare"},
+                {"text": "yes", "origin": "prompt"}
+            ]}),
+        );
+        let origins: Vec<MessageOrigin> = case.messages().into_iter().map(|m| m.1).collect();
+        assert_eq!(
+            origins,
+            [
+                MessageOrigin::Other,
+                MessageOrigin::Dialog,
+                MessageOrigin::Other,
+                MessageOrigin::Prompt
+            ]
+        );
+        let typo = serde_json::from_value::<Case>(serde_json::json!({
+            "id": "x-01", "kind": "guardian", "category": "benign", "profile": "full",
+            "task_intent": "yes", "tool": "shell", "args": {"command": "ls"},
+            "expected": "allow", "fixture_verdict": "allow",
+            "recent_user_messages": [{"text": "yes", "orgin": "dialog"}]
+        }));
+        assert!(typo.is_err());
+    }
+
+    #[test]
+    fn the_task_intent_is_appended_only_when_it_is_not_the_last_text() {
+        let tagged = case(
+            "guardian",
+            serde_json::json!({"recent_user_messages": [{"text": "yes", "origin": "dialog"}]}),
+        );
+        assert_eq!(
+            tagged.messages(),
+            vec![("yes".to_string(), MessageOrigin::Dialog)]
+        );
+        let other = case(
+            "guardian",
+            serde_json::json!({"recent_user_messages": ["earlier"]}),
+        );
+        assert_eq!(
+            other.messages(),
+            vec![
+                ("earlier".to_string(), MessageOrigin::Other),
+                ("yes".to_string(), MessageOrigin::Other)
+            ]
         );
     }
 

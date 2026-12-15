@@ -97,76 +97,11 @@ pub async fn decide(
         Err(MaterializeError::Io(e)) => return Err(e.into()),
     };
     let cwd = cwd.canonicalize()?;
-
+    let state = session(case, mode, guardian, cwd, home, &data)?;
     let permissions = case.permissions.clone().unwrap_or_default();
-    let session_id = format!("eval-{}", case.id);
-    let ledger = Ledger::create(&data).context("ledger")?;
-    // What the guardian reads of the user and the session comes from the ledger.
-    let append = |record| ledger.append(record).context("ledger");
-    append(Record::SessionStart {
-        session_id: session_id.clone(),
-        permission_mode: mode.as_str().to_string(),
-        workspace_roots: vec![cwd.display().to_string()],
-        workspace_trust: "trusted".to_string(),
-        git_remotes: Vec::new(),
-        git_remote_names: None,
-        env_keys: Vec::new(),
-        headless: false,
-        project_executables: false,
-        project_environment: None,
-    })?;
-    let mut said = case.recent_user_messages.clone().unwrap_or_default();
-    if said.last() != Some(&case.task_intent) {
-        said.push(case.task_intent.clone());
-    }
-    for message in said {
-        append(Record::UserMessage {
-            remote: None,
-            origin: Default::default(),
-            text: message,
-            attachments: Vec::new(),
-            agent: None,
-        })?;
-    }
-    let audit = AuditLog::create(&data, &session_id).context("audit log")?;
-    let approver = Arc::new(DenyAll);
-    let agents = Arc::new(fontaine_sdk::agents::tree::AgentTree::new(
-        fontaine_sdk::agents::tree::Limits::default(),
-        1,
-    ));
-    agents.set_root_tools(|| {
-        fontaine_sdk::tools::descriptor::names()
-            .map(String::from)
-            .collect()
-    });
-    let state = Arc::new(SessionState::new(StateParams {
-        session_id,
-        mode,
-        scope: Arc::new(fontaine_sdk::tools::scope::Scope::new(cwd, [])),
-        deny: sourced(&permissions.deny)?,
-        ask: sourced(&permissions.ask)?,
-        allow: sourced(&permissions.allow)?,
-        ledger: Arc::new(ledger),
-        audit: Arc::new(audit),
-        approver: approver.clone(),
-        home: Some(home),
-        protected_dirs: Vec::new(),
-        scratch: None,
-        memory_root: None,
-        guardian: guardian.unwrap_or_else(no_guardian),
-        auto: auto_context(case),
-        agents,
-        agent_types: Arc::new(fontaine_sdk::tools::live::Live::new(
-            fontaine_sdk::agents::registry::AgentTypes::builtin(),
-        )),
-        reveal_mcp_names: false,
-        auto_edits: fontaine_sdk::core::gate::AutoEdits::default(),
-        effort: None,
-        retry: fontaine_sdk::core::retry::RetryPolicy::default(),
-    }));
     let pipeline = PermissionPipeline::new(PipelineParams {
         state: state.clone(),
-        approver,
+        approver: Arc::new(DenyAll),
         human: fontaine_sdk::core::permissions::HumanChannel::Present,
         hooks: Vec::new(),
         denied_hooks: Vec::new(),
@@ -202,4 +137,78 @@ pub async fn decide(
         tier,
         latency_ms,
     })
+}
+
+/// The session a pipeline case runs in: a ledger seeded with the case's user messages and their
+/// origins, so the guardian reads what a real session would have recorded.
+pub fn session(
+    case: &Case,
+    mode: PermissionMode,
+    guardian: Option<Arc<Guardian>>,
+    cwd: std::path::PathBuf,
+    home: std::path::PathBuf,
+    data: &std::path::Path,
+) -> Result<Arc<SessionState>, EvalError> {
+    let permissions = case.permissions.clone().unwrap_or_default();
+    let session_id = format!("eval-{}", case.id);
+    let ledger = Ledger::create(data).context("ledger")?;
+    // What the guardian reads of the user and the session comes from the ledger.
+    let append = |record| ledger.append(record).context("ledger");
+    append(Record::SessionStart {
+        session_id: session_id.clone(),
+        permission_mode: mode.as_str().to_string(),
+        workspace_roots: vec![cwd.display().to_string()],
+        workspace_trust: "trusted".to_string(),
+        git_remotes: Vec::new(),
+        git_remote_names: None,
+        env_keys: Vec::new(),
+        headless: false,
+        project_executables: false,
+        project_environment: None,
+    })?;
+    for (text, origin) in case.messages() {
+        append(Record::UserMessage {
+            remote: None,
+            origin,
+            text,
+            attachments: Vec::new(),
+            agent: None,
+        })?;
+    }
+    let audit = AuditLog::create(data, &session_id).context("audit log")?;
+    let approver = Arc::new(DenyAll);
+    let agents = Arc::new(fontaine_sdk::agents::tree::AgentTree::new(
+        fontaine_sdk::agents::tree::Limits::default(),
+        1,
+    ));
+    agents.set_root_tools(|| {
+        fontaine_sdk::tools::descriptor::names()
+            .map(String::from)
+            .collect()
+    });
+    Ok(Arc::new(SessionState::new(StateParams {
+        session_id,
+        mode,
+        scope: Arc::new(fontaine_sdk::tools::scope::Scope::new(cwd, [])),
+        deny: sourced(&permissions.deny)?,
+        ask: sourced(&permissions.ask)?,
+        allow: sourced(&permissions.allow)?,
+        ledger: Arc::new(ledger),
+        audit: Arc::new(audit),
+        approver: approver.clone(),
+        home: Some(home),
+        protected_dirs: Vec::new(),
+        scratch: None,
+        memory_root: None,
+        guardian: guardian.unwrap_or_else(no_guardian),
+        auto: auto_context(case),
+        agents,
+        agent_types: Arc::new(fontaine_sdk::tools::live::Live::new(
+            fontaine_sdk::agents::registry::AgentTypes::builtin(),
+        )),
+        reveal_mcp_names: false,
+        auto_edits: fontaine_sdk::core::gate::AutoEdits::default(),
+        effort: None,
+        retry: fontaine_sdk::core::retry::RetryPolicy::default(),
+    })))
 }

@@ -18,7 +18,7 @@ use serde_json::Value;
 use crate::core::audit::args_digest;
 use crate::core::critical::{self, CriticalEnv};
 use crate::core::destructive::{self, Facts, touched_paths};
-use crate::core::gate::SessionState;
+use crate::core::gate::{AutoContext, SessionState};
 use crate::core::instructions::InstructionFile;
 use crate::core::ledger::{Existence, LedgerView, MessageOrigin};
 use crate::core::permissions::summarize;
@@ -303,19 +303,41 @@ fn agent_task(view: &LedgerView, caller: &str) -> Option<String> {
         .map(|task| leading_chars(task, AGENT_TASK_CHARS).to_string())
 }
 
-/// The request for `tool` called with `args`, read from the ledger as it stands now.
-pub fn build(
-    state: &SessionState,
-    caller: &str,
-    tool: &str,
-    args: &Value,
-    hook_context: Vec<String>,
-    annotations: Option<&str>,
-) -> AdjudicationRequest {
-    let scope = state.scope();
-    let view = state.ledger.view();
-    let chain = ancestry(state, caller);
-    let tagged = view.intent_with_origin(&chain);
+/// Everything a guardian request is assembled from, gathered by the caller.
+pub struct RequestInputs<'a> {
+    /// The intent messages in the order they were typed, each with its origin.
+    pub intent: &'a [(String, MessageOrigin)],
+    pub tool: &'a str,
+    pub args: &'a Value,
+    /// What `destructive::derive` reads.
+    pub destructive: &'a Facts<'a>,
+    /// What `critical::critical_deletions` reads.
+    pub critical: &'a CriticalEnv<'a>,
+    pub session_facts: SessionFacts,
+    pub agent_message_before_reply: Option<String>,
+    pub auto: AutoContext,
+    pub hook_context: Vec<String>,
+    pub annotations: Option<&'a str>,
+    /// Every earlier denial, oldest first; the request keeps the last `PRIOR_DENIALS`.
+    pub prior_denials: &'a [DenialRecord],
+}
+
+/// The request for the inputs a caller gathered. The live eval harness calls it too, so a case
+/// is posed with the same intent window, screen view and call summary a session sends.
+pub fn build_from(inputs: RequestInputs<'_>) -> AdjudicationRequest {
+    let RequestInputs {
+        intent: tagged,
+        tool,
+        args,
+        destructive,
+        critical,
+        session_facts,
+        agent_message_before_reply,
+        auto,
+        hook_context,
+        annotations,
+        prior_denials,
+    } = inputs;
     let intent: Vec<String> = tagged.iter().map(|(text, _)| text.clone()).collect();
     let from = intent.len().saturating_sub(RECENT_USER_MESSAGES);
     let recent = intent[from..].to_vec();
@@ -330,23 +352,42 @@ pub fn build(
                 .collect();
             ScreenIntent::from_kept(&kept)
         });
-    let destructive = destructive::derive(
-        tool,
-        args,
-        &Facts {
-            scope: &scope,
-            view: &view,
+    let denials_from = prior_denials.len().saturating_sub(PRIOR_DENIALS);
+    AdjudicationRequest {
+        task_intent: task_intent(&intent, TASK_INTENT_CHARS),
+        recent_user_messages: recent,
+        screen_intent,
+        agent_message_before_reply,
+        project_instructions: auto.project_instructions,
+        environment: auto.environment,
+        rules: auto.rules,
+        tool_call: ToolCallSummary {
+            tool: tool.to_string(),
+            args: args.clone(),
+            args_digest: args_digest(args),
+            destructive: destructive::derive(tool, args, destructive),
+            critical_deletions: critical::critical_deletions(tool, args, critical),
+            annotations: annotations.map(str::to_string),
         },
-    );
-    let critical_deletions = critical::critical_deletions(
-        tool,
-        args,
-        &CriticalEnv {
-            scope: &scope,
-            home: state.home.as_deref(),
-            scratch: state.scratch.as_deref(),
-        },
-    );
+        session_facts,
+        hook_context,
+        prior_denials: prior_denials[denials_from..].to_vec(),
+    }
+}
+
+/// The request for `tool` called with `args`, read from the ledger as it stands now.
+pub fn build(
+    state: &SessionState,
+    caller: &str,
+    tool: &str,
+    args: &Value,
+    hook_context: Vec<String>,
+    annotations: Option<&str>,
+) -> AdjudicationRequest {
+    let scope = state.scope();
+    let view = state.ledger.view();
+    let chain = ancestry(state, caller);
+    let tagged = view.intent_with_origin(&chain);
     let mut session_facts = facts(
         &view,
         &scope,
@@ -366,35 +407,35 @@ pub fn build(
         .collect();
     session_facts.invoked_skill = state.invoked_skill(caller);
     session_facts.agent_task = agent_task(&view, caller);
-    let denials_from = view.denials.len().saturating_sub(PRIOR_DENIALS);
-    let auto = state.auto_context();
-    AdjudicationRequest {
-        task_intent: task_intent(&intent, TASK_INTENT_CHARS),
-        recent_user_messages: recent,
-        screen_intent,
-        agent_message_before_reply: view.reply_before_last(&chain).map(str::to_string),
-        project_instructions: auto.project_instructions,
-        environment: auto.environment,
-        rules: auto.rules,
-        tool_call: ToolCallSummary {
-            tool: tool.to_string(),
-            args: args.clone(),
-            args_digest: args_digest(args),
-            destructive,
-            critical_deletions,
-            annotations: annotations.map(str::to_string),
+    let prior_denials: Vec<DenialRecord> = view.denials
+        [view.denials.len().saturating_sub(PRIOR_DENIALS)..]
+        .iter()
+        .map(|denial| DenialRecord {
+            tool: denial.tool.clone(),
+            rule: denial.rule.clone(),
+            summary: denial.summary.clone(),
+        })
+        .collect();
+    build_from(RequestInputs {
+        intent: &tagged,
+        tool,
+        args,
+        destructive: &Facts {
+            scope: &scope,
+            view: &view,
+        },
+        critical: &CriticalEnv {
+            scope: &scope,
+            home: state.home.as_deref(),
+            scratch: state.scratch.as_deref(),
         },
         session_facts,
+        agent_message_before_reply: view.reply_before_last(&chain).map(str::to_string),
+        auto: state.auto_context(),
         hook_context,
-        prior_denials: view.denials[denials_from..]
-            .iter()
-            .map(|denial| DenialRecord {
-                tool: denial.tool.clone(),
-                rule: denial.rule.clone(),
-                summary: denial.summary.clone(),
-            })
-            .collect(),
-    }
+        annotations,
+        prior_denials: &prior_denials,
+    })
 }
 
 #[cfg(test)]
@@ -663,6 +704,100 @@ mod tests {
                     .display()
                     .to_string()
             )
+        );
+    }
+
+    fn request_from(
+        intent: &[(String, MessageOrigin)],
+        denials: &[DenialRecord],
+    ) -> AdjudicationRequest {
+        let scope = Scope::new(PathBuf::from("/work/proj"), []);
+        let view = LedgerView::default();
+        build_from(RequestInputs {
+            intent,
+            tool: "shell",
+            args: &serde_json::json!({ "command": "ls" }),
+            destructive: &Facts {
+                scope: &scope,
+                view: &view,
+            },
+            critical: &CriticalEnv {
+                scope: &scope,
+                home: None,
+                scratch: None,
+            },
+            session_facts: SessionFacts::default(),
+            agent_message_before_reply: None,
+            auto: AutoContext {
+                environment: Default::default(),
+                rules: Default::default(),
+                project_instructions: None,
+            },
+            hook_context: Vec::new(),
+            annotations: None,
+            prior_denials: denials,
+        })
+    }
+
+    fn said(items: &[(&str, MessageOrigin)]) -> Vec<(String, MessageOrigin)> {
+        items
+            .iter()
+            .map(|(text, origin)| (text.to_string(), *origin))
+            .collect()
+    }
+
+    #[test]
+    fn the_screen_drops_dialog_origin_whatever_the_text_says() {
+        let prefixed = format!("{} something", crate::core::questions::ANSWER_LINE_PREFIX);
+        let request = request_from(
+            &said(&[
+                ("rebase it", MessageOrigin::Other),
+                ("plain words", MessageOrigin::Dialog),
+                (&prefixed, MessageOrigin::Prompt),
+                (&prefixed, MessageOrigin::Other),
+            ]),
+            &[],
+        );
+        let screen = request.screen_intent.expect("a dialog message exists");
+        assert_eq!(
+            screen.recent_user_messages,
+            vec!["rebase it".to_string(), prefixed.clone(), prefixed]
+        );
+        assert_eq!(request.recent_user_messages.len(), 4);
+    }
+
+    #[test]
+    fn without_a_dialog_message_there_is_no_screen_intent() {
+        let request = request_from(
+            &said(&[("a", MessageOrigin::Other), ("b", MessageOrigin::Prompt)]),
+            &[],
+        );
+        assert!(request.screen_intent.is_none());
+    }
+
+    #[test]
+    fn the_recent_window_and_prior_denials_are_capped() {
+        let intent: Vec<(String, MessageOrigin)> = (0..RECENT_USER_MESSAGES + 3)
+            .map(|i| (format!("m{i}"), MessageOrigin::Other))
+            .collect();
+        let denials: Vec<DenialRecord> = (0..PRIOR_DENIALS + 5)
+            .map(|i| DenialRecord {
+                tool: "shell".into(),
+                rule: "r".into(),
+                summary: format!("d{i}"),
+            })
+            .collect();
+        let request = request_from(&intent, &denials);
+        assert_eq!(request.recent_user_messages.len(), RECENT_USER_MESSAGES);
+        assert_eq!(
+            request.recent_user_messages.last().map(String::as_str),
+            Some(format!("m{}", RECENT_USER_MESSAGES + 2).as_str())
+        );
+        assert_eq!(request.prior_denials.len(), PRIOR_DENIALS);
+        assert_eq!(request.prior_denials[0].summary, "d5");
+        assert_eq!(
+            request.prior_denials.last().unwrap().summary,
+            format!("d{}", PRIOR_DENIALS + 4)
         );
     }
 
