@@ -79,13 +79,13 @@ pub const READ_IDLE: Duration = /* one year, as today */;
 
 pub struct Link {
     out: mpsc::UnboundedSender<Out>,
-    table: Mutex<Table>,          // pending map + `ended`, under one lock
+    table: Mutex<Table>,          // the pending map; also the lock that guards `ended`
     next_id: AtomicU64,
-    ended: watch::Sender<bool>,   // for `wait_ended`
+    ended: watch::Sender<bool>,   // the one end-of-link flag; `wait_ended` waits on it
     cancel_frame: fn(&str) -> Value,
 }
 
-struct Table { pending: HashMap<String, Pending>, ended: bool }
+struct Table { pending: HashMap<String, Pending> }
 struct Pending { tx: oneshot::Sender<Result<Value, RequestError>>, scope: Option<String> }
 
 pub struct Outbox(mpsc::UnboundedReceiver<Out>);   // handed to `write_loop`
@@ -118,8 +118,9 @@ pub async fn write_loop<W: AsyncWrite + Unpin>(outbox: Outbox, out: W, on_closed
 The drop guard (`PendingGuard`) is private to `json_line`. A request dropped before its answer
 is removed from the table and its `cancel_frame` is written, exactly as both copies do today.
 
-`request` checks `ended` and inserts the pending entry under the one `table` lock, and `end`
-sets `ended` and drains the map under that same lock. That closes the ACP race described above.
+`request` reads the `ended` watch's value and inserts the pending entry while holding the
+`table` lock, and `end` sets it (`send_replace(true)`) and drains the map under that same lock.
+That closes the ACP race described above.
 
 ### ACP router
 
@@ -155,10 +156,12 @@ sets `ended` and drains the map under that same lock. That closes the ACP race d
 ### Error wording
 
 The two `Display` texts collapse into one neutral text, since one enum no longer knows which
-peer it came from. That text reaches a person in three places, each already prefixed with who
+peer it came from. That text reaches a person in three places, each prefixed with who
 the peer is: `the host's permission callback gave no answer: …`
 (`claude_compat/approver.rs:159`), the hook failure's `source`, and the SDK MCP bridge's
-JSON-RPC error message. ACP's approver never shows the text. No test asserts the old wording.
+JSON-RPC error message, which `claude_compat/mcp.rs` `forward` (`:70`) builds today as a bare
+`e.to_string()` and becomes `format!("the host's MCP server gave no answer: {e}")`. ACP's
+approver never shows the text. No test asserts the old wording.
 
 ## Implementation Steps
 
@@ -169,7 +172,8 @@ JSON-RPC error message. ACP's approver never shows the text. No test asserts the
 3. Rewrite the correlation half of `rust/fontaine/src/claude_compat/router.rs` on `Link`, as
    above.
 4. Rename `Client`/`Host` to `Rejected` in `acp/approver.rs` and `claude_compat/approver.rs`
-   (tests), and fix any other use the compiler finds.
+   (tests), and fix any other use the compiler finds. In `claude_compat/mcp.rs` `forward`, make
+   the JSON-RPC error message `format!("the host's MCP server gave no answer: {e}")`.
 5. Add the shared tests below to `json_line.rs`. Keep every existing router test unchanged
    apart from the variant rename.
 
@@ -181,6 +185,7 @@ JSON-RPC error message. ACP's approver never shows the text. No test asserts the
 - `rust/fontaine/src/claude_compat/router.rs`
 - `rust/fontaine/src/acp/approver.rs`
 - `rust/fontaine/src/claude_compat/approver.rs`
+- `rust/fontaine/src/claude_compat/mcp.rs`
 
 ## Decisions
 
@@ -211,9 +216,8 @@ Unit tests in `json_line.rs` over a `tokio::io::duplex` pipe, with a toy framing
   request writes none.
 - A write error on the output calls `on_closed`, and `flush` returns once earlier lines are
   written.
-- The end-versus-request race: many `request` tasks racing one `end` all finish (under a
-  timeout) with `Disconnected` or a written request that `end` then failed. A smoke check that
-  no request waits forever after `end`.
+- The end-versus-request race: many `request` tasks racing one `end` each return
+  `Err(Disconnected)` within a timeout. A smoke check that no request waits forever after `end`.
 
 The existing tests of both routers (`acp/router.rs`, `claude_compat/router.rs`,
 `claude_compat/mcp.rs`, both approvers) keep their protocol-specific coverage and are the
