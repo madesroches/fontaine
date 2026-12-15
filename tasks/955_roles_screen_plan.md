@@ -136,11 +136,13 @@ For `main`, `apply` writes `config.model` and `main_source` when the main model 
 `[model] model` (`ModelKeyString | ModelKeyList`) or from neither key (`Unset`): `ModelKeyString`
 for one entry, `ModelKeyList` for more. Otherwise (`Role`) it writes `roles["main"]`. This is the
 same rule as `user_config::set_role` (§2). A `Rename` also rewrites the role names in the other
-roles' entries and in `config.model`.
+roles' entries, in `config.model` and in `config.agents.types[*].model`, so the check below
+sees what `rename_role` leaves in the file.
 
 `apply` keeps `Config.sources` in step, as `rename_in_config` (`accounts.rs:757-769`) does: it
 adds, moves or drops the `models.roles.<name>` entry (`Slot::User`) for `Set`, `Rename` and
-`Remove`.
+`Remove`. For `main` written to `[model] model`, it updates `sources["model.model"]` instead,
+which is what the loader reads.
 
 **Checking a change** (`roles::check(config, agent_types, change) -> Result<Roles, RolesError>`):
 
@@ -154,16 +156,22 @@ adds, moves or drops the `models.roles.<name>` entry (`Slot::User`) for `Set`, `
 3. Run `check_roles(&config)`, extracted from `post_merge_checks` (`load.rs:623-633`) so that
    load and the editor share one rule set. It runs `Roles::from_config`, then the
    `[agents.types.*] model` check.
-4. Run `check_type_roles` (made `pub(crate)`) over the raw user-file agent types from
+4. Call `roles.entries_of` on the model of each raw user-file agent type from
    `runtime.extensions().agent_types`, since a `UserFile` agent naming an undefined role stops
-   the next start. `runtime.agent_types()` is not used: it drops shadowed types and clears
-   roles that are undefined.
+   the next start. A failure maps to `ConfigError::model(...)`, as `post_merge_checks` does, so
+   it lands in `RolesError::Invalid`. `runtime.agent_types()` is not used: it drops shadowed
+   types and clears roles that are undefined.
 5. Refuse a `Remove` or `Rename` of `main`, and a `Rename` to `main`. Without `main` the next
    start exits with code 2 unless `--model` is given, and renaming `main` changes what it
    means.
 6. Refuse a `Rename` whose `to` is already defined, counting `main` from `[model] model`. It
    would overwrite that role, or put a second `main` beside `[model] model`, a load error.
-7. Refuse the removal of any role the running session's main chain is on
+7. Refuse a `Remove` when the user file itself holds a key naming the role
+   (`user_config::role_keys_naming(path, name)`: `[model] model`, `[models.roles].*`,
+   `[agents.types.*] model`), with `Referenced`. The merged config is stale for `[model] model`
+   after `/model`, which writes the file but not `config.model`. `rename_role` rewrites these
+   keys in the file, so the scan matters only for `Remove`. The host runs it before writing.
+8. Refuse the removal of any role the running session's main chain is on
    (`models.main_chain.role`), with "the session runs on `<role>`; switch with `/model`
    first". The runtime adds this test (`AgentRuntime::check_role_change`), because the pure
    check has no session.
@@ -199,16 +207,17 @@ The detail pane's "Used by" line comes from it, and so do these rules:
 `Io { context, source }`) keeps causes as `source()`. The screen dispatches only on
 `Referenced`, to draw the list. The rest render through `error_chain::chain`.
 
-**Rows and detail** (`roles::rows(config, references) -> Vec<RoleRow>`):
+**Rows and detail** (`roles::rows(config, agent_types, main_chain_role) -> Vec<RoleRow>`, with
+the raw agent types and the role the main chain is on, if any):
 
 - The six built-in names come first, always listed, in the order of the documented table. Each
   carries its "used for" text and its "when not defined" text, taken from one
   `BUILTIN_ROLES: &[(&str, &str, &str)]` table next to the `*_ROLE` constants in
   `model_roles.rs`.
 - The user's roles follow, sorted.
-- Each row carries its raw entries (as written: `sonnet`, `$main`, `a/m`), its flattened
-  references, `defined_in` (user file, `--settings`, project-local for `main`, or not defined),
-  and its references.
+- Each row carries its raw entries (as written: `sonnet`, `$main`, `a/m`), its resolved models
+  (the flattened list), `defined_in` (user file, `--settings`, project-local for `main`, or not
+  defined), and its used by (the `References`).
 
 ### 2. Writing (`fontaine-sdk/src/core/user_config.rs`)
 
@@ -249,6 +258,7 @@ pub async fn roles_changed(&mut self, change: &RoleChange, roles: Roles) -> Role
 pub struct RolesEffect {
     pub main_switched: Option<ModelRef>,   // the main chain moved and its serving entry changed
     pub main_error: Option<String>,
+    pub guardian_followed: bool,           // a main-fallback guardian moved with the main chain
     pub advisor: Option<bool>,             // the advisor tool appeared (true) or went (false)
     pub running_subagents: usize,          // children that keep the list they started with
 }
@@ -283,7 +293,9 @@ builds the new `RoleChains` and installs them in the `Switcher` and in `setup.ro
    reverse.
 6. Set `running_subagents` from `state.agents().running_ids()`.
 
-Nothing touches the guardian, its composition or its pinned model: roles never apply to it.
+A guardian on the main-model fallback follows the main chain, as on `/model`, because
+`install_main_chain` re-installs it (`install_handle`); `guardian_followed` reports it. A pinned
+or validated guardian and the composition are untouched: roles never apply to them.
 
 **Rebased chains** (`model_roles.rs`):
 `RoleChains::rebased(&self, roles: &Roles) -> RoleChains` copies, for each role chain the old set
@@ -355,7 +367,8 @@ announced through the existing `OverlayEcho` / `field()` path.
 - When the filter text parses as `<account>/<model>` of a configured account that is not listed
   (an account whose listing failed, or a deployment name), an "add `<text>` as typed" row is
   offered, as the accounts models editor's "add a name" is.
-- `PickerKey::Pick(RoleEntry(role), entry)` goes back to the roles screen as
+- `PickerKey::Pick(RoleEntry(role), entry)` is routed in the `app.rs` `PickerKey::Pick` branch
+  (where other picks become `Action::PickModel`) to the roles screen as
   `RolesOutcome::Picked(entry)`, which appends the entry to the draft. A duplicate is refused
   inline. `apply_pick` never sees this purpose.
 
@@ -373,7 +386,7 @@ pub enum RolesOutcome { Rows(Vec<RoleRow>), Picked(String), Saved { name: String
 **`ui/roles.rs`** (new) works like `ui/accounts.rs`:
 
 - `open_roles(runtime, target)` builds the rows from `roles::rows` with `runtime.config`, the
-  references from `runtime.extensions().agent_types`, and the main chain's role.
+  raw agent types from `runtime.extensions().agent_types`, and the main chain's role.
 - `Save(change)` runs these steps:
   1. `runtime.check_role_change`;
   2. `user_config::set_role` / `rename_role` on the user file;
@@ -386,8 +399,9 @@ pub enum RolesOutcome { Rows(Vec<RoleRow>), Picked(String), Saved { name: String
   - "saved role `coding` to `<path>` (3 entries); applied to this session";
   - "renamed role `coding` to `code` (2 settings rewritten)";
   - "deleted role `advisor`; the advisor tool is off".
-  - `RolesEffect` adds lines: "the session moved to `x/y`", "1 running subagent keeps the list
-    it started with", and `main_error` as a warning.
+  - `RolesEffect` adds lines: "the session moved to `x/y`", "the guardian follows the main
+    model" (`guardian_followed`), "1 running subagent keeps the list it started with", and
+    `main_error` as a warning.
 
 **Wiring**, following the `/accounts` path:
 
@@ -415,8 +429,9 @@ pub enum RolesOutcome { Rows(Vec<RoleRow>), Picked(String), Saved { name: String
   never writes `--settings` or a project file, and a role another layer wins is read-only. A role
   entry names an account the user already configured (entries come from the picker, which offers only configured accounts, and the check refuses
   unknown accounts in other roles), so no edit can point a model at a new endpoint.
-- The guardian is untouched: roles never apply to it, and `roles_changed` neither rebuilds nor
-  re-pins it.
+- A pinned or validated guardian and its composition are untouched: roles never apply to them,
+  and `roles_changed` neither rebuilds nor re-pins them. A guardian on the main-model fallback
+  follows the main chain, as on `/model`.
 - `/roles` is refused on a remote device (#907 arm), like `/accounts`.
 
 ## Mockups
@@ -440,34 +455,38 @@ mockups:
 **Phase A — SDK**
 
 1. `config/load.rs`: extract `check_roles(config) -> Result<Roles, ConfigError>` from
-   `post_merge_checks` and call it there. In `agent/setup.rs`, make `check_type_roles`
-   `pub(crate)`.
+   `post_merge_checks` and call it there.
 2. `model_roles.rs`: add `BUILTIN_ROLES` (name, used for, when not defined) and
    `RoleChains::rebased`.
-3. `user_config.rs`: add `set_role` and `rename_role`.
+3. `user_config.rs`: add `set_role`, `rename_role` and `role_keys_naming`. The host calls
+   `role_keys_naming` before writing a `Remove` and refuses with `Referenced` when it finds
+   keys.
 4. `roles.rs` (new, exported from `core.rs`): `RoleChange` and `apply`, `check`, `references`,
    `rows`, `RoleRow`, `RolesError`.
 5. `agent/models.rs`:
    - extract `install_roles` and `rebuild_agent_types` from `account_renamed` /
      `move_guardian_and_types`;
    - add `check_role_change`, `roles_changed` and `RolesEffect`.
+6. `config_catalog.rs`: `Edit::OpenRoles` on the `models.roles` row (the SDK part of the
+   `/config` hand-off).
 
 **Phase B — TUI**
 
-6. `roles_screen.rs` (new): the state machine, both layouts, the draft, confirmations and
+7. `roles_screen.rs` (new): the state machine, both layouts, the draft, confirmations and
    rendering.
-7. `model_picker.rs`: `PickerPurpose::RoleEntry` (`PickerPurpose` drops `Copy`; the pick clones it),
-   `with_roles`, the "add as typed" row. In
-   `ui/commands/model.rs`, route `RoleEntry` picks back to the roles screen.
-8. `ui/roles.rs` (new): the host and its notices.
-9. `commands.rs`, `app.rs`, `view.rs`, `ui/mod.rs`, `ui/actions.rs`, `ui/turn.rs`,
-   `ui/accounts.rs`: the `/roles` command and the `Action` / `ConfigKey` wiring.
-10. `config_catalog.rs`, `config_panel.rs`, `ui/commands/config.rs`: `Edit::OpenRoles` on the
-    `models.roles` row.
+8. `model_picker.rs`: `PickerPurpose::RoleEntry` (`PickerPurpose` drops `Copy`; the pick clones it),
+   `with_roles`, the "add as typed" row. Add the arms the new variant needs to the exhaustive
+   matches in `recent.rs` (`list_mut`/`list`), `view.rs` (picker title) and `apply_pick`
+   (`ui/commands/model.rs`). Route `RoleEntry` picks in the `app.rs` `PickerKey::Pick` branch.
+9. `ui/roles.rs` (new): the host and its notices.
+10. `commands.rs`, `app.rs`, `view.rs`, `ui/mod.rs`, `ui/actions.rs`, `ui/turn.rs`,
+    `ui/accounts.rs`: the `/roles` command and the `Action` / `ConfigKey` wiring.
+11. `config_panel.rs`, `ui/commands/config.rs`: `ConfigKey::OpenRoles` for the `models.roles`
+    row.
 
 **Phase C — Docs and plan**
 
-11. Docs (see Documentation), a CHANGELOG entry, and the master plan Decisions lines.
+12. Docs (see Documentation), a CHANGELOG entry, and the master plan Decisions lines.
 
 ## Files to Modify
 
@@ -478,7 +497,7 @@ mockups:
 - `rust/fontaine-sdk/src/core/agent/models.rs`, `agent/setup.rs`
 - `rust/fontaine-sdk/src/core/config_catalog.rs`
 - `rust/fontaine-tui/src/roles_screen.rs` (new), `ui/roles.rs` (new), `lib.rs`
-- `rust/fontaine-tui/src/model_picker.rs`, `ui/commands/model.rs`
+- `rust/fontaine-tui/src/model_picker.rs`, `recent.rs`, `ui/commands/model.rs`
 - `rust/fontaine-tui/src/commands.rs`, `app.rs`, `view.rs`, `ui/mod.rs`, `ui/actions.rs`,
   `ui/turn.rs`, `ui/accounts.rs`
 - `rust/fontaine-tui/src/config_panel.rs`, `ui/commands/config.rs`
@@ -560,11 +579,15 @@ No test touches a live provider. Endpoints are `wiremock`, and models come from
   - leaves `a/coding` and `codingx` alone;
   - keeps decor;
   - writes nothing on a validation failure.
+- `user_config::role_keys_naming` finds `[model] model`, `[models.roles].*` and
+  `[agents.types.*] model` keys, and no substring match.
 - `roles::check`:
   - refuses a cycle (naming the path), an unknown role or account, an empty list, an
     `[agents.types.*] model` that would dangle, a `UserFile` agent type that would dangle, a
     `--settings` role, a project-local `[model] model`, removing or renaming `main`, renaming to `main`, and renaming
-    onto an already-defined role.
+    onto an already-defined role, a `Remove` of a role that only the user file's `[model] model`
+    names (the merged config does not), and a rename of a role named by
+    `[agents.types.*] model`, which passes.
 - `roles::references`:
   - finds role entries, `$main`, `[model] model` entries, agent-type models (`Named` and `List`) and agent files by
     origin;
@@ -581,7 +604,10 @@ No test touches a live provider. Endpoints are `wiremock`, and models come from
     and a new child on `$main` sees the edited list;
     with it removed, switches to the first entry and reports `main_switched`;
   - an inline `--model` chain is untouched;
-  - the guardian label and the composition are unchanged;
+  - a pinned or validated guardian's label and the composition are unchanged, and a guardian on
+    the main-model fallback follows the main chain (`guardian_followed`);
+  - renaming the role the main chain is on relabels `main_chain.role` and keeps the serving
+    entry;
   - the agent types are rebuilt against the new roles;
   - a running child's chain Arc is unchanged and `running_subagents` counts it.
 - `check_role_change` refuses deleting the role the main chain is on.
@@ -598,6 +624,8 @@ No test touches a live provider. Endpoints are `wiremock`, and models come from
 - `model_picker`: the `Roles` group omits the edited role, `$main` appears only when `main` is
   defined, the "add as typed" row appears only for a configured account, and `RoleEntry` picks
   never reach `apply_pick`;
+- `app.rs`: a `RoleEntry` pick with the roles screen open appends to the draft and leaves
+  `app.roles` open;
 - `parse_command` and `device_refused` for `/roles`; `editable_rows_are_exactly_the_preference_set`
   and the `ConfigKey::OpenRoles` mapping.
 
@@ -617,7 +645,6 @@ which no unit test spans:
 1. In a real tmux at 120×40 and at 80×24, run `cargo run -p fontaine`, then `/roles`.
    - Expected: two panes at 120 columns. At 80 columns, the list alone, with Enter opening the
      role.
-   - The picker opened from the entries returns to the roles screen.
    - Closing leaves no stray rows in scrollback.
    - Why not automated: `AGENTS.md` requires layout bugs to be reproduced in tmux, and scrollback
      is not visible in `TestBackend`.
