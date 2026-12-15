@@ -833,17 +833,13 @@ impl AccountsScreen {
             Screen::Map(_) => self.map_key(key),
             Screen::Models(_) => self.models_key(key),
             Screen::Rename { .. } => self.rename_key(key),
-            Screen::Probing { .. } => {
-                if key.code == KeyCode::Esc {
-                    self.back_to_list();
-                    self.busy = false;
-                }
-                AccountsKey::None
-            }
+            // Every way in goes through `request`, so the busy check above has already answered.
+            Screen::Probing { .. } => AccountsKey::None,
             Screen::OfferLogin { .. } => self.offer_login_key(key),
             Screen::Message { .. } => {
                 self.back_to_list();
-                AccountsKey::None
+                // A Rows refresh dropped the cached details; the wide pane needs this one again.
+                self.wanted_detail().unwrap_or(AccountsKey::None)
             }
         }
     }
@@ -1867,7 +1863,7 @@ impl AccountsScreen {
                     if *for_models {
                         "the list opens when it answers"
                     } else {
-                        "Esc stops waiting"
+                        "asking the provider · up to 10 s"
                     },
                     dim,
                 ),
@@ -3419,6 +3415,16 @@ mod tests {
             "{}",
             text(&d)
         );
+    }
+
+    #[test]
+    fn dismissing_a_message_after_a_rows_refresh_reloads_the_detail() {
+        let mut d = dialog();
+        select(&mut d, "work");
+        d.finish(Outcome::Rows(rows()));
+        d.finish(Outcome::Done("done".into()));
+        let next = d.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        assert_eq!(next, AccountsKey::LoadDetail("work".into()));
     }
 
     #[test]
