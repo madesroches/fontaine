@@ -26,11 +26,12 @@ reasoning stays collapsed.
   `status` and `output`. It drops the host's `call` field, which is what names the job or agent a
   `job_output` waits on. `Entry::Reasoning { text, streaming }` already holds the live text while
   `streaming` is true (`model.rs:117-126`).
-- **App state.** Subagent transcripts are already on the device: `App::entries_by_agent`
+- **App state.** Subagent transcripts are already on the device: `Mirror::entries_by_agent`
   (`app.rs:155`) is filled from the snapshot's `agent_entries` and from agent-tagged
   `Set`/`Append`/`Truncate` events (`app.rs:1042`, `app.rs:1128`). `status.agents` lists every
-  agent with its `id` and `name`. `App::view` (`app.rs:~1268`) chooses `entries` for the agent on
-  screen and builds the `View` (`app.rs:293`).
+  agent with its `id` and `name`. `Mirror::view` (`app.rs:1215`, entries chosen at `app.rs:1269`)
+  chooses `entries` for the agent on screen and builds the `View` (`app.rs:293`); `App::view`
+  (`app.rs:740`) only forwards to it.
 - **Rendering.** `select::blocks(entries, open_reasoning)` (`select.rs:116`) turns entries into
   selectable `Block`s, each with drawn `parts` and a separate `copy` text. A tool becomes one
   block: its `[tool] summary - mark` line, the failure reason and the first six output lines. A
@@ -82,18 +83,21 @@ pub fn last_rows(text: &str) -> Vec<&str>;
 status: Pending, call }`, rejecting `call.starts_with("job-")`, looking up `call.trim()` in
 `by_agent`, else finding the `AgentSummary` whose `name` equals it and looking up its `id`.
 
-`tail_rows` renders the agent's entries with `select::blocks` (no tails of its own, no reasoning
-opened, so a streaming reasoning card in the subagent still shows its rows), walks the blocks'
-parts from the end, splits them into lines, and keeps the last `LIVE_ROWS`. It walks from the end
-so a long subagent transcript costs only its tail, as `Transcript::tail_rows` does on the host.
-Lines are the unit, not wrapped rows: the app never wraps transcript lines.
+`tail_rows` walks the agent's entries from the end, calling `select::blocks` on one entry at a
+time (`&entries[i..=i]`; no tails of its own, no reasoning opened, so a streaming reasoning card
+in the subagent still shows its rows), splitting each block's parts into lines, and stops once
+`LIVE_ROWS` lines are collected, as `Transcript::tail_rows` does on the host. A long subagent
+transcript costs only its tail. Lines are the unit, not wrapped rows: the app never wraps transcript lines.
 
 ### Computing tails per view
 
 `View` gains `tails: BTreeMap<usize, Vec<String>>`, keyed by the index into `View::entries`.
-`App::view` fills it for the transcript on screen (main or a subagent's, as the TUI's
+`Mirror::view` fills it for the transcript on screen (main or a subagent's, as the TUI's
 `live_lines_with` applies to whichever transcript is shown): for each pending entry,
-`live::waited_agent(...)` then `live::tail_rows(...)`, keeping only non-empty results. A pending
+`live::waited_agent(...)` then `live::tail_rows(...)`, keeping only non-empty results. A subagent
+view tails the grandchild it waits on, from `Mirror::entries_by_agent`, which holds every agent's
+transcript because the host mirrors every agent view to devices; the TUI does the same by tailing
+`app.shown()` with `live_tail` resolving against all agent views. A pending
 `job_output` is rare (one or two per screen), so computing it each frame costs little.
 
 ### Blocks
@@ -144,7 +148,7 @@ The user wants the tail…            <- Dim, last 5 lines while streaming
    on tool blocks (excluded from `copy`), and the streaming-reasoning block when closed. Update
    the existing tests' calls (`none_open` plus an empty map) and the doc comment on `blocks`.
 4. **View** — `rust/fontaine-android/src/app.rs`: add `tails` to `View` and fill it in
-   `App::view`.
+   `Mirror::view`.
 5. **Session screen** — `rust/fontaine-android/src/ui/session.rs`: pass `&view.tails` to
    `select::blocks`.
 6. **Host parity test** — `rust/fontaine-tui/src/remote/event.rs`: in
@@ -167,24 +171,15 @@ The user wants the tail…            <- Dim, last 5 lines while streaming
 - `docs/android.md`
 - `CHANGELOG.md` (through the `pr` step)
 
-## Trade-offs
-
-- **Tail inside the tool block vs. a block of its own.** A separate block would make the tail
-  selectable alone, but its appearance would shift every later block index while a selection is
-  held. Inside the tool block, indices stay put.
-- **Tail not copied.** The tail is a transient view of another transcript that the user can open
-  in full from the agent dropdown; copying the call should give the call, not whatever the
-  subagent happened to print that frame.
-- **Tails computed in `App::view` vs. in the draw code.** `App::view` holds `entries_by_agent`
-  and `status.agents`; computing there keeps `ui/` free of model lookups and keeps the logic
-  unit-testable without ImGui.
-- **Shared `LIVE_ROWS` constant vs. reusing the TUI's.** `fontaine-android` depends only on
-  `fontaine-remote`, so it cannot import `fontaine-tui`'s `REASONING_ROWS`; the value is repeated
-  with a comment naming its counterpart.
-- **No separate `thinking` header.** The existing toggle row already labels the entry; a second
-  header would draw two rows for one card.
-
 ## Decisions
+
+- 2026-12-15: The tail is drawn inside the tool block, not as its own block, so block indices and
+  selections never shift.
+- 2026-12-15: The tail is drawn but not copied; copying the call gives the call.
+- 2026-12-15: Tails are computed in the view model (`Mirror::view`), not in `ui/`, so the logic is
+  unit-testable without ImGui.
+- 2026-12-15: `LIVE_ROWS` is repeated because `fontaine-android` cannot depend on `fontaine-tui`.
+- 2026-12-15: No separate `thinking` header; the reasoning toggle row is the header.
 
 ## Documentation
 
@@ -208,7 +203,7 @@ All of it is reachable with constructed inputs, so it is unit tests:
     it; block count is the same with and without the tail.
   - streaming reasoning, closed, yields one block of its last 5 lines; open, the full text;
     settled and closed, none; streaming with empty text, none.
-- `app.rs`: `App::view` fills `tails` for a pending `job_output` in the main conversation from a
+- `app.rs`: `Mirror::view` fills `tails` for a pending `job_output` in the main conversation from a
   snapshot carrying `agent_entries` and `status.agents`; a `Set` on the subagent grows the tail;
   an `AgentGone` drops it.
 - `ui/tests.rs`: with a pending `job_output` and a subagent that has drawn lines, the tool's block
@@ -224,8 +219,3 @@ subagent and have the main agent `job_output` it, then check that the subagent's
 under the pending card and that reasoning streams under a closed toggle. It is manual because the
 real ImGui/Android draw is only reachable on a device; every decision it depends on is unit
 tested above.
-
-## Open Questions
-
-- Should the tail also appear in a subagent's own view when that subagent waits on a grandchild?
-  The design applies it to whichever transcript is on screen, as the TUI does.
