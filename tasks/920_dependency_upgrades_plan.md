@@ -53,6 +53,12 @@ unchanged:
 | toml_edit | =0.25.17 | =0.25.21 |
 | yaml-rust2 | =0.13.0 | =0.13.2 |
 
+The `minisign` bump is API-breaking for tests: in 0.10.1 `KeyPair::generate_unencrypted_keypair`
+takes a `minisign::KeyAlgorithm` argument whose default is post-quantum SlhDsa. Pass
+`minisign::KeyAlgorithm::Ed25519` (matching the shipped signing keys) at the three test-only call
+sites: `rust/fontaine/src/release_signature.rs` (test module), `rust/fontaine/tests/update_auto.rs`
+and `rust/fontaine/tests/update_cmd.rs`. minisign is a dev-dependency of `fontaine` only.
+
 Then run `cargo update` from `rust/` to refresh `Cargo.lock` for the caret crates (clap, serde,
 serde_json, postcard, url, http, prost, tokio, uuid and the transitive graph). Caret floors in
 `Cargo.toml` are not raised: the lockfile already pins what builds, and raising floors would
@@ -65,7 +71,8 @@ output in webfetch snapshots, `ignore`/`globset` matching) is accepted only if t
 cosmetic and the snapshot update is reviewed, never by loosening an assertion.
 
 ## Implementation Steps
-1. Edit the 20 version strings in `rust/Cargo.toml` per the table.
+1. Edit the 20 version strings in `rust/Cargo.toml` per the table, and pass
+   `minisign::KeyAlgorithm::Ed25519` to `generate_unencrypted_keypair` at the three test call sites.
 2. From `rust/`, `cargo update` (full refresh); inspect `git diff --stat Cargo.lock` for
    unexpected new crates (a new crate must still pass `cargo deny check`).
 3. Run the CI gates from `rust/`: `cargo fmt --check`,
@@ -84,7 +91,10 @@ cosmetic and the snapshot update is reviewed, never by loosening an assertion.
 - `rust/Cargo.toml`
 - `rust/Cargo.lock`
 - `CHANGELOG.md`
-- Source or snapshot files only if a bump requires a trivial fix.
+- `rust/fontaine/src/release_signature.rs` (test module only)
+- `rust/fontaine/tests/update_auto.rs`
+- `rust/fontaine/tests/update_cmd.rs`
+- Other source or snapshot files only if a bump requires a trivial fix.
 
 ## Trade-offs
 - **Full `cargo update` vs. only the edited pins.** A targeted `cargo update -p` keeps the lockfile
@@ -99,7 +109,7 @@ cosmetic and the snapshot update is reviewed, never by loosening an assertion.
 No `docs/` page names these versions. `CHANGELOG.md` only.
 
 ## Testing Strategy
-No new tests: no Fontaine behavior changes. The existing suite is the verification — it
+No new tests: only test code changes (the minisign key-generation calls), no product behavior change. The existing suite is the verification — it
 exercises MCP (rmcp), ACP (agent-client-protocol test client), remote/iroh (in-process relay),
 archive extraction (zip/tar), signature checks (minisign/minisign-verify, sha2), webfetch
 markdown (htmd snapshots), and file search (ignore/globset/regex). `cargo deny check` covers
