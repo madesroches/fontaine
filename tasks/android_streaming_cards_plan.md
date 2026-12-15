@@ -154,7 +154,12 @@ The user wants the tail…            <- Dim, last 5 lines while streaming
 6. **Host parity test** — `rust/fontaine-tui/src/remote/event.rs`: in
    `the_android_mirror_decodes_what_the_host_publishes`, add a pending `job_output` call with
    `args: {"id": "worker"}` and assert the mirrored `Entry::Tool` has `call == "worker"`; also
-   assert a streaming reasoning entry decodes with `streaming: true` and its live text.
+   assert a streaming reasoning entry decodes with `streaming: true` and its live text. Stream
+   it on the agent view, after its user line: `host.view_of("a1".into()).transcript.on_event(
+   SessionEvent::ReasoningDelta(..))`, so it is the last entry of that transcript (later pushes on
+   the main transcript call `finish_streaming` and would settle it). Assert on
+   `mirrored.agent_entries["a1"]` and change the existing `== vec![User(..)]` assertion there to
+   `[User(..), Reasoning { streaming: true, .. }]`.
 7. **Docs** — `docs/android.md`: update the reasoning line (~193) and the selection paragraph
    (~184-192) for the streaming card and the subagent tail.
 
