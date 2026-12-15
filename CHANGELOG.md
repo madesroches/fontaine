@@ -53,6 +53,13 @@ All notable changes are recorded here. The format follows
   and a logo hero on the homepage. The homepage and sidebar group the topics under headings, and
   `remote.md` and `android.md` open with why you would use them (#914).
 
+### Fixed
+
+- The git fast path no longer runs `git show` or `git rev-parse` with a second revision (`git show
+  A B`, `git rev-parse HEAD main`) as the one-revision form: its positional limit counted only path
+  arguments, so the built-in runner returned the output for the first revision alone. Such
+  invocations now go to the guardian (#928).
+
 ## [0.2.0] - 2026-12-08
 
 ### Changed
