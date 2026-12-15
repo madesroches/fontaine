@@ -158,6 +158,9 @@ impl<R: FnMut(&mut App)> Ui<R> {
                     key,
                     value,
                 } => self.set_field(runtime, &account, key, value).await,
+                AccountsKey::SetClientIdentity { account, identity } => {
+                    self.set_client_identity(runtime, &account, identity).await
+                }
                 AccountsKey::SetTable {
                     account,
                     key,
@@ -626,6 +629,33 @@ impl<R: FnMut(&mut App)> Ui<R> {
                     said.push_str("; the stored key was removed, log in again");
                 }
                 self.installed(runtime, name, account, said).await
+            }
+            Err(e) => self.failed(&e),
+        }
+    }
+
+    async fn set_client_identity(
+        &mut self,
+        runtime: &mut AgentRuntime,
+        name: &str,
+        identity: Option<(String, String)>,
+    ) -> AccountsKey {
+        let user_file = match self.user_file_for("save the change to") {
+            Ok(file) => file,
+            Err(next) => return *next,
+        };
+        if let Err(next) = self.check_edit(runtime, name, |_| {}) {
+            return *next;
+        }
+        match accounts::set_client_identity(&user_file, name, identity, &runtime.config) {
+            Ok(account) => {
+                self.installed(
+                    runtime,
+                    name,
+                    account,
+                    format!("`{name}`: client_cert and client_key saved"),
+                )
+                .await
             }
             Err(e) => self.failed(&e),
         }

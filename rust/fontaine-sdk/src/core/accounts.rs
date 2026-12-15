@@ -104,6 +104,11 @@ pub enum AccountsError {
         keys: Vec<String>,
     },
     Invalid(String),
+    /// The edit would leave the account's network settings unable to load at the next launch.
+    Network {
+        account: String,
+        source: crate::tools::tls::NetworkError,
+    },
     /// The account is gone from the settings, but its stored credential could not be removed.
     CredentialKept {
         account: String,
@@ -133,6 +138,9 @@ impl fmt::Display for AccountsError {
                 if keys.len() == 1 { "it" } else { "them" }
             ),
             AccountsError::Invalid(message) => f.write_str(message),
+            AccountsError::Network { account, .. } => {
+                write!(f, "the network settings of `{account}` would not load")
+            }
             AccountsError::CredentialKept { account, .. } => write!(
                 f,
                 "`{account}` was removed, but its stored credential could not be"
@@ -148,6 +156,7 @@ impl std::error::Error for AccountsError {
             AccountsError::Io { source, .. } | AccountsError::CredentialKept { source, .. } => {
                 Some(source.as_ref())
             }
+            AccountsError::Network { source, .. } => Some(source),
             _ => None,
         }
     }
@@ -524,6 +533,77 @@ fn check_composition_holds(
     Ok(())
 }
 
+const NETWORK_KEYS: [&str; 6] = [
+    "https_proxy",
+    "http_proxy",
+    "no_proxy",
+    "ca_bundle",
+    "client_cert",
+    "client_key",
+];
+
+fn set_network_key(account: &mut Account, key: &str, value: Option<&toml_edit::Value>) {
+    let text = value.map(account_fields::value_text);
+    match key {
+        "https_proxy" => account.https_proxy = text,
+        "http_proxy" => account.http_proxy = text,
+        "no_proxy" => account.no_proxy = text,
+        "ca_bundle" => account.ca_bundle = text.map(PathBuf::from),
+        "client_cert" => account.client_cert = text.map(PathBuf::from),
+        "client_key" => account.client_key = text.map(PathBuf::from),
+        _ => {}
+    }
+}
+
+/// Refuses an edit whose network settings, laid over `[network]`, the next launch could not load:
+/// a certificate without its key, `no_proxy` without a proxy, a bad proxy URL, or a file that is
+/// missing or not PEM.
+fn check_network_holds(config: &Config, name: &str, after: &Account) -> Result<(), AccountsError> {
+    let mut checked = config.clone();
+    checked.accounts.insert(name.to_string(), after.clone());
+    checked
+        .loaded_network(Some(name))
+        .map(|_| ())
+        .map_err(|source| AccountsError::Network {
+            account: name.to_string(),
+            source,
+        })
+}
+
+/// Sets (`Some((cert, key))`) or removes both `client_cert` and `client_key` of
+/// `[accounts.<name>]` in one write, since the pair loads only together, and returns the account
+/// as the file now defines it.
+pub fn set_client_identity(
+    user_file: &Path,
+    name: &str,
+    identity: Option<(String, String)>,
+    config: &Config,
+) -> Result<Account, AccountsError> {
+    check_editable(user_file, config, name)?;
+    check_key(config, name, "client_cert", identity.is_some())?;
+    check_key(config, name, "client_key", identity.is_some())?;
+    let (cert, key) = match identity {
+        Some((cert, key)) => (
+            Some(toml_edit::Value::from(cert)),
+            Some(toml_edit::Value::from(key)),
+        ),
+        None => (None, None),
+    };
+    let mut after = read_account(user_file, name)?;
+    set_network_key(&mut after, "client_cert", cert.as_ref());
+    set_network_key(&mut after, "client_key", key.as_ref());
+    check_network_holds(config, name, &after)?;
+    user_config::set_values(
+        user_file,
+        vec![
+            (vec!["accounts", name, "client_cert"], cert),
+            (vec!["accounts", name, "client_key"], key),
+        ],
+    )
+    .map_err(|e| write_error(user_file, "client_cert and client_key", e))?;
+    read_account(user_file, name)
+}
+
 /// Sets or, for `None`, removes one key of `[accounts.<name>]` in the user file and returns the
 /// account as the file now defines it, for the caller to install. Changing `base_url` first
 /// drops the stored credential, after checking the change would load, so a key never reaches an
@@ -573,6 +653,11 @@ pub fn set_field(
         let stored = credentials::has_entry(data_dir, name)
             .map_err(|e| io_error("could not read the credentials file", e))?;
         check_composition_holds(user_file, config, name, &after, !stored)?;
+    }
+    if NETWORK_KEYS.contains(&key) {
+        let mut after = current.clone();
+        set_network_key(&mut after, key, value.as_ref());
+        check_network_holds(config, name, &after)?;
     }
     user_config::set_value(user_file, &["accounts", name, key], value)
         .map_err(|e| write_error(user_file, key, e))?;

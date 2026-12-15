@@ -78,6 +78,12 @@ pub enum AccountsKey {
         key: &'static str,
         value: Option<Value>,
     },
+    /// Sets (`Some((cert, key))`) or removes `client_cert` and `client_key` together, since
+    /// one without the other does not load.
+    SetClientIdentity {
+        account: String,
+        identity: Option<(String, String)>,
+    },
     /// Replaces one table-valued key (`context_editing`, `model_facts`, `wires`).
     SetTable {
         account: String,
@@ -164,6 +170,16 @@ impl PartialEq for AccountsKey {
                 },
             ) => a == b && ma == mb,
             (Rename { from: fa, to: ta }, Rename { from: fb, to: tb }) => fa == fb && ta == tb,
+            (
+                SetClientIdentity {
+                    account: a,
+                    identity: ia,
+                },
+                SetClientIdentity {
+                    account: b,
+                    identity: ib,
+                },
+            ) => a == b && ia == ib,
             _ => false,
         }
     }
@@ -220,6 +236,8 @@ enum Confirm {
     Reset {
         key: &'static str,
     },
+    /// Take `client_cert` and `client_key` back to their defaults together.
+    ResetIdentity,
     /// A new `base_url` drops the stored credential.
     BaseUrl {
         value: Option<String>,
@@ -242,6 +260,9 @@ struct TextEdit {
     kind: TextKind,
     input: String,
     error: Option<String>,
+    /// Set while asking for the second half of the client certificate pair: the key already
+    /// typed and its path. Nothing is written until both are in.
+    first: Option<(&'static str, String)>,
 }
 
 struct MapTyping {
@@ -394,6 +415,15 @@ pub fn sign_in_failure(error: accounts_providers::SignInError) -> String {
     match error.into_config() {
         Ok(config) => chain(&config),
         Err(e) => chain(&e),
+    }
+}
+
+/// The other half of the client certificate pair, for the two keys that only load together.
+fn identity_other(key: &str) -> Option<&'static str> {
+    match key {
+        "client_cert" => Some("client_key"),
+        "client_key" => Some("client_cert"),
+        _ => None,
     }
 }
 
@@ -925,6 +955,10 @@ impl AccountsScreen {
         });
         let what = if view.key == "base_url" && holds_credential {
             Confirm::BaseUrl { value: None }
+        } else if let Some(other) = identity_other(view.key)
+            && self.scalar_of(&account, other).is_some()
+        {
+            Confirm::ResetIdentity
         } else {
             Confirm::Reset { key: view.key }
         };
@@ -953,6 +987,7 @@ impl AccountsScreen {
                 kind,
                 input: current.clone(),
                 error: None,
+                first: None,
             })
         };
         match &row.edit {
@@ -1026,13 +1061,9 @@ impl AccountsScreen {
         AccountsKey::None
     }
 
-    fn submit_edit(&mut self) -> AccountsKey {
-        let Screen::Edit(edit) = &mut self.screen else {
-            return AccountsKey::None;
-        };
-        let text = edit.input.trim().to_string();
-        let (account, key) = (edit.account.clone(), edit.key);
-        let current = self.details.get(&account).and_then(|detail| {
+    /// The text of a scalar key as the detail shows it; `None` when unset.
+    fn scalar_of(&self, account: &str, key: &str) -> Option<String> {
+        self.details.get(account).and_then(|detail| {
             detail
                 .fields
                 .iter()
@@ -1041,7 +1072,27 @@ impl AccountsScreen {
                     Raw::Scalar(text) => Some(text.clone()),
                     _ => None,
                 })
-        });
+        })
+    }
+
+    fn edit_error(&mut self, message: &str) -> AccountsKey {
+        if let Screen::Edit(edit) = &mut self.screen {
+            edit.error = Some(message.to_string());
+        }
+        AccountsKey::None
+    }
+
+    fn submit_edit(&mut self) -> AccountsKey {
+        let Screen::Edit(edit) = &self.screen else {
+            return AccountsKey::None;
+        };
+        let (account, key) = (edit.account.clone(), edit.key);
+        let current = self.scalar_of(&account, key);
+        let Screen::Edit(edit) = &mut self.screen else {
+            return AccountsKey::None;
+        };
+        let text = edit.input.trim().to_string();
+        let pending = edit.first.clone();
         let unchanged = current.as_deref().unwrap_or("") == text;
         let value: Option<Value> = if text.is_empty() {
             None
@@ -1074,6 +1125,51 @@ impl AccountsScreen {
                 },
             }
         };
+        if let Some(other_key) = identity_other(key) {
+            // `ordered` puts the pair in (cert, key) order whichever half was typed last.
+            let ordered = |mine: String, other: String| {
+                if key == "client_cert" {
+                    (mine, other)
+                } else {
+                    (other, mine)
+                }
+            };
+            if let Some((_, first)) = pending {
+                let Some(value) = &value else {
+                    return self.edit_error("a path is needed; Esc cancels");
+                };
+                let mine = account_fields::value_text(value);
+                return self.request(AccountsKey::SetClientIdentity {
+                    account,
+                    identity: Some(ordered(mine, first)),
+                });
+            }
+            let other = self.scalar_of(&account, other_key);
+            match (&value, other) {
+                (None, Some(_)) if !unchanged => {
+                    return self.edit_error("press Del on the field to remove both keys");
+                }
+                (Some(value), Some(other)) if !unchanged => {
+                    let mine = account_fields::value_text(value);
+                    return self.request(AccountsKey::SetClientIdentity {
+                        account,
+                        identity: Some(ordered(mine, other)),
+                    });
+                }
+                (Some(value), None) if !unchanged => {
+                    self.screen = Screen::Edit(TextEdit {
+                        account,
+                        key: other_key,
+                        kind: TextKind::Path,
+                        input: String::new(),
+                        error: None,
+                        first: Some((key, account_fields::value_text(value))),
+                    });
+                    return AccountsKey::None;
+                }
+                _ => {}
+            }
+        }
         if unchanged {
             self.back_to_list();
             return AccountsKey::None;
@@ -1517,6 +1613,10 @@ impl AccountsScreen {
                         key,
                         value: None,
                     },
+                    Confirm::ResetIdentity => AccountsKey::SetClientIdentity {
+                        account,
+                        identity: None,
+                    },
                     Confirm::BaseUrl { value } => AccountsKey::SetField {
                         account,
                         key: "base_url",
@@ -1658,7 +1758,12 @@ impl AccountsScreen {
                 let saved = match &self.screen {
                     Screen::Edit(_) | Screen::Map(_) | Screen::Models(_) => true,
                     Screen::Confirm { what, .. } => {
-                        matches!(what, Confirm::Reset { .. } | Confirm::BaseUrl { .. })
+                        matches!(
+                            what,
+                            Confirm::Reset { .. }
+                                | Confirm::ResetIdentity
+                                | Confirm::BaseUrl { .. }
+                        )
                     }
                     _ => false,
                 };
@@ -1840,6 +1945,15 @@ impl AccountsScreen {
                         warn,
                     ));
                 }
+                if let Some((first_key, first)) = &edit.first {
+                    out.push(Line::styled(
+                        clip(
+                            &format!("{first_key} will be {first}; both keys are saved together"),
+                            width,
+                        ),
+                        dim,
+                    ));
+                }
                 if let Some(error) = &edit.error {
                     out.push(Line::styled(clip(error, width), warn));
                 }
@@ -1999,6 +2113,15 @@ impl AccountsScreen {
                 Confirm::Reset { key } => vec![
                     line(format!("Remove `{key}` from `{account}`?")),
                     Line::styled("The account goes back to the default for this key.", dim),
+                ],
+                Confirm::ResetIdentity => vec![
+                    line(format!(
+                        "Remove `client_cert` and `client_key` from `{account}`?"
+                    )),
+                    Line::styled(
+                        "The two keys only work together, so both go back to the default.",
+                        dim,
+                    ),
                 ],
                 Confirm::BaseUrl { value } => vec![
                     line(format!(
@@ -2973,6 +3096,74 @@ mod tests {
             DefinedIn::UserFile,
         ))));
         d
+    }
+
+    fn on_identity_detail(cert: Option<&str>, key: Option<&str>) -> AccountsScreen {
+        let raw = |v: Option<&str>| v.map_or(Raw::Unset, |v| Raw::Scalar(v.to_string()));
+        let mut detail = detail_of("work", "anthropic", DefinedIn::UserFile);
+        detail.fields = vec![
+            field_view("client_cert", "x", raw(cert)),
+            field_view("client_key", "x", raw(key)),
+        ];
+        let mut d = dialog();
+        select(&mut d, "work");
+        d.finish(Outcome::Detail(Box::new(detail)));
+        wide_text(&d, 120);
+        press(&mut d, KeyCode::Tab);
+        d
+    }
+
+    #[test]
+    fn a_client_certificate_is_saved_with_its_key_in_one_request() {
+        let dir = std::env::temp_dir();
+        let cert = dir.join("c.pem").display().to_string();
+        let key = dir.join("k.pem").display().to_string();
+        let mut d = on_identity_detail(None, None);
+        press(&mut d, KeyCode::Enter);
+        type_text(&mut d, &cert);
+        // Nothing is sent after the first path; the other one is asked for.
+        assert_eq!(press(&mut d, KeyCode::Enter), AccountsKey::None);
+        assert!(text(&d).contains("client_key"), "{}", text(&d));
+        assert_eq!(press(&mut d, KeyCode::Enter), AccountsKey::None);
+        assert!(text(&d).contains("a path is needed"), "{}", text(&d));
+        type_text(&mut d, &key);
+        assert_eq!(
+            press(&mut d, KeyCode::Enter),
+            AccountsKey::SetClientIdentity {
+                account: "work".into(),
+                identity: Some((cert.clone(), key.clone())),
+            }
+        );
+
+        // With the key already set, a new certificate goes with it at once.
+        let mut d = on_identity_detail(None, Some(&key));
+        press(&mut d, KeyCode::Enter);
+        type_text(&mut d, &cert);
+        assert_eq!(
+            press(&mut d, KeyCode::Enter),
+            AccountsKey::SetClientIdentity {
+                account: "work".into(),
+                identity: Some((cert.clone(), key.clone())),
+            }
+        );
+    }
+
+    #[test]
+    fn deleting_one_half_of_the_pair_asks_and_removes_both() {
+        let mut d = on_identity_detail(Some("/a/c.pem"), Some("/a/k.pem"));
+        assert_eq!(press(&mut d, KeyCode::Delete), AccountsKey::None);
+        assert!(
+            text(&d).contains("client_cert` and `client_key"),
+            "{}",
+            text(&d)
+        );
+        assert_eq!(
+            press(&mut d, KeyCode::Char('y')),
+            AccountsKey::SetClientIdentity {
+                account: "work".into(),
+                identity: None,
+            }
+        );
     }
 
     #[test]

@@ -584,6 +584,92 @@ fn other_keys_keep_the_credential_and_the_returned_account_is_the_files() {
     assert_eq!(account.api_key_env, None);
 }
 
+fn pem_pair(dir: &std::path::Path) -> (std::path::PathBuf, std::path::PathBuf) {
+    let key = rcgen::KeyPair::generate().unwrap();
+    let cert = rcgen::CertificateParams::new(Vec::new())
+        .unwrap()
+        .self_signed(&key)
+        .unwrap();
+    let (cert_path, key_path) = (dir.join("cert.pem"), dir.join("key.pem"));
+    std::fs::write(&cert_path, cert.pem()).unwrap();
+    std::fs::write(&key_path, key.serialize_pem()).unwrap();
+    (cert_path, key_path)
+}
+
+#[test]
+fn network_keys_that_would_not_load_next_launch_are_refused_and_write_nothing() {
+    let w = World::new();
+    w.user_file(WORK);
+    let config = w.load().unwrap();
+    let path = w.config.join("config.toml");
+    let before = std::fs::read_to_string(&path).unwrap();
+    let (cert, key) = pem_pair(&w.config);
+    let set = |key: &str, value: &str| {
+        accounts::set_field(
+            &path,
+            &w.data,
+            "work",
+            // The keys are `&'static` in the screen; a leaked literal is fine here.
+            Box::leak(key.to_string().into_boxed_str()),
+            Some(toml_edit::Value::from(value)),
+            &config,
+        )
+    };
+    let lone = set("client_cert", cert.to_str().unwrap()).unwrap_err();
+    assert!(matches!(lone, AccountsError::Network { .. }), "{lone:?}");
+    assert!(std::error::Error::source(&lone).is_some());
+    assert!(matches!(
+        set("client_key", key.to_str().unwrap()),
+        Err(AccountsError::Network { .. })
+    ));
+    assert!(matches!(
+        set("no_proxy", "localhost"),
+        Err(AccountsError::Network { .. })
+    ));
+    assert!(matches!(
+        set("ca_bundle", w.config.join("missing.pem").to_str().unwrap()),
+        Err(AccountsError::Network { .. })
+    ));
+    let not_pem = w.config.join("not.pem");
+    std::fs::write(&not_pem, "hello").unwrap();
+    assert!(matches!(
+        set("ca_bundle", not_pem.to_str().unwrap()),
+        Err(AccountsError::Network { .. })
+    ));
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+    w.load().unwrap();
+}
+
+#[test]
+fn a_client_certificate_and_its_key_are_saved_and_removed_in_one_request() {
+    let w = World::new();
+    w.user_file(WORK);
+    let config = w.load().unwrap();
+    let path = w.config.join("config.toml");
+    let (cert, key) = pem_pair(&w.config);
+    let pair = |c: &std::path::Path, k: &std::path::Path| {
+        Some((
+            c.to_str().unwrap().to_string(),
+            k.to_str().unwrap().to_string(),
+        ))
+    };
+    let before = std::fs::read_to_string(&path).unwrap();
+    // A key that does not exist is refused whole: the certificate is not written either.
+    let missing = w.config.join("missing.pem");
+    assert!(accounts::set_client_identity(&path, "work", pair(&cert, &missing), &config).is_err());
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+
+    let account = accounts::set_client_identity(&path, "work", pair(&cert, &key), &config).unwrap();
+    assert_eq!(account.client_cert, Some(cert));
+    assert_eq!(account.client_key, Some(key));
+    let reloaded = w.load().unwrap();
+    assert_eq!(reloaded.accounts["work"], account);
+
+    let account = accounts::set_client_identity(&path, "work", None, &reloaded).unwrap();
+    assert_eq!((account.client_cert, account.client_key), (None, None));
+    w.load().unwrap();
+}
+
 #[test]
 fn models_and_tables_are_written_and_an_empty_list_is_refused() {
     let w = World::new();

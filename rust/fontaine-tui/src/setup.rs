@@ -665,6 +665,19 @@ impl Setup {
                         After::Quit => return Ok(Step::Quit),
                     }
                 }
+                AccountsKey::SetClientIdentity { account, identity } => {
+                    let done = accounts::set_client_identity(
+                        &self.user_file,
+                        &account,
+                        identity,
+                        &self.config,
+                    );
+                    match self.edited(io, &account, done).await? {
+                        After::Ask(next) => next,
+                        After::Start(started) => return Ok(Step::Start(started)),
+                        After::Quit => return Ok(Step::Quit),
+                    }
+                }
                 AccountsKey::SetTable {
                     account,
                     key,

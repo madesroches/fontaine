@@ -119,32 +119,42 @@ pub fn set_config_value(path: &Path, key: &str, value: Option<Value>) -> io::Res
 /// removal leaves empty), creating the file and the tables as needed and touching nothing else
 /// in the file. An edit that would leave the file unloadable is refused and nothing is written.
 pub fn set_value(path: &Path, key_path: &[&str], value: Option<Value>) -> io::Result<bool> {
-    let (leaf, parents) = key_path
-        .split_last()
-        .expect("a settings key path has at least one segment");
+    set_values(path, vec![(key_path.to_vec(), value)])
+}
+
+/// Like [`set_value`] for several keys in one write, validated together, so keys that only load
+/// as a set (a client certificate and its key) are never on disk half-written. `false` means no
+/// removal found anything to remove.
+pub fn set_values(path: &Path, changes: Vec<(Vec<&str>, Option<Value>)>) -> io::Result<bool> {
     let _lock = locked(path)?;
     let mut doc = read_document(path, |p| std::fs::read_to_string(p))?;
-    match value {
-        Some(value) => {
-            let mut table = doc.as_table_mut() as &mut dyn toml_edit::TableLike;
-            for segment in parents {
-                if table.get(segment).is_none() {
-                    table.insert(segment, Item::Table(Table::new()));
+    let mut changed = false;
+    for (key_path, value) in changes {
+        let (leaf, parents) = key_path
+            .split_last()
+            .expect("a settings key path has at least one segment");
+        match value {
+            Some(value) => {
+                let mut table = doc.as_table_mut() as &mut dyn toml_edit::TableLike;
+                for segment in parents {
+                    if table.get(segment).is_none() {
+                        table.insert(segment, Item::Table(Table::new()));
+                    }
+                    table = table
+                        .get_mut(segment)
+                        .and_then(Item::as_table_like_mut)
+                        .ok_or_else(|| {
+                            invalid(format!("`{segment}` in the settings file is not a table"))
+                        })?;
                 }
-                table = table
-                    .get_mut(segment)
-                    .and_then(Item::as_table_like_mut)
-                    .ok_or_else(|| {
-                        invalid(format!("`{segment}` in the settings file is not a table"))
-                    })?;
+                table.insert(leaf, Item::Value(value));
+                changed = true;
             }
-            table.insert(leaf, Item::Value(value));
+            None => changed |= remove_key(doc.as_table_mut(), parents, leaf),
         }
-        None => {
-            if !remove_key(doc.as_table_mut(), parents, leaf) {
-                return Ok(false);
-            }
-        }
+    }
+    if !changed {
+        return Ok(false);
     }
     crate::core::config::validate_settings(&doc.to_string(), path, Column::User)
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
