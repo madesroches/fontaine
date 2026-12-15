@@ -4,9 +4,8 @@
 
 ## Overview
 
-Let the built-in `explore`, `reviewer` and `worker` subagent types start subagents of their own, as
-Claude Code's built-in subagents do, up to the existing depth cap. Today only `fork` can nest,
-because the other three name explicit toolsets that leave out `agent`. To keep spawning an
+Let the built-in `explore`, `reviewer` and `worker` subagent types start subagents of their own, up to the existing depth cap. Today only `fork` can
+nest, because the other three name explicit toolsets that leave out `agent`. To keep spawning an
 `explore` prompt-free in `manual`/`acceptEdits`, the read-only spawn fast path learns that the
 spawn-and-wait tools (`agent`, `job_output`, `job_cancel`) change nothing on a toolset that is
 otherwise read-only.
@@ -98,8 +97,7 @@ Resulting fast-path status of the built-ins (parent = full tool set):
 1. `rust/fontaine-sdk/src/agents/registry.rs`: add `"agent"` to `EXPLORE_TOOLS` (size 7) and to the
    `worker` list in `AgentTypes::builtin`. Update the doc comment on `builtin` to say these types can
    start subagents below the nesting limit.
-2. `rust/fontaine-sdk/src/tools/descriptor.rs`: add `SPAWN_CONTROL` and `is_spawn_control`, with a
-   unit test that every name in it has a descriptor row.
+2. `rust/fontaine-sdk/src/tools/descriptor.rs`: add `SPAWN_CONTROL` and `is_spawn_control`.
 3. `rust/fontaine-sdk/src/core/adjudication.rs`: extend the `read_only` predicate in
    `spawn_changes_state` and update its doc comment (spawn-and-wait tools count as non-changing
    alongside read-only and coordination tools).
@@ -109,8 +107,9 @@ Resulting fast-path status of the built-ins (parent = full tool set):
 ## Files to Modify
 
 - `rust/fontaine-sdk/src/agents/registry.rs` (toolsets, tests)
-- `rust/fontaine-sdk/src/tools/descriptor.rs` (`SPAWN_CONTROL`, test)
+- `rust/fontaine-sdk/src/tools/descriptor.rs` (`SPAWN_CONTROL`)
 - `rust/fontaine-sdk/src/core/adjudication.rs` (`spawn_changes_state`, tests)
+- `rust/fontaine-sdk/src/agents/tree.rs` (depth-cap rebuild test)
 - `rust/fontaine-sdk/tests/agent_pipeline.rs` (fast-path tests, lineage restriction test)
 - `rust/fontaine/tests/parallel_agents.rs` (`a_child_cannot_spawn_past_the_toolset_its_type_allows`)
 - `CHANGELOG.md` (`[Unreleased]` entry)
@@ -122,11 +121,9 @@ Resulting fast-path status of the built-ins (parent = full tool set):
 
 ## Trade-offs
 
-- **Fast path for `agent` only on otherwise read-only sets vs. reclassifying `agent`/`job_cancel`.**
-  Changing the descriptor rows would also move direct calls to other tiers and touch every mode's
-  handling of them; scoping the change to `spawn_changes_state` keeps it to the spawn decision.
-- **Adding `agent` to the built-ins vs. a config switch.** Claude Code nests by default and its
-  built-ins carry `Agent`; a user who wants a non-nesting type can already define one (or
+- **Adding `agent` to the built-ins vs. a config switch.** Claude Code's general-purpose subagent
+  carries `Agent` (parity for `worker`); `explore` and `reviewer` deviate from its Explore, which
+  lacks it. A user who wants a non-nesting type can already define one (or
   `disallowedTools = ["agent"]`). No new config surface.
 
 ## Decisions
@@ -134,9 +131,15 @@ Resulting fast-path status of the built-ins (parent = full tool set):
 - 2026-12-15: `reviewer` stays off the read-only spawn fast path; the issue's "keep the fast path
   for `explore` and `reviewer`" rested on a wrong premise (its limited `shell` already made it
   state-changing). Only `explore` is asserted on the fast path.
-- 2026-12-15: Claude Code parity is taken from its sub-agents documentation (Explore excludes only
-  Edit/Write/NotebookEdit, general-purpose gets every subagent tool, `Agent` withheld only at the
-  depth limit), not re-observed with `claude -p`.
+- 2026-12-15: Observed with `claude -p` on Claude Code 2.1.346: the built-in general-purpose
+  subagent has `Agent`; the built-in Explore subagent does not (its docs claim it excludes only
+  Edit/Write/NotebookEdit). `worker` naming `agent` is parity with general-purpose.
+- 2026-12-15 (user): Deviation from Claude Code: `explore` and `reviewer` name `agent` although Claude
+  Code's Explore lacks `Agent`, so a read-only research or review task can fan out per module or
+  per finding without returning to the main conversation; the read-only spawn fast path keeps it
+  contained. Kept as the maintainer's choice (#951).
+- 2026-12-15: declined reclassifying the `agent`/`job_cancel` descriptor rows; the change is scoped
+  to `spawn_changes_state`.
 - 2026-12-15: A `worker` below the depth cap now owns a board for `board_update create`, as any
   type naming `agent` does; accepted as the existing rule applied, no special case.
 
@@ -171,8 +174,9 @@ Resulting fast-path status of the built-ins (parent = full tool set):
   subagents; `agent`, `job_output` and `job_cancel` on an otherwise read-only toolset keep the
   spawn fast path.
 - `tasks/fontaine_harness_plan.md`: under `### Agents`, a dated line that the built-in `explore`,
-  `reviewer` and `worker` name `agent` (parity with Claude Code's nesting built-ins; supersedes the
-  older "subagents cannot nest" notes in completed plans). Under `### Permissions`, a dated line
+  `reviewer` and `worker` name `agent`: `worker` nesting is parity with Claude Code's general-purpose
+  subagent, `explore`/`reviewer` nesting is a recorded deviation, marked `(user)` as the maintainer's choice; supersedes the "Claude Code's
+  subagents cannot nest" clause of the 2026-10-30 (#301) line. Under `### Permissions`, a dated line
   that the read-only spawn fast path also admits `agent`/`job_output`/`job_cancel` on an otherwise
   read-only toolset, with the containment reason in one line.
 
@@ -190,7 +194,8 @@ Unit tests (all reachable with constructed inputs):
   - Adjust any test asserting the exact `explore`/`reviewer` lists
     (`the_reviewer_is_the_explore_tools_plus_shell`).
 - `tree.rs`: extend the depth-cap rebuild test (or add one) so a built-in `explore` at the cap has
-  no `agent`, and one below it does.
+  no `agent`, and one below it does. The extended test's root tools must include `agent`: the
+  existing root is only `["read"]`, so its `!contains("agent")` assertion can never fail.
 - `adjudication.rs`
   - `explore_cannot_change_state_and_worker_can`: unchanged expectations (explore `false`, reviewer,
     worker, fork `true`) now with `agent` in the sets.
@@ -201,7 +206,6 @@ Unit tests (all reachable with constructed inputs):
   - New: `explore` spawned with an `explore`-shaped parent set (read-only + spawn tools) and the
     `worker` spawned from that same parent set are read-only.
   - The unknown-parent fail-closed case stays.
-- `descriptor.rs`: every `SPAWN_CONTROL` name has a descriptor row.
 
 Integration (`rust/fontaine-sdk/tests/agent_pipeline.rs`, headless pipeline with a fake guardian):
 
