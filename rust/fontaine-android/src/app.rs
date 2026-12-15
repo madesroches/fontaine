@@ -15,6 +15,7 @@ use crate::commands;
 use crate::error_chain::chain;
 use crate::layout;
 use crate::link;
+use crate::live;
 use crate::model::{
     AgentSummary, Dialog, DiffPreview, Entry, Question, RemoteEvent, SkillSummary, Snapshot,
     Status, TodoItem,
@@ -293,6 +294,9 @@ pub struct AgentHeader<'a> {
 pub struct View<'a> {
     pub screen: &'a Screen,
     pub entries: &'a [Entry],
+    /// Rows to draw dimmed under a pending `job_output` that waits on a subagent, by index into
+    /// `entries`; only non-empty tails are kept.
+    pub tails: BTreeMap<usize, Vec<String>>,
     /// The agent on screen; `None` is the main conversation.
     pub viewed: Option<&'a str>,
     /// Empty while the session has only its main conversation.
@@ -1269,9 +1273,20 @@ impl Mirror {
             Some(id) => self.entries_by_agent.get(id).map_or(&[], Vec::as_slice),
             None => &self.entries,
         };
+        let agents: &[AgentSummary] = self.status.as_ref().map_or(&[], |s| s.agents.as_slice());
+        let tails = entries
+            .iter()
+            .enumerate()
+            .filter_map(|(at, entry)| {
+                let waited = live::waited_agent(entry, &self.entries_by_agent, agents)?;
+                let rows = live::tail_rows(waited);
+                (!rows.is_empty()).then_some((at, rows))
+            })
+            .collect();
         View {
             screen,
             entries,
+            tails,
             viewed: self.viewing.as_deref(),
             agents: self.chips(),
             header: self.header(),
@@ -2406,6 +2421,30 @@ mod tests {
         app.on_client_event(event(json!({ "kind": "agent_gone", "agent": "a1" })));
         assert!(app.view().header.is_none());
         assert_eq!(app.view().entries, [Entry::User("main line".into())]);
+    }
+
+    #[test]
+    fn a_pending_job_output_tails_the_subagent_it_waits_on() {
+        let mut app = paired();
+        app.on_client_event(snapshot(json!({
+            "entries": [
+                { "Tool": { "tool": "job_output", "summary": "one", "call": "one",
+                    "status": "Pending", "output": null } },
+            ],
+            "agent_entries": { "a1": [{ "User": "to a1" }] },
+            "status": { "mode": "manual", "agents": [
+                { "id": null, "name": "main" },
+                { "id": "a1", "name": "one", "status": "running" },
+            ]},
+            "dialog": null,
+        })));
+        assert_eq!(app.view().tails[&0], ["  : > to a1"]);
+        app.on_client_event(event(
+            json!({ "kind": "set", "at": 1, "entry": { "Error": "boom" }, "agent": "a1" }),
+        ));
+        assert_eq!(app.view().tails[&0], ["  : > to a1", "  : ! boom"]);
+        app.on_client_event(event(json!({ "kind": "agent_gone", "agent": "a1" })));
+        assert!(app.view().tails.is_empty());
     }
 
     #[test]

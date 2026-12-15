@@ -190,7 +190,11 @@ the rest sit in a drawer you pull down.
   fenced code block is copied without its fence lines, and a tool call is copied as shown (the
   summary and the first six lines of output). Tapping the transcript, toggling a reasoning row or
   switching agents also clears the selection. Holding a reasoning toggle selects nothing.
-- Reasoning rows are collapsed: tap one to read it. Shell lines and attachments are shown.
+- A `job_output` that waits on a subagent shows that agent's last five rows, dimmed, under the
+  pending call while it waits. They are drawn but not copied with the call.
+- Reasoning rows are collapsed: tap one to read it. While reasoning streams, its last five rows
+  show dimmed under its closed toggle; they cannot be selected, so open the toggle to select the
+  full text. Once settled, reasoning stays collapsed. Shell lines and attachments are shown.
 - While the connection is down the app shows that it is reconnecting and resumes without a new
   pairing. A dropped connection never answers a dialog.
 

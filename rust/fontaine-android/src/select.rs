@@ -2,6 +2,7 @@
 //! vertical span of each drawn block, feeds touch positions in and puts the copied text on the
 //! clipboard.
 
+use std::collections::BTreeMap;
 use std::ops::RangeInclusive;
 
 use crate::model::{Entry, ToolStatus};
@@ -112,8 +113,14 @@ fn joined(parts: &[Part]) -> String {
 }
 
 /// Splits entries into blocks, in order. Entries that draw nothing yield none, and a reasoning
-/// entry yields one only while `open_reasoning` says its text is shown.
-pub fn blocks(entries: &[Entry], open_reasoning: impl Fn(usize) -> bool) -> Vec<Block> {
+/// entry yields one only while `open_reasoning` says its text is shown, streaming or not.
+/// `tails` holds, by entry index, the rows a pending call draws dimmed under itself; they sit
+/// inside the tool's block and are not copied, so a tail never shifts block indices.
+pub fn blocks(
+    entries: &[Entry],
+    open_reasoning: impl Fn(usize) -> bool,
+    tails: &BTreeMap<usize, Vec<String>>,
+) -> Vec<Block> {
     let mut out = Vec::new();
     for (at, entry) in entries.iter().enumerate() {
         let single = |parts: Vec<Part>, copy: String| Block {
@@ -153,6 +160,7 @@ pub fn blocks(entries: &[Entry], open_reasoning: impl Fn(usize) -> bool) -> Vec<
                 summary,
                 status,
                 output,
+                ..
             } => {
                 let (mark, color) = match status {
                     ToolStatus::Pending => ("...", ColorTag::Pending),
@@ -173,6 +181,9 @@ pub fn blocks(entries: &[Entry], open_reasoning: impl Fn(usize) -> bool) -> Vec<
                     }
                 }
                 let copy = joined(&parts);
+                if let Some(tail) = tails.get(&at).filter(|rows| !rows.is_empty()) {
+                    parts.push(part(tail.join("\n"), ColorTag::Dim));
+                }
                 out.push(single(parts, copy));
             }
             Entry::Shell { command, output } => {
@@ -300,6 +311,10 @@ mod tests {
         false
     }
 
+    fn blocks(entries: &[Entry], open: impl Fn(usize) -> bool) -> Vec<Block> {
+        super::blocks(entries, open, &BTreeMap::new())
+    }
+
     #[test]
     fn an_assistant_message_splits_into_paragraphs_and_a_fenced_block() {
         let entries = [assistant(
@@ -350,6 +365,36 @@ mod tests {
         assert_eq!(open.len(), 2);
         assert_eq!(open[1].entry, 1);
         assert_eq!(open[1].copy, "thinking");
+
+        let streaming = [Entry::Reasoning {
+            text: "live".into(),
+            streaming: true,
+        }];
+        assert!(blocks(&streaming, none_open).is_empty());
+        assert_eq!(blocks(&streaming, |_| true)[0].copy, "live");
+    }
+
+    #[test]
+    fn a_tool_tail_is_drawn_dim_but_not_copied_and_shifts_no_block() {
+        let entries = [
+            Entry::Tool {
+                tool: "job_output".into(),
+                summary: "worker".into(),
+                call: "worker".into(),
+                status: ToolStatus::Pending,
+                output: None,
+            },
+            Entry::User("next".into()),
+        ];
+        let bare = blocks(&entries, none_open);
+        let tails = BTreeMap::from([(0, vec!["  : a".to_string(), "  : b".to_string()])]);
+        let with = super::blocks(&entries, none_open, &tails);
+        assert_eq!(with.len(), bare.len());
+        let last = with[0].parts.last().expect("a part");
+        assert_eq!(last.color, ColorTag::Dim);
+        assert_eq!(last.text, "  : a\n  : b");
+        assert_eq!(with[0].copy, bare[0].copy);
+        assert!(!with[0].copy.contains(": a"));
     }
 
     #[test]
@@ -358,6 +403,7 @@ mod tests {
         let entries = [Entry::Tool {
             tool: "bash".into(),
             summary: "ls".into(),
+            call: "ls".into(),
             status: ToolStatus::Failed("exit 1".into()),
             output: Some(output.join("\n")),
         }];

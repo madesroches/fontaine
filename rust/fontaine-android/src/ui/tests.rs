@@ -1222,3 +1222,89 @@ fn nul_bytes_are_stripped_not_fatal() {
         assert!(!ui.button("la\0bel", v2(0.0, 0.0)));
     });
 }
+
+fn reasoning_app(lines: usize, streaming: bool, extra: serde_json::Value) -> App {
+    let text: Vec<String> = (0..lines).map(|i| format!("think {i}")).collect();
+    let mut entries = vec![
+        json!({ "User": "ask" }),
+        json!({ "Reasoning": { "text": text.join("\n"), "live": text.join("\n"),
+            "streaming": streaming, "clipped": false, "ended": !streaming } }),
+    ];
+    if !extra.is_null() {
+        entries.push(extra);
+    }
+    let mut app = paired();
+    app.on_client_event(crate::app::fixtures::snapshot(
+        json!({ "entries": entries }),
+    ));
+    app
+}
+
+#[test]
+fn a_streaming_reasoning_card_is_drawn_but_never_selected() {
+    let app = reasoning_app(7, true, serde_json::Value::Null);
+    let view = app.view();
+    let mut h = Harness::new();
+    let mut state = UiState::default();
+    settle(&mut h, &view, &mut state);
+    assert_eq!(state.toggle_rects.len(), 2);
+    let (toggle, card) = (state.toggle_rects[0], state.toggle_rects[1]);
+    assert!(card.1 >= toggle.3);
+    assert!(
+        card.3 - card.1 > 3.0 * (toggle.3 - toggle.1) * 0.5,
+        "several rows are drawn"
+    );
+    assert_eq!(state.block_spans.len(), 1);
+
+    let (x, y) = ((card.0 + card.2) * 0.5, (card.1 + card.3) * 0.5);
+    h.frame(&view, &mut state, Input::Move(x, y));
+    h.frame(&view, &mut state, Input::Down(x, y));
+    for _ in 0..45 {
+        h.idle(&view, &mut state);
+    }
+    assert!(state.block_selection.is_none());
+    h.frame(&view, &mut state, Input::Up(x, y));
+    h.idle(&view, &mut state);
+    assert!(state.block_selection.is_none());
+
+    // The card settles and an assistant entry follows: the selection keeps its block.
+    state.block_selection = Some(BlockSelection::new(0));
+    let settled = reasoning_app(
+        7,
+        false,
+        json!({ "Assistant": { "text": "other", "streaming": false } }),
+    );
+    let view = settled.view();
+    settle(&mut h, &view, &mut state);
+    let selection = state.block_selection.expect("the selection survives");
+    let blocks = crate::select::blocks(view.entries, |_| false, &view.tails);
+    assert_eq!(crate::select::copy_text(&blocks, &selection), "ask");
+}
+
+#[test]
+fn a_pending_job_output_draws_the_subagent_tail_inside_its_block() {
+    let call = json!({ "Tool": { "tool": "job_output", "summary": "one", "call": "one",
+        "status": "Pending", "output": null } });
+    let build = |agent_lines: &[&str]| {
+        let entries: Vec<_> = agent_lines.iter().map(|l| json!({ "User": l })).collect();
+        let mut app = paired();
+        app.on_client_event(crate::app::fixtures::snapshot(json!({
+            "entries": [call.clone()],
+            "agent_entries": { "a1": entries },
+            "status": { "mode": "manual", "agents": [
+                { "id": null, "name": "main" },
+                { "id": "a1", "name": "one", "status": "running" },
+            ]},
+        })));
+        app
+    };
+    let height = |app: &App| {
+        let view = app.view();
+        let mut h = Harness::new();
+        let mut state = UiState::default();
+        settle(&mut h, &view, &mut state);
+        let span = state.block_spans[0];
+        span.1 - span.0
+    };
+    assert!(height(&build(&["a", "b", "c"])) > height(&build(&[])));
+}

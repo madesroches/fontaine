@@ -50,6 +50,9 @@ pub enum Entry {
     Tool {
         tool: String,
         summary: String,
+        /// The call's argument line; for `job_output` it names the job or agent waited on. Empty
+        /// from a host that omits it.
+        call: String,
         status: ToolStatus,
         output: Option<String>,
     },
@@ -103,6 +106,7 @@ impl Entry {
             "Tool" => Entry::Tool {
                 tool: text_of(field("tool")),
                 summary: text_of(field("summary")),
+                call: text_of(field("call")),
                 status: field("status").map_or(ToolStatus::Unknown, ToolStatus::from_value),
                 output: field("output")
                     .and_then(|o| o.get("text"))
@@ -435,7 +439,8 @@ mod tests {
         );
         assert!(matches!(
             &snapshot.entries[4],
-            Entry::Tool { status: ToolStatus::Failed(m), output: Some(o), .. } if m == "boom" && o == "out"
+            Entry::Tool { status: ToolStatus::Failed(m), output: Some(o), call, .. }
+                if m == "boom" && o == "out" && call == "x"
         ));
         assert!(matches!(
             &snapshot.entries[5],
@@ -443,6 +448,13 @@ mod tests {
         ));
         assert_eq!(snapshot.entries[6], Entry::Error("bad".into()));
         assert!(snapshot.status.expect("status").running);
+    }
+
+    #[test]
+    fn a_tool_entry_without_a_call_decodes_to_an_empty_call() {
+        let state = json!({ "entries": [{ "Tool": { "tool": "bash", "summary": "s", "status": "Pending" } }] });
+        let snapshot = Snapshot::parse(&state.to_string()).expect("a lenient decode");
+        assert!(matches!(&snapshot.entries[0], Entry::Tool { call, .. } if call.is_empty()));
     }
 
     #[test]

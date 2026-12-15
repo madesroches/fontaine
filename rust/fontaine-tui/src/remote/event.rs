@@ -641,6 +641,11 @@ mod tests {
             args: json!({ "command": "ls" }),
         });
         host.on_event(SessionEvent::Reasoning("thought about it".into()));
+        host.on_event(SessionEvent::ToolCall {
+            id: "c3".into(),
+            tool: "job_output".into(),
+            args: json!({ "id": "worker" }),
+        });
         host.transcript.error("a failure");
         host.transcript.notice("a note");
         host.transcript
@@ -649,9 +654,12 @@ mod tests {
             .entries
             .push(Entry::Attachment("notes.txt".into()));
         host.transcript.touch();
-        host.view_of("a1".into())
+        // Streamed last on the agent's transcript: a later push on the main one would settle it.
+        let agent_view = host.view_of("a1".into());
+        agent_view.transcript.user("for the agent".into());
+        agent_view
             .transcript
-            .user("for the agent".into());
+            .on_event(SessionEvent::ReasoningDelta("weighing it".into()));
         host.agent_summaries = vec![AgentSummary {
             id: Some("a1".into()),
             name: "worker".into(),
@@ -717,10 +725,18 @@ mod tests {
                 .iter()
                 .any(|e| matches!(e, app::Entry::Attachment(n) if n == "notes.txt"))
         );
-        assert_eq!(
-            mirrored.agent_entries["a1"],
-            vec![app::Entry::User("for the agent".into())]
-        );
+        assert!(matches!(
+            mirrored.agent_entries["a1"].as_slice(),
+            [
+                app::Entry::User(user),
+                app::Entry::Reasoning { text, streaming: true },
+            ] if user == "for the agent" && text.contains("weighing it")
+        ));
+        assert!(mirrored.entries.iter().any(|e| matches!(
+            e,
+            app::Entry::Tool { tool, call, status: app::ToolStatus::Pending, .. }
+                if tool == "job_output" && call == "worker"
+        )));
         assert_eq!(mirrored.entries[0], app::Entry::User("make a note".into()));
         assert!(matches!(
             &mirrored.entries[1],
