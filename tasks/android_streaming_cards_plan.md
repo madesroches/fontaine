@@ -117,13 +117,18 @@ pub fn blocks(
   tail is drawn but not copied. The tail lives inside the tool's block and is not a block of its
   own, so a tail appearing, growing or vanishing never shifts block indices or an active
   selection.
-- **Streaming reasoning.** A `Reasoning { streaming: true }` entry whose toggle is closed yields
-  one block of `ColorTag::Dim` with the last `LIVE_ROWS` lines of its text (`live::last_rows`), and
-  `copy` set to those same lines (as a tool block copies only the output lines it draws). Open, it
-  yields the full text as today. Settled and closed, it yields nothing, as today. The toggle row
-  in `ui/session.rs` stays as it is (`+ reasoning ...`), so the card sits under its toggle: the
-  toggle is the card's header, the way `thinking` is in the TUI. An empty live buffer yields no
-  block.
+- **Streaming reasoning.** Reasoning blocks do not change: a reasoning entry yields a block only
+  while its toggle is open, streaming or not. The closed streaming card is drawn but is not a
+  block, so it is never selected or copied, and its settling never changes the block list. (Were
+  it a block, settling would drop it in the same diff batch that `Set`s the next entry, whose first
+  block would take its index, and a selection on the card would silently copy that other text.)
+  In `ui/session.rs`, right after `reasoning_toggle`, an entry with `streaming: true` whose toggle
+  is closed draws `live::last_rows(text).join("\n")` with `colored_line(ui, DIM, ..)` when it is
+  non-empty, and pushes the card's rect, spanning `state.content_x`, onto `state.toggle_rects`, so
+  a long press on the card starts no selection, as on the toggle. It records no block span. The
+  toggle row stays as it is (`+ reasoning ...`), so the card sits under its toggle: the toggle is
+  the card's header, the way `thinking` is in the TUI. To copy reasoning, the person opens the
+  toggle, which shows the full text as a block, as today.
 
 `ui/session.rs` passes `&view.tails`; `draw_block` needs no change since every part is drawn
 with `colored_line`.
@@ -134,7 +139,7 @@ with `colored_line`.
   : I found the parser; now
   : checking the tests.
 + reasoning ...                     <- toggle (closed)
-The user wants the tail…            <- Dim, last 5 lines while streaming
+The user wants the tail…            <- Dim, last 5 lines while streaming (not a block)
 ```
 
 ## Implementation Steps
@@ -144,13 +149,14 @@ The user wants the tail…            <- Dim, last 5 lines while streaming
    assert `call == "x"`. Update every `Entry::Tool { .. }` construction in the crate's tests.
 2. **Live module** — create `rust/fontaine-android/src/live.rs` with `LIVE_ROWS`, `LIVE_GUTTER`,
    `waited_agent`, `tail_rows`, `last_rows` and their unit tests; register it in `lib.rs`.
-3. **Blocks** — `rust/fontaine-android/src/select.rs`: add the `tails` parameter, the tail part
-   on tool blocks (excluded from `copy`), and the streaming-reasoning block when closed. Update
-   the existing tests' calls (`none_open` plus an empty map) and the doc comment on `blocks`.
+3. **Blocks** — `rust/fontaine-android/src/select.rs`: add the `tails` parameter and the tail
+   part on tool blocks (excluded from `copy`); reasoning blocks are unchanged. Update the existing
+   tests' calls (`none_open` plus an empty map) and the doc comment on `blocks`.
 4. **View** — `rust/fontaine-android/src/app.rs`: add `tails` to `View` and fill it in
    `Mirror::view`.
 5. **Session screen** — `rust/fontaine-android/src/ui/session.rs`: pass `&view.tails` to
-   `select::blocks`.
+   `select::blocks`, and draw the closed streaming reasoning card after its toggle as described
+   under Blocks (not a block; its rect joins `toggle_rects`).
 6. **Host parity test** — `rust/fontaine-tui/src/remote/event.rs`: in
    `the_android_mirror_decodes_what_the_host_publishes`, add a pending `job_output` call with
    `args: {"id": "worker"}` and assert the mirrored `Entry::Tool` has `call == "worker"`; also
@@ -178,18 +184,22 @@ The user wants the tail…            <- Dim, last 5 lines while streaming
 
 ## Decisions
 
-- 2026-12-15: The tail is drawn inside the tool block, not as its own block, so block indices and
-  selections never shift.
+- 2026-12-15: The tail is drawn inside the tool block, not as its own block, so a tail appearing,
+  growing or vanishing never shifts block indices or a selection.
 - 2026-12-15: The tail is drawn but not copied; copying the call gives the call.
 - 2026-12-15: Tails are computed in the view model (`Mirror::view`), not in `ui/`, so the logic is
   unit-testable without ImGui.
 - 2026-12-15: `LIVE_ROWS` is repeated because `fontaine-android` cannot depend on `fontaine-tui`.
 - 2026-12-15: No separate `thinking` header; the reasoning toggle row is the header.
+- 2026-12-15: AFK: The closed streaming reasoning card is drawn but is not a selectable block (a
+  long press on it selects nothing); as a block, its settling would hand its index to the next
+  entry's block and Copy would copy other text. Opening the toggle still selects the full text.
 
 ## Documentation
 
 - `docs/android.md`: the transcript section says streaming reasoning shows its last rows under
-  its toggle and that settled reasoning stays collapsed; a pending `job_output` that waits on a
+  its toggle, not selectable (open the toggle to select it), and that settled reasoning stays
+  collapsed; a pending `job_output` that waits on a
   subagent shows that agent's last rows dimmed under it, drawn but not copied with the call.
 
 ## Testing Strategy
@@ -206,14 +216,19 @@ All of it is reachable with constructed inputs, so it is unit tests:
 - `select.rs`:
   - a tool block with a tail draws the tail as a last `Dim` part and its `copy` does not contain
     it; block count is the same with and without the tail.
-  - streaming reasoning, closed, yields one block of its last 5 lines; open, the full text;
-    settled and closed, none; streaming with empty text, none.
+  - extend `reasoning_is_a_block_only_while_open`: a closed reasoning entry yields no block
+    whether `streaming` is true or false; open, its full text.
 - `app.rs`: `Mirror::view` fills `tails` for a pending `job_output` in the main conversation from a
   snapshot carrying `agent_entries` and `status.agents`; a `Set` on the subagent grows the tail;
   an `AgentGone` drops it.
 - `ui/tests.rs`: with a pending `job_output` and a subagent that has drawn lines, the tool's block
-  span is taller than with no subagent entries (the tail is drawn); a streaming reasoning entry
-  draws a block under its toggle.
+  span is taller than with no subagent entries (the tail is drawn).
+  - `a_streaming_reasoning_card_is_drawn_but_never_selected`: with `[User, Reasoning { streaming:
+    true, 7 lines }]` and the toggle closed, the card is drawn under its toggle (`toggle_rects`
+    holds two rects, the second below the first and taller than one line) while `block_spans`
+    holds only the user block; a long press on the card leaves `block_selection` `None`; and with
+    block 0 selected, a frame where the reasoning settles and a new `Assistant` entry follows keeps
+    the selection and `copy_text` still gives the user line.
 - `fontaine-tui` parity test: the host's real `call` and streaming reasoning decode as the app
   expects.
 
