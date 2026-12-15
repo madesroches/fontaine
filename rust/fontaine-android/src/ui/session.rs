@@ -13,6 +13,7 @@ use super::widgets::{
 use crate::app::View;
 use crate::chrome::Chrome;
 use crate::layout::Rect;
+use crate::live;
 use crate::model::Entry;
 use crate::select::{self, Block, BlockSelection, ColorTag};
 use crate::zoom;
@@ -36,9 +37,11 @@ pub(super) fn session(
     // height as "fill the rest" and a negative one as "rest minus this".
     let height = (rects.transcript_bottom - top).max(3.0 * line);
     let owner = view.viewed.unwrap_or_default();
-    let blocks = select::blocks(view.entries, |at| {
-        state.open_reasoning.contains(&(owner.to_string(), at))
-    });
+    let blocks = select::blocks(
+        view.entries,
+        |at| state.open_reasoning.contains(&(owner.to_string(), at)),
+        &view.tails,
+    );
     if state.viewed_for_selection != owner {
         state.viewed_for_selection = owner.to_string();
         state.clear_block_selection();
@@ -104,7 +107,7 @@ pub(super) fn session(
         let mut toggled = false;
         let mut next = 0;
         for (at, entry) in view.entries.iter().enumerate() {
-            if let Entry::Reasoning { streaming, .. } = entry {
+            if let Entry::Reasoning { text, streaming } = entry {
                 toggled |= reasoning_toggle(
                     ui,
                     *streaming,
@@ -114,6 +117,11 @@ pub(super) fn session(
                     no_toggle,
                     &mut state.toggle_rects,
                 );
+                // Not a block: when it settles the card vanishes, and a block would hand its
+                // index to the next entry's block under a live selection.
+                if *streaming && !state.open_reasoning.contains(&(owner.to_string(), at)) {
+                    reasoning_card(ui, text, state.content_x, &mut state.toggle_rects);
+                }
             }
             while let Some(block) = blocks.get(next).filter(|b| b.entry == at) {
                 let continues = next > 0 && blocks[next - 1].entry == at;
@@ -385,6 +393,23 @@ fn reasoning_toggle(
         return true;
     }
     false
+}
+
+/// The last rows of streaming reasoning under its closed toggle. Its rect joins the toggle rects
+/// so a long press on it starts no selection.
+fn reasoning_card(
+    ui: &Ui<'_>,
+    text: &str,
+    content_x: (f32, f32),
+    rects: &mut Vec<(f32, f32, f32, f32)>,
+) {
+    let rows = live::last_rows(text);
+    if rows.is_empty() {
+        return;
+    }
+    colored_line(ui, DIM, &rows.join("\n"));
+    let (min, max) = (ui.item_rect_min(), ui.item_rect_max());
+    rects.push((content_x.0, min.y, content_x.1, max.y));
 }
 
 /// Where the two handles of the selection sit, as screen points: the top-left of its first block

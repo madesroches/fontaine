@@ -14,6 +14,7 @@ pub mod ime;
 pub mod keys;
 pub mod layout;
 pub mod link;
+pub mod live;
 pub mod model;
 pub mod scan;
 pub mod scroll;

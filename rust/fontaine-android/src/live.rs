@@ -1,0 +1,208 @@
+//! The streaming cards of the transcript: the last rows of the subagent a pending `job_output`
+//! waits on, and of reasoning while it streams. Pure logic, so it is tested without ImGui.
+
+use std::collections::BTreeMap;
+
+use crate::model::{AgentSummary, Entry, ToolStatus};
+use crate::select;
+
+/// Rows a streaming card shows, matching the terminal UI's.
+pub const LIVE_ROWS: usize = 5;
+/// Drawn before each tail row; the ASCII form of the terminal's live gutter.
+pub const LIVE_GUTTER: &str = "  : ";
+
+/// The transcript of the subagent a pending `job_output` waits on: by id first, then by name
+/// through `agents`. `None` for any other entry, a `job-…` id (a background job, not an agent),
+/// an unknown agent, or a settled call.
+pub fn waited_agent<'a>(
+    entry: &Entry,
+    by_agent: &'a BTreeMap<String, Vec<Entry>>,
+    agents: &[AgentSummary],
+) -> Option<&'a [Entry]> {
+    let Entry::Tool {
+        tool,
+        call,
+        status: ToolStatus::Pending,
+        ..
+    } = entry
+    else {
+        return None;
+    };
+    if tool != "job_output" || call.starts_with("job-") {
+        return None;
+    }
+    let wanted = call.trim();
+    if let Some(found) = by_agent.get(wanted) {
+        return Some(found.as_slice());
+    }
+    let id = agents
+        .iter()
+        .find(|agent| agent.name == wanted)?
+        .id
+        .as_deref()?;
+    by_agent.get(id).map(Vec::as_slice)
+}
+
+/// The last `LIVE_ROWS` lines of `entries` as the app draws them, each behind the gutter;
+/// empty when the agent has drawn nothing yet.
+pub fn tail_rows(entries: &[Entry]) -> Vec<String> {
+    let none = BTreeMap::new();
+    let mut rows: Vec<String> = Vec::new();
+    // Newest first, so a long transcript costs only its tail; reversed at the end.
+    for at in (0..entries.len()).rev() {
+        // A closed reasoning entry has no block, but its live card is drawn as rows.
+        if let Entry::Reasoning {
+            text,
+            streaming: true,
+        } = &entries[at]
+        {
+            rows.extend(text.lines().rev().map(str::to_string));
+        }
+        for block in select::blocks(&entries[at..=at], |_| false, &none)
+            .iter()
+            .rev()
+        {
+            for part in block.parts.iter().rev() {
+                rows.extend(part.text.lines().rev().map(str::to_string));
+            }
+        }
+        if rows.len() >= LIVE_ROWS {
+            break;
+        }
+    }
+    rows.truncate(LIVE_ROWS);
+    rows.reverse();
+    rows.into_iter()
+        .map(|row| format!("{LIVE_GUTTER}{row}"))
+        .collect()
+}
+
+/// The last `LIVE_ROWS` lines of streaming text.
+pub fn last_rows(text: &str) -> Vec<&str> {
+    let lines: Vec<&str> = text.lines().collect();
+    lines[lines.len().saturating_sub(LIVE_ROWS)..].to_vec()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn job_output(call: &str, status: ToolStatus) -> Entry {
+        Entry::Tool {
+            tool: "job_output".into(),
+            summary: call.into(),
+            call: call.into(),
+            status,
+            output: None,
+        }
+    }
+
+    fn worker() -> Vec<AgentSummary> {
+        vec![
+            AgentSummary::default(),
+            AgentSummary {
+                id: Some("a1".into()),
+                name: "worker".into(),
+                ..AgentSummary::default()
+            },
+        ]
+    }
+
+    fn transcripts() -> BTreeMap<String, Vec<Entry>> {
+        BTreeMap::from([("a1".to_string(), vec![Entry::User("go".into())])])
+    }
+
+    #[test]
+    fn a_pending_job_output_resolves_by_id_and_by_name() {
+        let by_agent = transcripts();
+        for call in ["a1", " worker "] {
+            let found = waited_agent(&job_output(call, ToolStatus::Pending), &by_agent, &worker());
+            assert_eq!(found, Some(by_agent["a1"].as_slice()), "{call}");
+        }
+    }
+
+    #[test]
+    fn anything_else_waits_on_no_agent() {
+        let by_agent = transcripts();
+        let agents = worker();
+        let none = |entry: Entry| waited_agent(&entry, &by_agent, &agents).is_none();
+        assert!(none(job_output("job-3", ToolStatus::Pending)));
+        assert!(none(job_output("ghost", ToolStatus::Pending)));
+        assert!(none(job_output("a1", ToolStatus::Done)));
+        assert!(none(job_output("", ToolStatus::Pending)));
+        assert!(none(Entry::Tool {
+            tool: "bash".into(),
+            summary: "a1".into(),
+            call: "a1".into(),
+            status: ToolStatus::Pending,
+            output: None,
+        }));
+        assert!(none(Entry::User("a1".into())));
+    }
+
+    #[test]
+    fn a_known_agent_without_a_transcript_waits_on_nothing() {
+        let by_agent = BTreeMap::new();
+        let found = waited_agent(
+            &job_output("worker", ToolStatus::Pending),
+            &by_agent,
+            &worker(),
+        );
+        assert_eq!(found, None);
+    }
+
+    #[test]
+    fn tail_rows_keep_the_last_five_lines_across_entries_behind_the_gutter() {
+        let entries = [
+            Entry::User("zero\none\ntwo".into()),
+            Entry::Assistant {
+                text: "three\nfour".into(),
+                streaming: false,
+            },
+            Entry::Error("five".into()),
+            Entry::Other("Hologram".into()),
+        ];
+        // Six lines drawn; the first falls off.
+        assert_eq!(
+            tail_rows(&entries),
+            ["one", "two", "three", "four", "! five"]
+                .map(|row| format!("{LIVE_GUTTER}{row}"))
+                .to_vec()
+        );
+        let more = [Entry::Assistant {
+            text: "a\nb\nc\nd\ne\nf\ng".into(),
+            streaming: false,
+        }];
+        // A blank line splits the assistant text into blocks; here it is one paragraph.
+        assert_eq!(
+            tail_rows(&more),
+            ["c", "d", "e", "f", "g"]
+                .map(|row| format!("{LIVE_GUTTER}{row}"))
+                .to_vec()
+        );
+    }
+
+    #[test]
+    fn tail_rows_include_a_streaming_reasoning_card_and_are_empty_without_drawn_entries() {
+        let entries = [
+            Entry::User("go".into()),
+            Entry::Reasoning {
+                text: "x\ny".into(),
+                streaming: true,
+            },
+        ];
+        assert_eq!(
+            tail_rows(&entries),
+            ["  : > go", "  : x", "  : y"].map(String::from).to_vec()
+        );
+        assert!(tail_rows(&[]).is_empty());
+        assert!(tail_rows(&[Entry::Other("Hologram".into())]).is_empty());
+    }
+
+    #[test]
+    fn last_rows_keep_five_lines_and_ignore_a_trailing_newline() {
+        assert_eq!(last_rows("a\nb\nc\nd\ne\nf\ng"), ["c", "d", "e", "f", "g"]);
+        assert_eq!(last_rows("a\nb\n"), ["a", "b"]);
+        assert!(last_rows("").is_empty());
+    }
+}
