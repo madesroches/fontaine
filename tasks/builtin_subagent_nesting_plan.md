@@ -19,7 +19,7 @@ otherwise read-only.
 - `AgentType::toolset` (`registry.rs:254`) cuts a type's set to the parent's, and naming `agent`
   also grants `job_output` and `job_cancel` (`registry.rs:264`).
 - The depth cap drops `agent` at spawn (`agents/spawn.rs:1128`) and on rebuild
-  (`agents/tree/lifecycle.rs:538`, `:931`); `TreeLimits::max_depth = 3` (`agents/tree.rs:58`).
+  (`agents/tree/lifecycle.rs:538`, `:931`); `Limits::max_depth = 3` (`agents/tree.rs:58`).
 - `adjudication::spawn_changes_state` (`rust/fontaine-sdk/src/core/adjudication.rs:80`) returns
   `false` (fast path) only when every child tool is a coordination tool or `ReadOnly` +
   `Destructive::Never`. `agent` is `Arbitrary`/`Destructive::Always`, `job_cancel` is `Arbitrary`
@@ -100,7 +100,9 @@ Resulting fast-path status of the built-ins (parent = full tool set):
 2. `rust/fontaine-sdk/src/tools/descriptor.rs`: add `SPAWN_CONTROL` and `is_spawn_control`.
 3. `rust/fontaine-sdk/src/core/adjudication.rs`: extend the `read_only` predicate in
    `spawn_changes_state` and update its doc comment (spawn-and-wait tools count as non-changing
-   alongside read-only and coordination tools).
+   alongside read-only and coordination tools); also remove the sentence (~:78-79) saying that
+   leaving out the depth trim "only makes the answer more conservative", since the trim can no
+   longer change the answer.
 4. Update the tests listed under Testing Strategy.
 5. Docs and records (see Documentation).
 
@@ -118,13 +120,6 @@ Resulting fast-path status of the built-ins (parent = full tool set):
 - `rust/fontaine-sdk/tests/seam.rs` (two worker tests)
 - `AGENTS.md` (fast-path invariant sentence)
 - `tasks/fontaine_harness_plan.md` (`### Agents` and `### Permissions` Decisions)
-
-## Trade-offs
-
-- **Adding `agent` to the built-ins vs. a config switch.** Claude Code's general-purpose subagent
-  carries `Agent` (parity for `worker`); `explore` and `reviewer` deviate from its Explore, which
-  lacks it. A user who wants a non-nesting type can already define one (or
-  `disallowedTools = ["agent"]`). No new config surface.
 
 ## Decisions
 
@@ -211,13 +206,12 @@ Integration (`rust/fontaine-sdk/tests/agent_pipeline.rs`, headless pipeline with
 
 - `a_read_only_spawn_takes_the_fast_path_in_every_mode_without_the_guardian`: its existing tier
   assertion now covers the fast path with `agent` in `explore`'s set.
-- `a_nested_child_whose_type_lists_agent_does_not_qualify` (~:725): its `read` + `agent` child now
-  takes `ReadOnlyFastPath`, so flip the assertion and rename it; give the nested type `shell` to
-  keep a slow-path (`Tier::Spawn`) case, and add `shell` to the tools passed to
-  `rig.agents.reserve` for its parent so the child keeps `shell`.
+- `a_nested_child_whose_type_lists_agent_does_not_qualify` (~:725): rename it to suit and use two
+  types: `nests` (`read`, `agent`) expecting `ReadOnlyFastPath`, and a second type (`read`,
+  `agent`, `shell`) expecting `Tier::Spawn`; add `shell` to the tools passed to
+  `rig.agents.reserve` for the parent so the second type keeps `shell`.
 - `state_changing_types` / `a_spawn_that_can_change_state_is_allowed_in_auto_without_the_guardian`:
-  move `nests` out (it is now read-only) and add a `read` + `agent` + `shell` type in its place;
-  add `nests` to a fast-path assertion.
+  move `nests` out (it is now read-only) and add a `read` + `agent` + `shell` type in its place.
 - A `reviewer` descendant keeps the reviewer's allowlist: extend
   `an_ancestors_specifiers_bind_the_subagents_it_spawns` (~:448) with a reviewer-`only` parent and a
   grandchild whose `shell("rm -rf x")` is refused and `shell("git status")` is allowed.
