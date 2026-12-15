@@ -83,9 +83,6 @@ literal. `build` keeps ancestry, the ledger view, `facts(..)` plus skills / invo
 task, `reply_before_last`, the auto context, and maps ledger denials to `DenialRecord` before the
 call. Its behavior is unchanged.
 
-`session_facts` stays an input rather than being derived inside `build_from`: a session reads it
-from the ledger and the disk, a case declares it, and that difference is the point of a case.
-
 ### Evals: cases carry origins
 
 `recent_user_messages` entries accept either a string (origin `other`, as today) or an object
