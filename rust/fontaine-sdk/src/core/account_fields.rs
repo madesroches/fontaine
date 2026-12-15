@@ -550,6 +550,11 @@ mod tests {
         assert_eq!(FIELDS.len(), keys.len() - 1);
     }
 
+    // A Unix-style literal has no drive letter, so the loader rejects it on Windows.
+    fn abs(name: &str) -> PathBuf {
+        std::env::temp_dir().join(name)
+    }
+
     fn sample(account: &mut Account, key: &str) {
         match key {
             "api_key_env" => account.api_key_env = Some("SOME_KEY".into()),
@@ -575,15 +580,15 @@ mod tests {
             }
             "quota" => account.quota = Some(QuotaKind::Kimi),
             "auth" => account.auth = Some(AnthropicAuth::Bearer),
-            "cli_path" => account.cli_path = Some(PathBuf::from("/usr/bin/claude")),
-            "claude_config_dir" => account.claude_config_dir = Some(PathBuf::from("/tmp/claude")),
+            "cli_path" => account.cli_path = Some(abs("claude")),
+            "claude_config_dir" => account.claude_config_dir = Some(abs("claude-config")),
             "https_proxy" => account.https_proxy = Some("http://proxy:1".into()),
             "http_proxy" => account.http_proxy = Some("http://proxy:1".into()),
             "no_proxy" => account.no_proxy = Some("localhost".into()),
-            "ca_bundle" => account.ca_bundle = Some(PathBuf::from("/tmp/ca.pem")),
+            "ca_bundle" => account.ca_bundle = Some(abs("ca.pem")),
             "client_cert" | "client_key" => {
-                account.client_cert = Some(PathBuf::from("/tmp/cert.pem"));
-                account.client_key = Some(PathBuf::from("/tmp/key.pem"));
+                account.client_cert = Some(abs("cert.pem"));
+                account.client_key = Some(abs("key.pem"));
             }
             other => panic!("no sample for `{other}`"),
         }
