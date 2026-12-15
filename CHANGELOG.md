@@ -77,6 +77,10 @@ All notable changes are recorded here. The format follows
   invocations now go to the guardian (#928).
 - The Android app centers the labels of its round Stop, Msg and Send buttons, which sat to the right
   because the style's horizontal frame padding left too little room for them (#923).
+- The `fontaine` exit-code and debug-file integration tests use the shared test sandbox, so their
+  runs no longer inherit the host's telemetry endpoints or runtime directory. The nextest setup
+  scripts now prebuild the helper examples for the `fontaine` and `fontaine-sdk` packages too, not
+  only for `fontaine-tui` (#932).
 
 ## [0.2.0] - 2026-12-08
 
