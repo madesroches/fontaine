@@ -12,8 +12,10 @@ for those buttons only, and adds a UI test that measures where each label is act
 
 ## Current State
 
-- The app style is set in `Imgui::new` (`rust/fontaine-android/src/android/mod.rs:259-273`):
-  `FontSizeBase = 18`, `FramePadding = (14, 12)`, then `ImGuiStyle_ScaleAllSizes(style, scale)`.
+- The app style is set in `Imgui::new` (`rust/fontaine-android/src/android/mod.rs:253-273`):
+  from `let style = sys::igGetStyle()` through `igStyleColorsDark`, the `color` closure,
+  `FontSizeBase = 18`, `FramePadding = (14, 12)`, `ImGuiStyle_ScaleAllSizes(style, scale)` and
+  `FontScaleDpi`.
   This module is compiled only for `target_os = "android"`, so the host UI tests in
   `src/ui/tests.rs` run with ImGui's default style (`FramePadding = (4, 3)`, 13 px font), where
   the labels fit and the bug does not reproduce.
@@ -37,8 +39,8 @@ for those buttons only, and adds a UI test that measures where each label is act
    helper in `overlays.rs`, e.g. `fn round_styled_button(ui, label, side: (f32, f32), colors)`,
    that pushes rounding (`side.0 * 0.5`) and padding and calls `styled_button_sized`; both
    `round_button` and `composer` call it.
-3. **Shared app style** — move the style block of `Imgui::new` (the `FontSizeBase` …
-   `ScaleAllSizes` / `FontScaleDpi` lines, i.e. everything that writes `ImGuiStyle`) into
+3. **Shared app style** — move the style block of `Imgui::new` (from `let style = sys::igGetStyle()`
+   through `FontScaleDpi`, including `igStyleColorsDark` and the `color` closure that the `Colors` writes need) into
    `pub(crate) unsafe fn apply_style(scale: f32)` in the `ui` module (new small function in
    `src/ui/imgui.rs`, re-exported from `src/ui.rs`), with a `# Safety` note that a context must
    be current and no frame open. `Imgui::new` calls it; `MouseDragThreshold` stays in
@@ -55,7 +57,9 @@ for those buttons only, and adds a UI test that measures where each label is act
 
 1. `src/ui/imgui.rs`: add `VarVec2::FramePadding` and its mapping; add `apply_style(scale)`
    with the style lines moved from `android/mod.rs`.
-2. `src/ui.rs`: re-export `apply_style` for the Android module.
+2. `src/ui.rs`: `pub(crate) use imgui::apply_style;`, placed under the same
+   `#[cfg_attr(not(target_os = "android"), allow(unused_imports))]` that `src/ui.rs` already uses
+   for its re-exports (`apply_style` itself is `pub(crate)` in `imgui.rs`).
 3. `src/android/mod.rs`: replace the moved lines in `Imgui::new` with `ui::apply_style(scale)`.
 4. `src/ui/tests.rs`: add `label_ink` and a test (below); confirm it fails.
 5. `src/ui/overlays.rs`: add the round-button helper; use it in `round_button` and in
@@ -104,7 +108,7 @@ balance.
 
 ## Manual Verification
 
-Optional, on a device with `fontaine attach`: Stop, Msg and Send labels look centered. Not
+Optional, on a phone with the dev APK, paired to a session through `/remote-control-session`: the Stop, Msg and Send labels look centered. Not
 automated beyond the unit test because it needs a phone.
 
 ## Open Questions
