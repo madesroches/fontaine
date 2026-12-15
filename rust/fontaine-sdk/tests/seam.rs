@@ -2062,8 +2062,7 @@ async fn a_task_board_with_dependencies_hands_out_only_unblocked_work() {
 // ---- boards per agent ----
 
 #[tokio::test]
-async fn a_worker_at_the_depth_cap_creates_on_its_parents_board_and_an_agent_that_can_spawn_on_its_own()
- {
+async fn a_worker_at_the_depth_cap_creates_on_its_parents_board() {
     let team = team_rig_with(
         Limits {
             max_depth: 1,
