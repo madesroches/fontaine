@@ -52,6 +52,12 @@ All notable changes are recorded here. The format follows
   "Drive it from your phone" section on the Android app and the peer-to-peer remote connection,
   and a logo hero on the homepage. The homepage and sidebar group the topics under headings, and
   `remote.md` and `android.md` open with why you would use them (#914).
+- The live eval harness builds each guardian case's request through the SDK's new
+  `adjudication::build_from`, the same assembly a session uses, instead of its own copy. A case's
+  `recent_user_messages` entry may be `{"text": ..., "origin": "dialog" | "prompt" | "other"}`:
+  only a `dialog` message is hidden from the screen, whatever its text, and
+  `agent_message_before_reply` reaches the guardian only after a `prompt` last message, which
+  dataset validation now requires. Prior denials are capped at 20, as in a session (#930).
 
 ### Fixed
 
