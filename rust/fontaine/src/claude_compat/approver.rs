@@ -475,7 +475,7 @@ mod tests {
     #[test]
     fn errors_malformed_replies_and_disconnects_fail_closed() {
         for reply in [
-            Err(RequestError::Host("boom".into())),
+            Err(RequestError::Rejected("boom".into())),
             Err(RequestError::Cancelled),
             Err(RequestError::Disconnected),
             Ok(json!({"behavior": "maybe"})),

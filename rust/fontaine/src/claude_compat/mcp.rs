@@ -70,7 +70,7 @@ async fn forward<W: AsyncWrite + Unpin>(
         Err(e) => json!({
             "jsonrpc": "2.0",
             "id": id,
-            "error": { "code": -32000, "message": e.to_string() },
+            "error": { "code": -32000, "message": format!("the host's MCP server gave no answer: {e}") },
         }),
     };
     let mut bytes = serde_json::to_vec(&response).expect("a JSON value serializes");

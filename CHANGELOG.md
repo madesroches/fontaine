@@ -61,6 +61,10 @@ All notable changes are recorded here. The format follows
 
 ### Fixed
 
+- The ACP and Claude Agent SDK adapters now share one request layer for the permission prompts,
+  hook callbacks and elicitations Fontaine sends the client. An ACP request made just as the client
+  disconnected could wait forever instead of being denied. The SDK MCP bridge's error message now
+  names the host (#931).
 - The git fast path no longer runs `git show` or `git rev-parse` with a second revision (`git show
   A B`, `git rev-parse HEAD main`) as the one-revision form: its positional limit counted only path
   arguments, so the built-in runner returned the output for the first revision alone. Such

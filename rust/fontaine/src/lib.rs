@@ -5,6 +5,7 @@ mod claude_compat;
 pub mod cli;
 mod doctor_cmd;
 pub mod headless;
+mod json_line;
 mod mcp_cmd;
 mod mcp_probe;
 mod models_cmd;
