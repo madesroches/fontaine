@@ -9,8 +9,8 @@ their own copy of `Sandbox` that does not scrub the host environment, so their `
 inherit the host's telemetry endpoints and runtime directory. And the nextest setup script that
 pre-builds the test helper examples only runs for `fontaine-tui`, so a `cargo nextest run -p
 fontaine` (or `-p fontaine-sdk`) pays a nested `cargo build` per test process queued on cargo's
-build-directory lock. This plan makes the shared `Sandbox` the only way a `fontaine` test runs
-the binary, and makes the setup scripts cover every package whose tests call `example_bin`.
+build-directory lock. This plan removes the two private `Sandbox` copies in `exit_code.rs` and
+`debug_file.rs`, and makes the setup scripts cover every package whose tests call `example_bin`.
 
 ## Current State
 
@@ -70,6 +70,9 @@ Delete both private copies; `exit_code.rs` and `debug_file.rs` declare `mod comm
 - Tests become `#[tokio::test] async fn` and call `s.run(&[..]).await`.
 - `std::process::Output` uses map onto `common::Output`: `out.status.code()` → `out.code`,
   `String::from_utf8_lossy(&out.stderr)` / the local `stderr(&out)` helper → `out.stderr`,
+  `String::from_utf8_lossy(&out.stdout)` (exit_code.rs
+  `print_accepts_the_screen_reader_flag_and_prints_no_confirmation`) → `out.stdout`, and
+  `out.stderr` is used directly, including in `debug_file.rs`'s `.lines().count()` assertion;
   `out.stdout.is_empty()` stays valid on the `String`.
 - `debug_file.rs`'s `run(args, Some(log))` becomes `let mut s = Sandbox::new();
   s.set_env("FONTAINE_LOG", log);` before the run; `None` is the default (`common` already
@@ -78,8 +81,7 @@ Delete both private copies; `exit_code.rs` and `debug_file.rs` declare `mod comm
   workspace dir stays empty. The shared sandbox puts `runtime` next to `work` (both under the
   temp root), not inside it, so the assertion is unaffected.
 
-No change to `common` is needed. Moving `Sandbox` into `fontaine-testkit` (the issue's
-alternative) is not needed because nothing requires the copies; see Trade-offs.
+No change to `common` is needed.
 
 ### 2. nextest pre-build for every package that spawns examples
 
@@ -106,9 +108,7 @@ filter = 'package(fontaine-sdk)'
 setup = ["build-examples-sdk"]
 ```
 
-Each script stays single-package, preserving the existing rule (the comment at the top of the
-file) that a combined `-p a -p b` build unifies features and would miss the nested build's
-fingerprint. nextest runs a setup script once per run even when several entries list it, so a
+Each script stays single-package (see Decisions). nextest runs a setup script once per run even when several entries list it, so a
 workspace run builds `build-examples-fontaine` once. `package(fontaine)` matches only the
 `fontaine` package (nextest's `package()` matcher is an exact name match by default for
 non-glob strings), not `fontaine-tui` or `fontaine-sdk`.
@@ -135,20 +135,12 @@ non-glob strings), not `fontaine-tui` or `fontaine-sdk`.
 - `rust/fontaine-testkit/src/lib.rs` (doc comment only)
 - `tasks/design/testing.md`
 
-## Trade-offs
-
-- **`mod common;` vs. moving `Sandbox` into `fontaine-testkit`.** The testkit route would need
-  the binary path passed in (`CARGO_BIN_EXE_fontaine` only exists in the `fontaine` package's
-  test targets) and would pull `tokio`/`serde_json` APIs into the testkit surface for no
-  second consumer. `fontaine-tui` has its own, different harness. `mod common;` reaches the
-  goal (one scrubbing implementation) with no new API.
-- **Async conversion vs. adding a sync `run_blocking` to `common`.** Every other `fontaine`
-  test is `#[tokio::test]`; adding a second, sync spawn path to `common` would duplicate the
-  env setup this issue is about removing.
-- **Per-package scripts vs. one workspace build.** Kept per-package, for the feature
-  unification reason recorded in `nextest.toml`.
-
 ## Decisions
+
+- `mod common;` rather than moving `Sandbox` into `fontaine-testkit`: the testkit would need the binary path passed in (`CARGO_BIN_EXE_fontaine` exists only in `fontaine`'s test targets) for no second consumer.
+- Convert the two files to `#[tokio::test]` rather than adding a sync `run_blocking` to `common`: a second spawn path would duplicate the env setup being removed.
+- Per-package setup scripts rather than one workspace build: a combined `-p a -p b` build unifies features and would miss the nested build's fingerprint (the rule in `nextest.toml`).
+- Out of scope: the direct `env!("CARGO_BIN_EXE_fontaine")` spawns in `update_cmd.rs`, `update_auto.rs`, `update_windows.rs`, `claude_subscription.rs` (`--internal-claude-inventory`) and `acp.rs` (`AcpAgentConfig::new`) are not `Sandbox` copies; routing them through `Sandbox` is left to a follow-up issue.
 
 ## Documentation
 
