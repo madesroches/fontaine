@@ -13,8 +13,19 @@ slow-timeout = { period = "60s", terminate-after = 10 }
 command = "cargo build --profile test -p fontaine-tui --example touch_marker"
 
 [scripts.setup.build-examples-fontaine]
-command = "cargo build --profile test -p fontaine --example repo_mcp_server --example hook_marker --example fontaine_claude_cli_double"
+command = "cargo build --profile test -p fontaine --example repo_mcp_server --example hook_marker --example fontaine_claude_cli_double --example fontaine_fake_lsp --example mcp_touch_marker --example exiting_mcp_server"
+
+[scripts.setup.build-examples-sdk]
+command = "cargo build --profile test -p fontaine-sdk --example hook_double --example claude_cli_double --example mcp_header_helper --example mcp_double --example fake_lsp"
 
 [[profile.default.scripts]]
 filter = 'package(fontaine-tui)'
 setup = ["build-examples-tui", "build-examples-fontaine"]
+
+[[profile.default.scripts]]
+filter = 'package(fontaine)'
+setup = ["build-examples-fontaine"]
+
+[[profile.default.scripts]]
+filter = 'package(fontaine-sdk)'
+setup = ["build-examples-sdk"]

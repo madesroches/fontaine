@@ -115,9 +115,10 @@ account's `claude_config_dir` and logs each launch (argv, environment, files, st
 routing or billing: `FONTAINE_CLAUDE_READ_IDLE_MS` (the silence deadline) and
 `FONTAINE_CLAUDE_PROBE_MS` (the version, login and discovery bounds). The double is located
 through `fontaine-testkit`'s `example_bin`, which builds the example on first use (a no-op
-under CI's workspace `cargo test` and under `cargo nextest run -p fontaine-tui`, whose setup
-scripts prebuild the examples). The two per-package setup scripts (`build-examples-tui`,
-`build-examples-fontaine`) in `rust/.config/nextest.toml` build them once before any test process
+under CI's workspace `cargo test` and under `cargo nextest run` for `fontaine-tui`, `fontaine`
+and `fontaine-sdk`, whose setup scripts prebuild the examples). The per-package setup scripts
+(`build-examples-tui`, `build-examples-fontaine`, `build-examples-sdk`) in
+`rust/.config/nextest.toml` build them once before any test process
 starts; one combined `-p a -p b` build would unify features and not match the nested
 single-package build. Without them each test process runs its own nested `cargo build` and they
 queue on cargo's build-directory lock behind the first compile. Concurrent
