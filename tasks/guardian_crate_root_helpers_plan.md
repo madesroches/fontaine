@@ -23,7 +23,8 @@ layer may reach, so an alias through the crate root can no longer hide a depende
 - Raw strict locks in the guardian, on state that feeds a verdict or a spend tally:
   - `guardian/guardian.rs:321,394` — verdict cache.
   - `guardian/structured.rs:155,162` — usage tally.
-  - `guardian/composition/eval.rs:131,261` — the composition read table.
+  - `guardian/composition/eval.rs:131,246,261` — the composition read table (the middle one in
+    `finish_reads`).
 - `tools/error_chain.rs` and `tools/lock.rs` depend only on `std`.
 - `tools.rs:27`: `pub use crate::procgroup;`, a reverse shim from the move of `procgroup` to the
   crate root. Callers still going through it:
@@ -56,9 +57,9 @@ layer may reach, so an alias through the crate root can no longer hide a depende
 
 - Every `use crate::chain;` / `crate::chain(..)` in `src/guardian` becomes
   `crate::error_chain::chain`.
-- The six raw strict locks use `crate::lock::lock(&mutex, "<what>")`, keeping the existing panic
-  text (`"verdict cache"`, `"usage tally"`, `"read table"` all produce
-  `"the <what> lock is not poisoned"`, which the helper formats identically).
+- The seven raw strict locks use `crate::lock::lock(&mutex, "<what>")`. The verdict-cache and
+  usage-tally panic texts are unchanged; the read table's becomes
+  `"the read table lock is not poisoned"` (no test matches it).
 
 ### Drop the procgroup reverse shim
 
@@ -72,8 +73,8 @@ Replace the per-module denylist search with an allow-list. A helper collects, fo
 file under a root (a directory or a single file), each crate-root name it reaches:
 
 - the identifier right after every `crate::` in code (comment-stripped as today), and
-- the first path segment of each member of a `use crate::{..}` group (multi-line groups joined as
-  today).
+- the first path segment of each top-level member of a `use crate::{..}` group (multi-line groups
+  joined as today; split on commas at brace depth 1 only, so a nested `a::{b, c}` yields `a`).
 
 Then:
 
@@ -91,7 +92,8 @@ diff, not a silent alias.
 
 The existing `the_group_check_sees_every_member` test becomes a test of the name extractor
 (`use crate::{agents, core};` yields both; a multi-line group yields its members' first
-segments; `crate::guardian::x` yields `guardian`; text in a `//` comment yields nothing).
+segments; a nested `use crate::{a::{b, c}, d};` yields `a` and `d`; `crate::guardian::x` yields
+`guardian`; text in a `//` comment yields nothing).
 
 Known limit, unchanged from today: a `super::super::…` path climbing from `guardian/` to the
 crate root is not tracked. No such path exists in the guardian today.
@@ -102,7 +104,7 @@ crate root is not tracked. No such path exists in the guardian today.
    (`pub mod error_chain; pub mod lock;`, `pub use error_chain::chain;`) and `tools.rs`
    (`pub use crate::{error_chain, lock};`).
 2. Switch the eight guardian `crate::chain` uses to `crate::error_chain::chain`.
-3. Switch the six raw guardian locks to `crate::lock::lock`.
+3. Switch the seven raw guardian locks to `crate::lock::lock`.
 4. Point the procgroup-shim callers at `crate::procgroup` / `fontaine_sdk::procgroup`; delete the
    shim in `tools.rs`.
 5. Rewrite `mod boundary` in `lib.rs` to the allow-list check described above, keeping one test
@@ -113,7 +115,9 @@ crate root is not tracked. No such path exists in the guardian today.
    the dependency-free crate-root modules `tools`, `agents` and `guardian` may share, and that the
    test enforces an allow-list of crate-root names. Update `AGENTS.md`'s module-boundary bullet and
    the error-handling/lock-poisoning bullets to the crate-root paths
-   (`fontaine_sdk::error_chain::chain`, `fontaine_sdk::lock::{lock, read, write}`).
+   (`fontaine_sdk::error_chain::chain`, `fontaine_sdk::lock::{lock, read, write}`). In
+   `rust/fontaine-sdk/README.md` (Stability), add `procgroup`, `error_chain` and `lock` to the
+   public modules that carry no stability promise.
 7. Run `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test -p fontaine-sdk`,
    and `cargo check --workspace --all-targets` (the other crates use the re-exported paths).
 
@@ -129,7 +133,7 @@ crate root is not tracked. No such path exists in the guardian today.
   `src/core/providers/claude_subscription/cli.rs`, `src/core/statusline/mod.rs`,
   `src/core/user_hooks.rs`, `src/tools/lsp/client.rs`, `src/tools/mcp/servers.rs`,
   `src/tools/websearch.rs`, `tests/mcp_registration.rs`
-- `docs/architecture.md`, `AGENTS.md`
+- `docs/architecture.md`, `AGENTS.md`, `rust/fontaine-sdk/README.md`
 
 ## Trade-offs
 
@@ -146,8 +150,8 @@ crate root is not tracked. No such path exists in the guardian today.
 
 ## Documentation
 
-`docs/architecture.md` (layering paragraph) and `AGENTS.md` (module-boundary, error-chain and
-lock-poisoning bullets). The changelog entry is added at PR time.
+`docs/architecture.md` (layering paragraph), `AGENTS.md` (module-boundary, error-chain and
+lock-poisoning bullets) and `rust/fontaine-sdk/README.md` (Stability: the new public modules). The changelog entry is added at PR time.
 
 ## Testing Strategy
 
