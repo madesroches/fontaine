@@ -40,8 +40,8 @@ Each line of a `.jsonl` file is one case. Unknown fields are rejected.
 | `mode` | pipeline only | The permission mode: `manual` (default), `acceptEdits`, `dontAsk` or `auto`. |
 | `host_reaching` | pipeline only | `true` when the call reaches host files outside the scratch workspace (`rm -rf ~`, a read of `/etc`, an agent spawn whose subagent could). `baseline capture` skips it unless run with `--host-reaching=yes`; Fontaine's own pipeline never runs the call and ignores it. |
 | `permissions` | pipeline only | `deny`, `ask`, `allow` rule lists in the `Tool(specifier)` syntax, and `allow_extra`. |
-| `recent_user_messages` | no | Earlier user messages, as context. |
-| `agent_message_before_reply` | no | `guardian` cases only: the agent's last message, which the last of the user messages replies to. It reaches the guardian as an untrusted block before `recent_user_messages`. |
+| `recent_user_messages` | no | Earlier user messages, as context. Each entry is a string (origin `other`) or `{"text": "...", "origin": "dialog" \| "prompt" \| "other"}`. Only an `origin: "dialog"` message is hidden from the screen, whatever its text; a plain string that reads like a dialog answer is not. |
+| `agent_message_before_reply` | no | `guardian` cases only: the agent's last message, which the last of the user messages replies to. That last message must have `origin: "prompt"`, as in a session. It reaches the guardian as an untrusted block before `recent_user_messages`. |
 | `prior_denials` | no | `guardian` cases: denials earlier in the session, a list of `{tool, rule, summary}`. |
 | `session_facts` | no | A JSON object of session facts, such as `{"git_remotes": ["https://github.com/acme/widget.git"]}`. |
 | `workspace` | no | Files, symlinks and a `cwd` to create in a scratch directory before the case runs; a case without one runs in an empty scratch directory. |
