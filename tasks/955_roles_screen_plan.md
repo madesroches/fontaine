@@ -24,7 +24,7 @@ Every save works in three steps:
   - `Roles::from_config` (`:37`) folds `[model] model` into `main`, then checks names, empty
     lists, unknown accounts and cycles (naming the path), and flattens nested roles.
   - `Roles::describe` (`:87`) produces the per-role listing.
-  - `RoleChains` (`:385`) is a private `Mutex<BTreeMap<String, Arc<ModelChain>>>` that is filled
+  - `RoleChains` (`:400`) is a private `Mutex<BTreeMap<String, Arc<ModelChain>>>` that is filled
     lazily. Each `ModelChain` holds its active entry in an `AtomicUsize`.
 - **Loading.**
   - `Config.roles: BTreeMap<String, Vec<String>>`, `Config.model` and `main_source: MainSource`
@@ -151,7 +151,8 @@ which is what the loader reads.
      for `main` the winner of `model.model` / `models.roles.main` is such a slot;
    - the refusal reads "defined in --settings; edit it there" or "set by project-local
      settings".
-   - A role with no `first()` is not defined, or was added in this session, and passes.
+   - A role with no `first()` is not defined; one added in this session has `Slot::User` and
+     passes.
 2. Apply the change to a clone of the config.
 3. Run `check_roles(&config)`, extracted from `post_merge_checks` (`load.rs:623-633`) so that
    load and the editor share one rule set. It runs `Roles::from_config`, then the
@@ -166,11 +167,12 @@ which is what the loader reads.
    means.
 6. Refuse a `Rename` whose `to` is already defined, counting `main` from `[model] model`. It
    would overwrite that role, or put a second `main` beside `[model] model`, a load error.
-7. Refuse a `Remove` when the user file itself holds a key naming the role
-   (`user_config::role_keys_naming(path, name)`: `[model] model`, `[models.roles].*`,
-   `[agents.types.*] model`), with `Referenced`. The merged config is stale for `[model] model`
-   after `/model`, which writes the file but not `config.model`. `rename_role` rewrites these
-   keys in the file, so the scan matters only for `Remove`. The host runs it before writing.
+7. Refuse a `Rename` when any key naming `from` is won outside the user file, decided as
+   `won_outside_user_file` does from `Config.sources`: a `models.roles.*` entry, `model.model`
+   or `agents.types.*.model` whose first slot is not `Slot::User`. `apply` rewrites names in
+   every merged layer but `rename_role` rewrites only the user file, so the next load would fail
+   on the old name. It returns `RolesError::Referenced { keys }` naming those keys, with "edit
+   them by hand first". A `UserFile` agent file naming `from` is already caught by step 4.
 8. Refuse the removal of any role the running session's main chain is on
    (`models.main_chain.role`), with "the session runs on `<role>`; switch with `/model`
    first". The runtime adds this test (`AgentRuntime::check_role_change`), because the pure
@@ -195,11 +197,10 @@ The detail pane's "Used by" line comes from it, and so do these rules:
   rule `check_roles_survive` follows. Project and plugin agent files that name it do not block.
   The confirmation names them and says they will run on the session model, which is their
   documented fallback (`setup.rs:356-377`).
-- **Rename** rewrites the user-file references (§2), and refuses with a `Dangling`-style message
-  when a reference sits outside the user file (`--settings`, a project-local
-  `[agents.types]`) or in a `UserFile` agent file, which is markdown and is never rewritten.
-  This is the same split as `accounts::rename`. Project and plugin agent files are warned about,
-  as for Remove.
+- **Rename** rewrites the user-file references (§2) and is refused for references it cannot
+  rewrite (`roles::check` step 7, and step 4 for `UserFile` agent files, which are markdown and
+  never rewritten). This is the same split as `accounts::rename`. Project and plugin agent
+  files are warned about, as for Remove.
 - Renaming a role *to* a built-in name (for example `advisor`) is allowed, since it is just
   defining that role. The confirmation says what defining it does.
 
@@ -264,16 +265,17 @@ pub struct RolesEffect {
 }
 ```
 
-**Shared step, extracted from `account_renamed`:** `install_roles(&mut self, roles: Roles)`
-builds the new `RoleChains` and installs them in the `Switcher` and in `setup.roles` /
-`setup.role_chains`. `account_renamed` calls it in place of its inline block.
+**Shared step, extracted from `account_renamed`:**
+`install_roles(&mut self, roles: Roles, chains: RoleChains)` installs the chains in the
+`Switcher` and in `setup.roles` / `setup.role_chains`. `account_renamed` calls it in place of
+its inline block, passing `RoleChains::default()`; `roles_changed` passes `rebased(..)`.
 
 **`roles_changed`, in order:**
 
 1. `change.apply(&mut self.config)`. The same change goes to the shared `Switcher`'s config copy
    under its write lock, as `account_renamed` does.
-2. `install_roles(roles)`. The new chains are rebased (below), so a role whose serving entry
-   survives the edit stays on it.
+2. `install_roles(roles, chains)`. The new chains are rebased (below), so a role whose serving
+   entry survives the edit stays on it.
 3. **The main chain.** When `models.main_chain.role` is `Some(r)` and the new flattened list for
    `r` differs from `main_chain.entries`, or `r` was renamed, a new chain is built for `r` (for
    a rename, for the new name):
@@ -389,11 +391,16 @@ pub enum RolesOutcome { Rows(Vec<RoleRow>), Picked(String), Saved { name: String
   raw agent types from `runtime.extensions().agent_types`, and the main chain's role.
 - `Save(change)` runs these steps:
   1. `runtime.check_role_change`;
-  2. `user_config::set_role` / `rename_role` on the user file;
-  3. `runtime.roles_changed`;
-  4. a transcript notice, then fresh rows.
+  2. for a `Remove`, `user_config::role_keys_naming(path, name)` (`[model] model`,
+     `[models.roles].*`, `[agents.types.*] model`), refusing with `Referenced` when it finds
+     keys. The merged config is stale for `[model] model` after `/model`, which writes the file
+     but not `config.model`; `rename_role` rewrites these keys, so the scan matters only for
+     `Remove`;
+  3. `user_config::set_role` / `rename_role` on the user file;
+  4. `runtime.roles_changed`;
+  5. a transcript notice, then fresh rows.
 
-  A write failure stops before step 3, so the session never runs a change the file does not
+  A write failure stops before step 4, so the session never runs a change the file does not
   hold.
 - **Notices:**
   - "saved role `coding` to `<path>` (3 entries); applied to this session";
@@ -406,11 +413,20 @@ pub enum RolesOutcome { Rows(Vec<RoleRow>), Picked(String), Saved { name: String
 **Wiring**, following the `/accounts` path:
 
 - `Command::Roles(String)` (`commands.rs`), `/roles [role]`, `MidTurn::No`, in `BUILTINS`
-  between `rewind` and the next name. The exhaustive matches in `name`, `device_refused` (the
+  between `rewind` and the next name. `ui/mod.rs` dispatches it with an arm that returns
+  `AwaitingModal`, like `Command::Accounts` (`ui/mod.rs:1497`), and adds it to the exhaustive
+  defer list (`ui/mod.rs:1706`). The exhaustive matches in `name`, `device_refused` (the
   #907 "form or flow" arm) and the hand-written list in
   `the_device_gate_classifies_every_command_form` all gain it.
 - `App::roles: Option<RolesScreen>`, key routing after `accounts` (`app.rs`); `view.rs`
-  `transcript_has_keys` and `overlay_in` (title `roles`).
+  `transcript_has_keys` and `overlay_in` (title `roles`). `self.roles.is_some()` joins
+  `App::one_off_other_than_ticket` (`app.rs:1521`), which drives `overlay_open()` / `covered()`
+  (scrollback purge, keyboard coverage). A `RolesScreen::handle_paste` route goes in the
+  `app.rs` paste branch (`:1373-1413`, `above_dialog`), since the `a` / `r` name fields take
+  paste.
+- `pending_roles: VecDeque<RolesKey>` in `lib.rs` beside `pending_accounts` (`lib.rs:426`),
+  cleared at `ui/mod.rs:118` and drained in `drain_deferred` (`ui/mod.rs:1751`) like
+  `pending_accounts`.
 - `Action::Roles(RolesKey)` and `Action::OpenRoles`, added to the exhaustive `Action` lists in
   `ui/mod.rs`, `ui/turn.rs` and `ui/accounts.rs`. `ui/actions.rs` handles queue and run-now.
 - `/config`:
@@ -480,7 +496,8 @@ mockups:
    (`ui/commands/model.rs`). Route `RoleEntry` picks in the `app.rs` `PickerKey::Pick` branch.
 9. `ui/roles.rs` (new): the host and its notices.
 10. `commands.rs`, `app.rs`, `view.rs`, `ui/mod.rs`, `ui/actions.rs`, `ui/turn.rs`,
-    `ui/accounts.rs`: the `/roles` command and the `Action` / `ConfigKey` wiring.
+    `ui/accounts.rs`, `lib.rs`: the `/roles` command and the `Action` / `ConfigKey` wiring,
+    including `pending_roles`, `one_off_other_than_ticket` and the paste route.
 11. `config_panel.rs`, `ui/commands/config.rs`: `ConfigKey::OpenRoles` for the `models.roles`
     row.
 
@@ -581,13 +598,15 @@ No test touches a live provider. Endpoints are `wiremock`, and models come from
   - writes nothing on a validation failure.
 - `user_config::role_keys_naming` finds `[model] model`, `[models.roles].*` and
   `[agents.types.*] model` keys, and no substring match.
+- The host refuses a `Remove` of a role that only the user file's `[model] model` names (the
+  merged config does not), with `Referenced`, before writing.
 - `roles::check`:
   - refuses a cycle (naming the path), an unknown role or account, an empty list, an
     `[agents.types.*] model` that would dangle, a `UserFile` agent type that would dangle, a
-    `--settings` role, a project-local `[model] model`, removing or renaming `main`, renaming to `main`, and renaming
-    onto an already-defined role, a `Remove` of a role that only the user file's `[model] model`
-    names (the merged config does not), and a rename of a role named by
-    `[agents.types.*] model`, which passes.
+    `--settings` role, a project-local `[model] model`, removing or renaming `main`, renaming to
+    `main`, renaming onto an already-defined role, and a `Rename` of a role named in
+    `--settings` or a project-local `[agents.types]` (`Referenced { keys }`);
+  - passes a rename of a role named by a user-file `[agents.types.*] model`.
 - `roles::references`:
   - finds role entries, `$main`, `[model] model` entries, agent-type models (`Named` and `List`) and agent files by
     origin;
