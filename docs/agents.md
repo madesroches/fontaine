@@ -92,7 +92,7 @@ Four types are built in:
 | `fork` | the session model | every tool the main conversation has, except `ask_user_question` and `advisor` |
 
 `explore`, `reviewer`, `worker` and `fork` can start subagents of their own below the [nesting
-limit](#limits), and get `job_output` and `job_cancel` with `agent` to wait for and stop them. What a
+limit](#limits-and-budgets), and get `job_output` and `job_cancel` with `agent` to wait for and stop them. What a
 child gets is cut to its parent's tools, so the children of an `explore` can only read and spawn,
 and a `reviewer`'s commands stay on its allowlist for every descendant. The type list tags each
 type by its declared tools, so a `worker` shows `shell, edit tools` even though one started by an
