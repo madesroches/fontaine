@@ -46,9 +46,10 @@ for those buttons only, and adds a UI test that measures where each label is act
    the padding and font size that produce the bug.
 4. **Label measurement in tests** — a test helper `label_ink(window: &str, button: Rect) -> (f32, f32)`
    in `tests.rs` that, after a rendered frame, finds the window with `igFindWindowByName`, walks
-   its `DrawList` vertex buffer, keeps the vertices inside `button` whose UV differs from the
-   font atlas's `TexUvWhitePixel` (glyph quads; the button's fill and border use the white
-   pixel), and returns the min/max x of those vertices. The label's center is their midpoint.
+   its `DrawList` vertex buffer, keeps the vertices inside `button` whose `col` equals the
+   packed `ImGuiCol_Text` color (the label's glyph quads; the border uses `ImGuiCol_Border` and
+   the fill `ImGuiCol_Button*`; a UV filter would also catch the anti-aliased border, which
+   samples the line texture), and returns the min/max x of those vertices. The label's center is their midpoint.
 
 ## Implementation Steps
 
@@ -56,9 +57,9 @@ for those buttons only, and adds a UI test that measures where each label is act
    with the style lines moved from `android/mod.rs`.
 2. `src/ui.rs`: re-export `apply_style` for the Android module.
 3. `src/android/mod.rs`: replace the moved lines in `Imgui::new` with `ui::apply_style(scale)`.
-4. `src/ui/overlays.rs`: add the round-button helper; use it in `round_button` and in
+4. `src/ui/tests.rs`: add `label_ink` and a test (below); confirm it fails.
+5. `src/ui/overlays.rs`: add the round-button helper; use it in `round_button` and in
    `composer` for Send.
-5. `src/ui/tests.rs`: add `label_ink` and a test (below).
 
 ## Files to Modify
 
@@ -94,7 +95,7 @@ creation; with a running status (as in `the_stop_button_interrupts_main_and_stop
 idle two frames and, for `Stop` (window `stop`) and `Msg` (window `message`), assert
 `|label_center - (rect.x + rect.w / 2)| <= 1.0`; then in `Chrome::Composing`, the same for
 `Send` (window `composer`). Tolerance 1 px covers glyph ink vs. advance asymmetry while still
-failing the measured 3 px (Msg) to 8 px (Stop) offsets. Confirm the test fails before step 4
+failing the measured 3 px (Msg) to 8 px (Stop) offsets. Confirm the test fails before step 5
 and passes after.
 
 Existing tests (`the_stop_button_…`, `the_message_button_…`, `the_composers_send_button_…`,
