@@ -576,9 +576,10 @@ impl<R: FnMut(&mut App)> Ui<R> {
                             | Action::Shell(_)
                             | Action::ResumeSession(_)
                             | Action::PickModel(..)
-                            | Action::Providers(_)
+                            | Action::Accounts(_)
                             | Action::Config(_)
                             | Action::OpenPicker(_)
+                | Action::OpenAccounts
                             | Action::Guardian(_)
                             | Action::UsagePause(_)
                             | Action::KillAgent(_)
@@ -1155,9 +1156,10 @@ impl<R: FnMut(&mut App)> Ui<R> {
                 | Action::MessageAgent { .. }
                 | Action::KillJob(_)
                 | Action::PickModel(..)
-                | Action::Providers(_)
+                | Action::Accounts(_)
                 | Action::Config(_)
                 | Action::OpenPicker(_)
+                | Action::OpenAccounts
                 | Action::None
                 | Action::Submit(..)
                 | Action::AttachClipboard
@@ -1566,9 +1568,10 @@ impl<R: FnMut(&mut App)> Ui<R> {
                             | Action::KillJob(_)
                             | Action::PickModel(..)
                             | Action::ResumeSession(_)
-                            | Action::Providers(_)
+                            | Action::Accounts(_)
                             | Action::Config(_)
                             | Action::OpenPicker(_)
+                | Action::OpenAccounts
                             | Action::Server(_)
                             | Action::None
                             | Action::Submit(..)

@@ -31,13 +31,13 @@ use ratatui::widgets::{Paragraph, Wrap};
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 
 use crate::accessibility::Source;
+use crate::accounts_screen::{
+    AccountsKey, AccountsScreen, Outcome, Secret, log_out_summary, sign_in_failure,
+    stored_key_summary,
+};
 use crate::app::Input;
 use crate::linear::{OverlayEcho, crlf, echo_diff_after, flatten_all, is_field_line};
 use crate::model_picker::{Group, ModelPicker, PickerKey, PickerPurpose};
-use crate::provider_dialog::{
-    DialogKey, Outcome, ProviderDialog, Secret, log_out_summary, sign_in_failure,
-    stored_key_summary,
-};
 use crate::theme::Theme;
 use crate::view::draw_overlay;
 use crate::{ReaderPause, Suspend};
@@ -109,7 +109,7 @@ struct Printed<W: io::Write> {
 impl<W: io::Write> Surface for Printed<W> {
     fn show(&mut self, setup: &Setup) -> io::Result<()> {
         // Wide and tall enough that nothing is wrapped or cut: the terminal wraps for itself.
-        let view = setup.view(1000, 1000);
+        let view = setup.view(1000, 1000, true);
         let mut lines = self
             .banner
             .update("setup", None, flatten_all(&view.banner))
@@ -179,7 +179,7 @@ struct Setup {
     model_override: Option<String>,
     session_id: String,
     user_file: PathBuf,
-    dialog: ProviderDialog,
+    dialog: AccountsScreen,
     picker: Option<ModelPicker>,
     /// What is happening that the human waits on, such as a listing.
     status: Option<String>,
@@ -298,7 +298,7 @@ async fn run_setup<S: Surface>(
 ) -> io::Result<Option<(Models, Config)>> {
     let rows = accounts::rows(&params.config, &params.dirs.data, &*params.env)
         .map_err(io::Error::other)?;
-    let (mut dialog, _) = ProviderDialog::new(rows, None);
+    let (mut dialog, _) = AccountsScreen::new(rows, None);
     if let Some((account, login)) = params.not_signed_in {
         dialog.finish(Outcome::OfferLogin {
             account,
@@ -362,25 +362,28 @@ impl Setup {
     }
 
     /// `rows` is how many rows the dialog body may use.
+    ///
+    /// `linear` is the screen-reader surface, which never splits the width into panes.
     fn dialog(
         &self,
         width: usize,
         rows: usize,
         theme: &Theme,
+        linear: bool,
     ) -> (&'static str, Vec<Line<'static>>, Vec<Line<'static>>) {
         match &self.picker {
             Some(picker) => ("model", picker.body(width, rows, theme), picker.footer()),
             None => (
-                "providers",
-                self.dialog.body(width, rows, theme),
+                "accounts",
+                self.dialog.body_as(width, rows, theme, linear),
                 self.dialog.footer(),
             ),
         }
     }
 
-    fn view(&self, width: usize, rows: usize) -> View {
+    fn view(&self, width: usize, rows: usize, linear: bool) -> View {
         let theme = Theme::preset(self.config.tui.theme);
-        let (title, body, footer) = self.dialog(width, rows, &theme);
+        let (title, body, footer) = self.dialog(width, rows, &theme, linear);
         View {
             banner: self.banner(&theme),
             title,
@@ -410,7 +413,7 @@ impl Setup {
         frame.render_widget(Paragraph::new(banner).wrap(Wrap { trim: false }), top);
 
         let rows = usize::from(rest.height).saturating_sub(4).max(1);
-        let (title, body, footer) = self.dialog(width, rows, &theme);
+        let (title, body, footer) = self.dialog(width, rows, &theme, false);
         let height = u16::try_from(body.len() + footer.len() + 2)
             .unwrap_or(u16::MAX)
             .min(rest.height);
@@ -451,6 +454,10 @@ impl Setup {
                             PickerKey::Pick(_, reference) => {
                                 self.picker = None;
                                 self.pick(io, reference).await?
+                            }
+                            PickerKey::ManageAccounts => {
+                                self.picker = None;
+                                Step::Stay
                             }
                         }
                     } else {
@@ -549,13 +556,13 @@ impl Setup {
     async fn request<S: Surface>(
         &mut self,
         io: &mut Io<S>,
-        mut request: DialogKey,
+        mut request: AccountsKey,
     ) -> io::Result<Step> {
         loop {
             let next = match request {
-                DialogKey::None | DialogKey::CancelSignIn => return Ok(Step::Stay),
-                DialogKey::Close => return Ok(Step::Quit),
-                DialogKey::Add(new) => {
+                AccountsKey::None | AccountsKey::CancelSignIn => return Ok(Step::Stay),
+                AccountsKey::Close => return Ok(Step::Quit),
+                AccountsKey::Add(new) => {
                     match accounts::add(&self.user_file, &self.dirs.data, &new, &self.config) {
                         Ok(account) => {
                             self.config.accounts.insert(new.name.clone(), account);
@@ -568,33 +575,33 @@ impl Setup {
                         Err(e) => self.dialog.finish(Outcome::Failed(chain(&e))),
                     }
                 }
-                DialogKey::StoreKey { account, key } => {
+                AccountsKey::StoreKey { account, key } => {
                     match self.store_key(io, &account, key).await? {
                         After::Ask(next) => next,
                         After::Start(started) => return Ok(Step::Start(started)),
                         After::Quit => return Ok(Step::Quit),
                     }
                 }
-                DialogKey::SignIn(account) => match self.sign_in(io, &account).await? {
+                AccountsKey::SignIn(account) => match self.sign_in(io, &account).await? {
                     After::Ask(next) => next,
                     After::Start(started) => return Ok(Step::Start(started)),
                     After::Quit => return Ok(Step::Quit),
                 },
-                DialogKey::ExternalCheck(account) => {
+                AccountsKey::ExternalCheck(account) => {
                     match self.external_check(io, &account, true, None).await? {
                         After::Ask(next) => next,
                         After::Start(started) => return Ok(Step::Start(started)),
                         After::Quit => return Ok(Step::Quit),
                     }
                 }
-                DialogKey::ExternalLogin(account) => {
+                AccountsKey::ExternalLogin(account) => {
                     match self.external_login(io, &account).await? {
                         After::Ask(next) => next,
                         After::Start(started) => return Ok(Step::Start(started)),
                         After::Quit => return Ok(Step::Quit),
                     }
                 }
-                DialogKey::LogOut(account)
+                AccountsKey::LogOut(account)
                     if self.config.accounts.get(&account).is_some_and(|a| {
                         a.kind.provider().credential()
                             == fontaine_sdk::core::providers::CredentialPolicy::ExternalCli
@@ -603,15 +610,17 @@ impl Setup {
                     self.dialog
                         .finish(Outcome::Done(accounts::external_log_out_summary(&account)))
                 }
-                DialogKey::LogOut(account) => match accounts::log_out(&self.dirs.data, &account) {
-                    Ok(removed) => {
-                        self.refresh_rows();
-                        self.dialog
-                            .finish(Outcome::Done(log_out_summary(&account, removed)))
+                AccountsKey::LogOut(account) => {
+                    match accounts::log_out(&self.dirs.data, &account) {
+                        Ok(removed) => {
+                            self.refresh_rows();
+                            self.dialog
+                                .finish(Outcome::Done(log_out_summary(&account, removed)))
+                        }
+                        Err(e) => self.dialog.finish(Outcome::Failed(chain(&e))),
                     }
-                    Err(e) => self.dialog.finish(Outcome::Failed(chain(&e))),
-                },
-                DialogKey::Remove(account) => {
+                }
+                AccountsKey::Remove(account) => {
                     let removal = accounts::check_defined_only_in_user_file(&self.config, &account)
                         .and_then(|()| accounts::check_roles_survive(&self.config, &account))
                         .and_then(|()| {
@@ -632,16 +641,195 @@ impl Setup {
                         Err(e) => self.dialog.finish(Outcome::Failed(chain(&e))),
                     }
                 }
-                DialogKey::PickModel(account) => {
+                AccountsKey::PickModel(account) => {
                     self.open_picker(io, &account).await?;
                     return Ok(Step::Stay);
                 }
+                AccountsKey::LoadDetail(account) => self.load_detail(&account),
+                AccountsKey::SetField {
+                    account,
+                    key,
+                    value,
+                } => {
+                    let done = accounts::set_field(
+                        &self.user_file,
+                        &self.dirs.data,
+                        &account,
+                        key,
+                        value,
+                        &self.config,
+                    );
+                    match self.edited(io, &account, done).await? {
+                        After::Ask(next) => next,
+                        After::Start(started) => return Ok(Step::Start(started)),
+                        After::Quit => return Ok(Step::Quit),
+                    }
+                }
+                AccountsKey::SetTable {
+                    account,
+                    key,
+                    table,
+                } => {
+                    let done =
+                        accounts::set_table(&self.user_file, &account, key, table, &self.config);
+                    match self.edited(io, &account, done).await? {
+                        After::Ask(next) => next,
+                        After::Start(started) => return Ok(Step::Start(started)),
+                        After::Quit => return Ok(Step::Quit),
+                    }
+                }
+                AccountsKey::SetModels { account, models } => {
+                    let done =
+                        accounts::set_models(&self.user_file, &account, models, &self.config);
+                    match self.edited(io, &account, done).await? {
+                        After::Ask(next) => next,
+                        After::Start(started) => return Ok(Step::Start(started)),
+                        After::Quit => return Ok(Step::Quit),
+                    }
+                }
+                AccountsKey::Rename { from, to } => match self.rename(io, &from, &to).await? {
+                    After::Ask(next) => next,
+                    After::Start(started) => return Ok(Step::Start(started)),
+                    After::Quit => return Ok(Step::Quit),
+                },
+                AccountsKey::Probe(account) | AccountsKey::OpenModels(account) => {
+                    self.probe(io, &account).await?
+                }
             };
-            if next == DialogKey::None {
+            if next == AccountsKey::None {
                 return Ok(Step::Stay);
             }
             request = next;
         }
+    }
+
+    fn load_detail(&mut self, account: &str) -> AccountsKey {
+        match accounts::detail(
+            &self.config,
+            &self.user_file,
+            &self.dirs.data,
+            &*self.env,
+            account,
+            &[],
+        ) {
+            Ok(detail) => self.dialog.finish(Outcome::Detail(Box::new(detail))),
+            Err(e) => self.dialog.finish(Outcome::Failed(chain(&e))),
+        }
+    }
+
+    /// An edit written to the user file: the account as the file now defines it replaces the
+    /// one in the configuration, and the model is resolved again, since the edit may have fixed
+    /// (or broken) the account the session was waiting on.
+    async fn edited<S: Surface>(
+        &mut self,
+        io: &mut Io<S>,
+        name: &str,
+        done: Result<fontaine_sdk::core::config::Account, AccountsError>,
+    ) -> io::Result<After> {
+        let account = match done {
+            Ok(account) => account,
+            Err(e) => return Ok(After::Ask(self.dialog.finish(Outcome::Failed(chain(&e))))),
+        };
+        self.config.accounts.insert(name.to_string(), account);
+        self.refresh_rows();
+        if let Some(started) = self.retry(io).await? {
+            return Ok(After::Start(started));
+        }
+        Ok(After::Ask(self.load_detail(name)))
+    }
+
+    async fn rename<S: Surface>(
+        &mut self,
+        io: &mut Io<S>,
+        from: &str,
+        to: &str,
+    ) -> io::Result<After> {
+        let fail = |this: &mut Self, text: String| {
+            Ok(After::Ask(this.dialog.finish(Outcome::Failed(text))))
+        };
+        // Agent files are not loaded here, so they are read now: one naming the account stops it.
+        let mut warnings = Vec::new();
+        let servers: Vec<String> = self.config.mcp_servers.keys().cloned().collect();
+        let loaded =
+            fontaine_sdk::core::extensions::load(&mut fontaine_sdk::core::extensions::LoadParams {
+                config_dir: &self.dirs.config,
+                project_root: &self.config.workspace,
+                servers: &servers,
+                plugins: &[],
+                warnings: &mut warnings,
+            });
+        let extensions = match loaded {
+            Ok(extensions) => extensions,
+            Err(e) => {
+                return fail(
+                    self,
+                    format!(
+                        "could not read the agent files, so the rename was refused: {}",
+                        chain(&e)
+                    ),
+                );
+            }
+        };
+        let user_agents = accounts::user_agent_models(&extensions.agent_types);
+        let renamed = match accounts::rename(
+            &self.user_file,
+            &self.dirs.data,
+            from,
+            to,
+            &self.config,
+            &user_agents,
+        ) {
+            Ok(renamed) => renamed,
+            Err(e) => return fail(self, chain(&e)),
+        };
+        accounts::rename_in_config(&mut self.config, from, to);
+        self.config.accounts.insert(to.to_string(), renamed.account);
+        if let Some(model) = self.model_override.as_mut() {
+            *model = match fontaine_sdk::core::models::ModelRef::parse(model) {
+                Some(reference) if reference.account == from => {
+                    format!("{to}/{}", reference.model)
+                }
+                _ => model.clone(),
+            };
+        }
+        if let Some(e) = renamed.old_entry_kept {
+            self.warnings.push(format!(
+                "renamed; the old name's stored copy could not be removed: {}",
+                chain(&e)
+            ));
+        }
+        self.refresh_rows();
+        if let Some(started) = self.retry(io).await? {
+            return Ok(After::Start(started));
+        }
+        let next = self.dialog.finish(Outcome::Renamed {
+            from: from.to_string(),
+            to: to.to_string(),
+        });
+        Ok(After::Ask(next))
+    }
+
+    async fn probe<S: Surface>(
+        &mut self,
+        io: &mut Io<S>,
+        account: &str,
+    ) -> io::Result<AccountsKey> {
+        self.status = Some(format!("asking {account} for its models…"));
+        self.redraw(io)?;
+        let switcher = Switcher::new(
+            self.config.clone(),
+            self.dirs.data.clone(),
+            self.env.clone(),
+            Some(self.session_id.clone()),
+        );
+        let probe = switcher
+            .probe(account, std::time::Duration::from_secs(10))
+            .await;
+        self.status = None;
+        Ok(self.dialog.finish(Outcome::Listed {
+            account: account.to_string(),
+            probe,
+        }))
     }
 
     async fn store_key<S: Surface>(
@@ -795,7 +983,7 @@ impl Setup {
                             {
                                 break None;
                             }
-                            if self.dialog.handle_key(key) == DialogKey::CancelSignIn {
+                            if self.dialog.handle_key(key) == AccountsKey::CancelSignIn {
                                 break None;
                             }
                         }
@@ -814,7 +1002,7 @@ impl Setup {
             )),
             None => {
                 self.dialog.cancel_sign_in();
-                Ok(After::Ask(DialogKey::None))
+                Ok(After::Ask(AccountsKey::None))
             }
         }
     }
@@ -842,10 +1030,12 @@ impl Setup {
     }
 }
 
-/// What follows a log-in attempt.
+/// What follows a log-in attempt. Built once per request and consumed at once, so the size of the
+/// dialog's request is not worth a box on every path.
+#[allow(clippy::large_enum_variant)]
 enum After {
     /// The dialog's answer to the result, which may ask for more.
-    Ask(DialogKey),
+    Ask(AccountsKey),
     Start(Box<(Models, Config)>),
     Quit,
 }
@@ -874,7 +1064,7 @@ mod tests {
             env: &|_| None,
         })
         .unwrap();
-        let (dialog, _) = ProviderDialog::new(Vec::new(), None);
+        let (dialog, _) = AccountsScreen::new(Vec::new(), None);
         let setup = Setup {
             config,
             dirs,
@@ -900,7 +1090,7 @@ mod tests {
             .collect();
         let at = |needle: &str| rows.iter().position(|r| r.contains(needle));
         let error = at("no main model").expect("the error is shown");
-        let dialog = at("providers").expect("the dialog is shown");
+        let dialog = at("accounts").expect("the dialog is shown");
         assert!(error < dialog, "{rows:#?}");
         assert!(at("+ add account").is_some_and(|row| row > dialog));
     }

@@ -211,8 +211,10 @@ may contain slashes of its own (`router/anthropic/claude-sonnet-4-6`).
 
 Account names are not empty and contain no `/`. Accounts can be set from the user file or from
 `--settings` only: a project file cannot choose an endpoint or a credential source. The per-account
-network keys are edited by hand; the account setup flow in the terminal UI writes only `kind` and
-`base_url`.
+network keys, like every other key in this table, can be edited in the terminal UI: `/accounts` writes
+them to your user settings file, checks each edit like a config load and applies it to the running
+session, and it can rename an account along with every model setting that names it. `kind`, and an
+account defined in `--settings`, stay hand-edited.
 
 A host that serves Claude under a name of its own maps it to the catalog model with `model_facts`:
 
@@ -1634,12 +1636,14 @@ resource = "https://mcp.example.com/mcp"
 ```
 
 `/login` in the terminal UI is the way to store a credential interactively; see
-[Managing providers](tui.md#managing-providers). For a key-based account it reads the key into a
+[Managing accounts](tui.md#managing-accounts). For a key-based account it reads the key into a
 hidden field and writes it here, and for an `opencode-go` account it runs a device sign-in: it
 shows a verification URL and a code, waits while you approve it in a browser, and stores the token
-pair as an `oauth` entry. The account can also be added in the dialog, which writes its
+pair as an `oauth` entry. The account can also be added in the accounts screen, which writes its
 `[accounts.<name>]` table to your user settings file in place, keeping the file's comments and
-layout. The credentials file is written through the owner-only writer and every other entry in it
+layout. Changing an account's `base_url` there deletes its stored credential before the write, so a
+key never reaches an endpoint it was not stored for. Renaming an account copies its entry to the new
+name under the lock, refuses a name that already has an entry, and then removes the old one. The credentials file is written through the owner-only writer and every other entry in it
 is kept. A file that cannot be parsed is never overwritten. Logging out and removing an account
 delete its entry. An MCP server's entry is written by `fontaine mcp login` and deleted by
 `fontaine mcp logout`; it holds an OAuth token bound to that one server URL, never one of your

@@ -372,7 +372,7 @@ pub(crate) fn transcript_has_keys(app: &App) -> bool {
         && app.resume.is_none()
         && app.rewind.is_none()
         && app.config.is_none()
-        && app.providers.is_none()
+        && app.accounts.is_none()
         && app.agents.is_none()
         && app.approval.is_none()
         && app.questions.is_empty()
@@ -466,12 +466,16 @@ pub(crate) fn overlay_in(
             ..Overlay::new("config", panel.body_as(width, rows, theme, linear), footer)
         };
     }
-    if let Some(dialog) = &app.providers {
+    if let Some(dialog) = &app.accounts {
         let footer = dialog.footer();
         let rows = body_rows(app, width, height, footer.len());
         return Overlay {
             field: dialog.field(),
-            ..Overlay::new("providers", dialog.body(width, rows, theme), footer)
+            ..Overlay::new(
+                "accounts",
+                dialog.body_as(width, rows, theme, linear),
+                footer,
+            )
         };
     }
     if let Some(panel) = &app.agents {
@@ -904,7 +908,7 @@ mod tests {
         assert!(app.slash.menu.len() > MAX_MENU_ROWS);
         let rows = body(&app);
         assert_eq!(rows.len(), MAX_MENU_ROWS);
-        assert!(rows[0].starts_with("> /add-dir"), "{rows:?}");
+        assert!(rows[0].starts_with("> /accounts"), "{rows:?}");
 
         down(&mut app, MAX_MENU_ROWS + 2);
         let rows = body(&app);

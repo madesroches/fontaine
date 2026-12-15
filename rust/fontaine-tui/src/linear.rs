@@ -1495,7 +1495,7 @@ mod tests {
             state: SignInState::NotSignedIn,
         }];
         let mut rig = Rig::new();
-        rig.app.providers = Some(crate::provider_dialog::ProviderDialog::new(rows, Some("work")).0);
+        rig.app.accounts = Some(crate::accounts_screen::AccountsScreen::new(rows, Some("work")).0);
         let opened = rig.render();
         assert!(opened.contains("API key for `work`"), "{opened:?}");
         assert!(

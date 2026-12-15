@@ -43,7 +43,7 @@ phone.
 - [Providers](providers.md): every account kind side by side, how to choose between them, the
   easily confused pairs, and a minimal example for each.
 - [The terminal UI](tui.md): keys, the status bar, approval prompts, the guardian's denials,
-  `/denied`, `/login`, `/model`, `/effort`, `/guardian-model`, `/guardian-disable`, `/guardian-enable`, `/auto-mode-setup`, `/add-dir`, `/output-style`, `/help`,
+  `/denied`, `/accounts`, `/login`, `/logout`, `/model`, `/effort`, `/guardian-model`, `/guardian-disable`, `/guardian-enable`, `/auto-mode-setup`, `/add-dir`, `/output-style`, `/help`,
   `/status`, `/permissions`, `/mcp`, `/hooks`, `/skills`, `/plugins`, `/plugin`, `/reload-plugins`, `/copy`, `/memory`, `/init`,
   `/clear`, `/compact`, `/btw` (side questions), `/recap` (session report),
   `/cost` and `/usage` (token usage and spend by source and by model), `/context`, `/config`, `/theme`, `/loop` and scheduled prompts, `/goal`, `/resume`, `/branch`,

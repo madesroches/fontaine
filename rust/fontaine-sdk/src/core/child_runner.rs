@@ -319,7 +319,8 @@ pub struct ChildContext {
     pub tool_server: ToolServerHandle,
     pub main: Arc<RwLock<MainModel>>,
     pub switcher: Option<SharedSwitcher>,
-    /// The session's model roles, and the chains every child on a role shares.
+    /// The roles and chains of a session with no switcher; with one, they are read through it
+    /// (see [`ChildContext::roles`]) so a rename of an account reaches children started later.
     pub roles: Arc<Roles>,
     pub chains: Arc<RoleChains>,
     /// Whether the run has an explicit cost cap, which skips unpriced fall-through entries.
@@ -413,6 +414,18 @@ struct ChildList {
 }
 
 impl ChildContext {
+    /// The session's model roles and the chains every child on a role shares, read through the
+    /// shared switcher when there is one so a replaced set is seen at once.
+    fn roles_and_chains(&self) -> (Arc<Roles>, Arc<RoleChains>) {
+        match &self.switcher {
+            Some(switcher) => {
+                let switcher = read(switcher, "model switcher");
+                (switcher.shared_roles(), switcher.role_chains().clone())
+            }
+            None => (self.roles.clone(), self.chains.clone()),
+        }
+    }
+
     fn switcher(&self) -> Option<crate::core::models::Switcher> {
         // Cloned out of the lock: resolving a model awaits.
         self.switcher
@@ -425,6 +438,7 @@ impl ChildContext {
     async fn model_for(&self, spec: &ModelSpec, id: &str) -> Result<Resolved, String> {
         let main = read(&self.main, "main model").clone();
         let switcher = self.switcher();
+        let (roles, chains) = self.roles_and_chains();
         let mut list = None;
         let handle = match spec {
             ModelSpec::Main => {
@@ -456,7 +470,7 @@ impl ChildContext {
                 let (handle, _) = switcher.main(text).await.map_err(|e| chain(&e))?;
                 handle
             }
-            ModelSpec::Named(name) if self.roles.get(name).is_none() => {
+            ModelSpec::Named(name) if roles.get(name).is_none() => {
                 let Some(switcher) = switcher else {
                     return Err("models cannot be resolved in this session".to_string());
                 };
@@ -476,7 +490,7 @@ impl ChildContext {
                 let Some(switcher) = switcher else {
                     return Err("models cannot be resolved in this session".to_string());
                 };
-                let chain = self.chains.chain_for(&self.roles, spec)?;
+                let chain = chains.chain_for(&roles, spec)?;
                 let at = chain.active();
                 let (handle, _) = switcher
                     .main(&chain.entries[at].to_string())
@@ -1286,7 +1300,8 @@ async fn fall_back_child(
     spent: &BTreeSet<String>,
 ) -> Result<(), String> {
     let context = &shared.context;
-    let Some(chain) = context.chains.chain_of_role(&context.roles, FALLBACK_ROLE) else {
+    let (roles, chains) = context.roles_and_chains();
+    let Some(chain) = chains.chain_of_role(&roles, FALLBACK_ROLE) else {
         return Err(String::new());
     };
     let current = shared.list();

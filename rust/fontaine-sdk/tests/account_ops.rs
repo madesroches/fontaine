@@ -357,3 +357,288 @@ async fn a_kind_without_a_sign_in_refuses_one() {
     .unwrap_err();
     assert!(err.to_string().contains("no sign-in"), "{err}");
 }
+
+const WORK: &str = "# mine\n[accounts.work]\nkind = \"openai-compatible\"\nbase_url = \"http://one.example\"\n\n[model]\nmodel = \"work/m1\"\n\n[models.roles]\ncoding = [\"work/m2\"]\n";
+
+#[test]
+fn a_rename_moves_the_settings_and_the_stored_key() {
+    let w = World::new();
+    w.user_file(WORK);
+    credentials::store(&w.data, "work", "sk-work").unwrap();
+    let config = w.load().unwrap();
+    let path = w.config.join("config.toml");
+    let renamed = accounts::rename(&path, &w.data, "work", "home", &config, &[]).unwrap();
+    assert_eq!(
+        renamed.account.base_url.as_deref(),
+        Some("http://one.example")
+    );
+    assert_eq!(renamed.rewritten.len(), 2, "{:?}", renamed.rewritten);
+    assert!(renamed.old_entry_kept.is_none());
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(
+        text.contains("[accounts.home]") && !text.contains("work"),
+        "{text}"
+    );
+    let stored = Credentials::load(&w.data).unwrap();
+    assert!(matches!(stored.account("home"), Some(StoredCredential::ApiKey(k)) if k == "sk-work"));
+    assert!(stored.account("work").is_none());
+    assert!(w.load().is_ok());
+}
+
+#[test]
+fn a_rename_is_refused_for_a_taken_name_a_bad_name_and_a_foreign_definition() {
+    let w = World::new();
+    w.user_file(&format!("{WORK}\n[accounts.spare]\nkind = \"ollama\"\n"));
+    credentials::store(&w.data, "spare", "sk-spare").unwrap();
+    credentials::store(&w.data, "ghosted", "sk-ghost").unwrap();
+    let config = w.load().unwrap();
+    let path = w.config.join("config.toml");
+    let before = std::fs::read_to_string(&path).unwrap();
+    let err = |to: &str| accounts::rename(&path, &w.data, "work", to, &config, &[]).unwrap_err();
+    assert!(matches!(err("ghosted"), AccountsError::NameTaken));
+    assert!(matches!(err("spare"), AccountsError::Invalid(_)));
+    assert!(matches!(err("a/b"), AccountsError::Invalid(_)));
+    assert!(matches!(
+        accounts::rename(&path, &w.data, "nope", "fresh", &config, &[]).unwrap_err(),
+        AccountsError::NotInUserFile
+    ));
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+
+    // Another layer shadows `work`.
+    let settings = w.root.join("overlay.toml");
+    common::write(
+        &settings,
+        "[accounts.work]\nkind = \"openai-compatible\"\nbase_url = \"http://two.example\"\n",
+    );
+    let shadowed = w.load_with_settings(&settings).unwrap();
+    assert!(matches!(
+        accounts::rename(&path, &w.data, "work", "fresh", &shadowed, &[]).unwrap_err(),
+        AccountsError::NotInUserFile
+    ));
+}
+
+#[test]
+fn a_rename_is_refused_while_another_layer_or_an_agent_file_names_the_account() {
+    let w = World::new();
+    w.user_file(
+        "[accounts.work]\nkind = \"openai-compatible\"\nbase_url = \"http://one.example\"\n",
+    );
+    let settings = w.root.join("overlay.toml");
+    common::write(
+        &settings,
+        "[model]\nmodel = \"work/m1\"\n\n[models.roles]\ncoding = [\"work/m2\"]\n",
+    );
+    let config = w.load_with_settings(&settings).unwrap();
+    let path = w.config.join("config.toml");
+    match accounts::rename(&path, &w.data, "work", "home", &config, &[]).unwrap_err() {
+        AccountsError::Dangling { keys } => {
+            assert!(keys.iter().any(|k| k == "[model] model"), "{keys:?}");
+            assert!(
+                keys.iter().any(|k| k == "[models.roles] coding"),
+                "{keys:?}"
+            );
+        }
+        other => panic!("{other:?}"),
+    }
+
+    let w = World::new();
+    w.user_file(WORK);
+    let config = w.load().unwrap();
+    let path = w.config.join("config.toml");
+    let agent = (w.config.join("agents/rev.md"), "work/m9".to_string());
+    match accounts::rename(&path, &w.data, "work", "home", &config, &[agent]).unwrap_err() {
+        AccountsError::Dangling { keys } => assert!(keys[0].contains("rev.md"), "{keys:?}"),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failed_settings_write_leaves_the_key_under_the_old_name_only() {
+    use std::os::unix::fs::PermissionsExt;
+    let w = World::new();
+    w.user_file(WORK);
+    credentials::store(&w.data, "work", "sk-work").unwrap();
+    let config = w.load().unwrap();
+    let path = w.config.join("config.toml");
+    // The lock file must exist before the directory stops taking new files.
+    drop(fontaine_sdk::core::file_lock::lock(&path).unwrap());
+    std::fs::set_permissions(&w.config, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let probe = std::fs::write(w.config.join("probe"), "x");
+    if probe.is_ok() {
+        // Running as a user the mode does not bind (root): the failure cannot be produced.
+        std::fs::set_permissions(&w.config, std::fs::Permissions::from_mode(0o755)).unwrap();
+        return;
+    }
+    let result = accounts::rename(&path, &w.data, "work", "home", &config, &[]);
+    std::fs::set_permissions(&w.config, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(result.is_err());
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), WORK);
+    let stored = Credentials::load(&w.data).unwrap();
+    assert!(stored.account("work").is_some());
+    assert!(stored.account("home").is_none(), "the copy is cleaned up");
+}
+
+#[test]
+fn changing_base_url_drops_the_key_first_and_an_unchanged_url_keeps_it() {
+    let w = World::new();
+    w.user_file(WORK);
+    credentials::store(&w.data, "work", "sk-work").unwrap();
+    let config = w.load().unwrap();
+    let path = w.config.join("config.toml");
+    let set = |url: Option<&str>| {
+        accounts::set_field(
+            &path,
+            &w.data,
+            "work",
+            "base_url",
+            url.map(toml_edit::Value::from),
+            &config,
+        )
+    };
+    set(Some(" http://one.example ")).unwrap();
+    assert!(
+        Credentials::load(&w.data)
+            .unwrap()
+            .account("work")
+            .is_some()
+    );
+
+    // Refused: nothing is removed.
+    assert!(set(Some("not a url")).is_err());
+    assert!(set(None).is_err(), "openai-compatible requires a base_url");
+    assert!(
+        Credentials::load(&w.data)
+            .unwrap()
+            .account("work")
+            .is_some()
+    );
+
+    let account = set(Some("http://two.example")).unwrap();
+    assert_eq!(account.base_url.as_deref(), Some("http://two.example"));
+    assert!(
+        Credentials::load(&w.data)
+            .unwrap()
+            .account("work")
+            .is_none()
+    );
+    assert!(
+        std::fs::read_to_string(&path)
+            .unwrap()
+            .contains("http://two.example")
+    );
+}
+
+#[test]
+fn other_keys_keep_the_credential_and_the_returned_account_is_the_files() {
+    let w = World::new();
+    w.user_file(WORK);
+    credentials::store(&w.data, "work", "sk-work").unwrap();
+    let config = w.load().unwrap();
+    let path = w.config.join("config.toml");
+    let account = accounts::set_field(
+        &path,
+        &w.data,
+        "work",
+        "api_key_env",
+        Some("WORK_KEY".into()),
+        &config,
+    )
+    .unwrap();
+    assert_eq!(account.api_key_env.as_deref(), Some("WORK_KEY"));
+    assert!(
+        Credentials::load(&w.data)
+            .unwrap()
+            .account("work")
+            .is_some()
+    );
+    let reloaded = w.load().unwrap();
+    assert_eq!(reloaded.accounts["work"], account);
+
+    // A key the kind does not accept is refused.
+    assert!(matches!(
+        accounts::set_field(
+            &path,
+            &w.data,
+            "work",
+            "cli_path",
+            Some("/x".into()),
+            &config
+        ),
+        Err(AccountsError::Invalid(_))
+    ));
+    assert!(matches!(
+        accounts::set_field(
+            &path,
+            &w.data,
+            "work",
+            "nonsense",
+            Some("x".into()),
+            &config
+        ),
+        Err(AccountsError::Invalid(_))
+    ));
+    // Removing the key works.
+    let account =
+        accounts::set_field(&path, &w.data, "work", "api_key_env", None, &config).unwrap();
+    assert_eq!(account.api_key_env, None);
+}
+
+#[test]
+fn models_and_tables_are_written_and_an_empty_list_is_refused() {
+    let w = World::new();
+    w.user_file(WORK);
+    let config = w.load().unwrap();
+    let path = w.config.join("config.toml");
+    let account =
+        accounts::set_models(&path, "work", Some(vec!["a".into(), "b".into()]), &config).unwrap();
+    assert_eq!(account.models, Some(vec!["a".to_string(), "b".to_string()]));
+    assert!(accounts::set_models(&path, "work", Some(vec![]), &config).is_err());
+    let account = accounts::set_models(&path, "work", None, &config).unwrap();
+    assert_eq!(account.models, None);
+
+    let table = fontaine_sdk::core::account_fields::pairs_to_table(
+        "wires",
+        &[("m1".to_string(), "responses".to_string())],
+    )
+    .unwrap();
+    assert!(accounts::set_table(&path, "work", "wires", table, &config).is_err());
+}
+
+#[test]
+fn rename_in_config_rewrites_every_reference_shape_and_leaves_other_accounts_alone() {
+    let w = World::new();
+    w.user_file(
+        "[accounts.work]\nkind = \"ollama\"\n\n[accounts.other]\nkind = \"ollama\"\n\n[model]\nmodel = [\"work/a\", \"other/work-x\"]\n\n[guardian]\nmodel = \"work/g\"\n\n[models.roles]\ncoding = [\"work/m\"]\n\n[agents.types.rev]\nmodel = \"work/z\"\n",
+    );
+    let mut config = w.load().unwrap();
+    assert!(accounts::rename_in_config(&mut config, "work", "home"));
+    assert!(config.accounts.contains_key("home") && !config.accounts.contains_key("work"));
+    assert_eq!(
+        config.model.as_ref().unwrap().entries(),
+        ["home/a", "other/work-x"]
+    );
+    assert_eq!(config.guardian.model.as_deref(), Some("home/g"));
+    assert_eq!(config.roles["coding"], ["home/m"]);
+    assert_eq!(
+        config.agents.types["rev"].model.as_ref().unwrap().entries(),
+        ["home/z"]
+    );
+}
+
+#[test]
+fn the_detail_lists_the_keys_the_kind_accepts_and_where_the_account_is_used() {
+    let w = World::new();
+    w.user_file(WORK);
+    let config = w.load().unwrap();
+    let path = w.config.join("config.toml");
+    let detail = accounts::detail(&config, &path, &w.data, &env_of(&[]), "work", &[]).unwrap();
+    assert_eq!(detail.defined_in, accounts::DefinedIn::UserFile);
+    assert!(detail.fields.iter().any(|f| f.key == "base_url" && f.set));
+    assert!(!detail.fields.iter().any(|f| f.key == "cli_path"));
+    assert!(
+        detail.used_by.iter().any(|u| u == "[model] model"),
+        "{:?}",
+        detail.used_by
+    );
+}

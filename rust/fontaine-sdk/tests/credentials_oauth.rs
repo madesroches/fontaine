@@ -119,3 +119,53 @@ fn an_api_key_store_waits_for_the_lock_and_keeps_a_rotation_made_meanwhile() {
     };
     assert_eq!(t.refresh, "rt-2");
 }
+
+#[test]
+fn an_oauth_copy_keeps_its_metadata_and_removing_a_credential_forgets_its_token_source() {
+    use fontaine_sdk::core::providers::device_flow::RefreshError;
+    use fontaine_sdk::core::providers::token_source::{Refresher, TokenSource};
+    use std::sync::Arc;
+
+    struct NoRefresh;
+    impl Refresher for NoRefresh {
+        fn refresh<'a>(
+            &'a self,
+            _: &'a OAuthTokens,
+        ) -> futures::future::BoxFuture<'a, Result<OAuthTokens, RefreshError>> {
+            unreachable!("the tokens are fresh")
+        }
+    }
+
+    let w = World::new();
+    write(&w.data.join("credentials.toml"), GO_FILE);
+    let lock = credentials::lock(&w.data).unwrap();
+    assert!(credentials::copy_entry_locked(&w.data, "go", "moved", &lock).unwrap());
+    drop(lock);
+    let Some(StoredCredential::OAuth(t)) = Credentials::load(&w.data).unwrap().account("moved")
+    else {
+        panic!("expected an oauth entry");
+    };
+    assert_eq!(t.extra["org_id"], "org_1");
+
+    let far = 4_000_000_000;
+    let old = OAuthTokens {
+        access: "old-access".into(),
+        refresh: "old-refresh".into(),
+        expires_at: far,
+        extra: Default::default(),
+    };
+    let first = TokenSource::shared(&w.data, "go", old, Arc::new(NoRefresh));
+    credentials::remove(&w.data, "go").unwrap();
+    let new = OAuthTokens {
+        access: "new-access".into(),
+        refresh: "new-refresh".into(),
+        expires_at: far - 1,
+        extra: Default::default(),
+    };
+    let second = TokenSource::shared(&w.data, "go", new, Arc::new(NoRefresh));
+    assert!(!Arc::ptr_eq(&first, &second));
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    assert_eq!(rt.block_on(second.token()).unwrap(), "new-access");
+}

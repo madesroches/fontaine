@@ -209,7 +209,7 @@ impl<R: FnMut(&mut App)> Ui<R> {
         };
         let current = runtime.models.main.reference.clone();
         let scope = account.map_or(String::new(), |name| format!("models of {name} · "));
-        self.app.models = Some(ModelPicker::new(
+        let picker = ModelPicker::new(
             PickerPurpose::Main,
             format!(
                 "{scope}model {current} · guardian {}",
@@ -218,7 +218,13 @@ impl<R: FnMut(&mut App)> Ui<R> {
             Some(current),
             self.recent.list(PickerPurpose::Main),
             groups,
-        ));
+        );
+        // Inside one account's picker the way back to the accounts is the screen it came from.
+        self.app.models = Some(if account.is_none() {
+            picker.with_manage_accounts()
+        } else {
+            picker
+        });
     }
 
     /// `/guardian-model`: opens the picker over a live listing, or pins the

@@ -1,11 +1,17 @@
-//! Account operations behind the provider dialog: listing accounts with their sign-in state,
-//! adding one to the user settings file, storing or removing a credential, signing in, and
-//! removing an account. Nothing here prints; progress goes to a caller-given sink.
+//! Account operations behind the accounts screen: listing accounts with their sign-in state,
+//! adding one to the user settings file, editing or renaming it, storing or removing a
+//! credential, signing in, and removing an account. Nothing here prints; progress goes to a
+//! caller-given sink.
 
 use std::fmt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-use crate::core::config::{Account, AccountKind, Config, ConfigError, EnvLookup, check_account};
+use crate::agents::registry::{AgentType, ModelSpec, TypeOrigin};
+use crate::core::account_fields::{self, FieldEdit, Group, Raw};
+use crate::core::config::{
+    Account, AccountKind, Column, Config, ConfigError, EnvLookup, OneOrMany, check_account,
+    parse_settings,
+};
 use crate::core::credentials::{self, Credentials, StoredCredential};
 use crate::core::model_roles::Roles;
 use crate::core::models::{Credential, credential};
@@ -15,6 +21,7 @@ use crate::core::user_config;
 use crate::tools::error_chain::chain;
 use crate::tools::tls::LoadedNetwork;
 
+pub use crate::core::models::Probe;
 pub use crate::core::providers::{BaseUrlPolicy, SignInStep};
 
 /// The facts a new account needs; everything else keeps its default.
@@ -89,6 +96,13 @@ pub enum AccountsError {
     },
     /// The account is defined in another settings file than the user's own.
     NotInUserFile,
+    /// A credential is already stored under the name a rename or an add wants.
+    NameTaken,
+    /// Model settings outside the user file, or user agent files, still name the account; each
+    /// entry says where, so the user can edit it by hand.
+    Dangling {
+        keys: Vec<String>,
+    },
     Invalid(String),
     /// The account is gone from the settings, but its stored credential could not be removed.
     CredentialKept {
@@ -109,6 +123,15 @@ impl fmt::Display for AccountsError {
             AccountsError::NotInUserFile => {
                 f.write_str("the account is defined in another settings file than your own")
             }
+            AccountsError::NameTaken => {
+                f.write_str("a credential is already stored under that name")
+            }
+            AccountsError::Dangling { keys } => write!(
+                f,
+                "still named by {}; edit {} by hand first",
+                keys.join(", "),
+                if keys.len() == 1 { "it" } else { "them" }
+            ),
             AccountsError::Invalid(message) => f.write_str(message),
             AccountsError::CredentialKept { account, .. } => write!(
                 f,
@@ -211,7 +234,7 @@ pub fn check_name_in(name: &str, exists: &dyn Fn(&str) -> bool) -> Result<(), Ru
     Ok(())
 }
 
-fn check_base_url(url: &str) -> Result<(), RuntimeError> {
+pub(crate) fn check_base_url(url: &str) -> Result<(), RuntimeError> {
     let parsed = url::Url::parse(url)
         .map_err(|e| RuntimeError::caused(format!("`{url}` is not a URL"), e))?;
     if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
@@ -376,10 +399,10 @@ pub fn check_roles_survive(config: &Config, name: &str) -> Result<(), AccountsEr
 /// has one refuses a removal of an account in use before calling this. A model setting in the
 /// user file that names the account also refuses it, so the file is never left dangling.
 pub fn remove(user_file: &Path, data_dir: &Path, name: &str) -> Result<(), AccountsError> {
-    let key = user_config::model_key_naming(user_file, name)
+    let keys = user_config::model_keys_naming(user_file, name)
         .map_err(|e| io_error(format!("could not read {}", user_file.display()), e))?;
-    if let Some(key) = key {
-        return Err(AccountsError::InSettings { key });
+    if let Some(first) = keys.into_iter().next() {
+        return Err(AccountsError::InSettings { key: first.display });
     }
     let removed = user_config::remove_account(user_file, name).map_err(|e| {
         io_error(
@@ -397,7 +420,530 @@ pub fn remove(user_file: &Path, data_dir: &Path, name: &str) -> Result<(), Accou
     Ok(())
 }
 
+/// Refuses an edit of an account the user file does not define on its own: another layer's
+/// definition shadows it, or only `--settings` defines it. The file is read rather than
+/// `Config.sources`, which is built once at load and misses accounts the session added.
+pub fn check_editable(user_file: &Path, config: &Config, name: &str) -> Result<(), AccountsError> {
+    check_defined_only_in_user_file(config, name)?;
+    let defined = user_config::defines_account(user_file, name)
+        .map_err(|e| io_error(format!("could not read {}", user_file.display()), e))?;
+    if !defined {
+        return Err(AccountsError::NotInUserFile);
+    }
+    Ok(())
+}
+
+/// `[accounts.<name>]` as the user file defines it now.
+pub fn read_account(user_file: &Path, name: &str) -> Result<Account, AccountsError> {
+    let text = match crate::core::file_lock::read_shared(user_file) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => {
+            return Err(io_error(
+                format!("could not read {}", user_file.display()),
+                e,
+            ));
+        }
+    };
+    let settings = parse_settings(&text, user_file, Column::User)
+        .map_err(|e| AccountsError::Invalid(chain(&e)))?;
+    settings
+        .accounts
+        .and_then(|mut accounts| accounts.remove(name))
+        .ok_or(AccountsError::NotInUserFile)
+}
+
+fn write_error(user_file: &Path, what: &str, e: std::io::Error) -> AccountsError {
+    // A file that would not load is the user's key being refused, not an I/O failure.
+    if e.kind() == std::io::ErrorKind::InvalidData {
+        return AccountsError::Invalid(chain(&e));
+    }
+    io_error(
+        format!("could not save {what} to {}", user_file.display()),
+        e,
+    )
+}
+
+fn check_key(config: &Config, name: &str, key: &str, setting: bool) -> Result<(), AccountsError> {
+    let row = account_fields::find(key)
+        .ok_or_else(|| AccountsError::Invalid(format!("`{key}` is not an account key")))?;
+    let account = config
+        .accounts
+        .get(name)
+        .ok_or(AccountsError::NotInUserFile)?;
+    let provider = account.kind.provider();
+    if setting && !(row.applies)(provider) {
+        return Err(AccountsError::Invalid(format!(
+            "`{key}` is not used by kind = \"{}\"",
+            provider.name()
+        )));
+    }
+    Ok(())
+}
+
+/// Sets or, for `None`, removes one key of `[accounts.<name>]` in the user file and returns the
+/// account as the file now defines it, for the caller to install. Changing `base_url` first
+/// drops the stored credential, after checking the change would load, so a key never reaches an
+/// endpoint it was not stored for and a refused URL never costs the key.
+pub fn set_field(
+    user_file: &Path,
+    data_dir: &Path,
+    name: &str,
+    key: &str,
+    value: Option<toml_edit::Value>,
+    config: &Config,
+) -> Result<Account, AccountsError> {
+    check_editable(user_file, config, name)?;
+    check_key(config, name, key, value.is_some())?;
+    let current = read_account(user_file, name)?;
+    let mut value = value;
+    if key == "base_url" {
+        let wanted = value
+            .as_ref()
+            .map(account_fields::value_text)
+            .map(|text| text.trim().to_string());
+        let wanted = wanted.filter(|text| !text.is_empty());
+        if wanted == current.base_url {
+            return Ok(current);
+        }
+        let mut after = current.clone();
+        after.base_url.clone_from(&wanted);
+        if let Some(url) = &wanted {
+            check_base_url(url).map_err(|e| AccountsError::Invalid(chain(&e)))?;
+        }
+        check_account(name, &after)
+            .map_err(|(key, message)| AccountsError::Invalid(format!("{key}: {message}")))?;
+        value = wanted.map(toml_edit::Value::from);
+        credentials::remove(data_dir, name).map_err(|e| {
+            io_error(
+                format!("could not remove the stored credential for `{name}`"),
+                e,
+            )
+        })?;
+    }
+    user_config::set_value(user_file, &["accounts", name, key], value)
+        .map_err(|e| write_error(user_file, key, e))?;
+    read_account(user_file, name)
+}
+
+/// Replaces the table `[accounts.<name>.<key>]` (`context_editing`, `model_facts`, `wires`) in
+/// one write and returns the account as the file now defines it.
+pub fn set_table(
+    user_file: &Path,
+    name: &str,
+    key: &str,
+    table: toml_edit::Table,
+    config: &Config,
+) -> Result<Account, AccountsError> {
+    check_editable(user_file, config, name)?;
+    check_key(config, name, key, true)?;
+    user_config::set_table(user_file, &["accounts", name, key], table)
+        .map_err(|e| write_error(user_file, key, e))?;
+    read_account(user_file, name)
+}
+
+/// Sets the account's `models` list, or removes it for `None` so the provider's own listing
+/// applies. An empty list loads but offers nothing, so it is refused.
+pub fn set_models(
+    user_file: &Path,
+    name: &str,
+    models: Option<Vec<String>>,
+    config: &Config,
+) -> Result<Account, AccountsError> {
+    if models.as_ref().is_some_and(Vec::is_empty) {
+        return Err(AccountsError::Invalid(
+            "an empty list offers no model; choose \"every model\" to remove the list".to_string(),
+        ));
+    }
+    check_editable(user_file, config, name)?;
+    let value = models.map(|models| {
+        let mut list = toml_edit::Array::new();
+        for model in models {
+            list.push(model);
+        }
+        toml_edit::Value::Array(list)
+    });
+    user_config::set_value(user_file, &["accounts", name, "models"], value)
+        .map_err(|e| write_error(user_file, "models", e))?;
+    read_account(user_file, name)
+}
+
+fn renamed_ref(text: &str, from: &str, to: &str) -> Option<String> {
+    let reference = crate::core::models::ModelRef::parse(text)?;
+    (reference.account == from).then(|| format!("{to}/{}", reference.model))
+}
+
+fn rename_entries(entries: &mut [String], from: &str, to: &str) -> bool {
+    let mut changed = false;
+    for entry in entries {
+        if let Some(renamed) = renamed_ref(entry, from, to) {
+            *entry = renamed;
+            changed = true;
+        }
+    }
+    changed
+}
+
+fn rename_one_or_many(value: &mut OneOrMany, from: &str, to: &str) -> bool {
+    match value {
+        OneOrMany::One(one) => rename_entries(std::slice::from_mut(one), from, to),
+        OneOrMany::Many(many) => rename_entries(many, from, to),
+    }
+}
+
+/// Renames an account inside a [`Config`]: the account, and every model reference to it in the
+/// roles, `[model] model`, the guardian, its composition and the agent types. Pure; no I/O.
+/// Returns whether a role (or `[model] model`, which is the `main` role) changed.
+pub fn rename_in_config(config: &mut Config, from: &str, to: &str) -> bool {
+    if let Some(account) = config.accounts.remove(from) {
+        config.accounts.insert(to.to_string(), account);
+    }
+    if config.shadowed_accounts.remove(from) {
+        config.shadowed_accounts.insert(to.to_string());
+    }
+    let prefix = format!("accounts.{from}");
+    let moved: Vec<String> = config
+        .sources
+        .keys()
+        .filter(|key| **key == prefix || key.starts_with(&format!("{prefix}.")))
+        .cloned()
+        .collect();
+    for key in moved {
+        if let Some(slots) = config.sources.remove(&key) {
+            config
+                .sources
+                .insert(format!("accounts.{to}{}", &key[prefix.len()..]), slots);
+        }
+    }
+    let mut roles_changed = false;
+    for entries in config.roles.values_mut() {
+        roles_changed |= rename_entries(entries, from, to);
+    }
+    if let Some(model) = &mut config.model {
+        roles_changed |= rename_one_or_many(model, from, to);
+    }
+    if let Some(model) = &mut config.guardian.model
+        && let Some(renamed) = renamed_ref(model, from, to)
+    {
+        *model = renamed;
+    }
+    if let Some(composition) = &mut config.guardian.composition {
+        if let Some(model) = &mut composition.model
+            && let Some(renamed) = renamed_ref(model, from, to)
+        {
+            *model = renamed;
+        }
+        for read in composition.reads.values_mut() {
+            if let Some(model) = &mut read.model
+                && let Some(renamed) = renamed_ref(model, from, to)
+            {
+                *model = renamed;
+            }
+        }
+    }
+    for agent in config.agents.types.values_mut() {
+        if let Some(model) = &mut agent.model {
+            rename_one_or_many(model, from, to);
+        }
+    }
+    roles_changed
+}
+
+/// The model keys of the merged configuration that name `name`, spelled as
+/// [`user_config::KeyPath::display`] spells the user file's.
+fn config_keys_naming(config: &Config, name: &str) -> Vec<String> {
+    let on = |text: &str| renamed_ref(text, name, "").is_some();
+    let on_many = |entries: &[String]| entries.iter().any(|e| on(e));
+    let mut keys = Vec::new();
+    if let Some(model) = &config.model
+        && on_many(model.entries())
+    {
+        keys.push("[model] model".to_string());
+    }
+    if config.guardian.model.as_deref().is_some_and(on) {
+        keys.push("[guardian] model".to_string());
+    }
+    if let Some(composition) = &config.guardian.composition {
+        if composition.model.as_deref().is_some_and(on) {
+            keys.push("[guardian.composition] model".to_string());
+        }
+        if composition
+            .reads
+            .values()
+            .any(|read| read.model.as_deref().is_some_and(on))
+        {
+            keys.push("[guardian.composition.reads] model".to_string());
+        }
+    }
+    for (role, entries) in &config.roles {
+        if on_many(entries) {
+            keys.push(format!("[models.roles] {role}"));
+        }
+    }
+    for (ty, agent) in &config.agents.types {
+        if agent
+            .model
+            .as_ref()
+            .is_some_and(|model| on_many(model.entries()))
+        {
+            keys.push(format!("[agents.types.{ty}] model"));
+        }
+    }
+    keys
+}
+
+/// The user-file agent types of a session: their file and the `model` they name, for
+/// [`rename`]. Types from other origins live in other files this never edits.
+pub fn user_agent_models(types: &[AgentType]) -> Vec<(PathBuf, String)> {
+    types
+        .iter()
+        .filter_map(|ty| match (&ty.origin, &ty.model) {
+            (TypeOrigin::UserFile(path), Some(spec)) => {
+                let text = match spec {
+                    ModelSpec::Model(text) | ModelSpec::Named(text) => text.clone(),
+                    ModelSpec::List(list) => list.join(","),
+                    ModelSpec::Main | ModelSpec::GuardianDefault => return None,
+                };
+                Some((path.clone(), text))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// What a rename did.
+#[derive(Debug)]
+pub struct Renamed {
+    /// The account as the user file now defines it, under its new name.
+    pub account: Account,
+    /// The settings keys whose `from/<model>` references were rewritten.
+    pub rewritten: Vec<String>,
+    /// The old name's stored credential could not be removed. The settings are renamed and the
+    /// old name is no longer an account, so this is safe; the host words the warning.
+    pub old_entry_kept: Option<ConfigError>,
+}
+
+/// Renames account `from` to `to`: its settings table, every model reference to it in the user
+/// file, and its stored credential. `user_agents` are the user-file agent types and the `model`
+/// each names; one on `from` refuses the rename, as does a model key outside the user file.
+pub fn rename(
+    user_file: &Path,
+    data_dir: &Path,
+    from: &str,
+    to: &str,
+    config: &Config,
+    user_agents: &[(PathBuf, String)],
+) -> Result<Renamed, AccountsError> {
+    rename_with(
+        user_file,
+        data_dir,
+        from,
+        to,
+        config,
+        user_agents,
+        &credentials::remove,
+    )
+}
+
+fn rename_with(
+    user_file: &Path,
+    data_dir: &Path,
+    from: &str,
+    to: &str,
+    config: &Config,
+    user_agents: &[(PathBuf, String)],
+    remove_old: &dyn Fn(&Path, &str) -> Result<bool, ConfigError>,
+) -> Result<Renamed, AccountsError> {
+    check_name(to, config).map_err(|e| AccountsError::Invalid(chain(&e)))?;
+    check_editable(user_file, config, from)?;
+    let held = user_config::model_keys_holding(user_file, from)
+        .map_err(|e| io_error(format!("could not read {}", user_file.display()), e))?;
+    let mut dangling: Vec<String> = config_keys_naming(config, from)
+        .into_iter()
+        .filter(|key| !held.iter().any(|h| h.display == *key))
+        .collect();
+    for (file, model) in user_agents {
+        if model
+            .split(',')
+            .any(|entry| renamed_ref(entry.trim(), from, to).is_some())
+        {
+            dangling.push(format!("model in {}", file.display()));
+        }
+    }
+    if !dangling.is_empty() {
+        return Err(AccountsError::Dangling { keys: dangling });
+    }
+    let copied = {
+        let lock = credentials::lock(data_dir)
+            .map_err(|e| io_error("could not lock the credentials file", e))?;
+        if credentials::has_entry(data_dir, to)
+            .map_err(|e| io_error("could not read the credentials file", e))?
+        {
+            return Err(AccountsError::NameTaken);
+        }
+        credentials::copy_entry_locked(data_dir, from, to, &lock).map_err(|e| {
+            io_error(
+                format!("could not copy the stored credential of `{from}`"),
+                e,
+            )
+        })?
+    };
+    let rewritten = match user_config::rename_account(user_file, from, to) {
+        Ok(rewritten) => rewritten,
+        Err(e) => {
+            if copied {
+                // Best effort: a copy left behind would refuse the retry as `NameTaken`.
+                let _ = credentials::remove(data_dir, to);
+            }
+            return Err(write_error(user_file, &format!("the rename to `{to}`"), e));
+        }
+    };
+    let old_entry_kept = remove_old(data_dir, from).err();
+    let account = read_account(user_file, to)?;
+    Ok(Renamed {
+        account,
+        rewritten,
+        old_entry_kept,
+    })
+}
+
+/// Where an account's definition comes from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DefinedIn {
+    UserFile,
+    /// Shadowed by another layer, or defined only in `--settings`; the screen never writes it.
+    Settings,
+}
+
+/// One row of the detail pane.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FieldView {
+    pub key: &'static str,
+    pub group: Group,
+    /// The value in force, or the kind's default marked as one.
+    pub effective: String,
+    /// Whether the account sets the key itself.
+    pub set: bool,
+    /// What an editor starts from.
+    pub raw: Raw,
+}
+
+/// Everything the detail pane shows about one account, built by the host so the screen does no
+/// I/O.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AccountDetail {
+    pub name: String,
+    pub kind: AccountKind,
+    pub defined_in: DefinedIn,
+    pub state: SignInState,
+    pub endpoint: String,
+    pub fields: Vec<FieldView>,
+    /// The settings and live uses that name the account, as `[model] model`.
+    pub used_by: Vec<String>,
+}
+
+/// The detail of account `name`: the keys its kind accepts with their effective values, which
+/// settings use it, and its sign-in state. `live_uses` are the session's own uses (the main
+/// model, the guardian) the settings files do not show.
+pub fn detail(
+    config: &Config,
+    user_file: &Path,
+    data_dir: &Path,
+    env: EnvLookup<'_>,
+    name: &str,
+    live_uses: &[String],
+) -> Result<AccountDetail, AccountsError> {
+    let account = config
+        .accounts
+        .get(name)
+        .ok_or(AccountsError::NotInUserFile)?;
+    let row = rows(config, data_dir, env)
+        .map_err(|e| io_error("could not read the credentials file", e))?
+        .into_iter()
+        .find(|row| row.name == name)
+        .ok_or(AccountsError::NotInUserFile)?;
+    let defined_in = match check_editable(user_file, config, name) {
+        Ok(()) => DefinedIn::UserFile,
+        Err(AccountsError::NotInUserFile) => DefinedIn::Settings,
+        Err(e) => return Err(e),
+    };
+    let provider = account.kind.provider();
+    let fields = account_fields::FIELDS
+        .iter()
+        .filter(|field| (field.applies)(provider))
+        .map(|field| {
+            let raw = account_fields::raw(account, field.key);
+            FieldView {
+                key: field.key,
+                group: field.group,
+                effective: (field.effective)(account, account.kind),
+                set: raw != Raw::Unset,
+                raw,
+            }
+        })
+        .collect();
+    let mut used_by: Vec<String> = live_uses.to_vec();
+    for key in config_keys_naming(config, name) {
+        if !used_by.contains(&key) {
+            used_by.push(key);
+        }
+    }
+    Ok(AccountDetail {
+        name: name.to_string(),
+        kind: account.kind,
+        defined_in,
+        state: row.state,
+        endpoint: row.endpoint,
+        fields,
+        used_by,
+    })
+}
+
+/// Whether an editor of the field is the models checklist, for a host that routes on it.
+pub fn is_models_field(key: &str) -> bool {
+    account_fields::find(key).is_some_and(|row| matches!(row.edit, FieldEdit::Models))
+}
+
 /// The kinds the dialog offers, in registry order.
 pub fn kinds() -> Vec<AccountKind> {
     providers::names().map(AccountKind::named).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_failed_removal_of_the_old_entry_still_returns_the_rename() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("config.toml");
+        std::fs::write(
+            &file,
+            "[accounts.work]\nkind = \"openai-compatible\"\nbase_url = \"http://h\"\n",
+        )
+        .unwrap();
+        let data = dir.path().join("data");
+        credentials::store(&data, "work", "sk").unwrap();
+        let config = crate::core::config::load(&crate::core::config::LoadParams {
+            launch_dir: dir.path(),
+            config_dir: dir.path(),
+            data_dir: &data,
+            settings_file: None,
+            cli_rules: Default::default(),
+            env: &|_| None,
+        })
+        .unwrap();
+        let failing = |_: &Path, _: &str| -> Result<bool, ConfigError> {
+            Err(ConfigError::usage("disk full"))
+        };
+        let renamed = rename_with(&file, &data, "work", "home", &config, &[], &failing).unwrap();
+        assert!(renamed.old_entry_kept.is_some());
+        assert!(
+            std::fs::read_to_string(&file)
+                .unwrap()
+                .contains("[accounts.home]")
+        );
+        let stored = Credentials::load(&data).unwrap();
+        assert!(stored.account("home").is_some(), "the copy survives");
+    }
 }

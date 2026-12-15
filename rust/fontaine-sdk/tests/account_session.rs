@@ -833,3 +833,213 @@ async fn a_subagent_gets_context_editing_through_its_own_account() {
     );
     assert!(beta_of(request).is_some_and(|b| b.contains(CONTEXT_BETA)));
 }
+
+// ---- editing and renaming accounts in a live session ----
+
+fn gateway_account(uri: &str, extra: &str) -> String {
+    format!("[accounts.work]\nkind = \"openai-compatible\"\nbase_url = \"{uri}\"\n{extra}")
+}
+
+#[tokio::test]
+async fn probe_ignores_the_models_list_and_drops_the_cached_listing() {
+    let server = gateway().await;
+    let w = World::new();
+    w.user_file(&format!(
+        "{}\n[accounts.main]\nkind = \"openai-compatible\"\nbase_url = \"{}\"\n\n[model]\nmodel = \"main/m1\"\n",
+        gateway_account(&server.uri(), "models = [\"only\"]\n"),
+        server.uri()
+    ));
+    let mut runtime = session(&w).await;
+    let cached = runtime.model_listings(Some("work")).await.unwrap();
+    assert_eq!(cached[0].models, Ok(vec!["only".to_string()]));
+    match runtime
+        .probe_account("work", std::time::Duration::from_secs(5))
+        .await
+        .unwrap()
+    {
+        models::Probe::Listed(listing) => assert_eq!(listing.models, ["m1"]),
+        other => panic!("{other:?}"),
+    }
+    assert!(
+        runtime
+            .model_listings(None)
+            .await
+            .unwrap()
+            .iter()
+            .any(|l| l.account == "work"),
+        "the next listing refills it"
+    );
+}
+
+#[tokio::test]
+async fn probe_reports_unauthorized_and_timeout() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/models"))
+        .respond_with(ResponseTemplate::new(401).set_body_string("nope"))
+        .mount(&server)
+        .await;
+    let w = World::new();
+    w.user_file(&format!(
+        "{}\n[model]\nmodel = \"work/m1\"\n",
+        gateway_account(&server.uri(), "models = [\"m1\"]\n")
+    ));
+    let config = w.load().unwrap();
+    let env: fontaine_sdk::core::agent::EnvLookup = Arc::new(|_| None);
+    let switcher = Switcher::new(config, w.data.clone(), env, None);
+    assert_eq!(
+        switcher
+            .probe("work", std::time::Duration::from_secs(5))
+            .await,
+        models::Probe::Unauthorized
+    );
+
+    let slow = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/models"))
+        .respond_with(ResponseTemplate::new(200).set_delay(std::time::Duration::from_secs(2)))
+        .mount(&slow)
+        .await;
+    w.user_file(&gateway_account(&slow.uri(), ""));
+    let env: fontaine_sdk::core::agent::EnvLookup = Arc::new(|_| None);
+    let switcher = Switcher::new(w.load().unwrap(), w.data.clone(), env, None);
+    assert_eq!(
+        switcher
+            .probe("work", std::time::Duration::from_millis(50))
+            .await,
+        models::Probe::TimedOut
+    );
+}
+
+#[tokio::test]
+async fn a_renamed_account_moves_the_main_model_roles_and_the_guardian() {
+    let server = gateway().await;
+    let w = World::new();
+    w.user_file(&format!(
+        "{}\n[accounts.judge]\nkind = \"openai-compatible\"\nbase_url = \"{}\"\nmodels = [\"g1\"]\n\n[model]\nmodel = \"work/m1\"\n\n[guardian]\nmodel = \"judge/g1\"\n\n[models.roles]\nadvisor = [\"work/m1\"]\ncoding = [\"work/m1\"]\n",
+        gateway_account(&server.uri(), ""),
+        server.uri()
+    ));
+    let mut runtime = session(&w).await;
+    let path = w.config.join("config.toml");
+    let renamed =
+        fontaine_sdk::core::accounts::rename(&path, &w.data, "work", "home", &runtime.config, &[])
+            .unwrap();
+    let effect = runtime
+        .account_renamed("work", "home", renamed.account)
+        .await;
+    assert!(effect.main_rebuilt, "{effect:?}");
+    assert_eq!(effect.main_error, None);
+    assert_eq!(runtime.models.main.reference.to_string(), "home/m1");
+    assert_eq!(runtime.models.main_chain.entries[0].to_string(), "home/m1");
+    assert!(!runtime.config.accounts.contains_key("work"));
+    assert_eq!(runtime.config.roles["coding"], ["home/m1"]);
+    let chain = runtime.role_chain("coding").expect("the role resolves");
+    assert_eq!(chain.entries[0].to_string(), "home/m1");
+    assert_eq!(
+        runtime.role_chain("advisor").unwrap().entries[0].to_string(),
+        "home/m1"
+    );
+    runtime
+        .models
+        .main
+        .completion
+        .call(CompletionRequest::new("hi"))
+        .await
+        .unwrap();
+    let listings = runtime.model_listings(None).await.unwrap();
+    assert!(listings.iter().all(|l| l.account != "work"));
+    assert!(listings.iter().any(|l| l.account == "home"));
+}
+
+#[tokio::test]
+async fn a_renamed_guardian_account_rebuilds_the_guardian_on_the_new_name() {
+    let server = gateway().await;
+    let w = World::new();
+    w.user_file(&format!(
+        "[accounts.main]\nkind = \"openai-compatible\"\nbase_url = \"{uri}\"\n\n[accounts.judge]\nkind = \"anthropic\"\nbase_url = \"{uri}\"\nmodels = [\"g1\"]\n\n[model]\nmodel = \"main/m1\"\n\n[guardian]\nmodel = \"judge/g1\"\n",
+        uri = server.uri()
+    ));
+    credentials::store(&w.data, "judge", "sk-judge").unwrap();
+    let mut runtime = session(&w).await;
+    let path = w.config.join("config.toml");
+    let renamed = fontaine_sdk::core::accounts::rename(
+        &path,
+        &w.data,
+        "judge",
+        "referee",
+        &runtime.config,
+        &[],
+    )
+    .unwrap();
+    let effect = runtime
+        .account_renamed("judge", "referee", renamed.account)
+        .await;
+    assert!(!effect.main_rebuilt);
+    assert_eq!(runtime.state.guardian().label(), "referee/g1");
+    assert_eq!(runtime.state.guardian().unavailable_reason(), None);
+}
+
+#[tokio::test]
+async fn an_edit_that_narrows_models_below_the_main_model_is_refused() {
+    let server = gateway().await;
+    let w = World::new();
+    w.user_file(&format!(
+        "{}\n[model]\nmodel = \"work/m1\"\n",
+        gateway_account(&server.uri(), "")
+    ));
+    let runtime = session(&w).await;
+    let mut after = runtime.config.accounts["work"].clone();
+    after.models = Some(vec!["other".to_string()]);
+    assert!(matches!(
+        runtime.check_edit("work", &after),
+        Err(AccountsError::InUse {
+            by: "the main model"
+        })
+    ));
+    after.models = Some(vec!["m1".to_string(), "other".to_string()]);
+    runtime.check_edit("work", &after).unwrap();
+}
+
+async fn completion_hits(server: &MockServer) -> usize {
+    server
+        .received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .filter(|r| r.url.path() == "/chat/completions")
+        .count()
+}
+
+#[tokio::test]
+async fn an_edit_of_the_endpoint_rebuilds_the_main_model_on_it() {
+    let first = gateway().await;
+    let second = gateway().await;
+    let w = World::new();
+    w.user_file(&format!(
+        "{}\n[model]\nmodel = \"work/m1\"\n",
+        gateway_account(&first.uri(), "")
+    ));
+    let mut runtime = session(&w).await;
+    let path = w.config.join("config.toml");
+    let account = fontaine_sdk::core::accounts::set_field(
+        &path,
+        &w.data,
+        "work",
+        "base_url",
+        Some(second.uri().into()),
+        &runtime.config,
+    )
+    .unwrap();
+    let effect = runtime.account_changed("work", account).await;
+    assert!(effect.main_rebuilt, "{effect:?}");
+    runtime
+        .models
+        .main
+        .completion
+        .call(CompletionRequest::new("hi"))
+        .await
+        .unwrap();
+    assert_eq!(completion_hits(&first).await, 0);
+    assert_eq!(completion_hits(&second).await, 1);
+}
