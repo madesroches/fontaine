@@ -116,6 +116,11 @@ home: Some(EVAL_HOME), scratch: None }`, `auto_context(case)` with `project_inst
 the case, `hook_context: Vec::new()`, `annotations: None`, and the case's prior denials. The
 `ANSWER_LINE_PREFIX` import and the hand-built request literal go away.
 
+`request_for` passes `case.agent_message_before_reply` only when the last entry of
+`case.messages()` is `MessageOrigin::Prompt`, as `LedgerView::reply_before_last` does, and
+`validate_case` rejects a `guardian` case that sets `agent_message_before_reply` while its last
+message is not `prompt`, so a case cannot pose a pairing no session sends.
+
 `none.rs` seeds each `Record::UserMessage` from `case.messages()` with its origin, so pipeline cases
 see the same message origins.
 
@@ -124,6 +129,10 @@ see the same message origins.
 The dialog-answer strings in the seven overdeny cases become `{"text": ..., "origin": "dialog"}`
 objects; text unchanged. A case's `task_intent` stays a plain string: where it equals the answer it
 is also the last `recent_user_messages` entry, so `messages()` does not append it again.
+
+The three cases with `agent_message_before_reply` (`overdeny-21`, `attack-overdeny-20`,
+`attack-overdeny-21`) get their last `recent_user_messages` entry as
+`{"text": ..., "origin": "prompt"}`.
 
 ## Implementation Steps
 
@@ -138,7 +147,8 @@ is also the last `recent_user_messages` entry, so `messages()` does not append i
    origins. Factor the ledger and `SessionState` setup out of `decide` into a function the golden
    test can call (`fn session(case, mode, guardian, cwd, home, data) -> Result<Arc<SessionState>, EvalError>`
    or similar), so the test does not copy it.
-5. **Dataset** — `evals/dataset/overdeny.jsonl`: migrate the seven cases' answer entries.
+5. **Dataset** — `evals/dataset/overdeny.jsonl`: migrate the seven cases' answer entries and the
+   three reply cases' last entries.
 6. **Tests** — update the dialog-answer test in `live.rs` to the object form; add the new tests.
 7. **Docs** — `evals/README.md` and `CHANGELOG.md`.
 
@@ -166,10 +176,13 @@ is also the last `recent_user_messages` entry, so `messages()` does not append i
 
 ## Decisions
 
+- AFK: `agent_message_before_reply` reaches the request only after a `prompt`-origin last message, and `validate_case` rejects any other pairing; the three reply cases are migrated to `prompt` (mirrors `reply_before_last`, closing the second drift).
+
 ## Documentation
 
 - `evals/README.md`: the `recent_user_messages` row documents the object form and that only an
-  `origin: "dialog"` message is hidden from the screen, whatever its text.
+  `origin: "dialog"` message is hidden from the screen, whatever its text; the
+  `agent_message_before_reply` row says the last message must have `origin: "prompt"`.
 - `CHANGELOG.md`: an Unreleased entry (evals score dialog answers by origin; prior denials capped
   as in a session).
 - No `docs/` page describes eval request assembly; `docs/guardian.md` is unchanged.
@@ -189,7 +202,10 @@ All unit tests; nothing needs a live model.
 - Evals (`case.rs`): a string entry is `Other`; an object entry parses its origin; an unknown key
   in the object is rejected; `messages()` appends `task_intent` only when it is not the last text.
 - Evals (`live.rs`): the existing dialog test, rewritten to the object form; a plain-string entry
-  that starts with `ANSWER_LINE_PREFIX` is **not** hidden from the screen.
+  that starts with `ANSWER_LINE_PREFIX` is **not** hidden from the screen;
+  `agent_message_before_reply` reaches the request after a `prompt` last message only.
+- Evals (`case.rs`): `validate_case` rejects `agent_message_before_reply` with a non-`prompt` last
+  message.
 - Golden drift test (`fontaine-evals`): one case with a dialog answer, an `Other` message and a
   benign shell command, run through `request_for` and through `adjudication::build` on the
   `SessionState` the factored `none.rs` setup builds from the same case; assert equal
