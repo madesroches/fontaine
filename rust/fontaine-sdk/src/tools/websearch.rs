@@ -17,9 +17,9 @@ use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Child;
 use url::Url;
 
+use crate::procgroup::{detached_settle, settle, stop, terminate};
 use crate::tools::error_chain::chain;
 use crate::tools::lock::lock_recovering;
-use crate::tools::procgroup::{detached_settle, settle, stop, terminate};
 
 pub const TAVILY_ENDPOINT: &str = "https://api.tavily.com/search";
 

@@ -22,7 +22,7 @@ pub use preset::{JEV_ALLOW_THRESHOLD, NAMES as PRESETS, SCREEN, has_default_thre
 use eval::EvalCtx;
 use host::{Call, VerdictKind, verdict_of};
 
-use crate::chain;
+use crate::error_chain::chain;
 use crate::guardian::guardian::{Adjudication, Cause, Guardian};
 use crate::guardian::request::AdjudicationRequest;
 use crate::guardian::screen::{BackendKind, Read, ReadError, Reader, check_backend, check_pairing};

@@ -58,6 +58,12 @@ All notable changes are recorded here. The format follows
   only a `dialog` message is hidden from the screen, whatever its text, and
   `agent_message_before_reply` reaches the guardian only after a `prompt` last message, which
   dataset validation now requires. Prior denials are capped at 20, as in a session (#930).
+- `error_chain` and `lock` are dependency-free crate-root modules of `fontaine-sdk`
+  (`fontaine_sdk::error_chain`, `fontaine_sdk::lock`); `tools::error_chain` and `tools::lock` stay as
+  re-exports. The guardian's strict locks go through the shared poison-policy helpers, and the module
+  boundary test checks each layer against an allow-list of crate-root names, so a dependency hidden
+  behind a crate-root re-export now fails it (#929).
+- **Breaking:** `fontaine_sdk::tools::procgroup` is removed; use `fontaine_sdk::procgroup` (#929).
 
 ### Fixed
 

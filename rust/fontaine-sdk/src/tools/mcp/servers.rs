@@ -455,7 +455,7 @@ impl Drop for Registration {
 
 impl Connected {
     /// The stdio server's process group, for a guard that signals it with
-    /// [`procgroup::terminate`](crate::tools::procgroup::terminate) so descendants a wrapper started
+    /// [`procgroup::terminate`](crate::procgroup::terminate) so descendants a wrapper started
     /// die with it. `None` for a remote server, and off Unix, where rmcp's direct-child kill is
     /// all there is.
     pub fn group_id(&self) -> Option<u32> {

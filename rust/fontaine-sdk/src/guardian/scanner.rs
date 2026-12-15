@@ -19,8 +19,8 @@ use serde_json::json;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tracing::Instrument;
 
-use crate::chain;
 use crate::cost::CostBasis;
+use crate::error_chain::chain;
 use crate::guardian::prompt_builder::neutralize;
 use crate::guardian::structured::{
     self, ModeResolver, Notifier, Options, OutputMode, OutputProbe, RunError, Tally,

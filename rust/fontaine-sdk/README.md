@@ -38,8 +38,9 @@ session.close().await?;
 The crate is `0.x`. The crate root and the `permissions`, `config` and `error` modules are the
 stable surface, and so are `Event`, the serialization of its payload types and `SCHEMA_VERSION`. The
 `events` builder functions take core types and are not stable. The `core`, `tools`, `agents`,
-`guardian`, `assemble` and `run` modules are public because the `fontaine` binary, its terminal UI
-and the evals are built on them; they carry no stability promise.
+`guardian`, `assemble`, `run`, `procgroup`, `error_chain` and `lock` modules are public because
+the `fontaine` binary, its terminal UI and the evals are built on them; they carry no stability
+promise.
 
 ## Features
 

@@ -43,7 +43,7 @@ fontaine-tui      -> fontaine-sdk
 fontaine-sdk      -> (no Fontaine crates)
 ```
 
-Inside `fontaine-sdk`, `core` uses `tools`, `guardian` and `agents`; `agents` uses `tools`; `tools` and `guardian` use neither `core` nor `agents`. Tests enforce that `guardian` imports none of the other three and that `tools` and `agents` never import `core`. The crate-root `procgroup` module, which depends on nothing else in the crate, is the process-tree killer both `tools` and `guardian` share. There are no cycles.
+Inside `fontaine-sdk`, `core` uses `tools`, `guardian` and `agents`; `agents` uses `tools`; `tools` and `guardian` use neither `core` nor `agents`. Tests enforce an allow-list of crate-root names each of those layers may reach, so `guardian` imports none of the other three and `tools` and `agents` never import `core`, even through a crate-root re-export. The crate-root `procgroup`, `cost`, `error_chain` and `lock` modules depend on nothing else in the crate and are what `tools`, `agents` and `guardian` share. There are no cycles.
 
 ## What a run does
 

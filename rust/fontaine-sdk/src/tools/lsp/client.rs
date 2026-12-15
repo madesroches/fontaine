@@ -32,9 +32,9 @@ use tokio::process::Child;
 use tokio_util::compat::{TokioAsyncReadCompatExt, TokioAsyncWriteCompatExt};
 
 use super::diagnostics::DiagnosticStore;
+use crate::procgroup;
 use crate::tools::error_chain::chain;
 use crate::tools::lock::lock_recovering;
-use crate::tools::procgroup;
 
 /// Bound on the stderr line kept in memory; the rest of a longer line is still drained.
 const STDERR_LINE_CAP: usize = 64 * 1024;

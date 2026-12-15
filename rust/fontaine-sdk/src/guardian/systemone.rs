@@ -259,7 +259,7 @@ mod tests {
         assert_eq!(error.reason, "unparseable");
         assert!(error.detail.starts_with("not JSON"));
         let source = std::error::Error::source(&error).expect("the serde error is kept");
-        assert!(crate::chain(&error).contains(&source.to_string()));
+        assert!(crate::error_chain::chain(&error).contains(&source.to_string()));
     }
 
     #[test]

@@ -430,7 +430,7 @@ async fn a_stdio_servers_whole_group_ends_with_one_group_signal() {
         return;
     }
     assert!(alive(sleeper) && alive(group), "both run before the signal");
-    fontaine_sdk::tools::procgroup::terminate(Some(group));
+    fontaine_sdk::procgroup::terminate(Some(group));
     for _ in 0..100 {
         if !alive(sleeper) && !alive(group) {
             break;

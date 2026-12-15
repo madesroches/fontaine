@@ -15,7 +15,7 @@ use futures::future::BoxFuture;
 use tokenizers::Tokenizer;
 
 use super::{Scan, Scanner, failed};
-use crate::chain;
+use crate::error_chain::chain;
 
 type BoxedError = Box<dyn std::error::Error + Send + Sync>;
 

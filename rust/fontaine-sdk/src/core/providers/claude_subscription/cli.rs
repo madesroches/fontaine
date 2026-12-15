@@ -27,8 +27,8 @@ use crate::core::owner_only;
 use crate::core::providers::ExternalLogin;
 use crate::core::providers::derived_facts::Capabilities;
 use crate::core::providers::warn::Warn;
+use crate::procgroup;
 use crate::tools::lock::lock_recovering;
-use crate::tools::procgroup;
 
 /// The oldest CLI accepted. This is a minimum only: newer versions are accepted unqualified (no
 /// version is live-qualified yet), and a protocol shape the adapter does not know still fails
