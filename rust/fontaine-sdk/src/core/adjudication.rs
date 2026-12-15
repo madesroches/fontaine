@@ -71,12 +71,11 @@ fn status(existence: Existence) -> PreExistence {
 /// it. `None` when the type is unknown: the call then fails on its own.
 ///
 /// The answer is false only when every tool is read-only and non-destructive, or is a
-/// coordination tool, which reaches only agents of the same tree whose calls are all gated. A tool
+/// coordination tool, which reaches only agents of the same tree whose calls are all gated, or a
+/// spawn-and-wait tool, which changes nothing beside tools that are all read-only. A tool
 /// missing from the descriptor table (every MCP tool) counts as state-changing, and so does an
 /// unknown parent toolset (`parent_tools` is `None`: never set, which a type that inherits it
 /// would otherwise resolve to nothing). A toolset that is known and empty can change nothing.
-/// The depth trim that drops
-/// `agent` at the nesting limit is left out, which only makes the answer more conservative.
 pub fn spawn_changes_state(
     types: &AgentTypes,
     parent_tools: Option<&[String]>,
@@ -86,6 +85,7 @@ pub fn spawn_changes_state(
     let tools = types.get(name)?.toolset(parent_tools.unwrap_or_default());
     let read_only = |tool: &String| {
         descriptor::is_coordination(tool)
+            || descriptor::is_spawn_control(tool)
             || descriptor::find(tool).is_some_and(|d| {
                 d.risk == RiskClass::ReadOnly && d.destructive == Destructive::Never
             })
@@ -869,12 +869,13 @@ mod tests {
     }
 
     #[test]
-    fn agent_and_mcp_tools_make_a_spawn_state_changing() {
+    fn mcp_network_and_shell_tools_make_a_spawn_state_changing() {
         use crate::agents::mode::ModeSetting;
         use crate::agents::registry::{AgentType, ModelSpec, TypeOrigin};
         let mut types = AgentTypes::builtin();
         for (name, tools) in [
             ("nests", vec!["read", "agent"]),
+            ("nests_and_runs", vec!["read", "agent", "shell"]),
             ("mcp", vec!["read", "mcp__srv__lookup"]),
             ("fetches", vec!["read", "webfetch"]),
         ] {
@@ -891,9 +892,18 @@ mod tests {
                 inherits_context: false,
             });
         }
-        let parent = ["read", "agent", "mcp__srv__lookup", "webfetch"];
-        for name in ["nests", "mcp", "fetches"] {
+        let parent = ["read", "agent", "shell", "mcp__srv__lookup", "webfetch"];
+        assert_eq!(spawn(&types, &parent, "nests"), Some(false));
+        for name in ["nests_and_runs", "mcp", "fetches"] {
             assert!(spawn(&types, &parent, name) == Some(true), "{name}");
         }
+    }
+
+    #[test]
+    fn what_an_explore_starts_can_only_read_and_spawn() {
+        let types = AgentTypes::builtin();
+        let explore_set = ["read", "ls", "agent", "job_output", "job_cancel"];
+        assert_eq!(spawn(&types, &explore_set, "explore"), Some(false));
+        assert_eq!(spawn(&types, &explore_set, "worker"), Some(false));
     }
 }

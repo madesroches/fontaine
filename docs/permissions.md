@@ -81,8 +81,8 @@ ancestor has been released) is denied in every mode before step 1: no hook or gu
    the text you type, count as intent for the guardian, read with the question they answer.
    An `agent` call whose child can only read takes this step too: Fontaine computes the child's
    toolset, and when every tool in it is read-only (plus the coordination tools `send_message` and `board_update`; `board_show` is
-   read-only), the spawn runs without
-   the guardian or a prompt, in every mode. `worker`, `fork` and any type whose set holds `agent`,
+   read-only; `agent`, `job_output` and `job_cancel` on an otherwise read-only set still qualify), the spawn runs without
+   the guardian or a prompt, in every mode. `worker`, `fork` and any type whose set holds
    `shell`, a write tool, a network tool (`webfetch`, `websearch`; `models` is read-only, so a custom type whose tools hold it still qualifies, and the built-in types do not include it) or an MCP tool do not qualify. A `deny` or `ask` rule on
    `agent` and a hook still act first, and each call the child makes goes through the whole
    pipeline. A spawn of any other type is handled at step 7.

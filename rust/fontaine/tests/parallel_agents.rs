@@ -1156,21 +1156,21 @@ async fn a_child_is_stopped_when_the_headless_cap_is_passed() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_child_cannot_spawn_past_the_toolset_its_type_allows() {
-    // The built-in types have no `agent` tool, so a child that tries gets nothing it can call.
+    // A type that does not name `agent` gets nothing a child that tries to nest could call.
     let endpoint = Endpoint::start_routed(
         Wire::Chat,
         vec![
             Route::new(
                 "root task",
                 vec![
-                    Turn::tool("c1", "agent", spawn_args("worker", "child-N: nest")),
+                    Turn::tool("c1", "agent", spawn_args("leaf", "child-N: nest")),
                     Turn::text("root finished"),
                 ],
             ),
             Route::new(
                 "child-N",
                 vec![
-                    Turn::tool("k1", "agent", spawn_args("worker", "child-O: deeper")),
+                    Turn::tool("k1", "agent", spawn_args("leaf", "child-O: deeper")),
                     Turn::text("N done"),
                 ],
             ),
@@ -1179,6 +1179,10 @@ async fn a_child_cannot_spawn_past_the_toolset_its_type_allows() {
     )
     .await;
     let s = sandbox(&endpoint, "");
+    s.add_file(
+        ".fontaine/agents/leaf.md",
+        "---\ndescription: cannot nest\ntools: read, shell, send_message\n---\nYou help.\n",
+    );
     let out = run(&s, &["--allowed-tools", "agent"], "root task").await;
     assert_eq!(out.code, Some(0), "{}", out.stderr);
     assert!(requests_with(&endpoint, "O done").await.is_empty());

@@ -69,12 +69,22 @@ pub fn is_shell_class(name: &str) -> bool {
 /// own, so the permission gate lets these through without a guardian verdict or a prompt.
 const COORDINATION: [&str; 2] = ["send_message", "board_update"];
 
+/// The tools that start, wait for and stop subagents. On a toolset whose other tools are all
+/// read-only they change nothing themselves: each child's tools are cut to its parent's and every
+/// spawn is judged on its own child.
+const SPAWN_CONTROL: [&str; 3] = ["agent", "job_output", "job_cancel"];
+
 /// The tool that queues a redacted bug-report draft in the data directory for the user to review.
 pub const DRAFT_BUG_REPORT: &str = "draft_bug_report";
 
 /// Whether the tool named `name` is an agent-coordination tool.
 pub fn is_coordination(name: &str) -> bool {
     COORDINATION.contains(&name)
+}
+
+/// Whether the tool named `name` starts, waits for or stops subagents.
+pub fn is_spawn_control(name: &str) -> bool {
+    SPAWN_CONTROL.contains(&name)
 }
 
 const fn row(

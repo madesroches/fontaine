@@ -8,6 +8,10 @@ All notable changes are recorded here. The format follows
 
 ### Added
 
+- The built-in `explore`, `reviewer` and `worker` subagents can start subagents of their own below
+  the nesting limit, with `job_output` and `job_cancel`; what they start is cut to their own tools.
+  `agent`, `job_output` and `job_cancel` on an otherwise read-only toolset keep the read-only spawn
+  fast path, so an `explore` spawn stays prompt-free (#951).
 - `--tools <list>` picks the built-in tools the main agent is built with (`default`, `""` for none, or
   a list such as `read,grep`), interactive and headless; the provider's own web search follows
   `websearch`. `--bare` (headless only) keeps instruction files, auto memory, skills, configured MCP

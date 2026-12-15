@@ -2101,6 +2101,26 @@ mod tests {
         assert!(!tools.contains(&"agent".to_string()));
     }
 
+    #[test]
+    fn a_built_in_explore_keeps_agent_below_the_depth_cap_and_loses_it_at_the_cap() {
+        let root_tools = || ["read", "agent"].map(String::from).to_vec();
+        let types = AgentTypes::builtin();
+        for (max_depth, keeps) in [(2, true), (1, false)] {
+            let tree = AgentTree::new(
+                Limits {
+                    max_depth,
+                    ..Limits::default()
+                },
+                1,
+            );
+            tree.set_root_tools(root_tools);
+            tree.rebuild(&[(record("agent-1", ROOT_AGENT, "explore"), true)], &types);
+            let tools = tree.tools_of("agent-1");
+            assert!(tools.contains(&"read".to_string()));
+            assert_eq!(tools.contains(&"agent".to_string()), keeps, "{max_depth}");
+        }
+    }
+
     /// A handle that only counts what it was told to do.
     #[derive(Default)]
     struct Counting {

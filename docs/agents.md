@@ -86,10 +86,17 @@ Four types are built in:
 
 | Type | Model | Tools |
 |---|---|---|
-| `explore` | `$main` | `ls`, `read`, `glob`, `grep`, `lsp`, `send_message` |
+| `explore` | `$main` | `ls`, `read`, `glob`, `grep`, `lsp`, `send_message`, `agent` |
 | `reviewer` | `$main` | the `explore` tools, plus `shell` limited to `git diff`, `git log`, `git show`, `git status`, `gh pr view`, `gh pr diff`, `gh pr checks`, `gh issue view`, `cargo clippy`, `cargo test` and `cargo fmt --check` |
-| `worker` | `$main` | `ls`, `read`, `glob`, `grep`, `lsp`, `edit`, `write`, `notebook_edit`, `memory`, `shell`, `send_message` |
+| `worker` | `$main` | `ls`, `read`, `glob`, `grep`, `lsp`, `edit`, `write`, `notebook_edit`, `memory`, `shell`, `send_message`, `agent` |
 | `fork` | the session model | every tool the main conversation has, except `ask_user_question` and `advisor` |
+
+`explore`, `reviewer`, `worker` and `fork` can start subagents of their own below the [nesting
+limit](#limits), and get `job_output` and `job_cancel` with `agent` to wait for and stop them. What a
+child gets is cut to its parent's tools, so the children of an `explore` can only read and spawn,
+and a `reviewer`'s commands stay on its allowlist for every descendant. The type list tags each
+type by its declared tools, so a `worker` shows `shell, edit tools` even though one started by an
+`explore` cannot edit or run commands.
 
 On Windows without Git Bash the main conversation has no `shell`, and `worker` gets `powershell` in
 its place; a type of your own that lists `shell` does too, and one that disallows `shell` gets no
@@ -220,10 +227,14 @@ that changes nothing for spawns.
 
 The exception is a spawn whose child can only read, such as `explore`: Fontaine computes the
 child's toolset, and when every tool in it is read-only, the spawn takes the read-only fast path
-in every mode, with no prompt and no guardian call. `worker`, `fork` and any type with `agent`,
+in every mode, with no prompt and no guardian call. A child set that holds `agent`, `job_output` or
+`job_cancel` alongside only read-only tools still counts as read-only, so an `explore` can start
+subagents without a prompt, and what it starts can only read. `worker`, `fork` and any type with
 `shell`, a write tool, a network tool or an MCP tool still go through the paths above. The
 guardian never judges the spawn itself: every call the child makes is gated on its own, and its
 mode is never looser than its parent's. A `deny` or `ask` rule on `agent` still applies first.
+`max_parallel` and the nesting limit bound concurrency and depth; total spend is bounded only by
+the subagent budgets, when they are set.
 
 The guardian's picture of what you asked for comes from your own messages in the root session's
 ledger, for every agent in the tree. A subagent's prompt, and a message another agent sends, reach
@@ -321,8 +332,8 @@ With it off the board tools are not registered. Idling and waking do not depend 
 
 - **Any agent can own a board.** An agent that holds the `agent` tool owns a board of its own once
   it runs `board_update create`, and the agents it starts work that board. `main` owns one, and so
-  does a subagent of a type that names `agent`. The built-in `worker` and `explore` cannot start
-  agents, so they own none: a `worker` creates tasks on its parent's board.
+  does a subagent of a type that names `agent`. A built-in `worker` below the nesting limit owns a
+  board; at the limit it cannot start agents, so it creates tasks on its parent's.
 - **Visibility.** An agent sees its own board and its parent's: it owns the first and works the
   second by claiming and completing tasks. A sibling's or a grandparent's board is out of reach, and
   an id that is on neither is an invalid argument. `board_show` lists both boards, each labelled
@@ -375,7 +386,7 @@ A task has an id (`t1`, `t2`, unique across every board in the session and never
   them to an agent they are fenced and labelled with their author, and they are never the guardian's
   idea of what you asked for.
 - **Permissions.** `board_show` is read-only, so it takes the read-only fast path; a subagent type
-  that holds only read-only tools, `board_show` and the coordination tools still takes the
+  that holds only read-only tools, `board_show`, `agent`, `job_output`, `job_cancel` and the coordination tools still takes the
   read-only spawn fast path. `board_update` writes only the session's own `tasks.json` (for `main`'s
   board) and runs your `task_created` and `task_completed` hooks, so every mode runs it at the `coordination` tier with
   no guardian verdict and no prompt; a `deny` or `ask` rule on `board_update` applies first. It has
@@ -427,7 +438,7 @@ one budget tree.
 - A spawn past `max_parallel` is not queued. It returns an error result saying the limit was reached
   and not to retry, and starts nothing.
 - Subagents nest up to **three layers** below the main conversation; at the limit the `agent` tool is
-  withheld.
+  withheld. All four built-in types can nest, `fork` included.
 - A subagent's spend includes the guardian calls made for it, counted per agent. When it passes a
   cap it **stops**, its report is marked partial, and its pending approval prompts are cancelled as
   denied. When a session ceiling is set, every agent in the tree debits it, and no new subagent
