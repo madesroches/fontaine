@@ -72,9 +72,11 @@ stops existing; no crate outside `fontaine-sdk` uses it.
 Replace the per-module denylist search with an allow-list. A helper collects, for every `.rs`
 file under a root (a directory or a single file), each crate-root name it reaches:
 
-- the identifier right after every `crate::` in code (comment-stripped as today), and
-- the first path segment of each top-level member of a `use crate::{..}` group (multi-line groups
-  joined as today; split on commas at brace depth 1 only, so a nested `a::{b, c}` yields `a`).
+- the identifier right after every `crate::` in code (comment-stripped as today); anything other
+  than an identifier there (a `*` glob) is reported as the name `*`, which no row allows, and
+- the first path segment of each top-level member of every `crate::{..}` group, whatever precedes
+  it (`use`, `pub use`, `pub(crate) use`); multi-line groups are joined as today, and the group is
+  split on commas at brace depth 1 only, so a nested `a::{b, c}` yields `a`.
 
 Then:
 
@@ -93,8 +95,9 @@ diff, not a silent alias.
 
 The existing `the_group_check_sees_every_member` test becomes a test of the name extractor
 (`use crate::{agents, core};` yields both; a multi-line group yields its members' first
-segments; a nested `use crate::{a::{b, c}, d};` yields `a` and `d`; `crate::guardian::x` yields
-`guardian`; text in a `//` comment yields nothing).
+segments; a nested `use crate::{a::{b, c}, d};` yields `a` and `d`; `pub use crate::{core};`
+yields `core`; `use crate::*;` yields `*`; `crate::guardian::x` yields `guardian`; text in a `//`
+comment yields nothing).
 
 Known limit, unchanged from today: a `super::super::…` path climbing from `guardian/` to the
 crate root is not tracked. No such path exists in the guardian today.
@@ -166,6 +169,9 @@ lock-poisoning bullets) and `rust/fontaine-sdk/README.md` (Stability: the new pu
 - Workspace build + full `fontaine-sdk` test run confirm no caller broke.
 
 ## Decisions
+
+- 2026-12-15: The procgroup reverse-shim removal stays in scope: the issue asks for it as related
+  cleanup, and it is small.
 
 ## Open Questions
 
