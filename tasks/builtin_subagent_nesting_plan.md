@@ -152,6 +152,9 @@ Resulting fast-path status of the built-ins (parent = full tool set):
     child set that holds `agent`, `job_output` or `job_cancel` alongside only read-only tools still
     counts as read-only; "any type with `agent`" no longer forces the slow path by itself.
   - Limits section (line ~429): say which built-ins can nest (all four, `fork` included).
+  - Task-board Permissions bullet (line ~377): the sentence on a type that "holds only read-only
+    tools, `board_show` and the coordination tools" also lists `agent`, `job_output` and
+    `job_cancel`.
   - Boards (line ~324): replace "The built-in `worker` and `explore` cannot start agents, so they
     own none" with the new rule (a `worker` below the nesting limit owns a board; at the limit it
     creates on its parent's).
@@ -192,8 +195,9 @@ Unit tests (all reachable with constructed inputs):
   - `explore_cannot_change_state_and_worker_can`: unchanged expectations (explore `false`, reviewer,
     worker, fork `true`) now with `agent` in the sets.
   - `agent_and_mcp_tools_make_a_spawn_state_changing`: `nests` (`read`, `agent`) becomes read-only;
-    rename to reflect that MCP and network tools make a spawn state-changing; add a type with
-    `read`, `agent`, `shell` that stays state-changing.
+    rename to reflect that MCP and network tools make a spawn state-changing; add `shell` to the
+    test's `parent` array (a child's set is cut to its parent's) and add a type with `read`,
+    `agent`, `shell` that keeps `shell` and stays state-changing (`Some(true)`).
   - New: `explore` spawned with an `explore`-shaped parent set (read-only + spawn tools) and the
     `worker` spawned from that same parent set are read-only.
   - The unknown-parent fail-closed case stays.
@@ -202,12 +206,11 @@ Unit tests (all reachable with constructed inputs):
 Integration (`rust/fontaine-sdk/tests/agent_pipeline.rs`, headless pipeline with a fake guardian):
 
 - `a_read_only_spawn_takes_the_fast_path_in_every_mode_without_the_guardian`: its existing tier
-  assertion now covers the fast path with `agent` in `explore`'s set. Optionally compute
-  `AgentTypes::builtin().get("explore").unwrap().toolset(&root_tools)` in the test and assert it
-  holds `agent`, `job_output` and `job_cancel`.
+  assertion now covers the fast path with `agent` in `explore`'s set.
 - `a_nested_child_whose_type_lists_agent_does_not_qualify` (~:725): its `read` + `agent` child now
   takes `ReadOnlyFastPath`, so flip the assertion and rename it; give the nested type `shell` to
-  keep a slow-path (`Tier::Spawn`) case.
+  keep a slow-path (`Tier::Spawn`) case, and add `shell` to the tools passed to
+  `rig.agents.reserve` for its parent so the child keeps `shell`.
 - `state_changing_types` / `a_spawn_that_can_change_state_is_allowed_in_auto_without_the_guardian`:
   move `nests` out (it is now read-only) and add a `read` + `agent` + `shell` type in its place;
   add `nests` to a fast-path assertion.
@@ -220,13 +223,13 @@ Integration (`rust/fontaine-sdk/tests/agent_pipeline.rs`, headless pipeline with
 - `a_child_cannot_spawn_past_the_toolset_its_type_allows` (~:1158) breaks: its `worker` child now
   advertises `agent` and the grandchild runs. Rewrite it with a custom agent type lacking `agent`,
   defined as the file does for `repo-bot` (`s.add_file(".fontaine/agents/<name>.md", ...)`), so
-  the grandchild still never runs and the child's advertised tools exclude `agent`. Optionally add
-  a case asserting a built-in `worker` child now advertises `agent`.
+  the grandchild still never runs and the child's advertised tools exclude `agent`.
 
 `rust/fontaine-sdk/tests/seam.rs`:
 
 - `the_runner_gets_type_mode_budget_a_cut_toolset_and_the_roots_ledger` (~:410): the worker's exact
-  toolset now includes `agent` (and `job_output`/`job_cancel` if the rig's root holds them).
+  toolset now includes `agent`: `["ls", "read", "glob", "grep", "edit", "write", "shell", "agent",
+  "send_message"]`. Update the stale comment "`agent` is not in the worker's toolset" (~:419) too.
 - `a_worker_creates_on_its_parents_board_and_an_agent_that_can_spawn_on_its_own` (~:2064): a worker
   below the cap now creates on its own board. Keep a parent-board case with a type that lacks
   `agent`, or a worker at the cap.
