@@ -71,27 +71,22 @@ cosmetic and the snapshot update is reviewed, never by loosening an assertion.
 3. Run the CI gates from `rust/`: `cargo fmt --check`,
    `cargo clippy --all-targets -- -D warnings`, `cargo test`,
    `RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --workspace`, `cargo deny check`, and the two
-   fixture evals (`--sequences ../evals/sequences/afk.jsonl`, and `--profile minimal`).
+   fixture evals (`--sequences ../evals/sequences/afk.jsonl`, and `--profile minimal`), plus the
+   Linux pg2 steps `cargo clippy --all-targets --features fontaine/pg2 -- -D warnings` and
+   `RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --workspace --features fontaine/pg2`.
 4. Windows cross-check: `IMGUI_SYS_SKIP_CC=1 cargo clippy --all-targets --target x86_64-pc-windows-gnu -- -D warnings`
    (rustls/iroh/zip touch platform code).
 5. Fix or revert per the Design's rule; record any reverted crate in the plan's Decisions.
 6. `CHANGELOG.md` `[Unreleased]` > `Changed`: one line listing the notable runtime bumps
    (rmcp 3.14, iroh 1.7, agent-client-protocol 5.9 / schema 1.25, rustls 0.23.49) "(#920)".
-7. Master plan `## Decisions` > "Build and release": one dated line at the end of the
-   subsection recording that #920's semver-compatible bumps shipped and the breaking bumps were
-   split off.
 
 ## Files to Modify
 - `rust/Cargo.toml`
 - `rust/Cargo.lock`
 - `CHANGELOG.md`
-- `tasks/fontaine_harness_plan.md`
 - Source or snapshot files only if a bump requires a trivial fix.
 
 ## Trade-offs
-- **One PR for everything vs. compatible bumps only.** Bundling the breaking bumps would mix 13
-  independent migrations, a human cassette re-record (rig 0.47) and Android/Windows-only checks
-  into one review; a failure in any blocks all. Splitting matches the issue's own advice.
 - **Full `cargo update` vs. only the edited pins.** A targeted `cargo update -p` keeps the lockfile
   diff small, but the issue explicitly asks for the caret crates to move too, and CI's full gate
   set (plus `cargo deny`) covers the wider refresh.
@@ -101,7 +96,7 @@ cosmetic and the snapshot update is reviewed, never by loosening an assertion.
   the issue stays open for them.
 
 ## Documentation
-No `docs/` page names these versions. `CHANGELOG.md` and the master plan Decisions only.
+No `docs/` page names these versions. `CHANGELOG.md` only.
 
 ## Testing Strategy
 No new tests: no Fontaine behavior changes. The existing suite is the verification — it
