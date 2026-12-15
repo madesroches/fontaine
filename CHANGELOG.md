@@ -59,6 +59,8 @@ All notable changes are recorded here. The format follows
   A B`, `git rev-parse HEAD main`) as the one-revision form: its positional limit counted only path
   arguments, so the built-in runner returned the output for the first revision alone. Such
   invocations now go to the guardian (#928).
+- The Android app centers the labels of its round Stop, Msg and Send buttons, which sat to the right
+  because the style's horizontal frame padding left too little room for them (#923).
 
 ## [0.2.0] - 2026-12-08
 
