@@ -25,6 +25,10 @@ All notable changes are recorded here. The format follows
   `/model` picker open it. SDK: `accounts::{set_field, set_table, set_models, rename, detail}`,
   `account_fields::FIELDS`, `AgentRuntime::{account_changed, account_renamed, check_edit,
   probe_account}` and `Switcher::probe` (#918).
+- The Android app shows the terminal's streaming cards: a pending `job_output` that waits on a
+  subagent draws that agent's last rows, dimmed, under the card, and streaming reasoning shows its
+  last rows under its closed toggle. Neither is copied with a block selection; settled reasoning stays
+  collapsed (#922).
 
 ### Changed
 
