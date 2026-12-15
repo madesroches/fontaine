@@ -62,7 +62,8 @@ and `rust/fontaine/tests/update_cmd.rs`. minisign is a dev-dependency of `fontai
 Then run `cargo update` from `rust/` to refresh `Cargo.lock` for the caret crates (clap, serde,
 serde_json, postcard, url, http, prost, tokio, uuid and the transitive graph). Caret floors in
 `Cargo.toml` are not raised: the lockfile already pins what builds, and raising floors would
-only narrow what downstream embedders of `fontaine-sdk` may resolve.
+only narrow what downstream embedders of `fontaine-sdk` may resolve. `psm` is held at 0.1.24
+after the refresh so the `deny.toml` license allow list stays unchanged.
 
 If any bump produces a compile error, a new clippy lint, a changed snapshot or a `cargo deny`
 failure that is not a trivial fix, revert that one crate to its old pin, note it in the PR body,
@@ -73,7 +74,8 @@ cosmetic and the snapshot update is reviewed, never by loosening an assertion.
 ## Implementation Steps
 1. Edit the 20 version strings in `rust/Cargo.toml` per the table, and pass
    `minisign::KeyAlgorithm::Ed25519` to `generate_unencrypted_keypair` at the three test call sites.
-2. From `rust/`, `cargo update` (full refresh); inspect `git diff --stat Cargo.lock` for
+2. From `rust/`, `cargo update` (full refresh), then `cargo update -p psm --precise 0.1.24`;
+   confirm `ar_archive_writer` is absent from `Cargo.lock`; inspect `git diff --stat Cargo.lock` for
    unexpected new crates (a new crate must still pass `cargo deny check`).
 3. Run the CI gates from `rust/`: `cargo fmt --check`,
    `cargo clippy --all-targets -- -D warnings`, `cargo test`,
@@ -104,6 +106,7 @@ cosmetic and the snapshot update is reviewed, never by loosening an assertion.
 ## Decisions
 - 2026-12-14 (AFK): Breaking bumps are out of scope for this PR; the PR says "Part of #920" so
   the issue stays open for them.
+- 2026-12-14 AFK: psm is held at 0.1.24 after the full refresh instead of allowing `Apache-2.0 WITH LLVM-exception` in deny.toml (psm 0.1.32's build dependency ar_archive_writer); loosening the license policy is the user's call.
 
 ## Documentation
 No `docs/` page names these versions. `CHANGELOG.md` only.
