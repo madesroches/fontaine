@@ -207,6 +207,16 @@ fn notice_line(ui: &Ui<'_>, notice: &str, pill: Rect, scale: f32) {
     colored(ui, [1.0, 0.8, 0.3, 1.0], notice);
 }
 
+/// A circular button of a fixed size. The horizontal frame padding is zeroed because the app
+/// style's padding leaves less room than the label needs, and ImGui then starts the label at the
+/// padding instead of centering it.
+fn round_styled_button(ui: &Ui<'_>, label: &str, side: (f32, f32), colors: &[[f32; 4]; 3]) -> bool {
+    let (_, pad_y) = ui.style().frame_padding();
+    let _rounding = ui.style_var_float(VarFloat::FrameRounding, side.0 * 0.5);
+    let _padding = ui.style_var_vec2(VarVec2::FramePadding, v2(0.0, pad_y));
+    styled_button_sized(ui, label, side, colors)
+}
+
 /// A round button in a window of its own. `dot` marks a draft left in the field.
 fn round_button(
     ui: &Ui<'_>,
@@ -221,10 +231,7 @@ fn round_button(
         let _padding = ui.style_var_vec2(VarVec2::WindowPadding, v2(0.0, 0.0));
         ui.window(id, OVERLAY_FLAGS | super::imgui::flag::NO_BACKGROUND)
     };
-    let pressed = {
-        let _rounding = ui.style_var_float(VarFloat::FrameRounding, rect.w * 0.5);
-        styled_button_sized(ui, label, (rect.w, rect.h), colors)
-    };
+    let pressed = round_styled_button(ui, label, (rect.w, rect.h), colors);
     if dot {
         let radius = rect.w * 0.12;
         ui.draw_list().add_circle_filled(
@@ -340,11 +347,8 @@ fn composer(
     let width = (avail_width(ui) - spacing_x - send).max(1.0);
     field_frame(ui, "prompt", frame.field, hint, state, taps, width);
     ui.same_line(0.0, -1.0);
-    {
-        let _rounding = ui.style_var_float(VarFloat::FrameRounding, send * 0.5);
-        if styled_button_sized(ui, "Send", (send, send), &ACCENT) {
-            taps.push(Tap::SubmitField);
-        }
+    if round_styled_button(ui, "Send", (send, send), &ACCENT) {
+        taps.push(Tap::SubmitField);
     }
     state.composer_h = ui.window_height();
     drop(window);
