@@ -38,7 +38,7 @@ struct Signer(KeyPair);
 
 impl Signer {
     fn new() -> Signer {
-        Signer(KeyPair::generate_unencrypted_keypair().unwrap())
+        Signer(KeyPair::generate_unencrypted_keypair(minisign::KeyAlgorithm::Ed25519).unwrap())
     }
     fn keys(&self) -> TrustedKeys {
         let other = Signer::new();

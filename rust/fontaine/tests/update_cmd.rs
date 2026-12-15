@@ -19,7 +19,7 @@ struct Signer(KeyPair);
 
 impl Signer {
     fn new() -> Signer {
-        Signer(KeyPair::generate_unencrypted_keypair().unwrap())
+        Signer(KeyPair::generate_unencrypted_keypair(minisign::KeyAlgorithm::Ed25519).unwrap())
     }
     fn pub_file(&self) -> String {
         self.0.pk.to_box().unwrap().into_string()

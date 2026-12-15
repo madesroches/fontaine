@@ -309,7 +309,8 @@ mod tests {
     impl Signer {
         fn new() -> Signer {
             Signer {
-                pair: KeyPair::generate_unencrypted_keypair().expect("generate a disposable key"),
+                pair: KeyPair::generate_unencrypted_keypair(minisign::KeyAlgorithm::Ed25519)
+                    .expect("generate a disposable key"),
             }
         }
 
