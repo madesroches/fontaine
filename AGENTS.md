@@ -66,7 +66,7 @@ all tests pass:
   instruction files, `.github/`, hook-runner config, secret files and persistence locations (`.envrc`, `.ssh/`,
   `.config/`, `.cargo/` and the like) are excluded, a primary root that holds the home directory gets neither tier,
   git that cannot be read fails closed, and project scope can only switch them off. And in every mode, an `agent` spawn whose
-  Fontaine-computed toolset holds only read-only, non-destructive tools (plus the coordination tools)
+  Fontaine-computed toolset holds only read-only, non-destructive tools (plus the coordination tools, and `agent`, `job_output` and `job_cancel`)
   takes the read-only fast path; MCP tools never count as read-only for this. And every other
   `agent` spawn, after the floor, is never guardian-judged (`spawn`): `auto`/`afk` allow it,
   `manual`/`acceptEdits` ask; each call the child makes is still gated. And in every mode, `send_message` and `board_update`,

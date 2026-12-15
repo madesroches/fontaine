@@ -153,7 +153,7 @@ decision before anything else sees it:
     v   (the floor can only ask or deny, in every mode)
  3. read-only fast path: read-only tool, every path inside a workspace root and none a secret
     file (`.env`, key files, credential dotfiles) -> allow;
-    also an `agent` spawn whose child's toolset is read-only
+    also an `agent` spawn whose child's toolset is read-only apart from the coordination and spawn-and-wait tools
  4. shell pre-classifier: one literal simple command of the curated set -> allow
  5. allow rules (user trust scopes, session grants, always-allow rules) -> allow
  6. `auto` only: scratch write (file tool inside the session scratch directory) -> allow, then

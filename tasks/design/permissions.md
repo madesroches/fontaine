@@ -43,7 +43,7 @@ Part of the Fontaine design; the master plan `tasks/fontaine_harness_plan.md` ho
               guardian is told about it as a harness fact, `critical_deletions` (see Critical deletions below).
            4. RiskClass::ReadOnly && args within workspace scope? → Allow (no guardian);
               likewise an `agent` call whose Fontaine-computed child toolset holds only
-              ReadOnly + Destructive::Never tools (plus the coordination tools `send_message` and `board_update`); an MCP tool, a missing
+              ReadOnly + Destructive::Never tools (plus the coordination tools `send_message` and `board_update`, and `agent`, `job_output` and `job_cancel`); an MCP tool, a missing
               descriptor row or a parent toolset that was never set never qualifies (a known, empty set can change nothing and does), and the child's own calls are
               gated one by one
               (scope check enforced by Fontaine's wrapper/scope validator — `rig_tools::fs::place`

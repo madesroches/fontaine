@@ -416,7 +416,7 @@ async fn the_runner_gets_type_mode_budget_a_cut_toolset_and_the_roots_ledger() {
     assert_eq!(seen.mode, Ladder::Auto);
     assert_eq!(seen.budget.tokens, Some(1000));
     assert_eq!(seen.budget.cost_usd, Some(1.0));
-    // `agent` is not in the worker's toolset, and the rest is a subset of the parent's.
+    // The rest is a subset of the parent's.
     assert_eq!(
         seen.tools,
         [
@@ -427,6 +427,7 @@ async fn the_runner_gets_type_mode_budget_a_cut_toolset_and_the_roots_ledger() {
             "edit",
             "write",
             "shell",
+            "agent",
             "send_message"
         ]
     );
@@ -2061,7 +2062,28 @@ async fn a_task_board_with_dependencies_hands_out_only_unblocked_work() {
 // ---- boards per agent ----
 
 #[tokio::test]
-async fn a_worker_creates_on_its_parents_board_and_an_agent_that_can_spawn_on_its_own() {
+async fn a_worker_at_the_depth_cap_creates_on_its_parents_board() {
+    let team = team_rig_with(
+        Limits {
+            max_depth: 1,
+            ..Limits::default()
+        },
+        false,
+    );
+    let worker = start_worker(&team, "w").await;
+    board_call(&team, &worker, create("from the worker"))
+        .await
+        .unwrap();
+    let main_titles: Vec<_> = team.board.list().into_iter().map(|t| t.title).collect();
+    assert_eq!(main_titles, ["from the worker"]);
+    assert!(
+        team.teams.boards.get(&worker).is_none(),
+        "a worker at the cap owns none"
+    );
+}
+
+#[tokio::test]
+async fn an_agent_that_can_spawn_creates_on_its_own_board_a_worker_below_the_cap_included() {
     let team = team_rig();
     let worker = start_worker(&team, "w").await;
     let lead = start_under(&team.rig, ROOT_AGENT, "lead", "l").await;
@@ -2071,18 +2093,19 @@ async fn a_worker_creates_on_its_parents_board_and_an_agent_that_can_spawn_on_it
     board_call(&team, &lead, create("from the lead"))
         .await
         .unwrap();
-    let main_titles: Vec<_> = team.board.list().into_iter().map(|t| t.title).collect();
-    assert_eq!(main_titles, ["from the worker"]);
+    assert!(team.board.list().is_empty());
     let lead_board = team.teams.boards.get(&lead).expect("the lead owns a board");
     assert_eq!(lead_board.list()[0].title, "from the lead");
+    let worker_board = team
+        .teams
+        .boards
+        .get(&worker)
+        .expect("the worker owns a board");
+    assert_eq!(worker_board.list()[0].title, "from the worker");
     assert_ne!(
         lead_board.list()[0].id,
-        "t1",
+        worker_board.list()[0].id,
         "ids are unique across boards"
-    );
-    assert!(
-        team.teams.boards.get(&worker).is_none(),
-        "a worker owns none"
     );
 }
 

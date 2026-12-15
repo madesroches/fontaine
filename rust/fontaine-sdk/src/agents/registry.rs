@@ -315,7 +315,7 @@ impl AgentType {
 }
 
 /// The tools of the built-in `explore`; `reviewer` starts from the same set.
-const EXPLORE_TOOLS: [&str; 6] = ["ls", "read", "glob", "grep", "lsp", "send_message"];
+const EXPLORE_TOOLS: [&str; 7] = ["ls", "read", "glob", "grep", "lsp", "send_message", "agent"];
 
 /// The commands the built-in `reviewer` may run. The trailing ` *` also matches the command
 /// with no arguments; `cargo fmt --check` keeps plain `cargo fmt`, which rewrites files, out.
@@ -347,7 +347,8 @@ pub struct AgentTypes {
 impl AgentTypes {
     /// The types every session has: a read-only `explore`, a `reviewer` that also runs a fixed set
     /// of review commands, a `worker` that can edit and run commands, and a `fork` that starts
-    /// from the main conversation.
+    /// from the main conversation. All four can start subagents of their own below the nesting
+    /// limit.
     pub fn builtin() -> AgentTypes {
         let mut types = AgentTypes::default();
         types.insert(AgentType {
@@ -397,6 +398,7 @@ impl AgentTypes {
                     "memory",
                     "shell",
                     "send_message",
+                    "agent",
                 ]
                 .map(String::from)
                 .to_vec(),
@@ -493,10 +495,47 @@ mod tests {
         assert_eq!(worker.toolset(&parent), names(&["read", "ls", "shell"]));
         assert_eq!(
             worker.toolset(&names(&["read", "send_message", "agent"])),
-            names(&["read", "send_message"])
+            names(&["read", "send_message", "agent"])
         );
         let explore = AgentTypes::builtin().get("explore").unwrap().clone();
         assert_eq!(explore.toolset(&parent), names(&["read", "ls"]));
+    }
+
+    #[test]
+    fn the_built_in_types_start_subagents_only_when_the_parent_can() {
+        let types = AgentTypes::builtin();
+        let spawning = names(&["read", "shell", "agent", "job_output", "job_cancel"]);
+        let plain = names(&["read", "shell"]);
+        for name in ["explore", "reviewer", "worker"] {
+            let ty = types.get(name).unwrap();
+            let got = ty.toolset(&spawning);
+            for tool in ["agent", "job_output", "job_cancel"] {
+                assert!(got.iter().any(|t| t == tool), "{name} lacks {tool}");
+            }
+            let got = ty.toolset(&plain);
+            assert!(!got.iter().any(|t| t == "agent"), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_worker_started_by_an_explore_cannot_edit_or_run_commands() {
+        let types = AgentTypes::builtin();
+        let all: Vec<String> = crate::tools::descriptor::names()
+            .map(String::from)
+            .collect();
+        let explore = types.get("explore").unwrap().toolset(&all);
+        let worker = types.get("worker").unwrap().toolset(&explore);
+        for tool in [
+            "edit",
+            "write",
+            "notebook_edit",
+            "memory",
+            "shell",
+            "powershell",
+        ] {
+            assert!(!worker.iter().any(|t| t == tool), "{tool}");
+        }
+        assert!(worker.iter().any(|t| t == "agent"));
     }
 
     #[test]
@@ -829,11 +868,16 @@ mod tests {
             "memory",
             "shell",
             "powershell",
+            "agent",
+            "job_output",
+            "job_cancel",
         ]);
         let mut got = reviewer.toolset(&parent);
         got.sort();
         let mut want: Vec<String> = EXPLORE_TOOLS.iter().map(|t| t.to_string()).collect();
         want.push("shell".to_string());
+        want.push("job_output".to_string());
+        want.push("job_cancel".to_string());
         want.sort();
         assert_eq!(got, want);
     }

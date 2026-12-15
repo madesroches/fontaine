@@ -93,7 +93,7 @@ and `*.keystore`. A symlink is checked by where it leads as well as by its name.
 for the file, such as `allow = ["read(.env)"]` in your user settings, restores the skip.
 
 A spawn of an agent type that can only read takes the same fast path: the child's toolset is
-enforced by Fontaine and each call the child makes is gated on its own. A child holding `send_message` or `board_update` still qualifies, because those reach only agents of the same tree. See
+enforced by Fontaine and each call the child makes is gated on its own. A child holding `send_message`, `board_update`, `agent`, `job_output` or `job_cancel` alongside only read-only tools still qualifies: the first two reach only agents of the same tree, and the others start, wait for and stop subagents whose tools are cut to the child's own. See
 [Agents](agents.md#every-call-is-gated).
 
 That is not a denial for the four read-only tools. An out-of-root `read`, `ls`, `glob` or `grep`

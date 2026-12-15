@@ -470,6 +470,38 @@ async fn an_ancestors_specifiers_bind_the_subagents_it_spawns() {
     );
 }
 
+#[tokio::test]
+async fn a_reviewers_descendants_stay_on_its_command_allowlist() {
+    let fake = fake_guardian(allow_verdict());
+    let rig = auto_rig(&fake, Auto);
+    let reviewer = rig
+        .agents
+        .reserve(ROOT_AGENT, "reviewer", "m", Vec::new(), Ladder::Auto)
+        .unwrap();
+    rig.state.set_child_restrictions(
+        &reviewer,
+        ChildRestrictions {
+            only: vec![parse_rule("shell(git status *)").unwrap()],
+            deny: Vec::new(),
+        },
+    );
+    let grandchild = rig
+        .agents
+        .reserve(&reviewer, "worker", "m", Vec::new(), Ladder::Auto)
+        .unwrap();
+    assert!(!allowed(
+        &rig.check_as(&grandchild, "shell", shell("rm -rf x")).await
+    ));
+    assert_eq!(
+        rig.audit().last().unwrap().rule.as_deref(),
+        Some("agent tools")
+    );
+    assert!(allowed(
+        &rig.check_as(&grandchild, "shell", shell("git status"))
+            .await
+    ));
+}
+
 fn unregistered_ids(rig: &Rig) -> Vec<String> {
     let released = child(rig, Ladder::Auto);
     rig.agents.release(&released);
@@ -584,7 +616,7 @@ async fn a_project_type_with_only_read_tools_takes_the_fast_path() {
 }
 
 fn state_changing_types() -> fontaine_sdk::agents::registry::AgentTypes {
-    let mut types = types_with("nests", &["read", "agent"]);
+    let mut types = types_with("nests_and_runs", &["read", "agent", "shell"]);
     for (name, tools) in [
         ("shelly", vec!["read", "shell"]),
         ("fetchy", vec!["read", "webfetch"]),
@@ -619,7 +651,14 @@ fn rig_for_spawns(
 #[tokio::test]
 async fn a_spawn_that_can_change_state_is_allowed_in_auto_without_the_guardian() {
     use common::pipeline::verdict_json;
-    for name in ["worker", "fork", "nests", "shelly", "fetchy", "mcpish"] {
+    for name in [
+        "worker",
+        "fork",
+        "nests_and_runs",
+        "shelly",
+        "fetchy",
+        "mcpish",
+    ] {
         // The #360 shape: a guardian that would escalate this spawn is never asked.
         let fake = fake_guardian(verdict_json("escalate", "Download+Execute", 0.6));
         let rig = rig_for_spawns(Auto, &fake, state_changing_types());
@@ -722,12 +761,15 @@ async fn deny_ask_and_hook_decisions_come_before_the_spawn_fast_path() {
 }
 
 #[tokio::test]
-async fn a_nested_child_whose_type_lists_agent_does_not_qualify() {
+async fn a_nested_child_qualifies_unless_its_type_also_keeps_a_state_changing_tool() {
     let fake = fake_guardian(allow_verdict());
+    let mut types = types_with("nests", &["read", "agent"]);
+    let runs = types_with("nests_and_runs", &["read", "agent", "shell"]);
+    types.insert(runs.get("nests_and_runs").unwrap().clone());
     let rig = Rig::with(
         Options::new(Auto)
             .guardian(fake.guardian.clone())
-            .agent_types(types_with("nests", &["read", "agent"])),
+            .agent_types(types),
     );
     let id = rig
         .agents
@@ -735,13 +777,15 @@ async fn a_nested_child_whose_type_lists_agent_does_not_qualify() {
             ROOT_AGENT,
             "worker",
             "m",
-            vec!["read".into(), "agent".into()],
+            vec!["read".into(), "agent".into(), "shell".into()],
             Ladder::Auto,
         )
         .unwrap();
     rig.check_as(&id, "agent", spawn_of("nests")).await;
-    assert_eq!(fake.calls(), 0);
+    assert_eq!(rig.audit().last().unwrap().tier, Tier::ReadOnlyFastPath);
+    rig.check_as(&id, "agent", spawn_of("nests_and_runs")).await;
     assert_eq!(rig.audit().last().unwrap().tier, Tier::Spawn);
+    assert_eq!(fake.calls(), 0);
 }
 
 #[tokio::test]
