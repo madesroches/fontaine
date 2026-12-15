@@ -1,5 +1,5 @@
 //! The screen shown before the session when no main model can be resolved: the resolution error
-//! above the provider dialog, so a new user adds an account, signs in and picks a model in one
+//! above the accounts screen, so a new user adds an account, signs in and picks a model in one
 //! run. Every successful add, log-in or pick resolves the model again, and a success starts the
 //! session.
 

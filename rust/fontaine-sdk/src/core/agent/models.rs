@@ -523,7 +523,7 @@ impl AgentRuntime {
         })
     }
 
-    /// Installs an account the provider dialog added, in the session's configuration and in the
+    /// Installs an account the accounts screen added, in the session's configuration and in the
     /// switcher the subagents share. It is listed by the next [`AgentRuntime::model_listings`].
     pub fn account_added(&mut self, name: &str, account: Account) {
         self.config
@@ -537,7 +537,7 @@ impl AgentRuntime {
         }
     }
 
-    /// Forgets an account the provider dialog removed.
+    /// Forgets an account the accounts screen removed.
     pub fn account_removed(&mut self, name: &str) {
         self.config.accounts.remove(name);
         if let Some(switcher) = &self.setup.switcher {

@@ -1,4 +1,4 @@
-//! The account operations behind the provider dialog, against a scratch config and data dir.
+//! The account operations behind the accounts screen, against a scratch config and data dir.
 
 #[path = "core_common/mod.rs"]
 mod common;
@@ -641,4 +641,82 @@ fn the_detail_lists_the_keys_the_kind_accepts_and_where_the_account_is_used() {
         "{:?}",
         detail.used_by
     );
+}
+
+const SCREEN_HOST: &str = "[accounts.or]\nkind = \"openrouter\"\n\n[guardian.composition]\npreset = \"screen\"\nmodel = \"or/screen\"\n";
+
+fn or_env(name: &str) -> Option<OsString> {
+    (name == "OR_KEY").then(|| OsString::from("sk-or"))
+}
+
+#[test]
+fn an_edit_that_would_stop_the_next_launch_is_refused_and_writes_nothing() {
+    let w = World::new();
+    w.user_file(&SCREEN_HOST.replace(
+        "kind = \"openrouter\"\n",
+        "kind = \"openrouter\"\napi_key_env = \"OR_KEY\"\n",
+    ));
+    let config = w.load_from(&w.work, None, &or_env).unwrap();
+    let path = w.config.join("config.toml");
+    let before = std::fs::read_to_string(&path).unwrap();
+    let err = accounts::set_field(
+        &path,
+        &w.data,
+        "or",
+        "base_url",
+        Some(toml_edit::Value::from("http://gateway.example")),
+        &config,
+    )
+    .unwrap_err();
+    assert!(matches!(err, AccountsError::Invalid(_)), "{err:?}");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+    accounts::set_field(
+        &path,
+        &w.data,
+        "or",
+        "base_url",
+        Some(toml_edit::Value::from("https://gateway.example")),
+        &config,
+    )
+    .unwrap();
+}
+
+#[test]
+fn a_base_url_change_that_drops_the_only_key_of_a_screen_account_is_refused() {
+    let w = World::new();
+    w.user_file(SCREEN_HOST);
+    credentials::store(&w.data, "or", "sk-stored").unwrap();
+    let config = w.load().unwrap();
+    let path = w.config.join("config.toml");
+    let before = std::fs::read_to_string(&path).unwrap();
+    let err = accounts::set_field(
+        &path,
+        &w.data,
+        "or",
+        "base_url",
+        Some(toml_edit::Value::from("https://gateway.example")),
+        &config,
+    )
+    .unwrap_err();
+    assert!(matches!(err, AccountsError::Invalid(_)), "{err:?}");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+    assert!(Credentials::load(&w.data).unwrap().account("or").is_some());
+}
+
+#[test]
+fn a_rename_is_refused_when_a_higher_layer_names_the_account_by_another_reference() {
+    let w = World::new();
+    w.user_file(
+        "[accounts.work]\nkind = \"openai-compatible\"\nbase_url = \"http://one.example\"\n\n[model]\nmodel = \"work/a\"\n",
+    );
+    let settings = w.root.join("overlay.toml");
+    common::write(&settings, "[model]\nmodel = \"work/b\"\n");
+    let config = w.load_with_settings(&settings).unwrap();
+    let path = w.config.join("config.toml");
+    match accounts::rename(&path, &w.data, "work", "home", &config, &[]).unwrap_err() {
+        AccountsError::Dangling { keys } => {
+            assert!(keys.iter().any(|k| k == "[model] model"), "{keys:?}")
+        }
+        other => panic!("{other:?}"),
+    }
 }

@@ -1,4 +1,4 @@
-//! The pre-session setup screen: no main model resolves, so the provider dialog runs first and
+//! The pre-session setup screen: no main model resolves, so the accounts screen runs first and
 //! the session starts once a model does.
 
 mod common;

@@ -257,6 +257,8 @@ pub struct KeyPath {
     pub path: Vec<String>,
     /// The entry of a list value; `None` for a single string.
     pub index: Option<usize>,
+    /// The `account/model` text the key holds there.
+    pub text: String,
 }
 
 /// Every model key in the file at `path` whose reference names account `name`. Empty when the
@@ -363,6 +365,7 @@ fn keys_naming(doc: &DocumentMut, name: &str) -> Vec<KeyPath> {
                             display: display.clone(),
                             path: path.clone(),
                             index: Some(i),
+                            text: entry.as_str().unwrap_or_default().to_string(),
                         });
                     }
                 }
@@ -373,6 +376,7 @@ fn keys_naming(doc: &DocumentMut, name: &str) -> Vec<KeyPath> {
                         display,
                         path,
                         index: None,
+                        text: item.as_str().unwrap_or_default().to_string(),
                     });
                 }
             }

@@ -116,7 +116,7 @@ pub enum Action {
     },
     /// The human asked to kill a background job.
     KillJob(String),
-    /// The provider dialog asks for something done.
+    /// The accounts screen asks for something done.
     Accounts(AccountsKey),
     /// The human answered the question about starting a repository's MCP server.
     Server(bool),
@@ -476,7 +476,7 @@ pub struct App {
     pub(crate) last_esc: Option<std::time::Instant>,
     /// The `/config` panel while it is open.
     pub config: Option<ConfigPanel>,
-    /// The `/login` dialog while it is open.
+    /// The accounts screen while it is open.
     pub accounts: Option<AccountsScreen>,
     /// A self-paced loop has its next iteration pending, which Esc at the idle prompt cancels.
     pub wakeup_pending: bool,

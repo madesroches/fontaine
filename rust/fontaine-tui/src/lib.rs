@@ -422,7 +422,7 @@ struct Ui<R> {
     config_pending: std::collections::BTreeMap<String, String>,
     /// Panel changes and picker requests made while a turn ran, carried out once it is over.
     pending_config: VecDeque<ConfigKey>,
-    /// Requests the provider dialog made while a turn ran, carried out once it is over.
+    /// Requests the accounts screen made while a turn ran, carried out once it is over.
     pending_provider: VecDeque<AccountsKey>,
     data_dir: PathBuf,
     pending_drafts: fontaine_sdk::core::bug_drafts::Pending,

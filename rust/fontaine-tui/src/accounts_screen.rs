@@ -2360,7 +2360,7 @@ impl AccountsScreen {
             }) => "type a name · Enter add · Esc cancel",
             Screen::Models(_) => "Space toggle · a add a name · Enter save · Esc cancel",
             Screen::Rename { .. } => "type the new name · Enter next · Esc cancel",
-            Screen::Probing { .. } => "Esc stop waiting",
+            Screen::Probing { .. } => "asking the provider · up to 10 s",
             Screen::Kind { .. } => "↑/↓ select · Enter next · Esc cancel",
             Screen::Name { .. } => "type a name · Enter next · Esc cancel",
             Screen::BaseUrl { kind, .. } => {

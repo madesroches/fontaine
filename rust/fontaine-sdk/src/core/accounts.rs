@@ -9,8 +9,8 @@ use std::path::{Path, PathBuf};
 use crate::agents::registry::{AgentType, ModelSpec, TypeOrigin};
 use crate::core::account_fields::{self, FieldEdit, Group, Raw};
 use crate::core::config::{
-    Account, AccountKind, Column, Config, ConfigError, EnvLookup, OneOrMany, check_account,
-    parse_settings,
+    Account, AccountKind, Column, Config, ConfigError, EnvLookup, OneOrMany, backend_of,
+    check_account, check_composition, parse_settings,
 };
 use crate::core::credentials::{self, Credentials, StoredCredential};
 use crate::core::model_roles::Roles;
@@ -481,6 +481,49 @@ fn check_key(config: &Config, name: &str, key: &str, setting: bool) -> Result<()
     Ok(())
 }
 
+/// Refuses an edit that would leave `[guardian.composition]` unloadable at the next launch: the
+/// composition checks run on `config` with `after` in place of the account, and a hosted screen
+/// account must keep a key (`key_gone` says no stored key will remain).
+fn check_composition_holds(
+    user_file: &Path,
+    config: &Config,
+    name: &str,
+    after: &Account,
+    key_gone: bool,
+) -> Result<(), AccountsError> {
+    if config.guardian.composition.is_none() {
+        return Ok(());
+    }
+    let mut checked = config.clone();
+    checked.accounts.insert(name.to_string(), after.clone());
+    let config_dir = user_file.parent().unwrap_or_else(|| Path::new("."));
+    check_composition(&mut checked, user_file, config_dir)
+        .map_err(|e| AccountsError::Invalid(chain(&e)))?;
+    let Some(composition) = &checked.guardian.composition else {
+        return Ok(());
+    };
+    if !key_gone
+        || after.api_key_env.is_some()
+        || backend_of(after.kind) != Some(crate::guardian::BackendKind::SystemOne)
+    {
+        return Ok(());
+    }
+    let spec = composition
+        .spec(&checked.accounts)
+        .map_err(|e| AccountsError::Invalid(e.to_string()))?;
+    let models = spec
+        .read_models()
+        .map_err(|e| AccountsError::Invalid(e.message))?;
+    let prefix = format!("{name}/");
+    if models.iter().any(|model| model.starts_with(&prefix)) {
+        return Err(AccountsError::Invalid(format!(
+            "the guardian composition reads through `{name}`, which would be left without a key; \
+             set `api_key_env` first or fix [guardian.composition]"
+        )));
+    }
+    Ok(())
+}
+
 /// Sets or, for `None`, removes one key of `[accounts.<name>]` in the user file and returns the
 /// account as the file now defines it, for the caller to install. Changing `base_url` first
 /// drops the stored credential, after checking the change would load, so a key never reaches an
@@ -513,6 +556,9 @@ pub fn set_field(
         }
         check_account(name, &after)
             .map_err(|(key, message)| AccountsError::Invalid(format!("{key}: {message}")))?;
+        let had_credential = credentials::has_entry(data_dir, name)
+            .map_err(|e| io_error("could not read the credentials file", e))?;
+        check_composition_holds(user_file, config, name, &after, had_credential)?;
         value = wanted.map(toml_edit::Value::from);
         credentials::remove(data_dir, name).map_err(|e| {
             io_error(
@@ -520,6 +566,13 @@ pub fn set_field(
                 e,
             )
         })?;
+    }
+    if key == "api_key_env" && value.is_none() {
+        let mut after = current.clone();
+        after.api_key_env = None;
+        let stored = credentials::has_entry(data_dir, name)
+            .map_err(|e| io_error("could not read the credentials file", e))?;
+        check_composition_holds(user_file, config, name, &after, !stored)?;
     }
     user_config::set_value(user_file, &["accounts", name, key], value)
         .map_err(|e| write_error(user_file, key, e))?;
@@ -650,43 +703,55 @@ pub fn rename_in_config(config: &mut Config, from: &str, to: &str) -> bool {
 }
 
 /// The model keys of the merged configuration that name `name`, spelled as
-/// [`user_config::KeyPath::display`] spells the user file's.
-fn config_keys_naming(config: &Config, name: &str) -> Vec<String> {
+/// [`user_config::KeyPath::display`] spells the user file's, each with the `account/model`
+/// entries of its effective value that name it.
+fn config_keys_naming(config: &Config, name: &str) -> Vec<(String, Vec<String>)> {
     let on = |text: &str| renamed_ref(text, name, "").is_some();
-    let on_many = |entries: &[String]| entries.iter().any(|e| on(e));
-    let mut keys = Vec::new();
-    if let Some(model) = &config.model
-        && on_many(model.entries())
-    {
-        keys.push("[model] model".to_string());
+    let naming =
+        |entries: &[String]| -> Vec<String> { entries.iter().filter(|e| on(e)).cloned().collect() };
+    let mut keys: Vec<(String, Vec<String>)> = Vec::new();
+    let mut push = |key: String, entries: Vec<String>| {
+        if !entries.is_empty() {
+            match keys.iter_mut().find(|(k, _)| *k == key) {
+                Some((_, existing)) => existing.extend(entries),
+                None => keys.push((key, entries)),
+            }
+        }
+    };
+    if let Some(model) = &config.model {
+        push("[model] model".to_string(), naming(model.entries()));
     }
-    if config.guardian.model.as_deref().is_some_and(on) {
-        keys.push("[guardian] model".to_string());
+    if let Some(model) = &config.guardian.model {
+        push(
+            "[guardian] model".to_string(),
+            naming(std::slice::from_ref(model)),
+        );
     }
     if let Some(composition) = &config.guardian.composition {
-        if composition.model.as_deref().is_some_and(on) {
-            keys.push("[guardian.composition] model".to_string());
+        if let Some(model) = &composition.model {
+            push(
+                "[guardian.composition] model".to_string(),
+                naming(std::slice::from_ref(model)),
+            );
         }
-        if composition
-            .reads
-            .values()
-            .any(|read| read.model.as_deref().is_some_and(on))
-        {
-            keys.push("[guardian.composition.reads] model".to_string());
+        for read in composition.reads.values() {
+            if let Some(model) = &read.model {
+                push(
+                    "[guardian.composition.reads] model".to_string(),
+                    naming(std::slice::from_ref(model)),
+                );
+            }
         }
     }
     for (role, entries) in &config.roles {
-        if on_many(entries) {
-            keys.push(format!("[models.roles] {role}"));
-        }
+        push(format!("[models.roles] {role}"), naming(entries));
     }
     for (ty, agent) in &config.agents.types {
-        if agent
-            .model
-            .as_ref()
-            .is_some_and(|model| on_many(model.entries()))
-        {
-            keys.push(format!("[agents.types.{ty}] model"));
+        if let Some(model) = &agent.model {
+            push(
+                format!("[agents.types.{ty}] model"),
+                naming(model.entries()),
+            );
         }
     }
     keys
@@ -758,9 +823,21 @@ fn rename_with(
     check_editable(user_file, config, from)?;
     let held = user_config::model_keys_holding(user_file, from)
         .map_err(|e| io_error(format!("could not read {}", user_file.display()), e))?;
+    // Compared by value: a higher layer may set the same key to another reference of `from`.
     let mut dangling: Vec<String> = config_keys_naming(config, from)
         .into_iter()
-        .filter(|key| !held.iter().any(|h| h.display == *key))
+        .filter(|(key, effective)| {
+            let mut mine: Vec<&str> = held
+                .iter()
+                .filter(|h| h.display == *key)
+                .map(|h| h.text.as_str())
+                .collect();
+            let mut winning: Vec<&str> = effective.iter().map(String::as_str).collect();
+            mine.sort_unstable();
+            winning.sort_unstable();
+            mine != winning
+        })
+        .map(|(key, _)| key)
         .collect();
     for (file, model) in user_agents {
         if model
@@ -883,7 +960,7 @@ pub fn detail(
         })
         .collect();
     let mut used_by: Vec<String> = live_uses.to_vec();
-    for key in config_keys_naming(config, name) {
+    for (key, _) in config_keys_naming(config, name) {
         if !used_by.contains(&key) {
             used_by.push(key);
         }

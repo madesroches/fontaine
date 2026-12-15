@@ -69,7 +69,7 @@ pub enum CredentialPolicy {
     ExternalCli,
 }
 
-/// Whether an account of the kind needs a `base_url`: the provider dialog asks for it, and
+/// Whether an account of the kind needs a `base_url`: the accounts screen asks for it, and
 /// loading an account without one is refused when it is `Required`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BaseUrlPolicy {

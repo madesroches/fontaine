@@ -319,7 +319,7 @@ pub(crate) struct Overlay {
     /// Tells two overlays with the same title apart, for a renderer that announces when one
     /// opens.
     pub instance: Option<u64>,
-    /// A text field while it is open (the approval's deny reason, a provider dialog input): its prompt and the text typed.
+    /// A text field while it is open (the approval's deny reason, an accounts screen input): its prompt and the text typed.
     pub field: Option<(&'static str, String)>,
 }
 
@@ -381,7 +381,7 @@ pub(crate) fn transcript_has_keys(app: &App) -> bool {
 
 /// What sits above the message box, if anything: the denied list, the unavailable-guardian
 /// prompt, the MCP server prompt, the guardian-off confirmation, the model picker, the resume
-/// picker, the rewind picker, the settings panel, the provider dialog, the agents panel, the
+/// picker, the rewind picker, the settings panel, the accounts screen, the agents panel, the
 /// approval prompt, the model's questions, an MCP server's request for input, the transcript view, the history search or the file
 /// completion list, then
 /// the `/` menu (at most `MAX_MENU_ROWS` rows and a key-help footer), in that order of

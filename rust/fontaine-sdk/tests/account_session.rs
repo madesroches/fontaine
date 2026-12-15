@@ -1,4 +1,4 @@
-//! What the provider dialog's operations do to a running session: a credential stored or removed
+//! What the accounts screen's operations do to a running session: a credential stored or removed
 //! reaches the main model and the guardian, an account added mid-session is listed, and an
 //! account in use cannot be removed.
 
@@ -1042,4 +1042,164 @@ async fn an_edit_of_the_endpoint_rebuilds_the_main_model_on_it() {
         .unwrap();
     assert_eq!(completion_hits(&first).await, 0);
     assert_eq!(completion_hits(&second).await, 1);
+}
+
+const COMPOSED: &str = "[accounts.main]\nkind = \"openai-compatible\"\nbase_url = \"{uri}\"\n\n[accounts.eyes]\nkind = \"ollama\"\n\n[model]\nmodel = \"main/m1\"\n\n[guardian.composition]\npreset = \"screen\"\nmodel = \"eyes/screen\"\n";
+
+async fn composed_session(w: &World, server: &MockServer) -> AgentRuntime {
+    w.user_file(&COMPOSED.replace("{uri}", &server.uri()));
+    session(w).await
+}
+
+#[tokio::test]
+async fn an_account_change_rebuilds_the_guardian_composition_on_it() {
+    let server = gateway().await;
+    let w = World::new();
+    let mut runtime = composed_session(&w, &server).await;
+    assert_eq!(runtime.state.composition().unwrap().label, "eyes/screen");
+
+    runtime.state.set_composition(None);
+    let account = runtime.config.accounts["eyes"].clone();
+    runtime.account_changed("eyes", account).await;
+    assert_eq!(runtime.state.composition().unwrap().label, "eyes/screen");
+
+    // An account the composition does not read leaves it as it is.
+    runtime.state.set_composition(None);
+    let account = runtime.config.accounts["main"].clone();
+    runtime.account_changed("main", account).await;
+    assert!(runtime.state.composition().is_none());
+}
+
+#[tokio::test]
+async fn a_rename_rebuilds_the_guardian_composition_under_the_new_name() {
+    let server = gateway().await;
+    let w = World::new();
+    let mut runtime = composed_session(&w, &server).await;
+    let path = w.config.join("config.toml");
+    let renamed =
+        fontaine_sdk::core::accounts::rename(&path, &w.data, "eyes", "lens", &runtime.config, &[])
+            .unwrap();
+    runtime
+        .account_renamed("eyes", "lens", renamed.account)
+        .await;
+    assert_eq!(runtime.state.composition().unwrap().label, "lens/screen");
+}
+
+#[tokio::test]
+async fn a_running_agent_refuses_an_edit_but_a_shell_job_alone_does_not() {
+    use fontaine_sdk::agents::mode::Ladder;
+    use fontaine_sdk::tools::gate::ROOT_AGENT;
+    use fontaine_sdk::tools::jobs::Start;
+
+    let server = gateway().await;
+    let w = World::new();
+    w.user_file(&format!(
+        "{}\n[model]\nmodel = \"work/m1\"\n",
+        gateway_account(&server.uri(), "")
+    ));
+    let runtime = session(&w).await;
+    let after = runtime.config.accounts["work"].clone();
+
+    let process = rig_tools::process::Launcher::default()
+        .spawn(
+            "sh",
+            ["-c", "sleep 30"],
+            rig_tools::process::Spawn::default(),
+        )
+        .expect("sh starts");
+    runtime
+        .jobs()
+        .start(
+            Start {
+                command: "sleep 30".to_owned(),
+                background: true,
+                monitor: None,
+            },
+            process,
+        )
+        .expect("the job starts");
+    runtime.check_edit("work", &after).unwrap();
+    runtime.jobs().terminate_all().await;
+
+    runtime
+        .state
+        .agents()
+        .reserve(ROOT_AGENT, "explore", "work/m1", Vec::new(), Ladder::Auto)
+        .unwrap();
+    match runtime.check_edit("work", &after) {
+        Err(AccountsError::Invalid(message)) => {
+            assert!(message.contains("running agent"), "{message}")
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn a_subagent_on_a_role_resolves_to_the_new_name_after_a_rename() {
+    use fontaine_sdk::core::model_roles::ModelChain;
+    use fontaine_sdk::core::models::{GuardianChoice, Listing, ModelHandle, ModelRef, Models};
+    use rig_core::test_utils::{MockCompletionModel, MockStreamEvent, mock_final};
+
+    let server = gateway().await;
+    let w = World::new();
+    w.user_file(&format!(
+        "{}\n[permissions]\nallow = [\"agent\"]\n\n[models.roles]\ncoding = [\"work/m1\"]\n\n[agents.types.scout]\ntools = [\"read\"]\nmodel = \"coding\"\n",
+        gateway_account(&server.uri(), "")
+    ));
+    let config = w.load().unwrap();
+    let switcher = Switcher::new(config, w.data.clone(), Arc::new(|_| None), None);
+    let main = MockCompletionModel::from_stream_turns(vec![
+        vec![
+            MockStreamEvent::ToolCall {
+                id: "call-agent".into(),
+                name: "agent".into(),
+                arguments: json!({"agent_type": "scout", "prompt": "look around"}),
+                call_id: None,
+            },
+            MockStreamEvent::FinalResponse(mock_final(rig_core::completion::Usage::new())),
+        ],
+        vec![
+            MockStreamEvent::Text("root done".into()),
+            MockStreamEvent::FinalResponse(mock_final(rig_core::completion::Usage::new())),
+        ],
+    ]);
+    let handle = ModelHandle::new(
+        ModelRef::parse("test/main").unwrap(),
+        AccountKind::named("openai-compatible"),
+        main.into(),
+    );
+    let models = Models {
+        main_chain: ModelChain::single(handle.reference.clone()),
+        main: handle,
+        main_listing: Listing::default(),
+        guardian: None,
+        guardian_choice: GuardianChoice::Pinned,
+        notices: Vec::new(),
+    };
+    let mut runtime = build_with_models(
+        &w,
+        Manual,
+        models,
+        Some(switcher),
+        false,
+        Default::default(),
+        None,
+    );
+    let path = w.config.join("config.toml");
+    let renamed =
+        fontaine_sdk::core::accounts::rename(&path, &w.data, "work", "home", &runtime.config, &[])
+            .unwrap();
+    runtime
+        .account_renamed("work", "home", renamed.account)
+        .await;
+    root_turn(&runtime).await;
+    let mut hits = 0;
+    for _ in 0..100 {
+        hits = completion_hits(&server).await;
+        if hits > 0 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert!(hits > 0, "the subagent reached the renamed account");
 }

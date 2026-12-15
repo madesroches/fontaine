@@ -579,7 +579,7 @@ impl<R: FnMut(&mut App)> Ui<R> {
                             | Action::Accounts(_)
                             | Action::Config(_)
                             | Action::OpenPicker(_)
-                | Action::OpenAccounts
+                            | Action::OpenAccounts
                             | Action::Guardian(_)
                             | Action::UsagePause(_)
                             | Action::KillAgent(_)
@@ -1571,7 +1571,7 @@ impl<R: FnMut(&mut App)> Ui<R> {
                             | Action::Accounts(_)
                             | Action::Config(_)
                             | Action::OpenPicker(_)
-                | Action::OpenAccounts
+                            | Action::OpenAccounts
                             | Action::Server(_)
                             | Action::None
                             | Action::Submit(..)

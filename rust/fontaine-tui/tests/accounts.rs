@@ -1,4 +1,4 @@
-//! The `/login` dialog driven through the whole interface: listing, adding, signing in with a
+//! The accounts screen driven through the whole interface: listing, adding, signing in with a
 //! key, logging out and removing, all against scratch directories and `wiremock` endpoints.
 
 mod common;
@@ -14,7 +14,7 @@ async fn dialog_open(ui: &Ui) {
 }
 
 async fn dialog_closed(ui: &Ui) {
-    ui.wait_until("the provider dialog to close", |_| {
+    ui.wait_until("the accounts screen to close", |_| {
         !ui.live().contains("Enter log in")
     })
     .await;
