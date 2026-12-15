@@ -79,8 +79,9 @@ Why this is contained:
   and that spawn is itself read-only.
 - `job_cancel` from such an agent can stop only the subagents it started (it has no shell or
   monitor jobs), all of them read-only.
-- Spawning costs tokens and concurrency, which `max_parallel`, the depth cap and the subagent
-  budgets bound, not the guardian.
+- Spawning costs tokens and concurrency, which the guardian does not bound: `max_parallel` and the
+  depth cap bound concurrency and depth, and total spend is bounded only by the subagent budgets,
+  which are unset by default.
 
 Resulting fast-path status of the built-ins (parent = full tool set):
 
@@ -115,7 +116,8 @@ Resulting fast-path status of the built-ins (parent = full tool set):
 - `rust/fontaine-sdk/tests/agent_pipeline.rs` (fast-path tests, lineage restriction test)
 - `rust/fontaine/tests/parallel_agents.rs` (`a_child_cannot_spawn_past_the_toolset_its_type_allows`)
 - `CHANGELOG.md` (`[Unreleased]` entry)
-- `docs/agents.md`, `docs/permissions.md` (step 3), `docs/tools.md` (spawn fast-path paragraph, ~:95)
+- `docs/agents.md`, `docs/permissions.md` (step 3), `docs/tools.md` (spawn fast-path paragraph, ~:95),
+  `docs/architecture.md` (~:156)
 - `tasks/design/permissions.md` (fast-path rule, ~:44-48)
 - `rust/fontaine-sdk/tests/seam.rs` (two worker tests)
 - `AGENTS.md` (fast-path invariant sentence)
@@ -145,10 +147,13 @@ Resulting fast-path status of the built-ins (parent = full tool set):
     via "the `explore` tools"), with a sentence that the three start subagents of their own, with
     `job_output` and `job_cancel`, below the nesting limit, and their children's tools are cut to
     theirs (so an `explore`'s children can only read, and a `reviewer`'s commands stay on its
-    allowlist for every descendant).
+    allowlist for every descendant). Say explicitly that the type list tags each type by its
+    declared tools, so a `worker` started by an `explore` cannot edit or run commands.
   - Spawn permissions paragraph (line ~221): an `explore` spawn keeps the read-only fast path; a
     child set that holds `agent`, `job_output` or `job_cancel` alongside only read-only tools still
-    counts as read-only; "any type with `agent`" no longer forces the slow path by itself.
+    counts as read-only; "any type with `agent`" no longer forces the slow path by itself. Note that
+    `max_parallel` and the depth cap bound concurrency and depth, and total spend is bounded only by
+    the subagent budgets when they are set.
   - Limits section (line ~429): say which built-ins can nest (all four, `fork` included).
   - Task-board Permissions bullet (line ~377): the sentence on a type that "holds only read-only
     tools, `board_show` and the coordination tools" also lists `agent`, `job_output` and
@@ -165,6 +170,8 @@ Resulting fast-path status of the built-ins (parent = full tool set):
   tools (plus the coordination tools, and `agent`, `job_output` and `job_cancel`)".
 - `AGENTS.md` security invariants: the read-only spawn sentence becomes "holds only read-only,
   non-destructive tools (plus the coordination tools, and `agent`, `job_output` and `job_cancel`)".
+- `docs/architecture.md` (~:156): "an `agent` spawn whose child's toolset is read-only" becomes
+  "whose child's toolset is read-only apart from the coordination and spawn-and-wait tools".
 - `CHANGELOG.md`: an `[Unreleased]` entry (#951): `explore`, `reviewer` and `worker` can start
   subagents; `agent`, `job_output` and `job_cancel` on an otherwise read-only toolset keep the
   spawn fast path.
