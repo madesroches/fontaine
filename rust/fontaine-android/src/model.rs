@@ -451,6 +451,13 @@ mod tests {
     }
 
     #[test]
+    fn a_tool_entry_without_a_call_decodes_to_an_empty_call() {
+        let state = json!({ "entries": [{ "Tool": { "tool": "bash", "summary": "s", "status": "Pending" } }] });
+        let snapshot = Snapshot::parse(&state.to_string()).expect("a lenient decode");
+        assert!(matches!(&snapshot.entries[0], Entry::Tool { call, .. } if call.is_empty()));
+    }
+
+    #[test]
     fn unknown_events_and_dialogs_are_placeholders() {
         let event = RemoteEvent::parse(json!({ "kind": "warp", "x": 1 })).unwrap();
         assert_eq!(event, RemoteEvent::Unknown);

@@ -86,6 +86,8 @@ pub fn last_rows(text: &str) -> Vec<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::Snapshot;
+    use serde_json::json;
 
     fn job_output(call: &str, status: ToolStatus) -> Entry {
         Entry::Tool {
@@ -138,6 +140,16 @@ mod tests {
             output: None,
         }));
         assert!(none(Entry::User("a1".into())));
+    }
+
+    #[test]
+    fn a_tool_entry_from_an_older_host_without_a_call_waits_on_no_agent() {
+        let state = json!({ "entries": [{ "Tool": {
+            "tool": "job_output", "summary": "a1", "status": "Pending" } }] });
+        let snapshot = Snapshot::parse(&state.to_string()).expect("a lenient decode");
+        assert!(matches!(&snapshot.entries[0], Entry::Tool { call, .. } if call.is_empty()));
+        let (by_agent, agents) = (transcripts(), worker());
+        assert_eq!(waited_agent(&snapshot.entries[0], &by_agent, &agents), None);
     }
 
     #[test]
