@@ -1285,7 +1285,6 @@ fn parse_git_args(
             continue;
         }
         let letters: Vec<(usize, char)> = arg.char_indices().skip(1).collect();
-        let mut consumed_value = false;
         for (n, (at, letter)) in letters.iter().enumerate() {
             let (_, kind) = spec.short.iter().find(|(c, _)| c == letter)?;
             if *kind == GitVal::None {
@@ -1307,16 +1306,12 @@ fn parse_git_args(
                 }
                 seen_flags.push((letter.to_string(), Some(value.clone())));
             }
-            consumed_value = true;
             break;
-        }
-        if consumed_value {
-            continue;
         }
     }
 
     if let Some(max) = spec.max_positionals
-        && paths.len() > max
+        && positionals.len() > max
     {
         return None;
     }
@@ -1349,11 +1344,10 @@ fn build_git_command(
         "show" => {
             let stat = flags.iter().any(|(n, _)| n == "stat");
             let (rev, path) = match positionals.first() {
-                Some(p) if p.contains(':') => {
-                    let (r, pa) = p.split_once(':').unwrap();
-                    (r.to_string(), Some(pa.to_string()))
-                }
-                Some(p) => (p.clone(), None),
+                Some(p) => match p.split_once(':') {
+                    Some((r, pa)) => (r.to_string(), Some(pa.to_string())),
+                    None => (p.clone(), None),
+                },
                 None => ("HEAD".to_string(), None),
             };
             Some(GitCommand::Show { rev, path, stat })
@@ -1362,7 +1356,7 @@ fn build_git_command(
         "branch" => {
             let all = flags.iter().any(|(n, _)| n == "a");
             let remotes = flags.iter().any(|(n, _)| n == "r");
-            let verbose = flags.iter().filter(|(n, _)| n == "v").count().clamp(0, 2) as u8;
+            let verbose = flags.iter().filter(|(n, _)| n == "v").count().min(2) as u8;
             Some(GitCommand::Branch {
                 all,
                 remotes,
@@ -1830,6 +1824,8 @@ mod tests {
             "git log --output=x",
             "git log src",
             "git show HEAD:src/main.rs:extra",
+            "git show A B",
+            "git rev-parse HEAD x",
             "git push origin main",
             "git pull",
             "git commit -m x",
