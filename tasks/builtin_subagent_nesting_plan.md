@@ -93,13 +93,6 @@ Resulting fast-path status of the built-ins (parent = full tool set):
 | `fork` | not fast path | not fast path |
 | any type spawned by an `explore` | n/a | fast path (cut to read-only + spawn tools) |
 
-### 3. Board ownership follows
-
-No code change: since `worker` now holds `agent` below the depth cap, its `board_update create`
-lands on its own board (which its children work), as for any type that names `agent`. At the
-depth cap it has no `agent` and creates on its parent's board as today. `explore` and `reviewer`
-only get `board_show`, so they create nothing.
-
 ## Implementation Steps
 
 1. `rust/fontaine-sdk/src/agents/registry.rs`: add `"agent"` to `EXPLORE_TOOLS` (size 7) and to the
@@ -118,8 +111,9 @@ only get `board_show`, so they create nothing.
 - `rust/fontaine-sdk/src/agents/registry.rs` (toolsets, tests)
 - `rust/fontaine-sdk/src/tools/descriptor.rs` (`SPAWN_CONTROL`, test)
 - `rust/fontaine-sdk/src/core/adjudication.rs` (`spawn_changes_state`, tests)
-- `rust/fontaine-sdk/tests/agent_pipeline.rs` (fast-path tests)
-- `rust/fontaine-sdk/src/core/gate.rs` or `tests/agent_pipeline.rs` (lineage restriction test)
+- `rust/fontaine-sdk/tests/agent_pipeline.rs` (fast-path tests, lineage restriction test)
+- `rust/fontaine/tests/parallel_agents.rs` (`a_child_cannot_spawn_past_the_toolset_its_type_allows`)
+- `CHANGELOG.md` (`[Unreleased]` entry)
 - `docs/agents.md`, `docs/permissions.md` (step 3), `docs/tools.md` (spawn fast-path paragraph, ~:95)
 - `tasks/design/permissions.md` (fast-path rule, ~:44-48)
 - `rust/fontaine-sdk/tests/seam.rs` (two worker tests)
@@ -170,6 +164,9 @@ only get `board_show`, so they create nothing.
   tools (plus the coordination tools, and `agent`, `job_output` and `job_cancel`)".
 - `AGENTS.md` security invariants: the read-only spawn sentence becomes "holds only read-only,
   non-destructive tools (plus the coordination tools, and `agent`, `job_output` and `job_cancel`)".
+- `CHANGELOG.md`: an `[Unreleased]` entry (#951): `explore`, `reviewer` and `worker` can start
+  subagents; `agent`, `job_output` and `job_cancel` on an otherwise read-only toolset keep the
+  spawn fast path.
 - `tasks/fontaine_harness_plan.md`: under `### Agents`, a dated line that the built-in `explore`,
   `reviewer` and `worker` name `agent` (parity with Claude Code's nesting built-ins; supersedes the
   older "subagents cannot nest" notes in completed plans). Under `### Permissions`, a dated line
@@ -188,7 +185,7 @@ Unit tests (all reachable with constructed inputs):
   - New: a `worker` from an `explore`'s toolset holds no `edit`, `write`,
     `notebook_edit`, `memory`, `shell` or `powershell`.
   - Adjust any test asserting the exact `explore`/`reviewer` lists
-    (`the_reviewer_is_the_explore_tools_plus_shell`, `teams_give_the_reviewer_the_reading_board_tool_only`).
+    (`the_reviewer_is_the_explore_tools_plus_shell`).
 - `tree.rs`: extend the depth-cap rebuild test (or add one) so a built-in `explore` at the cap has
   no `agent`, and one below it does.
 - `adjudication.rs`
@@ -214,10 +211,17 @@ Integration (`rust/fontaine-sdk/tests/agent_pipeline.rs`, headless pipeline with
 - `state_changing_types` / `a_spawn_that_can_change_state_is_allowed_in_auto_without_the_guardian`:
   move `nests` out (it is now read-only) and add a `read` + `agent` + `shell` type in its place;
   add `nests` to a fast-path assertion.
-- A `reviewer` descendant keeps the reviewer's allowlist: a `worker` whose parent is a `reviewer`
-  node has its `shell("rm -rf x")` call refused by `child_restriction` and `shell("git status")`
-  allowed through it. This is a permissions boundary, so it is pinned by an automated test rather
-  than left to manual checking.
+- A `reviewer` descendant keeps the reviewer's allowlist: extend
+  `an_ancestors_specifiers_bind_the_subagents_it_spawns` (~:448) with a reviewer-`only` parent and a
+  grandchild whose `shell("rm -rf x")` is refused and `shell("git status")` is allowed.
+
+`rust/fontaine/tests/parallel_agents.rs` (headless, `--allowed-tools agent`):
+
+- `a_child_cannot_spawn_past_the_toolset_its_type_allows` (~:1158) breaks: its `worker` child now
+  advertises `agent` and the grandchild runs. Rewrite it with a custom agent type lacking `agent`,
+  defined as the file does for `repo-bot` (`s.add_file(".fontaine/agents/<name>.md", ...)`), so
+  the grandchild still never runs and the child's advertised tools exclude `agent`. Optionally add
+  a case asserting a built-in `worker` child now advertises `agent`.
 
 `rust/fontaine-sdk/tests/seam.rs`:
 
