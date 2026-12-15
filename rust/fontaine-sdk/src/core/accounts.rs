@@ -7,7 +7,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 
 use crate::agents::registry::{AgentType, ModelSpec, TypeOrigin};
-use crate::core::account_fields::{self, FieldEdit, Group, Raw};
+use crate::core::account_fields::{self, Group, Raw};
 use crate::core::config::{
     Account, AccountKind, Column, Config, ConfigError, EnvLookup, OneOrMany, Slot, backend_of,
     check_account, check_composition, parse_settings,
@@ -716,19 +716,15 @@ pub fn rename_in_config(config: &mut Config, from: &str, to: &str) -> bool {
 }
 
 /// The model keys of the merged configuration that name `name`, spelled as
-/// [`user_config::KeyPath::display`] spells the user file's, each with the `account/model`
-/// entries of its effective value that name it.
-fn config_keys_naming(config: &Config, name: &str) -> Vec<(String, Vec<String>)> {
+/// [`user_config::KeyPath::display`] spells the user file's.
+fn config_keys_naming(config: &Config, name: &str) -> Vec<String> {
     let on = |text: &str| renamed_ref(text, name, "").is_some();
     let naming =
         |entries: &[String]| -> Vec<String> { entries.iter().filter(|e| on(e)).cloned().collect() };
-    let mut keys: Vec<(String, Vec<String>)> = Vec::new();
+    let mut keys: Vec<String> = Vec::new();
     let mut push = |key: String, entries: Vec<String>| {
-        if !entries.is_empty() {
-            match keys.iter_mut().find(|(k, _)| *k == key) {
-                Some((_, existing)) => existing.extend(entries),
-                None => keys.push((key, entries)),
-            }
+        if !entries.is_empty() && !keys.contains(&key) {
+            keys.push(key);
         }
     };
     if let Some(model) = &config.model {
@@ -878,7 +874,6 @@ fn rename_with(
     // The user file's own keys are rewritten below; only a key another layer wins would dangle.
     let mut dangling: Vec<String> = config_keys_naming(config, from)
         .into_iter()
-        .map(|(key, _)| key)
         .filter(|key| won_outside_user_file(config, key))
         .collect();
     for (file, model) in user_agents {
@@ -1003,7 +998,7 @@ pub fn detail(
         })
         .collect();
     let mut used_by: Vec<String> = live_uses.to_vec();
-    for (key, _) in config_keys_naming(config, name) {
+    for key in config_keys_naming(config, name) {
         if !used_by.contains(&key) {
             used_by.push(key);
         }
@@ -1017,11 +1012,6 @@ pub fn detail(
         fields,
         used_by,
     })
-}
-
-/// Whether an editor of the field is the models checklist, for a host that routes on it.
-pub fn is_models_field(key: &str) -> bool {
-    account_fields::find(key).is_some_and(|row| matches!(row.edit, FieldEdit::Models))
 }
 
 /// The kinds the dialog offers, in registry order.

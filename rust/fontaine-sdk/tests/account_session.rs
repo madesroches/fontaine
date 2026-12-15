@@ -916,7 +916,7 @@ async fn a_renamed_account_moves_the_main_model_roles_and_the_guardian() {
     let server = gateway().await;
     let w = World::new();
     w.user_file(&format!(
-        "{}\n[accounts.judge]\nkind = \"openai-compatible\"\nbase_url = \"{}\"\nmodels = [\"g1\"]\n\n[model]\nmodel = \"work/m1\"\n\n[guardian]\nmodel = \"judge/g1\"\n\n[models.roles]\nadvisor = [\"work/m1\"]\ncoding = [\"work/m1\"]\n",
+        "{}\n[accounts.judge]\nkind = \"openai-compatible\"\nbase_url = \"{}\"\nmodels = [\"g1\"]\n\n[model]\nmodel = \"work/m1\"\n\n[guardian]\nmodel = \"judge/g1\"\n\n[models.roles]\nadvisor = [\"work/m1\"]\ncoding = [\"work/m1\"]\n\n[agents.types.scout]\ntools = [\"read\"]\nmodel = \"work/m1\"\n",
         gateway_account(&server.uri(), ""),
         server.uri()
     ));
@@ -950,6 +950,39 @@ async fn a_renamed_account_moves_the_main_model_roles_and_the_guardian() {
     let listings = runtime.model_listings(None).await.unwrap();
     assert!(listings.iter().all(|l| l.account != "work"));
     assert!(listings.iter().any(|l| l.account == "home"));
+    let types = runtime.agent_types();
+    assert_eq!(
+        types.get("scout").unwrap().model,
+        Some(fontaine_sdk::agents::registry::ModelSpec::Model(
+            "home/m1".to_string()
+        ))
+    );
+}
+
+#[tokio::test]
+async fn a_rename_moves_a_role_when_the_main_model_is_on_another_account() {
+    let server = gateway().await;
+    let w = World::new();
+    w.user_file(&format!(
+        "{}\n[accounts.main]\nkind = \"openai-compatible\"\nbase_url = \"{}\"\nmodels = [\"m1\"]\n\n[model]\nmodel = \"main/m1\"\n\n[models.roles]\nadvisor = [\"work/m1\"]\n",
+        gateway_account(&server.uri(), ""),
+        server.uri()
+    ));
+    let mut runtime = session(&w).await;
+    let path = w.config.join("config.toml");
+    let renamed =
+        fontaine_sdk::core::accounts::rename(&path, &w.data, "work", "home", &runtime.config, &[])
+            .unwrap();
+    let effect = runtime
+        .account_renamed("work", "home", renamed.account)
+        .await;
+    assert!(!effect.main_rebuilt, "{effect:?}");
+    assert_eq!(effect.main_error, None);
+    assert_eq!(runtime.models.main.reference.to_string(), "main/m1");
+    assert_eq!(
+        runtime.role_chain("advisor").unwrap().entries[0].to_string(),
+        "home/m1"
+    );
 }
 
 #[tokio::test]

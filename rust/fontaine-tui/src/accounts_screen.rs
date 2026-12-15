@@ -917,10 +917,18 @@ impl AccountsScreen {
         let Some(account) = self.selected_account() else {
             return AccountsKey::None;
         };
-        self.screen = Screen::Confirm {
-            what: Confirm::Reset { key: view.key },
-            account,
+        let holds_credential = self.details.get(&account).is_some_and(|detail| {
+            matches!(
+                detail.state,
+                SignInState::KeyStored | SignInState::SignedIn { .. }
+            )
+        });
+        let what = if view.key == "base_url" && holds_credential {
+            Confirm::BaseUrl { value: None }
+        } else {
+            Confirm::Reset { key: view.key }
         };
+        self.screen = Screen::Confirm { what, account };
         AccountsKey::None
     }
 
@@ -3117,7 +3125,11 @@ mod tests {
         assert!(text(&d).contains("already at its default"), "{}", text(&d));
         press(&mut d, KeyCode::Up);
         assert_eq!(press(&mut d, KeyCode::Delete), AccountsKey::None);
-        assert!(text(&d).contains("Remove `base_url`"), "{}", text(&d));
+        assert!(
+            text(&d).contains("stored credential is removed first"),
+            "{}",
+            text(&d)
+        );
         assert_eq!(
             press(&mut d, KeyCode::Char('y')),
             AccountsKey::SetField {
@@ -3126,6 +3138,19 @@ mod tests {
                 value: None,
             }
         );
+    }
+
+    #[test]
+    fn del_on_base_url_without_a_credential_asks_the_plain_reset_question() {
+        let mut d = on_work_detail();
+        wide_text(&d, 120);
+        d.details.get_mut("work").unwrap().state = SignInState::NotSignedIn;
+        press(&mut d, KeyCode::Tab);
+        press(&mut d, KeyCode::Down);
+        press(&mut d, KeyCode::Up);
+        assert_eq!(press(&mut d, KeyCode::Delete), AccountsKey::None);
+        assert!(text(&d).contains("Remove `base_url`"), "{}", text(&d));
+        assert!(!text(&d).contains("stored credential"), "{}", text(&d));
     }
 
     #[test]
