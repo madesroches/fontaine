@@ -160,36 +160,23 @@ mod boundary {
 
     const SHARED: [&str; 4] = ["procgroup", "cost", "error_chain", "lock"];
 
+    fn shared_plus(own: &[&'static str]) -> Vec<&'static str> {
+        [own, &SHARED].concat()
+    }
+
     #[test]
     fn the_guardian_module_does_not_reach_into_core_tools_or_agents() {
-        assert_reaches_only(
-            "guardian",
-            &["guardian", "procgroup", "cost", "error_chain", "lock"],
-        );
+        assert_reaches_only("guardian", &shared_plus(&["guardian"]));
     }
 
     #[test]
     fn the_tools_module_does_not_reach_into_core_or_agents() {
-        assert_reaches_only(
-            "tools",
-            &["tools", "procgroup", "cost", "error_chain", "lock"],
-        );
+        assert_reaches_only("tools", &shared_plus(&["tools"]));
     }
 
     #[test]
     fn the_agents_module_does_not_reach_into_core() {
-        assert_reaches_only(
-            "agents",
-            &[
-                "guardian",
-                "tools",
-                "agents",
-                "procgroup",
-                "cost",
-                "error_chain",
-                "lock",
-            ],
-        );
+        assert_reaches_only("agents", &shared_plus(&["guardian", "tools", "agents"]));
     }
 
     #[test]
