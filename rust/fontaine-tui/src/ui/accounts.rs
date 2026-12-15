@@ -12,7 +12,7 @@ use tokio::sync::mpsc::unbounded_channel;
 
 /// Queues a dialog request for the idle loop. A cancel takes the sign-in it cancels out of the
 /// queue, so a sign-in the human already backed out of never starts.
-pub(crate) fn queue_provider_request(queue: &mut VecDeque<AccountsKey>, request: AccountsKey) {
+pub(crate) fn queue_accounts_request(queue: &mut VecDeque<AccountsKey>, request: AccountsKey) {
     if request == AccountsKey::CancelSignIn {
         if let Some(at) = queue
             .iter()
@@ -48,7 +48,7 @@ impl<R: FnMut(&mut App)> Ui<R> {
         };
         let (dialog, request) = AccountsScreen::new(rows, target);
         self.app.accounts = Some(dialog);
-        self.provider_request(runtime, request).await;
+        self.accounts_request(runtime, request).await;
         self.load_selected_detail(runtime).await;
     }
 
@@ -64,7 +64,7 @@ impl<R: FnMut(&mut App)> Ui<R> {
             dialog.show_account(target)
         };
         self.app.accounts = Some(dialog);
-        self.provider_request(runtime, request).await;
+        self.accounts_request(runtime, request).await;
         self.load_selected_detail(runtime).await;
     }
 
@@ -89,7 +89,7 @@ impl<R: FnMut(&mut App)> Ui<R> {
             .as_ref()
             .and_then(AccountsScreen::wanted_detail);
         if let Some(request) = request {
-            self.provider_request(runtime, request).await;
+            self.accounts_request(runtime, request).await;
         }
     }
 
@@ -106,8 +106,8 @@ impl<R: FnMut(&mut App)> Ui<R> {
         }
     }
 
-    pub(crate) fn queue_provider(&mut self, request: AccountsKey) {
-        queue_provider_request(&mut self.pending_provider, request);
+    pub(crate) fn queue_accounts(&mut self, request: AccountsKey) {
+        queue_accounts_request(&mut self.pending_accounts, request);
     }
 
     /// Gives the dialog a result; what it asks for next comes back.
@@ -125,7 +125,7 @@ impl<R: FnMut(&mut App)> Ui<R> {
     }
 
     /// Carries out what the dialog asked for, and what its answer asks for in turn.
-    pub(crate) async fn provider_request(
+    pub(crate) async fn accounts_request(
         &mut self,
         runtime: &mut AgentRuntime,
         mut request: AccountsKey,

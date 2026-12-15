@@ -423,7 +423,7 @@ struct Ui<R> {
     /// Panel changes and picker requests made while a turn ran, carried out once it is over.
     pending_config: VecDeque<ConfigKey>,
     /// Requests the accounts screen made while a turn ran, carried out once it is over.
-    pending_provider: VecDeque<AccountsKey>,
+    pending_accounts: VecDeque<AccountsKey>,
     data_dir: PathBuf,
     pending_drafts: fontaine_sdk::core::bug_drafts::Pending,
     user_config: Option<PathBuf>,
@@ -619,7 +619,7 @@ pub async fn drive(
         pending_afk_review: Vec::new(),
         config_pending: Default::default(),
         pending_config: VecDeque::new(),
-        pending_provider: VecDeque::new(),
+        pending_accounts: VecDeque::new(),
         data_dir,
         pending_drafts: Default::default(),
         user_config,

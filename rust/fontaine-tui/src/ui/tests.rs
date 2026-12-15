@@ -17,7 +17,7 @@ use tokio::sync::oneshot;
 use crate::accounts_screen::AccountsKey;
 use crate::dialogs::DialogKind;
 use crate::recent::RecentModels;
-use crate::ui::accounts::queue_provider_request;
+use crate::ui::accounts::queue_accounts_request;
 use crate::ui::turn::{
     CommandOutcome, EndOfTurn, Serve, Submission, TurnEnd, end_of_turn, front_push, restore_block,
 };
@@ -27,11 +27,11 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 #[test]
 fn a_cancel_removes_the_queued_sign_in_it_cancels() {
     let mut queue = VecDeque::new();
-    queue_provider_request(&mut queue, AccountsKey::LogOut("a".into()));
-    queue_provider_request(&mut queue, AccountsKey::SignIn("b".into()));
-    queue_provider_request(&mut queue, AccountsKey::CancelSignIn);
+    queue_accounts_request(&mut queue, AccountsKey::LogOut("a".into()));
+    queue_accounts_request(&mut queue, AccountsKey::SignIn("b".into()));
+    queue_accounts_request(&mut queue, AccountsKey::CancelSignIn);
     assert_eq!(queue, VecDeque::from([AccountsKey::LogOut("a".into())]));
-    queue_provider_request(&mut queue, AccountsKey::CancelSignIn);
+    queue_accounts_request(&mut queue, AccountsKey::CancelSignIn);
     assert_eq!(queue.len(), 1);
 }
 
@@ -135,7 +135,7 @@ fn ui(prompts: UnboundedReceiver<Prompt>) -> Ui<impl FnMut(&mut App)> {
         pending_afk_review: Vec::new(),
         config_pending: Default::default(),
         pending_config: VecDeque::new(),
-        pending_provider: VecDeque::new(),
+        pending_accounts: VecDeque::new(),
         data_dir: PathBuf::new(),
         pending_drafts: Default::default(),
         user_config: None,
@@ -1496,7 +1496,7 @@ async fn common_action_returns_the_session_changing_actions_under_now() {
         );
     }
     assert!(ui.pending_pick.is_none() && ui.pending_resume.is_none());
-    assert!(ui.pending_config.is_empty() && ui.pending_provider.is_empty());
+    assert!(ui.pending_config.is_empty() && ui.pending_accounts.is_empty());
 }
 
 #[tokio::test]

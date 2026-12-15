@@ -37,7 +37,7 @@ impl<R: FnMut(&mut App)> Ui<R> {
                 self.pending_resume = Some(id);
             }
             Action::Accounts(request) if deferral == Deferral::Queue => {
-                self.queue_provider(request);
+                self.queue_accounts(request);
             }
             Action::Config(change) if deferral == Deferral::Queue => {
                 self.pending_config.push_back(change);
@@ -64,7 +64,7 @@ impl<R: FnMut(&mut App)> Ui<R> {
             Action::PickModel(purpose, reference) => {
                 self.apply_pick(runtime, purpose, &reference).await;
             }
-            Action::Accounts(request) => self.provider_request(runtime, request).await,
+            Action::Accounts(request) => self.accounts_request(runtime, request).await,
             Action::Config(change) => self.config_change(runtime, change),
             Action::OpenPicker(slot) => self.open_config_picker(runtime, slot).await,
             Action::OpenAccounts => self.open_accounts(runtime, None).await,

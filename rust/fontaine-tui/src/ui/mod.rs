@@ -115,7 +115,7 @@ impl<R: FnMut(&mut App)> Ui<R> {
         self.pending_resume = None;
         self.pending_afk_review.clear();
         self.pending_config.clear();
-        self.pending_provider.clear();
+        self.pending_accounts.clear();
         if let Some(task) = self.statusline_task.take() {
             task.abort();
         }
@@ -1748,8 +1748,8 @@ impl<R: FnMut(&mut App)> Ui<R> {
                 change => self.config_change(runtime, change),
             }
         }
-        while let Some(request) = self.pending_provider.pop_front() {
-            self.provider_request(runtime, request).await;
+        while let Some(request) = self.pending_accounts.pop_front() {
+            self.accounts_request(runtime, request).await;
         }
         if self.quitting() {
             return std::ops::ControlFlow::Break(());
