@@ -76,7 +76,7 @@ Why this is contained:
 - Spawning writes nothing by itself; each `agent` call is judged on the toolset of the child it
   creates, so the fast path covers the spawn of a read-only child only.
 - A child's tools are a subset of its parent's, so nothing below an `explore` can hold a write,
-  shell, network or MCP tool: a `worker` or `fork` it starts gets only read-only and spawn tools,
+  shell, network or MCP tool: a `worker` it starts gets only read-only and spawn tools,
   and that spawn is itself read-only.
 - `job_cancel` from such an agent can stop only the subagents it started (it has no shell or
   monitor jobs), all of them read-only.
@@ -120,7 +120,9 @@ only get `board_show`, so they create nothing.
 - `rust/fontaine-sdk/src/core/adjudication.rs` (`spawn_changes_state`, tests)
 - `rust/fontaine-sdk/tests/agent_pipeline.rs` (fast-path tests)
 - `rust/fontaine-sdk/src/core/gate.rs` or `tests/agent_pipeline.rs` (lineage restriction test)
-- `docs/agents.md`, `docs/permissions.md` (if wording needs it)
+- `docs/agents.md`, `docs/permissions.md` (step 3), `docs/tools.md` (spawn fast-path paragraph, ~:95)
+- `tasks/design/permissions.md` (fast-path rule, ~:44-48)
+- `rust/fontaine-sdk/tests/seam.rs` (two worker tests)
 - `AGENTS.md` (fast-path invariant sentence)
 - `tasks/fontaine_harness_plan.md` (`### Agents` and `### Permissions` Decisions)
 
@@ -132,9 +134,6 @@ only get `board_show`, so they create nothing.
 - **Adding `agent` to the built-ins vs. a config switch.** Claude Code nests by default and its
   built-ins carry `Agent`; a user who wants a non-nesting type can already define one (or
   `disallowedTools = ["agent"]`). No new config surface.
-- **Keeping `reviewer` off the fast path.** The issue asked to keep it on, but it never was: its
-  limited `shell` runs `cargo test` and build scripts. Moving it on would be a separate, looser
-  decision outside this issue.
 
 ## Decisions
 
@@ -162,6 +161,13 @@ only get `board_show`, so they create nothing.
   - Boards (line ~324): replace "The built-in `worker` and `explore` cannot start agents, so they
     own none" with the new rule (a `worker` below the nesting limit owns a board; at the limit it
     creates on its parent's).
+- `docs/permissions.md` step 3 (~:83-86): drop `agent` from the list of what disqualifies a type
+  (`worker`, `fork` and any type whose set holds `shell`, a write tool, ...), and say that `agent`,
+  `job_output` and `job_cancel` on an otherwise read-only set still qualify.
+- `docs/tools.md` (~:95-96): the child that still qualifies is one holding `send_message`,
+  `board_update`, `agent`, `job_output` or `job_cancel` alongside only read-only tools.
+- `tasks/design/permissions.md` (~:44-48): the fast-path rule reads "ReadOnly + Destructive::Never
+  tools (plus the coordination tools, and `agent`, `job_output` and `job_cancel`)".
 - `AGENTS.md` security invariants: the read-only spawn sentence becomes "holds only read-only,
   non-destructive tools (plus the coordination tools, and `agent`, `job_output` and `job_cancel`)".
 - `tasks/fontaine_harness_plan.md`: under `### Agents`, a dated line that the built-in `explore`,
@@ -179,7 +185,7 @@ Unit tests (all reachable with constructed inputs):
     `["read", "send_message", "agent"]` now includes `agent`.
   - New: each of `explore`, `reviewer`, `worker` from a parent holding `agent`, `job_output`,
     `job_cancel` gets all three; from a parent without `agent` gets none of `agent`.
-  - New: a `worker` and a `fork` from an `explore`'s toolset hold no `edit`, `write`,
+  - New: a `worker` from an `explore`'s toolset holds no `edit`, `write`,
     `notebook_edit`, `memory`, `shell` or `powershell`.
   - Adjust any test asserting the exact `explore`/`reviewer` lists
     (`the_reviewer_is_the_explore_tools_plus_shell`, `teams_give_the_reviewer_the_reading_board_tool_only`).
@@ -192,15 +198,19 @@ Unit tests (all reachable with constructed inputs):
     rename to reflect that MCP and network tools make a spawn state-changing; add a type with
     `read`, `agent`, `shell` that stays state-changing.
   - New: `explore` spawned with an `explore`-shaped parent set (read-only + spawn tools) and the
-    `worker`/`fork` spawned from that same parent set are read-only.
+    `worker` spawned from that same parent set are read-only.
   - The unknown-parent fail-closed case stays.
 - `descriptor.rs`: every `SPAWN_CONTROL` name has a descriptor row.
 
 Integration (`rust/fontaine-sdk/tests/agent_pipeline.rs`, headless pipeline with a fake guardian):
 
-- Extend `a_read_only_spawn_takes_the_fast_path_in_every_mode_without_the_guardian` with an
-  assertion that the spawned `explore` toolset holds `agent` (via the rig's tree), so the test
-  proves the fast path survives the new tool.
+- `a_read_only_spawn_takes_the_fast_path_in_every_mode_without_the_guardian`: its existing tier
+  assertion now covers the fast path with `agent` in `explore`'s set. Optionally compute
+  `AgentTypes::builtin().get("explore").unwrap().toolset(&root_tools)` in the test and assert it
+  holds `agent`, `job_output` and `job_cancel`.
+- `a_nested_child_whose_type_lists_agent_does_not_qualify` (~:725): its `read` + `agent` child now
+  takes `ReadOnlyFastPath`, so flip the assertion and rename it; give the nested type `shell` to
+  keep a slow-path (`Tier::Spawn`) case.
 - `state_changing_types` / `a_spawn_that_can_change_state_is_allowed_in_auto_without_the_guardian`:
   move `nests` out (it is now read-only) and add a `read` + `agent` + `shell` type in its place;
   add `nests` to a fast-path assertion.
@@ -208,6 +218,14 @@ Integration (`rust/fontaine-sdk/tests/agent_pipeline.rs`, headless pipeline with
   node has its `shell("rm -rf x")` call refused by `child_restriction` and `shell("git status")`
   allowed through it. This is a permissions boundary, so it is pinned by an automated test rather
   than left to manual checking.
+
+`rust/fontaine-sdk/tests/seam.rs`:
+
+- `the_runner_gets_type_mode_budget_a_cut_toolset_and_the_roots_ledger` (~:410): the worker's exact
+  toolset now includes `agent` (and `job_output`/`job_cancel` if the rig's root holds them).
+- `a_worker_creates_on_its_parents_board_and_an_agent_that_can_spawn_on_its_own` (~:2064): a worker
+  below the cap now creates on its own board. Keep a parent-board case with a type that lacks
+  `agent`, or a worker at the cap.
 
 Run the AGENTS.md gate: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`,
 `cargo test`, rustdoc, and the two fixture evals.
