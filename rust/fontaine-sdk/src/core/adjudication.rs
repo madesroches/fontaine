@@ -407,8 +407,8 @@ pub fn build(
         .collect();
     session_facts.invoked_skill = state.invoked_skill(caller);
     session_facts.agent_task = agent_task(&view, caller);
-    let prior_denials: Vec<DenialRecord> = view
-        .denials
+    let prior_denials: Vec<DenialRecord> = view.denials
+        [view.denials.len().saturating_sub(PRIOR_DENIALS)..]
         .iter()
         .map(|denial| DenialRecord {
             tool: denial.tool.clone(),
