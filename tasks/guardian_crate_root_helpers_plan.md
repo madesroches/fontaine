@@ -123,8 +123,8 @@ crate root is not tracked. No such path exists in the guardian today.
    (`fontaine_sdk::error_chain::chain`, `fontaine_sdk::lock::{lock, read, write}`). In
    `rust/fontaine-sdk/README.md` (Stability), add `procgroup`, `error_chain` and `lock` to the
    public modules that carry no stability promise.
-7. Run `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test -p fontaine-sdk`,
-   `cargo check --workspace --all-targets` (the other crates use the re-exported paths),
+7. Run `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` (from `rust/`, it compiles
+   every crate that uses the re-exported paths), `cargo test -p fontaine-sdk`,
    `cargo clippy --all-targets --features fontaine/pg2 -- -D warnings` (compiles `scanner/pg2.rs`)
    and `RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --workspace --features fontaine/pg2`
    (checks the rewritten intra-doc link).
@@ -147,12 +147,9 @@ crate root is not tracked. No such path exists in the guardian today.
 
 - **Allow-list of crate-root names vs. a denylist built from `lib.rs`'s re-exports.** A denylist
   has to parse `lib.rs` and the inline `permissions`/`config` modules, and silently misses any
-  new alias form (a glob re-export, a new wrapper module). An allow-list fails closed: anything
-  not named is rejected, matching the guardian's own fail-closed posture. Its cost — editing the
-  list when a new shared helper module is added — is exactly the review step we want.
+  new alias form (a glob re-export, a new wrapper module).
 - **Keep `tools::error_chain`/`tools::lock` re-exports vs. rewriting every caller.** ~200 call
-  sites across four crates; the re-export keeps this diff reviewable and the paths remain
-  correct. The procgroup shim, with 9 callers, is cheap to finish, so it goes.
+  sites across four crates.
 - **Move vs. duplicate the helpers into the guardian.** Duplication would recreate the drift the
   lock helpers exist to prevent.
 
@@ -165,7 +162,7 @@ lock-poisoning bullets) and `rust/fontaine-sdk/README.md` (Stability: the new pu
 
 - The rewritten boundary tests are the regression test for this bug: verified to fail against the
   pre-fix guardian (`crate::chain`) and pass after.
-- Name-extractor unit test covering single names, groups, multi-line groups and comments.
+- Name-extractor unit test: the cases listed under Design → Boundary test.
 - The moved `error_chain` and `lock` unit tests run unchanged from their new location.
 - Workspace build + full `fontaine-sdk` test run confirm no caller broke.
 
