@@ -1,4 +1,4 @@
-//! The pre-session setup screen: no main model resolves, so the provider dialog runs first and
+//! The pre-session setup screen: no main model resolves, so the accounts screen runs first and
 //! the session starts once a model does.
 
 mod common;
@@ -175,7 +175,8 @@ async fn an_existing_account_can_be_logged_in_and_its_model_picked() {
         "[accounts.gw]\nkind = \"openai-compatible\"\nbase_url = \"{}\"\n\n[model]\nmodel = \"gw/gone\"\n",
         server.uri()
     ));
-    let mut script = vec![key(KeyCode::Enter)];
+    // The list is narrow here, where Enter opens the detail and `l` logs in.
+    let mut script = vec![key(KeyCode::Char('l'))];
     script.extend(text("k-gw"));
     script.push(key(KeyCode::Enter));
     // Any key dismisses the result; `m` then picks a model of the selected account.
@@ -270,7 +271,7 @@ async fn the_linear_setup_prints_the_banner_and_the_dialog_as_plain_lines() {
         "setup:\r\n",
         "No model is ready yet\r\n",
         "no main model: set `[model] model`\r\n",
-        "providers:\r\n",
+        "accounts:\r\n",
         "+ add account",
     ] {
         assert!(out.contains(needle), "{needle} missing from {out:?}");
@@ -285,7 +286,7 @@ async fn the_linear_setup_announces_a_listing_and_a_new_error() {
         "[accounts.gw]\nkind = \"openai-compatible\"\nbase_url = \"{}\"\n\n[model]\nmodel = \"gw/gone\"\n",
         server.uri()
     ));
-    let mut script = vec![key(KeyCode::Enter)];
+    let mut script = vec![key(KeyCode::Char('l'))];
     script.extend(text("k-gw"));
     script.push(key(KeyCode::Enter));
     script.push(key(KeyCode::Char(' ')));
@@ -331,7 +332,7 @@ async fn typing_a_key_in_the_linear_setup_echoes_bullets_only() {
         "[accounts.gw]\nkind = \"openai-compatible\"\nbase_url = \"http://localhost:1\"\n",
     );
     let out = Bytes::default();
-    let mut script = vec![key(KeyCode::Enter)];
+    let mut script = vec![key(KeyCode::Char('l'))];
     script.extend(text("k-gw"));
     drive_linear(s.params("no main model"), out.clone(), keys(&script))
         .await
@@ -409,13 +410,13 @@ async fn declining_the_startup_offer_runs_no_login() {
 async fn logging_in_from_the_list_offers_the_login_once() {
     let (s, profile) =
         signed_out_claude(json!({"auth": {"loggedIn": false}, "login_keeps_signed_out": true}));
-    // Enter on the account checks it; `y` accepts the offer; the login changes nothing, so the
+    // `l` on the account checks it; `y` accepts the offer; the login changes nothing, so the
     // setup stays and the second check offers nothing again.
     let out = drive(
         s.params("the Claude CLI is not signed in"),
         terminal(),
         keys(&[
-            key(KeyCode::Enter),
+            key(KeyCode::Char('l')),
             key(KeyCode::Char('y')),
             key(KeyCode::Char(' ')),
         ]),

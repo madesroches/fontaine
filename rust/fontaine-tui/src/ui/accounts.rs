@@ -1,7 +1,7 @@
 use std::collections::VecDeque;
 
-use crate::provider_dialog::{
-    DialogKey, Outcome, ProviderDialog, Secret, log_out_summary, sign_in_failure,
+use crate::accounts_screen::{
+    AccountsKey, AccountsScreen, Outcome, Secret, log_out_summary, sign_in_failure,
     stored_key_summary,
 };
 use crate::ui::actions::Deferral;
@@ -12,11 +12,11 @@ use tokio::sync::mpsc::unbounded_channel;
 
 /// Queues a dialog request for the idle loop. A cancel takes the sign-in it cancels out of the
 /// queue, so a sign-in the human already backed out of never starts.
-pub(crate) fn queue_provider_request(queue: &mut VecDeque<DialogKey>, request: DialogKey) {
-    if request == DialogKey::CancelSignIn {
+pub(crate) fn queue_accounts_request(queue: &mut VecDeque<AccountsKey>, request: AccountsKey) {
+    if request == AccountsKey::CancelSignIn {
         if let Some(at) = queue
             .iter()
-            .rposition(|r| matches!(r, DialogKey::SignIn(_)))
+            .rposition(|r| matches!(r, AccountsKey::SignIn(_)))
         {
             queue.remove(at);
         }
@@ -30,19 +30,67 @@ pub(crate) fn queue_provider_request(queue: &mut VecDeque<DialogKey>, request: D
 pub(crate) fn ends_sign_in(action: &Action) -> bool {
     matches!(
         action,
-        Action::Providers(DialogKey::CancelSignIn) | Action::Interrupt
+        Action::Accounts(AccountsKey::CancelSignIn) | Action::Interrupt
     )
 }
 
 impl<R: FnMut(&mut App)> Ui<R> {
-    /// `/login [account]`: opens the provider dialog, on an account's log-in when one is named.
+    /// `/login [account]`: opens the accounts screen, on an account's log-in when one is named.
     pub(crate) async fn login(&mut self, runtime: &mut AgentRuntime, target: &str) {
+        self.open_accounts(runtime, Some(target).filter(|t| !t.is_empty()))
+            .await;
+    }
+
+    /// Opens the accounts screen on the list, or on `target`'s log-in.
+    pub(crate) async fn open_accounts(&mut self, runtime: &mut AgentRuntime, target: Option<&str>) {
         let Some(rows) = self.account_rows(runtime) else {
             return;
         };
-        let (dialog, request) = ProviderDialog::new(rows, Some(target));
-        self.app.providers = Some(dialog);
-        self.provider_request(runtime, request).await;
+        let (dialog, request) = AccountsScreen::new(rows, target);
+        self.app.accounts = Some(dialog);
+        self.accounts_request(runtime, request).await;
+        self.load_selected_detail(runtime).await;
+    }
+
+    /// `/accounts [account]`: the screen on the account's detail when one is named.
+    pub(crate) async fn show_accounts(&mut self, runtime: &mut AgentRuntime, target: &str) {
+        let Some(rows) = self.account_rows(runtime) else {
+            return;
+        };
+        let (mut dialog, _) = AccountsScreen::new(rows, None);
+        let request = if target.is_empty() {
+            AccountsKey::None
+        } else {
+            dialog.show_account(target)
+        };
+        self.app.accounts = Some(dialog);
+        self.accounts_request(runtime, request).await;
+        self.load_selected_detail(runtime).await;
+    }
+
+    /// `/logout [account]`: the screen on the log-out question of the account, or on the list.
+    pub(crate) async fn start_logout(&mut self, runtime: &mut AgentRuntime, target: &str) {
+        let Some(rows) = self.account_rows(runtime) else {
+            return;
+        };
+        let (mut dialog, _) = AccountsScreen::new(rows, None);
+        if !target.is_empty() {
+            dialog.start_log_out(target);
+        }
+        self.app.accounts = Some(dialog);
+        self.load_selected_detail(runtime).await;
+    }
+
+    /// Reads the detail of the selected account when the screen has none for it yet.
+    async fn load_selected_detail(&mut self, runtime: &mut AgentRuntime) {
+        let request = self
+            .app
+            .accounts
+            .as_ref()
+            .and_then(AccountsScreen::wanted_detail);
+        if let Some(request) = request {
+            self.accounts_request(runtime, request).await;
+        }
     }
 
     fn account_rows(&mut self, runtime: &AgentRuntime) -> Option<Vec<accounts::AccountRow>> {
@@ -58,16 +106,16 @@ impl<R: FnMut(&mut App)> Ui<R> {
         }
     }
 
-    pub(crate) fn queue_provider(&mut self, request: DialogKey) {
-        queue_provider_request(&mut self.pending_provider, request);
+    pub(crate) fn queue_accounts(&mut self, request: AccountsKey) {
+        queue_accounts_request(&mut self.pending_accounts, request);
     }
 
     /// Gives the dialog a result; what it asks for next comes back.
-    fn tell_dialog(&mut self, outcome: Outcome) -> DialogKey {
+    fn tell_dialog(&mut self, outcome: Outcome) -> AccountsKey {
         self.app
-            .providers
+            .accounts
             .as_mut()
-            .map_or(DialogKey::None, |dialog| dialog.finish(outcome))
+            .map_or(AccountsKey::None, |dialog| dialog.finish(outcome))
     }
 
     fn refresh_rows(&mut self, runtime: &AgentRuntime) {
@@ -77,48 +125,69 @@ impl<R: FnMut(&mut App)> Ui<R> {
     }
 
     /// Carries out what the dialog asked for, and what its answer asks for in turn.
-    pub(crate) async fn provider_request(
+    pub(crate) async fn accounts_request(
         &mut self,
         runtime: &mut AgentRuntime,
-        mut request: DialogKey,
+        mut request: AccountsKey,
     ) {
         loop {
             if self.quitting() {
                 return;
             }
             let next = match request {
-                DialogKey::None | DialogKey::Close | DialogKey::CancelSignIn => return,
-                DialogKey::Add(new) => self.add_account(runtime, &new),
-                DialogKey::StoreKey { account, key } => {
+                AccountsKey::None | AccountsKey::Close | AccountsKey::CancelSignIn => return,
+                AccountsKey::Add(new) => self.add_account(runtime, &new),
+                AccountsKey::StoreKey { account, key } => {
                     self.store_key(runtime, &account, key).await
                 }
-                DialogKey::SignIn(account) => self.sign_in(runtime, &account).await,
-                DialogKey::ExternalCheck(account) => {
+                AccountsKey::SignIn(account) => self.sign_in(runtime, &account).await,
+                AccountsKey::ExternalCheck(account) => {
                     self.external_check(runtime, &account, true).await
                 }
-                DialogKey::ExternalLogin(account) => self.external_login(runtime, &account).await,
-                DialogKey::LogOut(account) => self.log_out(runtime, &account).await,
-                DialogKey::Remove(account) => self.remove_account(runtime, &account),
-                DialogKey::PickModel(account) => {
-                    self.app.providers = None;
+                AccountsKey::ExternalLogin(account) => self.external_login(runtime, &account).await,
+                AccountsKey::LogOut(account) => self.log_out(runtime, &account).await,
+                AccountsKey::Remove(account) => self.remove_account(runtime, &account),
+                AccountsKey::PickModel(account) => {
+                    self.app.accounts = None;
                     self.open_model_picker(runtime, Some(&account)).await;
                     return;
                 }
+                AccountsKey::LoadDetail(account) => self.load_detail(runtime, &account),
+                AccountsKey::SetField {
+                    account,
+                    key,
+                    value,
+                } => self.set_field(runtime, &account, key, value).await,
+                AccountsKey::SetClientIdentity { account, identity } => {
+                    self.set_client_identity(runtime, &account, identity).await
+                }
+                AccountsKey::SetTable {
+                    account,
+                    key,
+                    table,
+                } => self.set_table(runtime, &account, key, table).await,
+                AccountsKey::SetModels { account, models } => {
+                    self.set_models(runtime, &account, models).await
+                }
+                AccountsKey::Rename { from, to } => self.rename_account(runtime, &from, &to).await,
+                AccountsKey::Probe(account) | AccountsKey::OpenModels(account) => {
+                    self.probe(runtime, &account).await
+                }
             };
-            if next == DialogKey::None {
+            if next == AccountsKey::None {
                 return;
             }
             request = next;
         }
     }
 
-    fn failed(&mut self, error: &(dyn std::error::Error + 'static)) -> DialogKey {
+    fn failed(&mut self, error: &(dyn std::error::Error + 'static)) -> AccountsKey {
         self.tell_dialog(Outcome::Failed(fontaine_sdk::tools::error_chain::chain(
             error,
         )))
     }
 
-    fn add_account(&mut self, runtime: &mut AgentRuntime, new: &NewAccount) -> DialogKey {
+    fn add_account(&mut self, runtime: &mut AgentRuntime, new: &NewAccount) -> AccountsKey {
         let Some(user_file) = self.user_config.clone() else {
             return self.tell_dialog(Outcome::Failed(
                 "there is no user settings file to add the account to".to_string(),
@@ -149,6 +218,16 @@ impl<R: FnMut(&mut App)> Ui<R> {
         logged_out: bool,
     ) -> String {
         let effect = runtime.credentials_changed(account).await;
+        self.describe_effect(runtime, effect, logged_out)
+    }
+
+    /// What a rebuild did to the session, as text to append to a summary line.
+    fn describe_effect(
+        &mut self,
+        runtime: &AgentRuntime,
+        effect: fontaine_sdk::core::agent::CredentialEffect,
+        logged_out: bool,
+    ) -> String {
         let mut text = String::new();
         if effect.main_rebuilt {
             text.push_str(if logged_out {
@@ -183,7 +262,7 @@ impl<R: FnMut(&mut App)> Ui<R> {
         runtime: &mut AgentRuntime,
         account: &str,
         key: Secret,
-    ) -> DialogKey {
+    ) -> AccountsKey {
         let stored = accounts::store_key(&self.data_dir, account, key.expose());
         drop(key);
         if let Err(e) = stored {
@@ -204,7 +283,7 @@ impl<R: FnMut(&mut App)> Ui<R> {
         runtime: &AgentRuntime,
         account: &str,
         summary: String,
-    ) -> DialogKey {
+    ) -> AccountsKey {
         self.app.transcript.notice(summary.clone());
         self.refresh_rows(runtime);
         self.tell_dialog(Outcome::LoggedIn {
@@ -214,7 +293,7 @@ impl<R: FnMut(&mut App)> Ui<R> {
     }
 
     /// Signs in while still serving keys and prompts: Esc in the dialog drops the sign-in.
-    async fn sign_in(&mut self, runtime: &mut AgentRuntime, name: &str) -> DialogKey {
+    async fn sign_in(&mut self, runtime: &mut AgentRuntime, name: &str) -> AccountsKey {
         let Some(account) = runtime.config.accounts.get(name).cloned() else {
             return self.tell_dialog(Outcome::Failed(format!("unknown account `{name}`")));
         };
@@ -276,9 +355,10 @@ impl<R: FnMut(&mut App)> Ui<R> {
                                 | Action::KillJob(_)
                                 | Action::PickModel(..)
                                 | Action::ResumeSession(_)
-                                | Action::Providers(_)
+                                | Action::Accounts(_)
                                 | Action::Config(_)
                                 | Action::OpenPicker(_)
+                                | Action::OpenAccounts
                                 | Action::Server(_)
                                 | Action::None
                                 | Action::CopyTicket
@@ -317,13 +397,13 @@ impl<R: FnMut(&mut App)> Ui<R> {
             }
             Some(Err(e)) => self.tell_dialog(Outcome::Failed(sign_in_failure(e))),
             None => {
-                if let Some(dialog) = self.app.providers.as_mut() {
+                if let Some(dialog) = self.app.accounts.as_mut() {
                     dialog.cancel_sign_in();
                 }
                 if !self.quitting() {
                     self.app.transcript.notice("sign-in cancelled");
                 }
-                DialogKey::None
+                AccountsKey::None
             }
         }
     }
@@ -337,7 +417,7 @@ impl<R: FnMut(&mut App)> Ui<R> {
         runtime: &mut AgentRuntime,
         name: &str,
         offer: bool,
-    ) -> DialogKey {
+    ) -> AccountsKey {
         let Some(account) = runtime.config.accounts.get(name).cloned() else {
             return self.tell_dialog(Outcome::Failed(format!("unknown account `{name}`")));
         };
@@ -358,7 +438,7 @@ impl<R: FnMut(&mut App)> Ui<R> {
                     account: name.to_string(),
                     summary,
                 });
-                DialogKey::PickModel(name.to_string())
+                AccountsKey::PickModel(name.to_string())
             }
             Err(e) => {
                 let text = e.to_string();
@@ -379,7 +459,7 @@ impl<R: FnMut(&mut App)> Ui<R> {
 
     /// Hands the terminal to the account's own login, then checks again: the exit status is
     /// reported but never trusted, because the program's own answer decides.
-    async fn external_login(&mut self, runtime: &mut AgentRuntime, name: &str) -> DialogKey {
+    async fn external_login(&mut self, runtime: &mut AgentRuntime, name: &str) -> AccountsKey {
         let Some(login) = runtime
             .config
             .accounts
@@ -416,7 +496,7 @@ impl<R: FnMut(&mut App)> Ui<R> {
         self.tell_dialog(Outcome::Step(step));
     }
 
-    async fn log_out(&mut self, runtime: &mut AgentRuntime, account: &str) -> DialogKey {
+    async fn log_out(&mut self, runtime: &mut AgentRuntime, account: &str) -> AccountsKey {
         if runtime.config.accounts.get(account).is_some_and(|a| {
             a.kind.provider().credential()
                 == fontaine_sdk::core::providers::CredentialPolicy::ExternalCli
@@ -436,7 +516,278 @@ impl<R: FnMut(&mut App)> Ui<R> {
         self.tell_dialog(Outcome::Done(summary))
     }
 
-    fn remove_account(&mut self, runtime: &mut AgentRuntime, account: &str) -> DialogKey {
+    fn live_uses(runtime: &AgentRuntime, account: &str) -> Vec<String> {
+        let mut uses = Vec::new();
+        if runtime.models.main.reference.account == account {
+            uses.push(format!(
+                "the main model ({})",
+                runtime.models.main.reference
+            ));
+        }
+        let guardian = runtime.state.guardian().label().to_string();
+        if fontaine_sdk::core::models::ModelRef::parse(&guardian)
+            .is_some_and(|reference| reference.account == account)
+        {
+            uses.push(format!("the guardian ({guardian})"));
+        }
+        uses
+    }
+
+    fn load_detail(&mut self, runtime: &AgentRuntime, account: &str) -> AccountsKey {
+        let Some(user_file) = self.user_config.clone() else {
+            return self.tell_dialog(Outcome::Failed(
+                "there is no user settings file to read the account from".to_string(),
+            ));
+        };
+        match accounts::detail(
+            &runtime.config,
+            &user_file,
+            &self.data_dir,
+            &*self.env,
+            account,
+            &Self::live_uses(runtime, account),
+        ) {
+            Ok(detail) => self.tell_dialog(Outcome::Detail(Box::new(detail))),
+            Err(e) => self.failed(&e),
+        }
+    }
+
+    /// Installs an account the user file now defines differently and rebuilds the live clients
+    /// on it, then reports.
+    async fn installed(
+        &mut self,
+        runtime: &mut AgentRuntime,
+        name: &str,
+        account: fontaine_sdk::core::config::Account,
+        said: String,
+    ) -> AccountsKey {
+        let effect = runtime.account_changed(name, account).await;
+        let mut text = said;
+        text.push_str(&self.describe_effect(runtime, effect, false));
+        self.app.transcript.notice(text);
+        self.refresh_rows(runtime);
+        self.load_detail(runtime, name)
+    }
+
+    fn check_edit(
+        &mut self,
+        runtime: &AgentRuntime,
+        name: &str,
+        change: impl FnOnce(&mut fontaine_sdk::core::config::Account),
+    ) -> Result<(), Box<AccountsKey>> {
+        let Some(mut after) = runtime.config.accounts.get(name).cloned() else {
+            return Err(Box::new(
+                self.tell_dialog(Outcome::Failed(format!("unknown account `{name}`"))),
+            ));
+        };
+        change(&mut after);
+        runtime
+            .check_edit(name, &after)
+            .map_err(|e| Box::new(self.failed(&e)))
+    }
+
+    fn user_file_for(&mut self, what: &str) -> Result<std::path::PathBuf, Box<AccountsKey>> {
+        self.user_config.clone().ok_or_else(|| {
+            Box::new(self.tell_dialog(Outcome::Failed(format!(
+                "there is no user settings file to {what}"
+            ))))
+        })
+    }
+
+    async fn set_field(
+        &mut self,
+        runtime: &mut AgentRuntime,
+        name: &str,
+        key: &'static str,
+        value: Option<toml_edit::Value>,
+    ) -> AccountsKey {
+        let user_file = match self.user_file_for("save the change to") {
+            Ok(file) => file,
+            Err(next) => return *next,
+        };
+        let rebuilds =
+            fontaine_sdk::core::account_fields::find(key).is_some_and(|row| row.rebuilds_clients);
+        if rebuilds && let Err(next) = self.check_edit(runtime, name, |_| {}) {
+            return *next;
+        }
+        let had_credential = key == "base_url"
+            && fontaine_sdk::core::credentials::has_entry(&self.data_dir, name).unwrap_or(false);
+        match accounts::set_field(
+            &user_file,
+            &self.data_dir,
+            name,
+            key,
+            value,
+            &runtime.config,
+        ) {
+            Ok(account) => {
+                let mut said = format!("`{name}`: {key} saved");
+                if had_credential
+                    && !fontaine_sdk::core::credentials::has_entry(&self.data_dir, name)
+                        .unwrap_or(true)
+                {
+                    said.push_str("; the stored key was removed, log in again");
+                }
+                self.installed(runtime, name, account, said).await
+            }
+            Err(e) => self.failed(&e),
+        }
+    }
+
+    async fn set_client_identity(
+        &mut self,
+        runtime: &mut AgentRuntime,
+        name: &str,
+        identity: Option<(String, String)>,
+    ) -> AccountsKey {
+        let user_file = match self.user_file_for("save the change to") {
+            Ok(file) => file,
+            Err(next) => return *next,
+        };
+        if let Err(next) = self.check_edit(runtime, name, |_| {}) {
+            return *next;
+        }
+        match accounts::set_client_identity(&user_file, name, identity, &runtime.config) {
+            Ok(account) => {
+                self.installed(
+                    runtime,
+                    name,
+                    account,
+                    format!("`{name}`: client_cert and client_key saved"),
+                )
+                .await
+            }
+            Err(e) => self.failed(&e),
+        }
+    }
+
+    async fn set_table(
+        &mut self,
+        runtime: &mut AgentRuntime,
+        name: &str,
+        key: &'static str,
+        table: toml_edit::Table,
+    ) -> AccountsKey {
+        let user_file = match self.user_file_for("save the change to") {
+            Ok(file) => file,
+            Err(next) => return *next,
+        };
+        if let Err(next) = self.check_edit(runtime, name, |_| {}) {
+            return *next;
+        }
+        match accounts::set_table(&user_file, name, key, table, &runtime.config) {
+            Ok(account) => {
+                self.installed(runtime, name, account, format!("`{name}`: {key} saved"))
+                    .await
+            }
+            Err(e) => self.failed(&e),
+        }
+    }
+
+    async fn set_models(
+        &mut self,
+        runtime: &mut AgentRuntime,
+        name: &str,
+        models: Option<Vec<String>>,
+    ) -> AccountsKey {
+        let user_file = match self.user_file_for("save the change to") {
+            Ok(file) => file,
+            Err(next) => return *next,
+        };
+        let wanted = models.clone();
+        if let Err(next) = self.check_edit(runtime, name, |account| account.models = wanted) {
+            return *next;
+        }
+        match accounts::set_models(&user_file, name, models.clone(), &runtime.config) {
+            Ok(account) => {
+                let said = match &models {
+                    Some(list) => format!("`{name}`: models limited to {}", list.join(", ")),
+                    None => {
+                        format!("`{name}`: models list removed; every model the provider lists")
+                    }
+                };
+                self.installed(runtime, name, account, said).await
+            }
+            Err(e) => self.failed(&e),
+        }
+    }
+
+    async fn rename_account(
+        &mut self,
+        runtime: &mut AgentRuntime,
+        from: &str,
+        to: &str,
+    ) -> AccountsKey {
+        let user_file = match self.user_file_for("rename the account in") {
+            Ok(file) => file,
+            Err(next) => return *next,
+        };
+        if let Err(next) = self.check_edit(runtime, from, |_| {}) {
+            return *next;
+        }
+        let user_agents = accounts::user_agent_models(&runtime.extensions().agent_types);
+        let renamed = match accounts::rename(
+            &user_file,
+            &self.data_dir,
+            from,
+            to,
+            &runtime.config,
+            &user_agents,
+        ) {
+            Ok(renamed) => renamed,
+            Err(e) => return self.failed(&e),
+        };
+        let effect = runtime.account_renamed(from, to, renamed.account).await;
+        if let Some(problem) = self.recent.rename_account(from, to) {
+            self.app.transcript.warning(problem, None);
+        }
+        let mut said = format!(
+            "renamed account `{from}` to `{to}` ({} setting{} rewritten{})",
+            renamed.rewritten.len(),
+            if renamed.rewritten.len() == 1 {
+                ""
+            } else {
+                "s"
+            },
+            if renamed.credential_moved {
+                "; the stored key moved"
+            } else {
+                ""
+            }
+        );
+        said.push_str(&self.describe_effect(runtime, effect, false));
+        self.app.transcript.notice(said);
+        if let Some(e) = renamed.old_entry_kept {
+            self.app.transcript.warning(
+                format!(
+                    "renamed; the old name's stored copy could not be removed: {}",
+                    fontaine_sdk::tools::error_chain::chain(&e)
+                ),
+                None,
+            );
+        }
+        self.refresh_rows(runtime);
+        self.tell_dialog(Outcome::Renamed {
+            from: from.to_string(),
+            to: to.to_string(),
+        })
+    }
+
+    async fn probe(&mut self, runtime: &mut AgentRuntime, name: &str) -> AccountsKey {
+        self.draw(runtime);
+        match runtime
+            .probe_account(name, fontaine_sdk::core::models::LISTING_TIMEOUT)
+            .await
+        {
+            Ok(probe) => self.tell_dialog(Outcome::Listed {
+                account: name.to_string(),
+                probe,
+            }),
+            Err(e) => self.failed(&e),
+        }
+    }
+
+    fn remove_account(&mut self, runtime: &mut AgentRuntime, account: &str) -> AccountsKey {
         if let Err(e) = runtime.removable(account) {
             return self.failed(&e);
         }

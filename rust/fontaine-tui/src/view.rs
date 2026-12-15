@@ -319,7 +319,7 @@ pub(crate) struct Overlay {
     /// Tells two overlays with the same title apart, for a renderer that announces when one
     /// opens.
     pub instance: Option<u64>,
-    /// A text field while it is open (the approval's deny reason, a provider dialog input): its prompt and the text typed.
+    /// A text field while it is open (the approval's deny reason, an accounts screen input): its prompt and the text typed.
     pub field: Option<(&'static str, String)>,
 }
 
@@ -372,7 +372,7 @@ pub(crate) fn transcript_has_keys(app: &App) -> bool {
         && app.resume.is_none()
         && app.rewind.is_none()
         && app.config.is_none()
-        && app.providers.is_none()
+        && app.accounts.is_none()
         && app.agents.is_none()
         && app.approval.is_none()
         && app.questions.is_empty()
@@ -381,7 +381,7 @@ pub(crate) fn transcript_has_keys(app: &App) -> bool {
 
 /// What sits above the message box, if anything: the denied list, the unavailable-guardian
 /// prompt, the MCP server prompt, the guardian-off confirmation, the model picker, the resume
-/// picker, the rewind picker, the settings panel, the provider dialog, the agents panel, the
+/// picker, the rewind picker, the settings panel, the accounts screen, the agents panel, the
 /// approval prompt, the model's questions, an MCP server's request for input, the transcript view, the history search or the file
 /// completion list, then
 /// the `/` menu (at most `MAX_MENU_ROWS` rows and a key-help footer), in that order of
@@ -466,12 +466,16 @@ pub(crate) fn overlay_in(
             ..Overlay::new("config", panel.body_as(width, rows, theme, linear), footer)
         };
     }
-    if let Some(dialog) = &app.providers {
+    if let Some(dialog) = &app.accounts {
         let footer = dialog.footer();
         let rows = body_rows(app, width, height, footer.len());
         return Overlay {
             field: dialog.field(),
-            ..Overlay::new("providers", dialog.body(width, rows, theme), footer)
+            ..Overlay::new(
+                "accounts",
+                dialog.body_as(width, rows, theme, linear),
+                footer,
+            )
         };
     }
     if let Some(panel) = &app.agents {
@@ -904,7 +908,7 @@ mod tests {
         assert!(app.slash.menu.len() > MAX_MENU_ROWS);
         let rows = body(&app);
         assert_eq!(rows.len(), MAX_MENU_ROWS);
-        assert!(rows[0].starts_with("> /add-dir"), "{rows:?}");
+        assert!(rows[0].starts_with("> /accounts"), "{rows:?}");
 
         down(&mut app, MAX_MENU_ROWS + 2);
         let rows = body(&app);

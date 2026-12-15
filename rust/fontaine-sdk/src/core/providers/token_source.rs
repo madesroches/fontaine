@@ -122,6 +122,13 @@ fn registry() -> &'static Registry {
     REGISTRY.get_or_init(Default::default)
 }
 
+/// Drops the registered source for `account`, so a later [`TokenSource::shared`] under the
+/// name starts from the tokens it is given and never serves the old account's cached access
+/// token. Clients already holding the source keep it until they are rebuilt.
+pub fn forget(data_dir: &Path, account: &str) {
+    lock(registry(), "registry").remove(&(data_dir.to_path_buf(), account.to_string()));
+}
+
 impl TokenSource {
     pub fn new(
         data_dir: &Path,

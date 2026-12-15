@@ -39,7 +39,7 @@ offered for `anthropic` and `claude-subscription` only; see
 
 ## `anthropic`
 
-Messages API. `base_url` points at another host. Key from `api_key_env` or `/login`; `auth =
+Messages API. `base_url` points at another host. Key from `api_key_env` or `/login`; add the account, edit its keys and sign in from `/accounts`; `auth =
 "bearer"` sends it as a Bearer token. `prompt_caching` (default on) and `cache_ttl` apply.
 `model_facts` maps a host's own model names to catalog models.
 
@@ -76,7 +76,7 @@ exclude_tools = ["board_show", "board_update", "memory", "todo_write", "tool_sea
 
 ## `openai`
 
-Responses API. Key from `api_key_env` or `/login`.
+Responses API. Key from `api_key_env` or `/login`. Add the account, edit its keys and sign in from `/accounts`.
 
 ```toml
 [accounts.openai]
@@ -90,7 +90,7 @@ model = "openai/gpt-5.2"
 
 ## `gemini`
 
-Native `generateContent`. Key from `api_key_env` or `/login`.
+Native `generateContent`. Key from `api_key_env` or `/login`. Add the account, edit its keys and sign in from `/accounts`.
 
 ```toml
 [accounts.google]
@@ -143,7 +143,7 @@ model = "local/qwen3:4b"
 
 ## `opencode-go`
 
-No key: sign in with `/login <account>`. `wires` overrides the built-in routing. `prompt_caching`
+No key: sign in with `/login <account>`. Add the account, edit its keys and sign in from `/accounts`. `wires` overrides the built-in routing. `prompt_caching`
 defaults to off.
 
 ```toml

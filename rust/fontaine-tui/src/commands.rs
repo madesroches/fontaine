@@ -47,8 +47,12 @@ pub enum Command {
     Remote(Result<crate::remote::RemoteCommand, String>),
     /// `/auto-mode-setup`: collect this project's environment facts for the guardian.
     AutoModeSetup,
+    /// `/accounts [account]`.
+    Accounts(String),
     /// `/login [account]`.
     Login(String),
+    /// `/logout [account]`.
+    Logout(String),
     Help,
     Status,
     /// `/theme [name]`.
@@ -210,7 +214,9 @@ impl Command {
             Command::GuardianEnable => Some("guardian-enable"),
             Command::Remote(_) => Some("remote"),
             Command::AutoModeSetup => Some("auto-mode-setup"),
+            Command::Accounts(_) => Some("accounts"),
             Command::Login(_) => Some("login"),
+            Command::Logout(_) => Some("logout"),
             Command::Help => Some("help"),
             Command::Status => Some("status"),
             Command::Theme(_) => Some("theme"),
@@ -291,7 +297,9 @@ impl Command {
                 picker("is a form a device cannot show yet", 907)
             }
             Command::Config
+            | Command::Accounts(_)
             | Command::Login(_)
+            | Command::Logout(_)
             | Command::AutoModeSetup
             | Command::Bug(_)
             | Command::ReloadPlugins => picker("is a form or flow a device cannot show yet", 907),
@@ -353,6 +361,14 @@ impl Builtin {
 
 /// Sorted by name, which is the order the menu shows.
 pub const BUILTINS: &[Builtin] = &[
+    Builtin {
+        name: "accounts",
+        aliases: &[],
+        hint: Some("[account]"),
+        description: "manage accounts: edit, rename, test, add, log in and out",
+        command: Command::Accounts,
+        mid_turn: MidTurn::No,
+    },
     Builtin {
         name: "add-dir",
         aliases: &[],
@@ -557,8 +573,16 @@ pub const BUILTINS: &[Builtin] = &[
         name: "login",
         aliases: &[],
         hint: Some("[account]"),
-        description: "manage providers, add accounts and sign in",
+        description: "log in to an account (opens /accounts)",
         command: Command::Login,
+        mid_turn: MidTurn::No,
+    },
+    Builtin {
+        name: "logout",
+        aliases: &[],
+        hint: Some("[account]"),
+        description: "log out of an account (opens /accounts)",
+        command: Command::Logout,
         mid_turn: MidTurn::No,
     },
     Builtin {
@@ -1239,6 +1263,22 @@ mod tests {
             Some(Command::Login("go".into()))
         );
         assert_eq!(parse_command("/login"), Some(Command::Login(String::new())));
+        assert_eq!(
+            parse_command("/accounts work"),
+            Some(Command::Accounts("work".into()))
+        );
+        assert_eq!(
+            parse_command("/accounts"),
+            Some(Command::Accounts(String::new()))
+        );
+        assert_eq!(
+            parse_command("/logout work"),
+            Some(Command::Logout("work".into()))
+        );
+        assert_eq!(
+            parse_command("/logout"),
+            Some(Command::Logout(String::new()))
+        );
         assert_eq!(parse_command("/help"), Some(Command::Help));
         assert_eq!(parse_command("/status"), Some(Command::Status));
         assert_eq!(parse_command("/permissions"), Some(Command::Permissions));
@@ -1984,6 +2024,10 @@ mod device_tests {
             "/memory 1",
             "/config",
             "/login",
+            "/accounts",
+            "/accounts work",
+            "/logout",
+            "/logout work",
             "/auto-mode-setup",
             "/bug",
             "/reload-plugins",

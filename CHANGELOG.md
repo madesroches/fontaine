@@ -15,6 +15,16 @@ All notable changes are recorded here. The format follows
   gate, and warns on a `claude-subscription` main model, whose CLI adds the account email. The
   `init` event gains `bare`, `prompt_layers` and `provider_context`, and `SessionBuilder::bare`
   mirrors the flag (#916).
+- `/accounts` is an account manager that replaces the `/login` dialog: it shows each account's
+  endpoint, credential, models, accepted keys, uses and status, and edits every per-account key your
+  user file may hold, renames an account together with the model settings, the stored credential and
+  the live session, edits the model list against the provider's listing, and tests the connection.
+  Every edit is validated like a config load, written to the user file only and applied to the
+  running session; a new `base_url` drops the stored credential first. `/logout [account]` is new,
+  `/login` stays as a shortcut, and the `/config` `accounts` row and a `manage accounts…` row in the
+  `/model` picker open it. SDK: `accounts::{set_field, set_table, set_models, rename, detail}`,
+  `account_fields::FIELDS`, `AgentRuntime::{account_changed, account_renamed, check_edit,
+  probe_account}` and `Switcher::probe` (#918).
 
 ### Changed
 
@@ -24,6 +34,10 @@ All notable changes are recorded here. The format follows
   input but no context window now compacts by threshold (#919).
 - **Breaking:** `ContextUsage.reserve` is replaced by `ContextUsage.window_percent`, and
   `Session::reserve` by `Session::autocompact_percent` (#919).
+- **Breaking:** the TUI's `provider_dialog` module is `accounts_screen` (`AccountsScreen`,
+  `AccountsKey`), `Edit` gains `OpenAccounts`, `ChildContext` reads roles and chains through its
+  switcher, and `user_config::model_key_naming` is `model_keys_naming` and returns every match
+  (#918).
 - **Breaking:** `SetupParams` gains `root_tools` and `bare`, `PrepareParams` gains `bare`,
   `AgentSetup` gains `bare`, and `events::Init` gains `bare`, `prompt_layers` and `provider_context`
   (#916). `split_list` moves from the binary's SDK-compat parser to

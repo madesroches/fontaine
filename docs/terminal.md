@@ -241,7 +241,7 @@ What is printed:
 | `shell: <command>` | A `!` command you ran, followed by its output. |
 | `no transcript` | Printed by Ctrl-O or `/transcript` when no entry has settled yet. Otherwise those print every settled entry once: calls and reasoning in full, the rest as above. No view opens. |
 | `Permission Required:` | An approval prompt opened. Its question, the call (for an `edit`, `write` or `notebook_edit`, its diff as plain text: line numbers, then `+` or `-` and the line), the choices and the rule the lasting answers would add follow. |
-| `<name>:` | Another dialog opened, for example `model:`, `providers:`, `denied:` or `MCP server:`. |
+| `<name>:` | Another dialog opened, for example `model:`, `accounts:`, `denied:` or `MCP server:`. |
 | `remote:` | The [remote control](remote.md) ticket dialog. The ticket is printed once, like any dialog, outside the transcript model; a line-oriented terminal cannot erase it, so your terminal's scrollback keeps that one print until you clear it. The dialog never prints the QR code here, only the text ticket (`fontaine-attach1…`, which `fontaine attach` reads like the `fontaine://pair/…` link the code carries). In the graphical renderer dismissing the dialog, or a device presenting the ticket, removes it from the screen. |
 | `selected: ...` | The highlighted row of the open dialog. |
 | `viewing agent-3 (worker)` | You showed a subagent's transcript. Its entries not printed before follow, and `back to the main conversation` and the main chat's entries not printed before follow when you return. The terminal is not erased, so nothing is printed twice. |
@@ -250,7 +250,7 @@ What is printed:
 A dialog is printed in full when it opens and afterwards only the lines that changed: moving the
 selection prints the newly selected row as `selected: ...`, and scrolling a long list prints the
 row that came into view. In the model picker each model row names its account (`beta/llama3`).
-While you type a reason for denying a call, a field of the provider dialog (including the
+While you type a reason for denying a call, a field of the accounts screen (including the
 startup setup dialog) or the model picker's filter, each character you type is echoed as you
 type it and the prompt is not printed again. An API key is echoed as `•` bullets.
 

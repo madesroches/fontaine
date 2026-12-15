@@ -278,19 +278,69 @@ fn write_file(data_dir: &Path, path: &Path, file: &File) -> Result<(), ConfigErr
 
 /// Removes account `name`'s entry and keeps every other one. `false` when nothing was stored.
 /// An unparseable existing file is a config error and is left untouched.
+///
+/// The process-wide OAuth token source under that name is forgotten too, so an account later
+/// given the name never inherits its cached access token.
 pub fn remove(data_dir: &Path, name: &str) -> Result<bool, ConfigError> {
     let _lock = lock(data_dir)?;
+    let path = credentials_path(data_dir);
+    let mut file = match std::fs::read_to_string(&path) {
+        Ok(text) => parse(&text, path.clone())?,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            crate::core::providers::token_source::forget(data_dir, name);
+            return Ok(false);
+        }
+        Err(source) => return Err(ConfigError::Read { path, source }),
+    };
+    if file.accounts.remove(name).is_none() {
+        crate::core::providers::token_source::forget(data_dir, name);
+        return Ok(false);
+    }
+    write_file(data_dir, &path, &file)?;
+    crate::core::providers::token_source::forget(data_dir, name);
+    Ok(true)
+}
+
+/// Copies account `from`'s entry (API key or sign-in) to `to`, for the caller that holds the lock.
+/// `false` when `from` has nothing stored. A `to` that already has an entry is refused, so a
+/// copy never overwrites another account's credential; an unparseable file is left untouched.
+pub fn copy_entry_locked(
+    data_dir: &Path,
+    from: &str,
+    to: &str,
+    _lock: &Lock,
+) -> Result<bool, ConfigError> {
     let path = credentials_path(data_dir);
     let mut file = match std::fs::read_to_string(&path) {
         Ok(text) => parse(&text, path.clone())?,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
         Err(source) => return Err(ConfigError::Read { path, source }),
     };
-    if file.accounts.remove(name).is_none() {
-        return Ok(false);
+    if file.accounts.contains_key(to) {
+        return Err(ConfigError::usage(format!(
+            "a credential is already stored under `{to}`"
+        )));
     }
+    let Some(entry) = file.accounts.get(from) else {
+        return Ok(false);
+    };
+    let copy = Entry {
+        api_key: entry.api_key.clone(),
+        oauth: entry.oauth.as_ref().map(|o| OAuthEntry {
+            access: o.access.clone(),
+            refresh: o.refresh.clone(),
+            expires_at: o.expires_at,
+            extra: o.extra.clone(),
+        }),
+    };
+    file.accounts.insert(to.to_string(), copy);
     write_file(data_dir, &path, &file)?;
     Ok(true)
+}
+
+/// Whether the credentials file holds an entry for account `name`.
+pub fn has_entry(data_dir: &Path, name: &str) -> Result<bool, ConfigError> {
+    Ok(Credentials::load(data_dir)?.0.accounts.contains_key(name))
 }
 
 /// The MCP server `name`'s OAuth entry, if one is stored. Takes no lock: writers replace the file

@@ -3,6 +3,7 @@
 //! tests exercise it.
 
 pub mod accessibility;
+pub mod accounts_screen;
 pub mod agent_list;
 pub mod agents_panel;
 pub mod app;
@@ -31,7 +32,6 @@ mod notify;
 mod paste_burst;
 pub mod picker;
 pub mod plugin_prompt;
-pub mod provider_dialog;
 pub(crate) mod qr;
 pub mod question;
 pub mod recent;
@@ -91,8 +91,8 @@ pub use commands::{Command, MenuEntry, builtin_menu, parse_command};
 pub use denials::UnavailableAnswer;
 pub use shutdown::{DriveOptions, ExitWatchdog, FINAL_SHUTDOWN_BUDGET};
 
+use accounts_screen::AccountsKey;
 use model_picker::PickerPurpose;
-use provider_dialog::DialogKey;
 use recent::RecentModels;
 use reports::McpState;
 use screen::{Anchored, FrameWriter, Screen, Tty};
@@ -422,8 +422,8 @@ struct Ui<R> {
     config_pending: std::collections::BTreeMap<String, String>,
     /// Panel changes and picker requests made while a turn ran, carried out once it is over.
     pending_config: VecDeque<ConfigKey>,
-    /// Requests the provider dialog made while a turn ran, carried out once it is over.
-    pending_provider: VecDeque<DialogKey>,
+    /// Requests the accounts screen made while a turn ran, carried out once it is over.
+    pending_accounts: VecDeque<AccountsKey>,
     data_dir: PathBuf,
     pending_drafts: fontaine_sdk::core::bug_drafts::Pending,
     user_config: Option<PathBuf>,
@@ -619,7 +619,7 @@ pub async fn drive(
         pending_afk_review: Vec::new(),
         config_pending: Default::default(),
         pending_config: VecDeque::new(),
-        pending_provider: VecDeque::new(),
+        pending_accounts: VecDeque::new(),
         data_dir,
         pending_drafts: Default::default(),
         user_config,

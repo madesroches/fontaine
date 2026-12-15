@@ -25,9 +25,14 @@ const MAX_VALUE: usize = 32;
 pub enum ConfigKey {
     None,
     Close,
-    Save { path: &'static str, value: Value },
+    Save {
+        path: &'static str,
+        value: Value,
+    },
     Reset(&'static str),
     OpenPicker(ModelSlot),
+    /// Hands over to the accounts screen.
+    OpenAccounts,
 }
 
 // `toml_edit::Value` has no equality of its own; the text it renders to is what gets written.
@@ -44,6 +49,7 @@ impl PartialEq for ConfigKey {
             ) => path == other_path && value.to_string() == other_value.to_string(),
             (ConfigKey::Reset(a), ConfigKey::Reset(b)) => a == b,
             (ConfigKey::OpenPicker(a), ConfigKey::OpenPicker(b)) => a == b,
+            (ConfigKey::OpenAccounts, ConfigKey::OpenAccounts) => true,
             _ => false,
         }
     }
@@ -221,6 +227,7 @@ impl ConfigPanel {
                 ConfigKey::None
             }
             Some(Edit::Picker(slot)) => ConfigKey::OpenPicker(*slot),
+            Some(Edit::OpenAccounts) => ConfigKey::OpenAccounts,
             Some(Edit::PositiveInt) => {
                 self.field = Some(String::new());
                 self.status = None;
@@ -750,6 +757,11 @@ mod tests {
         assert!(matches!(
             p.handle_key(key(KeyCode::Enter)),
             ConfigKey::OpenPicker(ModelSlot::Guardian)
+        ));
+        select(&mut p, "accounts");
+        assert!(matches!(
+            p.handle_key(key(KeyCode::Enter)),
+            ConfigKey::OpenAccounts
         ));
     }
 

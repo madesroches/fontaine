@@ -624,7 +624,7 @@ as yours for the [guardian](guardian.md).
   order typed; while one executes, nothing else can be sent or queued.
 - The commands that act on the UI alone (`/status`, `/theme`, the panels, `/help`, `/recap`, `/cost`, …) run
   immediately, turn or no turn.
-- A queued command that opens a picker or dialog (`/model`, bare `/resume`, `/rewind`, `/login`)
+- A queued command that opens a picker or dialog (`/model`, bare `/resume`, `/rewind`, `/login`, `/accounts`)
   holds the later queued entries until it closes. `/resume <name>` and `/branch` are refused while
   later entries remain, so a session switch cannot silently discard them.
 
@@ -811,6 +811,7 @@ error: an export never overwrites.
 
 | Command | Action |
 |---|---|
+| `/accounts [<account>]` | Opens the [accounts screen](#managing-accounts): every account with its endpoint, credential, models, settings and status, and the actions to edit, rename, test, add, log in and out, and remove. With an account name it opens on that account's detail. Only between turns. |
 | `/add-dir <path>` | Adds a workspace root. The path is expanded, validated and canonicalized like `--add-dir`, so a leading `~` names your home directory; file tools may reach it from the next turn, with the conversation kept. Until then a file-tool call naming a path outside the roots is adjudicated like any unapproved call: the write tools (`write`, `edit`, `notebook_edit`) ask here, are judged by the guardian in `auto` and are denied in `dontAsk` and headless runs, while `lsp` is refused outright, with a hint naming this command and the session's scratch directory, which is always a root. The read-only tools (`read`, `ls`, `glob`, `grep`) ask or go to the guardian like any unapproved call. See [Permissions](permissions.md#the-pipeline). Only between turns. |
 | `/afk report [all]`, `/afk review` | [AFK mode](afk.md), the last stop of the Shift+Tab cycle, is for working while you are away: nothing is asked of you, each call that would have needed approval is denied with guidance to finish the allowed work or stop and report. `/afk report` shows the [report](afk.md#the-report) in the transcript (`all` lists every stretch), and `/afk review` shows it and, after a confirmation, lets a session [stopped by the temperature ceiling](afk.md#the-stop) run again, in `manual` if AFK was on. Both only between turns and only in the main conversation. `--permission-mode afk`, `--afk`, `default_mode = "afk"` and the cycle key enter AFK; no tool does. Entering it is refused while the guardian is disabled, and `/guardian-disable` while AFK is on or stopped. |
 | `/agents`, `/tasks` | Opens the [agents panel](#the-agents-panel): every subagent, ended ones included until a `/clear` prunes them, and the background jobs. |
@@ -838,7 +839,8 @@ error: an export never overwrites.
 | `/help` | Lists the built-in commands, your user-invocable skills and the main keys. |
 | `/hooks` | Lists the [hooks](hooks.md) by event with their matcher, type, command, URL or prompt and scope, marks the ones that do not run (a repository's hooks before workspace trust, or the kinds a repository may not define) and names the events with none. |
 | `/init` | Has the agent write the project instruction file, or improve the one that exists. See [Instruction files](instructions.md#init). Takes no argument. |
-| `/login [<account>]` | Opens the [provider dialog](#managing-providers) to add an account, log in, log out or remove one. With an account name it opens straight on that account's log-in: a hidden key prompt, the device sign-in for `opencode-go`, or, for a `claude-subscription` account, the check of the external Claude CLI. Only between turns. |
+| `/login [<account>]` | A shortcut into the [accounts screen](#managing-accounts): opens it and starts the log-in of the named account (a hidden key prompt, the device sign-in for `opencode-go`, or, for a `claude-subscription` account, the check of the external Claude CLI). Without a name it opens the list. Only between turns. |
+| `/logout [<account>]` | A shortcut into the accounts screen at the log-out confirmation for the named account. Without a name it opens the list, where `o` logs out the chosen account. Only between turns. |
 | `/loop [<interval>] <prompt>`, `/loop list`, `/loop stop [<id>]` | Runs a prompt again and again while the session is idle; see [Scheduled prompts](#scheduled-prompts). |
 | `/mcp [reconnect <name\|all>]` | Lists each [MCP server](mcp.md) as `connected · N tools` (`connected · 1 tool` for one), with `N resources` and `M prompts` appended when the server listed any, `pending (reconnecting, attempt N of 5)` while a dropped remote server is being retried, `pending (retrying in the background)` once a headless run's five attempts have failed and it keeps trying, `failed` with the error, `left off` (you declined it) or `not loaded` (the workspace is not trusted), each with the scope that contributed it (`[local]`, `[project]`, `[user]`, `[project-local]`, `[cli]`) — a plugin's servers read `[plugin]`. Each line ends with an auth column: `auth ok` when usable [OAuth credentials](mcp.md#authentication) are stored for an http server, `auth required` when it has none, `auth n/a` for a stdio server. A server whose `.mcp.json` definition cannot be expanded (an unset or credential variable) is listed as `failed`, with the variable named. `/mcp reconnect <name>` restarts one server and `/mcp reconnect all` every failed one, with no waiting; only servers tried this session can be restarted, never one you left off or that is not loaded. It runs between turns only. Any other argument shows the usage line. |
 | `/memory [<n>]` | Lists the instruction files, numbered, with where each came from and the `FONTAINE.md` files that do not exist yet. With a number it opens that file in `$VISUAL` or `$EDITOR`, creating it first when needed. See [Instruction files](instructions.md#memory). |
@@ -1005,6 +1007,8 @@ the model joins Recent. That holds for the current model too: Enter on it saves 
 default, for when it came from `--model` or the settings file no longer names it. Esc closes the
 overlay without switching.
 
+The last row of the `/model` picker, `manage accounts…`, closes it and opens [`/accounts`](#managing-accounts). It follows the filter, and it is not offered in the picker of one account's models.
+
 A name with no `/` that is not a [role](configuration.md#modelsroles) is matched by `/model <name>`
 as a case-insensitive substring of the model ids the accounts list; the account name is not
 matched, so `/model claude` does not select every model of an account called `claude`. An id equal
@@ -1029,7 +1033,7 @@ provider error or the timeout. A row an account lists but refuses, such as a `cl
 model with no listed model of its name pattern, is drawn dim under the account's models as
 `<id> — unavailable: <reason>`. The same filter matches it, and Up, Down and Enter skip it, so it
 can never be picked. A group keeps its heading when only its unavailable rows match the filter.
-`/guardian-model`'s overlay and the provider dialog's model picker show these rows too. Switching
+`/guardian-model`'s overlay and the accounts screen's model picker show these rows too. Switching
 to a model whose facts are derived from a listed model of the same name pattern shows a one-time
 warning in the conversation (see [model discovery](configuration.md#model-discovery)). A model with no facts at all, on an `anthropic` account or a custom `catalog.schema.name` endpoint on a `databricks` one, gets a one-time warning that points at `model_facts`.
 
@@ -1073,9 +1077,11 @@ environment variable (`--model`, screen-reader mode) is not labelled as such.
 
 Typing filters the rows by key, space included. Up and Down select and wrap around, and Esc closes.
 
-Thirteen rows can be changed, marked `✎`. The rest are read-only: guardian, permission, account,
+Fourteen rows can be changed, marked `✎`. The rest are read-only: guardian, permission,
 network, telemetry, `env`, hook and MCP keys change what the guardian and the permission pipeline
-allow or send data off the machine, so they take a deliberate edit of the settings file. Rule
+allow or send data off the machine, so they take a deliberate edit of the settings file. The
+`accounts` row opens the [accounts screen](#managing-accounts), which validates each edit like a
+config load and writes only your user file. Rule
 editing stays in the files too; see [Permissions](permissions.md).
 
 | Key | Enter | Takes effect |
@@ -1094,6 +1100,7 @@ editing stays in the files too; see [Permissions](permissions.md).
 | `model.model` | Closes the panel and opens the [model picker](#choosing-a-model) | At once, as `/model` |
 | `model.effort` | Read-only; shows the level the session runs at, which `--effort` and `/effort` can move off the setting | From the next launch |
 | `guardian.model` | Closes the panel and opens the guardian picker | At once, as `/guardian-model` |
+| `accounts` | Closes the panel and opens the [accounts screen](#managing-accounts) | At once, as `/accounts` |
 
 Del removes the key from the user file (a reset); resetting `tui.theme` also switches to the
 theme the other settings files give, or the default theme when none sets one. Del does nothing on the two model rows, since removing `model.model` would send the
@@ -1113,45 +1120,113 @@ says so.
 With screen-reader mode on, the panel prints one plain line per key (`tui.theme: dark-ansi, from
 default, editable`) and no box drawing.
 
-## Managing providers
+## Managing accounts
 
-`/login` opens the provider dialog above the message box. It lists every configured account with
-its kind, its endpoint (the account's `base_url`, else the kind's own endpoint) and what it
-authenticates with:
+`/accounts` opens the accounts screen above the message box. It lists every account and shows the
+selected one in full: its endpoint, credential, models, the keys its kind accepts, which settings
+use it and whether it answers. From there you can rename an account, edit its model list and every
+per-account key your user file may hold, test the connection, and add, log in, log out and remove
+accounts. `/login` and `/logout` are shortcuts into the same screen, and so is the `accounts` row
+of [`/config`](#settings-panel) and the `manage accounts…` row of the `/model` picker.
 
 ```
- providers ─────────────────────────────────────────────────────────────
-  go          opencode-go        https://opencode.ai/inference/go   signed in (me@example.com)
- > local      ollama             http://localhost:11434             no key needed
-  work        anthropic          https://api.anthropic.com          key stored
-  + add account
- ───────────────────────────────────────────────────────────────────────
-  Enter log in · m pick model · o log out · d remove · a add · Esc close
+ accounts ─────────────────────────────┬───────────────────────────────────────────────
+    go       signed in                 │ work · anthropic                    user file
+    local    no key needed             │ Endpoint
+  > work     key stored                │   base_url        https://api.anthropic.com (default)
+    + add account                      │   auth            x-api-key (default)
+                                       │ Credential
+                                       │   state        key stored
+                                       │ Models
+                                       │   models          3 listed: claude-opus-5-5, …
+                                       │ Behavior
+                                       │   prompt_caching  on (default)
+                                       │ Used by       [model] model
+                                       │ Status        ✓ 11 models · 2m ago
+ ──────────────────────────────────────┴───────────────────────────────────────────────
+  ↑↓ account · Tab fields · Enter log in · l log in · o log out · r rename · e models · t test
 ```
 
-The state column is `key stored`, `key from $VAR` or `$VAR is not set` for an account with
-`api_key_env`, `signed in (<email>)`, `not signed in` for an account that needs a key or sign-in
-and has none, `no key needed` for an `ollama`, `openai-compatible` or `kimi` account without one, and `login owned by the external CLI` for a `claude-subscription` account. It
-is what resolving the account would do, so a key left behind by a changed `kind` counts as not
-signed in.
+From 100 columns the list and the detail share the screen. The list shows the name and the state:
+`key stored`, `key from $VAR` or `$VAR is not set` for an account with `api_key_env`,
+`signed in (<email>)`, `not signed in` for an account that needs a key or sign-in and has none,
+`no key needed` for an `ollama`, `openai-compatible` or `kimi` account without one, and
+`login owned by the external CLI` for a `claude-subscription` account. It is what resolving the
+account would do, so a key left behind by a changed `kind` counts as not signed in.
+
+Under 100 columns, and in screen-reader mode, the screen is the list alone, with the kind and the
+endpoint beside each name. Enter (or Right) opens the detail as a screen of its own, `l` logs in,
+and Esc goes back. In the wide layout Enter on the list still logs in, as `/login` always did, and
+Enter on `+ add account` adds one.
 
 | Key | Action |
 |---|---|
-| Up, Down | Select an account, or the add row. |
-| Enter | Log in to the selected account. On the add row, add an account. |
-| `a` | Add an account. |
-| `m` | Pick a model of the selected account, in the [model picker](#choosing-a-model). |
+| Up, Down | Select an account, or the add row; on the fields, select a field. |
+| Tab, Shift-Tab | Move between the list and the detail's fields. |
+| Enter | On the list (wide), log in; (narrow) open the detail. On a field, edit it. On the add row, add an account. |
+| `l` | Log in to the selected account. |
 | `o` | Log out, after a confirmation. |
+| `a` | Add an account. |
 | `d` | Remove the account, after a confirmation. |
-| Esc | Close the dialog. |
+| `m` | Pick a model of the selected account, in the [model picker](#choosing-a-model). |
+| `r` | Rename the account. |
+| `e` | Edit the account's model list. |
+| `t` | Test the connection. |
+| Del | On a field that is set, remove the key (back to its default), after a confirmation. |
+| Esc | Close the screen, or go back one step. |
+
+**Editing a field.** The detail lists the keys the account's kind accepts, grouped as Endpoint,
+Credential, Models, Behavior and Network, each with its value or the kind's default marked
+`(default)`. Enter opens the editor that fits the key: a choice (`prompt_caching`, `cache_ttl`,
+`auth`, `quota`, `think`, `thinking_off`) cycles on each Enter, and its last value removes the key;
+`context_tokens` opens a field for a whole number of at least 2048; `base_url`, `api_key_env` and the
+proxy keys open a one-line text field and the path keys (`ca_bundle`, `client_cert`, `client_key`,
+`cli_path`, `claude_config_dir`) one that wants an absolute path, both with paste; `model_facts`,
+`wires` and `context_editing` open a small list of name and value pairs. Every edit is checked like
+a config load before it is written, goes to your user settings file with its comments and layout
+kept, and applies to the running session: the clients on the account are rebuilt. `kind` cannot be
+edited; remove the account and add it again.
+
+Changing `base_url` removes the account's stored credential first, after asking, so a key is never
+sent to a host it was not stored for; log in again afterwards. An unchanged value keeps the key, and
+so does a change to `api_key_env`, `auth` or a network key, which sends it to the same host. An
+edit is refused while a background agent is running (its client would keep the old endpoint), and a
+`models` list that would drop the main model, the guardian, its composition or a role entry is
+refused.
+
+**Renaming** asks for the new name (checked as you type, with the same rule as adding) and then
+lists the settings it rewrites: the `[accounts.<name>]` table keeps its place and comments, and every
+`<account>/<model>` in `[model] model`, `[models.roles]`, `[guardian]`, the guardian composition and
+`[agents.types.*]` moves with it. The stored credential moves too, under the credentials lock, and
+only to a name with no credential of its own. A rename is refused while a settings layer other than
+your user file (`--settings`, a project file) or an agent file still names the account; the message
+says which key to edit by hand. The running session moves to the new name, with the main model and
+the guardian rebuilt on it; a subagent already running on the old name is not moved. History is not
+rewritten.
+
+**The models editor** (`e`, or Enter on the `models` field) asks the provider for its models and
+shows them as a checklist beside the names the list already holds; a name the listing lacks, such as
+an Azure Foundry deployment, is kept and marked `not in the listing`. "every model the provider
+lists" removes the `models` key; "only these" saves the checked names, and an empty list is refused.
+For a `claude-subscription` account the options read "every model the CLI offers" and "narrow to
+these". If the listing fails the editor opens on the current list with the failure on one line, and
+`a` adds a name by hand.
+
+**Testing** (`t`) asks the account for its models whatever its `models` list says and shows the
+result in the detail's Status line: `✓ 11 models`, or why it failed. It uses the account's own
+credential and network settings.
+
+**Read-only accounts.** An account defined only in `--settings`, or also defined there (which
+wins), shows its detail dimmed with `defined in --settings; edit it there`. Log in, log out and test
+still work.
 
 **Adding an account** asks for the kind, a name and, for `openai-compatible` and `databricks`
 (required), `ollama` and `opencode-go` (optional), a base URL. A name is letters, digits, `-` and `_`, so it can always
 be typed as `/login <name>` or in `<account>/<model>`. The account is written to the
 `[accounts.<name>]` table of your user settings file; the rest of the file keeps its comments and
 layout. Any credential already stored under that name is deleted first, so a leftover is never
-sent to the new account's endpoint. The dialog then goes straight to the account's log-in; for a
-keyless kind, Enter skips it. When the log-in is done the dialog closes and the model picker opens
+sent to the new account's endpoint. The screen then goes straight to the account's log-in; for a
+keyless kind, Enter skips it. When the log-in is done the screen closes and the model picker opens
 on the new account's models. `/login` never switches the model by itself: you choose one, or press
 Esc to keep the current model.
 
@@ -1159,18 +1234,18 @@ Esc to keep the current model.
 and goes straight to `credentials.toml`; it never enters the message box, the history, the
 transcript, the ledger or the logs, and only a summary line (`stored the key for work`) is shown.
 If the account sets `api_key_env`, the prompt says the stored key is ignored while the variable is
-set. Logging in to an `opencode-go` account starts the device sign-in inside the dialog: it shows
+set. Logging in to an `opencode-go` account starts the device sign-in inside the screen: it shows
 the verification URL and the code, waits for you to approve it in a browser, and stores the token
 pair. Esc cancels the wait.
 
 Logging in to a `claude-subscription` account never opens a key prompt. It runs the checks of the
 external Claude CLI (installed, supported version, signed in on a Max or Ultra subscription, models
-listed) and then opens the model picker on its models. When the CLI is not signed in, the dialog
+listed) and then opens the model picker on its models. When the CLI is not signed in, the screen
 asks whether to run `claude auth login --claudeai` now; it opens a browser and may ask you to paste
 a code. On `y` Fontaine hands the terminal to the CLI: the interface steps aside, the CLI owns the
 keyboard and screen, and the interface is redrawn when it exits (Ctrl-C ends the login and Fontaine
 with it). Fontaine then checks the CLI again and continues into the model picker if somebody is now
-signed in; otherwise the dialog shows the failure and does not offer again. `n` or Esc declines.
+signed in; otherwise the screen shows the failure and does not offer again. `n` or Esc declines.
 The offer also opens first on the setup screen when Fontaine starts on a main model whose account is
 signed out, and a guardian on a signed-out account tells you at startup to run `/login <account>`.
 See [Claude subscription](claude-subscription.md).

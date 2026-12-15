@@ -18,6 +18,7 @@ use fontaine_sdk::tools::mcp::{ElicitReply, ElicitRequest};
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use tokio::sync::oneshot;
 
+use crate::accounts_screen::{AccountsKey, AccountsScreen};
 use crate::agent_list::{AgentList, ListKey, ListRow};
 use crate::agents_panel::{AgentsPanel, PanelKey};
 use crate::approval::Approval;
@@ -34,7 +35,6 @@ use crate::input::{
 use crate::keymap::Keymap;
 use crate::model_picker::{ModelPicker, PickerKey, PickerPurpose};
 use crate::notify::PromptKind;
-use crate::provider_dialog::{DialogKey, ProviderDialog};
 use crate::question::QuestionPanel;
 use crate::resume_picker::{ResumeKey, ResumePicker};
 use crate::rewind::{RewindKey, RewindPicker};
@@ -116,8 +116,8 @@ pub enum Action {
     },
     /// The human asked to kill a background job.
     KillJob(String),
-    /// The provider dialog asks for something done.
-    Providers(DialogKey),
+    /// The accounts screen asks for something done.
+    Accounts(AccountsKey),
     /// The human answered the question about starting a repository's MCP server.
     Server(bool),
     /// Esc at the idle prompt while a self-paced loop waits for its next iteration.
@@ -126,6 +126,8 @@ pub enum Action {
     Config(ConfigKey),
     /// The settings panel hands over to the picker for a model setting.
     OpenPicker(ModelSlot),
+    /// The settings panel hands over to the accounts screen.
+    OpenAccounts,
     /// The human answered the `/guardian-disable` confirmation.
     GuardianOff(bool),
     /// The human answered the confirmation of a device pairing.
@@ -474,8 +476,8 @@ pub struct App {
     pub(crate) last_esc: Option<std::time::Instant>,
     /// The `/config` panel while it is open.
     pub config: Option<ConfigPanel>,
-    /// The `/login` dialog while it is open.
-    pub providers: Option<ProviderDialog>,
+    /// The accounts screen while it is open.
+    pub accounts: Option<AccountsScreen>,
     /// A self-paced loop has its next iteration pending, which Esc at the idle prompt cancels.
     pub wakeup_pending: bool,
     /// `/denied` while it is open.
@@ -611,7 +613,7 @@ impl App {
             rewind: None,
             last_esc: None,
             config: None,
-            providers: None,
+            accounts: None,
             wakeup_pending: false,
             denied: None,
             usage_pause_text: None,
@@ -1378,7 +1380,7 @@ impl App {
                     || self.resume.is_some()
                     || self.rewind.is_some()
                     || self.config.is_some();
-                if !above_dialog && let Some(dialog) = &mut self.providers {
+                if !above_dialog && let Some(dialog) = &mut self.accounts {
                     dialog.handle_paste(&text);
                 } else if above_dialog {
                     // An overlay above the dialog owns the keys; nothing takes the paste.
@@ -1523,7 +1525,7 @@ impl App {
             || self.resume.is_some()
             || self.rewind.is_some()
             || self.config.is_some()
-            || self.providers.is_some()
+            || self.accounts.is_some()
             || self.agents.is_some()
             || self.transcript_view.is_some()
     }
@@ -1622,6 +1624,10 @@ impl App {
                     self.models = None;
                     Action::PickModel(purpose, reference)
                 }
+                PickerKey::ManageAccounts => {
+                    self.models = None;
+                    Action::OpenAccounts
+                }
             };
         }
         if let Some(picker) = &mut self.resume {
@@ -1670,22 +1676,26 @@ impl App {
                     self.config = None;
                     Action::OpenPicker(slot)
                 }
+                ConfigKey::OpenAccounts => {
+                    self.config = None;
+                    Action::OpenAccounts
+                }
                 change @ (ConfigKey::Save { .. } | ConfigKey::Reset(_)) => Action::Config(change),
             };
         }
-        if let Some(dialog) = &mut self.providers {
+        if let Some(dialog) = &mut self.accounts {
             return match dialog.handle_key(key) {
-                DialogKey::None => Action::None,
-                DialogKey::Close => {
-                    self.providers = None;
+                AccountsKey::None => Action::None,
+                AccountsKey::Close => {
+                    self.accounts = None;
                     Action::None
                 }
                 // The model picker takes the screen the dialog had.
-                request @ DialogKey::PickModel(_) => {
-                    self.providers = None;
-                    Action::Providers(request)
+                request @ AccountsKey::PickModel(_) => {
+                    self.accounts = None;
+                    Action::Accounts(request)
                 }
-                request => Action::Providers(request),
+                request => Action::Accounts(request),
             };
         }
         // The panel can be open over a pending approval, and takes the keys while it is.
@@ -2643,7 +2653,7 @@ mod tests {
         );
     }
 
-    fn dialog_on_key_screen() -> ProviderDialog {
+    fn dialog_on_key_screen() -> AccountsScreen {
         use fontaine_sdk::core::accounts::{AccountRow, SignInState};
         let rows = vec![AccountRow {
             name: "work".into(),
@@ -2651,13 +2661,13 @@ mod tests {
             endpoint: "default".into(),
             state: SignInState::NotSignedIn,
         }];
-        ProviderDialog::new(rows, Some("work")).0
+        AccountsScreen::new(rows, Some("work")).0
     }
 
     #[test]
-    fn the_provider_dialog_takes_the_keyboard_and_pastes() {
+    fn the_accounts_screen_takes_the_keyboard_and_pastes() {
         let mut app = app();
-        app.providers = Some(dialog_on_key_screen());
+        app.accounts = Some(dialog_on_key_screen());
         assert!(app.covered());
         type_text(&mut app, "sk-");
         app.handle_input(Input::Paste("abc\n".into()));
@@ -2666,9 +2676,9 @@ mod tests {
         let action = press(&mut app, KeyCode::Enter);
         assert_eq!(
             action,
-            Action::Providers(DialogKey::StoreKey {
+            Action::Accounts(AccountsKey::StoreKey {
                 account: "work".into(),
-                key: crate::provider_dialog::Secret::new("sk-abc"),
+                key: crate::accounts_screen::Secret::new("sk-abc"),
             })
         );
         assert!(app.input.is_empty());
@@ -2678,20 +2688,20 @@ mod tests {
     #[test]
     fn the_dialog_closes_on_escape_and_hands_over_to_the_picker() {
         let mut app = app();
-        let (dialog, _) = ProviderDialog::new(Vec::new(), None);
-        app.providers = Some(dialog);
+        let (dialog, _) = AccountsScreen::new(Vec::new(), None);
+        app.accounts = Some(dialog);
         assert_eq!(press(&mut app, KeyCode::Esc), Action::None);
-        assert!(app.providers.is_none());
+        assert!(app.accounts.is_none());
         assert!(!app.covered());
 
         let mut app = self::app();
-        app.providers = Some(dialog_on_key_screen());
+        app.accounts = Some(dialog_on_key_screen());
         press(&mut app, KeyCode::Esc);
         assert_eq!(
             press(&mut app, KeyCode::Char('m')),
-            Action::Providers(DialogKey::PickModel("work".into()))
+            Action::Accounts(AccountsKey::PickModel("work".into()))
         );
-        assert!(app.providers.is_none());
+        assert!(app.accounts.is_none());
     }
 
     #[test]
@@ -3577,19 +3587,19 @@ mod tests {
     }
 
     #[test]
-    fn a_paste_goes_to_the_provider_dialog_not_a_queued_elicitation() {
+    fn a_paste_goes_to_the_accounts_screen_not_a_queued_elicitation() {
         let mut app = app();
         let mut rx = open_elicitation(&mut app);
-        app.providers = Some(dialog_on_key_screen());
+        app.accounts = Some(dialog_on_key_screen());
         app.handle_input(Input::Paste("sk-abc".into()));
         assert_eq!(
             press(&mut app, KeyCode::Enter),
-            Action::Providers(DialogKey::StoreKey {
+            Action::Accounts(AccountsKey::StoreKey {
                 account: "work".into(),
-                key: crate::provider_dialog::Secret::new("sk-abc"),
+                key: crate::accounts_screen::Secret::new("sk-abc"),
             })
         );
-        app.providers = None;
+        app.accounts = None;
         // The required field is still empty, so the form does not accept.
         press(&mut app, KeyCode::Enter);
         assert!(rx.try_recv().is_err());
@@ -5179,7 +5189,7 @@ mod tests {
         let panels: Vec<fn(&mut App)> = vec![
             |a| a.approval = Some(approval()),
             |a| a.agents = Some(AgentsPanel::new()),
-            |a| a.providers = Some(dialog_on_key_screen()),
+            |a| a.accounts = Some(dialog_on_key_screen()),
             |a| {
                 a.dialogs
                     .begin(Dialog::Server(crate::server_prompt::new("s", "d")))

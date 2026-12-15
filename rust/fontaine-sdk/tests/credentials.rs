@@ -3,7 +3,7 @@ mod common;
 
 use common::{World, write};
 use fontaine_sdk::core::config::ConfigError;
-use fontaine_sdk::core::credentials::{Credentials, StoredCredential};
+use fontaine_sdk::core::credentials::{self, Credentials, StoredCredential};
 
 fn api_key(c: &Credentials, name: &str) -> Option<String> {
     match c.account(name)? {
@@ -258,4 +258,34 @@ mod writer {
         assert!(matches!(err, ConfigError::Credentials { .. }), "{err:?}");
         assert_eq!(std::fs::read_to_string(file(&w)).unwrap(), broken);
     }
+}
+
+#[test]
+fn copy_entry_copies_a_key_and_refuses_an_existing_target() {
+    let w = World::new();
+    write(&w.data.join("credentials.toml"), FILE);
+    let lock = credentials::lock(&w.data).unwrap();
+    assert!(credentials::copy_entry_locked(&w.data, "work", "renamed", &lock).unwrap());
+    assert!(!credentials::copy_entry_locked(&w.data, "ghost", "x", &lock).unwrap());
+    let err = credentials::copy_entry_locked(&w.data, "work", "local", &lock).unwrap_err();
+    assert!(err.to_string().contains("already stored"), "{err}");
+    drop(lock);
+    let c = Credentials::load(&w.data).unwrap();
+    assert_eq!(api_key(&c, "renamed").as_deref(), Some("sk-work"));
+    assert_eq!(api_key(&c, "work").as_deref(), Some("sk-work"));
+    assert_eq!(api_key(&c, "local").as_deref(), Some("sk-local"));
+    assert_eq!(c.telemetry(), Some("ingest-key"));
+}
+
+#[test]
+fn copy_entry_leaves_an_unparseable_file_untouched() {
+    let w = World::new();
+    write(&w.data.join("credentials.toml"), "not toml [");
+    let lock = credentials::lock(&w.data).unwrap();
+    assert!(credentials::copy_entry_locked(&w.data, "a", "b", &lock).is_err());
+    drop(lock);
+    assert_eq!(
+        std::fs::read_to_string(w.data.join("credentials.toml")).unwrap(),
+        "not toml ["
+    );
 }

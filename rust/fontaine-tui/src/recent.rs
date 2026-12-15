@@ -90,14 +90,25 @@ impl RecentModels {
             .collect()
     }
 
-    /// Moves `model` to the front of the list for `purpose`. Returns an error to show once when
-    /// the file could not be written.
-    pub fn record(&mut self, purpose: PickerPurpose, model: &ModelRef) -> Option<String> {
-        let text = model.to_string();
-        let list = self.list_mut(purpose);
-        list.retain(|entry| *entry != text);
-        list.insert(0, text);
-        list.truncate(RECENT_CAP);
+    /// Rewrites the entries of account `from` to `to` in both lists, keeping their order, and
+    /// saves like [`RecentModels::record`]. A picker row whose account has no group is skipped,
+    /// so a renamed account's entries would otherwise vanish.
+    pub fn rename_account(&mut self, from: &str, to: &str) -> Option<String> {
+        let prefix = format!("{from}/");
+        let mut changed = false;
+        for entry in self.main.iter_mut().chain(self.guardian.iter_mut()) {
+            if let Some(model) = entry.strip_prefix(&prefix) {
+                *entry = format!("{to}/{model}");
+                changed = true;
+            }
+        }
+        if !changed {
+            return None;
+        }
+        self.save()
+    }
+
+    fn save(&mut self) -> Option<String> {
         let path = self.path.clone()?;
         let body = json!({ "main": self.main, "guardian": self.guardian }).to_string();
         match owner_only::write_atomic(&path, body.as_bytes()) {
@@ -108,6 +119,17 @@ impl RecentModels {
             }
         }
     }
+
+    /// Moves `model` to the front of the list for `purpose`. Returns an error to show once when
+    /// the file could not be written.
+    pub fn record(&mut self, purpose: PickerPurpose, model: &ModelRef) -> Option<String> {
+        let text = model.to_string();
+        let list = self.list_mut(purpose);
+        list.retain(|entry| *entry != text);
+        list.insert(0, text);
+        list.truncate(RECENT_CAP);
+        self.save()
+    }
 }
 
 #[cfg(test)]
@@ -116,6 +138,33 @@ mod tests {
 
     fn model(text: &str) -> ModelRef {
         ModelRef::parse(text).unwrap()
+    }
+
+    #[test]
+    fn a_renamed_account_keeps_its_recent_models_in_both_lists() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("recent.json");
+        let (mut recent, _) = RecentModels::load(&path);
+        recent.record(PickerPurpose::Main, &model("work/a"));
+        recent.record(PickerPurpose::Main, &model("other/work-b"));
+        recent.record(PickerPurpose::Guardian, &model("work/g"));
+        assert_eq!(recent.rename_account("work", "home"), None);
+        let shown = |r: &RecentModels, p| {
+            r.list(p)
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            shown(&recent, PickerPurpose::Main),
+            ["other/work-b", "home/a"]
+        );
+        assert_eq!(shown(&recent, PickerPurpose::Guardian), ["home/g"]);
+        let (reloaded, _) = RecentModels::load(&path);
+        assert_eq!(
+            shown(&reloaded, PickerPurpose::Main),
+            ["other/work-b", "home/a"]
+        );
     }
 
     fn file() -> (tempfile::TempDir, PathBuf) {

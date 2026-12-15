@@ -630,6 +630,17 @@ fn with_causes(error: &ProviderError) -> String {
     text
 }
 
+/// Whether the provider answered that the credential is not accepted.
+fn is_unauthorized(error: &ProviderError) -> bool {
+    match error {
+        ProviderError::InvalidAuthentication(_) => true,
+        ProviderError::ProviderResponse(response) => response
+            .status
+            .is_some_and(|status| matches!(status.as_u16(), 401 | 403)),
+        _ => false,
+    }
+}
+
 /// The accounts the config names, or what to do when it names none.
 pub fn known_accounts(config: &Config) -> String {
     if config.accounts.is_empty() {
@@ -1062,6 +1073,16 @@ async fn default_guardian(
 /// How long one account may take to list its models before the picker shows it as failed.
 pub const LISTING_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
+/// What asking an account for its models, whatever its `models` list says, came to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Probe {
+    Listed(Listing),
+    /// The provider refused the credential (HTTP 401 or 403).
+    Unauthorized,
+    Failed(String),
+    TimedOut,
+}
+
 /// One configured account's models, or why they could not be listed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AccountListing {
@@ -1240,6 +1261,40 @@ impl Switcher {
         only: Option<&[String]>,
     ) -> Vec<AccountListing> {
         self.listings_within(main, only, LISTING_TIMEOUT).await
+    }
+
+    /// Asks the account for its models, ignoring any `models` list it sets, with its own client,
+    /// credential and network settings.
+    pub async fn probe(&self, name: &str, timeout: std::time::Duration) -> Probe {
+        let Some(account) = self.config.accounts.get(name) else {
+            return Probe::Failed(format!("no account named `{name}`"));
+        };
+        let stored = match self.sources() {
+            Ok(stored) => stored,
+            Err(e) => return Probe::Failed(crate::tools::error_chain::chain(&e)),
+        };
+        let client = account_network(&self.config, name)
+            .and_then(|network| client_for(name, account, &self.env, &stored, &network));
+        let client = match client {
+            Ok(client) => client,
+            Err(reason) => return Probe::Failed(reason),
+        };
+        match tokio::time::timeout(timeout, client.list()).await {
+            Ok(Ok(models)) => Probe::Listed(Listing {
+                models,
+                refused: client.refused(),
+            }),
+            Ok(Err(e)) if is_unauthorized(&e) => Probe::Unauthorized,
+            Ok(Err(e)) => Probe::Failed(with_causes(&e)),
+            Err(_) => Probe::TimedOut,
+        }
+    }
+
+    /// Installs the roles and chains of a renamed configuration. The chains cache one
+    /// [`ModelChain`] per role, so they are replaced with the roles rather than edited.
+    pub fn set_roles(&mut self, roles: Arc<Roles>, chains: Arc<RoleChains>) {
+        self.roles = roles;
+        self.chains = chains;
     }
 
     /// Tests only: [`Switcher::listings`] with its own per-account timeout.

@@ -24,7 +24,12 @@ pub enum PickerKey {
     Close,
     /// Switch to `<account>/<model>`.
     Pick(PickerPurpose, String),
+    /// The last row, `manage accounts…`, was chosen.
+    ManageAccounts,
 }
+
+/// The label of the picker's last row.
+const MANAGE_ROW: &str = "manage accounts…";
 
 /// One account's models, or why they could not be listed.
 pub struct Group {
@@ -84,8 +89,10 @@ pub struct ModelPicker {
     recent: Vec<ModelRef>,
     groups: Vec<Group>,
     query: String,
-    /// Index into the visible model rows.
+    /// Index into the visible model rows, with the manage row one past them.
     selected: usize,
+    /// Whether the last row opens `/accounts`.
+    manage_accounts: bool,
 }
 
 /// A case-insensitive subsequence match of `query` in `text`, scored higher for contiguous runs
@@ -141,9 +148,21 @@ impl ModelPicker {
             groups,
             query: String::new(),
             selected: 0,
+            manage_accounts: false,
         };
         picker.selected = picker.current_index().unwrap_or(0);
         picker
+    }
+
+    /// Ends the list with a `manage accounts…` row that opens `/accounts`.
+    pub fn with_manage_accounts(mut self) -> ModelPicker {
+        self.manage_accounts = true;
+        self
+    }
+
+    /// Whether the manage row is on screen: it stays under a filter that it matches.
+    fn shows_manage(&self) -> bool {
+        self.manage_accounts && fuzzy(&self.query, MANAGE_ROW).is_some()
     }
 
     fn current_index(&self) -> Option<usize> {
@@ -267,7 +286,11 @@ impl ModelPicker {
             KeyCode::Enter => {
                 // The current model is picked too: that is how a model given by `--model`, or
                 // one the settings file no longer names, becomes the saved default.
-                let mut picked = self.visible().into_iter().filter_map(|row| match row {
+                let rows = self.visible();
+                if self.shows_manage() && self.selected == Self::model_count(&rows) {
+                    return PickerKey::ManageAccounts;
+                }
+                let mut picked = rows.into_iter().filter_map(|row| match row {
                     Row::Model { reference, .. } => Some(reference),
                     _ => None,
                 });
@@ -277,7 +300,7 @@ impl ModelPicker {
                 };
             }
             KeyCode::Up | KeyCode::Down => {
-                let n = Self::model_count(&self.visible());
+                let n = Self::model_count(&self.visible()) + usize::from(self.shows_manage());
                 self.selected = picker::step(self.selected, n, key.code == KeyCode::Up);
             }
             _ => {
@@ -308,7 +331,7 @@ impl ModelPicker {
         let clip = |text: String| -> String { text.chars().take(width).collect() };
         let mut out = vec![Line::raw(clip(self.header.clone()))];
         let rows = self.visible();
-        if rows.is_empty() {
+        if rows.is_empty() && !self.shows_manage() {
             out.push(Line::styled(
                 if self.query.is_empty() {
                     "no models to choose from".to_string()
@@ -361,6 +384,17 @@ impl ModelPicker {
                     seen += 1;
                 }
             }
+        }
+        if self.shows_manage() {
+            let chosen = seen == self.selected;
+            let style = if chosen {
+                selected_row = lines.len();
+                selected_heading = None;
+                bold.add_modifier(Modifier::REVERSED)
+            } else {
+                dim
+            };
+            lines.push(Line::styled(clip(format!("  {MANAGE_ROW}")), style));
         }
         let window = max_rows.clamp(1, MAX_ROWS);
         let mut start = picker::window_start(selected_row, lines.len(), window);
@@ -452,6 +486,27 @@ mod tests {
         for c in query.chars() {
             picker.handle_key(key(KeyCode::Char(c)));
         }
+    }
+
+    #[test]
+    fn the_last_row_opens_the_accounts_and_follows_the_filter() {
+        let mut p = picker(&[], two_accounts()).with_manage_accounts();
+        let shown = text(&p);
+        assert_eq!(
+            shown.last().map(|l| l.trim()),
+            Some("manage accounts…"),
+            "{shown:?}"
+        );
+        let rows = ModelPicker::model_count(&p.visible());
+        p.selected = rows;
+        assert_eq!(p.handle_key(key(KeyCode::Enter)), PickerKey::ManageAccounts);
+        // A filter the row does not match hides it.
+        p.selected = 0;
+        type_text(&mut p, "sonnet");
+        assert!(!text(&p).iter().any(|l| l.contains("manage accounts")));
+        // A picker without it has no such row.
+        let plain = picker(&[], two_accounts());
+        assert!(!text(&plain).iter().any(|l| l.contains("manage accounts")));
     }
 
     #[test]

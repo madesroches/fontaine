@@ -36,14 +36,17 @@ impl<R: FnMut(&mut App)> Ui<R> {
             Action::ResumeSession(id) if deferral == Deferral::Queue => {
                 self.pending_resume = Some(id);
             }
-            Action::Providers(request) if deferral == Deferral::Queue => {
-                self.queue_provider(request);
+            Action::Accounts(request) if deferral == Deferral::Queue => {
+                self.queue_accounts(request);
             }
             Action::Config(change) if deferral == Deferral::Queue => {
                 self.pending_config.push_back(change);
             }
             Action::OpenPicker(slot) if deferral == Deferral::Queue => {
                 self.pending_config.push_back(ConfigKey::OpenPicker(slot));
+            }
+            Action::OpenAccounts if deferral == Deferral::Queue => {
+                self.pending_config.push_back(ConfigKey::OpenAccounts);
             }
             other => return Some(other),
         }
@@ -61,9 +64,10 @@ impl<R: FnMut(&mut App)> Ui<R> {
             Action::PickModel(purpose, reference) => {
                 self.apply_pick(runtime, purpose, &reference).await;
             }
-            Action::Providers(request) => self.provider_request(runtime, request).await,
+            Action::Accounts(request) => self.accounts_request(runtime, request).await,
             Action::Config(change) => self.config_change(runtime, change),
             Action::OpenPicker(slot) => self.open_config_picker(runtime, slot).await,
+            Action::OpenAccounts => self.open_accounts(runtime, None).await,
             other => return Some(other),
         }
         None

@@ -14,10 +14,10 @@ use fontaine_sdk::tools::gate::ROOT_AGENT;
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 use tokio::sync::oneshot;
 
+use crate::accounts_screen::AccountsKey;
 use crate::dialogs::DialogKind;
-use crate::provider_dialog::DialogKey;
 use crate::recent::RecentModels;
-use crate::ui::providers::queue_provider_request;
+use crate::ui::accounts::queue_accounts_request;
 use crate::ui::turn::{
     CommandOutcome, EndOfTurn, Serve, Submission, TurnEnd, end_of_turn, front_push, restore_block,
 };
@@ -27,23 +27,23 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 #[test]
 fn a_cancel_removes_the_queued_sign_in_it_cancels() {
     let mut queue = VecDeque::new();
-    queue_provider_request(&mut queue, DialogKey::LogOut("a".into()));
-    queue_provider_request(&mut queue, DialogKey::SignIn("b".into()));
-    queue_provider_request(&mut queue, DialogKey::CancelSignIn);
-    assert_eq!(queue, VecDeque::from([DialogKey::LogOut("a".into())]));
-    queue_provider_request(&mut queue, DialogKey::CancelSignIn);
+    queue_accounts_request(&mut queue, AccountsKey::LogOut("a".into()));
+    queue_accounts_request(&mut queue, AccountsKey::SignIn("b".into()));
+    queue_accounts_request(&mut queue, AccountsKey::CancelSignIn);
+    assert_eq!(queue, VecDeque::from([AccountsKey::LogOut("a".into())]));
+    queue_accounts_request(&mut queue, AccountsKey::CancelSignIn);
     assert_eq!(queue.len(), 1);
 }
 
 #[tokio::test]
 async fn a_cancel_ends_the_sign_in_before_the_queue_can_take_it() {
+    use crate::ui::accounts::ends_sign_in;
     use crate::ui::actions::Deferral;
-    use crate::ui::providers::ends_sign_in;
     let (runtime, _tmp) = runtime();
     let mut ui = ui(unbounded_channel().1);
-    assert!(ends_sign_in(&Action::Providers(DialogKey::CancelSignIn)));
+    assert!(ends_sign_in(&Action::Accounts(AccountsKey::CancelSignIn)));
     assert!(ends_sign_in(&Action::Interrupt));
-    assert!(!ends_sign_in(&Action::Providers(DialogKey::LogOut(
+    assert!(!ends_sign_in(&Action::Accounts(AccountsKey::LogOut(
         "a".into()
     ))));
     assert!(!ends_sign_in(&Action::CycleMode));
@@ -51,7 +51,7 @@ async fn a_cancel_ends_the_sign_in_before_the_queue_can_take_it() {
     let kept = ui
         .common_action(
             &runtime,
-            Action::Providers(DialogKey::CancelSignIn),
+            Action::Accounts(AccountsKey::CancelSignIn),
             Deferral::Queue,
             true,
         )
@@ -135,7 +135,7 @@ fn ui(prompts: UnboundedReceiver<Prompt>) -> Ui<impl FnMut(&mut App)> {
         pending_afk_review: Vec::new(),
         config_pending: Default::default(),
         pending_config: VecDeque::new(),
-        pending_provider: VecDeque::new(),
+        pending_accounts: VecDeque::new(),
         data_dir: PathBuf::new(),
         pending_drafts: Default::default(),
         user_config: None,
@@ -1485,7 +1485,7 @@ async fn common_action_returns_the_session_changing_actions_under_now() {
         Action::PickModel(PickerPurpose::Main, "a/b".into()),
         Action::ResumeSession("s".into()),
         Action::OpenPicker(fontaine_sdk::core::config_catalog::ModelSlot::Main),
-        Action::Providers(DialogKey::CancelSignIn),
+        Action::Accounts(AccountsKey::CancelSignIn),
         Action::Interrupt,
         Action::CycleMode,
     ] {
@@ -1496,7 +1496,7 @@ async fn common_action_returns_the_session_changing_actions_under_now() {
         );
     }
     assert!(ui.pending_pick.is_none() && ui.pending_resume.is_none());
-    assert!(ui.pending_config.is_empty() && ui.pending_provider.is_empty());
+    assert!(ui.pending_config.is_empty() && ui.pending_accounts.is_empty());
 }
 
 #[tokio::test]

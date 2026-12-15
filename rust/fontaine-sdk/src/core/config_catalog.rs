@@ -36,6 +36,8 @@ pub enum Edit {
     PositiveInt,
     /// Opens an existing picker instead (`/model`, `/guardian-model`).
     Picker(ModelSlot),
+    /// Opens the accounts screen (`/accounts`).
+    OpenAccounts,
 }
 
 /// Whether a saved change applies to the running session or only from the next launch.
@@ -171,7 +173,7 @@ fn names<'a>(names: impl Iterator<Item = &'a String>) -> String {
 }
 
 // A proxy or endpoint URL may carry credentials in its userinfo or query.
-fn redacted_url(url: &str) -> String {
+pub(crate) fn redacted_url(url: &str) -> String {
     let url = url.split(['?', '#']).next().unwrap_or(url);
     let (scheme, rest) = url.split_once("://").map_or(("", url), |(s, r)| (s, r));
     let end = rest.find('/').unwrap_or(rest.len());
@@ -251,6 +253,15 @@ macro_rules! row {
             effective: $effective,
             edit: None,
             applies: Applies::NextLaunch,
+            shape: Shape::$shape,
+        }
+    };
+    ($path:literal, $shape:ident, $effective:expr, $edit:expr, $applies:ident) => {
+        KeyRow {
+            path: $path,
+            effective: $effective,
+            edit: Some($edit),
+            applies: Applies::$applies,
             shape: Shape::$shape,
         }
     };
@@ -355,7 +366,13 @@ pub const KEYS: &[KeyRow] = &[
         c.max_output_tokens,
         "unset (the model's output limit, else 32000)"
     )),
-    row!("accounts", Map, |c, _| names(c.accounts.keys())),
+    row!(
+        "accounts",
+        Map,
+        |c, _| names(c.accounts.keys()),
+        Edit::OpenAccounts,
+        Live
+    ),
     row!("models.roles", Map, |c, _| names(c.roles.keys())),
     row!("network.https_proxy", Scalar, |c, _| {
         c.network
@@ -1014,6 +1031,7 @@ mod tests {
                 "shell.max_timeout_secs",
                 "model.model",
                 "guardian.model",
+                "accounts",
             ]
         );
     }

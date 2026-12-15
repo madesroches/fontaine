@@ -119,32 +119,42 @@ pub fn set_config_value(path: &Path, key: &str, value: Option<Value>) -> io::Res
 /// removal leaves empty), creating the file and the tables as needed and touching nothing else
 /// in the file. An edit that would leave the file unloadable is refused and nothing is written.
 pub fn set_value(path: &Path, key_path: &[&str], value: Option<Value>) -> io::Result<bool> {
-    let (leaf, parents) = key_path
-        .split_last()
-        .expect("a settings key path has at least one segment");
+    set_values(path, vec![(key_path.to_vec(), value)])
+}
+
+/// Like [`set_value`] for several keys in one write, validated together, so keys that only load
+/// as a set (a client certificate and its key) are never on disk half-written. `false` means no
+/// removal found anything to remove.
+pub fn set_values(path: &Path, changes: Vec<(Vec<&str>, Option<Value>)>) -> io::Result<bool> {
     let _lock = locked(path)?;
     let mut doc = read_document(path, |p| std::fs::read_to_string(p))?;
-    match value {
-        Some(value) => {
-            let mut table = doc.as_table_mut() as &mut dyn toml_edit::TableLike;
-            for segment in parents {
-                if table.get(segment).is_none() {
-                    table.insert(segment, Item::Table(Table::new()));
+    let mut changed = false;
+    for (key_path, value) in changes {
+        let (leaf, parents) = key_path
+            .split_last()
+            .expect("a settings key path has at least one segment");
+        match value {
+            Some(value) => {
+                let mut table = doc.as_table_mut() as &mut dyn toml_edit::TableLike;
+                for segment in parents {
+                    if table.get(segment).is_none() {
+                        table.insert(segment, Item::Table(Table::new()));
+                    }
+                    table = table
+                        .get_mut(segment)
+                        .and_then(Item::as_table_like_mut)
+                        .ok_or_else(|| {
+                            invalid(format!("`{segment}` in the settings file is not a table"))
+                        })?;
                 }
-                table = table
-                    .get_mut(segment)
-                    .and_then(Item::as_table_like_mut)
-                    .ok_or_else(|| {
-                        invalid(format!("`{segment}` in the settings file is not a table"))
-                    })?;
+                table.insert(leaf, Item::Value(value));
+                changed = true;
             }
-            table.insert(leaf, Item::Value(value));
+            None => changed |= remove_key(doc.as_table_mut(), parents, leaf),
         }
-        None => {
-            if !remove_key(doc.as_table_mut(), parents, leaf) {
-                return Ok(false);
-            }
-        }
+    }
+    if !changed {
+        return Ok(false);
     }
     crate::core::config::validate_settings(&doc.to_string(), path, Column::User)
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
@@ -242,77 +252,207 @@ pub fn remove_account(path: &Path, name: &str) -> io::Result<bool> {
     Ok(true)
 }
 
-/// The settings key in the file at `path` whose model reference names account `name`, if any.
-/// `None` when the file does not define the account, since there is nothing to remove from it.
-/// A role or an agent type's `model` may be a list; any entry on the account counts.
-pub fn model_key_naming(path: &Path, name: &str) -> io::Result<Option<String>> {
+/// Whether the file at `path` has an `[accounts.<name>]` table of its own.
+pub fn defines_account(path: &Path, name: &str) -> io::Result<bool> {
+    let doc = read_document(path, crate::core::file_lock::read_shared)?;
+    Ok(doc.get("accounts").and_then(|a| a.get(name)).is_some())
+}
+
+/// One model reference in a settings file: where it is, for a message and for an edit.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KeyPath {
+    /// The key as a person reads it, such as `[models.roles] coding`.
+    pub display: String,
+    /// The TOML path to the value (or list) holding the reference.
+    pub path: Vec<String>,
+    /// The entry of a list value; `None` for a single string.
+    pub index: Option<usize>,
+}
+
+/// Every model key in the file at `path` whose reference names account `name`. Empty when the
+/// file does not define the account, since there is nothing to remove from it. A role or an agent
+/// type's `model` may be a list; each entry on the account is its own match.
+pub fn model_keys_naming(path: &Path, name: &str) -> io::Result<Vec<KeyPath>> {
     let doc = read_document(path, crate::core::file_lock::read_shared)?;
     if doc.get("accounts").and_then(|a| a.get(name)).is_none() {
-        return Ok(None);
+        return Ok(Vec::new());
     }
+    Ok(keys_naming(&doc, name))
+}
+
+fn keys_naming(doc: &DocumentMut, name: &str) -> Vec<KeyPath> {
     let on_account = |text: &str| {
         crate::core::models::ModelRef::parse(text)
             .is_some_and(|reference| reference.account == name)
     };
-    let names = |item: Option<&Item>| match item {
-        Some(item) => match item.as_array() {
-            Some(list) => list.iter().filter_map(Value::as_str).any(on_account),
-            None => item.as_str().is_some_and(on_account),
-        },
-        None => false,
-    };
+    type Candidate<'a> = (String, Vec<String>, Option<&'a Item>);
+    let mut candidates: Vec<Candidate<'_>> = Vec::new();
+    fn push_candidate<'a>(
+        out: &mut Vec<Candidate<'a>>,
+        display: String,
+        path: &[&str],
+        item: Option<&'a Item>,
+    ) {
+        out.push((display, path.iter().map(|s| s.to_string()).collect(), item));
+    }
     let composition = doc.get("guardian").and_then(|t| t.get("composition"));
-    let mut keys: Vec<(String, Option<&Item>)> = vec![
-        (
-            "[model] model".to_string(),
-            doc.get("model").and_then(|t| t.get("model")),
-        ),
-        (
-            "[guardian] model".to_string(),
-            doc.get("guardian").and_then(|t| t.get("model")),
-        ),
-        (
-            "[guardian.composition] model".to_string(),
-            composition.and_then(|t| t.get("model")),
-        ),
-    ];
+    push_candidate(
+        &mut candidates,
+        "[model] model".to_string(),
+        &["model", "model"],
+        doc.get("model").and_then(|t| t.get("model")),
+    );
+    push_candidate(
+        &mut candidates,
+        "[guardian] model".to_string(),
+        &["guardian", "model"],
+        doc.get("guardian").and_then(|t| t.get("model")),
+    );
+    push_candidate(
+        &mut candidates,
+        "[guardian.composition] model".to_string(),
+        &["guardian", "composition", "model"],
+        composition.and_then(|t| t.get("model")),
+    );
     if let Some(roles) = doc
         .get("models")
         .and_then(|t| t.get("roles"))
         .and_then(Item::as_table_like)
     {
-        keys.extend(
-            roles
-                .iter()
-                .map(|(role, list)| (format!("[models.roles] {role}"), Some(list))),
-        );
+        for (role, list) in roles.iter() {
+            push_candidate(
+                &mut candidates,
+                format!("[models.roles] {role}"),
+                &["models", "roles", role],
+                Some(list),
+            );
+        }
     }
     if let Some(types) = doc
         .get("agents")
         .and_then(|t| t.get("types"))
         .and_then(Item::as_table_like)
     {
-        keys.extend(
-            types
-                .iter()
-                .map(|(ty, entry)| (format!("[agents.types.{ty}] model"), entry.get("model"))),
-        );
+        for (ty, entry) in types.iter() {
+            push_candidate(
+                &mut candidates,
+                format!("[agents.types.{ty}] model"),
+                &["agents", "types", ty, "model"],
+                entry.get("model"),
+            );
+        }
     }
     if let Some(reads) = composition
         .and_then(|t| t.get("reads"))
         .and_then(Item::as_table_like)
     {
-        keys.extend(reads.iter().map(|(_, read)| {
-            (
+        for (read_name, read) in reads.iter() {
+            push_candidate(
+                &mut candidates,
                 "[guardian.composition.reads] model".to_string(),
+                &["guardian", "composition", "reads", read_name, "model"],
                 read.get("model"),
-            )
-        }));
+            );
+        }
     }
-    Ok(keys
-        .into_iter()
-        .find(|(_, item)| names(*item))
-        .map(|(k, _)| k))
+    let mut found = Vec::new();
+    for (display, path, item) in candidates {
+        let Some(item) = item else { continue };
+        match item.as_array() {
+            Some(list) => {
+                for (i, entry) in list.iter().enumerate() {
+                    if entry.as_str().is_some_and(on_account) {
+                        found.push(KeyPath {
+                            display: display.clone(),
+                            path: path.clone(),
+                            index: Some(i),
+                        });
+                    }
+                }
+            }
+            None => {
+                if item.as_str().is_some_and(on_account) {
+                    found.push(KeyPath {
+                        display,
+                        path,
+                        index: None,
+                    });
+                }
+            }
+        }
+    }
+    found
+}
+
+fn item_at_mut<'a>(doc: &'a mut DocumentMut, path: &[String]) -> Option<&'a mut Item> {
+    let (first, rest) = path.split_first()?;
+    let mut item = doc.get_mut(first)?;
+    for segment in rest {
+        item = item.as_table_like_mut()?.get_mut(segment)?;
+    }
+    Some(item)
+}
+
+/// Replaces the account part of a `from/<model>` string, keeping the value's comments.
+fn rewrite_string(value: &mut Value, from: &str, to: &str) -> bool {
+    let Some(reference) = value
+        .as_str()
+        .and_then(crate::core::models::ModelRef::parse)
+    else {
+        return false;
+    };
+    if reference.account != from {
+        return false;
+    }
+    let mut renamed = Value::from(format!("{to}/{}", reference.model));
+    *renamed.decor_mut() = value.decor().clone();
+    *value = renamed;
+    true
+}
+
+/// Renames `[accounts.<from>]` to `[accounts.<to>]` in the settings file at `path`, keeping its
+/// comments and position, and rewrites every model reference to `from` in the same document.
+/// The result is validated like a config load and written once; an invalid result writes
+/// nothing. Returns the display keys rewritten, each once.
+pub fn rename_account(path: &Path, from: &str, to: &str) -> io::Result<Vec<String>> {
+    let _lock = locked(path)?;
+    let mut doc = read_document(path, |p| std::fs::read_to_string(p))?;
+    let refs = keys_naming(&doc, from);
+    let accounts = doc
+        .get_mut("accounts")
+        .and_then(Item::as_table_like_mut)
+        .ok_or_else(|| invalid("the settings file has no `[accounts]` table"))?;
+    if accounts.get(to).is_some() {
+        return Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            format!("`accounts.{to}` is already in the settings file"),
+        ));
+    }
+    let table = accounts
+        .remove(from)
+        .ok_or_else(|| invalid(format!("`accounts.{from}` is not in the settings file")))?;
+    accounts.insert(to, table);
+    let mut rewritten: Vec<String> = Vec::new();
+    for key in &refs {
+        let item = item_at_mut(&mut doc, &key.path)
+            .ok_or_else(|| invalid(format!("{} vanished during the edit", key.display)))?;
+        let changed = match key.index {
+            Some(i) => item
+                .as_array_mut()
+                .and_then(|list| list.get_mut(i))
+                .is_some_and(|entry| rewrite_string(entry, from, to)),
+            None => item
+                .as_value_mut()
+                .is_some_and(|value| rewrite_string(value, from, to)),
+        };
+        if changed && !rewritten.contains(&key.display) {
+            rewritten.push(key.display.clone());
+        }
+    }
+    crate::core::config::validate_settings(&doc.to_string(), path, Column::User)
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+    write_document(path, &doc)?;
+    Ok(rewritten)
 }
 
 /// Serializes read-modify-write of the settings file across sessions; held until the edit is
@@ -611,6 +751,75 @@ mod tests {
                 .unwrap()
                 .contains("[accounts.work]")
         );
+    }
+
+    const RENAME_FILE: &str = "# mine\n[accounts.work] # keep\nkind = \"anthropic\"\n\n[accounts.other]\nkind = \"ollama\"\n\n[model]\nmodel = [\"work/a\", \"other/b\"] # list\n\n[guardian]\nmodel = \"work/g\"\n\n[guardian.composition]\nmodel = \"work/c\"\n\n[guardian.composition.reads.r1]\nmodel = \"work/r\"\n\n[models.roles]\ncoding = [\"other/work-x\", \"work/m\"]\n\n[agents.types.rev]\nmodel = \"work/z\"\n";
+
+    #[test]
+    fn model_keys_naming_returns_every_match_with_its_list_index() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, RENAME_FILE).unwrap();
+        let keys = model_keys_naming(&path, "work").unwrap();
+        let shown: Vec<(&str, Option<usize>)> =
+            keys.iter().map(|k| (k.display.as_str(), k.index)).collect();
+        assert_eq!(
+            shown,
+            [
+                ("[model] model", Some(0)),
+                ("[guardian] model", None),
+                ("[guardian.composition] model", None),
+                ("[models.roles] coding", Some(1)),
+                ("[agents.types.rev] model", None),
+                ("[guardian.composition.reads] model", None),
+            ]
+        );
+        assert!(model_keys_naming(&path, "ghost").unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_rename_moves_the_table_and_every_reference_and_keeps_the_rest() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, RENAME_FILE).unwrap();
+        let rewritten = rename_account(&path, "work", "anthropic").unwrap();
+        assert_eq!(rewritten.len(), 6, "{rewritten:?}");
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(
+            text.starts_with("# mine\n[accounts.anthropic] # keep\nkind = \"anthropic\""),
+            "{text}"
+        );
+        assert!(
+            text.contains("model = [\"anthropic/a\", \"other/b\"] # list"),
+            "{text}"
+        );
+        assert!(
+            text.contains("[guardian]\nmodel = \"anthropic/g\""),
+            "{text}"
+        );
+        assert!(text.contains("model = \"anthropic/c\""), "{text}");
+        assert!(text.contains("model = \"anthropic/r\""), "{text}");
+        assert!(
+            text.contains("coding = [\"other/work-x\", \"anthropic/m\"]"),
+            "{text}"
+        );
+        assert!(text.contains("model = \"anthropic/z\""), "{text}");
+        assert!(
+            !text.contains("work/"),
+            "{}",
+            text.replace("other/work-x", "")
+        );
+    }
+
+    #[test]
+    fn a_rename_that_would_not_load_writes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, RENAME_FILE).unwrap();
+        assert!(rename_account(&path, "work", "other").is_err());
+        assert!(rename_account(&path, "work", "a/b").is_err());
+        assert!(rename_account(&path, "ghost", "new").is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), RENAME_FILE);
     }
 
     #[test]

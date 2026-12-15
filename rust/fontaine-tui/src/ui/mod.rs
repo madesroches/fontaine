@@ -2,8 +2,8 @@ mod actions;
 pub(crate) mod commands;
 mod goal;
 pub(crate) use commands::Launcher;
+mod accounts;
 mod mcp;
-mod providers;
 mod remote;
 pub(crate) use remote::{RemoteState, StartPlan};
 mod schedule;
@@ -115,7 +115,7 @@ impl<R: FnMut(&mut App)> Ui<R> {
         self.pending_resume = None;
         self.pending_afk_review.clear();
         self.pending_config.clear();
-        self.pending_provider.clear();
+        self.pending_accounts.clear();
         if let Some(task) = self.statusline_task.take() {
             task.abort();
         }
@@ -1147,9 +1147,10 @@ impl<R: FnMut(&mut App)> Ui<R> {
                 | Action::MessageAgent { .. }
                 | Action::KillJob(_)
                 | Action::PickModel(..)
-                | Action::Providers(_)
+                | Action::Accounts(_)
                 | Action::Config(_)
                 | Action::OpenPicker(_)
+                | Action::OpenAccounts
                 | Action::None
                 | Action::Interrupt
                 | Action::Queue(_)
@@ -1493,6 +1494,14 @@ impl<R: FnMut(&mut App)> Ui<R> {
                 // The dialog stays open after the log-in it started; replay waits for it.
                 Continue(CommandOutcome::AwaitingModal)
             }
+            Command::Accounts(account) => {
+                self.show_accounts(runtime, &account).await;
+                Continue(CommandOutcome::AwaitingModal)
+            }
+            Command::Logout(account) => {
+                self.start_logout(runtime, &account).await;
+                Continue(CommandOutcome::AwaitingModal)
+            }
             Command::Goal(argument) => self.goal_command(runtime, raw, &argument).await,
             Command::Copy(argument) => {
                 self.copy(&argument);
@@ -1694,6 +1703,8 @@ impl<R: FnMut(&mut App)> Ui<R> {
             | Command::GuardianEnable
             | Command::AutoModeSetup
             | Command::Login(_)
+            | Command::Accounts(_)
+            | Command::Logout(_)
             | Command::ReloadPlugins
             | Command::Loop(_)
             | Command::Goal(_)
@@ -1733,11 +1744,12 @@ impl<R: FnMut(&mut App)> Ui<R> {
         while let Some(change) = self.pending_config.pop_front() {
             match change {
                 ConfigKey::OpenPicker(slot) => self.open_config_picker(runtime, slot).await,
+                ConfigKey::OpenAccounts => self.open_accounts(runtime, None).await,
                 change => self.config_change(runtime, change),
             }
         }
-        while let Some(request) = self.pending_provider.pop_front() {
-            self.provider_request(runtime, request).await;
+        while let Some(request) = self.pending_accounts.pop_front() {
+            self.accounts_request(runtime, request).await;
         }
         if self.quitting() {
             return std::ops::ControlFlow::Break(());

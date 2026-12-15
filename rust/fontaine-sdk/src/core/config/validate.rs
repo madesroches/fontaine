@@ -121,7 +121,7 @@ fn model_ref_ok(value: &str) -> bool {
         .is_some_and(|(account, model)| !account.is_empty() && !model.is_empty())
 }
 
-/// The shape rules for one account, shared by the settings loader and the provider dialog. The
+/// The shape rules for one account, shared by the settings loader and the accounts screen. The
 /// error is the key under `accounts.` that is wrong, with what is wrong with it.
 pub(crate) fn check_account(name: &str, account: &Account) -> Result<(), (String, String)> {
     if name.is_empty() || name.contains('/') {

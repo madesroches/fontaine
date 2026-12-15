@@ -234,7 +234,7 @@ pub fn build_keyed_with(
 }
 
 /// A runtime in `world` over resolved models, with a switcher to resolve more of them and the
-/// user settings file `/model` and the provider dialog write to.
+/// user settings file `/model` and the accounts screen write to.
 pub fn build_with_models(
     world: &World,
     mode: PermissionMode,

@@ -46,7 +46,10 @@ impl<R: FnMut(&mut App)> Ui<R> {
         let (path, value) = match change {
             ConfigKey::Save { path, value } => (path, Some(value)),
             ConfigKey::Reset(path) => (path, None),
-            ConfigKey::None | ConfigKey::Close | ConfigKey::OpenPicker(_) => return,
+            ConfigKey::None
+            | ConfigKey::Close
+            | ConfigKey::OpenPicker(_)
+            | ConfigKey::OpenAccounts => return,
         };
         let Some(file) = self.user_config.clone() else {
             self.config_report(

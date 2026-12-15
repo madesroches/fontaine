@@ -9,15 +9,17 @@ use crate::tools::lock::{read, write};
 use rig_core::completion::GenerationOptions;
 
 use super::AgentRuntime;
-use super::setup::{build_guardian_telling, warm_output_mode};
-use crate::core::accounts::AccountsError;
+use super::setup::{
+    build_agent_types_with, build_composition, build_guardian_telling, warm_output_mode,
+};
+use crate::core::accounts::{AccountsError, rename_model_ref};
 use crate::core::child_runner::MainModel;
 use crate::core::config::Account;
 use crate::core::config::MainSource;
 use crate::core::gate::SessionState;
-use crate::core::model_roles::{ModelChain, Tried, fall_through_notice};
+use crate::core::model_roles::{ModelChain, RoleChains, Roles, Tried, fall_through_notice};
 use crate::core::models::{
-    AccountListing, GuardianChoice, GuardianModel, Listing, ModelHandle, ModelRef, Switcher,
+    AccountListing, GuardianChoice, GuardianModel, Listing, ModelHandle, ModelRef, Probe, Switcher,
 };
 use crate::core::permissions::Approver;
 use crate::core::quota::QuotaSource;
@@ -521,7 +523,7 @@ impl AgentRuntime {
         })
     }
 
-    /// Installs an account the provider dialog added, in the session's configuration and in the
+    /// Installs an account the accounts screen added, in the session's configuration and in the
     /// switcher the subagents share. It is listed by the next [`AgentRuntime::model_listings`].
     pub fn account_added(&mut self, name: &str, account: Account) {
         self.config
@@ -535,7 +537,7 @@ impl AgentRuntime {
         }
     }
 
-    /// Forgets an account the provider dialog removed.
+    /// Forgets an account the accounts screen removed.
     pub fn account_removed(&mut self, name: &str) {
         self.config.accounts.remove(name);
         if let Some(switcher) = &self.setup.switcher {
@@ -580,6 +582,13 @@ impl AgentRuntime {
     /// guardian is tried again when it is. A missing or invalid credential leaves the guardian
     /// unavailable, which fails closed. Nothing is saved to the settings.
     pub async fn credentials_changed(&mut self, name: &str) -> CredentialEffect {
+        self.rebuild_on(name).await
+    }
+
+    /// Rebuilds what is built on account `name`: drops its cached listing, rebuilds the main model
+    /// when it is on the account, retries the guardian, and builds the guardian composition again
+    /// when one of its readers is on it, since that stage is built once at startup.
+    async fn rebuild_on(&mut self, name: &str) -> CredentialEffect {
         self.listings.retain(|l| l.account != name);
         let mut effect = CredentialEffect::default();
         if self.models.main.reference.account == name {
@@ -601,6 +610,221 @@ impl AgentRuntime {
             let (ready, notice) = self.retry_guardian().await.unwrap_or((false, None));
             effect.guardian_ready = Some(ready);
             effect.guardian_notice = notice;
+        }
+        let composition_on_account =
+            self.config
+                .guardian
+                .composition
+                .as_ref()
+                .is_some_and(|composition| {
+                    composition.models().iter().any(|model| {
+                        ModelRef::parse(model).is_some_and(|reference| reference.account == name)
+                    })
+                });
+        if composition_on_account {
+            match build_composition(
+                &self.config,
+                self.guardian_profile,
+                &*self.setup.env,
+                &self.setup.data_dir,
+            ) {
+                Ok(stage) => self.state.set_composition(stage),
+                Err(e) => {
+                    self.state.set_composition(None);
+                    self.approver
+                        .warn(&format!("the guardian composition is off: {}", chain(&e)));
+                }
+            }
+        }
+        effect
+    }
+
+    /// Installs `account`, as the user file now defines it, in the session's configuration and in
+    /// the switcher the subagents share, and rebuilds the live clients on it.
+    pub async fn account_changed(&mut self, name: &str, account: Account) -> CredentialEffect {
+        self.account_added(name, account);
+        self.rebuild_on(name).await
+    }
+
+    /// Asks account `name` for its models, ignoring its `models` list. The account's cached
+    /// listing is dropped, so an unfiltered probe never reaches `/model`; the next `/model`
+    /// fetches it again.
+    pub async fn probe_account(
+        &mut self,
+        name: &str,
+        timeout: std::time::Duration,
+    ) -> Result<Probe, RuntimeError> {
+        let switcher = self.switcher()?;
+        let probe = switcher.probe(name, timeout).await;
+        self.listings.retain(|l| l.account != name);
+        Ok(probe)
+    }
+
+    /// Whether the account may be saved as `after`: the main model, the main list, the guardian,
+    /// its composition and the roles must still be offered by it when `models` narrows, and no
+    /// background agent may be running, since its client would keep the old endpoint or name.
+    pub fn check_edit(&self, name: &str, after: &Account) -> Result<(), AccountsError> {
+        let running = self.state.agents().running_ids().len();
+        if running > 0 {
+            return Err(AccountsError::Invalid(format!(
+                "wait for {running} running agent{}",
+                if running == 1 { "" } else { "s" }
+            )));
+        }
+        let before = self
+            .config
+            .accounts
+            .get(name)
+            .and_then(|a| a.models.as_ref());
+        let Some(list) = after.models.as_ref().filter(|list| Some(*list) != before) else {
+            return Ok(());
+        };
+        let dropped =
+            |reference: &ModelRef| reference.account == name && !list.contains(&reference.model);
+        let dropped_text = |text: &str| ModelRef::parse(text).is_some_and(|r| dropped(&r));
+        if dropped(&self.models.main.reference)
+            || self.models.main_chain.entries.iter().any(dropped)
+        {
+            return Err(AccountsError::InUse {
+                by: "the main model",
+            });
+        }
+        if dropped_text(self.state.guardian().label()) {
+            return Err(AccountsError::InUse { by: "the guardian" });
+        }
+        if self
+            .config
+            .guardian
+            .composition
+            .as_ref()
+            .is_some_and(|composition| composition.models().iter().any(|m| dropped_text(m)))
+        {
+            return Err(AccountsError::InUse {
+                by: "the guardian's composition",
+            });
+        }
+        for role in self.setup.roles.names() {
+            if self
+                .setup
+                .roles
+                .get(role)
+                .into_iter()
+                .flatten()
+                .any(dropped)
+            {
+                return Err(AccountsError::InSettings {
+                    key: format!("[models.roles] {role}"),
+                });
+            }
+        }
+        Ok(())
+    }
+
+    /// Rebuilds the guardian on the new name when it is on `from`, drops the old listing and
+    /// rebuilds the agent types from the renamed configuration.
+    async fn move_guardian_and_types(&mut self, from: &str, to: &str) {
+        let rename_ref = |reference: &ModelRef| rename_model_ref(reference, from, to);
+        let guardian_label = self.state.guardian().label().to_string();
+        if let Some(reference) = ModelRef::parse(&guardian_label).filter(|r| r.account == from) {
+            let renamed = rename_ref(&reference).to_string();
+            match self.guardian_for(&renamed).await {
+                Ok(model) => {
+                    self.install_guardian(&model);
+                    self.models.guardian = Some(model);
+                }
+                Err(e) => self.approver.warn(&format!(
+                    "the guardian could not move to `{renamed}`: {}",
+                    chain(&e)
+                )),
+            }
+        }
+
+        self.listings.retain(|l| l.account != from);
+        match build_agent_types_with(
+            &self.config,
+            &self.extensions.get(),
+            &self.setup.roles,
+            &self.setup.session_agents,
+        ) {
+            Ok((types, warnings)) => {
+                self.agent_types.set(Arc::new(types));
+                for notice in warnings {
+                    self.approver.warn(&notice.headline);
+                }
+            }
+            Err(e) => self.approver.warn(&format!(
+                "the agent types were not rebuilt after the rename: {}",
+                chain(&e)
+            )),
+        }
+    }
+
+    /// Moves every live reference from `from` to `to` and rebuilds the clients on the account,
+    /// which `account` is as the user file now defines it. There is no alias: the old name is
+    /// gone from the session. The session's roles are replaced with fresh ones, since they cannot
+    /// be edited in place; an OAuth client is rebuilt so that its token source is the one
+    /// registered under the new name.
+    pub async fn account_renamed(
+        &mut self,
+        from: &str,
+        to: &str,
+        account: Account,
+    ) -> CredentialEffect {
+        let mut early_error = None;
+        let roles_changed = crate::core::accounts::rename_in_config(&mut self.config, from, to);
+        self.config.accounts.insert(to.to_string(), account);
+        if let Some(switcher) = &self.setup.switcher {
+            let mut switcher = write(switcher, "model switcher");
+            crate::core::accounts::rename_in_config(&mut switcher.config, from, to);
+            switcher
+                .config
+                .accounts
+                .insert(to.to_string(), self.config.accounts[to].clone());
+        }
+        match Roles::from_config(&self.config) {
+            Ok(roles) => {
+                let roles = Arc::new(roles);
+                let chains = Arc::new(RoleChains::default());
+                if let Some(switcher) = &self.setup.switcher {
+                    write(switcher, "model switcher").set_roles(roles.clone(), chains.clone());
+                }
+                self.setup.roles = roles;
+                self.setup.role_chains = chains;
+            }
+            Err(e) => early_error = Some(chain(&e)),
+        }
+
+        let rename_ref = |reference: &ModelRef| rename_model_ref(reference, from, to);
+        let old_chain = self.models.main_chain.clone();
+        if old_chain.entries.iter().any(|entry| entry.account == from) {
+            let renamed = ModelChain::new(
+                old_chain.role.clone(),
+                old_chain.entries.iter().map(rename_ref).collect(),
+            );
+            renamed.settle(old_chain.active());
+            self.models.main_chain = Arc::new(renamed);
+        }
+        self.models.main.reference = rename_ref(&self.models.main.reference);
+        *write(&self.main, "main model") = MainModel {
+            handle: self.models.main.clone(),
+            chain: self.models.main_chain.clone(),
+            listing: self.models.main_listing.clone(),
+        };
+        self.state
+            .agents()
+            .set_root_model(self.models.main.reference.to_string());
+
+        self.move_guardian_and_types(from, to).await;
+
+        let mut effect = self.rebuild_on(to).await;
+        if roles_changed && !effect.main_rebuilt {
+            // The advisor tool and the system prompt's roles text are fixed at build.
+            if let Err(e) = self.rebuild() {
+                effect.main_error.get_or_insert_with(|| chain(&e));
+            }
+        }
+        if let Some(error) = early_error {
+            effect.main_error.get_or_insert(error);
         }
         effect
     }

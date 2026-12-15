@@ -1,3 +1,4 @@
+pub mod account_fields;
 pub mod accounts;
 pub mod activity;
 pub mod adjudication;
