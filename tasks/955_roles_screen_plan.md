@@ -167,12 +167,13 @@ which is what the loader reads.
    means.
 6. Refuse a `Rename` whose `to` is already defined, counting `main` from `[model] model`. It
    would overwrite that role, or put a second `main` beside `[model] model`, a load error.
-7. Refuse a `Rename` when any key naming `from` is won outside the user file, decided as
-   `won_outside_user_file` does from `Config.sources`: a `models.roles.*` entry, `model.model`
-   or `agents.types.*.model` whose first slot is not `Slot::User`. `apply` rewrites names in
-   every merged layer but `rename_role` rewrites only the user file, so the next load would fail
-   on the old name. It returns `RolesError::Referenced { keys }` naming those keys, with "edit
-   them by hand first". A `UserFile` agent file naming `from` is already caught by step 4.
+7. Refuse a `Rename` when any key naming `from` is won outside the user file, decided by
+   `won_outside_user_file` (private in `accounts.rs`, made `pub(crate)`) from `Config.sources`: a
+   `models.roles.*` entry, `model.model` or `agents.types.*.model` whose first slot is not
+   `Slot::User`. `apply` rewrites names in every merged layer but `rename_role` rewrites only
+   the user file, so the next load would fail on the old name. It returns
+   `RolesError::Referenced { keys }` naming those keys, with "edit them by hand first". A
+   `UserFile` agent file naming `from` is already caught by step 4.
 8. Refuse the removal of any role the running session's main chain is on
    (`models.main_chain.role`), with "the session runs on `<role>`; switch with `/model`
    first". The runtime adds this test (`AgentRuntime::check_role_change`), because the pure
@@ -360,16 +361,16 @@ announced through the existing `OverlayEcho` / `field()` path.
 
 **The picker as a sub-picker.**
 
-- `PickerPurpose` gains `RoleEntry(String)`, so it drops `Copy`, and the pick clones the purpose
-  (`model_picker.rs:298` moves it today). The roles host opens the picker with it, above the
-  roles screen, which stays open.
+- `PickerPurpose` gains a unit variant `RoleEntry`, so it keeps `Copy`. The roles host opens the
+  picker with it, above the roles screen, which stays open.
 - `ModelPicker::with_roles(roles: Vec<(String, String)>)` adds a `Roles` group first: `$main`
-  when `main` is defined, then every role except the one being edited, each labelled with its
-  flattened list. Cycles are not pre-filtered: the save's check names the cycle.
+  when `main` is defined and is not the role being edited, then every role except the one being
+  edited, each labelled with its flattened list. Cycles are not pre-filtered: the save's check
+  names the cycle.
 - When the filter text parses as `<account>/<model>` of a configured account that is not listed
   (an account whose listing failed, or a deployment name), an "add `<text>` as typed" row is
   offered, as the accounts models editor's "add a name" is.
-- `PickerKey::Pick(RoleEntry(role), entry)` is routed in the `app.rs` `PickerKey::Pick` branch
+- `PickerKey::Pick(RoleEntry, entry)` is routed in the `app.rs` `PickerKey::Pick` branch
   (where other picks become `Action::PickModel`) to the roles screen as
   `RolesOutcome::Picked(entry)`, which appends the entry to the draft. A duplicate is refused
   inline. `apply_pick` never sees this purpose.
@@ -471,7 +472,8 @@ mockups:
 **Phase A — SDK**
 
 1. `config/load.rs`: extract `check_roles(config) -> Result<Roles, ConfigError>` from
-   `post_merge_checks` and call it there.
+   `post_merge_checks` and call it there. `accounts.rs`: make `won_outside_user_file`
+   `pub(crate)` for `roles::check`.
 2. `model_roles.rs`: add `BUILTIN_ROLES` (name, used for, when not defined) and
    `RoleChains::rebased`.
 3. `user_config.rs`: add `set_role`, `rename_role` and `role_keys_naming`. The host calls
@@ -490,9 +492,10 @@ mockups:
 
 7. `roles_screen.rs` (new): the state machine, both layouts, the draft, confirmations and
    rendering.
-8. `model_picker.rs`: `PickerPurpose::RoleEntry` (`PickerPurpose` drops `Copy`; the pick clones it),
+8. `model_picker.rs`: `PickerPurpose::RoleEntry` (a unit variant),
    `with_roles`, the "add as typed" row. Add the arms the new variant needs to the exhaustive
-   matches in `recent.rs` (`list_mut`/`list`), `view.rs` (picker title) and `apply_pick`
+   matches in `recent.rs` (`list_mut`/`list`: a `RoleEntry` picker shows the `Main` recent list
+   and never records into it), `view.rs` (picker title) and `apply_pick`
    (`ui/commands/model.rs`). Route `RoleEntry` picks in the `app.rs` `PickerKey::Pick` branch.
 9. `ui/roles.rs` (new): the host and its notices.
 10. `commands.rs`, `app.rs`, `view.rs`, `ui/mod.rs`, `ui/actions.rs`, `ui/turn.rs`,
@@ -511,7 +514,8 @@ mockups:
 - `rust/fontaine-sdk/src/core/model_roles.rs`
 - `rust/fontaine-sdk/src/core/user_config.rs`
 - `rust/fontaine-sdk/src/core/config/load.rs`
-- `rust/fontaine-sdk/src/core/agent/models.rs`, `agent/setup.rs`
+- `rust/fontaine-sdk/src/core/agent/models.rs`
+- `rust/fontaine-sdk/src/core/accounts.rs` (`won_outside_user_file` becomes `pub(crate)`)
 - `rust/fontaine-sdk/src/core/config_catalog.rs`
 - `rust/fontaine-tui/src/roles_screen.rs` (new), `ui/roles.rs` (new), `lib.rs`
 - `rust/fontaine-tui/src/model_picker.rs`, `recent.rs`, `ui/commands/model.rs`
@@ -570,7 +574,8 @@ Lines to add to `tasks/fontaine_harness_plan.md` `## Decisions` (dated at merge)
   - a new "Managing model roles" section after "Managing accounts": the layouts, keys, the
     draft and save, the picker's `Roles` group, what a save changes in the session, read-only
     roles, and the delete and rename refusals;
-  - `/roles` in the slash-command table;
+  - `/roles` in the slash-command table and in the list of queued commands that open a picker or
+    dialog (`/model`, `/resume`, `/rewind`, `/login`, `/accounts`);
   - "Settings panel": the editable-row count and table gain `models.roles`.
 - **`docs/configuration.md`** `[models.roles]` (`:658`): a line saying roles can be edited
   with `/roles`, and which key `main` is written to.
@@ -588,7 +593,8 @@ No test touches a live provider. Endpoints are `wiremock`, and models come from
 
 - `user_config::set_role`:
   - `main` goes to `[models.roles] main` when the file uses it, to `[model] model` otherwise
-    (string for one entry, array for more), and never to both;
+    (string for one entry, array for more), and never to both, and the written file passes
+    `Config::load`;
   - removing the last role prunes `[models.roles]`;
   - comments survive.
 - `user_config::rename_role`:
@@ -656,8 +662,6 @@ which no unit test spans:
   user file holds `[models.roles] advisor`, and the next turn's request body (captured by
   wiremock) lists the `advisor` tool. Delete it, and the next request does not.
 - `/config` → Enter on `models.roles` opens `/roles`.
-- With `[models.roles] main = ["mock/scripted"]`, edit `main` to add a second entry. The file
-  still has no `[model] model`, and it loads (`Config::load` on the written file).
 
 ## Manual Verification
 
