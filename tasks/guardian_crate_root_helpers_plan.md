@@ -35,7 +35,7 @@ layer may reach, so an alias through the crate root can no longer hide a depende
   `crate::{module}` or a `use crate::{..}` group naming it. It never looks at what a crate-root
   name resolves to.
 - The crate-root names the guardian reaches today: `guardian`, `procgroup`, `cost`, `chain`.
-  Those `tools` and `agents` reach: `tools`, `agents`, `guardian`, `procgroup`.
+  `tools` reaches `tools` and `procgroup`; `agents` reaches `tools`, `agents` and `guardian`.
 - `docs/architecture.md:46` describes the layering and names `procgroup` as the shared
   dependency-free crate-root module; `AGENTS.md` names `procgroup` likewise and points readers at
   `tools::error_chain::chain` and `tools::lock::{lock, read, write}`.
@@ -81,7 +81,8 @@ Then:
 | Root | Allowed crate-root names |
 |---|---|
 | `src/guardian` (and `guardian.rs`) | `guardian`, `procgroup`, `cost`, `error_chain`, `lock` |
-| `src/tools` (and `tools.rs`), `src/agents` (and `agents.rs`) | the above plus `tools`, `agents` |
+| `src/tools` (and `tools.rs`) | the guardian row's names plus `tools` |
+| `src/agents` (and `agents.rs`) | the guardian row's names plus `tools`, `agents` |
 | `src/procgroup.rs`, `src/cost.rs`, `src/error_chain.rs`, `src/lock.rs` | none except itself |
 
 Any other name — `core`, a crate-root re-export like `chain`, `AfkReport`, `EnvLookup`, or a
@@ -119,7 +120,10 @@ crate root is not tracked. No such path exists in the guardian today.
    `rust/fontaine-sdk/README.md` (Stability), add `procgroup`, `error_chain` and `lock` to the
    public modules that carry no stability promise.
 7. Run `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test -p fontaine-sdk`,
-   and `cargo check --workspace --all-targets` (the other crates use the re-exported paths).
+   `cargo check --workspace --all-targets` (the other crates use the re-exported paths),
+   `cargo clippy --all-targets --features fontaine/pg2 -- -D warnings` (compiles `scanner/pg2.rs`)
+   and `RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --workspace --features fontaine/pg2`
+   (checks the rewritten intra-doc link).
 
 ## Files to Modify
 
