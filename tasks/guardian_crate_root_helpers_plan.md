@@ -72,8 +72,9 @@ stops existing; no crate outside `fontaine-sdk` uses it.
 Replace the per-module denylist search with an allow-list. A helper collects, for every `.rs`
 file under a root (a directory or a single file), each crate-root name it reaches:
 
-- the identifier right after every `crate::` in code (comment-stripped as today); anything other
-  than an identifier there (a `*` glob) is reported as the name `*`, which no row allows, and
+- the identifier right after every `crate::` in code (comment-stripped as today); a `{` there is
+  left to the group rule below, and any other non-identifier (a `*` glob) is reported as the name
+  `*`, which no row allows, and
 - the first path segment of each top-level member of every `crate::{..}` group, whatever precedes
   it (`use`, `pub use`, `pub(crate) use`); multi-line groups are joined as today, and the group is
   split on commas at brace depth 1 only, so a nested `a::{b, c}` yields `a`.
@@ -83,7 +84,7 @@ Then:
 | Root | Allowed crate-root names |
 |---|---|
 | `src/guardian` (and `guardian.rs`) | `guardian`, `procgroup`, `cost`, `error_chain`, `lock` |
-| `src/tools` (and `tools.rs`) | the guardian row's names plus `tools` |
+| `src/tools` (and `tools.rs`) | `tools`, `procgroup`, `cost`, `error_chain`, `lock` |
 | `src/agents` (and `agents.rs`) | the guardian row's names plus `tools`, `agents` |
 | `src/procgroup.rs`, `src/cost.rs`, `src/error_chain.rs`, `src/lock.rs` | none except itself |
 
