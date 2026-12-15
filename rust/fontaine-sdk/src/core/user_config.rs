@@ -272,13 +272,6 @@ pub fn model_keys_naming(path: &Path, name: &str) -> io::Result<Vec<KeyPath>> {
     Ok(keys_naming(&doc, name))
 }
 
-/// The model keys of the file at `path` that name `name`, whether or not the file defines the
-/// account: what the file itself holds, for a caller that must tell it from another layer's keys.
-pub fn model_keys_holding(path: &Path, name: &str) -> io::Result<Vec<KeyPath>> {
-    let doc = read_document(path, crate::core::file_lock::read_shared)?;
-    Ok(keys_naming(&doc, name))
-}
-
 fn keys_naming(doc: &DocumentMut, name: &str) -> Vec<KeyPath> {
     let on_account = |text: &str| {
         crate::core::models::ModelRef::parse(text)

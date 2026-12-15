@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use crate::agents::registry::{AgentType, ModelSpec, TypeOrigin};
 use crate::core::account_fields::{self, FieldEdit, Group, Raw};
 use crate::core::config::{
-    Account, AccountKind, Column, Config, ConfigError, EnvLookup, OneOrMany, backend_of,
+    Account, AccountKind, Column, Config, ConfigError, EnvLookup, OneOrMany, Slot, backend_of,
     check_account, check_composition, parse_settings,
 };
 use crate::core::credentials::{self, Credentials, StoredCredential};
@@ -626,6 +626,19 @@ fn renamed_ref(text: &str, from: &str, to: &str) -> Option<String> {
     (reference.account == from).then(|| format!("{to}/{}", reference.model))
 }
 
+/// `reference` moved to `to` when it is on `from`.
+pub fn rename_model_ref(
+    reference: &crate::core::models::ModelRef,
+    from: &str,
+    to: &str,
+) -> crate::core::models::ModelRef {
+    let mut reference = reference.clone();
+    if reference.account == from {
+        reference.account = to.to_string();
+    }
+    reference
+}
+
 fn rename_entries(entries: &mut [String], from: &str, to: &str) -> bool {
     let mut changed = false;
     for entry in entries {
@@ -757,6 +770,45 @@ fn config_keys_naming(config: &Config, name: &str) -> Vec<(String, Vec<String>)>
     keys
 }
 
+/// Whether a layer other than the user file wins the model key `display` (spelled as
+/// [`config_keys_naming`] spells it). Decided by provenance, not value: the session persists
+/// `/model` and `/guardian-model` to the user file without refreshing its merged config, so a key
+/// the user file wins may hold a stale value, while a key another layer wins cannot change.
+fn won_outside_user_file(config: &Config, display: &str) -> bool {
+    let wins = |path: &str| {
+        config
+            .sources
+            .get(path)
+            .and_then(|slots| slots.first())
+            .is_some_and(|slot| *slot != Slot::User)
+    };
+    let reads = |prefix: &str| {
+        config.sources.iter().any(|(path, slots)| {
+            path.starts_with(prefix)
+                && path.ends_with(".model")
+                && slots.first().is_some_and(|slot| *slot != Slot::User)
+        })
+    };
+    match display {
+        "[model] model" => wins("model.model") || wins("models.roles.main"),
+        "[guardian] model" => wins("guardian.model"),
+        "[guardian.composition] model" => wins("guardian.composition.model"),
+        "[guardian.composition.reads] model" => reads("guardian.composition.reads."),
+        _ => {
+            if let Some(role) = display.strip_prefix("[models.roles] ") {
+                wins(&format!("models.roles.{role}"))
+            } else if let Some(ty) = display
+                .strip_prefix("[agents.types.")
+                .and_then(|rest| rest.strip_suffix("] model"))
+            {
+                wins(&format!("agents.types.{ty}.model"))
+            } else {
+                false
+            }
+        }
+    }
+}
+
 /// The user-file agent types of a session: their file and the `model` they name, for
 /// [`rename`]. Types from other origins live in other files this never edits.
 pub fn user_agent_models(types: &[AgentType]) -> Vec<(PathBuf, String)> {
@@ -783,6 +835,8 @@ pub struct Renamed {
     pub account: Account,
     /// The settings keys whose `from/<model>` references were rewritten.
     pub rewritten: Vec<String>,
+    /// The old name had a stored credential, now copied under the new name.
+    pub credential_moved: bool,
     /// The old name's stored credential could not be removed. The settings are renamed and the
     /// old name is no longer an account, so this is safe; the host words the warning.
     pub old_entry_kept: Option<ConfigError>,
@@ -821,23 +875,11 @@ fn rename_with(
 ) -> Result<Renamed, AccountsError> {
     check_name(to, config).map_err(|e| AccountsError::Invalid(chain(&e)))?;
     check_editable(user_file, config, from)?;
-    let held = user_config::model_keys_holding(user_file, from)
-        .map_err(|e| io_error(format!("could not read {}", user_file.display()), e))?;
-    // Compared by value: a higher layer may set the same key to another reference of `from`.
+    // The user file's own keys are rewritten below; only a key another layer wins would dangle.
     let mut dangling: Vec<String> = config_keys_naming(config, from)
         .into_iter()
-        .filter(|(key, effective)| {
-            let mut mine: Vec<&str> = held
-                .iter()
-                .filter(|h| h.display == *key)
-                .map(|h| h.text.as_str())
-                .collect();
-            let mut winning: Vec<&str> = effective.iter().map(String::as_str).collect();
-            mine.sort_unstable();
-            winning.sort_unstable();
-            mine != winning
-        })
         .map(|(key, _)| key)
+        .filter(|key| won_outside_user_file(config, key))
         .collect();
     for (file, model) in user_agents {
         if model
@@ -880,6 +922,7 @@ fn rename_with(
     Ok(Renamed {
         account,
         rewritten,
+        credential_moved: copied,
         old_entry_kept,
     })
 }

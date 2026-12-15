@@ -784,14 +784,15 @@ impl Setup {
         };
         accounts::rename_in_config(&mut self.config, from, to);
         self.config.accounts.insert(to.to_string(), renamed.account);
-        if let Some(model) = self.model_override.as_mut() {
-            *model = match fontaine_sdk::core::models::ModelRef::parse(model) {
-                Some(reference) if reference.account == from => {
-                    format!("{to}/{}", reference.model)
-                }
-                _ => model.clone(),
-            };
+        if let Some(model) = self.model_override.as_mut()
+            && let Some(reference) = fontaine_sdk::core::models::ModelRef::parse(model)
+        {
+            *model = accounts::rename_model_ref(&reference, from, to).to_string();
         }
+        let recent_path = self.dirs.data.join("recent_models.json");
+        let (mut recent, load_error) = crate::recent::RecentModels::load(&recent_path);
+        self.warnings.extend(load_error);
+        self.warnings.extend(recent.rename_account(from, to));
         if let Some(e) = renamed.old_entry_kept {
             self.warnings.push(format!(
                 "renamed; the old name's stored copy could not be removed: {}",
@@ -823,7 +824,7 @@ impl Setup {
             Some(self.session_id.clone()),
         );
         let probe = switcher
-            .probe(account, std::time::Duration::from_secs(10))
+            .probe(account, fontaine_sdk::core::models::LISTING_TIMEOUT)
             .await;
         self.status = None;
         Ok(self.dialog.finish(Outcome::Listed {

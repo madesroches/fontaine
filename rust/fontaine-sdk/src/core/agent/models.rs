@@ -12,7 +12,7 @@ use super::AgentRuntime;
 use super::setup::{
     build_agent_types_with, build_composition, build_guardian_telling, warm_output_mode,
 };
-use crate::core::accounts::AccountsError;
+use crate::core::accounts::{AccountsError, rename_model_ref};
 use crate::core::child_runner::MainModel;
 use crate::core::config::Account;
 use crate::core::config::MainSource;
@@ -723,16 +723,7 @@ impl AgentRuntime {
     /// Rebuilds the guardian on the new name when it is on `from`, drops the old listing and
     /// rebuilds the agent types from the renamed configuration.
     async fn move_guardian_and_types(&mut self, from: &str, to: &str) {
-        let rename_ref = |reference: &ModelRef| {
-            if reference.account == from {
-                ModelRef {
-                    account: to.to_string(),
-                    model: reference.model.clone(),
-                }
-            } else {
-                reference.clone()
-            }
-        };
+        let rename_ref = |reference: &ModelRef| rename_model_ref(reference, from, to);
         let guardian_label = self.state.guardian().label().to_string();
         if let Some(reference) = ModelRef::parse(&guardian_label).filter(|r| r.account == from) {
             let renamed = rename_ref(&reference).to_string();
@@ -803,16 +794,7 @@ impl AgentRuntime {
             Err(e) => early_error = Some(chain(&e)),
         }
 
-        let rename_ref = |reference: &ModelRef| {
-            if reference.account == from {
-                ModelRef {
-                    account: to.to_string(),
-                    model: reference.model.clone(),
-                }
-            } else {
-                reference.clone()
-            }
-        };
+        let rename_ref = |reference: &ModelRef| rename_model_ref(reference, from, to);
         let old_chain = self.models.main_chain.clone();
         if old_chain.entries.iter().any(|entry| entry.account == from) {
             let renamed = ModelChain::new(

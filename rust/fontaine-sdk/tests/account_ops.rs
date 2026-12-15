@@ -704,6 +704,29 @@ fn a_base_url_change_that_drops_the_only_key_of_a_screen_account_is_refused() {
 }
 
 #[test]
+fn a_rename_after_the_session_saved_another_model_is_not_refused() {
+    let w = World::new();
+    w.user_file(
+        "[accounts.work]\nkind = \"openai-compatible\"\nbase_url = \"http://one.example\"\n\n[model]\nmodel = \"work/a\"\n",
+    );
+    // The session's config still says work/a after `/model` saved another choice to the file.
+    let config = w.load().unwrap();
+    let path = w.config.join("config.toml");
+    for model in ["work/b", "other/x"] {
+        let text = std::fs::read_to_string(&path).unwrap();
+        let current = if text.contains("work/a") {
+            "work/a"
+        } else {
+            "work/b"
+        };
+        std::fs::write(&path, text.replace(current, model)).unwrap();
+        let renamed = accounts::rename(&path, &w.data, "work", "home", &config, &[]);
+        assert!(renamed.is_ok(), "{model}: {renamed:?}");
+        std::fs::write(&path, text).unwrap();
+    }
+}
+
+#[test]
 fn a_rename_is_refused_when_a_higher_layer_names_the_account_by_another_reference() {
     let w = World::new();
     w.user_file(

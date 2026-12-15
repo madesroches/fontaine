@@ -712,12 +712,17 @@ impl<R: FnMut(&mut App)> Ui<R> {
             self.app.transcript.warning(problem, None);
         }
         let mut said = format!(
-            "renamed account `{from}` to `{to}` ({} setting{} rewritten; the stored key moved)",
+            "renamed account `{from}` to `{to}` ({} setting{} rewritten{})",
             renamed.rewritten.len(),
             if renamed.rewritten.len() == 1 {
                 ""
             } else {
                 "s"
+            },
+            if renamed.credential_moved {
+                "; the stored key moved"
+            } else {
+                ""
             }
         );
         said.push_str(&self.describe_effect(runtime, effect, false));
@@ -741,7 +746,7 @@ impl<R: FnMut(&mut App)> Ui<R> {
     async fn probe(&mut self, runtime: &mut AgentRuntime, name: &str) -> AccountsKey {
         self.draw(runtime);
         match runtime
-            .probe_account(name, std::time::Duration::from_secs(10))
+            .probe_account(name, fontaine_sdk::core::models::LISTING_TIMEOUT)
             .await
         {
             Ok(probe) => self.tell_dialog(Outcome::Listed {
