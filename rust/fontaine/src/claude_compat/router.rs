@@ -4,44 +4,23 @@
 //! them fails closed when the host goes away.
 
 use std::collections::{HashMap, VecDeque};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use fontaine_sdk::core::line_reader::{LineReader, ReadFail};
 use fontaine_sdk::core::steering::{Queued, Steering};
 use fontaine_sdk::tools::lock::lock;
 use futures::future::BoxFuture;
 use serde_json::Value;
-use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
-use tokio::sync::{Notify, mpsc, oneshot};
+use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::sync::{Notify, oneshot};
 
 use super::wire::{self, Inbound};
+use crate::json_line::{self, Link, READ_IDLE};
 use fontaine_sdk::core::activity::ActivityTracker;
 use fontaine_sdk::run::Cancel;
 
-/// Why a request to the host got no answer. Every one is a denial for the caller.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum RequestError {
-    /// The host closed its end, or the run ended.
-    Disconnected,
-    /// The turn was interrupted, or the host cancelled the request.
-    Cancelled,
-    /// The host answered with an error.
-    Host(String),
-}
-
-impl std::fmt::Display for RequestError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            RequestError::Disconnected => f.write_str("the host program disconnected"),
-            RequestError::Cancelled => f.write_str("the request was cancelled"),
-            RequestError::Host(why) => write!(f, "the host answered with an error: {why}"),
-        }
-    }
-}
-
-impl std::error::Error for RequestError {}
+pub use crate::json_line::RequestError;
 
 /// What a control request from the host is handed to.
 pub trait ControlHandler: Send + Sync {
@@ -88,17 +67,8 @@ struct Inbox {
 
 type Reply = Result<Value, RequestError>;
 
-/// What the writer task is asked to do.
-enum Out {
-    Line(Value),
-    /// Answers once everything before it has been written.
-    Flush(oneshot::Sender<()>),
-}
-
 pub struct Router {
-    out: mpsc::UnboundedSender<Out>,
-    pending: Mutex<HashMap<String, oneshot::Sender<Reply>>>,
-    next_id: AtomicU64,
+    link: Link,
     inbox: Mutex<Inbox>,
     wake: Notify,
     idle: Notify,
@@ -109,29 +79,6 @@ pub struct Router {
     /// The session's activity tracker, which counts the inputs queued here.
     activity: Mutex<Option<Arc<ActivityTracker>>>,
 }
-
-/// Cancels a request that is dropped before the host answered, so the host stops waiting for
-/// whoever asked.
-struct PendingGuard<'a> {
-    router: &'a Router,
-    id: String,
-    done: bool,
-}
-
-impl Drop for PendingGuard<'_> {
-    fn drop(&mut self) {
-        if self.done {
-            return;
-        }
-        let removed = lock(&self.router.pending, "pending requests").remove(&self.id);
-        if removed.is_some() {
-            self.router.send(wire::control_cancel(&self.id));
-        }
-    }
-}
-
-/// How long the reader waits for a chunk: forever, in effect.
-const READ_IDLE: Duration = Duration::from_secs(60 * 60 * 24 * 365);
 
 impl Router {
     /// Starts the reader and the writer over `stdin` and `stdout`.
@@ -145,11 +92,9 @@ impl Router {
         R: AsyncRead + Unpin + Send + 'static,
         W: AsyncWrite + Unpin + Send + 'static,
     {
-        let (out, rx) = mpsc::unbounded_channel();
+        let (link, outbox) = Link::new(wire::control_cancel);
         let router = Arc::new(Router {
-            out,
-            pending: Mutex::default(),
-            next_id: AtomicU64::new(1),
+            link,
             inbox: Mutex::default(),
             wake: Notify::new(),
             idle: Notify::new(),
@@ -159,24 +104,25 @@ impl Router {
             steer_mid_turn: AtomicBool::new(true),
             activity: Mutex::new(None),
         });
-        tokio::spawn(write_loop(router.clone(), stdout, rx));
+        let closed = router.clone();
+        // A closed stdout is the host's decision: nothing more can be said, so the run stops as
+        // an interrupt does and its input ends.
+        tokio::spawn(json_line::write_loop(outbox, stdout, move || {
+            closed.cancel.trigger();
+            closed.end_input(None);
+        }));
         tokio::spawn(read_loop(router.clone(), stdin, handler));
         router
     }
 
     /// Writes one line to stdout.
     pub fn send(&self, value: Value) {
-        // The writer task owns the pipe; a closed channel means the run is over.
-        let _ = self.out.send(Out::Line(value));
+        self.link.send(value);
     }
 
     /// Waits until everything sent so far has been written.
     pub async fn flush(&self) {
-        let (tx, rx) = oneshot::channel();
-        if self.out.send(Out::Flush(tx)).is_ok() {
-            // A writer that stopped drops the sender, which is as flushed as it will get.
-            let _ = rx.await;
-        }
+        self.link.flush().await;
     }
 
     pub fn respond_ok(&self, request_id: &str, response: Value) {
@@ -191,40 +137,9 @@ impl Router {
 
     /// Asks the host and waits, without a time limit, for its answer.
     pub async fn request(&self, request: Value) -> Reply {
-        let id = format!("fontaine-{}", self.next_id.fetch_add(1, Ordering::Relaxed));
-        let (tx, rx) = oneshot::channel();
-        {
-            let inbox = lock(&self.inbox, "router inbox");
-            if inbox.eof || inbox.failed.is_some() {
-                return Err(RequestError::Disconnected);
-            }
-            lock(&self.pending, "pending requests").insert(id.clone(), tx);
-        }
-        let mut guard = PendingGuard {
-            router: self,
-            id: id.clone(),
-            done: false,
-        };
-        self.send(wire::control_request(&id, request));
-        let answer = rx.await.unwrap_or(Err(RequestError::Disconnected));
-        guard.done = true;
-        answer
-    }
-
-    /// Resolves the request `id`; an answer to nothing is ignored.
-    fn resolve(&self, id: &str, answer: Reply) {
-        if let Some(tx) = lock(&self.pending, "pending requests").remove(id) {
-            // The asker may have given up; its guard already withdrew the request.
-            let _ = tx.send(answer);
-        }
-    }
-
-    /// Fails every outstanding request, so each caller denies.
-    fn fail_all(&self, error: &RequestError) {
-        let all: Vec<_> = lock(&self.pending, "pending requests").drain().collect();
-        for (_, tx) in all {
-            let _ = tx.send(Err(error.clone()));
-        }
+        self.link
+            .request(None, |id| wire::control_request(id, request))
+            .await
     }
 
     /// The turn is over for good: the host is gone or the input is unusable.
@@ -238,7 +153,7 @@ impl Router {
                 inbox.failed = failure;
             }
         }
-        self.fail_all(&RequestError::Disconnected);
+        self.link.end();
         self.wake.notify_waiters();
     }
 
@@ -424,36 +339,7 @@ impl Router {
 
     /// Ends the run: stdout is flushed by the writer once every sender is gone.
     pub fn close(&self) {
-        self.fail_all(&RequestError::Disconnected);
-    }
-}
-
-async fn write_loop<W: AsyncWrite + Unpin>(
-    router: Arc<Router>,
-    mut stdout: W,
-    mut rx: mpsc::UnboundedReceiver<Out>,
-) {
-    while let Some(next) = rx.recv().await {
-        let value = match next {
-            Out::Line(value) => value,
-            Out::Flush(done) => {
-                let _ = done.send(());
-                continue;
-            }
-        };
-        let mut bytes = serde_json::to_vec(&value).expect("a JSON value serializes");
-        bytes.push(b'\n');
-        let wrote = async {
-            stdout.write_all(&bytes).await?;
-            stdout.flush().await
-        };
-        if wrote.await.is_err() {
-            // A closed stdout is the host's decision: nothing more can be said, so the run
-            // stops as an interrupt does and its input ends.
-            router.cancel.trigger();
-            router.end_input(None);
-            return;
-        }
+        self.link.end();
     }
 }
 
@@ -495,14 +381,16 @@ async fn read_loop<R: AsyncRead + Unpin>(
                 handlers.insert(request_id, task.abort_handle());
             }
             Ok(Inbound::ControlResponse(response)) => {
-                router.resolve(
+                router.link.resolve(
                     &response.request_id,
-                    response.outcome.map_err(RequestError::Host),
+                    response.outcome.map_err(RequestError::Rejected),
                 );
             }
             Ok(Inbound::ControlCancel { request_id }) => {
                 // The host abandons a request of ours, or one of its own.
-                router.resolve(&request_id, Err(RequestError::Cancelled));
+                router
+                    .link
+                    .resolve(&request_id, Err(RequestError::Cancelled));
                 if let Some(handle) = lock(&router.handlers, "control handlers").remove(&request_id)
                 {
                     handle.abort();
@@ -521,7 +409,8 @@ async fn read_loop<R: AsyncRead + Unpin>(
 mod tests {
     use super::*;
     use serde_json::json;
-    use tokio::io::{AsyncBufReadExt, BufReader};
+    use std::time::Duration;
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
     struct Echo;
 
@@ -618,7 +507,10 @@ mod tests {
             .unwrap()
             .to_string();
         say(&mut rig.host_in, json!({"type":"control_response","response":{"subtype":"error","request_id":id,"error":"nope"}})).await;
-        assert_eq!(asked.await.unwrap(), Err(RequestError::Host("nope".into())));
+        assert_eq!(
+            asked.await.unwrap(),
+            Err(RequestError::Rejected("nope".into()))
+        );
 
         let router = rig.router.clone();
         let waiting = tokio::spawn(async move { router.request(json!({"subtype": "y"})).await });

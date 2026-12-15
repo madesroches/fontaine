@@ -3,42 +3,17 @@
 //! `elicitation/create`) are correlated by id here, and every one of them fails closed when the
 //! client goes away or cancels the session.
 
-use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::sync::Arc;
 
 use fontaine_sdk::core::line_reader::{LineReader, ReadFail};
-use fontaine_sdk::tools::lock::lock;
 use futures::future::BoxFuture;
 use serde_json::Value;
-use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
-use tokio::sync::{mpsc, oneshot, watch};
+use tokio::io::{AsyncRead, AsyncWrite};
 
 use super::wire::{self, Inbound, RpcError};
+use crate::json_line::{self, Link, READ_IDLE};
 
-/// Why a request to the client got no answer. Every one is a denial for the caller.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum RequestError {
-    /// The client closed its end, or the run ended.
-    Disconnected,
-    /// The session's turn was cancelled, or the request was withdrawn.
-    Cancelled,
-    /// The client answered with an error.
-    Client(String),
-}
-
-impl std::fmt::Display for RequestError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            RequestError::Disconnected => f.write_str("the client disconnected"),
-            RequestError::Cancelled => f.write_str("the request was cancelled"),
-            RequestError::Client(why) => write!(f, "the client answered with an error: {why}"),
-        }
-    }
-}
-
-impl std::error::Error for RequestError {}
+pub use crate::json_line::RequestError;
 
 /// What a handled request comes to: the response, and work to start once it is written, such as
 /// the first turn of a session the response announces.
@@ -71,50 +46,9 @@ pub trait Handler: Send + Sync {
     fn notification(&self, conn: &Arc<Connection>, method: &str, params: Value);
 }
 
-type Answer = Result<Value, RequestError>;
-
-struct Pending {
-    tx: oneshot::Sender<Answer>,
-    /// The session whose turn asked, so cancelling it withdraws the request.
-    scope: Option<String>,
-}
-
-/// What the writer task is asked to do.
-enum Out {
-    Line(Value),
-    /// Answers once everything before it has been written.
-    Flush(oneshot::Sender<()>),
-}
-
 pub struct Connection {
-    out: mpsc::UnboundedSender<Out>,
-    pending: Mutex<HashMap<String, Pending>>,
-    next_id: AtomicU64,
-    ended: watch::Sender<bool>,
+    link: Link,
 }
-
-/// Withdraws a request whose asker went away before the client answered, so the client stops
-/// waiting for it.
-struct PendingGuard<'a> {
-    conn: &'a Connection,
-    id: String,
-    done: bool,
-}
-
-impl Drop for PendingGuard<'_> {
-    fn drop(&mut self) {
-        if self.done {
-            return;
-        }
-        let removed = lock(&self.conn.pending, "pending requests").remove(&self.id);
-        if removed.is_some() {
-            self.conn.send(wire::cancel_request(&self.id));
-        }
-    }
-}
-
-/// How long the reader waits for a chunk: forever, in effect.
-const READ_IDLE: Duration = Duration::from_secs(60 * 60 * 24 * 365);
 
 impl Connection {
     /// Starts the reader and the writer over `stdin` and `stdout`.
@@ -123,22 +57,20 @@ impl Connection {
         R: AsyncRead + Unpin + Send + 'static,
         W: AsyncWrite + Unpin + Send + 'static,
     {
-        let (out, rx) = mpsc::unbounded_channel();
-        let conn = Arc::new(Connection {
-            out,
-            pending: Mutex::default(),
-            next_id: AtomicU64::new(1),
-            ended: watch::channel(false).0,
-        });
-        tokio::spawn(write_loop(conn.clone(), stdout, rx));
+        let (link, outbox) = Link::new(wire::cancel_request);
+        let conn = Arc::new(Connection { link });
+        let closed = conn.clone();
+        // A closed stdout is the client's decision: nothing more can be said.
+        tokio::spawn(json_line::write_loop(outbox, stdout, move || {
+            closed.link.end();
+        }));
         tokio::spawn(read_loop(conn.clone(), stdin, handler));
         conn
     }
 
     /// Writes one line to stdout.
     pub fn send(&self, value: Value) {
-        // The writer task owns the pipe; a closed channel means the run is over.
-        let _ = self.out.send(Out::Line(value));
+        self.link.send(value);
     }
 
     pub fn notify(&self, method: &str, params: Value) {
@@ -147,11 +79,7 @@ impl Connection {
 
     /// Waits until everything sent so far has been written.
     pub async fn flush(&self) {
-        let (tx, rx) = oneshot::channel();
-        if self.out.send(Out::Flush(tx)).is_ok() {
-            // A writer that stopped drops the sender, which is as flushed as it will get.
-            let _ = rx.await;
-        }
+        self.link.flush().await;
     }
 
     /// Asks the client and waits, without a time limit, for its answer. `scope` is the session
@@ -162,104 +90,29 @@ impl Connection {
         method: &str,
         params: Value,
     ) -> Result<Value, RequestError> {
-        let id = format!("fontaine-{}", self.next_id.fetch_add(1, Ordering::Relaxed));
-        let (tx, rx) = oneshot::channel();
-        {
-            if *self.ended.borrow() {
-                return Err(RequestError::Disconnected);
-            }
-            lock(&self.pending, "pending requests").insert(
-                id.clone(),
-                Pending {
-                    tx,
-                    scope: scope.map(str::to_string),
-                },
-            );
-        }
-        let mut guard = PendingGuard {
-            conn: self,
-            id: id.clone(),
-            done: false,
-        };
-        self.send(wire::request(&id, method, params));
-        let answer = rx.await.unwrap_or(Err(RequestError::Disconnected));
-        guard.done = true;
-        answer
+        self.link
+            .request(scope, |id| wire::request(id, method, params))
+            .await
     }
 
     /// Withdraws every request the session's turn is waiting on.
     pub fn cancel_scope(&self, scope: &str) {
-        let withdrawn: Vec<(String, Pending)> = {
-            let mut pending = lock(&self.pending, "pending requests");
-            let ids: Vec<String> = pending
-                .iter()
-                .filter(|(_, p)| p.scope.as_deref() == Some(scope))
-                .map(|(id, _)| id.clone())
-                .collect();
-            ids.into_iter()
-                .filter_map(|id| pending.remove(&id).map(|p| (id, p)))
-                .collect()
-        };
-        for (id, pending) in withdrawn {
-            self.send(wire::cancel_request(&id));
-            // The asker may have given up already.
-            let _ = pending.tx.send(Err(RequestError::Cancelled));
-        }
-    }
-
-    /// Resolves the request `id`; an answer to nothing is ignored.
-    fn resolve(&self, id: &str, answer: Answer) {
-        if let Some(pending) = lock(&self.pending, "pending requests").remove(id) {
-            let _ = pending.tx.send(answer);
-        }
+        self.link.cancel_scope(scope);
     }
 
     /// The input is over for good: the client is gone or sent something unreadable.
     fn end_input(&self) {
-        self.ended.send_replace(true);
-        let all: Vec<_> = lock(&self.pending, "pending requests").drain().collect();
-        for (_, pending) in all {
-            let _ = pending.tx.send(Err(RequestError::Disconnected));
-        }
+        self.link.end();
     }
 
     #[cfg(test)]
     fn input_ended(&self) -> bool {
-        *self.ended.borrow()
+        self.link.has_ended()
     }
 
     /// Waits until the client closed its end.
     pub async fn wait_ended(&self) {
-        let mut rx = self.ended.subscribe();
-        // The sender lives as long as the connection does.
-        let _ = rx.wait_for(|ended| *ended).await;
-    }
-}
-
-async fn write_loop<W: AsyncWrite + Unpin>(
-    conn: Arc<Connection>,
-    mut stdout: W,
-    mut rx: mpsc::UnboundedReceiver<Out>,
-) {
-    while let Some(next) = rx.recv().await {
-        let value = match next {
-            Out::Line(value) => value,
-            Out::Flush(done) => {
-                let _ = done.send(());
-                continue;
-            }
-        };
-        let mut bytes = serde_json::to_vec(&value).expect("a JSON value serializes");
-        bytes.push(b'\n');
-        let wrote = async {
-            stdout.write_all(&bytes).await?;
-            stdout.flush().await
-        };
-        if wrote.await.is_err() {
-            // A closed stdout is the client's decision: nothing more can be said.
-            conn.end_input();
-            return;
-        }
+        self.link.wait_ended().await;
     }
 }
 
@@ -308,13 +161,13 @@ async fn read_loop<R: AsyncRead + Unpin>(
             }
             Ok(Inbound::Response { id, outcome }) => {
                 if let Value::String(id) = id {
-                    conn.resolve(
+                    conn.link.resolve(
                         &id,
                         outcome.map_err(|e| {
                             if e.code == RpcError::request_cancelled().code {
                                 RequestError::Cancelled
                             } else {
-                                RequestError::Client(e.message)
+                                RequestError::Rejected(e.message)
                             }
                         }),
                     );
@@ -331,8 +184,12 @@ async fn read_loop<R: AsyncRead + Unpin>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use fontaine_sdk::tools::lock::lock;
     use serde_json::json;
-    use tokio::io::{AsyncBufReadExt, BufReader};
+    use std::sync::Mutex;
+    use std::time::Duration;
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    use tokio::sync::oneshot;
 
     /// Answers `echo` at once, `slow` when `release` fires, and counts cancels.
     struct Fixture {

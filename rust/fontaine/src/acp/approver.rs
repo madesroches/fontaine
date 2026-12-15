@@ -434,7 +434,7 @@ mod tests {
         for failure in [
             Err(RequestError::Cancelled),
             Err(RequestError::Disconnected),
-            Err(RequestError::Client("no".into())),
+            Err(RequestError::Rejected("no".into())),
             Ok(json!("garbage")),
         ] {
             assert!(matches!(decode(true, failure), Answer::Deny { .. }));
