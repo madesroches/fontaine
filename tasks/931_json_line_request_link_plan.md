@@ -60,9 +60,6 @@ Callers of `RequestError`:
 
 ### Module `fontaine/src/json_line.rs` (bin-private, `mod json_line;` in `lib.rs`)
 
-It lives in the bin, not the SDK, because both of its users are in the bin and the SDK's crate
-root is a semver-stable surface.
-
 ```rust
 /// Why a request to the peer got no answer. Every one is a denial for the caller.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -107,6 +104,8 @@ impl Link {
     pub fn cancel_scope(&self, scope: &str);
     /// The peer is gone: marks the link ended and fails every pending request as Disconnected.
     pub fn end(&self);
+    /// Only ACP's `input_ended` test helper uses it.
+    #[cfg(test)]
     pub fn has_ended(&self) -> bool;
     pub async fn wait_ended(&self);
 }
@@ -183,21 +182,12 @@ JSON-RPC error message. ACP's approver never shows the text. No test asserts the
 - `rust/fontaine/src/acp/approver.rs`
 - `rust/fontaine/src/claude_compat/approver.rs`
 
-## Trade-offs
-
-- **Bin module, not the SDK next to `line_reader`.** Only the bin uses it, and putting it in the
-  SDK would add it to the documented semver surface for no outside user.
-- **Framing as a closure plus a `fn` pointer, not a protocol trait.** The only per-protocol
-  inputs to the shared layer are "build the request line for this id" and "build the cancel line
-  for this id". The response matching stays in each reader, which already parses its own wire
-  format, so a trait with three methods would wrap two one-liners and still not own the reader.
-- **One `RequestError`, not a generic error type.** Both enums have the same three meanings and
-  every caller treats them alike (any `Err` is a denial). A type parameter for the peer's name
-  would only preserve two wordings of the same message.
-- **Scopes in the shared table for both protocols.** The Claude SDK passes `None`. One
-  `Option<String>` per pending entry is cheaper than two table types.
-
 ## Decisions
+
+- Bin module, not the SDK: both users are in the bin, and the SDK's crate root is a semver-stable surface.
+- Framing is a closure plus a `fn` pointer, not a protocol trait: the per-protocol inputs are two one-line frame builders.
+- One `RequestError` for both protocols: the meanings match and every caller treats any `Err` as a denial.
+- Scopes live in the shared table for both protocols (the Claude SDK passes `None`), not in two table types.
 
 ## Documentation
 
@@ -222,8 +212,8 @@ Unit tests in `json_line.rs` over a `tokio::io::duplex` pipe, with a toy framing
 - A write error on the output calls `on_closed`, and `flush` returns once earlier lines are
   written.
 - The end-versus-request race: many `request` tasks racing one `end` all finish (under a
-  timeout) with `Disconnected` or a written request that `end` then failed. None waits forever.
-  This pins the ACP hang.
+  timeout) with `Disconnected` or a written request that `end` then failed. A smoke check that
+  no request waits forever after `end`.
 
 The existing tests of both routers (`acp/router.rs`, `claude_compat/router.rs`,
 `claude_compat/mcp.rs`, both approvers) keep their protocol-specific coverage and are the
