@@ -13,7 +13,7 @@ use tokio::task::AbortHandle;
 use tracing::Instrument;
 
 use super::Composition;
-use crate::chain;
+use crate::error_chain::chain;
 use crate::guardian::guardian::{Adjudication, Guardian};
 use crate::guardian::request::AdjudicationRequest;
 use crate::guardian::screen::{Prompt, Question, Read};
@@ -128,7 +128,7 @@ impl EvalCtx {
         let Some(read) = self.composition.read(name) else {
             return Err(format!("`{name}` is not a declared read"));
         };
-        let mut table = self.reads.lock().expect("the read table is not poisoned");
+        let mut table = crate::lock::lock(&self.reads, "read table");
         if let Some(slot) = table.slots.iter().find(|slot| slot.name == name) {
             return Ok(slot.done.clone());
         }
@@ -241,10 +241,7 @@ impl EvalCtx {
 
     /// Waits for every started read, in the order they started.
     pub(crate) async fn finish_reads(&self) -> Vec<ReadRecord> {
-        let pending: Vec<SharedRead> = self
-            .reads
-            .lock()
-            .expect("the read table is not poisoned")
+        let pending: Vec<SharedRead> = crate::lock::lock(&self.reads, "read table")
             .slots
             .iter()
             .map(|slot| slot.done.clone())
@@ -258,7 +255,7 @@ impl EvalCtx {
 
     /// Cancels every read still running.
     pub(crate) fn abort_reads(&self) {
-        let mut table = self.reads.lock().expect("the read table is not poisoned");
+        let mut table = crate::lock::lock(&self.reads, "read table");
         table.aborted = true;
         for request in table.requests.values() {
             request.abort.abort();

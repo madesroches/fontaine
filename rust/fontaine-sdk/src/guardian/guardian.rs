@@ -11,8 +11,8 @@ use rig_core::completion::Usage;
 use rig_core::operation::Completion;
 use tracing::Instrument;
 
-use crate::chain;
 use crate::cost::CostBasis;
+use crate::error_chain::chain;
 use crate::guardian::cache::{CacheKey, VerdictCache, digest};
 use crate::guardian::profile::Profile;
 use crate::guardian::prompt_builder::{Rendered, render, with_schema_answer};
@@ -316,10 +316,7 @@ impl Guardian {
         };
 
         if self.settings.cache
-            && let Some(verdict) = self
-                .cache
-                .lock()
-                .expect("the verdict cache lock is not poisoned")
+            && let Some(verdict) = crate::lock::lock(&self.cache, "verdict cache")
                 .get(&key, tokio::time::Instant::now())
         {
             return finish(Outcome::Verdict {
@@ -390,10 +387,11 @@ impl Guardian {
             }
             Ok(verdict) => {
                 if self.settings.cache {
-                    self.cache
-                        .lock()
-                        .expect("the verdict cache lock is not poisoned")
-                        .insert(key, verdict.clone(), tokio::time::Instant::now());
+                    crate::lock::lock(&self.cache, "verdict cache").insert(
+                        key,
+                        verdict.clone(),
+                        tokio::time::Instant::now(),
+                    );
                 }
                 finish(Outcome::Verdict {
                     verdict,

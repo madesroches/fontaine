@@ -520,7 +520,7 @@ struct GroupKill {
 impl GroupKill {
     fn term(&mut self) {
         for group in &self.groups {
-            crate::tools::procgroup::terminate(*group);
+            crate::procgroup::terminate(*group);
         }
         self.termed = true;
     }
@@ -532,7 +532,7 @@ impl Drop for GroupKill {
             self.term();
         }
         for group in &self.groups {
-            crate::tools::procgroup::kill_group(*group);
+            crate::procgroup::kill_group(*group);
         }
     }
 }

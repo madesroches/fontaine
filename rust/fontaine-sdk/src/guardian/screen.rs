@@ -590,7 +590,7 @@ fn risk_from(answer: &Value, yes_is_risky: bool) -> Result<f64, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::chain;
+    use crate::error_chain::chain;
     use crate::guardian::request::{SessionFacts, ToolCallSummary};
     use crate::guardian::rules::{EnvironmentConfig, RuleConfig};
     use wiremock::matchers::{method, path};

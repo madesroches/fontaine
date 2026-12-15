@@ -21,7 +21,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use tokio::sync::OnceCell;
 
-use crate::chain;
+use crate::error_chain::chain;
 use crate::guardian::prompt_builder::CLOSING_LINE;
 
 /// How long a probe may take before the call goes ahead on the tool path.
@@ -152,14 +152,14 @@ pub(crate) struct Tally(Arc<Mutex<Usage>>);
 
 impl Tally {
     pub(crate) fn total(&self) -> Usage {
-        *self.0.lock().expect("the usage tally lock is not poisoned")
+        *crate::lock::lock(&self.0, "usage tally")
     }
 }
 
 impl AgentHook for Tally {
     async fn on_outcome(&self, _ctx: &HookContext, event: OutcomeEvent<'_>) -> OutcomeAction {
         if let Some(response) = event.completion() {
-            *self.0.lock().expect("the usage tally lock is not poisoned") += response.usage;
+            *crate::lock::lock(&self.0, "usage tally") += response.usage;
         }
         OutcomeAction::Proceed
     }
