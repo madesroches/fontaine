@@ -408,6 +408,74 @@ fn the_stop_button_interrupts_main_and_stops_a_subagent() {
     assert_eq!(h.tap(&view, &mut state, "Stop"), [Tap::StopAgent]);
 }
 
+/// The horizontal extent of the label's glyphs drawn inside `button` in the window `window`,
+/// read from the last rendered frame.
+fn label_ink(window: &str, button: Rect) -> (f32, f32) {
+    let name = cstr(window);
+    // SAFETY: the context is current under the harness guard and no frame is open, so the
+    // window and its draw list are not being written; the vertex buffer holds `Size` vertices.
+    let vertices = unsafe {
+        let found = sys::igFindWindowByName(name.as_ptr());
+        assert!(!found.is_null(), "no window {window} was drawn");
+        let list = &*(*found).DrawList;
+        let size = usize::try_from(list.VtxBuffer.Size).expect("a vertex count is not negative");
+        std::slice::from_raw_parts(list.VtxBuffer.Data, size)
+    };
+    // SAFETY: the context is current; this only reads the style.
+    let text = unsafe { sys::igGetColorU32_Col(sys::ImGuiCol_Text, 1.0) };
+    let xs: Vec<f32> = vertices
+        .iter()
+        .filter(|v| {
+            v.col == text
+                && v.pos.x >= button.x
+                && v.pos.x <= button.x + button.w
+                && v.pos.y >= button.y
+                && v.pos.y <= button.y + button.h
+        })
+        .map(|v| v.pos.x)
+        .collect();
+    assert!(!xs.is_empty(), "no label was drawn in {window}");
+    let min = xs.iter().copied().fold(f32::INFINITY, f32::min);
+    let max = xs.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+    (min, max)
+}
+
+fn assert_label_centered(window: &str, id: &str) {
+    let rect = rect_of(id);
+    let (min, max) = label_ink(window, rect);
+    let offset = (min + max) * 0.5 - (rect.x + rect.w * 0.5);
+    assert!(
+        offset.abs() <= 1.0,
+        "{id} label is {offset} px off center ({min}..{max} in {rect:?})"
+    );
+}
+
+#[test]
+fn round_button_labels_are_centered() {
+    let mut app = paired();
+    with_modes(&mut app, "manual", &["manual"]);
+    app.on_client_event(crate::app::fixtures::event(json!({
+        "kind": "status",
+        "status": { "mode": "manual", "model": "m", "running": true },
+    })));
+    let view = app.view();
+    let mut h = Harness::new();
+    // The host default style fits the labels; the app's own padding is what overflows them.
+    // SAFETY: the context is current and no frame is open.
+    unsafe { super::apply_style(1.0) };
+    let mut state = UiState::default();
+    h.idle(&view, &mut state);
+    h.idle(&view, &mut state);
+    assert_label_centered("stop", "Stop");
+    assert_label_centered("message", "Msg");
+
+    h.field.insert("hello");
+    let mut state = composing();
+    h.idle(&view, &mut state);
+    h.idle(&view, &mut state);
+    assert_label_centered("composer", "Send");
+}
+
 #[test]
 fn the_composers_send_button_submits_the_field() {
     let app = paired();

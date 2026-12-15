@@ -250,27 +250,7 @@ impl Imgui {
             let context = sys::igCreateContext(std::ptr::null_mut());
             let io = sys::igGetIO_Nil();
             (*io).IniFilename = std::ptr::null();
-            let style = sys::igGetStyle();
-            sys::igStyleColorsDark(style);
-            let color = |r: f32, g: f32, b: f32| sys::ImVec4_c {
-                x: r,
-                y: g,
-                z: b,
-                w: 1.0,
-            };
-            (*style).FontSizeBase = 18.0;
-            (*style).FrameRounding = 8.0;
-            (*style).FramePadding = sys::ImVec2_c { x: 14.0, y: 12.0 };
-            (*style).ItemSpacing = sys::ImVec2_c { x: 10.0, y: 12.0 };
-            (*style).FrameBorderSize = 1.0;
-            (*style).ScrollbarSize = 14.0;
-            let colors = &mut (*style).Colors;
-            colors[sys::ImGuiCol_Border as usize] = color(0.42, 0.45, 0.52);
-            colors[sys::ImGuiCol_Button as usize] = color(0.17, 0.42, 0.82);
-            colors[sys::ImGuiCol_ButtonHovered as usize] = color(0.23, 0.50, 0.92);
-            colors[sys::ImGuiCol_ButtonActive as usize] = color(0.13, 0.34, 0.70);
-            sys::ImGuiStyle_ScaleAllSizes(style, scale);
-            (*style).FontScaleDpi = scale;
+            ui::apply_style(scale);
             // ImGui's default drag threshold is physical pixels and ScaleAllSizes leaves it, so
             // finger jitter would cancel both a tap and a long press.
             (*io).MouseDragThreshold = TOUCH_SLOP_DP * scale;
