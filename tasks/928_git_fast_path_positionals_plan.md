@@ -45,8 +45,8 @@ through to the guardian). Fix the count and tidy three small nits in the same co
 2. Remove `consumed_value` and its trailing `if … { continue; }`.
 3. Rewrite the `show` arm of `build_git_command` without `unwrap`.
 4. `.clamp(0, 2)` → `.min(2)` in the `branch` arm.
-5. Add `"git show HEAD main"`, `"git show A B"` and `"git rev-parse HEAD main"` (and
-   `"git rev-parse HEAD x"`) to `git_fast_path_rejects_unsupported_invocations`.
+5. Add `"git show A B"` and `"git rev-parse HEAD x"` (the issue's cases, one per affected
+   subcommand) to `git_fast_path_rejects_unsupported_invocations`.
 
 ## Files to Modify
 
@@ -64,8 +64,8 @@ behaviour change (two-revision forms now go to the guardian) matches what the do
 
 ## Testing Strategy
 
-Unit tests in `preclassify.rs`: the new rejection cases pin the bug (`git show A B`, `git show HEAD main`,
-`git rev-parse HEAD main` and `git rev-parse HEAD x` each passed before the fix and returned a
+Unit tests in `preclassify.rs`: the new rejection cases pin the bug (`git show A B` and
+`git rev-parse HEAD x` each passed before the fix and returned a
 `Show`/`RevParseHead` built from the first positional). The existing acceptance test
 (`git show HEAD`, `git show HEAD:src/main.rs --stat`, `git rev-parse HEAD`, `git diff` with paths)
 guards against over-tightening. Run `cargo test -p fontaine-sdk preclassify`, plus the standard
