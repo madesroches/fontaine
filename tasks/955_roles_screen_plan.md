@@ -144,7 +144,15 @@ adds, moves or drops the `models.roles.<name>` entry (`Slot::User`) for `Set`, `
 `Remove`. For `main` written to `[model] model`, it updates `sources["model.model"]` instead,
 which is what the loader reads.
 
-**Checking a change** (`roles::check(config, agent_types, change) -> Result<Roles, RolesError>`):
+**Checking a change** (`roles::check(config, user_main, agent_types, change) -> Result<Roles,
+RolesError>`):
+
+Every step works on a clone of the config with the user file's main model overlaid. `/model`
+saves `[model] model` to the file but not to `config.model` / `main_source`, so the merged value
+can be stale. `user_main` (`UserMain`, read by the host, §5) holds the file's `[model] model`
+and `main_model_shape`. Unless the file sets `[models.roles] main` or a layer above the user file
+wins `model.model`, the overlay sets `config.model`, `main_source` and `sources["model.model"]`
+(`Slot::User`) from the file.
 
 1. Refuse a role that a layer other than the user file wins:
    - `sources["models.roles.<name>"].first()` is `Some(slot)` with `slot` not `Slot::User`, or
@@ -170,7 +178,7 @@ which is what the loader reads.
      `rename_role` rewrites only the user file, so the next load would fail on the old name;
    - any `UserFile` agent file naming `from` (markdown, never rewritten), as
      `accounts::rename_with` does for user-file agents (`accounts.rs:946-959`).
-6. Apply the change to a clone of the config.
+6. Apply the change to the overlaid clone.
 7. Run `check_roles(&config)`, extracted from `post_merge_checks` (`load.rs:623-633`) so that
    load and the editor share one rule set. It runs `Roles::from_config`, then the
    `[agents.types.*] model` check.
@@ -212,8 +220,9 @@ The detail pane's "Used by" line comes from it, and so do these rules:
 `Io { context, source }`) keeps causes as `source()`. The screen dispatches only on
 `Referenced`, to draw the list. The rest render through `error_chain::chain`.
 
-**Rows and detail** (`roles::rows(config, agent_types, main_chain_role) -> Vec<RoleRow>`, with
-the raw agent types and the role the main chain is on, if any):
+**Rows and detail** (`roles::rows(config, user_main, agent_types, main_chain_role) ->
+Vec<RoleRow>`, with the same overlay, the raw agent types and the role the main chain is on, if
+any, so the `main` row shows what the file holds):
 
 - The six built-in names come first, always listed, in the order of the documented table. Each
   carries its "used for" text and its "when not defined" text, taken from one
@@ -249,14 +258,15 @@ pub fn rename_role(path: &Path, from: &str, to: &str) -> io::Result<Vec<String>>
   equal to `from`. It validates the whole document once, then writes atomically once.
 
 The per-file shape validation still runs inside these writers. The semantic check (§1) runs
-before them, on the merged config.
+before them, on the merged config with the user file's main model overlaid.
 
 ### 3. Live session (`fontaine-sdk/src/core/agent/models.rs`)
 
 ```rust
 /// Whether the change may be saved in this session: `roles::check`, plus the session's own
 /// refusals (removing the role the main chain is on).
-pub fn check_role_change(&self, change: &RoleChange) -> Result<Roles, RolesError>;
+pub fn check_role_change(&self, user_main: &UserMain, change: &RoleChange)
+    -> Result<Roles, RolesError>;
 /// Brings the session in line with a saved role change.
 pub async fn roles_changed(&mut self, change: &RoleChange, roles: Roles) -> RolesEffect;
 
@@ -398,15 +408,16 @@ pub enum RolesOutcome { Rows(Vec<RoleRow>), Picked(String), Saved { name: String
 
 - The entry picker is opened here (see "The picker as a sub-picker"): `RoleEntry`,
   `with_roles`, `list_groups`, no `with_manage_accounts`.
-- `open_roles(runtime, target)` builds the rows from `roles::rows` with `runtime.config`, the
-  raw agent types from `runtime.extensions().agent_types`, and the main chain's role.
+- `open_roles(runtime, target)` builds the rows from `roles::rows` with `runtime.config`,
+  `user_config::user_main(path)`, the raw agent types from `runtime.extensions().agent_types`,
+  and the main chain's role.
 - `Save(change)` runs these steps:
-  1. `runtime.check_role_change`;
+  1. `user_config::user_main(path)`, refusing the save on a read error, then
+     `runtime.check_role_change(&user_main, change)`;
   2. for a `Remove`, `user_config::role_keys_naming(path, name)` (`[model] model`,
      `[models.roles].*`, `[agents.types.*] model`), refusing with `Referenced` when it finds
-     keys. The merged config is stale for `[model] model` after `/model`, which writes the file
-     but not `config.model`; `rename_role` rewrites these keys, so the scan matters only for
-     `Remove`;
+     keys: a second look at the file itself. A `Rename` needs no scan, since `rename_role`
+     rewrites these keys;
   3. `user_config::set_role` / `rename_role` on the user file;
   4. `runtime.roles_changed`;
   5. a transcript notice, then fresh rows.
@@ -486,9 +497,11 @@ mockups:
    `pub(crate)` for `roles::check`.
 2. `model_roles.rs`: add `BUILTIN_ROLES` (name, used for, when not defined) and
    `RoleChains::rebased`.
-3. `user_config.rs`: add `set_role`, `rename_role` and `role_keys_naming`. The host calls
-   `role_keys_naming` before writing a `Remove` and refuses with `Referenced` when it finds
-   keys.
+3. `user_config.rs`: add `set_role`, `rename_role`, `role_keys_naming` and
+   `user_main(path) -> io::Result<UserMain>` (the file's `[model] model` value and
+   `main_model_shape`). The host reads `user_main` before every check and refuses the save on a
+   read error. It calls `role_keys_naming` before writing a `Remove` and refuses with
+   `Referenced` when it finds keys.
 4. `roles.rs` (new, exported from `core.rs`): `RoleChange` and `apply`, `check`, `references`,
    `rows`, `RoleRow`, `RolesError`.
 5. `agent/models.rs`:
@@ -569,6 +582,8 @@ Settled for this plan:
   `[model] model`, so `/model` keeps saving single choices.
 - `main` can be neither deleted nor renamed. The role the session runs on cannot be deleted.
 - The pre-session setup screen does not get `/roles`.
+- AFK: every check and the `main` row overlay the user file's own `[model] model` (read per save,
+  a read error refuses it), since `/model` leaves the merged value stale; `/model` is unchanged.
 
 Lines to add to `tasks/fontaine_harness_plan.md` `## Decisions` (dated at merge):
 
@@ -663,6 +678,8 @@ No test touches a live provider. Endpoints are `wiremock`, and models come from
   (and `$main` when editing `main`), and a `Remove` of a role that only the user file's
   `[model] model` names (the merged config does not) is refused with `Referenced`, before
   writing;
+- the host: after `/model coding` saves `[model] model = "coding"`, a `Set` of
+  `coding = ["$main", "x/y"]` is refused as a cycle and the file is unchanged;
 - read-only roles emit no `Save`;
 - `Referenced` draws the list;
 - narrow and wide renders at fixed widths, and the built-ins' "not defined" text;
