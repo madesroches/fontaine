@@ -7,7 +7,8 @@ use std::path::Path;
 
 use toml_edit::{Array, DocumentMut, Item, Table, Value};
 
-use crate::core::config::{Account, Column, ThemeName};
+use crate::agents::registry::ModelSpec;
+use crate::core::config::{Account, Column, OneOrMany, ThemeName};
 use crate::core::permission_rules::parse_rule;
 
 fn invalid(message: impl Into<String>) -> io::Error {
@@ -79,22 +80,55 @@ pub enum MainShape {
 /// must not overwrite. A missing file sets neither.
 pub fn main_model_shape(path: &Path) -> io::Result<MainShape> {
     let doc = read_document(path, crate::core::file_lock::read_shared)?;
+    Ok(shape_of(&doc))
+}
+
+fn shape_of(doc: &DocumentMut) -> MainShape {
     if doc
         .get("models")
         .and_then(|t| t.get("roles"))
         .and_then(|t| t.get("main"))
         .is_some()
     {
-        return Ok(MainShape::Role);
+        return MainShape::Role;
     }
     let listed = doc
         .get("model")
         .and_then(|t| t.get("model"))
         .is_some_and(Item::is_array);
-    Ok(if listed {
+    if listed {
         MainShape::List
     } else {
         MainShape::Other
+    }
+}
+
+/// What the settings file holds for the main model, read fresh because `/model` saves
+/// `[model] model` without refreshing the session's merged configuration.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UserMain {
+    /// `[model] model` as the file writes it.
+    pub model: Option<OneOrMany>,
+    pub shape: MainShape,
+}
+
+/// The file's `[model] model` and how it gives the main model. A missing file sets neither.
+pub fn user_main(path: &Path) -> io::Result<UserMain> {
+    let doc = read_document(path, crate::core::file_lock::read_shared)?;
+    let model = doc
+        .get("model")
+        .and_then(|t| t.get("model"))
+        .and_then(|item| match item.as_array() {
+            Some(list) => Some(OneOrMany::Many(
+                list.iter()
+                    .filter_map(|entry| entry.as_str().map(str::to_string))
+                    .collect(),
+            )),
+            None => item.as_str().map(|one| OneOrMany::One(one.to_string())),
+        });
+    Ok(UserMain {
+        model,
+        shape: shape_of(&doc),
     })
 }
 
@@ -453,6 +487,182 @@ pub fn rename_account(path: &Path, from: &str, to: &str) -> io::Result<Vec<Strin
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
     write_document(path, &doc)?;
     Ok(rewritten)
+}
+
+fn entries_value(entries: &[String]) -> Value {
+    Value::Array(entries.iter().map(String::as_str).collect())
+}
+
+/// Sets role `name` to `entries`, or removes it with `None`, in the settings file at `path`.
+/// `main` goes to the key the file already uses: `[models.roles] main` when it has one, else
+/// `[model] model` (a string for one entry, an array for more), never both, since a file with
+/// both does not load.
+pub fn set_role(path: &Path, name: &str, entries: Option<&[String]>) -> io::Result<()> {
+    if name == crate::core::model_roles::MAIN_ROLE {
+        let shape = main_model_shape(path)?;
+        let value = entries.map(|entries| match entries {
+            [one] if shape != MainShape::Role => Value::from(one.as_str()),
+            many => entries_value(many),
+        });
+        let key: &[&str] = match shape {
+            MainShape::Role => &["models", "roles", "main"],
+            MainShape::List | MainShape::Other => &["model", "model"],
+        };
+        return set_value(path, key, value).map(|_| ());
+    }
+    set_value(path, &["models", "roles", name], entries.map(entries_value)).map(|_| ())
+}
+
+fn entry_names_role(entry: &str, name: &str) -> bool {
+    ModelSpec::parse(entry).is_ok_and(|spec| crate::core::roles::spec_names_role(&spec, name))
+}
+
+/// Every model key of the file whose entries name role `name`; a role's own key is skipped.
+fn role_keys_in(doc: &DocumentMut, name: &str) -> Vec<KeyPath> {
+    let mut found = Vec::new();
+    let mut scan = |display: String, path: Vec<String>, item: Option<&Item>| {
+        let Some(item) = item else { return };
+        match item.as_array() {
+            Some(list) => {
+                for (i, entry) in list.iter().enumerate() {
+                    if entry.as_str().is_some_and(|e| entry_names_role(e, name)) {
+                        found.push(KeyPath {
+                            display: display.clone(),
+                            path: path.clone(),
+                            index: Some(i),
+                        });
+                    }
+                }
+            }
+            None => {
+                if item.as_str().is_some_and(|e| entry_names_role(e, name)) {
+                    found.push(KeyPath {
+                        display,
+                        path,
+                        index: None,
+                    });
+                }
+            }
+        }
+    };
+    scan(
+        "[model] model".to_string(),
+        vec!["model".into(), "model".into()],
+        doc.get("model").and_then(|t| t.get("model")),
+    );
+    if let Some(roles) = doc
+        .get("models")
+        .and_then(|t| t.get("roles"))
+        .and_then(Item::as_table_like)
+    {
+        for (role, list) in roles.iter().filter(|(role, _)| *role != name) {
+            scan(
+                format!("[models.roles] {role}"),
+                vec!["models".into(), "roles".into(), role.to_string()],
+                Some(list),
+            );
+        }
+    }
+    if let Some(types) = doc
+        .get("agents")
+        .and_then(|t| t.get("types"))
+        .and_then(Item::as_table_like)
+    {
+        for (ty, entry) in types.iter() {
+            scan(
+                format!("[agents.types.{ty}] model"),
+                vec![
+                    "agents".into(),
+                    "types".into(),
+                    ty.to_string(),
+                    "model".into(),
+                ],
+                entry.get("model"),
+            );
+        }
+    }
+    found
+}
+
+/// The display of every model key in the file at `path` that names role `name`, each once: a
+/// second look at the file itself, which can hold what the session's merged configuration does
+/// not.
+pub fn role_keys_naming(path: &Path, name: &str) -> io::Result<Vec<String>> {
+    let doc = read_document(path, crate::core::file_lock::read_shared)?;
+    let mut keys: Vec<String> = Vec::new();
+    for key in role_keys_in(&doc, name) {
+        if !keys.contains(&key.display) {
+            keys.push(key.display);
+        }
+    }
+    Ok(keys)
+}
+
+/// Renames role `from` to `to` in the settings file at `path`, keeping its comments, and rewrites
+/// every reference to it in the same document: other roles' entries, `[model] model` and
+/// `[agents.types.*] model`. The result is validated like a config load and written once; an
+/// invalid result writes nothing. Returns the display keys rewritten, each once.
+pub fn rename_role(path: &Path, from: &str, to: &str) -> io::Result<Vec<String>> {
+    let _lock = locked(path)?;
+    let mut doc = read_document(path, |p| std::fs::read_to_string(p))?;
+    let refs = role_keys_in(&doc, from);
+    let roles = doc
+        .get_mut("models")
+        .and_then(|t| t.get_mut("roles"))
+        .and_then(Item::as_table_like_mut)
+        .ok_or_else(|| invalid("the settings file has no `[models.roles]` table"))?;
+    if roles.get(to).is_some() {
+        return Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            format!("`models.roles.{to}` is already in the settings file"),
+        ));
+    }
+    let key_decor = roles
+        .get_key_value(from)
+        .map(|(key, _)| key.leaf_decor().clone())
+        .ok_or_else(|| invalid(format!("`models.roles.{from}` is not in the settings file")))?;
+    let item = roles
+        .remove(from)
+        .expect("the role was found a moment ago under the same lock");
+    roles.insert(to, item);
+    if let Some((mut key, _)) = roles.get_key_value_mut(to) {
+        *key.leaf_decor_mut() = key_decor;
+    }
+    let mut rewritten: Vec<String> = Vec::new();
+    for key in &refs {
+        let item = item_at_mut(&mut doc, &key.path)
+            .ok_or_else(|| invalid(format!("{} vanished during the edit", key.display)))?;
+        let changed = match key.index {
+            Some(i) => item
+                .as_array_mut()
+                .and_then(|list| list.get_mut(i))
+                .is_some_and(|entry| rewrite_role_string(entry, from, to)),
+            None => item
+                .as_value_mut()
+                .is_some_and(|value| rewrite_role_string(value, from, to)),
+        };
+        if changed && !rewritten.contains(&key.display) {
+            rewritten.push(key.display.clone());
+        }
+    }
+    crate::core::config::validate_settings(&doc.to_string(), path, Column::User)
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+    write_document(path, &doc)?;
+    Ok(rewritten)
+}
+
+/// Replaces a role entry that is exactly the name `from` with `to`, keeping the value's comments.
+fn rewrite_role_string(value: &mut Value, from: &str, to: &str) -> bool {
+    let names_from = value.as_str().is_some_and(
+        |text| matches!(ModelSpec::parse(text), Ok(ModelSpec::Named(name)) if name == from),
+    );
+    if !names_from {
+        return false;
+    }
+    let mut renamed = Value::from(to);
+    *renamed.decor_mut() = value.decor().clone();
+    *value = renamed;
+    true
 }
 
 /// Serializes read-modify-write of the settings file across sessions; held until the edit is
@@ -831,5 +1041,130 @@ mod tests {
         std::fs::write(&path, "permissions = 3\n").unwrap();
         assert!(append_allow_rule(&path, "shell(ls)").is_err());
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "permissions = 3\n");
+    }
+
+    fn roles_file(text: &str) -> (tempfile::TempDir, std::path::PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, text).unwrap();
+        (dir, path)
+    }
+
+    const ACCOUNTS: &str = "[accounts.a]\nkind = \"openai-compatible\"\nbase_url = \"http://localhost:1/v1\"\n\n[accounts.b]\nkind = \"openai-compatible\"\nbase_url = \"http://localhost:2/v1\"\n\n";
+
+    fn entries(list: &[&str]) -> Vec<String> {
+        list.iter().map(|e| e.to_string()).collect()
+    }
+
+    #[test]
+    fn main_goes_to_the_key_the_file_already_uses() {
+        let (_dir, path) = roles_file(&format!("{ACCOUNTS}[model]\nmodel = \"a/x\" # keep\n"));
+        set_role(&path, "main", Some(&entries(&["a/x", "b/y"]))).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("model = [\"a/x\", \"b/y\"]"), "{text}");
+        assert!(!text.contains("[models"), "{text}");
+        set_role(&path, "main", Some(&entries(&["b/y"]))).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("model = \"b/y\""), "{text}");
+
+        let (_dir, path) = roles_file(&format!("{ACCOUNTS}[models.roles]\nmain = [\"a/x\"]\n"));
+        set_role(&path, "main", Some(&entries(&["b/y"]))).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(
+            text.contains("main = [\"b/y\"]") && !text.contains("[model]"),
+            "{text}"
+        );
+
+        let (_dir, path) = roles_file(ACCOUNTS);
+        set_role(&path, "main", Some(&entries(&["a/x"]))).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("[model]\nmodel = \"a/x\""), "{text}");
+        assert!(!text.contains("[models"), "{text}");
+    }
+
+    #[test]
+    fn a_role_is_set_and_the_last_removal_prunes_the_table_keeping_comments() {
+        let (_dir, path) = roles_file(&format!("# mine\n{ACCOUNTS}"));
+        set_role(&path, "coding", Some(&entries(&["a/x", "b/y"]))).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.starts_with("# mine\n"), "{text}");
+        assert!(text.contains("coding = [\"a/x\", \"b/y\"]"), "{text}");
+        set_role(&path, "coding", None).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(!text.contains("models"), "{text}");
+        assert!(text.starts_with("# mine\n"), "{text}");
+        assert!(set_role(&path, "bad name", Some(&entries(&["a/x"]))).is_err());
+    }
+
+    #[test]
+    fn a_rename_rewrites_whole_entries_only_and_keeps_decor() {
+        let (_dir, path) = roles_file(&format!(
+            "{ACCOUNTS}[model]\nmodel = [\"coding\", \"a/coding\"]\n\n[models.roles]\n# my role\ncoding = [\"a/x\"] # keep\nouter = [\"coding\", \"codingx\", \"a/coding\"]\ncodingx = [\"b/y\"]\n\n[agents.types.scout]\nmodel = \"coding\"\n\n[agents.types.lister]\nmodel = [\"b/y\", \"coding\"]\n"
+        ));
+        let rewritten = rename_role(&path, "coding", "code").unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(
+            text.contains("# my role\ncode = [\"a/x\"] # keep"),
+            "{text}"
+        );
+        assert!(text.contains("model = [\"code\", \"a/coding\"]"), "{text}");
+        assert!(
+            text.contains("outer = [\"code\", \"codingx\", \"a/coding\"]"),
+            "{text}"
+        );
+        assert!(text.contains("codingx = [\"b/y\"]"), "{text}");
+        assert!(
+            text.contains("[agents.types.scout]\nmodel = \"code\""),
+            "{text}"
+        );
+        assert!(text.contains("model = [\"b/y\", \"code\"]"), "{text}");
+        assert_eq!(
+            rewritten,
+            [
+                "[model] model",
+                "[models.roles] outer",
+                "[agents.types.scout] model",
+                "[agents.types.lister] model"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_role_rename_that_would_not_load_writes_nothing() {
+        let original = format!("{ACCOUNTS}[models.roles]\ncoding = [\"a/x\"]\n");
+        let (_dir, path) = roles_file(&original);
+        assert!(rename_role(&path, "coding", "bad name").is_err());
+        assert!(rename_role(&path, "ghost", "other").is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
+    }
+
+    #[test]
+    fn role_keys_naming_finds_whole_names_only() {
+        let (_dir, path) = roles_file(&format!(
+            "{ACCOUNTS}[model]\nmodel = \"coding\"\n\n[models.roles]\ncoding = [\"a/x\"]\nouter = [\"coding\"]\nlookalike = [\"codingx\", \"a/coding\"]\n\n[agents.types.scout]\nmodel = [\"b/y\", \"coding\"]\n"
+        ));
+        assert_eq!(
+            role_keys_naming(&path, "coding").unwrap(),
+            [
+                "[model] model",
+                "[models.roles] outer",
+                "[agents.types.scout] model"
+            ]
+        );
+        assert!(role_keys_naming(&path, "cod").unwrap().is_empty());
+    }
+
+    #[test]
+    fn user_main_reads_the_model_key_and_its_shape() {
+        let (_dir, path) = roles_file("[model]\nmodel = [\"a/x\", \"b/y\"]\n");
+        let main = user_main(&path).unwrap();
+        assert_eq!(main.shape, MainShape::List);
+        assert_eq!(main.model.unwrap().entries(), ["a/x", "b/y"]);
+        let (_dir, path) = roles_file("[models.roles]\nmain = [\"a/x\"]\n");
+        assert_eq!(user_main(&path).unwrap().shape, MainShape::Role);
+        assert_eq!(
+            user_main(&path.with_file_name("none.toml")).unwrap().model,
+            None
+        );
     }
 }

@@ -11,6 +11,7 @@ use crate::tools::lock::lock;
 
 use crate::core::config::{Config, ConfigError, MainSource};
 use crate::core::models::{ModelRef, known_accounts};
+use crate::core::roles::RoleChange;
 
 /// The role every session reads for its main model.
 pub const MAIN_ROLE: &str = "main";
@@ -23,6 +24,41 @@ pub const ADVISOR_ROLE: &str = "advisor";
 /// The role a subagent whose own list is spent on a usage window moves to before the session
 /// pauses.
 pub const FALLBACK_ROLE: &str = "fallback";
+
+/// The roles Fontaine reads itself, in the order the documentation lists them: name, what the
+/// role is used for, and what happens when it is not defined.
+pub const BUILTIN_ROLES: &[(&str, &str, &str)] = &[
+    (
+        MAIN_ROLE,
+        "the session's model; the same list as [model] model",
+        "the run exits with code 2 unless --model is given",
+    ),
+    (
+        CRITIQUE_ROLE,
+        "the auto-mode critique review",
+        "the guardian's model",
+    ),
+    (
+        SETUP_ROLE,
+        "the model scan of /auto-mode-setup",
+        "the guardian's model",
+    ),
+    (
+        COMPACTION_ROLE,
+        "the summary request of a compaction",
+        "the main model, at its current entry",
+    ),
+    (
+        ADVISOR_ROLE,
+        "the advisor tool: the model the main model consults",
+        "the advisor tool does not exist",
+    ),
+    (
+        FALLBACK_ROLE,
+        "where a subagent goes when its list is spent on a usage window",
+        "the run pauses until the window resets",
+    ),
+];
 
 /// The config's roles with each list flattened to concrete references.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -430,6 +466,33 @@ impl RoleChains {
             .or_insert_with(|| Arc::new(ModelChain::new(role, entries)))
             .clone())
     }
+
+    /// Chains for `roles` that start where the chains of this set stand: for each role chain
+    /// already created, the new chain of the role settles on the reference that was serving, when
+    /// the new list still has it. A rename carries the chain of `from` over to `to`. A role whose
+    /// chain was never created stays absent.
+    pub fn rebased(&self, roles: &Roles, change: &RoleChange) -> RoleChains {
+        let rebased = RoleChains::default();
+        let old = lock(&self.chains, "role chains");
+        for (key, chain) in old.iter() {
+            let Some(role) = chain.role.as_deref().filter(|_| !key.starts_with("list:")) else {
+                continue;
+            };
+            let name = match change {
+                RoleChange::Rename { from, to } if role == from => to.as_str(),
+                _ => role,
+            };
+            let Some(entries) = roles.get(name) else {
+                continue;
+            };
+            let fresh = ModelChain::new(Some(name.to_string()), entries.to_vec());
+            if let Some(at) = fresh.entries.iter().position(|e| e == chain.active_ref()) {
+                fresh.settle(at);
+            }
+            lock(&rebased.chains, "role chains").insert(name.to_string(), Arc::new(fresh));
+        }
+        rebased
+    }
 }
 
 #[cfg(test)]
@@ -716,5 +779,51 @@ mod tests {
             .await;
         assert_eq!(result.unwrap_err(), "unpriced");
         assert_eq!(chain.active(), 0);
+    }
+
+    #[test]
+    fn rebased_chains_keep_the_serving_entry_across_a_reorder_a_removal_and_a_rename() {
+        let roles = Roles::from_config(&config(&[
+            ("coding", &["a/x", "b/y", "c/z"]),
+            ("other", &["a/x"]),
+        ]))
+        .unwrap();
+        let chains = RoleChains::default();
+        chains.chain_of_role(&roles, "coding").unwrap().settle(1);
+        let set = |name: &str, entries: &[&str]| RoleChange::Set {
+            name: name.into(),
+            entries: entries.iter().map(|e| e.to_string()).collect(),
+        };
+
+        let reordered = Roles::from_config(&config(&[
+            ("coding", &["c/z", "a/x", "b/y"]),
+            ("other", &["a/x"]),
+        ]))
+        .unwrap();
+        let rebased = chains.rebased(&reordered, &set("coding", &["c/z", "a/x", "b/y"]));
+        assert_eq!(
+            rebased
+                .chain_of_role(&reordered, "coding")
+                .unwrap()
+                .active(),
+            2
+        );
+        // `other` was never served, so no chain was carried over for it.
+        assert_eq!(rebased.chains.lock().unwrap().len(), 1);
+
+        let without = Roles::from_config(&config(&[("coding", &["a/x", "c/z"])])).unwrap();
+        let rebased = chains.rebased(&without, &set("coding", &["a/x", "c/z"]));
+        assert_eq!(
+            rebased.chain_of_role(&without, "coding").unwrap().active(),
+            0
+        );
+
+        let renamed = Roles::from_config(&config(&[("code", &["a/x", "b/y", "c/z"])])).unwrap();
+        let change = RoleChange::Rename {
+            from: "coding".into(),
+            to: "code".into(),
+        };
+        let rebased = chains.rebased(&renamed, &change);
+        assert_eq!(rebased.chain_of_role(&renamed, "code").unwrap().active(), 1);
     }
 }

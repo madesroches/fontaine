@@ -580,6 +580,8 @@ impl<R: FnMut(&mut App)> Ui<R> {
                             | Action::Config(_)
                             | Action::OpenPicker(_)
                             | Action::OpenAccounts
+                            | Action::Roles(_)
+                            | Action::OpenRoles
                             | Action::Guardian(_)
                             | Action::UsagePause(_)
                             | Action::KillAgent(_)
@@ -1160,6 +1162,8 @@ impl<R: FnMut(&mut App)> Ui<R> {
                 | Action::Config(_)
                 | Action::OpenPicker(_)
                 | Action::OpenAccounts
+                | Action::Roles(_)
+                | Action::OpenRoles
                 | Action::None
                 | Action::Submit(..)
                 | Action::AttachClipboard
@@ -1572,6 +1576,8 @@ impl<R: FnMut(&mut App)> Ui<R> {
                             | Action::Config(_)
                             | Action::OpenPicker(_)
                             | Action::OpenAccounts
+                            | Action::Roles(_)
+                            | Action::OpenRoles
                             | Action::Server(_)
                             | Action::None
                             | Action::Submit(..)

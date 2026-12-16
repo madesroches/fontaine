@@ -136,6 +136,7 @@ fn ui(prompts: UnboundedReceiver<Prompt>) -> Ui<impl FnMut(&mut App)> {
         config_pending: Default::default(),
         pending_config: VecDeque::new(),
         pending_accounts: VecDeque::new(),
+        pending_roles: VecDeque::new(),
         data_dir: PathBuf::new(),
         pending_drafts: Default::default(),
         user_config: None,

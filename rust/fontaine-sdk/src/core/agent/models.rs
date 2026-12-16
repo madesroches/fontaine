@@ -23,10 +23,11 @@ use crate::core::models::{
 };
 use crate::core::permissions::Approver;
 use crate::core::quota::QuotaSource;
+use crate::core::roles::{RoleChange, RolesError};
 use crate::core::runtime_error::RuntimeError;
 use crate::core::scanner_stage::llm_backend;
 use crate::core::usage_ledger::Served;
-use crate::core::user_config;
+use crate::core::user_config::{self, UserMain};
 
 /// Whether role `name` is `main` or lists, through other roles, `main` (or `$main`): saving
 /// its name as `[model] model` would fold into `main` and make it list itself.
@@ -132,6 +133,20 @@ pub struct CredentialEffect {
     pub guardian_ready: Option<bool>,
     /// The facts warning of the guardian the retry installed, when it is a derived model.
     pub guardian_notice: Option<String>,
+}
+
+/// What a saved role change did to the live session.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RolesEffect {
+    /// The main chain moved to another entry because the one it served left the list.
+    pub main_switched: Option<ModelRef>,
+    pub main_error: Option<String>,
+    /// A guardian on the main-model fallback moved with the main chain.
+    pub guardian_followed: bool,
+    /// The `advisor` tool appeared (`true`) or went (`false`).
+    pub advisor: Option<bool>,
+    /// Subagents still running, which keep the list they started with.
+    pub running_subagents: usize,
 }
 
 impl AgentRuntime {
@@ -740,6 +755,12 @@ impl AgentRuntime {
         }
 
         self.listings.retain(|l| l.account != from);
+        self.rebuild_agent_types("the rename");
+    }
+
+    /// Builds the agent types again from the session's configuration and roles. `after` names
+    /// what changed, for the warning when it cannot be done.
+    fn rebuild_agent_types(&mut self, after: &str) {
         match build_agent_types_with(
             &self.config,
             &self.extensions.get(),
@@ -753,10 +774,21 @@ impl AgentRuntime {
                 }
             }
             Err(e) => self.approver.warn(&format!(
-                "the agent types were not rebuilt after the rename: {}",
+                "the agent types were not rebuilt after {after}: {}",
                 chain(&e)
             )),
         }
+    }
+
+    /// Installs `roles` and their `chains` in the switcher the subagents share and in the
+    /// session's setup.
+    fn install_roles(&mut self, roles: Roles, chains: RoleChains) {
+        let (roles, chains) = (Arc::new(roles), Arc::new(chains));
+        if let Some(switcher) = &self.setup.switcher {
+            write(switcher, "model switcher").set_roles(roles.clone(), chains.clone());
+        }
+        self.setup.roles = roles;
+        self.setup.role_chains = chains;
     }
 
     /// Moves every live reference from `from` to `to` and rebuilds the clients on the account,
@@ -782,15 +814,7 @@ impl AgentRuntime {
                 .insert(to.to_string(), self.config.accounts[to].clone());
         }
         match Roles::from_config(&self.config) {
-            Ok(roles) => {
-                let roles = Arc::new(roles);
-                let chains = Arc::new(RoleChains::default());
-                if let Some(switcher) = &self.setup.switcher {
-                    write(switcher, "model switcher").set_roles(roles.clone(), chains.clone());
-                }
-                self.setup.roles = roles;
-                self.setup.role_chains = chains;
-            }
+            Ok(roles) => self.install_roles(roles, RoleChains::default()),
             Err(e) => early_error = Some(chain(&e)),
         }
 
@@ -826,6 +850,96 @@ impl AgentRuntime {
         if let Some(error) = early_error {
             effect.main_error.get_or_insert(error);
         }
+        effect
+    }
+
+    /// Whether `change` may be saved in this session: every check of the roles editor, and
+    /// the session's own refusal of removing the role its main chain is on. Returns the
+    /// validated roles, which [`AgentRuntime::roles_changed`] installs.
+    pub fn check_role_change(
+        &self,
+        user_main: &UserMain,
+        change: &RoleChange,
+    ) -> Result<Roles, RolesError> {
+        let extensions = self.extensions.get();
+        let roles =
+            crate::core::roles::check(&self.config, user_main, &extensions.agent_types, change)?;
+        if let RoleChange::Remove { name } = change
+            && self.models.main_chain.role.as_deref() == Some(name.as_str())
+        {
+            return Err(RolesError::refused(format!(
+                "the session runs on `{name}`; switch with /model first"
+            )));
+        }
+        Ok(roles)
+    }
+
+    /// Brings the session in line with a role change already saved to the user file: the shared
+    /// chains keep the entry they serve when it survives, the main chain follows an edited role
+    /// it is on, the agent types are rebuilt, and a rebuild refreshes the `advisor` tool and the
+    /// role listings of the `agent` and `models` tools. `roles` is what
+    /// [`AgentRuntime::check_role_change`] returned for `change`. Running subagents keep the
+    /// chain they started with.
+    pub async fn roles_changed(&mut self, change: &RoleChange, roles: Roles) -> RolesEffect {
+        use crate::core::model_roles::ADVISOR_ROLE;
+        let mut effect = RolesEffect::default();
+        let advisor_before = self.setup.roles.contains(ADVISOR_ROLE);
+        change.apply(&mut self.config);
+        if let Some(switcher) = &self.setup.switcher {
+            change.apply(&mut write(switcher, "model switcher").config);
+        }
+        let chains = self.setup.role_chains.rebased(&roles, change);
+        self.install_roles(roles, chains);
+
+        let mut rebuilt = false;
+        if let Some(on) = self.models.main_chain.role.clone() {
+            let target = match change {
+                RoleChange::Rename { from, to } if *from == on => to.clone(),
+                _ => on,
+            };
+            let renamed = Some(&target) != self.models.main_chain.role.as_ref();
+            if let Some(list) = self.setup.roles.get(&target).map(<[ModelRef]>::to_vec)
+                && (renamed || list != self.models.main_chain.entries)
+            {
+                let serving = self.models.main.reference.clone();
+                match list.iter().position(|entry| *entry == serving) {
+                    Some(at) => {
+                        let kept = ModelChain::new(Some(target), list);
+                        kept.settle(at);
+                        self.models.main_chain = Arc::new(kept);
+                        *write(&self.main, "main model") = MainModel {
+                            handle: self.models.main.clone(),
+                            chain: self.models.main_chain.clone(),
+                            listing: self.models.main_listing.clone(),
+                        };
+                    }
+                    None => match self.install_main_chain(&target).await {
+                        Ok(followed) => {
+                            rebuilt = true;
+                            effect.guardian_followed = followed;
+                            effect.main_switched = Some(self.models.main.reference.clone());
+                        }
+                        Err(e) => effect.main_error = Some(chain(&e)),
+                    },
+                }
+            }
+        }
+
+        self.rebuild_agent_types("the role change");
+        if !rebuilt && let Err(e) = self.rebuild() {
+            effect.main_error.get_or_insert_with(|| chain(&e));
+        }
+        let advisor_after = self.setup.roles.contains(ADVISOR_ROLE);
+        if !advisor_after {
+            // A rebuild only registers tools, so the one it no longer builds is dropped here.
+            self.tool_server.remove_tool(
+                <crate::tools::advisor_tool::AdvisorTool as rig_core::tool::Tool>::NAME,
+            );
+        }
+        if advisor_before != advisor_after {
+            effect.advisor = Some(advisor_after);
+        }
+        effect.running_subagents = self.state.agents().running_ids().len();
         effect
     }
 

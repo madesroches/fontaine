@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Fontaine /accounts: option B, roles as a tab of the accounts screen</title>
+<style>
+  :root {
+    --bg: #1e1e1e; --fg: #cccccc; --dim: #767676; --border: #8a8a8a;
+    --cyan: #11a8cd; --yellow: #e5e510; --green: #0dbc79; --red: #f14c4c;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 24px; background: #2b2b2b; color: #ccc; font: 14px system-ui, sans-serif; }
+  h1 { font-size: 17px; margin: 0 0 4px; }
+  h2 { font-size: 14px; margin: 28px 0 6px; color: #ddd; }
+  p.note { margin: 0 0 10px; color: #a8a8a8; max-width: 1000px; line-height: 1.45; }
+  .term { background: var(--bg); color: var(--fg); font: 13px/1.38 "DejaVu Sans Mono", ui-monospace, Menlo, monospace;
+          padding: 8px 10px; border-radius: 6px; border: 1px solid #444; display: inline-block; white-space: pre; }
+  .w120 { width: calc(120ch + 22px); }
+  .box { border: 1px solid var(--border); position: relative; padding: 0.9em 1ch 0; margin-top: 10px; }
+  .box > .t { position: absolute; top: -0.75em; left: 1ch; background: var(--bg); padding: 0 1ch; line-height: 1.2; }
+  .panes { display: flex; }
+  .panes > .lp { flex: 0 0 39ch; padding-right: 1ch; }
+  .panes > .rp { flex: 1; border-left: 1px solid var(--border); padding-left: 1ch; }
+  .foot { border-top: 1px solid var(--border); margin: 2px -1ch 0; padding: 0 1ch; }
+  .b { font-weight: bold; } .d { color: var(--dim); } .c { color: var(--cyan); } .y { color: var(--yellow); }
+  .g { color: var(--green); }
+  .sel { background: var(--fg); color: var(--bg); font-weight: bold; }
+  .tab { background: var(--fg); color: var(--bg); font-weight: bold; padding: 0 1ch; }
+</style>
+</head>
+<body>
+<h1>Option B: roles as a second tab of <code>/accounts</code></h1>
+<p class="note">A <b>[</b> / <b>]</b> key (or a click on the tab) switches the left pane between accounts and roles. The role pane works as in option A.
+<b>Trade-off:</b> models and the accounts behind them are managed in one place, and no new command is added. But
+<code>AccountsScreen</code> is already about 2,500 lines, its letter keys (<b>a</b> <b>d</b> <b>r</b> <b>e</b> <b>m</b> <b>t</b>) would mean different
+things on each tab, and the setup host would need to handle or hide a tab it has no use for.</p>
+
+<h2>1. The roles tab</h2>
+<div class="term w120">
+<div class="box"><span class="t"> accounts </span><span class="d"> accounts </span> <span class="tab">roles</span>
+<div class="panes"><div class="lp"><span class="sel">&gt; main         2 entries              </span>
+  critique     <span class="d">not defined</span>
+  setup        1 entry
+  compaction   <span class="d">not defined</span>
+  advisor      1 entry
+  fallback     <span class="d">not defined</span>
+  coding       2 entries
+  sonnet       2 entries
+  <span class="c">+ add role</span>
+</div><div class="rp"><span class="b">main</span> · the session's model                     <span class="d">[model] model</span>
+<span class="y">Entries</span>
+  1  anthropic/claude-opus-5-5         <span class="g">● serving</span>
+  2  kimi/kimi-for-coding
+<span class="y">Used by</span>      [models.roles] thinking ($main)
+</div></div><div class="foot"><span class="d">[ ] switch tab · ↑↓ role · Tab entries · a add role · r rename · d delete · Esc close</span></div></div></div>
+</body>
+</html>

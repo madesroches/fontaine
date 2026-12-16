@@ -38,6 +38,7 @@ use crate::notify::PromptKind;
 use crate::question::QuestionPanel;
 use crate::resume_picker::{ResumeKey, ResumePicker};
 use crate::rewind::{RewindKey, RewindPicker};
+use crate::roles_screen::{RolesKey, RolesOutcome, RolesScreen};
 use crate::theme::Theme;
 use crate::todo_panel::TodoPanel;
 use crate::transcript::{Entry, ToolStatus, Transcript};
@@ -118,6 +119,8 @@ pub enum Action {
     KillJob(String),
     /// The accounts screen asks for something done.
     Accounts(AccountsKey),
+    /// The roles screen asks for something done.
+    Roles(RolesKey),
     /// The human answered the question about starting a repository's MCP server.
     Server(bool),
     /// Esc at the idle prompt while a self-paced loop waits for its next iteration.
@@ -128,6 +131,8 @@ pub enum Action {
     OpenPicker(ModelSlot),
     /// The settings panel hands over to the accounts screen.
     OpenAccounts,
+    /// The settings panel hands over to the roles screen.
+    OpenRoles,
     /// The human answered the `/guardian-disable` confirmation.
     GuardianOff(bool),
     /// The human answered the confirmation of a device pairing.
@@ -478,6 +483,8 @@ pub struct App {
     pub config: Option<ConfigPanel>,
     /// The accounts screen while it is open.
     pub accounts: Option<AccountsScreen>,
+    /// The roles screen while it is open.
+    pub roles: Option<RolesScreen>,
     /// A self-paced loop has its next iteration pending, which Esc at the idle prompt cancels.
     pub wakeup_pending: bool,
     /// `/denied` while it is open.
@@ -614,6 +621,7 @@ impl App {
             last_esc: None,
             config: None,
             accounts: None,
+            roles: None,
             wakeup_pending: false,
             denied: None,
             usage_pause_text: None,
@@ -1382,6 +1390,8 @@ impl App {
                     || self.config.is_some();
                 if !above_dialog && let Some(dialog) = &mut self.accounts {
                     dialog.handle_paste(&text);
+                } else if !above_dialog && let Some(screen) = &mut self.roles {
+                    screen.handle_paste(&text);
                 } else if above_dialog {
                     // An overlay above the dialog owns the keys; nothing takes the paste.
                 } else if self.approval.is_some()
@@ -1526,6 +1536,7 @@ impl App {
             || self.rewind.is_some()
             || self.config.is_some()
             || self.accounts.is_some()
+            || self.roles.is_some()
             || self.agents.is_some()
             || self.transcript_view.is_some()
     }
@@ -1620,6 +1631,14 @@ impl App {
                     self.models = None;
                     Action::None
                 }
+                PickerKey::Pick(PickerPurpose::RoleEntry, entry) => {
+                    // The roles screen stays open under the picker and takes the entry.
+                    self.models = None;
+                    if let Some(screen) = &mut self.roles {
+                        screen.finish(RolesOutcome::Picked(entry));
+                    }
+                    Action::None
+                }
                 PickerKey::Pick(_, reference) => {
                     self.models = None;
                     Action::PickModel(purpose, reference)
@@ -1680,6 +1699,10 @@ impl App {
                     self.config = None;
                     Action::OpenAccounts
                 }
+                ConfigKey::OpenRoles => {
+                    self.config = None;
+                    Action::OpenRoles
+                }
                 change @ (ConfigKey::Save { .. } | ConfigKey::Reset(_)) => Action::Config(change),
             };
         }
@@ -1696,6 +1719,16 @@ impl App {
                     Action::Accounts(request)
                 }
                 request => Action::Accounts(request),
+            };
+        }
+        if let Some(screen) = &mut self.roles {
+            return match screen.handle_key(key) {
+                RolesKey::None => Action::None,
+                RolesKey::Close => {
+                    self.roles = None;
+                    Action::None
+                }
+                request => Action::Roles(request),
             };
         }
         // The panel can be open over a pending approval, and takes the keys while it is.
@@ -2662,6 +2695,76 @@ mod tests {
             state: SignInState::NotSignedIn,
         }];
         AccountsScreen::new(rows, Some("work")).0
+    }
+
+    fn roles_screen() -> RolesScreen {
+        use fontaine_sdk::core::roles::{DefinedIn, RoleRow};
+        let row = RoleRow {
+            name: "coding".into(),
+            builtin: false,
+            used_for: None,
+            when_undefined: None,
+            entries: vec!["a/x".into()],
+            resolved: vec!["a/x".into()],
+            defined_in: DefinedIn::UserFile,
+            used_by: Vec::new(),
+            fallback_files: Vec::new(),
+            session_on: false,
+        };
+        RolesScreen::new(vec![row], Some("coding"), None)
+    }
+
+    #[test]
+    fn a_role_entry_pick_reaches_the_roles_screen_and_leaves_it_open() {
+        let mut app = app();
+        app.roles = Some(roles_screen());
+        assert!(app.covered());
+        app.models = Some(ModelPicker::new(
+            PickerPurpose::RoleEntry,
+            "entry".into(),
+            None,
+            Vec::new(),
+            vec![crate::model_picker::Group::new(
+                "b".into(),
+                fontaine_sdk::core::config::AccountKind::named("openai-compatible"),
+                Ok(vec!["y".into()]),
+                Vec::new(),
+            )],
+        ));
+        let action = press(&mut app, KeyCode::Enter);
+        assert!(matches!(action, Action::None), "{action:?}");
+        assert!(app.models.is_none() && app.roles.is_some());
+        let action = press(&mut app, KeyCode::Char('s'));
+        assert!(
+            matches!(
+                &action,
+                Action::Roles(RolesKey::Save(fontaine_sdk::core::roles::RoleChange::Set {
+                    name,
+                    entries,
+                })) if name == "coding" && entries == &["a/x", "b/y"]
+            ),
+            "{action:?}"
+        );
+    }
+
+    #[test]
+    fn the_roles_screen_takes_pastes_into_its_name_field_and_closes_with_escape() {
+        let mut app = app();
+        app.roles = Some(roles_screen());
+        // Opened on the entries: the first Esc goes back to the list.
+        press(&mut app, KeyCode::Esc);
+        assert!(app.roles.is_some());
+        press(&mut app, KeyCode::Char('a'));
+        app.handle_input(Input::Paste("fast\n".into()));
+        assert!(app.input.is_empty() && app.history.is_empty());
+        assert_eq!(
+            app.roles.as_ref().unwrap().field(),
+            Some(("name: ", "fast".to_string()))
+        );
+        press(&mut app, KeyCode::Esc);
+        assert!(app.roles.is_some());
+        press(&mut app, KeyCode::Esc);
+        assert!(app.roles.is_none());
     }
 
     #[test]
