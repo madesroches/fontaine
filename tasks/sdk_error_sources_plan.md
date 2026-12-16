@@ -34,7 +34,7 @@ changes: the text can only explain a Deny, never change it.
 **Core**
 - `plugins.rs:72` `PluginError { plugin, file, message }`, `#[derive(Clone, Debug, PartialEq, Eq)]`,
   empty `impl Error`. Causes are folded into `message` at `:320`, `:338`, `:343`, `:499`, `:506`,
-  `:581`, `:722`, `:947`, `:1276`, `:1281`, `:1723`.
+  `:581`, `:722`, `:947`, `:1276`, `:1281`, `:1655` (folds `chain(&e)` of the typed `parse_rule` error into the message), `:1723`; the struct literal at `:1923` (`apply_plugins`) needs `source: None`.
 - `plugin_ops.rs:78` `From<PluginError> for OpError` is `OpError::msg(e.to_string())`.
 - `skill_trust.rs:320` `ConfigError::Parse { message: format!("cannot encode the record: {e}") }`.
 - `user_shell.rs:39` `run_user_shell -> Result<UserShellRun, String>` with
@@ -93,7 +93,8 @@ impl ConnectError {
   since `ConnectError`'s Display now carries it.
 - `AccountClient::served_model -> BoxFuture<Result<Option<ServedModel>, RuntimeError>>`;
   `ModelsFetcher::served` returns `RuntimeError` built with `caused` around the `reqwest` error
-  (still `.without_url()`). `ModelHandle::served_model` maps it to `ConnectError::new(&reference.account, e)`.
+  (still `.without_url()`). `ModelHandle::served_model -> BoxFuture<'_, Result<Option<ServedModel>, ConnectError>>` maps it
+  to `ConnectError::new(&reference.account, e)`.
   `fontaine-evals/src/live.rs` prints it with `chain`.
 - `databricks::parse_model_services -> Result<_, RuntimeError>` with
   `RuntimeError::caused("the model services listing is not JSON", e)`. Its caller renders it with
@@ -101,7 +102,7 @@ impl ConnectError {
   exception).
 - `client_for` keeps `Result<Client, String>` and renders `ConnectError` with `chain()` once.
   Its own credential messages already name the account, and its callers' report types carry
-  `String`s; see Decisions.
+  `String`s; see Trade-offs.
 
 ### `PluginError`
 
@@ -112,7 +113,8 @@ impl ConnectError {
   source)`. `impl Error for PluginError` returns the source.
 - The listed sites pass the cause: `"cannot read it"`, `"cannot write it"`, `"cannot encode the
   registry"`, `"cannot resolve it"`, `"not JSON"`, each with the `io`/`serde_json`/`toml` error as
-  the source.
+  the source. `:1655` becomes `in_plugin_caused(plugin, path, format!("`permissions.{key}`"), e)`
+  with the typed `parse_rule` error as the source; the `:1923` struct literal gets `source: None`.
 - `From<PluginError> for OpError` becomes `OpError::caused(e.to_string(), e)`: `chain` skips the
   repeated top line and goes on to the cause.
 
@@ -121,9 +123,8 @@ impl ConnectError {
 - Same shape: add `source: Option<Box<dyn Error + Send + Sync>>` and a `caused(message, source)`
   constructor. Drop the derives the code no longer needs, or implement them by hand ignoring the
   source. `impl Error` returns the source.
-- `build()`: the `fail` closure takes the rune error by value and uses `caused` when its type is
-  `Error + Send + Sync + 'static`. A rune type that isn't keeps today's `to_string()` text.
-  The compile-diagnostics branch stays a message, because it is a rendered report, not an error.
+- `build()`: `fail` becomes a generic fn taking `impl Error + Send + Sync + 'static` and builds
+  `CompositionError::caused(what, error)` at all five setup sites. The compile-diagnostics branch stays a message, because it is a rendered report, not an error.
 - Add `CompositionError::detail(&self) -> String`: `message` followed by the source chain. Use it
   where `core/config/composition.rs` copies `e.message` into `ConfigError::invalid`, so the
   config error a human reads still has the cause.
@@ -162,7 +163,10 @@ credential messages).
 1. **Providers**: add `ConnectError` and `ConnectContext::error`; change `Provider::connect`,
    `ConnectContext::http`, every connector (`anthropic`, `openai`, `gemini`, `openai_compatible`,
    `kimi`, `ollama`, `opencode_go`, `databricks`, `openrouter`, `claude_subscription`), and the
-   test impls in `providers/mod.rs` and `tests/`. Then `served_model` (`mod.rs`, `kimi.rs`,
+   test impl `NoOverride` in `providers/mod.rs`, and callers in `tests/providers.rs` (use `chain`
+   in the `:519` panic). `RuntimeError` has no `PartialEq`, so `assert_eq!` on these results
+   (`providers/mod.rs:569`, `gateway.rs:122,135-136,145-148,167-174`) becomes `matches!` or
+   `.unwrap()` checks on `Ok`. Then `served_model` (`mod.rs`, `kimi.rs`,
    `openai_compatible.rs`, `gateway.rs`), `ModelHandle::served_model`, `parse_model_services`,
    `client_for`, and `fontaine-evals/src/live.rs`.
 2. **PluginError**: add the field, constructors and `source()`; convert the listed sites and
@@ -171,7 +175,9 @@ credential messages).
    `core/config/composition.rs`.
 4. **Core one-offs**: `skill_trust::write`, `run_user_shell` and its TUI caller,
    `resolved_server`/`server_spec` and their callers, and `McpResourceQueries::read_resource`
-   (trait, no-server impl, `SlotQueries`, `builtins.rs`).
+   (trait, no-server impl, `SlotQueries`, `builtins.rs`, and the `Fake` impl and `ScriptedRead`
+   alias in `rust/fontaine-sdk/tests/mcp_resources.rs:249,257`; scripted errors become
+   `Box<dyn Error + Send + Sync>` from `String`).
 5. **Guardian**: the six `chain()` substitutions.
 6. Tests (below), then `cargo fmt`, `cargo clippy --all-targets -- -D warnings`, `cargo test`, and
    `RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --workspace` from `rust/`.
@@ -190,7 +196,7 @@ credential messages).
 - `rust/fontaine-tui/src/ui/commands/workspace.rs`
 - `rust/fontaine/src/mcp_cmd.rs`, `rust/fontaine/src/mcp_probe.rs`
 - `rust/fontaine-evals/src/live.rs`
-- Tests: `rust/fontaine-sdk/tests/{providers,core_network,mcp_scopes}.rs` as signatures require
+- Tests: `rust/fontaine-sdk/tests/{providers,core_network,mcp_scopes,mcp_resources}.rs` as signatures require
 
 ## Trade-offs
 
@@ -236,8 +242,9 @@ Unit tests (each failure path can be built with constructed inputs):
 - `run_user_shell`: failing rig's shell runner needs a broken shell binary. The change is a
   one-line mapping onto `RuntimeError::caused`, whose behavior is already unit-tested, so no new
   test.
-- Guardian sites: the errors at these sites (serde, `StructuredOutputError`, `JoinError`) give
-  the same `chain` text as Display today, so there is no observable change to assert beyond the
-  existing fail-closed tests, which must stay green.
+- Guardian sites: the `JoinError` and serde sites give the same `chain` text as Display today.
+  The `StructuredOutputError` sites (`guardian.rs:383`, `scanner.rs:194`) may now add the cause,
+  since its Prompt variant is transparent over rig's `PromptError`. The existing fail-closed tests
+  still cover the Deny and must stay green.
 
 ## Open Questions
