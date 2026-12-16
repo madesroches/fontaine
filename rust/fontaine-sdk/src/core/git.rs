@@ -35,13 +35,14 @@ mod tests {
             "[core]\n\thooksPath = /elsewhere\n",
         )
         .expect("write include");
-        append_config(
-            dir.path(),
-            &format!(
-                "[include]\n\tpath = {}\n",
-                dir.path().join("extra.cfg").display()
-            ),
-        );
+        // Forward slashes: git config treats a backslash as an escape, which breaks Windows paths.
+        let include = dir
+            .path()
+            .join("extra.cfg")
+            .display()
+            .to_string()
+            .replace('\\', "/");
+        append_config(dir.path(), &format!("[include]\n\tpath = {include}\n"));
         let repo = discover_isolated(dir.path()).expect("discover");
         let snapshot = repo.config_snapshot();
         assert!(
