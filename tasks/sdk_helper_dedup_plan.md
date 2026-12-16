@@ -95,10 +95,6 @@ Different for:
 - key order when keys mix characters above U+FFFF with high-BMP characters: JCS sorts by UTF-16
   code units, the plugin rule by UTF-8 bytes. `{"\uE000":1,"😀":2}` orders differently.
 
-So switching would change the fingerprint of any plugin whose hashed JSON holds a float, a
-large integer or such keys. The large-integer collapse would also make the plugin fingerprint
-*weaker*: two surfaces that differ only in a large integer would hash the same.
-
 ### 3. SHA-256 → lowercase hex
 
 Every site's output is persisted or compared, so it must stay byte-identical:
@@ -151,12 +147,14 @@ It is drained in three places:
 
 - `core/agent/build.rs:159-170`, inside `build_agent`. The scheduler is drained only when
   `scheduling(p)` is true.
-- `core/agent/goal.rs:419` `forward_goal_warning`, after `/goal` set/clear.
+- `core/agent/goal.rs:419` `forward_goal_warning`, called after `clear_goal` and
+  `evaluate_goal` (`agent/goal.rs:448`, `:591`).
 - `fontaine-tui/src/ui/schedule.rs:51` `show_scheduler_warning`, called from
   `ui/mod.rs:953,963`. It shows the text as a plain `transcript.notice`, not a warning.
 
-Any later scheduler warning that no surface drains is lost. That includes warnings from
-headless and ACP runs, which have no `show_scheduler_warning`.
+Any later scheduler warning that no surface drains is lost. Scheduling is off in headless and
+ACP runs (`assemble.rs:680`), so their goal and todo warnings already reach the approver; the
+lost ones are the scheduler's in the TUI path outside `show_scheduler_warning`'s two calls.
 
 **The approver is not reachable at construction.** All three types are built inside
 `Session::create`/`open`/`fork_named` (`core/session.rs:261-265, 301-305`). These are called
@@ -172,7 +170,8 @@ precedent for this shape: `CheckpointStore` buffers `open_warnings` and delivers
 
 - `providers/claude_subscription/cli.rs:801` (pub) parses the first whitespace token of
   `claude --version` output. Its callers are `check_version` at `:431` and `cli_context`
-  (`cli.rs:838`), which calls it on a bare version and keeps the strict whole-string parse.
+  (`cli.rs:838`), which calls it on a bare version. Today that is the first-token parse, so unifying makes
+  `cli_context` strict (see Decisions).
 - `providers/claude_subscription/context.rs:622` (private) parses the whole string, an
   `entry["cli"]` value from the verdicts file.
 
@@ -182,9 +181,10 @@ Two snippets repeat:
 
 - `if let Some(url) = ctx.base_url() { config = config.with_base_url(url) }` in
   `openai.rs:27`, `gemini.rs:27`, `openrouter.rs:56`, `openai_compatible.rs:45`,
-  `ollama.rs:56` and `anthropic.rs:102`.
-- `caused_client(ctx.network).map_err(|e| chain(&e))?` in those six, plus `databricks.rs:141`,
-  `kimi.rs:54` and `opencode_go.rs:122`.
+  `ollama.rs:56` and `anthropic.rs:102` (the `base_url` blocks).
+- `caused_client(ctx.network).map_err(|e| chain(&e))?` in those six (`openai.rs:30`,
+  `gemini.rs:30`, `openrouter.rs:60`, `openai_compatible.rs:48`, `ollama.rs:68`,
+  `anthropic.rs:121`), plus `databricks.rs:141`, `kimi.rs:54` and `opencode_go.rs:122`.
 
 rig 0.46 gives the four config types (`OpenAIConfig`, `GeminiConfig`, `OllamaConfig`,
 `AnthropicConfig`) no shared trait. Their `with_base_url` signatures also differ
@@ -229,7 +229,7 @@ Add a new module `core/git.rs`:
 
 ```rust
 /// The repository enclosing `dir`, opened isolated (only the repository's own config) and strict
-/// (an unparseable config is an error). Isolation keeps attacker-controlled global, system and
+/// (a config with an invalid value is an error). Isolation keeps attacker-controlled global, system and
 /// include config out; strictness makes a malformed config "cannot vouch", never "empty".
 pub(crate) fn discover_isolated(dir: &Path) -> Result<gix::Repository, gix::Error>
 ```
@@ -240,8 +240,8 @@ pub(crate) fn discover_isolated(dir: &Path) -> Result<gix::Repository, gix::Erro
 - `git_fast_path::open_repo`, `ledger::open_repo`, `project_env/sample::tracked_paths` and
   `trust::discover` call it. `trust::open_options` is deleted.
 - `git_head::discover` keeps `isolated()` without strict, with a one-line reason: it only
-  reads `HEAD` for a display label and trusts and runs nothing from the config, so a malformed
-  config should not hide the branch.
+  reads `HEAD` for a display label and trusts and runs nothing from the config, so a config
+  with an invalid value should not hide the branch.
 - `trust.rs`: `hooks_path` and `hooks_installed` share one private
   `discover_as_git(root)` (`Options::default().strict_config(true)`). Its one-line reason:
   git reads `core.hooksPath` and the hooks directory from system and user config too, so this
@@ -273,6 +273,7 @@ pub(crate) fn plugin_canonical_json(value: &Value) -> String;
 
 - Both rules live side by side in `core::digest`, under names that say which digest each one
   feeds. Each has a doc line saying it is frozen.
+- Keep both rules; a future switch goes through the version-tagged migration in Trade-offs.
 - Golden-vector unit tests pin the exact output bytes of both rules over the inputs that
   separate them: floats, `-0.0`, integers above 2^53, astral vs high-BMP keys, and escapes.
   Any future "unification" then fails a test instead of silently changing fingerprints.
@@ -303,6 +304,9 @@ fn walk(
   and push, ignoring the returned flags.
 - `parse_git_args` becomes `walk(...)` with the `positional_kind` / `value_ok` / collect
   closure, followed by the existing `max_positionals` check and `build_git_command`.
+- The `&mut Vec<String>` the positional closure receives is `paths`; the git closure also
+  captures its own `positionals`. Each closure copies its walker's current positional code
+  exactly.
 - Soundness is unchanged: every branch that returned `false`/`None` before still returns
   `None`.
 
@@ -316,12 +320,12 @@ shape: buffer the warnings until an approver is attached, then deliver directly.
 ```rust
 /// Warnings from a session-owned store: held until a surface attaches its approver, then
 /// delivered at once and every later one sent straight through. Advisory state.
-pub struct WarnSlot { state: Mutex<Slot> }
+pub(crate) struct WarnSlot { state: Mutex<Slot> }
 enum Slot { Pending(Vec<String>), Attached(Arc<dyn Approver>) }
 impl WarnSlot {
     pub(crate) fn warn(&self, message: String);
     /// Delivers what is pending; later calls replace the approver (an agent rebuild).
-    pub fn attach(&self, approver: Arc<dyn Approver>);
+    pub(crate) fn attach(&self, approver: Arc<dyn Approver>);
 }
 impl Drop for WarnSlot { /* pending messages go to tracing::warn!, never dropped silently */ }
 ```
@@ -332,6 +336,11 @@ impl Drop for WarnSlot { /* pending messages go to tracing::warn!, never dropped
     keep-the-first rule both go away.
   - The lock is `lock_recovering`, with the existing "advisory" reason.
   - The approver is called after the lock is released.
+  - Each store calls `WarnSlot::warn` only after dropping its own state lock (collect the
+    message, warn after the guard drops) in `Scheduler::due()`, `clear` and `apply`; today
+    `due()` and `SessionGoal::remove_file()` warn while holding it.
+  - `warn_slot`, `WarnSlot` and `attach` are `pub(crate)`; the stores' `attach_approver` stays
+    `pub` because `tests/goal.rs` and `tests/sessions.rs` are external crates.
 - `build_agent` (`build.rs:159-170`) attaches the approver to todos and goal, and to the
   scheduler inside `if scheduling(p)` after `settle_expired`. With scheduling off, the
   scheduler slot stays unattached (documented: a saved schedule "is left on disk and never
@@ -428,12 +437,11 @@ Each step is independent and leaves the tree green. Run the step's tests before 
 3. **Flag walker.**
    - First, add characterization tests to `preclassify.rs` covering both walkers, and run
      them on the old code:
-     - `--flag=value`, `--flag value`, `--flag=` on a `None` flag
-     - `--` alone, `-n5`, `-abn 5`, `-n` at the end of argv
-     - an unknown short letter in a cluster
-     - `-` as a positional
+     (the rest is already covered by `tests/preclassify.rs`):
+     - `-` as a positional, in both walkers
      - a `Word` value starting with `-`
-     - `RevPath` with two colons
+     - an empty `--flag=` on a `None` flag
+     - git attached and cluster forms: `git log -n5`, `git tag -ln2`
    - Then merge `Val`/`GitVal` and the two `value_ok`s, introduce `Flags` and `walk`, and
      rewrite `curated` and `parse_git_args` on top of them.
 4. **WarnSlot.**
@@ -443,9 +451,10 @@ Each step is independent and leaves the tree green. Run the step's tests before 
    - Rewrite the `take_warning` call sites onto a recording approver: `tests/goal.rs`,
      `tests/sessions.rs`, and the in-crate asserts at `schedule.rs:1519,1544,1549,1569,1574,
      1592,1594,1602,1752` and `todos.rs:153,179,188,190`. The test approvers already in
-     `todos.rs:210` and `schedule.rs:1637` can serve.
+     `todos.rs:210` and `schedule.rs:1637` are local to one test function; move each to its
+     test module's scope before reusing it.
 5. **parse_version.** Unify as described, move the `"2.1.318 (Claude Code)\n"` assertion to
-   `reported_version`, and add a whole-string assertion for the verdicts form.
+   `reported_version` (re-point or rename `versions_parse_from_the_first_token`, `cli.rs:1263`), and add a whole-string assertion for the verdicts form.
 6. **Provider helpers.** Add `ConnectContext::http` and convert the nine providers.
 7. **Confine.** Collapse the six pairs, then update registration, `notebook.rs` tests,
    `tests/grep_ls.rs` and `tests/tools_choke_point.rs`.
@@ -459,8 +468,9 @@ Each step is independent and leaves the tree green. Run the step's tests before 
      constructors take a `Confine` and the `_external` forms are gone;
      `SessionTodos`/`SessionGoal`/`Scheduler::take_warning` are replaced by `attach_approver`;
      `cli::parse_version` parses a bare version.
-   - One bullet saying scheduler warnings now surface as warnings and are no longer lost in
-     headless and ACP runs.
+   - One bullet saying scheduler warnings now surface as TUI warnings and are no longer lost
+     when no surface drains them. Goal and todo warnings in headless runs already reach the
+     approver.
 10. Run the full CI step set from `rust/` (see Testing Strategy).
 
 ## Files to Modify
@@ -473,7 +483,8 @@ Each step is independent and leaves the tree green. Run the step's tests before 
   `skill_trust.rs`
 - `todos.rs`, `goal.rs`, `schedule.rs`, `agent/build.rs`, `agent/goal.rs`
 - `providers/mod.rs`, `providers/{openai,gemini,openrouter,openai_compatible,ollama,anthropic,databricks,kimi,opencode_go,cache_wire}.rs`
-- `providers/claude_subscription/{cli,context,protocol,reminder}.rs`
+- `providers/claude_subscription/{cli,context,protocol,reminder}.rs`,
+  `providers/claude_subscription/context/tests.rs`
 - `activity.rs`, `credentials.rs`
 
 **SDK, `fontaine-sdk/src/tools/`:**
@@ -503,9 +514,6 @@ Each step is independent and leaves the tree green. Run the step's tests before 
   generics and two impls for a guarantee that a reviewer of the two static spec tables already
   gives. One enum removes the most code. Every new kind still fails closed in specs that do
   not list it.
-- **rig list: test vs. upstream request.** Asking rig to export the list removes the copy, but
-  depends on an external release. The drift test works now and catches the common drifts. The
-  two do not exclude each other (see the drift-test item).
 
 ## Documentation
 
@@ -533,8 +541,10 @@ All of these are unit or in-crate integration tests. Nothing needs a live servic
 - **gix.**
   - The existing `trust`, `ledger`, `git_fast_path` and `project_env` tests.
   - A new `discover_isolated` test: a repo whose `.git/config` holds an `include.path`
-    pointing to a file that sets `core.hooksPath` sees no `hooksPath`, and a repo with an
-    unparseable `.git/config` returns `Err`. This pins both flags, whose loss would be silent.
+    pointing to a file that sets `core.hooksPath` sees no `hooksPath`, and a repo whose
+    `.git/config` holds `[core]\n\tbare = notabool` returns `Err` (a syntax error fails in lenient
+    mode too; only an invalid value separates strict from lenient). This pins both flags,
+    whose loss would be silent.
 - **Flag walker.**
   - The characterization tests from step 3, written green on the old code.
   - The existing preclassify tests, including `git_fast_path_rejects_unsupported_invocations`.
@@ -557,7 +567,9 @@ All of these are unit or in-crate integration tests. Nothing needs a live servic
   tool's `confine` flag is still asserted both ways.
 - **Snapshot.** The new `rows_are_pinned` snapshot.
 - **rig drift.** The new test.
-- **CI gates**, from `rust/`:
+- **CI gates**, from `rust/` (the full set is AGENTS.md "Essential Commands" and
+  `.github/workflows/ci.yml`, which also include the pg2 rustdoc, the Windows pg2 check and the
+  `--guardian none` eval):
   - `cargo fmt --check`
   - `cargo clippy --all-targets -- -D warnings`
   - `cargo clippy --all-targets --features fontaine/pg2 -- -D warnings` (Linux)
@@ -567,9 +579,7 @@ All of these are unit or in-crate integration tests. Nothing needs a live servic
   - the two `fixture` evals
   - the Windows cross clippy (`IMGUI_SYS_SKIP_CC=1 cargo clippy --all-targets --target x86_64-pc-windows-gnu -- -D warnings`)
 
-## Open Questions
+## Decisions
 
-- **Plugin canonical JSON:** keep both rules (plugin rule frozen beside JCS), or move plugins
-  to JCS with a version-tagged fingerprint migration? Nothing in the codebase records a choice
-  for the plugin fingerprint, and the trade-off is the maintainer's call. The plan defaults to
-  keeping both.
+- 2026-12-16: `cli_context` (`cli.rs:838`) now parses strictly (whole string), where it used the
+  first-token parse before; a minor accepted behaviour change.
