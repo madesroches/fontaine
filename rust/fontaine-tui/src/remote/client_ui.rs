@@ -1203,6 +1203,31 @@ mod tests {
     }
 
     #[test]
+    fn an_attached_bar_keeps_the_agents_count_with_no_agent_list() {
+        let mut host = app();
+        host.agent_summaries = vec![crate::remote::AgentSummary {
+            id: Some("agent-3".into()),
+            name: "worker".into(),
+            parent: None,
+            agent_type: String::new(),
+            model: String::new(),
+            status: "running".into(),
+            depth: 1,
+            spend: String::new(),
+            idle: false,
+        }];
+        host.status.running_agents = 1;
+        let mut device = RemoteClientUi::new(app());
+        device.event(RemoteEvent::Status {
+            status: Box::new(Status::of(&host)),
+        });
+        crate::statusbar::render_default(&mut device.app);
+        assert!(!device.app.agent_list.has_rows());
+        let text = screen_text(&mut device.app).join("\n");
+        assert!(text.contains("1 agent running"), "{text}");
+    }
+
+    #[test]
     fn interrupt_and_local_only_keys_are_sorted_out() {
         let mut ui = RemoteClientUi::new(app());
         ui.event(RemoteEvent::Status {
