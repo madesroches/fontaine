@@ -99,7 +99,7 @@ Messages, using the CLI's existing wording where one exists:
 
 The `Ambiguous` message now points at `{name}:*`, the new way out of the ambiguity.
 
-`TargetError` is a typed enum because both callers and the unit tests dispatch on the kind. The
+`TargetError` is a typed enum so the unit tests can assert the kind. The
 CLI's existing tests assert substrings of these messages, so the wording above keeps them green:
 "no skill or installed plugin" and "both".
 
@@ -107,18 +107,21 @@ CLI's existing tests assert substrings of these messages, so the wording above k
 
 Add `pub fn plugin_names(&self) -> Vec<String>` to `AgentRuntime`, returning
 `self.plugin_state.sigs.keys().cloned().collect()`. These are the plugins the session loaded and
-the plugins its `extensions()` came from, so the two always agree, including after
-`/reload-plugins`.
+the plugins its `extensions()` came from, so the two agree, including after
+`/reload-plugins`, except under `--bare`, where `extensions()` is empty but the plugin sigs are
+still filled: a plugin target then gives `PluginWithoutSkills`.
 
 ### CLI (`fontaine/src/plugin.rs`)
 
 - Delete `named_skills`. `trust` calls `skill_trust::trust_targets(&extensions, &plugin_names,
   name)` and maps the error into `Failure` (`Box<dyn Error>`, so the `TargetError` itself is the error).
 - `untrust` also accepts `<plugin>:*`: strip the suffix and force the plugin-prefix branch, with no
-  ambiguity check. The bare forms stay as they are. With no matching record the message stays
+  ambiguity check. The bare forms stay as they are. `untrust`'s own ambiguity message also
+  suggests `{name}:*` to untrust the plugin's skills. With no matching record the message stays
   ``no trusted skill or plugin named `{name}` ``.
 - Update the `Trust` and `Untrust` variant docs and the `TrustArgs.name` doc in `cli.rs` (~504-512)
-  to mention `<plugin>:*`. The CLI keeps recording already-trusted skills again. That is harmless
+  to mention `<plugin>:*`, and the shared `NameArgs.name` doc (~572, "…or a skill name for
+  untrust") so untrust's argument help covers `<skill>`, `<plugin>` and `<plugin>:*`. The CLI keeps recording already-trusted skills again. That is harmless
   and idempotent.
 
 ### TUI (`ui/commands/skills.rs`)
@@ -126,18 +129,20 @@ the plugins its `extensions()` came from, so the two always agree, including aft
 1. Parse `trust <target>` as today. Usage: `usage: /skills, or /skills trust <skill>|<plugin>|<plugin>:*`.
 2. `skill_trust::trust_targets(&extensions, &runtime.plugin_names(), target)`. Show an error in
    the transcript with its `Display`.
-3. Drop the skills whose `trust_state` is `Trusted`. If none remain, show a notice:
+3. A target ending in `:*`, or a bare target that is not a non-project skill
+   (`extensions.skill(target)` filtered by scope), is a plugin form, and `{plugin}` is the target
+   without `:*`. Drop the skills whose `trust_state` is `Trusted`. If none remain, show a notice:
    - when one skill was named and it is trusted: `` `{name}` is already trusted at this version ``
      (today's text);
-   - when a plugin expanded: `` every skill of `{plugin}` is already trusted at this version ``.
-4. One remaining skill: open today's single-skill dialog, unchanged (heading
+   - when a plugin form was used: `` every skill of `{plugin}` is already trusted at this version ``.
+4. One remaining skill (even from a plugin form): open today's single-skill dialog, unchanged (heading
    `Honour the allowed-tools of <skill>?`).
 5. Several remaining skills: write the full multi-skill description to the transcript as a
    notice, the same pattern as `confirm_plugin`. Then open
    `Dialog::SkillTrust(skill_trust_prompt::new_many(&pending, SkillTrustFooter::Command))`.
 6. On `y`, make one `skill_trust::trust(config_dir, pending.iter().map(record_of).collect())`
    call. On success, call `runtime.state.record_skill_trust(name, digest)` for each skill and add
-   one notice: a single skill keeps today's text; several get
+   one notice: one remaining skill keeps today's text; several get
    `trusted {n} skills of `{plugin}`: their allowed-tools count after /reload-plugins or from the next session start`.
    On `n`, or on error, behave as today: record nothing.
 
@@ -187,7 +192,7 @@ hint becomes `[trust <skill>|<plugin>|<plugin>:*]` and the `Skills` variant doc 
    `trust_targets`, with unit tests (see Testing). In `rust/fontaine-sdk/src/core/agent.rs`, add
    `AgentRuntime::plugin_names`.
 2. **CLI.** In `rust/fontaine/src/plugin.rs`, delete `named_skills` and call `trust_targets`, and
-   add `<plugin>:*` support to `untrust`. Update the doc comment in `rust/fontaine/src/cli.rs`.
+   add `<plugin>:*` support to `untrust`. Update the doc comments in `rust/fontaine/src/cli.rs`, including `NameArgs.name`.
    Extend `rust/fontaine/tests/plugin.rs`.
 3. **Dialog.** In `rust/fontaine-tui/src/skill_trust_prompt.rs`, split out `details`, and add
    `describe_many` and `new_many` with unit tests. Move `SHOWN_ROWS` or make it `pub(crate)` in
@@ -249,16 +254,16 @@ Unit tests in `skill_trust_prompt.rs`:
 - the intent note and the footer appear exactly once;
 - a stale skill in the list shows its `+`/`-` diff.
 
-TUI tests in `fontaine-tui/tests/plugins_live.rs`, using a new two-skill plugin (e.g. `pair`) added
+TUI tests in `fontaine-tui/tests/plugins_live.rs`, using a new two-skill plugin (`pair`) added
 to the `marketplace()` fixture, with `allowed-tools` on both skills; the existing `tools` plugin
-stays unchanged, installed through `/plugin install` with both per-skill trust
+stays unchanged. `pair` is installed with `/plugin install pair@local` with both per-skill trust
 questions declined:
 
-- `/skills trust p:*` opens one dialog (`Honour the allowed-tools of these 2 skills?`) listing
+- `/skills trust pair:*` opens one dialog (`Honour the allowed-tools of these 2 skills?`) listing
   both; `n` writes no `skill-trust.toml`; `y` records both names in one file, and the ledger has
   two `skill_trust` entries;
-- `/skills trust p` (bare plugin name) behaves the same;
-- after trusting one skill directly, `/skills trust p:*` opens the single-skill dialog for the
+- `/skills trust pair` (bare plugin name) behaves the same;
+- after trusting one skill directly, `/skills trust pair:*` opens the single-skill dialog for the
   other skill only; after trusting both, it gives the "every skill … already trusted" notice and
   no dialog;
 - `/skills trust nope:*` shows the `no installed, enabled plugin` error.
