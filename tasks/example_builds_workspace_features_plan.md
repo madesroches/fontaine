@@ -64,8 +64,9 @@ defines it. Its features resolve across every member, as `cargo test`'s do.
 `example_bin(package, name)` keeps its signature. `package` still names the expected owner, and
 `artifact_executable` gains a `package` filter: it accepts a `compiler-artifact` only when the
 artifact's `package_id` belongs to `package`. Cargo 1.100's `package_id` is the
-package-ID-spec form `path+file:///…/<pkg>#<version>`, and the filter matches the
-`/<pkg>#` segment. `build_and_copy` panics when the build output has an executable artifact
+package-ID-spec form `path+file:///…/<dir>#<version>` when the directory name equals the
+package name, and `path+file:///…/<dir>#<pkg>@<version>` when it differs. The filter accepts
+both: the last path segment followed by `#<version>`, or the fragment `<pkg>@<version>`. `build_and_copy` panics when the build output has an executable artifact
 for `name` but none from `package`, naming the package that did produce it, so a wrong owner
 never silently runs another package's binary. `artifact_executable` returns a result that
 distinguishes "found under another package" from "not found". The guessed
@@ -134,7 +135,8 @@ build-dependency only, gets debuginfo 0, which propagates up through `rig_*`, `r
      to `cargo build --workspace --example {name}` and say that `package` is the expected owner.
    - Give `artifact_executable(stdout, package, name)` the `package` argument and filter on
      `package_id`. Add a helper `package_id_names(id, package)` that accepts the
-     `…/<package>#<version>` form.
+     `…/<package>#<version>` and `…#<package>@<version>` forms, comparing whole segments so
+     `fontaine` never matches `fontaine-sdk`.
    - Make `build_and_copy` panic on the wrong-owner case described in Design §1.
    - Rewrite the module doc paragraph (lines 15–20) to describe one `--workspace` setup script
      and the per-package-run trade-off.
@@ -192,6 +194,7 @@ build-dependency only, gets debuginfo 0, which propagates up through `rig_*`, `r
   - `artifact_executable` picks the executable whose `package_id` names the requested package.
     It ignores a same-named example from another package and a `lib` artifact.
   - It accepts the `path+file:///ws/rust/fontaine#0.1.0` `package_id` form.
+  - It accepts the `path+file:///ws/rust/some-dir#fontaine@0.1.0` form, and rejects it for `some-dir`.
   - When the only executable named `name` comes from another package, it reports "found under
     another package" with that package's name, and `build_and_copy` panics on it.
   - It does not mistake a package whose name has the requested one as a suffix or prefix
