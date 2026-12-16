@@ -594,3 +594,4 @@ All of these are unit or in-crate integration tests. Nothing needs a live servic
 
 - 2026-12-16: `cli_context` (`cli.rs:838`) now parses strictly (whole string), where it used the
   first-token parse before; a minor accepted behaviour change.
+- 2026-12-16: Implementation: the in-crate warning tests share one `Recorder` approver in `warn_slot::tests` instead of moving each local approver to its test module, and `discover_isolated` returns `gix::Error` (the plan's stated type, not `gix::discover::Error`).

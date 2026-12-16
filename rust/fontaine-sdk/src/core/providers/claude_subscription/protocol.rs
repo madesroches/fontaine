@@ -215,7 +215,7 @@ fn alias_part(name: &str) -> String {
         return name.to_string();
     }
     let digest = Sha256::digest(name.as_bytes());
-    let hash: String = digest.iter().take(4).map(|b| format!("{b:02x}")).collect();
+    let hash = crate::core::digest::hex(&digest[..4]);
     let stem: String = name
         .chars()
         .map(|c| if plain(c) { c } else { '_' })

@@ -41,8 +41,7 @@ pub struct Sample {
 /// Tracked paths relative to `root`: git's index when `root` is in a repository, otherwise the
 /// files an ignore-aware walk finds.
 fn tracked_paths(root: &Path) -> Vec<String> {
-    let options = gix::open::Options::isolated().strict_config(true);
-    if let Ok(repo) = gix::discover_opts(root, gix::discover::upwards::Options::default(), options)
+    if let Ok(repo) = crate::core::git::discover_isolated(root)
         && let Ok(index) = repo.index_or_empty()
     {
         let paths: BTreeSet<String> = index

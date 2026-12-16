@@ -19,8 +19,6 @@ use super::derived_facts::unlisted_facts;
 use super::{
     AccountClient, CacheScope, ConnectContext, CredentialPolicy, PromptCaching, Provider, vendor,
 };
-use crate::core::transport::caused_client;
-use crate::tools::error_chain::chain;
 
 pub struct OpenRouter;
 
@@ -57,7 +55,7 @@ impl Provider for OpenRouter {
             config = config.with_base_url(url);
         }
         Ok(Arc::new(Connected {
-            client: config.connect(caused_client(ctx.network).map_err(|e| chain(&e))?),
+            client: config.connect(ctx.http()?),
             caching: PromptCaching::of(ctx.account),
             warn: ctx.warn.clone(),
             thinking_off: ctx.account.thinking_off.unwrap_or(true),

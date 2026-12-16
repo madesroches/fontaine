@@ -32,7 +32,7 @@ use super::{
     PromptCaching, Provider, vendor,
 };
 use crate::core::config::{Account, Wire};
-use crate::core::transport::{Decorated, Decoration, caused_client, reqwest_client};
+use crate::core::transport::{Decorated, Decoration, reqwest_client};
 use crate::tools::error_chain::chain;
 
 /// The catalog schema whose model services the listing reads.
@@ -138,7 +138,7 @@ impl Provider for Databricks {
             .trim_end_matches('/')
             .to_string();
         let key = ctx.api_key().unwrap_or_default();
-        let http = caused_client(ctx.network).map_err(|e| chain(&e))?;
+        let http = ctx.http()?;
 
         let openai = |route: Route, root: &str| {
             OpenAIConfig::with_key(&DBX_DIALECT, key.as_str())

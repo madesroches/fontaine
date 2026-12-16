@@ -475,6 +475,12 @@ impl ConnectContext<'_> {
         }
     }
 
+    /// The HTTP client every provider sends through, with the network settings applied.
+    pub(crate) fn http(&self) -> Result<crate::core::transport::CausedClient, String> {
+        crate::core::transport::caused_client(self.network)
+            .map_err(|e| crate::tools::error_chain::chain(&e))
+    }
+
     pub(crate) fn base_url(&self) -> Option<&str> {
         self.account.base_url.as_deref().filter(|u| !u.is_empty())
     }

@@ -1214,3 +1214,16 @@ fn the_fingerprint_covers_files_a_manifest_path_names() {
     );
     assert_ne!(before, fingerprint(&root));
 }
+
+/// Pins the whole fingerprint pipeline: a change anywhere in it holds every installed plugin's
+/// auto-updates without an error.
+#[test]
+fn the_fingerprint_of_a_fixture_plugin_is_pinned() {
+    let w = World::new();
+    let root = w.root.join("pinned/p");
+    approved_plugin(&root);
+    assert_eq!(
+        fingerprint(&root),
+        "e311d1b69a3364a85c127629c3cba50b0240763c733b4ec618636888f15db363"
+    );
+}

@@ -4,8 +4,6 @@ use rig_core::providers::openai::OpenAIConfig;
 
 use super::simple::SimpleConnected;
 use super::{AccountClient, ConnectContext, CredentialPolicy, Provider, vendor};
-use crate::core::transport::caused_client;
-use crate::tools::error_chain::chain;
 
 pub struct OpenAi;
 
@@ -27,7 +25,7 @@ impl Provider for OpenAi {
         if let Some(url) = ctx.base_url() {
             config = config.with_base_url(url);
         }
-        let client = config.connect(caused_client(ctx.network).map_err(|e| chain(&e))?);
+        let client = config.connect(ctx.http()?);
         Ok(Arc::new(SimpleConnected::new(client, vendor("openai"))))
     }
 }

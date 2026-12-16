@@ -17,7 +17,7 @@ use crate::tools::descriptor;
 use crate::tools::display::compact_count;
 use crate::tools::error_chain::chain;
 use crate::tools::gate::ROOT_AGENT;
-use crate::tools::lock::{lock, lock_recovering};
+use crate::tools::lock::lock;
 use crate::tools::risk::RiskClass;
 use rig_agent::agent::{AgentHook, HookContext, OutcomeAction, OutcomeEvent};
 use rig_agent::completion::StructuredOutputError;
@@ -36,7 +36,9 @@ use crate::core::config;
 use crate::core::ledger::{GoalEvent, Ledger};
 use crate::core::models::GuardianModel;
 use crate::core::owner_only;
+use crate::core::permissions::Approver;
 use crate::core::turn::TurnOutcome;
+use crate::core::warn_slot::WarnSlot;
 use crate::cost::CostBasis;
 
 pub const GOAL_FILE: &str = "goal.json";
@@ -499,7 +501,7 @@ pub struct SessionGoal {
     state: Mutex<GoalState>,
     path: PathBuf,
     ledger: Arc<Ledger>,
-    warning: Mutex<Option<String>>,
+    warnings: WarnSlot,
 }
 
 impl SessionGoal {
@@ -509,12 +511,13 @@ impl SessionGoal {
             state: Mutex::default(),
             path: session_dir.join(GOAL_FILE),
             ledger,
-            warning: Mutex::default(),
+            warnings: WarnSlot::default(),
         }
     }
 
     /// The saved goal, with its counters fresh. A file that cannot be read or parsed leaves no
-    /// goal and a warning for [`take_warning`](Self::take_warning); a missing one is no problem.
+    /// goal and a warning for the approver given to [`attach_approver`](Self::attach_approver); a
+    /// missing one is no problem.
     pub fn load(session_dir: &Path, ledger: Arc<Ledger>) -> SessionGoal {
         let goal = SessionGoal::new(session_dir, ledger);
         let loaded = match std::fs::read(&goal.path) {
@@ -543,13 +546,13 @@ impl SessionGoal {
     }
 
     fn warn(&self, message: String) {
-        // Advisory: it is shown once and decides nothing.
-        lock_recovering(&self.warning).get_or_insert(message);
+        self.warnings.warn(message);
     }
 
-    /// The warning left by a load or a failed file change, once.
-    pub fn take_warning(&self) -> Option<String> {
-        lock_recovering(&self.warning).take()
+    /// Sends the warnings of a load or a failed file change to `approver`, and every later one
+    /// as it happens.
+    pub fn attach_approver(&self, approver: Arc<dyn Approver>) {
+        self.warnings.attach(approver);
     }
 
     /// Root-agent actions that advance a goal. A read, a `job_output` poll and a monitor start do
@@ -593,11 +596,13 @@ impl SessionGoal {
         }
     }
 
-    fn remove_file(&self) {
+    /// The warning for a file that could not be removed. The caller warns once its state lock is
+    /// released.
+    fn remove_file(&self) -> Option<String> {
         match std::fs::remove_file(&self.path) {
-            Ok(()) => {}
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-            Err(e) => self.warn(format!(
+            Ok(()) => None,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+            Err(e) => Some(format!(
                 "the saved goal {} was not removed, so it returns when the session resumes: {}",
                 self.path.display(),
                 chain(&e)
@@ -623,9 +628,14 @@ impl SessionGoal {
 
     /// Clears the active goal.
     pub fn clear(&self) -> Option<Cleared> {
-        let mut state = lock(&self.state, "goal");
-        let active = state.active.take()?;
-        self.remove_file();
+        let (active, warning) = {
+            let mut state = lock(&self.state, "goal");
+            let active = state.active.take()?;
+            (active, self.remove_file())
+        };
+        if let Some(warning) = warning {
+            self.warn(warning);
+        }
         Some(Cleared {
             condition: active.condition,
             evaluations: active.evaluations,
@@ -865,6 +875,31 @@ impl SessionGoal {
         caps: &GoalCaps,
         priced: bool,
     ) -> Option<Applied> {
+        let mut removal_warning = None;
+        let applied = self.apply_locked(
+            result,
+            spend_now,
+            paused_now,
+            caps,
+            priced,
+            &mut removal_warning,
+        );
+        // Warned once the state lock is released: the approver may do anything.
+        if let Some(warning) = removal_warning {
+            self.warn(warning);
+        }
+        applied
+    }
+
+    fn apply_locked(
+        &self,
+        result: Evaluation,
+        spend_now: Spend,
+        paused_now: Duration,
+        caps: &GoalCaps,
+        priced: bool,
+        removal_warning: &mut Option<String>,
+    ) -> Option<Applied> {
         let mut state = lock(&self.state, "goal");
         let goal = state.active.as_mut()?;
         goal.pending = false;
@@ -894,7 +929,7 @@ impl SessionGoal {
                     spend: spend_since(&spend_now, &goal.spend_base),
                 };
                 state.active = None;
-                self.remove_file();
+                *removal_warning = self.remove_file();
                 if ended == Judgment::Met {
                     state.last_achieved = Some(summary.clone());
                 }

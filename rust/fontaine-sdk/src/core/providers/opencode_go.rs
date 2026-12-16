@@ -34,7 +34,7 @@ use super::{
 };
 use crate::core::config::{Account, Wire};
 use crate::core::credentials::{self, OAuthTokens, StoredCredential};
-use crate::core::transport::{AuthPlacement, Decorated, Decoration, caused_client, reqwest_client};
+use crate::core::transport::{AuthPlacement, Decorated, Decoration, reqwest_client};
 use crate::tools::error_chain::chain;
 use crate::tools::tls::LoadedNetwork;
 
@@ -119,7 +119,7 @@ impl Provider for OpencodeGo {
                 .map_err(|_| "the session id cannot be sent as an HTTP header".to_string())?;
             headers.push((HeaderName::from_static("x-opencode-session"), value));
         }
-        let base_client = caused_client(ctx.network).map_err(|e| chain(&e))?;
+        let base_client = ctx.http()?;
         let http = |placement: AuthPlacement| {
             Ok::<_, String>(Decorated::new(
                 base_client.clone(),

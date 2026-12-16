@@ -25,7 +25,6 @@ use futures::future::BoxFuture;
 use rig_core::tool::{DynamicTool, ManagedToolSink, ManagedToolToken};
 use rmcp::model::{ContentBlock, GetPromptRequestParams, GetPromptResponse, PromptMessage, Role};
 use serde_json::json;
-use sha2::{Digest, Sha256};
 
 use super::mcp_supervisor::{
     MCP_DRAIN_BOUND, McpServerState, ReconnectTarget, ServerConnector, ServerSlot, Supervisor,
@@ -198,12 +197,7 @@ pub fn server_digest(name: &str, server: &McpServer) -> String {
     if let Some(helper) = &server.headers_helper {
         canonical["headers_helper"] = json!(helper);
     }
-    let bytes =
-        serde_jcs::to_vec(&canonical).unwrap_or_else(|_| canonical.to_string().into_bytes());
-    Sha256::digest(bytes)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
+    crate::core::digest::sha256_hex(crate::core::digest::jcs(&canonical))
 }
 
 /// The transport's literal env map: `[env]` entries with the server's own `.mcp.json` `env`
@@ -1318,11 +1312,7 @@ mod tests {
             "name": "srv", "command": "echo", "args": ["${TOKEN}"],
             "env_vars": null, "env": null, "url": null,
         });
-        use sha2::Digest;
-        let old: String = sha2::Sha256::digest(serde_jcs::to_vec(&shape).unwrap())
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect();
+        let old = crate::core::digest::sha256_hex(crate::core::digest::jcs(&shape));
         assert_eq!(plain, old);
     }
 

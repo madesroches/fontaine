@@ -1,0 +1,37 @@
+---
+source: fontaine-sdk/src/tools/descriptor.rs
+expression: rows
+---
+shell risk=Arbitrary path_free=false destructive=Shell specifier=Shell claude=["Bash"] kind=Execute
+job_output risk=ReadOnly path_free=true destructive=Never specifier=None claude=["BashOutput", "TaskOutput", "BashOutputTool", "AgentOutput", "AgentOutputTool"] kind=Read
+job_cancel risk=Arbitrary path_free=true destructive=Never specifier=None claude=["KillShell", "KillBash", "TaskStop"] kind=Other
+monitor risk=Arbitrary path_free=false destructive=Shell specifier=Shell claude=["Monitor"] kind=Execute
+powershell risk=Arbitrary path_free=false destructive=Always specifier=None claude=["PowerShell"] kind=Execute
+read risk=ReadOnly path_free=false destructive=Never specifier=Path claude=["Read"] kind=Read
+edit risk=WorkspaceWrite path_free=false destructive=FileWrite specifier=Path claude=["Edit", "MultiEdit"] kind=Edit
+write risk=WorkspaceWrite path_free=false destructive=FileWrite specifier=Path claude=["Write"] kind=Edit
+notebook_edit risk=WorkspaceWrite path_free=false destructive=FileWrite specifier=Path claude=["NotebookEdit"] kind=Edit
+ls risk=ReadOnly path_free=false destructive=Never specifier=Path claude=["LS"] kind=Search
+glob risk=ReadOnly path_free=false destructive=Never specifier=Path claude=["Glob"] kind=Search
+grep risk=ReadOnly path_free=false destructive=Never specifier=Path claude=["Grep"] kind=Search
+lsp risk=ReadOnly path_free=false destructive=Never specifier=Path claude=["LSP"] kind=Search
+webfetch risk=Arbitrary path_free=false destructive=Always specifier=Domain claude=["WebFetch"] kind=Fetch
+websearch risk=Arbitrary path_free=false destructive=Always specifier=None claude=["WebSearch"] kind=Fetch
+agent risk=Arbitrary path_free=false destructive=Always specifier=Name claude=["Agent", "Task"] kind=Other
+skill risk=ReadOnly path_free=true destructive=Never specifier=Name claude=["Skill"] kind=Other
+send_message risk=Arbitrary path_free=false destructive=Always specifier=None claude=["SendMessage"] kind=Other
+board_show risk=ReadOnly path_free=true destructive=Never specifier=None claude=["TaskList", "TaskGet"] kind=Other
+board_update risk=Arbitrary path_free=false destructive=Always specifier=None claude=["TaskCreate", "TaskUpdate"] kind=Other
+ask_user_question risk=ReadOnly path_free=true destructive=Never specifier=None claude=["AskUserQuestion"] kind=Other
+todo_write risk=ReadOnly path_free=true destructive=Never specifier=None claude=["TodoWrite"] kind=Think
+cron_create risk=Arbitrary path_free=true destructive=Always specifier=None claude=["CronCreate"] kind=Other
+cron_jobs risk=ReadOnly path_free=true destructive=Never specifier=None claude=["CronList"] kind=Other
+cron_delete risk=ReadOnly path_free=true destructive=Never specifier=None claude=["CronDelete"] kind=Other
+schedule_wakeup risk=ReadOnly path_free=true destructive=Never specifier=None claude=["ScheduleWakeup"] kind=Other
+models risk=ReadOnly path_free=true destructive=Never specifier=None claude=[] kind=Other
+tool_search risk=ReadOnly path_free=true destructive=Never specifier=None claude=["ToolSearch"] kind=Other
+draft_bug_report risk=Arbitrary path_free=true destructive=Always specifier=None claude=[] kind=Other
+advisor risk=Arbitrary path_free=true destructive=Never specifier=None claude=[] kind=Other
+list_mcp_resources risk=Arbitrary path_free=true destructive=Never specifier=None claude=["ListMcpResources"] kind=Other
+read_mcp_resource risk=Arbitrary path_free=true destructive=Never specifier=None claude=["ReadMcpResource"] kind=Read
+memory risk=WorkspaceWrite path_free=true destructive=Always specifier=None claude=[] kind=Other

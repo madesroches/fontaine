@@ -19,7 +19,6 @@ use super::kimi_quota::KimiQuota;
 use super::list_ids;
 use super::{AccountClient, Billing, ConnectContext, CredentialPolicy, Provider, ServedModel};
 use crate::core::quota::QuotaSource;
-use crate::core::transport::caused_client;
 use crate::tools::error_chain::chain;
 
 const ENDPOINT: &str = "https://api.kimi.com/coding/v1";
@@ -51,7 +50,7 @@ impl Provider for Kimi {
         let config = OpenAIConfig::with_key(&KIMI_DIALECT, ctx.api_key().unwrap_or_default())
             .with_auth(Auth::OptionalBearer)
             .with_base_url(endpoint);
-        let client = config.connect(caused_client(ctx.network).map_err(|e| chain(&e))?);
+        let client = config.connect(ctx.http()?);
         let quota =
             Arc::new(KimiQuota::new(ctx.network, endpoint, ctx.api_key()).map_err(|e| chain(&e))?);
         let models =

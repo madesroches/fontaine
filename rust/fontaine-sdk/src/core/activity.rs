@@ -309,12 +309,12 @@ impl Drop for Hold {
 
 /// A root turn's span; see [`ActivityTracker::turn_scope`].
 #[must_use]
-pub struct TurnScope(#[allow(dead_code)] Hold);
+pub struct TurnScope(#[expect(dead_code, reason = "held for Drop")] Hold);
 
 /// Notes taken from the inbox on their way to a turn; see [`ActivityTracker::turn_claim`]. It is
 /// released when the turn starts under its own scope, or when the surface drops it.
 #[must_use]
-pub struct TurnClaim(#[allow(dead_code)] Hold);
+pub struct TurnClaim(#[expect(dead_code, reason = "held for Drop")] Hold);
 
 /// Ends a reason override when dropped; see [`ActivityTracker::override_reason`].
 #[must_use]

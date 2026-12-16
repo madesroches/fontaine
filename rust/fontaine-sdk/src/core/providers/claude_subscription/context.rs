@@ -619,12 +619,6 @@ type Key = ((u32, u32, u32), String);
 static STORES: LazyLock<Mutex<HashMap<PathBuf, Arc<Verdicts>>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
-fn parse_version(text: &str) -> Option<(u32, u32, u32)> {
-    let mut parts = text.split('.').map(|part| part.parse::<u32>().ok());
-    let version = (parts.next()??, parts.next()??, parts.next()??);
-    parts.next().is_none().then_some(version)
-}
-
 /// The unexpired broken versions a verdicts file holds for the current template revision. An
 /// entry without a timestamp predates expiry and counts as expired; one without a wording was
 /// judged against a reminder that is not known.
@@ -639,7 +633,7 @@ fn parse(text: &str, now: u64) -> Result<BTreeMap<Key, Entry>, serde_json::Error
             entry.get("template").and_then(Value::as_u64) == Some(TEMPLATE_REVISION.into())
         })
         .filter_map(|entry| {
-            let version = parse_version(entry.get("cli")?.as_str()?)?;
+            let version = super::cli::parse_version(entry.get("cli")?.as_str()?)?;
             let wording = entry.get("wording")?.as_str()?.to_string();
             let parsed = Entry {
                 at: entry.get("at")?.as_u64()?,

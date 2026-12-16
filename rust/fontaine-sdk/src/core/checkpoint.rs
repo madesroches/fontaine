@@ -18,6 +18,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::core::config::Checkpoints;
+use crate::core::digest::{hex, sha256_hex};
 use crate::core::ledger::path_key;
 use crate::core::owner_only;
 use crate::core::permissions::Approver;
@@ -33,7 +34,7 @@ pub struct ContentHash(String);
 
 impl ContentHash {
     fn of(bytes: &[u8]) -> ContentHash {
-        ContentHash(hex(&Sha256::digest(bytes)))
+        ContentHash(sha256_hex(bytes))
     }
 
     /// The manifest is read back from disk, so a hash is checked before it names a file.
@@ -44,10 +45,6 @@ impl ContentHash {
                 .bytes()
                 .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
     }
-}
-
-pub(crate) fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]

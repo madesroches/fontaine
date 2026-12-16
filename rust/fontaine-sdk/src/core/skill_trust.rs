@@ -6,7 +6,6 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 
 use crate::core::config::ConfigError;
 use crate::core::extensions::Scope;
@@ -253,10 +252,7 @@ pub fn diff_lines(before: &[String], after: &[String]) -> Vec<String> {
 }
 
 pub fn digest_of(bytes: &[u8]) -> String {
-    format!(
-        "sha256:{}",
-        crate::core::checkpoint::hex(&Sha256::digest(bytes))
-    )
+    format!("sha256:{}", crate::core::digest::sha256_hex(bytes))
 }
 
 /// Schema check for `skill-trust.toml` text, used by the docs check.

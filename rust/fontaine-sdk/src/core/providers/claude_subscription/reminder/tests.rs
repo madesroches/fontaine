@@ -59,10 +59,7 @@ fn each_historical_wording_parses_into_its_own_template() {
 #[test]
 fn the_wording_is_a_stable_hash_of_the_template() {
     let old = parsed(TEMPLATE_2_1_319).unwrap();
-    assert_eq!(
-        old.wording,
-        hex(&Sha256::digest(TEMPLATE_2_1_319.as_bytes()))
-    );
+    assert_eq!(old.wording, sha256_hex(TEMPLATE_2_1_319.as_bytes()));
     assert_eq!(parsed(TEMPLATE_2_1_319).unwrap(), old);
 }
 

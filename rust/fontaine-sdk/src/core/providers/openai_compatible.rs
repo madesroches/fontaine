@@ -17,7 +17,6 @@ use super::reasoning_parts::ReasoningPartsWire;
 use super::{AccountClient, ConnectContext, CredentialPolicy, Provider, ServedModel};
 use crate::core::config::QuotaKind;
 use crate::core::quota::QuotaSource;
-use crate::core::transport::caused_client;
 use crate::tools::error_chain::chain;
 
 pub struct OpenAiCompatible;
@@ -45,7 +44,7 @@ impl Provider for OpenAiCompatible {
         if let Some(url) = ctx.base_url() {
             config = config.with_base_url(url);
         }
-        let client = config.connect(caused_client(ctx.network).map_err(|e| chain(&e))?);
+        let client = config.connect(ctx.http()?);
         let quota = match (ctx.account.quota, ctx.base_url()) {
             (Some(QuotaKind::Kimi), Some(url)) => Some(Arc::new(
                 KimiQuota::new(ctx.network, url, ctx.api_key()).map_err(|e| chain(&e))?,

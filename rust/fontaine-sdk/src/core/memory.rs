@@ -55,9 +55,7 @@ pub fn project_key(primary_root: &Path) -> String {
     let slug = &slug[..slug.len().min(SLUG_CHARS)];
     let digest = Sha256::digest(project.to_string_lossy().as_bytes());
     let mut key = format!("{}-", slug.trim_end_matches('-'));
-    for byte in &digest[..DIGEST_CHARS / 2] {
-        write!(key, "{byte:02x}").expect("writing to a String cannot fail");
-    }
+    key.push_str(&crate::core::digest::hex(&digest[..DIGEST_CHARS / 2]));
     key
 }
 

@@ -223,18 +223,9 @@ enum Boundary {
     Unknown,
 }
 
-fn open_options() -> gix::open::Options {
-    // Isolated: only the repository's own config is read. Strict: an unparseable config is an
-    // error, which callers treat as "cannot vouch for this repository".
-    gix::open::Options::isolated().strict_config(true)
-}
-
 fn discover(dir: &Path) -> Result<(gix::Repository, PathBuf), Boundary> {
-    match gix::discover_opts(
-        dir,
-        gix::discover::upwards::Options::default(),
-        open_options(),
-    ) {
+    // A config that cannot be read is an error, which callers treat as "cannot vouch".
+    match crate::core::git::discover_isolated(dir) {
         Ok(repo) => match repo.workdir().map(std::fs::canonicalize) {
             Some(Ok(workdir)) => Ok((repo, workdir)),
             _ => Err(Boundary::Unknown),
@@ -487,13 +478,19 @@ pub(crate) fn operation_in_progress(
     Some((kind, branch))
 }
 
+// Not isolated: git reads `core.hooksPath` and the hooks directory from system and user config
+// too, so this view must match git's.
+fn discover_as_git(root: &Path) -> Result<gix::Repository, gix::Error> {
+    let options = gix::open::Options::default().strict_config(true);
+    gix::discover_opts(root, gix::discover::upwards::Options::default(), options)
+}
+
 /// The directory git runs hooks from when `core.hooksPath` is set for the repository that
 /// encloses `root`, read the way git reads it (system and user configuration included, since
 /// they can name a path inside the work tree too). `Ok(None)` when it is not set; `Err` when the
 /// configuration cannot be read, which callers treat as "cannot vouch".
 pub(crate) fn hooks_path(root: &Path) -> Result<Option<PathBuf>, ()> {
-    let options = gix::open::Options::default().strict_config(true);
-    let repo = match gix::discover_opts(root, gix::discover::upwards::Options::default(), options) {
+    let repo = match discover_as_git(root) {
         Ok(repo) => repo,
         Err(err) => {
             use gix::discover::upwards::Error as Up;
@@ -532,13 +529,10 @@ pub(crate) fn hooks_installed(root: &Path) -> bool {
     };
     let dir = match configured {
         Some(dir) => dir,
-        None => {
-            let options = gix::open::Options::default().strict_config(true);
-            match gix::discover_opts(root, gix::discover::upwards::Options::default(), options) {
-                Ok(repo) => repo.common_dir().join("hooks"),
-                Err(_) => return true,
-            }
-        }
+        None => match discover_as_git(root) {
+            Ok(repo) => repo.common_dir().join("hooks"),
+            Err(_) => return true,
+        },
     };
     let entries = match std::fs::read_dir(&dir) {
         Ok(entries) => entries,

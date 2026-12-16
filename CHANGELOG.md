@@ -57,6 +57,13 @@ All notable changes are recorded here. The format follows
 - The default status bar no longer shows `N agents running` while the agent list below it is
   drawn, since the list already names each running subagent; an attached terminal, which draws no
   agent list, and a `[statusline] script` placing `{agents}` still show the count (#927).
+- **Breaking:** the `tools::builtins` file-tool constructors (`read_for`, `write_for`, `edit_for`,
+  `notebook_edit_for`, `list_for`, `search_for`) take a `Confine` and the `_external` forms are gone;
+  `SessionTodos`, `SessionGoal` and `Scheduler` replace `take_warning` with `attach_approver`; and
+  `cli::parse_version` of the Claude subscription provider parses a bare version rather than the first
+  token of a line (#943).
+- Scheduler warnings now surface as TUI warnings, through the approver, and are no longer lost when no
+  surface drains them. Goal and todo warnings in headless runs already reached the approver (#943).
 - Semver-compatible dependency refresh: rmcp 3.14, iroh 1.7, agent-client-protocol 5.9 with
   schema 1.25, rustls 0.23.49 and the other exact pins, plus a lockfile update (#920).
 - Automatic compaction now runs at 50% of the model's input limit when its context window is

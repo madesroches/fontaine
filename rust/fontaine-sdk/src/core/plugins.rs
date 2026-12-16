@@ -2017,43 +2017,10 @@ fn tree_hash(
         hasher.update(normalize(&file, bytes));
         hasher.update([0]);
     }
-    Ok(hex(hasher))
+    Ok(hex(&hasher.finalize()))
 }
 
-fn hex(hasher: Sha256) -> String {
-    hasher
-        .finalize()
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
-}
-
-/// A JSON value rendered with object keys in sorted order, so two spellings of the same
-/// definition render identically.
-fn canonical_json(value: &Value) -> String {
-    match value {
-        Value::Object(map) => {
-            let mut keys: Vec<&String> = map.keys().collect();
-            keys.sort();
-            let fields: Vec<String> = keys
-                .into_iter()
-                .map(|key| {
-                    format!(
-                        "{}:{}",
-                        Value::String(key.clone()),
-                        canonical_json(&map[key])
-                    )
-                })
-                .collect();
-            format!("{{{}}}", fields.join(","))
-        }
-        Value::Array(items) => {
-            let items: Vec<String> = items.iter().map(canonical_json).collect();
-            format!("[{}]", items.join(","))
-        }
-        other => other.to_string(),
-    }
-}
+use crate::core::digest::{hex, plugin_canonical_json as canonical_json};
 
 /// A definition file as hashed: canonical JSON when it parses, the raw text otherwise, and a
 /// marker when it is absent, so adding or removing the file changes the fingerprint.
@@ -2226,7 +2193,7 @@ pub fn approval_fingerprint(plugin_root: &Path) -> Result<String, RuntimeError> 
         },
     )?;
     section("files", &tree);
-    Ok(hex(hasher))
+    Ok(hex(&hasher.finalize()))
 }
 
 #[cfg(test)]

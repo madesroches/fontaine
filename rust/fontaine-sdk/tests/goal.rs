@@ -1379,7 +1379,9 @@ fn the_goal_file_is_owner_only_json_that_a_reopened_session_restores_with_fresh_
     assert_eq!(status.evaluations, 0);
     assert_eq!(status.last_reason, None);
     assert_eq!(status.paused, None);
-    assert!(reopened.take_warning().is_none());
+    let recorder = Arc::new(common::pipeline::Scripted::default());
+    reopened.attach_approver(recorder.clone());
+    assert!(recorder.warnings.lock().unwrap().is_empty());
 }
 
 #[test]
@@ -1403,17 +1405,41 @@ fn an_unparseable_goal_file_gives_no_goal_and_one_warning() {
     std::fs::write(f.file(), "{not json").unwrap();
     let goal = SessionGoal::load(f.dir.path(), f.ledger.clone());
     assert!(!goal.is_active());
-    let warning = goal.take_warning().unwrap();
-    assert!(
-        warning.contains("goal.json") && warning.contains("was not loaded"),
-        "{warning}"
-    );
-    assert!(goal.take_warning().is_none(), "shown once");
+    let recorder = Arc::new(common::pipeline::Scripted::default());
+    goal.attach_approver(recorder.clone());
+    {
+        let warnings = recorder.warnings.lock().unwrap();
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(
+            warnings[0].contains("goal.json") && warnings[0].contains("was not loaded"),
+            "{warnings:?}"
+        );
+    }
 
     std::fs::write(f.file(), r#"{"condition":"   "}"#).unwrap();
     let blank = SessionGoal::load(f.dir.path(), f.ledger.clone());
     assert!(!blank.is_active());
-    assert!(blank.take_warning().is_some());
+    let recorder = Arc::new(common::pipeline::Scripted::default());
+    blank.attach_approver(recorder.clone());
+    assert_eq!(recorder.warnings.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn a_runtime_over_a_corrupt_goal_file_warns_its_approver() {
+    let w = World::new();
+    let id = "00000000-0000-4000-8000-0000000000b1";
+    let session = Session::create(&w.data, id).unwrap();
+    std::fs::write(session.dir.join("goal.json"), "{not json").unwrap();
+    drop(session);
+    let session = Session::open(&w.data, id).unwrap();
+    let approver = Arc::new(common::pipeline::Scripted::default());
+    let _runtime =
+        common::runtime::build_over_session_with_approver(&w, session, approver.clone(), false);
+    let warnings = approver.warnings.lock().unwrap();
+    assert!(
+        warnings.iter().any(|m| m.contains("goal.json")),
+        "{warnings:?}"
+    );
 }
 
 #[test]

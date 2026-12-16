@@ -73,9 +73,7 @@ impl std::error::Error for GitFastPathError {
 
 /// Open a repository with isolated, strict configuration.
 fn open_repo(dir: &Path) -> Result<gix::Repository, GitFastPathError> {
-    let options = gix::open::Options::isolated().strict_config(true);
-    gix::discover_opts(dir, gix::discover::upwards::Options::default(), options)
-        .map_err(GitFastPathError::Open)
+    crate::core::git::discover_isolated(dir).map_err(GitFastPathError::Open)
 }
 
 /// Resolve `cwd` against `repo_root` and verify the result lies under the work tree.
