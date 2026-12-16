@@ -107,6 +107,7 @@ Every site's output is persisted or compared, so it must stay byte-identical:
 | `core/agent/reload.rs:169-172` | the extension-files stamp |
 | `core/plugins.rs:2023` | private `fn hex(Sha256)` |
 | `core/memory.rs:56-60` | the first `DIGEST_CHARS/2` bytes, part of the memory directory name |
+| `core/checkpoint.rs:36` | `ContentHash::of`, which calls `hex(&Sha256::digest(bytes))` (a `sha256_hex` site). |
 | `core/checkpoint.rs:49` | `pub(crate) fn hex(&[u8])`. Also used by `core/skill_trust.rs:258` and `core/providers/claude_subscription/reminder.rs:25,93,293`, whose wording hash is persisted. |
 | `core/providers/claude_subscription/protocol.rs:217-218` | the first 4 bytes, the tool alias suffix. Not listed in the issue. |
 
@@ -131,7 +132,7 @@ line. The walkers differ in three ways:
 - `parse_git_args` records each flag in `seen_flags`.
 
 `Val::Int`/`GitVal::Int` and `Val::Path`/`GitVal::Path` are identical. The positional-limit
-fix (#928) is merged: `:1313` compares `positionals.len()`. So this item is unblocked.
+fix (#928) is merged: `:1314` compares `positionals.len()`. So this item is unblocked.
 
 ### 5. `take_warning()` drained by hand
 
@@ -453,6 +454,11 @@ Each step is independent and leaves the tree green. Run the step's tests before 
      1592,1594,1602,1752` and `todos.rs:153,179,188,190`. The test approvers already in
      `todos.rs:210` and `schedule.rs:1637` are local to one test function; move each to its
      test module's scope before reusing it.
+   - Add a public wrapper in `tests/core_common/runtime.rs` around the private
+     `build_with_env_session`, taking an existing `Session`, an approver and the scheduling
+     flag. The corrupt-`goal.json` test uses it: the other public helpers that take an approver
+     use `Session::create`, which never loads `goal.json`, and the reopen helpers hard-code
+     `DenyAll`.
 5. **parse_version.** Unify as described, move the `"2.1.318 (Claude Code)\n"` assertion to
    `reported_version` (re-point or rename `versions_parse_from_the_first_token`, `cli.rs:1263`), and add a whole-string assertion for the verdicts form.
 6. **Provider helpers.** Add `ConnectContext::http` and convert the nine providers.
@@ -491,7 +497,8 @@ Each step is independent and leaves the tree green. Run the step's tests before 
 - `preclassify.rs`, `builtins.rs`, `notebook.rs`, `descriptor.rs`
 - new: `snapshots/…rows_are_pinned.snap`
 
-**SDK tests:** `fontaine-sdk/tests/{tools_choke_point,grep_ls,goal,sessions,plugins}.rs`
+**SDK tests:** `fontaine-sdk/tests/{tools_choke_point,grep_ls,goal,sessions,plugins}.rs`,
+`fontaine-sdk/tests/core_common/runtime.rs`
 
 **TUI:** `fontaine-tui/src/ui/{schedule,mod}.rs`
 
@@ -556,7 +563,10 @@ All of these are unit or in-crate integration tests. Nothing needs a live servic
   - The per-type tests (`todos.rs`, `schedule.rs`, `tests/goal.rs`) are rewritten to assert on
     a recording approver.
   - New: a failed save in `Scheduler::due()` after attach reaches the approver with no drain
-    call. This is the dropped-warning bug the issue names.
+    call. This is the dropped-warning bug the issue names. Setup: build the `Scheduler` with
+    its ledger in a directory separate from the rig's, create a job, delete the scheduler's
+    directory, advance the `ManualClock`, then call `due()`. Only the save fails this way; a
+    `Scheduler::new(&dir.join("gone"), …)` would fail the create too.
   - New: a runtime opened over a corrupt `goal.json` (or `schedule.json` with scheduling on)
     delivers the load warning to its approver.
 - **parse_version.** Strict whole-string cases. `reported_version("2.1.318 (Claude Code)\n")`.
