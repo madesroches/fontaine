@@ -268,7 +268,9 @@ pub enum RolesError {
     /// Settings or agent files still name the role; each entry says where, so the user can edit
     /// it by hand.
     Referenced { keys: Vec<String> },
-    /// The change would not load, or breaks a rule of its own.
+    /// The editor's own refusal; the message says why and nothing else failed.
+    Refused(String),
+    /// The change would not load.
     Invalid(ConfigError),
     Io {
         context: String,
@@ -277,6 +279,10 @@ pub enum RolesError {
 }
 
 impl RolesError {
+    pub fn refused(message: impl Into<String>) -> RolesError {
+        RolesError::Refused(message.into())
+    }
+
     pub fn invalid(message: impl Into<String>) -> RolesError {
         RolesError::Invalid(ConfigError::model(message))
     }
@@ -296,6 +302,7 @@ impl fmt::Display for RolesError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             RolesError::NotInUserFile { by } => f.write_str(by),
+            RolesError::Refused(why) => f.write_str(why),
             RolesError::Referenced { keys } => write!(
                 f,
                 "still named by {}; edit {} by hand first",
@@ -390,17 +397,17 @@ pub fn check(
     }
     match change {
         RoleChange::Remove { name } if name == MAIN_ROLE => {
-            return Err(RolesError::invalid(
+            return Err(RolesError::refused(
                 "`main` cannot be deleted: without it the next start needs --model",
             ));
         }
         RoleChange::Rename { from, .. } if from == MAIN_ROLE => {
-            return Err(RolesError::invalid(
+            return Err(RolesError::refused(
                 "`main` cannot be renamed: it is the session's model",
             ));
         }
         RoleChange::Rename { to, .. } if to == MAIN_ROLE => {
-            return Err(RolesError::invalid(
+            return Err(RolesError::refused(
                 "a role cannot be renamed to `main`: define `main` with its own entries",
             ));
         }
@@ -408,11 +415,11 @@ pub fn check(
     }
     match change {
         RoleChange::Set { name, .. } => {
-            valid_role_name(name).map_err(RolesError::invalid)?;
+            valid_role_name(name).map_err(RolesError::refused)?;
         }
         RoleChange::Remove { name } => {
             if !config.roles.contains_key(name) {
-                return Err(RolesError::invalid(format!(
+                return Err(RolesError::refused(format!(
                     "`{name}` is not a defined role"
                 )));
             }
@@ -423,13 +430,13 @@ pub fn check(
         }
         RoleChange::Rename { from, to } => {
             if !config.roles.contains_key(from) {
-                return Err(RolesError::invalid(format!(
+                return Err(RolesError::refused(format!(
                     "`{from}` is not a defined role"
                 )));
             }
-            valid_role_name(to).map_err(RolesError::invalid)?;
+            valid_role_name(to).map_err(RolesError::refused)?;
             if config.roles.contains_key(to) {
-                return Err(RolesError::invalid(format!(
+                return Err(RolesError::refused(format!(
                     "`{to}` is already a defined role"
                 )));
             }

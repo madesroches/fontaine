@@ -867,7 +867,7 @@ impl AgentRuntime {
         if let RoleChange::Remove { name } = change
             && self.models.main_chain.role.as_deref() == Some(name.as_str())
         {
-            return Err(RolesError::invalid(format!(
+            return Err(RolesError::refused(format!(
                 "the session runs on `{name}`; switch with /model first"
             )));
         }
