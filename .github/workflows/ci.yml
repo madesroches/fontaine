@@ -115,6 +115,11 @@ jobs:
         if: needs.changes.outputs.code == 'true'
         run: cargo test --no-run
 
+      - name: Examples are fresh
+        if: needs.changes.outputs.code == 'true'
+        shell: bash
+        run: ../.github/scripts/check-examples-fresh.sh
+
       - name: Test
         if: needs.changes.outputs.code == 'true'
         run: cargo nextest run
