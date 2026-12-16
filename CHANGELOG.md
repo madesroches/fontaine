@@ -29,6 +29,17 @@ All notable changes are recorded here. The format follows
   `/model` picker open it. SDK: `accounts::{set_field, set_table, set_models, rename, detail}`,
   `account_fields::FIELDS`, `AgentRuntime::{account_changed, account_renamed, check_edit,
   probe_account}` and `Switcher::probe` (#918).
+- `/roles` edits model roles (`[models.roles]`): it lists the six built-in roles, with what happens
+  when each is not defined, and your own roles; adds, renames and deletes roles; and adds, removes
+  and reorders a role's entries from the model picker, which also offers role names and `$main`.
+  Each save is checked like a config load, written to the user file only (`main` to the key the
+  file already uses) and applied to the running session: shared role chains keep the entry they
+  serve when it survives, the main chain follows an edited role it runs on, the `advisor` tool
+  comes and goes with its role, and running subagents keep the list they started with. A role
+  still named elsewhere is not deleted, a rename rewrites the user file's references, and a role
+  set in `--settings` is read-only. The `/config` `models.roles` row opens it. SDK: `core::roles`,
+  `user_config::{set_role, rename_role, role_keys_naming, user_main}`, `config::check_roles` and
+  `AgentRuntime::{check_role_change, roles_changed}` (#955).
 - The Android app shows the terminal's streaming cards: a pending `job_output` that waits on a
   subagent draws that agent's last rows, dimmed, under the card, and streaming reasoning shows its
   last rows under its closed toggle. Neither is copied with a block selection; settled reasoning stays

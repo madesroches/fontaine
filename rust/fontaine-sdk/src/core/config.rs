@@ -22,7 +22,7 @@ pub use self::composition::{
 };
 pub use self::load::{
     CliRules, EnvLookup, LayerDiagnosis, LayerOutcome, LoadParams, PROJECT_DIR, PROJECT_FILE,
-    PROJECT_LOCAL_FILE, USER_FILE, check_statusline, diagnose, load,
+    PROJECT_LOCAL_FILE, USER_FILE, check_roles, check_statusline, diagnose, load,
 };
 pub(crate) use self::merged::union_hooks;
 pub use self::merged::{

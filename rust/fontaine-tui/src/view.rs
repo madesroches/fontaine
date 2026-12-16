@@ -373,6 +373,7 @@ pub(crate) fn transcript_has_keys(app: &App) -> bool {
         && app.rewind.is_none()
         && app.config.is_none()
         && app.accounts.is_none()
+        && app.roles.is_none()
         && app.agents.is_none()
         && app.approval.is_none()
         && app.questions.is_empty()
@@ -381,7 +382,7 @@ pub(crate) fn transcript_has_keys(app: &App) -> bool {
 
 /// What sits above the message box, if anything: the denied list, the unavailable-guardian
 /// prompt, the MCP server prompt, the guardian-off confirmation, the model picker, the resume
-/// picker, the rewind picker, the settings panel, the accounts screen, the agents panel, the
+/// picker, the rewind picker, the settings panel, the accounts screen, the roles screen, the agents panel, the
 /// approval prompt, the model's questions, an MCP server's request for input, the transcript view, the history search or the file
 /// completion list, then
 /// the `/` menu (at most `MAX_MENU_ROWS` rows and a key-help footer), in that order of
@@ -437,6 +438,7 @@ pub(crate) fn overlay_in(
         let title = match picker.purpose() {
             PickerPurpose::Main => "model",
             PickerPurpose::Guardian => "guardian model",
+            PickerPurpose::RoleEntry => "role entry",
         };
         let footer = picker.footer();
         let rows = body_rows(app, width, height, footer.len());
@@ -476,6 +478,14 @@ pub(crate) fn overlay_in(
                 dialog.body_as(width, rows, theme, linear),
                 footer,
             )
+        };
+    }
+    if let Some(screen) = &app.roles {
+        let footer = screen.footer();
+        let rows = body_rows(app, width, height, footer.len());
+        return Overlay {
+            field: screen.field(),
+            ..Overlay::new("roles", screen.body_as(width, rows, theme, linear), footer)
         };
     }
     if let Some(panel) = &app.agents {

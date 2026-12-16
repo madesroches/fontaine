@@ -1,0 +1,182 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Fontaine /roles: option A, a standalone two-pane screen</title>
+<style>
+  /* dark-ansi theme: the terminal's own 16-colour palette (VS Code defaults stand in for it) */
+  :root {
+    --bg: #1e1e1e; --fg: #cccccc; --dim: #767676; --border: #8a8a8a;
+    --cyan: #11a8cd; --yellow: #e5e510; --green: #0dbc79; --red: #f14c4c;
+    --blue: #3b8eea; --magenta: #bc3fbc;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 24px; background: #2b2b2b; color: #ccc; font: 14px system-ui, sans-serif; }
+  h1 { font-size: 17px; margin: 0 0 4px; }
+  h2 { font-size: 14px; margin: 28px 0 6px; color: #ddd; }
+  p.note { margin: 0 0 10px; color: #a8a8a8; max-width: 1000px; line-height: 1.45; }
+  .term { background: var(--bg); color: var(--fg); font: 13px/1.38 "DejaVu Sans Mono", ui-monospace, Menlo, monospace;
+          padding: 8px 10px; border-radius: 6px; border: 1px solid #444; display: inline-block; white-space: pre; }
+  .w120 { width: calc(120ch + 22px); } .w80 { width: calc(80ch + 22px); }
+  .box { border: 1px solid var(--border); position: relative; padding: 0.9em 1ch 0; margin-top: 10px; }
+  .box > .t { position: absolute; top: -0.75em; left: 1ch; background: var(--bg); padding: 0 1ch; line-height: 1.2; }
+  .panes { display: flex; }
+  .panes > .lp { flex: 0 0 33ch; padding-right: 1ch; }
+  .panes > .rp { flex: 1; border-left: 1px solid var(--border); padding-left: 1ch; }
+  .foot { border-top: 1px solid var(--border); margin: 2px -1ch 0; padding: 0 1ch; }
+  .input { border: 1px solid var(--border); margin-top: 6px; padding: 0 1ch; }
+  .b { font-weight: bold; } .d { color: var(--dim); } .c { color: var(--cyan); } .y { color: var(--yellow); }
+  .g { color: var(--green); } .r { color: var(--red); } .m { color: var(--magenta); }
+  .sel { background: var(--fg); color: var(--bg); font-weight: bold; }
+  .focus { background: #3a3a3a; }
+  .cur { background: var(--fg); color: var(--bg); }
+</style>
+</head>
+<body>
+<h1>Option A: a standalone <code>/roles</code> screen (roles on the left, the selected role on the right)</h1>
+<p class="note">This screen is also opened from the <code>/config</code> <code>models.roles</code> row. The six built-in roles are always listed, and the
+user's own roles follow. Edits to a role's entries are a draft until <b>s</b> saves them. A save validates the change like a config load,
+writes the user file and applies the change to the running session. Narrow terminals and screen-reader mode use a list → detail flow,
+as <code>/accounts</code> does.
+<b>Trade-off:</b> the screen has a command, a title and a footer of its own, and its keys don't collide with the account keys.
+The cost is one more overlay to wire up, which largely mirrors <code>/accounts</code>.</p>
+
+<h2>1. Browsing: focus on the list (120×30)</h2>
+<div class="term w120">
+<div class="box"><span class="t"> roles </span><div class="panes"><div class="lp"><span class="d">built-in</span>
+<span class="sel">&gt; main         2 entries        </span>
+  critique     <span class="d">not defined</span>
+  setup        1 entry
+  compaction   <span class="d">not defined</span>
+  advisor      1 entry
+  fallback     <span class="d">not defined</span>
+<span class="d">yours</span>
+  coding       2 entries
+  sonnet       2 entries
+  thinking     2 entries
+  ci           <span class="d">--settings</span>
+  <span class="c">+ add role</span>
+</div><div class="rp"><span class="b">main</span> · the session's model                     <span class="d">[model] model</span>
+<span class="y">Entries</span>
+  1  anthropic/claude-opus-5-5         <span class="g">● serving</span>
+  2  kimi/kimi-for-coding
+<span class="y">Resolves to</span>  anthropic/claude-opus-5-5, kimi/kimi-for-coding
+<span class="y">Used by</span>      [models.roles] thinking ($main), [agents.types.review] model
+<span class="y">Session</span>      on this role: saving switches the session to its first entry
+
+
+
+</div></div><div class="foot"><span class="d">↑↓ role · Tab entries · a add role · r rename · d delete · Esc close</span></div></div>
+<div class="input">&gt; <span class="cur"> </span></div>
+<span class="d"> manual · anthropic/claude-opus-5-5 · guardian anthropic/claude-haiku-5-5 · $0.42</span></div>
+
+<h2>2. Editing entries: the draft has been reordered and has one entry added, not yet saved</h2>
+<div class="term w120">
+<div class="box"><span class="t"> roles </span><div class="panes"><div class="lp"><span class="d">built-in
+  main         2 entries
+  critique     not defined
+  setup        1 entry
+  compaction   not defined
+  advisor      1 entry
+  fallback     not defined
+yours</span>
+  <span class="b">coding       3 entries  </span><span class="y">*</span><span class="d">
+  sonnet       2 entries
+  thinking     2 entries
+  ci           --settings
+  + add role</span>
+</div><div class="rp"><span class="b">coding</span>                                         <span class="y">modified</span> · <span class="d">user file</span>
+<span class="y">Entries</span>
+  1  kimi/kimi-for-coding
+<span class="focus">  2  sonnet                            <span class="d">role → claude-sonnet-5-5, claude-sonnet-4-6</span></span>
+  3  openai/gpt-5.5                    <span class="d">new</span>
+  <span class="c">+ add entry</span>
+<span class="y">Resolves to</span>  kimi/kimi-for-coding, anthropic/claude-sonnet-5-5,
+             anthropic/claude-sonnet-4-6, openai/gpt-5.5
+<span class="y">Used by</span>      [agents.types.coder] model, agent file ~/.config/fontaine/agents/fixer.md
+
+
+</div></div><div class="foot"><span class="d">↑↓ entry · Shift-↑↓ move · a add entry · Del remove · s save · Esc back (asks to discard)</span></div></div></div>
+
+<h2>3. Adding an entry: the model picker opens on top and offers roles and <code>$main</code> first</h2>
+<div class="term w120">
+<div class="box"><span class="t"> add an entry to coding </span>filter: <span class="cur"> </span>
+<span class="y">Roles</span>
+  $main        <span class="d">anthropic/claude-opus-5-5, kimi/kimi-for-coding</span>
+  sonnet       <span class="d">anthropic/claude-sonnet-5-5, anthropic/claude-sonnet-4-6</span>
+  thinking     <span class="d">anthropic/claude-opus-5-5, openai/gpt-5.5</span>
+<span class="y">anthropic</span>
+<span class="sel">&gt; claude-haiku-5-5                                                                                                 </span>
+  claude-opus-5-5
+  claude-sonnet-5-5
+<span class="y">openai</span>
+  gpt-5.5
+  gpt-5.5-mini
+<div class="foot"><span class="d">↑↓ move · type to filter · Enter add · Esc back to the role</span></div></div></div>
+
+<h2>4. Saved: the transcript says what changed in the session</h2>
+<div class="term w120"><span class="d">notice: saved role `coding` to ~/.config/fontaine/config.toml (3 entries); applied to this session
+notice: 1 running subagent keeps the list it started with</span>
+<div class="box"><span class="t"> roles </span><div class="panes"><div class="lp"><span class="d">  …</span>
+<span class="sel">&gt; coding       3 entries        </span>
+<span class="d">  …</span>
+</div><div class="rp"><span class="b">coding</span>                                                    <span class="d">user file</span>
+<span class="y">Entries</span>
+  1  kimi/kimi-for-coding
+  2  sonnet
+  3  openai/gpt-5.5
+</div></div><div class="foot"><span class="d">↑↓ role · Tab entries · a add role · r rename · d delete · Esc close</span></div></div></div>
+
+<h2>5. Refusals: an invalid save, deleting a role still in use, a role from another layer</h2>
+<div class="term w120">
+<div class="box"><span class="t"> roles </span><div class="panes"><div class="lp"><span class="d">  …</span>
+<span class="sel">&gt; sonnet       2 entries        </span>
+<span class="d">  …</span>
+</div><div class="rp"><span class="b">sonnet</span>                                         <span class="y">modified</span> · <span class="d">user file</span>
+<span class="y">Entries</span>
+  1  anthropic/claude-sonnet-5-5
+  2  coding                            <span class="d">role</span>
+<span class="r">✗ not saved: [models.roles] `sonnet`: reaches itself: sonnet -> coding -> sonnet</span>
+</div></div><div class="foot"><span class="d">↑↓ entry · Shift-↑↓ move · a add entry · Del remove · s save · Esc back</span></div></div>
+
+<div class="box"><span class="t"> roles </span><div class="panes"><div class="lp"><span class="d">  …</span>
+<span class="sel">&gt; sonnet       2 entries        </span>
+<span class="d">  …</span>
+</div><div class="rp"><span class="r">`sonnet` is still named by [models.roles] coding and the agent file</span>
+<span class="r">~/.config/fontaine/agents/fixer.md; remove those references first.</span>
+</div></div><div class="foot"><span class="d">Enter or Esc back</span></div></div>
+
+<div class="box"><span class="t"> roles </span><div class="panes"><div class="lp"><span class="d">  …</span>
+<span class="sel">&gt; ci           --settings       </span>
+<span class="d">  …</span>
+</div><div class="rp"><span class="b">ci</span>                                                       <span class="d">--settings</span>
+<span class="d">Entries
+  1  dbx/databricks-claude-sonnet-5-5
+  2  anthropic/claude-sonnet-5-5</span>
+<span class="y">⚠ defined in --settings; edit it there</span>
+</div></div><div class="foot"><span class="d">↑↓ role · Esc close</span></div></div></div>
+
+<h2>6. An undefined built-in role says what happens without it; Enter defines it</h2>
+<div class="term w120">
+<div class="box"><span class="t"> roles </span><div class="panes"><div class="lp"><span class="d">built-in
+  main         2 entries</span>
+<span class="sel">&gt; critique     not defined      </span>
+<span class="d">  …</span>
+</div><div class="rp"><span class="b">critique</span> · the `fontaine auto-mode critique` review
+<span class="d">Not defined: the guardian's model is used.</span>
+  <span class="c">+ add entry</span>   <span class="d">defines the role</span>
+</div></div><div class="foot"><span class="d">↑↓ role · Tab entries · Esc close</span></div></div></div>
+
+<h2>7. 80 columns, and screen-reader mode: the list alone; Enter opens the role</h2>
+<div class="term w80">
+<div class="box"><span class="t"> roles </span><span class="sel">&gt; main         2 entries   anthropic/claude-opus-5-5, …                      </span>
+  critique     <span class="d">not defined</span>
+  setup        1 entry     anthropic/claude-haiku-5-5
+  compaction   <span class="d">not defined</span>
+  advisor      1 entry     anthropic/claude-opus-5-5
+  fallback     <span class="d">not defined</span>
+  coding       2 entries   kimi/kimi-for-coding, sonnet
+  <span class="c">+ add role</span>
+<div class="foot"><span class="d">↑↓ role · Enter open · a add role · r rename · d delete · Esc close</span></div></div></div>
+</body>
+</html>

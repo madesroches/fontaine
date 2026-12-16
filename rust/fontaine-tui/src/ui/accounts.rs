@@ -359,6 +359,8 @@ impl<R: FnMut(&mut App)> Ui<R> {
                                 | Action::Config(_)
                                 | Action::OpenPicker(_)
                                 | Action::OpenAccounts
+                                | Action::Roles(_)
+                                | Action::OpenRoles
                                 | Action::Server(_)
                                 | Action::None
                                 | Action::CopyTicket

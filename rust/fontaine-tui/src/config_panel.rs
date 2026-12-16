@@ -33,6 +33,8 @@ pub enum ConfigKey {
     OpenPicker(ModelSlot),
     /// Hands over to the accounts screen.
     OpenAccounts,
+    /// Hands over to the roles screen.
+    OpenRoles,
 }
 
 // `toml_edit::Value` has no equality of its own; the text it renders to is what gets written.
@@ -50,6 +52,7 @@ impl PartialEq for ConfigKey {
             (ConfigKey::Reset(a), ConfigKey::Reset(b)) => a == b,
             (ConfigKey::OpenPicker(a), ConfigKey::OpenPicker(b)) => a == b,
             (ConfigKey::OpenAccounts, ConfigKey::OpenAccounts) => true,
+            (ConfigKey::OpenRoles, ConfigKey::OpenRoles) => true,
             _ => false,
         }
     }
@@ -228,6 +231,7 @@ impl ConfigPanel {
             }
             Some(Edit::Picker(slot)) => ConfigKey::OpenPicker(*slot),
             Some(Edit::OpenAccounts) => ConfigKey::OpenAccounts,
+            Some(Edit::OpenRoles) => ConfigKey::OpenRoles,
             Some(Edit::PositiveInt) => {
                 self.field = Some(String::new());
                 self.status = None;
@@ -762,6 +766,11 @@ mod tests {
         assert!(matches!(
             p.handle_key(key(KeyCode::Enter)),
             ConfigKey::OpenAccounts
+        ));
+        select(&mut p, "models.roles");
+        assert!(matches!(
+            p.handle_key(key(KeyCode::Enter)),
+            ConfigKey::OpenRoles
         ));
     }
 

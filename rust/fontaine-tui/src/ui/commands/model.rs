@@ -266,7 +266,7 @@ impl<R: FnMut(&mut App)> Ui<R> {
         }
     }
 
-    async fn list_groups(
+    pub(crate) async fn list_groups(
         &mut self,
         runtime: &mut AgentRuntime,
         account: Option<&str>,
@@ -322,6 +322,8 @@ impl<R: FnMut(&mut App)> Ui<R> {
         match purpose {
             PickerPurpose::Main => self.model(runtime, reference).await,
             PickerPurpose::Guardian => self.guardian_model(runtime, reference).await,
+            // The roles screen takes these picks; none is ever queued as a model switch.
+            PickerPurpose::RoleEntry => {}
         }
     }
 

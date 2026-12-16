@@ -95,7 +95,7 @@ pub use mcp_supervisor::{
 };
 pub use messaging::{Delivered, MessageRefusal};
 pub use model_source::{GuardianRef, SessionModels};
-pub use models::{CredentialEffect, GuardianQuota, Switched};
+pub use models::{CredentialEffect, GuardianQuota, RolesEffect, Switched};
 use reload::PluginState;
 pub use reload::STALE_NOTE;
 pub use rewind::{RewindError, RewindOutcome};

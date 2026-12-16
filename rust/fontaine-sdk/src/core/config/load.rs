@@ -620,6 +620,17 @@ fn post_merge_checks(
     check_scanner(&config.guardian, user_path)?;
     check_composition(config, user_path, params.config_dir)?;
     check_statusline(config, user_path)?;
+    check_roles(config)?;
+    check_composition_credentials(config, user_path, params)?;
+    resolve_telemetry(&config.telemetry, params)?;
+    check_websearch(&config.websearch)?;
+    config.websearch_config(params.env, params.data_dir)?;
+    Ok(())
+}
+
+/// The role rules a load enforces: every role resolves, and an `[agents.types.*] model` naming a
+/// role or a list resolves too. The roles editor runs the same rules before it saves.
+pub fn check_roles(config: &Config) -> Result<crate::core::model_roles::Roles, ConfigError> {
     let roles = crate::core::model_roles::Roles::from_config(config)?;
     for (name, ty) in &config.agents.types {
         if let Some(model) = &ty.model
@@ -631,11 +642,7 @@ fn post_merge_checks(
             })?;
         }
     }
-    check_composition_credentials(config, user_path, params)?;
-    resolve_telemetry(&config.telemetry, params)?;
-    check_websearch(&config.websearch)?;
-    config.websearch_config(params.env, params.data_dir)?;
-    Ok(())
+    Ok(roles)
 }
 
 /// Whether `[model] model` or `[models.roles] main` names the main models. Both are the one

@@ -5,6 +5,7 @@ pub(crate) use commands::Launcher;
 mod accounts;
 mod mcp;
 mod remote;
+mod roles;
 pub(crate) use remote::{RemoteState, StartPlan};
 mod schedule;
 #[cfg(test)]
@@ -116,6 +117,7 @@ impl<R: FnMut(&mut App)> Ui<R> {
         self.pending_afk_review.clear();
         self.pending_config.clear();
         self.pending_accounts.clear();
+        self.pending_roles.clear();
         if let Some(task) = self.statusline_task.take() {
             task.abort();
         }
@@ -1151,6 +1153,8 @@ impl<R: FnMut(&mut App)> Ui<R> {
                 | Action::Config(_)
                 | Action::OpenPicker(_)
                 | Action::OpenAccounts
+                | Action::Roles(_)
+                | Action::OpenRoles
                 | Action::None
                 | Action::Interrupt
                 | Action::Queue(_)
@@ -1498,6 +1502,11 @@ impl<R: FnMut(&mut App)> Ui<R> {
                 self.show_accounts(runtime, &account).await;
                 Continue(CommandOutcome::AwaitingModal)
             }
+            Command::Roles(role) => {
+                self.open_roles(runtime, Some(role.as_str()).filter(|r| !r.is_empty()))
+                    .await;
+                Continue(CommandOutcome::AwaitingModal)
+            }
             Command::Logout(account) => {
                 self.start_logout(runtime, &account).await;
                 Continue(CommandOutcome::AwaitingModal)
@@ -1704,6 +1713,7 @@ impl<R: FnMut(&mut App)> Ui<R> {
             | Command::AutoModeSetup
             | Command::Login(_)
             | Command::Accounts(_)
+            | Command::Roles(_)
             | Command::Logout(_)
             | Command::ReloadPlugins
             | Command::Loop(_)
@@ -1745,11 +1755,15 @@ impl<R: FnMut(&mut App)> Ui<R> {
             match change {
                 ConfigKey::OpenPicker(slot) => self.open_config_picker(runtime, slot).await,
                 ConfigKey::OpenAccounts => self.open_accounts(runtime, None).await,
+                ConfigKey::OpenRoles => self.open_roles(runtime, None).await,
                 change => self.config_change(runtime, change),
             }
         }
         while let Some(request) = self.pending_accounts.pop_front() {
             self.accounts_request(runtime, request).await;
+        }
+        while let Some(request) = self.pending_roles.pop_front() {
+            self.roles_request(runtime, request).await;
         }
         if self.quitting() {
             return std::ops::ControlFlow::Break(());

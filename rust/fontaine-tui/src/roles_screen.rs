@@ -1,0 +1,1655 @@
+//! The roles screen: the six built-in model roles and the user's own, with the entries of the
+//! selected one. Entries are edited as a draft that `s` saves. It is a pure state machine: keys
+//! and results go in, requests for the host to carry out come out, and nothing here touches a
+//! file or the session. The `/roles` overlay hosts it.
+
+use fontaine_sdk::agents::registry::valid_role_name;
+use fontaine_sdk::core::model_roles::MAIN_ROLE;
+use fontaine_sdk::core::roles::{DefinedIn, RoleChange, RoleRow};
+use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use ratatui::style::{Modifier, Style};
+use ratatui::text::{Line, Span};
+
+use crate::input::typed_char;
+use crate::theme::Theme;
+
+/// The width from which the list and the detail share the screen.
+const WIDE_MIN: usize = 100;
+/// The columns of the list pane in the wide layout, divider included.
+const LIST_COLUMNS: usize = 33;
+
+/// What the screen asks its host to do.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RolesKey {
+    None,
+    Close,
+    /// Choose an entry for this role from the model picker; answered with
+    /// [`RolesOutcome::Picked`].
+    PickEntry {
+        role: String,
+    },
+    /// Validate, write and apply the change; answered with [`RolesOutcome::Saved`],
+    /// [`RolesOutcome::Failed`] or [`RolesOutcome::Referenced`].
+    Save(RoleChange),
+}
+
+/// What the host tells the screen back.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RolesOutcome {
+    /// The roles, freshly read, and the model the session's main chain is serving now.
+    Rows {
+        rows: Vec<RoleRow>,
+        serving: Option<String>,
+    },
+    /// The picker chose this entry for the role being edited.
+    Picked(String),
+    /// The change is saved and applied (its rows are already in the last `Rows`); `name` is the
+    /// role it left, under its new name after a rename.
+    Saved {
+        name: String,
+    },
+    Failed(String),
+    /// Settings or agent files still name the role.
+    Referenced {
+        keys: Vec<String>,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Focus {
+    List,
+    Entries,
+}
+
+enum NameFor {
+    Add,
+    Rename { from: String },
+}
+
+#[derive(Clone, PartialEq, Eq)]
+enum Confirm {
+    Delete { name: String },
+    Rename { from: String, to: String },
+    Discard,
+}
+
+enum Screen {
+    Browse,
+    Name {
+        purpose: NameFor,
+        input: String,
+        error: Option<String>,
+    },
+    Confirm(Confirm),
+    Message {
+        text: String,
+        failed: bool,
+    },
+    Referenced {
+        name: String,
+        keys: Vec<String>,
+    },
+}
+
+/// The entries of one role while they are being changed.
+struct Draft {
+    name: String,
+    original: Vec<String>,
+    entries: Vec<String>,
+    /// Index into the entries, with one more for "add entry".
+    selected: usize,
+    /// A refusal or a failed save, shown under the entries.
+    status: Option<String>,
+}
+
+impl Draft {
+    fn dirty(&self) -> bool {
+        self.entries != self.original
+    }
+}
+
+pub struct RolesScreen {
+    rows: Vec<RoleRow>,
+    /// Index into the rows, with one more for "add role".
+    selected: usize,
+    focus: Focus,
+    draft: Option<Draft>,
+    screen: Screen,
+    /// The role the add flow created before it has an entry; it is not in the settings yet.
+    local_new: Option<String>,
+    /// The model the session's main chain is serving, to mark among the entries of its role.
+    serving: Option<String>,
+    /// A line on the list, such as an unknown role name or a refusal.
+    notice: Option<String>,
+    /// Whether the last draw had room for the list and the detail side by side.
+    wide: std::cell::Cell<bool>,
+    /// A request is out and the host has not answered.
+    busy: bool,
+}
+
+fn clip(text: &str, width: usize) -> String {
+    if text.chars().count() <= width {
+        return text.to_string();
+    }
+    let mut out: String = text.chars().take(width.saturating_sub(1)).collect();
+    out.push('…');
+    out
+}
+
+fn count(n: usize) -> String {
+    match n {
+        1 => "1 entry".to_string(),
+        n => format!("{n} entries"),
+    }
+}
+
+fn read_only_text(row: &RoleRow) -> String {
+    match row.defined_in {
+        DefinedIn::Settings => "defined in --settings; edit it there".to_string(),
+        other => format!("set by {} settings; edit it there", other.label()),
+    }
+}
+
+impl RolesScreen {
+    /// A screen on the list, or on `target`'s entries. An unknown name opens the list with a
+    /// line saying so. `serving` is the model the session's main chain is on.
+    pub fn new(rows: Vec<RoleRow>, target: Option<&str>, serving: Option<String>) -> RolesScreen {
+        let mut screen = RolesScreen {
+            rows,
+            selected: 0,
+            focus: Focus::List,
+            draft: None,
+            screen: Screen::Browse,
+            local_new: None,
+            serving,
+            notice: None,
+            wide: std::cell::Cell::new(true),
+            busy: false,
+        };
+        if let Some(name) = target.filter(|t| !t.is_empty()) {
+            match screen.rows.iter().position(|r| r.name == name) {
+                Some(at) => {
+                    screen.selected = at;
+                    screen.enter_entries();
+                }
+                None => {
+                    let known: Vec<&str> = screen.rows.iter().map(|r| r.name.as_str()).collect();
+                    screen.notice = Some(format!(
+                        "unknown role `{name}`; roles: {}",
+                        known.join(", ")
+                    ));
+                }
+            }
+        }
+        screen
+    }
+
+    fn row(&self) -> Option<&RoleRow> {
+        self.rows.get(self.selected)
+    }
+
+    fn read_only(&self) -> bool {
+        self.row().is_some_and(|r| r.defined_in.read_only())
+    }
+
+    fn defined(&self, name: &str) -> bool {
+        self.local_new.as_deref() == Some(name)
+            || self
+                .rows
+                .iter()
+                .any(|r| r.name == name && r.defined_in != DefinedIn::NotDefined)
+    }
+
+    fn name_problem(&self, name: &str, renaming: Option<&str>) -> Option<String> {
+        if name.is_empty() {
+            return None;
+        }
+        if let Err(why) = valid_role_name(name) {
+            return Some(why);
+        }
+        if renaming == Some(name) {
+            return Some("that is already its name".to_string());
+        }
+        if renaming.is_some() && name == MAIN_ROLE {
+            return Some("a role cannot be renamed to `main`".to_string());
+        }
+        self.defined(name)
+            .then(|| format!("`{name}` is already defined"))
+    }
+
+    fn enter_entries(&mut self) {
+        let Some(row) = self.row() else { return };
+        let draft = Draft {
+            name: row.name.clone(),
+            original: row.entries.clone(),
+            entries: row.entries.clone(),
+            selected: 0,
+            status: None,
+        };
+        self.focus = Focus::Entries;
+        self.draft = Some(draft);
+    }
+
+    fn leave_entries(&mut self) {
+        self.focus = Focus::List;
+        self.draft = None;
+        if let Some(name) = self.local_new.take() {
+            self.rows.retain(|r| r.name != name);
+            self.selected = self.selected.min(self.rows.len());
+        }
+    }
+
+    /// Esc on the entries: back to the list, after asking when the draft holds changes.
+    fn back_from_entries(&mut self) {
+        if self.draft.as_ref().is_some_and(Draft::dirty) {
+            self.screen = Screen::Confirm(Confirm::Discard);
+        } else {
+            self.leave_entries();
+        }
+    }
+
+    fn request(&mut self, key: RolesKey) -> RolesKey {
+        self.busy = true;
+        key
+    }
+
+    pub fn handle_key(&mut self, key: KeyEvent) -> RolesKey {
+        if key.kind == KeyEventKind::Release {
+            return RolesKey::None;
+        }
+        if self.busy {
+            return if key.code == KeyCode::Esc {
+                RolesKey::Close
+            } else {
+                RolesKey::None
+            };
+        }
+        match &self.screen {
+            Screen::Browse if self.focus == Focus::Entries => self.entries_key(key),
+            Screen::Browse => self.list_key(key),
+            Screen::Name { .. } => self.name_key(key),
+            Screen::Confirm(_) => self.confirm_key(key),
+            Screen::Message { .. } | Screen::Referenced { .. } => {
+                self.screen = Screen::Browse;
+                RolesKey::None
+            }
+        }
+    }
+
+    fn list_key(&mut self, key: KeyEvent) -> RolesKey {
+        self.notice = None;
+        let total = self.rows.len() + 1;
+        match key.code {
+            KeyCode::Esc => return RolesKey::Close,
+            KeyCode::Up | KeyCode::Char('k') => self.selected = (self.selected + total - 1) % total,
+            KeyCode::Down | KeyCode::Char('j') => self.selected = (self.selected + 1) % total,
+            KeyCode::Tab | KeyCode::Right => {
+                if self.selected < self.rows.len() {
+                    self.enter_entries();
+                }
+            }
+            KeyCode::Enter => {
+                if self.selected < self.rows.len() {
+                    self.enter_entries();
+                } else {
+                    self.start_add();
+                }
+            }
+            KeyCode::Char('a') => self.start_add(),
+            KeyCode::Char('r') => self.start_rename(),
+            KeyCode::Char('d') => self.start_delete(),
+            _ => {}
+        }
+        RolesKey::None
+    }
+
+    fn start_add(&mut self) {
+        self.screen = Screen::Name {
+            purpose: NameFor::Add,
+            input: String::new(),
+            error: None,
+        };
+    }
+
+    fn start_rename(&mut self) {
+        let Some(row) = self.row() else { return };
+        let reason = if row.defined_in.read_only() {
+            Some(read_only_text(row))
+        } else if row.builtin || row.defined_in == DefinedIn::NotDefined {
+            Some(format!(
+                "`{}` is a built-in role and cannot be renamed",
+                row.name
+            ))
+        } else {
+            None
+        };
+        match reason {
+            Some(reason) => self.notice = Some(reason),
+            None => {
+                self.screen = Screen::Name {
+                    purpose: NameFor::Rename {
+                        from: row.name.clone(),
+                    },
+                    input: String::new(),
+                    error: None,
+                }
+            }
+        }
+    }
+
+    fn start_delete(&mut self) {
+        let Some(row) = self.row() else { return };
+        let reason = if row.defined_in == DefinedIn::NotDefined {
+            Some(format!("`{}` is not defined", row.name))
+        } else if row.defined_in.read_only() {
+            Some(read_only_text(row))
+        } else if row.name == MAIN_ROLE {
+            Some("`main` cannot be deleted: it is the session's model".to_string())
+        } else if row.session_on {
+            Some(format!(
+                "the session runs on `{}`; switch with /model first",
+                row.name
+            ))
+        } else {
+            None
+        };
+        match reason {
+            Some(reason) => self.notice = Some(reason),
+            None => {
+                self.screen = Screen::Confirm(Confirm::Delete {
+                    name: row.name.clone(),
+                })
+            }
+        }
+    }
+
+    fn name_key(&mut self, key: KeyEvent) -> RolesKey {
+        if key.code == KeyCode::Esc {
+            self.screen = Screen::Browse;
+            return RolesKey::None;
+        }
+        let Screen::Name {
+            purpose,
+            input,
+            error,
+        } = &mut self.screen
+        else {
+            return RolesKey::None;
+        };
+        match key.code {
+            KeyCode::Backspace => {
+                input.pop();
+                *error = None;
+            }
+            KeyCode::Enter => {
+                let name = input.trim().to_string();
+                let renaming = match purpose {
+                    NameFor::Rename { from } => Some(from.clone()),
+                    NameFor::Add => None,
+                };
+                let problem = if name.is_empty() {
+                    Some("type a name".to_string())
+                } else {
+                    self.name_problem(&name, renaming.as_deref())
+                };
+                if let Some(problem) = problem {
+                    if let Screen::Name { error, .. } = &mut self.screen {
+                        *error = Some(problem);
+                    }
+                    return RolesKey::None;
+                }
+                match renaming {
+                    Some(from) => {
+                        self.screen = Screen::Confirm(Confirm::Rename { from, to: name });
+                    }
+                    None => self.add_role(name),
+                }
+            }
+            _ => {
+                if let Some(c) = typed_char(&key) {
+                    input.push(c);
+                    *error = None;
+                }
+            }
+        }
+        RolesKey::None
+    }
+
+    /// Opens the entries of a role that has none yet: an undefined built-in is selected where
+    /// it is, any other name gets a row of its own until it is saved.
+    fn add_role(&mut self, name: String) {
+        self.screen = Screen::Browse;
+        match self.rows.iter().position(|r| r.name == name) {
+            Some(at) => self.selected = at,
+            None => {
+                let row = RoleRow {
+                    name: name.clone(),
+                    builtin: false,
+                    used_for: None,
+                    when_undefined: None,
+                    entries: Vec::new(),
+                    resolved: Vec::new(),
+                    defined_in: DefinedIn::NotDefined,
+                    used_by: Vec::new(),
+                    fallback_files: Vec::new(),
+                    session_on: false,
+                };
+                let at = self
+                    .rows
+                    .iter()
+                    .position(|r| !r.builtin && r.name > name)
+                    .unwrap_or(self.rows.len());
+                self.rows.insert(at, row);
+                self.selected = at;
+                self.local_new = Some(name);
+            }
+        }
+        self.enter_entries();
+    }
+
+    fn confirm_key(&mut self, key: KeyEvent) -> RolesKey {
+        let Screen::Confirm(what) = &self.screen else {
+            return RolesKey::None;
+        };
+        let what = what.clone();
+        match key.code {
+            KeyCode::Char('y') => match what {
+                Confirm::Delete { name } => {
+                    self.request(RolesKey::Save(RoleChange::Remove { name }))
+                }
+                Confirm::Rename { from, to } => {
+                    self.request(RolesKey::Save(RoleChange::Rename { from, to }))
+                }
+                Confirm::Discard => {
+                    self.screen = Screen::Browse;
+                    self.leave_entries();
+                    RolesKey::None
+                }
+            },
+            KeyCode::Char('n') | KeyCode::Esc => {
+                self.screen = Screen::Browse;
+                RolesKey::None
+            }
+            _ => RolesKey::None,
+        }
+    }
+
+    fn entries_key(&mut self, key: KeyEvent) -> RolesKey {
+        let read_only = self.read_only();
+        let Some(draft) = self.draft.as_mut() else {
+            self.focus = Focus::List;
+            return RolesKey::None;
+        };
+        draft.status = None;
+        let total = draft.entries.len() + 1;
+        let shift = key.modifiers.contains(KeyModifiers::SHIFT);
+        match key.code {
+            KeyCode::Esc | KeyCode::Tab | KeyCode::Left => self.back_from_entries(),
+            KeyCode::Up if shift => move_entry(draft, true, read_only),
+            KeyCode::Down if shift => move_entry(draft, false, read_only),
+            KeyCode::Char('K') => move_entry(draft, true, read_only),
+            KeyCode::Char('J') => move_entry(draft, false, read_only),
+            KeyCode::Up | KeyCode::Char('k') => {
+                draft.selected = (draft.selected + total - 1) % total
+            }
+            KeyCode::Down | KeyCode::Char('j') => draft.selected = (draft.selected + 1) % total,
+            KeyCode::Char('a') => return self.pick_entry(),
+            KeyCode::Enter if draft.selected == draft.entries.len() => return self.pick_entry(),
+            KeyCode::Delete | KeyCode::Char('x') => {
+                if read_only {
+                    draft.status = Some("read-only".to_string());
+                } else if draft.selected < draft.entries.len() {
+                    draft.entries.remove(draft.selected);
+                    draft.selected = draft.selected.min(draft.entries.len());
+                }
+            }
+            KeyCode::Char('s') => return self.save(),
+            _ => {}
+        }
+        RolesKey::None
+    }
+
+    fn pick_entry(&mut self) -> RolesKey {
+        if self.read_only() {
+            let text = self.row().map(read_only_text).unwrap_or_default();
+            if let Some(draft) = &mut self.draft {
+                draft.status = Some(text);
+            }
+            return RolesKey::None;
+        }
+        match &self.draft {
+            Some(draft) => RolesKey::PickEntry {
+                role: draft.name.clone(),
+            },
+            None => RolesKey::None,
+        }
+    }
+
+    fn save(&mut self) -> RolesKey {
+        if self.read_only() {
+            let text = self.row().map(read_only_text).unwrap_or_default();
+            if let Some(draft) = &mut self.draft {
+                draft.status = Some(text);
+            }
+            return RolesKey::None;
+        }
+        let Some(draft) = self.draft.as_mut() else {
+            return RolesKey::None;
+        };
+        if draft.entries.is_empty() {
+            draft.status = Some(
+                "a role names at least one model; delete the role from the list with d instead"
+                    .to_string(),
+            );
+            return RolesKey::None;
+        }
+        if !draft.dirty() {
+            draft.status = Some("nothing changed".to_string());
+            return RolesKey::None;
+        }
+        let change = RoleChange::Set {
+            name: draft.name.clone(),
+            entries: draft.entries.clone(),
+        };
+        self.request(RolesKey::Save(change))
+    }
+
+    pub fn handle_paste(&mut self, text: &str) {
+        if self.busy {
+            return;
+        }
+        if let Screen::Name { input, error, .. } = &mut self.screen {
+            input.push_str(text.replace(['\r', '\n'], "").trim());
+            *error = None;
+        }
+    }
+
+    /// Takes in what the host did.
+    pub fn finish(&mut self, outcome: RolesOutcome) -> RolesKey {
+        match outcome {
+            RolesOutcome::Rows { rows, serving } => {
+                let name = self.row().map(|r| r.name.clone());
+                self.rows = rows;
+                self.serving = serving;
+                self.local_new = None;
+                self.selected = name
+                    .and_then(|name| self.rows.iter().position(|r| r.name == name))
+                    .unwrap_or(0)
+                    .min(self.rows.len());
+                if let Some(draft) = &self.draft
+                    && !self.rows.iter().any(|r| r.name == draft.name)
+                {
+                    self.draft = None;
+                    self.focus = Focus::List;
+                }
+            }
+            RolesOutcome::Picked(entry) => {
+                if let Some(draft) = &mut self.draft {
+                    if draft.entries.contains(&entry) {
+                        draft.status = Some(format!("`{entry}` is already in the role"));
+                    } else {
+                        draft.entries.push(entry);
+                        draft.selected = draft.entries.len() - 1;
+                    }
+                }
+            }
+            RolesOutcome::Saved { name } => {
+                self.busy = false;
+                self.screen = Screen::Browse;
+                self.draft = None;
+                self.local_new = None;
+                self.focus = Focus::List;
+                if let Some(at) = self.rows.iter().position(|r| r.name == name) {
+                    self.selected = at;
+                }
+            }
+            RolesOutcome::Failed(text) => {
+                self.busy = false;
+                if matches!(self.screen, Screen::Confirm(_)) {
+                    self.screen = Screen::Message { text, failed: true };
+                } else if let Some(draft) = &mut self.draft {
+                    draft.status = Some(text);
+                } else {
+                    self.notice = Some(text);
+                }
+            }
+            RolesOutcome::Referenced { keys } => {
+                self.busy = false;
+                let name = match &self.screen {
+                    Screen::Confirm(Confirm::Delete { name }) => name.clone(),
+                    Screen::Confirm(Confirm::Rename { from, .. }) => from.clone(),
+                    _ => self.row().map(|r| r.name.clone()).unwrap_or_default(),
+                };
+                self.screen = Screen::Referenced { name, keys };
+            }
+        }
+        RolesKey::None
+    }
+
+    /// The entries the detail shows: the draft's while one is open on the selected role.
+    fn shown_entries(&self) -> &[String] {
+        match (&self.draft, self.row()) {
+            (Some(draft), Some(row)) if draft.name == row.name => &draft.entries,
+            (_, Some(row)) => &row.entries,
+            _ => &[],
+        }
+    }
+
+    /// The models a list of entries stands for, each once at its first position.
+    fn resolve(&self, entries: &[String]) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        for entry in entries {
+            let name = if entry == "$main" { MAIN_ROLE } else { entry };
+            let spliced: Vec<String> = if entry.contains('/') {
+                vec![entry.clone()]
+            } else {
+                self.rows
+                    .iter()
+                    .find(|r| r.name == name)
+                    .map(|r| r.resolved.clone())
+                    .unwrap_or_default()
+            };
+            for model in spliced {
+                if !out.contains(&model) {
+                    out.push(model);
+                }
+            }
+        }
+        out
+    }
+
+    fn state_text(row: &RoleRow) -> String {
+        match row.defined_in {
+            DefinedIn::NotDefined => "not defined".to_string(),
+            DefinedIn::Settings => "--settings".to_string(),
+            DefinedIn::Layer(slot) => slot.label().to_string(),
+            DefinedIn::UserFile | DefinedIn::ModelKey => count(row.entries.len()),
+        }
+    }
+
+    pub fn body(&self, width: usize, max_rows: usize, theme: &Theme) -> Vec<Line<'static>> {
+        self.body_as(width, max_rows, theme, false)
+    }
+
+    /// [`RolesScreen::body`]; `linear` is the screen-reader mode, which never splits the width
+    /// into panes.
+    pub fn body_as(
+        &self,
+        width: usize,
+        max_rows: usize,
+        theme: &Theme,
+        linear: bool,
+    ) -> Vec<Line<'static>> {
+        self.wide.set(width >= WIDE_MIN && !linear);
+        let dim = Style::default().add_modifier(Modifier::DIM);
+        let warn = Style::default().fg(theme.warning);
+        let line = |text: String| Line::raw(clip(&text, width));
+        match &self.screen {
+            Screen::Browse => {
+                let mut out = Vec::new();
+                if let Some(notice) = &self.notice {
+                    out.push(Line::styled(clip(notice, width), warn));
+                }
+                let room = max_rows.saturating_sub(out.len()).max(1);
+                if self.wide.get() {
+                    out.extend(self.wide_body(width, room, theme));
+                } else if self.focus == Focus::Entries {
+                    out.extend(self.detail(width, room, theme));
+                } else {
+                    out.extend(self.list(width, room, true));
+                }
+                out
+            }
+            Screen::Name {
+                purpose,
+                input,
+                error,
+            } => {
+                let (title, renaming) = match purpose {
+                    NameFor::Add => ("add a role".to_string(), None),
+                    NameFor::Rename { from } => (format!("rename `{from}`"), Some(from.as_str())),
+                };
+                let mut out = vec![line(title), line(format!("name: {input}▏"))];
+                let problem = error
+                    .clone()
+                    .or_else(|| self.name_problem(input.trim(), renaming));
+                match problem {
+                    Some(problem) => out.push(Line::styled(clip(&problem, width), warn)),
+                    None => out.push(Line::styled("letters, digits, `_` and `-`", dim)),
+                }
+                out
+            }
+            Screen::Confirm(what) => self.confirm_body(what, width, theme),
+            Screen::Message { text, failed } => text
+                .lines()
+                .map(|l| {
+                    if *failed {
+                        Line::styled(clip(l, width), warn)
+                    } else {
+                        line(l.to_string())
+                    }
+                })
+                .collect(),
+            Screen::Referenced { name, keys } => {
+                let mut out = vec![line(format!("`{name}` is still named by:"))];
+                for key in keys {
+                    out.push(line(format!("  {key}")));
+                }
+                out.push(Line::styled(
+                    "Edit those by hand first, then try again.",
+                    dim,
+                ));
+                out
+            }
+        }
+    }
+
+    fn confirm_body(&self, what: &Confirm, width: usize, theme: &Theme) -> Vec<Line<'static>> {
+        let dim = Style::default().add_modifier(Modifier::DIM);
+        let warn = Style::default().fg(theme.warning);
+        let line = |text: String| Line::raw(clip(&text, width));
+        match what {
+            Confirm::Delete { name } => {
+                let row = self.rows.iter().find(|r| r.name == *name);
+                let mut out = vec![line(format!("Delete role `{name}`?"))];
+                match row.and_then(|r| r.when_undefined) {
+                    Some(otherwise) => out.push(Line::styled(
+                        clip(&format!("Without it: {otherwise}."), width),
+                        dim,
+                    )),
+                    None => out.push(Line::styled("It is removed from your settings file.", dim)),
+                }
+                if let Some(row) = row {
+                    for file in &row.fallback_files {
+                        out.push(Line::styled(
+                            clip(&format!("  {file} will run on the session model"), width),
+                            warn,
+                        ));
+                    }
+                }
+                out
+            }
+            Confirm::Rename { from, to } => {
+                let row = self.rows.iter().find(|r| r.name == *from);
+                let mut out = vec![line(format!("Rename `{from}` to `{to}`?"))];
+                out.push(Line::styled(
+                    "The role and the settings in your file that name it move with it.",
+                    dim,
+                ));
+                if let Some(row) = row {
+                    for used in row.used_by.iter().filter(|k| !k.starts_with("agent file")) {
+                        out.push(Line::styled(
+                            clip(&format!("  rewrites {used}"), width),
+                            dim,
+                        ));
+                    }
+                    for file in &row.fallback_files {
+                        out.push(Line::styled(
+                            clip(&format!("  {file} will run on the session model"), width),
+                            warn,
+                        ));
+                    }
+                }
+                if let Some((_, used, _)) = fontaine_sdk::core::model_roles::BUILTIN_ROLES
+                    .iter()
+                    .find(|(name, _, _)| name == to)
+                {
+                    out.push(Line::styled(
+                        clip(
+                            &format!("`{to}` is a built-in role: it will be used for {used}."),
+                            width,
+                        ),
+                        warn,
+                    ));
+                }
+                out.push(Line::styled(
+                    "A subagent already running keeps the list it started with.",
+                    dim,
+                ));
+                out
+            }
+            Confirm::Discard => {
+                let name = self.draft.as_ref().map(|d| d.name.as_str()).unwrap_or("");
+                vec![
+                    line(format!("Discard changes to `{name}`?")),
+                    Line::styled("The role stays as it was saved.", dim),
+                ]
+            }
+        }
+    }
+
+    fn wide_body(&self, width: usize, max_rows: usize, theme: &Theme) -> Vec<Line<'static>> {
+        let left_w = LIST_COLUMNS.min(width / 2);
+        let right_w = width.saturating_sub(left_w + 1);
+        let left = self.list(left_w, max_rows, false);
+        let right = self.detail(right_w, max_rows, theme);
+        let rows = left.len().max(right.len()).min(max_rows);
+        let pad = |line: Option<&Line<'static>>, w: usize| -> Vec<Span<'static>> {
+            let mut spans: Vec<Span<'static>> =
+                line.map_or_else(Vec::new, |line| line.spans.clone());
+            let used: usize = spans.iter().map(|s| s.content.chars().count()).sum();
+            if used < w {
+                spans.push(Span::raw(" ".repeat(w - used)));
+            }
+            spans
+        };
+        (0..rows)
+            .map(|i| {
+                let mut spans = pad(left.get(i), left_w);
+                spans.push(Span::styled(
+                    "│",
+                    Style::default().add_modifier(Modifier::DIM),
+                ));
+                spans.extend(pad(right.get(i), 0));
+                Line::from(spans)
+            })
+            .collect()
+    }
+
+    /// The roles under their two headings and the "add role" row. `preview` adds the models a
+    /// role resolves to, for the list that has the width to itself.
+    fn list(&self, width: usize, max_rows: usize, preview: bool) -> Vec<Line<'static>> {
+        let bold = Style::default().add_modifier(Modifier::BOLD);
+        let dim = Style::default().add_modifier(Modifier::DIM);
+        let name_w = self
+            .rows
+            .iter()
+            .map(|r| r.name.chars().count())
+            .max()
+            .unwrap_or(0);
+        let state_w = if preview { 11 } else { 0 };
+        let mut lines: Vec<Line<'static>> = Vec::new();
+        let mut selected_line = 0;
+        let dirty = self.draft.as_ref().filter(|d| d.dirty()).map(|d| &d.name);
+        for (i, row) in self.rows.iter().enumerate() {
+            if i == 0 {
+                lines.push(Line::styled("built-in", dim));
+            }
+            if !row.builtin && (i == 0 || self.rows[i - 1].builtin) {
+                lines.push(Line::styled("yours", dim));
+            }
+            let chosen = i == self.selected;
+            let marker = if chosen { ">" } else { " " };
+            let star = if dirty == Some(&row.name) { " *" } else { "" };
+            let mut text = format!(
+                "{marker} {:<name_w$}  {:<state_w$}{star}",
+                row.name,
+                Self::state_text(row)
+            );
+            if preview && !row.resolved.is_empty() {
+                text.push_str(&format!(" {}", row.resolved.join(", ")));
+            }
+            let text = clip(text.trim_end(), width);
+            if chosen {
+                selected_line = lines.len();
+                let style = if self.focus == Focus::List {
+                    bold.add_modifier(Modifier::REVERSED)
+                } else {
+                    bold
+                };
+                lines.push(Line::styled(text, style));
+            } else if row.defined_in.read_only() {
+                lines.push(Line::styled(text, dim));
+            } else {
+                lines.push(Line::raw(text));
+            }
+        }
+        if !self.rows.iter().any(|r| !r.builtin) {
+            lines.push(Line::styled("yours", dim));
+        }
+        let chosen = self.selected == self.rows.len();
+        if chosen {
+            selected_line = lines.len();
+        }
+        lines.push(if chosen {
+            Line::styled(
+                clip("> + add role", width),
+                bold.add_modifier(Modifier::REVERSED),
+            )
+        } else {
+            Line::raw(clip("  + add role", width))
+        });
+        let start = crate::picker::window_start(selected_line, lines.len(), max_rows.max(1));
+        lines
+            .into_iter()
+            .skip(start)
+            .take(max_rows.max(1))
+            .collect()
+    }
+
+    /// The selected role: where it is defined, its entries and what they resolve to.
+    fn detail(&self, width: usize, max_rows: usize, theme: &Theme) -> Vec<Line<'static>> {
+        let bold = Style::default().add_modifier(Modifier::BOLD);
+        let dim = Style::default().add_modifier(Modifier::DIM);
+        let warn = Style::default().fg(theme.warning);
+        let Some(row) = self.row() else {
+            return vec![Line::styled(
+                clip(
+                    "add a role with its own name; entries come from the model picker",
+                    width,
+                ),
+                dim,
+            )];
+        };
+        let entries = self.shown_entries();
+        let editing = self.focus == Focus::Entries;
+        let modified = self.draft.as_ref().is_some_and(Draft::dirty);
+        let mut out: Vec<Line<'static>> = Vec::new();
+        let mut title = row.name.clone();
+        if let Some(used) = row.used_for {
+            title.push_str(&format!(" · {used}"));
+        }
+        out.push(Line::styled(clip(&title, width), bold));
+        let place = match row.defined_in {
+            DefinedIn::NotDefined => "not defined".to_string(),
+            other => format!("defined in {}", other.label()),
+        };
+        out.push(Line::styled(
+            clip(
+                &if modified {
+                    format!("modified · {place}")
+                } else {
+                    place
+                },
+                width,
+            ),
+            dim,
+        ));
+        if row.defined_in == DefinedIn::NotDefined
+            && entries.is_empty()
+            && let Some(otherwise) = row.when_undefined
+        {
+            out.push(Line::raw(clip(
+                &format!("Not defined: {otherwise}."),
+                width,
+            )));
+        }
+        out.push(Line::styled("Entries", bold));
+        let serving_at = self.serving_index(row, entries);
+        for (i, entry) in entries.iter().enumerate() {
+            let chosen = editing && self.draft.as_ref().is_some_and(|d| d.selected == i);
+            let mut text = format!(
+                "{}  {i1:<2} {entry}",
+                if chosen { ">" } else { " " },
+                i1 = i + 1
+            );
+            let mut notes: Vec<String> = Vec::new();
+            if !entry.contains('/') {
+                let splices = self.resolve(std::slice::from_ref(entry));
+                notes.push(if splices.is_empty() {
+                    "role (not defined)".to_string()
+                } else {
+                    format!("role → {}", splices.join(", "))
+                });
+            }
+            if self
+                .draft
+                .as_ref()
+                .is_some_and(|d| !d.original.contains(entry))
+            {
+                notes.push("new".to_string());
+            }
+            if serving_at == Some(i) {
+                notes.push("● serving".to_string());
+            }
+            if !notes.is_empty() {
+                text.push_str(&format!("    {}", notes.join(" · ")));
+            }
+            let text = clip(&text, width);
+            out.push(if chosen {
+                Line::styled(text, bold.add_modifier(Modifier::REVERSED))
+            } else {
+                Line::raw(text)
+            });
+        }
+        if !row.defined_in.read_only() {
+            let chosen = editing
+                && self
+                    .draft
+                    .as_ref()
+                    .is_some_and(|d| d.selected == entries.len());
+            let text = format!(
+                "{}  + add entry{}",
+                if chosen { ">" } else { " " },
+                if entries.is_empty() && row.defined_in == DefinedIn::NotDefined {
+                    "   defines the role"
+                } else {
+                    ""
+                }
+            );
+            out.push(if chosen {
+                Line::styled(clip(&text, width), bold.add_modifier(Modifier::REVERSED))
+            } else {
+                Line::raw(clip(&text, width))
+            });
+        }
+        let resolved = self.resolve(entries);
+        if !resolved.is_empty() {
+            out.extend(wrapped("Resolves to  ", &resolved.join(", "), width));
+        }
+        if !row.used_by.is_empty() {
+            out.extend(wrapped("Used by      ", &row.used_by.join(", "), width));
+        }
+        if row.session_on {
+            out.push(Line::styled(
+                clip(
+                    "Session      on this role: a save keeps the serving entry while it stays",
+                    width,
+                ),
+                dim,
+            ));
+        }
+        if row.defined_in.read_only() {
+            out.push(Line::styled(
+                clip(&format!("⚠ {}", read_only_text(row)), width),
+                warn,
+            ));
+        }
+        if let Some(status) = self.draft.as_ref().and_then(|d| d.status.as_ref()) {
+            out.push(Line::styled(clip(&format!("✗ {status}"), width), warn));
+        }
+        let take = max_rows.max(1);
+        // Keep the selected entry in view when the pane is short.
+        let selected_line = self
+            .draft
+            .as_ref()
+            .filter(|_| editing)
+            .map_or(0, |d| 3 + d.selected);
+        let start = crate::picker::window_start(
+            selected_line.min(out.len().saturating_sub(1)),
+            out.len(),
+            take,
+        );
+        out.into_iter().skip(start).take(take).collect()
+    }
+
+    /// The entry of `entries` the session's main chain is serving, when it is on this role.
+    fn serving_index(&self, row: &RoleRow, entries: &[String]) -> Option<usize> {
+        let serving = self.serving.as_ref().filter(|_| row.session_on)?;
+        entries.iter().position(|entry| {
+            entry == serving
+                || (!entry.contains('/')
+                    && self.resolve(std::slice::from_ref(entry)).contains(serving))
+        })
+    }
+
+    /// The text field while a name is being typed: its prompt and the text.
+    pub fn field(&self) -> Option<(&'static str, String)> {
+        match &self.screen {
+            Screen::Name { input, .. } => Some(("name: ", input.clone())),
+            _ => None,
+        }
+    }
+
+    pub fn footer(&self) -> Vec<Line<'static>> {
+        let dim = Style::default().add_modifier(Modifier::DIM);
+        let read_only = self.read_only();
+        let text = match &self.screen {
+            Screen::Browse if self.focus == Focus::Entries => {
+                if read_only {
+                    "↑↓ entry · Esc back"
+                } else {
+                    "↑↓ entry · Shift-↑↓ move · a add entry · Del remove · s save · Esc back (asks to discard)"
+                }
+            }
+            Screen::Browse if self.wide.get() => {
+                "↑↓ role · Tab entries · a add role · r rename · d delete · Esc close"
+            }
+            Screen::Browse => "↑↓ role · Enter open · a add role · r rename · d delete · Esc close",
+            Screen::Name { .. } => "type a name · Enter next · Esc cancel",
+            Screen::Confirm(_) => "y confirm · n/Esc cancel",
+            Screen::Message { .. } | Screen::Referenced { .. } => "press any key",
+        };
+        vec![Line::styled(text, dim)]
+    }
+}
+
+fn move_entry(draft: &mut Draft, up: bool, read_only: bool) {
+    if read_only {
+        draft.status = Some("read-only".to_string());
+        return;
+    }
+    let at = draft.selected;
+    if at >= draft.entries.len() {
+        return;
+    }
+    let to = if up { at.checked_sub(1) } else { Some(at + 1) };
+    if let Some(to) = to.filter(|to| *to < draft.entries.len()) {
+        draft.entries.swap(at, to);
+        draft.selected = to;
+    }
+}
+
+/// `label` and `text` as lines no wider than `width`, continuation lines indented under the text.
+fn wrapped(label: &str, text: &str, width: usize) -> Vec<Line<'static>> {
+    let indent = label.chars().count();
+    let room = width.saturating_sub(indent).max(8);
+    let mut lines: Vec<String> = Vec::new();
+    let mut current = String::new();
+    for word in text.split(' ') {
+        if !current.is_empty() && current.chars().count() + 1 + word.chars().count() > room {
+            lines.push(std::mem::take(&mut current));
+        }
+        if !current.is_empty() {
+            current.push(' ');
+        }
+        current.push_str(word);
+    }
+    lines.push(current);
+    lines
+        .into_iter()
+        .enumerate()
+        .map(|(i, text)| {
+            let lead = if i == 0 {
+                label.to_string()
+            } else {
+                " ".repeat(indent)
+            };
+            Line::raw(clip(&format!("{lead}{text}"), width))
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fontaine_sdk::core::config::Slot;
+
+    fn key(code: KeyCode) -> KeyEvent {
+        KeyEvent::new(code, KeyModifiers::NONE)
+    }
+
+    fn typed(screen: &mut RolesScreen, text: &str) {
+        for c in text.chars() {
+            screen.handle_key(key(KeyCode::Char(c)));
+        }
+    }
+
+    fn row(name: &str, entries: &[&str], defined_in: DefinedIn) -> RoleRow {
+        let builtin = fontaine_sdk::core::model_roles::BUILTIN_ROLES
+            .iter()
+            .find(|(builtin, _, _)| *builtin == name);
+        RoleRow {
+            name: name.to_string(),
+            builtin: builtin.is_some(),
+            used_for: builtin.map(|b| b.1),
+            when_undefined: builtin.map(|b| b.2),
+            entries: entries.iter().map(|e| e.to_string()).collect(),
+            resolved: entries
+                .iter()
+                .filter(|e| e.contains('/'))
+                .map(|e| e.to_string())
+                .collect(),
+            defined_in,
+            used_by: Vec::new(),
+            fallback_files: Vec::new(),
+            session_on: false,
+        }
+    }
+
+    fn rows() -> Vec<RoleRow> {
+        let mut main = row("main", &["a/opus", "b/kimi"], DefinedIn::ModelKey);
+        main.session_on = true;
+        let mut coding = row("coding", &["b/kimi", "a/sonnet"], DefinedIn::UserFile);
+        coding.used_by = vec!["[agents.types.coder] model".to_string()];
+        vec![
+            main,
+            row("critique", &[], DefinedIn::NotDefined),
+            row("setup", &["a/haiku"], DefinedIn::UserFile),
+            row("compaction", &[], DefinedIn::NotDefined),
+            row("advisor", &["a/opus"], DefinedIn::UserFile),
+            row("fallback", &[], DefinedIn::NotDefined),
+            coding,
+            row("ci", &["c/x"], DefinedIn::Settings),
+        ]
+    }
+
+    fn screen() -> RolesScreen {
+        RolesScreen::new(rows(), None, Some("a/opus".to_string()))
+    }
+
+    fn select(screen: &mut RolesScreen, name: &str) {
+        screen.selected = screen.rows.iter().position(|r| r.name == name).unwrap();
+    }
+
+    fn text(screen: &RolesScreen, width: usize) -> Vec<String> {
+        screen
+            .body(width, 30, &Theme::default())
+            .iter()
+            .map(|l| l.spans.iter().map(|s| s.content.as_ref()).collect())
+            .collect()
+    }
+
+    fn set(name: &str, entries: &[&str]) -> RolesKey {
+        RolesKey::Save(RoleChange::Set {
+            name: name.to_string(),
+            entries: entries.iter().map(|e| e.to_string()).collect(),
+        })
+    }
+
+    #[test]
+    fn a_name_is_checked_as_it_is_typed_and_a_new_role_opens_its_entries() {
+        let mut s = screen();
+        typed(&mut s, "a");
+        typed(&mut s, "coding");
+        assert!(
+            text(&s, 80)
+                .iter()
+                .any(|l| l.contains("`coding` is already defined"))
+        );
+        s.handle_key(key(KeyCode::Enter));
+        assert!(matches!(s.screen, Screen::Name { error: Some(_), .. }));
+        for _ in 0..6 {
+            s.handle_key(key(KeyCode::Backspace));
+        }
+        typed(&mut s, "bad name");
+        assert!(text(&s, 80).iter().any(|l| l.contains("not a role name")));
+        for _ in 0..8 {
+            s.handle_key(key(KeyCode::Backspace));
+        }
+        typed(&mut s, "fast");
+        assert_eq!(s.handle_key(key(KeyCode::Enter)), RolesKey::None);
+        assert_eq!(s.focus, Focus::Entries);
+        assert_eq!(s.row().unwrap().name, "fast");
+        assert_eq!(
+            s.handle_key(key(KeyCode::Enter)),
+            RolesKey::PickEntry {
+                role: "fast".into()
+            }
+        );
+        s.finish(RolesOutcome::Picked("a/haiku".into()));
+        assert_eq!(
+            s.handle_key(key(KeyCode::Char('s'))),
+            set("fast", &["a/haiku"])
+        );
+    }
+
+    #[test]
+    fn leaving_an_empty_new_role_drops_it_and_an_undefined_built_in_is_defined_in_place() {
+        let mut s = screen();
+        typed(&mut s, "a");
+        typed(&mut s, "fast");
+        s.handle_key(key(KeyCode::Enter));
+        s.handle_key(key(KeyCode::Esc));
+        assert!(s.rows.iter().all(|r| r.name != "fast"));
+        assert_eq!(s.focus, Focus::List);
+
+        typed(&mut s, "a");
+        typed(&mut s, "critique");
+        s.handle_key(key(KeyCode::Enter));
+        assert_eq!(s.row().unwrap().name, "critique");
+        assert_eq!(s.focus, Focus::Entries);
+    }
+
+    #[test]
+    fn entries_are_reordered_removed_and_saved_as_one_draft() {
+        let mut s = screen();
+        select(&mut s, "coding");
+        s.handle_key(key(KeyCode::Tab));
+        s.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::SHIFT));
+        assert_eq!(s.draft.as_ref().unwrap().entries, ["a/sonnet", "b/kimi"]);
+        s.handle_key(key(KeyCode::Char('K')));
+        assert_eq!(s.draft.as_ref().unwrap().entries, ["b/kimi", "a/sonnet"]);
+        s.handle_key(key(KeyCode::Char('J')));
+        s.finish(RolesOutcome::Picked("c/new".into()));
+        assert_eq!(
+            s.draft.as_ref().unwrap().entries,
+            ["a/sonnet", "b/kimi", "c/new"]
+        );
+        s.draft.as_mut().unwrap().selected = 0;
+        s.handle_key(key(KeyCode::Delete));
+        assert_eq!(s.draft.as_ref().unwrap().entries, ["b/kimi", "c/new"]);
+        assert_eq!(
+            s.handle_key(key(KeyCode::Char('s'))),
+            set("coding", &["b/kimi", "c/new"])
+        );
+        // The host answers, and the screen returns to the list on the saved role.
+        s.finish(RolesOutcome::Saved {
+            name: "coding".into(),
+        });
+        assert!(s.draft.is_none() && s.focus == Focus::List && !s.busy);
+    }
+
+    #[test]
+    fn a_duplicate_pick_is_refused_and_an_empty_or_unchanged_draft_does_not_save() {
+        let mut s = screen();
+        select(&mut s, "coding");
+        s.handle_key(key(KeyCode::Tab));
+        s.finish(RolesOutcome::Picked("a/sonnet".into()));
+        assert!(
+            s.draft
+                .as_ref()
+                .unwrap()
+                .status
+                .as_ref()
+                .unwrap()
+                .contains("already")
+        );
+        assert_eq!(s.handle_key(key(KeyCode::Char('s'))), RolesKey::None);
+        assert!(
+            s.draft
+                .as_ref()
+                .unwrap()
+                .status
+                .as_ref()
+                .unwrap()
+                .contains("nothing changed")
+        );
+        s.handle_key(key(KeyCode::Delete));
+        s.handle_key(key(KeyCode::Delete));
+        assert_eq!(s.handle_key(key(KeyCode::Char('s'))), RolesKey::None);
+        assert!(
+            s.draft
+                .as_ref()
+                .unwrap()
+                .status
+                .as_ref()
+                .unwrap()
+                .contains("at least one")
+        );
+    }
+
+    #[test]
+    fn leaving_a_changed_draft_asks_and_a_clean_one_just_goes_back() {
+        let mut s = screen();
+        select(&mut s, "coding");
+        s.handle_key(key(KeyCode::Tab));
+        s.handle_key(key(KeyCode::Esc));
+        assert_eq!(s.focus, Focus::List);
+        s.handle_key(key(KeyCode::Tab));
+        s.handle_key(key(KeyCode::Delete));
+        s.handle_key(key(KeyCode::Esc));
+        assert!(matches!(s.screen, Screen::Confirm(Confirm::Discard)));
+        assert!(text(&s, 80)[0].contains("Discard changes to `coding`?"));
+        s.handle_key(key(KeyCode::Char('n')));
+        assert_eq!(s.focus, Focus::Entries);
+        s.handle_key(key(KeyCode::Esc));
+        s.handle_key(key(KeyCode::Char('y')));
+        assert_eq!(s.focus, Focus::List);
+        assert_eq!(s.rows[s.selected].entries, ["b/kimi", "a/sonnet"]);
+    }
+
+    #[test]
+    fn a_rename_is_typed_confirmed_and_sent_and_built_in_roles_are_not_renamable() {
+        let mut s = screen();
+        select(&mut s, "advisor");
+        s.handle_key(key(KeyCode::Char('r')));
+        assert!(s.notice.as_ref().unwrap().contains("built-in"));
+        select(&mut s, "coding");
+        s.handle_key(key(KeyCode::Char('r')));
+        typed(&mut s, "main");
+        assert!(
+            text(&s, 80)
+                .iter()
+                .any(|l| l.contains("cannot be renamed to `main`"))
+        );
+        for _ in 0..4 {
+            s.handle_key(key(KeyCode::Backspace));
+        }
+        typed(&mut s, "advisor");
+        s.handle_key(key(KeyCode::Enter));
+        assert!(matches!(s.screen, Screen::Name { error: Some(_), .. }));
+        for _ in 0..7 {
+            s.handle_key(key(KeyCode::Backspace));
+        }
+        typed(&mut s, "critique");
+        s.handle_key(key(KeyCode::Enter));
+        let shown = text(&s, 80);
+        assert!(
+            shown[0].contains("Rename `coding` to `critique`?"),
+            "{shown:?}"
+        );
+        assert!(
+            shown
+                .iter()
+                .any(|l| l.contains("rewrites [agents.types.coder] model"))
+        );
+        assert!(
+            shown.iter().any(|l| l.contains("built-in role")),
+            "{shown:?}"
+        );
+        assert_eq!(
+            s.handle_key(key(KeyCode::Char('y'))),
+            RolesKey::Save(RoleChange::Rename {
+                from: "coding".into(),
+                to: "critique".into()
+            })
+        );
+    }
+
+    #[test]
+    fn a_delete_is_confirmed_and_main_and_the_session_role_are_refused() {
+        let mut s = screen();
+        select(&mut s, "main");
+        s.handle_key(key(KeyCode::Char('d')));
+        assert!(s.notice.as_ref().unwrap().contains("cannot be deleted"));
+        select(&mut s, "critique");
+        s.handle_key(key(KeyCode::Char('d')));
+        assert!(s.notice.as_ref().unwrap().contains("not defined"));
+        select(&mut s, "advisor");
+        s.handle_key(key(KeyCode::Char('d')));
+        let shown = text(&s, 80);
+        assert!(shown[0].contains("Delete role `advisor`?"));
+        assert!(
+            shown[1].contains("advisor tool does not exist"),
+            "{shown:?}"
+        );
+        assert_eq!(
+            s.handle_key(key(KeyCode::Char('y'))),
+            RolesKey::Save(RoleChange::Remove {
+                name: "advisor".into()
+            })
+        );
+        let mut on = screen();
+        on.rows[6].session_on = true;
+        select(&mut on, "coding");
+        on.handle_key(key(KeyCode::Char('d')));
+        assert!(
+            on.notice
+                .as_ref()
+                .unwrap()
+                .contains("switch with /model first")
+        );
+    }
+
+    #[test]
+    fn a_referenced_role_draws_the_list_and_a_failed_save_stays_on_the_draft() {
+        let mut s = screen();
+        select(&mut s, "advisor");
+        s.handle_key(key(KeyCode::Char('d')));
+        s.handle_key(key(KeyCode::Char('y')));
+        s.finish(RolesOutcome::Referenced {
+            keys: vec!["[models.roles] coding".into(), "agent file fixer.md".into()],
+        });
+        let shown = text(&s, 80);
+        assert!(
+            shown[0].contains("`advisor` is still named by"),
+            "{shown:?}"
+        );
+        assert!(shown.iter().any(|l| l.contains("[models.roles] coding")));
+        s.handle_key(key(KeyCode::Enter));
+        assert!(matches!(s.screen, Screen::Browse));
+
+        select(&mut s, "coding");
+        s.handle_key(key(KeyCode::Tab));
+        s.handle_key(key(KeyCode::Delete));
+        s.handle_key(key(KeyCode::Char('s')));
+        s.finish(RolesOutcome::Failed("reaches itself".into()));
+        assert!(!s.busy);
+        assert!(text(&s, 80).iter().any(|l| l.contains("✗ reaches itself")));
+        assert!(s.draft.is_some());
+    }
+
+    #[test]
+    fn a_role_another_layer_defines_is_read_only_and_never_saves() {
+        let mut s = screen();
+        select(&mut s, "ci");
+        s.handle_key(key(KeyCode::Tab));
+        for code in [KeyCode::Char('a'), KeyCode::Char('s'), KeyCode::Delete] {
+            assert_eq!(s.handle_key(key(code)), RolesKey::None);
+        }
+        assert!(
+            text(&s, 80)
+                .iter()
+                .any(|l| l.contains("defined in --settings; edit it there"))
+        );
+        s.handle_key(key(KeyCode::Esc));
+        s.handle_key(key(KeyCode::Char('d')));
+        assert!(matches!(s.screen, Screen::Browse));
+        assert!(s.notice.as_ref().unwrap().contains("--settings"));
+        let mut layer = row("ci", &["c/x"], DefinedIn::Layer(Slot::ProjectLocal));
+        layer.name = "other".into();
+        assert!(layer.defined_in.read_only());
+    }
+
+    #[test]
+    fn the_wide_layout_shares_the_width_and_the_narrow_one_shows_the_list_alone() {
+        let mut s = screen();
+        select(&mut s, "coding");
+        let wide = text(&s, 120);
+        assert!(wide.iter().any(|l| l.contains('│')), "{wide:?}");
+        assert!(wide[0].contains("built-in"), "{wide:?}");
+        assert!(
+            wide.iter()
+                .any(|l| l.contains("coding") && l.contains("2 entries"))
+        );
+        assert!(wide.iter().any(|l| l.contains("Entries")), "{wide:?}");
+        assert!(
+            wide.iter()
+                .any(|l| l.contains("Used by      [agents.types.coder] model"))
+        );
+        assert!(wide.iter().any(|l| l.contains("+ add role")));
+
+        let narrow = text(&s, 80);
+        assert!(!narrow.iter().any(|l| l.contains('│')), "{narrow:?}");
+        assert!(
+            narrow
+                .iter()
+                .any(|l| l.contains("> coding") && l.contains("b/kimi")),
+            "{narrow:?}"
+        );
+        assert!(!narrow.iter().any(|l| l.contains("Entries")));
+        s.handle_key(key(KeyCode::Enter));
+        let detail = text(&s, 80);
+        assert!(detail.iter().any(|l| l.contains("Entries")), "{detail:?}");
+        assert!(!detail.iter().any(|l| l.contains("+ add role")));
+
+        let linear = s.body_as(120, 30, &Theme::default(), true);
+        assert!(
+            !linear
+                .iter()
+                .any(|l| l.spans.iter().any(|s| s.content.contains('│')))
+        );
+    }
+
+    #[test]
+    fn an_undefined_built_in_says_what_happens_without_it() {
+        let mut s = screen();
+        select(&mut s, "critique");
+        let shown = text(&s, 120);
+        assert!(
+            shown
+                .iter()
+                .any(|l| l.contains("Not defined: the guardian's model.")),
+            "{shown:?}"
+        );
+        assert!(
+            shown
+                .iter()
+                .any(|l| l.contains("+ add entry   defines the role"))
+        );
+        assert!(
+            shown
+                .iter()
+                .any(|l| l.contains("critique") && l.contains("not defined"))
+        );
+    }
+
+    #[test]
+    fn refreshed_rows_move_the_serving_marker() {
+        let mut s = screen();
+        select(&mut s, "main");
+        let rows = s.rows.clone();
+        s.finish(RolesOutcome::Rows {
+            rows,
+            serving: Some("b/kimi".to_string()),
+        });
+        let shown = text(&s, 120);
+        assert!(
+            shown
+                .iter()
+                .any(|l| l.contains("b/kimi") && l.contains("● serving")),
+            "{shown:?}"
+        );
+        assert!(
+            !shown
+                .iter()
+                .any(|l| l.contains("a/opus") && l.contains("● serving")),
+            "{shown:?}"
+        );
+    }
+
+    #[test]
+    fn the_serving_entry_a_role_entry_and_a_new_entry_are_marked() {
+        let mut s = screen();
+        s.rows[6].entries = vec!["main".into(), "c/new".into()];
+        select(&mut s, "main");
+        let shown = text(&s, 120);
+        assert!(
+            shown
+                .iter()
+                .any(|l| l.contains("a/opus") && l.contains("● serving")),
+            "{shown:?}"
+        );
+        select(&mut s, "coding");
+        s.handle_key(key(KeyCode::Tab));
+        s.finish(RolesOutcome::Picked("c/other".into()));
+        let shown = text(&s, 120);
+        assert!(
+            shown
+                .iter()
+                .any(|l| l.contains("c/other") && l.contains("new"))
+        );
+        assert!(
+            shown.iter().any(|l| l.contains("role → a/opus, b/kimi")),
+            "{shown:?}"
+        );
+        assert!(
+            shown
+                .iter()
+                .any(|l| l.contains("coding") && l.contains('*')),
+            "{shown:?}"
+        );
+        assert!(
+            shown
+                .iter()
+                .any(|l| l.contains("modified · defined in user file"))
+        );
+    }
+
+    #[test]
+    fn unknown_targets_say_so_and_a_known_one_opens_its_entries() {
+        let s = RolesScreen::new(rows(), Some("ghost"), None);
+        assert!(
+            text(&s, 80)
+                .iter()
+                .any(|l| l.contains("unknown role `ghost`"))
+        );
+        let s = RolesScreen::new(rows(), Some("coding"), None);
+        assert_eq!(s.focus, Focus::Entries);
+        assert_eq!(s.row().unwrap().name, "coding");
+    }
+
+    #[test]
+    fn a_paste_lands_in_the_name_field_and_busy_keys_only_close() {
+        let mut s = screen();
+        s.handle_key(key(KeyCode::Char('a')));
+        s.handle_paste("fa\nst ");
+        assert_eq!(s.field(), Some(("name: ", "fast".to_string())));
+        s.handle_key(key(KeyCode::Esc));
+        assert_eq!(s.field(), None);
+        s.busy = true;
+        assert_eq!(s.handle_key(key(KeyCode::Char('d'))), RolesKey::None);
+        assert_eq!(s.handle_key(key(KeyCode::Esc)), RolesKey::Close);
+    }
+}

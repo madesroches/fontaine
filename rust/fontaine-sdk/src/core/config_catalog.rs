@@ -38,6 +38,8 @@ pub enum Edit {
     Picker(ModelSlot),
     /// Opens the accounts screen (`/accounts`).
     OpenAccounts,
+    /// Opens the model roles screen (`/roles`).
+    OpenRoles,
 }
 
 /// Whether a saved change applies to the running session or only from the next launch.
@@ -373,7 +375,13 @@ pub const KEYS: &[KeyRow] = &[
         Edit::OpenAccounts,
         Live
     ),
-    row!("models.roles", Map, |c, _| names(c.roles.keys())),
+    row!(
+        "models.roles",
+        Map,
+        |c, _| names(c.roles.keys()),
+        Edit::OpenRoles,
+        Live
+    ),
     row!("network.https_proxy", Scalar, |c, _| {
         c.network
             .https_proxy
@@ -1032,6 +1040,7 @@ mod tests {
                 "model.model",
                 "guardian.model",
                 "accounts",
+                "models.roles",
             ]
         );
     }
