@@ -829,8 +829,13 @@ mod tests {
         };
         assert!(std::error::Error::source(&*e).is_some());
         let rendered = crate::error::render(&e);
-        assert!(rendered.contains("file"), "{rendered}");
-        assert!(rendered.len() > "file".len() + 10, "{rendered}");
+        let parent = dir.path().join("file");
+        let expected = std::fs::create_dir_all(&parent).unwrap_err();
+        assert!(
+            rendered.contains(&parent.display().to_string()),
+            "{rendered}"
+        );
+        assert!(rendered.contains(&expected.to_string()), "{rendered}");
     }
 
     fn problems_for_remote_names(names: serde_json::Value) -> Vec<String> {
