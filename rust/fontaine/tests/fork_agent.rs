@@ -58,6 +58,10 @@ async fn a_fork_starts_with_the_turns_user_message_and_then_its_task() {
     )
     .await;
     let s = sandbox(&endpoint);
+    common::write(
+        &s.config.join("skills/probe/SKILL.md"),
+        "---\ndescription: MARK-SKILL-DESC\n---\nbody\n",
+    );
     let out = s
         .headless(&["--allowed-tools", "agent", "root-task: fork yourself"])
         .await;
@@ -74,6 +78,8 @@ async fn a_fork_starts_with_the_turns_user_message_and_then_its_task() {
     // The task follows an assistant turn, so no two user turns meet.
     let roles = roles(fork);
     assert_eq!(roles, ["system", "user", "assistant", "user"], "{roles:?}");
+    let system = fork["messages"][0]["content"].to_string();
+    assert!(system.contains("MARK-SKILL-DESC"), "{system}");
     assert!(
         !requests[0]
             .to_string()
