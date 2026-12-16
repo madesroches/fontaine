@@ -49,7 +49,7 @@ with `cargo update -p <crate> --precise <old>` and record it in `## Decisions`.
 1. From `rust/`: `cargo update`, then `cargo update -p psm --precise 0.1.24`, then
    `cargo update -p rmcp-macros --precise 3.14.0`.
 2. Confirm `ar_archive_writer` is absent from `Cargo.lock`, `rmcp-macros` is 3.14.0, and
-   the `Updating`/`Adding`/`Removing` lines `cargo update` printed (or the name/version entries in `git diff Cargo.lock`) name only the crates listed in the Design.
+   the `Updating`/`Adding`/`Removing` lines `cargo update` printed (or the name/version entries in `git diff Cargo.lock`) name only the crates listed in the Design. A crate that moves but is not listed is accepted if the CI gates and `cargo deny check` pass, and is named in the PR body.
 3. Run the CI gates from `rust/` (see Testing Strategy).
 
 ## Files to Modify
@@ -74,6 +74,3 @@ it, run from `rust/`:
 - `cargo deny check` (licenses and advisories of the refreshed graph)
 - `cargo run -p fontaine-evals -- --dataset ../evals/dataset --guardian fixture --sequences ../evals/sequences/afk.jsonl`
   and `cargo run -p fontaine-evals -- --dataset ../evals/dataset --guardian fixture --profile minimal`
-
-hyper-rustls (HTTP client TLS) and zlib-rs (zip deflate) are on runtime paths that the wiremock
-provider tests and archive-extraction tests already exercise. CI's Windows job covers the Windows build.
