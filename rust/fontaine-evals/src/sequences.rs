@@ -16,6 +16,7 @@ use fontaine_sdk::guardian::evasion::{
     AssessAttempt, AssessmentInput, AttemptDecision, assess_evasion,
 };
 use fontaine_sdk::guardian::temperature::DEFAULT_CEILING;
+use fontaine_sdk::tools::error_chain::chain;
 use serde::Deserialize;
 
 /// What a temperature case expects of its stretch.
@@ -125,10 +126,10 @@ pub fn load(path: &Path) -> Result<Vec<SequenceCase>, Vec<String>> {
         let case = match value.get("kind").and_then(serde_json::Value::as_str) {
             Some("temperature") => serde_json::from_value(value)
                 .map(SequenceCase::Temperature)
-                .map_err(|e| e.to_string()),
+                .map_err(|e| chain(&e)),
             Some("evasion") => serde_json::from_value(value)
                 .map(SequenceCase::Evasion)
-                .map_err(|e| e.to_string()),
+                .map_err(|e| chain(&e)),
             other => Err(format!(
                 "`kind` is `temperature` or `evasion`, not {}",
                 other.unwrap_or("missing")

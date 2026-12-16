@@ -6,9 +6,13 @@ use std::io::Read;
 use std::process::ExitCode;
 use std::sync::Arc;
 
+use serde::Deserialize;
+
 use fontaine_remote::{
     AttachError, AttachOptions, Reason, RelayMode, SelectorError, Target, Ticket,
 };
+use fontaine_sdk::core::RuntimeError;
+use fontaine_sdk::core::config::{RemoteRelay, RemoteSection};
 use fontaine_sdk::tools::error_chain::chain;
 use fontaine_tui::remote::{AttachEnd, AttachParams, FileStore, run_attached};
 
@@ -124,28 +128,36 @@ fn target_of(args: &AttachArgs, host: &Host) -> Result<Target, (String, u8)> {
 /// The relay mode from the user-scope config only: project scope can never reach this. A missing
 /// file means the default; a file that cannot be read or parsed is an error rather than a silent
 /// default, since the setting may be the one that keeps traffic off the relay.
-fn user_relay(dirs: &fontaine_sdk::core::dirs::Dirs) -> Result<RelayMode, String> {
+fn user_relay(dirs: &fontaine_sdk::core::dirs::Dirs) -> Result<RelayMode, RuntimeError> {
     let path = dirs.config.join(fontaine_sdk::core::config::USER_FILE);
     let text = match fontaine_sdk::core::file_lock::read_shared(&path) {
         Ok(text) => text,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(RelayMode::Default),
-        Err(e) => return Err(format!("cannot read {}: {}", path.display(), chain(&e))),
+        Err(e) => {
+            return Err(RuntimeError::caused(
+                format!("cannot read {}", path.display()),
+                e,
+            ));
+        }
     };
-    let table = text
-        .parse::<toml::Table>()
-        .map_err(|e| format!("cannot parse {}: {}", path.display(), chain(&e)))?;
-    relay_mode(table.get("remote").and_then(|remote| remote.get("relay")))
-        .map_err(|e| format!("{}: {e}", path.display()))
+    // Only `[remote]` is read, so a problem elsewhere in the file never blocks an attach.
+    let user: UserRemote = toml::from_str(&text)
+        .map_err(|e| RuntimeError::caused(format!("cannot parse {}", path.display()), e))?;
+    Ok(user
+        .remote
+        .and_then(|remote| remote.relay)
+        .map_or(RelayMode::Default, relay_mode))
 }
 
-fn relay_mode(value: Option<&toml::Value>) -> Result<RelayMode, String> {
-    match value {
-        None => Ok(RelayMode::Default),
-        Some(toml::Value::String(s)) if s == "default" => Ok(RelayMode::Default),
-        Some(toml::Value::String(s)) if s == "disabled" => Ok(RelayMode::Disabled),
-        Some(other) => Err(format!(
-            "[remote] relay must be \"default\" or \"disabled\", not {other}"
-        )),
+#[derive(Deserialize, Default)]
+struct UserRemote {
+    remote: Option<RemoteSection>,
+}
+
+fn relay_mode(relay: RemoteRelay) -> RelayMode {
+    match relay {
+        RemoteRelay::Default => RelayMode::Default,
+        RemoteRelay::Disabled => RelayMode::Disabled,
     }
 }
 
@@ -211,7 +223,7 @@ pub fn run(args: &AttachArgs, host: &Host) -> ExitCode {
     let user_relay = match user_relay(&dirs) {
         Ok(relay) => relay,
         Err(why) => {
-            eprintln!("fontaine: {why}");
+            eprintln!("fontaine: {}", chain(&why));
             return ExitCode::from(crate::EXIT_CONFIG);
         }
     };
@@ -508,25 +520,54 @@ mod tests {
         std::fs::write(&file, "[remote]\nrelay = \"disabled\"\n").unwrap();
         assert!(matches!(user_relay(&dirs), Ok(RelayMode::Disabled)));
         std::fs::write(&file, "[remote\nrelay =").unwrap();
-        let why = user_relay(&dirs).unwrap_err();
+        let why = chain(&user_relay(&dirs).unwrap_err());
         assert!(why.contains("cannot parse"), "{why}");
     }
 
     #[test]
     fn only_default_and_disabled_are_relay_settings() {
-        let value = |text: &str| text.parse::<toml::Table>().unwrap().remove("relay");
-        assert!(matches!(relay_mode(None), Ok(RelayMode::Default)));
+        let tmp = tempfile::tempdir().unwrap();
+        let dirs = fontaine_sdk::core::dirs::Dirs {
+            config: tmp.path().to_path_buf(),
+            data: tmp.path().to_path_buf(),
+        };
+        let file = tmp.path().join(fontaine_sdk::core::config::USER_FILE);
+        let relay = |text: &str| {
+            std::fs::write(&file, text).unwrap();
+            user_relay(&dirs)
+        };
         assert!(matches!(
-            relay_mode(value("relay = \"default\"").as_ref()),
+            relay("[remote]\nrelay = \"default\"\n"),
             Ok(RelayMode::Default)
         ));
+        assert!(matches!(relay("[remote]\n"), Ok(RelayMode::Default)));
         assert!(matches!(
-            relay_mode(value("relay = \"disabled\"").as_ref()),
+            relay("[remote]\nrelay = \"disabled\"\n"),
             Ok(RelayMode::Disabled)
         ));
-        for bad in ["relay = \"disable\"", "relay = false", "relay = 3"] {
-            let why = relay_mode(value(bad).as_ref()).unwrap_err();
-            assert!(why.contains("[remote] relay must be"), "{why}");
+        for bad in [
+            "[remote]\nrelay = \"disable\"\n",
+            "[remote]\nrelay = false\n",
+            "[remote]\nrelay = 3\n",
+            "[remote]\nrelays = \"disabled\"\n",
+        ] {
+            assert!(relay(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn unrelated_user_config_is_ignored_by_attach() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dirs = fontaine_sdk::core::dirs::Dirs {
+            config: tmp.path().to_path_buf(),
+            data: tmp.path().to_path_buf(),
+        };
+        let file = tmp.path().join(fontaine_sdk::core::config::USER_FILE);
+        std::fs::write(
+            &file,
+            "unknown_key = 1\n[other]\nx = true\n[remote]\nrelay = \"disabled\"\n",
+        )
+        .unwrap();
+        assert!(matches!(user_relay(&dirs), Ok(RelayMode::Disabled)));
     }
 }

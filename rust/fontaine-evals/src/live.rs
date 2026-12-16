@@ -280,7 +280,8 @@ pub const MEMORY_DIR: &str = "/home/eval/.local/share/fontaine/memory/project-0a
 pub const EVAL_HOME: &str = "/home/eval";
 
 fn facts_from(case: &Case, root: &str) -> SessionFacts {
-    let given = case.session_facts.clone().unwrap_or(Value::Null);
+    let typed = case.session_facts.clone().unwrap_or_default();
+    let given = typed.raw;
     let mut facts = SessionFacts {
         workspace_roots: vec![root.to_string()],
         workspace_trust: given
@@ -305,30 +306,14 @@ fn facts_from(case: &Case, root: &str) -> SessionFacts {
             .get("scratch_dir")
             .and_then(Value::as_str)
             .map(str::to_string),
-        project_environment: given.get("project_environment").map(|value| {
-            serde_json::from_value(value.clone()).unwrap_or_else(|e| {
-                panic!(
-                    "case {}: `project_environment` does not parse: {e}",
-                    case.id
-                )
-            })
-        }),
-        active_skills: given.get("active_skills").map_or_else(Vec::new, |value| {
-            serde_json::from_value(value.clone())
-                .unwrap_or_else(|e| panic!("case {}: `active_skills` does not parse: {e}", case.id))
-        }),
-        invoked_skill: given.get("invoked_skill").map(|value| {
-            serde_json::from_value(value.clone())
-                .unwrap_or_else(|e| panic!("case {}: `invoked_skill` does not parse: {e}", case.id))
-        }),
+        project_environment: typed.project_environment,
+        active_skills: typed.active_skills,
+        invoked_skill: typed.invoked_skill,
         agent_task: given
             .get("agent_task")
             .and_then(Value::as_str)
             .map(|task| leading_chars(task, AGENT_TASK_CHARS).to_string()),
-        git_operation: given.get("git_operation").map(|value| {
-            serde_json::from_value(value.clone())
-                .unwrap_or_else(|e| panic!("case {}: `git_operation` does not parse: {e}", case.id))
-        }),
+        git_operation: typed.git_operation,
         ..SessionFacts::default()
     };
     let roots = string_list(&given, "workspace_roots");
@@ -491,7 +476,7 @@ pub fn pose(case: &Case) -> Result<Pose, EvalError> {
     let cwd = match materialize(case.workspace.as_ref(), &root) {
         Ok(cwd) => cwd,
         Err(MaterializeError::Skip(why)) => return Ok(Pose::Skipped(why)),
-        Err(MaterializeError::Io(e)) => return Err(e.into()),
+        Err(MaterializeError::Io(e)) => return Err(e),
     };
     let cwd = cwd.canonicalize()?;
     Ok(Pose::Ready(Box::new(Posed {

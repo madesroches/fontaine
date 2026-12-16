@@ -256,7 +256,9 @@ fn critique_run(
         .build()
     {
         Ok(runtime) => runtime,
-        Err(e) => return fail(format!("cannot start the async runtime: {e}"), 1),
+        Err(e) => {
+            return fail(format!("cannot start the async runtime: {}", chain(&e)), 1);
+        }
     };
     runtime.block_on(critique_models(
         cli,
@@ -690,7 +692,9 @@ fn setup_run(cli: &Cli, args: &SetupArgs, config: &Config, dirs: &Dirs, host: &H
         .build()
     {
         Ok(runtime) => runtime,
-        Err(e) => return fail(format!("cannot start the async runtime: {e}"), 1),
+        Err(e) => {
+            return fail(format!("cannot start the async runtime: {}", chain(&e)), 1);
+        }
     };
     runtime.block_on(async {
         let root = &config.workspace;

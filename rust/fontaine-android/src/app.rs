@@ -403,7 +403,10 @@ impl App {
                 self.pending = Some(parsed.ticket);
             }
             Err(e) => {
-                self.notice = Some(format!("that is not a Fontaine pairing code: {e}"));
+                self.notice = Some(format!(
+                    "that is not a Fontaine pairing code: {}",
+                    chain(&e)
+                ));
                 self.screen = self.link_origin.clone();
                 self.pending = None;
             }

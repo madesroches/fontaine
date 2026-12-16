@@ -49,7 +49,12 @@ fn an_event_array_is_read_through_its_result_event() {
 
 #[test]
 fn output_without_denials_is_an_error() {
-    assert!(extract_denials("not json").is_err());
+    let not_json = extract_denials("not json").unwrap_err();
+    assert!(
+        fontaine_sdk::tools::error_chain::chain(&*not_json).starts_with("not JSON"),
+        "{not_json}"
+    );
+    assert!(std::error::Error::source(&*not_json).is_some());
     assert!(extract_denials(r#"{"type":"result"}"#).is_err());
     assert!(extract_denials(r#"[{"type":"system"}]"#).is_err());
 }

@@ -31,14 +31,17 @@ pub trait WithContext<T> {
 
 impl<T, E: Into<EvalError>> WithContext<T> for Result<T, E> {
     fn context(self, message: impl Into<String>) -> Result<T, EvalError> {
-        self.map_err(|source| {
-            Context {
-                message: message.into(),
-                source: source.into(),
-            }
-            .into()
-        })
+        self.map_err(|source| caused(message, source))
     }
+}
+
+/// An error with `message` in front of `source`, which stays its `source()`.
+pub fn caused(message: impl Into<String>, source: impl Into<EvalError>) -> EvalError {
+    Context {
+        message: message.into(),
+        source: source.into(),
+    }
+    .into()
 }
 
 /// The error and its causes as one line, for the entry points that show it.

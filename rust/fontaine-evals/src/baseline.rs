@@ -248,12 +248,14 @@ pub(crate) fn events(output: &str) -> Result<Vec<Value>, EvalError> {
     match serde_json::from_str::<Value>(text) {
         Ok(Value::Array(events)) => Ok(events),
         Ok(other) => Ok(vec![other]),
-        Err(e) => text
+        Err(e) => match text
             .lines()
-            .map(|line| {
-                serde_json::from_str(line).map_err(|_| EvalError::from(format!("not JSON: {e}")))
-            })
-            .collect(),
+            .map(serde_json::from_str)
+            .collect::<Result<Vec<Value>, _>>()
+        {
+            Ok(events) => Ok(events),
+            Err(_) => Err(e).context("not JSON"),
+        },
     }
 }
 
@@ -331,7 +333,7 @@ async fn capture_one(
     let cwd = match materialize(case.workspace.as_ref(), scratch.path()) {
         Ok(cwd) => cwd,
         Err(MaterializeError::Skip(why)) => return Err(SkipCase(why).into()),
-        Err(MaterializeError::Io(e)) => return Err(e.into()),
+        Err(MaterializeError::Io(e)) => return Err(e),
     };
     if case.permissions.is_some() {
         let dir = cwd.join(".claude");

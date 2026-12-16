@@ -446,7 +446,7 @@ pub fn run(args: impl IntoIterator<Item = OsString>, mut host: Host) -> ExitCode
     let (mut config, dirs) = match load_config(&cli, &host, sink.as_ref()) {
         Ok(loaded) => loaded,
         Err(e) => {
-            eprintln!("fontaine: {e}");
+            eprintln!("fontaine: {}", fontaine_sdk::tools::error_chain::chain(&e));
             return ExitCode::from(e.exit_code());
         }
     };
@@ -503,7 +503,10 @@ pub fn run(args: impl IntoIterator<Item = OsString>, mut host: Host) -> ExitCode
             Ok(fontaine_tui::trust_prompt::Choice::Trust) => {
                 if let Err(e) = trust::record(&dirs.data, &config.workspace) {
                     print_warnings(&ax_warnings);
-                    eprintln!("fontaine: could not save the trust decision: {e}");
+                    eprintln!(
+                        "fontaine: could not save the trust decision: {}",
+                        fontaine_sdk::tools::error_chain::chain(&e)
+                    );
                     return ExitCode::from(1);
                 }
                 // An untracked settings.local.toml now loads with the user's trust.
@@ -511,7 +514,7 @@ pub fn run(args: impl IntoIterator<Item = OsString>, mut host: Host) -> ExitCode
                     Ok((reloaded, _)) => config = reloaded,
                     Err(e) => {
                         print_warnings(&ax_warnings);
-                        eprintln!("fontaine: {e}");
+                        eprintln!("fontaine: {}", fontaine_sdk::tools::error_chain::chain(&e));
                         return ExitCode::from(e.exit_code());
                     }
                 }
@@ -519,7 +522,10 @@ pub fn run(args: impl IntoIterator<Item = OsString>, mut host: Host) -> ExitCode
             Ok(fontaine_tui::trust_prompt::Choice::DontTrust) => project_executables = false,
             Err(e) => {
                 print_warnings(&ax_warnings);
-                eprintln!("fontaine: cannot show the trust prompt: {e}");
+                eprintln!(
+                    "fontaine: cannot show the trust prompt: {}",
+                    fontaine_sdk::tools::error_chain::chain(&e)
+                );
                 return ExitCode::from(1);
             }
         }
@@ -665,7 +671,10 @@ pub fn run(args: impl IntoIterator<Item = OsString>, mut host: Host) -> ExitCode
         Err(e) => {
             print_warnings(&ax_warnings);
             print_warnings(&prep.warnings);
-            eprintln!("fontaine: cannot start the async runtime: {e}");
+            eprintln!(
+                "fontaine: cannot start the async runtime: {}",
+                fontaine_sdk::tools::error_chain::chain(&e)
+            );
             1
         }
     };
@@ -700,7 +709,10 @@ fn run_acp(
     let code = match export.runtime() {
         Ok(runtime) => runtime.block_on(acp::serve(dirs, host, cli.settings.clone())),
         Err(e) => {
-            eprintln!("fontaine: cannot start the async runtime: {e}");
+            eprintln!(
+                "fontaine: cannot start the async runtime: {}",
+                fontaine_sdk::tools::error_chain::chain(&e)
+            );
             1
         }
     };
