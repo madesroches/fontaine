@@ -55,9 +55,7 @@ always-visible count (the issue's open question, settled by that).
    - `the_default_bar_reads_like_the_hand_built_one`: remove `1 agent running · ` from the expected
      line.
    - Leave the snapshot segment test as it is: the segment still exists for scripts.
-3. Add a test in `statusbar.rs` that a script placing `{agents}` still shows `2 agents running`,
-   using the existing `scripted(&app, script, width)` helper, so the segment stays available.
-4. Docs (step below).
+3. Docs (step below).
 
 ## Files to Modify
 
@@ -80,6 +78,9 @@ always-visible count (the issue's open question, settled by that).
 ## Documentation
 
 `docs/tui.md`:
+- The "## Status bar" opening paragraph (line 118): drop the phrase "how many subagents are running, ".
+- "Custom status line" (lines 244-245): drop "agents, " from the list of segments the command's
+  line follows ("effort, agents, scheduled tasks, goal, context and cost segments").
 - The default-script code block (around line 178): drop `{agents} · `.
 - The "while the main turn runs" sentence (around line 167): drop `agents` from the list of
   segments shown.
@@ -90,10 +91,13 @@ always-visible count (the issue's open question, settled by that).
 
 `docs/remote.md` and the Android docs are unchanged: Android keeps its chip.
 
+`docs/assets/screenshots/tui-afk.png` (used by `README.md` and `docs/index.md`) shows the old
+`· 1 agent running ·` chip and may be re-taken; optional for this change.
+
 ## Testing Strategy
 
-Unit tests in `statusbar.rs` (steps 2 and 3): the default bar with running agents has no agents
-chip and keeps the job counts beside it; a script that places `{agents}` still renders it.
+Unit tests in `statusbar.rs` (step 2): the default bar with running agents has no agents
+chip and keeps the job counts beside it.
 `the_default_script_compiles_and_every_segment_and_value_it_names_exists` in
 `core/statusline/script.rs` covers the edited script. Run `cargo test -p fontaine-sdk statusline`
 and `cargo test -p fontaine-tui statusbar`, then the workspace gates.
