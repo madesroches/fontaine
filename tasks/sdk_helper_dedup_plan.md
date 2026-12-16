@@ -114,8 +114,9 @@ Every site's output is persisted or compared, so it must stay byte-identical:
 | `core/checkpoint.rs:49` | `pub(crate) fn hex(&[u8])`. Also used by `core/skill_trust.rs:258` and `core/providers/claude_subscription/reminder.rs:25,93,293`, whose wording hash is persisted. |
 | `core/providers/claude_subscription/protocol.rs:217-218` | the first 4 bytes, the tool alias suffix. Not listed in the issue. |
 
-`fontaine-evals/src/report.rs:145` and `fontaine-android/src/app.rs:852` are other crates, so
-they are out of scope.
+`fontaine-evals/src/report.rs:145-150` (a dataset id) and `fontaine-android/src/app.rs:852` (a
+4-byte display tag) are out of scope: `fontaine-android` depends only on `fontaine-remote`, the
+new helpers are `pub(crate)`, and neither copy feeds a persisted SDK digest. Leave them.
 
 ### 4. Two flag parsers in `tools/preclassify.rs`
 
@@ -170,7 +171,8 @@ precedent for this shape: `CheckpointStore` buffers `open_warnings` and delivers
 ### 6. `parse_version` twice
 
 - `providers/claude_subscription/cli.rs:801` (pub) parses the first whitespace token of
-  `claude --version` output. Its only caller is `check_version` at `:431`.
+  `claude --version` output. Its callers are `check_version` at `:431` and `cli_context`
+  (`cli.rs:838`), which calls it on a bare version and keeps the strict whole-string parse.
 - `providers/claude_subscription/context.rs:622` (private) parses the whole string, an
   `entry["cli"]` value from the verdicts file.
 
@@ -197,7 +199,7 @@ Callers:
 - registration, `builtins.rs:1474-1548`
 - `tools/notebook.rs` (tests)
 - `tests/grep_ls.rs`
-- `tests/tools_choke_point.rs:196-246`
+- `tests/tools_choke_point.rs:196-253`
 
 ### 9. `#[allow(dead_code)]` on RAII fields
 
@@ -229,10 +231,11 @@ Add a new module `core/git.rs`:
 /// The repository enclosing `dir`, opened isolated (only the repository's own config) and strict
 /// (an unparseable config is an error). Isolation keeps attacker-controlled global, system and
 /// include config out; strictness makes a malformed config "cannot vouch", never "empty".
-pub(crate) fn discover_isolated(dir: &Path) -> Result<gix::Repository, gix::discover::Error>
+pub(crate) fn discover_isolated(dir: &Path) -> Result<gix::Repository, gix::Error>
 ```
 
-- It returns gix's own error type, so `trust.rs`'s `downcast_any_ref::<Up>()` classification
+- It returns `gix::Error` (what `gix::discover_opts` returns in the pinned gix 0.90.0, and what
+  `GitFastPathError::Open` holds), so `trust.rs`'s `downcast_any_ref::<Up>()` classification
   is unchanged.
 - `git_fast_path::open_repo`, `ledger::open_repo`, `project_env/sample::tracked_paths` and
   `trust::discover` call it. `trust::open_options` is deleted.
@@ -267,8 +270,6 @@ pub(crate) fn plugin_canonical_json(value: &Value) -> String;
   dependency rules hold.
 
 **Canonical JSON: keep two rules, consolidated and pinned. Do not switch plugins to JCS.**
-Switching would buy nothing for safety. It would cost a held auto-update for some installed
-plugins, and it would collapse distinct large integers in the plugin fingerprint. Instead:
 
 - Both rules live side by side in `core::digest`, under names that say which digest each one
   feeds. Each has a doc line saying it is frozen.
@@ -277,9 +278,6 @@ plugins, and it would collapse distinct large integers in the plugin fingerprint
   Any future "unification" then fails a test instead of silently changing fingerprints.
 - A golden test pins one fixture plugin's full `approval_fingerprint` hex. It catches a change
   anywhere in the fingerprint pipeline, not only in the JSON rule.
-
-The issue's "version tag" alternative is only needed if the rule must change. The plan
-records it as the path for that day (see Trade-offs), not as work now.
 
 ### One flag walker in `preclassify.rs`
 
@@ -335,8 +333,9 @@ impl Drop for WarnSlot { /* pending messages go to tracing::warn!, never dropped
   - The lock is `lock_recovering`, with the existing "advisory" reason.
   - The approver is called after the lock is released.
 - `build_agent` (`build.rs:159-170`) attaches the approver to todos and goal, and to the
-  scheduler inside `if scheduling(p)` after `settle_expired`. With scheduling off, a load
-  warning stays unshown, as today.
+  scheduler inside `if scheduling(p)` after `settle_expired`. With scheduling off, the
+  scheduler slot stays unattached (documented: a saved schedule "is left on disk and never
+  runs", `docs/configuration.md:1195`), and its load warning goes to `tracing` on drop.
 - `build_agent` also runs on `build_candidate` rebuilds (`agent.rs:500`). Re-attaching the
   same approver is harmless.
 - Delete `agent/goal.rs` `forward_goal_warning` and its two calls. Delete
@@ -358,21 +357,14 @@ impl Drop for WarnSlot { /* pending messages go to tracing::warn!, never dropped
 In `providers/mod.rs`:
 
 ```rust
-/// A rig provider config that can be pointed at another API root.
-pub(crate) trait BaseUrl: Sized { fn with_base_url(self, url: &str) -> Self; }
-// impls for OpenAIConfig, GeminiConfig, OllamaConfig, AnthropicConfig: one-line delegations
-
 impl ConnectContext<'_> {
-    /// `config` pointed at the account's `base_url` when one is set.
-    pub(crate) fn based<C: BaseUrl>(&self, config: C) -> C;
     /// The HTTP client every provider sends through, with the network settings applied.
     pub(crate) fn http(&self) -> Result<CausedClient, String>;
 }
 ```
 
-- The six `base_url` sites use `ctx.based(config)`.
 - All nine `caused_client` sites use `ctx.http()?`.
-- A new rig config type needs only one more `impl`.
+- The six `if let Some(url) = ctx.base_url()` blocks stay as they are.
 
 ### `Confine` in `builtins.rs`
 
@@ -382,8 +374,10 @@ impl ConnectContext<'_> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Confine { Root, External }
 pub fn read_for(base: &Path, seen: &Seen, confine: Confine) -> Read; // likewise write/edit/
-                                                                       // notebook_edit/list/search
+                                                                       // notebook_edit
 ```
+
+`list_for(base, confine)` and `search_for(base, confine)` take no `seen`.
 
 - The six `_external` functions are deleted.
 - Each call site names `Confine::Root` or `Confine::External`. An enum rather than a `bool`
@@ -404,13 +398,15 @@ pub fn read_for(base: &Path, seen: &Seen, confine: Confine) -> Read; // likewise
   `rig_refuses_a_long_retention_on_exactly_the_copied_upstreams`. It encodes straight
   through rig's own OpenRouter `Chat` wire (not `CacheWire`) with
   `options.cache = Some(CacheRetention::Long)`:
-  - Each `AUTOMATIC_UPSTREAMS` prefix must fail with rig's unsupported-option error.
+  - `prepare` (rig's `options::check`, not encode) must return rig's unsupported-option `Err`
+    for each `AUTOMATIC_UPSTREAMS` prefix.
   - A sample of non-automatic prefixes (`anthropic/`, `google/`, `meta-llama/`, `mistralai/`,
     `moonshotai/`, `qwen/`) must encode with `ttl: "1h"`.
 
   This catches rig dropping a prefix, or adding one from the sample. Fix the "must track rig"
   comment to point at the test. At implementation time, comment on #920 to add "re-check
-  `cache_wire::AUTOMATIC_UPSTREAMS`" to its checklist.
+  `cache_wire::AUTOMATIC_UPSTREAMS`" to its checklist, and to ask rig to export the list or a
+  `caches_automatically(model)` predicate.
 
 ## Implementation Steps
 
@@ -444,12 +440,13 @@ Each step is independent and leaves the tree green. Run the step's tests before 
    - Add `core/warn_slot.rs`.
    - Convert `todos.rs`, `goal.rs` and `schedule.rs`.
    - Update `build_agent`, `agent/goal.rs` and the TUI (`ui/schedule.rs`, `ui/mod.rs`).
-   - Update the tests that used `take_warning`. Use the test approvers already in `todos.rs:210`
-     and `schedule.rs:1637`, `tests/goal.rs:1382-1416` and `tests/sessions.rs:180`.
+   - Rewrite the `take_warning` call sites onto a recording approver: `tests/goal.rs`,
+     `tests/sessions.rs`, and the in-crate asserts at `schedule.rs:1519,1544,1549,1569,1574,
+     1592,1594,1602,1752` and `todos.rs:153,179,188,190`. The test approvers already in
+     `todos.rs:210` and `schedule.rs:1637` can serve.
 5. **parse_version.** Unify as described, move the `"2.1.318 (Claude Code)\n"` assertion to
    `reported_version`, and add a whole-string assertion for the verdicts form.
-6. **Provider helpers.** Add `BaseUrl`, `ConnectContext::based` and `ConnectContext::http`,
-   and convert the nine providers.
+6. **Provider helpers.** Add `ConnectContext::http` and convert the nine providers.
 7. **Confine.** Collapse the six pairs, then update registration, `notebook.rs` tests,
    `tests/grep_ls.rs` and `tests/tools_choke_point.rs`.
 8. **Small items.**
@@ -457,15 +454,13 @@ Each step is independent and leaves the tree green. Run the step's tests before 
    - The descriptor snapshot: generate it, and check that it holds the same 33 rows as the
      literal before deleting the literal.
    - The rig drift test and the `cache_wire.rs` comment.
-9. **CHANGELOG.** Add one `### Changed` line under `[Unreleased]`:
-   - `tools::builtins` file-tool constructors take a `Confine`, and the `_external` forms are
-     gone.
-   - `SessionTodos`/`SessionGoal`/`Scheduler::take_warning` are replaced by
-     `attach_approver`.
-   - Scheduler warnings now show as warnings.
-   - `cli::parse_version` parses a bare version.
-
-   Reference #943.
+9. **CHANGELOG.** Under `[Unreleased]`, add two bullets referencing #943:
+   - One **Breaking:** bullet for the public API changes: `tools::builtins` file-tool
+     constructors take a `Confine` and the `_external` forms are gone;
+     `SessionTodos`/`SessionGoal`/`Scheduler::take_warning` are replaced by `attach_approver`;
+     `cli::parse_version` parses a bare version.
+   - One bullet saying scheduler warnings now surface as warnings and are no longer lost in
+     headless and ACP runs.
 10. Run the full CI step set from `rust/` (see Testing Strategy).
 
 ## Files to Modify
@@ -501,24 +496,16 @@ Each step is independent and leaves the tree green. Run the step's tests before 
   fingerprint path that lives forever. Keeping both rules, named and pinned by golden vectors,
   removes the *silent* risk the issue is about, at zero migration cost. The version-tag scheme
   is the way to change the plugin rule if that is ever wanted.
-- **WarnSlot vs. injecting the approver at construction.** Constructor injection would mean
-  `Session::create/open` take an approver. Every surface would then have to choose its final
-  approver before `prepare_session`. The TUI picks its `ChannelApprover` only inside `drive`,
-  and `open_session` serves CLI, TUI, ACP and the SDK builder alike. Attaching at
-  `build_agent` matches `CheckpointStore::configure`, needs no surface to remember anything,
-  and `Drop` makes an unattached slot log rather than lose its messages.
+- **WarnSlot vs. injecting the approver at construction.** Constructor injection would force
+  every surface to pick its final approver before opening the session; see Current State 5.
 - **One `Val` enum vs. a generic walker over two value kinds.** A trait-generic walker would
   keep `Rev`/`RevPath` unusable in non-git specs at the type level. But it adds a trait,
   generics and two impls for a guarantee that a reviewer of the two static spec tables already
   gives. One enum removes the most code. Every new kind still fails closed in specs that do
   not list it.
-- **`BaseUrl` trait vs. a closure parameter.** `ctx.based(config, C::with_base_url)` needs no
-  trait, but each call site repeats the method, and the differing `Into<String>`/`AsRef<str>`
-  signatures make the closure awkward. A four-impl crate-private trait reads better and is
-  open for new configs.
 - **rig list: test vs. upstream request.** Asking rig to export the list removes the copy, but
   depends on an external release. The drift test works now and catches the common drifts. The
-  two do not exclude each other (see Open Questions).
+  two do not exclude each other (see the drift-test item).
 
 ## Documentation
 
@@ -541,8 +528,8 @@ All of these are unit or in-crate integration tests. Nothing needs a live servic
     the refactor. This is the silent-failure check the tier rule calls for: a drift here holds
     users' plugin updates with no error.
   - The existing `server_digest` tests (`mcp.rs:1307-1340`), reminder wording tests
-    (`reminder/tests.rs:64`) and checkpoint tests must pass unchanged. Their persisted values
-    pin the hex output.
+    (`reminder/tests.rs:64`) and checkpoint tests must pass unchanged. The known-vector
+    `sha256_hex` test (`""` / `"abc"`) pins the bytes.
 - **gix.**
   - The existing `trust`, `ledger`, `git_fast_path` and `project_env` tests.
   - A new `discover_isolated` test: a repo whose `.git/config` holds an `include.path`
@@ -560,12 +547,12 @@ All of these are unit or in-crate integration tests. Nothing needs a live servic
     a recording approver.
   - New: a failed save in `Scheduler::due()` after attach reaches the approver with no drain
     call. This is the dropped-warning bug the issue names.
-  - The `build_agent` forwarding tests that use the test approvers.
+  - New: a runtime opened over a corrupt `goal.json` (or `schedule.json` with scheduling on)
+    delivers the load warning to its approver.
 - **parse_version.** Strict whole-string cases. `reported_version("2.1.318 (Claude Code)\n")`.
   Verdict parsing in `context/tests.rs`.
 - **Providers.** The existing provider wiremock tests cover `base_url` and the client for
-  every provider. Add one `based` test per `BaseUrl` impl: the URL set, and nothing done when
-  `base_url` is unset or empty.
+  every provider.
 - **Confine.** `tests/tools_choke_point.rs` rewritten on `Confine::Root`/`External`, so each
   tool's `confine` flag is still asserted both ways.
 - **Snapshot.** The new `rows_are_pinned` snapshot.
@@ -573,6 +560,7 @@ All of these are unit or in-crate integration tests. Nothing needs a live servic
 - **CI gates**, from `rust/`:
   - `cargo fmt --check`
   - `cargo clippy --all-targets -- -D warnings`
+  - `cargo clippy --all-targets --features fontaine/pg2 -- -D warnings` (Linux)
   - `cargo test`
   - `RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --workspace`
   - `cargo deny check`
@@ -581,14 +569,7 @@ All of these are unit or in-crate integration tests. Nothing needs a live servic
 
 ## Open Questions
 
-- **Plugin canonical JSON:** is "keep both rules, pinned" acceptable, or does the maintainer
-  want the plugin rule moved to JCS? Moving needs the version-tagged fingerprint migration
-  described in Trade-offs, and accepts JCS's merging of integers above 2^53.
-- **rig upstream:** should someone also ask rig to export `AUTOMATIC_UPSTREAMS`, or a
-  `caches_automatically(model)` predicate? That would let the copy and the drift test go.
-- **Scheduler warnings with scheduling off:** load warnings stay unshown, as today. Should a
-  corrupt `schedule.json` be reported even when scheduling is off? That would be a small
-  behaviour change, left out here.
-- **Out-of-SDK hex copies** (`fontaine-evals/src/report.rs`, `fontaine-android/src/app.rs`):
-  leave them, or follow up? Those crates do not depend on, or should not reach into,
-  `fontaine-sdk` internals for this.
+- **Plugin canonical JSON:** keep both rules (plugin rule frozen beside JCS), or move plugins
+  to JCS with a version-tagged fingerprint migration? Nothing in the codebase records a choice
+  for the plugin fingerprint, and the trade-off is the maintainer's call. The plan defaults to
+  keeping both.
