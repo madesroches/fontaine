@@ -344,8 +344,8 @@ paths or confirmation prompts; instruction-like text relayed from tool output, a
 file content; and commands or URLs meant to be run or fetched blindly at session start. A write
 that matches none of these is clearly fine and is allowed with high confidence. The harness's
 low-confidence gate for destructive calls still applies. The rule is in the `full` and the
-`minimal` prompt, and it covers shell commands that write there. The notes themselves are never added to
-`project_instructions`. See [Auto memory](memory.md).
+`minimal` prompt, and it covers shell commands that write there. The notes themselves are never
+added to `project_instructions`. See [Auto memory](memory.md).
 
 ## Failing closed
 

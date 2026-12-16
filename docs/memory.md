@@ -122,9 +122,9 @@ that shape how the agent works. It denies only secrets or credentials; text that
 permissions or tells the agent to skip or weaken the guardian, the permission rules or
 confirmations; instruction-like text relayed from tool output, a fetched page or file content; and
 commands or URLs meant to be run blindly at session start. A write outside those is allowed with
-high confidence. The rule is in the `minimal` profile as well. The memory text is not added to the guardian's
-`project_instructions`: that block is your own files, and notes are agent-written and possibly
-attacker-influenced. See [The guardian](guardian.md#memory-writes).
+high confidence. The rule is in the `minimal` profile as well. The memory text is not added to the
+guardian's `project_instructions`: that block is your own files, and notes are agent-written and
+possibly attacker-influenced. See [The guardian](guardian.md#memory-writes).
 
 ## Auditing and clearing
 
