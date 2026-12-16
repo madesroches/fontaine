@@ -108,18 +108,18 @@ CLI's existing tests assert substrings of these messages, so the wording above k
 Add `pub fn plugin_names(&self) -> Vec<String>` to `AgentRuntime`, returning
 `self.plugin_state.sigs.keys().cloned().collect()`. These are the plugins the session loaded and
 the plugins its `extensions()` came from, so the two always agree, including after
-`/reload-plugins`. The method needs `pub(super)` access, or a small accessor on `PluginState`.
+`/reload-plugins`.
 
 ### CLI (`fontaine/src/plugin.rs`)
 
 - Delete `named_skills`. `trust` calls `skill_trust::trust_targets(&extensions, &plugin_names,
-  name)` and maps the error into `Failure` (`Box<dyn Error>`, so the `TargetError` is kept as
-  the source).
+  name)` and maps the error into `Failure` (`Box<dyn Error>`, so the `TargetError` itself is the error).
 - `untrust` also accepts `<plugin>:*`: strip the suffix and force the plugin-prefix branch, with no
   ambiguity check. The bare forms stay as they are. With no matching record the message stays
   ``no trusted skill or plugin named `{name}` ``.
-- Update the `Trust` doc comment in `cli.rs` to mention `<plugin>:*`. The CLI keeps recording
-  already-trusted skills again. That is harmless and idempotent, and `--yes` scripts rely on it.
+- Update the `Trust` and `Untrust` variant docs and the `TrustArgs.name` doc in `cli.rs` (~504-512)
+  to mention `<plugin>:*`. The CLI keeps recording already-trusted skills again. That is harmless
+  and idempotent.
 
 ### TUI (`ui/commands/skills.rs`)
 
@@ -158,8 +158,9 @@ Refactor `describe` into two parts:
 - the trailing parts, added once: `TRUST_INTENT_NOTE` if any listed skill is a plugin skill,
   then the footer.
 
-`describe(skill, previous, footer)` keeps its output and signature, so the existing unit tests
-need no change. It becomes `details` plus the trailing parts.
+`describe(skill, previous, footer)` keeps its signature and becomes `details` plus the trailing
+parts. The intent note now follows `digest:` in the single-skill dialog too (it used to precede
+`file:`); the existing unit tests match with `contains`, so they need no change.
 
 New `pub fn new_many(skills: &[(&Skill, Option<&TrustRecord>)], footer) -> ConfirmPrompt`:
 
@@ -195,37 +196,26 @@ hint becomes `[trust <skill>|<plugin>|<plugin>:*]` and the `Skills` variant doc 
    `rust/fontaine-tui/src/ui/commands/skills.rs` as described in the Design. Update the hint and
    doc in `commands.rs` and the install notice in `ui/commands/plugin.rs`.
 5. **TUI tests.** Add tests to `rust/fontaine-tui/tests/plugins_live.rs` (see Testing).
-6. **Docs.** Update `docs/tui.md` and `docs/extensions.md` (see Documentation).
+6. **Docs.** Update `docs/tui.md`, `docs/extensions.md` and `docs/plugins.md` (see Documentation),
+   and add an `[Unreleased]` entry to `CHANGELOG.md` for `/skills trust <plugin>` / `<plugin>:*`
+   and `plugin trust|untrust <plugin>:*`.
 
 ## Files to Modify
 
 - `rust/fontaine-sdk/src/core/skill_trust.rs`
-- `rust/fontaine-sdk/src/core/agent.rs` (and possibly `agent/reload.rs` for an accessor)
+- `rust/fontaine-sdk/src/core/agent.rs`
 - `rust/fontaine/src/plugin.rs`, `rust/fontaine/src/cli.rs`, `rust/fontaine/tests/plugin.rs`
 - `rust/fontaine-tui/src/skill_trust_prompt.rs`, `rust/fontaine-tui/src/plugin_prompt.rs`
 - `rust/fontaine-tui/src/ui/commands/skills.rs`, `rust/fontaine-tui/src/ui/commands/plugin.rs`,
   `rust/fontaine-tui/src/commands.rs`
 - `rust/fontaine-tui/tests/plugins_live.rs`
-- `docs/tui.md`, `docs/extensions.md`
-
-## Trade-offs
-
-- **Plugin names come from the runtime, not by rereading `plugins.toml`.** The registry could
-  list a plugin that the running session has not loaded yet (installed from another terminal),
-  and then expansion would find no skills to show. The session's own loaded set always matches
-  `extensions()`.
-- **Plugin names are passed in, not inferred from skill names.** Inferring a plugin from
-  `Scope::Plugin` skills sharing a prefix would miss a plugin with no skills: the user would see
-  "no skill named …" instead of "plugin has no skills". It would also drift from the CLI.
-- **One dialog for all skills, not one per skill as `/plugin install` does.** One dialog is the
-  point of the issue. The install flow keeps asking per skill: there the user is deciding about a
-  plugin they have not used yet. Changing it is out of scope.
-- **A single expanded skill uses the single-skill dialog.** Its heading names the skill, which
-  reads better than "these 1 skills".
+- `docs/tui.md`, `docs/extensions.md`, `docs/plugins.md`, `CHANGELOG.md`
 
 ## Decisions
 
 - User call (2026-12-15): `/skills trust <plugin>` (bare plugin name) is required, not optional, alongside `<plugin>:*`.
+- 2026-12-15: `/plugin install` keeps asking per skill; changing it is out of scope.
+- 2026-12-15: Plugin names come from the session's loaded plugins, not a fresh read of `plugins.toml`.
 
 ## Documentation
 
@@ -236,6 +226,8 @@ hint becomes `[trust <skill>|<plugin>|<plugin>:*]` and the `Skills` variant doc 
   block. State that `/skills trust` accepts the same forms as `fontaine plugin trust`, that
   `untrust` accepts `<plugin>:*`, and that a name that is both a plugin and a skill is resolved
   with `<plugin>:<skill>` or `<plugin>:*`.
+- `docs/plugins.md` (trust forms, ~lines 281-282): add a one-line mention of `<plugin>:*` for
+  trust and untrust.
 
 ## Testing Strategy
 
@@ -257,8 +249,9 @@ Unit tests in `skill_trust_prompt.rs`:
 - the intent note and the footer appear exactly once;
 - a stale skill in the list shows its `+`/`-` diff.
 
-TUI tests in `fontaine-tui/tests/plugins_live.rs`, using a local marketplace whose plugin has two
-skills with `allowed-tools`, installed through `/plugin install` with both per-skill trust
+TUI tests in `fontaine-tui/tests/plugins_live.rs`, using a new two-skill plugin (e.g. `pair`) added
+to the `marketplace()` fixture, with `allowed-tools` on both skills; the existing `tools` plugin
+stays unchanged, installed through `/plugin install` with both per-skill trust
 questions declined:
 
 - `/skills trust p:*` opens one dialog (`Honour the allowed-tools of these 2 skills?`) listing
