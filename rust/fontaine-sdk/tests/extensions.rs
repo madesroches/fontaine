@@ -720,6 +720,45 @@ async fn a_skills_allowed_tools_last_to_the_end_of_the_turn_for_the_invoking_age
 }
 
 #[tokio::test]
+async fn a_lent_grant_does_not_get_a_child_past_its_restriction() {
+    let s = skills(|w| {
+        user_skill(
+            w,
+            "tester",
+            "---\ndescription: t\nallowed-tools: Bash(cargo test)\n---\nrun the tests",
+        )
+    });
+    let rig = &s.rig;
+    let child = rig
+        .agents
+        .reserve(
+            ROOT_AGENT,
+            "worker",
+            "m",
+            vec!["shell".into(), "skill".into()],
+            fontaine_sdk::agents::mode::Ladder::Manual,
+        )
+        .unwrap();
+    rig.state.set_child_restrictions(
+        &child,
+        fontaine_sdk::core::gate::ChildRestrictions {
+            only: vec![
+                fontaine_sdk::core::permission_rules::parse_rule("shell(git status)").unwrap(),
+            ],
+            deny: Vec::new(),
+        },
+    );
+    s.runtime.load("tester", "", &child).await.unwrap();
+    assert!(!rig.state.skill_grants(&child).is_empty());
+    let decision = rig
+        .check_as(&child, "shell", json!({"command": "cargo test"}))
+        .await;
+    assert!(!allowed(&decision), "{decision:?}");
+    assert_eq!(rig.audit().last().unwrap().tier, Tier::DenyRule);
+    assert_eq!(rig.approver.asked(), 0);
+}
+
+#[tokio::test]
 async fn a_project_skills_commands_do_not_run_when_the_workspace_is_not_trusted() {
     let rig = Rig::with(Options::new(Manual));
     project_skill(

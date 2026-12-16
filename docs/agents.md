@@ -88,7 +88,7 @@ Four types are built in:
 |---|---|---|
 | `explore` | `$main` | `ls`, `read`, `glob`, `grep`, `lsp`, `send_message`, `agent` |
 | `reviewer` | `$main` | the `explore` tools, plus `shell` limited to `git diff`, `git log`, `git show`, `git status`, `gh pr view`, `gh pr diff`, `gh pr checks`, `gh issue view`, `cargo clippy`, `cargo test` and `cargo fmt --check` |
-| `worker` | `$main` | `ls`, `read`, `glob`, `grep`, `lsp`, `edit`, `write`, `notebook_edit`, `memory`, `shell`, `send_message`, `agent` |
+| `worker` | `$main` | `ls`, `read`, `glob`, `grep`, `lsp`, `edit`, `write`, `notebook_edit`, `memory`, `shell`, `skill`, `send_message`, `agent` |
 | `fork` | the session model | every tool the main conversation has, except `ask_user_question` and `advisor` |
 
 `explore`, `reviewer`, `worker` and `fork` can start subagents of their own below the [nesting
@@ -97,6 +97,9 @@ child gets is cut to its parent's tools, so the children of an `explore` can onl
 and a `reviewer`'s commands stay on its allowlist for every descendant. The type list tags each
 type by its declared tools, so a `worker` shows `shell, edit tools` even though one started by an
 `explore` cannot edit or run commands.
+
+A subagent whose tools include `skill` (a `worker` whose parent has it, or a `fork`) gets the list of
+available skills in its system prompt and can load them like the main conversation.
 
 On Windows without Git Bash the main conversation has no `shell`, and `worker` gets `powershell` in
 its place; a type of your own that lists `shell` does too, and one that disallows `shell` gets no

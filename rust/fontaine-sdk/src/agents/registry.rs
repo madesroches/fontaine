@@ -397,6 +397,7 @@ impl AgentTypes {
                     "notebook_edit",
                     "memory",
                     "shell",
+                    "skill",
                     "send_message",
                     "agent",
                 ]
@@ -536,6 +537,39 @@ mod tests {
             assert!(!worker.iter().any(|t| t == tool), "{tool}");
         }
         assert!(worker.iter().any(|t| t == "agent"));
+    }
+
+    #[test]
+    fn the_worker_type_can_load_skills_when_its_parent_can() {
+        let worker = AgentTypes::builtin().get("worker").unwrap().clone();
+        assert!(
+            worker
+                .toolset(&names(&["read", "skill"]))
+                .iter()
+                .any(|t| t == "skill")
+        );
+        assert!(
+            !worker
+                .toolset(&names(&["read"]))
+                .iter()
+                .any(|t| t == "skill")
+        );
+    }
+
+    #[test]
+    fn only_the_worker_gets_the_skill_tool() {
+        let types = AgentTypes::builtin();
+        let parent = names(&["read", "shell", "skill"]);
+        for name in ["explore", "reviewer"] {
+            let got = types.get(name).unwrap().toolset(&parent);
+            assert!(!got.iter().any(|t| t == "skill"), "{name}");
+        }
+        let all: Vec<String> = crate::tools::descriptor::names()
+            .map(String::from)
+            .collect();
+        let explore = types.get("explore").unwrap().toolset(&all);
+        let worker = types.get("worker").unwrap().toolset(&explore);
+        assert!(!worker.iter().any(|t| t == "skill"));
     }
 
     #[test]

@@ -42,7 +42,7 @@ use crate::core::providers::cache_minimum::min_cacheable_tokens;
 use crate::core::runtime_error::RuntimeError;
 use crate::core::scanner_stage::{Backend, ScannerStage};
 use crate::core::session::Session;
-use crate::core::skills::SkillRuntime;
+use crate::core::skills::{self, SkillRuntime};
 use crate::core::steering::Steering;
 use crate::core::tasks::SessionTasks;
 use crate::core::tools;
@@ -1011,6 +1011,7 @@ pub(super) struct ChildDeps<'a> {
     approver: &'a Arc<dyn Approver>,
     steering: &'a Steering,
     results: &'a Arc<ResultPipeline>,
+    extensions: &'a Arc<Live<Extensions>>,
 }
 
 impl<'a> ChildDeps<'a> {
@@ -1020,6 +1021,7 @@ impl<'a> ChildDeps<'a> {
         approver: &'a Arc<dyn Approver>,
         steering: &'a Steering,
         results: &'a Arc<ResultPipeline>,
+        extensions: &'a Arc<Live<Extensions>>,
     ) -> Self {
         Self {
             retained,
@@ -1027,6 +1029,7 @@ impl<'a> ChildDeps<'a> {
             approver,
             steering,
             results,
+            extensions,
         }
     }
 }
@@ -1082,7 +1085,9 @@ fn child_runner(
         approver,
         steering,
         results,
+        extensions,
     } = *deps;
+    let preamble_extensions = extensions.clone();
     let preamble_state = state.clone();
     let preamble_config_dir = retained.config_dir.clone();
     let preamble_home = retained.home.clone();
@@ -1099,7 +1104,7 @@ fn child_runner(
             chains: retained.role_chains.clone(),
             explicit_budget_cap: retained.explicit_budget_cap,
             max_output_tokens: retained.max_output_tokens,
-            preamble: Arc::new(move |agent_type: &AgentType| {
+            preamble: Arc::new(move |agent_type: &AgentType, holds_skill: bool| {
                 let roots: Vec<PathBuf> = preamble_state.scope().roots().to_vec();
                 let instructions = if preamble_bare {
                     Vec::new()
@@ -1111,6 +1116,9 @@ fn child_runner(
                     );
                     instructions::load(&sources).files
                 };
+                let skill_index = holds_skill
+                    .then(|| skills::index(&preamble_extensions.get()))
+                    .flatten();
                 let layer = if agent_type.inherits_context {
                     prompt::fork_layer()
                 } else {
@@ -1123,7 +1131,7 @@ fn child_runner(
                     system_prompt: preamble_system.as_deref(),
                     instructions: &instructions,
                     memory: None,
-                    skill_index: None,
+                    skill_index: skill_index.as_deref(),
                     scheduling: None,
                     mcp: None,
                     output_style: None,
