@@ -1057,7 +1057,9 @@ impl AgentRuntime {
             prompt,
             log_len_before,
         };
-        turn_recovery::write_run_record(&store, CONVERSATION_LOG, &record).await?;
+        turn_recovery::RUN_RECORD
+            .write(&store, CONVERSATION_LOG, &record)
+            .await?;
         Ok(())
     }
 
@@ -1083,7 +1085,10 @@ impl AgentRuntime {
     /// rather than dropping a turn.
     pub async fn clear_run_start(&self) {
         let store = self.session.store();
-        if let Err(e) = turn_recovery::clear_run_record(&store, CONVERSATION_LOG).await {
+        if let Err(e) = turn_recovery::RUN_RECORD
+            .clear(&store, CONVERSATION_LOG)
+            .await
+        {
             let message = format!(
                 "the run's pending record could not be cleared: {}",
                 chain(&e)
