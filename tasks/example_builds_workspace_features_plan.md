@@ -95,11 +95,13 @@ build.
 
 ### 3. CI check that the examples are fresh
 
-Add `.github/scripts/check-examples-fresh.sh`. It runs from `rust/`:
-
-```
-cargo build --profile test --workspace --examples --message-format=json
-```
+Add `.github/scripts/check-examples-fresh.sh`. It runs from `rust/` and exercises the real
+setup-script command rather than a copy of it: it extracts the `command = "…"` line of
+`[scripts.setup.build-examples]` from `.config/nextest.toml` (failing unless it finds exactly
+one), appends `--message-format=json`, and runs it. A fixed command would not do: unit-graph
+comparison shows `cargo build --profile test --workspace --examples` is fresh after
+`cargo test --no-run` even on today's code, so it would not catch `-p` coming back in the
+script.
 
 It fails, naming each crate, if any `compiler-artifact` message carries `"fresh":false`. It
 matches the JSON text with `grep`, so the script needs no `jq` and runs under Git Bash on the
@@ -108,9 +110,11 @@ and `Test`. It pins this issue's regression: a later change that brings per-pack
 resolution back, through the scripts or a new build path, turns CI red instead of quietly
 adding minutes.
 
-The check covers the setup script. Under CI's settings (`ci.yml` sets `CARGO_PROFILE_DEV_DEBUG=0`
-globally) the nested `example_bin` builds use the same resolution and build a subset of the
-same units (see the table), so they are covered too.
+The check covers the setup script. The nested `example_bin` build is pinned separately: its
+cargo argument list comes from a pure function, `nested_build_args`, whose unit test asserts
+`--workspace` and no `-p`. Under CI's settings (`ci.yml` sets `CARGO_PROFILE_DEV_DEBUG=0`
+globally) a `--workspace --example <name>` build is a subset of the same units (see the
+table), so those two together keep the nested builds fresh.
 
 ### Per-package runs (behavior change)
 
@@ -131,7 +135,8 @@ build-dependency only, gets debuginfo 0, which propagates up through `rig_*`, `r
 ## Implementation Steps
 
 1. `rust/fontaine-testkit/src/lib.rs`:
-   - In `build_and_copy`, pass `--workspace` instead of `-p <package>`. Update the panic text
+   - Move `build_and_copy`'s cargo arguments into a pure `nested_build_args(name, target_dir,
+     profile, target)` and pass `--workspace` instead of `-p <package>`. Update the panic text
      to `cargo build --workspace --example {name}` and say that `package` is the expected owner.
    - Give `artifact_executable(stdout, package, name)` the `package` argument and filter on
      `package_id`. Add a helper `package_id_names(id, package)` that accepts the
@@ -142,7 +147,8 @@ build-dependency only, gets debuginfo 0, which propagates up through `rig_*`, `r
      and the per-package-run trade-off.
 2. `rust/.config/nextest.toml`: replace the three scripts and their three bindings with the
    single script and filter in Design §2, with a rewritten comment.
-3. `.github/scripts/check-examples-fresh.sh` (new, executable, `set -euo pipefail`).
+3. `.github/scripts/check-examples-fresh.sh` (new, executable, `set -euo pipefail`): runs the
+   `build-examples` command extracted from `.config/nextest.toml`, per Design §3.
 4. `.github/workflows/ci.yml`: add the `Examples are fresh` step between `Build tests` and
    `Test`, with the same `if:` as its neighbors and `shell: bash`.
 5. `tasks/design/testing.md` (lines 117–130): describe one workspace-wide setup script, the
@@ -180,6 +186,7 @@ build-dependency only, gets debuginfo 0, which propagates up through `rig_*`, `r
   `cargo test --no-run` failed with ENOSPC. The design rests on `--unit-graph` comparisons,
   which write nothing to `target/`. The end-to-end proof is the new CI freshness step. `target/`
   was deliberately not cleaned.
+- AFK: 2026-12-16: The freshness check runs the `build-examples` command extracted from `.config/nextest.toml` (not a fixed copy), and `build_and_copy`'s cargo arguments move into a pure `nested_build_args` unit-tested for `--workspace` and no `-p`, because a fixed `--workspace --examples` build is fresh even on today's buggy code and would not catch the regression.
 
 ## Documentation
 
@@ -200,8 +207,10 @@ build-dependency only, gets debuginfo 0, which propagates up through `rig_*`, `r
   - It does not mistake a package whose name has the requested one as a suffix or prefix
     (`fontaine` vs `fontaine-sdk`).
   - Update the existing `artifact_executable_*` tests for the new argument.
+  - `nested_build_args` contains `--workspace` and `--example <name>`, and no `-p`/`--package`.
 - The `Examples are fresh` CI step is the regression test for this bug, run at the tier that
-  reproduces it: a real cargo build after the real workspace test build on both CI OSes. A unit
+  reproduces it: the setup script's own command, read from `.config/nextest.toml`, run after the
+  real workspace test build on both CI OSes. A unit
   test cannot reach cargo's fingerprinting. The bug was invisible locally because earlier
   single-package builds had already populated the matching artifacts.
 - The existing integration tests that call `example_bin` exercise the `--workspace` nested build
