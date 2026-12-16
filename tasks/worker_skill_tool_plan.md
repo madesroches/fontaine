@@ -61,7 +61,8 @@ parity gap. `explore` and `reviewer` stay without it.
 3. `explore` and `reviewer` do not get `skill` (see Decisions).
 4. **Subagent interaction with a skill's `allowed-tools` and `!` lines** needs no code change: the
    existing per-agent paths above already keep a worker inside its parent's effective mode and
-   toolset. The plan pins that with tests rather than new mechanism.
+   toolset. A subagent's lent `allowed-tools` last until the end of the user's turn (not its own
+   run), as for any agent. The plan pins that with tests rather than new mechanism.
 
 ## Implementation Steps
 
@@ -86,13 +87,12 @@ parity gap. `explore` and `reviewer` stay without it.
    - the worker's model request advertises `skill` and its system prompt contains
      `MARK-SKILL-DESC`;
    - the worker's next request carries a tool result containing `MARK-SKILL-BODY`.
-   And a second case: an `explore` child's request does not advertise `skill` and its prompt does
-   not contain `MARK-SKILL-DESC`.
+   In the same run root also spawns an `explore` whose prompt starts with a distinct marker on its
+   own route; assert only that the explore child's system prompt lacks `MARK-SKILL-DESC`.
 5. `rust/fontaine-sdk/tests/extensions.rs`: test that a lent grant cannot get a child past its
    restriction. Reserve a child, call `set_child_restrictions` on it with `shell(git status)` only,
    have the child load a user skill with `allowed-tools: Bash(cargo test)`, and assert a
-   `cargo test` shell call as that child is denied by the restriction, while the same call is
-   allowed for the root after the root loads the same skill.
+   `cargo test` shell call as that child is denied by the restriction.
 6. Docs (Documentation below), then CHANGELOG via the `pr` step.
 
 ## Files to Modify
@@ -128,8 +128,8 @@ parity gap. `explore` and `reviewer` stay without it.
 - `docs/agents.md`: add `skill` to the `worker` row of the built-in types table; one sentence that
   a subagent holding `skill` gets the skill list in its prompt.
 - `docs/extensions.md` (Skills): one sentence that a subagent holding `skill` can load skills; its
-  `!` lines run only when it holds `shell`, and lent `allowed-tools` belong to that subagent for
-  the turn and never get it past its type's or an ancestor's restrictions.
+  `!` lines run only when it holds `shell`, and lent `allowed-tools` belong to that subagent until
+  the end of the user's turn (not its own run) and never get it past its type's or an ancestor's restrictions.
 - `tasks/fontaine_harness_plan.md`: a dated `(#959)` line at the end of `### Agents` recording
   the `explore`/`reviewer` choice and that children holding `skill` get the skill index (amends
   the 2026-10-27 fork line's "root-only skill index").
@@ -140,14 +140,8 @@ parity gap. `explore` and `reviewer` stay without it.
 - Existing `fontaine-sdk/tests/extensions.rs` tests already cover a subagent without `shell`
   having its `!` lines refused.
 - New `extensions.rs` test (step 5): a child's lent `allowed-tools` cannot pass its own restriction
-  (`eval_child_restriction`), while the root's grant applies.
+  (`eval_child_restriction`).
 - Headless integration tests in `parallel_agents.rs` (step 4) cover the wiring a unit test cannot:
-  the child's advertised tools, its prompt carrying the index, and the `skill` call round trip.
+  the child's advertised tools, its prompt carrying the index (and an `explore` child's lacking it),
+  and the `skill` call round trip.
 - `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test` from `rust/`.
-
-## Open Questions
-
-- When should a worker's lent `allowed-tools` end: at its own run's end, or at the root's turn end
-  as today? `SessionState::end_turn()` clears every agent's grants and only the root's turn end
-  calls it, so a background worker can lose a grant mid-task and a grant can outlive the worker's
-  run while root is idle; both fit current code and docs, so this is a policy choice.
