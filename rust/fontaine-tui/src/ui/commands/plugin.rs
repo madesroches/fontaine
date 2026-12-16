@@ -373,8 +373,9 @@ impl<R: FnMut(&mut crate::App)> Ui<R> {
                 }
                 if !declined.is_empty() {
                     self.app.transcript.notice(format!(
-                        "left untrusted: {}; `/skills trust <name>` or `fontaine plugin trust {}` honours them later",
+                        "left untrusted: {}; `/skills trust {}:*` or `fontaine plugin trust {}` honours them later",
                         declined.join(", "),
+                        installed.name,
                         installed.name
                     ));
                 }

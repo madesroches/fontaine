@@ -47,12 +47,66 @@ pub fn new(
     )
 }
 
+/// One confirmation for several skills, as a plugin form of `/skills trust` expands to. The
+/// full text is in the transcript, so the dialog is capped.
+pub fn new_many(
+    skills: &[(&Skill, Option<&TrustRecord>)],
+    footer: SkillTrustFooter,
+) -> ConfirmPrompt {
+    let mut blocks = Vec::new();
+    for (skill, previous) in skills {
+        blocks.push(Block::Bold(skill.name.clone()));
+        blocks.extend(details(skill, *previous).into_iter().map(Block::Text));
+        blocks.push(Block::Text(String::new()));
+    }
+    blocks.extend(trailing(skills, footer).into_iter().map(Block::Text));
+    ConfirmPrompt::new(
+        format!("Honour the allowed-tools of these {} skills?", skills.len()),
+        blocks,
+        "y trusts them all · n leaves them as they are",
+    )
+    .with_max_rows(crate::plugin_prompt::SHOWN_ROWS)
+}
+
+/// The lines of [`new_many`] as plain text, for the transcript.
+pub fn describe_many(
+    skills: &[(&Skill, Option<&TrustRecord>)],
+    footer: SkillTrustFooter,
+) -> Vec<String> {
+    let mut out = Vec::new();
+    for (skill, previous) in skills {
+        out.push(skill.name.clone());
+        out.extend(details(skill, *previous));
+        out.push(String::new());
+    }
+    out.extend(trailing(skills, footer));
+    out
+}
+
+fn trailing(skills: &[(&Skill, Option<&TrustRecord>)], footer: SkillTrustFooter) -> Vec<String> {
+    let mut out = Vec::new();
+    if skills.iter().any(|(skill, _)| skill.scope == Scope::Plugin) {
+        out.push(TRUST_INTENT_NOTE.to_string());
+        out.push(String::new());
+    }
+    out.push(footer.text().to_string());
+    out
+}
+
 /// What the dialog says, one entry per line (long ones wrap when drawn).
 pub fn describe(
     skill: &Skill,
     previous: Option<&TrustRecord>,
     footer: SkillTrustFooter,
 ) -> Vec<String> {
+    let mut out = details(skill, previous);
+    out.push(String::new());
+    out.extend(trailing(&[(skill, previous)], footer));
+    out
+}
+
+/// What is specific to one skill: the tool split or the diffs, then its file and digest.
+fn details(skill: &Skill, previous: Option<&TrustRecord>) -> Vec<String> {
     let current = skill_trust::record_of(skill);
     let (specific, wildcard) = skill_trust::split_tools(skill);
     let mut out = Vec::new();
@@ -105,15 +159,9 @@ pub fn describe(
             );
         }
     }
-    if skill.scope == Scope::Plugin {
-        out.push(String::new());
-        out.push(TRUST_INTENT_NOTE.to_string());
-    }
     out.push(String::new());
     out.push(format!("file: {}", skill.path.display()));
     out.push(format!("digest: {}", current.digest));
-    out.push(String::new());
-    out.push(footer.text().to_string());
     out
 }
 
@@ -183,6 +231,36 @@ mod tests {
         user.scope = Scope::User;
         let lines = describe(&user, None, SkillTrustFooter::Command).join("\n");
         assert!(!lines.contains(TRUST_INTENT_NOTE), "{lines}");
+    }
+
+    #[test]
+    fn many_skills_share_one_heading_note_and_footer_and_a_stale_one_shows_its_diff() {
+        let mut a = skill(&["shell(git status)"], "");
+        a.name = "p:a".into();
+        let mut b = skill(&["shell(rm -rf x)"], "");
+        b.name = "p:b".into();
+        let before = TrustRecord {
+            name: "p:b".into(),
+            digest: "sha256:old".into(),
+            tools: vec!["shell(ls)".into()],
+            commands: Vec::new(),
+        };
+        let pairs = [(&a, None), (&b, Some(&before))];
+        let lines = describe_many(&pairs, SkillTrustFooter::Command).join("\n");
+        assert!(lines.contains("p:a") && lines.contains("p:b"), "{lines}");
+        assert!(lines.contains("shell(git status)"), "{lines}");
+        assert!(
+            lines.contains("+ shell(rm -rf x)") && lines.contains("- shell(ls)"),
+            "{lines}"
+        );
+        assert_eq!(lines.matches(TRUST_INTENT_NOTE).count(), 1, "{lines}");
+        assert_eq!(lines.matches("next session start").count(), 1, "{lines}");
+        let prompt = new_many(&pairs, SkillTrustFooter::Command);
+        let body = prompt.body(80, &crate::theme::Theme::default());
+        assert_eq!(
+            body[0].to_string(),
+            "Honour the allowed-tools of these 2 skills?"
+        );
     }
 
     #[test]

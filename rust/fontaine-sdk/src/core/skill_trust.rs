@@ -134,6 +134,93 @@ pub fn untrusted_with_tools(
         .collect())
 }
 
+/// Why a trust target named no skill. Display gives the user-facing sentence.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TargetError {
+    /// `name` is both an installed plugin and a non-project skill.
+    Ambiguous(String),
+    /// `name` (or `name:*`) is an installed plugin with no skills.
+    PluginWithoutSkills(String),
+    /// `name:*` names no installed, enabled plugin.
+    UnknownPlugin(String),
+    /// `name` names a project skill, which is never trusted.
+    ProjectSkill(String),
+    /// Nothing matches `name`; also a bare `*`.
+    Unknown(String),
+}
+
+impl std::fmt::Display for TargetError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            TargetError::Ambiguous(name) => write!(
+                f,
+                "`{name}` is both an installed plugin and a skill; name the skill as `<plugin>:{name}`, trust the plugin with `{name}:*`, or rename the skill"
+            ),
+            TargetError::PluginWithoutSkills(name) => write!(f, "plugin `{name}` has no skills"),
+            TargetError::UnknownPlugin(name) => {
+                write!(f, "no installed, enabled plugin named `{name}`")
+            }
+            TargetError::ProjectSkill(name) => write!(
+                f,
+                "`{name}` is a project skill: a repository's skill is never trusted"
+            ),
+            TargetError::Unknown(name) => write!(
+                f,
+                "no skill or installed plugin named `{name}`; trust takes a skill name as `/skills` shows it, the name of an installed, enabled plugin, or `<plugin>:*`"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for TargetError {}
+
+fn plugin_skills<'a>(
+    extensions: &'a crate::core::extensions::Extensions,
+    plugin: &str,
+) -> Result<Vec<&'a crate::core::extensions::Skill>, TargetError> {
+    let prefix = format!("{plugin}:");
+    let skills: Vec<_> = extensions
+        .skills
+        .iter()
+        .filter(|skill| skill.scope == Scope::Plugin && skill.name.starts_with(&prefix))
+        .collect();
+    if skills.is_empty() {
+        return Err(TargetError::PluginWithoutSkills(plugin.to_string()));
+    }
+    Ok(skills)
+}
+
+/// The skills a trust target stands for: `<skill>`, `<plugin>` (every skill the plugin has now),
+/// or `<plugin>:*` (the same, named explicitly). Project skills never match.
+pub fn trust_targets<'a>(
+    extensions: &'a crate::core::extensions::Extensions,
+    plugin_names: &[String],
+    name: &str,
+) -> Result<Vec<&'a crate::core::extensions::Skill>, TargetError> {
+    if let Some(plugin) = name.strip_suffix(":*") {
+        if !plugin_names.iter().any(|held| held == plugin) {
+            return Err(TargetError::UnknownPlugin(plugin.to_string()));
+        }
+        return plugin_skills(extensions, plugin);
+    }
+    let skill = extensions
+        .skill(name)
+        .filter(|skill| skill.scope != Scope::Project);
+    let is_plugin = plugin_names.iter().any(|plugin| plugin == name);
+    match (skill, is_plugin) {
+        (Some(_), true) => Err(TargetError::Ambiguous(name.to_string())),
+        (Some(skill), false) => Ok(vec![skill]),
+        (None, true) => plugin_skills(extensions, name),
+        (None, false) => {
+            if extensions.skill(name).is_some() {
+                Err(TargetError::ProjectSkill(name.to_string()))
+            } else {
+                Err(TargetError::Unknown(name.to_string()))
+            }
+        }
+    }
+}
+
 /// What trusting `skill` as it is now would record.
 pub fn record_of(skill: &crate::core::extensions::Skill) -> TrustRecord {
     TrustRecord {
@@ -376,6 +463,90 @@ mod tests {
         let after = command_lines("!`git status` !`rm -rf x`");
         assert_eq!(diff_lines(&before, &after), ["- !ls", "+ !rm -rf x"]);
         assert!(diff_lines(&after, &after).is_empty());
+    }
+
+    fn skill(name: &str, scope: Scope) -> crate::core::extensions::Skill {
+        crate::core::extensions::Skill {
+            name: name.into(),
+            description: String::new(),
+            body: String::new(),
+            argument_hint: None,
+            user_invocable: true,
+            disable_model_invocation: false,
+            allowed_tools: Vec::new(),
+            declared_tools: Vec::new(),
+            var_entries: Vec::new(),
+            plugin_root: None,
+            digest: "sha256:1".into(),
+            scope,
+            path: PathBuf::from(format!("/x/{name}.md")),
+        }
+    }
+
+    fn extensions(skills: &[(&str, Scope)]) -> crate::core::extensions::Extensions {
+        crate::core::extensions::Extensions {
+            skills: skills.iter().map(|(n, s)| skill(n, *s)).collect(),
+            ..Default::default()
+        }
+    }
+
+    fn names(skills: Vec<&crate::core::extensions::Skill>) -> Vec<&str> {
+        skills.into_iter().map(|s| s.name.as_str()).collect()
+    }
+
+    fn plugins(names: &[&str]) -> Vec<String> {
+        names.iter().map(ToString::to_string).collect()
+    }
+
+    #[test]
+    fn a_plugin_wildcard_gives_its_plugin_skills_and_never_a_project_skill() {
+        let ext = extensions(&[
+            ("p:a", Scope::Plugin),
+            ("p:sub:x", Scope::Plugin),
+            ("p:evil", Scope::Project),
+            ("q:b", Scope::Plugin),
+        ]);
+        let held = plugins(&["p", "q"]);
+        let star = trust_targets(&ext, &held, "p:*").unwrap();
+        assert_eq!(names(star), ["p:a", "p:sub:x"]);
+        let bare = trust_targets(&ext, &held, "p").unwrap();
+        assert_eq!(names(bare), ["p:a", "p:sub:x"]);
+    }
+
+    #[test]
+    fn the_wildcard_names_the_plugin_where_the_bare_name_is_ambiguous() {
+        let ext = extensions(&[("p", Scope::User), ("p:a", Scope::Plugin)]);
+        let held = plugins(&["p"]);
+        assert_eq!(
+            trust_targets(&ext, &held, "p").unwrap_err(),
+            TargetError::Ambiguous("p".into())
+        );
+        assert_eq!(names(trust_targets(&ext, &held, "p:*").unwrap()), ["p:a"]);
+    }
+
+    #[test]
+    fn unknown_empty_and_project_targets_are_told_apart() {
+        let ext = extensions(&[("u", Scope::User), ("proj", Scope::Project)]);
+        let held = plugins(&["empty"]);
+        assert_eq!(
+            trust_targets(&ext, &held, "nope:*").unwrap_err(),
+            TargetError::UnknownPlugin("nope".into())
+        );
+        for form in ["empty", "empty:*"] {
+            assert_eq!(
+                trust_targets(&ext, &held, form).unwrap_err(),
+                TargetError::PluginWithoutSkills("empty".into())
+            );
+        }
+        assert_eq!(
+            trust_targets(&ext, &held, "*").unwrap_err(),
+            TargetError::Unknown("*".into())
+        );
+        assert_eq!(
+            trust_targets(&ext, &held, "proj").unwrap_err(),
+            TargetError::ProjectSkill("proj".into())
+        );
+        assert_eq!(names(trust_targets(&ext, &held, "u").unwrap()), ["u"]);
     }
 
     #[test]

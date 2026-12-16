@@ -680,6 +680,11 @@ impl AgentRuntime {
         self.extensions.get()
     }
 
+    /// The installed, enabled plugins this session loaded, the ones its `extensions()` came from.
+    pub fn plugin_names(&self) -> Vec<String> {
+        self.plugin_state.sigs.keys().cloned().collect()
+    }
+
     /// The user config directory, for reports that read the plugin registry.
     pub fn config_dir(&self) -> &Path {
         &self.setup.config_dir

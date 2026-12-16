@@ -278,8 +278,8 @@ right after the executable-surface approval, once for each skill that declares `
 the same dialog as `/skills trust`; a trust you give applies when the install finishes loading, and
 a skill you decline stays untrusted. `fontaine plugin install` asks once for all of the plugin's
 such skills when it has a terminal; without one it trusts nothing and prints a hint. Later,
-`fontaine plugin trust <plugin>:<skill>` (or `trust <plugin>` for the skills it has now) honours a
-skill's `allowed-tools`, and `fontaine plugin untrust <name>` takes it back. A skill the plugin adds later, or changes on update, is untrusted until you
+`fontaine plugin trust <plugin>:<skill>` (or `trust <plugin>` or `trust <plugin>:*` for the skills it has now) honours a
+skill's `allowed-tools`, and `fontaine plugin untrust <name>` (or `<plugin>:*`) takes it back. A skill the plugin adds later, or changes on update, is untrusted until you
 trust it again. A skill's body can change on an auto-update without a prompt, which is why the
 trust is pinned to a digest and not to the plugin. What trust does, and what it does not, is in
 [Trusted skills](extensions.md#trusted-skills).

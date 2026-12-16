@@ -201,12 +201,17 @@ step the skill documents does not stall an unattended run.
 ```
 fontaine plugin trust dev-skills:pr       # one skill, named as /skills shows it
 fontaine plugin trust dev-skills          # every skill the installed plugin has now
+fontaine plugin trust dev-skills:*        # the same, named explicitly
 fontaine plugin untrust dev-skills:pr
+fontaine plugin untrust dev-skills:*      # every trusted skill of the plugin
 ```
+
+A bare name that is both an installed plugin and a skill is refused as ambiguous: name the skill
+with `<plugin>:<skill>`, or the plugin's skills with `<plugin>:*`.
 
 `trust` prints each skill's digest, its `allowed-tools` split as below, and the `!` commands it
 runs, then asks for confirmation. Without a terminal it refuses unless you pass `--yes`, which
-skips only the question. In the terminal UI, `/skills trust <name>` shows the same and asks, and
+skips only the question. In the terminal UI, `/skills trust` accepts the same forms (`<skill>`, `<plugin>`, `<plugin>:*`), shows the same and asks once, and
 `/plugin install` asks it for each of the plugin's skills that declares `allowed-tools`, while
 `fontaine plugin install` on a terminal asks once for all of them. A
 trust or untrust applies from `/reload-plugins` in a running session, or from the next session
@@ -238,7 +243,7 @@ trusting it adds the note for the guardian.
 The record pins the skill file by digest. When the file changes (an edit, or a plugin
 [update](plugins.md#auto-update)), the trust is suspended: a plugin skill's `allowed-tools` are
 off, a skill of yours falls back to the behaviour above without the guardian note, and a notice at
-the next start or reload says so. Run `/skills trust <name>` to see what changed and trust the new version.
+the next start or reload says so. Run `/skills trust <skill>` to see what changed and trust the new version.
 `/skills` marks each skill `(trusted)` or `(changed (re-trust))`. A headless run never asks: a
 changed or untrusted plugin skill that declares `allowed-tools` lends nothing and warns once.
 

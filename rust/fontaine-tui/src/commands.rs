@@ -61,7 +61,7 @@ pub enum Command {
     /// `/mcp [argument]`; only the empty form does anything.
     Mcp(String),
     Hooks,
-    /// `/skills`, or `/skills trust <name>`.
+    /// `/skills`, or `/skills trust <skill>|<plugin>|<plugin>:*`.
     Skills(String),
     /// `/plugins`: the installed plugins and their components.
     Plugins,
@@ -718,8 +718,8 @@ pub const BUILTINS: &[Builtin] = &[
     Builtin {
         name: "skills",
         aliases: &[],
-        hint: Some("[trust <name>]"),
-        description: "the loaded skills, or trust one's allowed-tools",
+        hint: Some("[trust <skill>|<plugin>|<plugin>:*]"),
+        description: "the loaded skills, or trust their allowed-tools",
         command: Command::Skills,
         mid_turn: MidTurn::WhenBare,
     },

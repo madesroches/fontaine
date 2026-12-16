@@ -33,6 +33,9 @@ All notable changes are recorded here. The format follows
   subagent draws that agent's last rows, dimmed, under the card, and streaming reasoning shows its
   last rows under its closed toggle. Neither is copied with a block selection; settled reasoning stays
   collapsed (#922).
+- `/skills trust <plugin>` and `/skills trust <plugin>:*` trust every skill of an installed plugin
+  in one dialog, and `fontaine plugin trust|untrust <plugin>:*` names the plugin explicitly, which
+  also resolves a name that is both a plugin and a skill (#956).
 
 ### Changed
 
