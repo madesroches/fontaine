@@ -10,8 +10,8 @@ package, while CI's `Build tests` step (`cargo test --no-run`) resolves them acr
 workspace. The two disagree on shared dependencies' feature sets, so each setup script
 recompiles 20–35 crates. That is about 3.5 minutes of the Test step on Linux and about 8 on
 Windows. Building the examples with `--workspace --example <name>` resolves features the way the
-workspace test build does, so every example build after `Build tests` becomes a no-op freshness
-check. A CI step checks that this stays true.
+workspace test build does, so under CI's settings every example build after `Build tests`
+becomes a no-op freshness check. A CI step checks that this stays true.
 
 ## Current State
 
@@ -65,9 +65,12 @@ defines it. Its features resolve across every member, as `cargo test`'s do.
 `artifact_executable` gains a `package` filter: it accepts a `compiler-artifact` only when the
 artifact's `package_id` belongs to `package`. Cargo 1.100's `package_id` is the
 package-ID-spec form `path+file:///…/<pkg>#<version>`, and the filter matches the
-`/<pkg>#` segment. A wrong owner or a later duplicate example name then fails loudly, with the
-existing "was not produced by the build" panic from `copy_private`'s fallback path, instead of
-silently running another package's binary.
+`/<pkg>#` segment. `build_and_copy` panics when the build output has an executable artifact
+for `name` but none from `package`, naming the package that did produce it, so a wrong owner
+never silently runs another package's binary. `artifact_executable` returns a result that
+distinguishes "found under another package" from "not found". The guessed
+`profile_dir/examples/<name>` fallback stays only for a cargo that emits no matching artifact
+message at all.
 
 ### 2. One nextest setup script
 
@@ -104,8 +107,9 @@ and `Test`. It pins this issue's regression: a later change that brings per-pack
 resolution back, through the scripts or a new build path, turns CI red instead of quietly
 adding minutes.
 
-The check covers the setup script. The nested `example_bin` builds use the same resolution (they
-build a subset of the same units: see the table), so they are covered too.
+The check covers the setup script. Under CI's settings (`ci.yml` sets `CARGO_PROFILE_DEV_DEBUG=0`
+globally) the nested `example_bin` builds use the same resolution and build a subset of the
+same units (see the table), so they are covered too.
 
 ### Per-package runs (behavior change)
 
@@ -117,6 +121,12 @@ copy of the dependencies that differ. Later runs are fresh, because both feature
 workspace run, including CI, pays. Workspace runs are CI's path and the documented default, so
 they win.
 
+With the workspace's default local `[profile.dev] debug = "line-tables-only"`, a nested build of
+a single SDK example (`hook_double`, `claude_cli_double`, `mcp_double`, `mcp_header_helper`,
+`fake_lsp`) compiles about 28 crates not in `cargo test --no-run`'s graph (`strsim`, as a
+build-dependency only, gets debuginfo 0, which propagates up through `rig_*`, `rmcp` and
+`fontaine_sdk`). They compile once, then stay fresh.
+
 ## Implementation Steps
 
 1. `rust/fontaine-testkit/src/lib.rs`:
@@ -124,8 +134,8 @@ they win.
      to `cargo build --workspace --example {name}` and say that `package` is the expected owner.
    - Give `artifact_executable(stdout, package, name)` the `package` argument and filter on
      `package_id`. Add a helper `package_id_names(id, package)` that accepts the
-     `…/<package>#<version>` form, and also the legacy `<package> <version> (…)` form that older
-     cargo versions print.
+     `…/<package>#<version>` form.
+   - Make `build_and_copy` panic on the wrong-owner case described in Design §1.
    - Rewrite the module doc paragraph (lines 15–20) to describe one `--workspace` setup script
      and the per-package-run trade-off.
 2. `rust/.config/nextest.toml`: replace the three scripts and their three bindings with the
@@ -134,9 +144,10 @@ they win.
 4. `.github/workflows/ci.yml`: add the `Examples are fresh` step between `Build tests` and
    `Test`, with the same `if:` as its neighbors and `shell: bash`.
 5. `tasks/design/testing.md` (lines 117–130): describe one workspace-wide setup script, the
-   freshness CI step and the per-package trade-off.
-6. `tasks/fontaine_harness_plan.md`: if the workspace layout lists the `ci.yml` steps, add
-   `Examples are fresh` there.
+   freshness CI step, the per-package trade-off and the one-time ~28-crate compile of a nested
+   single-SDK-example build with default local debug info.
+6. `tasks/fontaine_harness_plan.md`: add `Examples are fresh` to the `ci.yml` step list in the
+   workspace layout.
 
 ## Files to Modify
 
@@ -145,7 +156,7 @@ they win.
 - `.github/scripts/check-examples-fresh.sh` (new)
 - `.github/workflows/ci.yml`
 - `tasks/design/testing.md`
-- `tasks/fontaine_harness_plan.md` (CI step list, if present)
+- `tasks/fontaine_harness_plan.md` (CI step list)
 
 ## Trade-offs
 
@@ -180,8 +191,9 @@ they win.
 - Unit tests in `fontaine-testkit`:
   - `artifact_executable` picks the executable whose `package_id` names the requested package.
     It ignores a same-named example from another package and a `lib` artifact.
-  - It accepts both `package_id` forms (`path+file:///ws/rust/fontaine#0.1.0`, and the legacy
-    `fontaine 0.1.0 (path+file:///…)`).
+  - It accepts the `path+file:///ws/rust/fontaine#0.1.0` `package_id` form.
+  - When the only executable named `name` comes from another package, it reports "found under
+    another package" with that package's name, and `build_and_copy` panics on it.
   - It does not mistake a package whose name has the requested one as a suffix or prefix
     (`fontaine` vs `fontaine-sdk`).
   - Update the existing `artifact_executable_*` tests for the new argument.
