@@ -100,9 +100,7 @@ Err(e) => match text.lines().map(serde_json::from_str).collect::<Result<Vec<Valu
 },
 ```
 
-`sequences.rs:126-131`: the problem list is a `Vec<String>` of human lines (one per case line),
-built in the same function that renders them. Rendering with `chain(&e)` at that point *is*
-"rendering once where it reaches a human". So the `.map_err(|e| e.to_string())` calls become
+`sequences.rs:126-131`: the `.map_err(|e| e.to_string())` calls become
 `.map_err(|e| chain(&e))`. No type change.
 
 ### 3. `attach_cmd` reads the SDK type
@@ -148,7 +146,8 @@ impl<'de> Deserialize<'de> for SessionFactsInput { /* deserialize Value, then pa
 
 `Case.session_facts` becomes `Option<SessionFactsInput>`. A malformed fact then fails at case
 deserialization with the field named. `load_dataset` already reports that as a `file:line:
-<serde message>` problem, and every case is still collected. `validate_case` drops its four parse
+<serde message>` problem; every other line is still loaded and checked, and a case whose fact does
+not parse reports only that error. `validate_case` drops its four parse
 blocks. The other `session_facts` checks (`agent_task`, `git_remote_names`) read `facts.raw`.
 `facts_from` in `live.rs` reads the typed fields directly, with no `panic!`. `baseline.rs:146`
 (`case.session_facts.is_some()`) is unchanged.
@@ -167,7 +166,8 @@ blocks. The other `session_facts` checks (`agent_task`, `git_remote_names`) read
 4. **Eval facts** — `fontaine-evals/src/case.rs` (`SessionFactsInput`, `validate_case`),
    `live.rs` (`facts_from`), plus any test in `fontaine-evals` that reads `case.session_facts` as a
    `Value`.
-5. Run `cargo fmt`, `cargo clippy --all-targets -- -D warnings`, `cargo test -p fontaine -p
+5. Add one line to `CHANGELOG.md` under the unreleased section.
+6. Run `cargo fmt`, `cargo clippy --all-targets -- -D warnings`, `cargo test -p fontaine -p
    fontaine-evals -p fontaine-android`, and the two fixture evals.
 
 ## Files to Modify
@@ -175,12 +175,13 @@ blocks. The other `session_facts` checks (`agent_task`, `git_remote_names`) read
 - `rust/fontaine/src/{lib.rs, models_cmd.rs, auto_mode.rs, plugin.rs, acp/session.rs, attach_cmd.rs}`
 - `rust/fontaine-android/src/app.rs`
 - `rust/fontaine-evals/src/{case.rs, error.rs, baseline.rs, sequences.rs, live.rs, none.rs}`
+- `CHANGELOG.md`
 
 ## Decisions
 
 - 2026-12-15: `attach` uses a narrow typed read of `[remote]` rather than `parse_settings`, so unrelated user-file problems don't block attach.
 - 2026-12-15: `session_facts` are parsed inside `Deserialize`, so no `Case` can exist unparsed.
-- 2026-12-15: `sequences.rs`/`load_dataset` keep `Vec<String>` problem lists, rendered with `chain`.
+- 2026-12-15: `sequences.rs` and `load_dataset` keep their `Vec<String>` problem lists; only the `sequences.rs:126-131` `to_string()` calls switch to `chain`.
 
 ## Documentation
 
@@ -204,8 +205,8 @@ Unit tests (all reachable with constructed inputs):
 - `case.rs` `materialize`: an I/O failure (a file path whose parent is an existing *file*)
   yields `MaterializeError::Io` whose rendered chain contains both the path and the OS cause, and
   whose `source()` is `Some`.
-- `baseline.rs` `events`: text that is neither JSON nor JSON lines is an error whose rendered chain
-  starts with `not JSON` and has a source.
+- `rust/fontaine-evals/tests/baseline.rs` (the existing `extract_denials("not json")` check, ~line 52):
+  assert the rendered chain starts with `not JSON` and `source()` is `Some`.
 - `live.rs`: the existing `facts_from` tests keep passing on typed fields. The `panic!` paths are
   gone, so no test is needed for them.
 - The print-site changes are one-line formatting swaps with no branch logic. The existing suites
