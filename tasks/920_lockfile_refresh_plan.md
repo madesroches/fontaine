@@ -21,9 +21,6 @@ scope, and the PR says "Part of #920", so the issue stays open for them.
   backon 1.7.0→1.7.1, generator 0.8.14→0.8.15, hyper-rustls 0.27.10→0.27.11, indoc 2.0.8→2.0.9,
   jobserver 0.1.35→0.1.36, keccak 0.2.3→0.2.4, psm 0.1.24→0.1.32 (+ `ar_archive_writer`, `object`),
   rmcp-macros 3.14.0→3.15.0, rustc-hash 2.1.4→2.1.5, zlib-rs 0.6.9→0.6.10.
-- `rmcp` 3.14.0 requires `rmcp-macros ^3.14.0`, while `rmcp` 3.15.0 pins `rmcp-macros =3.15.0`.
-  A plain refresh would therefore pair the `rmcp =3.14.0` pin with `rmcp-macros` 3.15.0, a
-  combination rmcp's own releases never ship.
 - The non-pinned crates the issue names (clap, serde, serde_json, postcard, url, http, prost,
   tokio, uuid) are already at their latest compatible versions in `Cargo.lock`; none appears in the
   dry run.
@@ -58,7 +55,7 @@ with `cargo update -p <crate> --precise <old>` and record it in `## Decisions`.
 ## Decisions
 - 2026-12-16 (AFK, caller instruction): This PR ships only the issue's semver-compatible table plus the `cargo update` of non-pinned crates; the table was already applied by #924, so the remaining change is the lockfile refresh. The breaking bumps are left out, and the PR says "Part of #920" so the issue stays open.
 - 2026-12-16 (AFK): `psm` stays held at 0.1.24, as in #924, rather than allowing `Apache-2.0 WITH LLVM-exception` in `rust/deny.toml`; loosening the license policy is the maintainer's call.
-- 2026-12-16 (AFK): `rmcp-macros` is held at 3.14.0 to match the exact `rmcp =3.14.0` pin, rather than pairing it with 3.15.0 or bumping the `rmcp` pin to 3.15.0, which is beyond the issue's table target.
+- 2026-12-16 (AFK): `rmcp-macros` is held at 3.14.0 to match the exact `rmcp =3.14.0` pin (rmcp 3.15.0 pins `rmcp-macros =3.15.0`, so 3.14.0 with 3.15.0 macros is a pair rmcp never ships), rather than pairing it with 3.15.0 or bumping the `rmcp` pin to 3.15.0, which is beyond the issue's table target.
 - 2026-12-16 (AFK): No new CHANGELOG line; the existing #920 entry under `Changed` already covers a lockfile update.
 
 ## Documentation
