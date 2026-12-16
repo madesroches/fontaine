@@ -26,8 +26,8 @@ parity gap. `explore` and `reviewer` stay without it.
 - The preamble closure is called from `build_child_agent` (`core/child_runner.rs:801`), which also
   receives the child's `ToolServerHandle`; `child_section` (`core/agent/deferred.rs:113`) already
   shows the pattern of a prompt section keyed on the child's held tool names.
-- `SkillTool::call` passes the calling agent's id to `SkillRuntime::expand`
-  (`core/skills.rs:464`), so per-agent behavior already exists:
+- `tools/skill.rs` `SkillTool::call` reads the calling `AgentId` from the tool context and passes
+  it through `SkillSource::load` (`core/skills.rs` ~532) to `SkillRuntime::expand`, so per-agent behavior already exists:
   - `run_command` refuses a skill's `!` lines when the agent's own toolset has no `shell`
     (`core/skills.rs:~335`; test `a_subagent_without_a_shell_cannot_run_a_skills_commands` in
     `fontaine-sdk/tests/extensions.rs`), and otherwise runs them through the `shell` tool with
@@ -89,6 +89,10 @@ parity gap. `explore` and `reviewer` stay without it.
    - the worker's next request carries a tool result containing `MARK-SKILL-BODY`.
    In the same run root also spawns an `explore` whose prompt starts with a distinct marker on its
    own route; assert only that the explore child's system prompt lacks `MARK-SKILL-DESC`.
+   Select each child's request by its spawn-prompt marker while excluding the root's requests
+   (`!contains("root task")`), as `a_child_cannot_spawn_past_the_toolset_its_type_allows` does;
+   never by a marker anywhere in the body (the root's system prompt carries `MARK-SKILL-DESC` and
+   its later requests carry both spawn prompts).
 5. `rust/fontaine-sdk/tests/extensions.rs`: test that a lent grant cannot get a child past its
    restriction. Reserve a child, call `set_child_restrictions` on it with `shell(git status)` only,
    have the child load a user skill with `allowed-tools: Bash(cargo test)`, and assert a
@@ -132,7 +136,9 @@ parity gap. `explore` and `reviewer` stay without it.
   the end of the user's turn (not its own run) and never get it past its type's or an ancestor's restrictions.
 - `tasks/fontaine_harness_plan.md`: a dated `(#959)` line at the end of `### Agents` recording
   the `explore`/`reviewer` choice and that children holding `skill` get the skill index (amends
-  the 2026-10-27 fork line's "root-only skill index").
+  the 2026-10-27 fork line's "root-only skill index"); also amend the `### TUI` 2026-10-30 (#321)
+  line's reason so it no longer claims no child-side skill path exists (the refusal stays: a typed
+  skill is still not routed to a child).
 
 ## Testing Strategy
 
