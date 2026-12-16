@@ -211,13 +211,7 @@ files. The `pr` step adds the CHANGELOG line.
 - New unit test `mark_files_keep_their_on_disk_names`: write each `MarkFile` through a
   `MemoryStore` and read back `agent-1.inflight.run`, `.fold`, `.settled` by literal name, so a
   rename that would orphan an older session's evidence fails.
-- Branch coverage check: for each `Recovery` variant and each stale flag, name the existing test
-  that drives it (list them in the implementation report). Add a test for any that has none —
-  at least *settled mark fits, run cut short, all clears succeed* (exit 7 with `owes_marker`,
-  based on `a_settled_failed_attempt_still_gets_its_marker_when_the_cut_failed`; the test writes
-  a run record as well as the settled mark before the fold; final state: journal empty, all
-  three mark files empty, log holds journal + one marker). `stale_fold` + `Nothing` is covered
-  by `a_stale_mark_does_not_discard_a_same_sized_later_journal`.
+- Every `Recovery` variant and stale flag already has a test: exit 1 `a_cleanup_failure_does_not_strand_the_fallback_prompt`; exit 6 `a_fold_whose_cut_failed_is_only_cut_the_next_time` and `a_marker_that_lost_its_cut_is_not_appended_again`; exit 3 `an_empty_journal_without_a_fallback_folds_nothing`; exit 4 `a_stale_run_record_after_a_settled_turn_owes_no_marker`; exit 7 `a_settled_failed_attempt_still_gets_its_marker_when_the_cut_failed` and `a_settled_turn_is_not_folded_again_after_a_lost_cut`; exit 9 `a_landed_journal_still_owes_an_interrupted_run_its_marker` and `a_saved_run_is_cut_without_a_second_append`; exit 5 `an_empty_journal_folds_the_fallback_prompt_and_the_marker`; exit 10 `a_fold_appends_the_journal_then_the_marker_and_empties_the_journal`; `stale_fold` `a_stale_mark_does_not_discard_a_same_sized_later_journal`; `stale_settled` `a_stale_settled_mark_does_not_cut_a_same_sized_retry_journal`. The one extension: in `a_settled_failed_attempt_still_gets_its_marker_when_the_cut_failed`, write a run record first (so the assertion is not vacuous) and assert the fold, settled and run-record files end empty, pinning the reordered exit-7 cleanup.
 - `cargo test -p fontaine-sdk` (whole crate: `agent.rs`'s run-record callers are exercised there)
   and the workspace `cargo clippy --all-targets -- -D warnings`.
 
