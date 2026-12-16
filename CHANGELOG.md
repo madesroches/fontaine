@@ -8,6 +8,9 @@ All notable changes are recorded here. The format follows
 
 ### Added
 
+- `/skills trust <plugin>` and `/skills trust <plugin>:*` trust every skill of an installed plugin
+  in one dialog, and `fontaine plugin trust|untrust <plugin>:*` names the plugin explicitly, which
+  also resolves a name that is both a plugin and a skill.
 - The built-in `explore`, `reviewer` and `worker` subagents can start subagents of their own below
   the nesting limit, with `job_output` and `job_cancel`; what they start is cut to their own tools.
   `agent`, `job_output` and `job_cancel` on an otherwise read-only toolset keep the read-only spawn

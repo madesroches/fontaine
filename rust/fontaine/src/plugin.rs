@@ -322,39 +322,6 @@ fn trustable_skills(
     Ok((extensions, plugin_names))
 }
 
-/// The skills a name stands for: the skill itself, or every skill an installed plugin has.
-fn named_skills<'a>(
-    extensions: &'a extensions::Extensions,
-    plugin_names: &[String],
-    name: &str,
-) -> Result<Vec<&'a extensions::Skill>, Failure> {
-    let skill = extensions
-        .skill(name)
-        .filter(|skill| skill.scope != Scope::Project);
-    let is_plugin = plugin_names.iter().any(|plugin| plugin == name);
-    match (skill, is_plugin) {
-        (Some(_), true) => fail(format!(
-            "`{name}` is both an installed plugin and a skill; name the skill as `<plugin>:{name}` or rename the skill"
-        )),
-        (Some(skill), false) => Ok(vec![skill]),
-        (None, true) => {
-            let prefix = format!("{name}:");
-            let skills: Vec<_> = extensions
-                .skills
-                .iter()
-                .filter(|skill| skill.scope == Scope::Plugin && skill.name.starts_with(&prefix))
-                .collect();
-            if skills.is_empty() {
-                return fail(format!("plugin `{name}` has no skills"));
-            }
-            Ok(skills)
-        }
-        (None, false) => fail(format!(
-            "no skill or installed plugin named `{name}`; trust takes a skill name as `/skills` shows it, or the name of an installed, enabled plugin"
-        )),
-    }
-}
-
 fn print_trust_details(skill: &extensions::Skill) {
     let (specific, wildcard) = skill_trust::split_tools(skill);
     println!("skill {}", skill.name);
@@ -397,7 +364,7 @@ fn print_trust_details(skill: &extensions::Skill) {
 fn trust(dirs: &Dirs, host: &Host, name: &str, yes: bool) -> Result<(), Failure> {
     use std::io::IsTerminal;
     let (extensions, plugin_names) = trustable_skills(dirs, host)?;
-    let skills = named_skills(&extensions, &plugin_names, name)?;
+    let skills = skill_trust::trust_targets(&extensions, &plugin_names, name)?;
     for skill in &skills {
         print_trust_details(skill);
     }
@@ -434,15 +401,19 @@ fn untrust(dirs: &Dirs, name: &str) -> Result<(), Failure> {
     if let Some(message) = unreadable {
         return fail(message);
     }
+    let (name, explicit) = match name.strip_suffix(":*") {
+        Some(plugin) => (plugin, true),
+        None => (name, false),
+    };
     let prefix = format!("{name}:");
     let is_plugin = trusted
         .records()
         .iter()
         .any(|record| record.name.starts_with(&prefix));
-    let is_skill = trusted.records().iter().any(|record| record.name == name);
+    let is_skill = !explicit && trusted.records().iter().any(|record| record.name == name);
     if is_skill && is_plugin {
         return fail(format!(
-            "`{name}` is both a plugin and a skill; name the skill as `<plugin>:{name}` or rename the skill"
+            "`{name}` is both a plugin and a skill; name the skill as `<plugin>:{name}`, untrust the plugin's skills with `{name}:*`, or rename the skill"
         ));
     }
     let names: Vec<String> = trusted

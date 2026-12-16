@@ -501,15 +501,15 @@ pub enum PluginAction {
     AutoUpdate(AutoUpdateArgs),
     /// List installed plugins
     List(FormatArgs),
-    /// Honour a skill's allowed-tools: `<plugin>:<skill>`, a skill in your skills directory, or a plugin name for every skill it has now
+    /// Honour a skill's allowed-tools: `<plugin>:<skill>`, a skill in your skills directory, a plugin name for every skill it has now, or `<plugin>:*` for the same
     Trust(TrustArgs),
-    /// Stop honouring a trusted skill's allowed-tools (or every trusted skill of a plugin)
+    /// Stop honouring a trusted skill's allowed-tools (`<skill>`, or `<plugin>` / `<plugin>:*` for every trusted skill of a plugin)
     Untrust(NameArgs),
 }
 
 #[derive(Args, Debug, Clone)]
 pub struct TrustArgs {
-    /// A skill name as `/skills` shows it, or an installed plugin's name
+    /// A skill name as `/skills` shows it, an installed plugin's name, or `<plugin>:*` for every skill of that plugin
     #[arg(value_name = "NAME")]
     pub name: String,
     /// Record without asking; the details are still printed
@@ -569,7 +569,7 @@ pub struct MarketplaceAddArgs {
 
 #[derive(Args, Debug, Clone)]
 pub struct NameArgs {
-    /// A plugin name, `name@marketplace` for install, or a skill name for untrust
+    /// A plugin name, or `name@marketplace` for install; for untrust a `<skill>`, a `<plugin>` or `<plugin>:*`
     #[arg(value_name = "NAME")]
     pub name: String,
 }

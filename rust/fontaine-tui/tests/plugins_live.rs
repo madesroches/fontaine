@@ -22,7 +22,19 @@ fn marketplace(config: &Path) {
     };
     write(
         ".claude-plugin/marketplace.json",
-        r#"{"name": "local", "plugins": [{"name": "demo", "source": "./plugins/demo"}, {"name": "tools", "source": "./plugins/tools"}]}"#,
+        r#"{"name": "local", "plugins": [{"name": "demo", "source": "./plugins/demo"}, {"name": "tools", "source": "./plugins/tools"}, {"name": "pair", "source": "./plugins/pair"}]}"#,
+    );
+    write(
+        "plugins/pair/.claude-plugin/plugin.json",
+        r#"{"name": "pair"}"#,
+    );
+    write(
+        "plugins/pair/skills/one/SKILL.md",
+        "---\ndescription: First\nallowed-tools: Bash(git status)\n---\nOne.\n",
+    );
+    write(
+        "plugins/pair/skills/two/SKILL.md",
+        "---\ndescription: Second\nallowed-tools: Bash(git log)\n---\nTwo.\n",
     );
     write(
         "plugins/tools/.claude-plugin/plugin.json",
@@ -149,6 +161,128 @@ async fn trusting_a_skill_at_install_records_it_and_applies_it_in_the_session() 
     let text = std::fs::read_to_string(w.config_dir.join("skill-trust.toml")).unwrap();
     assert!(text.contains("name = \"tools:status\""), "{text}");
     assert!(w.ledger_text().contains("skill_trust"));
+}
+
+/// Installs `pair` and declines the per-skill trust question of both its skills.
+async fn install_pair_untrusted(ui: &common::Ui) {
+    ui.idle().await;
+    ui.send("/plugin install pair@local");
+    ui.wait_for_prompt("Install plugin `pair`").await;
+    ui.press(KeyCode::Char('y'));
+    for _ in 0..2 {
+        ui.wait_for_prompt("Honour the allowed-tools of pair:")
+            .await;
+        ui.press(KeyCode::Char('n'));
+    }
+    ui.wait_for("loaded plugin `pair`").await;
+}
+
+fn skill_trust_entries(w: &World) -> usize {
+    w.ledger_text()
+        .lines()
+        .filter(|line| line.contains("skill_trust"))
+        .count()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn trusting_a_plugin_with_a_wildcard_asks_once_and_records_every_skill() {
+    let w = World::new(Vec::new());
+    marketplace(&w.config_dir);
+    w.run(|ui| async move {
+        install_pair_untrusted(&ui).await;
+        ui.send("/skills trust pair:*");
+        ui.wait_for_prompt("Honour the allowed-tools of these 2 skills?")
+            .await;
+        let screen = ui.screen();
+        assert!(
+            screen.contains("pair:one") && screen.contains("pair:two"),
+            "{screen}"
+        );
+        ui.press(KeyCode::Char('n'));
+        ui.wait_for("trust not recorded").await;
+    })
+    .await;
+    assert!(!w.config_dir.join("skill-trust.toml").exists());
+
+    let w = World::new(Vec::new());
+    marketplace(&w.config_dir);
+    w.run(|ui| async move {
+        install_pair_untrusted(&ui).await;
+        ui.send("/skills trust pair:*");
+        ui.wait_for_prompt("Honour the allowed-tools of these 2 skills?")
+            .await;
+        ui.press(KeyCode::Char('y'));
+        ui.wait_for("trusted 2 skills of `pair`").await;
+    })
+    .await;
+    let text = std::fs::read_to_string(w.config_dir.join("skill-trust.toml")).unwrap();
+    assert!(
+        text.contains("name = \"pair:one\"") && text.contains("name = \"pair:two\""),
+        "{text}"
+    );
+    assert_eq!(skill_trust_entries(&w), 2, "{}", w.ledger_text());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bare_plugin_name_trusts_like_the_wildcard() {
+    let w = World::new(Vec::new());
+    marketplace(&w.config_dir);
+    w.run(|ui| async move {
+        install_pair_untrusted(&ui).await;
+        ui.send("/skills trust pair");
+        ui.wait_for_prompt("Honour the allowed-tools of these 2 skills?")
+            .await;
+        ui.press(KeyCode::Char('y'));
+        ui.wait_for("trusted 2 skills of `pair`").await;
+    })
+    .await;
+    let text = std::fs::read_to_string(w.config_dir.join("skill-trust.toml")).unwrap();
+    assert!(
+        text.contains("name = \"pair:one\"") && text.contains("name = \"pair:two\""),
+        "{text}"
+    );
+    assert_eq!(skill_trust_entries(&w), 2, "{}", w.ledger_text());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_wildcard_skips_trusted_skills_and_says_when_none_are_left() {
+    let w = World::new(Vec::new());
+    marketplace(&w.config_dir);
+    w.run(|ui| async move {
+        install_pair_untrusted(&ui).await;
+        ui.send("/skills trust pair:one");
+        ui.wait_for_prompt("Honour the allowed-tools of pair:one?")
+            .await;
+        ui.press(KeyCode::Char('y'));
+        ui.wait_for("`pair:one` trusted").await;
+        // The session reads the record again only at a reload.
+        ui.send("/reload-plugins");
+        ui.wait_for("skill trust applied: pair:one").await;
+        ui.send("/skills trust pair:*");
+        ui.wait_for_prompt("Honour the allowed-tools of pair:two?")
+            .await;
+        ui.press(KeyCode::Char('y'));
+        ui.wait_for("`pair:two` trusted").await;
+        ui.send("/reload-plugins");
+        ui.wait_for("skill trust applied: pair:two").await;
+        ui.send("/skills trust pair:*");
+        ui.wait_for("every skill of `pair` is already trusted at this version")
+            .await;
+        assert!(!ui.screen().contains("Honour the allowed-tools"));
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_wildcard_for_an_unknown_plugin_is_an_error() {
+    let w = World::new(Vec::new());
+    w.run(|ui| async move {
+        ui.idle().await;
+        ui.send("/skills trust nope:*");
+        ui.wait_for("no installed, enabled plugin named `nope`")
+            .await;
+    })
+    .await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -6,7 +6,7 @@ use crate::confirm_prompt::{Block, ConfirmPrompt};
 
 /// Rows of the summary the dialog shows before it points at the transcript, where the command
 /// has already printed all of it.
-const SHOWN_ROWS: usize = 24;
+pub(crate) const SHOWN_ROWS: usize = 24;
 
 /// What the approval is for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

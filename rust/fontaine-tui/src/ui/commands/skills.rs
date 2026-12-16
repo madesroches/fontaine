@@ -9,47 +9,68 @@ use crate::skill_trust_prompt::{self, SkillTrustFooter};
 use crate::{Action, Ui};
 
 impl<R: FnMut(&mut crate::App)> Ui<R> {
-    /// `/skills trust <name>`: after a confirmation that shows what the file declares, records the
-    /// user's trust in it. Interactive-only. The running session's grants do not change until
-    /// `/reload-plugins` or the next session start reads the record.
+    /// `/skills trust <skill>|<plugin>|<plugin>:*`: after a confirmation that shows what the files
+    /// declare, records the user's trust in them. Interactive-only. The running session's grants
+    /// do not change until `/reload-plugins` or the next session start reads the record.
     pub(crate) async fn skills_command(
         &mut self,
         runtime: &mut AgentRuntime,
         argument: &str,
     ) -> ControlFlow<()> {
         let mut words = argument.split_whitespace();
-        let (Some("trust"), Some(name), None) = (words.next(), words.next(), words.next()) else {
+        let (Some("trust"), Some(target), None) = (words.next(), words.next(), words.next()) else {
             self.app
                 .transcript
-                .error("usage: /skills, or /skills trust <name>");
+                .error("usage: /skills, or /skills trust <skill>|<plugin>|<plugin>:*");
             return ControlFlow::Continue(());
         };
         let extensions = runtime.extensions();
-        let Some(skill) = extensions.skill(name) else {
-            self.app
-                .transcript
-                .error(format!("no skill named `{name}`; /skills lists them"));
-            return ControlFlow::Continue(());
+        let targets = match skill_trust::trust_targets(&extensions, &runtime.plugin_names(), target)
+        {
+            Ok(targets) => targets,
+            Err(e) => {
+                self.app.transcript.error(e.to_string());
+                return ControlFlow::Continue(());
+            }
         };
-        if skill.scope == Scope::Project {
-            self.app.transcript.error(format!(
-                "`{name}` is a project skill: a repository's skill is never trusted"
-            ));
+        let plugin_form = target.ends_with(":*")
+            || !extensions
+                .skill(target)
+                .is_some_and(|skill| skill.scope != Scope::Project);
+        let plugin = target.strip_suffix(":*").unwrap_or(target);
+        let pending: Vec<_> = targets
+            .into_iter()
+            .filter(|skill| extensions.trust_state(skill) != TrustState::Trusted)
+            .map(|skill| (skill, extensions.trusted.record(&skill.name)))
+            .collect();
+        if pending.is_empty() {
+            self.app.transcript.notice(if plugin_form {
+                format!("every skill of `{plugin}` is already trusted at this version")
+            } else {
+                format!("`{target}` is already trusted at this version")
+            });
             return ControlFlow::Continue(());
         }
-        if extensions.trust_state(skill) == TrustState::Trusted {
+        if let [(skill, previous)] = pending.as_slice() {
             self.app
-                .transcript
-                .notice(format!("`{name}` is already trusted at this version"));
-            return ControlFlow::Continue(());
+                .dialogs
+                .begin(Dialog::SkillTrust(skill_trust_prompt::new(
+                    skill,
+                    *previous,
+                    SkillTrustFooter::Command,
+                )));
+        } else {
+            // The dialog is cut to fit; the transcript keeps all of it.
+            self.app.transcript.notice(
+                skill_trust_prompt::describe_many(&pending, SkillTrustFooter::Command).join("\n"),
+            );
+            self.app
+                .dialogs
+                .begin(Dialog::SkillTrust(skill_trust_prompt::new_many(
+                    &pending,
+                    SkillTrustFooter::Command,
+                )));
         }
-        self.app
-            .dialogs
-            .begin(Dialog::SkillTrust(skill_trust_prompt::new(
-                skill,
-                extensions.trusted.record(name),
-                SkillTrustFooter::Command,
-            )));
         loop {
             self.draw(runtime);
             let Some(input) = self.input.recv().await else {
@@ -58,15 +79,25 @@ impl<R: FnMut(&mut crate::App)> Ui<R> {
             };
             match self.dialog_input(runtime, input) {
                 Action::SkillTrust(true) => {
-                    match skill_trust::trust(
-                        runtime.config_dir(),
-                        vec![skill_trust::record_of(skill)],
-                    ) {
+                    let records = pending
+                        .iter()
+                        .map(|(skill, _)| skill_trust::record_of(skill))
+                        .collect();
+                    match skill_trust::trust(runtime.config_dir(), records) {
                         Ok(()) => {
-                            runtime.state.record_skill_trust(&skill.name, &skill.digest);
-                            self.app.transcript.notice(format!(
-                                "`{name}` trusted: its allowed-tools count after /reload-plugins or from the next session start"
-                            ));
+                            for (skill, _) in &pending {
+                                runtime.state.record_skill_trust(&skill.name, &skill.digest);
+                            }
+                            self.app.transcript.notice(match pending.as_slice() {
+                                [(skill, _)] => format!(
+                                    "`{}` trusted: its allowed-tools count after /reload-plugins or from the next session start",
+                                    skill.name
+                                ),
+                                many => format!(
+                                    "trusted {} skills of `{plugin}`: their allowed-tools count after /reload-plugins or from the next session start",
+                                    many.len()
+                                ),
+                            });
                         }
                         Err(e) => self.app.transcript.error(format!(
                             "could not record the trust: {}",

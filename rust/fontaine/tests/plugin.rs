@@ -459,6 +459,12 @@ async fn trusting_a_plugin_records_each_of_its_skills_and_untrust_removes_them()
     let gone = sandbox.run(&["plugin", "untrust", "review"]).await;
     assert_eq!(gone.code, Some(0), "{}", gone.stderr);
     assert!(!trust_file(&sandbox).unwrap().contains("review:review"));
+    let star = sandbox.run(&["plugin", "trust", "review:*", "--yes"]).await;
+    assert_eq!(star.code, Some(0), "{}", star.stderr);
+    assert!(trust_file(&sandbox).unwrap().contains("review:review"));
+    let star_gone = sandbox.run(&["plugin", "untrust", "review:*"]).await;
+    assert_eq!(star_gone.code, Some(0), "{}", star_gone.stderr);
+    assert!(!trust_file(&sandbox).unwrap().contains("review:review"));
     let again = sandbox.run(&["plugin", "untrust", "review"]).await;
     assert_eq!(again.code, Some(2));
 }
@@ -482,6 +488,9 @@ async fn trust_finds_user_directory_skills_and_refuses_an_ambiguous_name() {
     let ambiguous = sandbox.run(&["plugin", "trust", "review", "--yes"]).await;
     assert_eq!(ambiguous.code, Some(2));
     assert!(ambiguous.stderr.contains("both"), "{}", ambiguous.stderr);
+    let star = sandbox.run(&["plugin", "trust", "review:*", "--yes"]).await;
+    assert_eq!(star.code, Some(0), "{}", star.stderr);
+    assert!(trust_file(&sandbox).unwrap().contains("review:review"));
 }
 
 #[tokio::test]
