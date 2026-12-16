@@ -399,7 +399,8 @@ pub fn snapshot(app: &App, data: &SnapshotData) -> StatuslineSnapshot {
             .effort
             .map_or_else(String::new, |level| format!("effort {level}"))),
     );
-    // The agent list below the bar already names each running subagent; a script's `{agents}` is its own choice.
+    // The agent list below the bar already names each running subagent; a script's `{agents}`
+    // is its own choice.
     let agents_listed = !data.scripted && app.agent_list.has_rows();
     put(
         "agents",
