@@ -99,6 +99,13 @@ All notable changes are recorded here. The format follows
 
 ### Fixed
 
+- CI's nextest setup script and `fontaine_testkit::example_bin` build the helper examples with
+  `--workspace`, so features resolve as in the workspace test build and the examples no longer
+  recompile 20–35 crates that `Build tests` had just compiled. One `build-examples` script
+  replaces the three per-package ones, `example_bin` panics if the example comes from another
+  package than the one named, and a new `Examples are fresh` CI step fails if the setup script's
+  build compiles anything. A per-package run now compiles the differing dependencies once more
+  (#965).
 - The ACP and Claude Agent SDK adapters now share one request layer for the permission prompts,
   hook callbacks and elicitations Fontaine sends the client. An ACP request made just as the client
   disconnected could wait forever instead of being denied. The SDK MCP bridge's error message now
