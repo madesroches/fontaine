@@ -8,7 +8,7 @@
 machine that decides what to do with a turn left unsettled when a run or the process died. Its
 exit paths each write out the same cleanup sequence (cut the journal, clear the fold mark, the
 settled mark and the run record) by hand, with deliberate subsets and one different order mixed
-in, and the guarded "write the fold mark, then append" block twice. Correctness hangs on the
+in, and the guarded "write the fold mark, then append" block four times. Correctness hangs on the
 exact order of those writes, and nothing marks which differences are intended. This plan is a
 behavior-preserving refactor: name the sequences, split the function into *decide* and
 *execute*, collapse the twelve mark functions into one generic `MarkFile<T>`, remove the unsafe
@@ -97,7 +97,7 @@ result is identical, and the only landed check left is the position-anchored one
 ```rust
 /// The turn is resolved: empty the journal and forget every piece of evidence about it.
 async fn finish(store, log) -> io::Result<()>       // cut 0, FOLD clear, SETTLED clear, RUN clear
-/// `finish` for a fold whose decision already cleared the settled mark or found none.
+/// `finish` for a fold whose decision already cleared the settled mark or found no readable one.
 async fn finish_settled_cleared(store, log) -> io::Result<()>  // cut 0, FOLD clear, RUN clear
 /// Writes the fold mark guarding `messages`, then appends them: a crash after the append
 /// re-enters as `AlreadyFolded` and only cleans up, so the append never runs twice.
@@ -197,6 +197,8 @@ it on an empty journal; `resolve_carried` returns early on an empty journal.
   nothing.
 
 ## Decisions
+
+- 2026-12-16: Exit 7 now clears the fold mark before the settled mark (via `finish`), the order exits 1 and 6 already use, so the reorder creates no new crash state.
 
 ## Documentation
 
