@@ -200,14 +200,11 @@ reverse lookup the issue asks for. It returns:
 It uses `ModelSpec::parse` / `from_entries` with `Named` / `List` matching, never text matching.
 The detail pane's "Used by" line comes from it, and so do these rules:
 
-- **Remove** is refused while any config entry or any `UserFile` agent file names the role, the
-  rule `check_roles_survive` follows (`roles::check` step 3). Project and plugin agent files that name it do not block.
-  The confirmation names them and says they will run on the session model, which is their
-  documented fallback (`setup.rs:356-377`).
-- **Rename** rewrites the user-file references (§2) and is refused for references it cannot
-  rewrite (`roles::check` step 5: keys won outside the user file, and `UserFile` agent files,
-  which are markdown and never rewritten). This is the same split as `accounts::rename`. Project and plugin agent
-  files are warned about, as for Remove.
+- **Remove** is refused as in `roles::check` step 3. Project and plugin agent files that name
+  it do not block. The confirmation names them and says they will run on the session model,
+  which is their documented fallback (`setup.rs:356-377`).
+- **Rename** rewrites the user-file references (§2) and is refused as in `roles::check` step 5.
+  Project and plugin agent files are warned about, as for Remove.
 - Renaming a role *to* a built-in name (for example `advisor`) is allowed, since it is just
   defining that role. The confirmation says what defining it does.
 
@@ -506,15 +503,17 @@ mockups:
 7. `roles_screen.rs` (new): the state machine, both layouts, the draft, confirmations and
    rendering.
 8. `model_picker.rs`: `PickerPurpose::RoleEntry` (a unit variant),
-   `with_roles`, the "add as typed" row. `ui/roles.rs` opens it with `list_groups` and without
-   `with_manage_accounts` (step 9). Add the arms the new variant needs to the exhaustive
-   matches in `recent.rs` (`list_mut`/`list`: a `RoleEntry` picker shows the `Main` recent list
-   and never records into it), `view.rs` (picker title) and `apply_pick`
-   (`ui/commands/model.rs`). Route `RoleEntry` picks in the `app.rs` `PickerKey::Pick` branch.
+   `with_roles`, the "add as typed" row. `ui/roles.rs` opens it with `list_groups` (made
+   `pub(crate)` in `ui/commands/model.rs`) and without `with_manage_accounts` (step 9). Add the
+   arms the new variant needs to the exhaustive matches in `recent.rs` (`list_mut`/`list`: a
+   `RoleEntry` picker shows the `Main` recent list and never records into it), `view.rs`
+   (picker title) and `apply_pick` (`ui/commands/model.rs`). Route `RoleEntry` picks in the `app.rs`
+   `PickerKey::Pick` branch.
 9. `ui/roles.rs` (new): the host and its notices.
 10. `commands.rs`, `app.rs`, `view.rs`, `ui/mod.rs`, `ui/actions.rs`, `ui/turn.rs`,
     `ui/accounts.rs`, `lib.rs`: the `/roles` command and the `Action` / `ConfigKey` wiring,
-    including `pending_roles`, `one_off_other_than_ticket` and the paste route.
+    including `pending_roles`, `one_off_other_than_ticket` and the paste route. `ui/tests.rs`
+    gets the `pending_roles` initializer in its field-by-field `Ui { … }`.
 11. `config_panel.rs`, `ui/commands/config.rs`: `ConfigKey::OpenRoles` for the `models.roles`
     row.
 
@@ -534,7 +533,7 @@ mockups:
 - `rust/fontaine-tui/src/roles_screen.rs` (new), `ui/roles.rs` (new), `lib.rs`
 - `rust/fontaine-tui/src/model_picker.rs`, `recent.rs`, `ui/commands/model.rs`
 - `rust/fontaine-tui/src/commands.rs`, `app.rs`, `view.rs`, `ui/mod.rs`, `ui/actions.rs`,
-  `ui/turn.rs`, `ui/accounts.rs`
+  `ui/turn.rs`, `ui/accounts.rs`, `ui/tests.rs`
 - `rust/fontaine-tui/src/config_panel.rs`, `ui/commands/config.rs`
 - `rust/fontaine-tui/tests/roles.rs` (new)
 - `docs/tui.md`, `docs/configuration.md`, `docs/remote.md`, `docs/index.md`,
@@ -652,6 +651,7 @@ No test touches a live provider. Endpoints are `wiremock`, and models come from
   - the agent types are rebuilt against the new roles;
   - a running child's chain Arc is unchanged and `running_subagents` counts it.
 - `check_role_change` refuses deleting the role the main chain is on.
+- `config_catalog.rs`: `editable_rows_are_exactly_the_preference_set` gains `"models.roles"`.
 
 **Unit tests, TUI** (`roles_screen.rs`, the `accounts_screen.rs` helper style):
 
@@ -670,8 +670,7 @@ No test touches a live provider. Endpoints are `wiremock`, and models come from
   never reach `apply_pick`;
 - `app.rs`: a `RoleEntry` pick with the roles screen open appends to the draft and leaves
   `app.roles` open;
-- `parse_command` and `device_refused` for `/roles`; `editable_rows_are_exactly_the_preference_set`
-  and the `ConfigKey::OpenRoles` mapping.
+- `parse_command` and `device_refused` for `/roles`, and the `ConfigKey::OpenRoles` mapping.
 
 **Integration tests** (`fontaine-tui/tests/roles.rs`, the `World::routed` / `ui.send` harness of
 `tests/accounts.rs`). These cover the wiring from screen to SDK to runtime to the next request,
