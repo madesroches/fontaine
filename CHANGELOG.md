@@ -99,6 +99,10 @@ All notable changes are recorded here. The format follows
   runs no longer inherit the host's telemetry endpoints or runtime directory. The nextest setup
   scripts now prebuild the helper examples for the `fontaine` and `fontaine-sdk` packages too, not
   only for `fontaine-tui` (#932).
+- The `fontaine` and Android error prints, the eval harness's error paths and `fontaine attach`'s
+  `[remote] relay` read now keep an error's cause: messages show the full chain, `attach` reads the
+  key through the SDK's typed `[remote]` section, and an eval case's `session_facts` are parsed once
+  when the case is read (#942).
 
 ## [0.2.0] - 2026-12-08
 

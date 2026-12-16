@@ -32,7 +32,7 @@ pub fn run(cli: &Cli, args: &ModelsArgs, config: &Config, dirs: &Dirs, host: &Ho
     {
         Ok(runtime) => runtime,
         Err(e) => {
-            eprintln!("fontaine: cannot start the async runtime: {e}");
+            eprintln!("fontaine: cannot start the async runtime: {}", chain(&e));
             return ExitCode::from(1);
         }
     };

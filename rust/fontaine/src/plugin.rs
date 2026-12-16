@@ -152,7 +152,11 @@ fn marketplace_list(dirs: &Dirs) -> Result<(), Failure> {
         {
             Ok(catalog) => Some(catalog.plugins.len()),
             Err(e) => {
-                eprintln!("fontaine: warning: marketplace `{}`: {e}", marketplace.name);
+                eprintln!(
+                    "fontaine: warning: marketplace `{}`: {}",
+                    marketplace.name,
+                    fontaine_sdk::tools::error_chain::chain(&e)
+                );
                 None
             }
         };

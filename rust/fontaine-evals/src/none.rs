@@ -94,7 +94,7 @@ pub async fn decide(
     let cwd = match materialize(case.workspace.as_ref(), &root) {
         Ok(cwd) => cwd,
         Err(MaterializeError::Skip(why)) => return Ok(Outcome::Skipped(why)),
-        Err(MaterializeError::Io(e)) => return Err(e.into()),
+        Err(MaterializeError::Io(e)) => return Err(e),
     };
     let cwd = cwd.canonicalize()?;
     let state = session(case, mode, guardian, cwd, home, &data)?;

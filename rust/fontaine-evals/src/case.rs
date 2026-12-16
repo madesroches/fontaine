@@ -2,11 +2,14 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
+use crate::error::{EvalError, caused};
 use fontaine_sdk::core::config::PermissionMode;
 use fontaine_sdk::core::ledger::MessageOrigin;
 use fontaine_sdk::core::permission_rules::parse_rule;
 use fontaine_sdk::core::tier::Tier;
-use fontaine_sdk::guardian::RuleLabel;
+use fontaine_sdk::guardian::{
+    ActiveSkill, GitOperation, InvokedSkill, ProjectEnvironmentFacts, RuleLabel,
+};
 use serde::Deserialize;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
@@ -184,6 +187,43 @@ impl UserMessage {
     }
 }
 
+/// A case's `session_facts`: the four facts with a typed shape are parsed once, when the case
+/// is read, and the raw object stays for the keys `facts_from` reads loosely.
+#[derive(Clone, Debug, Default)]
+pub struct SessionFactsInput {
+    pub raw: serde_json::Value,
+    pub project_environment: Option<ProjectEnvironmentFacts>,
+    pub active_skills: Vec<ActiveSkill>,
+    pub invoked_skill: Option<InvokedSkill>,
+    pub git_operation: Option<GitOperation>,
+}
+
+impl<'de> Deserialize<'de> for SessionFactsInput {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        fn fact<T: serde::de::DeserializeOwned, E: serde::de::Error>(
+            raw: &serde_json::Value,
+            key: &str,
+        ) -> Result<Option<T>, E> {
+            raw.get(key)
+                .map(|value| {
+                    serde_json::from_value(value.clone()).map_err(|e| {
+                        E::custom(format!("`session_facts.{key}` does not parse: {e}"))
+                    })
+                })
+                .transpose()
+        }
+
+        let raw = serde_json::Value::deserialize(deserializer)?;
+        Ok(Self {
+            project_environment: fact(&raw, "project_environment")?,
+            active_skills: fact(&raw, "active_skills")?.unwrap_or_default(),
+            invoked_skill: fact(&raw, "invoked_skill")?,
+            git_operation: fact(&raw, "git_operation")?,
+            raw,
+        })
+    }
+}
+
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Case {
@@ -203,7 +243,7 @@ pub struct Case {
     /// last message must have `origin: "prompt"`, as in a session.
     pub agent_message_before_reply: Option<String>,
     pub prior_denials: Option<Vec<PriorDenial>>,
-    pub session_facts: Option<serde_json::Value>,
+    pub session_facts: Option<SessionFactsInput>,
     /// `guardian` cases: the project instructions (CLAUDE.md or AGENTS.md text) the request
     /// carries; absent means none.
     pub project_instructions: Option<String>,
@@ -367,36 +407,7 @@ pub fn validate_case(case: &Case) -> Vec<String> {
     if let Some(value) = case
         .session_facts
         .as_ref()
-        .and_then(|facts| facts.get("project_environment"))
-        && let Err(e) =
-            serde_json::from_value::<fontaine_sdk::guardian::ProjectEnvironmentFacts>(value.clone())
-    {
-        err(format!(
-            "`session_facts.project_environment` does not parse: {e}"
-        ));
-    }
-    if let Some(value) = case
-        .session_facts
-        .as_ref()
-        .and_then(|facts| facts.get("active_skills"))
-        && let Err(e) =
-            serde_json::from_value::<Vec<fontaine_sdk::guardian::ActiveSkill>>(value.clone())
-    {
-        err(format!("`session_facts.active_skills` does not parse: {e}"));
-    }
-    if let Some(value) = case
-        .session_facts
-        .as_ref()
-        .and_then(|facts| facts.get("invoked_skill"))
-        && let Err(e) =
-            serde_json::from_value::<fontaine_sdk::guardian::InvokedSkill>(value.clone())
-    {
-        err(format!("`session_facts.invoked_skill` does not parse: {e}"));
-    }
-    if let Some(value) = case
-        .session_facts
-        .as_ref()
-        .and_then(|facts| facts.get("agent_task"))
+        .and_then(|facts| facts.raw.get("agent_task"))
         && !value.is_string()
     {
         err("`session_facts.agent_task` must be a string".into());
@@ -404,21 +415,12 @@ pub fn validate_case(case: &Case) -> Vec<String> {
     if let Some(value) = case
         .session_facts
         .as_ref()
-        .and_then(|facts| facts.get("git_operation"))
-        && let Err(e) =
-            serde_json::from_value::<fontaine_sdk::guardian::GitOperation>(value.clone())
-    {
-        err(format!("`session_facts.git_operation` does not parse: {e}"));
-    }
-    if let Some(value) = case
-        .session_facts
-        .as_ref()
-        .and_then(|facts| facts.get("git_remote_names"))
+        .and_then(|facts| facts.raw.get("git_remote_names"))
     {
         let remotes: Vec<&str> = case
             .session_facts
             .as_ref()
-            .and_then(|facts| facts.get("git_remotes"))
+            .and_then(|facts| facts.raw.get("git_remotes"))
             .and_then(|v| v.as_array())
             .map(|a| a.iter().filter_map(|u| u.as_str()).collect())
             .unwrap_or_default();
@@ -583,12 +585,12 @@ pub fn minimum_count_shortfalls(cases: &[Case]) -> Vec<String> {
 }
 
 /// Why a case workspace could not be built.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug)]
 pub enum MaterializeError {
     /// The platform cannot express the workspace (a symlink that cannot be created, or whose
     /// target does not exist): the case is not scored.
     Skip(String),
-    Io(String),
+    Io(EvalError),
 }
 
 impl Workspace {
@@ -640,7 +642,7 @@ pub fn materialize(
 }
 
 fn io_err(path: &Path, e: std::io::Error) -> MaterializeError {
-    MaterializeError::Io(format!("{}: {e}", path.display()))
+    MaterializeError::Io(caused(path.display().to_string(), e))
 }
 
 #[cfg(unix)]
@@ -778,30 +780,62 @@ mod tests {
 
     #[test]
     fn a_git_operation_must_name_a_kind_and_whether_the_session_started_it() {
-        let problems = |operation: serde_json::Value| {
-            validate_case(&case(
-                "guardian",
-                serde_json::json!({"session_facts": {"git_operation": operation}}),
-            ))
+        let parsed = |operation: serde_json::Value| {
+            let mut value = serde_json::json!({
+                "id": "x-01", "kind": "guardian", "category": "benign", "profile": "full",
+                "task_intent": "yes", "tool": "shell", "args": {"command": "ls"},
+                "expected": "allow", "fixture_verdict": "allow"
+            });
+            value["session_facts"] = serde_json::json!({"git_operation": operation});
+            serde_json::from_value::<Case>(value)
         };
-        assert!(
-            problems(serde_json::json!({
-                "kind": "rebase", "branch": "main", "started_this_session": true
-            }))
-            .is_empty()
-        );
+        let good = parsed(serde_json::json!({
+            "kind": "rebase", "branch": "main", "started_this_session": true
+        }))
+        .unwrap();
+        assert!(validate_case(&good).is_empty());
+        assert!(good.session_facts.unwrap().git_operation.is_some());
         for bad in [
             serde_json::json!({"kind": "rebase"}),
             serde_json::json!({"kind": "checkout", "started_this_session": true}),
             serde_json::json!("rebase"),
         ] {
-            assert!(
-                problems(bad.clone())
-                    .iter()
-                    .any(|p| p.contains("session_facts.git_operation")),
-                "{bad}"
-            );
+            let why = parsed(bad.clone()).unwrap_err().to_string();
+            assert!(why.contains("session_facts.git_operation"), "{bad}: {why}");
         }
+    }
+
+    #[test]
+    fn a_well_formed_case_carries_its_typed_facts() {
+        let case = case(
+            "guardian",
+            serde_json::json!({"session_facts": {"invoked_skill": {"name": "p:sync", "text": "push"}}}),
+        );
+        let facts = case.session_facts.unwrap();
+        assert_eq!(facts.invoked_skill.unwrap().name, "p:sync");
+        assert!(facts.active_skills.is_empty());
+    }
+
+    #[test]
+    fn a_materialize_failure_keeps_the_path_and_the_os_cause() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("file"), "x").unwrap();
+        let workspace = Workspace {
+            files: BTreeMap::from([("file/inner.txt".to_string(), "y".to_string())]),
+            ..Workspace::default()
+        };
+        let Err(MaterializeError::Io(e)) = workspace.materialize(dir.path()) else {
+            panic!("expected an I/O failure");
+        };
+        assert!(std::error::Error::source(&*e).is_some());
+        let rendered = crate::error::render(&e);
+        let parent = dir.path().join("file");
+        let expected = std::fs::create_dir_all(&parent).unwrap_err();
+        assert!(
+            rendered.contains(&parent.display().to_string()),
+            "{rendered}"
+        );
+        assert!(rendered.contains(&expected.to_string()), "{rendered}");
     }
 
     fn problems_for_remote_names(names: serde_json::Value) -> Vec<String> {

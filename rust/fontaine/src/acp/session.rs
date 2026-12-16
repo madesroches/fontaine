@@ -545,7 +545,7 @@ impl AcpSession {
         if let Some(task) = task
             && let Err(e) = task.await
         {
-            eprintln!("fontaine: a session task failed: {e}");
+            eprintln!("fontaine: a session task failed: {}", chain(&e));
         }
     }
 
