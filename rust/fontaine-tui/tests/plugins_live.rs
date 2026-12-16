@@ -269,6 +269,9 @@ async fn the_wildcard_skips_trusted_skills_and_says_when_none_are_left() {
         ui.wait_for("every skill of `pair` is already trusted at this version")
             .await;
         assert!(!ui.screen().contains("Honour the allowed-tools"));
+        ui.send("/skills trust pair");
+        ui.wait_for("every skill of `pair` is already trusted at this version")
+            .await;
     })
     .await;
 }
