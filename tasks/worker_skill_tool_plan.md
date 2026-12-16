@@ -52,15 +52,13 @@ parity gap. `explore` and `reviewer` stay without it.
      `Fn(&AgentType, bool) -> String`, the flag being "the child holds `skill`". `build_child_agent`
      computes it from `tools.snapshot().names()` (as `child_section` does) and passes it.
    - `child_runner()` in `setup.rs` captures the session's `Arc<Live<Extensions>>` (the same one
-     `SkillRuntime` reads, so `/reload-plugins` changes reach later children) and sets
-     `skill_index: holds_skill.then(|| skills::index(&extensions.get())).flatten()`. Thread the
+     `SkillRuntime` reads, so `/reload-plugins` changes reach later children) and binds
+     `let skill_index = holds_skill.then(|| skills::index(&extensions.get())).flatten();` and passes
+     `skill_index: skill_index.as_deref()`, as `core/agent/build.rs` does. Thread the
      extensions in through `ChildDeps` (add a field; `AgentRuntime::new` already has `exts` from
      `ext_runtimes` before `ChildDeps::new`).
    - This also gives a `fork` the list, which it lacked while holding the tool.
-3. **`explore` and `reviewer` do not get `skill`.** A skill's body can tell the model to edit
-   files or run commands; for a read-only type that text only produces calls it cannot make, and
-   adding `skill` to `explore` would keep it on the read-only spawn fast path while widening what
-   reaches its context. Conservative choice; recorded in Decisions.
+3. `explore` and `reviewer` do not get `skill` (see Decisions).
 4. **Subagent interaction with a skill's `allowed-tools` and `!` lines** needs no code change: the
    existing per-agent paths above already keep a worker inside its parent's effective mode and
    toolset. The plan pins that with tests rather than new mechanism.
@@ -90,7 +88,12 @@ parity gap. `explore` and `reviewer` stay without it.
    - the worker's next request carries a tool result containing `MARK-SKILL-BODY`.
    And a second case: an `explore` child's request does not advertise `skill` and its prompt does
    not contain `MARK-SKILL-DESC`.
-5. Docs (Documentation below), then CHANGELOG via the `pr` step.
+5. `rust/fontaine-sdk/tests/extensions.rs`: test that a lent grant cannot get a child past its
+   restriction. Reserve a child, call `set_child_restrictions` on it with `shell(git status)` only,
+   have the child load a user skill with `allowed-tools: Bash(cargo test)`, and assert a
+   `cargo test` shell call as that child is denied by the restriction, while the same call is
+   allowed for the root after the root loads the same skill.
+6. Docs (Documentation below), then CHANGELOG via the `pr` step.
 
 ## Files to Modify
 
@@ -99,6 +102,7 @@ parity gap. `explore` and `reviewer` stay without it.
 - `rust/fontaine-sdk/src/core/agent/setup.rs`
 - `rust/fontaine-sdk/src/core/agent.rs`
 - `rust/fontaine/tests/parallel_agents.rs`
+- `rust/fontaine-sdk/tests/extensions.rs`
 - `docs/agents.md`, `docs/extensions.md`
 - `tasks/fontaine_harness_plan.md` (Decisions, `### Agents`)
 
@@ -135,6 +139,15 @@ parity gap. `explore` and `reviewer` stay without it.
 - Unit tests in `registry.rs` for the toolset intersection (step 1).
 - Existing `fontaine-sdk/tests/extensions.rs` tests already cover a subagent without `shell`
   having its `!` lines refused.
+- New `extensions.rs` test (step 5): a child's lent `allowed-tools` cannot pass its own restriction
+  (`eval_child_restriction`), while the root's grant applies.
 - Headless integration tests in `parallel_agents.rs` (step 4) cover the wiring a unit test cannot:
   the child's advertised tools, its prompt carrying the index, and the `skill` call round trip.
 - `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test` from `rust/`.
+
+## Open Questions
+
+- When should a worker's lent `allowed-tools` end: at its own run's end, or at the root's turn end
+  as today? `SessionState::end_turn()` clears every agent's grants and only the root's turn end
+  calls it, so a background worker can lose a grant mid-task and a grant can outlive the worker's
+  run while root is idle; both fit current code and docs, so this is a policy choice.
