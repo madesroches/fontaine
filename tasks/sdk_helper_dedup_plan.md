@@ -338,7 +338,7 @@ impl Drop for WarnSlot { /* pending messages go to tracing::warn!, never dropped
   - The lock is `lock_recovering`, with the existing "advisory" reason.
   - The approver is called after the lock is released.
   - Each store calls `WarnSlot::warn` only after dropping its own state lock (collect the
-    message, warn after the guard drops) in `Scheduler::due()`, `clear` and `apply`; today
+    message, warn after the guard drops) in `Scheduler::due()`, `SessionGoal::clear` and `SessionGoal::apply` (through `remove_file`); today
     `due()` and `SessionGoal::remove_file()` warn while holding it.
   - `warn_slot`, `WarnSlot` and `attach` are `pub(crate)`; the stores' `attach_approver` stays
     `pub` because `tests/goal.rs` and `tests/sessions.rs` are external crates.
@@ -450,7 +450,8 @@ Each step is independent and leaves the tree green. Run the step's tests before 
    - Convert `todos.rs`, `goal.rs` and `schedule.rs`.
    - Update `build_agent`, `agent/goal.rs` and the TUI (`ui/schedule.rs`, `ui/mod.rs`).
    - Rewrite the `take_warning` call sites onto a recording approver: `tests/goal.rs`,
-     `tests/sessions.rs`, and the in-crate asserts at `schedule.rs:1519,1544,1549,1569,1574,
+     `tests/sessions.rs` (both assert on `common::pipeline::Scripted::warnings` rather than a
+     new recorder), and the in-crate asserts at `schedule.rs:1519,1544,1549,1569,1574,
      1592,1594,1602,1752` and `todos.rs:153,179,188,190`. The test approvers already in
      `todos.rs:210` and `schedule.rs:1637` are local to one test function; move each to its
      test module's scope before reusing it.
