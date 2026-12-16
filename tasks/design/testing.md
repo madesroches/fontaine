@@ -116,11 +116,19 @@ routing or billing: `FONTAINE_CLAUDE_READ_IDLE_MS` (the silence deadline) and
 `FONTAINE_CLAUDE_PROBE_MS` (the version, login and discovery bounds). The double is located
 through `fontaine-testkit`'s `example_bin`, which builds the example on first use (a no-op
 under CI's workspace `cargo test` and under `cargo nextest run` for `fontaine-tui`, `fontaine`
-and `fontaine-sdk`, whose setup scripts prebuild the examples). The per-package setup scripts
-(`build-examples-tui`, `build-examples-fontaine`, `build-examples-sdk`) in
-`rust/.config/nextest.toml` build them once before any test process
-starts; one combined `-p a -p b` build would unify features and not match the nested
-single-package build. Without them each test process runs its own nested `cargo build` and they
+and `fontaine-sdk`, whose setup script prebuilds the examples). One setup script,
+`build-examples` in `rust/.config/nextest.toml` (`cargo build --profile test --workspace
+--examples`), builds every example once before any test process starts. `--workspace` (and the
+nested build's `--workspace --example <name>`) resolves features across every member the way
+`cargo test --no-run` does; a `-p <package>` build resolves them for one package, so each script
+recompiled 20-35 shared crates. The `Examples are fresh` CI step
+(`.github/scripts/check-examples-fresh.sh`) runs the script's own command, read from
+`nextest.toml`, after `Build tests` and fails if any artifact is rebuilt; a unit test pins the
+nested build's argument list. Trade-off: a per-package run (`cargo test -p fontaine`) compiles its
+tests with that package's features, so its first run compiles a second copy of the dependencies
+whose features differ, then stays fresh. With the default local `debug = "line-tables-only"`, a
+nested build of a single SDK example also compiles about 28 crates outside `cargo test --no-run`'s
+graph once. Without the script each test process runs its own nested `cargo build` and they
 queue on cargo's build-directory lock behind the first compile. Concurrent
 first calls for the same example are serialized per example, so the build and the copy happen
 once per process, and `example_bin` returns a per-process private copy that a sibling process's

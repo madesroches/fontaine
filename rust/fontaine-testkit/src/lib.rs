@@ -12,15 +12,20 @@
 //! this process. Cargo re-links `examples/<name>` on every nested build, so a sibling test
 //! process's build could remove it between this process's build and its spawn. Concurrent
 //! first calls for the same example are serialized per example, so the build and the copy
-//! happen once per process. `cargo nextest run` builds the examples once up front for
-//! `fontaine-tui`, `fontaine` and `fontaine-sdk` through per-package setup scripts in
-//! `.config/nextest.toml` (one combined build would unify features and miss the nested build's
-//! fingerprint), so each test process's nested build is a no-op instead of a compile queued on
-//! cargo's build-directory lock; without the scripts (plain `cargo test`) the first-use build
-//! still applies.
+//! happen once per process. `cargo nextest run` builds every example once up front for
+//! `fontaine-tui`, `fontaine` and `fontaine-sdk` through one `--workspace` setup script in
+//! `.config/nextest.toml`, so each test process's nested build is a no-op instead of a compile
+//! queued on cargo's build-directory lock; without the script (plain `cargo test`) the
+//! first-use build still applies.
+//!
+//! The nested builds and the script pass `--workspace`, not `-p`, so features resolve across
+//! every member the way the workspace test build's do and the shared dependencies stay fresh.
+//! The trade-off: a per-package run (`cargo test -p fontaine`) compiles its tests with that
+//! package's features, so its first run compiles a second copy of the dependencies whose
+//! features differ; later runs are fresh.
 
 use std::collections::HashMap;
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
@@ -108,21 +113,20 @@ fn build_and_copy(package: &str, name: &str) -> PathBuf {
     // `cargo test --features ...` run compiles feature-selected example variants beside the
     // default ones; these examples have no feature-gated behavior, so the mismatch only
     // costs a redundant default-feature build.
-    cmd.args(["build", "-p", package, "--example", name])
-        .arg("--target-dir")
-        .arg(&layout.target_dir)
-        .arg("--profile")
-        .arg(profile_flag(&layout.profile_dir))
-        .arg("--message-format=json-render-diagnostics");
-    if let Some(triple) = &layout.triple {
-        // A triple from CARGO_BUILD_TARGET or config is inherited by the child, but an explicit
-        // command-line --target is not; without the flag the nested build would place the
-        // example where this helper does not look. A custom JSON spec is forwarded by
-        // absolute path so the nested build need not resolve the stem itself.
-        let target = assert_nested_target_resolvable(triple, Path::new(env!("CARGO_MANIFEST_DIR")));
-        cmd.arg("--target")
-            .arg(target.as_deref().unwrap_or_else(|| Path::new(triple)));
-    }
+    // A triple from CARGO_BUILD_TARGET or config is inherited by the child, but an explicit
+    // command-line --target is not; without the flag the nested build would place the
+    // example where this helper does not look. A custom JSON spec is forwarded by
+    // absolute path so the nested build need not resolve the stem itself.
+    let target = layout.triple.as_deref().map(|triple| {
+        assert_nested_target_resolvable(triple, Path::new(env!("CARGO_MANIFEST_DIR")))
+            .unwrap_or_else(|| PathBuf::from(triple))
+    });
+    cmd.args(nested_build_args(
+        name,
+        &layout.target_dir,
+        &profile_flag(&layout.profile_dir),
+        target.as_deref(),
+    ));
     let out = cmd.output().unwrap_or_else(|e| {
         panic!(
             "failed to spawn {}: {e}",
@@ -131,7 +135,7 @@ fn build_and_copy(package: &str, name: &str) -> PathBuf {
     });
     if !out.status.success() {
         panic!(
-            "cargo build -p {package} --example {name} failed with {}:\n{}{}",
+            "cargo build --workspace --example {name} (expected owner: {package}) failed with {}:\n{}{}",
             out.status,
             String::from_utf8_lossy(&out.stdout),
             String::from_utf8_lossy(&out.stderr),
@@ -141,12 +145,17 @@ fn build_and_copy(package: &str, name: &str) -> PathBuf {
     // this stays correct for triple, custom target-dir, and profile combinations the path
     // guess gets wrong. The guessed location is only a fallback for a cargo that reports no
     // artifact message.
-    let path = artifact_executable(&out.stdout, name).unwrap_or_else(|| {
-        layout
+    let path = match artifact_executable(&out.stdout, package, name) {
+        Artifact::Found(path) => path,
+        Artifact::OtherPackage(id) => panic!(
+            "example `{name}` was built by `{id}`, not by the expected owner `{package}`; \
+             fix the package argument of example_bin"
+        ),
+        Artifact::NotFound => layout
             .profile_dir
             .join("examples")
-            .join(format!("{name}{}", std::env::consts::EXE_SUFFIX))
-    });
+            .join(format!("{name}{}", std::env::consts::EXE_SUFFIX)),
+    };
     copy_private(&path, &layout.profile_dir, package, name)
 }
 
@@ -443,12 +452,63 @@ fn valid_configured_rest(rest: &Path, build_target: Option<&str>) -> bool {
     }
 }
 
-/// Extracts the executable cargo built for example `name` from the stdout of a build run
-/// with `--message-format=json-render-diagnostics`, or `None` when no artifact message
-/// carries an `executable` for it. A dependency sharing the example's name is filtered out
-/// by the `executable` field: only bin/example artifacts have one.
-fn artifact_executable(stdout: &[u8], name: &str) -> Option<PathBuf> {
+/// The cargo arguments of the nested example build. `--workspace` makes feature resolution
+/// match the workspace test build's, which `-p <package>` would not; `--example <name>` still
+/// builds only that example, in whichever member defines it.
+fn nested_build_args(
+    name: &str,
+    target_dir: &Path,
+    profile: &str,
+    target: Option<&Path>,
+) -> Vec<OsString> {
+    let mut args: Vec<OsString> = ["build", "--workspace", "--example", name]
+        .into_iter()
+        .map(OsString::from)
+        .collect();
+    args.push("--target-dir".into());
+    args.push(target_dir.into());
+    args.push("--profile".into());
+    args.push(profile.into());
+    args.push("--message-format=json-render-diagnostics".into());
+    if let Some(target) = target {
+        args.push("--target".into());
+        args.push(target.into());
+    }
+    args
+}
+
+/// What a build's artifact messages say about one example.
+#[derive(Debug, PartialEq, Eq)]
+enum Artifact {
+    Found(PathBuf),
+    /// An executable named like the example exists, but only from another package: carries
+    /// that package's id.
+    OtherPackage(String),
+    NotFound,
+}
+
+/// Whether a cargo `package_id` names `package`. Cargo writes it as
+/// `path+file:///ws/<dir>#<version>` when the directory name is the package name, and as
+/// `path+file:///ws/<dir>#<package>@<version>` when it differs. Whole segments are compared,
+/// so `fontaine` never matches `fontaine-sdk`.
+fn package_id_names(id: &str, package: &str) -> bool {
+    let Some((location, fragment)) = id.rsplit_once('#') else {
+        return false;
+    };
+    match fragment.split_once('@') {
+        Some((name, _version)) => name == package,
+        None => location.rsplit('/').next() == Some(package),
+    }
+}
+
+/// Extracts the executable cargo built for example `name` of `package` from the stdout of a
+/// build run with `--message-format=json-render-diagnostics`. A dependency sharing the
+/// example's name is filtered out by the `executable` field: only bin/example artifacts have
+/// one. An executable of that name from another package is reported, not returned, so a wrong
+/// owner never silently runs another package's binary.
+fn artifact_executable(stdout: &[u8], package: &str, name: &str) -> Artifact {
     let mut found = None;
+    let mut other = None;
     for line in stdout.split(|&b| b == b'\n') {
         let Ok(msg) = serde_json::from_slice::<serde_json::Value>(line) else {
             continue;
@@ -463,11 +523,24 @@ fn artifact_executable(stdout: &[u8], name: &str) -> Option<PathBuf> {
         {
             continue;
         }
-        if let Some(exe) = msg.get("executable").and_then(serde_json::Value::as_str) {
+        let Some(exe) = msg.get("executable").and_then(serde_json::Value::as_str) else {
+            continue;
+        };
+        let id = msg
+            .get("package_id")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default();
+        if package_id_names(id, package) {
             found = Some(PathBuf::from(exe));
+        } else {
+            other = Some(id.to_string());
         }
     }
-    found
+    match (found, other) {
+        (Some(path), _) => Artifact::Found(path),
+        (None, Some(id)) => Artifact::OtherPackage(id),
+        (None, None) => Artifact::NotFound,
+    }
 }
 
 /// The `--profile` flag that reproduces the profile under which `cargo test` built the
@@ -787,23 +860,116 @@ mod tests {
 
     #[test]
     fn artifact_executable_picks_the_named_examples_executable() {
-        let stdout = br#"{"reason":"compiler-artifact","target":{"name":"hook_marker","kind":["example"]},"executable":"/t/debug/examples/hook_marker"}
-{"reason":"compiler-artifact","target":{"name":"hook_marker","kind":["lib"]},"executable":null}
-{"reason":"compiler-artifact","target":{"name":"other","kind":["example"]},"executable":"/t/debug/examples/other"}
+        let stdout = br#"{"reason":"compiler-artifact","package_id":"path+file:///ws/rust/fontaine#0.1.0","target":{"name":"hook_marker","kind":["example"]},"executable":"/t/debug/examples/hook_marker"}
+{"reason":"compiler-artifact","package_id":"path+file:///ws/rust/fontaine#0.1.0","target":{"name":"hook_marker","kind":["lib"]},"executable":null}
+{"reason":"compiler-artifact","package_id":"path+file:///ws/rust/fontaine#0.1.0","target":{"name":"other","kind":["example"]},"executable":"/t/debug/examples/other"}
 "#;
         assert_eq!(
-            artifact_executable(stdout, "hook_marker"),
-            Some(PathBuf::from("/t/debug/examples/hook_marker"))
+            artifact_executable(stdout, "fontaine", "hook_marker"),
+            Artifact::Found(PathBuf::from("/t/debug/examples/hook_marker"))
         );
     }
 
     #[test]
-    fn artifact_executable_returns_none_without_a_matching_executable() {
-        assert_eq!(artifact_executable(b"not json\n", "x"), None);
+    fn artifact_executable_reports_not_found_without_a_matching_executable() {
         assert_eq!(
-            artifact_executable(b"{\"reason\":\"compiler-artifact\",\"target\":{\"name\":\"x\",\"kind\":[\"lib\"]},\"executable\":null}\n", "x"),
-            None
+            artifact_executable(b"not json\n", "p", "x"),
+            Artifact::NotFound
         );
+        assert_eq!(
+            artifact_executable(b"{\"reason\":\"compiler-artifact\",\"package_id\":\"path+file:///ws/p#0.1.0\",\"target\":{\"name\":\"x\",\"kind\":[\"lib\"]},\"executable\":null}\n", "p", "x"),
+            Artifact::NotFound
+        );
+    }
+
+    fn example_artifact(package_id: &str, name: &str, exe: &str) -> String {
+        format!(
+            "{{\"reason\":\"compiler-artifact\",\"package_id\":\"{package_id}\",\"target\":{{\"name\":\"{name}\",\"kind\":[\"example\"]}},\"executable\":\"{exe}\"}}\n"
+        )
+    }
+
+    #[test]
+    fn artifact_executable_ignores_a_same_named_example_of_another_package() {
+        let stdout =
+            example_artifact(
+                "path+file:///ws/rust/fontaine-sdk#0.1.0",
+                "dup",
+                "/t/sdk/dup",
+            ) + &example_artifact("path+file:///ws/rust/fontaine#0.1.0", "dup", "/t/bin/dup");
+        assert_eq!(
+            artifact_executable(stdout.as_bytes(), "fontaine", "dup"),
+            Artifact::Found(PathBuf::from("/t/bin/dup"))
+        );
+    }
+
+    #[test]
+    fn artifact_executable_accepts_the_package_at_version_form() {
+        let stdout = example_artifact(
+            "path+file:///ws/rust/some-dir#fontaine@0.1.0",
+            "ex",
+            "/t/ex",
+        );
+        assert_eq!(
+            artifact_executable(stdout.as_bytes(), "fontaine", "ex"),
+            Artifact::Found(PathBuf::from("/t/ex"))
+        );
+        assert_eq!(
+            artifact_executable(stdout.as_bytes(), "some-dir", "ex"),
+            Artifact::OtherPackage("path+file:///ws/rust/some-dir#fontaine@0.1.0".into())
+        );
+    }
+
+    #[test]
+    fn artifact_executable_reports_an_executable_found_under_another_package() {
+        let id = "path+file:///ws/rust/fontaine-sdk#0.1.0";
+        let stdout = example_artifact(id, "ex", "/t/ex");
+        assert_eq!(
+            artifact_executable(stdout.as_bytes(), "fontaine", "ex"),
+            Artifact::OtherPackage(id.into())
+        );
+    }
+
+    #[test]
+    fn package_id_names_compares_whole_segments() {
+        assert!(package_id_names(
+            "path+file:///ws/rust/fontaine#0.1.0",
+            "fontaine"
+        ));
+        assert!(!package_id_names(
+            "path+file:///ws/rust/fontaine-sdk#0.1.0",
+            "fontaine"
+        ));
+        assert!(!package_id_names(
+            "path+file:///ws/rust/fontaine#0.1.0",
+            "fontaine-sdk"
+        ));
+        assert!(!package_id_names(
+            "path+file:///ws/rust/xfontaine#0.1.0",
+            "fontaine"
+        ));
+        assert!(!package_id_names(
+            "path+file:///ws/rust/d#fontaine-sdk@0.1.0",
+            "fontaine"
+        ));
+        assert!(!package_id_names("no-fragment", "no-fragment"));
+    }
+
+    #[test]
+    fn nested_build_args_use_workspace_feature_resolution() {
+        let args: Vec<String> = nested_build_args(
+            "hook_marker",
+            Path::new("/t"),
+            "test",
+            Some(Path::new("x86_64-pc-windows-gnu")),
+        )
+        .iter()
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
+        assert!(args.contains(&"--workspace".to_string()));
+        let at = args.iter().position(|a| a == "--example").unwrap();
+        assert_eq!(args[at + 1], "hook_marker");
+        assert!(!args.iter().any(|a| a == "-p" || a == "--package"));
+        assert!(args.contains(&"--target".to_string()));
     }
 
     #[test]
