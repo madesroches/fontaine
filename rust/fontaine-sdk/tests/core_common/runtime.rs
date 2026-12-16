@@ -350,6 +350,47 @@ pub fn build_over_session(
     Built { runtime, main }
 }
 
+/// [`build_over_session`] with the surface's approver and the scheduling tools on when
+/// `scheduling` is set: what a runtime opened over a saved session does with the warnings its
+/// stores raised while loading.
+pub fn build_over_session_with_approver(
+    world: &World,
+    session: Session,
+    approver: Arc<dyn fontaine_sdk::core::permissions::Approver>,
+    scheduling: bool,
+) -> AgentRuntime {
+    let main = MockCompletionModel::from_stream_turns(Vec::<Vec<MockStreamEvent>>::new());
+    let handle = ModelHandle::new(
+        ModelRef::parse("test/mock").unwrap(),
+        AccountKind::named("openai-compatible"),
+        main.into(),
+    );
+    let models = Models {
+        main_chain: fontaine_sdk::core::model_roles::ModelChain::single(
+            handle.clone().reference.clone(),
+        ),
+        main: handle.clone(),
+        main_listing: fontaine_sdk::core::models::Listing::default(),
+        guardian: Some(GuardianModel::Ready(handle)),
+        guardian_choice: GuardianChoice::MainFallback,
+        notices: Vec::new(),
+    };
+    build_with_env_session(
+        world,
+        PermissionMode::Manual,
+        models,
+        None,
+        false,
+        Default::default(),
+        None,
+        approver,
+        scheduling,
+        Arc::new(|_| None),
+        session,
+        true,
+    )
+}
+
 /// Like [`build_scheduling`], with the process environment the runtime looks variables up in.
 #[allow(clippy::too_many_arguments)]
 pub fn build_with_env(

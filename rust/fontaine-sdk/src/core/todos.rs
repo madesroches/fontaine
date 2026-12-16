@@ -11,6 +11,7 @@ use crate::tools::todo::{TodoError, TodoItem, TodoStore};
 
 use crate::core::owner_only;
 use crate::core::permissions::Approver;
+use crate::core::warn_slot::WarnSlot;
 
 pub const TODOS_FILE: &str = "todos.json";
 
@@ -18,12 +19,12 @@ pub struct SessionTodos {
     path: PathBuf,
     // Orders concurrent in-memory updates with their saves, so the file never lags a newer list.
     state: Mutex<State>,
+    warnings: WarnSlot,
 }
 
 #[derive(Default)]
 struct State {
     lists: HashMap<String, Vec<TodoItem>>,
-    warning: Option<String>,
 }
 
 impl SessionTodos {
@@ -32,11 +33,13 @@ impl SessionTodos {
         SessionTodos {
             path: session_dir.join(TODOS_FILE),
             state: Mutex::default(),
+            warnings: WarnSlot::default(),
         }
     }
 
     /// The root's saved list. A file that cannot be read or parsed leaves the list empty and a
-    /// warning for [`take_warning`](Self::take_warning); a missing one is not a problem.
+    /// warning for the approver given to [`attach_approver`](Self::attach_approver); a missing
+    /// one is not a problem.
     pub fn load(session_dir: &Path) -> SessionTodos {
         let todos = SessionTodos::new(session_dir);
         let loaded = match std::fs::read(&todos.path) {
@@ -46,20 +49,16 @@ impl SessionTodos {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
             Err(e) => Err(chain(&e)),
         };
-        let mut state = todos.lock();
         match loaded {
             Ok(Some(items)) => {
-                state.lists.insert(ROOT_AGENT.to_string(), items);
+                todos.lock().lists.insert(ROOT_AGENT.to_string(), items);
             }
             Ok(None) => {}
-            Err(reason) => {
-                state.warning = Some(format!(
-                    "the saved task list {} was not loaded: {reason}",
-                    todos.path.display()
-                ));
-            }
+            Err(reason) => todos.warnings.warn(format!(
+                "the saved task list {} was not loaded: {reason}",
+                todos.path.display()
+            )),
         }
-        drop(state);
         todos
     }
 
@@ -76,9 +75,10 @@ impl SessionTodos {
             .unwrap_or_default()
     }
 
-    /// The warning left by [`load`](Self::load), once.
-    pub fn take_warning(&self) -> Option<String> {
-        self.lock().warning.take()
+    /// Sends the warnings of [`load`](Self::load) to `approver`, and every later one as it
+    /// happens.
+    pub fn attach_approver(&self, approver: Arc<dyn Approver>) {
+        self.warnings.attach(approver);
     }
 
     /// Empties the root's list and its file.
@@ -128,6 +128,14 @@ mod tests {
     use super::*;
     use crate::tools::todo::TodoStatus;
 
+    use crate::core::warn_slot::tests::Recorder;
+
+    fn warnings_of(todos: &SessionTodos) -> Vec<String> {
+        let recorder = Arc::new(Recorder::default());
+        todos.attach_approver(recorder.clone());
+        recorder.messages()
+    }
+
     fn item(content: &str, status: TodoStatus) -> TodoItem {
         TodoItem {
             content: content.to_string(),
@@ -150,7 +158,7 @@ mod tests {
 
         let reopened = SessionTodos::load(dir.path());
         assert_eq!(reopened.root(), list);
-        assert_eq!(reopened.take_warning(), None);
+        assert!(warnings_of(&reopened).is_empty());
     }
 
     #[test]
@@ -176,7 +184,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let todos = SessionTodos::load(dir.path());
         assert!(todos.root().is_empty());
-        assert_eq!(todos.take_warning(), None);
+        assert!(warnings_of(&todos).is_empty());
     }
 
     #[test]
@@ -185,9 +193,9 @@ mod tests {
         std::fs::write(dir.path().join(TODOS_FILE), "{not json").unwrap();
         let todos = SessionTodos::load(dir.path());
         assert!(todos.root().is_empty());
-        let warning = todos.take_warning().expect("a warning");
-        assert!(warning.contains("todos.json"), "{warning}");
-        assert_eq!(todos.take_warning(), None);
+        let warnings = warnings_of(&todos);
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(warnings[0].contains("todos.json"), "{warnings:?}");
     }
 
     #[test]
@@ -204,23 +212,9 @@ mod tests {
 
     #[test]
     fn a_failed_write_is_an_error_and_is_warned() {
-        use std::sync::Mutex as StdMutex;
-        #[derive(Default)]
-        struct Warnings(StdMutex<Vec<String>>);
-        impl Approver for Warnings {
-            fn approve<'a>(
-                &'a self,
-                _: crate::core::permissions::ApprovalRequest,
-            ) -> futures::future::BoxFuture<'a, crate::core::permissions::Answer> {
-                Box::pin(async { crate::core::permissions::Answer::Deny { feedback: None } })
-            }
-            fn warn(&self, message: &str) {
-                self.0.lock().unwrap().push(message.to_string());
-            }
-        }
         let dir = tempfile::tempdir().unwrap();
         let missing = dir.path().join("gone");
-        let approver = Arc::new(Warnings::default());
+        let approver = Arc::new(Recorder::default());
         let store = ReportedTodos {
             todos: Arc::new(SessionTodos::new(&missing)),
             approver: approver.clone(),
@@ -228,6 +222,6 @@ mod tests {
         let list = vec![item("a", TodoStatus::Pending)];
         assert!(store.replace(ROOT_AGENT, list.clone()).is_err());
         assert_eq!(store.todos.root(), list);
-        assert_eq!(approver.0.lock().unwrap().len(), 1);
+        assert_eq!(approver.messages().len(), 1);
     }
 }

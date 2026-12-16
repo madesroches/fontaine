@@ -428,7 +428,7 @@ impl Cli {
                     .probe(&["--version"], self.timeouts.version, ErrorKind::Version)
                     .await?;
                 let text = String::from_utf8_lossy(&out.stdout);
-                let version = parse_version(&text).ok_or_else(|| {
+                let version = reported_version(&text).ok_or_else(|| {
                     ClaudeError::new(
                         ErrorKind::Version,
                         "the Claude CLI did not report a version Fontaine understands; is `cli_path` the official `claude` executable?",
@@ -797,16 +797,21 @@ pub(crate) fn scratch_error(error: std::io::Error) -> ClaudeError {
     .with_source(error)
 }
 
-/// The first token of the CLI's version line, as three numbers.
+/// A bare `major.minor.patch` version, as three numbers.
 pub fn parse_version(text: &str) -> Option<(u32, u32, u32)> {
-    let token = text.split_whitespace().next()?;
-    let mut parts = token.split('.');
+    let mut parts = text.split('.');
     let version = (
         parts.next()?.parse().ok()?,
         parts.next()?.parse().ok()?,
         parts.next()?.parse().ok()?,
     );
     parts.next().is_none().then_some(version)
+}
+
+/// The version `claude --version` prints: its first whitespace token, as in `2.1.318 (Claude
+/// Code)`.
+fn reported_version(stdout: &str) -> Option<(u32, u32, u32)> {
+    parse_version(stdout.split_whitespace().next()?)
 }
 
 /// What an `initialize` answer says about the account and the CLI. Missing or malformed fields
@@ -1260,11 +1265,21 @@ mod tests {
     use super::*;
 
     #[test]
-    fn versions_parse_from_the_first_token() {
-        assert_eq!(parse_version("2.1.318 (Claude Code)\n"), Some((2, 1, 318)));
+    fn the_reported_version_is_the_first_token() {
+        assert_eq!(
+            reported_version("2.1.318 (Claude Code)\n"),
+            Some((2, 1, 318))
+        );
+        assert_eq!(reported_version("claude 2.1.318"), None);
+        assert_eq!(reported_version(""), None);
+    }
+
+    #[test]
+    fn a_bare_version_parses_whole() {
+        assert_eq!(parse_version("2.1.318"), Some((2, 1, 318)));
+        assert_eq!(parse_version("2.1.318 (Claude Code)"), None);
         assert_eq!(parse_version("2.1"), None);
         assert_eq!(parse_version("2.1.3.4"), None);
-        assert_eq!(parse_version("claude 2.1.318"), None);
         assert_eq!(parse_version(""), None);
         assert!((2, 1, 317) < MIN_VERSION && (2, 1, 318) >= MIN_VERSION);
     }

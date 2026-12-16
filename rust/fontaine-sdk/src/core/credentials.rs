@@ -197,7 +197,7 @@ fn parse(text: &str, path: PathBuf) -> Result<File, ConfigError> {
 /// Holds the exclusive lock on `<data_dir>/credentials.lock` until dropped. Every writer of
 /// `credentials.toml` takes it, so a rotated refresh token is never overwritten by a stale
 /// read-modify-write.
-pub struct Lock(#[allow(dead_code)] crate::core::file_lock::FileLock);
+pub struct Lock(#[expect(dead_code, reason = "held for Drop")] crate::core::file_lock::FileLock);
 
 /// Blocks until the lock is held.
 pub fn lock(data_dir: &Path) -> Result<Lock, ConfigError> {

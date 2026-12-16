@@ -416,12 +416,6 @@ impl AgentRuntime {
         })
     }
 
-    fn forward_goal_warning(&self) {
-        if let Some(warning) = self.session.goal().take_warning() {
-            self.approver.warn(&warning);
-        }
-    }
-
     /// `/goal <condition>`: replaces any active goal. The surface then runs the first turn.
     pub fn set_goal(&self, condition: &str) -> Result<(), GoalError> {
         self.session
@@ -445,7 +439,6 @@ impl AgentRuntime {
                 reason: None,
             });
         }
-        self.forward_goal_warning();
         cleared
     }
 
@@ -588,7 +581,6 @@ impl AgentRuntime {
                 });
             }
         }
-        self.forward_goal_warning();
         applied
     }
 

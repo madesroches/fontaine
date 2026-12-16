@@ -156,17 +156,13 @@ pub(super) fn build_agent(
 ) -> Result<(Agent, prompt::PromptPieces, Loaded, bool), RuntimeError> {
     let (pieces, sources, loaded) = prompt_layers(p);
     p.instructions.warn_once(&loaded.warnings);
-    if let Some(warning) = p.session.todos().take_warning() {
-        p.approver.warn(&warning);
-    }
-    if let Some(warning) = p.session.goal().take_warning() {
-        p.approver.warn(&warning);
-    }
+    p.session.todos().attach_approver(Arc::clone(p.approver));
+    p.session.goal().attach_approver(Arc::clone(p.approver));
     if scheduling(p) {
         p.session.scheduler().settle_expired();
-        if let Some(warning) = p.session.scheduler().take_warning() {
-            p.approver.warn(&warning);
-        }
+        p.session
+            .scheduler()
+            .attach_approver(Arc::clone(p.approver));
     }
     register_tools(p)?;
     p.instructions.reseed(sources, &loaded);

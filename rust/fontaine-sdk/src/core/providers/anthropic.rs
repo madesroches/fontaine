@@ -27,8 +27,6 @@ use super::{
     AccountClient, CacheScope, ConnectContext, CredentialPolicy, PromptCaching, Provider, vendor,
 };
 use crate::core::config::{Account, AnthropicAuth};
-use crate::core::transport::caused_client;
-use crate::tools::error_chain::chain;
 use crate::tools::mcp::Deferral;
 
 pub struct Anthropic;
@@ -118,7 +116,7 @@ impl Provider for Anthropic {
         }
         Ok(Arc::new(Connected {
             context_edit: edit,
-            client: config.connect(caused_client(ctx.network).map_err(|e| chain(&e))?),
+            client: config.connect(ctx.http()?),
             caching: PromptCaching::of(ctx.account),
             account_name: ctx.account_name.to_string(),
             model_facts: ctx.account.model_facts.clone().unwrap_or_default(),

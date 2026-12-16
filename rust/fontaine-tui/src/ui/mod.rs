@@ -950,7 +950,6 @@ impl<R: FnMut(&mut App)> Ui<R> {
             if runtime.config.schedule.enabled && !held {
                 let scheduler = runtime.session.scheduler().clone();
                 if let Some(fired) = scheduler.due() {
-                    self.show_scheduler_warning(runtime);
                     if self
                         .scheduled_turn(runtime, launch_dir, fired)
                         .await
@@ -960,7 +959,6 @@ impl<R: FnMut(&mut App)> Ui<R> {
                     }
                     continue;
                 }
-                self.show_scheduler_warning(runtime);
                 tick = scheduler.until_next_wake().map(|wait| wait.min(IDLE_POLL));
             }
             if !held && let Some(flow) = self.goal_step(runtime, launch_dir).await {

@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::tools::error_chain::chain;
-use crate::tools::lock::{lock, lock_recovering};
+use crate::tools::lock::lock;
 use crate::tools::schedule::{
     JobInfo, MAX_WAKE_SECONDS, MIN_WAKE_SECONDS, NewJob, ScheduleStore, WakeOutcome, WakeRequest,
 };
@@ -22,6 +22,7 @@ use uuid::Uuid;
 use crate::core::ledger::{Ledger, Record, ScheduleEvent};
 use crate::core::owner_only;
 use crate::core::permissions::Approver;
+use crate::core::warn_slot::WarnSlot;
 
 pub const SCHEDULE_FILE: &str = "schedule.json";
 
@@ -465,7 +466,7 @@ pub struct Scheduler {
     clock: Arc<dyn Clock>,
     // Orders concurrent changes with their saves, so the file never lags a newer list.
     state: Mutex<State>,
-    warning: Mutex<Option<String>>,
+    warnings: WarnSlot,
     expired: Mutex<Vec<Job>>,
 }
 
@@ -508,7 +509,7 @@ impl Scheduler {
             ledger,
             clock,
             state: Mutex::default(),
-            warning: Mutex::new(None),
+            warnings: WarnSlot::default(),
             expired: Mutex::new(Vec::new()),
         }
     }
@@ -516,7 +517,7 @@ impl Scheduler {
     /// The saved tasks that are still worth running. Wakeups of a self-paced loop, recurring
     /// tasks past their 7 days and one-shots whose time passed are dropped (see
     /// [`settle_expired`](Self::settle_expired)), and the rest are re-armed from now, so nothing replays what was missed. An unreadable file leaves an empty
-    /// scheduler and a warning for [`take_warning`](Self::take_warning).
+    /// scheduler and a warning for the approver given to [`attach_approver`](Self::attach_approver).
     pub fn load(session_dir: &Path, ledger: Arc<Ledger>, clock: Arc<dyn Clock>) -> Scheduler {
         let scheduler = Scheduler::new(session_dir, ledger, clock);
         let saved = match std::fs::read(&scheduler.path) {
@@ -593,20 +594,13 @@ impl Scheduler {
     }
 
     fn warn(&self, message: String) {
-        // Advisory text shown to the human once; a half-written string is harmless.
-        let mut slot = lock_recovering(&self.warning);
-        match slot.as_mut() {
-            Some(existing) => {
-                existing.push('\n');
-                existing.push_str(&message);
-            }
-            None => *slot = Some(message),
-        }
+        self.warnings.warn(message);
     }
 
-    /// What went wrong without a caller to tell, once.
-    pub fn take_warning(&self) -> Option<String> {
-        lock_recovering(&self.warning).take()
+    /// Sends what goes wrong without a caller to tell to `approver`: what is already pending, and
+    /// every later one as it happens.
+    pub fn attach_approver(&self, approver: Arc<dyn Approver>) {
+        self.warnings.attach(approver);
     }
 
     fn save(&self, jobs: &[Job]) -> Result<(), ScheduleError> {
@@ -757,11 +751,17 @@ impl Scheduler {
                     state.jobs.remove(index);
                 }
             }
-            if let Err(e) = self.save(&state.jobs) {
-                self.warn(format!("the schedule was not saved: {}", chain(&e)));
-            }
-            Fired { job, last_run }
+            let warning = self
+                .save(&state.jobs)
+                .err()
+                .map(|e| format!("the schedule was not saved: {}", chain(&e)));
+            (Fired { job, last_run }, warning)
         };
+        // Warned once the state lock is released: the approver may do anything.
+        let (fired, warning) = fired;
+        if let Some(warning) = warning {
+            self.warn(warning);
+        }
         self.record(ScheduleEvent::Fired, &fired.job);
         if fired.last_run {
             self.record(ScheduleEvent::Expired, &fired.job);
@@ -1085,6 +1085,14 @@ impl ScheduleStore for ReportedSchedule {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::warn_slot::tests::Recorder;
+
+    fn warnings_of(scheduler: &Scheduler) -> Vec<String> {
+        let recorder = Arc::new(Recorder::default());
+        scheduler.attach_approver(recorder.clone());
+        recorder.messages()
+    }
+
     fn at(y: i16, mo: i8, d: i8, h: i8, mi: i8) -> Zoned {
         civil::date(y, mo, d)
             .at(h, mi, 0, 0)
@@ -1516,7 +1524,7 @@ mod tests {
         }
         rig.clock.advance(MINUTE);
         let reopened = rig.reopen();
-        assert_eq!(reopened.take_warning(), None);
+        assert!(warnings_of(&reopened).is_empty());
         let listed = reopened.list();
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0].id, job.id);
@@ -1541,12 +1549,10 @@ mod tests {
         let ids: Vec<String> = reopened.list().into_iter().map(|j| j.id).collect();
         assert!(ids.contains(&recurring.id) && ids.contains(&far.id));
         assert!(!ids.contains(&soon.id) && !ids.contains(&wakeup.id));
-        let warning = reopened.take_warning().expect("a warning");
         assert_eq!(
-            warning,
-            "2 scheduled tasks expired while the session was closed"
+            warnings_of(&reopened),
+            ["2 scheduled tasks expired while the session was closed"]
         );
-        assert_eq!(reopened.take_warning(), None);
         assert!(reopened.active_loop().is_none(), "a loop is not restored");
         let on_disk = std::fs::read_to_string(rig.dir.path().join(SCHEDULE_FILE)).unwrap();
         assert!(
@@ -1566,12 +1572,15 @@ mod tests {
         assert_eq!(later.list().len(), 1, "only the far one-shot is left");
         // The earlier drops were already settled, so only the recurring job counts now.
         assert_eq!(
-            later.take_warning().unwrap(),
-            "1 scheduled task expired while the session was closed"
+            warnings_of(&later),
+            ["1 scheduled task expired while the session was closed"]
         );
 
         let disabled = rig.reopen();
-        assert_eq!(disabled.take_warning(), None, "loading alone says nothing");
+        assert!(
+            warnings_of(&disabled).is_empty(),
+            "loading alone says nothing"
+        );
     }
 
     #[test]
@@ -1589,9 +1598,9 @@ mod tests {
         std::fs::write(rig.dir.path().join(SCHEDULE_FILE), "{not json").unwrap();
         let reopened = rig.reopen();
         assert_eq!(reopened.count(), 0);
-        let warning = reopened.take_warning().expect("a warning");
-        assert!(warning.contains("schedule.json"), "{warning}");
-        assert_eq!(reopened.take_warning(), None);
+        let warnings = warnings_of(&reopened);
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(warnings[0].contains("schedule.json"), "{warnings:?}");
     }
 
     #[test]
@@ -1599,7 +1608,7 @@ mod tests {
         let rig = rig();
         let reopened = rig.reopen();
         assert_eq!(reopened.count(), 0);
-        assert_eq!(reopened.take_warning(), None);
+        assert!(warnings_of(&reopened).is_empty());
     }
 
     #[test]
@@ -1631,23 +1640,9 @@ mod tests {
 
     #[test]
     fn a_failed_save_is_also_told_to_the_human() {
-        use std::sync::Mutex as StdMutex;
-        #[derive(Default)]
-        struct Warnings(StdMutex<Vec<String>>);
-        impl Approver for Warnings {
-            fn approve<'a>(
-                &'a self,
-                _: crate::core::permissions::ApprovalRequest,
-            ) -> futures::future::BoxFuture<'a, crate::core::permissions::Answer> {
-                Box::pin(async { crate::core::permissions::Answer::Deny { feedback: None } })
-            }
-            fn warn(&self, message: &str) {
-                self.0.lock().unwrap().push(message.to_string());
-            }
-        }
         let rig = rig();
         let missing = rig.dir.path().join("gone");
-        let approver = Arc::new(Warnings::default());
+        let approver = Arc::new(Recorder::default());
         let store = ReportedSchedule {
             scheduler: Arc::new(Scheduler::new(
                 &missing,
@@ -1662,7 +1657,23 @@ mod tests {
             recurring: true,
         };
         assert!(ScheduleStore::create(&store, job).is_err());
-        assert_eq!(approver.0.lock().unwrap().len(), 1);
+        assert_eq!(approver.messages().len(), 1);
+    }
+
+    #[test]
+    fn a_failed_save_in_due_reaches_an_attached_approver_with_no_drain() {
+        let rig = rig();
+        let own = tempfile::tempdir().unwrap();
+        let scheduler = Scheduler::new(own.path(), rig.ledger.clone(), rig.clock.clone());
+        let approver = Arc::new(Recorder::default());
+        scheduler.attach_approver(approver.clone());
+        scheduler.create(spec("* * * * *", false)).unwrap();
+        std::fs::remove_dir_all(own.path()).unwrap();
+        rig.clock.advance(MINUTE * 2);
+        assert!(scheduler.due().is_some());
+        let messages = approver.messages();
+        assert_eq!(messages.len(), 1, "{messages:?}");
+        assert!(messages[0].contains("not saved"), "{messages:?}");
     }
 
     #[test]
@@ -1747,12 +1758,7 @@ mod tests {
         let loaded = rig.reopen();
         assert_eq!(loaded.list().len(), 1);
         loaded.settle_expired();
-        assert!(
-            loaded
-                .take_warning()
-                .unwrap()
-                .contains("2 scheduled tasks expired")
-        );
+        assert!(warnings_of(&loaded)[0].contains("2 scheduled tasks expired"));
     }
 
     #[test]

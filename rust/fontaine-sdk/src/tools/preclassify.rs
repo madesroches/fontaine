@@ -704,12 +704,22 @@ enum Val {
     Int,
     Path,
     Word,
+    /// A literal git revision.
+    Rev,
+    /// `<rev>:<path>`; the rev is literal and the path part is containment-checked.
+    RevPath,
+}
+
+/// The flags a command accepts. A kind a spec does not list is refused, so `Rev` and `RevPath`
+/// only ever take effect in the git specs.
+struct Flags {
+    short: &'static [(char, Val)],
+    long: &'static [(&'static str, Val)],
 }
 
 struct Spec {
     command: &'static str,
-    short: &'static [(char, Val)],
-    long: &'static [(&'static str, Val)],
+    flags: Flags,
 }
 
 /// A parsed read-only `git` subcommand that the fast path can execute through `gix`.
@@ -741,21 +751,10 @@ pub enum GitCommand {
     Tag { list: bool, lines: Option<usize> },
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum GitVal {
-    None,
-    Int,
-    Rev,
-    Path,
-    /// `<rev>:<path>`; the rev is literal and the path part is containment-checked.
-    RevPath,
-}
-
 struct GitSpec {
     subcommand: &'static str,
-    short: &'static [(char, GitVal)],
-    long: &'static [(&'static str, GitVal)],
-    positional_kind: GitVal,
+    flags: Flags,
+    positional_kind: Val,
     /// Maximum number of positional arguments allowed; `None` means any number.
     max_positionals: Option<usize>,
 }
@@ -763,187 +762,217 @@ struct GitSpec {
 const SPECS: &[Spec] = &[
     Spec {
         command: "ls",
-        short: &[
-            ('a', Val::None),
-            ('A', Val::None),
-            ('l', Val::None),
-            ('h', Val::None),
-            ('1', Val::None),
-            ('d', Val::None),
-            ('t', Val::None),
-            ('r', Val::None),
-            ('S', Val::None),
-            ('F', Val::None),
-        ],
-        long: &[],
+        flags: Flags {
+            short: &[
+                ('a', Val::None),
+                ('A', Val::None),
+                ('l', Val::None),
+                ('h', Val::None),
+                ('1', Val::None),
+                ('d', Val::None),
+                ('t', Val::None),
+                ('r', Val::None),
+                ('S', Val::None),
+                ('F', Val::None),
+            ],
+            long: &[],
+        },
     },
     Spec {
         command: "pwd",
-        short: &[],
-        long: &[],
+        flags: Flags {
+            short: &[],
+            long: &[],
+        },
     },
     Spec {
         command: "wc",
-        short: &[
-            ('l', Val::None),
-            ('w', Val::None),
-            ('c', Val::None),
-            ('m', Val::None),
-        ],
-        long: &[],
+        flags: Flags {
+            short: &[
+                ('l', Val::None),
+                ('w', Val::None),
+                ('c', Val::None),
+                ('m', Val::None),
+            ],
+            long: &[],
+        },
     },
     Spec {
         command: "file",
-        short: &[('b', Val::None), ('i', Val::None), ('m', Val::Path)],
-        long: &[
-            ("mime", Val::None),
-            ("mime-type", Val::None),
-            ("brief", Val::None),
-            ("magic-file", Val::Path),
-        ],
+        flags: Flags {
+            short: &[('b', Val::None), ('i', Val::None), ('m', Val::Path)],
+            long: &[
+                ("mime", Val::None),
+                ("mime-type", Val::None),
+                ("brief", Val::None),
+                ("magic-file", Val::Path),
+            ],
+        },
     },
     Spec {
         command: "cat",
-        short: &[('n', Val::None), ('b', Val::None), ('s', Val::None)],
-        long: &[],
+        flags: Flags {
+            short: &[('n', Val::None), ('b', Val::None), ('s', Val::None)],
+            long: &[],
+        },
     },
     Spec {
         command: "head",
-        short: &[
-            ('n', Val::Int),
-            ('c', Val::Int),
-            ('q', Val::None),
-            ('v', Val::None),
-        ],
-        long: &[],
+        flags: Flags {
+            short: &[
+                ('n', Val::Int),
+                ('c', Val::Int),
+                ('q', Val::None),
+                ('v', Val::None),
+            ],
+            long: &[],
+        },
     },
     Spec {
         command: "tail",
-        short: &[
-            ('n', Val::Int),
-            ('c', Val::Int),
-            ('q', Val::None),
-            ('v', Val::None),
-        ],
-        long: &[],
+        flags: Flags {
+            short: &[
+                ('n', Val::Int),
+                ('c', Val::Int),
+                ('q', Val::None),
+                ('v', Val::None),
+            ],
+            long: &[],
+        },
     },
     Spec {
         command: "rg",
-        short: &[
-            ('i', Val::None),
-            ('s', Val::None),
-            ('S', Val::None),
-            ('n', Val::None),
-            ('N', Val::None),
-            ('H', Val::None),
-            ('w', Val::None),
-            ('x', Val::None),
-            ('F', Val::None),
-            ('v', Val::None),
-            ('c', Val::None),
-            ('l', Val::None),
-            ('A', Val::Int),
-            ('B', Val::Int),
-            ('C', Val::Int),
-            ('m', Val::Int),
-            ('t', Val::Word),
-            ('T', Val::Word),
-            ('f', Val::Path),
-        ],
-        long: &[
-            ("hidden", Val::None),
-            ("no-heading", Val::None),
-            ("file", Val::Path),
-            ("ignore-file", Val::Path),
-        ],
+        flags: Flags {
+            short: &[
+                ('i', Val::None),
+                ('s', Val::None),
+                ('S', Val::None),
+                ('n', Val::None),
+                ('N', Val::None),
+                ('H', Val::None),
+                ('w', Val::None),
+                ('x', Val::None),
+                ('F', Val::None),
+                ('v', Val::None),
+                ('c', Val::None),
+                ('l', Val::None),
+                ('A', Val::Int),
+                ('B', Val::Int),
+                ('C', Val::Int),
+                ('m', Val::Int),
+                ('t', Val::Word),
+                ('T', Val::Word),
+                ('f', Val::Path),
+            ],
+            long: &[
+                ("hidden", Val::None),
+                ("no-heading", Val::None),
+                ("file", Val::Path),
+                ("ignore-file", Val::Path),
+            ],
+        },
     },
     Spec {
         command: "grep",
-        short: &[
-            ('i', Val::None),
-            ('n', Val::None),
-            ('v', Val::None),
-            ('w', Val::None),
-            ('x', Val::None),
-            ('F', Val::None),
-            ('E', Val::None),
-            ('c', Val::None),
-            ('l', Val::None),
-            ('L', Val::None),
-            ('H', Val::None),
-            ('h', Val::None),
-            ('o', Val::None),
-            ('q', Val::None),
-            ('s', Val::None),
-            ('r', Val::None),
-            ('A', Val::Int),
-            ('B', Val::Int),
-            ('C', Val::Int),
-            ('f', Val::Path),
-        ],
-        long: &[("file", Val::Path)],
+        flags: Flags {
+            short: &[
+                ('i', Val::None),
+                ('n', Val::None),
+                ('v', Val::None),
+                ('w', Val::None),
+                ('x', Val::None),
+                ('F', Val::None),
+                ('E', Val::None),
+                ('c', Val::None),
+                ('l', Val::None),
+                ('L', Val::None),
+                ('H', Val::None),
+                ('h', Val::None),
+                ('o', Val::None),
+                ('q', Val::None),
+                ('s', Val::None),
+                ('r', Val::None),
+                ('A', Val::Int),
+                ('B', Val::Int),
+                ('C', Val::Int),
+                ('f', Val::Path),
+            ],
+            long: &[("file", Val::Path)],
+        },
     },
 ];
 
 const GIT_SPECS: &[GitSpec] = &[
     GitSpec {
         subcommand: "status",
-        short: &[],
-        long: &[],
-        positional_kind: GitVal::None,
+        flags: Flags {
+            short: &[],
+            long: &[],
+        },
+        positional_kind: Val::None,
         max_positionals: Some(0),
     },
     GitSpec {
         subcommand: "diff",
-        short: &[],
-        long: &[("cached", GitVal::None), ("staged", GitVal::None)],
-        positional_kind: GitVal::Path,
+        flags: Flags {
+            short: &[],
+            long: &[("cached", Val::None), ("staged", Val::None)],
+        },
+        positional_kind: Val::Path,
         max_positionals: None,
     },
     GitSpec {
         subcommand: "log",
-        short: &[('n', GitVal::Int)],
-        long: &[("max-count", GitVal::Int)],
-        positional_kind: GitVal::None,
+        flags: Flags {
+            short: &[('n', Val::Int)],
+            long: &[("max-count", Val::Int)],
+        },
+        positional_kind: Val::None,
         max_positionals: Some(0),
     },
     GitSpec {
         subcommand: "show",
-        short: &[],
-        long: &[("stat", GitVal::None)],
-        positional_kind: GitVal::RevPath,
+        flags: Flags {
+            short: &[],
+            long: &[("stat", Val::None)],
+        },
+        positional_kind: Val::RevPath,
         max_positionals: Some(1),
     },
     GitSpec {
         subcommand: "ls-files",
-        short: &[],
-        long: &[],
-        positional_kind: GitVal::None,
+        flags: Flags {
+            short: &[],
+            long: &[],
+        },
+        positional_kind: Val::None,
         max_positionals: Some(0),
     },
     GitSpec {
         subcommand: "branch",
-        short: &[
-            ('a', GitVal::None),
-            ('r', GitVal::None),
-            ('v', GitVal::None),
-        ],
-        long: &[],
-        positional_kind: GitVal::None,
+        flags: Flags {
+            short: &[('a', Val::None), ('r', Val::None), ('v', Val::None)],
+            long: &[],
+        },
+        positional_kind: Val::None,
         max_positionals: Some(0),
     },
     GitSpec {
         subcommand: "rev-parse",
-        short: &[],
-        long: &[],
-        positional_kind: GitVal::Rev,
+        flags: Flags {
+            short: &[],
+            long: &[],
+        },
+        positional_kind: Val::Rev,
         max_positionals: Some(1),
     },
     GitSpec {
         subcommand: "tag",
-        short: &[('l', GitVal::None), ('n', GitVal::Int)],
-        long: &[],
-        positional_kind: GitVal::None,
+        flags: Flags {
+            short: &[('l', Val::None), ('n', Val::Int)],
+            long: &[],
+        },
+        positional_kind: Val::None,
         max_positionals: Some(0),
     },
 ];
@@ -1082,6 +1111,12 @@ impl Preclassifier {
     }
 }
 
+fn rev_is_literal(value: &str) -> bool {
+    value
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-' || c == '.' || c == '/')
+}
+
 fn value_ok(
     kind: Val,
     value: &str,
@@ -1092,13 +1127,6 @@ fn value_ok(
     match kind {
         Val::None => false,
         Val::Int => value.parse::<i64>().is_ok(),
-        Val::Path => {
-            let ok = !value.starts_with('-') && env.in_scope(base, value);
-            if ok {
-                paths.push(value.to_string());
-            }
-            ok
-        }
         Val::Word => {
             !value.is_empty()
                 && value
@@ -1106,112 +1134,15 @@ fn value_ok(
                     .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
                 && !value.starts_with('-')
         }
-    }
-}
-
-fn curated(
-    spec: &Spec,
-    args: &[String],
-    env: &Environment<'_>,
-    base: &Path,
-    paths: &mut Vec<String>,
-) -> bool {
-    let mut i = 0;
-    while i < args.len() {
-        let arg = args[i].as_str();
-        i += 1;
-        if arg == "-" || !arg.starts_with('-') {
-            if !env.in_scope(base, arg) {
-                return false;
-            }
-            paths.push(arg.to_string());
-            continue;
-        }
-        if let Some(long) = arg.strip_prefix("--") {
-            if long.is_empty() {
-                return false;
-            }
-            let (name, attached) = match long.split_once('=') {
-                Some((name, value)) => (name, Some(value)),
-                None => (long, None),
-            };
-            let Some((_, kind)) = spec.long.iter().find(|(n, _)| *n == name) else {
-                return false;
-            };
-            match (*kind, attached) {
-                (Val::None, None) => {}
-                (Val::None, Some(_)) => return false,
-                (kind, Some(value)) => {
-                    if !value_ok(kind, value, env, base, paths) {
-                        return false;
-                    }
-                }
-                (kind, None) => {
-                    let Some(value) = args.get(i) else {
-                        return false;
-                    };
-                    i += 1;
-                    if !value_ok(kind, value, env, base, paths) {
-                        return false;
-                    }
-                }
-            }
-            continue;
-        }
-        let letters: Vec<(usize, char)> = arg.char_indices().skip(1).collect();
-        for (n, (at, letter)) in letters.iter().enumerate() {
-            let Some((_, kind)) = spec.short.iter().find(|(c, _)| c == letter) else {
-                return false;
-            };
-            if *kind == Val::None {
-                continue;
-            }
-            let rest = &arg[at + letter.len_utf8()..];
-            if !rest.is_empty() {
-                if !value_ok(*kind, rest, env, base, paths) {
-                    return false;
-                }
-            } else {
-                debug_assert_eq!(n, letters.len() - 1);
-                let Some(value) = args.get(i) else {
-                    return false;
-                };
-                i += 1;
-                if !value_ok(*kind, value, env, base, paths) {
-                    return false;
-                }
-            }
-            break;
-        }
-    }
-    true
-}
-
-fn rev_is_literal(value: &str) -> bool {
-    value
-        .chars()
-        .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-' || c == '.' || c == '/')
-}
-
-fn git_value_ok(
-    kind: GitVal,
-    value: &str,
-    env: &Environment<'_>,
-    base: &Path,
-    paths: &mut Vec<String>,
-) -> bool {
-    match kind {
-        GitVal::None => false,
-        GitVal::Int => value.parse::<i64>().is_ok(),
-        GitVal::Rev => !value.is_empty() && !value.starts_with('-') && rev_is_literal(value),
-        GitVal::Path => {
+        Val::Rev => !value.is_empty() && !value.starts_with('-') && rev_is_literal(value),
+        Val::Path => {
             let ok = !value.starts_with('-') && env.in_scope(base, value);
             if ok {
                 paths.push(value.to_string());
             }
             ok
         }
-        GitVal::RevPath => {
+        Val::RevPath => {
             if value.starts_with('-') || value.is_empty() {
                 return false;
             }
@@ -1230,29 +1161,28 @@ fn git_value_ok(
     }
 }
 
-fn parse_git_args(
-    spec: &GitSpec,
+/// The flags seen while walking, as (name, value).
+type SeenFlags = Vec<(String, Option<String>)>;
+
+/// Walks `args` against `flags`. Each positional goes to `positional`, which returns whether it
+/// is allowed. Returns the flags seen, or `None` for anything not modelled.
+fn walk(
+    flags: &Flags,
     args: &[String],
     env: &Environment<'_>,
     base: &Path,
-) -> Option<(GitCommand, Vec<String>)> {
-    let mut paths = Vec::new();
-    let mut positionals = Vec::new();
+    paths: &mut Vec<String>,
+    mut positional: impl FnMut(&str, &mut Vec<String>) -> bool,
+) -> Option<SeenFlags> {
     let mut i = 0;
-    // Flag state collected during parsing. Each entry is (flag_name, optional_value).
-    let mut seen_flags: Vec<(String, Option<String>)> = Vec::new();
-
+    let mut seen: SeenFlags = Vec::new();
     while i < args.len() {
         let arg = args[i].as_str();
         i += 1;
         if arg == "-" || !arg.starts_with('-') {
-            if spec.positional_kind == GitVal::None {
+            if !positional(arg, paths) {
                 return None;
             }
-            if !git_value_ok(spec.positional_kind, arg, env, base, &mut paths) {
-                return None;
-            }
-            positionals.push(arg.to_string());
             continue;
         }
         if let Some(long) = arg.strip_prefix("--") {
@@ -1263,52 +1193,89 @@ fn parse_git_args(
                 Some((name, value)) => (name, Some(value)),
                 None => (long, None),
             };
-            let (_, kind) = spec.long.iter().find(|(n, _)| *n == name)?;
+            let (_, kind) = flags.long.iter().find(|(n, _)| *n == name)?;
             match (*kind, attached) {
-                (GitVal::None, None) => seen_flags.push((name.to_string(), None)),
-                (GitVal::None, Some(_)) => return None,
+                (Val::None, None) => seen.push((name.to_string(), None)),
+                (Val::None, Some(_)) => return None,
                 (kind, Some(value)) => {
-                    if !git_value_ok(kind, value, env, base, &mut paths) {
+                    if !value_ok(kind, value, env, base, paths) {
                         return None;
                     }
-                    seen_flags.push((name.to_string(), Some(value.to_string())));
+                    seen.push((name.to_string(), Some(value.to_string())));
                 }
                 (kind, None) => {
                     let value = args.get(i)?;
                     i += 1;
-                    if !git_value_ok(kind, value, env, base, &mut paths) {
+                    if !value_ok(kind, value, env, base, paths) {
                         return None;
                     }
-                    seen_flags.push((name.to_string(), Some(value.clone())));
+                    seen.push((name.to_string(), Some(value.clone())));
                 }
             }
             continue;
         }
         let letters: Vec<(usize, char)> = arg.char_indices().skip(1).collect();
         for (n, (at, letter)) in letters.iter().enumerate() {
-            let (_, kind) = spec.short.iter().find(|(c, _)| c == letter)?;
-            if *kind == GitVal::None {
-                seen_flags.push((letter.to_string(), None));
+            let (_, kind) = flags.short.iter().find(|(c, _)| c == letter)?;
+            if *kind == Val::None {
+                seen.push((letter.to_string(), None));
                 continue;
             }
             let rest = &arg[at + letter.len_utf8()..];
             if !rest.is_empty() {
-                if !git_value_ok(*kind, rest, env, base, &mut paths) {
+                if !value_ok(*kind, rest, env, base, paths) {
                     return None;
                 }
-                seen_flags.push((letter.to_string(), Some(rest.to_string())));
+                seen.push((letter.to_string(), Some(rest.to_string())));
             } else {
                 debug_assert_eq!(n, letters.len() - 1);
                 let value = args.get(i)?;
                 i += 1;
-                if !git_value_ok(*kind, value, env, base, &mut paths) {
+                if !value_ok(*kind, value, env, base, paths) {
                     return None;
                 }
-                seen_flags.push((letter.to_string(), Some(value.clone())));
+                seen.push((letter.to_string(), Some(value.clone())));
             }
             break;
         }
     }
+    Some(seen)
+}
+
+fn curated(
+    spec: &Spec,
+    args: &[String],
+    env: &Environment<'_>,
+    base: &Path,
+    paths: &mut Vec<String>,
+) -> bool {
+    walk(&spec.flags, args, env, base, paths, |arg, paths| {
+        if !env.in_scope(base, arg) {
+            return false;
+        }
+        paths.push(arg.to_string());
+        true
+    })
+    .is_some()
+}
+
+fn parse_git_args(
+    spec: &GitSpec,
+    args: &[String],
+    env: &Environment<'_>,
+    base: &Path,
+) -> Option<(GitCommand, Vec<String>)> {
+    let mut paths = Vec::new();
+    let mut positionals = Vec::new();
+    let seen_flags = walk(&spec.flags, args, env, base, &mut paths, |arg, paths| {
+        if spec.positional_kind == Val::None
+            || !value_ok(spec.positional_kind, arg, env, base, paths)
+        {
+            return false;
+        }
+        positionals.push(arg.to_string());
+        true
+    })?;
 
     if let Some(max) = spec.max_positionals
         && positionals.len() > max
@@ -1741,6 +1708,52 @@ mod tests {
         Preclassifier::default()
             .parse_git(command, &git_env())
             .map(|(cmd, _)| cmd)
+    }
+
+    fn curated_paths(command: &str) -> Option<Vec<String>> {
+        let env = git_env();
+        let argv = analyze(command).simple.expect("one simple command");
+        Preclassifier::default().read_only_argv(&argv, &env)
+    }
+
+    #[test]
+    fn a_lone_dash_is_a_positional_in_both_walkers() {
+        assert_eq!(curated_paths("cat -"), Some(vec!["-".to_string()]));
+        assert_eq!(parse_git("git diff -"), None);
+        assert_eq!(parse_git("git show -"), None);
+    }
+
+    #[test]
+    fn a_word_value_never_starts_with_a_dash() {
+        assert!(curated_paths("rg -t rust x").is_some());
+        assert!(curated_paths("rg -t -x x").is_none());
+        assert!(curated_paths("rg -t- x").is_none());
+    }
+
+    #[test]
+    fn an_empty_attached_value_on_a_valueless_flag_is_refused() {
+        assert!(curated_paths("file --brief=").is_none());
+        assert!(curated_paths("file --brief").is_some());
+        assert_eq!(parse_git("git diff --cached="), None);
+    }
+
+    #[test]
+    fn git_attached_and_clustered_values_parse() {
+        assert_eq!(
+            parse_git("git log -n5"),
+            Some(GitCommand::Log { max_count: Some(5) })
+        );
+        assert_eq!(
+            parse_git("git tag -ln2"),
+            Some(GitCommand::Tag {
+                list: true,
+                lines: Some(2)
+            })
+        );
+        assert_eq!(
+            parse_git("git log --max-count=3"),
+            Some(GitCommand::Log { max_count: Some(3) })
+        );
     }
 
     #[test]

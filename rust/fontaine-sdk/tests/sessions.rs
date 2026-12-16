@@ -177,7 +177,9 @@ async fn the_schedule_is_reloaded_on_resume_and_copied_by_a_fork() {
 
     drop(source);
     let resumed = Session::open(&w.data, A).unwrap();
-    assert_eq!(resumed.scheduler().take_warning(), None);
+    let recorder = std::sync::Arc::new(common::pipeline::Scripted::default());
+    resumed.scheduler().attach_approver(recorder.clone());
+    assert!(recorder.warnings.lock().unwrap().is_empty());
     assert_eq!(resumed.scheduler().list()[0].id, job.id);
     let fork = Session::fork(&w.data, A, B).unwrap();
     assert!(fork.dir.join("schedule.json").is_file());
@@ -568,4 +570,22 @@ fn resolve_prefers_an_id_then_matches_names_in_the_root_without_regard_to_case()
     }
     assert_eq!(err.exit_code(), 2);
     assert!(err.to_string().contains(A) && err.to_string().contains(B));
+}
+
+#[tokio::test]
+async fn a_runtime_over_a_corrupt_schedule_file_warns_its_approver_when_scheduling_is_on() {
+    let w = World::new();
+    let session = Session::create(&w.data, A).unwrap();
+    start(&session, &w.work);
+    std::fs::write(session.dir.join("schedule.json"), "{not json").unwrap();
+    drop(session);
+    let session = Session::open(&w.data, A).unwrap();
+    let approver = std::sync::Arc::new(common::pipeline::Scripted::default());
+    let _runtime =
+        common::runtime::build_over_session_with_approver(&w, session, approver.clone(), true);
+    let warnings = approver.warnings.lock().unwrap();
+    assert!(
+        warnings.iter().any(|m| m.contains("schedule.json")),
+        "{warnings:?}"
+    );
 }

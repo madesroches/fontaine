@@ -22,6 +22,8 @@ impl Head {
 /// The `HEAD` file of the repository that holds `dir`, found the way `git` finds it (walking up,
 /// following the `gitdir:` file of a linked worktree or submodule).
 pub fn discover(dir: &Path) -> Option<PathBuf> {
+    // Not strict: only `HEAD` is read, for a display label, and nothing from the config is trusted
+    // or run, so an invalid value should not hide the branch.
     let options = gix::open::Options::isolated();
     let repo = gix::discover_opts(dir, gix::discover::upwards::Options::default(), options).ok()?;
     Some(repo.git_dir().join("HEAD"))

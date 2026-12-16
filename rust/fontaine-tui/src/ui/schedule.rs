@@ -47,13 +47,6 @@ fn describe(job: &Job) -> String {
 }
 
 impl<R: FnMut(&mut App)> Ui<R> {
-    /// The scheduler's own complaints (a schedule that could not be saved), shown once.
-    pub(super) fn show_scheduler_warning(&mut self, runtime: &AgentRuntime) {
-        if let Some(warning) = runtime.session.scheduler().take_warning() {
-            self.app.transcript.notice(warning);
-        }
-    }
-
     /// Esc at the idle prompt while a self-paced loop waits: the loop is over.
     pub(super) fn cancel_wakeup(&mut self, runtime: &AgentRuntime) {
         match runtime.session.scheduler().end_loop() {

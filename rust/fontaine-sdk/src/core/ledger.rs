@@ -1034,8 +1034,7 @@ pub fn git_origin(root: &Path) -> Option<String> {
 }
 
 fn open_repo(root: &Path) -> Option<gix::Repository> {
-    let options = gix::open::Options::isolated().strict_config(true);
-    gix::discover_opts(root, gix::discover::upwards::Options::default(), options).ok()
+    crate::core::git::discover_isolated(root).ok()
 }
 
 /// Each remote with its fetch URL, None for one whose URL is missing or unreadable.

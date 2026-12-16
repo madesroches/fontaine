@@ -1155,13 +1155,21 @@ mod tests {
 
             fn read_tool(&self) -> ReadView {
                 ReadView {
-                    read: crate::tools::builtins::read_for(&self.root, &self.seen),
+                    read: crate::tools::builtins::read_for(
+                        &self.root,
+                        &self.seen,
+                        crate::tools::builtins::Confine::Root,
+                    ),
                     posix_shell: true,
                 }
             }
 
             fn edit_tool(&self) -> NotebookEdit {
-                crate::tools::builtins::notebook_edit_for(&self.root, &self.seen)
+                crate::tools::builtins::notebook_edit_for(
+                    &self.root,
+                    &self.seen,
+                    crate::tools::builtins::Confine::Root,
+                )
             }
 
             async fn read(&self, path: &str) -> Result<ToolOutput, ToolExecutionError> {
@@ -1297,7 +1305,11 @@ mod tests {
             let outside = outside.to_string_lossy().into_owned();
             // The unconfined fallback read, as the gate's external fallback builds it.
             let tool = ReadView {
-                read: crate::tools::builtins::read_external(&rig.root, &rig.seen),
+                read: crate::tools::builtins::read_for(
+                    &rig.root,
+                    &rig.seen,
+                    crate::tools::builtins::Confine::External,
+                ),
                 posix_shell: true,
             };
             let mut context = modalities(true);
@@ -1309,7 +1321,11 @@ mod tests {
             // A confined read of the same path is refused before any I/O, with the same
             // error text rig's own `Read` refuses it with.
             let err = rig.read(&outside).await.unwrap_err();
-            let plain = crate::tools::builtins::read_for(&rig.root, &rig.seen);
+            let plain = crate::tools::builtins::read_for(
+                &rig.root,
+                &rig.seen,
+                crate::tools::builtins::Confine::Root,
+            );
             let err_plain = plain
                 .call(&mut ToolContext::new(), ReadArgs::new(&outside))
                 .await
@@ -1385,13 +1401,21 @@ mod tests {
             // The fallback shares the rig's `Seen`: a read marks the file seen for the
             // edit, exactly as in-root.
             let read = ReadView {
-                read: crate::tools::builtins::read_external(&rig.root, &rig.seen),
+                read: crate::tools::builtins::read_for(
+                    &rig.root,
+                    &rig.seen,
+                    crate::tools::builtins::Confine::External,
+                ),
                 posix_shell: true,
             };
             read.call(&mut ToolContext::new(), ReadArgs::new(&outside))
                 .await
                 .unwrap();
-            let fallback = crate::tools::builtins::notebook_edit_external(&rig.root, &rig.seen);
+            let fallback = crate::tools::builtins::notebook_edit_for(
+                &rig.root,
+                &rig.seen,
+                crate::tools::builtins::Confine::External,
+            );
             let reply = fallback
                 .call(&mut ToolContext::new(), replace(&outside))
                 .await

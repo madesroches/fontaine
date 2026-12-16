@@ -4,7 +4,7 @@ mod common;
 use std::path::Path;
 
 use common::Dirs;
-use fontaine_sdk::tools::builtins::{Grep, Ls, list_for, search_for};
+use fontaine_sdk::tools::builtins::{Confine, Grep, Ls, list_for, search_for};
 use rig_core::tool::{FilesRead, Tool, ToolContext, ToolExecutionError};
 use rig_tools::FilesListed;
 use serde_json::{Value, json};
@@ -17,7 +17,7 @@ fn write(root: &Path, name: &str, text: &str) {
 
 async fn grep_in(root: &Path, args: Value) -> Result<(String, ToolContext), ToolExecutionError> {
     let tool = Grep {
-        search: search_for(root),
+        search: search_for(root, Confine::Root),
         posix_shell: true,
     };
     let mut context = ToolContext::new();
@@ -32,7 +32,7 @@ async fn grep(root: &Path, args: Value) -> String {
 
 async fn ls_in(root: &Path, args: Value) -> Result<(String, ToolContext), ToolExecutionError> {
     let tool = Ls {
-        list: list_for(root),
+        list: list_for(root, Confine::Root),
         posix_shell: true,
     };
     let mut context = ToolContext::new();

@@ -13,7 +13,8 @@ use super::{CacheScope, PromptCaching};
 use crate::core::config::CacheTtl;
 
 /// The OpenRouter upstreams that cache by themselves, by `vendor/` prefix. A copy of rig's
-/// private list: rig refuses a one-hour retention on these, so it must track rig.
+/// private list: rig refuses a one-hour retention on these. The test
+/// `rig_refuses_a_long_retention_on_exactly_the_copied_upstreams` fails when rig's list drifts.
 const AUTOMATIC_UPSTREAMS: [&str; 4] = ["openai/", "deepseek/", "x-ai/", "groq/"];
 
 fn automatic(model: &str) -> bool {
@@ -223,6 +224,48 @@ mod tests {
                     "{model}: {body}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn rig_refuses_a_long_retention_on_exactly_the_copied_upstreams() {
+        // Straight through rig's wire, not `CacheWire`, which would hide a change in rig's list.
+        let prepared = |model: &str| {
+            let wire = chat(model);
+            let mut request = CompletionRequest::new("hi").max_tokens(16);
+            request.options.cache = Some(CacheRetention::Long);
+            let prepared = Completion::prepare(request, &wire.describe());
+            (wire, prepared)
+        };
+        for prefix in AUTOMATIC_UPSTREAMS {
+            let (_, prepared) = prepared(&format!("{prefix}model"));
+            assert!(
+                prepared.is_err(),
+                "rig accepts a long retention on {prefix}: the copied list is stale"
+            );
+        }
+        for prefix in [
+            "anthropic/",
+            "google/",
+            "meta-llama/",
+            "mistralai/",
+            "moonshotai/",
+            "qwen/",
+        ] {
+            let (wire, prepared) = prepared(&format!("{prefix}model"));
+            let request = prepared
+                .unwrap_or_else(|e| panic!("rig refuses a long retention on {prefix}: {e:?}"));
+            let encoded = wire
+                .encode(request, Mode::Unary)
+                .expect("an encodable request");
+            let Body::Bytes(bytes) = encoded.request.body() else {
+                panic!("a chat body is JSON");
+            };
+            let body: Value = serde_json::from_slice(bytes).expect("JSON");
+            assert!(
+                body.to_string().contains(r#""ttl":"1h""#),
+                "{prefix}: {body}"
+            );
         }
     }
 

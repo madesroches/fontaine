@@ -46,10 +46,7 @@ pub(super) struct PluginSig {
 
 fn digest_of(path: &Path) -> String {
     match std::fs::read(path) {
-        Ok(bytes) => Sha256::digest(bytes)
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect(),
+        Ok(bytes) => crate::core::digest::sha256_hex(bytes),
         Err(_) => "unreadable".to_string(),
     }
 }
@@ -165,11 +162,7 @@ fn disk_stamp(
     }
     stamp_file(&mut hasher, &registry_path(config_dir));
     stamp_file(&mut hasher, &config_dir.join(skill_trust::TRUST_FILE));
-    hasher
-        .finalize()
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
+    crate::core::digest::hex(&hasher.finalize())
 }
 
 /// What a reload did, for the surface to show and for tests.

@@ -1016,114 +1016,68 @@ impl Default for ShellSettings {
     }
 }
 
-pub fn read_for(root: &Path, seen: &Seen) -> Read {
+/// Whether a file tool refuses paths outside its base. `External` backs the unconfined fallback
+/// for a target the gate has already adjudicated, so nothing there re-checks containment.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Confine {
+    Root,
+    External,
+}
+
+impl Confine {
+    fn confined(self) -> bool {
+        self == Confine::Root
+    }
+}
+
+pub fn read_for(base: &Path, seen: &Seen, confine: Confine) -> Read {
     Read {
-        base: Some(root.to_path_buf()),
-        confine: true,
+        base: Some(base.to_path_buf()),
+        confine: confine.confined(),
         seen: seen.clone(),
         ..Read::default()
     }
 }
 
-/// The unconfined external-read fallback: the gate has already adjudicated the resolved
-/// target, so nothing here re-checks containment.
-pub fn read_external(primary: &Path, seen: &Seen) -> Read {
-    Read {
-        base: Some(primary.to_path_buf()),
-        confine: false,
-        seen: seen.clone(),
-        ..Read::default()
-    }
-}
-
-pub fn write_for(root: &Path, seen: &Seen) -> Write {
+pub fn write_for(base: &Path, seen: &Seen, confine: Confine) -> Write {
     Write {
-        base: Some(root.to_path_buf()),
-        confine: true,
+        base: Some(base.to_path_buf()),
+        confine: confine.confined(),
         seen: seen.clone(),
         ..Write::default()
     }
 }
 
-/// The unconfined external-write fallback: the gate has already adjudicated the resolved
-/// target, so nothing here re-checks containment.
-pub fn write_external(primary: &Path, seen: &Seen) -> Write {
-    Write {
-        base: Some(primary.to_path_buf()),
-        confine: false,
-        seen: seen.clone(),
-        ..Write::default()
-    }
-}
-
-pub fn edit_for(root: &Path, seen: &Seen) -> Edit {
+pub fn edit_for(base: &Path, seen: &Seen, confine: Confine) -> Edit {
     Edit {
-        base: Some(root.to_path_buf()),
-        confine: true,
+        base: Some(base.to_path_buf()),
+        confine: confine.confined(),
         seen: seen.clone(),
         ..Edit::default()
     }
 }
 
-/// The unconfined external-write fallback for `edit`.
-pub fn edit_external(primary: &Path, seen: &Seen) -> Edit {
-    Edit {
-        base: Some(primary.to_path_buf()),
-        confine: false,
-        seen: seen.clone(),
-        ..Edit::default()
-    }
-}
-
-pub fn notebook_edit_for(root: &Path, seen: &Seen) -> NotebookEdit {
+pub fn notebook_edit_for(base: &Path, seen: &Seen, confine: Confine) -> NotebookEdit {
     NotebookEdit {
-        base: Some(root.to_path_buf()),
-        confine: true,
+        base: Some(base.to_path_buf()),
+        confine: confine.confined(),
         seen: seen.clone(),
         ..NotebookEdit::default()
     }
 }
 
-/// The unconfined external-write fallback for `notebook_edit`.
-pub fn notebook_edit_external(primary: &Path, seen: &Seen) -> NotebookEdit {
-    NotebookEdit {
-        base: Some(primary.to_path_buf()),
-        confine: false,
-        seen: seen.clone(),
-        ..NotebookEdit::default()
-    }
-}
-
-pub fn list_for(root: &Path) -> List {
+pub fn list_for(base: &Path, confine: Confine) -> List {
     List {
-        base: Some(root.to_path_buf()),
-        confine: true,
+        base: Some(base.to_path_buf()),
+        confine: confine.confined(),
         ..List::default()
     }
 }
 
-/// The unconfined external-read fallback for `ls`.
-pub fn list_external(primary: &Path) -> List {
-    List {
-        base: Some(primary.to_path_buf()),
-        confine: false,
-        ..List::default()
-    }
-}
-
-pub fn search_for(root: &Path) -> Search {
+pub fn search_for(base: &Path, confine: Confine) -> Search {
     Search {
-        base: Some(root.to_path_buf()),
-        confine: true,
-        ..Search::default()
-    }
-}
-
-/// The unconfined external-read fallback for `glob` and `grep`.
-pub fn search_external(primary: &Path) -> Search {
-    Search {
-        base: Some(primary.to_path_buf()),
-        confine: false,
+        base: Some(base.to_path_buf()),
+        confine: confine.confined(),
         ..Search::default()
     }
 }
@@ -1471,11 +1425,11 @@ pub fn build(env: &BuiltinEnv) -> Result<Vec<Registered>, BuildError> {
             risk_of(Read::NAME),
             guard.clone(),
             |root| ReadView {
-                read: read_for(root, &seen),
+                read: read_for(root, &seen, Confine::Root),
                 posix_shell,
             },
             |primary| ReadView {
-                read: read_external(primary, &seen),
+                read: read_for(primary, &seen, Confine::External),
                 posix_shell,
             },
         )),
@@ -1484,11 +1438,11 @@ pub fn build(env: &BuiltinEnv) -> Result<Vec<Registered>, BuildError> {
             risk_of(Ls::NAME),
             guard.clone(),
             |root| Ls {
-                list: list_for(root),
+                list: list_for(root, Confine::Root),
                 posix_shell,
             },
             |primary| Ls {
-                list: list_external(primary),
+                list: list_for(primary, Confine::External),
                 posix_shell,
             },
         )),
@@ -1497,11 +1451,11 @@ pub fn build(env: &BuiltinEnv) -> Result<Vec<Registered>, BuildError> {
             risk_of(Glob::NAME),
             guard.clone(),
             |root| Glob {
-                search: search_for(root),
+                search: search_for(root, Confine::Root),
                 posix_shell,
             },
             |primary| Glob {
-                search: search_external(primary),
+                search: search_for(primary, Confine::External),
                 posix_shell,
             },
         )),
@@ -1510,11 +1464,11 @@ pub fn build(env: &BuiltinEnv) -> Result<Vec<Registered>, BuildError> {
             risk_of(Grep::NAME),
             guard.clone(),
             |root| Grep {
-                search: search_for(root),
+                search: search_for(root, Confine::Root),
                 posix_shell,
             },
             |primary| Grep {
-                search: search_external(primary),
+                search: search_for(primary, Confine::External),
                 posix_shell,
             },
         )),
@@ -1523,10 +1477,10 @@ pub fn build(env: &BuiltinEnv) -> Result<Vec<Registered>, BuildError> {
             risk_of(Write::NAME),
             guard.clone(),
             |root| WriteTool {
-                write: write_for(root, &seen),
+                write: write_for(root, &seen, Confine::Root),
             },
             |primary| WriteTool {
-                write: write_external(primary, &seen),
+                write: write_for(primary, &seen, Confine::External),
             },
         )),
         register(GuardedTool::per_root_with_write_fallback(
@@ -1534,18 +1488,18 @@ pub fn build(env: &BuiltinEnv) -> Result<Vec<Registered>, BuildError> {
             risk_of(Edit::NAME),
             guard.clone(),
             |root| EditTool {
-                edit: edit_for(root, &seen),
+                edit: edit_for(root, &seen, Confine::Root),
             },
             |primary| EditTool {
-                edit: edit_external(primary, &seen),
+                edit: edit_for(primary, &seen, Confine::External),
             },
         )),
         register(GuardedTool::per_root_with_write_fallback(
             scope.clone(),
             risk_of(NotebookEdit::NAME),
             guard.clone(),
-            |root| notebook_edit_for(root, &seen),
-            |primary| notebook_edit_external(primary, &seen),
+            |root| notebook_edit_for(root, &seen, Confine::Root),
+            |primary| notebook_edit_for(primary, &seen, Confine::External),
         )),
     ];
     if posix_shell {

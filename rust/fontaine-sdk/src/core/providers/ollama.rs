@@ -15,7 +15,7 @@ use rig_core::{DynModel, Model};
 use super::derived_facts::unlisted;
 use super::list_ids;
 use super::{AccountClient, ConnectContext, CredentialPolicy, Provider, vendor};
-use crate::core::transport::{caused_client, reqwest_client};
+use crate::core::transport::reqwest_client;
 use crate::guardian::{OutputMode, OutputProbe, ProbeOutcome};
 use crate::tools::error_chain::chain;
 
@@ -65,7 +65,7 @@ impl Provider for Ollama {
             .trim_end_matches('/')
             .to_owned();
         Ok(Arc::new(Connected {
-            client: config.connect(caused_client(ctx.network).map_err(|e| chain(&e))?),
+            client: config.connect(ctx.http()?),
             show: Show {
                 http: reqwest_client(ctx.network).map_err(|e| chain(&e))?,
                 base_url,

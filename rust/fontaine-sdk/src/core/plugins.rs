@@ -19,6 +19,7 @@ use sha2::{Digest, Sha256};
 use crate::core::config::{
     HandlerKind, Hook, HookEvent, LspServer, MatcherKind, McpServer, Origin, Slot,
 };
+use crate::core::digest::{hex, plugin_canonical_json};
 use crate::core::mcp_json::{self, expand_vars};
 use crate::core::permission_rules::{RuleSource, SourcedRule, parse_rule};
 use crate::core::runtime_error::RuntimeError;
@@ -2017,42 +2018,7 @@ fn tree_hash(
         hasher.update(normalize(&file, bytes));
         hasher.update([0]);
     }
-    Ok(hex(hasher))
-}
-
-fn hex(hasher: Sha256) -> String {
-    hasher
-        .finalize()
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
-}
-
-/// A JSON value rendered with object keys in sorted order, so two spellings of the same
-/// definition render identically.
-fn canonical_json(value: &Value) -> String {
-    match value {
-        Value::Object(map) => {
-            let mut keys: Vec<&String> = map.keys().collect();
-            keys.sort();
-            let fields: Vec<String> = keys
-                .into_iter()
-                .map(|key| {
-                    format!(
-                        "{}:{}",
-                        Value::String(key.clone()),
-                        canonical_json(&map[key])
-                    )
-                })
-                .collect();
-            format!("{{{}}}", fields.join(","))
-        }
-        Value::Array(items) => {
-            let items: Vec<String> = items.iter().map(canonical_json).collect();
-            format!("[{}]", items.join(","))
-        }
-        other => other.to_string(),
-    }
+    Ok(hex(&hasher.finalize()))
 }
 
 /// A definition file as hashed: canonical JSON when it parses, the raw text otherwise, and a
@@ -2060,7 +2026,7 @@ fn canonical_json(value: &Value) -> String {
 fn definition_text(path: &Path) -> String {
     match std::fs::read_to_string(path) {
         Ok(text) => match serde_json::from_str::<Value>(&text) {
-            Ok(value) => canonical_json(&value),
+            Ok(value) => plugin_canonical_json(&value),
             Err(_) => text,
         },
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => "\u{0}absent".to_string(),
@@ -2148,7 +2114,7 @@ pub fn approval_fingerprint(plugin_root: &Path) -> Result<String, RuntimeError> 
         let Some(value) = manifest.get(key) else {
             continue;
         };
-        let text = canonical_json(value);
+        let text = plugin_canonical_json(value);
         referenced_vars(&text, &mut vars);
         section(&format!("manifest {key}"), &text);
         // A path (or list of paths) names files that merge over the defaults.
@@ -2220,13 +2186,13 @@ pub fn approval_fingerprint(plugin_root: &Path) -> Result<String, RuntimeError> 
             if path.extension().is_some_and(|e| e == "json")
                 && let Ok(value) = serde_json::from_slice::<Value>(&bytes)
             {
-                return canonical_json(&value).into_bytes();
+                return plugin_canonical_json(&value).into_bytes();
             }
             bytes
         },
     )?;
     section("files", &tree);
-    Ok(hex(hasher))
+    Ok(hex(&hasher.finalize()))
 }
 
 #[cfg(test)]

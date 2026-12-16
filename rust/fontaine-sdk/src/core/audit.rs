@@ -11,7 +11,6 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use sha2::{Digest, Sha256};
 
 use crate::core::owner_only;
 use crate::core::tier::Tier;
@@ -235,11 +234,7 @@ impl DecisionRecord {
 
 /// SHA-256 over the canonical JSON of `args`, lowercase hex.
 pub fn args_digest(args: &Value) -> String {
-    // Canonicalization of a `Value` cannot fail; fall back to the plain form rather than skip
-    // the record.
-    let bytes = serde_jcs::to_vec(args).unwrap_or_else(|_| args.to_string().into_bytes());
-    let digest = Sha256::digest(&bytes);
-    digest.iter().map(|byte| format!("{byte:02x}")).collect()
+    crate::core::digest::sha256_hex(crate::core::digest::jcs(args))
 }
 
 /// The current time as RFC 3339 UTC with millisecond precision.

@@ -14,7 +14,6 @@ use std::time::Duration;
 
 use futures::future::BoxFuture;
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::oneshot;
@@ -22,7 +21,7 @@ use tokio::task::JoinSet;
 use tokio::time::Instant;
 
 use super::cli::{ChildFiles, Cli, Scratch, fixed_args};
-use crate::core::checkpoint::hex;
+use crate::core::digest::sha256_hex;
 use crate::tools::lock::lock;
 
 /// A request body larger than this is not the CLI's probe turn.
@@ -90,7 +89,7 @@ pub(super) fn parse_reminder(body: &Value, email: &str, nonce: &str) -> Option<R
         return None;
     }
     let template = reminder.replace(email, PLACEHOLDER);
-    let wording = hex(&Sha256::digest(template.as_bytes()));
+    let wording = sha256_hex(template.as_bytes());
     Some(Reminder { template, wording })
 }
 
@@ -290,7 +289,7 @@ static MEMOS: LazyLock<Mutex<HashMap<PathBuf, Arc<Reminders>>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
 fn key(version: (u32, u32, u32), email: &str) -> Key {
-    (version, hex(&Sha256::digest(email.as_bytes())))
+    (version, sha256_hex(email.as_bytes()))
 }
 
 impl Reminders {
