@@ -311,7 +311,9 @@ fn task_record(event: &str, agent: String, task: String) -> Record {
     }
 }
 
-type Preamble = Arc<dyn Fn(&AgentType) -> String + Send + Sync>;
+/// Builds a child's system prompt; the flag is whether the child holds the `skill` tool, which
+/// decides whether it is told which skills exist.
+type Preamble = Arc<dyn Fn(&AgentType, bool) -> String + Send + Sync>;
 
 /// What starting a child needs from the session.
 pub struct ChildContext {
@@ -808,7 +810,8 @@ fn build_child_agent(
 ) -> Agent {
     let state = &context.state;
     let store = context.store.clone();
-    let mut preamble = (context.preamble)(agent_type);
+    let holds_skill = tools.snapshot().names().any(|name| name == "skill");
+    let mut preamble = (context.preamble)(agent_type, holds_skill);
     if let Some(section) = child_section(&context.deferral, tools) {
         preamble.push_str("\n\n");
         preamble.push_str(&section);

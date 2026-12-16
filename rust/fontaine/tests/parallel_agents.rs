@@ -1203,6 +1203,66 @@ async fn a_child_cannot_spawn_past_the_toolset_its_type_allows() {
     assert!(advertised.contains(&"send_message"));
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_worker_can_load_a_skill_and_is_told_which_exist_while_an_explore_is_not() {
+    let endpoint = Endpoint::start_routed(
+        Wire::Chat,
+        vec![
+            Route::new(
+                "root task",
+                vec![
+                    Turn::tool(
+                        "c1",
+                        "agent",
+                        spawn_args("worker", "child-W: use the skill"),
+                    ),
+                    Turn::tool("c2", "agent", spawn_args("explore", "child-X: look")),
+                    Turn::text("root finished"),
+                ],
+            ),
+            Route::new(
+                "child-W",
+                vec![
+                    Turn::tool("k1", "skill", json!({"name": "probe"})),
+                    Turn::text("W done"),
+                ],
+            ),
+            Route::new("child-X", vec![Turn::text("X done")]),
+        ],
+    )
+    .await;
+    let s = sandbox(&endpoint, "");
+    common::write(
+        &s.config.join("skills/probe/SKILL.md"),
+        "---\ndescription: MARK-SKILL-DESC\n---\nMARK-SKILL-BODY\n",
+    );
+    let out = run(&s, &["--allowed-tools", "agent"], "root task").await;
+    assert_eq!(out.code, Some(0), "{}", out.stderr);
+
+    let requests = endpoint.requests().await;
+    let of_child = |marker: &str| -> Vec<&Value> {
+        requests
+            .iter()
+            .filter(|b| b.to_string().contains(marker) && !b.to_string().contains("root task"))
+            .collect()
+    };
+    let worker = of_child("child-W: use the skill");
+    assert_eq!(worker.len(), 2, "{worker:?}");
+    let advertised: Vec<&str> = worker[0]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["function"]["name"].as_str().unwrap())
+        .collect();
+    assert!(advertised.contains(&"skill"), "{advertised:?}");
+    assert!(worker[0].to_string().contains("MARK-SKILL-DESC"));
+    assert!(worker[1].to_string().contains("MARK-SKILL-BODY"));
+
+    let explore = of_child("child-X: look");
+    assert!(!explore.is_empty());
+    assert!(!explore[0].to_string().contains("MARK-SKILL-DESC"));
+}
+
 /// A user config with a `post_tool_use` hook on `agent` that adds a note to what it returns.
 fn with_result_hook(s: &Sandbox, url: &str) {
     let note = json!({"hookSpecificOutput": {

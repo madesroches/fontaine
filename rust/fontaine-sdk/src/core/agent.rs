@@ -422,13 +422,8 @@ impl AgentRuntime {
         let gates = setup::gates(&mut setup, &tree, &state)?;
         let (exts, skills) = ext_runtimes(setup.extensions, &state, setup.project_executables);
         let (steering, seen, mcp) = (Steering::default(), Seen::default(), McpServers::default());
-        let deps = ChildDeps::new(
-            &gates.retained,
-            &state,
-            &setup.approver,
-            &steering,
-            &gates.results,
-        );
+        let (retained, approver) = (&gates.retained, &setup.approver);
+        let deps = ChildDeps::new(retained, &state, approver, &steering, &gates.results, &exts);
         let (main, tool_server, runner, kills) =
             setup::subagent_support(&deps, &tree, &setup.models, &setup.config, &mcp);
         let (agent, pieces, loaded, native) = build_agent(&Parts {

@@ -178,7 +178,10 @@ allowed-tools: Bash(cargo test), Read
 
 They act like allow rules (after the floor and the mode, suspended in `auto` if broad) from the
 moment the skill is loaded until the end of that user turn, whether it was loaded by `/name` or by
-the `skill` tool. They belong to the invoking agent only: a subagent it starts does not get them. A
+the `skill` tool. They belong to the invoking agent only: a subagent it starts does not get them.
+A subagent that holds `skill` (a `worker`, or a `fork`) can load skills itself: its `!` lines run
+only when it holds `shell`, and the `allowed-tools` it is lent last until the end of the user's
+turn (not its own run) and never get it past its type's or an ancestor's restrictions. A
 repository's skill cannot approve calls, so its `allowed-tools` is checked and then ignored, and
 it can never be trusted. A [plugin](plugins.md) skill's `allowed-tools` is checked and ignored
 until you trust it.
