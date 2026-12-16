@@ -47,6 +47,10 @@ All notable changes are recorded here. The format follows
 - `/skills trust <plugin>` and `/skills trust <plugin>:*` trust every skill of an installed plugin
   in one dialog, and `fontaine plugin trust|untrust <plugin>:*` names the plugin explicitly, which
   also resolves a name that is both a plugin and a skill (#956).
+- The built-in `worker` subagent has the `skill` tool when its parent does, and any subagent holding
+  `skill` (a `fork` too) gets the skill list in its system prompt. A skill's `!` lines run only when
+  the subagent holds `shell`, and its lent `allowed-tools` never get a subagent past its type's or an
+  ancestor's restrictions. `explore` and `reviewer` stay without it (#959).
 
 ### Changed
 
