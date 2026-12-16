@@ -109,7 +109,10 @@ impl<R: FnMut(&mut App)> Ui<R> {
 
     fn refresh_roles(&mut self, runtime: &AgentRuntime) {
         if let Some(rows) = self.role_rows(runtime) {
-            self.tell_roles(RolesOutcome::Rows(rows));
+            self.tell_roles(RolesOutcome::Rows {
+                rows,
+                serving: Some(runtime.models.main.reference.to_string()),
+            });
         }
     }
 
@@ -199,7 +202,12 @@ impl<R: FnMut(&mut App)> Ui<R> {
                 match user_config::role_keys_naming(&path, name) {
                     Ok(keys) if !keys.is_empty() => return RolesOutcome::Referenced { keys },
                     Ok(_) => {}
-                    Err(e) => return write_failed(e),
+                    Err(e) => {
+                        return RolesOutcome::Failed(chain(&RolesError::io(
+                            format!("could not read {}", path.display()),
+                            e,
+                        )));
+                    }
                 }
                 if let Err(e) = user_config::set_role(&path, name, None) {
                     return write_failed(e);

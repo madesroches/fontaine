@@ -36,8 +36,11 @@ pub enum RolesKey {
 /// What the host tells the screen back.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RolesOutcome {
-    /// The roles, freshly read.
-    Rows(Vec<RoleRow>),
+    /// The roles, freshly read, and the model the session's main chain is serving now.
+    Rows {
+        rows: Vec<RoleRow>,
+        serving: Option<String>,
+    },
     /// The picker chose this entry for the role being edited.
     Picked(String),
     /// The change is saved and applied (its rows are already in the last `Rows`); `name` is the
@@ -564,9 +567,10 @@ impl RolesScreen {
     /// Takes in what the host did.
     pub fn finish(&mut self, outcome: RolesOutcome) -> RolesKey {
         match outcome {
-            RolesOutcome::Rows(rows) => {
+            RolesOutcome::Rows { rows, serving } => {
                 let name = self.row().map(|r| r.name.clone());
                 self.rows = rows;
+                self.serving = serving;
                 self.local_new = None;
                 self.selected = name
                     .and_then(|name| self.rows.iter().position(|r| r.name == name))
@@ -1558,6 +1562,30 @@ mod tests {
             shown
                 .iter()
                 .any(|l| l.contains("critique") && l.contains("not defined"))
+        );
+    }
+
+    #[test]
+    fn refreshed_rows_move_the_serving_marker() {
+        let mut s = screen();
+        select(&mut s, "main");
+        let rows = s.rows.clone();
+        s.finish(RolesOutcome::Rows {
+            rows,
+            serving: Some("b/kimi".to_string()),
+        });
+        let shown = text(&s, 120);
+        assert!(
+            shown
+                .iter()
+                .any(|l| l.contains("b/kimi") && l.contains("● serving")),
+            "{shown:?}"
+        );
+        assert!(
+            !shown
+                .iter()
+                .any(|l| l.contains("a/opus") && l.contains("● serving")),
+            "{shown:?}"
         );
     }
 
