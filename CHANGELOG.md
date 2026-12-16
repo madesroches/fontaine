@@ -96,6 +96,9 @@ All notable changes are recorded here. The format follows
   boundary test checks each layer against an allow-list of crate-root names, so a dependency hidden
   behind a crate-root re-export now fails it (#929).
 - **Breaking:** `fontaine_sdk::tools::procgroup` is removed; use `fontaine_sdk::procgroup` (#929).
+- Crash recovery of an unsettled turn names its cleanup sequences and decides what a turn is owed
+  before acting on it; the fold, settled and run-record files share one `MarkFile` type. On-disk
+  file names and recovery behavior are unchanged (#937).
 
 ### Fixed
 
