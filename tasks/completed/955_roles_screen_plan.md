@@ -474,7 +474,7 @@ pub enum RolesOutcome { Rows(Vec<RoleRow>), Picked(String), Saved { name: String
 
 ## Mockups
 
-Self-contained HTML in `tasks/955_roles_screen_mockups/`, in the `dark-ansi` palette of the #918
+Self-contained HTML in `tasks/completed/955_roles_screen_mockups/`, in the `dark-ansi` palette of the #918
 mockups:
 
 - **`option-a-standalone-roles.html`** — the proposed design. Frames:
