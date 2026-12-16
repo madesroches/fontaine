@@ -522,7 +522,7 @@ fn check_composition_holds(
         .map_err(|e| AccountsError::Invalid(e.to_string()))?;
     let models = spec
         .read_models()
-        .map_err(|e| AccountsError::Invalid(e.message))?;
+        .map_err(|e| AccountsError::Invalid(e.detail()))?;
     let prefix = format!("{name}/");
     if models.iter().any(|model| model.starts_with(&prefix)) {
         return Err(AccountsError::Invalid(format!(

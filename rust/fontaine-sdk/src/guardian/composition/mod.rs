@@ -720,6 +720,9 @@ async fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::guardian::guardian::Settings;
+    use crate::guardian::request::SessionFacts;
+    use crate::guardian::rules::{EnvironmentConfig, RuleConfig};
 
     #[test]
     fn a_caused_error_keeps_its_source_and_detail_shows_it() {
@@ -728,9 +731,6 @@ mod tests {
         assert_eq!(error.to_string(), "reading the script");
         assert_eq!(error.detail(), "reading the script: bad");
     }
-    use crate::guardian::guardian::Settings;
-    use crate::guardian::request::SessionFacts;
-    use crate::guardian::rules::{EnvironmentConfig, RuleConfig};
 
     #[tokio::test]
     async fn a_panic_in_a_host_function_is_a_deny() {

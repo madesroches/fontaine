@@ -1447,7 +1447,7 @@ pub fn apply_staged(
     let mut registry = match plugins::read_registry(config_dir) {
         Ok(registry) => registry,
         Err(e) => {
-            out.warnings.push(e.to_string());
+            out.warnings.push(chain(&e));
             return out;
         }
     };
@@ -1516,7 +1516,10 @@ pub fn apply_staged(
 
 fn write_back(config_dir: &Path, registry: &Registry, warnings: &mut Vec<String>) {
     if let Err(e) = plugins::write_registry(config_dir, registry) {
-        warnings.push(format!("the plugin registry was not updated: {e}"));
+        warnings.push(format!(
+            "the plugin registry was not updated: {}",
+            chain(&e)
+        ));
     }
 }
 
