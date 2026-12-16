@@ -64,8 +64,8 @@ use the fully-qualified `fontaine_sdk::tools::error_chain::chain`, as `lib.rs` a
 `auto_mode.rs` the message goes to `fail(String, u8)`, so it becomes
 `fail(format!("cannot start the async runtime: {}", chain(&e)), 1)`.
 
-`lib.rs:514` (`fontaine: {e}` for the reload `ConfigError`) gets the same treatment, as it is the
-same kind of site. Every other `eprintln!("fontaine: {e}")` in the bin that the issue does not
+`lib.rs:449` and `:514` (`fontaine: {e}` for the `ConfigError` from `load_config`) get the same
+treatment, as they are the same kind of site. Every other `eprintln!("fontaine: {e}")` in the bin that the issue does not
 list is out of scope. That includes `attach_cmd.rs:191`/`:292`, where `resolve_dirs` returns a
 `ConfigError` that has no source.
 
@@ -84,8 +84,9 @@ pub enum MaterializeError {
 `io_err(path, e)` becomes `MaterializeError::Io(caused(path.display().to_string(), e))`, with a
 small `pub fn caused(message, source) -> EvalError` helper in `error.rs` that
 `WithContext::context` also uses. This drops `PartialEq, Eq` from the derive: `EvalError` is a
-`Box<dyn Error>`, and nothing compares `MaterializeError` values. The three callers' `e.into()`
-keep compiling, because `EvalError: Into<EvalError>`.
+`Box<dyn Error>`, and nothing compares `MaterializeError` values. The three callers' `MaterializeError::Io`
+arms (`none.rs:97`, `live.rs:494`, `baseline.rs:334`) change from `e.into()` to `return Err(e)`, since
+`EvalError` to `EvalError` would trip clippy `useless_conversion`.
 
 `baseline.rs:254`: when a line fails, the current code reports the *whole-text* parse error `e`,
 flattened into the message. Keep that semantic but keep `e` as the source. Collect the per-line
@@ -102,8 +103,7 @@ Err(e) => match text.lines().map(serde_json::from_str).collect::<Result<Vec<Valu
 `sequences.rs:126-131`: the problem list is a `Vec<String>` of human lines (one per case line),
 built in the same function that renders them. Rendering with `chain(&e)` at that point *is*
 "rendering once where it reaches a human". So the `.map_err(|e| e.to_string())` calls become
-`.map_err(|e| chain(&e))`. That keeps any `source()` that serde attaches. No type change: the
-`Vec<String>` contract of `load` is shared with `case::load_dataset` and its callers.
+`.map_err(|e| chain(&e))`. No type change.
 
 ### 3. `attach_cmd` reads the SDK type
 
@@ -127,18 +127,9 @@ the property the issue asks for.
 `RuntimeError::caused(format!("cannot parse {}", path.display()), e)` for the parse failure and
 `cannot read …` for the read failure, so the cause stays a `source()`. The caller prints `chain(&e)` and exits `EXIT_CONFIG`, as today.
 
-Why not `parse_settings(text, path, Column::User)`? It also runs every value check on the whole
-file (accounts, hooks, MCP servers, …). `attach` deliberately "does not read project config, start
-a session or load provider credentials". A user file with an unrelated problem elsewhere would
-then block `fontaine attach`, which is a behavior change the issue does not ask for. The narrow
-typed read keeps attach independent of the rest of the file, and it still uses the SDK's type for
-the one key it needs. (Recorded under Trade-offs.)
-
 ### 4. Eval `session_facts` parsed once
 
-`Case` is built by `serde_json::from_str`/`from_value` in many places, including tests and the
-runner, so a separate post-load step would leave the typed fields empty for some of them. Parse
-inside deserialization instead: `session_facts` deserializes through a type that parses the four
+Parse inside deserialization: `session_facts` deserializes through a type that parses the four
 typed fields and keeps the raw value for the loose keys:
 
 ```rust
@@ -152,7 +143,7 @@ pub struct SessionFactsInput {
 }
 
 impl<'de> Deserialize<'de> for SessionFactsInput { /* deserialize Value, then parse the four,
-    each failing with serde::de::Error::custom(format!("`{key}` does not parse: {e}")) */ }
+    each failing with serde::de::Error::custom(format!("`session_facts.{key}` does not parse: {e}")) */ }
 ```
 
 `Case.session_facts` becomes `Option<SessionFactsInput>`. A malformed fact then fails at case
@@ -162,16 +153,14 @@ blocks. The other `session_facts` checks (`agent_task`, `git_remote_names`) read
 `facts_from` in `live.rs` reads the typed fields directly, with no `panic!`. `baseline.rs:146`
 (`case.session_facts.is_some()`) is unchanged.
 
-A serde custom error is a `String` message by serde's design. Here it is the deserializer's own
-error text, which `load_dataset` already renders as the line's problem. It is not an
-error-to-error flattening, because the error is the outermost one at that point.
-
 ## Implementation Steps
 
-1. **Prints** — edit `fontaine/src/lib.rs` (5 sites), `models_cmd.rs`, `auto_mode.rs` (2),
+1. **Prints** — edit `fontaine/src/lib.rs` (6 sites), `models_cmd.rs`, `auto_mode.rs` (2),
    `plugin.rs`, `acp/session.rs`, `fontaine-android/src/app.rs`.
 2. **Evals error paths** — `fontaine-evals/src/case.rs` (`MaterializeError::Io(EvalError)`,
-   `io_err`), `error.rs` (helper if used), `baseline.rs` (`events`), `sequences.rs` (`chain`).
+   `io_err`), `error.rs` (`caused` helper, used by `WithContext::context`), `baseline.rs` (`events`, and its
+   `MaterializeError::Io` arm), `none.rs` and `live.rs` (their `MaterializeError::Io` arms),
+   `sequences.rs` (`chain`).
 3. **attach relay** — `fontaine/src/attach_cmd.rs`: typed `UserRemote` read, exhaustive
    `RemoteRelay → RelayMode` mapping, `RuntimeError`-based errors with `chain` at the print;
    update its two unit tests.
@@ -185,22 +174,13 @@ error-to-error flattening, because the error is the outermost one at that point.
 
 - `rust/fontaine/src/{lib.rs, models_cmd.rs, auto_mode.rs, plugin.rs, acp/session.rs, attach_cmd.rs}`
 - `rust/fontaine-android/src/app.rs`
-- `rust/fontaine-evals/src/{case.rs, error.rs, baseline.rs, sequences.rs, live.rs}`
-
-## Trade-offs
-
-- **attach: narrow typed read vs. `parse_settings`.** `parse_settings` is the most complete reuse,
-  but it validates the whole user file, so an unrelated user-file problem would start blocking
-  `fontaine attach`. The narrow read reuses the SDK *type* (the issue's concern: new variants
-  reaching attach) without that coupling.
-- **Facts: parse in deserialization vs. a post-load step.** A post-load `parse_facts()` would need
-  every `Case` construction site (tests, runner, baseline) to call it, or the typed fields would
-  silently be empty. Parsing in `Deserialize` makes it impossible to hold an unparsed `Case`.
-- **`sequences.rs` keeps `Vec<String>`.** The list is the human-facing rendering. Changing it to
-  `Vec<EvalError>` would ripple into `case::load_dataset`'s identical contract and its callers,
-  for no reader that dispatches on the kind.
+- `rust/fontaine-evals/src/{case.rs, error.rs, baseline.rs, sequences.rs, live.rs, none.rs}`
 
 ## Decisions
+
+- 2026-12-15: `attach` uses a narrow typed read of `[remote]` rather than `parse_settings`, so unrelated user-file problems don't block attach.
+- 2026-12-15: `session_facts` are parsed inside `Deserialize`, so no `Case` can exist unparsed.
+- 2026-12-15: `sequences.rs`/`load_dataset` keep `Vec<String>` problem lists, rendered with `chain`.
 
 ## Documentation
 
