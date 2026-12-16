@@ -45,9 +45,9 @@ changes: the text can only explain a Deny, never change it.
   flattens `mcp_auth::stored_resource`'s error with `chain()` at `:444`. Callers: `mcp.rs:845,
   931, 990, 1175`, `fontaine/src/mcp_cmd.rs:507`, `fontaine/src/mcp_probe.rs:98`,
   `tests/mcp_scopes.rs:195`, unit test `mcp.rs:1402-1415`.
-- `agent/mcp_supervisor.rs:659` `SlotQueries::read_resource` (trait `McpResourceQueries` in
+- `agent/mcp_supervisor.rs:635` `SlotQueries::read_resource` (trait `McpResourceQueries` in
   `tools/mcp/listings.rs:122`) returns `String`, flattening the rmcp error with `chain()` at `:689`;
-  `builtins.rs:1331` turns the string into a tool result. `SlotQueries::target` (`:589`) returns
+  `builtins.rs:1332` turns the string into a tool result. `SlotQueries::target` (`:589`) returns
   plain messages with no cause.
 
 **Guardian** (`rust/fontaine-sdk/src/guardian/`)
@@ -107,7 +107,7 @@ impl ConnectError {
 ### `PluginError`
 
 - Add `source: Option<Box<dyn Error + Send + Sync>>`; drop the derives that cannot hold it
-  (`Clone`, `PartialEq`, `Eq`). If a caller needs one, implement it by hand over the other fields.
+  (`Clone`, `PartialEq`, `Eq`).
   Construction stays private.
 - Add `in_plugin_caused(plugin, file, message, source)` and `in_file_caused(file, message,
   source)`. `impl Error for PluginError` returns the source.
@@ -121,10 +121,9 @@ impl ConnectError {
 ### `CompositionError`
 
 - Same shape: add `source: Option<Box<dyn Error + Send + Sync>>` and a `caused(message, source)`
-  constructor. Drop the derives the code no longer needs, or implement them by hand ignoring the
-  source. `impl Error` returns the source.
+  constructor. Drop `Clone`, `PartialEq` and `Eq`. `impl Error` returns the source.
 - `build()`: `fail` becomes a generic fn taking `impl Error + Send + Sync + 'static` and builds
-  `CompositionError::caused(what, error)` at all five setup sites. The compile-diagnostics branch stays a message, because it is a rendered report, not an error.
+  `CompositionError::caused(what, error)` at every `fail` call. The compile-diagnostics branch stays a message, because it is a rendered report, not an error.
 - Add `CompositionError::detail(&self) -> String`: `message` followed by the source chain. Use it
   where `core/config/composition.rs` copies `e.message` into `ConfigError::invalid`, so the
   config error a human reads still has the cause.
