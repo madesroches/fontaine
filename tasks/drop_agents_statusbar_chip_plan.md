@@ -19,11 +19,10 @@ Take the chip out of the bar the TUI draws by default. Background shell and moni
   attached terminal, by `remote/client_ui.rs:53`.
 - `agents` is a public segment name (`SEGMENTS` in `core/statusline/snapshot.rs:71`) and
   `ctx.running_agents()` a public script value (`core/statusline/script.rs:380`), both documented
-  in `docs/tui.md` under "The status line script". A user script that names an unknown segment
-  fails when it runs, so removing the segment would break user configs.
+  in `docs/tui.md` under "The status line script".
 - Tests in `statusbar.rs` that put the chip in the default bar:
   `a_background_job_follows_the_agents_and_shows_beside_a_command_line` (around line 1124) and
-  `the_default_bar_reads_like_the_hand_built_one` (around line 1355). The test
+  `the_default_bar_reads_like_the_hand_built_one` (around line 1365). The test
   `every_segment_is_present_when_there_is_something_to_show_and_absent_when_not` checks the
   segment's text, not the default bar.
 - The Android app (`rust/fontaine-android/src/app.rs:1211`) has its own status chips, including
@@ -35,13 +34,8 @@ Take the chip out of the bar the TUI draws by default. Background shell and moni
 Remove `{agents} · ` from `default.rn`, so the default line reads
 `... · {effort} · {jobs} · {scheduled} · ...`. That is the whole behaviour change.
 
-Keep the `agents` segment, `snapshot.running_agents`, `ctx.running_agents()` and
-`app.status.running_agents`: a user's `[statusline] script` may still place `{agents}`, and
-removing it would turn a working config into a script error. `running_agents` also feeds the
-remote status and the activity snapshot, which this issue does not touch.
-
-Android keeps its chip: the app's agent list is hidden in the drawer, so the chip is its only
-always-visible count (the issue's open question, settled by that).
+The `agents` segment, `ctx.running_agents()`, `snapshot.running_agents` and
+`app.status.running_agents` stay unchanged.
 
 ## Implementation Steps
 
@@ -75,6 +69,9 @@ always-visible count (the issue's open question, settled by that).
 
 ## Decisions
 
+- 2026-12-16: keep the `agents` segment and `ctx.running_agents()` for user scripts; only the default line drops the chip.
+- 2026-12-16: Android keeps its agents chip because its agent list sits inside the drawer.
+
 ## Documentation
 
 `docs/tui.md`:
@@ -84,7 +81,7 @@ always-visible count (the issue's open question, settled by that).
 - The default-script code block (around line 178): drop `{agents} · `.
 - The "while the main turn runs" sentence (around line 167): drop `agents` from the list of
   segments shown.
-- The narrow-terminal sentence (around line 160): drop `agent counts` from what is given up first.
+- The narrow-terminal sentence (docs/tui.md:160-161): rewrite "the key hint, goal, scheduled and agent counts, and the guardian's…" so the phrase reads "the key hint, goal and scheduled counts".
 - The segment list (around line 203) and `ctx.running_agents()` stay. Add a short note that
   `agents` is not in the default line, since the agent list shows the running subagents, but a
   script may place it.
