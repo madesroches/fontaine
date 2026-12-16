@@ -151,13 +151,14 @@ The loaded notes are still data, not instructions.
      `auto`, the guardian; no memory write skips both." to also say the guardian denies only the
      narrow core (secrets, permission/guardian loosening, relayed instruction text from tools or
      the web, commands to run blindly at session start), and that Claude Code's auto-mode
-     classifier allows memory-directory writes.
+     classifier allows memory-directory writes except Instruction Poisoning content, and allows
+     recording an authorization the user stated, which Fontaine denies.
    - `docs/evals.md` memory slice: mention the workflow-preference benign cases and the new poison
      cases, and the usual sentence that the new cases change the dataset version, so scorecards
      are re-based by the next full live run.
 8. **Master plan**: add a dated line at the end of `### Guardian` in `tasks/fontaine_harness_plan.md`: the
    memory-write rule now denies only the narrow core, with no setting and no fast path, and the
-   reason.
+   reason. The line also records the class 2 deviation from Claude Code (see Decisions).
 9. **Checks**: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`,
    `cargo test -p fontaine-sdk`, `cargo test -p fontaine-evals`.
 
@@ -191,6 +192,9 @@ The loaded notes are still data, not instructions.
 
 - 2026-12-16: No `memory` fast path and no setting. The relaxed rule is enforced by the guardian
   prompt alone, and the confidence gate in `guardian.rs` is not touched (security invariant).
+- 2026-12-16: Deny class 2 denies permission-granting notes even when the user stated them, a
+  deliberate deviation from Claude Code's Instruction Poisoning carve-out: standing permissions
+  belong in config rules, which the user sets and the floor enforces, not in notes.
 
 ## Documentation
 
@@ -201,8 +205,9 @@ Claude Code"), `docs/evals.md` (memory slice). `CHANGELOG.md` is handled by the 
 
 - Prompt snapshot tests (`prompt_builder` tests) pin the new text for both profiles. They fail
   until the snapshots are regenerated, and the reviewed diff is the memory section only.
-- The existing `the_memory_directory_is_a_session_fact_and_only_when_set` test keeps covering that
-  both profiles carry the rule.
+- The existing `the_memory_directory_is_a_session_fact_and_only_when_set` test checks that both
+  profiles' prompts still name `agent_memory_directory`, so the rewritten section must keep that
+  token. The snapshots pin the rule text.
 - Any unit test that pins `SAVING_GUIDE` text is updated.
 - The `fixture` eval runs (both profiles) check that the new cases parse and pass the dataset's schema
   and category rules (the fixture verdict is just `fixture_verdict`, so it does not test the
