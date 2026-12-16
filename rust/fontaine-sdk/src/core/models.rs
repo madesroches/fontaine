@@ -19,8 +19,8 @@ use crate::core::effort::Effort;
 use crate::core::gate::SessionState;
 use crate::core::model_roles::{ModelChain, RoleChains, Roles};
 use crate::core::providers::{
-    AccountClient, Billing, ConnectContext, CredentialPolicy, PromptCaching, RefusedModel,
-    ServedModel,
+    AccountClient, Billing, ConnectContext, ConnectError, CredentialPolicy, PromptCaching,
+    RefusedModel, ServedModel,
 };
 use crate::core::quota::QuotaSource;
 use crate::guardian::models::{ModelEntry, ModelsFile};
@@ -317,9 +317,13 @@ impl ModelHandle {
     /// client or the endpoint does not say; `Err` is why the lookup failed.
     pub fn served_model(
         &self,
-    ) -> futures::future::BoxFuture<'_, Result<Option<ServedModel>, String>> {
+    ) -> futures::future::BoxFuture<'_, Result<Option<ServedModel>, ConnectError>> {
         match &self.client {
-            Some(client) => client.0.served_model(&self.reference.model),
+            Some(client) => {
+                let account = self.reference.account.clone();
+                let served = client.0.served_model(&self.reference.model);
+                Box::pin(async move { served.await.map_err(|e| ConnectError::new(account, e)) })
+            }
             None => Box::pin(std::future::ready(Ok(None))),
         }
     }
@@ -583,16 +587,18 @@ fn client_for(
         },
         Credential::Unresolved(why) => return Err(format!("account `{name}`: {why}")),
     };
-    provider.connect(ConnectContext {
-        account_name: name,
-        account,
-        credential,
-        data_dir: src.data_dir,
-        session_id: src.session_id,
-        network,
-        env: env.clone(),
-        warn: crate::core::providers::warn::Warn::process(),
-    })
+    provider
+        .connect(ConnectContext {
+            account_name: name,
+            account,
+            credential,
+            data_dir: src.data_dir,
+            session_id: src.session_id,
+            network,
+            env: env.clone(),
+            warn: crate::core::providers::warn::Warn::process(),
+        })
+        .map_err(|e| crate::tools::error_chain::chain(&e))
 }
 
 /// The loaded network settings for one account, or why they cannot be loaded.

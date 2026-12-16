@@ -28,9 +28,10 @@ use super::derived_facts::{Price, exact_entry, facts_as, no_facts_notice, notice
 use super::device_flow::REQUEST_TIMEOUT;
 use super::multi_wire::WireClients;
 use super::{
-    AccountClient, BaseUrlPolicy, Billing, CacheScope, ConnectContext, CredentialPolicy,
-    PromptCaching, Provider, vendor,
+    AccountClient, BaseUrlPolicy, Billing, CacheScope, ConnectContext, ConnectError,
+    CredentialPolicy, PromptCaching, Provider, vendor,
 };
+use crate::core::RuntimeError;
 use crate::core::config::{Account, Wire};
 use crate::core::transport::{Decorated, Decoration, reqwest_client};
 use crate::tools::error_chain::chain;
@@ -131,10 +132,14 @@ impl Provider for Databricks {
         check_model_facts(account)
     }
 
-    fn connect(&self, ctx: ConnectContext<'_>) -> Result<Arc<dyn AccountClient>, String> {
+    fn connect(&self, ctx: ConnectContext<'_>) -> Result<Arc<dyn AccountClient>, ConnectError> {
         let origin = ctx
             .base_url()
-            .ok_or_else(|| "a `databricks` account needs a `base_url`".to_string())?
+            .ok_or_else(|| {
+                ctx.error(RuntimeError::new(
+                    "a `databricks` account needs a `base_url`",
+                ))
+            })?
             .trim_end_matches('/')
             .to_string();
         let key = ctx.api_key().unwrap_or_default();
@@ -152,8 +157,11 @@ impl Provider for Databricks {
 
         // rig's Gemini wire appends `?key=<api_key>` to every URI and has no static bearer
         // mode, so the credential rides as a fixed header and the parameter is stripped.
-        let mut bearer = HeaderValue::from_str(&format!("Bearer {key}"))
-            .map_err(|_| "the token cannot be sent as an HTTP header".to_string())?;
+        let mut bearer = HeaderValue::from_str(&format!("Bearer {key}")).map_err(|_| {
+            ctx.error(RuntimeError::new(
+                "the token cannot be sent as an HTTP header",
+            ))
+        })?;
         bearer.set_sensitive(true);
         let gemini_http = Decorated::new(
             http.clone(),
@@ -180,7 +188,7 @@ impl Provider for Databricks {
             thinking_off: ctx.account.thinking_off,
             account_name: ctx.account_name.to_string(),
             listing: Listing {
-                client: reqwest_client(ctx.network).map_err(|e| chain(&e))?,
+                client: reqwest_client(ctx.network).map_err(|e| ctx.error(e))?,
                 url: format!("{origin}/api/2.1/unity-catalog/model-services"),
                 key,
             },
@@ -403,7 +411,7 @@ impl Listing {
                 "the model services listing replied {status}"
             ))));
         }
-        parse_model_services(&body).map_err(|e| Box::new(ProviderError::Response(e)))
+        parse_model_services(&body).map_err(|e| Box::new(ProviderError::Response(chain(&e))))
     }
 
     async fn all(&self) -> Result<Vec<String>, Box<ProviderError>> {
@@ -425,9 +433,11 @@ impl Listing {
 /// The chat-capable `system.ai.*` ids of one page of the model-services listing, and the token
 /// of the next page. `supported_api_types` is advisory: a missing or empty list keeps the
 /// entry, and a list naming no chat type (embeddings) drops it.
-pub(crate) fn parse_model_services(body: &str) -> Result<(Vec<String>, Option<String>), String> {
+pub(crate) fn parse_model_services(
+    body: &str,
+) -> Result<(Vec<String>, Option<String>), RuntimeError> {
     let value: Value = serde_json::from_str(body)
-        .map_err(|e| format!("the model services listing is not JSON: {e}"))?;
+        .map_err(|e| RuntimeError::caused("the model services listing is not JSON", e))?;
     let entries = value
         .get("model_services")
         .and_then(Value::as_array)
@@ -646,7 +656,11 @@ mod tests {
                 "{body}"
             );
         }
-        assert!(parse_model_services("nope").is_err());
+        let err = parse_model_services("nope").unwrap_err();
+        assert!(
+            std::error::Error::source(&err)
+                .is_some_and(|s| s.downcast_ref::<serde_json::Error>().is_some())
+        );
     }
 
     fn mapped() -> BTreeMap<String, String> {

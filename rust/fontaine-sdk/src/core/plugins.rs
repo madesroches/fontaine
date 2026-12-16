@@ -69,11 +69,12 @@ pub struct PluginContext<'a> {
 
 /// A file that cannot be loaded, or a catalog/registry entry that cannot be used. Startup stops
 /// with exit code 2, as extension load errors do.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug)]
 pub struct PluginError {
     pub plugin: Option<String>,
     pub file: PathBuf,
     pub message: String,
+    source: Option<Box<dyn std::error::Error + Send + Sync>>,
 }
 
 impl fmt::Display for PluginError {
@@ -90,7 +91,13 @@ impl fmt::Display for PluginError {
     }
 }
 
-impl std::error::Error for PluginError {}
+impl std::error::Error for PluginError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        self.source
+            .as_deref()
+            .map(|e| e as &(dyn std::error::Error + 'static))
+    }
+}
 
 impl PluginError {
     pub fn exit_code(&self) -> u8 {
@@ -102,6 +109,19 @@ impl PluginError {
             plugin: Some(plugin.to_string()),
             file,
             message: message.into(),
+            source: None,
+        }
+    }
+
+    fn in_plugin_caused(
+        plugin: &str,
+        file: PathBuf,
+        message: impl Into<String>,
+        source: impl std::error::Error + Send + Sync + 'static,
+    ) -> PluginError {
+        PluginError {
+            source: Some(Box::new(source)),
+            ..PluginError::in_plugin(plugin, file, message)
         }
     }
 
@@ -110,6 +130,18 @@ impl PluginError {
             plugin: None,
             file,
             message: message.into(),
+            source: None,
+        }
+    }
+
+    fn in_file_caused(
+        file: PathBuf,
+        message: impl Into<String>,
+        source: impl std::error::Error + Send + Sync + 'static,
+    ) -> PluginError {
+        PluginError {
+            source: Some(Box::new(source)),
+            ..PluginError::in_file(file, message)
         }
     }
 }
@@ -315,10 +347,7 @@ pub fn read_registry(config_dir: &Path) -> Result<Registry, PluginError> {
         Ok(text) => text,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Registry::default()),
         Err(e) => {
-            return Err(PluginError::in_file(
-                path,
-                format!("cannot read it: {}", crate::tools::error_chain::chain(&e)),
-            ));
+            return Err(PluginError::in_file_caused(path, "cannot read it", e));
         }
     };
     let registry: Registry = toml::from_str(&text).map_err(|e: toml::de::Error| {
@@ -334,15 +363,10 @@ pub fn read_registry(config_dir: &Path) -> Result<Registry, PluginError> {
 /// Writes the registry atomically, owner-only.
 pub fn write_registry(config_dir: &Path, registry: &Registry) -> Result<(), PluginError> {
     let path = registry_path(config_dir);
-    let text = toml::to_string_pretty(registry).map_err(|e| {
-        PluginError::in_file(path.clone(), format!("cannot encode the registry: {e}"))
-    })?;
-    crate::core::owner_only::write_atomic(&path, text.as_bytes()).map_err(|e| {
-        PluginError::in_file(
-            path,
-            format!("cannot write it: {}", crate::tools::error_chain::chain(&e)),
-        )
-    })
+    let text = toml::to_string_pretty(registry)
+        .map_err(|e| PluginError::in_file_caused(path.clone(), "cannot encode the registry", e))?;
+    crate::core::owner_only::write_atomic(&path, text.as_bytes())
+        .map_err(|e| PluginError::in_file_caused(path, "cannot write it", e))
 }
 
 /// Schema check for `plugins.toml` text, used by the docs check.
@@ -493,18 +517,10 @@ pub fn build_plugin(
     }
     let manifest_path = root.join(MANIFEST_FILE);
     let text = std::fs::read_to_string(&manifest_path).map_err(|e| {
-        PluginError::in_plugin(
-            registry_name,
-            manifest_path.clone(),
-            format!("cannot read it: {}", crate::tools::error_chain::chain(&e)),
-        )
+        PluginError::in_plugin_caused(registry_name, manifest_path.clone(), "cannot read it", e)
     })?;
     let manifest: Value = serde_json::from_str(&text).map_err(|e| {
-        PluginError::in_plugin(
-            registry_name,
-            manifest_path.clone(),
-            format!("not JSON: {e}"),
-        )
+        PluginError::in_plugin_caused(registry_name, manifest_path.clone(), "not JSON", e)
     })?;
     let object = manifest.as_object().ok_or_else(|| {
         PluginError::in_plugin(
@@ -573,14 +589,7 @@ pub fn build_plugin(
     let mut env_vars = BTreeSet::new();
 
     let canonical_root = root.canonicalize().map_err(|e| {
-        PluginError::in_plugin(
-            registry_name,
-            root.to_path_buf(),
-            format!(
-                "cannot resolve it: {}",
-                crate::tools::error_chain::chain(&e)
-            ),
-        )
+        PluginError::in_plugin_caused(registry_name, root.to_path_buf(), "cannot resolve it", e)
     })?;
 
     let mcp_paths = manifest_file_paths(
@@ -714,14 +723,7 @@ pub fn build_plugin(
 /// A path the manifest names must stay inside the plugin checkout.
 fn inside(root: &Path, path: &Path, plugin: &str) -> Result<PathBuf, PluginError> {
     let resolved = path.canonicalize().map_err(|e| {
-        PluginError::in_plugin(
-            plugin,
-            path.to_path_buf(),
-            format!(
-                "cannot resolve it: {}",
-                crate::tools::error_chain::chain(&e)
-            ),
-        )
+        PluginError::in_plugin_caused(plugin, path.to_path_buf(), "cannot resolve it", e)
     })?;
     if !resolved.starts_with(root) {
         return Err(PluginError::in_plugin(
@@ -941,10 +943,11 @@ fn parse_mcp_file(
         Ok(text) => text,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(load),
         Err(e) => {
-            return Err(PluginError::in_plugin(
+            return Err(PluginError::in_plugin_caused(
                 plugin,
                 path.to_path_buf(),
-                format!("cannot read it: {}", crate::tools::error_chain::chain(&e)),
+                "cannot read it",
+                e,
             ));
         }
     };
@@ -1270,16 +1273,16 @@ fn parse_hooks_file(
         Ok(text) => text,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(PluginHooks::default()),
         Err(e) => {
-            return Err(PluginError::in_plugin(
+            return Err(PluginError::in_plugin_caused(
                 plugin,
                 path.to_path_buf(),
-                format!("cannot read it: {}", crate::tools::error_chain::chain(&e)),
+                "cannot read it",
+                e,
             ));
         }
     };
-    let value: Value = serde_json::from_str(&text).map_err(|e| {
-        PluginError::in_plugin(plugin, path.to_path_buf(), format!("not JSON: {e}"))
-    })?;
+    let value: Value = serde_json::from_str(&text)
+        .map_err(|e| PluginError::in_plugin_caused(plugin, path.to_path_buf(), "not JSON", e))?;
     let Some(events) = value.get("hooks").and_then(Value::as_object) else {
         return Ok(PluginHooks::default());
     };
@@ -1652,13 +1655,11 @@ fn parse_permissions(
                         )
                     })?;
                     let rule = parse_rule(text).map_err(|e| {
-                        PluginError::in_plugin(
+                        PluginError::in_plugin_caused(
                             plugin,
                             path.to_path_buf(),
-                            format!(
-                                "`permissions.{key}`: {}",
-                                crate::tools::error_chain::chain(&e)
-                            ),
+                            format!("`permissions.{key}`"),
+                            e,
                         )
                     })?;
                     into.push(SourcedRule::new(rule, RuleSource::Plugin));
@@ -1720,7 +1721,7 @@ fn warn_once(warnings: &mut Vec<String>, message: String) {
 /// Parses a marketplace catalog, naming the file in its errors.
 pub fn parse_catalog(text: &str, path: &Path) -> Result<Catalog, PluginError> {
     let value: Value = serde_json::from_str(text)
-        .map_err(|e| PluginError::in_file(path.to_path_buf(), format!("not JSON: {e}")))?;
+        .map_err(|e| PluginError::in_file_caused(path.to_path_buf(), "not JSON", e))?;
     let object = value.as_object().ok_or_else(|| {
         PluginError::in_file(path.to_path_buf(), "the catalog is not a JSON object")
     })?;
@@ -1926,6 +1927,7 @@ impl crate::core::config::Config {
                     message: format!(
                         "its MCP server `{name}` collides with a configured non-plugin server"
                     ),
+                    source: None,
                 });
             }
         }
@@ -2198,6 +2200,27 @@ pub fn approval_fingerprint(plugin_root: &Path) -> Result<String, RuntimeError> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tools::error_chain::chain;
+
+    #[test]
+    fn a_plugin_error_keeps_its_cause_out_of_its_message() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(registry_path(dir.path())).unwrap();
+        let error = read_registry(dir.path()).unwrap_err();
+        let cause = std::error::Error::source(&error)
+            .expect("the io error is the source")
+            .to_string();
+        assert!(!error.to_string().contains(&cause), "{error}");
+        assert!(chain(&error).ends_with(&cause));
+
+        let error = parse_catalog("nope", Path::new("catalog.json")).unwrap_err();
+        let cause = std::error::Error::source(&error)
+            .expect("the serde error is the source")
+            .to_string();
+        assert!(!error.to_string().contains(&cause), "{error}");
+        let op = crate::core::plugin_ops::OpError::from(error);
+        assert!(chain(&op).ends_with(&cause), "{}", chain(&op));
+    }
 
     #[test]
     fn short_pins_never_split_a_character() {

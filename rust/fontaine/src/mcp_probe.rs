@@ -98,7 +98,7 @@ async fn probe(
     let spec = match server_spec(config, name, &config.workspace, &dirs.data, env, scrubbed) {
         Ok(Some(spec)) => spec,
         Ok(None) => return McpState::Failed("names neither a command nor a URL".into()),
-        Err(error) => return McpState::Failed(error),
+        Err(error) => return McpState::Failed(chain(&error)),
     };
     let network = match config.loaded_network(None) {
         Ok(network) => network,

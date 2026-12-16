@@ -387,19 +387,19 @@ pub fn resolved_server(
     root: &Path,
     env: &EnvLookup,
     scrubbed: &[OsString],
-) -> Result<Option<McpServer>, String> {
+) -> Result<Option<McpServer>, RuntimeError> {
     let Some(defined) = config.mcp_servers.get(name) else {
         return Ok(None);
     };
     let origin = config.mcp_origins.get(name).copied().unwrap_or_default();
     if let Some(refusal) = headers_helper_refusal(name, defined, origin) {
-        return Err(refusal);
+        return Err(RuntimeError::new(refusal));
     }
     if defined.expand {
         let is_credential = credential_check(config, scrubbed);
         expanded(defined, root, env, &is_credential)
             .map(Some)
-            .map_err(|e| format!("MCP server `{name}`: {e}"))
+            .map_err(|e| RuntimeError::caused(format!("MCP server `{name}`"), RuntimeError::new(e)))
     } else {
         Ok(Some(defined.clone()))
     }
@@ -416,7 +416,7 @@ pub fn server_spec(
     data_dir: &Path,
     env: &EnvLookup,
     scrubbed: &[OsString],
-) -> Result<Option<ServerSpec>, String> {
+) -> Result<Option<ServerSpec>, RuntimeError> {
     let Some(server) = resolved_server(config, name, root, env, scrubbed)? else {
         return Ok(None);
     };
@@ -433,15 +433,15 @@ pub fn server_spec(
             // not match fails closed rather than receive a token issued to another server.
             match crate::core::mcp_auth::stored_resource(data_dir, name) {
                 Ok(Some(resource)) if resource != *url => {
-                    return Err(format!(
+                    return Err(RuntimeError::new(format!(
                         "MCP server `{name}` is declared at `{url}` but its stored credentials were issued for `{resource}`; run `fontaine mcp login {name}` for this URL"
-                    ));
+                    )));
                 }
                 Ok(_) => {}
                 Err(e) => {
-                    return Err(format!(
-                        "MCP server `{name}`: cannot read the stored credentials: {}",
-                        chain(&e)
+                    return Err(RuntimeError::caused(
+                        format!("MCP server `{name}`: cannot read the stored credentials"),
+                        e,
                     ));
                 }
             }
@@ -852,7 +852,7 @@ impl AgentRuntime {
         ) {
             Ok(Some(spec)) => spec,
             Ok(None) => return outcome(None),
-            Err(error) => return outcome(Some(error)),
+            Err(error) => return outcome(Some(chain(&error))),
         };
         let supervisor = self.mcp_supervisor();
         let (slot, result) = supervisor.start(spec).await;
@@ -940,7 +940,7 @@ impl AgentRuntime {
                 Ok(None) => {}
                 Err(error) => failed.push(McpOutcome {
                     server: plan.name,
-                    error: Some(error),
+                    error: Some(chain(&error)),
                 }),
             }
         }
@@ -1181,7 +1181,7 @@ impl AgentRuntime {
                 &self.setup.scrub_env,
             )
         {
-            return error;
+            return chain(&error);
         }
         not_attempted(name, self.config.mcp_servers.contains_key(name), &plan)
     }
@@ -1407,7 +1407,9 @@ mod tests {
         let unset: super::EnvLookup = std::sync::Arc::new(|_| None);
         let err =
             super::resolved_server(&config, "srv", Path::new("/root"), &unset, &[]).unwrap_err();
-        assert!(err.contains("HOST"), "{err}");
+        let shown = crate::tools::error_chain::chain(&err);
+        assert!(shown.contains("HOST"), "{shown}");
+        assert!(std::error::Error::source(&err).is_some());
         assert!(
             super::resolved_server(&config, "nope", Path::new("/root"), &env, &[])
                 .unwrap()

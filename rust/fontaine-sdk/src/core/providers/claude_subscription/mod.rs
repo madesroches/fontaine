@@ -23,9 +23,10 @@ use rig_core::providers::registry::ProviderId;
 
 use super::derived_facts::{derive, notice};
 use super::{
-    AccountClient, Billing, ConnectContext, CredentialPolicy, ExternalLogin, Provider,
-    RefusedModel, vendor,
+    AccountClient, Billing, ConnectContext, ConnectError, CredentialPolicy, ExternalLogin,
+    Provider, RefusedModel, vendor,
 };
+use crate::core::RuntimeError;
 use crate::core::config::Account;
 use crate::core::models::SharedEnv;
 use crate::core::quota::QuotaSource;
@@ -375,15 +376,17 @@ impl Provider for ClaudeSubscription {
         ))
     }
 
-    fn connect(&self, ctx: ConnectContext<'_>) -> Result<Arc<dyn AccountClient>, String> {
+    fn connect(&self, ctx: ConnectContext<'_>) -> Result<Arc<dyn AccountClient>, ConnectError> {
         let timeouts = Timeouts::from_env(&*ctx.env);
         // git ignores a relative GIT_CEILING_DIRECTORIES entry, so the CLI's data dir must be absolute.
         let data_dir = std::path::absolute(ctx.data_dir).map_err(|e| {
-            format!(
-                "cannot resolve the data directory {}: {}",
-                ctx.data_dir.display(),
-                crate::tools::error_chain::chain(&e)
-            )
+            ctx.error(RuntimeError::caused(
+                format!(
+                    "cannot resolve the data directory {}",
+                    ctx.data_dir.display()
+                ),
+                e,
+            ))
         })?;
         let session = ctx
             .session_id
@@ -398,12 +401,12 @@ impl Provider for ClaudeSubscription {
             ctx.warn.clone(),
         )
         .with_capture(capture);
-        prepare_workdir(&data_dir, cli.workdir())?;
+        prepare_workdir(&data_dir, cli.workdir()).map_err(|e| ctx.error(e))?;
         let inventory = InventoryCommand::current_exe().map_err(|e| {
-            format!(
-                "cannot locate the fontaine executable for model discovery: {}",
-                crate::tools::error_chain::chain(&e)
-            )
+            ctx.error(RuntimeError::caused(
+                "cannot locate the fontaine executable for model discovery",
+                e,
+            ))
         })?;
         Ok(Arc::new(Connected {
             cli: Arc::new(cli),
@@ -418,22 +421,27 @@ impl Provider for ClaudeSubscription {
 
 /// Creates the CLI's working directory, or accepts the one already there, and refuses one that
 /// holds anything: the CLI would read its contents into the prompt.
-fn prepare_workdir(data_dir: &std::path::Path, workdir: &std::path::Path) -> Result<(), String> {
-    let failed = |e: &std::io::Error| {
-        format!(
-            "cannot prepare the Claude CLI's working directory {}: {}",
-            workdir.display(),
-            crate::tools::error_chain::chain(e)
+fn prepare_workdir(
+    data_dir: &std::path::Path,
+    workdir: &std::path::Path,
+) -> Result<(), RuntimeError> {
+    let failed = |e: std::io::Error| {
+        RuntimeError::caused(
+            format!(
+                "cannot prepare the Claude CLI's working directory {}",
+                workdir.display()
+            ),
+            e,
         )
     };
-    std::fs::create_dir_all(data_dir).map_err(|e| failed(&e))?;
-    crate::core::memory::create_if_missing(workdir).map_err(|e| failed(&e))?;
-    let mut entries = std::fs::read_dir(workdir).map_err(|e| failed(&e))?;
+    std::fs::create_dir_all(data_dir).map_err(failed)?;
+    crate::core::memory::create_if_missing(workdir).map_err(failed)?;
+    let mut entries = std::fs::read_dir(workdir).map_err(failed)?;
     if entries.next().is_some() {
-        return Err(format!(
+        return Err(RuntimeError::new(format!(
             "the Claude CLI's working directory {} is not empty; empty it, because the CLI would read its contents into the prompt",
             workdir.display()
-        ));
+        )));
     }
     Ok(())
 }

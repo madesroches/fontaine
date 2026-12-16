@@ -123,7 +123,10 @@ pub async fn connect(
     let served = match handle.served_model().await {
         Ok(served) => served,
         Err(reason) => {
-            eprintln!("fontaine-evals: {reason}");
+            eprintln!(
+                "fontaine-evals: {}",
+                fontaine_sdk::tools::error_chain::chain(&reason)
+            );
             None
         }
     };

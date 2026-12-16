@@ -218,7 +218,7 @@ impl EvalCtx {
             match task.await {
                 Ok(answered) => Arc::new(answered),
                 Err(error) => Arc::new(Answered {
-                    result: Err(format!("the read did not finish: {error}")),
+                    result: Err(format!("the read did not finish: {}", chain(&error))),
                     model: label,
                     usage: None,
                     latency_ms: 0,

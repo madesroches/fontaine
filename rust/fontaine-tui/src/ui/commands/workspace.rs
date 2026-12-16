@@ -75,7 +75,7 @@ impl<R: FnMut(&mut App)> Ui<R> {
             Some(Err(e)) => self
                 .app
                 .transcript
-                .error(format!("could not run the command: {e}")),
+                .error(fontaine_sdk::tools::error_chain::chain(&e)),
             None => {
                 runtime.record_user_shell(&command, None, latency_ms, remote);
                 self.app

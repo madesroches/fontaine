@@ -380,7 +380,10 @@ impl Guardian {
                 tracing::warn!(error = %error, "the guardian's answer could not be used");
                 finish(Outcome::FailClosed(
                     FailClosed::Unparseable,
-                    format!("the guardian's answer was not a valid verdict: {error}"),
+                    format!(
+                        "the guardian's answer was not a valid verdict: {}",
+                        chain(&error)
+                    ),
                     spent.total(),
                     None,
                 ))

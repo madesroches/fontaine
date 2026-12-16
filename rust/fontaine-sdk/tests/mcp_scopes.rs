@@ -193,6 +193,7 @@ api_key_env = "SEARCH_KEY"
     ) -> Result<Option<fontaine_sdk::tools::mcp::ServerSpec>, String> {
         let scrubbed = scrubbed_env(config, process_names.iter().map(OsString::from));
         server_spec(config, "s", Path::new("/work"), &w.data, env, &scrubbed)
+            .map_err(|e| fontaine_sdk::tools::error_chain::chain(&e))
     }
 
     #[test]

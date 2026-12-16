@@ -317,9 +317,9 @@ fn read_for_update(path: &Path) -> Result<TrustFile, ConfigError> {
 }
 
 fn write(path: &Path, file: &TrustFile) -> Result<(), ConfigError> {
-    let text = toml::to_string_pretty(file).map_err(|e| ConfigError::Parse {
+    let text = toml::to_string_pretty(file).map_err(|e| ConfigError::Write {
         path: path.to_path_buf(),
-        message: format!("cannot encode the record: {e}"),
+        source: io::Error::other(e),
     })?;
     owner_only::write_atomic(path, text.as_bytes()).map_err(|source| ConfigError::Write {
         path: path.to_path_buf(),

@@ -511,7 +511,7 @@ fn every_kind_but_the_arbitrary_gateway_names_a_catalog_vendor() {
                 env: std::sync::Arc::new(|_| None),
                 warn: providers::warn::Warn::process(),
             })
-            .unwrap_or_else(|e| panic!("{name}: {e}"));
+            .unwrap_or_else(|e| panic!("{name}: {}", fontaine_sdk::tools::error_chain::chain(&e)));
         assert_eq!(
             client.catalog_vendor().map(|vendor| vendor.vendor()),
             expected(name),
@@ -538,4 +538,44 @@ fn databricks_wants_the_workspace_origin_and_names_the_key() {
         assert!(err.contains("accounts.d.base_url"), "{line}: {err}");
         assert!(err.contains(wanted), "{line}: {err}");
     }
+}
+
+#[test]
+fn a_connect_failure_names_the_account_and_keeps_its_cause() {
+    use fontaine_sdk::core::config::Account;
+    use fontaine_sdk::tools::error_chain::chain;
+    use fontaine_sdk::tools::tls::LoadedNetwork;
+
+    let w = World::new();
+    let network = LoadedNetwork::default();
+    let connect = |kind, name: &str, credential| {
+        let account = Account::new(kind, None);
+        providers::find(name).unwrap().connect(ConnectContext {
+            account_name: "x",
+            account: &account,
+            credential,
+            data_dir: &w.data,
+            session_id: None,
+            network: &network,
+            env: std::sync::Arc::new(|_| None),
+            warn: providers::warn::Warn::process(),
+        })
+    };
+    let Err(error) = connect(AccountKind::named("databricks"), "databricks", None) else {
+        panic!("a databricks account needs a base_url");
+    };
+    assert_eq!(error.to_string(), "account `x`");
+    assert!(std::error::Error::source(&error).is_some());
+    assert_eq!(
+        chain(&error),
+        "account `x`: a `databricks` account needs a `base_url`"
+    );
+
+    let Err(error) = connect(AccountKind::named("opencode-go"), "opencode-go", None) else {
+        panic!("opencode-go needs a sign-in");
+    };
+    assert_eq!(
+        chain(&error),
+        "account `x`: not signed in; run `/login x` in `fontaine`"
+    );
 }

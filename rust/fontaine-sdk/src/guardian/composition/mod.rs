@@ -38,11 +38,12 @@ pub const COMPOSITION_SLACK: Duration = Duration::from_secs(2);
 const DEFAULT_READ_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// A composition that cannot be built, or a parameter that is not valid.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Debug)]
 pub struct CompositionError {
     /// The parameter or read at fault, when one is.
     pub key: Option<String>,
     pub message: String,
+    source: Option<Box<dyn std::error::Error + Send + Sync>>,
 }
 
 impl CompositionError {
@@ -50,13 +51,37 @@ impl CompositionError {
         CompositionError {
             key: None,
             message: message.into(),
+            source: None,
         }
+    }
+
+    fn caused(
+        message: impl Into<String>,
+        source: impl std::error::Error + Send + Sync + 'static,
+    ) -> Self {
+        CompositionError {
+            source: Some(Box::new(source)),
+            ..CompositionError::new(message)
+        }
+    }
+
+    /// The message followed by its cause, for a report that does not walk `source()`.
+    pub fn detail(&self) -> String {
+        let mut text = self.message.clone();
+        let mut source = std::error::Error::source(self);
+        while let Some(cause) = source {
+            text.push_str(": ");
+            text.push_str(&cause.to_string());
+            source = cause.source();
+        }
+        text
     }
 
     fn at(key: &str, message: impl Into<String>) -> Self {
         CompositionError {
             key: Some(key.to_owned()),
             message: message.into(),
+            source: None,
         }
     }
 }
@@ -70,7 +95,13 @@ impl std::fmt::Display for CompositionError {
     }
 }
 
-impl std::error::Error for CompositionError {}
+impl std::error::Error for CompositionError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        self.source
+            .as_deref()
+            .map(|e| e as &(dyn std::error::Error + 'static))
+    }
+}
 
 /// A value of the `params` object a script receives.
 #[derive(Clone, Debug, PartialEq)]
@@ -286,19 +317,19 @@ impl Composition {
 }
 
 fn build(source: &str) -> Result<(Arc<Unit>, Arc<RuntimeContext>), CompositionError> {
-    let fail = |what: &str, error: &dyn std::fmt::Display| {
-        CompositionError::new(format!("{what}: {error}"))
-    };
+    fn fail(what: &str, error: impl std::error::Error + Send + Sync + 'static) -> CompositionError {
+        CompositionError::caused(what, error)
+    }
     // Without stdio, a script cannot write to the terminal the harness owns.
     let mut context =
-        Context::with_config(false).map_err(|e| fail("building the script context", &e))?;
+        Context::with_config(false).map_err(|e| fail("building the script context", e))?;
     context
-        .install(host::module().map_err(|e| fail("building the host module", &e))?)
-        .map_err(|e| fail("installing the host module", &e))?;
+        .install(host::module().map_err(|e| fail("building the host module", e))?)
+        .map_err(|e| fail("installing the host module", e))?;
     let mut sources = Sources::new();
     sources
-        .insert(Source::memory(source).map_err(|e| fail("reading the script", &e))?)
-        .map_err(|e| fail("reading the script", &e))?;
+        .insert(Source::memory(source).map_err(|e| fail("reading the script", e))?)
+        .map_err(|e| fail("reading the script", e))?;
     let mut diagnostics = Diagnostics::new();
     let built = rune::prepare(&mut sources)
         .with_context(&context)
@@ -336,7 +367,7 @@ fn build(source: &str) -> Result<(Arc<Unit>, Arc<RuntimeContext>), CompositionEr
     }
     let runtime = context
         .runtime()
-        .map_err(|e| fail("building the script runtime", &e))?;
+        .map_err(|e| fail("building the script runtime", e))?;
     Ok((Arc::new(unit), Arc::new(runtime)))
 }
 
@@ -581,7 +612,7 @@ async fn run(
                 if error.is_panic() {
                     "the composition panicked".to_owned()
                 } else {
-                    format!("the composition did not finish: {error}")
+                    format!("the composition did not finish: {}", chain(&error))
                 },
             ),
             Err(_) => {
@@ -689,6 +720,14 @@ async fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_caused_error_keeps_its_source_and_detail_shows_it() {
+        let error = CompositionError::caused("reading the script", std::io::Error::other("bad"));
+        assert!(std::error::Error::source(&error).is_some());
+        assert_eq!(error.to_string(), "reading the script");
+        assert_eq!(error.detail(), "reading the script: bad");
+    }
     use crate::guardian::guardian::Settings;
     use crate::guardian::request::SessionFacts;
     use crate::guardian::rules::{EnvironmentConfig, RuleConfig};

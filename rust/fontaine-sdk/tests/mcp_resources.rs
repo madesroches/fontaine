@@ -264,7 +264,8 @@ impl McpResourceQueries for Fake {
         _root: bool,
         server: &'a str,
         uri: &'a str,
-    ) -> BoxFuture<'a, Result<Vec<ResourceContents>, String>> {
+    ) -> BoxFuture<'a, Result<Vec<ResourceContents>, Box<dyn std::error::Error + Send + Sync>>>
+    {
         let found = self
             .reads
             .lock()
@@ -273,7 +274,9 @@ impl McpResourceQueries for Fake {
             .find(|(s, u, _)| s == server && u == uri)
             .map(|(_, _, r)| r.clone());
         Box::pin(async move {
-            found.unwrap_or_else(|| Err(format!("no resource `{uri}` on `{server}`")))
+            found
+                .unwrap_or_else(|| Err(format!("no resource `{uri}` on `{server}`")))
+                .map_err(Into::into)
         })
     }
 }

@@ -24,7 +24,8 @@ use super::derived_facts::{Price, facts_as, no_facts_notice, notice, unlisted, u
 use super::list_ids;
 use super::warn::Warn;
 use super::{
-    AccountClient, CacheScope, ConnectContext, CredentialPolicy, PromptCaching, Provider, vendor,
+    AccountClient, CacheScope, ConnectContext, ConnectError, CredentialPolicy, PromptCaching,
+    Provider, vendor,
 };
 use crate::core::config::{Account, AnthropicAuth};
 use crate::tools::mcp::Deferral;
@@ -95,7 +96,7 @@ impl Provider for Anthropic {
         Ok(())
     }
 
-    fn connect(&self, ctx: ConnectContext<'_>) -> Result<Arc<dyn AccountClient>, String> {
+    fn connect(&self, ctx: ConnectContext<'_>) -> Result<Arc<dyn AccountClient>, ConnectError> {
         let mut config = AnthropicConfig::new(ctx.api_key().unwrap_or_default());
         if let Some(url) = ctx.base_url() {
             config = config.with_base_url(url);

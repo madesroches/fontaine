@@ -77,7 +77,7 @@ impl Error for OpError {
 
 impl From<PluginError> for OpError {
     fn from(e: PluginError) -> OpError {
-        OpError::msg(e.to_string())
+        OpError::caused(e.to_string(), e)
     }
 }
 

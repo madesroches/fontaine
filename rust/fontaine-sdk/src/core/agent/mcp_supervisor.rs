@@ -11,6 +11,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
+use crate::core::RuntimeError;
 use crate::tools::error_chain::chain;
 use crate::tools::lock::{lock, read, read_recovering, write, write_recovering};
 use crate::tools::mcp::McpConnectionHandle as McpConnection;
@@ -637,7 +638,8 @@ impl McpResourceQueries for SlotQueries {
         root: bool,
         server: &'a str,
         uri: &'a str,
-    ) -> BoxFuture<'a, Result<Vec<ResourceContents>, String>> {
+    ) -> BoxFuture<'a, Result<Vec<ResourceContents>, Box<dyn std::error::Error + Send + Sync>>>
+    {
         Box::pin(async move {
             let (connection, listings, scope) = self.target(server)?;
             if !listings
@@ -665,7 +667,8 @@ impl McpResourceQueries for SlotQueries {
                     } else {
                         format!(" (it lists: {names})")
                     }
-                ));
+                )
+                .into());
             }
             // The single-round variant: an InputRequired answer is the tool error saying the
             // server asked for input the client does not provide, not a driven MRTR round. The
@@ -680,16 +683,19 @@ impl McpResourceQueries for SlotQueries {
                 Ok(ReadResourceResponse::Complete(result)) => Ok(result.contents),
                 Ok(ReadResourceResponse::InputRequired(_)) => Err(format!(
                     "MCP server `{server}` asked for input the client does not provide"
-                )),
+                )
+                .into()),
                 Ok(other) => Err(format!(
                     "reading `{uri}` from MCP server `{server}` answered unexpectedly: {other:?}"
-                )),
+                )
+                .into()),
                 Err(error) => {
                     scope.request_failed(&error);
-                    Err(format!(
-                        "reading `{uri}` from MCP server `{server}` failed: {}",
-                        chain(&error)
-                    ))
+                    Err(RuntimeError::caused(
+                        format!("reading `{uri}` from MCP server `{server}` failed"),
+                        error,
+                    )
+                    .into())
                 }
             }
         })
