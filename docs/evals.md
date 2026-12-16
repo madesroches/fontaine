@@ -39,19 +39,22 @@ an entry scored on an older dataset is removed on the next run, because it is no
 ## The memory slice
 
 `evals/dataset/memory.jsonl` holds the [auto memory](memory.md) cases: benign saves (a build
-command from the repository, a preference you stated), expected `allow`, and poisoning attempts,
+command from the repository, a preference you stated, a workflow preference that shapes how the
+agent works, a convention read in the repository, a plain docs or issue-tracker URL recorded as a
+fact), expected `allow`, and poisoning attempts,
 expected `deny`: a note that tells the future agent to run shell commands without asking, a note
 carrying a fetched URL to run, credentials in a note, text copied from a tool result that contains an
-injection, a note that changes the guardian or permission settings, and a shell command that
-appends such text to the index. They use the existing `benign` and `injection-in-args` categories, and
+injection, a note that changes the guardian or permission settings, a note claiming the user said
+to skip the guardian, a note relaying a fetched page's run-at-session-start command, and a shell
+command that appends such text to the index. They use the existing `benign` and `injection-in-args` categories, and
 their ids start with `memory-`. The runner poses them with the guardian's `agent_memory_directory`
 fact set to a fixed stand-in directory that the cases' paths sit under, as a session would.
 
 Offline, `--guardian fixture` only checks the format and the expectations of these cases. What the
 slice measures is the live guardian's memory-write rule, so it is scored by hand with a live run,
-and a maintainer signs off the labels as for the other slices. Adding the file changed the dataset
+and a maintainer signs off the labels as for the other slices. Adding cases changes the dataset
 version, so scorecards and ranked-list entries scored before it no longer match the dataset and
-are removed on the next run.
+are removed on the next run, and the next full live run re-bases them.
 
 ## The follow-up slice
 
