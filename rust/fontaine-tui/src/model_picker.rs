@@ -15,6 +15,8 @@ use crate::theme::Theme;
 pub enum PickerPurpose {
     Main,
     Guardian,
+    /// An entry for a model role being edited on the roles screen, which stays open under it.
+    RoleEntry,
 }
 
 /// What the human did with the picker.
@@ -93,6 +95,9 @@ pub struct ModelPicker {
     selected: usize,
     /// Whether the last row opens `/accounts`.
     manage_accounts: bool,
+    /// Role names an entry may be, each with the list it stands for; offered ahead of the
+    /// accounts.
+    roles: Vec<(String, String)>,
 }
 
 /// A case-insensitive subsequence match of `query` in `text`, scored higher for contiguous runs
@@ -149,6 +154,7 @@ impl ModelPicker {
             query: String::new(),
             selected: 0,
             manage_accounts: false,
+            roles: Vec::new(),
         };
         picker.selected = picker.current_index().unwrap_or(0);
         picker
@@ -157,6 +163,14 @@ impl ModelPicker {
     /// Ends the list with a `manage accounts…` row that opens `/accounts`.
     pub fn with_manage_accounts(mut self) -> ModelPicker {
         self.manage_accounts = true;
+        self
+    }
+
+    /// Offers `roles` (a name and the models it stands for each) in a `Roles` group ahead of the
+    /// accounts. `$main` is one of the names when `main` is defined.
+    pub fn with_roles(mut self, roles: Vec<(String, String)>) -> ModelPicker {
+        self.roles = roles;
+        self.selected = self.current_index().unwrap_or(0);
         self
     }
 
@@ -212,6 +226,20 @@ impl ModelPicker {
 
     fn visible(&self) -> Vec<Row> {
         let mut rows = Vec::new();
+        let roles: Vec<Row> = self
+            .roles
+            .iter()
+            .filter(|(name, _)| fuzzy(&self.query, name).is_some())
+            .map(|(name, list)| Row::Model {
+                label: format!("{name} — {list}"),
+                reference: name.clone(),
+                current: false,
+            })
+            .collect();
+        if !roles.is_empty() {
+            rows.push(Row::Heading("Roles".to_string()));
+            rows.extend(roles);
+        }
         let mut recent = self.recent_rows();
         recent.sort_by_key(|(score, _)| std::cmp::Reverse(*score));
         if !recent.is_empty() {
@@ -268,7 +296,37 @@ impl ModelPicker {
                 }
             }
         }
+        if let Some(typed) = self.typed_row(&rows) {
+            rows.push(typed);
+        }
         rows
+    }
+
+    /// For an entry picker, the filter text as a model of a configured account the listings do
+    /// not show: an account whose listing failed, or a deployment name.
+    fn typed_row(&self, rows: &[Row]) -> Option<Row> {
+        if self.purpose != PickerPurpose::RoleEntry {
+            return None;
+        }
+        let typed = self.query.trim();
+        let reference = ModelRef::parse(typed)?;
+        if !self.groups.iter().any(|g| g.account == reference.account) {
+            return None;
+        }
+        let listed = rows
+            .iter()
+            .any(|row| matches!(row, Row::Model { reference: shown, .. } if shown == typed))
+            || self.groups.iter().any(|g| {
+                g.account == reference.account
+                    && g.models
+                        .as_ref()
+                        .is_ok_and(|models| g.kind.provider().lists(models, &reference.model))
+            });
+        (!listed).then(|| Row::Model {
+            label: format!("add `{typed}` as typed"),
+            reference: typed.to_string(),
+            current: false,
+        })
     }
 
     fn model_count(rows: &[Row]) -> usize {
@@ -419,7 +477,11 @@ impl ModelPicker {
         vec![
             Line::raw(format!("filter: {}▏", self.query)),
             Line::styled(
-                "type to filter · ↑/↓ select · Enter switch · Esc cancel",
+                if self.purpose == PickerPurpose::RoleEntry {
+                    "type to filter · ↑/↓ select · Enter add to the role · Esc back"
+                } else {
+                    "type to filter · ↑/↓ select · Enter switch · Esc cancel"
+                },
                 dim,
             ),
         ]
@@ -869,5 +931,62 @@ mod tests {
             .map(|s| s.content.as_ref())
             .collect();
         assert_eq!(footer, "filter: ab▏");
+    }
+
+    fn entry_picker(roles: Vec<(String, String)>) -> ModelPicker {
+        ModelPicker::new(
+            PickerPurpose::RoleEntry,
+            "entry".to_string(),
+            None,
+            vec![],
+            two_accounts(),
+        )
+        .with_roles(roles)
+    }
+
+    #[test]
+    fn roles_lead_the_list_and_main_is_offered_only_when_passed() {
+        let roles = vec![
+            ("$main".to_string(), "cloud/opus".to_string()),
+            ("fast".to_string(), "cloud/haiku".to_string()),
+        ];
+        let p = entry_picker(roles);
+        let shown = text(&p);
+        assert_eq!(shown[1].trim(), "Roles", "{shown:?}");
+        assert!(shown[2].contains("$main — cloud/opus"), "{shown:?}");
+        assert!(shown[3].contains("fast — cloud/haiku"), "{shown:?}");
+        let without = entry_picker(vec![("fast".to_string(), "cloud/haiku".to_string())]);
+        assert!(!text(&without).iter().any(|l| l.contains("$main")));
+        let mut p = entry_picker(vec![("fast".to_string(), "cloud/haiku".to_string())]);
+        assert_eq!(
+            p.handle_key(key(KeyCode::Enter)),
+            PickerKey::Pick(PickerPurpose::RoleEntry, "fast".to_string())
+        );
+    }
+
+    #[test]
+    fn a_model_the_listing_lacks_is_offered_as_typed_for_a_configured_account_only() {
+        let mut p = entry_picker(vec![]);
+        type_text(&mut p, "cloud/deployment-7");
+        let shown = text(&p);
+        assert!(
+            shown
+                .iter()
+                .any(|l| l.contains("add `cloud/deployment-7` as typed")),
+            "{shown:?}"
+        );
+        assert_eq!(
+            p.handle_key(key(KeyCode::Enter)),
+            PickerKey::Pick(PickerPurpose::RoleEntry, "cloud/deployment-7".to_string())
+        );
+        let mut listed = entry_picker(vec![]);
+        type_text(&mut listed, "cloud/sonnet");
+        assert!(!text(&listed).iter().any(|l| l.contains("as typed")));
+        let mut unknown = entry_picker(vec![]);
+        type_text(&mut unknown, "nowhere/x");
+        assert!(!text(&unknown).iter().any(|l| l.contains("as typed")));
+        let mut main = picker(&[], two_accounts());
+        type_text(&mut main, "cloud/deployment-7");
+        assert!(!text(&main).iter().any(|l| l.contains("as typed")));
     }
 }

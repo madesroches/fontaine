@@ -624,7 +624,7 @@ as yours for the [guardian](guardian.md).
   order typed; while one executes, nothing else can be sent or queued.
 - The commands that act on the UI alone (`/status`, `/theme`, the panels, `/help`, `/recap`, `/cost`, …) run
   immediately, turn or no turn.
-- A queued command that opens a picker or dialog (`/model`, bare `/resume`, `/rewind`, `/login`, `/accounts`)
+- A queued command that opens a picker or dialog (`/model`, bare `/resume`, `/rewind`, `/login`, `/accounts`, `/roles`)
   holds the later queued entries until it closes. `/resume <name>` and `/branch` are refused while
   later entries remain, so a session switch cannot silently discard them.
 
@@ -812,6 +812,7 @@ error: an export never overwrites.
 | Command | Action |
 |---|---|
 | `/accounts [<account>]` | Opens the [accounts screen](#managing-accounts): every account with its endpoint, credential, models, settings and status, and the actions to edit, rename, test, add, log in and out, and remove. With an account name it opens on that account's detail. Only between turns. |
+| `/roles [<role>]` | Opens the [roles screen](#managing-model-roles): the six built-in model roles and your own, with the entries of each, and the actions to add, rename and delete a role and to add, remove and reorder its entries. With a role name it opens on that role's entries. Only between turns. |
 | `/add-dir <path>` | Adds a workspace root. The path is expanded, validated and canonicalized like `--add-dir`, so a leading `~` names your home directory; file tools may reach it from the next turn, with the conversation kept. Until then a file-tool call naming a path outside the roots is adjudicated like any unapproved call: the write tools (`write`, `edit`, `notebook_edit`) ask here, are judged by the guardian in `auto` and are denied in `dontAsk` and headless runs, while `lsp` is refused outright, with a hint naming this command and the session's scratch directory, which is always a root. The read-only tools (`read`, `ls`, `glob`, `grep`) ask or go to the guardian like any unapproved call. See [Permissions](permissions.md#the-pipeline). Only between turns. |
 | `/afk report [all]`, `/afk review` | [AFK mode](afk.md), the last stop of the Shift+Tab cycle, is for working while you are away: nothing is asked of you, each call that would have needed approval is denied with guidance to finish the allowed work or stop and report. `/afk report` shows the [report](afk.md#the-report) in the transcript (`all` lists every stretch), and `/afk review` shows it and, after a confirmation, lets a session [stopped by the temperature ceiling](afk.md#the-stop) run again, in `manual` if AFK was on. Both only between turns and only in the main conversation. `--permission-mode afk`, `--afk`, `default_mode = "afk"` and the cycle key enter AFK; no tool does. Entering it is refused while the guardian is disabled, and `/guardian-disable` while AFK is on or stopped. |
 | `/agents`, `/tasks` | Opens the [agents panel](#the-agents-panel): every subagent, ended ones included until a `/clear` prunes them, and the background jobs. |
@@ -1077,7 +1078,7 @@ environment variable (`--model`, screen-reader mode) is not labelled as such.
 
 Typing filters the rows by key, space included. Up and Down select and wrap around, and Esc closes.
 
-Fourteen rows can be changed, marked `✎`. The rest are read-only: guardian, permission,
+Fifteen rows can be changed, marked `✎`. The rest are read-only: guardian, permission,
 network, telemetry, `env`, hook and MCP keys change what the guardian and the permission pipeline
 allow or send data off the machine, so they take a deliberate edit of the settings file. The
 `accounts` row opens the [accounts screen](#managing-accounts), which validates each edit like a
@@ -1101,6 +1102,7 @@ editing stays in the files too; see [Permissions](permissions.md).
 | `model.effort` | Read-only; shows the level the session runs at, which `--effort` and `/effort` can move off the setting | From the next launch |
 | `guardian.model` | Closes the panel and opens the guardian picker | At once, as `/guardian-model` |
 | `accounts` | Closes the panel and opens the [accounts screen](#managing-accounts) | At once, as `/accounts` |
+| `models.roles` | Closes the panel and opens the [roles screen](#managing-model-roles) | At once, as `/roles` |
 
 Del removes the key from the user file (a reset); resetting `tui.theme` also switches to the
 theme the other settings files give, or the default theme when none sets one. Del does nothing on the two model rows, since removing `model.model` would send the
@@ -1266,6 +1268,70 @@ it are denied until it has a credential again.
 is refused while the live main model, the live guardian or a `[guardian.composition]` read model
 uses the account, while your user file's `[model] model`, `[guardian] model`,
 `[guardian.composition] model` or a `[guardian.composition.reads.*] model` names it, and for an account defined in a settings file other than your user file.
+
+## Managing model roles
+
+`/roles` opens the roles screen above the message box. It lists the six built-in [model
+roles](configuration.md#modelsroles) (`main`, `critique`, `setup`, `compaction`, `advisor`,
+`fallback`), which are always shown whether or not they are defined, then your own. The selected
+role is shown in full: where it is defined, its numbered entries, the models they resolve to and
+what names the role. The `models.roles` row of [`/config`](#settings-panel) opens the same screen,
+and `/roles <role>` opens on that role's entries. It cannot be used on a [remote
+device](remote.md), and only between turns.
+
+From 100 columns the list and the selected role share the screen. Narrower, and in screen-reader
+mode, the list is shown alone and Enter opens the role; Esc goes back.
+
+| Where | Key | Action |
+|---|---|---|
+| List | ↑↓ | Moves between roles |
+| List | Tab, →, Enter (narrow) | Edits the role's entries |
+| List | `a` | Adds a role: type a name, which is checked as you type (letters, digits, `_` and `-`, not already defined) |
+| List | `r` | Renames one of your roles, after a confirmation that lists the settings it rewrites |
+| List | `d` | Deletes a role, after a confirmation that says what falls back |
+| List | Esc | Closes the screen |
+| Entries | ↑↓ | Moves between entries |
+| Entries | Shift-↑↓, `K`, `J` | Moves the entry up or down |
+| Entries | `a`, Enter on `+ add entry` | Opens the picker to add an entry |
+| Entries | Del | Removes the entry |
+| Entries | `s` | Saves the role |
+| Entries | Esc | Goes back; asks to discard when the draft differs |
+
+Entries are edited as a draft, so a role can be invalid half-way through an edit; nothing is written
+until `s`. Saving an empty draft is refused: delete the role instead. The entry picker is the model
+picker with a `Roles` group first: `$main` (when `main` is defined) and every other role, each with
+the models it stands for. A name typed as `<account>/<model>` for a configured account that the
+listing does not show is offered as `add <name> as typed`. A duplicate entry is refused.
+
+A save is checked as a config load would check it (an unknown account or role, an empty list, a role
+that reaches itself, an `[agents.types.*] model` or user agent file that would name an undefined
+role), written to your user settings file with its comments and layout kept, and then applied to
+the running session:
+
+- The roles that subagents, compaction, critique, setup and `fallback` read change at once, and each
+  shared list stays on the entry it is serving when that entry is still in the list.
+- When the session runs on the role (or on `main`), the main model follows the edit: it stays on its
+  serving entry if that survives and moves to the first entry otherwise. A list given with
+  `--model` is never moved.
+- A guardian on the main-model fallback follows the main model; a pinned or validated guardian and
+  its composition are not touched, since roles never apply to them.
+- The `advisor` tool appears or goes with the `advisor` role, and the role listings of the `agent`
+  and `models` tools are refreshed.
+- Subagents already running keep the list they started with.
+
+`main` is written to the key your file already uses: `[models.roles] main` when it has one,
+otherwise `[model] model` (a string for one entry, a list for more), so a later `/model` can still
+save a single choice. `main` can be neither deleted nor renamed, and neither can the role the
+session runs on be deleted.
+
+A role defined in a `--settings` file, and `[model] model` set by a trusted project-local file, are
+drawn dimmed and read-only: edit them where they are defined. A role that other settings name cannot
+be deleted; the screen lists the settings and agent files that name it. A rename rewrites the role's
+name in your user file (other roles, `[model] model` and `[agents.types.*] model`) and is refused
+while a `--settings` or project-local setting, or one of your agent files, still names the old
+name. Project and plugin agent files that name a deleted or renamed role do not block it: they run
+on the session model, as they do for any undefined role. Renaming a role to a built-in name, such as
+`advisor`, defines that role.
 
 ### When no model is ready at startup
 

@@ -49,6 +49,8 @@ pub enum Command {
     AutoModeSetup,
     /// `/accounts [account]`.
     Accounts(String),
+    /// `/roles [role]`.
+    Roles(String),
     /// `/login [account]`.
     Login(String),
     /// `/logout [account]`.
@@ -215,6 +217,7 @@ impl Command {
             Command::Remote(_) => Some("remote"),
             Command::AutoModeSetup => Some("auto-mode-setup"),
             Command::Accounts(_) => Some("accounts"),
+            Command::Roles(_) => Some("roles"),
             Command::Login(_) => Some("login"),
             Command::Logout(_) => Some("logout"),
             Command::Help => Some("help"),
@@ -298,6 +301,7 @@ impl Command {
             }
             Command::Config
             | Command::Accounts(_)
+            | Command::Roles(_)
             | Command::Login(_)
             | Command::Logout(_)
             | Command::AutoModeSetup
@@ -713,6 +717,14 @@ pub const BUILTINS: &[Builtin] = &[
         hint: None,
         description: "restore the code, the conversation or both to an earlier prompt",
         command: Command::Rewind,
+        mid_turn: MidTurn::No,
+    },
+    Builtin {
+        name: "roles",
+        aliases: &[],
+        hint: Some("[role]"),
+        description: "edit the model roles: add, rename, delete, reorder entries",
+        command: Command::Roles,
         mid_turn: MidTurn::No,
     },
     Builtin {
@@ -1271,6 +1283,11 @@ mod tests {
             parse_command("/accounts"),
             Some(Command::Accounts(String::new()))
         );
+        assert_eq!(
+            parse_command("/roles coding"),
+            Some(Command::Roles("coding".into()))
+        );
+        assert_eq!(parse_command("/roles"), Some(Command::Roles(String::new())));
         assert_eq!(
             parse_command("/logout work"),
             Some(Command::Logout("work".into()))
@@ -2026,6 +2043,8 @@ mod device_tests {
             "/login",
             "/accounts",
             "/accounts work",
+            "/roles",
+            "/roles coding",
             "/logout",
             "/logout work",
             "/auto-mode-setup",

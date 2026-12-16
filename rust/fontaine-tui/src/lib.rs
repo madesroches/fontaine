@@ -39,6 +39,7 @@ pub mod remote;
 pub mod reports;
 pub mod resume_picker;
 pub mod rewind;
+pub mod roles_screen;
 pub mod screen;
 pub mod server_prompt;
 pub mod setup;
@@ -95,6 +96,7 @@ use accounts_screen::AccountsKey;
 use model_picker::PickerPurpose;
 use recent::RecentModels;
 use reports::McpState;
+use roles_screen::RolesKey;
 use screen::{Anchored, FrameWriter, Screen, Tty};
 use theme::Theme;
 
@@ -424,6 +426,8 @@ struct Ui<R> {
     pending_config: VecDeque<ConfigKey>,
     /// Requests the accounts screen made while a turn ran, carried out once it is over.
     pending_accounts: VecDeque<AccountsKey>,
+    /// Requests the roles screen made while a turn ran, carried out once it is over.
+    pending_roles: VecDeque<RolesKey>,
     data_dir: PathBuf,
     pending_drafts: fontaine_sdk::core::bug_drafts::Pending,
     user_config: Option<PathBuf>,
@@ -620,6 +624,7 @@ pub async fn drive(
         config_pending: Default::default(),
         pending_config: VecDeque::new(),
         pending_accounts: VecDeque::new(),
+        pending_roles: VecDeque::new(),
         data_dir,
         pending_drafts: Default::default(),
         user_config,

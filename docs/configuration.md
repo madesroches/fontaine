@@ -662,6 +662,10 @@ of another role, and a bare name (no `/`) stands for its role's list everywhere 
 accepted: `--model`, `[model] model`, `[agents.types.<name>] model`, an [agent file](extensions.md#agent-files)'s `model`,
 the `agent` tool's `model` argument and `/model`. The list is a preference order.
 
+You can edit roles from the terminal with [`/roles`](tui.md#managing-model-roles) instead of the
+file: each save is checked like a load and applied to the running session. `main` is written to the
+key your file already uses (`[models.roles] main`, else `[model] model`).
+
 ```toml
 [models.roles]
 main       = ["anthropic/claude-opus-5-5"]

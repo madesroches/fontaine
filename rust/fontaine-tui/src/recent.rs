@@ -74,7 +74,7 @@ impl RecentModels {
 
     fn list_mut(&mut self, purpose: PickerPurpose) -> &mut Vec<String> {
         match purpose {
-            PickerPurpose::Main => &mut self.main,
+            PickerPurpose::Main | PickerPurpose::RoleEntry => &mut self.main,
             PickerPurpose::Guardian => &mut self.guardian,
         }
     }
@@ -82,7 +82,7 @@ impl RecentModels {
     /// The models for `purpose`, most recent first.
     pub fn list(&self, purpose: PickerPurpose) -> Vec<ModelRef> {
         let list = match purpose {
-            PickerPurpose::Main => &self.main,
+            PickerPurpose::Main | PickerPurpose::RoleEntry => &self.main,
             PickerPurpose::Guardian => &self.guardian,
         };
         list.iter()
@@ -123,6 +123,10 @@ impl RecentModels {
     /// Moves `model` to the front of the list for `purpose`. Returns an error to show once when
     /// the file could not be written.
     pub fn record(&mut self, purpose: PickerPurpose, model: &ModelRef) -> Option<String> {
+        // A role entry is not a model the human switched to.
+        if purpose == PickerPurpose::RoleEntry {
+            return None;
+        }
         let text = model.to_string();
         let list = self.list_mut(purpose);
         list.retain(|entry| *entry != text);

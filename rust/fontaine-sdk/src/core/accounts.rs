@@ -855,7 +855,7 @@ fn config_keys_naming(config: &Config, name: &str) -> Vec<String> {
 /// [`config_keys_naming`] spells it). Decided by provenance, not value: the session persists
 /// `/model` and `/guardian-model` to the user file without refreshing its merged config, so a key
 /// the user file wins may hold a stale value, while a key another layer wins cannot change.
-fn won_outside_user_file(config: &Config, display: &str) -> bool {
+pub(crate) fn won_outside_user_file(config: &Config, display: &str) -> bool {
     let wins = |path: &str| {
         config
             .sources

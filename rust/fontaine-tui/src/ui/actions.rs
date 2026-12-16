@@ -39,6 +39,9 @@ impl<R: FnMut(&mut App)> Ui<R> {
             Action::Accounts(request) if deferral == Deferral::Queue => {
                 self.queue_accounts(request);
             }
+            Action::Roles(request) if deferral == Deferral::Queue => {
+                self.pending_roles.push_back(request);
+            }
             Action::Config(change) if deferral == Deferral::Queue => {
                 self.pending_config.push_back(change);
             }
@@ -47,6 +50,9 @@ impl<R: FnMut(&mut App)> Ui<R> {
             }
             Action::OpenAccounts if deferral == Deferral::Queue => {
                 self.pending_config.push_back(ConfigKey::OpenAccounts);
+            }
+            Action::OpenRoles if deferral == Deferral::Queue => {
+                self.pending_config.push_back(ConfigKey::OpenRoles);
             }
             other => return Some(other),
         }
@@ -68,6 +74,8 @@ impl<R: FnMut(&mut App)> Ui<R> {
             Action::Config(change) => self.config_change(runtime, change),
             Action::OpenPicker(slot) => self.open_config_picker(runtime, slot).await,
             Action::OpenAccounts => self.open_accounts(runtime, None).await,
+            Action::Roles(request) => self.roles_request(runtime, request).await,
+            Action::OpenRoles => self.open_roles(runtime, None).await,
             other => return Some(other),
         }
         None

@@ -49,7 +49,8 @@ impl<R: FnMut(&mut App)> Ui<R> {
             ConfigKey::None
             | ConfigKey::Close
             | ConfigKey::OpenPicker(_)
-            | ConfigKey::OpenAccounts => return,
+            | ConfigKey::OpenAccounts
+            | ConfigKey::OpenRoles => return,
         };
         let Some(file) = self.user_config.clone() else {
             self.config_report(
