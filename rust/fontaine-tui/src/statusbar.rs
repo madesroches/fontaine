@@ -399,9 +399,12 @@ pub fn snapshot(app: &App, data: &SnapshotData) -> StatuslineSnapshot {
             .effort
             .map_or_else(String::new, |level| format!("effort {level}"))),
     );
+    // The agent list below the bar already names each running subagent; a script's `{agents}` is its own choice.
+    let agents_listed = !data.scripted && app.agent_list.has_rows();
     put(
         "agents",
         dim(match app.status.running_agents {
+            _ if agents_listed => String::new(),
             0 => String::new(),
             1 => "1 agent running".to_string(),
             n => format!("{n} agents running"),
@@ -1131,6 +1134,54 @@ mod tests {
             text.contains("· 2 agents running · 1 monitor running · CUSTOM"),
             "{text}"
         );
+    }
+
+    fn listed(app: &mut App) {
+        use crate::agent_list::ListRow;
+        use fontaine_sdk::agents::runner::ChildStatus;
+        let row = |id: Option<&str>, name: &str, status: Option<ChildStatus>| ListRow {
+            id: id.map(str::to_string),
+            name: name.to_string(),
+            depth: 0,
+            agent_type: String::new(),
+            model: String::new(),
+            effort: None,
+            status,
+            elapsed: std::time::Duration::ZERO,
+            spend: String::new(),
+            unpriced: false,
+            writing: 0,
+            idle: false,
+        };
+        app.agent_list.set_rows(vec![
+            row(None, "main", None),
+            row(Some("agent-1"), "worker", Some(ChildStatus::Running)),
+        ]);
+    }
+
+    #[test]
+    fn the_default_bar_leaves_the_agents_to_the_agent_list() {
+        let mut app = App::new(PermissionMode::Manual, "m".into());
+        app.status.running_agents = 2;
+        app.status.background_monitors = 1;
+        app.status.command_line = Some("CUSTOM".into());
+        listed(&mut app);
+        let text = bar(&app);
+        assert!(text.contains("· 1 monitor running · CUSTOM"), "{text}");
+        assert!(!text.contains("agents running"), "{text}");
+    }
+
+    #[test]
+    fn a_script_places_the_agents_count_even_beside_the_agent_list() {
+        let mut app = App::new(PermissionMode::Manual, "m".into());
+        listed(&mut app);
+        app.status.running_agents = 2;
+        let text = scripted(
+            &app,
+            r#"pub fn statusline(ctx) { ctx.format("{agents}") }"#,
+            120,
+        );
+        assert!(text.starts_with("2 agents running"), "{text}");
     }
 
     #[test]

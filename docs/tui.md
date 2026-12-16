@@ -115,7 +115,7 @@ tools are checked like any `arbitrary` tool. A headless run does not ask and loa
 
 ## Status bar
 
-The bar shows the permission mode, the directory the shell is in with the git branch checked out there (`~/work/app (main)`; a detached `HEAD` shows its short commit, the home directory is `~`, a long path is cut from the left with `…`), the model (followed by the [subscription quota](#subscription-quota) of the main and the guardian account when they have one, then `effort <level>` while a [reasoning effort](configuration.md#model) is set), how many subagents are running, how many [background jobs](tools.md#background-jobs) are (`1 shell running`, `2 shells, 1 monitor running`; shells and monitors are counted apart, and the clause shows during a turn as well as idle), `⏱ N` when `N` [scheduled tasks](#scheduled-prompts) exist, `◎ goal 12m` while a [goal](#goals) is active (`◎ goal paused` when it waits for you), `ctx 42%` for the share of the model's context window in use once the window is known, `$0.1234` for the session's spend once a call was priced (`$0.1234 est.` when any of it is a list-price estimate), and a key
+The bar shows the permission mode, the directory the shell is in with the git branch checked out there (`~/work/app (main)`; a detached `HEAD` shows its short commit, the home directory is `~`, a long path is cut from the left with `…`), the model (followed by the [subscription quota](#subscription-quota) of the main and the guardian account when they have one, then `effort <level>` while a [reasoning effort](configuration.md#model) is set), how many subagents are running when no [agent list](#the-agent-list-and-the-agent-view) is drawn below it (an [attached terminal](remote.md) has none), how many [background jobs](tools.md#background-jobs) are (`1 shell running`, `2 shells, 1 monitor running`; shells and monitors are counted apart, and the clause shows during a turn as well as idle), `⏱ N` when `N` [scheduled tasks](#scheduled-prompts) exist, `◎ goal 12m` while a [goal](#goals) is active (`◎ goal paused` when it waits for you), `ctx 42%` for the share of the model's context window in use once the window is known, `$0.1234` for the session's spend once a call was priced (`$0.1234 est.` when any of it is a list-price estimate), and a key
 hint rendered from the effective [keybindings](#remapping-the-keys). With [vim input
 mode](#vim-input-mode) on, the bar also shows `vim:insert` or `vim:normal` after the mode. The
 mode labels are `manual`,
@@ -202,7 +202,7 @@ literal text. A placeholder expands to its segment's styled runs, and a literal 
 **segment** is a preformatted piece of the bar, empty when it has nothing to show: `mode`, `vim`,
 `location`, `dir`, `branch`, `model`, `quota`, `quota.guardian`, `effort`, `agents`, `jobs`,
 `scheduled`, `bug_drafts`, `goal`, `remote`, `hint`, `context`, `cost`, `session_id`, `version` and
-`command`. A **value** placeholder expands to its bare number as plain text, and to nothing when it
+`command`. The default line leaves `agents` empty while the agent list has rows, since the list names the running subagents; in a script, `{agents}` is always the count. A **value** placeholder expands to its bare number as plain text, and to nothing when it
 is not known: `context.used_percentage`, `context.remaining_percentage`, `context.total_tokens`,
 `context.window_size` and `cost.total_cost_usd` (four decimals). A name that is neither is an error
 raised when the script runs. `ctx.segment(name)` is the same lookup for one name.
