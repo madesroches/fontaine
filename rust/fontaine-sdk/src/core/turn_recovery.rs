@@ -359,11 +359,6 @@ async fn decide<S: AsyncStore + ?Sized>(
     let held = main.len();
     let mut stale_fold = false;
     let mut stale_settled = false;
-    let decided = |recovery, stale_fold, stale_settled| Decision {
-        recovery,
-        stale_fold,
-        stale_settled,
-    };
     if journaled.is_empty() {
         // A fold that crashed after its append left its mark behind, guarding this empty
         // journal; the log already holds what the append wrote. The mark is only cleared
@@ -371,45 +366,49 @@ async fn decide<S: AsyncStore + ?Sized>(
         // be cut without folding.
         if let Some(mark) = FOLD_MARK.read(store, log).await? {
             if mark.journal_bytes == 0 && held == mark.log_len + mark.appended {
-                return Ok(decided(Recovery::AlreadyFolded, false, false));
+                return Ok(Decision {
+                    recovery: Recovery::AlreadyFolded,
+                    stale_fold: false,
+                    stale_settled: false,
+                });
             }
             // Stale: whatever it recorded, it does not guard this empty journal.
             stale_fold = true;
         }
         let Some(fallback) = fallback else {
             // The settled mark outlives its journal only the same way; it goes with it.
-            return Ok(decided(
-                Recovery::Nothing {
+            return Ok(Decision {
+                recovery: Recovery::Nothing {
                     spent_record: false,
                 },
                 stale_fold,
-                false,
-            ));
+                stale_settled: false,
+            });
         };
         // A log past the run's start holds a failed attempt the recovery hook saved, prompt
         // included, so only the interruption is left to mark — but only when the surface
         // passed the fallback.
         let past_start = held > fallback.log_len_before;
         if past_start && !cut_short {
-            return Ok(decided(
-                Recovery::Nothing { spent_record: true },
+            return Ok(Decision {
+                recovery: Recovery::Nothing { spent_record: true },
                 stale_fold,
-                false,
-            ));
+                stale_settled: false,
+            });
         }
         let messages = if past_start {
             vec![marker.clone()]
         } else {
             vec![Arc::new(fallback.prompt), marker.clone()]
         };
-        return Ok(decided(
-            Recovery::Fold {
+        return Ok(Decision {
+            recovery: Recovery::Fold {
                 messages,
                 empty_journal: true,
             },
             stale_fold,
-            false,
-        ));
+            stale_settled: false,
+        });
     }
     // A fold that crashed after its append left its mark behind; the log already holds what
     // the append wrote. The mark fits whether the append carried the journal's messages and
@@ -417,7 +416,11 @@ async fn decide<S: AsyncStore + ?Sized>(
     if FOLD_MARK.read(store, log).await?.is_some_and(|mark| {
         mark.journal_bytes == journal_bytes && mark.log_len + mark.appended == held
     }) {
-        return Ok(decided(Recovery::AlreadyFolded, false, false));
+        return Ok(Decision {
+            recovery: Recovery::AlreadyFolded,
+            stale_fold: false,
+            stale_settled: false,
+        });
     }
     // A settled run's messages were saved before its journal was cut; a process that died
     // between the save and the cut, or a cut that failed, leaves both full. The settled mark
@@ -431,13 +434,13 @@ async fn decide<S: AsyncStore + ?Sized>(
         if mark.journal_bytes == journal_bytes
             && journal_is_landed_at(journaled, main, mark.log_len)
         {
-            return Ok(decided(
-                Recovery::Landed {
+            return Ok(Decision {
+                recovery: Recovery::Landed {
                     owes_marker: cut_short,
                 },
-                false,
-                false,
-            ));
+                stale_fold: false,
+                stale_settled: false,
+            });
         }
         // Stale: whatever it recorded, this journal is not the settled one it guarded.
         stale_settled = true;
@@ -453,24 +456,24 @@ async fn decide<S: AsyncStore + ?Sized>(
     if let Some(count_before) = fallback.as_ref().map(|fallback| fallback.log_len_before)
         && journal_is_landed_at(journaled, main, count_before)
     {
-        return Ok(decided(
-            Recovery::Landed {
+        return Ok(Decision {
+            recovery: Recovery::Landed {
                 owes_marker: cut_short,
             },
-            false,
+            stale_fold: false,
             stale_settled,
-        ));
+        });
     }
     let mut messages = journaled.to_vec();
     messages.push(marker.clone());
-    Ok(decided(
-        Recovery::Fold {
+    Ok(Decision {
+        recovery: Recovery::Fold {
             messages,
             empty_journal: false,
         },
-        false,
+        stale_fold: false,
         stale_settled,
-    ))
+    })
 }
 
 /// Carries out a decision; returns whether anything was folded.
