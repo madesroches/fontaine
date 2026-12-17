@@ -284,7 +284,7 @@ impl Pg2Scanner {
                     self.timeout.as_secs()
                 ))
             }
-            Ok(Err(e)) => failed(format!("the scan failed: {e}")),
+            Ok(Err(e)) => failed(format!("the scan failed: {}", chain(&e))),
             Ok(Ok(Err(error))) => failed(chain(&error)),
             Ok(Ok(Ok(score))) if score >= FLAG_THRESHOLD => Scan::Flagged {
                 reason: format!("PromptGuard 2 scored this result {score:.2} for injection"),

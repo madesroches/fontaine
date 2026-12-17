@@ -4,8 +4,8 @@ use rig_core::providers::openai::wire::Dialect;
 
 use super::ServedModel;
 use super::kimi_quota::REQUEST_TIMEOUT;
+use crate::core::RuntimeError;
 use crate::core::transport::reqwest_client;
-use crate::tools::error_chain::chain;
 
 /// The one gateway dialect every `openai-compatible` account speaks. Its name is the vendor
 /// rig prices by, so it is the kind name and never an account name: such endpoints are unpriced.
@@ -36,25 +36,25 @@ impl ModelsFetcher {
     }
 
     /// `Err` carries why the listing could not be read; `Ok(None)` is a listing without the model.
-    pub(crate) async fn served(&self, model: &str) -> Result<Option<ServedModel>, String> {
+    pub(crate) async fn served(&self, model: &str) -> Result<Option<ServedModel>, RuntimeError> {
         let mut request = self.client.get(&self.url).timeout(REQUEST_TIMEOUT);
         if let Some(key) = &self.key {
             request = request.bearer_auth(key);
         }
-        let response = request.send().await.map_err(|e| {
-            format!(
-                "could not fetch the model list: {}",
-                chain(&e.without_url())
-            )
-        })?;
+        let response = request
+            .send()
+            .await
+            .map_err(|e| RuntimeError::caused("could not fetch the model list", e.without_url()))?;
         let status = response.status();
         if !status.is_success() {
-            return Err(format!("the model list replied {status}"));
+            return Err(RuntimeError::new(format!(
+                "the model list replied {status}"
+            )));
         }
         let body = response
             .text()
             .await
-            .map_err(|e| format!("could not read the model list: {}", chain(&e.without_url())))?;
+            .map_err(|e| RuntimeError::caused("could not read the model list", e.without_url()))?;
         Ok(parse_served(&body, model))
     }
 }
@@ -79,6 +79,7 @@ fn parse_served(body: &str, model: &str) -> Option<ServedModel> {
 
 #[cfg(test)]
 mod tests {
+    use crate::tools::error_chain::chain;
     use crate::tools::tls::LoadedNetwork;
     use wiremock::matchers::{header, method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -119,7 +120,7 @@ mod tests {
         let body = format!(r#"{{"data": [{{"id": "other"}}, {ENTRY}]}}"#);
         let server = serve(ResponseTemplate::new(200).set_body_string(body)).await;
         let served = fetcher(&server, None).served("kimi-for-coding").await;
-        assert_eq!(served, Ok(Some(kimi())));
+        assert_eq!(served.unwrap(), Some(kimi()));
     }
 
     #[tokio::test]
@@ -134,7 +135,7 @@ mod tests {
         let served = fetcher(&server, Some("sk-x"))
             .served("kimi-for-coding")
             .await;
-        assert_eq!(served, Ok(Some(kimi())));
+        assert_eq!(served.unwrap(), Some(kimi()));
     }
 
     #[tokio::test]
@@ -143,8 +144,11 @@ mod tests {
             serve(ResponseTemplate::new(200).set_body_string(r#"{"data": [{"id": "other"}]}"#))
                 .await;
         assert_eq!(
-            fetcher(&server, None).served("kimi-for-coding").await,
-            Ok(None)
+            fetcher(&server, None)
+                .served("kimi-for-coding")
+                .await
+                .unwrap(),
+            None
         );
     }
 
@@ -155,7 +159,28 @@ mod tests {
             .served("kimi-for-coding")
             .await
             .expect_err("a 500 is a failure");
+        let reason = chain(&reason);
         assert!(reason.contains("500"), "{reason}");
+    }
+
+    #[tokio::test]
+    async fn a_refused_connection_keeps_its_cause() {
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let fetcher = ModelsFetcher {
+            client: reqwest_client(&LoadedNetwork::default()).expect("the client builds"),
+            url: format!("http://127.0.0.1:{port}/models"),
+            key: None,
+        };
+        let error = fetcher
+            .served("kimi-for-coding")
+            .await
+            .expect_err("nothing listens");
+        assert!(std::error::Error::source(&error).is_some());
+        assert!(chain(&error).starts_with("could not fetch the model list: "));
     }
 
     #[tokio::test]
@@ -165,12 +190,15 @@ mod tests {
         )
         .await;
         assert_eq!(
-            fetcher(&bare, None).served("kimi-for-coding").await,
-            Ok(Some(ServedModel {
+            fetcher(&bare, None)
+                .served("kimi-for-coding")
+                .await
+                .unwrap(),
+            Some(ServedModel {
                 id: "kimi-for-coding".into(),
                 display_name: None,
                 context_length: None,
-            }))
+            })
         );
         let limited = serve(ResponseTemplate::new(200).set_body_string(
             r#"{"data": [{"id": "kimi-for-coding", "limit": {"context": 262144}}]}"#,

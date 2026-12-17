@@ -1,6 +1,7 @@
 //! The account kinds. Each kind is one module implementing [`Provider`]; resolution, login and
 //! listing code only ever talk to the trait, so a new kind is a module and one registry line.
 
+use std::error::Error;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -17,6 +18,7 @@ use rig_core::providers::anthropic::Messages;
 use rig_core::providers::anthropic::completion::CacheTtl as RigTtl;
 use rig_core::providers::registry::ProviderId;
 
+use crate::core::RuntimeError;
 use crate::core::config::{Account, CacheTtl};
 use crate::core::credentials::StoredCredential;
 use crate::core::models::SharedEnv;
@@ -201,7 +203,7 @@ pub trait Provider: Send + Sync + 'static {
         available.iter().any(|id| id == model)
     }
 
-    fn connect(&self, ctx: ConnectContext<'_>) -> Result<Arc<dyn AccountClient>, String>;
+    fn connect(&self, ctx: ConnectContext<'_>) -> Result<Arc<dyn AccountClient>, ConnectError>;
 
     /// The sign-in `/login` runs instead of prompting for a key.
     fn sign_in(&self) -> Option<&dyn SignIn> {
@@ -370,7 +372,10 @@ pub trait AccountClient: Send + Sync {
     fn list(&self) -> BoxFuture<'_, Result<Vec<String>, Box<ProviderError>>>;
     /// What the endpoint says about `model` beyond its id, when it offers it. `Err` carries why
     /// the lookup failed: this is provenance for a record and never gates a run.
-    fn served_model(&self, _model: &str) -> BoxFuture<'_, Result<Option<ServedModel>, String>> {
+    fn served_model(
+        &self,
+        _model: &str,
+    ) -> BoxFuture<'_, Result<Option<ServedModel>, RuntimeError>> {
         Box::pin(std::future::ready(Ok(None)))
     }
 }
@@ -453,6 +458,38 @@ pub(crate) fn vendor(name: &str) -> ProviderId {
     ProviderId::catalog(name).expect("rig's catalog lists every vendor a kind names")
 }
 
+/// Why an account's client could not be built or asked. Display names the account; the cause is
+/// `source()`, so render it with `chain`.
+#[derive(Debug)]
+pub struct ConnectError {
+    pub account: String,
+    source: Box<dyn Error + Send + Sync>,
+}
+
+impl ConnectError {
+    pub fn new(
+        account: impl Into<String>,
+        source: impl Into<Box<dyn Error + Send + Sync>>,
+    ) -> Self {
+        ConnectError {
+            account: account.into(),
+            source: source.into(),
+        }
+    }
+}
+
+impl std::fmt::Display for ConnectError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "account `{}`", self.account)
+    }
+}
+
+impl Error for ConnectError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        Some(&*self.source)
+    }
+}
+
 pub struct ConnectContext<'a> {
     pub account_name: &'a str,
     pub account: &'a Account,
@@ -476,9 +513,13 @@ impl ConnectContext<'_> {
     }
 
     /// The HTTP client every provider sends through, with the network settings applied.
-    pub(crate) fn http(&self) -> Result<crate::core::transport::CausedClient, String> {
-        crate::core::transport::caused_client(self.network)
-            .map_err(|e| crate::tools::error_chain::chain(&e))
+    pub(crate) fn http(&self) -> Result<crate::core::transport::CausedClient, ConnectError> {
+        crate::core::transport::caused_client(self.network).map_err(|e| self.error(e))
+    }
+
+    /// A connect failure for this account.
+    pub(crate) fn error(&self, source: impl Into<Box<dyn Error + Send + Sync>>) -> ConnectError {
+        ConnectError::new(self.account_name, source)
     }
 
     pub(crate) fn base_url(&self) -> Option<&str> {
@@ -566,6 +607,18 @@ mod tests {
 
     #[tokio::test]
     async fn a_kind_without_an_override_serves_no_entry() {
-        assert_eq!(NoOverride.served_model("m").await, Ok(None));
+        assert!(matches!(NoOverride.served_model("m").await, Ok(None)));
+    }
+
+    #[test]
+    fn connect_error_names_the_account_and_keeps_the_cause() {
+        use crate::tools::error_chain::chain;
+        let e = ConnectError::new(
+            "x",
+            RuntimeError::caused("context", std::io::Error::other("cause")),
+        );
+        assert_eq!(e.to_string(), "account `x`");
+        assert!(e.source().is_some());
+        assert_eq!(chain(&e), "account `x`: context: cause");
     }
 }

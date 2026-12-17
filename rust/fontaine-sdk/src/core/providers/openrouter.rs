@@ -17,7 +17,8 @@ use rig_core::providers::registry::ProviderId;
 
 use super::derived_facts::unlisted_facts;
 use super::{
-    AccountClient, CacheScope, ConnectContext, CredentialPolicy, PromptCaching, Provider, vendor,
+    AccountClient, CacheScope, ConnectContext, ConnectError, CredentialPolicy, PromptCaching,
+    Provider, vendor,
 };
 
 pub struct OpenRouter;
@@ -47,7 +48,7 @@ impl Provider for OpenRouter {
         true
     }
 
-    fn connect(&self, ctx: ConnectContext<'_>) -> Result<Arc<dyn AccountClient>, String> {
+    fn connect(&self, ctx: ConnectContext<'_>) -> Result<Arc<dyn AccountClient>, ConnectError> {
         // Chat only: the marker rewrite lives on that wire, and every upstream speaks it.
         let mut config = OpenAIConfig::with_key(&OPENROUTER, ctx.api_key().unwrap_or_default())
             .with_route(Route::Chat);

@@ -105,6 +105,12 @@ All notable changes are recorded here. The format follows
 - Crash recovery of an unsettled turn names its cleanup sequences and decides what a turn is owed
   before acting on it; the fold, settled and run-record files share one `MarkFile` type. On-disk
   file names and recovery behavior are unchanged (#937).
+- **Breaking:** `Provider::connect` returns the new `providers::ConnectError` (the account, with the
+  cause as `source()`); `AccountClient::served_model` returns `RuntimeError` and
+  `ModelHandle::served_model` returns `ConnectError`; `AgentRuntime::run_user_shell`,
+  `agent::resolved_server` and `agent::server_spec` return `RuntimeError`;
+  `McpResourceQueries::read_resource` returns a boxed error; `PluginError` and `CompositionError`
+  gain a `source` and are no longer `Clone`, `PartialEq` or `Eq` (#941).
 
 ### Fixed
 
@@ -133,6 +139,10 @@ All notable changes are recorded here. The format follows
   `[remote] relay` read now keep an error's cause: messages show the full chain, `attach` reads the
   key through the SDK's typed `[remote]` section, and an eval case's `session_facts` are parsed once
   when the case is read (#942).
+- The SDK's provider connections, `/models` lookups, plugin and marketplace files, guardian
+  compositions, `!` commands, MCP server resolution and resource reads now keep an error's cause
+  instead of flattening it into text, and the guardian's fail-closed explanations, the plugin update
+  warnings and `/plugin marketplace list` show the full chain (#941).
 
 ## [0.2.0] - 2026-12-08
 

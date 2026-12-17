@@ -14,7 +14,7 @@ use rig_core::{DynModel, Model};
 
 use super::derived_facts::unlisted;
 use super::list_ids;
-use super::{AccountClient, ConnectContext, CredentialPolicy, Provider, vendor};
+use super::{AccountClient, ConnectContext, ConnectError, CredentialPolicy, Provider, vendor};
 use crate::core::transport::reqwest_client;
 use crate::guardian::{OutputMode, OutputProbe, ProbeOutcome};
 use crate::tools::error_chain::chain;
@@ -51,7 +51,7 @@ impl Provider for Ollama {
         true
     }
 
-    fn connect(&self, ctx: ConnectContext<'_>) -> Result<Arc<dyn AccountClient>, String> {
+    fn connect(&self, ctx: ConnectContext<'_>) -> Result<Arc<dyn AccountClient>, ConnectError> {
         let mut config = OllamaConfig::new();
         if let Some(url) = ctx.base_url() {
             config = config.with_base_url(url);
@@ -67,7 +67,7 @@ impl Provider for Ollama {
         Ok(Arc::new(Connected {
             client: config.connect(ctx.http()?),
             show: Show {
-                http: reqwest_client(ctx.network).map_err(|e| chain(&e))?,
+                http: reqwest_client(ctx.network).map_err(|e| ctx.error(e))?,
                 base_url,
                 api_key: ctx.api_key(),
             },

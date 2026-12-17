@@ -1368,7 +1368,9 @@ impl Tool for ReadMcpResource {
                 }
                 Ok(rig_core::tool::ToolOutput::text(text))
             }
-            Err(message) => Err(ToolExecutionError::other(message)),
+            Err(error) => Err(ToolExecutionError::other(crate::error_chain::chain(
+                &*error,
+            ))),
         };
         // The same cap as an MCP tool result, applied before the guard's result pipeline so
         // the scanner and redaction see what the model will.

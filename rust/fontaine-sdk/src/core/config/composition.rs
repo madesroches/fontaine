@@ -309,7 +309,7 @@ pub fn check_composition(
         .spec(&config.accounts)
         .map_err(|e| ConfigError::invalid(user_path, &e.key, &e.message))?;
     let models = spec.read_models().map_err(|e| {
-        ConfigError::invalid(user_path, composition_key(composition, &e), &e.message)
+        ConfigError::invalid(user_path, composition_key(composition, &e), e.detail())
     })?;
     for model in models {
         let key = model_key(composition, &model);
@@ -350,7 +350,7 @@ pub fn check_composition(
         }
     }
     crate::guardian::composition::Composition::compile(spec, Vec::new()).map_err(|e| {
-        ConfigError::invalid(user_path, composition_key(composition, &e), &e.message)
+        ConfigError::invalid(user_path, composition_key(composition, &e), e.detail())
     })?;
     Ok(())
 }
@@ -370,7 +370,7 @@ pub(super) fn check_composition_credentials(
         .spec(&config.accounts)
         .map_err(|e| ConfigError::invalid(user_path, &e.key, &e.message))?;
     let models = spec.read_models().map_err(|e| {
-        ConfigError::invalid(user_path, composition_key(composition, &e), &e.message)
+        ConfigError::invalid(user_path, composition_key(composition, &e), e.detail())
     })?;
     let mut stored = None;
     for model in models {

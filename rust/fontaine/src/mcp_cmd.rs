@@ -511,7 +511,7 @@ async fn login(
         &host.env,
         &scrubbed,
     )
-    .map_err(Failure::usage)?
+    .map_err(|e| Failure::usage(chain(&e)))?
     .ok_or_else(|| Failure::failed(format!("no MCP server named `{name}`")))?;
     let Some(url) = server.url else {
         return Err(Failure::usage(format!(

@@ -3,7 +3,7 @@ use std::sync::Arc;
 use rig_core::providers::gemini::GeminiConfig;
 
 use super::simple::SimpleConnected;
-use super::{AccountClient, ConnectContext, CredentialPolicy, Provider, vendor};
+use super::{AccountClient, ConnectContext, ConnectError, CredentialPolicy, Provider, vendor};
 
 pub struct Gemini;
 
@@ -20,7 +20,7 @@ impl Provider for Gemini {
         Some("https://generativelanguage.googleapis.com")
     }
 
-    fn connect(&self, ctx: ConnectContext<'_>) -> Result<Arc<dyn AccountClient>, String> {
+    fn connect(&self, ctx: ConnectContext<'_>) -> Result<Arc<dyn AccountClient>, ConnectError> {
         let mut config = GeminiConfig::new(ctx.api_key().unwrap_or_default());
         if let Some(url) = ctx.base_url() {
             config = config.with_base_url(url);

@@ -29,9 +29,10 @@ use super::list_ids;
 use super::multi_wire::WireClients;
 use super::token_source::{Refresher, TokenSource};
 use super::{
-    AccountClient, Billing, CacheScope, ConnectContext, CredentialPolicy, PromptCaching, Provider,
-    SignIn, SignInError, SignInProgress, SignInStep, vendor,
+    AccountClient, Billing, CacheScope, ConnectContext, ConnectError, CredentialPolicy,
+    PromptCaching, Provider, SignIn, SignInError, SignInProgress, SignInStep, vendor,
 };
+use crate::core::RuntimeError;
 use crate::core::config::{Account, Wire};
 use crate::core::credentials::{self, OAuthTokens, StoredCredential};
 use crate::core::transport::{AuthPlacement, Decorated, Decoration, reqwest_client};
@@ -93,12 +94,12 @@ impl Provider for OpencodeGo {
         true
     }
 
-    fn connect(&self, ctx: ConnectContext<'_>) -> Result<Arc<dyn AccountClient>, String> {
+    fn connect(&self, ctx: ConnectContext<'_>) -> Result<Arc<dyn AccountClient>, ConnectError> {
         let Some(StoredCredential::OAuth(tokens)) = ctx.credential.clone() else {
-            return Err(format!(
-                "account `{0}` is not signed in; run `/login {0}` in `fontaine`",
+            return Err(ctx.error(RuntimeError::new(format!(
+                "not signed in; run `/login {}` in `fontaine`",
                 ctx.account_name
-            ));
+            ))));
         };
         let base = ctx
             .base_url()
@@ -115,13 +116,16 @@ impl Provider for OpencodeGo {
         );
         let mut headers = Vec::new();
         if let Some(id) = ctx.session_id {
-            let value = HeaderValue::from_str(id)
-                .map_err(|_| "the session id cannot be sent as an HTTP header".to_string())?;
+            let value = HeaderValue::from_str(id).map_err(|_| {
+                ctx.error(RuntimeError::new(
+                    "the session id cannot be sent as an HTTP header",
+                ))
+            })?;
             headers.push((HeaderName::from_static("x-opencode-session"), value));
         }
         let base_client = ctx.http()?;
         let http = |placement: AuthPlacement| {
-            Ok::<_, String>(Decorated::new(
+            Ok::<_, ConnectError>(Decorated::new(
                 base_client.clone(),
                 Decoration {
                     user_agent: Some(crate::tools::FONTAINE_USER_AGENT),
@@ -131,7 +135,7 @@ impl Provider for OpencodeGo {
                 },
             ))
         };
-        let openai = |route: Option<Route>, root: String| -> Result<OpenAI, String> {
+        let openai = |route: Option<Route>, root: String| -> Result<OpenAI, ConnectError> {
             let mut config = OpenAIConfig::with_key(&GO_DIALECT, "").with_base_url(root);
             if let Some(route) = route {
                 config = config.with_route(route);

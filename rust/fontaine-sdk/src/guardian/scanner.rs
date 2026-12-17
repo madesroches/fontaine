@@ -191,7 +191,10 @@ impl LlmScanner {
             )),
             Err(RunError::Failed(error)) => {
                 tracing::warn!(error = %error, "the scanner model gave no usable verdict");
-                failed(format!("the scanner model gave no usable verdict: {error}"))
+                failed(format!(
+                    "the scanner model gave no usable verdict: {}",
+                    chain(&error)
+                ))
             }
             Ok(reported) => reported.into_scan(),
         }
@@ -332,7 +335,8 @@ impl CommandScanner {
         match serde_json::from_slice::<Reported>(&printed) {
             Ok(reported) => reported.into_scan(),
             Err(e) => failed(format!(
-                "the scanner command's answer is not a verdict: {e}"
+                "the scanner command's answer is not a verdict: {}",
+                chain(&e)
             )),
         }
     }

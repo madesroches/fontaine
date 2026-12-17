@@ -124,7 +124,10 @@ pub trait McpResourceQueries: Send + Sync {
         root: bool,
         server: &'a str,
         uri: &'a str,
-    ) -> futures::future::BoxFuture<'a, Result<Vec<ResourceContents>, String>>;
+    ) -> futures::future::BoxFuture<
+        'a,
+        Result<Vec<ResourceContents>, Box<dyn std::error::Error + Send + Sync>>,
+    >;
 }
 
 /// The no-server implementation: an empty listing and a refused read.
@@ -141,7 +144,10 @@ impl McpResourceQueries for NoMcpResources {
         _root: bool,
         server: &'a str,
         _uri: &'a str,
-    ) -> futures::future::BoxFuture<'a, Result<Vec<ResourceContents>, String>> {
-        Box::pin(async move { Err(format!("no MCP server named `{server}` is connected")) })
+    ) -> futures::future::BoxFuture<
+        'a,
+        Result<Vec<ResourceContents>, Box<dyn std::error::Error + Send + Sync>>,
+    > {
+        Box::pin(async move { Err(format!("no MCP server named `{server}` is connected").into()) })
     }
 }

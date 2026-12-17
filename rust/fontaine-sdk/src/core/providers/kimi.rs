@@ -17,9 +17,11 @@ use rig_core::providers::openai::OpenAI as Client;
 use super::gateway::{KIMI_DIALECT, ModelsFetcher};
 use super::kimi_quota::KimiQuota;
 use super::list_ids;
-use super::{AccountClient, Billing, ConnectContext, CredentialPolicy, Provider, ServedModel};
+use super::{
+    AccountClient, Billing, ConnectContext, ConnectError, CredentialPolicy, Provider, ServedModel,
+};
+use crate::core::RuntimeError;
 use crate::core::quota::QuotaSource;
-use crate::tools::error_chain::chain;
 
 const ENDPOINT: &str = "https://api.kimi.com/coding/v1";
 
@@ -42,7 +44,7 @@ impl Provider for Kimi {
         Some(ENDPOINT)
     }
 
-    fn connect(&self, ctx: ConnectContext<'_>) -> Result<Arc<dyn AccountClient>, String> {
+    fn connect(&self, ctx: ConnectContext<'_>) -> Result<Arc<dyn AccountClient>, ConnectError> {
         let endpoint = ctx
             .base_url()
             .or_else(|| self.default_endpoint())
@@ -51,10 +53,11 @@ impl Provider for Kimi {
             .with_auth(Auth::OptionalBearer)
             .with_base_url(endpoint);
         let client = config.connect(ctx.http()?);
-        let quota =
-            Arc::new(KimiQuota::new(ctx.network, endpoint, ctx.api_key()).map_err(|e| chain(&e))?);
+        let quota = Arc::new(
+            KimiQuota::new(ctx.network, endpoint, ctx.api_key()).map_err(|e| ctx.error(e))?,
+        );
         let models =
-            ModelsFetcher::new(ctx.network, endpoint, ctx.api_key()).map_err(|e| chain(&e))?;
+            ModelsFetcher::new(ctx.network, endpoint, ctx.api_key()).map_err(|e| ctx.error(e))?;
         Ok(Arc::new(Connected {
             client,
             quota,
@@ -82,7 +85,10 @@ impl AccountClient for Connected {
         list_ids(self.client.list_models()).boxed()
     }
 
-    fn served_model(&self, model: &str) -> BoxFuture<'_, Result<Option<ServedModel>, String>> {
+    fn served_model(
+        &self,
+        model: &str,
+    ) -> BoxFuture<'_, Result<Option<ServedModel>, RuntimeError>> {
         let model = model.to_string();
         async move { self.models.served(&model).await }.boxed()
     }

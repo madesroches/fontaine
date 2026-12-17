@@ -7,6 +7,7 @@ use rig_core::tool::ExitStatus;
 use rig_tools::{ShellArgs, ShellRun};
 use serde_json::json;
 
+use crate::core::RuntimeError;
 use crate::core::agent::AgentRuntime;
 use crate::core::audit::{Decision, DecisionRecord, args_digest};
 use crate::core::ledger::{Record, RemoteSender};
@@ -36,7 +37,7 @@ impl AgentRuntime {
     /// the output goes to the model. Dropping the future kills the process group. Writes no
     /// record: the caller does, so an interrupted command is recorded too. On Windows without
     /// Git Bash the command runs in PowerShell.
-    pub async fn run_user_shell(&self, command: &str) -> Result<UserShellRun, String> {
+    pub async fn run_user_shell(&self, command: &str) -> Result<UserShellRun, RuntimeError> {
         let settings = ShellSettings {
             scrub_env: self.setup.scrub_env.clone(),
             set_env: tools::subprocess_env(&self.config),
@@ -60,7 +61,7 @@ impl AgentRuntime {
                     .await
             }
         }
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| RuntimeError::caused("could not run the command", e))?;
         Ok(UserShellRun {
             command: command.to_string(),
             run,

@@ -14,10 +14,10 @@ use super::gateway::{GATEWAY, ModelsFetcher};
 use super::kimi_quota::KimiQuota;
 use super::list_ids;
 use super::reasoning_parts::ReasoningPartsWire;
-use super::{AccountClient, ConnectContext, CredentialPolicy, Provider, ServedModel};
+use super::{AccountClient, ConnectContext, ConnectError, CredentialPolicy, Provider, ServedModel};
+use crate::core::RuntimeError;
 use crate::core::config::QuotaKind;
 use crate::core::quota::QuotaSource;
-use crate::tools::error_chain::chain;
 
 pub struct OpenAiCompatible;
 
@@ -38,7 +38,7 @@ impl Provider for OpenAiCompatible {
         true
     }
 
-    fn connect(&self, ctx: ConnectContext<'_>) -> Result<Arc<dyn AccountClient>, String> {
+    fn connect(&self, ctx: ConnectContext<'_>) -> Result<Arc<dyn AccountClient>, ConnectError> {
         let mut config = OpenAIConfig::with_key(&GATEWAY, ctx.api_key().unwrap_or_default())
             .with_auth(Auth::OptionalBearer);
         if let Some(url) = ctx.base_url() {
@@ -47,14 +47,14 @@ impl Provider for OpenAiCompatible {
         let client = config.connect(ctx.http()?);
         let quota = match (ctx.account.quota, ctx.base_url()) {
             (Some(QuotaKind::Kimi), Some(url)) => Some(Arc::new(
-                KimiQuota::new(ctx.network, url, ctx.api_key()).map_err(|e| chain(&e))?,
+                KimiQuota::new(ctx.network, url, ctx.api_key()).map_err(|e| ctx.error(e))?,
             )),
             _ => None,
         };
         let models = match ctx.base_url() {
-            Some(url) => {
-                Some(ModelsFetcher::new(ctx.network, url, ctx.api_key()).map_err(|e| chain(&e))?)
-            }
+            Some(url) => Some(
+                ModelsFetcher::new(ctx.network, url, ctx.api_key()).map_err(|e| ctx.error(e))?,
+            ),
             None => None,
         };
         Ok(Arc::new(Connected {
@@ -88,7 +88,10 @@ impl AccountClient for Connected {
         list_ids(self.client.list_models()).boxed()
     }
 
-    fn served_model(&self, model: &str) -> BoxFuture<'_, Result<Option<ServedModel>, String>> {
+    fn served_model(
+        &self,
+        model: &str,
+    ) -> BoxFuture<'_, Result<Option<ServedModel>, RuntimeError>> {
         let model = model.to_string();
         async move {
             match &self.models {
