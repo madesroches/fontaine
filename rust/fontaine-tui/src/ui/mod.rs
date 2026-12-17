@@ -8,6 +8,8 @@ mod remote;
 mod roles;
 pub(crate) use remote::{RemoteState, StartPlan};
 mod schedule;
+mod statusline;
+pub(crate) use statusline::{StatusLineRunner, StatuslineTrigger};
 #[cfg(test)]
 pub(crate) mod test_support;
 #[cfg(test)]
@@ -31,7 +33,7 @@ use crate::ui::schedule::IDLE_POLL;
 use crate::ui::turn::{CommandOutcome, SkillRun, Submission};
 use crate::usage_prompt::UsagePausePrompt;
 use crate::{Action, App, Command, Input, Prompt, Ui, parse_command};
-use crate::{StatuslineTrigger, reports, statusbar};
+use crate::{reports, statusbar};
 use fontaine_sdk::core::afk_report::AfkSource;
 use fontaine_sdk::core::agent::{AgentRuntime, Delivered, MessageRefusal, SuggestionInputs};
 use fontaine_sdk::core::config::PermissionMode;
@@ -39,7 +41,7 @@ use fontaine_sdk::core::gate::AfkRefusal;
 use fontaine_sdk::core::ledger::{MessageOrigin, RemoteSender};
 use fontaine_sdk::core::notice::Notice;
 use fontaine_sdk::core::quota::{AccountUsage, Quota, QuotaSource, UsageRole};
-use fontaine_sdk::core::statusline::{self, StatuslineState};
+use fontaine_sdk::core::statusline::{self as sdk_statusline, StatuslineState};
 use fontaine_sdk::core::usage_ledger::{UsageLedger, UsageSource};
 use fontaine_sdk::tools::error_chain::chain;
 use fontaine_sdk::tools::gate::ROOT_AGENT;
@@ -81,9 +83,6 @@ const LIST_TICK: Duration = Duration::from_secs(1);
 
 /// How often the spinner redraws while it shows.
 const TICK: Duration = Duration::from_millis(crate::spinner::FRAME_MS);
-
-/// Minimum time between draw-coalesced status-line script runs.
-const STATUSLINE_DEBOUNCE: Duration = Duration::from_millis(300);
 
 /// The shortest of the waits that apply: the spinner's tick while it shows, and the caller's own.
 fn soonest_tick(app: &App, waits: &[Option<Duration>]) -> Option<Duration> {
@@ -127,7 +126,7 @@ impl<R: FnMut(&mut App)> Ui<R> {
         self.pending_config.clear();
         self.pending_accounts.clear();
         self.pending_roles.clear();
-        if let Some(task) = self.statusline_task.take() {
+        if let Some(task) = self.statusline.task.take() {
             task.abort();
         }
         self.app.suggest.pending_suggestion = None;
@@ -348,9 +347,9 @@ impl<R: FnMut(&mut App)> Ui<R> {
             version: env!("CARGO_PKG_VERSION").to_string(),
             cost_total_usd,
             cost_estimated,
-            scripted: self.statusline_program.is_some(),
+            scripted: self.statusline.program.is_some(),
         };
-        let rendered = self.statusline_program.as_ref().map(|program| {
+        let rendered = self.statusline.program.as_ref().map(|program| {
             statusbar::render_program(program, &statusbar::snapshot(&self.app, &data))
         });
         let runs = match rendered {
@@ -365,7 +364,7 @@ impl<R: FnMut(&mut App)> Ui<R> {
             // A failed script leaves the command's line to the default's hint.
             data.scripted = false;
             statusbar::render_program(
-                &self.statusline_default,
+                &self.statusline.default,
                 &statusbar::snapshot(&self.app, &data),
             )
             .expect("the embedded status line renders over any snapshot")
@@ -374,7 +373,7 @@ impl<R: FnMut(&mut App)> Ui<R> {
     }
 
     fn warn_statusline_failed(&mut self, reason: &str) {
-        if std::mem::replace(&mut self.statusline_warned, true) {
+        if std::mem::replace(&mut self.statusline.warned, true) {
             return;
         }
         let message = format!("{reason}; the default status line is shown instead");
@@ -387,52 +386,17 @@ impl<R: FnMut(&mut App)> Ui<R> {
     }
 
     fn trigger_statusline(&mut self, trigger: StatuslineTrigger) {
-        let Some(tx) = &self.statusline_tx else {
-            return;
-        };
-        let is_draw = matches!(trigger, StatuslineTrigger::Draw);
-        let redraw_of_result = is_draw && std::mem::take(&mut self.statusline_result_redraw);
-        let debounced = is_draw
-            && self
-                .statusline_last_run
-                .is_some_and(|t| t.elapsed() < STATUSLINE_DEBOUNCE);
-        if self.statusline_running || debounced {
-            if is_draw && !redraw_of_result {
-                self.statusline_dirty = true;
-            }
-            return;
-        }
-        if is_draw {
-            self.statusline_dirty = false;
-        }
-        let _ = tx.send(trigger);
+        self.statusline.trigger(trigger);
     }
 
     /// The status-line refresh timer, when configured.
     fn statusline_tick(&self, runtime: &AgentRuntime) -> Option<Duration> {
-        // A scheduled trigger is a no-op without a script or mid-run, so a zero tick there
-        // would spin the loop.
-        if self.statusline_command.is_none() || self.statusline_running {
-            return None;
-        }
-        let since = self
-            .statusline_last_run
-            .map_or(Duration::MAX, |t| t.elapsed());
-        // The trailing run owed for a dropped draw trigger; waking only once the debounce
-        // has passed keeps it from spinning.
-        let owed = self
-            .statusline_dirty
-            .then(|| STATUSLINE_DEBOUNCE.saturating_sub(since));
-        let scheduled = runtime
-            .config
-            .statusline
-            .refresh_interval_secs
-            .map(|secs| Duration::from_secs(secs).saturating_sub(since));
-        [owed, scheduled].into_iter().flatten().min()
+        self.statusline
+            .tick(runtime.config.statusline.refresh_interval_secs)
     }
 
     /// Builds the status-line payload from live state.
-    async fn build_statusline_payload(&self, runtime: &AgentRuntime) -> statusline::Payload {
+    async fn build_statusline_payload(&self, runtime: &AgentRuntime) -> sdk_statusline::Payload {
         let app = &self.app;
         let model = app.session.model.clone();
         let cwd = app.status.cwd.clone();
@@ -466,7 +430,7 @@ impl<R: FnMut(&mut App)> Ui<R> {
             Err(_) => (None, None),
         };
         let (cost_total_usd, _) = session_cost(runtime.state.usage_ledger());
-        statusline::build_payload(
+        sdk_statusline::build_payload(
             model,
             &cwd,
             &project_dir,
@@ -487,61 +451,18 @@ impl<R: FnMut(&mut App)> Ui<R> {
         .with_activity(&runtime.activity().borrow())
     }
 
-    /// Runs the configured command with the given payload, publishing the result back to
-    /// `app.status.command_line`. Spawns a `'static` task so the run loop never awaits the script.
-    fn run_statusline(&mut self, payload: statusline::Payload) {
-        if self.statusline_running {
-            return;
-        }
-        let Some(command) = self.statusline_command.clone() else {
-            return;
-        };
-        let result_tx = self.statusline_result_tx.clone();
-        self.statusline_running = true;
-        self.statusline_dirty = false;
-        self.statusline_last_run = Some(std::time::Instant::now());
-        self.statusline_task = Some(tokio::spawn(async move {
-            let _ = result_tx.send(command.run(&payload).await);
-        }));
-    }
-
     /// Applies finished status-line results if any arrived. Returns true when a new line
     /// landed, so the caller can redraw before parking in the select.
     fn finish_statusline(&mut self) -> bool {
         let mut landed = false;
-        while let Ok(line) = self.statusline_result_rx.try_recv() {
-            self.statusline_running = false;
-            self.statusline_result_redraw = true;
-            // Debounce from the finish: a slow script must not retrigger on the redraw
-            // its own result causes.
-            self.statusline_last_run = Some(std::time::Instant::now());
+        while let Ok(line) = self.statusline.result_rx.try_recv() {
+            self.statusline.result_arrived();
             if let Some(line) = line {
                 self.app.status.command_line = Some(line);
                 landed = true;
             }
         }
         landed
-    }
-
-    /// Drains queued status-line triggers and returns whether at least one was pending.
-    fn drain_statusline_triggers(&mut self) -> bool {
-        let rx = match &mut self.statusline_rx {
-            Some(rx) => rx,
-            None => return false,
-        };
-        let mut due = false;
-        while let Ok(trigger) = rx.try_recv() {
-            due = true;
-            if matches!(trigger, StatuslineTrigger::Draw)
-                && self
-                    .statusline_last_run
-                    .is_some_and(|t| t.elapsed() < STATUSLINE_DEBOUNCE)
-            {
-                due = false;
-                self.statusline_dirty = true;
-            }
-        }
-        due
     }
 
     /// Points each role's poller at its account's quota source and takes the last snapshots.
@@ -972,13 +893,13 @@ impl<R: FnMut(&mut App)> Ui<R> {
                 // undrawn line.
                 continue;
             }
-            if self.drain_statusline_triggers() {
+            if self.statusline.drain_triggers() {
                 let payload = self.build_statusline_payload(runtime).await;
-                self.run_statusline(payload);
+                self.statusline.run(payload);
             }
             let [main_quota, guardian_quota] = &mut self.quota_rx;
-            let mut statusline_rx = self.statusline_rx.as_mut();
-            let statusline_result_rx = &mut self.statusline_result_rx;
+            let mut statusline_rx = self.statusline.rx.as_mut();
+            let statusline_result_rx = &mut self.statusline.result_rx;
             let afk_stops = &mut self.afk_stops;
             let activity = &mut self.activity;
             let mut activity_changed = false;
@@ -1017,15 +938,13 @@ impl<R: FnMut(&mut App)> Ui<R> {
                         }
                     } => {
                         let payload = self.build_statusline_payload(runtime).await;
-                        self.run_statusline(payload);
+                        self.statusline.run(payload);
                         Action::None
                     }
                     // A finished run wakes the loop so its line lands in the bar without
                     // waiting for an unrelated event.
                     Some(line) = statusline_result_rx.recv() => {
-                        self.statusline_running = false;
-                        self.statusline_result_redraw = true;
-                        self.statusline_last_run = Some(std::time::Instant::now());
+                        self.statusline.result_arrived();
                         if let Some(line) = line {
                             self.app.status.command_line = Some(line);
                         }
