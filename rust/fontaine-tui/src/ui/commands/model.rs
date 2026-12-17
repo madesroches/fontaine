@@ -171,7 +171,7 @@ impl<R: FnMut(&mut App)> Ui<R> {
         };
         let previous = runtime.state.effort();
         runtime.state.set_effort(level);
-        self.app.effort = level;
+        self.refresh_session(runtime);
         // A level the model cannot take is warned about here rather than at the next turn.
         runtime.turn_generation_options();
         self.app.transcript.notice(match level {

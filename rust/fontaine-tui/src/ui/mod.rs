@@ -22,7 +22,7 @@ use std::time::{Instant, SystemTime};
 
 use crate::agent_list;
 use crate::agents_panel::{AgentsPanel, BoardRow, JobRow, PanelRow, trimmed_count};
-use crate::app::{DialogAnswer, SessionChange};
+use crate::app::{DialogAnswer, SessionChange, SessionSnapshot};
 use crate::config_panel::ConfigKey;
 use crate::denials::{DeniedList, UnavailablePrompt};
 use crate::input::{MAX_ATTACHMENT_BYTES, PendingAttachment, PendingMedia};
@@ -188,20 +188,59 @@ impl<R: FnMut(&mut App)> Ui<R> {
         }
     }
 
+    /// Everything the surface shows of the session, read from the runtime in one go. The queued
+    /// labels name devices, which is why it needs `self.remote`.
+    fn session_snapshot(&self, runtime: &AgentRuntime) -> SessionSnapshot {
+        let pause = runtime.state.usage_pause();
+        SessionSnapshot {
+            mode: runtime.state.mode(),
+            guardian_off: runtime.state.guardian_off(),
+            afk: runtime.state.afk_on(),
+            afk_stopped: runtime.state.afk().stopped.is_some(),
+            model: runtime.models.main.reference.to_string(),
+            effort: runtime.state.effort(),
+            model_accepts_images: runtime
+                .models
+                .main
+                .completion
+                .spec()
+                .is_some_and(|spec| spec.input.image),
+            queued: runtime
+                .steering
+                .queued_entries()
+                .into_iter()
+                .map(|line| match line.remote {
+                    Some(from) => format!(
+                        "[remote {}] {}",
+                        remote::device_name(&self.remote, &from.node),
+                        line.raw
+                    ),
+                    None => line.raw,
+                })
+                .collect(),
+            queued_agent: self
+                .app
+                .viewing
+                .as_deref()
+                .map(|id| runtime.steering.queued_for(id))
+                .unwrap_or_default(),
+            wakeup_pending: runtime.config.schedule.enabled
+                && runtime.session.scheduler().wakeup_pending(),
+            usage_pause_text: pause.info().map(|info| {
+                fontaine_sdk::core::usage_pause::status_line(
+                    &info,
+                    pause.next_check(),
+                    std::time::SystemTime::now(),
+                )
+            }),
+        }
+    }
+
+    fn refresh_session(&mut self, runtime: &AgentRuntime) {
+        self.app.session = self.session_snapshot(runtime);
+    }
+
     fn draw(&mut self, runtime: &AgentRuntime) {
-        self.app.mode = runtime.state.mode();
-        self.app.guardian_off = runtime.state.guardian_off();
-        let afk = runtime.state.afk();
-        self.app.afk = runtime.state.afk_on();
-        self.app.afk_stopped = afk.stopped.is_some();
-        self.app.model = runtime.models.main.reference.to_string();
-        self.app.effort = runtime.state.effort();
-        self.app.model_accepts_images = runtime
-            .models
-            .main
-            .completion
-            .spec()
-            .is_some_and(|spec| spec.input.image);
         self.sync_usage(runtime);
         self.app.prune_closed();
         self.app.status.home = runtime.home().map(Path::to_path_buf);
@@ -231,25 +270,7 @@ impl<R: FnMut(&mut App)> Ui<R> {
         }
         self.show_delivered_to_agents(runtime);
         self.sync_remote(runtime);
-        self.app.queued = runtime
-            .steering
-            .queued_entries()
-            .into_iter()
-            .map(|line| match line.remote {
-                Some(from) => format!(
-                    "[remote {}] {}",
-                    remote::device_name(&self.remote, &from.node),
-                    line.raw
-                ),
-                None => line.raw,
-            })
-            .collect();
-        self.app.queued_agent = self
-            .app
-            .viewing
-            .as_deref()
-            .map(|id| runtime.steering.queued_for(id))
-            .unwrap_or_default();
+        self.refresh_session(runtime);
         let scheduler = runtime.session.scheduler();
         let scheduling = runtime.config.schedule.enabled;
         self.app.bug_drafts = (runtime.config.feedback.drafts
@@ -257,7 +278,6 @@ impl<R: FnMut(&mut App)> Ui<R> {
             .then(|| self.pending_drafts.count(&self.data_dir))
             .filter(|n| *n > 0);
         self.app.status.scheduled = if scheduling { scheduler.count() } else { 0 };
-        self.app.wakeup_pending = scheduling && scheduler.wakeup_pending();
         self.app.status.goal = runtime.session.goal().indicator();
         self.app.spinner_frame =
             (self.spinner_epoch.elapsed().as_millis() / TICK.as_millis()) as u64;
@@ -272,13 +292,6 @@ impl<R: FnMut(&mut App)> Ui<R> {
             started
                 .elapsed()
                 .saturating_sub(paused.saturating_sub(self.paused_base))
-        });
-        self.app.usage_pause_text = pause.info().map(|info| {
-            fontaine_sdk::core::usage_pause::status_line(
-                &info,
-                pause.next_check(),
-                std::time::SystemTime::now(),
-            )
         });
         // The completion index is advisory: a stale list only misses a suggestion.
         let files = read_recovering(&runtime.files).clone();
@@ -421,7 +434,7 @@ impl<R: FnMut(&mut App)> Ui<R> {
     /// Builds the status-line payload from live state.
     async fn build_statusline_payload(&self, runtime: &AgentRuntime) -> statusline::Payload {
         let app = &self.app;
-        let model = app.model.clone();
+        let model = app.session.model.clone();
         let cwd = app.status.cwd.clone();
         let project_dir = app.primary_root.clone();
         let added_dirs: Vec<String> = runtime
@@ -438,14 +451,14 @@ impl<R: FnMut(&mut App)> Ui<R> {
             .collect();
         let session_id = runtime.session.id.clone();
         let version = env!("CARGO_PKG_VERSION").to_string();
-        let effort = app.effort;
-        let mode = app.mode;
+        let effort = app.session.effort;
+        let mode = app.session.mode;
         let guardian = runtime.state.guardian();
         let guardian_model = guardian
             .unavailable_reason()
             .is_none()
             .then(|| guardian.label().to_string());
-        let guardian_off = app.guardian_off;
+        let guardian_off = app.session.guardian_off;
         let recent_verdicts = app.recent_verdicts();
         let account_usage = app.usage.clone();
         let context = match runtime.context_usage().await {
@@ -470,7 +483,7 @@ impl<R: FnMut(&mut App)> Ui<R> {
             context.1,
             cost_total_usd,
         )
-        .with_afk(self.app.afk, self.app.afk_stopped)
+        .with_afk(self.app.session.afk, self.app.session.afk_stopped)
         .with_activity(&runtime.activity().borrow())
     }
 
@@ -672,7 +685,7 @@ impl<R: FnMut(&mut App)> Ui<R> {
     }
 
     fn open_prompt(&mut self, runtime: Option<&AgentRuntime>, prompt: Prompt, phase: PromptPhase) {
-        let prompt = if self.app.afk {
+        let prompt = if self.app.session.afk {
             match answer_unattended(prompt) {
                 Ok(()) => return,
                 Err(prompt) => prompt,
@@ -741,8 +754,7 @@ impl<R: FnMut(&mut App)> Ui<R> {
         remote: Option<RemoteSender>,
     ) -> Result<bool, AfkRefusal> {
         let change = runtime.state.set_mode(to, source, remote)?;
-        self.app.mode = runtime.state.mode();
-        self.app.afk = runtime.state.afk_on();
+        self.refresh_session(runtime);
         if let Some(stretch) = change.closed_stretch {
             self.pending_afk_review.push(stretch);
         }
@@ -1130,7 +1142,7 @@ impl<R: FnMut(&mut App)> Ui<R> {
     async fn start_suggestion(&mut self, runtime: &AgentRuntime) {
         if !self.app.input.is_empty()
             || self.app.viewing.is_some()
-            || self.app.wakeup_pending
+            || self.app.session.wakeup_pending
             || self.app.linear
         {
             return;
@@ -1321,7 +1333,7 @@ impl<R: FnMut(&mut App)> Ui<R> {
                     media,
                     size,
                 });
-                if !self.app.model_accepts_images {
+                if !self.app.session.model_accepts_images {
                     self.app.attach_notice = Some("model does not accept images".into());
                 }
             }
@@ -1742,7 +1754,7 @@ impl<R: FnMut(&mut App)> Ui<R> {
         let entries = runtime.steering.retract_typed();
         if entries.is_empty() {
             // The hook delivered them since the last draw, so the display is stale.
-            self.app.queued.clear();
+            self.app.session.queued.clear();
             self.app.recall_older();
         } else {
             let raws: Vec<&str> = entries.iter().map(|entry| entry.raw()).collect();

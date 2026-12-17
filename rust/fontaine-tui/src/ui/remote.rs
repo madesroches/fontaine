@@ -773,7 +773,7 @@ impl<R: FnMut(&mut App)> Ui<R> {
         self.remote = RemoteState::Running(Box::new(Running {
             surface,
             server,
-            mirror: MirrorTracker::new(self.app.afk),
+            mirror: MirrorTracker::new(self.app.session.afk),
             pairing: None,
             interrupt: false,
         }));
@@ -998,11 +998,11 @@ impl<R: FnMut(&mut App)> Ui<R> {
             return;
         };
         let hub = running.surface.hub().clone();
-        if running.mirror.afk_told != self.app.afk {
-            running.mirror.afk_told = self.app.afk;
+        if running.mirror.afk_told != self.app.session.afk {
+            running.mirror.afk_told = self.app.session.afk;
             hub.notice(
                 Level::Info,
-                if self.app.afk {
+                if self.app.session.afk {
                     AFK_ON_NOTICE
                 } else {
                     AFK_OFF_NOTICE

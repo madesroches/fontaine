@@ -237,9 +237,9 @@ fn shown_body_rows(rows: usize, footer: usize, approval: bool, height: u16) -> u
 fn queued_lines(app: &App, width: usize) -> Vec<Line<'static>> {
     let viewing = app.viewing.is_some();
     let waiting = if viewing {
-        &app.queued_agent
+        &app.session.queued_agent
     } else {
-        &app.queued
+        &app.session.queued
     };
     if waiting.is_empty() {
         return Vec::new();
@@ -480,7 +480,7 @@ fn layer_overlay(
             let (body, footer) = match dialog {
                 Dialog::Unavailable(p) => (p.body(width, theme), p.footer()),
                 Dialog::UsagePause(p) => {
-                    let status = app.usage_pause_text.as_deref().unwrap_or_default();
+                    let status = app.session.usage_pause_text.as_deref().unwrap_or_default();
                     (p.body(width, theme, status), p.footer())
                 }
                 Dialog::Server(p)
@@ -1191,8 +1191,8 @@ mod tests {
         app.agent_list
             .set_rows(vec![list_row(None), list_row(Some("agent-1"))]);
         app.view(Some("agent-1".into()));
-        app.queued = vec!["for main".into()];
-        app.queued_agent = vec!["for the agent".into()];
+        app.session.queued = vec!["for main".into()];
+        app.session.queued_agent = vec!["for the agent".into()];
         let rows = drawn(&app, 80, 14);
         assert!(
             rows.iter().any(|r| r.contains("queued: for the agent")),

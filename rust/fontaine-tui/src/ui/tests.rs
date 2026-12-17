@@ -830,7 +830,7 @@ fn prompts_that_arrive_during_afk_mode_are_answered_without_an_overlay() {
 
     let (tx, rx) = unbounded_channel();
     let mut ui = ui(rx);
-    ui.app.afk = true;
+    ui.app.session.afk = true;
 
     let (prompt, mut answer) = ask();
     ui.on_prompt(None, prompt);
@@ -1705,4 +1705,39 @@ fn open_prompt_opens_what_each_phase_allows() {
         run(PromptPhase::AfterTurn),
         [false, true, true, false, false, true, true]
     );
+}
+
+/// A handler reads `App` straight after a change, before any draw would refresh it.
+#[tokio::test]
+async fn the_session_snapshot_is_fresh_straight_after_a_mode_or_guardian_change() {
+    let (mut runtime, _tmp) = runtime();
+    let (input_tx, input_rx) = unbounded_channel();
+    let mut ui = ui(unbounded_channel().1);
+    ui.input = input_rx;
+    assert_eq!(ui.app.session.mode, PermissionMode::Manual);
+
+    ui.change_mode(
+        &runtime,
+        PermissionMode::AcceptEdits,
+        fontaine_sdk::core::afk_report::AfkSource::Cycle,
+        None,
+    )
+    .expect("the mode changes");
+    assert_eq!(ui.app.session.mode, PermissionMode::AcceptEdits);
+
+    // The dialog ignores answers for a moment after it opens.
+    tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+        let _ = input_tx.send(Input::Key(KeyEvent::new(
+            KeyCode::Char('y'),
+            KeyModifiers::NONE,
+        )));
+    });
+    let _ = ui.guardian_disable(&mut runtime).await;
+    assert!(runtime.state.guardian_off());
+    assert!(ui.app.session.guardian_off, "no draw ran after the toggle");
+
+    ui.guardian_enable(&runtime);
+    assert!(!runtime.state.guardian_off());
+    assert!(!ui.app.session.guardian_off, "no draw ran after the toggle");
 }
