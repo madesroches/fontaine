@@ -1146,7 +1146,7 @@ of [`/config`](#settings-panel) and the `manage accounts…` row of the `/model`
                                        │ Used by       [model] model
                                        │ Status        ✓ 11 models · 2m ago
  ──────────────────────────────────────┴───────────────────────────────────────────────
-  ↑↓ account · Tab fields · Enter log in · l log in · o log out · r rename · e models · t test
+  ↑↓ PgUp/PgDn account · Tab fields · Enter log in · l log in · o log out · r rename · e models · t test
 ```
 
 From 100 columns the list and the detail share the screen. The list shows the name and the state:
@@ -1164,6 +1164,7 @@ Enter on `+ add account` adds one.
 | Key | Action |
 |---|---|
 | Up, Down | Select an account, or the add row; on the fields, select a field. |
+| PgUp, PgDn, Home, End | Move by a page, or to the first or last row, of the list, the fields, the kind list and the map and models editors. |
 | Tab, Shift-Tab | Move between the list and the detail's fields. |
 | Enter | On the list (wide), log in; (narrow) open the detail. On a field, edit it. On the add row, add an account. |
 | `l` | Log in to the selected account. |
@@ -1212,7 +1213,15 @@ an Azure Foundry deployment, is kept and marked `not in the listing`. "every mod
 lists" removes the `models` key; "only these" saves the checked names, and an empty list is refused.
 For a `claude-subscription` account the options read "every model the CLI offers" and "narrow to
 these". If the listing fails the editor opens on the current list with the failure on one line, and
-`a` adds a name by hand.
+Ctrl-A adds a name by hand.
+
+The editor shows a window of the list around the selection, with `↑ N more` and `↓ N more` rows for
+what is out of view, and PgUp, PgDn, Home and End move by a page or to an end. Typing filters the
+list (a case-insensitive substring of the id) and the title shows `N of M`; Space toggles the
+selected match, and Esc clears the filter before a second Esc closes the editor. Models the filter
+hides stay checked and are saved. Tab shows only the checked models, to review the selection; a
+model unchecked there stays in view until Tab is pressed again. Ctrl-A, or the `+ add` row with
+Space or Enter, adds a name, pre-filled with the filter when no model has that id.
 
 **Testing** (`t`) asks the account for its models whatever its `models` list says and shows the
 result in the detail's Status line: `✓ 11 models`, or why it failed. It uses the account's own

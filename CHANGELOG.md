@@ -121,6 +121,11 @@ All notable changes are recorded here. The format follows
 
 ### Fixed
 
+- The `/accounts` models editor works on a provider that lists hundreds of models: it windows the
+  list around the selection with `↑ N more` / `↓ N more` markers, takes PgUp/PgDn/Home/End, filters
+  as you type (`N of M` in the title), and Tab shows only the checked models; Ctrl-A adds a name.
+  The map editor, the kind list, the account list and the fields take the paging keys too, and the
+  map editor and kind list window around the selection (#980).
 - The TUI's overlays (dialogs, pickers, panels, the per-call prompts and the transcript view) take
   keys, pastes and the screen in one precedence order, derived from a single list instead of
   copies kept in step by hand. In screen-reader mode the pairing, AFK-review and plugin dialogs

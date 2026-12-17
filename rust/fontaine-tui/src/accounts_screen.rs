@@ -5,7 +5,7 @@
 //! overlay and the pre-session setup screen both host it.
 
 use std::cell::Cell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::time::Instant;
 
 use fontaine_sdk::core::account_fields::{self, FieldEdit, Group, Raw};
@@ -16,13 +16,13 @@ use fontaine_sdk::core::accounts::{
 use fontaine_sdk::core::config::AccountKind;
 use fontaine_sdk::core::providers::{self as accounts_providers, CredentialPolicy};
 use fontaine_sdk::tools::error_chain::chain;
-use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind};
+use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use toml_edit::{Table, Value};
 
 use crate::input::typed_char;
-use crate::picker::ListCursor;
+use crate::picker::{self, ListCursor};
 use crate::text::clip;
 use crate::theme::Theme;
 
@@ -306,6 +306,39 @@ struct ModelsEdit {
     error: Option<String>,
     /// The kind's list only narrows what the CLI offers.
     narrows: bool,
+    query: String,
+    /// The ids shown while reviewing the checked models: a snapshot taken when Tab turns the
+    /// view on, so a model unchecked there stays in view and a second Space re-checks it.
+    checked_only: Option<HashSet<String>>,
+}
+
+impl ModelsEdit {
+    /// Indices into `items` that the filter and `checked_only` keep, in order.
+    fn matches(&self) -> Vec<usize> {
+        let query = self.query.to_lowercase();
+        self.items
+            .iter()
+            .enumerate()
+            .filter(|(_, item)| {
+                self.checked_only
+                    .as_ref()
+                    .is_none_or(|snapshot| snapshot.contains(&item.id))
+                    && item.id.to_lowercase().contains(&query)
+            })
+            .map(|(i, _)| i)
+            .collect()
+    }
+
+    /// The query, when the add row offers it as a new name.
+    fn add_offer(&self) -> Option<&str> {
+        (!self.query.is_empty() && !self.items.iter().any(|item| item.id == self.query))
+            .then_some(self.query.as_str())
+    }
+
+    /// The name field's starting text: the offered query, else empty.
+    fn start_adding(&mut self) {
+        self.adding = Some(self.add_offer().unwrap_or_default().to_string());
+    }
 }
 
 enum Screen {
@@ -383,6 +416,8 @@ pub struct AccountsScreen {
     /// Whether the last draw had room for the list and the detail side by side. Until something
     /// is drawn it is assumed, so Enter on the list logs in as it always has.
     wide: Cell<bool>,
+    /// The rows PgUp/PgDn move by: the item room of the last draw.
+    page: Cell<usize>,
     screen: Screen,
     /// The account the add flow created: once it is logged in, or the log-in is skipped, the
     /// host opens the model picker on it.
@@ -441,13 +476,60 @@ fn age(secs: u64) -> String {
     }
 }
 
+/// `room` rows of `lines` around `selected`, with "↑ N more" / "↓ N more" dim markers taking
+/// a row each when rows are hidden on that side.
+fn window(
+    mut lines: Vec<Line<'static>>,
+    selected: usize,
+    room: usize,
+    dim: Style,
+) -> Vec<Line<'static>> {
+    let n = lines.len();
+    let room = room.max(1);
+    if n <= room {
+        return lines;
+    }
+    let selected = selected.min(n - 1);
+    let marker =
+        |arrow: char, hidden: usize| Line::styled(format!("      {arrow} {hidden} more"), dim);
+    if room == 1 {
+        return vec![lines.swap_remove(selected)];
+    }
+    if room == 2 {
+        return if selected == n - 1 {
+            vec![marker('↑', n - 1), lines.swap_remove(selected)]
+        } else {
+            let below = n - selected - 1;
+            vec![lines.swap_remove(selected), marker('↓', below)]
+        };
+    }
+    if selected < room - 1 {
+        lines.truncate(room - 1);
+        lines.push(marker('↓', n - (room - 1)));
+        return lines;
+    }
+    if selected >= n - (room - 1) {
+        let mut out = vec![marker('↑', n - (room - 1))];
+        out.extend(lines.split_off(n - (room - 1)));
+        return out;
+    }
+    let w = room - 2;
+    let start = selected.saturating_sub(w / 2).clamp(1, n - w - 1);
+    let mut out = vec![marker('↑', start)];
+    out.extend(lines.drain(start..start + w));
+    out.push(marker('↓', n - start - w));
+    out
+}
+
+/// The map editor's lines and the number of pair rows it had room for.
 fn map_body(
     edit: &MapEdit,
     width: usize,
+    max_rows: usize,
     dim: Style,
     bold: Style,
     warn: Style,
-) -> Vec<Line<'static>> {
+) -> (Vec<Line<'static>>, usize) {
     let what = match edit.key {
         "model_facts" => "served name = catalog model",
         "wires" => "model = wire (chat, responses, messages, gemini)",
@@ -460,27 +542,25 @@ fn map_body(
         ),
         Line::styled(clip(what, width), dim),
     ];
+    let fixed = 2 + if edit.typing.is_some() { 2 } else { 0 } + usize::from(edit.error.is_some());
+    let room = max_rows.saturating_sub(fixed).max(1);
+    let mut pairs: Vec<Line<'static>> = Vec::new();
     for (i, (name, value)) in edit.pairs.iter().enumerate() {
+        let on = i == edit.selected.get() && edit.typing.is_none();
         let text = clip(
-            &format!(
-                "{} {name} = {value}",
-                if i == edit.selected.get() && edit.typing.is_none() {
-                    ">"
-                } else {
-                    " "
-                }
-            ),
+            &format!("{} {name} = {value}", if on { ">" } else { " " }),
             width,
         );
-        out.push(if i == edit.selected.get() && edit.typing.is_none() {
+        pairs.push(if on {
             Line::styled(text, bold.add_modifier(Modifier::REVERSED))
         } else {
             Line::raw(text)
         });
     }
     if edit.pairs.is_empty() {
-        out.push(Line::styled("  nothing yet · a adds one", dim));
+        pairs.push(Line::styled("  nothing yet · a adds one", dim));
     }
+    out.extend(window(pairs, edit.selected.get(), room, dim));
     if let Some(typing) = &edit.typing {
         out.push(Line::raw(clip(
             &format!(
@@ -504,18 +584,32 @@ fn map_body(
     if let Some(error) = &edit.error {
         out.push(Line::styled(clip(error, width), warn));
     }
-    out
+    (out, room)
 }
 
+/// The models editor's lines and the number of item rows it had room for.
 fn models_body(
     edit: &ModelsEdit,
     width: usize,
+    max_rows: usize,
     dim: Style,
     bold: Style,
     warn: Style,
-) -> Vec<Line<'static>> {
+) -> (Vec<Line<'static>>, usize) {
+    let shown = edit.matches();
+    let left = format!(
+        "models · {}{}",
+        edit.account,
+        if edit.checked_only.is_some() {
+            " · checked only"
+        } else {
+            ""
+        }
+    );
+    let right = format!("{} of {}", shown.len(), edit.items.len());
+    let gap = width.saturating_sub(left.chars().count() + right.chars().count());
     let mut out = vec![Line::styled(
-        clip(&format!("models · {}", edit.account), width),
+        clip(&format!("{left}{}{right}", " ".repeat(gap.max(2))), width),
         bold,
     )];
     if let Some(note) = &edit.note {
@@ -537,17 +631,19 @@ fn models_body(
     } else {
         "only these"
     };
+    let selected = edit.selected.get();
+    let browsing = edit.adding.is_none();
     let hint = |on: bool, at: usize, text: String| {
-        let marker = if edit.adding.is_none() && edit.selected.get() == at {
-            ">"
-        } else {
-            " "
-        };
+        let here = browsing && selected == at;
         let text = clip(
-            &format!("{marker} ({}) {text}", if on { '•' } else { ' ' }),
+            &format!(
+                "{} ({}) {text}",
+                if here { ">" } else { " " },
+                if on { '•' } else { ' ' }
+            ),
             width,
         );
-        if edit.adding.is_none() && edit.selected.get() == at {
+        if here {
             Line::styled(text, bold.add_modifier(Modifier::REVERSED))
         } else {
             Line::raw(text)
@@ -555,42 +651,64 @@ fn models_body(
     };
     out.push(hint(!edit.only, 0, format!("{all}   removes `models`")));
     out.push(hint(edit.only, 1, some.to_string()));
-    for (i, item) in edit.items.iter().enumerate() {
-        let at = i + 2;
-        let marker = if edit.adding.is_none() && edit.selected.get() == at {
-            ">"
-        } else {
-            " "
-        };
-        let note = if item.unlisted {
-            "   not in the listing"
-        } else {
-            ""
-        };
-        let text = clip(
-            &format!(
-                "{marker}     [{}] {}{note}",
-                if item.on { 'x' } else { ' ' },
-                item.id
+
+    let fixed = out.len() + 1 + usize::from(edit.error.is_some());
+    let room = max_rows.saturating_sub(fixed).max(1);
+    let mut items: Vec<Line<'static>> = shown
+        .iter()
+        .enumerate()
+        .map(|(k, &i)| {
+            let item = &edit.items[i];
+            let here = browsing && selected == k + 2;
+            let note = if item.unlisted {
+                "   not in the listing"
+            } else {
+                ""
+            };
+            let text = clip(
+                &format!(
+                    "{}     [{}] {}{note}",
+                    if here { ">" } else { " " },
+                    if item.on { 'x' } else { ' ' },
+                    item.id
+                ),
+                width,
+            );
+            if here {
+                Line::styled(text, bold.add_modifier(Modifier::REVERSED))
+            } else {
+                Line::raw(text)
+            }
+        })
+        .collect();
+    if items.is_empty() {
+        items.push(Line::styled(
+            clip(
+                &if edit.query.is_empty() {
+                    "      no models to show".to_string()
+                } else {
+                    format!("      no model matches \"{}\"", edit.query)
+                },
+                width,
             ),
-            width,
-        );
-        out.push(if edit.adding.is_none() && edit.selected.get() == at {
-            Line::styled(text, bold.add_modifier(Modifier::REVERSED))
-        } else {
-            Line::raw(text)
-        });
+            dim,
+        ));
     }
-    let add_at = edit.items.len() + 2;
+    out.extend(window(items, selected.saturating_sub(2), room, dim));
+
     match &edit.adding {
         Some(name) => out.push(Line::raw(clip(&format!("      name: {name}▏"), width))),
         None => {
-            let selected = edit.selected.get() == add_at;
+            let here = selected == shown.len() + 2;
+            let label = match edit.add_offer() {
+                Some(query) => format!("+ add \"{query}\"…"),
+                None => "+ add a name…".to_string(),
+            };
             let text = clip(
-                &format!("{}     + add a name…", if selected { ">" } else { " " }),
+                &format!("{}     {label}", if here { ">" } else { " " }),
                 width,
             );
-            out.push(if selected {
+            out.push(if here {
                 Line::styled(text, bold.add_modifier(Modifier::REVERSED))
             } else {
                 Line::styled(text, dim)
@@ -600,7 +718,7 @@ fn models_body(
     if let Some(error) = &edit.error {
         out.push(Line::styled(clip(error, width), warn));
     }
-    out
+    (out, room)
 }
 
 impl AccountsScreen {
@@ -616,6 +734,7 @@ impl AccountsScreen {
             field: ListCursor::default(),
             status: BTreeMap::new(),
             wide: Cell::new(true),
+            page: Cell::new(picker::MAX_ROWS),
             screen: Screen::List,
             adding: None,
             notice: None,
@@ -873,6 +992,9 @@ impl AccountsScreen {
             return self.fields_key(key);
         }
         let count = self.rows.len() + 1;
+        if self.selected.jump_key(&key, count, self.page.get()) {
+            return self.wanted_detail().unwrap_or(AccountsKey::None);
+        }
         match key.code {
             KeyCode::Esc => return AccountsKey::Close,
             KeyCode::Up | KeyCode::Char('k') => {
@@ -902,6 +1024,9 @@ impl AccountsScreen {
         let count = self
             .selected_detail()
             .map_or(0, |detail| detail.fields.len());
+        if self.field.jump_key(&key, count, self.page.get()) {
+            return AccountsKey::None;
+        }
         match key.code {
             KeyCode::Esc | KeyCode::Tab | KeyCode::BackTab | KeyCode::Left => {
                 self.focus = Focus::List;
@@ -1237,6 +1362,9 @@ impl AccountsScreen {
             return AccountsKey::None;
         }
         let count = edit.pairs.len();
+        if edit.selected.jump_key(&key, count, self.page.get()) {
+            return AccountsKey::None;
+        }
         match key.code {
             KeyCode::Esc => self.back_to_list(),
             KeyCode::Up | KeyCode::Char('k') => edit.selected.step(count, true),
@@ -1298,14 +1426,24 @@ impl AccountsScreen {
                         edit.error = Some(format!("`{id}` is already listed"));
                     } else {
                         let unlisted = edit.has_listing;
+                        if let Some(snapshot) = &mut edit.checked_only {
+                            snapshot.insert(id.clone());
+                        }
                         edit.items.push(ModelItem {
-                            id,
+                            id: id.clone(),
                             on: true,
                             unlisted,
                         });
                         edit.items.sort_by(|a, b| a.id.cmp(&b.id));
                         edit.only = true;
                         edit.adding = None;
+                        edit.query.clear();
+                        let at = edit
+                            .matches()
+                            .iter()
+                            .position(|&i| edit.items[i].id == id)
+                            .unwrap_or(0);
+                        edit.selected.set(at + 2);
                     }
                 }
                 _ => {
@@ -1319,24 +1457,48 @@ impl AccountsScreen {
             }
             return AccountsKey::None;
         }
-        let count = edit.items.len() + 3;
+        let shown = edit.matches();
+        let count = shown.len() + 3;
+        let page = self.page.get();
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        if edit.selected.jump_key(&key, count, page) {
+            return AccountsKey::None;
+        }
         match key.code {
-            KeyCode::Esc => self.back_to_list(),
-            KeyCode::Up | KeyCode::Char('k') => edit.selected.step(count, true),
-            KeyCode::Down | KeyCode::Char('j') => edit.selected.step(count, false),
-            KeyCode::Char('a') => edit.adding = Some(String::new()),
+            KeyCode::Esc if edit.query.is_empty() => self.back_to_list(),
+            KeyCode::Esc => {
+                edit.query.clear();
+                edit.selected.set(2);
+            }
+            KeyCode::Up => edit.selected.step(count, true),
+            KeyCode::Down => edit.selected.step(count, false),
+            KeyCode::Char('a') if ctrl => edit.start_adding(),
+            KeyCode::Tab => {
+                edit.checked_only = match edit.checked_only {
+                    Some(_) => None,
+                    None => Some(
+                        edit.items
+                            .iter()
+                            .filter(|item| item.on)
+                            .map(|item| item.id.clone())
+                            .collect(),
+                    ),
+                };
+                edit.selected.set(2);
+            }
             KeyCode::Char(' ') => match edit.selected.get() {
                 0 => edit.only = false,
                 1 => edit.only = true,
-                at if at == count - 1 => edit.adding = Some(String::new()),
+                at if at == count - 1 => edit.start_adding(),
                 at => {
-                    let item = &mut edit.items[at - 2];
+                    let item = &mut edit.items[shown[at - 2]];
                     item.on = !item.on;
                     if item.on {
                         edit.only = true;
                     }
                 }
             },
+            KeyCode::Enter if edit.selected.get() == count - 1 => edit.start_adding(),
             KeyCode::Enter => {
                 let models = edit.only.then(|| {
                     edit.items
@@ -1355,7 +1517,16 @@ impl AccountsScreen {
                 let account = edit.account.clone();
                 return self.request(AccountsKey::SetModels { account, models });
             }
-            _ => {}
+            _ => {
+                let before = edit.query.clone();
+                picker::edit_query(&mut edit.query, &mut edit.selected, &key);
+                if edit.query == before {
+                    return AccountsKey::None;
+                }
+                // 2 is the first match, or the add row when nothing matches.
+                edit.selected.set(2);
+                edit.error = None;
+            }
         }
         AccountsKey::None
     }
@@ -1413,6 +1584,9 @@ impl AccountsScreen {
             return AccountsKey::None;
         };
         let count = kinds.len();
+        if selected.jump_key(&key, count, self.page.get()) {
+            return AccountsKey::None;
+        }
         match key.code {
             KeyCode::Esc => self.back_to_list(),
             KeyCode::Up | KeyCode::Char('k') => selected.step(count, true),
@@ -1865,6 +2039,8 @@ impl AccountsScreen {
             note,
             error: None,
             narrows,
+            query: String::new(),
+            checked_only: None,
         });
         AccountsKey::None
     }
@@ -1906,6 +2082,14 @@ impl AccountsScreen {
         let line = |text: String| Line::raw(clip(&text, width));
         match &self.screen {
             Screen::List => {
+                let notice = usize::from(self.notice.is_some());
+                let fields = self.focus == Focus::Fields;
+                self.page.set(
+                    max_rows
+                        .saturating_sub(notice)
+                        .saturating_sub(usize::from(fields))
+                        .max(1),
+                );
                 if self.wide.get() {
                     self.wide_body(width, max_rows, theme)
                 } else if self.focus == Focus::Fields {
@@ -1948,8 +2132,16 @@ impl AccountsScreen {
                 }
                 out
             }
-            Screen::Map(edit) => map_body(edit, width, dim, bold, warn),
-            Screen::Models(edit) => models_body(edit, width, dim, bold, warn),
+            Screen::Map(edit) => {
+                let (out, room) = map_body(edit, width, max_rows, dim, bold, warn);
+                self.page.set(room);
+                out
+            }
+            Screen::Models(edit) => {
+                let (out, room) = models_body(edit, width, max_rows, dim, bold, warn);
+                self.page.set(room);
+                out
+            }
             Screen::Rename { from, input, error } => {
                 let mut out = vec![
                     line(format!("rename `{from}`")),
@@ -1981,14 +2173,21 @@ impl AccountsScreen {
             ],
             Screen::Kind { selected } => {
                 let mut out = vec![Line::styled("kind of account", bold)];
-                for (i, kind) in accounts::kinds().into_iter().enumerate() {
-                    let text = clip(&format!("  {}", kind.as_str()), width);
-                    out.push(if i == selected.get() {
-                        Line::styled(text, bold.add_modifier(Modifier::REVERSED))
-                    } else {
-                        Line::raw(text)
-                    });
-                }
+                let room = max_rows.saturating_sub(1).max(1);
+                self.page.set(room);
+                let kinds: Vec<Line<'static>> = accounts::kinds()
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, kind)| {
+                        let text = clip(&format!("  {}", kind.as_str()), width);
+                        if i == selected.get() {
+                            Line::styled(text, bold.add_modifier(Modifier::REVERSED))
+                        } else {
+                            Line::raw(text)
+                        }
+                    })
+                    .collect();
+                out.extend(window(kinds, selected.get(), room, dim));
                 out
             }
             Screen::Name { kind, input, error } => {
@@ -2447,6 +2646,7 @@ impl AccountsScreen {
             Screen::Models(ModelsEdit {
                 adding: Some(name), ..
             }) => Some(("name: ", name.clone())),
+            Screen::Models(edit) => Some(("filter: ", edit.query.clone())),
             _ => None,
         }
     }
@@ -2459,29 +2659,39 @@ impl AccountsScreen {
                     .selected_detail()
                     .is_some_and(|d| d.defined_in == DefinedIn::Settings)
                 {
-                    "↑↓ field · l log in · o log out · t test · Tab list · Esc back"
+                    "↑↓ PgUp/PgDn field · l log in · o log out · t test · Tab list · Esc back"
                 } else {
-                    "↑↓ field · Enter edit · Del reset · r rename · e models · t test · Tab list · Esc back"
+                    "↑↓ PgUp/PgDn field · Enter edit · Del reset · r rename · e models · t test · Tab list · Esc back"
                 }
             }
             Screen::List if self.wide.get() => {
-                "↑↓ account · Tab fields · Enter log in · l log in · o log out · r rename · e models · t test · m pick model · a add · d remove · Esc close"
+                "↑↓ PgUp/PgDn account · Tab fields · Enter log in · l log in · o log out · r rename · e models · t test · m pick model · a add · d remove · Esc close"
             }
             Screen::List => {
-                "↑↓ account · Enter details · l log in · o log out · a add · d remove · Esc close"
+                "↑↓ PgUp/PgDn account · Enter details · l log in · o log out · a add · d remove · Esc close"
             }
             Screen::Edit(_) => "type the value · Enter save · Esc cancel",
             Screen::Map(MapEdit {
                 typing: Some(_), ..
             }) => "type · Tab name/value · Enter next · Esc cancel",
-            Screen::Map(_) => "a add · e edit · x remove · Enter save · Esc cancel",
+            Screen::Map(_) => {
+                "↑↓ PgUp/PgDn select · a add · e edit · x remove · Enter save · Esc cancel"
+            }
             Screen::Models(ModelsEdit {
                 adding: Some(_), ..
             }) => "type a name · Enter add · Esc cancel",
-            Screen::Models(_) => "Space toggle · a add a name · Enter save · Esc cancel",
+            Screen::Models(edit) => {
+                return vec![
+                    Line::raw(format!("filter: {}▏", edit.query)),
+                    Line::styled(
+                        "type to filter · ↑↓ PgUp/PgDn select · Space toggle · Tab checked only · Ctrl-A add · Enter save · Esc clear/cancel",
+                        dim,
+                    ),
+                ];
+            }
             Screen::Rename { .. } => "type the new name · Enter next · Esc cancel",
             Screen::Probing { .. } => "asking the provider · up to 10 s",
-            Screen::Kind { .. } => "↑/↓ select · Enter next · Esc cancel",
+            Screen::Kind { .. } => "↑/↓ PgUp/PgDn select · Enter next · Esc cancel",
             Screen::Name { .. } => "type a name · Enter next · Esc cancel",
             Screen::BaseUrl { kind, .. } => {
                 if kind.provider().base_url_policy() == BaseUrlPolicy::Required {
@@ -3498,7 +3708,7 @@ mod tests {
             shown.contains("[x] b") && !shown.contains("not in the listing"),
             "{shown}"
         );
-        press(&mut d, KeyCode::Char('a'));
+        d.handle_key(KeyEvent::new(KeyCode::Char('a'), KeyModifiers::CONTROL));
         type_text(&mut d, "prod");
         press(&mut d, KeyCode::Enter);
         assert_eq!(
@@ -3508,6 +3718,360 @@ mod tests {
                 models: Some(vec!["b".into(), "prod".into()]),
             }
         );
+    }
+
+    fn ctrl(c: char) -> KeyEvent {
+        KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL)
+    }
+
+    fn lines_of(lines: &[Line<'static>]) -> Vec<String> {
+        lines
+            .iter()
+            .map(|l| l.spans.iter().map(|s| s.content.as_ref()).collect())
+            .collect()
+    }
+
+    fn rendered(d: &AccountsScreen, max_rows: usize) -> Vec<String> {
+        lines_of(&d.body(99, max_rows, &Theme::default()))
+    }
+
+    fn big_models(count: usize) -> AccountsScreen {
+        let ids: Vec<String> = (0..count).map(|i| format!("m{i:03}")).collect();
+        let refs: Vec<&str> = ids.iter().map(String::as_str).collect();
+        open_models(Raw::Unset, listing(&refs))
+    }
+
+    fn selected_row(shown: &[String]) -> Option<&String> {
+        shown.iter().find(|l| l.contains("> ") && l.contains("m"))
+    }
+
+    #[test]
+    fn a_long_models_list_keeps_the_selection_in_view() {
+        let mut d = big_models(200);
+        let shown = rendered(&d, 10);
+        assert!(shown.len() <= 10, "{shown:?}");
+        for _ in 0..30 {
+            press(&mut d, KeyCode::Down);
+        }
+        let shown = rendered(&d, 10);
+        assert!(shown.len() <= 10, "{shown:?}");
+        assert!(
+            shown
+                .iter()
+                .any(|l| l.contains("> ") && l.contains("[ ] m028")),
+            "{shown:?}"
+        );
+        assert!(
+            shown
+                .iter()
+                .any(|l| l.contains("↑ ") && l.contains(" more")),
+            "{shown:?}"
+        );
+        assert!(
+            shown
+                .iter()
+                .any(|l| l.contains("↓ ") && l.contains(" more")),
+            "{shown:?}"
+        );
+        press(&mut d, KeyCode::PageDown);
+        let shown = rendered(&d, 10);
+        assert!(shown.len() <= 10, "{shown:?}");
+        assert!(selected_row(&shown).is_some(), "{shown:?}");
+        press(&mut d, KeyCode::End);
+        let shown = rendered(&d, 10);
+        assert!(shown.len() <= 10, "{shown:?}");
+        assert!(
+            shown
+                .iter()
+                .any(|l| l.contains("+ add a name") && l.starts_with('>')),
+            "{shown:?}"
+        );
+        press(&mut d, KeyCode::Up);
+        let shown = rendered(&d, 10);
+        assert!(
+            shown
+                .iter()
+                .any(|l| l.starts_with('>') && l.contains("[ ] m199")),
+            "{shown:?}"
+        );
+        press(&mut d, KeyCode::Home);
+        let shown = rendered(&d, 10);
+        assert!(shown.iter().any(|l| l.contains("[ ] m000")), "{shown:?}");
+        assert!(
+            shown
+                .iter()
+                .any(|l| l.contains("↓ ") && l.contains(" more")),
+            "{shown:?}"
+        );
+        assert!(!shown.iter().any(|l| l.contains('↑')), "{shown:?}");
+    }
+
+    #[test]
+    fn typing_filters_the_models_and_esc_clears_before_it_leaves() {
+        let mut d = open_models(
+            Raw::Unset,
+            listing(&[
+                "anthropic/Opus",
+                "anthropic/sonnet",
+                "openai/gpt",
+                "openai/OPUS-mini",
+            ]),
+        );
+        assert!(text(&d).contains("4 of 4"), "{}", text(&d));
+        type_text(&mut d, "opus");
+        let shown = text(&d);
+        assert!(shown.contains("2 of 4"), "{shown}");
+        assert!(
+            shown.contains("> ") && shown.contains("[ ] anthropic/Opus"),
+            "{shown}"
+        );
+        assert!(!shown.contains("sonnet"), "{shown}");
+        press(&mut d, KeyCode::Char(' '));
+        press(&mut d, KeyCode::Backspace);
+        assert!(text(&d).contains("2 of 4"), "{}", text(&d));
+        press(&mut d, KeyCode::Backspace);
+        press(&mut d, KeyCode::Backspace);
+        press(&mut d, KeyCode::Backspace);
+        assert!(text(&d).contains("4 of 4"), "{}", text(&d));
+        type_text(&mut d, "gpt");
+        assert_eq!(d.field(), Some(("filter: ", "gpt".to_string())));
+        assert_eq!(press(&mut d, KeyCode::Esc), AccountsKey::None);
+        assert!(text(&d).contains("4 of 4"), "{}", text(&d));
+        assert!(matches!(d.screen, Screen::Models(_)));
+        press(&mut d, KeyCode::Esc);
+        assert!(matches!(d.screen, Screen::List));
+    }
+
+    #[test]
+    fn checked_models_the_filter_hides_are_still_saved() {
+        let mut d = open_models(Raw::Unset, listing(&["a", "b", "c"]));
+        type_text(&mut d, "a");
+        press(&mut d, KeyCode::Char(' '));
+        press(&mut d, KeyCode::Backspace);
+        type_text(&mut d, "b");
+        press(&mut d, KeyCode::Char(' '));
+        assert_eq!(
+            press(&mut d, KeyCode::Enter),
+            AccountsKey::SetModels {
+                account: "work".into(),
+                models: Some(vec!["a".into(), "b".into()]),
+            }
+        );
+    }
+
+    #[test]
+    fn no_match_offers_the_query_as_a_name() {
+        let mut d = open_models(Raw::Unset, listing(&["a", "b"]));
+        type_text(&mut d, "zed");
+        let shown = text(&d);
+        assert!(shown.contains("no model matches \"zed\""), "{shown}");
+        assert!(
+            shown.contains("> ") && shown.contains("+ add \"zed\"…"),
+            "{shown}"
+        );
+        assert_eq!(press(&mut d, KeyCode::Enter), AccountsKey::None);
+        assert_eq!(d.field(), Some(("name: ", "zed".to_string())));
+        press(&mut d, KeyCode::Esc);
+        press(&mut d, KeyCode::Char(' '));
+        assert_eq!(d.field(), Some(("name: ", "zed".to_string())));
+        assert_eq!(press(&mut d, KeyCode::Enter), AccountsKey::None);
+        let shown = text(&d);
+        assert!(shown.contains("[x] zed"), "{shown}");
+        assert!(shown.contains("3 of 3"), "{shown}");
+        assert_eq!(d.field(), Some(("filter: ", String::new())));
+        assert!(
+            shown
+                .lines()
+                .any(|l| l.starts_with('>') && l.contains("zed")),
+            "{shown}"
+        );
+    }
+
+    #[test]
+    fn a_query_equal_to_an_id_offers_no_prefilled_name_and_ctrl_a_adds() {
+        let mut d = open_models(Raw::Unset, listing(&["a", "ab"]));
+        type_text(&mut d, "ajk");
+        assert!(
+            text(&d).contains("no model matches \"ajk\""),
+            "{}",
+            text(&d)
+        );
+        press(&mut d, KeyCode::Backspace);
+        press(&mut d, KeyCode::Backspace);
+        press(&mut d, KeyCode::Backspace);
+        type_text(&mut d, "a");
+        assert!(text(&d).contains("+ add a name…"), "{}", text(&d));
+        d.handle_key(ctrl('a'));
+        assert_eq!(d.field(), Some(("name: ", String::new())));
+        press(&mut d, KeyCode::Esc);
+        press(&mut d, KeyCode::Char('b'));
+        d.handle_key(ctrl('a'));
+        assert_eq!(d.field(), Some(("name: ", String::new())));
+        press(&mut d, KeyCode::Esc);
+        press(&mut d, KeyCode::Backspace);
+        type_text(&mut d, "x");
+        d.handle_key(ctrl('a'));
+        assert_eq!(d.field(), Some(("name: ", "ax".to_string())));
+    }
+
+    #[test]
+    fn tab_reviews_the_checked_models_from_a_snapshot() {
+        let mut d = open_models(
+            Raw::List(vec!["b".into(), "c".into()]),
+            listing(&["a", "b", "c", "d"]),
+        );
+        press(&mut d, KeyCode::Tab);
+        let shown = text(&d);
+        assert!(
+            shown.contains("checked only") && shown.contains("2 of 4"),
+            "{shown}"
+        );
+        assert!(!shown.contains("[ ] a"), "{shown}");
+        press(&mut d, KeyCode::Char(' '));
+        let shown = text(&d);
+        assert!(
+            shown
+                .lines()
+                .any(|l| l.starts_with('>') && l.contains("[ ] b")),
+            "{shown}"
+        );
+        press(&mut d, KeyCode::Char(' '));
+        assert!(
+            text(&d)
+                .lines()
+                .any(|l| l.starts_with('>') && l.contains("[x] b"))
+        );
+        press(&mut d, KeyCode::Char(' '));
+        type_text(&mut d, "c");
+        assert!(text(&d).contains("1 of 4"), "{}", text(&d));
+        press(&mut d, KeyCode::Esc);
+        press(&mut d, KeyCode::Tab);
+        assert!(text(&d).contains("[ ] a"), "{}", text(&d));
+        press(&mut d, KeyCode::Tab);
+        let shown = text(&d);
+        assert!(
+            shown.contains("1 of 4") && !shown.contains("[ ] b"),
+            "{shown}"
+        );
+    }
+
+    fn plain_lines(n: usize) -> Vec<Line<'static>> {
+        (0..n).map(|i| Line::raw(format!("row{i}"))).collect()
+    }
+
+    #[test]
+    fn the_window_keeps_the_selection_and_marks_what_is_hidden() {
+        let dim = Style::default();
+        let n = 200;
+        for room in [1usize, 2, 4, 10] {
+            for selected in [0, room.saturating_sub(2), room - 1, 100, n - room, n - 1] {
+                let out = lines_of(&window(plain_lines(n), selected, room, dim));
+                assert!(out.len() <= room, "room {room} sel {selected}: {out:?}");
+                assert!(
+                    out.contains(&format!("row{selected}")),
+                    "room {room} sel {selected}: {out:?}"
+                );
+                if room >= 3 {
+                    let first = out.iter().find(|l| l.starts_with("row")).expect("rows");
+                    let last = out.iter().rfind(|l| l.starts_with("row")).expect("rows");
+                    let first: usize = first[3..].parse().expect("index");
+                    let last: usize = last[3..].parse().expect("index");
+                    let up = out.iter().find(|l| l.contains('↑'));
+                    let down = out.iter().find(|l| l.contains('↓'));
+                    assert_eq!(up.is_some(), first > 0, "{out:?}");
+                    assert_eq!(down.is_some(), last < n - 1, "{out:?}");
+                    if let Some(up) = up {
+                        assert!(up.contains(&format!("↑ {first} more")), "{out:?}");
+                    }
+                    if let Some(down) = down {
+                        assert!(
+                            down.contains(&format!("↓ {} more", n - 1 - last)),
+                            "{out:?}"
+                        );
+                    }
+                }
+            }
+        }
+        let out = lines_of(&window(plain_lines(n), 5, 10, dim));
+        assert_eq!(out[8], "row8");
+        assert!(out[9].contains("↓ 191 more"), "{out:?}");
+        assert!(!out.iter().any(|l| l.contains('↑')));
+        assert_eq!(window(plain_lines(3), 9, 5, dim).len(), 3);
+    }
+
+    #[test]
+    fn the_map_editor_keeps_the_selected_pair_in_view() {
+        let mut d = on_work_detail();
+        let pairs: Vec<(String, String)> =
+            (0..50).map(|i| (format!("k{i:02}"), "v".into())).collect();
+        d.screen = Screen::Map(MapEdit {
+            account: "work".into(),
+            key: "wires",
+            pairs,
+            selected: ListCursor::default(),
+            typing: None,
+            error: None,
+        });
+        let shown = rendered(&d, 8);
+        assert!(shown.len() <= 8, "{shown:?}");
+        press(&mut d, KeyCode::End);
+        let shown = rendered(&d, 8);
+        assert!(shown.len() <= 8, "{shown:?}");
+        assert!(shown.iter().any(|l| l.starts_with("> k49")), "{shown:?}");
+        press(&mut d, KeyCode::PageUp);
+        let shown = rendered(&d, 8);
+        assert!(shown.len() <= 8, "{shown:?}");
+        let Screen::Map(edit) = &d.screen else {
+            panic!()
+        };
+        let at = edit.selected.get();
+        assert!((40..49).contains(&at), "{at}");
+        assert!(
+            shown.iter().any(|l| l.starts_with(&format!("> k{at:02}"))),
+            "{shown:?}"
+        );
+    }
+
+    #[test]
+    fn the_kind_list_keeps_the_selected_kind_in_view() {
+        let mut d = dialog();
+        press(&mut d, KeyCode::Char('a'));
+        assert!(matches!(d.screen, Screen::Kind { .. }));
+        let max = 5;
+        let shown = rendered(&d, max);
+        assert!(shown.len() <= max, "{shown:?}");
+        press(&mut d, KeyCode::End);
+        let shown = rendered(&d, max);
+        assert!(shown.len() <= max, "{shown:?}");
+        let last = accounts::kinds()
+            .last()
+            .expect("kinds")
+            .as_str()
+            .to_string();
+        assert!(shown.iter().any(|l| l.contains(&last)), "{shown:?}");
+    }
+
+    #[test]
+    fn paging_keys_move_the_account_list_and_the_fields() {
+        let many: Vec<AccountRow> = (0..30)
+            .map(|i| row(&format!("a{i:02}"), "anthropic", SignInState::KeyStored))
+            .collect();
+        let mut d = AccountsScreen::new(many, None).0;
+        assert_eq!(
+            press(&mut d, KeyCode::PageDown),
+            AccountsKey::LoadDetail("a14".into())
+        );
+        press(&mut d, KeyCode::End);
+        assert_eq!(d.selected.get(), 30);
+        press(&mut d, KeyCode::Home);
+        assert_eq!(d.selected.get(), 0);
+        let mut d = on_work_detail();
+        press(&mut d, KeyCode::Tab);
+        press(&mut d, KeyCode::End);
+        let last = d.selected_detail().expect("detail").fields.len() - 1;
+        assert_eq!(d.field.get(), last);
+        press(&mut d, KeyCode::PageUp);
+        assert_eq!(d.field.get(), 0);
     }
 
     #[test]
