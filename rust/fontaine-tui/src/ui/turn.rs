@@ -1,6 +1,7 @@
 use std::collections::VecDeque;
 use std::path::Path;
 
+use crate::app::SessionChange;
 use crate::input::{MAX_ATTACHMENT_BYTES, PendingAttachment};
 use crate::transcript::{AFK_STOPPED_NOTICE, STOP_HOOK_NOTICE, Transcript};
 use crate::ui::actions::Deferral;
@@ -574,33 +575,13 @@ impl<R: FnMut(&mut App)> Ui<R> {
                             | Action::None
                             | Action::Submit(..)
                             | Action::Shell(_)
-                            | Action::ResumeSession(_)
-                            | Action::PickModel(..)
-                            | Action::Accounts(_)
-                            | Action::Config(_)
-                            | Action::OpenPicker(_)
-                            | Action::OpenAccounts
-                            | Action::Roles(_)
-                            | Action::OpenRoles
-                            | Action::Guardian(_)
-                            | Action::UsagePause(_)
-                            | Action::KillAgent(_)
-                            | Action::MessageAgent { .. }
-                            | Action::KillJob(_)
                             | Action::SelectRewind(_)
                             | Action::Rewind { .. }
                             | Action::OpenRewind
-                            | Action::Server(_)
                             | Action::CancelWakeup
-                            | Action::GuardianOff(_)
-                            | Action::Pairing(_)
-                            | Action::CopyTicket
-                            | Action::Bug(_)
-                            | Action::AfkReview(_)
-                            | Action::SkillTrust(_)
-                            | Action::PluginApprove(_)
-                            | Action::SetupReview(_)
-                            | Action::SetupComposition(_) => {}
+                            | Action::Dialog(_)
+                            | Action::Session(_)
+                            | Action::Agent(_) => {}
                         }
                     }
                 },
@@ -1121,7 +1102,7 @@ impl<R: FnMut(&mut App)> Ui<R> {
                 continue;
             };
             match action {
-                Action::ResumeSession(id) => {
+                Action::Session(SessionChange::ResumeSession(id)) => {
                     if pending.iter().any(|s| !s.is_remote()) {
                         self.refuse_switch("/resume");
                         return Continue(());
@@ -1152,18 +1133,6 @@ impl<R: FnMut(&mut App)> Ui<R> {
                     self.review_afk_exits(runtime).await;
                 }
                 Action::RetryDenied(_)
-                | Action::Guardian(_)
-                | Action::UsagePause(_)
-                | Action::KillAgent(_)
-                | Action::MessageAgent { .. }
-                | Action::KillJob(_)
-                | Action::PickModel(..)
-                | Action::Accounts(_)
-                | Action::Config(_)
-                | Action::OpenPicker(_)
-                | Action::OpenAccounts
-                | Action::Roles(_)
-                | Action::OpenRoles
                 | Action::None
                 | Action::Submit(..)
                 | Action::AttachClipboard
@@ -1171,17 +1140,10 @@ impl<R: FnMut(&mut App)> Ui<R> {
                 | Action::Command { .. }
                 | Action::Shell(_)
                 | Action::EditQueued
-                | Action::Server(_)
-                | Action::GuardianOff(_)
-                | Action::Pairing(_)
-                | Action::Bug(_)
-                | Action::AfkReview(_)
-                | Action::SkillTrust(_)
-                | Action::PluginApprove(_)
-                | Action::SetupReview(_)
-                | Action::SetupComposition(_)
-                | Action::CopyTicket
-                | Action::CancelWakeup => {}
+                | Action::CancelWakeup
+                | Action::Dialog(_)
+                | Action::Session(_)
+                | Action::Agent(_) => {}
             }
         }
         Continue(())
@@ -1565,33 +1527,13 @@ impl<R: FnMut(&mut App)> Ui<R> {
                             Action::SelectRewind(_) => self.app.rewind = None,
                             Action::OpenRewind | Action::Rewind { .. } => {}
                             Action::RetryDenied(_)
-                            | Action::Guardian(_)
-                            | Action::UsagePause(_)
-                            | Action::KillAgent(_)
-                            | Action::MessageAgent { .. }
-                            | Action::KillJob(_)
-                            | Action::PickModel(..)
-                            | Action::ResumeSession(_)
-                            | Action::Accounts(_)
-                            | Action::Config(_)
-                            | Action::OpenPicker(_)
-                            | Action::OpenAccounts
-                            | Action::Roles(_)
-                            | Action::OpenRoles
-                            | Action::Server(_)
                             | Action::None
                             | Action::Submit(..)
                             | Action::Shell(_)
-                            | Action::GuardianOff(_)
-                            | Action::Pairing(_)
-                            | Action::Bug(_)
-                            | Action::AfkReview(_)
-                            | Action::SkillTrust(_)
-                            | Action::PluginApprove(_)
-                            | Action::SetupReview(_)
-                            | Action::SetupComposition(_)
-                            | Action::CopyTicket
-                            | Action::CancelWakeup => {}
+                            | Action::CancelWakeup
+                            | Action::Dialog(_)
+                            | Action::Session(_)
+                            | Action::Agent(_) => {}
                         }
                     }
                 },

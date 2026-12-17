@@ -1,5 +1,6 @@
 use std::ops::ControlFlow;
 
+use crate::app::DialogAnswer;
 use crate::dialogs::{Dialog, DialogKind};
 use crate::setup_prompt::{self, CompositionPrompt};
 use crate::{Action, Ui};
@@ -144,7 +145,7 @@ impl<R: FnMut(&mut crate::App)> Ui<R> {
                 return Some(None);
             };
             match self.dialog_input(runtime, input) {
-                Action::SetupComposition(answer) => return Some(answer),
+                Action::Dialog(DialogAnswer::SetupComposition(answer)) => return Some(answer),
                 Action::Quit => return None,
                 _ => {}
             }
@@ -270,7 +271,7 @@ impl<R: FnMut(&mut crate::App)> Ui<R> {
                 return Some(false);
             };
             match self.dialog_input(runtime, input) {
-                Action::SetupReview(answer) => return Some(answer),
+                Action::Dialog(DialogAnswer::SetupReview(answer)) => return Some(answer),
                 Action::Quit => return None,
                 _ => {}
             }

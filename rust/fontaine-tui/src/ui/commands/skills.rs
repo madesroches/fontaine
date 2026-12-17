@@ -5,6 +5,7 @@ use fontaine_sdk::core::agent::AgentRuntime;
 use fontaine_sdk::core::extensions::Scope;
 use fontaine_sdk::core::skill_trust::{self, TrustState};
 
+use crate::app::DialogAnswer;
 use crate::skill_trust_prompt::{self, SkillTrustFooter};
 use crate::{Action, Ui};
 
@@ -78,7 +79,7 @@ impl<R: FnMut(&mut crate::App)> Ui<R> {
                 return ControlFlow::Continue(());
             };
             match self.dialog_input(runtime, input) {
-                Action::SkillTrust(true) => {
+                Action::Dialog(DialogAnswer::SkillTrust(true)) => {
                     let records = pending
                         .iter()
                         .map(|(skill, _)| skill_trust::record_of(skill))
@@ -106,7 +107,7 @@ impl<R: FnMut(&mut crate::App)> Ui<R> {
                     }
                     return ControlFlow::Continue(());
                 }
-                Action::SkillTrust(false) => {
+                Action::Dialog(DialogAnswer::SkillTrust(false)) => {
                     self.app.transcript.notice("trust not recorded");
                     return ControlFlow::Continue(());
                 }

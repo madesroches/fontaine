@@ -22,6 +22,7 @@ use std::time::{Instant, SystemTime};
 
 use crate::agent_list;
 use crate::agents_panel::{AgentsPanel, BoardRow, JobRow, PanelRow, trimmed_count};
+use crate::app::{DialogAnswer, SessionChange};
 use crate::config_panel::ConfigKey;
 use crate::denials::{DeniedList, UnavailablePrompt};
 use crate::input::{MAX_ATTACHMENT_BYTES, PendingAttachment, PendingMedia};
@@ -145,7 +146,7 @@ impl<R: FnMut(&mut App)> Ui<R> {
         let action = self.dialog_input(runtime, input);
         match action {
             Action::Quit => self.request_quit(runtime),
-            Action::CopyTicket => {
+            Action::Dialog(DialogAnswer::CopyTicket) => {
                 self.copy_ticket();
                 return Action::None;
             }
@@ -1124,7 +1125,7 @@ impl<R: FnMut(&mut App)> Ui<R> {
                 }
                 Action::EditQueued => self.edit_queued(runtime),
                 Action::CancelWakeup => self.cancel_wakeup(runtime),
-                Action::ResumeSession(id) => {
+                Action::Session(SessionChange::ResumeSession(id)) => {
                     if self.switch_to(runtime, &id).is_break() {
                         return;
                     }
@@ -1139,33 +1140,14 @@ impl<R: FnMut(&mut App)> Ui<R> {
                     self.run_rewind(runtime, plan, what, overwrite_changed)
                         .await
                 }
-                Action::Server(_)
-                | Action::RetryDenied(_)
-                | Action::Guardian(_)
-                | Action::UsagePause(_)
-                | Action::KillAgent(_)
-                | Action::MessageAgent { .. }
-                | Action::KillJob(_)
-                | Action::PickModel(..)
-                | Action::Accounts(_)
-                | Action::Config(_)
-                | Action::OpenPicker(_)
-                | Action::OpenAccounts
-                | Action::Roles(_)
-                | Action::OpenRoles
+                Action::RetryDenied(_)
                 | Action::None
                 | Action::Interrupt
                 | Action::Queue(_)
                 | Action::Command { .. }
-                | Action::GuardianOff(_)
-                | Action::Pairing(_)
-                | Action::CopyTicket
-                | Action::Bug(_)
-                | Action::AfkReview(_)
-                | Action::SkillTrust(_)
-                | Action::PluginApprove(_)
-                | Action::SetupReview(_)
-                | Action::SetupComposition(_) => {}
+                | Action::Dialog(_)
+                | Action::Session(_)
+                | Action::Agent(_) => {}
             }
         }
     }
@@ -1413,10 +1395,6 @@ impl<R: FnMut(&mut App)> Ui<R> {
         has_pending: bool,
     ) -> std::ops::ControlFlow<(), CommandOutcome> {
         use std::ops::ControlFlow::{Break, Continue};
-        if command.runs_mid_turn() {
-            self.run_immediate(runtime, &command);
-            return Continue(CommandOutcome::Done);
-        }
         match command {
             Command::Exit => {
                 self.request_quit(runtime);
@@ -1615,8 +1593,9 @@ impl<R: FnMut(&mut App)> Ui<R> {
                     Continue(SkillRun::Spent) => Continue(CommandOutcome::Done),
                 }
             }
-            // The immediate UI set, already run by the `runs_mid_turn` check above. `Skills` and
-            // `Plugin` are here for their bare forms, which that check catches.
+            // The immediate UI set: the `BUILTINS` table says which commands also run mid-turn,
+            // and this is the one idle path for them. `Skills` and `Plugin` are here for their
+            // bare forms; their argument forms have arms above.
             Command::Help
             | Command::Status
             | Command::Theme(_)
@@ -1634,7 +1613,10 @@ impl<R: FnMut(&mut App)> Ui<R> {
             | Command::Keybindings
             | Command::Remote(_)
             | Command::Skills(_)
-            | Command::Plugin(_) => Continue(CommandOutcome::Done),
+            | Command::Plugin(_) => {
+                self.run_immediate(runtime, &command);
+                Continue(CommandOutcome::Done)
+            }
         }
     }
 
@@ -1694,7 +1676,8 @@ impl<R: FnMut(&mut App)> Ui<R> {
             Command::Keybindings => self.keybindings(),
             Command::Exit => self.request_quit(runtime),
             Command::Remote(command) => self.remote_command(runtime, command),
-            // Queued like a message, or needing the runtime mutably: `dispatch_inner` runs them.
+            // These need `&mut AgentRuntime` or an await, which the mid-turn loops lack, so the
+            // table must not mark them immediate; the test that walks `BUILTINS` pins it.
             Command::AddDir(_)
             | Command::Afk(_)
             | Command::Btw(_)
@@ -1724,7 +1707,10 @@ impl<R: FnMut(&mut App)> Ui<R> {
             | Command::Rewind(_)
             | Command::Rename(_)
             | Command::Export(_)
-            | Command::Other { .. } => {}
+            | Command::Other { .. } => unreachable!(
+                "/{} is marked to run mid-turn but has no synchronous handler",
+                command.name().unwrap_or("?")
+            ),
         }
     }
 

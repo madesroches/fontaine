@@ -66,6 +66,69 @@ pub enum Input {
     Remote,
 }
 
+/// A human's answer to a one-off dialog, or a key a dialog turned into a request.
+#[derive(Clone, Debug, PartialEq)]
+pub enum DialogAnswer {
+    /// The human answered the unavailable-guardian prompt.
+    Guardian(UnavailableAnswer),
+    /// The human answered the usage-pause prompt.
+    UsagePause(UsagePauseAnswer),
+    /// The human answered the question about starting a repository's MCP server.
+    Server(bool),
+    /// The human answered the confirmation of a device pairing.
+    Pairing(bool),
+    /// The human answered the `/guardian-disable` confirmation.
+    GuardianOff(bool),
+    /// `c` in the ticket dialog: copy the ticket to the clipboard.
+    CopyTicket,
+    /// The human answered the `/bug` preview.
+    Bug(crate::bug_prompt::BugAnswer),
+    /// The human answered the `/afk review` confirmation.
+    AfkReview(bool),
+    /// The human answered the `/skills trust` confirmation.
+    SkillTrust(bool),
+    /// The answer to the `/plugin install` or `/plugin update` confirmation.
+    PluginApprove(bool),
+    /// The human answered the `/auto-mode-setup` review of the scan's proposals.
+    SetupReview(bool),
+    /// The human answered the `/auto-mode-setup` offer of the guardian composition; `None`
+    /// declined.
+    SetupComposition(Option<fontaine_sdk::core::composition_offer::Offer>),
+}
+
+/// A change to the session or the settings: run by a loop that holds `&mut AgentRuntime`,
+/// stored for `drain_deferred` by one that does not.
+#[derive(Clone, Debug, PartialEq)]
+pub enum SessionChange {
+    /// The human chose `<account>/<model>` in the model picker.
+    PickModel(PickerPurpose, String),
+    /// The human chose a session in the `/resume` picker.
+    ResumeSession(String),
+    /// The accounts screen asks for something done.
+    Accounts(AccountsKey),
+    /// The roles screen asks for something done.
+    Roles(RolesKey),
+    /// The settings panel asks for a value to be saved or reset.
+    Config(ConfigKey),
+    /// The settings panel hands over to the picker for a model setting.
+    OpenPicker(ModelSlot),
+    /// The settings panel hands over to the accounts screen.
+    OpenAccounts,
+    /// The settings panel hands over to the roles screen.
+    OpenRoles,
+}
+
+/// A request about a running subagent or background job, served by every loop.
+#[derive(Clone, Debug, PartialEq)]
+pub enum AgentRequest {
+    /// The human asked to stop a subagent.
+    Kill(String),
+    /// Text typed in a subagent's view, for that agent.
+    Message { id: String, text: String },
+    /// The human asked to kill a background job.
+    KillJob(String),
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Action {
     None,
@@ -90,14 +153,6 @@ pub enum Action {
     Quit,
     /// The human approved denied call `n` (as `/denied` lists it) for one retry.
     RetryDenied(usize),
-    /// The human answered the unavailable-guardian prompt.
-    Guardian(UnavailableAnswer),
-    /// The human answered the usage-pause prompt.
-    UsagePause(UsagePauseAnswer),
-    /// The human chose `<account>/<model>` in the model picker.
-    PickModel(PickerPurpose, String),
-    /// The human chose a session in the `/resume` picker.
-    ResumeSession(String),
     /// The human chose a prompt in the `/rewind` picker, which waits for what a rewind to it
     /// would do.
     SelectRewind(u64),
@@ -109,50 +164,14 @@ pub enum Action {
     },
     /// Esc twice at an idle, empty prompt.
     OpenRewind,
-    /// The human asked to stop a subagent.
-    KillAgent(String),
-    /// Text typed in a subagent's view, for that agent.
-    MessageAgent {
-        id: String,
-        text: String,
-    },
-    /// The human asked to kill a background job.
-    KillJob(String),
-    /// The accounts screen asks for something done.
-    Accounts(AccountsKey),
-    /// The roles screen asks for something done.
-    Roles(RolesKey),
-    /// The human answered the question about starting a repository's MCP server.
-    Server(bool),
     /// Esc at the idle prompt while a self-paced loop waits for its next iteration.
     CancelWakeup,
-    /// The settings panel asks for a value to be saved or reset.
-    Config(ConfigKey),
-    /// The settings panel hands over to the picker for a model setting.
-    OpenPicker(ModelSlot),
-    /// The settings panel hands over to the accounts screen.
-    OpenAccounts,
-    /// The settings panel hands over to the roles screen.
-    OpenRoles,
-    /// The human answered the `/guardian-disable` confirmation.
-    GuardianOff(bool),
-    /// The human answered the confirmation of a device pairing.
-    Pairing(bool),
-    /// `c` in the ticket dialog: copy the ticket to the clipboard.
-    CopyTicket,
-    /// The human answered the `/bug` preview.
-    Bug(crate::bug_prompt::BugAnswer),
-    /// The human answered the `/afk review` confirmation.
-    AfkReview(bool),
-    /// The human answered the `/skills trust` confirmation.
-    SkillTrust(bool),
-    /// The answer to the `/plugin install` or `/plugin update` confirmation.
-    PluginApprove(bool),
-    /// The human answered the `/auto-mode-setup` review of the scan's proposals.
-    SetupReview(bool),
-    /// The human answered the `/auto-mode-setup` offer of the guardian composition; `None`
-    /// declined.
-    SetupComposition(Option<fontaine_sdk::core::composition_offer::Offer>),
+    /// A dialog's answer.
+    Dialog(DialogAnswer),
+    /// A change to the session or the settings.
+    Session(SessionChange),
+    /// A request about a subagent or background job.
+    Agent(AgentRequest),
 }
 
 /// Where the device that answered a prompt is left for the approver that waits on the reply.
@@ -1544,7 +1563,9 @@ impl App {
                 };
                 return match prompt.handle_key(key) {
                     crate::ticket_prompt::TicketKey::None => Action::None,
-                    crate::ticket_prompt::TicketKey::Copy => Action::CopyTicket,
+                    crate::ticket_prompt::TicketKey::Copy => {
+                        Action::Dialog(DialogAnswer::CopyTicket)
+                    }
                     crate::ticket_prompt::TicketKey::Dismiss => {
                         self.dialogs.close(DialogKind::Ticket);
                         Action::None
@@ -1571,25 +1592,63 @@ impl App {
                 let kind = dialog.kind();
                 let (action, close) = match dialog {
                     // The driver's `finish_*` closes these once the answer is carried out.
-                    Dialog::Unavailable(p) => (p.handle_key(key).map(Action::Guardian), false),
-                    Dialog::UsagePause(p) => (p.handle_key(key).map(Action::UsagePause), false),
-                    Dialog::Server(p) => (p.handle_key(key).map(Action::Server), true),
-                    Dialog::Pairing(p) => (p.handle_key(key).map(Action::Pairing), true),
-                    Dialog::GuardianOff(p) => (p.handle_key(key).map(Action::GuardianOff), true),
+                    Dialog::Unavailable(p) => (
+                        p.handle_key(key)
+                            .map(|a| Action::Dialog(DialogAnswer::Guardian(a))),
+                        false,
+                    ),
+                    Dialog::UsagePause(p) => (
+                        p.handle_key(key)
+                            .map(|a| Action::Dialog(DialogAnswer::UsagePause(a))),
+                        false,
+                    ),
+                    Dialog::Server(p) => (
+                        p.handle_key(key)
+                            .map(|a| Action::Dialog(DialogAnswer::Server(a))),
+                        true,
+                    ),
+                    Dialog::Pairing(p) => (
+                        p.handle_key(key)
+                            .map(|a| Action::Dialog(DialogAnswer::Pairing(a))),
+                        true,
+                    ),
+                    Dialog::GuardianOff(p) => (
+                        p.handle_key(key)
+                            .map(|a| Action::Dialog(DialogAnswer::GuardianOff(a))),
+                        true,
+                    ),
                     Dialog::Bug(p) => match p.handle_key(key) {
                         Some(answer) => {
                             let close = !matches!(answer, crate::bug_prompt::BugAnswer::Level(_));
-                            (Some(Action::Bug(answer)), close)
+                            (Some(Action::Dialog(DialogAnswer::Bug(answer))), close)
                         }
                         None => (None, false),
                     },
-                    Dialog::AfkReview(p) => (p.handle_key(key).map(Action::AfkReview), true),
-                    Dialog::SkillTrust(p) => (p.handle_key(key).map(Action::SkillTrust), true),
-                    Dialog::Plugin(p) => (p.handle_key(key).map(Action::PluginApprove), true),
-                    Dialog::SetupReview(p) => (p.handle_key(key).map(Action::SetupReview), true),
-                    Dialog::SetupComposition(p) => {
-                        (p.handle_key(key).map(Action::SetupComposition), true)
-                    }
+                    Dialog::AfkReview(p) => (
+                        p.handle_key(key)
+                            .map(|a| Action::Dialog(DialogAnswer::AfkReview(a))),
+                        true,
+                    ),
+                    Dialog::SkillTrust(p) => (
+                        p.handle_key(key)
+                            .map(|a| Action::Dialog(DialogAnswer::SkillTrust(a))),
+                        true,
+                    ),
+                    Dialog::Plugin(p) => (
+                        p.handle_key(key)
+                            .map(|a| Action::Dialog(DialogAnswer::PluginApprove(a))),
+                        true,
+                    ),
+                    Dialog::SetupReview(p) => (
+                        p.handle_key(key)
+                            .map(|a| Action::Dialog(DialogAnswer::SetupReview(a))),
+                        true,
+                    ),
+                    Dialog::SetupComposition(p) => (
+                        p.handle_key(key)
+                            .map(|a| Action::Dialog(DialogAnswer::SetupComposition(a))),
+                        true,
+                    ),
                     // The ticket's branch above returns whenever it is open.
                     Dialog::Ticket(_) => (None, false),
                 };
@@ -1620,11 +1679,11 @@ impl App {
                     }
                     PickerKey::Pick(_, reference) => {
                         self.models = None;
-                        Action::PickModel(purpose, reference)
+                        Action::Session(SessionChange::PickModel(purpose, reference))
                     }
                     PickerKey::ManageAccounts => {
                         self.models = None;
-                        Action::OpenAccounts
+                        Action::Session(SessionChange::OpenAccounts)
                     }
                 };
             }
@@ -1640,7 +1699,7 @@ impl App {
                     }
                     ResumeKey::Pick(id) => {
                         self.resume = None;
-                        Action::ResumeSession(id)
+                        Action::Session(SessionChange::ResumeSession(id))
                     }
                 };
             }
@@ -1681,18 +1740,18 @@ impl App {
                     }
                     ConfigKey::OpenPicker(slot) => {
                         self.config = None;
-                        Action::OpenPicker(slot)
+                        Action::Session(SessionChange::OpenPicker(slot))
                     }
                     ConfigKey::OpenAccounts => {
                         self.config = None;
-                        Action::OpenAccounts
+                        Action::Session(SessionChange::OpenAccounts)
                     }
                     ConfigKey::OpenRoles => {
                         self.config = None;
-                        Action::OpenRoles
+                        Action::Session(SessionChange::OpenRoles)
                     }
                     change @ (ConfigKey::Save { .. } | ConfigKey::Reset(_)) => {
-                        Action::Config(change)
+                        Action::Session(SessionChange::Config(change))
                     }
                 };
             }
@@ -1709,9 +1768,9 @@ impl App {
                     // The model picker takes the screen the dialog had.
                     request @ AccountsKey::PickModel(_) => {
                         self.accounts = None;
-                        Action::Accounts(request)
+                        Action::Session(SessionChange::Accounts(request))
                     }
-                    request => Action::Accounts(request),
+                    request => Action::Session(SessionChange::Accounts(request)),
                 };
             }
             Some(Layer::Roles) => {
@@ -1724,7 +1783,7 @@ impl App {
                         self.roles = None;
                         Action::None
                     }
-                    request => Action::Roles(request),
+                    request => Action::Session(SessionChange::Roles(request)),
                 };
             }
             // The panel can be open over a pending approval, and takes the keys while it is.
@@ -1752,8 +1811,8 @@ impl App {
                         }
                         Action::None
                     }
-                    PanelKey::Kill(id) => Action::KillAgent(id),
-                    PanelKey::KillJob(id) => Action::KillJob(id),
+                    PanelKey::Kill(id) => Action::Agent(AgentRequest::Kill(id)),
+                    PanelKey::KillJob(id) => Action::Agent(AgentRequest::KillJob(id)),
                 };
             }
             Some(Layer::Transcript) => {
@@ -1952,7 +2011,7 @@ impl App {
                 }
                 Action::None
             }
-            ListKey::Kill(id) => Action::KillAgent(id),
+            ListKey::Kill(id) => Action::Agent(AgentRequest::Kill(id)),
         }
     }
 
@@ -2507,10 +2566,10 @@ impl App {
         match parse_command(text) {
             None => {
                 self.input.take();
-                Action::MessageAgent {
+                Action::Agent(AgentRequest::Message {
                     id,
                     text: text.to_string(),
-                }
+                })
             }
             Some(command) if command.main_only() => {
                 self.shown_mut().notice(MAIN_ONLY);
@@ -2741,10 +2800,10 @@ mod tests {
         assert!(
             matches!(
                 &action,
-                Action::Roles(RolesKey::Save(fontaine_sdk::core::roles::RoleChange::Set {
+                Action::Session(SessionChange::Roles(RolesKey::Save(fontaine_sdk::core::roles::RoleChange::Set {
                     name,
                     entries,
-                })) if name == "coding" && entries == &["a/x", "b/y"]
+                }))) if name == "coding" && entries == &["a/x", "b/y"]
             ),
             "{action:?}"
         );
@@ -2782,10 +2841,10 @@ mod tests {
         let action = press(&mut app, KeyCode::Enter);
         assert_eq!(
             action,
-            Action::Accounts(AccountsKey::StoreKey {
+            Action::Session(SessionChange::Accounts(AccountsKey::StoreKey {
                 account: "work".into(),
                 key: crate::accounts_screen::Secret::new("sk-abc"),
-            })
+            }))
         );
         assert!(app.input.is_empty());
         assert!(app.transcript.entries.is_empty());
@@ -2805,7 +2864,9 @@ mod tests {
         press(&mut app, KeyCode::Esc);
         assert_eq!(
             press(&mut app, KeyCode::Char('m')),
-            Action::Accounts(AccountsKey::PickModel("work".into()))
+            Action::Session(SessionChange::Accounts(AccountsKey::PickModel(
+                "work".into()
+            )))
         );
         assert!(app.accounts.is_none());
     }
@@ -3019,7 +3080,7 @@ mod tests {
         press(&mut app, KeyCode::Down);
         assert_eq!(
             press(&mut app, KeyCode::Char('x')),
-            Action::KillAgent("agent-1".into())
+            Action::Agent(AgentRequest::Kill("agent-1".into()))
         );
     }
 
@@ -3045,20 +3106,20 @@ mod tests {
         let mut app = viewing_app();
         assert_eq!(
             submit(&mut app, "also count the lines"),
-            Action::MessageAgent {
+            Action::Agent(AgentRequest::Message {
                 id: "agent-1".into(),
                 text: "also count the lines".into()
-            }
+            })
         );
         assert!(app.input.is_empty());
         // Even while the main turn runs, which the human cannot see.
         app.running = true;
         assert_eq!(
             submit(&mut app, "and the words"),
-            Action::MessageAgent {
+            Action::Agent(AgentRequest::Message {
                 id: "agent-1".into(),
                 text: "and the words".into()
-            }
+            })
         );
     }
 
@@ -3700,10 +3761,10 @@ mod tests {
         app.handle_input(Input::Paste("sk-abc".into()));
         assert_eq!(
             press(&mut app, KeyCode::Enter),
-            Action::Accounts(AccountsKey::StoreKey {
+            Action::Session(SessionChange::Accounts(AccountsKey::StoreKey {
                 account: "work".into(),
                 key: crate::accounts_screen::Secret::new("sk-abc"),
-            })
+            }))
         );
         app.accounts = None;
         // The required field is still empty, so the form does not accept.
@@ -6212,10 +6273,10 @@ mod tests {
                 app.handle_input(Input::Paste("sk-abc".into()));
                 press(&mut app, KeyCode::Enter)
             },
-            Action::Accounts(AccountsKey::StoreKey {
+            Action::Session(SessionChange::Accounts(AccountsKey::StoreKey {
                 account: "work".into(),
                 key: crate::accounts_screen::Secret::new("sk-abc"),
-            })
+            }))
         );
 
         let mut app = self::app();

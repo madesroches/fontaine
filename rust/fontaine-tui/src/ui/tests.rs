@@ -15,6 +15,7 @@ use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 use tokio::sync::oneshot;
 
 use crate::accounts_screen::AccountsKey;
+use crate::app::SessionChange;
 use crate::dialogs::DialogKind;
 use crate::recent::RecentModels;
 use crate::ui::accounts::queue_accounts_request;
@@ -41,17 +42,19 @@ async fn a_cancel_ends_the_sign_in_before_the_queue_can_take_it() {
     use crate::ui::actions::Deferral;
     let (runtime, _tmp) = runtime();
     let mut ui = ui(unbounded_channel().1);
-    assert!(ends_sign_in(&Action::Accounts(AccountsKey::CancelSignIn)));
+    assert!(ends_sign_in(&Action::Session(SessionChange::Accounts(
+        AccountsKey::CancelSignIn
+    ))));
     assert!(ends_sign_in(&Action::Interrupt));
-    assert!(!ends_sign_in(&Action::Accounts(AccountsKey::LogOut(
-        "a".into()
+    assert!(!ends_sign_in(&Action::Session(SessionChange::Accounts(
+        AccountsKey::LogOut("a".into())
     ))));
     assert!(!ends_sign_in(&Action::CycleMode));
     // Why the sign-in loop asks first: the shared arms consume the cancel under Queue.
     let kept = ui
         .common_action(
             &runtime,
-            Action::Accounts(AccountsKey::CancelSignIn),
+            Action::Session(SessionChange::Accounts(AccountsKey::CancelSignIn)),
             Deferral::Queue,
             true,
         )
@@ -1445,7 +1448,7 @@ async fn common_action_stores_the_session_changing_actions_under_queue() {
     assert!(
         ui.common_action(
             &runtime,
-            Action::PickModel(PickerPurpose::Main, "a/b".into()),
+            Action::Session(SessionChange::PickModel(PickerPurpose::Main, "a/b".into())),
             Deferral::Queue,
             true
         )
@@ -1455,7 +1458,7 @@ async fn common_action_stores_the_session_changing_actions_under_queue() {
     assert!(
         ui.common_action(
             &runtime,
-            Action::ResumeSession("s".into()),
+            Action::Session(SessionChange::ResumeSession("s".into())),
             Deferral::Queue,
             true
         )
@@ -1463,9 +1466,14 @@ async fn common_action_stores_the_session_changing_actions_under_queue() {
         .is_none()
     );
     assert!(
-        ui.common_action(&runtime, Action::OpenPicker(slot), Deferral::Queue, true)
-            .await
-            .is_none()
+        ui.common_action(
+            &runtime,
+            Action::Session(SessionChange::OpenPicker(slot)),
+            Deferral::Queue,
+            true
+        )
+        .await
+        .is_none()
     );
     assert!(ui.pending_pick.is_some());
     assert_eq!(ui.pending_resume.as_deref(), Some("s"));
@@ -1483,10 +1491,12 @@ async fn common_action_returns_the_session_changing_actions_under_now() {
     let (runtime, _tmp) = runtime();
     let mut ui = ui(unbounded_channel().1);
     for action in [
-        Action::PickModel(PickerPurpose::Main, "a/b".into()),
-        Action::ResumeSession("s".into()),
-        Action::OpenPicker(fontaine_sdk::core::config_catalog::ModelSlot::Main),
-        Action::Accounts(AccountsKey::CancelSignIn),
+        Action::Session(SessionChange::PickModel(PickerPurpose::Main, "a/b".into())),
+        Action::Session(SessionChange::ResumeSession("s".into())),
+        Action::Session(SessionChange::OpenPicker(
+            fontaine_sdk::core::config_catalog::ModelSlot::Main,
+        )),
+        Action::Session(SessionChange::Accounts(AccountsKey::CancelSignIn)),
         Action::Interrupt,
         Action::CycleMode,
     ] {
@@ -1583,4 +1593,36 @@ async fn cycling_the_mode_in_a_dialog_reviews_the_afk_exit_at_once() {
         ui.pending_afk_review.is_empty(),
         "no turn ends here to review it later"
     );
+}
+
+#[tokio::test]
+async fn every_command_marked_mid_turn_has_a_synchronous_handler() {
+    let (runtime, _tmp) = runtime();
+    let (_tx, rx) = unbounded_channel();
+    let mut ui = ui(rx);
+    for builtin in crate::commands::BUILTINS {
+        for argument in ["", "x"] {
+            let command = (builtin.command)(argument.to_string());
+            if command.runs_mid_turn() {
+                ui.run_immediate(&runtime, &command);
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_immediate_command_dispatched_at_idle_runs_its_handler_once() {
+    let (mut runtime, tmp) = runtime();
+    let (_tx, rx) = unbounded_channel();
+    let mut ui = ui(rx);
+    assert!(!ui.app.todos.expanded);
+    let command = crate::parse_command("/todos").expect("a command");
+    let outcome = ui
+        .dispatch_command(&mut runtime, tmp.path(), command, "/todos", false)
+        .await;
+    assert!(matches!(
+        outcome,
+        std::ops::ControlFlow::Continue(super::CommandOutcome::Done)
+    ));
+    assert!(ui.app.todos.expanded, "toggled exactly once");
 }
