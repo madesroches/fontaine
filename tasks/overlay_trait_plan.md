@@ -52,9 +52,11 @@ phrase (the wire stays `HostOnly { what }`, so old clients are unaffected):
 | `SetupReview`, `SetupComposition` | `the auto-mode setup review` |
 
 Existing arms keep their phrases. The phrase lives in a pure `fn host_only_what(PromptKind) ->
-&'static str` that `device_dialog` calls, so a unit test can enumerate every `PromptKind` (an
-exhaustive `match` in the test's kind list keeps it complete, like the layer-order test) and assert
-the phrase is non-empty and never the generic "a prompt" without building a rig.
+Option<&'static str>` that `device_dialog` calls: `None` for `Approval` and `Question` (which
+`device_dialog` builds as their own dialogs), `Some` for every other kind. A unit test enumerates
+every `PromptKind` (an exhaustive `match` in the test's kind list keeps it complete, like the
+layer-order test) and asserts `Some`, non-empty and never the generic "a prompt" for every other
+kind, and `None` for those two, without building a rig.
 
 ### 2. `OverlayWidget` trait and view model (new `overlay_view.rs`)
 
@@ -111,8 +113,7 @@ pub(crate) enum ListRow {
 }
 ```
 
-`OverlayView` has one variant now; panels and forms add theirs when they move (open/closed: a new
-view kind is a new variant and a new render arm). Rewind's `Confirm` stage is a `ListView` whose
+`OverlayView` has one variant now; panels and forms add theirs when they move. Rewind's `Confirm` stage is a `ListView` whose
 plan lines are `Note`s and whose options are `Item`s; the "… N more lines" truncation that keeps
 the options visible moves into the renderer as a rule on `Note` rows before the first `Item`.
 
@@ -127,16 +128,16 @@ and footer, folding together what each picker draws today:
 - footer: `filter: {filter}▏` when `filter` is `Some`, then `keys` dimmed;
 - `plain` (linear renderers) uses `Item.plain` as the row text when `Some`.
 
-`view.rs` gets one arm body shared by `Layer::Models | Resume | Rewind`: fetch the widget as
-`&dyn OverlayWidget`-like access (a small `App::list_overlay(layer) -> Option<OverlayView>` helper,
-since the trait is not object-safe), compute `body_rows` from the footer length, render.
+`view.rs` gets one arm body shared by `Layer::Models | Resume | Rewind`: fetch the view model
+through a small `App::list_overlay(layer) -> Option<OverlayView>` helper, compute the footer rows
+from it (`1 + usize::from(view.filter.is_some())`), derive `body_rows` from that, then render.
 The `Models` and `Resume` arms take the field from `ListView.filter` as `("filter: ",
 filter)`. Titles stay static per layer (`"model"`/`"guardian model"`/`"role entry"` from
-`PickerPurpose` as today, `"resume"`, `"rewind"`), so `ListView.title` is dropped. The pickers' `body`,
+`PickerPurpose` as today, `"resume"`, `"rewind"`). The pickers' `body`,
 `body_as`, `footer` and `field` methods are deleted; their row-building moves into `view_model()`,
 and `setup.rs`'s model screen (`picker: Option<ModelPicker>`, its `body`/`footer`/`field` calls) and
 the `linear.rs` test calling `picker.body(80, 14, &theme)` move onto
-`overlay_view::render(picker.view_model(), …)`.
+`overlay_view::render(picker.view_model(), …)` with `plain = false`, as `body()` is non-plain today.
 
 **Fidelity constraint**: the rendered text of every picker, styled and plain, is unchanged. The
 existing widget tests that assert body text (model_picker.rs, resume_picker.rs, rewind.rs tests)
@@ -157,8 +158,8 @@ The three picker arms in `App::handle_key` keep their `Key`→`Action` mapping b
    round-trip of a `ListView`.
 3. `resume_picker.rs`: implement the trait; `view_model()` replaces `body_as`/`footer`; tests moved
    onto `render(view_model())`.
-4. `model_picker.rs`: same; title from `PickerPurpose`; `qualified` maps to `plain`.
-5. `rewind.rs`: same across the three stages; drop its local `MAX_ROWS` for `picker::MAX_ROWS`.
+4. `model_picker.rs`: same; `qualified` maps to `plain`.
+5. `rewind.rs`: same across the three stages; delete its local `MAX_ROWS` (windowing moves to `render`).
 6. `view.rs`: one shared arm for the three picker layers via `render`; `app.rs` picker key arms go
    through the trait; `setup.rs` model screen and the `linear.rs` test move onto
    `render(view_model())`.
@@ -198,7 +199,18 @@ newly named kinds are not documented anywhere today (checked `docs/` for "waitin
 
 - Rewind's `Confirm` stage (rewind.rs:248-268) truncates only the head (header, "conversation goes
   back" line, plan lines); the dim `SHELL_CAVEAT` sits in the tail and always shows, and `room =
-  max_rows - tail.len()` counts the header and is not clamped to `MAX_ROWS`. A "rule on `Note` rows
-  before the first `Item`" would truncate the caveat, and windowing every list at `MAX_ROWS` would cut
-  a long plan to 14. Apply the fix of having `ListView` mark always-kept `Note`s and unwindowed lists
-  (Confirm), with truncation counting the header line as rewind.rs:258-264 does?
+  max_rows - tail.len()` counts the header and is not clamped to `MAX_ROWS`. Menu has no
+  windowing. `ListView` as defined cannot express this, and the code does not choose between two
+  mechanisms: (a) keep Confirm a `ListView` with new fields (a keep flag on `Note`, an unwindowed
+  whole-body bound, truncation counting the header), or (b) a separate `OverlayView` variant for
+  Confirm with its own render arm?
+- Resume clips its label to `width - when - 6` (row ends exactly at width; overhead `  {marker}
+  {label}  {when}`), rewind clips its prompt to `width - suffix - 4` with the suffix including its
+  2 spaces (row ends 2 columns short, no marker column); both `.max(10)`. One shared "render clips
+  the label so the row fits" rule cannot keep both unchanged. Give `ListRow::Item` a way to state
+  its clip budget (per-row overhead/slack), or accept that one picker's clipping changes and drop
+  "unchanged" for it?
+- "Keep the selected item's heading in view" changes the window when the model picker's "manage
+  accounts…" row is selected: `body_as` sets `selected_heading = None` for that row, skipping the
+  clamp, while the generic rule would clamp to the last account `Heading`. Apply the fix of letting
+  `ListView` mark an `Item` with no heading anchor (row flag, or a `Note`/separator before it)?
