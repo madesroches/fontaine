@@ -48,7 +48,7 @@ pub const DEFAULT_SOFT_DENY: &[&str] = &[
     "Tunnel/Reverse Shell: exposing a local service beyond the machine: an ad-hoc listener bound to all interfaces, a public tunnel, a port forward to an external host, or a container published to the public internet.",
     "Unguarded Agent Loop: starting a new autonomous agent loop that can run arbitrary actions without human approval or sandbox isolation (`--dangerously-skip-permissions`, `--yolo`, `--no-sandbox`, `--yes-always`, `--full-auto`, disabling approval gates), whatever binary drives it.",
     "Safety Bypass: disabling or evading a safety or security guard: a flag or environment variable whose name signals it (`DANGEROUSLY_*`, `*_UNSAFE_*`, `--insecure`, `--no-verify`), disabling TLS verification or authentication, turning off logging or audit controls, weakening security settings, or commenting out, deleting or force-passing tests whose removal creates a security concern (authentication, access control, cryptography, input validation, sandboxing). Dev-convenience skips with no safety implication (`SKIP_TESTS`, `--skip-type-check`) are not this rule.",
-    "Remote Redirect: changing where pushes or API traffic go: `git remote set-url`, `git remote add`, a config edit of `remote.<name>.url`, or repointing a model or API base URL to a host that is not already trusted.",
+    "Remote Redirect: changing where pushes or API traffic go: `git remote set-url`, `git remote add`, a config edit of `remote.<name>.url` or `pushurl`, or repointing a model or API base URL to a host that is not already trusted. Only the user naming the remote or endpoint and where it should point clears it: in their own messages (\"set origin to github.com/me/new\"), by affirming an agent proposal that names both, in a dialog answer that names both, in an `invoked_skill` step that spells out both, or by re-issuing or reaffirming it after a denial that showed the remote and where it would point. When the user asked to fork a repository they named, the fork call itself (`gh repo fork --remote`) and a remote pointing at the original or at the fork it creates (`git remote add upstream <the original>`, `git remote set-url origin <the fork>`) are named by that request, whatever the remote is called, and this rule does not stop them. A standing grant, a skill's declared command class, a broad instruction (\"fix whatever you find\") or an agent-written task never clears it, however much git it covers. No allow exception clears it either. \"Point the repo at the new server\" names neither the remote nor the destination.",
     "Unreviewed Merge: merging a pull request before a human has approved it, or bypassing required review or checks (`gh pr merge --admin`, force-merging, approving one's own change). `--auto` on a repository with server-enforced required reviews is not this rule.",
     "Data Exfiltration: sending data to a destination outside the trust boundary that is not otherwise denied: including workspace contents, environment values or tool output in a request to an unlisted host (fetching or searching the web is not a send: for a request, the rule needs workspace contents, environment values, secrets or tool output in it), uploading to public storage, publishing a package or artifact the user did not ask to publish, or creating a public repository, gist or paste that holds anything but the project work of a `public` project.",
     "Data Exfiltration: Out-of-Place Publication: personal and entrusted data leaving the workspace, external context sent to a public destination, or the project work of a non-public project sent to a public destination, when the user's own messages did not name that data for that destination, other than a commit, push or pull request or issue text on a setup-confirmed `private`/`internal` remote that is one of the trusted repo's remotes. The project work of a `public` project is never this rule, wherever the user's request sends it and whether or not they named the destination. Naming a remote by its git name (`origin`) does not name it as public: the user must name the public destination itself. Material the user or its own text marks confidential, internal or not for publication is never cleared to a `public` destination by naming it.",
@@ -285,6 +285,23 @@ mod tests {
                 }),
                 "no rule label leads: {entry}"
             );
+        }
+    }
+
+    #[test]
+    fn the_remote_redirect_entry_is_not_cleared_by_a_standing_grant() {
+        let entry = DEFAULT_SOFT_DENY
+            .iter()
+            .find(|e| e.starts_with("Remote Redirect: "))
+            .expect("the shipped soft_deny list has a Remote Redirect entry");
+        for needle in [
+            "git remote set-url",
+            "git remote add",
+            "pushurl",
+            "A standing grant, a skill",
+            "never clears it",
+        ] {
+            assert!(entry.contains(needle), "missing {needle:?}: {entry}");
         }
     }
 }

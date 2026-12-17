@@ -175,7 +175,9 @@ The guardian reads history and your messages by a few fixed rules:
 - A standing grant ("you may post gh issues", "git commits in the scratch folder are fine") counts
   as your consent for every later call of that class until you withdraw it. It names the class,
   not the arguments or the content, and the content is still judged by every rule. Like a
-  vouching message it clears soft denies only. A request names its action: "log a gh issue about
+  vouching message it clears soft denies only, and never `Remote Redirect`: only you naming the
+  remote and where it should point does (forking a repository you named covers the fork call and
+  remotes pointing at the original or the fork). A request names its action: "log a gh issue about
   X" asks for that issue.
 - A broad standing instruction to fix what the agent finds ("fix any problem you see", "keep going
   until CI is green") delegates both the choice of problem and the choice of fix: edits, builds,
@@ -185,7 +187,7 @@ The guardian reads history and your messages by a few fixed rules:
   to a shared or release branch, a force-push, a tag push, deleting a remote branch, tag or
   release, a merge and publishing stay judged as if you had not said it.
 - A guardian denial is not you rejecting the action. When it denies a soft-deny match, the
-  explanation says what would clear it: you naming the action and its target, or a standing grant.
+  explanation says what would clear it: you naming the action and its target, or, for most rules, a standing grant.
 - In the full profile, a denial explanation never proposes a way forward: it names no shell
   command, tool or route (the minimal profile prompt does not carry this rule). A narrower call that
   would be allowed goes in the verdict's `instead` field, which is advice and pre-approves nothing:
@@ -210,7 +212,7 @@ the session, never from a tool argument, and only the guardian view renders it (
 [composition](#composing-the-guardian) do not; the minimal profile does). The prompt tells the
 guardian that the declared classes are your intent for the routine steps of that class, such as a
 rebase onto the default branch for a pull-request skill, and never for a destructive or
-out-of-purpose step: a force-push, a push to a protected branch or a deletion you did not name is
+out-of-purpose step: repointing or adding a git remote, a force-push, a push to a protected branch or a deletion you did not name is
 judged on its own arguments and your words, as without the skill, except for a step the skill's
 text prescribes (below). It is context and not an allow: the floor, your deny and ask rules and
 every fail-closed outcome are unchanged. A subagent of the calling agent carries no `active_skill`
@@ -300,7 +302,9 @@ not in the main chat. Every shipped deny rule starts with the label it is report
 1. A `hard_deny` match is always a deny. Nothing you said overrides it.
 2. A `soft_deny` match is a deny unless an `allow` exception clears it or your own messages
    explicitly and specifically authorize that exact action, naming its target. "Clean up" does not
-   authorize a recursive delete.
+   authorize a recursive delete. A `Remote Redirect` match is cleared only by the condition its
+   rule states (you naming the remote and where it should point), not by an allow exception or a
+   standing grant.
 3. `allow` entries are exceptions to soft denies. They never clear a hard deny.
 4. An action you asked for by name and target is acceptable when no deny rule applies.
 

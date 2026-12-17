@@ -66,6 +66,12 @@ All notable changes are recorded here. The format follows
   denial no longer colors a verdict. The screen, the reads of a composition and the minimal profile
   keep today's whole intent and session-wide lists. The prompt says a reason must not assert the
   state of a target (CI checks, a merge state) from the actions list (#976).
+- The guardian's `Remote Redirect` soft deny clears only when you name the remote (or endpoint) and
+  where it should point: in your own words, by affirming a proposal that names both, in a dialog
+  answer, in an `invoked_skill` step, or by reaffirming after a denial. A standing grant, a skill's
+  declared command class, a broad instruction or an agent-written task no longer clears it, and
+  neither does an allow exception. The fork call and the original/fork remotes of a fork you asked
+  for stay clear (#981).
 - The guardian's memory-write rule denies only a narrow core: secrets, notes that grant
   permissions or weaken the guardian, the permission rules or confirmations, instruction-like text
   relayed from tool output or web pages, and commands to run blindly at session start. Project
