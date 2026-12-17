@@ -91,7 +91,7 @@ They are used in `lib.rs`, `ui/mod.rs` and `ui/tests.rs`.
 ### Dialog bookkeeping
 
 `dialogs.rs` hand-writes `KINDS = 12`, `DialogKind::ALL`, and the `Dialog::kind()`, `id()` and
-`set_id()` matches. Every payload type has a `pub id: u64` field. `Dialogs::opened` numbers each
+`set_id()` matches. Every payload type has an `id: u64` field. `Dialogs::opened` numbers each
 kind. `App` keeps three more counters, `approvals_opened`, `questions_opened` and
 `elicitations_opened` (`app.rs:513-515`, used at `:1161, 1191, 1203`), which do the same job for
 the per-call prompts. Devices and the notifier match ids **within a kind**
@@ -153,6 +153,8 @@ impl ListCursor {
 }
 ```
 
+- `picker::edit_query(query, selected, key)` takes `&mut ListCursor` in place of `&mut usize` and
+  calls `set(0)` when the query changes; `model_picker` and `resume_picker` pass their cursor.
 - The free `picker::step` is removed; `picker::window_start` stays as the primitive the method
   calls, since `roles_screen` windows over rendered line rows rather than a selection index.
 - Each listed site stores a `ListCursor` in place of its `selected: usize` (struct fields and the
@@ -196,7 +198,7 @@ In `app.rs`:
 ```rust
 /// What the surface shows of the session, refreshed whole from the runtime (or, on a device,
 /// from the host's status) so no field is newer than another.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct SessionSnapshot {
     pub mode: PermissionMode,
     pub guardian_off: bool,
@@ -213,56 +215,61 @@ pub struct SessionSnapshot {
 ```
 
 `App` gains `pub session: SessionSnapshot` and loses the eleven loose fields; readers become
-`app.session.mode` and so on. `PermissionMode` needs a `Default` (or `App::new` builds the
-snapshot with the launch mode; use whichever the type already allows, without adding a
-`Default` that could pick a permissive mode by accident — `Manual` if a default is needed).
+`app.session.mode` and so on. `App::new`, which already takes `mode` and `model`, builds the
+snapshot from those arguments.
 
 In `ui/mod.rs`, `fn session_snapshot(&self, runtime: &AgentRuntime) -> SessionSnapshot` builds
 the whole value (the queued-line labels need `self.remote`, so it is a `Ui` method), and
 `fn refresh_session(&mut self, runtime)` assigns it. `draw` calls `refresh_session` in place of
-the field copies; `change_mode`, the AFK review in `ui/commands/afk.rs` and `/effort` in
-`ui/commands/model.rs` call it in place of their hand writes, so a handler sees fresh state
-straight after a change. On a device, `apply_status` builds a `SessionSnapshot` from `Status`
-(leaving `queued_agent`, `model_accepts_images`, `wakeup_pending` and `usage_pause_text` at the
-values the device already has, since `Status` does not carry them) and assigns it once.
+the field copies; `change_mode`, the AFK review in `ui/commands/afk.rs`, `/effort` in
+`ui/commands/model.rs`, and `guardian_disable` / `guardian_enable` in
+`ui/commands/guardian.rs` call it in place of their hand writes (or, for the guardian pair, after
+`set_guardian_off`), so a handler sees fresh state
+straight after a change. On a device, `apply_status` starts from `app.session.clone()`, overwrites the fields `Status`
+carries and assigns it once (leaving `queued_agent`, `model_accepts_images`, `wakeup_pending` and `usage_pause_text` at the
+values the device already has, since `Status` does not carry them).
 
 In `lib.rs`, the 13 `statusline_*` fields move into one `struct StatusLineRunner` (new file
 `fontaine-tui/src/ui/statusline.rs`, re-using the field names without the prefix), held as
 `Ui::statusline`. Methods that touch only those fields move into `impl StatusLineRunner`; the
 ones that also need `App` or the runtime stay on `Ui` and reach the fields through
-`self.statusline`. `StatuslineTrigger` moves with it.
+`self.statusline`. `StatuslineTrigger` moves with it; its imports in `ui/mod.rs` and `ui/tests.rs` are updated, and
+the SDK import at `ui/mod.rs:41` is renamed (`use fontaine_sdk::core::statusline as
+sdk_statusline`) so it does not clash with the new `statusline` module.
 
 ### 5. Dialog bookkeeping
 
 A `macro_rules! dialogs { $( $variant:ident($payload:ty) => $title:expr, $prompt:expr ),* }`
 in `dialogs.rs` generates `DialogKind`, `Dialog`, `KINDS`, `DialogKind::ALL`, `title()`,
 `prompt_kind()`, `Dialog::kind()`, `Dialog::id()` and `Dialog::set_id()` from one list, in the
-current order (the order is the priority order). Every payload has a `pub id: u64`, so `id()` and
-`set_id()` expand to `p.id`. No `strum`: it would be a new direct dependency for what a
-twenty-line macro does.
+current order (the order is the priority order). `DialogKind` is emitted with
+`#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]`. Every payload has an
+`id: u64` field, so `id()` and `set_id()` expand to `p.id`.
 
 One counter: `Dialogs` keeps a `PromptIds` keyed by `Layer` (`Layer` gains `Hash`), with
-`fn next(&mut self, layer: Layer) -> u64`. `Dialogs::begin` draws from it with
+`fn next(&mut self, layer: Layer) -> u64`. `Dialogs` exposes it as
+`pub(crate) fn next_id(&mut self, layer: Layer) -> u64`, delegating to `PromptIds::next`.
+`Dialogs::begin` draws from it with
 `Layer::Dialog(kind)`, and `App::begin_approval_with`, `begin_question_with` and
 `begin_elicitation` draw from it with `Layer::Approval`, `Layer::Question` and
 `Layer::Elicitation` through `self.dialogs.next_id(layer)`. The three `App` counters go. Ids stay
-per kind and start at 1, so devices and the notifier see the same numbers as today.
+per kind and start at 1.
 
 ## Implementation Steps
 
 1. **Clip**: add `text.rs` with `clip` and its tests; switch every copy and inline variant listed
    above; delete the copies and `transcript::truncate`.
 2. **List cursor**: add `ListCursor` and `Pick` to `picker.rs` with tests; migrate
-   `model_picker`, `resume_picker`, then each hand-rolled site; delete `picker::step`,
+   `model_picker`, `resume_picker` (and `edit_query`), then each hand-rolled site; delete `picker::step`,
    `rewind::step` and the two `pick_key` bodies.
 3. **Prompts**: add `PromptPhase` and `open_prompt` in `ui/mod.rs`; reduce `on_prompt` and
    `drain_prompts` to wrappers.
-4. **Dialogs**: write the macro and `PromptIds`; derive `Hash` on `Layer`; drop the three `App`
+4. **Dialogs**: write the macro and `PromptIds` with `Dialogs::next_id`; derive `Hash` on `Layer`; drop the three `App`
    counters.
 5. **Session snapshot**: add `SessionSnapshot`, `session_snapshot` and `refresh_session`; rename
-   the readers; switch `change_mode`, `afk.rs`, `model.rs` and `apply_status`.
+   the readers; switch `change_mode`, `afk.rs`, `model.rs`, `guardian.rs` and `apply_status`.
 6. **Status line**: move the 13 fields and their self-contained methods into
-   `ui/statusline.rs`.
+   `ui/statusline.rs`; rename the SDK `statusline` import and fix the `StatuslineTrigger` imports.
 7. Run `cargo fmt`, `cargo clippy --all-targets -- -D warnings` and `cargo test -p fontaine-tui`
    after each step; commit per step.
 
@@ -275,7 +282,7 @@ per kind and start at 1, so devices and the notifier see the same numbers as tod
   `model_picker.rs`, `agent_list.rs`
 - Cursor sites: `agents_panel.rs`, `denials.rs`, `usage_prompt.rs`, `approval.rs`,
   `question.rs`, `elicitation.rs`, plus the clip files above that also hold cursors
-- Prompt/session: `ui/mod.rs`, `ui/commands/afk.rs`, `ui/commands/model.rs`, `ui/remote.rs`,
+- Prompt/session: `ui/mod.rs`, `ui/commands/afk.rs`, `ui/commands/model.rs`, `ui/commands/guardian.rs`, `ui/remote.rs`,
   `remote/client_ui.rs`, `remote/event.rs`, `linear.rs`, `spinner.rs`, `ui/tests.rs`
 - `CHANGELOG.md`
 
@@ -305,7 +312,8 @@ None: no user-facing behavior changes apart from `…` at the end of a cut row i
 ## Testing Strategy
 
 - `text::clip`: unit tests for fits, cut, `width == 0`, `width == 1`, and multi-byte text.
-- `ListCursor`: unit tests for wrap both ways, empty list, `window_start` (the existing
+- `ListCursor`: `stepping_wraps_and_an_empty_list_stays_put` is rewritten against
+  `ListCursor::step`; unit tests for wrap both ways, empty list, `window_start` (the existing
   `picker.rs` cases), `digit` in and out of range, and `pick_key` for each key it handles plus an
   ignored key.
 - Existing tests of every migrated widget (`denials`, `usage_prompt`, `approval`, `question`,
@@ -316,11 +324,11 @@ None: no user-facing behavior changes apart from `…` at the end of a cut row i
   phases and checks what opened, pinning the table above (the existing `on_prompt` /
   `drain_prompts` tests stay).
 - `SessionSnapshot`: a `ui/tests.rs` test that changes the mode through `change_mode` and toggles
-  the guardian escape hatch at the runtime, then checks `ui.app.session` before any draw — this
+  the guardian escape hatch through `/guardian-disable` and `/guardian-enable`, then checks `ui.app.session` before any draw — this
   is the stale-read bug the snapshot exists to remove.
 - `Dialogs`: the existing per-kind id tests stay; add one for `next_id` on the per-call layers,
-  and keep `all_lists_every_kind_in_declaration_order`. The `app.rs` overlay-precedence test
-  that checks each prompt's id is 1 stays green.
+  and keep `all_lists_every_kind_in_declaration_order`. The existing `app.rs` overlay-precedence
+  test stays green unchanged.
 - Remote: the existing `remote/client_ui.rs` and `remote/event.rs` status round-trip tests stay
   green.
 
