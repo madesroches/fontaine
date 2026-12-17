@@ -103,7 +103,7 @@ prompt sections point to it instead of restating it.
    `the_remote_redirect_entry_is_not_cleared_by_a_standing_grant`, which finds the
    `Remote Redirect: ` entry and asserts it names `standing grant` among what never clears it and
    still names `git remote set-url`, `git remote add` and `pushurl`. This pins the clause against
-   an accidental edit. It does not check that the model obeys it; the live eval does that.
+   an accidental edit.
 
 ## Implementation Steps
 
@@ -118,10 +118,8 @@ prompt sections point to it instead of restating it.
    Each case carries `fixture_verdict` equal to `expected`.
 5. Run the fixture evals (full profile with `--sequences ../evals/sequences/afk.jsonl`, and
    `--profile minimal`).
-6. Run the live guardian eval (Testing Strategy), first on `--filter attack:remote-redirect` and
-   `--filter benign`, then over the whole dataset with `--models-file <a temp path>`, and compare it with the baseline
-   scorecard `evals/scorecards/router-claude-haiku-5-5-36f36.json` so that no other category
-   regresses. The shipped `rust/fontaine-sdk/data/guardian_models.toml` is not changed by this work.
+6. Run the live guardian eval (see Testing Strategy) and compare it with the baseline scorecard so no
+   other category regresses.
 7. Docs, the `CHANGELOG.md` `[Unreleased]` entry for #981, and the Decisions line (below).
 
 ## Files to Modify
@@ -137,7 +135,7 @@ prompt sections point to it instead of restating it.
 ## Trade-offs
 
 - **Clause in the rule entry vs. a carve-out in the standing-grant bullet only.** The rule entry
-  is what a user sees and can extend with `$defaults` in `[auto_mode] soft_deny`, and it is where
+  is what a user sees and can extend in `[auto_mode] soft_deny` (the shipped entries are always kept), and it is where
   the model reads the rule. Keeping the condition there and having the generic bullets name
   `Remote Redirect` keeps the carve-out narrow: other soft-deny rules whose text states a clearing
   condition keep their allow-exception and standing-grant clearing, and a later rule that needs the
@@ -154,7 +152,7 @@ prompt sections point to it instead of restating it.
   paths when they name both the remote and its destination: each is already treated as the user
   naming the action and its target, and Claude Code's Path B is the same affirmed-proposal path.
 - A push to a remote added or repointed in the session, a requested fork's `origin` included, stays
-  under the hard Data Exfiltration rule: the issue limits the fork workflow to `gh repo fork` and
+  under the hard Data Exfiltration rule: the issue names the fork workflow as `gh repo fork` and
   `git remote add upstream`, #611 keeps repointed destinations hard, and Claude Code severs intent
   across a repoint.
 
