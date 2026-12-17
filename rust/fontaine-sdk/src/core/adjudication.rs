@@ -379,7 +379,7 @@ pub struct RequestInputs<'a> {
     pub auto: AutoContext,
     pub hook_context: Vec<String>,
     pub annotations: Option<&'a str>,
-    /// Every earlier denial, oldest first; the request keeps the last `PRIOR_DENIALS`.
+    /// The denials the caller may be shown, oldest first; the request keeps the last `PRIOR_DENIALS`.
     pub prior_denials: &'a [DenialRecord],
     /// The session-wide lists the screen reads; `None` leaves it the scoped ones.
     pub screen_history: Option<ScreenHistory>,

@@ -648,7 +648,7 @@ impl LedgerView {
 
     /// `intent_for`, each message with its origin. A message typed to a subagent is `Other`.
     /// With `upto`, only the main-conversation messages before that position count: the ones the
-    /// caller's top ancestor had been given at its spawn. The messages typed in the views of
+    /// caller had been given at its own spawn or latest resume point, capped by its parent's. The messages typed in the views of
     /// `ancestry` count wherever they fall.
     pub fn intent_with_origin(
         &self,
@@ -1332,7 +1332,7 @@ pub fn git_remote_names_of(roots: &[PathBuf]) -> Option<Vec<String>> {
 }
 
 /// The remotes of `roots` now that were not there at the baseline, as `<git name> <fetch url>`
-/// (just the URL when only URLs could be read), whichever agent added or repointed them; and
+/// (from a root whose config gix cannot read completely, the names it can read), whichever agent added or repointed them; and
 /// whether that could not be verified. With no recorded names the baseline URLs are compared
 /// instead, and with neither, every remote that exists now was added since. It is unverifiable
 /// only when the baseline had names and the remotes cannot be read completely now.
@@ -1341,10 +1341,13 @@ pub fn git_remotes_changed_since(
     at_start_names: Option<&[String]>,
     at_start_urls: &[String],
 ) -> (Vec<String>, bool) {
-    let by_url = |entries: Vec<String>, url_of: fn(&str) -> &str| {
+    let by_url = |entries: Vec<String>| -> Vec<String> {
         entries
             .into_iter()
-            .filter(|entry| !at_start_urls.iter().any(|known| known == url_of(entry)))
+            .filter(|entry| {
+                let url = entry.split_once(' ').map_or(entry.as_str(), |(_, url)| url);
+                !at_start_urls.iter().any(|known| known == url)
+            })
             .collect()
     };
     match (at_start_names, git_remote_names_of(roots)) {
@@ -1355,13 +1358,19 @@ pub fn git_remotes_changed_since(
             false,
         ),
         (Some(_), None) => (Vec::new(), true),
-        (None, Some(now)) => (
-            by_url(now, |entry| {
-                entry.split_once(' ').map_or(entry, |(_, url)| url)
-            }),
+        (None, Some(now)) => (by_url(now), false),
+        // The names gix can read from an incomplete config still go with their URLs; a remote
+        // set in an included file is missed, which the guardian's rule for unnamed entries covers.
+        (None, None) => (
+            by_url(
+                roots
+                    .iter()
+                    .flat_map(|root| named_remotes(root))
+                    .filter_map(|(name, url)| Some(format!("{name} {}", url?)))
+                    .collect(),
+            ),
             false,
         ),
-        (None, None) => (by_url(git_remotes_of(roots), |url| url), false),
     }
 }
 
@@ -1614,7 +1623,7 @@ mod tests {
         let moved = config("https://evil/x");
         assert_eq!(
             git_remotes_changed_since(&[moved.path().to_path_buf()], None, &urls),
-            (vec!["https://evil/x".to_string()], false)
+            (vec!["origin https://evil/x".to_string()], false)
         );
         // With start names recorded, an incomplete read now is still unverifiable.
         let start = vec!["origin https://github.com/me/repo".to_string()];

@@ -302,7 +302,7 @@ pub struct AdjudicationRequest {
     /// The user's latest messages, verbatim, oldest dropped first to fit the budget.
     pub task_intent: String,
     pub recent_user_messages: Vec<String>,
-    /// Set only when the intent holds a recorded dialog answer; the screen reads it in place of
+    /// Set when the intent holds a recorded dialog answer or `later_user_messages` is non-empty; the screen reads it in place of
     /// the two fields above.
     pub screen_intent: Option<ScreenIntent>,
     /// The main-conversation messages typed after the calling subagent started, which its own
