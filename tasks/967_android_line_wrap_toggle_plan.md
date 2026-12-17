@@ -77,8 +77,9 @@ saved.
 ### Drawing (`ui/session.rs`)
 
 1. **Child flags.** The transcript child takes `flag::HORIZONTAL_SCROLLBAR` only when
-   `!frame.wrap`. With wrap on there is no horizontal scroll range, so `scroll_max_x()` is 0 and
-   every code path that tests it (swipe-back arming, scroll-bar hit tests, edge scroll, fling edge
+   `!frame.wrap`, so no horizontal bar is drawn with wrap on. `scroll_max_x()` is 0 there because
+   wrapped rows never extend past the work area (step 3's reset covers the reasoning toggle's
+   offset), so every code path that tests it (swipe-back arming, scroll-bar hit tests, edge scroll, fling edge
    checks) already behaves as for a narrow transcript.
 2. **Wrapped text.** When `frame.wrap`, the rows are drawn under one `ui.text_wrap(0.0)` pushed
    right after the child begins and dropped before it ends, so `draw_block`'s parts and the
@@ -190,11 +191,8 @@ Unit tests (host, every OS):
   `set_text_scale` after `set_wrap(true)` keeps `wrap` true and `set_wrap` after
   `set_text_scale` keeps the scale (the erase bug the shared file would otherwise have); a file
   with only `text_scale` reads `wrap` false; a corrupt file is `InvalidData` for `wrap()` and is
-  replaced by a valid file on the next `set_wrap`; a scale-only save still writes exactly
-  `{"text_scale":1.23}`.
+  replaced by a valid file on the next `set_wrap`.
 - `ui/tests.rs` harness, with a transcript holding one line far wider than the display:
-  - wrap off: a first leftward drag on the wide transcript scrolls rather than returning
-    `Tap::Back` (as today);
   - wrap on: that line's block span is several rows tall, a first leftward drag returns
     `[Tap::Back]`, and `transcript_rect().h` is taller than with wrap off (no horizontal bar);
   - switching wrap on while scrolled sideways resets ScrollX to 0;
