@@ -1506,9 +1506,11 @@ async fn a_siblings_actions_and_denials_never_reach_the_guardian_request() {
             Route::new(
                 "root task",
                 vec![
+                    // B starts once A has ended, so the guardian is asked about alpha_one,
+                    // alpha_two and beta in that order however long A's commands take to run.
                     Turn::tool("c1", "agent", spawn_args("worker", "child-A: first")),
-                    Turn::tool("c2", "agent", spawn_args("worker", "child-B: second")),
-                    Turn::tool("c3", "job_output", json!({"id": "agent-1"})),
+                    Turn::tool("c2", "job_output", json!({"id": "agent-1"})),
+                    Turn::tool("c3", "agent", spawn_args("worker", "child-B: second")),
                     Turn::tool("c4", "job_output", json!({"id": "agent-2"})),
                     Turn::text("root finished"),
                 ],
@@ -1527,8 +1529,7 @@ async fn a_siblings_actions_and_denials_never_reach_the_guardian_request() {
                     Turn::tool("b1", "shell", json!({"command": "python beta.py"})),
                     Turn::text("B done"),
                 ],
-            )
-            .slow(Duration::from_millis(700)),
+            ),
         ],
     )
     .await;
