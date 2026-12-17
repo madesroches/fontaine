@@ -74,9 +74,16 @@ A private helper in `accounts_screen.rs`:
 fn window(lines: Vec<Line<'static>>, selected: usize, room: usize, dim: Style) -> Vec<Line<'static>>
 ```
 
-It uses `picker::window_start`. When rows are hidden the markers count against `room`, so the
-result never exceeds `room` (at least one item row is always shown). When `room` cannot hold the
-markers plus one item, the markers are dropped, one side first, then both.
+It uses `picker::window_start`, which knows nothing about markers, so the markers are decided
+first. If `lines.len() <= room`, return all lines. Otherwise: from `room` and the selection's
+position, decide which markers are needed (a top marker when the selection is not within the first
+`room − 1` rows, a bottom marker when it is not within the last `room − 1`; both when it is in
+neither); call `window_start(selected, lines.len(), room − markers)` with that reduced item window;
+then re-check each marker against the resulting start (a marker is shown only if rows are hidden on
+that side, and a dropped marker's row goes back to items). The result never exceeds `room`, at
+least one item row is always shown, and the selected item row is always in the output when the
+selection is on an item. When `room` cannot hold the markers plus one item, the markers are
+dropped, one side first, then both.
 
 ### Models editor
 
@@ -130,9 +137,9 @@ filters straight away and the actions move off letters:
 |---|---|
 | Up, Down | Step, wrapping (`ListCursor::step`). `j`/`k` are no longer bound: they type. |
 | PgUp, PgDn, Home, End | `ListCursor::jump_key` with `page`. |
-| Space | As today on the visible row; on the add row it opens the name field pre-filled with the query. |
-| Enter on the add row | Opens the name field pre-filled with the query (as Space and Ctrl-A do). |
-| Ctrl-A | Opens the name field pre-filled with the query. `a` no longer adds: it types. |
+| Space | As today on the visible row; on the add row it opens the name field, pre-filled with the query only when the add row offers it (query non-empty and not an existing id), else empty. |
+| Enter on the add row | Opens the name field, pre-filled the same way (as Space and Ctrl-A do). |
+| Ctrl-A | Opens the name field, pre-filled the same way. `a` no longer adds: it types. |
 | Tab | Toggles `checked_only`. |
 | Backspace / typed char | `picker::edit_query`; then the selection goes to the first match (2) if any, else to the add row. Space is never typed into the query (ids hold no whitespace). |
 | Esc | Clears a non-empty query (selection to the first match); on an empty query, back to the list. |
@@ -167,9 +174,7 @@ bound here (`a`, `e`, `x`): the maps are short and have no filter.
 4. Map editor: `map_body` with `max_rows` and the window; `jump_key` in `map_key`.
 5. Kind list windowing and `jump_key`; `jump_key` in `list_key` and `fields_key`; update the
    `/accounts` footers to mention PgUp/PgDn where they list movement keys.
-6. Tests (see Testing Strategy). The models-editor test helpers in `accounts_screen.rs`'s
-   `mod tests` (`open_models`, `detail_of`, `field_view`, `select`, `listing`) become `pub(crate)`
-   (inside the `#[cfg(test)]` module) so the `view.rs` render test can open the models editor.
+6. Tests (see Testing Strategy).
 7. Docs: `docs/tui.md`.
 8. `CHANGELOG.md`: an `[Unreleased]` → `Fixed` entry citing #980.
 
@@ -177,7 +182,6 @@ bound here (`a`, `e`, `x`): the maps are short and have no filter.
 
 - `rust/fontaine-tui/src/picker.rs`
 - `rust/fontaine-tui/src/accounts_screen.rs`
-- `rust/fontaine-tui/src/view.rs` (tests only)
 - `docs/tui.md`
 - `CHANGELOG.md`
 
@@ -225,15 +229,16 @@ Unit tests in `accounts_screen.rs` (render through `body_as` with a chosen `max_
   open the name field pre-filled (Enter does not save); Enter in the field adds it checked and
   clears the query.
 - `checked_only`: Tab shows only the checked items; Tab again shows all.
-- `a`, `j`, `k` type into the filter; Ctrl-A opens the name field.
+- `a`, `j`, `k` type into the filter; Ctrl-A opens the name field. When the query equals an
+  existing id the add row reads `+ add a name…` and the field opens empty.
+- Windowing with a small room (4–6) over 200 lines: with the selection mid-list and at the end
+  (e.g. 199), the selected row is in the output, markers included, and the output is at most `room`.
 - Map editor with 50 pairs and `max_rows = 8`: the selected pair stays in view after End and
   PgUp.
 - Kind list with a small `max_rows`: the selected kind is in view after End.
 - List and fields: PgDn/End move the selection (clamped) and the list request for the detail is
   returned as with Down.
-- A render test through `view.rs` (TestBackend) of the Accounts layer with the models editor on
-  200 items in a short terminal, asserting the selected row's text is in the buffer after End:
-  this pins the original bug, which was the overlay pinning the tail.
+- The 200-item `body_as` unit test above is the one that pins #980.
 
 ## Manual Verification
 
@@ -247,8 +252,7 @@ scroll fallback is what hid the selection:
 3. Send Down 30 times, PgDn, End; after each `env -u TMUX tmux -L repro capture-pane -p -t repro` shows the reversed row
    and the "N more" markers. Type `opus`: the list narrows and the title shows "N of M".
 
-This needs a live OpenRouter key, so it is not automated (no live API in tests); the TestBackend
-render test above covers the same overlay path without it.
+This needs a live OpenRouter key, so it is not automated (no live API in tests).
 
 ## Open Questions
 
