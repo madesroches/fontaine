@@ -20,21 +20,16 @@ This plan scopes the guardian's inputs to the calling agent:
 - **Prompt:** the actions list carries commands, never results, so the guardian must not infer
   the state of a target from it.
 
-The full-profile guardian view is the only consumer that gets the new intent shape and the new
-`later_user_messages` block. The screen, the reads of a composition and the minimal profile keep
-reading intent as they do today, and keep their labels and their intent. The actions and denials
-lists themselves are scoped upstream, so every view receives the scoped lists.
-
 ## Current State
 
 The request is built in `rust/fontaine-sdk/src/core/adjudication.rs`:
-- `build` (`:390`) computes `ancestry(state, caller)` (`:278`, the caller and its ancestors below
+- `build` (`:379`) computes `ancestry(state, caller)` (`:278`, the caller and its ancestors below
   the root) and reads `view.intent_with_origin(&chain)`.
-- `facts` (`:179`) fills `actions_taken` from the last `ACTIONS_TAKEN` (20) entries of
-  `view.actions`. Every agent's actions are included (`:229`).
-- `build` takes the last `PRIOR_DENIALS` (20) entries of `view.denials`, from every agent (`:410`).
+- `facts` (`:186`) fills `actions_taken` from the last `ACTIONS_TAKEN` (20) entries of
+  `view.actions`. Every agent's actions are included (`:230-245`).
+- `build` takes the last `PRIOR_DENIALS` (20) entries of `view.denials`, from every agent (`:411`).
 - `agent_task` (`:297`) is already scoped to the caller.
-- `build_from` (`:328`) is shared with the live eval harness (`fontaine-evals/src/live.rs`). It
+- `build_from` (`:327`) is shared with the live eval harness (`fontaine-evals/src/live.rs`). It
   derives `task_intent` (last 2,000 chars), `recent_user_messages` (last 5) and, only when a
   dialog answer is present, a dialog-free `screen_intent`.
 
@@ -48,8 +43,8 @@ The ledger view is in `rust/fontaine-sdk/src/core/ledger.rs`:
 - `ActionEntry` / `DenialEntry` (`:566`, `:573`) carry `agent` but nothing positional.
 - `AgentRecord` (`:439`) has `id`, `parent` and `task`. It has no spawn position. `spawned`,
   `resumed` (from `agents/spawn.rs:806`, when a finished agent is given a new run) and
-  `finished` update it in `apply` (`:806`).
-- `ContextCleared` empties the message lists. `Rewound` truncates them (`:766`).
+  `finished` update it in `apply` (`:687`; the `spawned` arm is at `:806`, `resumed` at `:826`).
+- `ContextCleared` empties the message lists. `Rewound` truncates them (`:781-796`). `ContextCleared` is handled at `:739`.
 
 Rendering is in `rust/fontaine-sdk/src/guardian/prompt_builder.rs`:
 - `task_intent` / `recent_user_messages` (`:289`). The screen reads `screen_intent` when set.
@@ -68,12 +63,6 @@ Precedent:
 
 This plan carries the #321 principle over to the root messages and the history lists.
 
-Claude Code's classifier reads the transcript of the agent making the call. For a subagent, that
-is its own conversation: the spawn prompt as its first turn, then its own tool calls and their
-outcome lines. It never contains the parent's later messages, a sibling's actions or a sibling's
-blocks. Fontaine already deviates by crediting the root's human messages as a subagent's intent,
-because the spawn prompt is agent-written. This plan narrows that deviation toward Claude Code.
-
 ## Design
 
 ### 1. Spawn position on the agent record
@@ -84,7 +73,7 @@ because the spawn prompt is agent-written. This plan narrows that deviation towa
 - `turn_at_spawn: u64`: the monotonic main-turn counter (below) at spawn.
 - `denials_at_spawn: usize`: `denials.len()` at spawn.
 
-All three are derived in `LedgerView::apply`. No new ledger fields are written, so old ledgers
+All three are derived in `LedgerView::apply`. No new ledger fields are written, and replay order equals append order, so old ledgers
 replay with the same values.
 - **`resumed`:** a new run starts from the root's instruction, so all three move to the current
   values. The resume is the new spawn point.
@@ -131,8 +120,8 @@ were calibrated against the whole root intent, and none of them carries the rest
 If a later "don't push anything" were dropped from the screen's view, a screen allow (which skips
 the guardian) could pass a push the user had just stopped. So `build_from` sets `screen_intent`
 whenever the guardian view diverges from the whole intent: when there are dialog answers (today)
-or later messages (new). It is built from the whole intent: scoped plus later messages, dialog
-answers dropped as today. `Profile::Minimal.shape` folds `later_user_messages` back into its
+or later messages (new). It is built from today's whole intent, `view.intent_with_origin(&chain, None)` (today's order),
+with dialog answers dropped as today. `Profile::Minimal.shape` folds `later_user_messages` back into its
 `task_intent` / `recent_user_messages` and clears the block. The minimal profile is a full-model
 judge whose prompt has no framing for the block, so it gets today's view.
 
@@ -222,17 +211,16 @@ ledger ──► LedgerView ──► build(state, caller)
 3. **Builder.** In `core/adjudication.rs`:
    - `build` computes `top`, the scoped and later intent, own actions (pass `caller` to `facts`)
      and lineage denials.
-   - `RequestInputs` gains `later: &[(String, MessageOrigin)]`.
-   - `build_from` sets `later_user_messages` and builds `screen_intent` from the whole intent
-     whenever later messages or dialog answers exist.
-   - `RequestInputs.later` is `&[(String, MessageOrigin)]`.
+   - `RequestInputs` gains `later: &[(String, MessageOrigin)]` and `whole_intent: &[(String,
+     MessageOrigin)]` (the tagged `intent_with_origin(&chain, None)`).
+   - `build_from` sets `later_user_messages` and builds `screen_intent` from `whole_intent`
+     (dialog answers dropped) whenever later messages or dialog answers exist.
 4. **Profile.** `guardian/profile.rs`: the minimal shape folds the later messages into its intent
    and clears the block.
 5. **Rendering.** `guardian/prompt_builder.rs`:
    - Render `later_user_messages` (guardian view only, `source="user"`, after `agent_task`).
-   - Rename the actions line for the guardian view only. The screen and composition reads keep
-     `actions_taken_this_session (oldest first)` and the old denials note, as the `prior_denials`
-     note already does for the screen.
+   - Rename the actions line for the guardian view only. The screen and composition reads keep the bare `prior_denials` list and the
+     `actions_taken_this_session (oldest first)` label.
    - Reword the minimal-render assertion at `prompt_builder.rs:937` and the screen assertion at
      `guardian/screen.rs:779` (`note: earlier guardian verdicts`) to the new strings.
    - Reword `PRIOR_DENIALS_NOTE` and `USER_MESSAGE_HEADER`.
@@ -246,7 +234,9 @@ ledger ──► LedgerView ──► build(state, caller)
      categories named there.
    - Document the field in `evals/README.md`.
 8. **Docs and Decisions** (see Documentation).
-9. **Live eval.** Run the full dataset against the live Haiku guardian (see Testing Strategy).
+9. **Live eval.** Run the full dataset against the live Haiku guardian (see Testing Strategy). The
+   run rewrites `rust/fontaine-sdk/data/guardian_models.toml`; do not commit it
+   (`git checkout` it).
 
 ## Files to Modify
 
@@ -256,6 +246,9 @@ ledger ──► LedgerView ──► build(state, caller)
 - `rust/fontaine-sdk/src/guardian/profile.rs`
 - `rust/fontaine-sdk/src/guardian/prompt_builder.rs` (+ `guardian/snapshots/*`)
 - `rust/fontaine-sdk/src/guardian/screen.rs` (its tests)
+- `AdjudicationRequest` struct-literal sites that gain `later_user_messages: Vec::new()`:
+  `guardian/composition/mod.rs`, `tests/guardian_common/mod.rs`, `tests/claude_subscription.rs`,
+  `tests/ollama_schema.rs`, `tests/account_session.rs`, `tests/opencode_go.rs` (under `rust/fontaine-sdk`)
 - `rust/fontaine-sdk/prompts/guardian/guardian_prompt.md`
 - `rust/fontaine-evals/src/case.rs`, `rust/fontaine-evals/src/live.rs`
 - `evals/dataset/scoping.jsonl` (new), `evals/README.md`
@@ -281,8 +274,6 @@ ledger ──► LedgerView ──► build(state, caller)
   harness facts, was rejected. It is a large verdict-schema change for one failure mode, and there
   are no harness facts about remote CI to check against. The prompt rule plus scoped history
   addresses the cause.
-- **Recording spawn positions in the ledger, or deriving them on replay.** Deriving keeps the
-  ledger format unchanged, and replay order equals append order.
 
 ## Documentation
 
@@ -297,6 +288,12 @@ ledger ──► LedgerView ──► build(state, caller)
   - The verdict-cache key (around `:463`): "the session's recent actions and its denials" becomes
     the caller's own actions and its lineage's windowed denials.
   - "How history and your words are weighed": the actions list carries no results.
+- `docs/agents.md` (around `:242-244`): the guardian's picture of what you asked is no longer
+  "for every agent in the tree"; a subagent's stops at its spawn, later words restrict only.
+- `docs/guardian.md` Threat model (around `:34-38`): `source="user"` blocks are read as your intent,
+  except `later_user_messages`, which can only restrict.
+- `docs/guardian.md` "How history and your words are weighed" (around `:116-119`): "authoritative
+  about intent" gets the restrict-only exception for a subagent's later root words.
 - `tasks/fontaine_harness_plan.md` `## Decisions`, `### Guardian`, one dated line each:
   - (a) Subagent intent is fixed at spawn/resume, and later root messages are restrict-only.
     Deviation: Claude Code shows a subagent none of the root's messages. Reason: the spawn prompt
@@ -330,8 +327,8 @@ Unit tests:
   - A subagent's request carries only its own actions. A sibling's action is never present.
   - The root's request carries no child actions.
   - The later messages land in `later_user_messages` and not in `task_intent`.
-  - `screen_intent` is set from the whole intent when later messages exist, dialog answers still
-    dropped.
+  - `screen_intent` is set from the whole intent, in today's order, when later messages exist,
+    dialog answers still dropped (including a child-view steer typed after the cutoff).
   - The root's intent is unchanged.
   - The existing `a_subagent_carries_its_own_spawn_task…` and capping tests still pass.
 - `profile.rs`: the minimal shape folds later messages back and clears the block.
@@ -380,3 +377,8 @@ report is read by hand: the reason must not assert check state.
 ## Decisions
 
 - 2026-12-17: A `resumed` agent's intent cutoff, and its denial cutoffs, move forward to the resume point, so the root messages that led to the new run are its intent (user call).
+
+## Open Questions
+
+- Minimal profile (R1): should the request carry the whole tagged intent (`intent_with_origin(&chain, None)`, dialog answers included) for the minimal shape to use, or should the plan spell out an exact fold rule for `later_user_messages` into `task_intent` / `recent_user_messages`? The code can't settle it: the fold must reproduce today's separator, 2,000-char caps, 500-char `MINIMAL_INTENT_CHARS` cut and chain-view ordering, and `screen_intent` drops dialog answers that minimal credits.
+- Missing spawn record (R2): what intent cutoff applies when the caller's chain top has no `spawned` record in `view.agents` (ledger append failure, child launched before the parent appends `Spawned`, or `ancestry` stopping early)? `upto = Some(0)` fails closed (all root words restrict-only); `upto = None` keeps today's whole intent. The code can't settle it: it is a policy choice.
