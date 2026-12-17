@@ -41,7 +41,9 @@ use crate::core::context::{self, ContextError, ContextUsage};
 use crate::core::extensions::Extensions;
 use crate::core::gate::SessionState;
 use crate::core::instructions::{self, InstructionStage, Loaded, MemoryEntry};
-use crate::core::ledger::{FILE_INDEX_CAP, FileIndex, Record, git_remote_names_of, git_remotes_of};
+use crate::core::ledger::{
+    FILE_INDEX_CAP, FileIndex, Record, git_push_state_of, git_remote_names_of, git_remotes_of,
+};
 use crate::core::memory;
 use crate::core::model_roles::{RoleChains, Roles};
 use crate::core::models::{AccountListing, Models, SharedSwitcher, Switcher};
@@ -952,6 +954,7 @@ impl AgentRuntime {
             root: root.display().to_string(),
             git_remotes: Some(git_remotes_of(std::slice::from_ref(&root))),
             git_remote_names: git_remote_names_of(std::slice::from_ref(&root)),
+            git_push_state: git_push_state_of(std::slice::from_ref(&root)),
         });
         Ok(root)
     }
@@ -965,15 +968,16 @@ impl AgentRuntime {
         let roots = self.roots();
         let scanned = self.indexed_roots();
         let (data_dir, primary) = (self.setup.data_dir.clone(), self.primary_root());
-        let (index, git_remotes, git_remote_names, stored, git_operation) =
+        let (index, git_remotes, git_remote_names, git_push_state, stored, git_operation) =
             tokio::task::spawn_blocking(move || {
                 let index = FileIndex::build(&scanned, FILE_INDEX_CAP);
                 let remotes = git_remotes_of(&scanned);
                 let names = git_remote_names_of(&scanned);
+                let push_state = git_push_state_of(&scanned);
                 // File I/O only: setup is an explicit command, never a step of session start.
                 let stored = project_env::load(&data_dir, &primary);
                 let operation = trust::operation_in_progress(&primary).map(|(kind, _)| kind);
-                (index, remotes, names, stored, operation)
+                (index, remotes, names, push_state, stored, operation)
             })
             .await
             .unwrap_or_default();
@@ -994,6 +998,7 @@ impl AgentRuntime {
             workspace_trust: if trusted { "trusted" } else { "untrusted" }.to_string(),
             git_remotes,
             git_remote_names,
+            git_push_state,
             env_keys: tools::subprocess_env(&self.config)
                 .into_iter()
                 .map(|(name, _)| name.to_string_lossy().into_owned())

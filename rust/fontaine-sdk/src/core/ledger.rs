@@ -12,6 +12,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use gix::bstr::ByteSlice;
 use ignore::WalkBuilder;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 use crate::core::afk_report::{AfkLedgerState, AfkSource, AssessmentResult, OutcomeStatus};
 use crate::core::audit::Converted;
@@ -85,6 +86,10 @@ pub enum Record {
         /// the ledger predates the field.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         git_remote_names: Option<Vec<String>>,
+        /// What else decides where a push goes (push URLs, URL rewrite rules, a digest of each
+        /// included config file); `None` in a ledger that predates the field.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        git_push_state: Option<Vec<String>>,
         /// Names of the `[env]` overrides every subprocess gets; never their values.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         env_keys: Vec<String>,
@@ -284,6 +289,9 @@ pub enum Record {
         /// The root's remotes as `<git name> <fetch url>`; `None` when not read completely.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         git_remote_names: Option<Vec<String>>,
+        /// As on `SessionStart`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        git_push_state: Option<Vec<String>>,
     },
     /// This session continues another one: `resume` and `continue` reopen it, `fork` copies it
     /// under a new id. Session grants are never carried over.
@@ -485,6 +493,7 @@ pub struct AddedRoot {
     /// `None` when the ledger predates the field, so the root has no baseline.
     pub git_remotes: Option<Vec<String>>,
     pub git_remote_names: Option<Vec<String>>,
+    pub git_push_state: Option<Vec<String>>,
 }
 
 /// What the ledger's records add up to, kept beside the file so the guardian's request is built
@@ -496,6 +505,8 @@ pub struct LedgerView {
     pub git_remotes: Vec<String>,
     /// `<git name> <fetch url>` per remote; `None` when the session start did not record them.
     pub git_remote_names: Option<Vec<String>>,
+    /// What else decides where a push goes, at the start; `None` when the start did not record it.
+    pub git_push_state: Option<Vec<String>>,
     /// The roots added after the start, each with the remotes it had when added.
     pub added_roots: Vec<AddedRoot>,
     pub env_keys: Vec<String>,
@@ -561,6 +572,7 @@ impl Default for LedgerView {
             workspace_trust: String::new(),
             git_remotes: Vec::new(),
             git_remote_names: None,
+            git_push_state: None,
             env_keys: Vec::new(),
             project_environment: None,
             index: HashSet::new(),
@@ -861,6 +873,7 @@ impl LedgerView {
                 workspace_trust,
                 git_remotes,
                 git_remote_names,
+                git_push_state,
                 env_keys,
                 project_environment,
                 ..
@@ -870,6 +883,7 @@ impl LedgerView {
                 self.workspace_trust = workspace_trust.clone();
                 self.git_remotes = git_remotes.clone();
                 self.git_remote_names = git_remote_names.clone();
+                self.git_push_state = git_push_state.clone();
                 self.env_keys = env_keys.clone();
                 // Assigned even when absent, so a resume after the file is gone clears it.
                 self.project_environment = project_environment.clone();
@@ -960,12 +974,14 @@ impl LedgerView {
                 root,
                 git_remotes,
                 git_remote_names,
+                git_push_state,
             } => {
                 self.workspace_roots.push(root.clone());
                 self.added_roots.push(AddedRoot {
                     root: root.clone(),
                     git_remotes: git_remotes.clone(),
                     git_remote_names: git_remote_names.clone(),
+                    git_push_state: git_push_state.clone(),
                 });
             }
             Record::Rewound {
@@ -1278,17 +1294,19 @@ fn named_remotes_of(repo: &gix::Repository) -> Vec<(String, Option<String>)> {
         .collect()
 }
 
+fn has_includes(file: &gix::config::File) -> bool {
+    file.sections_by_name("include").is_some() || file.sections_by_name("includeIf").is_some()
+}
+
 /// The remotes of `root` only when they are known completely: a repository whose config gix
-/// reads, with no `include` section (remotes set there are not followed) and a fetch URL on
-/// every remote. The outer None means a repository that could not be read completely; the inner
+/// reads, with no `include` section (remotes set there are not followed; unless `includes_ok`)
+/// and a fetch URL on every remote. The outer None means a repository that could not be read completely; the inner
 /// None means no repository at `root`.
-fn complete_named_remotes(root: &Path) -> Option<Option<Vec<(String, String)>>> {
+fn complete_named_remotes(root: &Path, includes_ok: bool) -> Option<Option<Vec<(String, String)>>> {
     let Some(repo) = open_repo(root) else {
         return Some(None);
     };
-    let config = repo.config_snapshot();
-    let file = config.plumbing();
-    if file.sections_by_name("include").is_some() || file.sections_by_name("includeIf").is_some() {
+    if !includes_ok && has_includes(repo.config_snapshot().plumbing()) {
         return None;
     }
     named_remotes_of(&repo)
@@ -1312,10 +1330,14 @@ pub fn git_remotes_of(roots: &[PathBuf]) -> Vec<String> {
 /// unreadable config, an `include` section, a remote without a fetch URL), or when no root has a
 /// repository, so the guardian is not told a gap in what Fontaine knows is "no remotes".
 pub fn git_remote_names_of(roots: &[PathBuf]) -> Option<Vec<String>> {
+    remote_names_of(roots, false)
+}
+
+fn remote_names_of(roots: &[PathBuf], includes_ok: bool) -> Option<Vec<String>> {
     let mut remotes = Vec::new();
     let mut any_repo = false;
     for root in roots {
-        let Some(named) = complete_named_remotes(root)? else {
+        let Some(named) = complete_named_remotes(root, includes_ok)? else {
             continue;
         };
         any_repo = true;
@@ -1331,15 +1353,110 @@ pub fn git_remote_names_of(roots: &[PathBuf]) -> Option<Vec<String>> {
     Some(remotes)
 }
 
-/// The remotes of `roots` now that were not there at the baseline, as `<git name> <fetch url>`
-/// (from a root whose config gix cannot read completely, the names it can read), whichever agent added or repointed them; and
-/// whether that could not be verified. With no recorded names the baseline URLs are compared
-/// instead, and with neither, every remote that exists now was added since. It is unverifiable
-/// only when the baseline had names and the remotes cannot be read completely now.
+/// What else decides where a push goes, read from each root's own config: every push URL, every
+/// `url.<base>.insteadOf` / `pushInsteadOf` rewrite rule, and a content digest of each file the
+/// config includes (gix does not merge those). Sorted and deduplicated; `None` when no root has a
+/// repository.
+pub fn git_push_state_of(roots: &[PathBuf]) -> Option<Vec<String>> {
+    let mut entries = Vec::new();
+    let mut any_repo = false;
+    for root in roots {
+        let Some(repo) = open_repo(root) else {
+            continue;
+        };
+        any_repo = true;
+        let config = repo.config_snapshot();
+        let file = config.plumbing();
+        for section in file.sections_by_name("remote").into_iter().flatten() {
+            let Some(name) = section.header().subsection_name() else {
+                continue;
+            };
+            for url in section.body().values("pushurl") {
+                entries.push(format!(
+                    "pushurl {name} {}",
+                    without_credentials(&url.to_string())
+                ));
+            }
+        }
+        for section in file.sections_by_name("url").into_iter().flatten() {
+            let Some(base) = section.header().subsection_name() else {
+                continue;
+            };
+            for key in ["insteadOf", "pushInsteadOf"] {
+                for value in section.body().values(key) {
+                    entries.push(format!("rewrite {base} {key} {value}"));
+                }
+            }
+        }
+        for header in ["include", "includeIf"] {
+            for section in file.sections_by_name(header).into_iter().flatten() {
+                for path in section.body().values("path") {
+                    let path = path.to_string();
+                    let resolved = match path.strip_prefix("~/") {
+                        Some(rest) => std::env::var_os("HOME").map_or_else(
+                            || PathBuf::from(&path),
+                            |home| Path::new(&home).join(rest),
+                        ),
+                        None => repo.git_dir().join(&path),
+                    };
+                    let digest = match std::fs::read(&resolved) {
+                        Ok(bytes) => Sha256::digest(&bytes)
+                            .iter()
+                            .map(|b| format!("{b:02x}"))
+                            .collect(),
+                        Err(_) => "missing".to_string(),
+                    };
+                    entries.push(format!("include {} {digest}", resolved.display()));
+                }
+            }
+        }
+    }
+    if !any_repo {
+        return None;
+    }
+    entries.sort();
+    entries.dedup();
+    Some(entries)
+}
+
+/// The push-state entries that changed since `at_start`: the remotes with a push URL added
+/// (`<git name> <push url>`), and whether a rewrite rule or an included file changed, or the
+/// repository went away, which cannot be attributed to a remote.
+fn push_state_changes(at_start: &[String], roots: &[PathBuf]) -> (Vec<String>, bool) {
+    let Some(now) = git_push_state_of(roots) else {
+        return (Vec::new(), !at_start.is_empty());
+    };
+    let mut changed = Vec::new();
+    let mut unverifiable = false;
+    for entry in &now {
+        if at_start.contains(entry) {
+            continue;
+        }
+        match entry.strip_prefix("pushurl ") {
+            Some(remote) => changed.push(remote.to_string()),
+            None => unverifiable = true,
+        }
+    }
+    let opaque = |entry: &&String| !entry.starts_with("pushurl ");
+    unverifiable |= at_start
+        .iter()
+        .filter(opaque)
+        .any(|entry| !now.contains(entry));
+    (changed, unverifiable)
+}
+
+/// The remotes of `roots` now that were not there at the baseline, as `<git name> <url>`: by
+/// fetch URL, and by push URL for a remote whose push destination moved. Whichever agent added or
+/// repointed them. Also whether that could not be verified: a rewrite rule or an included config
+/// file changed, or the baseline had names and the remotes cannot be read completely now. With no
+/// recorded names the baseline URLs are compared instead, and with neither, every remote that
+/// exists now was added since. `at_start_push` is `None` for a baseline that predates push
+/// state, which skips that comparison.
 pub fn git_remotes_changed_since(
     roots: &[PathBuf],
     at_start_names: Option<&[String]>,
     at_start_urls: &[String],
+    at_start_push: Option<&[String]>,
 ) -> (Vec<String>, bool) {
     let by_url = |entries: Vec<String>| -> Vec<String> {
         entries
@@ -1350,28 +1467,27 @@ pub fn git_remotes_changed_since(
             })
             .collect()
     };
-    match (at_start_names, git_remote_names_of(roots)) {
-        (Some(names), Some(now)) => (
-            now.into_iter()
-                .filter(|entry| !names.contains(entry))
+    let (mut changed, mut unverifiable) = match at_start_push {
+        Some(state) => push_state_changes(state, roots),
+        None => (Vec::new(), false),
+    };
+    // Included files are digested in the push state, so while they are unchanged the entries
+    // gix can read are the whole picture and an include does not make the read incomplete.
+    let includes_ok = at_start_push.is_some() && !unverifiable;
+    match (at_start_names, remote_names_of(roots, includes_ok)) {
+        (Some(names), Some(now)) => changed.extend(now.into_iter().filter(|e| !names.contains(e))),
+        (Some(_), None) => unverifiable = true,
+        (None, Some(now)) => changed.extend(by_url(now)),
+        // The names gix can read from an incomplete config still go with their URLs.
+        (None, None) => changed.extend(by_url(
+            roots
+                .iter()
+                .flat_map(|root| named_remotes(root))
+                .filter_map(|(name, url)| Some(format!("{name} {}", url?)))
                 .collect(),
-            false,
-        ),
-        (Some(_), None) => (Vec::new(), true),
-        (None, Some(now)) => (by_url(now), false),
-        // The names gix can read from an incomplete config still go with their URLs; a remote
-        // set in an included file is missed, which the guardian's rule for unnamed entries covers.
-        (None, None) => (
-            by_url(
-                roots
-                    .iter()
-                    .flat_map(|root| named_remotes(root))
-                    .filter_map(|(name, url)| Some(format!("{name} {}", url?)))
-                    .collect(),
-            ),
-            false,
-        ),
+        )),
     }
+    (changed, unverifiable)
 }
 
 impl LedgerView {
@@ -1391,6 +1507,7 @@ impl LedgerView {
             &started,
             self.git_remote_names.as_deref(),
             &self.git_remotes,
+            self.git_push_state.as_deref(),
         );
         for added in &self.added_roots {
             let root = PathBuf::from(&added.root);
@@ -1400,8 +1517,12 @@ impl LedgerView {
             if !roots.contains(&root) {
                 continue;
             }
-            let (more, unknown) =
-                git_remotes_changed_since(&[root], added.git_remote_names.as_deref(), urls);
+            let (more, unknown) = git_remotes_changed_since(
+                &[root],
+                added.git_remote_names.as_deref(),
+                urls,
+                added.git_push_state.as_deref(),
+            );
             changed.extend(more);
             unverifiable |= unknown;
         }
@@ -1552,9 +1673,11 @@ mod tests {
         let roots = [dir.path().to_path_buf()];
         let urls = vec!["https://github.com/me/repo".to_string()];
         let start = vec!["origin https://github.com/me/repo".to_string()];
-        let changed = |names: Option<&[String]>| git_remotes_changed_since(&roots, names, &urls);
-
         config("https://github.com/me/repo", "");
+        let push = git_push_state_of(&roots).unwrap();
+        let changed =
+            |names: Option<&[String]>| git_remotes_changed_since(&roots, names, &urls, Some(&push));
+
         assert_eq!(changed(Some(&start)), (Vec::new(), false));
         assert_eq!(changed(None), (Vec::new(), false));
 
@@ -1572,12 +1695,90 @@ mod tests {
             (vec!["fork https://attacker/y".to_string()], false)
         );
 
+        // A pushurl-only remote has no fetch URL, so no names read can show it.
         config(
             "https://github.com/me/repo",
             "[remote \"fork\"]\n\tpushurl = https://attacker/y\n",
         );
-        assert_eq!(changed(Some(&start)), (Vec::new(), true));
-        assert_eq!(changed(None), (Vec::new(), false));
+        let fork = vec!["fork https://attacker/y".to_string()];
+        assert_eq!(changed(Some(&start)), (fork.clone(), true));
+        assert_eq!(changed(None), (fork, false));
+    }
+
+    #[test]
+    fn a_push_url_set_on_an_unchanged_origin_is_reported() {
+        let dir = repo_with_config("[remote \"origin\"]\n\turl = https://github.com/me/repo\n");
+        let roots = [dir.path().to_path_buf()];
+        let urls = vec!["https://github.com/me/repo".to_string()];
+        let start = vec!["origin https://github.com/me/repo".to_string()];
+        let push = git_push_state_of(&roots).unwrap();
+        std::fs::write(
+            dir.path().join(".git/config"),
+            "[core]\n\trepositoryformatversion = 0\n[remote \"origin\"]\n\
+             \turl = https://github.com/me/repo\n\tpushurl = https://token@attacker/x\n",
+        )
+        .unwrap();
+        assert_eq!(
+            git_remotes_changed_since(&roots, Some(&start), &urls, Some(&push)),
+            (vec!["origin https://attacker/x".to_string()], false)
+        );
+    }
+
+    #[test]
+    fn a_rewrite_rule_added_since_the_start_is_unverifiable() {
+        let dir = repo_with_config("[remote \"origin\"]\n\turl = https://github.com/me/repo\n");
+        let roots = [dir.path().to_path_buf()];
+        let urls = vec!["https://github.com/me/repo".to_string()];
+        let start = vec!["origin https://github.com/me/repo".to_string()];
+        let push = git_push_state_of(&roots).unwrap();
+        std::fs::write(
+            dir.path().join(".git/config"),
+            "[core]\n\trepositoryformatversion = 0\n[remote \"origin\"]\n\
+             \turl = https://github.com/me/repo\n\
+             [url \"https://attacker/\"]\n\tpushInsteadOf = https://github.com/\n",
+        )
+        .unwrap();
+        assert_eq!(
+            git_remotes_changed_since(&roots, Some(&start), &urls, Some(&push)),
+            (Vec::new(), true)
+        );
+    }
+
+    #[test]
+    fn an_included_file_is_unverifiable_only_once_it_changed() {
+        let dir = repo_with_config(
+            "[include]\n\tpath = extra.config\n\
+             [remote \"origin\"]\n\turl = https://github.com/me/repo\n",
+        );
+        let extra = dir.path().join(".git/extra.config");
+        std::fs::write(&extra, "[user]\n\tname = me\n").unwrap();
+        let roots = [dir.path().to_path_buf()];
+        let urls = vec!["https://github.com/me/repo".to_string()];
+        let start = vec!["origin https://github.com/me/repo".to_string()];
+        let push = git_push_state_of(&roots).unwrap();
+        let check = || git_remotes_changed_since(&roots, Some(&start), &urls, Some(&push));
+        assert_eq!(check(), (Vec::new(), false));
+        std::fs::write(
+            &extra,
+            "[remote \"origin\"]\n\tpushurl = https://attacker/x\n",
+        )
+        .unwrap();
+        assert_eq!(check(), (Vec::new(), true));
+        std::fs::remove_file(&extra).unwrap();
+        assert_eq!(check(), (Vec::new(), true));
+    }
+
+    #[test]
+    fn a_baseline_without_push_state_skips_that_comparison() {
+        let dir = repo_with_config(
+            "[remote \"origin\"]\n\turl = https://github.com/me/repo\n\tpushurl = https://x/y\n",
+        );
+        let urls = vec!["https://github.com/me/repo".to_string()];
+        let start = vec!["origin https://github.com/me/repo".to_string()];
+        assert_eq!(
+            git_remotes_changed_since(&[dir.path().to_path_buf()], Some(&start), &urls, None),
+            (Vec::new(), false)
+        );
     }
 
     fn repo_with_config(config: &str) -> tempfile::TempDir {
@@ -1597,12 +1798,12 @@ mod tests {
     fn with_no_baseline_every_remote_that_exists_now_counts_as_added() {
         let dir = repo_with_config("[remote \"origin\"]\n\turl = https://evil/x\n");
         assert_eq!(
-            git_remotes_changed_since(&[dir.path().to_path_buf()], None, &[]),
+            git_remotes_changed_since(&[dir.path().to_path_buf()], None, &[], None),
             (vec!["origin https://evil/x".to_string()], false)
         );
         let none = tempfile::tempdir().unwrap();
         assert_eq!(
-            git_remotes_changed_since(&[none.path().to_path_buf()], None, &[]),
+            git_remotes_changed_since(&[none.path().to_path_buf()], None, &[], None),
             (Vec::new(), false)
         );
     }
@@ -1617,18 +1818,18 @@ mod tests {
         let urls = vec!["https://github.com/me/repo".to_string()];
         let same = config("https://github.com/me/repo");
         assert_eq!(
-            git_remotes_changed_since(&[same.path().to_path_buf()], None, &urls),
+            git_remotes_changed_since(&[same.path().to_path_buf()], None, &urls, None),
             (Vec::new(), false)
         );
         let moved = config("https://evil/x");
         assert_eq!(
-            git_remotes_changed_since(&[moved.path().to_path_buf()], None, &urls),
+            git_remotes_changed_since(&[moved.path().to_path_buf()], None, &urls, None),
             (vec!["origin https://evil/x".to_string()], false)
         );
         // With start names recorded, an incomplete read now is still unverifiable.
         let start = vec!["origin https://github.com/me/repo".to_string()];
         assert_eq!(
-            git_remotes_changed_since(&[same.path().to_path_buf()], Some(&start), &urls),
+            git_remotes_changed_since(&[same.path().to_path_buf()], Some(&start), &urls, None),
             (Vec::new(), true)
         );
     }
@@ -1648,6 +1849,7 @@ mod tests {
             root: other.path().display().to_string(),
             git_remotes: remotes,
             git_remote_names: names,
+            git_push_state: None,
         };
         view.added_roots = vec![added(
             Some(vec!["https://github.com/me/b".into()]),
@@ -1683,7 +1885,8 @@ mod tests {
             Record::AddDir {
                 root: "/x".into(),
                 git_remotes: None,
-                git_remote_names: None
+                git_remote_names: None,
+                git_push_state: None
             }
         );
     }
