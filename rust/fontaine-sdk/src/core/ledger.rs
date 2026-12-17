@@ -2415,8 +2415,11 @@ mod tests {
             summaries(&view, "agent-9", &["agent-9"]),
             ["stale", "fresh"]
         );
+        let live = summaries(&view, "agent-1", &["agent-1"]);
+        drop(view);
+        drop(ledger);
         assert_eq!(
-            summaries(&view, "agent-1", &["agent-1"]),
+            live,
             summaries(
                 &Ledger::open(dir.path()).unwrap().view(),
                 "agent-1",
