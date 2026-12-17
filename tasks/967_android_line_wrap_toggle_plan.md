@@ -34,7 +34,7 @@ switch, and the choice is saved in the app's existing settings file so it surviv
   changes in `ui/tests.rs` `mirror`.
 - **Settings.** `store.rs` holds `UiSettings { text_scale: Option<f32> }` in `ui_settings.json`,
   `#[serde(default)]` "so later display settings can join the file". `set_text_scale` writes a
-  fresh `UiSettings` with only `text_scale`, so a second setting would be erased by it as written.
+  fresh `UiSettings` with only `text_scale`.
   `android_main` reads the text scale at startup (default on error, logged), and
   `Activity::save_text_scale` reports a write failure through `Activity::report`.
 - **Frame.** `ui::Frame` (`ui/state.rs`) carries `text_scale`; `FrameParams`/`render` in
@@ -69,6 +69,8 @@ saved.
 ### Frame and state
 
 - `Frame` gains `wrap: bool`: transcript lines wrap at the transcript's width.
+- `UiState` gains `spans_scroll_x: f32`, the ScrollX the transcript was drawn at, set beside
+  `spans_scroll`; the harness reads it, as the child's ScrollX is otherwise unobservable.
 - `UiState` gains `last_wrap: Option<bool>`, the wrap the transcript was last drawn with (`None`
   until drawn once, so the first frame never anchors, as with `last_scale`).
 
@@ -82,8 +84,7 @@ saved.
 2. **Wrapped text.** When `frame.wrap`, the rows are drawn under one `ui.text_wrap(0.0)` pushed
    right after the child begins and dropped before it ends, so `draw_block`'s parts and the
    streaming `reasoning_card` wrap at the child's content edge (left of the vertical scroll bar).
-   ImGui breaks a word longer than the line at a character, so nothing overflows. The reasoning
-   toggle is a button and is unaffected; its `scroll_x()` offset is 0. `draw_block`'s highlight
+   ImGui breaks a word longer than the line at a character, so nothing overflows. `draw_block`'s highlight
    `right` already takes the wider of the window edge and the item's right edge, so it stays
    correct.
 3. **Switching.** When `state.last_wrap` is `Some(old)` and differs from `frame.wrap`:
@@ -92,8 +93,10 @@ saved.
      range alive. Turning wrap off needs no reset (the range is 0 while wrapped, so ScrollX is
      already clamped to 0).
    - The vertical scroll is anchored on the drawn spans exactly as the pinch does, with the
-     focus at the top of the visible transcript (`focus_y = 0` relative to the child, i.e. the
-     first visible block and the fraction of it above the view's top). The existing
+     focus at the first readable row, below the status-pill gap drawn before block 0 (screen y
+     `frame_top(frame) + rects.pad_top`, taken relative to the child as the pinch's focus is). Not the
+     child's top: with ScrollY inside that gap no block span is under it, so block 0 would scroll
+     under the pill. A view at the top keeps block 0 where it was. The existing
      `anchored`/post-draw `anchored_scroll_y` path is generalised from "scale changed" to
      "layout changed" (`scale changed || wrap changed`); the pre-draw `set_next_window_scroll`
      estimate stays scale-only (its line-height ratio says nothing about a wrap change), so a
@@ -108,7 +111,8 @@ saved.
 ### Drawer toggle (`ui/overlays.rs`)
 
 A new `Tap::ToggleWrap`. `drawer` and `drawer_body` take `wrap: bool`, and
-`drawer_body` draws one full-width button below `session_tiles`:
+`drawer_body` draws one full-width button after `session_tiles(...)`, so it sits under an opened
+Todos/Commands list like the queued captions and the `^` handle:
 `"Wrap lines: on##wrap-on"` with `ACCENT` colours when on, `"Wrap lines: off##wrap-off"` with `NEUTRAL`
 when off — the same on/off colouring the Todos and Commands tiles use. A tap pushes
 `Tap::ToggleWrap` and leaves the drawer open, so the person sees the label change and the
@@ -128,9 +132,9 @@ transcript reflow behind the dim.
 
 1. `store.rs`: `UiSettings::wrap`, `skip_serializing_if`, `settings`/`update_settings`, move
    `text_scale`/`set_text_scale` onto them, add `wrap`/`set_wrap`; unit tests.
-2. `ui/state.rs`: `Tap::ToggleWrap`, `Frame::wrap`, `UiState::last_wrap`.
+2. `ui/state.rs`: `Tap::ToggleWrap`, `Frame::wrap`, `UiState::last_wrap`, `UiState::spans_scroll_x`.
 3. `ui/session.rs`: conditional `HORIZONTAL_SCROLLBAR`, the wrap push around the rows, the
-   layout-changed anchoring generalisation, `reset_scroll_x` when wrap turns on, `last_wrap`;
+   layout-changed anchoring generalisation, `reset_scroll_x` when wrap turns on, `last_wrap`, `spans_scroll_x`;
    update the `colored_line` (ui/widgets.rs) and `UiState::reset_scroll_x` doc comments for the
    wrap case.
 4. `ui/overlays.rs`: pass `wrap` into the drawer; the `Wrap lines` button.
@@ -183,18 +187,21 @@ Unit tests (host, every OS):
 
 - `store.rs`: a missing file reads `wrap` false; `set_wrap(true)` round-trips across reopen;
   `set_text_scale` after `set_wrap(true)` keeps `wrap` true and `set_wrap` after
-  `set_text_scale` keeps the scale (the erase bug the shared file would otherwise have); a file
+  `set_text_scale` keeps the scale; a file
   with only `text_scale` reads `wrap` false; a corrupt file is `InvalidData` for `wrap()` and is
   replaced by a valid file on the next `set_wrap`.
 - `ui/tests.rs` harness, with a transcript holding one line far wider than the display:
   - wrap on: that line's block span is several rows tall, a first leftward drag returns
     `[Tap::Back]`, and `transcript_rect().h` is taller than with wrap off (no horizontal bar);
-  - switching wrap on while scrolled sideways resets ScrollX to 0;
+  - switching wrap on while scrolled sideways resets ScrollX to 0: a fixture with a wide line and
+    a reasoning entry, scrolled sideways, then wrap switched on; the recorded `spans_scroll_x`
+    settles at 0 (without the reasoning entry ImGui's clamp zeroes it anyway);
+  - switching wrap with the transcript at its top leaves block 0's top where it was;
   - switching wrap in a long transcript of lines wider than the display, with
     `h.scroll_to_end = false` and scrolled to the middle, keeps the point at the view's top: record
-    `(at, fraction)` = `zoom::anchor` of the content spans at the view's top before the switch;
-    after it settles, block `at`'s top + `fraction * (bottom - top)` is within ~2 px of the view's
-    top (both directions);
+    `(at, fraction)` = `zoom::anchor(&state.block_spans, y)` at the view's readable top (screen y)
+    before the switch; after it settles, block `at`'s top + `fraction * (bottom - top)` is within
+    ~2 px of that y (both directions);
   - an existing block selection survives a switch;
   - the drawer shows `drawn("wrap-off")` with wrap off and `drawn("wrap-on")` with wrap on;
     tapping the drawn id yields `[Tap::ToggleWrap]` and leaves the chrome `Drawer`.
