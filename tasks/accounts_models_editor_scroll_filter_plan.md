@@ -97,7 +97,12 @@ a marker is shown if and only if rows are hidden on that side, with the exact hi
 New fields on `ModelsEdit`:
 
 - `query: String`, the filter.
-- `checked_only: bool`, toggled by Tab, to review the current selection.
+- `checked_only: Option<HashSet<String>>`, toggled by Tab, to review the current selection:
+  `Some` holds a snapshot of the ids of the items checked when Tab turned the view on, `None`
+  shows every item. The snapshot is taken only on that Tab and dropped on the next one; Space,
+  typing a filter and Backspace never refresh it, so a model unchecked in this view stays
+  visible (as `[ ]`) and a second Space re-checks it. A name added by hand is inserted into the
+  snapshot so it is in view.
 
 The visible rows are computed by one method, used by both the body and the keys:
 
@@ -106,7 +111,8 @@ The visible rows are computed by one method, used by both the body and the keys:
 fn matches(&self) -> Vec<usize>
 ```
 
-It matches case-insensitively on substrings of the model id. The selection indexes the visible
+It matches case-insensitively on substrings of the model id and, when `checked_only` is `Some`,
+keeps only ids in the snapshot (the filter narrows within it), whatever their current `on`. The selection indexes the visible
 rows: 0 and 1 are the options, then `2 + k` is `items[matches[k]]`, then the add row.
 
 **Body** (`models_body` takes `max_rows`):
@@ -201,6 +207,7 @@ bound here (`a`, `e`, `x`): the maps are short and have no filter.
 ## Decisions
 
 - 2026-12-17: Enter on the models editor's `+ add` row opens the name field (as every other `+ add` row in the TUI does); Enter elsewhere saves.
+- AFK: 2026-12-17: With `checked_only` on, the shown rows are a snapshot of the checked ids taken when Tab turns the view on, so a model unchecked with Space stays visible until the next Tab and a second Space undoes it instead of unchecking a different model.
 
 ## Documentation
 
@@ -229,7 +236,10 @@ Unit tests in `accounts_screen.rs` (render through `body_as` with a chosen `max_
 - No match: the body says `no model matches`, the add row offers the query, Space and Enter on it
   open the name field pre-filled (Enter does not save); Enter in the field adds it checked and
   clears the query.
-- `checked_only`: Tab shows only the checked items; Tab again shows all.
+- `checked_only`: Tab shows only the checked items; Tab again shows all. With it on, Space
+  unchecks the selected item, which stays visible with the cursor on it; a second Space
+  re-checks it; typing a filter narrows within the snapshot; after Tab off and on, the unchecked
+  item is gone.
 - `a`, `j`, `k` type into the filter; Ctrl-A opens the name field. When the query equals an
   existing id the add row reads `+ add a name…` and the field opens empty.
 - Windowing over `n = 200` lines for `room` in {1, 2, 4, 10} and selections 0, `room − 2`,
@@ -256,7 +266,3 @@ scroll fallback is what hid the selection:
    and the "N more" markers. Type `opus`: the list narrows and the title shows "N of M".
 
 This needs a live OpenRouter key, so it is not automated (no live API in tests).
-
-## Open Questions
-
-- With `checked_only` on, should a model the user unchecks with Space disappear from the visible list at once (the cursor then lands on the next model, so a second Space unchecks that one instead of undoing), or stay visible until the next Tab? The code cannot settle it: it is a UX call with no precedent in the codebase.
