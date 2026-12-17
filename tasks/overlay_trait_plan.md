@@ -113,9 +113,12 @@ pub(crate) enum ListRow {
 }
 ```
 
-`OverlayView` has one variant now; panels and forms add theirs when they move. Rewind's `Confirm` stage is a `ListView` whose
-plan lines are `Note`s and whose options are `Item`s; the "… N more lines" truncation that keeps
-the options visible moves into the renderer as a rule on `Note` rows before the first `Item`.
+`OverlayView` has one variant now; panels and forms add theirs when they move. How rewind's
+`Confirm` stage maps onto it is Open Question 1.
+
+Styled render draws `current` as " (current)" after the label (model picker); `marker`, when `Some`,
+is prefixed as "{marker} " and when `None` there is no marker column. Resume passes `Some("⎇")` for
+branches and `Some(" ")` otherwise; rewind and the model picker pass `None`.
 
 ### 3. One terminal renderer for lists
 
@@ -123,8 +126,10 @@ the options visible moves into the renderer as a rule on `Note` rows before the 
 and footer, folding together what each picker draws today:
 
 - header line, `empty` text when `rows` is empty, row windowing with `picker::window_start` and
-  `MAX_ROWS`, keeping the selected item's heading in view (today's model-picker rule, now for every
-  list), `fit`/`clip` to width, selected row bold+reversed, headings bold in `theme.heading`;
+  `MAX_ROWS` (rewind's `Menu` is unwindowed today, so it follows whatever mechanism Open Question 1
+  picks), keeping the selected item's heading in view (today's model-picker rule, now for every
+  list; it reproduces today's window for the model picker's "manage accounts…" row, which is always
+  the last line, so no anchor flag is needed), `fit`/`clip` to width, selected row bold+reversed, headings bold in `theme.heading`;
 - footer: `filter: {filter}▏` when `filter` is `Some`, then `keys` dimmed;
 - `plain` (linear renderers) uses `Item.plain` as the row text when `Some`.
 
@@ -186,7 +191,7 @@ The three picker arms in `App::handle_key` keep their `Key`→`Action` mapping b
 ## Documentation
 
 None: internal refactor with no user-visible change. The device "waiting on" phrases for the six
-newly named kinds are not documented anywhere today (checked `docs/` for "waiting on").
+newly named kinds are not documented anywhere today (`docs/android.md` describes host-only dialogs generically and lists no per-kind phrase, so no doc change).
 
 ## Testing Strategy
 
@@ -210,7 +215,3 @@ newly named kinds are not documented anywhere today (checked `docs/` for "waitin
   the label so the row fits" rule cannot keep both unchanged. Give `ListRow::Item` a way to state
   its clip budget (per-row overhead/slack), or accept that one picker's clipping changes and drop
   "unchanged" for it?
-- "Keep the selected item's heading in view" changes the window when the model picker's "manage
-  accounts…" row is selected: `body_as` sets `selected_heading = None` for that row, skipping the
-  clamp, while the generic rule would clamp to the last account `Heading`. Apply the fix of letting
-  `ListView` mark an `Item` with no heading anchor (row flag, or a `Note`/separator before it)?
