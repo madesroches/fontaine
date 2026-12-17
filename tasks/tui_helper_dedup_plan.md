@@ -9,7 +9,8 @@ behave differently at the edges: clipping text with an ellipsis, moving a wrappi
 selection, opening a prompt that arrived from the core, mirroring session state into `App`, and
 numbering dialogs. This plan keeps one copy of each, settles the edge cases once, and groups the
 state `Ui` mirrors into `App` so it is replaced whole and never read half-stale. The work is a
-behavior-preserving refactor, apart from the clip edge cases this plan settles on purpose.
+behavior-preserving refactor, apart from the clip edge cases and the stale-read fix (`App`
+session fields fresh straight after a handler) this plan settles on purpose.
 
 ## Current State
 
@@ -40,7 +41,8 @@ from the **left** (keeps the tail of a path). It is not a copy.
 `model_picker.rs` and `resume_picker.rs` (and `window_start` by `roles_screen.rs`). Hand-rolled
 `(selected + n - 1) % n` / `(selected + 1) % n` wrapping lives in:
 
-- `config_panel.rs:181-189` (and its own `window_start` at `:459-466`)
+- `config_panel.rs:181-189` (and its own `window_start` at `:459-466`; `rewind.rs:236-242` has
+  the same window arithmetic inline)
 - `agents_panel.rs:247-252`
 - `denials.rs:57-61` (`DeniedList::handle_key`) and `:200-221` (`UnavailablePrompt::pick_key`)
 - `usage_prompt.rs:98-119` (`pick_key`, nearly identical to the `denials.rs` one: Esc, ↑/↓/j/k/Tab,
@@ -121,9 +123,13 @@ Edge cases, settled once:
 - The no-ellipsis cuts (`model_picker`, `resume_picker`, and the `view.rs` queued row and
   slash-menu description) switch to `clip`, so their cut rows now end in `…` like every other
   overlay.
+- The tool-card detail in `transcript.rs` (`:1646`, `:1688`) clips to
+  `width.saturating_sub(line.chars().count() + 3)`, which can reach 0: it now gives `""` where
+  `truncate` gave `"…"`, one of the clip edge cases changed on purpose.
 
 Every copy listed under Current State is deleted and its callers use `text::clip`, including
-`transcript::truncate` (callers in `reports.rs` and `statusbar.rs` switch) and the inline copies
+`transcript::truncate` (callers in `reports.rs`, `statusbar.rs` and `transcript.rs` itself, at
+`:1646` and `:1688`, switch) and the inline copies
 in `view.rs`, `resume_picker.rs` and `agent_list.rs` (the head cut only; its no-ellipsis
 `take(width)` branch for a row the spend alone fills stays). The `view.rs` unit test moves to
 `text.rs` and grows the `width == 1` and multi-byte cases.
@@ -163,7 +169,8 @@ impl ListCursor {
   the method.
 - Each listed site stores a `ListCursor` in place of its `selected: usize` (struct fields and the
   `rewind` stage variants alike) and calls `step`; the reads become `.get()`.
-- `config_panel.rs` drops its inline window arithmetic for `window_start`.
+- `config_panel.rs` and `rewind.rs` (`:236-242`) drop their inline window arithmetic for
+  `ListCursor::window_start`.
 - `denials.rs` and `usage_prompt.rs` replace their `pick_key` with `ListCursor::pick_key`, mapping
   `Pick::Back` to `picking = false` and `Pick::Chosen(i)` to the `Pick(candidates[i])` answer.
 - `question.rs` uses `ListCursor::digit` for its `1`–`9` row jump.
@@ -225,7 +232,10 @@ snapshot from those arguments.
 In `ui/mod.rs`, `fn session_snapshot(&self, runtime: &AgentRuntime) -> SessionSnapshot` builds
 the whole value (the queued-line labels need `self.remote`, so it is a `Ui` method), and
 `fn refresh_session(&mut self, runtime)` assigns it. `draw` calls `refresh_session` in place of
-the field copies; `change_mode`, the AFK review in `ui/commands/afk.rs`, `/effort` in
+the field copies, after `self.sync_remote(runtime)` where `queued` is built today, since the
+queued-line labels read `self.remote`; `sync_remote` reads `afk` (`ui/remote.rs:1000-1004`) from
+the runtime (`runtime.state.afk_on()`) rather than `App`, so it does not see a stale value.
+`change_mode`, the AFK review in `ui/commands/afk.rs`, `/effort` in
 `ui/commands/model.rs`, and `guardian_disable` / `guardian_enable` in
 `ui/commands/guardian.rs` call it in place of their hand writes (or, for the guardian pair, after
 `set_guardian_off`), so a handler sees fresh state
@@ -247,17 +257,16 @@ A `macro_rules! dialogs { $( $variant:ident($payload:ty) => $title:expr, $prompt
 in `dialogs.rs` generates `DialogKind`, `Dialog`, `KINDS`, `DialogKind::ALL`, `title()`,
 `prompt_kind()`, `Dialog::kind()`, `Dialog::id()` and `Dialog::set_id()` from one list, in the
 current order (the order is the priority order). `DialogKind` is emitted with
-`#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]`. Every payload has an
+`#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]`. Every payload has an
 `id: u64` field, so `id()` and `set_id()` expand to `p.id`.
 
-One counter: `Dialogs` keeps a `PromptIds` keyed by `Layer` (`Layer` gains `Hash`), with
-`fn next(&mut self, layer: Layer) -> u64`. `Dialogs` exposes it as
-`pub(crate) fn next_id(&mut self, layer: Layer) -> u64`, delegating to `PromptIds::next`.
-`Dialogs::begin` draws from it with
+One counter set: `Dialogs` extends its per-kind `opened` counters with three per-call ones
+(approval, question, elicitation) and exposes
+`pub(crate) fn next_id(&mut self, layer: Layer) -> u64`, which matches on `Layer::Dialog(kind)`,
+`Layer::Approval`, `Layer::Question` and `Layer::Elicitation`. `Dialogs::begin` draws from it with
 `Layer::Dialog(kind)`, and `App::begin_approval_with`, `begin_question_with` and
-`begin_elicitation` draw from it with `Layer::Approval`, `Layer::Question` and
-`Layer::Elicitation` through `self.dialogs.next_id(layer)`. The three `App` counters go. Ids stay
-per kind and start at 1.
+`begin_elicitation` draw from it through `self.dialogs.next_id(layer)`. The three `App` counters
+go. Ids stay per kind and start at 1.
 
 ## Implementation Steps
 
@@ -268,8 +277,8 @@ per kind and start at 1.
    `rewind::step` and the two `pick_key` bodies.
 3. **Prompts**: add `PromptPhase` and `open_prompt` in `ui/mod.rs`; reduce `on_prompt` and
    `drain_prompts` to wrappers.
-4. **Dialogs**: write the macro and `PromptIds` with `Dialogs::next_id`; derive `Hash` on `Layer`; drop the three `App`
-   counters.
+4. **Dialogs**: write the macro and `Dialogs::next_id` over the extended counters; drop the three
+   `App` counters.
 5. **Session snapshot**: add `SessionSnapshot`, `session_snapshot` and `refresh_session`; rename
    the readers; switch `change_mode`, `afk.rs`, `model.rs`, `guardian.rs` and `apply_status`.
 6. **Status line**: move the 13 fields and their self-contained methods into
@@ -280,7 +289,7 @@ per kind and start at 1.
 ## Files to Modify
 
 - New: `rust/fontaine-tui/src/text.rs`, `rust/fontaine-tui/src/ui/statusline.rs`
-- `rust/fontaine-tui/src/lib.rs`, `app.rs`, `dialogs.rs`, `overlays.rs`, `picker.rs`
+- `rust/fontaine-tui/src/lib.rs`, `app.rs`, `dialogs.rs`, `picker.rs`
 - Clip sites: `accounts_screen.rs`, `config_panel.rs`, `roles_screen.rs`, `rewind.rs`,
   `transcript.rs`, `reports.rs`, `statusbar.rs`, `todo_panel.rs`, `view.rs`, `resume_picker.rs`,
   `model_picker.rs`, `agent_list.rs`
@@ -296,8 +305,8 @@ per kind and start at 1.
   brings a proc-macro and still cannot generate `id()`/`set_id()` over the payloads. The macro
   covers all of it in one place.
 - **Per-kind ids over one global counter**: a single counter across kinds is simpler, but devices
-  and the notifier match an id within its kind and the tests pin per-kind numbering; one counter
-  *type* keyed by layer removes the duplicated bookkeeping without renumbering.
+  and the notifier match an id within its kind and the dialog tests pin per-kind numbering; one
+  set of counters in `Dialogs` removes the duplicated bookkeeping without renumbering.
 - **`ListCursor` keeps each site's key set**: one shared key map would be smaller but would change
   keys users rely on (for example Tab in `approval.rs`, j/k inside the question's free-text row).
   Only the candidate pickers, whose keys are already identical, share `pick_key`.
