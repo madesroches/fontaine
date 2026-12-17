@@ -118,6 +118,10 @@ All notable changes are recorded here. The format follows
 
 ### Fixed
 
+- The TUI's overlays (dialogs, pickers, panels, the per-call prompts and the transcript view) take
+  keys, pastes and the screen in one precedence order, derived from a single list instead of
+  copies kept in step by hand. In screen-reader mode the pairing, AFK-review and plugin dialogs
+  now ring the bell when they open, like every other prompt that waits for an answer (#933).
 - CI's nextest setup script and `fontaine_testkit::example_bin` build the helper examples with
   `--workspace`, so features resolve as in the workspace test build and the examples no longer
   recompile 20–35 crates that `Build tests` had just compiled. One `build-examples` script
