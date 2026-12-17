@@ -1,0 +1,204 @@
+# Shared Overlay Trait and Serialisable View Model Plan
+
+**GitHub Issue**: https://github.com/madesroches/fontaine/issues/934
+
+## Overview
+
+Pickers, panels and forms in `fontaine-tui` share no interface and render straight to ratatui
+`Line`s, so a paired device only gets what is hand-built for it in `App::device_dialog`. This plan
+ships the issue's first two steps and the first slice of the third: make the device projection
+exhaustive over `PromptKind`, define one `OverlayWidget` trait with a serialisable `view_model()`,
+and move the three pickers (`/model`, `/resume`, `/rewind`) onto it, with the terminal drawing them
+from the view model. Mirroring overlays to devices stays with #904/#905; the other widgets move in
+later PRs. No user-visible behaviour changes.
+
+## Current State
+
+- **Overlay order** is already one statement: `overlays.rs` `enum Layer` and `App::layers()`
+  (:67), read by key and paste routing, drawing and `pending_prompt` (app.rs:1278).
+- **Key dispatch**: `App::handle_key` (app.rs:1530) matches `top_layer()` with one arm per layer;
+  each arm unwraps its `Option` field and maps a widget-specific key enum (`PickerKey`,
+  `ResumeKey`, `RewindKey`, …) to an `Action`.
+- **Drawing**: `view.rs` `layer_overlay` (:~430) builds an `Overlay { title, body, footer, field,
+  … }` per layer, each arm calling the widget's own `footer`, `body_rows` and `body`/`body_as`.
+- **Picker signatures differ**:
+  - `ModelPicker` (model_picker.rs:88): `body_as(width, max_rows, &Theme, qualified)`,
+    `field() -> (&str, String)`, `footer()`. Title depends on `PickerPurpose`.
+  - `ResumePicker` (resume_picker.rs:26): `body_as(width, max_rows, plain)`, same `field`/`footer`.
+  - `RewindPicker` (rewind.rs:62): `body_as(width, max_rows)`, no `field`; staged
+    (`Turns`/`Menu`/`Confirm`), footer text depends on the stage.
+  - Shared list helpers live in `picker.rs` (`ListCursor`, `edit_query`, `window_start`,
+    `MAX_ROWS`); rewind.rs re-declares `MAX_ROWS = 14`.
+- **Device projection**: `App::device_dialog` (app.rs:~2371) maps `pending_prompt()` to
+  `remote::Dialog` (`remote/event.rs:278`: `Approval`, `Question`, `HostOnly { what }`). Its match
+  ends `_ => Dialog::HostOnly { what: "a prompt" }`, so `Server`, `Bug`, `Skills`, `Plugin`,
+  `SetupReview` and `SetupComposition` reach a device as "a prompt", and a new `PromptKind` would
+  too without a compiler error. Clients show `HostOnly` as "the host is waiting on {what}"
+  (remote/client_ui.rs:295; Android `HostWaiting`).
+
+## Design
+
+### 1. Exhaustive device projection
+
+Replace the `_ =>` arm in `device_dialog` with one arm per `PromptKind`, each with a specific
+phrase (the wire stays `HostOnly { what }`, so old clients are unaffected):
+
+| Kind | `what` |
+|---|---|
+| `Server` | `an MCP server decision` |
+| `Bug` | `a bug report confirmation` |
+| `Skills` | `a skill trust decision` |
+| `Plugin` | `a plugin approval` |
+| `SetupReview`, `SetupComposition` | `the auto-mode setup review` |
+
+Existing arms keep their phrases. A unit test enumerates every `PromptKind` and asserts the
+projection is non-empty and never the generic "a prompt" (an exhaustive `match` in the test's
+kind list keeps it complete, like the layer-order test).
+
+### 2. `OverlayWidget` trait and view model (new `overlay_view.rs`)
+
+```rust
+/// One overlay the human drives from the keyboard.
+pub(crate) trait OverlayWidget {
+    /// What a key did; the host maps it to an `Action`.
+    type Key;
+    fn layer(&self) -> Layer;
+    fn handle_key(&mut self, key: KeyEvent) -> Self::Key;
+    fn handle_paste(&mut self, _text: &str) {}
+    /// The text field a renderer echoes, if one is open.
+    fn field(&self) -> Option<(&'static str, String)> { None }
+    /// Everything a renderer needs, free of terminal types.
+    fn view_model(&self) -> OverlayView;
+}
+```
+
+- `kind` from the issue is `layer()`; the existing `Layer` is the kind vocabulary, so no new enum.
+- `id` is omitted: pickers have none and prompts already get theirs from `App::prompt_id(layer)`.
+  Adding it is a one-line default when the first widget needs it.
+- `Key` stays per widget: the outcomes differ (`Pick(String)`, `Run { plan, … }`) and `App` must
+  map each to its own `Action` anyway.
+
+The view model, `Serialize + Deserialize + Clone + Debug + PartialEq`, tagged for the wire:
+
+```rust
+#[serde(tag = "view", rename_all = "snake_case")]
+pub(crate) enum OverlayView { List(ListView) }
+
+pub(crate) struct ListView {
+    pub title: String,
+    /// The line above the rows.
+    pub header: String,
+    /// The filter typed so far, when the list has one.
+    pub filter: Option<String>,
+    pub rows: Vec<ListRow>,
+    /// Index into `rows` of the selected row; always an `Item` when set.
+    pub selected: Option<usize>,
+    /// Shown instead of the rows when there are none.
+    pub empty: Option<String>,
+    /// Key help, one line.
+    pub keys: String,
+}
+
+#[serde(tag = "row", rename_all = "snake_case")]
+pub(crate) enum ListRow {
+    Heading { text: String },
+    Item {
+        label: String,
+        /// Text the plain renderer adds in words (the session id, "branch", the full reference).
+        plain: Option<String>,
+        /// Right-hand text the styled renderer aligns (a session's age).
+        trailing: Option<String>,
+        marker: Option<String>,
+        current: bool,
+        dim: bool,
+    },
+    Note { text: String, dim: bool },
+}
+```
+
+`OverlayView` has one variant now; panels and forms add theirs when they move (open/closed: a new
+view kind is a new variant and a new render arm). Rewind's `Confirm` stage is a `ListView` whose
+plan lines are `Note`s and whose options are `Item`s; the "… N more lines" truncation that keeps
+the options visible moves into the renderer as a rule on `Note` rows before the first `Item`.
+
+### 3. One terminal renderer for lists
+
+`overlay_view::render(view, width, max_rows, theme, plain) -> (Vec<Line>, Vec<Line>)` returns body
+and footer, folding together what each picker draws today:
+
+- header line, `empty` text when `rows` is empty, row windowing with `picker::window_start` and
+  `MAX_ROWS`, keeping the selected item's heading in view (today's model-picker rule, now for every
+  list), `fit`/`clip` to width, selected row bold+reversed, headings bold in `theme.heading`;
+- footer: `filter: {filter}▏` when `filter` is `Some`, then `keys` dimmed;
+- `plain` (linear renderers) uses `Item.plain` in place of the styled label/marker/trailing.
+
+`view.rs` gets one arm body shared by `Layer::Models | Resume | Rewind`: fetch the widget as
+`&dyn OverlayWidget`-like access (a small `App::list_overlay(layer) -> Option<OverlayView>` helper,
+since `Key` makes the trait not object-safe), compute `body_rows` from the footer length, render.
+The pickers' `body`, `body_as` and `footer` methods are deleted; their row-building moves into
+`view_model()`.
+
+**Fidelity constraint**: the rendered text of every picker, styled and plain, is unchanged. The
+existing widget tests that assert body text (model_picker.rs, resume_picker.rs, rewind.rs tests)
+and the TUI integration tests stay green, rewritten only to call through `render(view_model())`.
+
+### 4. App key dispatch
+
+The three picker arms in `App::handle_key` keep their `Key`→`Action` mapping but call
+`OverlayWidget::handle_key`. The paste routing in `dispatch_input` gains no change (pickers ignore
+paste today; the trait default keeps that).
+
+## Implementation Steps
+
+1. `app.rs` `device_dialog`: exhaustive `PromptKind` match with the phrases above; unit test over
+   every kind.
+2. New `fontaine-tui/src/overlay_view.rs`: `OverlayWidget`, `OverlayView`, `ListView`, `ListRow`,
+   `render`. Register in `lib.rs`/`main.rs` module list. Unit tests for `render` (windowing,
+   heading kept in view, empty text, filter footer, plain vs styled, Confirm truncation) and a serde
+   round-trip of a `ListView`.
+3. `resume_picker.rs`: implement the trait; `view_model()` replaces `body_as`/`footer`; tests moved
+   onto `render(view_model())`.
+4. `model_picker.rs`: same; title from `PickerPurpose`; `qualified` maps to `plain`.
+5. `rewind.rs`: same across the three stages; drop its local `MAX_ROWS` for `picker::MAX_ROWS`.
+6. `view.rs`: one shared arm for the three picker layers via `render`; `app.rs` picker key arms go
+   through the trait.
+7. Checks: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test -p
+   fontaine-tui`.
+
+## Files to Modify
+
+- `rust/fontaine-tui/src/overlay_view.rs` (new)
+- `rust/fontaine-tui/src/lib.rs` (module declaration; wherever the crate declares modules)
+- `rust/fontaine-tui/src/app.rs` (`device_dialog`, picker key arms)
+- `rust/fontaine-tui/src/view.rs` (picker layer arms)
+- `rust/fontaine-tui/src/model_picker.rs`, `resume_picker.rs`, `rewind.rs`
+
+## Trade-offs
+
+- **Per-widget `Key` vs one key-result enum**: a single enum would need every widget's outcome
+  types in one place and still be matched per widget in `App`; an associated type keeps each
+  outcome typed. Cost: the trait is not object-safe, so `view.rs` reaches widgets by layer.
+- **Pickers first, not every widget**: the issue asks for widgets to move one at a time starting
+  with the pickers (#905). Moving all ~20 widgets in one PR would be a multi-thousand-line diff with
+  no reviewable unit. Panels and forms need their own view variants, designed against their data.
+- **Not sending view models to devices yet**: that is #904/#905's protocol change (a new
+  `RemoteEvent`, client rendering on two clients). This PR makes it possible without touching the
+  wire.
+- **Renderer owns windowing**: keeps the view model free of terminal size so a device can lay it
+  out itself.
+
+## Decisions
+
+## Documentation
+
+None: internal refactor with no user-visible change. The device "waiting on" phrases for the six
+newly named kinds are not documented anywhere today (checked `docs/` for "waiting on").
+
+## Testing Strategy
+
+- Unit: exhaustive device-projection test; `render` tests listed in step 2; serde round-trip.
+- Unit: existing picker tests kept as the fidelity guard, now through `render(view_model())`.
+- Existing app.rs layer-order and paste tests, and `fontaine-tui/tests/{rewind,sessions,…}`
+  integration tests, unchanged and green.
+
+## Open Questions
