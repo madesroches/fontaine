@@ -44,6 +44,10 @@ All notable changes are recorded here. The format follows
   subagent draws that agent's last rows, dimmed, under the card, and streaming reasoning shows its
   last rows under its closed toggle. Neither is copied with a block selection; settled reasoning stays
   collapsed (#922).
+- The Android app's session drawer has a **Wrap lines** switch: on, every transcript line wraps at
+  the screen width and the transcript scrolls only up and down; off (the default), long lines run
+  off the right edge and the transcript scrolls sideways as before. The transcript reflows at once,
+  keeps the reading position and stays connected, and the choice is kept across restarts (#967).
 - `/skills trust <plugin>` and `/skills trust <plugin>:*` trust every skill of an installed plugin
   in one dialog, and `fontaine plugin trust|untrust <plugin>:*` names the plugin explicitly, which
   also resolves a name that is both a plugin and a skill (#956).

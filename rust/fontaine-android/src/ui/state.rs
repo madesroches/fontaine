@@ -43,6 +43,9 @@ pub enum Tap {
     SetMode(String),
     /// The status pill was touched: open the drawer, or close it.
     ToggleDrawer,
+    /// The drawer's Wrap lines button: switch the transcript between wrapped and sideways-scrolling
+    /// lines.
+    ToggleWrap,
     /// The drawer's handle or the dimmed transcript was touched.
     CloseChrome,
     /// The message button: open the composer.
@@ -61,7 +64,7 @@ pub struct UiState {
     pub(super) dock_h: f32,
     /// Height of the open composer, measured last frame.
     pub(super) composer_h: f32,
-    /// The viewed agent changed, so the sideways scroll starts over.
+    /// The viewed agent changed or lines started wrapping, so the sideways scroll starts over.
     pub(super) reset_scroll_x: bool,
     /// A long press on the field that is still held, whether or not it has been dragged.
     pub(super) selecting: Option<Selecting>,
@@ -96,12 +99,18 @@ pub struct UiState {
     /// The text scale the transcript was last drawn with; `None` until it was drawn once, so the
     /// first frame never anchors the scroll.
     pub(super) last_scale: Option<f32>,
+    /// Whether the transcript was last drawn wrapped; `None` until it was drawn once, so the first
+    /// frame never anchors the scroll.
+    pub(super) last_wrap: Option<bool>,
     /// The text line height `block_spans` were drawn with.
     pub(super) last_line: Option<f32>,
     /// The child's top and ScrollY that `block_spans` were drawn at, to turn them into content
     /// coordinates.
     pub(super) spans_top: f32,
     pub(super) spans_scroll: f32,
+    /// The ScrollX the transcript was drawn at, which tests cannot otherwise observe.
+    #[cfg(test)]
+    pub(super) spans_scroll_x: f32,
     /// The ScrollY the transcript starts the next frame with: this frame's scroll with every
     /// correction and drag already requested.
     pub(super) scroll_next: f32,
@@ -183,6 +192,8 @@ pub struct Frame<'a> {
     pub scroll_to_end: bool,
     /// Transcript text size as a factor of the base size; the rest of the UI keeps its size.
     pub text_scale: f32,
+    /// Transcript lines wrap at the transcript's width instead of scrolling sideways.
+    pub wrap: bool,
     /// The pinch centre in screen pixels, while a pinch moved this frame.
     pub zoom_focus: Option<(f32, f32)>,
 }

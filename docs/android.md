@@ -130,7 +130,7 @@ the rest sit in a drawer you pull down.
   its own scroll beyond that. It holds the session's full friendly name, model and
   branch with the chips for the goal, running agents, scheduled work and background shells and
   monitors; the **mode** dropdown; the **agent** dropdown; **Todos**, **Commands** and
-  **Leave** tiles; and the messages queued behind the running turn.
+  **Leave** tiles; the **Wrap lines** switch; and the messages queued behind the running turn.
 - The **mode** dropdown's closed box shows the current mode in its color, and its list has the
   modes the host offers, in Shift+Tab order. Picking one asks the host, which applies it as
   Shift+Tab does, so the same refusals hold; the drawer stays open, and the box moves when the host
@@ -170,11 +170,14 @@ the rest sit in a drawer you pull down.
   "Always allow" is never offered, because it writes a permanent rule on the host. A question takes
   one option; a multi-select question is answered at the host. Elicitations, the pairing
   confirmation and other host-only dialogs show "the host is waiting on ...".
-- Transcript lines are not wrapped: a line wider than the screen runs off the right edge and the
-  transcript scrolls sideways as well as up and down. Drag the transcript to scroll it; a drag that
-  is mostly vertical keeps to vertical and a mostly horizontal one to horizontal, and a flick keeps
-  coasting on the axis it started on until it slows to a stop, reaches an edge or you touch it. The
-  scroll bars still work. The composer and the docked card do wrap.
+- Transcript lines are not wrapped by default: a line wider than the screen runs off the right edge
+  and the transcript scrolls sideways as well as up and down. With **Wrap lines** on in the drawer,
+  every line wraps at the screen width and the transcript scrolls only up and down. The switch takes
+  effect at once, keeps your reading position and is kept across restarts. Drag the transcript to
+  scroll it; a drag that is mostly vertical keeps to vertical and a mostly horizontal one to
+  horizontal, and a flick keeps coasting on the axis it started on until it slows to a stop, reaches
+  an edge or you touch it. The scroll bars still work; with **Wrap lines** on only the vertical one
+  exists. The composer and the docked card do wrap.
 - Pinch the transcript with two fingers to change its text size, between about 60% and 250% of the
   default: spreading the fingers enlarges it and the text under them stays under them. Only the
   transcript scales; the pill, drawer, composer and buttons keep their size. The size is kept

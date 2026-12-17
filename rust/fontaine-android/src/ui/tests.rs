@@ -38,6 +38,7 @@ struct Harness {
     display: (f32, f32),
     camera_ready: bool,
     text_scale: f32,
+    wrap: bool,
     zoom_focus: Option<(f32, f32)>,
     scroll_to_end: bool,
     _guard: MutexGuard<'static, ()>,
@@ -65,6 +66,7 @@ impl Harness {
             display: DISPLAY,
             camera_ready: true,
             text_scale: 1.0,
+            wrap: false,
             zoom_focus: None,
             scroll_to_end: true,
             _guard: guard,
@@ -83,6 +85,7 @@ impl Harness {
             preview: None,
             scroll_to_end: self.scroll_to_end,
             text_scale: self.text_scale,
+            wrap: self.wrap,
             zoom_focus: self.zoom_focus,
         };
         // SAFETY: the context is current; one frame, closed by `igRender`.
@@ -1375,4 +1378,165 @@ fn a_pending_job_output_draws_the_subagent_tail_inside_its_block() {
         span.1 - span.0
     };
     assert!(height(&build(&["a", "b", "c"])) > height(&build(&[])));
+}
+
+fn wide_lines(rows: usize, chars: usize) -> App {
+    let mut app = paired();
+    let entries: Vec<_> = (0..rows)
+        .map(|_| json!({ "User": "x".repeat(chars) }))
+        .collect();
+    app.on_client_event(crate::app::fixtures::snapshot(
+        json!({ "entries": entries }),
+    ));
+    app
+}
+
+#[test]
+fn wrapped_lines_take_several_rows_and_leave_no_sideways_scroll() {
+    let app = wide_session(300);
+    let view = app.view();
+    let mut h = Harness::new();
+    let mut state = UiState::default();
+    settle(&mut h, &view, &mut state);
+    let unwrapped = state.block_spans[0].1 - state.block_spans[0].0;
+    let bar_rect = state.transcript_rect().expect("the transcript was drawn");
+
+    h.wrap = true;
+    let mut state = UiState::default();
+    settle(&mut h, &view, &mut state);
+    let wrapped = state.block_spans[0].1 - state.block_spans[0].0;
+    assert!(wrapped > unwrapped * 3.0, "{unwrapped} -> {wrapped}");
+    let rect = state.transcript_rect().expect("the transcript was drawn");
+    assert!(rect.h > bar_rect.h, "{bar_rect:?} -> {rect:?}");
+    let taps = drag(
+        &mut h,
+        &view,
+        &mut state,
+        (350.0, 400.0),
+        (100.0, 400.0),
+        10,
+    );
+    assert_eq!(taps, [Tap::Back]);
+}
+
+#[test]
+fn turning_wrap_on_while_scrolled_sideways_resets_the_sideways_scroll() {
+    let mut app = paired();
+    app.on_client_event(crate::app::fixtures::snapshot(json!({ "entries": [
+        { "User": "x".repeat(300) },
+        { "Reasoning": { "text": "t", "live": "", "streaming": false, "clipped": false, "ended": true } },
+    ] })));
+    let view = app.view();
+    let mut h = Harness::new();
+    let mut state = UiState::default();
+    settle(&mut h, &view, &mut state);
+    drag(
+        &mut h,
+        &view,
+        &mut state,
+        (350.0, 400.0),
+        (100.0, 400.0),
+        10,
+    );
+    // Past the fling, which would override the reset.
+    for _ in 0..120 {
+        h.idle(&view, &mut state);
+    }
+    assert!(state.spans_scroll_x > 0.0);
+    h.wrap = true;
+    settle(&mut h, &view, &mut state);
+    assert_eq!(state.spans_scroll_x, 0.0);
+}
+
+#[test]
+fn switching_wrap_at_the_top_leaves_the_first_block_where_it_was() {
+    let app = wide_lines(3, 300);
+    let view = app.view();
+    let mut h = Harness::new();
+    let mut state = UiState::default();
+    h.scroll_to_end = false;
+    settle(&mut h, &view, &mut state);
+    let top = state.block_spans[0].0;
+    h.wrap = true;
+    settle(&mut h, &view, &mut state);
+    assert_eq!(state.block_spans[0].0, top);
+    h.wrap = false;
+    settle(&mut h, &view, &mut state);
+    assert_eq!(state.block_spans[0].0, top);
+}
+
+#[test]
+fn switching_wrap_keeps_the_point_at_the_top_of_the_view_in_place() {
+    let app = wide_lines(150, 300);
+    let view = app.view();
+    let mut h = Harness::new();
+    let mut state = UiState::default();
+    h.scroll_to_end = false;
+    settle(&mut h, &view, &mut state);
+    // The first readable row, which the transcript anchors on: below the status pill's gap.
+    let readable_top = rect_of("pill").bottom();
+    for _ in 0..3 {
+        drag(
+            &mut h,
+            &view,
+            &mut state,
+            (200.0, 700.0),
+            (200.0, 100.0),
+            10,
+        );
+    }
+    for _ in 0..120 {
+        h.idle(&view, &mut state);
+    }
+    for wrap in [true, false] {
+        let (at, fraction) =
+            zoom::anchor(&state.block_spans, readable_top).expect("blocks are drawn");
+        assert!(at > 0, "the view is scrolled away from the top");
+        h.wrap = wrap;
+        settle(&mut h, &view, &mut state);
+        let (top, bottom) = state.block_spans[at];
+        let point = top + fraction * (bottom - top);
+        assert!(
+            (point - readable_top).abs() <= 2.0,
+            "wrap {wrap}: the point is at {point}, not {readable_top}"
+        );
+    }
+}
+
+#[test]
+fn a_block_selection_survives_a_wrap_switch() {
+    let app = wide_lines(5, 300);
+    let view = app.view();
+    let mut h = Harness::new();
+    let mut state = UiState::default();
+    settle(&mut h, &view, &mut state);
+    state.block_selection = Some(BlockSelection::new(1));
+    h.wrap = true;
+    settle(&mut h, &view, &mut state);
+    assert_eq!(state.block_selection, Some(BlockSelection::new(1)));
+    assert_eq!(state.block_spans.len(), 5);
+    h.wrap = false;
+    settle(&mut h, &view, &mut state);
+    assert_eq!(state.block_selection, Some(BlockSelection::new(1)));
+}
+
+#[test]
+fn the_drawer_shows_the_wrap_state_and_a_tap_asks_for_a_toggle() {
+    let app = paired();
+    let view = app.view();
+    let mut h = Harness::new();
+    let mut state = UiState::default();
+    h.open_drawer(&view, &mut state);
+    assert!(drawn("wrap-off"));
+    assert!(!drawn("wrap-on"));
+    assert_eq!(h.tap(&view, &mut state, "wrap-off"), [Tap::ToggleWrap]);
+    assert_eq!(state.chrome, Chrome::Drawer);
+
+    h.wrap = true;
+    ITEM_RECTS.with(|rects| rects.borrow_mut().clear());
+    settle(&mut h, &view, &mut state);
+    assert!(drawn("wrap-on"));
+    assert!(!drawn("wrap-off"));
+    assert_eq!(h.tap(&view, &mut state, "wrap-on"), [Tap::ToggleWrap]);
+    assert_eq!(state.chrome, Chrome::Drawer);
 }

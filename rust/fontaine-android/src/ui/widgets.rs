@@ -72,7 +72,8 @@ pub(super) fn record_item_rect(ui: &Ui<'_>, key: &str) {
     });
 }
 
-/// One line as it comes: never wrapped at the window edge, so a wide one scrolls sideways.
+/// One line as it comes: not wrapped at the window edge unless the caller pushed a wrap
+/// position, so a wide one scrolls sideways.
 pub(super) fn colored_line(ui: &Ui<'_>, rgba: [f32; 4], body: &str) {
     let _color = ui.style_color(Col::Text, rgba);
     ui.text(body);

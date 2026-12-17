@@ -19,7 +19,10 @@ const UI_SETTINGS: &str = "ui_settings.json";
 #[derive(Serialize, Deserialize, Default)]
 #[serde(default)]
 struct UiSettings {
+    #[serde(skip_serializing_if = "Option::is_none")]
     text_scale: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    wrap: Option<bool>,
 }
 
 pub struct DirStore {
@@ -45,13 +48,8 @@ impl DirStore {
     /// `InvalidData`, which the caller treats as the default: a bad display setting must not keep
     /// the app from starting.
     pub fn text_scale(&self) -> io::Result<f32> {
-        let settings = match std::fs::read_to_string(self.path(UI_SETTINGS)) {
-            Ok(text) => serde_json::from_str::<UiSettings>(&text).map_err(invalid)?,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => UiSettings::default(),
-            Err(e) => return Err(e),
-        };
         Ok(clamp_text_scale(
-            settings
+            self.settings()?
                 .text_scale
                 .unwrap_or(crate::zoom::DEFAULT_TEXT_SCALE),
         ))
@@ -59,9 +57,38 @@ impl DirStore {
 
     /// Saves the text scale rounded to two decimals.
     pub fn set_text_scale(&self, scale: f32) -> io::Result<()> {
-        let settings = UiSettings {
-            text_scale: Some((clamp_text_scale(scale) * 100.0).round() / 100.0),
+        let scale = (clamp_text_scale(scale) * 100.0).round() / 100.0;
+        self.update_settings(|settings| settings.text_scale = Some(scale))
+    }
+
+    /// Whether transcript lines wrap; off when none was saved. A corrupt file is `InvalidData`,
+    /// which the caller treats as the default.
+    pub fn wrap(&self) -> io::Result<bool> {
+        Ok(self.settings()?.wrap.unwrap_or(false))
+    }
+
+    pub fn set_wrap(&self, wrap: bool) -> io::Result<()> {
+        self.update_settings(|settings| settings.wrap = Some(wrap))
+    }
+
+    /// A missing file is the default; a corrupt one is `InvalidData`.
+    fn settings(&self) -> io::Result<UiSettings> {
+        match std::fs::read_to_string(self.path(UI_SETTINGS)) {
+            Ok(text) => serde_json::from_str(&text).map_err(invalid),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(UiSettings::default()),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Read-modify-write, so each setter keeps the others. Only the UI thread writes the file. A
+    /// corrupt file starts from the default, so the next change repairs it.
+    fn update_settings(&self, change: impl FnOnce(&mut UiSettings)) -> io::Result<()> {
+        let mut settings = match self.settings() {
+            Ok(settings) => settings,
+            Err(e) if e.kind() == io::ErrorKind::InvalidData => UiSettings::default(),
+            Err(e) => return Err(e),
         };
+        change(&mut settings);
         let text = serde_json::to_string(&settings).map_err(invalid)?;
         write_atomic(&self.path(UI_SETTINGS), text.as_bytes())
     }
@@ -243,6 +270,49 @@ mod tests {
         std::fs::write(dir.path().join(UI_SETTINGS), "{").unwrap();
         let error = DirStore::new(dir.path()).text_scale().unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+    }
+
+    #[test]
+    fn wrap_is_off_when_unset() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = DirStore::new(dir.path());
+        assert!(!store.wrap().unwrap());
+        std::fs::write(dir.path().join(UI_SETTINGS), r#"{"text_scale":1.5}"#).unwrap();
+        assert!(!store.wrap().unwrap());
+    }
+
+    #[test]
+    fn wrap_round_trips_across_reopen() {
+        let dir = tempfile::tempdir().unwrap();
+        DirStore::new(dir.path()).set_wrap(true).unwrap();
+        assert!(DirStore::new(dir.path()).wrap().unwrap());
+        DirStore::new(dir.path()).set_wrap(false).unwrap();
+        assert!(!DirStore::new(dir.path()).wrap().unwrap());
+    }
+
+    #[test]
+    fn each_setting_keeps_the_other() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = DirStore::new(dir.path());
+        store.set_wrap(true).unwrap();
+        store.set_text_scale(1.5).unwrap();
+        assert!(store.wrap().unwrap());
+        assert_eq!(store.text_scale().unwrap(), 1.5);
+        let other = tempfile::tempdir().unwrap();
+        let store = DirStore::new(other.path());
+        store.set_text_scale(1.5).unwrap();
+        store.set_wrap(true).unwrap();
+        assert_eq!(store.text_scale().unwrap(), 1.5);
+    }
+
+    #[test]
+    fn a_corrupt_file_is_invalid_data_for_wrap_and_repaired_by_set_wrap() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(UI_SETTINGS), "{").unwrap();
+        let store = DirStore::new(dir.path());
+        assert_eq!(store.wrap().unwrap_err().kind(), io::ErrorKind::InvalidData);
+        store.set_wrap(true).unwrap();
+        assert!(store.wrap().unwrap());
     }
 
     #[test]
