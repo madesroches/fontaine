@@ -472,7 +472,8 @@ fn git_destructive(args: &[String]) -> bool {
 /// Whether a path names something inside a `.git` directory, or one itself: where a repository
 /// keeps its remotes, so any write to it can repoint one.
 fn has_git_component(path: &str) -> bool {
-    path.split(['/', '\\']).any(|part| part == ".git")
+    path.split(['/', '\\'])
+        .any(|part| part.eq_ignore_ascii_case(".git"))
 }
 
 /// Programs that only read their operands, so a `.git` path given to one changes nothing.
@@ -481,7 +482,7 @@ const READ_ONLY_PROGRAMS: &[&str] = &[
 ];
 
 /// Whether a call may add, repoint or configure a git remote (`git remote`, `git config`,
-/// `git submodule`, `git clone`, `git init`, `gh repo clone|fork`, or any `-c`/`--config-env`
+/// `git submodule`, `git clone`, `git init`, `gh repo clone|fork|create`, or any `-c`/`--config-env`
 /// option, in any repository the command reaches), writes to a path with a `.git` component (by
 /// a file tool, a redirect, or any shell word naming one that is not a read-only program's
 /// operand), or the harness cannot rule it out: a command it cannot fully parse, a program word
@@ -527,10 +528,10 @@ pub fn may_change_git_remotes(tool: &str, args: &Value) -> bool {
         {
             return true;
         }
-        // `gh repo clone` and `gh repo fork` create a repository with remotes.
+        // `gh repo clone|fork|create` create a repository with remotes (`create --source --remote`).
         if program_name(program) == "gh"
             && words.get(1) == Some(&Some("repo"))
-            && matches!(words.get(2), Some(Some("clone" | "fork")))
+            && matches!(words.get(2), Some(Some("clone" | "fork" | "create")))
         {
             return true;
         }

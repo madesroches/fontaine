@@ -905,6 +905,9 @@ fn remote_config_calls_are_the_git_remote_edits_and_whatever_cannot_be_ruled_out
         "git -C vendor init",
         "gh repo fork me/x",
         "gh repo clone me/x",
+        "gh repo create me/x --source . --remote up",
+        "echo '[remote \"upstream\"]' >> vendor/lib/.GIT/config",
+        "cp evil vendor/lib/.Git/config",
         "sed -i 's/a/b/' vendor/*/.git/config",
         "echo x >> vendor/lib/.gi?/config",
         "cp evil vendor/{lib,x}/.git/config",
@@ -942,6 +945,10 @@ fn remote_config_calls_are_the_git_remote_edits_and_whatever_cannot_be_ruled_out
         assert!(may_change_git_remotes(
             tool,
             &json!({ "path": "vendor/lib/.git/config" })
+        ));
+        assert!(may_change_git_remotes(
+            tool,
+            &json!({ "path": "vendor/lib/.GIT/config" })
         ));
         assert!(!may_change_git_remotes(
             tool,

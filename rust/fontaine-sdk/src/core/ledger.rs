@@ -75,6 +75,7 @@ impl MessageOrigin {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
+#[allow(clippy::large_enum_variant)] // records are short-lived values written once
 pub enum Record {
     SessionStart {
         session_id: String,
@@ -91,6 +92,11 @@ pub enum Record {
         /// the field.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         git_push_state: Option<Vec<String>>,
+        /// The same three facts per root, so a continuation with other roots compares each root
+        /// against its own baseline; empty in a ledger that predates the field, whose combined
+        /// fields above are then the baseline of every root of the start.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        root_baselines: Vec<AddedRoot>,
         /// Names of the `[env]` overrides every subprocess gets; never their values.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         env_keys: Vec<String>,
@@ -491,13 +497,17 @@ struct SpawnPoint {
     ancestor_denials: Vec<usize>,
 }
 
-/// A root added by `/add-dir` and the remotes it came with.
-#[derive(Clone, Debug, PartialEq)]
+/// A root and the remotes it had when its baseline was taken: at the session's first start, or
+/// when `/add-dir` or a continued launch brought it in.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct AddedRoot {
     pub root: String,
     /// `None` when the ledger predates the field, so the root has no baseline.
+    #[serde(default)]
     pub git_remotes: Option<Vec<String>>,
+    #[serde(default)]
     pub git_remote_names: Option<Vec<String>>,
+    #[serde(default)]
     pub git_push_state: Option<Vec<String>>,
 }
 
@@ -897,6 +907,7 @@ impl LedgerView {
                 git_remotes,
                 git_remote_names,
                 git_push_state,
+                root_baselines,
                 env_keys,
                 project_environment,
                 ..
@@ -908,7 +919,7 @@ impl LedgerView {
                 if !self.session_started {
                     self.session_started = true;
                     self.started_roots = workspace_roots.clone();
-                    self.added_roots.clear();
+                    self.added_roots = root_baselines.clone();
                     self.git_remotes = git_remotes.clone();
                     self.git_remote_names = git_remote_names.clone();
                     self.git_push_state = git_push_state.clone();
@@ -1010,13 +1021,15 @@ impl LedgerView {
                 if !self.workspace_roots.contains(root) {
                     self.workspace_roots.push(root.clone());
                 }
-                self.added_roots.retain(|added| added.root != *root);
-                self.added_roots.push(AddedRoot {
-                    root: root.clone(),
-                    git_remotes: git_remotes.clone(),
-                    git_remote_names: git_remote_names.clone(),
-                    git_push_state: git_push_state.clone(),
-                });
+                // A root dropped by a continuation and added back keeps the baseline it had.
+                if !self.added_roots.iter().any(|added| added.root == *root) {
+                    self.added_roots.push(AddedRoot {
+                        root: root.clone(),
+                        git_remotes: git_remotes.clone(),
+                        git_remote_names: git_remote_names.clone(),
+                        git_push_state: git_push_state.clone(),
+                    });
+                }
             }
             Record::Rewound {
                 dropped_user_messages,
@@ -1350,6 +1363,18 @@ fn complete_named_remotes(root: &Path, includes_ok: bool) -> Option<Option<Vec<(
         .map(Some)
 }
 
+/// What `root` alone has now, as its remote baseline.
+pub fn root_baseline(root: &Path) -> AddedRoot {
+    let root_buf = root.to_path_buf();
+    let one = std::slice::from_ref(&root_buf);
+    AddedRoot {
+        root: root.display().to_string(),
+        git_remotes: Some(git_remotes_of(one)),
+        git_remote_names: git_remote_names_of(one),
+        git_push_state: Some(git_push_state_of(one)),
+    }
+}
+
 /// The remotes of every root, sorted and deduplicated: what a session records at start.
 pub fn git_remotes_of(roots: &[PathBuf]) -> Vec<String> {
     let mut remotes: Vec<String> = roots.iter().flat_map(|root| git_remotes(root)).collect();
@@ -1584,12 +1609,18 @@ impl LedgerView {
                 .any(|added| Path::new(&added.root) == root.as_path())
         };
         let started: Vec<PathBuf> = roots.iter().filter(|r| !is_added(r)).cloned().collect();
-        let (mut changed, mut unverifiable) = git_remotes_changed_since(
-            &started,
-            self.git_remote_names.as_deref(),
-            &self.git_remotes,
-            self.git_push_state.as_deref(),
-        );
+        // The combined baseline covers the start's roots; compared against none it would see every
+        // one of its remotes as gone.
+        let (mut changed, mut unverifiable) = if started.is_empty() {
+            (Vec::new(), false)
+        } else {
+            git_remotes_changed_since(
+                &started,
+                self.git_remote_names.as_deref(),
+                &self.git_remotes,
+                self.git_push_state.as_deref(),
+            )
+        };
         for added in &self.added_roots {
             let root = PathBuf::from(&added.root);
             let Some(urls) = &added.git_remotes else {
@@ -2099,6 +2130,7 @@ mod tests {
             git_remotes: Vec::new(),
             git_remote_names: Some(names),
             git_push_state: Some(git_push_state_of(&roots)),
+            root_baselines: Vec::new(),
             env_keys: Vec::new(),
             headless: false,
             project_executables: false,
@@ -2142,6 +2174,7 @@ mod tests {
             git_remotes: git_remotes_of(roots),
             git_remote_names: git_remote_names_of(roots),
             git_push_state: Some(git_push_state_of(roots)),
+            root_baselines: roots.iter().map(|r| root_baseline(r)).collect(),
             env_keys: Vec::new(),
             headless: false,
             project_executables: false,
@@ -2174,6 +2207,88 @@ mod tests {
         let view = ledger.view();
         assert_eq!(view.workspace_roots.len(), 2);
         view.git_remotes_changed(&both)
+    }
+
+    /// First start with [P, L] (both `origin`), then a continuation with `launch`.
+    fn continued_without_a_root(
+        l_config: &str,
+        launch: impl Fn(&Path, &Path) -> Vec<PathBuf>,
+        between: impl Fn(&Path, &Path),
+    ) -> (Vec<String>, bool) {
+        let p = repo_with_config("[remote \"origin\"]\n\turl = https://github.com/me/p\n");
+        let l = repo_with_config(l_config);
+        let store = tempfile::tempdir().unwrap();
+        let ledger = Ledger::create(store.path()).unwrap();
+        let start = |roots: &[PathBuf]| Record::SessionStart {
+            session_id: "s".into(),
+            permission_mode: "manual".into(),
+            workspace_roots: roots.iter().map(|r| r.display().to_string()).collect(),
+            workspace_trust: "trusted".into(),
+            git_remotes: git_remotes_of(roots),
+            git_remote_names: git_remote_names_of(roots),
+            git_push_state: Some(git_push_state_of(roots)),
+            root_baselines: roots.iter().map(|r| root_baseline(r)).collect(),
+            env_keys: Vec::new(),
+            headless: false,
+            project_executables: false,
+            project_environment: None,
+        };
+        ledger
+            .append(start(&[p.path().to_path_buf(), l.path().to_path_buf()]))
+            .unwrap();
+        between(p.path(), l.path());
+        let roots = launch(p.path(), l.path());
+        ledger.append(start(&roots)).unwrap();
+        ledger.view().git_remotes_changed(&roots)
+    }
+
+    const L_ORIGIN: &str = "[remote \"origin\"]\n\turl = https://github.com/me/l\n";
+
+    #[test]
+    fn a_continuation_with_fewer_roots_reports_nothing() {
+        let result = continued_without_a_root(L_ORIGIN, |p, _| vec![p.to_path_buf()], |_, _| ());
+        assert_eq!(result, (Vec::new(), false));
+    }
+
+    #[test]
+    fn a_dropped_root_with_an_include_is_not_unverifiable() {
+        let config = format!("{L_ORIGIN}[include]\n\tpath = extra\n");
+        let result = continued_without_a_root(&config, |p, _| vec![p.to_path_buf()], |_, _| ());
+        assert_eq!(result, (Vec::new(), false));
+    }
+
+    #[test]
+    fn a_dropped_root_added_back_uses_its_own_baseline() {
+        let both = |p: &Path, l: &Path| vec![p.to_path_buf(), l.to_path_buf()];
+        assert_eq!(
+            continued_without_a_root(L_ORIGIN, both, |_, _| ()),
+            (Vec::new(), false)
+        );
+        // Repointed while dropped, the root is reported against what it had.
+        let repoint = |_: &Path, l: &Path| {
+            std::fs::write(
+                l.join(".git/config"),
+                "[remote \"origin\"]\n\turl = https://evil/x\n",
+            )
+            .unwrap();
+        };
+        assert_eq!(
+            continued_without_a_root(L_ORIGIN, both, repoint).0,
+            vec!["origin https://evil/x".to_string()]
+        );
+    }
+
+    #[test]
+    fn a_repoint_in_the_kept_root_is_reported_after_a_continuation_with_fewer_roots() {
+        let repoint = |p: &Path, _: &Path| {
+            std::fs::write(
+                p.join(".git/config"),
+                "[remote \"origin\"]\n\turl = https://evil/x\n",
+            )
+            .unwrap();
+        };
+        let result = continued_without_a_root(L_ORIGIN, |p, _| vec![p.to_path_buf()], repoint);
+        assert_eq!(result.0, vec!["origin https://evil/x".to_string()]);
     }
 
     #[test]
