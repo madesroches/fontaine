@@ -19,6 +19,7 @@ const UI_SETTINGS: &str = "ui_settings.json";
 #[derive(Serialize, Deserialize, Default)]
 #[serde(default)]
 struct UiSettings {
+    #[serde(skip_serializing_if = "Option::is_none")]
     text_scale: Option<f32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     wrap: Option<bool>,
