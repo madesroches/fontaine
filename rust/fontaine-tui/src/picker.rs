@@ -47,6 +47,41 @@ impl ListCursor {
         };
     }
 
+    /// Moves by `page` rows, clamped to the ends rather than wrapping.
+    pub(crate) fn page(&mut self, len: usize, page: usize, up: bool) {
+        if len == 0 {
+            return;
+        }
+        let page = page.max(1);
+        self.selected = if up {
+            self.selected.saturating_sub(page)
+        } else {
+            (self.selected + page).min(len - 1)
+        };
+    }
+
+    pub(crate) fn home(&mut self) {
+        self.selected = 0;
+    }
+
+    pub(crate) fn end(&mut self, len: usize) {
+        if len > 0 {
+            self.selected = len - 1;
+        }
+    }
+
+    /// PgUp/PgDn/Home/End; true when the key was one of them.
+    pub(crate) fn jump_key(&mut self, key: &KeyEvent, len: usize, page: usize) -> bool {
+        match key.code {
+            KeyCode::PageUp => self.page(len, page, true),
+            KeyCode::PageDown => self.page(len, page, false),
+            KeyCode::Home => self.home(),
+            KeyCode::End => self.end(len),
+            _ => return false,
+        }
+        true
+    }
+
     /// The first of `window` rows to show out of `total`, keeping the selection near the middle.
     pub(crate) fn window_start(self, total: usize, window: usize) -> usize {
         window_start(self.selected, total, window)
@@ -121,6 +156,46 @@ mod tests {
         c.step(0, true);
         c.step(0, false);
         assert_eq!(c.get(), 5);
+    }
+
+    #[test]
+    fn paging_clamps_at_both_ends_and_an_empty_list_stays_put() {
+        let mut c = ListCursor::at(3);
+        c.page(20, 5, false);
+        assert_eq!(c.get(), 8);
+        c.page(20, 50, false);
+        assert_eq!(c.get(), 19);
+        c.page(20, 5, true);
+        assert_eq!(c.get(), 14);
+        c.page(20, 50, true);
+        assert_eq!(c.get(), 0);
+        c.page(20, 0, false);
+        assert_eq!(c.get(), 1);
+        c.end(20);
+        assert_eq!(c.get(), 19);
+        c.home();
+        assert_eq!(c.get(), 0);
+        let mut c = ListCursor::at(5);
+        c.page(0, 5, false);
+        c.end(0);
+        assert_eq!(c.get(), 5);
+    }
+
+    #[test]
+    fn jump_key_handles_the_paging_keys_only() {
+        let press = |code| KeyEvent::new(code, KeyModifiers::NONE);
+        let mut c = ListCursor::at(10);
+        assert!(c.jump_key(&press(KeyCode::PageDown), 30, 4));
+        assert_eq!(c.get(), 14);
+        assert!(c.jump_key(&press(KeyCode::PageUp), 30, 4));
+        assert_eq!(c.get(), 10);
+        assert!(c.jump_key(&press(KeyCode::End), 30, 4));
+        assert_eq!(c.get(), 29);
+        assert!(c.jump_key(&press(KeyCode::Home), 30, 4));
+        assert_eq!(c.get(), 0);
+        assert!(!c.jump_key(&press(KeyCode::Down), 30, 4));
+        assert!(!c.jump_key(&press(KeyCode::Char('a')), 30, 4));
+        assert_eq!(c.get(), 0);
     }
 
     #[test]
