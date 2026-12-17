@@ -16,7 +16,7 @@ classification is decided.
 
 ### `Action` and the five loops
 
-`Action` (`rust/fontaine-tui/src/app.rs:70-156`) has 33 flat variants. `common_action` and
+`Action` (`rust/fontaine-tui/src/app.rs:70-156`) has 38 flat variants. `common_action` and
 `common_action_now` (`rust/fontaine-tui/src/ui/actions.rs`) handle the shared arms: the
 unavailable-guardian and usage-pause answers, agent/job kills and messages, and the session changes
 (queued under `Deferral::Queue`, run under `Deferral::Now`). Each caller then matches the rest
@@ -125,7 +125,7 @@ Consumers:
   helper if that reads better. The pickers and panels build `Action::Session(..)` and
   `Action::Agent(..)`.
 - `ends_sign_in` (`ui/accounts.rs:30`) matches `Action::Session(SessionChange::Accounts(AccountsKey::CancelSignIn))`.
-- `client_ui.rs:470-499` already ends in `_ => self.local(HOST_SIDE)` and needs no change.
+- `remote/client_ui.rs:469-499` already ends in `_ => self.local(HOST_SIDE)` and needs no change.
 
 Each of the five loops keeps an exhaustive match with no wildcard. Its ignore arm names only the
 loop-control variants it does not handle, plus the three kinds: `Action::Dialog(_) |
@@ -145,10 +145,12 @@ Both matches stop encoding that classification:
 
 - **`dispatch_inner`**: the arm listing the immediate set stops doing nothing and runs the
   synchronous handler: `Command::Help | … | Command::Plugin(_) => { self.run_immediate(runtime,
-  &command); Continue(CommandOutcome::Done) }`. The early `if command.runs_mid_turn()` return stays as
-  the fast path, but correctness no longer depends on it. A command whose row moves from `Yes` to
-  `No` still runs at idle, and after a turn when queued, through the same handler. Moving the row is
-  then a one-place change.
+  &command); Continue(CommandOutcome::Done) }`. The early `if command.runs_mid_turn()` return is
+  removed, so this arm is the only idle path and there is no fast path. Bare `/mcp` is caught by the
+  `Command::Mcp(argument)` arm (`mcp_command` turns `""` into `McpRequest::List`), and the `Skills`
+  and `Plugin` arms are guarded on a non-empty argument, so their bare forms fall through to the
+  immediate arm. A command whose row moves from `Yes` to `No` still runs at idle, and after a turn
+  when queued, through the same handler. Moving the row is then a one-place change.
 - **`run_immediate_inner`**: its reverse arm (`AddDir | Afk | … | Other`) is reached only when the
   table marks a command immediate that has no synchronous handler. The table cannot do that
   correctly: those handlers need `&mut AgentRuntime` or an await, which the mid-turn loops do not
@@ -159,7 +161,8 @@ Both matches stop encoding that classification:
 - **A test pins the remaining dependency**: every row whose command `runs_mid_turn()` has a
   synchronous handler. The test builds each `BUILTINS` row's command with `""` and with `"x"`. For
   every result where `runs_mid_turn()` is true, it calls `run_immediate` on the test `Ui` from
-  `ui/tests.rs` and expects no panic. A row flipped from `No` to `Yes` without a handler fails this
+  `ui/tests.rs` (built with the existing `ui()`/`runtime()` helpers; `wake: None` makes the remote
+  paths inert) and expects no panic. A row flipped from `No` to `Yes` without a handler fails this
   test instead of silently doing nothing in the TUI.
 
 After this, flipping a row from `Yes` to `No` is a one-line table change. Flipping from `No` to
@@ -181,12 +184,11 @@ After this, flipping a row from `Yes` to `No` is a one-line table change. Flippi
    `ui/remote.rs` (`dialog_input`), `ui/mcp.rs`, `ui/commands/{afk,auto_mode_setup,bug,guardian,plugin,skills}.rs`:
    update matches and ignore arms.
 6. `ui/tests.rs`: update existing action constructors; add the immediate-handler test
-   (`every_command_marked_mid_turn_has_a_synchronous_handler`). Add a dispatch test: a command
-   whose handler is in `run_immediate_inner`, dispatched through `dispatch_command` with
-   `runs_mid_turn()` forced false, still runs. Since the table cannot be mutated in a test,
-   exercise it by calling `dispatch_inner`'s immediate arm directly. The simplest form is a test
-   that `dispatch_command` on `/todos` toggles the todo list exactly once. The early return and the
-   arm must not both run it.
+   (`every_command_marked_mid_turn_has_a_synchronous_handler`), which runs every `runs_mid_turn()`
+   row (built with `""` and `"x"`) through `run_immediate` on the existing `ui()`/`runtime()`
+   helpers; `wake: None` makes the remote paths inert, and `user_config: None` is accepted by
+   `open_config`. Add a dispatch test that `dispatch_command` on `/todos` toggles the todo list
+   exactly once.
 7. Run `cargo fmt`, `cargo clippy --all-targets -- -D warnings`, `cargo test -p fontaine-tui`.
 
 ## Files to Modify
@@ -221,10 +223,13 @@ After this, flipping a row from `Yes` to `No` is a one-line table change. Flippi
 
 ## Decisions
 
+- 2026-12-16: a typed `DialogAnswer` enum instead of the issue's `DialogAnswer(DialogKind, Answer)`, so each wait loop's match stays compiler-checked.
+- 2026-12-16: an extra `AgentRequest` kind beyond the issue's list, since kills and messages are listed in every loop's ignore arm too.
+- 2026-12-16: table-driven classification with an `unreachable!` reverse arm in `run_immediate_inner`, instead of merging the two command matches.
+
 ## Documentation
 
-None: internal refactor with no user-visible behavior change. `CHANGELOG.md` gets a line under
-the PR step.
+None: internal refactor with no user-visible behavior change. `CHANGELOG.md` gets one `Changed` entry when the PR is opened, as for the other internal refactors.
 
 ## Testing Strategy
 
@@ -234,15 +239,7 @@ All unit tests in `fontaine-tui`:
   path, `common_action` queue/now, and `ends_sign_in`.
 - New: `every_command_marked_mid_turn_has_a_synchronous_handler`. It walks `BUILTINS` with `""` and
   `"x"` arguments and runs `run_immediate` for every command with `runs_mid_turn()` true, on the
-  test `Ui`.
+  existing `ui()`/`runtime()` test helpers (`wake: None` makes the remote paths inert).
 - New: a dispatch test that an immediate command dispatched at idle (`dispatch_command`) runs its
   handler exactly once (e.g. `/todos` toggles the todo list once).
 - The existing `runs_mid_turn_marks_the_immediate_ui_set_and_nothing_else` stays as the table check.
-
-## Open Questions
-
-- Does `run_immediate` for `/remote …` or `/config` on the test `Ui` need anything the test
-  harness lacks (a remote surface, a config path)? If so, the new test may restrict itself to
-  asserting that the command does not hit the `unreachable!` arm, by checking a pure
-  `Command::has_sync_handler()`-style helper. Settle this during implementation by trying the test
-  harness first.
