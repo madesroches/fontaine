@@ -171,24 +171,21 @@ Both matches stop encoding that classification:
 1. `app.rs`: add `DialogAnswer`, `SessionChange` and `AgentRequest`; restructure `Action`; update
    `handle_key` and every other constructor in `app.rs` (pickers at ~1620-1730, agents panel ~1755,
    agent list ~1955, `MessageAgent` ~2510) and the `app.rs` tests that compare actions.
-2. `lib.rs`: re-export the three new enums beside `Action` (`pub use app::{Action, AgentRequest,
-   App, DialogAnswer, Input, SessionChange}`), since `Action` is public.
-3. `ui/actions.rs`: rewrite `common_action` / `common_action_now` over the kinds.
-4. `ui/mod.rs`: `act_on` (`CopyTicket`), the idle loop's match, and the command dispatch changes
+2. `ui/actions.rs`: rewrite `common_action` / `common_action_now` over the kinds.
+3. `ui/mod.rs`: `act_on` (`CopyTicket`), the idle loop's match, and the command dispatch changes
    (`dispatch_inner` immediate arm runs the handler; `run_immediate_inner` reverse arm becomes
    `unreachable!`).
-5. `ui/turn.rs` (three loops), `ui/accounts.rs` (sign-in loop and `ends_sign_in`),
+4. `ui/turn.rs` (three loops), `ui/accounts.rs` (sign-in loop and `ends_sign_in`),
    `ui/remote.rs` (`dialog_input`), `ui/mcp.rs`, `ui/commands/{afk,auto_mode_setup,bug,guardian,plugin,skills}.rs`:
    update matches and ignore arms.
-6. `ui/tests.rs`: update existing action constructors; add the immediate-handler test
+5. `ui/tests.rs`: update existing action constructors; add the immediate-handler test
    (`every_command_marked_mid_turn_has_a_synchronous_handler`) (see Design §2). Add a dispatch test that `dispatch_command` on `/todos` toggles the todo list
    exactly once.
-7. Run `cargo fmt`, `cargo clippy --all-targets -- -D warnings`, `cargo test -p fontaine-tui`.
+6. Run `cargo fmt`, `cargo clippy --all-targets -- -D warnings`, `cargo test -p fontaine-tui`.
 
 ## Files to Modify
 
 - `rust/fontaine-tui/src/app.rs`
-- `rust/fontaine-tui/src/lib.rs`
 - `rust/fontaine-tui/src/ui/actions.rs`
 - `rust/fontaine-tui/src/ui/mod.rs`
 - `rust/fontaine-tui/src/ui/turn.rs`
