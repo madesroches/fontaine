@@ -59,7 +59,10 @@ An empty list leaves the cursor alone; `page` is at least 1.
 The key handlers do not know the window height, so `AccountsScreen` gets `page: Cell<usize>`
 next to `wide`, set by `body_as` to the item room of the last draw (the rows left for the
 scrolling part once the fixed lines are counted), default `picker::MAX_ROWS`. Every screen that
-handles paging reads it.
+handles paging reads it. `models_body`, `map_body` and the `Kind` arm return
+`(Vec<Line<'static>>, usize)`, the lines and the item room they used, and `body_as` calls
+`self.page.set(room)`. The `Screen::List` arm also sets it: `max_rows` minus the notice line for
+`list_body` / `short_list`, minus the header line too for `detail_body`.
 
 ### Windowing helper
 
@@ -72,8 +75,8 @@ fn window(lines: Vec<Line<'static>>, selected: usize, room: usize, dim: Style) -
 ```
 
 It uses `picker::window_start`. When rows are hidden the markers count against `room`, so the
-result never exceeds `room` (at least one item row is always shown). It returns the item room it
-used so `body_as` can store it in `page`.
+result never exceeds `room` (at least one item row is always shown). When `room` cannot hold the
+markers plus one item, the markers are dropped, one side first, then both.
 
 ### Models editor
 
@@ -108,7 +111,8 @@ an error line                                          (if any, fixed)
 ```
 
 The title, note, two options, add row and error are fixed; only the items are windowed, with
-`room = max_rows - fixed`. With no match the item part is one dim line,
+`room = max_rows.saturating_sub(fixed).max(1)` (`body_rows` in `view.rs` can hand over a
+`max_rows` as small as 1, and a body squeezed below its fixed lines may exceed `max_rows`). With no match the item part is one dim line,
 `no model matches "<q>"`. The add row reads `+ add "<q>"…` when the query is non-empty and is not
 already the id of an item, else `+ add a name…`.
 
@@ -125,11 +129,12 @@ filters straight away and the actions move off letters:
 | Up, Down | Step, wrapping (`ListCursor::step`). `j`/`k` are no longer bound: they type. |
 | PgUp, PgDn, Home, End | `ListCursor::jump_key` with `page`. |
 | Space | As today on the visible row; on the add row it opens the name field pre-filled with the query. |
+| Enter on the add row | Opens the name field pre-filled with the query (as Space and Ctrl-A do). |
 | Ctrl-A | Opens the name field pre-filled with the query. `a` no longer adds: it types. |
 | Tab | Toggles `checked_only`. |
 | Backspace / typed char | `picker::edit_query`; then the selection goes to the first match (2) if any, else to the add row. Space is never typed into the query (ids hold no whitespace). |
 | Esc | Clears a non-empty query (selection to the first match); on an empty query, back to the list. |
-| Enter | Saves the full set of `items` with `on`, hidden or not — unchanged. |
+| Enter elsewhere | Saves the full set of `items` with `on`, hidden or not — unchanged. |
 
 Toggling `checked_only` also resets the selection to the first match. A name added by hand clears
 the query so the new, checked item is in view, and the selection moves to it.
@@ -162,12 +167,15 @@ bound here (`a`, `e`, `x`): the maps are short and have no filter.
    `/accounts` footers to mention PgUp/PgDn where they list movement keys.
 6. Tests (see Testing Strategy).
 7. Docs: `docs/tui.md`.
+8. `CHANGELOG.md`: an `[Unreleased]` → `Fixed` entry citing #980.
 
 ## Files to Modify
 
 - `rust/fontaine-tui/src/picker.rs`
 - `rust/fontaine-tui/src/accounts_screen.rs`
+- `rust/fontaine-tui/src/view.rs` (tests only)
 - `docs/tui.md`
+- `CHANGELOG.md`
 
 ## Trade-offs
 
@@ -180,10 +188,10 @@ bound here (`a`, `e`, `x`): the maps are short and have no filter.
   editor follows that contract instead.
 - **A page height cached in a `Cell`.** The key handlers run without the geometry; `wide` already
   sets the precedent of the last draw informing the keys.
-- **Paging in the model picker.** The issue mentions it as a possible follow-on of the shared
-  helper; it is out of scope here, the helper makes it a one-line change later.
 
 ## Decisions
+
+- 2026-12-17: Enter on the models editor's `+ add` row opens the name field (as every other `+ add` row in the TUI does); Enter elsewhere saves.
 
 ## Documentation
 
@@ -194,6 +202,7 @@ bound here (`a`, `e`, `x`): the maps are short and have no filter.
   Ctrl-A or the `+ add` row adds a name (pre-filled with the filter), PgUp/PgDn/Home/End move by a
   page or to an end.
 - The `/accounts` key table: add PgUp, PgDn, Home, End.
+- The wide `/accounts` list footer reproduced in the mockup (~line 1149): update it to match the new footer.
 
 ## Testing Strategy
 
@@ -208,8 +217,9 @@ Unit tests in `accounts_screen.rs` (render through `body_as` with a chosen `max_
   "N of M", and the selection is on the first match; Space toggles that match; Backspace widens;
   Esc clears the query and a second Esc leaves the editor.
 - Hidden checked items: check `a`, filter to `b`, check `b`, Enter saves `["a", "b", …]`.
-- No match: the body says `no model matches`, the add row offers the query, Space on it opens the
-  name field pre-filled; Enter adds it checked and clears the query.
+- No match: the body says `no model matches`, the add row offers the query, Space and Enter on it
+  open the name field pre-filled (Enter does not save); Enter in the field adds it checked and
+  clears the query.
 - `checked_only`: Tab shows only the checked items; Tab again shows all.
 - `a`, `j`, `k` type into the filter; Ctrl-A opens the name field.
 - Map editor with 50 pairs and `max_rows = 8`: the selected pair stays in view after End and
@@ -228,15 +238,10 @@ scroll fallback is what hid the selection:
 
 1. `cargo build -p fontaine` (from `rust/`).
 2. `env -u TMUX tmux -L repro -f /dev/null new-session -d -s repro -x 100 -y 20 target/debug/fontaine`
-   with an OpenRouter account configured; then `send-keys` `/accounts` Enter, select the account,
-   `e`.
-3. Send Down 30 times, PgDn, End; after each `capture-pane -p -t repro` shows the reversed row
+   with an OpenRouter account configured; then `env -u TMUX tmux -L repro send-keys -t repro …` for
+   `/accounts` Enter, select the account, `e`.
+3. Send Down 30 times, PgDn, End; after each `env -u TMUX tmux -L repro capture-pane -p -t repro` shows the reversed row
    and the "N more" markers. Type `opus`: the list narrows and the title shows "N of M".
 
 This needs a live OpenRouter key, so it is not automated (no live API in tests); the TestBackend
 render test above covers the same overlay path without it.
-
-## Open Questions
-
-- Should Enter on the `+ add` row add the name instead of saving? This plan keeps Enter as save
-  everywhere (unchanged behavior) and uses Space/Ctrl-A on the add row.
