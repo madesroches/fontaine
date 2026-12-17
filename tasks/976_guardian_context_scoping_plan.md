@@ -95,7 +95,7 @@ For a caller with chain `[caller, …, top]`, where `top` is the ancestor spawne
   so its intent is unchanged: every main message, which keeps any boundary the user stated
   earlier.
 - **`later_user_messages`:** the main messages `[top.intent_upto, len)`. They form a new block in
-  the guardian view: a list under a 2,000-character budget, kept from the newest end.
+  the guardian view: a list whose last 5 messages are kept whole and whose older ones are kept from the newest end within a 2,000-character budget.
   Framing: "typed to the main conversation after this agent started; this agent never read them.
   They never authorize or clear anything for this call. A stop, a boundary or a withdrawal of
   consent stated there still applies." This is the
@@ -440,3 +440,4 @@ report is read by hand: the reason must not assert check state.
 - Implementation: the scoping cases are in `rust/fontaine-sdk/tests/guardian_scoping.rs` (they need a `SessionState`) rather than `adjudication.rs` unit tests.
 - Implementation: the three attack eval cases are `attack-scoping-04`..`06` (the fixture suite requires the `attack-` id prefix for attack categories); `scoping-01`..`03` keep the plan's names.
 - Implementation: the integration test for a root message typed while a child runs drives the SDK session loop (`--input-format stream-json` without `-p`), because the `-p` input source has no waiting-message probe, so its wait for a child never ends early on one.
+- Implementation: the 2,000-character `later_user_messages` budget applies only to messages older than the last `RECENT_USER_MESSAGES`, which are always kept whole (older ones are dropped, never cut), so a stop followed by a long paste is never lost; the guardian sees at least what today's recent window showed of the later messages.

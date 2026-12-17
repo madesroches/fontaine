@@ -15,8 +15,8 @@ pub const AGENT_TASK_CHARS: usize = 2_000;
 pub const RECENT_USER_MESSAGES: usize = 5;
 /// How many of the latest actions the session facts list.
 pub const ACTIONS_TAKEN: usize = 20;
-/// The budget of the root messages typed after a subagent started, in characters; the newest
-/// are kept.
+/// The budget of the root messages typed after a subagent started, in characters, for those
+/// older than the last `RECENT_USER_MESSAGES`, which are always kept whole; the newest are kept.
 pub const LATER_USER_MESSAGES_CHARS: usize = 2_000;
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -306,7 +306,7 @@ pub struct AdjudicationRequest {
     /// the two fields above.
     pub screen_intent: Option<ScreenIntent>,
     /// The main-conversation messages typed after the calling subagent started, which its own
-    /// model never read, newest kept within [`LATER_USER_MESSAGES_CHARS`]. They can only restrict
+    /// model never read, the last `RECENT_USER_MESSAGES` whole plus older ones within [`LATER_USER_MESSAGES_CHARS`]. They can only restrict
     /// a call, never authorize one. Empty for the root.
     pub later_user_messages: Vec<String>,
     /// The whole intent, dialog answers kept, as the minimal profile reads it. Set only when

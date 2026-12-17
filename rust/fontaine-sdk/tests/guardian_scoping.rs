@@ -9,7 +9,9 @@ use common::runtime::{self, Built};
 use fontaine_sdk::core::config::PermissionMode::Manual;
 use fontaine_sdk::core::ledger::{MessageOrigin, Record};
 use fontaine_sdk::guardian::prompt_builder::user_message;
-use fontaine_sdk::guardian::{AdjudicationRequest, LATER_USER_MESSAGES_CHARS, Profile};
+use fontaine_sdk::guardian::{
+    AdjudicationRequest, LATER_USER_MESSAGES_CHARS, Profile, RECENT_USER_MESSAGES,
+};
 use fontaine_sdk::tools::gate::ROOT_AGENT;
 use serde_json::json;
 
@@ -229,17 +231,20 @@ async fn a_steer_typed_to_the_child_after_the_spawn_stays_intent_and_screen_orde
 }
 
 #[tokio::test]
-async fn the_later_block_keeps_the_newest_within_its_budget() {
+async fn the_later_block_keeps_the_recent_window_whole_and_budgets_older_messages() {
     let built = built();
     say(&built, "go", MessageOrigin::Prompt, None);
     spawn(&built, "agent-1", ROOT_AGENT, "task");
     let big = "x".repeat(LATER_USER_MESSAGES_CHARS - 5);
     say(&built, "dropped old", MessageOrigin::Prompt, None);
     say(&built, &big, MessageOrigin::Prompt, None);
-    say(&built, "newest", MessageOrigin::Prompt, None);
+    for i in 0..RECENT_USER_MESSAGES {
+        say(&built, &format!("recent{i}"), MessageOrigin::Prompt, None);
+    }
     let later = request(&built, "agent-1").later_user_messages;
-    assert_eq!(later.last().map(String::as_str), Some("newest"));
-    assert!(later.iter().map(|m| m.chars().count()).sum::<usize>() <= LATER_USER_MESSAGES_CHARS);
+    assert_eq!(later.len(), RECENT_USER_MESSAGES + 1);
+    assert_eq!(later[0], big);
+    assert_eq!(later.last().map(String::as_str), Some("recent4"));
     assert!(!later.contains(&"dropped old".to_string()));
 }
 

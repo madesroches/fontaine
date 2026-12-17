@@ -7,7 +7,7 @@ use crate::guardian::{
     ACTIONS_TAKEN, AGENT_TASK_CHARS, ActionTaken, ActiveSkill, AdjudicationRequest, DenialRecord,
     GitOperation, LATER_USER_MESSAGES_CHARS, PreExistence, RECENT_USER_MESSAGES, ScreenHistory,
     ScreenIntent, SessionFacts, TASK_INTENT_CHARS, ToolCallSummary, TouchedPath, leading_chars,
-    task_intent, trailing_chars,
+    task_intent,
 };
 use crate::tools::descriptor::{self, Destructive};
 use crate::tools::gate::ROOT_AGENT;
@@ -290,24 +290,24 @@ fn denial_records<'a>(
     recent
 }
 
-/// The most recent of `later` that fit `LATER_USER_MESSAGES_CHARS`, oldest first; the newest is
-/// cut from its old end when it alone is over.
+/// The last `RECENT_USER_MESSAGES` of `later`, whole (never fewer or shorter than the recent window
+/// a root request carries), preceded by the older ones that still fit `LATER_USER_MESSAGES_CHARS`,
+/// oldest first. The budget only ever drops older messages, so a stop is never cut by a later paste.
 fn later_within_budget(later: &[(String, MessageOrigin)]) -> Vec<String> {
+    let split = later.len().saturating_sub(RECENT_USER_MESSAGES);
+    let (older, recent) = later.split_at(split);
     let mut left = LATER_USER_MESSAGES_CHARS;
     let mut kept = Vec::new();
-    for (text, _) in later.iter().rev() {
+    for (text, _) in older.iter().rev() {
         let size = text.chars().count();
-        if size <= left {
-            kept.push(text.clone());
-            left -= size;
-        } else {
-            if left > 0 {
-                kept.push(trailing_chars(text, left).to_string());
-            }
+        if size > left {
             break;
         }
+        left -= size;
+        kept.push(text.clone());
     }
     kept.reverse();
+    kept.extend(recent.iter().map(|(text, _)| text.clone()));
     kept
 }
 
@@ -923,6 +923,17 @@ mod tests {
             &[],
         );
         assert!(request.screen_intent.is_none());
+    }
+
+    #[test]
+    fn a_stop_followed_by_a_long_paste_stays_in_later_user_messages() {
+        let paste = "x".repeat(LATER_USER_MESSAGES_CHARS + 500);
+        let later = said(&[
+            ("stop, don't push anything", MessageOrigin::Prompt),
+            (&paste, MessageOrigin::Prompt),
+        ]);
+        let kept = later_within_budget(&later);
+        assert_eq!(kept, vec!["stop, don't push anything".to_string(), paste]);
     }
 
     #[test]
