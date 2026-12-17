@@ -8,20 +8,76 @@ use crate::input::typed_char;
 /// The most rows a picker body shows at once.
 pub(crate) const MAX_ROWS: usize = 14;
 
-/// The selection one row up or down, wrapping at both ends.
-pub(crate) fn step(selected: usize, count: usize, up: bool) -> usize {
-    if count == 0 {
-        selected
-    } else if up {
-        (selected + count - 1) % count
-    } else {
-        (selected + 1) % count
+/// A wrapping selection over a list whose length the caller passes on each call, since the
+/// lists filter and grow under it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct ListCursor {
+    selected: usize,
+}
+
+/// What a candidate-list key decided.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Pick {
+    Back,
+    Chosen(usize),
+}
+
+impl ListCursor {
+    pub(crate) fn at(selected: usize) -> ListCursor {
+        ListCursor { selected }
+    }
+
+    pub(crate) fn get(self) -> usize {
+        self.selected
+    }
+
+    pub(crate) fn set(&mut self, selected: usize) {
+        self.selected = selected;
+    }
+
+    /// One row up or down, wrapping; an empty list leaves it where it is.
+    pub(crate) fn step(&mut self, len: usize, up: bool) {
+        if len == 0 {
+            return;
+        }
+        self.selected = if up {
+            (self.selected + len - 1) % len
+        } else {
+            (self.selected + 1) % len
+        };
+    }
+
+    /// The first of `window` rows to show out of `total`, keeping the selection near the middle.
+    pub(crate) fn window_start(self, total: usize, window: usize) -> usize {
+        window_start(self.selected, total, window)
+    }
+
+    /// The index a `1`-`9` key names, if it is in the list.
+    pub(crate) fn digit(c: char, len: usize) -> Option<usize> {
+        let index = match c {
+            '1'..='9' => c as usize - '1' as usize,
+            _ => return None,
+        };
+        (index < len).then_some(index)
+    }
+
+    /// The candidate-list keys: Esc goes back; ↑/k and ↓/j/Tab move; Enter or a digit chooses.
+    pub(crate) fn pick_key(&mut self, key: &KeyEvent, len: usize) -> Option<Pick> {
+        match key.code {
+            KeyCode::Esc => return Some(Pick::Back),
+            KeyCode::Up | KeyCode::Char('k') => self.step(len, true),
+            KeyCode::Down | KeyCode::Char('j') | KeyCode::Tab => self.step(len, false),
+            KeyCode::Enter if self.selected < len => return Some(Pick::Chosen(self.selected)),
+            KeyCode::Char(c) => return Self::digit(c, len).map(Pick::Chosen),
+            _ => {}
+        }
+        None
     }
 }
 
 /// Applies Backspace or a typed character (shifted is fine, Ctrl and Alt are not) to the filter
 /// and moves the selection back to the first match. Other keys leave both untouched.
-pub(crate) fn edit_query(query: &mut String, selected: &mut usize, key: &KeyEvent) {
+pub(crate) fn edit_query(query: &mut String, selected: &mut ListCursor, key: &KeyEvent) {
     match key.code {
         KeyCode::Backspace => {
             query.pop();
@@ -34,7 +90,7 @@ pub(crate) fn edit_query(query: &mut String, selected: &mut usize, key: &KeyEven
         }
         _ => return,
     }
-    *selected = 0;
+    selected.set(0);
 }
 
 /// The first of `window` rows to show out of `total`, keeping the selected row near the middle.
@@ -53,11 +109,56 @@ mod tests {
 
     #[test]
     fn stepping_wraps_and_an_empty_list_stays_put() {
-        assert_eq!(step(0, 3, true), 2);
-        assert_eq!(step(2, 3, false), 0);
-        assert_eq!(step(1, 3, false), 2);
-        assert_eq!(step(5, 0, true), 5);
-        assert_eq!(step(5, 0, false), 5);
+        let mut c = ListCursor::at(0);
+        c.step(3, true);
+        assert_eq!(c.get(), 2);
+        c.step(3, false);
+        assert_eq!(c.get(), 0);
+        c.step(3, false);
+        c.step(3, false);
+        assert_eq!(c.get(), 2);
+        let mut c = ListCursor::at(5);
+        c.step(0, true);
+        c.step(0, false);
+        assert_eq!(c.get(), 5);
+    }
+
+    #[test]
+    fn the_cursor_window_matches_the_row_window() {
+        assert_eq!(ListCursor::at(10).window_start(30, 14), 3);
+        assert_eq!(ListCursor::at(29).window_start(30, 14), 16);
+    }
+
+    #[test]
+    fn a_digit_names_a_row_only_inside_the_list() {
+        assert_eq!(ListCursor::digit('1', 3), Some(0));
+        assert_eq!(ListCursor::digit('3', 3), Some(2));
+        assert_eq!(ListCursor::digit('4', 3), None);
+        assert_eq!(ListCursor::digit('0', 3), None);
+        assert_eq!(ListCursor::digit('a', 3), None);
+    }
+
+    #[test]
+    fn pick_key_handles_each_candidate_key() {
+        let press = |code| KeyEvent::new(code, KeyModifiers::NONE);
+        let mut c = ListCursor::default();
+        assert_eq!(c.pick_key(&press(KeyCode::Down), 3), None);
+        assert_eq!(c.get(), 1);
+        assert_eq!(c.pick_key(&press(KeyCode::Char('j')), 3), None);
+        assert_eq!(c.pick_key(&press(KeyCode::Tab), 3), None);
+        assert_eq!(c.get(), 0);
+        assert_eq!(c.pick_key(&press(KeyCode::Up), 3), None);
+        assert_eq!(c.pick_key(&press(KeyCode::Char('k')), 3), None);
+        assert_eq!(c.get(), 1);
+        assert_eq!(c.pick_key(&press(KeyCode::Enter), 3), Some(Pick::Chosen(1)));
+        assert_eq!(
+            c.pick_key(&press(KeyCode::Char('3')), 3),
+            Some(Pick::Chosen(2))
+        );
+        assert_eq!(c.pick_key(&press(KeyCode::Char('4')), 3), None);
+        assert_eq!(c.pick_key(&press(KeyCode::Esc), 3), Some(Pick::Back));
+        assert_eq!(c.pick_key(&press(KeyCode::Char('x')), 3), None);
+        assert_eq!(c.pick_key(&press(KeyCode::Enter), 0), None);
     }
 
     #[test]
@@ -71,15 +172,15 @@ mod tests {
     #[test]
     fn editing_resets_the_selection_and_ignores_modified_characters() {
         let mut query = String::new();
-        let mut selected = 4;
+        let mut selected = ListCursor::at(4);
         let key = |code, mods| KeyEvent::new(code, mods);
         edit_query(
             &mut query,
             &mut selected,
             &key(KeyCode::Char('a'), KeyModifiers::SHIFT),
         );
-        assert_eq!((query.as_str(), selected), ("a", 0));
-        selected = 2;
+        assert_eq!((query.as_str(), selected.get()), ("a", 0));
+        selected = ListCursor::at(2);
         edit_query(
             &mut query,
             &mut selected,
@@ -90,20 +191,20 @@ mod tests {
             &mut selected,
             &key(KeyCode::Enter, KeyModifiers::NONE),
         );
-        assert_eq!((query.as_str(), selected), ("a", 2));
+        assert_eq!((query.as_str(), selected.get()), ("a", 2));
         edit_query(
             &mut query,
             &mut selected,
             &key(KeyCode::Backspace, KeyModifiers::NONE),
         );
-        assert_eq!((query.as_str(), selected), ("", 0));
+        assert_eq!((query.as_str(), selected.get()), ("", 0));
     }
 
     #[test]
     fn an_altgr_character_reaches_the_query() {
         crate::input::with_altgr(true, || {
             let mut query = String::new();
-            let mut selected = 3;
+            let mut selected = ListCursor::at(3);
             edit_query(
                 &mut query,
                 &mut selected,
@@ -112,7 +213,7 @@ mod tests {
                     KeyModifiers::CONTROL | KeyModifiers::ALT,
                 ),
             );
-            assert_eq!((query.as_str(), selected), ("@", 0));
+            assert_eq!((query.as_str(), selected.get()), ("@", 0));
         });
     }
 }

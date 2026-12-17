@@ -5,149 +5,83 @@ use crate::bug_prompt::BugPrompt;
 use crate::confirm_prompt::ConfirmPrompt;
 use crate::denials::UnavailablePrompt;
 use crate::notify::PromptKind;
+use crate::overlays::Layer;
 use crate::setup_prompt::CompositionPrompt;
 use crate::ticket_prompt::TicketPrompt;
 use crate::usage_prompt::UsagePausePrompt;
 
-/// The one-off dialogs, in priority order: the order keys are routed in, overlays drawn in and
-/// prompts signalled in. Reordering the variants reorders all three.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub enum DialogKind {
-    Ticket,
-    Unavailable,
-    UsagePause,
-    Server,
-    Pairing,
-    GuardianOff,
-    Bug,
-    AfkReview,
-    SkillTrust,
-    Plugin,
-    SetupReview,
-    SetupComposition,
+/// One list of the dialogs generates the kind, the payload enum and everything that matches on
+/// them, so a dialog added here cannot be missed by one of them. The list is in priority order:
+/// the order keys are routed in, overlays drawn in and prompts signalled in.
+macro_rules! dialogs {
+    ($( $variant:ident($payload:ty) => $title:expr, $prompt:expr ),* $(,)?) => {
+        /// The one-off dialogs, in priority order. Reordering the variants reorders key routing,
+        /// drawing and prompt signalling.
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+        pub enum DialogKind {
+            $( $variant ),*
+        }
+
+        /// An open one-off dialog.
+        pub enum Dialog {
+            $( $variant($payload) ),*
+        }
+
+        const KINDS: usize = [$( DialogKind::$variant ),*].len();
+
+        impl DialogKind {
+            pub const ALL: [DialogKind; KINDS] = [$( DialogKind::$variant ),*];
+
+            /// The prompt kind it notifies and is reported to devices as; `None` for the ticket.
+            pub(crate) fn prompt_kind(self) -> Option<PromptKind> {
+                match self {
+                    $( DialogKind::$variant => $prompt ),*
+                }
+            }
+
+            /// The overlay title the view draws.
+            pub(crate) fn title(self) -> &'static str {
+                match self {
+                    $( DialogKind::$variant => $title ),*
+                }
+            }
+        }
+
+        impl Dialog {
+            pub fn kind(&self) -> DialogKind {
+                match self {
+                    $( Dialog::$variant(_) => DialogKind::$variant ),*
+                }
+            }
+
+            pub fn id(&self) -> u64 {
+                match self {
+                    $( Dialog::$variant(p) => p.id ),*
+                }
+            }
+
+            fn set_id(&mut self, id: u64) {
+                match self {
+                    $( Dialog::$variant(p) => p.id = id ),*
+                }
+            }
+        }
+    };
 }
 
-const KINDS: usize = 12;
-
-impl DialogKind {
-    pub const ALL: [DialogKind; KINDS] = [
-        DialogKind::Ticket,
-        DialogKind::Unavailable,
-        DialogKind::UsagePause,
-        DialogKind::Server,
-        DialogKind::Pairing,
-        DialogKind::GuardianOff,
-        DialogKind::Bug,
-        DialogKind::AfkReview,
-        DialogKind::SkillTrust,
-        DialogKind::Plugin,
-        DialogKind::SetupReview,
-        DialogKind::SetupComposition,
-    ];
-
-    /// The prompt kind it notifies and is reported to devices as; `None` for the ticket.
-    pub(crate) fn prompt_kind(self) -> Option<PromptKind> {
-        Some(match self {
-            DialogKind::Ticket => return None,
-            DialogKind::Unavailable => PromptKind::Unavailable,
-            DialogKind::UsagePause => PromptKind::UsagePause,
-            DialogKind::Server => PromptKind::Server,
-            DialogKind::Pairing => PromptKind::Pairing,
-            DialogKind::GuardianOff => PromptKind::GuardianOff,
-            DialogKind::Bug => PromptKind::Bug,
-            DialogKind::AfkReview => PromptKind::AfkReview,
-            DialogKind::SkillTrust => PromptKind::Skills,
-            DialogKind::Plugin => PromptKind::Plugin,
-            DialogKind::SetupReview => PromptKind::SetupReview,
-            DialogKind::SetupComposition => PromptKind::SetupComposition,
-        })
-    }
-
-    /// The overlay title the view draws.
-    pub(crate) fn title(self) -> &'static str {
-        match self {
-            DialogKind::Ticket => "remote",
-            DialogKind::Unavailable => "guardian unavailable",
-            DialogKind::UsagePause => "usage paused",
-            DialogKind::Server => "MCP server",
-            DialogKind::Pairing => "pairing",
-            DialogKind::GuardianOff => "guardian",
-            DialogKind::Bug => "bug report",
-            DialogKind::AfkReview => "afk",
-            DialogKind::SkillTrust => "skills",
-            DialogKind::Plugin => "plugins",
-            DialogKind::SetupReview | DialogKind::SetupComposition => "auto-mode setup",
-        }
-    }
-}
-
-/// An open one-off dialog.
-pub enum Dialog {
-    Ticket(TicketPrompt),
-    Unavailable(UnavailablePrompt),
-    UsagePause(UsagePausePrompt),
-    Server(ConfirmPrompt),
-    Pairing(ConfirmPrompt),
-    GuardianOff(ConfirmPrompt),
-    Bug(BugPrompt),
-    AfkReview(ConfirmPrompt),
-    SkillTrust(ConfirmPrompt),
-    Plugin(ConfirmPrompt),
-    SetupReview(ConfirmPrompt),
-    SetupComposition(CompositionPrompt),
-}
-
-impl Dialog {
-    pub fn kind(&self) -> DialogKind {
-        match self {
-            Dialog::Ticket(_) => DialogKind::Ticket,
-            Dialog::Unavailable(_) => DialogKind::Unavailable,
-            Dialog::UsagePause(_) => DialogKind::UsagePause,
-            Dialog::Server(_) => DialogKind::Server,
-            Dialog::Pairing(_) => DialogKind::Pairing,
-            Dialog::GuardianOff(_) => DialogKind::GuardianOff,
-            Dialog::Bug(_) => DialogKind::Bug,
-            Dialog::AfkReview(_) => DialogKind::AfkReview,
-            Dialog::SkillTrust(_) => DialogKind::SkillTrust,
-            Dialog::Plugin(_) => DialogKind::Plugin,
-            Dialog::SetupReview(_) => DialogKind::SetupReview,
-            Dialog::SetupComposition(_) => DialogKind::SetupComposition,
-        }
-    }
-
-    pub fn id(&self) -> u64 {
-        match self {
-            Dialog::Ticket(p) => p.id,
-            Dialog::Unavailable(p) => p.id,
-            Dialog::UsagePause(p) => p.id,
-            Dialog::Server(p)
-            | Dialog::Pairing(p)
-            | Dialog::GuardianOff(p)
-            | Dialog::AfkReview(p)
-            | Dialog::SkillTrust(p)
-            | Dialog::Plugin(p)
-            | Dialog::SetupReview(p) => p.id,
-            Dialog::Bug(p) => p.id,
-            Dialog::SetupComposition(p) => p.id,
-        }
-    }
-
-    fn set_id(&mut self, id: u64) {
-        match self {
-            Dialog::Ticket(p) => p.id = id,
-            Dialog::Unavailable(p) => p.id = id,
-            Dialog::UsagePause(p) => p.id = id,
-            Dialog::Server(p)
-            | Dialog::Pairing(p)
-            | Dialog::GuardianOff(p)
-            | Dialog::AfkReview(p)
-            | Dialog::SkillTrust(p)
-            | Dialog::Plugin(p)
-            | Dialog::SetupReview(p) => p.id = id,
-            Dialog::Bug(p) => p.id = id,
-            Dialog::SetupComposition(p) => p.id = id,
-        }
-    }
+dialogs! {
+    Ticket(TicketPrompt) => "remote", None,
+    Unavailable(UnavailablePrompt) => "guardian unavailable", Some(PromptKind::Unavailable),
+    UsagePause(UsagePausePrompt) => "usage paused", Some(PromptKind::UsagePause),
+    Server(ConfirmPrompt) => "MCP server", Some(PromptKind::Server),
+    Pairing(ConfirmPrompt) => "pairing", Some(PromptKind::Pairing),
+    GuardianOff(ConfirmPrompt) => "guardian", Some(PromptKind::GuardianOff),
+    Bug(BugPrompt) => "bug report", Some(PromptKind::Bug),
+    AfkReview(ConfirmPrompt) => "afk", Some(PromptKind::AfkReview),
+    SkillTrust(ConfirmPrompt) => "skills", Some(PromptKind::Skills),
+    Plugin(ConfirmPrompt) => "plugins", Some(PromptKind::Plugin),
+    SetupReview(ConfirmPrompt) => "auto-mode setup", Some(PromptKind::SetupReview),
+    SetupComposition(CompositionPrompt) => "auto-mode setup", Some(PromptKind::SetupComposition),
 }
 
 /// The open dialogs, at most one per kind.
@@ -158,15 +92,31 @@ pub struct Dialogs {
     /// How many of each kind were opened, which numbers the next one. Devices and the notifier
     /// match on the id within a kind, so the counters are per kind.
     opened: [u64; KINDS],
+    /// The same count for the per-call prompts, which are queues and not slots.
+    approvals: u64,
+    questions: u64,
+    elicitations: u64,
 }
 
 impl Dialogs {
     /// Opens `dialog` in its kind's slot, replacing any open one, with the next id of its kind.
     pub fn begin(&mut self, mut dialog: Dialog) {
         let at = dialog.kind() as usize;
-        self.opened[at] += 1;
-        dialog.set_id(self.opened[at]);
+        dialog.set_id(self.next_id(Layer::Dialog(dialog.kind())));
         self.slots[at] = Some(dialog);
+    }
+
+    /// The next id of the layer's kind, starting at 1. Only the layers that hand out ids count.
+    pub(crate) fn next_id(&mut self, layer: Layer) -> u64 {
+        let counter = match layer {
+            Layer::Dialog(kind) => &mut self.opened[kind as usize],
+            Layer::Approval => &mut self.approvals,
+            Layer::Question => &mut self.questions,
+            Layer::Elicitation => &mut self.elicitations,
+            other => unreachable!("{other:?} is a panel and has no prompt id"),
+        };
+        *counter += 1;
+        *counter
     }
 
     pub fn get(&self, kind: DialogKind) -> Option<&Dialog> {
@@ -220,6 +170,18 @@ mod tests {
         assert_eq!(dialogs.get(DialogKind::Server).unwrap().id(), 2);
         dialogs.begin(Dialog::Pairing(confirm()));
         assert_eq!(dialogs.get(DialogKind::Pairing).unwrap().id(), 1);
+    }
+
+    #[test]
+    fn next_id_counts_each_per_call_layer_on_its_own() {
+        let mut dialogs = Dialogs::default();
+        assert_eq!(dialogs.next_id(Layer::Approval), 1);
+        assert_eq!(dialogs.next_id(Layer::Approval), 2);
+        assert_eq!(dialogs.next_id(Layer::Question), 1);
+        assert_eq!(dialogs.next_id(Layer::Elicitation), 1);
+        assert_eq!(dialogs.next_id(Layer::Dialog(DialogKind::Server)), 1);
+        dialogs.begin(Dialog::Server(confirm()));
+        assert_eq!(dialogs.get(DialogKind::Server).unwrap().id(), 2);
     }
 
     #[test]

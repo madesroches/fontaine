@@ -15,6 +15,8 @@ use ratatui::text::Line;
 use toml_edit::Value;
 
 use crate::input::typed_char;
+use crate::picker::ListCursor;
+use crate::text::clip;
 use crate::theme::Theme;
 
 /// The widest a value column grows before it is cut short.
@@ -75,7 +77,7 @@ struct PanelRow {
 
 pub struct ConfigPanel {
     rows: Vec<PanelRow>,
-    selected: usize,
+    selected: ListCursor,
     filter: String,
     /// The digits typed for a `PositiveInt` row while its field is open.
     field: Option<String>,
@@ -138,7 +140,7 @@ impl ConfigPanel {
             .collect();
         ConfigPanel {
             rows,
-            selected: 0,
+            selected: ListCursor::default(),
             filter: String::new(),
             field: None,
             status: None,
@@ -157,7 +159,9 @@ impl ConfigPanel {
     }
 
     fn selected_row(&self) -> Option<&PanelRow> {
-        self.visible().get(self.selected).map(|&i| &self.rows[i])
+        self.visible()
+            .get(self.selected.get())
+            .map(|&i| &self.rows[i])
     }
 
     /// The path of the row the cursor is on.
@@ -180,13 +184,7 @@ impl ConfigPanel {
             KeyCode::Esc => return ConfigKey::Close,
             KeyCode::Up | KeyCode::Down => {
                 let n = self.visible().len();
-                if n > 0 {
-                    self.selected = if key.code == KeyCode::Up {
-                        (self.selected + n - 1) % n
-                    } else {
-                        (self.selected + 1) % n
-                    };
-                }
+                self.selected.step(n, key.code == KeyCode::Up);
             }
             KeyCode::Enter => return self.enter(),
             KeyCode::Delete => {
@@ -198,7 +196,7 @@ impl ConfigPanel {
             }
             KeyCode::Backspace => {
                 if self.filter.pop().is_some() {
-                    self.selected = 0;
+                    self.selected.set(0);
                 }
             }
             KeyCode::Char(_) => {
@@ -206,7 +204,7 @@ impl ConfigPanel {
                     return ConfigKey::None;
                 };
                 self.filter.push(c);
-                self.selected = 0;
+                self.selected.set(0);
             }
             _ => {}
         }
@@ -214,7 +212,7 @@ impl ConfigPanel {
     }
 
     fn enter(&mut self) -> ConfigKey {
-        let Some(&index) = self.visible().get(self.selected) else {
+        let Some(&index) = self.visible().get(self.selected.get()) else {
             return ConfigKey::None;
         };
         let row = &mut self.rows[index];
@@ -457,13 +455,7 @@ impl ConfigPanel {
             bold.fg(theme.heading),
         )];
         let window = max_rows.saturating_sub(1).max(1);
-        let start = if visible.len() > window {
-            self.selected
-                .saturating_sub(window / 2)
-                .min(visible.len() - window)
-        } else {
-            0
-        };
+        let start = self.selected.window_start(visible.len(), window);
         for (n, &i) in visible.iter().enumerate().skip(start).take(window) {
             let row = &self.rows[i];
             let value = Self::value_text(row);
@@ -481,7 +473,7 @@ impl ConfigPanel {
                     row.key.path, row.source
                 )
             };
-            let style = if n == self.selected {
+            let style = if n == self.selected.get() {
                 bold.add_modifier(Modifier::REVERSED)
             } else {
                 Style::default()
@@ -490,15 +482,6 @@ impl ConfigPanel {
         }
         out
     }
-}
-
-fn clip(text: &str, width: usize) -> String {
-    if text.chars().count() <= width {
-        return text.to_string();
-    }
-    let mut cut: String = text.chars().take(width.saturating_sub(1)).collect();
-    cut.push('…');
-    cut
 }
 
 #[cfg(test)]
@@ -561,7 +544,7 @@ mod tests {
     fn select(panel: &mut ConfigPanel, path: &str) {
         panel.handle_key(key(KeyCode::Esc));
         panel.filter = path.to_string();
-        panel.selected = 0;
+        panel.selected.set(0);
         assert_eq!(
             panel.selected_path(),
             Some(KEYS.iter().find(|k| k.path == path).unwrap().path)
@@ -604,11 +587,11 @@ mod tests {
         assert!(n > 1);
         for _ in 0..n * 2 + 1 {
             p.handle_key(key(KeyCode::Down));
-            assert!(p.selected < n);
+            assert!(p.selected.get() < n);
         }
         for _ in 0..n * 2 + 1 {
             p.handle_key(key(KeyCode::Up));
-            assert!(p.selected < n);
+            assert!(p.selected.get() < n);
         }
     }
 
@@ -616,12 +599,12 @@ mod tests {
     fn backspace_on_an_empty_filter_does_nothing() {
         let mut p = panel();
         p.handle_key(key(KeyCode::Down));
-        let before = p.selected;
+        let before = p.selected.get();
         assert!(matches!(
             p.handle_key(key(KeyCode::Backspace)),
             ConfigKey::None
         ));
-        assert_eq!(p.selected, before);
+        assert_eq!(p.selected.get(), before);
         assert!(p.filter.is_empty());
     }
 
@@ -865,7 +848,7 @@ mod tests {
         }
         let lines = plain(&p.body(120, 6, &Theme::default()));
         assert_eq!(lines.len(), 6);
-        let shown = &p.rows[p.visible()[p.selected]].key.path;
+        let shown = &p.rows[p.visible()[p.selected.get()]].key.path;
         assert!(lines.iter().any(|l| l.contains(shown)));
     }
 

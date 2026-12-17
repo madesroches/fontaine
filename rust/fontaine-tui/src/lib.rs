@@ -49,6 +49,7 @@ pub mod shutdown;
 pub mod skill_trust_prompt;
 pub mod spinner;
 pub mod statusbar;
+mod text;
 pub mod theme;
 pub mod ticket_prompt;
 pub mod todo_panel;
@@ -466,40 +467,7 @@ struct Ui<R> {
     /// When the first quit request came. Latched: it never clears, and it decides every
     /// "does anything else start" question after it.
     quit_started: Option<Instant>,
-    /// The task running the status-line command, which a quit ends instead of leaving to the
-    /// runtime's teardown.
-    statusline_task: Option<tokio::task::JoinHandle<()>>,
-    /// Sends a request to run the configured status-line command. Drained in the run loop.
-    statusline_tx: Option<tokio::sync::mpsc::UnboundedSender<StatuslineTrigger>>,
-    statusline_rx: Option<tokio::sync::mpsc::UnboundedReceiver<StatuslineTrigger>>,
-    /// Receives the line a status-line command run produced.
-    statusline_result_tx: tokio::sync::mpsc::UnboundedSender<Option<String>>,
-    statusline_result_rx: tokio::sync::mpsc::UnboundedReceiver<Option<String>>,
-    /// The configured status-line command, when `[statusline] command` is set.
-    statusline_command: Option<StatuslineCommand>,
-    /// The configured `[statusline] script`, which renders the bar's line.
-    statusline_program: Option<StatuslineProgram>,
-    /// The embedded default program: the line when no script is configured, and what renders in
-    /// place of a script that fails.
-    statusline_default: StatuslineProgram,
-    /// Whether a failing script was already reported this session.
-    statusline_warned: bool,
-    /// Whether a status-line run is in flight.
-    statusline_running: bool,
-    /// When the last status-line run started, for the draw-trigger minimum interval.
-    statusline_last_run: Option<Instant>,
-    /// A draw trigger was dropped (in flight or debounced), so one trailing run is owed.
-    statusline_dirty: bool,
-    /// The next draw is the redraw of a run's own result and must not owe another run.
-    statusline_result_redraw: bool,
-}
-
-/// Why the status-line command should run.
-pub enum StatuslineTrigger {
-    /// Startup or the refresh timer: not subject to the draw debounce.
-    Scheduled,
-    /// A draw happened while no run was in flight.
-    Draw,
+    statusline: ui::StatusLineRunner,
 }
 
 /// Runs the interface until the user quits or `input` closes. `render` is called with the
@@ -580,8 +548,6 @@ pub async fn drive(
         fontaine_sdk::core::quota::QuotaPoller::new(),
         fontaine_sdk::core::quota::QuotaPoller::new(),
     ];
-    let (statusline_tx, statusline_rx) = tokio::sync::mpsc::unbounded_channel();
-    let (statusline_result_tx, statusline_result_rx) = tokio::sync::mpsc::unbounded_channel();
     let statusline_command = runtime.config.statusline.command.as_ref().map(|command| {
         StatuslineCommand::new(
             command,
@@ -646,19 +612,11 @@ pub async fn drive(
         quit_budget: budget,
         on_quit,
         quit_started: None,
-        statusline_task: None,
-        statusline_tx: statusline_command.is_some().then_some(statusline_tx),
-        statusline_rx: statusline_command.is_some().then_some(statusline_rx),
-        statusline_result_tx,
-        statusline_result_rx,
-        statusline_command,
-        statusline_program,
-        statusline_default: statusbar::default_program().clone(),
-        statusline_warned: false,
-        statusline_running: false,
-        statusline_last_run: None,
-        statusline_dirty: false,
-        statusline_result_redraw: false,
+        statusline: ui::StatusLineRunner::new(
+            statusline_command,
+            statusline_program,
+            statusbar::default_program().clone(),
+        ),
     };
     ui.app.theme = theme;
     // A link the browser refused reaches the person the way the approver's warnings do: the

@@ -8,7 +8,8 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::Line;
 
-use crate::picker::{self, MAX_ROWS};
+use crate::picker::{self, ListCursor, MAX_ROWS};
+use crate::text::clip;
 
 /// Shown for a session that has neither a name nor a message.
 const NO_PROMPT: &str = "(no messages)";
@@ -27,7 +28,7 @@ pub struct ResumePicker {
     now: SystemTime,
     query: String,
     /// Index into the visible rows.
-    selected: usize,
+    selected: ListCursor,
 }
 
 /// How long ago `updated` was, at the coarseness a list needs.
@@ -52,7 +53,7 @@ impl ResumePicker {
             sessions,
             now,
             query: String::new(),
-            selected: 0,
+            selected: ListCursor::default(),
         }
     }
 
@@ -81,14 +82,14 @@ impl ResumePicker {
         match key.code {
             KeyCode::Esc => return ResumeKey::Close,
             KeyCode::Enter => {
-                return match self.visible().get(self.selected) {
+                return match self.visible().get(self.selected.get()) {
                     Some(info) => ResumeKey::Pick(info.id.clone()),
                     None => ResumeKey::None,
                 };
             }
             KeyCode::Up | KeyCode::Down => {
                 let n = self.visible().len();
-                self.selected = picker::step(self.selected, n, key.code == KeyCode::Up);
+                self.selected.step(n, key.code == KeyCode::Up);
             }
             _ => {
                 picker::edit_query(&mut self.query, &mut self.selected, &key);
@@ -101,15 +102,15 @@ impl ResumePicker {
     /// the id, for a renderer that reads rows out one at a time.
     pub fn body_as(&self, width: usize, max_rows: usize, plain: bool) -> Vec<Line<'static>> {
         let dim = Style::default().add_modifier(Modifier::DIM);
-        let clip = |text: String| -> String { text.chars().take(width).collect() };
-        let mut out = vec![Line::raw(clip(
-            "sessions started in this directory".to_string(),
+        let fit = |text: String| -> String { clip(&text, width) };
+        let mut out = vec![Line::raw(fit(
+            "sessions started in this directory".to_string()
         ))];
         let rows = self.visible();
         if rows.is_empty() {
             out.push(Line::styled(
                 if !self.query.is_empty() {
-                    clip(format!("no session matches \"{}\"", self.query))
+                    fit(format!("no session matches \"{}\"", self.query))
                 } else {
                     "no other session was started in this directory".to_string()
                 },
@@ -141,24 +142,19 @@ impl ResumePicker {
                         " "
                     };
                     let room = width.saturating_sub(when.chars().count() + 6).max(10);
-                    let label = if label.chars().count() > room {
-                        let head: String = label.chars().take(room - 1).collect();
-                        format!("{head}…")
-                    } else {
-                        label.to_string()
-                    };
+                    let label = clip(label, room);
                     format!("{marker} {label}  {when}")
                 };
-                let style = if i == self.selected {
+                let style = if i == self.selected.get() {
                     Style::default().add_modifier(Modifier::BOLD | Modifier::REVERSED)
                 } else {
                     Style::default()
                 };
-                Line::styled(clip(format!("  {text}")), style)
+                Line::styled(fit(format!("  {text}")), style)
             })
             .collect();
         let window = max_rows.clamp(1, MAX_ROWS);
-        let start = picker::window_start(self.selected, lines.len(), window);
+        let start = self.selected.window_start(lines.len(), window);
         out.extend(lines.into_iter().skip(start).take(window));
         out
     }

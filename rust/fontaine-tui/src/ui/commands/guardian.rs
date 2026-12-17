@@ -50,9 +50,12 @@ impl<R: FnMut(&mut crate::App)> Ui<R> {
             match action {
                 Action::Dialog(DialogAnswer::GuardianOff(true)) => {
                     match runtime.state.set_guardian_off(true) {
-                        Ok(()) => self.app.transcript.notice(
-                            "guardian off for this session: every call runs without the guardian or the permission rules — /guardian-enable turns it back on",
-                        ),
+                        Ok(()) => {
+                            self.refresh_session(runtime);
+                            self.app.transcript.notice(
+                                "guardian off for this session: every call runs without the guardian or the permission rules — /guardian-enable turns it back on",
+                            );
+                        }
                         Err(refusal) => self.app.transcript.error(refusal.to_string()),
                     }
                     return ControlFlow::Continue(());
@@ -83,7 +86,10 @@ impl<R: FnMut(&mut crate::App)> Ui<R> {
             return;
         }
         match runtime.state.set_guardian_off(false) {
-            Ok(()) => self.app.transcript.notice("guardian on"),
+            Ok(()) => {
+                self.refresh_session(runtime);
+                self.app.transcript.notice("guardian on");
+            }
             Err(refusal) => self.app.transcript.error(refusal.to_string()),
         }
     }

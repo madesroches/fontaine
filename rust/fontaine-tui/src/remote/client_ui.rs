@@ -37,16 +37,18 @@ const HOST_SIDE: &str = "that runs at the host";
 const OLD_HOST_SHELL: &str = "this host is too old to run shell lines from a device";
 
 fn apply_status(app: &mut App, status: Status) {
-    app.mode = super::mode_named(&status.mode).unwrap_or(PermissionMode::Manual);
-    app.model = status.model;
-    app.effort = status.effort.and_then(|effort| effort.parse().ok());
+    let mut session = app.session.clone();
+    session.mode = super::mode_named(&status.mode).unwrap_or(PermissionMode::Manual);
+    session.model = status.model;
+    session.effort = status.effort.and_then(|effort| effort.parse().ok());
+    session.afk = status.afk;
+    session.afk_stopped = status.afk_stopped;
+    session.guardian_off = status.guardian_off;
+    session.queued = status.queued;
+    app.session = session;
     if app.running != status.running {
         app.set_running(status.running);
     }
-    app.afk = status.afk;
-    app.afk_stopped = status.afk_stopped;
-    app.guardian_off = status.guardian_off;
-    app.queued = status.queued;
     app.todos.set_items(status.todos);
     app.status.cwd = PathBuf::from(status.cwd);
     app.status.branch = status.branch;
@@ -194,9 +196,9 @@ impl RemoteClientUi {
     /// that mode is not listed, skipping AFK when the host would refuse it. `None` for a host
     /// that lists no modes.
     fn next_mode(&self) -> Option<String> {
-        let current = self.app.mode.as_str();
+        let current = self.app.session.mode.as_str();
         let at = self.modes.iter().position(|mode| mode == current);
-        let afk_refused = self.app.guardian_off || self.app.afk_stopped;
+        let afk_refused = self.app.session.guardian_off || self.app.session.afk_stopped;
         let afk = PermissionMode::Afk.as_str();
         let mut next = at.map_or(0, |i| (i + 1) % self.modes.len().max(1));
         if self.modes.get(next).is_some_and(|mode| mode == afk) && afk_refused {
@@ -769,7 +771,7 @@ mod tests {
     #[test]
     fn a_device_renders_the_same_screen_as_the_host_from_events_alone() {
         let mut host = app();
-        host.model = "m".into();
+        host.session.model = "m".into();
         let mut tracker = MirrorTracker::new(false);
         let mut device = RemoteClientUi::new(app());
         host.transcript.user("make a note".into());
@@ -1255,7 +1257,7 @@ mod tests {
                 lines: false,
             }),
         });
-        assert!(ui.app.running && ui.app.mode == PermissionMode::Auto);
+        assert!(ui.app.running && ui.app.session.mode == PermissionMode::Auto);
         assert_eq!(
             ui.input(key(KeyCode::Esc)),
             Outcome::Send(ClientMsg::Interrupt)

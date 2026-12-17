@@ -5,6 +5,8 @@ use fontaine_sdk::tools::todo::{TodoItem, TodoStatus};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::Line;
 
+use crate::text::clip;
+
 #[derive(Default)]
 pub struct TodoPanel {
     items: Vec<TodoItem>,
@@ -19,13 +21,8 @@ pub fn marker(status: TodoStatus) -> &'static str {
     }
 }
 
-fn clip(text: &str, width: usize) -> String {
-    let first = text.lines().next().unwrap_or("");
-    if first.chars().count() <= width {
-        return first.to_string();
-    }
-    let kept: String = first.chars().take(width.saturating_sub(1)).collect();
-    format!("{kept}…")
+fn first_line(text: &str) -> &str {
+    text.lines().next().unwrap_or("")
 }
 
 impl TodoPanel {
@@ -48,7 +45,7 @@ impl TodoPanel {
         }
         let dim = Style::default().add_modifier(Modifier::DIM);
         if !self.expanded || max_rows < 2 {
-            return vec![Line::styled(clip(&self.summary(), width), dim)];
+            return vec![Line::styled(clip(first_line(&self.summary()), width), dim)];
         }
         // The last row is the overflow line when the items do not all fit.
         let shown = if self.items.len() <= max_rows {
@@ -65,7 +62,7 @@ impl TodoPanel {
                     TodoStatus::Completed => dim,
                 };
                 let text = format!("{} {}", marker(item.status), item.content);
-                Line::styled(clip(&text, width), style)
+                Line::styled(clip(first_line(&text), width), style)
             })
             .collect();
         if shown < self.items.len() {

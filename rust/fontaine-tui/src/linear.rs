@@ -498,10 +498,10 @@ impl<W: Write> Linear<W> {
 
         if self
             .mode
-            .replace(app.mode)
-            .is_some_and(|before| before != app.mode)
+            .replace(app.session.mode)
+            .is_some_and(|before| before != app.session.mode)
         {
-            lines.push(mode_announcement(app.mode).to_string());
+            lines.push(mode_announcement(app.session.mode).to_string());
         }
 
         bell |= self.was_running && !app.running;
@@ -1226,12 +1226,12 @@ mod tests {
     fn a_mode_change_is_announced_once_and_the_first_render_is_silent() {
         let mut rig = Rig::new();
         rig.render();
-        rig.app.mode = PermissionMode::Manual;
+        rig.app.session.mode = PermissionMode::Manual;
         assert_eq!(rig.render(), "");
-        rig.app.mode = PermissionMode::DontAsk;
+        rig.app.session.mode = PermissionMode::DontAsk;
         assert_eq!(rig.render(), "\r\x1b[2K[dontAsk mode on]\r\n> ");
         assert_eq!(rig.render(), "");
-        rig.app.mode = PermissionMode::AcceptEdits;
+        rig.app.session.mode = PermissionMode::AcceptEdits;
         assert!(rig.render().contains("[accept edits on]"));
         for (mode, said) in [
             (PermissionMode::Auto, "[auto mode on]"),
@@ -1239,7 +1239,7 @@ mod tests {
             (PermissionMode::DontAsk, "[dontAsk mode on]"),
             (PermissionMode::Manual, "[manual mode on]"),
         ] {
-            rig.app.mode = mode;
+            rig.app.session.mode = mode;
             assert!(rig.render().contains(said), "{said}");
         }
     }

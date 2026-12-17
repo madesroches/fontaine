@@ -15,6 +15,7 @@ use tokio::sync::oneshot;
 
 use crate::confirm_prompt::ANSWER_GRACE;
 use crate::input::wrap;
+use crate::picker::{ListCursor, Pick};
 use crate::theme::Theme;
 
 /// What the human picked.
@@ -33,7 +34,7 @@ pub struct UsagePausePrompt {
     /// pause is for an account that cannot be switched from here.
     candidates: Vec<ModelRef>,
     picking: bool,
-    selected: usize,
+    selected: ListCursor,
     reply: Option<oneshot::Sender<PauseChoice>>,
     opened: Instant,
     /// Set by `Dialogs::begin`; tells two openings of this prompt apart.
@@ -50,7 +51,7 @@ impl UsagePausePrompt {
             info,
             candidates,
             picking: false,
-            selected: 0,
+            selected: ListCursor::default(),
             reply: Some(reply),
             opened: Instant::now(),
             id: 0,
@@ -96,27 +97,13 @@ impl UsagePausePrompt {
     }
 
     fn pick_key(&mut self, key: KeyEvent) -> Option<UsagePauseAnswer> {
-        let n = self.candidates.len();
-        match key.code {
-            KeyCode::Esc => self.picking = false,
-            KeyCode::Up | KeyCode::Char('k') => self.selected = (self.selected + n - 1) % n,
-            KeyCode::Down | KeyCode::Char('j') | KeyCode::Tab => {
-                self.selected = (self.selected + 1) % n;
+        match self.selected.pick_key(&key, self.candidates.len())? {
+            Pick::Back => {
+                self.picking = false;
+                None
             }
-            KeyCode::Enter => {
-                return Some(UsagePauseAnswer::Pick(
-                    self.candidates[self.selected].to_string(),
-                ));
-            }
-            KeyCode::Char(c @ '1'..='9') => {
-                let index = c as usize - '1' as usize;
-                if index < n {
-                    return Some(UsagePauseAnswer::Pick(self.candidates[index].to_string()));
-                }
-            }
-            _ => {}
+            Pick::Chosen(i) => Some(UsagePauseAnswer::Pick(self.candidates[i].to_string())),
         }
-        None
     }
 
     /// Hands the choice to the pause.
@@ -147,8 +134,8 @@ impl UsagePausePrompt {
         if self.picking {
             out.push(Line::styled("Switch to another model", bold));
             for (i, candidate) in self.candidates.iter().enumerate() {
-                let marker = if i == self.selected { ">" } else { " " };
-                let style = if i == self.selected {
+                let marker = if i == self.selected.get() { ">" } else { " " };
+                let style = if i == self.selected.get() {
                     bold.add_modifier(Modifier::REVERSED)
                 } else {
                     Style::default()

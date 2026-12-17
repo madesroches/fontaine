@@ -16,6 +16,7 @@ use tokio::sync::oneshot;
 use crate::confirm_prompt::ANSWER_GRACE;
 use crate::diff::diff_rows;
 use crate::input::{InputBuffer, wrap};
+use crate::picker::ListCursor;
 use crate::theme::Theme;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -69,7 +70,7 @@ pub struct Approval {
     /// Where the answering device is left for the approver that waits on the reply.
     attribution: Option<Arc<Mutex<Option<RemoteSender>>>>,
     choices: Vec<Choice>,
-    selected: usize,
+    selected: ListCursor,
     /// Set while the human types a reason for a denial.
     feedback: Option<InputBuffer>,
     /// First visible row of the call text when it is taller than the box.
@@ -89,7 +90,7 @@ impl Approval {
             id: 0,
             reply: Some(reply),
             attribution: None,
-            selected: 0,
+            selected: ListCursor::default(),
             feedback: None,
             scroll: 0,
             max_scroll: Cell::new(0),
@@ -132,7 +133,7 @@ impl Approval {
     }
 
     pub fn selected(&self) -> Choice {
-        self.choices[self.selected]
+        self.choices[self.selected.get()]
     }
 
     fn pick(&self, key: char) -> Option<Choice> {
@@ -238,13 +239,13 @@ impl Approval {
         }
         let n = self.choices.len();
         match key.code {
-            KeyCode::Up => self.selected = (self.selected + n - 1) % n,
-            KeyCode::Down | KeyCode::Tab => self.selected = (self.selected + 1) % n,
+            KeyCode::Up => self.selected.step(n, true),
+            KeyCode::Down | KeyCode::Tab => self.selected.step(n, false),
             KeyCode::Enter => return self.confirm(self.selected()),
             KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
                 match c.to_ascii_lowercase() {
-                    'k' => self.selected = (self.selected + n - 1) % n,
-                    'j' => self.selected = (self.selected + 1) % n,
+                    'k' => self.selected.step(n, true),
+                    'j' => self.selected.step(n, false),
                     other => {
                         if other == 'n' {
                             return Some(Answer::Deny { feedback: None });
@@ -316,9 +317,9 @@ impl Approval {
         let dim = Style::default().add_modifier(Modifier::DIM);
         let mut out = Vec::new();
         for (i, choice) in self.choices.iter().enumerate() {
-            let marker = if i == self.selected { ">" } else { " " };
+            let marker = if i == self.selected.get() { ">" } else { " " };
             let text = format!("{marker} [{}] {}", choice.key(), choice.label());
-            let style = if i == self.selected {
+            let style = if i == self.selected.get() {
                 bold.add_modifier(Modifier::REVERSED)
             } else {
                 Style::default()

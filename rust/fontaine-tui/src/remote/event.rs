@@ -229,7 +229,7 @@ impl Status {
                 name: "main".to_string(),
                 parent: None,
                 agent_type: String::new(),
-                model: app.model.clone(),
+                model: app.session.model.clone(),
                 status: if app.running { "running" } else { "idle" }.to_string(),
                 depth: 0,
                 spend: String::new(),
@@ -241,14 +241,14 @@ impl Status {
         };
         Status {
             agents,
-            mode: app.mode.as_str().to_string(),
-            model: app.model.clone(),
-            effort: app.effort.map(|effort| effort.to_string()),
+            mode: app.session.mode.as_str().to_string(),
+            model: app.session.model.clone(),
+            effort: app.session.effort.map(|effort| effort.to_string()),
             running: app.running,
-            afk: app.afk,
-            afk_stopped: app.afk_stopped,
-            guardian_off: app.guardian_off,
-            queued: app.queued.clone(),
+            afk: app.session.afk,
+            afk_stopped: app.session.afk_stopped,
+            guardian_off: app.session.guardian_off,
+            queued: app.session.queued.clone(),
             todos: app.todos.items().to_vec(),
             cwd: app.status.cwd.display().to_string(),
             branch: app.status.branch.clone(),
@@ -1163,13 +1163,13 @@ mod tests {
         );
         assert!(tracker.diff(&host).is_empty());
         host.running = true;
-        host.model = "other".into();
+        host.session.model = "other".into();
         let events = tracker.diff(&host);
         assert_eq!(events.len(), 1);
         let mut client = host_like();
         deliver(&mut client, first);
         deliver(&mut client, events);
-        assert!(client.running && client.model == "other");
+        assert!(client.running && client.session.model == "other");
     }
 
     #[test]
