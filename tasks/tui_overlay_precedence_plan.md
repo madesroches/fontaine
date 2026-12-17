@@ -106,7 +106,7 @@ forces a decision at every `match`.
   any one-off overlay, the transcript view included, even when a per-call prompt sits above it.
 - `one_off_other_than_ticket` is removed.
 - `pending_prompt()` = the first layer with a `prompt_kind`, paired with that layer's id (dialog
-  id, `approval.id`, `questions.front().id`, `elicitations.front().id()`). A private
+  id, `approval.id`, `questions.front().id`, `elicitations.front().id()`). A `pub(crate)`
   `App::prompt_id(Layer) -> Option<u64>` supplies the id. Panels have no prompt kind, so a prompt
   under a panel still counts, as today.
 - `view::transcript_has_keys(app)` = `app.top_layer() == Some(Layer::Transcript)`.
@@ -143,7 +143,7 @@ The per-overlay `Option` fields stay (see Decisions).
 ## Implementation Steps
 
 1. Add `rust/fontaine-tui/src/overlays.rs` (`Layer`, `prompt_kind`, `per_call`, `App::layers`,
-   `App::top_layer`, private `App::prompt_id`) and register `mod overlays;` in `lib.rs`.
+   `App::top_layer`, `pub(crate)` `App::prompt_id`) and register `mod overlays;` in `lib.rs`.
 2. `app.rs`: rewrite `covered`, `covered_by_other_than_ticket`, `overlay_open` and
    `pending_prompt`. Delete `one_off_other_than_ticket`. Convert the `handle_key` overlay chain
    and the paste branch in `dispatch_input` to `match self.top_layer()`.
@@ -190,7 +190,9 @@ the linear-mode bell for pairing, AFK review and plugin dialogs.
 Unit tests in `fontaine-tui`. All existing routing, overlay, paste and notification tests must
 pass unchanged.
 
-- **`overlays.rs`, `layers_list_every_open_overlay_in_one_order`:** open every layer (ticket, a
+- **`app.rs` `mod tests`, `layers_list_every_open_overlay_in_one_order`** (next to
+  `pending_prompts_and_overlays_step_through_the_dialogs_in_one_priority_order`, whose fixtures it
+  reuses): open every layer (ticket, a
   denied list, two other dialogs, each picker and panel, an approval, a question, an elicitation
   and the transcript view). Assert that `layers()` yields the full expected sequence. Then close the
   top layer repeatedly. At each step assert that `view::overlay(...)`'s title belongs to
