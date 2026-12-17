@@ -114,9 +114,10 @@ turn and sign-in loops close the picker).
 Consumers:
 
 - `common_action` matches `Action::Dialog(DialogAnswer::Guardian(..) | DialogAnswer::UsagePause(..))`,
-  `Action::Agent(_)` (all three always handled), and, under `Deferral::Queue`, every
-  `Action::Session(_)`. Under `Deferral::Now` it returns `Session` unchanged, as today.
-- `common_action_now` matches `Action::Session(..)` except `ResumeSession`, which it returns, as today.
+  every `AgentRequest` variant (all three always handled), and, under `Deferral::Queue`, every
+  `SessionChange` variant, each in its own arm. Under `Deferral::Now` it returns `Session` unchanged, as today.
+- `common_action_now` matches every `SessionChange` variant and returns `ResumeSession` explicitly, as today.
+- None of these inner matches ends in a catch-all `other =>`: otherwise a new `SessionChange` variant would compile and be silently dropped by the loops' `Action::Session(_)` ignore arm.
 - `act_on` matches `Action::Dialog(DialogAnswer::CopyTicket)`; `dialog_input` matches
   `Action::Dialog(DialogAnswer::Pairing(_))`.
 - Each dialog wait loop matches `Action::Dialog(DialogAnswer::X(answer))`.
@@ -162,12 +163,8 @@ Both matches stop encoding that classification:
   synchronous handler. The test builds each `BUILTINS` row's command with `""` and with `"x"`. For
   every result where `runs_mid_turn()` is true, it calls `run_immediate` on the test `Ui` from
   `ui/tests.rs` (built with the existing `ui()`/`runtime()` helpers; `wake: None` makes the remote
-  paths inert) and expects no panic. A row flipped from `No` to `Yes` without a handler fails this
+  paths inert, and `user_config: None` is accepted by `open_config`) and expects no panic. A row flipped from `No` to `Yes` without a handler fails this
   test instead of silently doing nothing in the TUI.
-
-After this, flipping a row from `Yes` to `No` is a one-line table change. Flipping from `No` to
-`Yes` is a table change plus, when the command is new to the immediate set, moving its handler into
-`run_immediate_inner`. The test enforces that.
 
 ## Implementation Steps
 
@@ -184,10 +181,7 @@ After this, flipping a row from `Yes` to `No` is a one-line table change. Flippi
    `ui/remote.rs` (`dialog_input`), `ui/mcp.rs`, `ui/commands/{afk,auto_mode_setup,bug,guardian,plugin,skills}.rs`:
    update matches and ignore arms.
 6. `ui/tests.rs`: update existing action constructors; add the immediate-handler test
-   (`every_command_marked_mid_turn_has_a_synchronous_handler`), which runs every `runs_mid_turn()`
-   row (built with `""` and `"x"`) through `run_immediate` on the existing `ui()`/`runtime()`
-   helpers; `wake: None` makes the remote paths inert, and `user_config: None` is accepted by
-   `open_config`. Add a dispatch test that `dispatch_command` on `/todos` toggles the todo list
+   (`every_command_marked_mid_turn_has_a_synchronous_handler`) (see Design §2). Add a dispatch test that `dispatch_command` on `/todos` toggles the todo list
    exactly once.
 7. Run `cargo fmt`, `cargo clippy --all-targets -- -D warnings`, `cargo test -p fontaine-tui`.
 
@@ -203,23 +197,6 @@ After this, flipping a row from `Yes` to `No` is a one-line table change. Flippi
 - `rust/fontaine-tui/src/ui/mcp.rs`
 - `rust/fontaine-tui/src/ui/commands/{afk,auto_mode_setup,bug,guardian,plugin,skills}.rs`
 - `rust/fontaine-tui/src/ui/tests.rs`
-
-## Trade-offs
-
-- **Typed `DialogAnswer` enum vs. the issue's `DialogAnswer(DialogKind, Answer)`.** The answers
-  carry different payloads (`bool`, `BugAnswer`, `UnavailableAnswer`, `Option<Offer>`). A generic
-  `Answer` would need either an enum mirroring those payloads (the same thing, split in two) or
-  dynamic typing. One typed enum keeps each wait loop's match checked by the compiler.
-- **A third kind, `Agent(AgentRequest)`.** Not in the issue's list. Kills and messages are handled
-  identically by `common_action` in every loop, and every loop names them in its ignore list, which
-  is the same hazard. Grouping them costs one small enum.
-- **Merging the two command matches into one** (the issue's other option) was rejected. The mid-turn
-  loops hold `&AgentRuntime` and cannot await, so the immediate handlers must stay a separate
-  synchronous function. `App::queue_during_turn` also needs a pure classification without a `Ui`,
-  which a handler match cannot provide.
-- **`unreachable!` in `run_immediate_inner`** instead of a silent no-op. It is a developer error that
-  the new test catches. AGENTS.md prefers an invariant that panics loudly to one that falls back
-  silently.
 
 ## Decisions
 
@@ -237,9 +214,7 @@ All unit tests in `fontaine-tui`:
 
 - Existing tests stay green after mechanical constructor updates. They cover each dialog's answer
   path, `common_action` queue/now, and `ends_sign_in`.
-- New: `every_command_marked_mid_turn_has_a_synchronous_handler`. It walks `BUILTINS` with `""` and
-  `"x"` arguments and runs `run_immediate` for every command with `runs_mid_turn()` true, on the
-  existing `ui()`/`runtime()` test helpers (`wake: None` makes the remote paths inert).
+- New: `every_command_marked_mid_turn_has_a_synchronous_handler`.
 - New: a dispatch test that an immediate command dispatched at idle (`dispatch_command`) runs its
   handler exactly once (e.g. `/todos` toggles the todo list once).
 - The existing `runs_mid_turn_marks_the_immediate_ui_set_and_nothing_else` stays as the table check.
