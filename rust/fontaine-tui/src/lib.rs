@@ -49,6 +49,7 @@ pub mod shutdown;
 pub mod skill_trust_prompt;
 pub mod spinner;
 pub mod statusbar;
+mod text;
 pub mod theme;
 pub mod ticket_prompt;
 pub mod todo_panel;

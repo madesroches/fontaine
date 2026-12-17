@@ -9,6 +9,7 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::Line;
 
 use crate::picker::{self, MAX_ROWS};
+use crate::text::clip;
 use crate::theme::Theme;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -386,15 +387,15 @@ impl ModelPicker {
     ) -> Vec<Line<'static>> {
         let bold = Style::default().add_modifier(Modifier::BOLD);
         let dim = Style::default().add_modifier(Modifier::DIM);
-        let clip = |text: String| -> String { text.chars().take(width).collect() };
-        let mut out = vec![Line::raw(clip(self.header.clone()))];
+        let fit = |text: String| -> String { clip(&text, width) };
+        let mut out = vec![Line::raw(fit(self.header.clone()))];
         let rows = self.visible();
         if rows.is_empty() && !self.shows_manage() {
             out.push(Line::styled(
                 if self.query.is_empty() {
                     "no models to choose from".to_string()
                 } else {
-                    clip(format!("no model matches \"{}\"", self.query))
+                    fit(format!("no model matches \"{}\"", self.query))
                 },
                 dim,
             ));
@@ -409,9 +410,9 @@ impl ModelPicker {
             match row {
                 Row::Heading(name) => {
                     heading = Some(i);
-                    lines.push(Line::styled(clip(name.clone()), bold.fg(theme.heading)));
+                    lines.push(Line::styled(fit(name.clone()), bold.fg(theme.heading)));
                 }
-                Row::Failed(reason) => lines.push(Line::styled(clip(format!("  {reason}")), dim)),
+                Row::Failed(reason) => lines.push(Line::styled(fit(format!("  {reason}")), dim)),
                 Row::Refused {
                     label,
                     reference,
@@ -419,7 +420,7 @@ impl ModelPicker {
                 } => {
                     let name = if qualified { reference } else { label };
                     lines.push(Line::styled(
-                        clip(format!("  {name} — unavailable: {reason}")),
+                        fit(format!("  {name} — unavailable: {reason}")),
                         dim,
                     ));
                 }
@@ -438,7 +439,7 @@ impl ModelPicker {
                         Style::default()
                     };
                     let name = if qualified { reference } else { label };
-                    lines.push(Line::styled(clip(format!("  {name}{mark}")), style));
+                    lines.push(Line::styled(fit(format!("  {name}{mark}")), style));
                     seen += 1;
                 }
             }
@@ -452,7 +453,7 @@ impl ModelPicker {
             } else {
                 dim
             };
-            lines.push(Line::styled(clip(format!("  {MANAGE_ROW}")), style));
+            lines.push(Line::styled(fit(format!("  {MANAGE_ROW}")), style));
         }
         let window = max_rows.clamp(1, MAX_ROWS);
         let mut start = picker::window_start(selected_row, lines.len(), window);

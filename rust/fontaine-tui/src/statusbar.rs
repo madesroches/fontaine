@@ -146,10 +146,7 @@ fn location(app: &App) -> String {
     }
     let dir = dir_label(&app.status.cwd, app.status.home.as_deref());
     match &app.status.branch {
-        Some(branch) => format!(
-            "{dir} ({})",
-            crate::transcript::truncate(branch, BRANCH_COLUMNS)
-        ),
+        Some(branch) => format!("{dir} ({})", crate::text::clip(branch, BRANCH_COLUMNS)),
         None => dir,
     }
 }
@@ -366,7 +363,7 @@ pub fn snapshot(app: &App, data: &SnapshotData) -> StatuslineSnapshot {
         .status
         .branch
         .as_deref()
-        .map(|branch| crate::transcript::truncate(branch, BRANCH_COLUMNS));
+        .map(|branch| crate::text::clip(branch, BRANCH_COLUMNS));
     let panel_keys = binding(app, TuiAction::AgentsPanel).filter(|_| !app.attached_device);
     let context = context_percentage(app);
     let used = context.map(|used| used.min(100));

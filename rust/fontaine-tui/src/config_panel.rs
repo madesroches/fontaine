@@ -15,6 +15,7 @@ use ratatui::text::Line;
 use toml_edit::Value;
 
 use crate::input::typed_char;
+use crate::text::clip;
 use crate::theme::Theme;
 
 /// The widest a value column grows before it is cut short.
@@ -490,15 +491,6 @@ impl ConfigPanel {
         }
         out
     }
-}
-
-fn clip(text: &str, width: usize) -> String {
-    if text.chars().count() <= width {
-        return text.to_string();
-    }
-    let mut cut: String = text.chars().take(width.saturating_sub(1)).collect();
-    cut.push('…');
-    cut
 }
 
 #[cfg(test)]

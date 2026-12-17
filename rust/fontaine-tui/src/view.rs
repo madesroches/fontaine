@@ -14,6 +14,7 @@ use crate::input::{InputBuffer, PendingMedia, wrap};
 use crate::model_picker::PickerPurpose;
 use crate::notify::PromptKind;
 use crate::overlays::Layer;
+use crate::text::clip;
 use crate::transcript::link_style;
 use crate::{spinner, statusbar};
 use fontaine_sdk::core::keybindings::TuiAction;
@@ -52,12 +53,7 @@ fn chip_row(attachments: &[crate::input::PendingAttachment], width: usize) -> Op
         .map(chip_label)
         .collect::<Vec<_>>()
         .join(" ");
-    Some(if row.chars().count() > width {
-        let kept: String = row.chars().take(width.saturating_sub(1)).collect();
-        format!("{kept}…")
-    } else {
-        row
-    })
+    Some(clip(&row, width))
 }
 
 fn input_view(buffer: &InputBuffer, width: usize) -> InputView {
@@ -253,7 +249,7 @@ fn queued_lines(app: &App, width: usize) -> Vec<Line<'static>> {
         .iter()
         .map(|message| {
             let first = message.lines().next().unwrap_or("");
-            let shown: String = format!("queued: {first}").chars().take(width).collect();
+            let shown = clip(&format!("queued: {first}"), width);
             Line::styled(shown, dim)
         })
         .collect();
@@ -668,7 +664,7 @@ fn menu_lines(app: &App, width: usize) -> Vec<Line<'static>> {
             let marker = if i == menu.selected { "> " } else { "  " };
             let head = format!("{marker}/{}{alias}{hint}", entry.name);
             let room = width.saturating_sub(head.chars().count() + 2);
-            let description: String = entry.description.chars().take(room).collect();
+            let description = clip(&entry.description, room);
             let head_style = if i == menu.selected {
                 bold
             } else {
@@ -759,20 +755,6 @@ fn viewed_label(app: &App) -> String {
     match app.viewed_row() {
         Some(row) if row.name != id => format!("{} ({id})", row.name),
         _ => id.to_string(),
-    }
-}
-
-/// `text` cut to `width` characters, ending in an ellipsis when it was cut, so ghost text never
-/// wraps onto a row the input height was not sized for.
-fn clip(text: &str, width: usize) -> String {
-    if text.chars().count() <= width {
-        return text.to_string();
-    }
-    let kept: String = text.chars().take(width.saturating_sub(1)).collect();
-    if width == 0 {
-        kept
-    } else {
-        format!("{kept}…")
     }
 }
 
@@ -1410,12 +1392,5 @@ mod tests {
         let at = input_row(&rows, "word");
         assert!(rows[at].contains('…'), "{rows:?}");
         assert!(!rows[at + 1].contains("word"), "{rows:?}");
-    }
-
-    #[test]
-    fn clip_cuts_to_the_width_and_marks_the_cut() {
-        assert_eq!(clip("abc", 5), "abc");
-        assert_eq!(clip("abcdef", 4), "abc…");
-        assert_eq!(clip("abcdef", 0), "");
     }
 }

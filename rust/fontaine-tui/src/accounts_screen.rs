@@ -22,6 +22,7 @@ use ratatui::text::{Line, Span};
 use toml_edit::{Table, Value};
 
 use crate::input::typed_char;
+use crate::text::clip;
 use crate::theme::Theme;
 
 /// A secret typed or pasted into the dialog. It has no `Display` and its `Debug` is redacted, so
@@ -598,15 +599,6 @@ fn models_body(
     if let Some(error) = &edit.error {
         out.push(Line::styled(clip(error, width), warn));
     }
-    out
-}
-
-fn clip(text: &str, width: usize) -> String {
-    if text.chars().count() <= width {
-        return text.to_string();
-    }
-    let mut out: String = text.chars().take(width.saturating_sub(1)).collect();
-    out.push('…');
     out
 }
 

@@ -7,6 +7,8 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::Line;
 
+use crate::text::clip;
+
 /// The most rows the body shows at once.
 const MAX_ROWS: usize = 14;
 
@@ -69,14 +71,6 @@ fn first_line(text: &str) -> String {
         .find(|line| !line.is_empty())
         .unwrap_or("")
         .to_string()
-}
-
-fn cut(text: &str, width: usize) -> String {
-    if text.chars().count() <= width {
-        return text.to_string();
-    }
-    let head: String = text.chars().take(width.saturating_sub(1)).collect();
-    format!("{head}…")
 }
 
 fn step(delta: isize, selected: usize, len: usize) -> usize {
@@ -203,7 +197,7 @@ impl RewindPicker {
         } else {
             Style::default()
         };
-        Line::styled(cut(&format!("  {text}"), width), style)
+        Line::styled(clip(&format!("  {text}"), width), style)
     }
 
     /// `max_rows` bounds the rows under the header.
@@ -211,7 +205,7 @@ impl RewindPicker {
         let dim = Style::default().add_modifier(Modifier::DIM);
         match &self.stage {
             Stage::Turns => {
-                let mut out = vec![Line::raw(cut("rewind to the start of a prompt", width))];
+                let mut out = vec![Line::raw(clip("rewind to the start of a prompt", width))];
                 if self.turns.is_empty() {
                     out.push(Line::styled("no prompt to rewind to yet", dim));
                     return out;
@@ -228,7 +222,7 @@ impl RewindPicker {
                         };
                         let suffix = format!("  ({files})");
                         let room = width.saturating_sub(suffix.chars().count() + 4).max(10);
-                        let prompt = cut(&first_line(&turn.prompt), room);
+                        let prompt = clip(&first_line(&turn.prompt), room);
                         Self::row(format!("{prompt}{suffix}"), i == self.selected, width)
                     })
                     .collect();
@@ -244,7 +238,7 @@ impl RewindPicker {
                 out
             }
             Stage::Menu { plan, selected } => {
-                let mut out = vec![Line::raw(cut(
+                let mut out = vec![Line::raw(clip(
                     &format!("rewind to: {}", first_line(&plan.prompt)),
                     width,
                 ))];
@@ -258,7 +252,7 @@ impl RewindPicker {
                 what,
                 selected,
             } => {
-                let mut head = vec![Line::raw(cut(
+                let mut head = vec![Line::raw(clip(
                     &format!("rewind to: {}", first_line(&plan.prompt)),
                     width,
                 ))];
@@ -266,7 +260,7 @@ impl RewindPicker {
                     head.push(Line::raw("the conversation goes back to that prompt too"));
                 }
                 head.extend(plan_lines(plan, width));
-                let mut tail = vec![Line::styled(cut(SHELL_CAVEAT, width), dim)];
+                let mut tail = vec![Line::styled(clip(SHELL_CAVEAT, width), dim)];
                 for (i, (label, _)) in Self::confirm_options(plan).iter().enumerate() {
                     tail.push(Self::row((*label).to_string(), i == *selected, width));
                 }
@@ -300,12 +294,12 @@ fn plan_lines(plan: &RewindPlan, width: usize) -> Vec<Line<'static>> {
         if files.is_empty() {
             return;
         }
-        out.push(Line::raw(cut(
+        out.push(Line::raw(clip(
             &format!("{title} ({}):", files.len()),
             width,
         )));
         for file in files {
-            out.push(Line::styled(cut(&format!("    {file}"), width), dim));
+            out.push(Line::styled(clip(&format!("    {file}"), width), dim));
         }
     };
     let shown = |f: &PlannedFile| f.path.display().to_string();

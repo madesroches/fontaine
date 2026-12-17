@@ -30,7 +30,7 @@ use fontaine_sdk::tools::display::compact_count;
 use crate::commands::{BUILTINS, MenuEntry, is_builtin};
 use crate::keymap::Keymap;
 use crate::statusbar::mode_label;
-use crate::transcript::truncate;
+use crate::text::clip;
 use fontaine_sdk::core::keybindings::TuiAction;
 
 /// What became of an MCP server.
@@ -701,7 +701,7 @@ fn one_line(text: &str) -> String {
         .map(str::trim)
         .find(|line| !line.is_empty())
         .unwrap_or("");
-    truncate(line, RECAP_LINE)
+    clip(line, RECAP_LINE)
 }
 
 fn plural(n: usize, one: &str, many: &str) -> String {

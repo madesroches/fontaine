@@ -11,6 +11,7 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 
 use crate::input::typed_char;
+use crate::text::clip;
 use crate::theme::Theme;
 
 /// The width from which the list and the detail share the screen.
@@ -125,15 +126,6 @@ pub struct RolesScreen {
     wide: std::cell::Cell<bool>,
     /// A request is out and the host has not answered.
     busy: bool,
-}
-
-fn clip(text: &str, width: usize) -> String {
-    if text.chars().count() <= width {
-        return text.to_string();
-    }
-    let mut out: String = text.chars().take(width.saturating_sub(1)).collect();
-    out.push('…');
-    out
 }
 
 fn count(n: usize) -> String {
