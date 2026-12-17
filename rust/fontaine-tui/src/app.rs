@@ -646,7 +646,6 @@ impl App {
             usage: Vec::new(),
             usage_as_of: std::time::SystemTime::UNIX_EPOCH,
             models: None,
-
             resume: None,
             rewind: None,
             last_esc: None,

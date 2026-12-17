@@ -58,6 +58,9 @@ All notable changes are recorded here. The format follows
 
 ### Changed
 
+- TUI: text cut to fit in the `/model` and `/resume` pickers, the queued-message row and the
+  slash-command menu now ends in `…`, like every other overlay, and the TUI's clipping,
+  list-cursor, prompt-opening and dialog-id helpers are each written once.
 - The guardian's memory-write rule denies only a narrow core: secrets, notes that grant
   permissions or weaken the guardian, the permission rules or confirmations, instruction-like text
   relayed from tool output or web pages, and commands to run blindly at session start. Project
