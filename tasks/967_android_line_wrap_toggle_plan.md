@@ -39,8 +39,6 @@ switch, and the choice is saved in the app's existing settings file so it surviv
   `Activity::save_text_scale` reports a write failure through `Activity::report`.
 - **Frame.** `ui::Frame` (`ui/state.rs`) carries `text_scale`; `FrameParams`/`render` in
   `android/mod.rs` fill it from the `Activity`.
-- **Docs.** `docs/android.md` "In a session" says transcript lines are not wrapped and describes
-  the drawer's Todos, Commands and Leave.
 
 ## Design
 
@@ -55,7 +53,7 @@ Reading and writing go through two private helpers so each setter keeps the othe
   corrupt file is `InvalidData`.
 - `fn update_settings(&self, change: impl FnOnce(&mut UiSettings)) -> io::Result<()>` — reads the
   current settings (a corrupt file starts from the default rather than failing the write, so a
-  bad file is repaired by the next change), applies `change`, writes with `write_atomic`.
+  bad file is repaired by the next change; any other read error fails the write), applies `change`, writes with `write_atomic`.
 
 Public surface:
 
@@ -109,7 +107,7 @@ saved.
 
 ### Drawer toggle (`ui/overlays.rs`)
 
-A new `Tap::ToggleWrap`. `drawer` and `drawer_body` take the `Frame` (or just its `wrap`), and
+A new `Tap::ToggleWrap`. `drawer` and `drawer_body` take `wrap: bool`, and
 `drawer_body` draws one full-width button below `session_tiles`:
 `"Wrap lines: on##wrap-on"` with `ACCENT` colours when on, `"Wrap lines: off##wrap-off"` with `NEUTRAL`
 when off — the same on/off colouring the Todos and Commands tiles use. A tap pushes
@@ -132,7 +130,9 @@ transcript reflow behind the dim.
    `text_scale`/`set_text_scale` onto them, add `wrap`/`set_wrap`; unit tests.
 2. `ui/state.rs`: `Tap::ToggleWrap`, `Frame::wrap`, `UiState::last_wrap`.
 3. `ui/session.rs`: conditional `HORIZONTAL_SCROLLBAR`, the wrap push around the rows, the
-   layout-changed anchoring generalisation, `reset_scroll_x` on a switch, `last_wrap`.
+   layout-changed anchoring generalisation, `reset_scroll_x` when wrap turns on, `last_wrap`;
+   update the `colored_line` (ui/widgets.rs) and `UiState::reset_scroll_x` doc comments for the
+   wrap case.
 4. `ui/overlays.rs`: pass `wrap` into the drawer; the `Wrap lines` button.
 5. `ui/tests.rs`: harness `wrap` field passed into `Frame`; `mirror` flips nothing (the harness
    test flips `h.wrap` itself on `Tap::ToggleWrap`); new harness tests.
@@ -157,18 +157,12 @@ transcript reflow behind the dim.
 
 - **Default off vs on.** Off keeps today's behaviour for everyone who already uses the app; code
   and tool output read better unwrapped, and the person opts in.
-- **Drawer button vs a gesture or a pill control.** The drawer already holds every session
-  control; a gesture (e.g. double-tap) would collide with the existing tap/long-press/drag
-  vocabulary and be undiscoverable, and the pill has no room.
 - **A separate row vs a fourth tile beside Todos/Commands/Leave.** Four tiles at a quarter of a
   phone's width would truncate "Commands"; a full-width row costs one line in a drawer that is
   sized to its contents.
 - **Shared settings file with read-modify-write vs a file per setting.** The settings struct was
   built to grow (`#[serde(default)]`); one file keeps one atomic write path. Read-modify-write is
   safe here because only the UI thread writes the file.
-- **Anchor on the top of the view vs keep ScrollY.** A wrap switch changes every block's height,
-  so keeping the raw ScrollY would land on unrelated text in a long transcript; anchoring the top
-  block reuses the pinch's span machinery.
 
 ## Documentation
 
@@ -196,8 +190,11 @@ Unit tests (host, every OS):
   - wrap on: that line's block span is several rows tall, a first leftward drag returns
     `[Tap::Back]`, and `transcript_rect().h` is taller than with wrap off (no horizontal bar);
   - switching wrap on while scrolled sideways resets ScrollX to 0;
-  - switching wrap in a long transcript scrolled to the middle keeps the block at the view's top
-    within a pixel of the view's top after the switch settles (both directions);
+  - switching wrap in a long transcript of lines wider than the display, with
+    `h.scroll_to_end = false` and scrolled to the middle, keeps the point at the view's top: record
+    `(at, fraction)` = `zoom::anchor` of the content spans at the view's top before the switch;
+    after it settles, block `at`'s top + `fraction * (bottom - top)` is within ~2 px of the view's
+    top (both directions);
   - an existing block selection survives a switch;
   - the drawer shows `drawn("wrap-off")` with wrap off and `drawn("wrap-on")` with wrap on;
     tapping the drawn id yields `[Tap::ToggleWrap]` and leaves the chrome `Drawer`.
