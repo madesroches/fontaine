@@ -455,14 +455,27 @@ pub struct AgentRecord {
     /// What it was told to do at spawn, when the record says. Agent-written, never intent.
     pub task: Option<String>,
     pub ended: Option<String>,
-    /// `user_messages.len()` when the agent was spawned or last resumed, in the coordinate of
-    /// `AgentMessage::after`: the main-conversation messages before it are what the agent's own
-    /// model read, so they are all the root intent it has.
+    /// `user_messages.len()` when the agent was spawned or last resumed, capped by its parent's
+    /// own cutoff at that moment, in the coordinate of `AgentMessage::after`: the
+    /// main-conversation messages before it are what the agent's own model read, so they are all
+    /// the root intent it has. A later resume of an ancestor never moves it.
     pub intent_upto: usize,
     /// `LedgerView::main_turns` at the same point.
     pub turn_at_spawn: u64,
     /// `LedgerView::denials.len()` at the same point.
     pub denials_at_spawn: usize,
+    /// `turn_at_spawn` of the top of the agent's line as it stood when the agent was spawned or
+    /// last resumed, so a later resume of an ancestor leaves it alone.
+    pub top_turn_at_spawn: u64,
+    /// The denial count at that point for each ancestor, nearest first: what the line above
+    /// held when each link of it was spawned.
+    pub ancestor_denials: Vec<usize>,
+}
+
+struct SpawnPoint {
+    intent_upto: usize,
+    top_turn: u64,
+    ancestor_denials: Vec<usize>,
 }
 
 /// A root added by `/add-dir` and the remotes it came with.
@@ -711,6 +724,24 @@ impl LedgerView {
             .map(|reply| reply.text.as_str())
     }
 
+    /// Where an agent started or resumed under `parent` stands: the message cutoff capped by the
+    /// parent's own so a child never counts what its parent had not read, and the line above as
+    /// the parent's record holds it.
+    fn spawn_point(&self, parent: Option<&str>) -> SpawnPoint {
+        let up = parent.and_then(|id| self.agents.iter().rev().find(|a| a.id == id));
+        let mut ancestor_denials = vec![self.denials.len()];
+        if let Some(up) = up {
+            ancestor_denials.extend(&up.ancestor_denials);
+        }
+        SpawnPoint {
+            intent_upto: up.map_or(self.user_messages.len(), |up| {
+                self.user_messages.len().min(up.intent_upto)
+            }),
+            top_turn: up.map_or(self.main_turns, |up| up.top_turn_at_spawn),
+            ancestor_denials,
+        }
+    }
+
     /// The denials `caller` may be shown: its own and its descendants', and those of the agents
     /// that started it made before they started its line (`ancestry`: the caller and every agent
     /// above it below the root). Siblings' and cousins' are left out. The root's view is
@@ -718,6 +749,7 @@ impl LedgerView {
     /// window at its top ancestor's spawn. A link with no `spawned` record bounds nothing.
     pub fn lineage_denials(&self, caller: &str, ancestry: &[String]) -> Vec<&DenialEntry> {
         let record = |id: &str| self.agents.iter().rev().find(|agent| agent.id == id);
+        let own = record(caller);
         let is_descendant = |agent: &str| {
             let mut at = agent.to_string();
             // A tree is a few layers deep; the bound keeps a corrupt parent link finite.
@@ -743,13 +775,24 @@ impl LedgerView {
             .enumerate()
             .map(|(at, link)| {
                 let parent = ancestry.get(at + 1).map_or(ROOT_AGENT, String::as_str);
-                (parent, record(link).map(|found| found.denials_at_spawn))
+                // A link resumed after the caller started must not widen what the caller sees,
+                // so the caller's own snapshot of the line above bounds it too.
+                let snapshot = own.and_then(|found| found.ancestor_denials.get(at).copied());
+                let bound = match (record(link).map(|found| found.denials_at_spawn), snapshot) {
+                    (Some(link), Some(snapshot)) => Some(link.min(snapshot)),
+                    (link, snapshot) => link.or(snapshot),
+                };
+                (parent, bound)
             })
             .collect();
         let top_turn = ancestry
             .last()
             .and_then(|top| record(top))
-            .map(|top| top.turn_at_spawn.saturating_sub(1));
+            .map(|top| top.turn_at_spawn)
+            .into_iter()
+            .chain(own.map(|found| found.top_turn_at_spawn))
+            .min()
+            .map(|turn| turn.saturating_sub(1));
         let root_window = self.main_turns.saturating_sub(1);
         self.denials
             .iter()
@@ -957,6 +1000,7 @@ impl LedgerView {
                     if let Some(ordinal) = agent_ordinal(agent) {
                         self.next_agent = self.next_agent.max(ordinal + 1);
                     }
+                    let point = self.spawn_point(parent.as_deref());
                     self.agents.push(AgentRecord {
                         id: agent.clone(),
                         name: name.clone().unwrap_or_else(|| agent.clone()),
@@ -965,9 +1009,11 @@ impl LedgerView {
                         model: model.clone(),
                         task: task.clone(),
                         ended: None,
-                        intent_upto: self.user_messages.len(),
+                        intent_upto: point.intent_upto,
                         turn_at_spawn: self.main_turns,
                         denials_at_spawn: self.denials.len(),
+                        top_turn_at_spawn: point.top_turn,
+                        ancestor_denials: point.ancestor_denials,
                     });
                 }
                 "finished" => {
@@ -978,11 +1024,26 @@ impl LedgerView {
                 // A resumed agent is unfinished again until a new finished record lands.
                 // It starts from the root's instruction, so the resume is the new spawn point.
                 "resumed" => {
-                    if let Some(entry) = self.agents.iter_mut().rev().find(|a| a.id == *agent) {
+                    let parent = self
+                        .agents
+                        .iter()
+                        .rev()
+                        .find(|a| a.id == *agent)
+                        .map(|a| a.parent.clone());
+                    if let Some(parent) = parent {
+                        let point = self.spawn_point(parent.as_deref());
+                        let entry = self
+                            .agents
+                            .iter_mut()
+                            .rev()
+                            .find(|a| a.id == *agent)
+                            .expect("found just above");
                         entry.ended = None;
-                        entry.intent_upto = self.user_messages.len();
+                        entry.intent_upto = point.intent_upto;
                         entry.turn_at_spawn = self.main_turns;
                         entry.denials_at_spawn = self.denials.len();
+                        entry.top_turn_at_spawn = point.top_turn;
+                        entry.ancestor_denials = point.ancestor_denials;
                     }
                 }
                 _ => {}
@@ -2384,6 +2445,49 @@ mod tests {
     }
 
     #[test]
+    fn a_resumed_ancestor_never_moves_a_descendants_cutoff() {
+        let dir = tempfile::tempdir().unwrap();
+        let ledger = Ledger::create(dir.path()).unwrap();
+        say(&ledger, "one");
+        denied(&ledger, ROOT_AGENT, "d0");
+        ledger
+            .append(agent_event("spawned", "agent-1", Some(ROOT_AGENT), None))
+            .unwrap();
+        say(&ledger, "two");
+        ledger
+            .append(agent_event("spawned", "agent-3", Some("agent-1"), None))
+            .unwrap();
+        say(&ledger, "three");
+        let point = |ledger: &Ledger, id: &str| {
+            let view = ledger.view();
+            let at = view.agents.iter().find(|a| a.id == id).unwrap().clone();
+            (at.intent_upto, at.turn_at_spawn, at.denials_at_spawn)
+        };
+        assert_eq!(point(&ledger, "agent-3"), (1, 2, 1));
+        ledger
+            .append(agent_event("resumed", "agent-3", None, None))
+            .unwrap();
+        say(&ledger, "four");
+        assert_eq!(
+            point(&ledger, "agent-3"),
+            (1, 3, 1),
+            "bounded by its parent"
+        );
+        ledger
+            .append(agent_event("resumed", "agent-1", None, None))
+            .unwrap();
+        assert_eq!(
+            point(&ledger, "agent-1"),
+            (4, 4, 1),
+            "its own cutoff moves forward"
+        );
+        assert_eq!(point(&ledger, "agent-3"), (1, 3, 1));
+        let view = ledger.view();
+        let third = view.agents.iter().find(|a| a.id == "agent-3").unwrap();
+        assert_eq!(third.top_turn_at_spawn, 1, "the line above is as it was");
+    }
+
+    #[test]
     fn a_clear_zeroes_the_cutoff_and_a_rewind_clamps_it() {
         let dir = tempfile::tempdir().unwrap();
         let ledger = Ledger::create(dir.path()).unwrap();
@@ -2629,6 +2733,8 @@ mod tests {
                         intent_upto: 0,
                         turn_at_spawn: 0,
                         denials_at_spawn: 0,
+                        top_turn_at_spawn: 0,
+                        ancestor_denials: vec![0],
                     },
                     AgentRecord {
                         id: "agent-2".into(),
@@ -2641,6 +2747,8 @@ mod tests {
                         intent_upto: 0,
                         turn_at_spawn: 0,
                         denials_at_spawn: 0,
+                        top_turn_at_spawn: 0,
+                        ancestor_denials: vec![0, 0],
                     },
                 ]
             );

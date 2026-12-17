@@ -463,11 +463,12 @@ pub fn build(
     let scope = state.scope();
     let view = state.ledger.view();
     let chain = ancestry(state, caller);
-    // Fixed when the chain's top agent was spawned; without its record nothing is cut.
+    // Fixed when the caller was spawned or last resumed, never past its parent's own cutoff; a
+    // caller with no record takes the nearest ancestor's, and without any record nothing is cut.
     let upto = chain
-        .last()
-        .and_then(|top| view.agents.iter().rev().find(|agent| agent.id == *top))
-        .map(|top| top.intent_upto);
+        .iter()
+        .find_map(|id| view.agents.iter().rev().find(|agent| agent.id == *id))
+        .map(|found| found.intent_upto);
     let tagged = view.intent_with_origin(&chain, upto);
     let later = view.later_main_messages(upto);
     let whole = view.intent_with_origin(&chain, None);

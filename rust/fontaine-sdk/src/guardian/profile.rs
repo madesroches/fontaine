@@ -46,7 +46,7 @@ impl Profile {
             Profile::Full => request.clone(),
             Profile::Minimal => {
                 // The minimal prompt has no framing for the later block, so it reads the whole
-                // intent as it always did.
+                // intent.
                 let (whole_task, recent) = match &request.whole_intent {
                     Some(whole) => (&whole.task_intent, &whole.recent_user_messages),
                     None => (&request.task_intent, &request.recent_user_messages),

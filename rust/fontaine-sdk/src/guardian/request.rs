@@ -281,7 +281,7 @@ impl ScreenIntent {
 }
 
 /// What the screen and the reads of a composition list as the session's recent history: the last
-/// actions and denials of every agent, as before the guardian's lists were scoped to the caller.
+/// actions and denials of every agent, not scoped to the caller.
 /// Their allow skips the guardian, so their view must not lose a sibling's denial.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct ScreenHistory {
