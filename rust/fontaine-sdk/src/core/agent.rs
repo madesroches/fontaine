@@ -950,6 +950,8 @@ impl AgentRuntime {
         self.setup.lsp.root_added(root.clone());
         self.state.append(Record::AddDir {
             root: root.display().to_string(),
+            git_remotes: Some(git_remotes_of(std::slice::from_ref(&root))),
+            git_remote_names: git_remote_names_of(std::slice::from_ref(&root)),
         });
         Ok(root)
     }

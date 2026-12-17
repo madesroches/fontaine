@@ -231,12 +231,7 @@ fn facts(
         .collect();
     // The roots the session recorded its remotes from, not the memory store or scratch.
     let root_paths: Vec<std::path::PathBuf> = roots.iter().map(std::path::PathBuf::from).collect();
-    let (git_remotes_changed, git_remotes_unverifiable) =
-        crate::core::ledger::git_remotes_changed_since(
-            &root_paths,
-            view.git_remote_names.as_deref(),
-            &view.git_remotes,
-        );
+    let (git_remotes_changed, git_remotes_unverifiable) = view.git_remotes_changed(&root_paths);
     SessionFacts {
         workspace_roots: roots,
         workspace_trust: view.workspace_trust.clone(),

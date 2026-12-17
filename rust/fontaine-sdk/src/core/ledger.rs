@@ -277,6 +277,13 @@ pub enum Record {
     /// A directory added to the workspace roots after the session started.
     AddDir {
         root: String,
+        /// The root's own fetch URLs when it was added: the baseline its remotes are compared
+        /// against. `None` in a ledger that predates the field.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        git_remotes: Option<Vec<String>>,
+        /// The root's remotes as `<git name> <fetch url>`; `None` when not read completely.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        git_remote_names: Option<Vec<String>>,
     },
     /// This session continues another one: `resume` and `continue` reopen it, `fork` copies it
     /// under a new id. Session grants are never carried over.
@@ -458,6 +465,15 @@ pub struct AgentRecord {
     pub denials_at_spawn: usize,
 }
 
+/// A root added by `/add-dir` and the remotes it came with.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AddedRoot {
+    pub root: String,
+    /// `None` when the ledger predates the field, so the root has no baseline.
+    pub git_remotes: Option<Vec<String>>,
+    pub git_remote_names: Option<Vec<String>>,
+}
+
 /// What the ledger's records add up to, kept beside the file so the guardian's request is built
 /// from the ledger without re-reading it for every call.
 #[derive(Debug)]
@@ -467,6 +483,8 @@ pub struct LedgerView {
     pub git_remotes: Vec<String>,
     /// `<git name> <fetch url>` per remote; `None` when the session start did not record them.
     pub git_remote_names: Option<Vec<String>>,
+    /// The roots added after the start, each with the remotes it had when added.
+    pub added_roots: Vec<AddedRoot>,
     pub env_keys: Vec<String>,
     pub project_environment: Option<ProjectEnvironment>,
     index: HashSet<String>,
@@ -526,6 +544,7 @@ impl Default for LedgerView {
     fn default() -> LedgerView {
         LedgerView {
             workspace_roots: Vec::new(),
+            added_roots: Vec::new(),
             workspace_trust: String::new(),
             git_remotes: Vec::new(),
             git_remote_names: None,
@@ -804,6 +823,7 @@ impl LedgerView {
                 ..
             } => {
                 self.workspace_roots = workspace_roots.clone();
+                self.added_roots.clear();
                 self.workspace_trust = workspace_trust.clone();
                 self.git_remotes = git_remotes.clone();
                 self.git_remote_names = git_remote_names.clone();
@@ -893,7 +913,18 @@ impl LedgerView {
                 summary: summary.clone(),
                 turn: self.main_turns,
             }),
-            Record::AddDir { root } => self.workspace_roots.push(root.clone()),
+            Record::AddDir {
+                root,
+                git_remotes,
+                git_remote_names,
+            } => {
+                self.workspace_roots.push(root.clone());
+                self.added_roots.push(AddedRoot {
+                    root: root.clone(),
+                    git_remotes: git_remotes.clone(),
+                    git_remote_names: git_remote_names.clone(),
+                });
+            }
             Record::Rewound {
                 dropped_user_messages,
                 ..
@@ -1239,33 +1270,75 @@ pub fn git_remote_names_of(roots: &[PathBuf]) -> Option<Vec<String>> {
     Some(remotes)
 }
 
-/// The remotes of `roots` now that were not there when the session started, as `<git name> <fetch
-/// url>`, whichever agent added or repointed them; and whether that could not be verified. With
-/// no recorded names the session-start URLs are the baseline, and with neither there is none, so
-/// nothing is reported. A remote that cannot be read completely now is reported as unverifiable
-/// whenever there was a baseline to compare against.
+/// The remotes of `roots` now that were not there at the baseline, as `<git name> <fetch url>`
+/// (just the URL when only URLs could be read), whichever agent added or repointed them; and
+/// whether that could not be verified. With no recorded names the baseline URLs are compared
+/// instead, and with neither, every remote that exists now was added since. It is unverifiable
+/// only when the baseline had names and the remotes cannot be read completely now.
 pub fn git_remotes_changed_since(
     roots: &[PathBuf],
     at_start_names: Option<&[String]>,
     at_start_urls: &[String],
 ) -> (Vec<String>, bool) {
-    let has_baseline = at_start_names.is_some() || !at_start_urls.is_empty();
-    let Some(now) = git_remote_names_of(roots) else {
-        return (Vec::new(), has_baseline);
+    let by_url = |entries: Vec<String>, url_of: fn(&str) -> &str| {
+        entries
+            .into_iter()
+            .filter(|entry| !at_start_urls.iter().any(|known| known == url_of(entry)))
+            .collect()
     };
-    let changed = now
-        .into_iter()
-        .filter(|entry| match at_start_names {
-            Some(names) => !names.contains(entry),
-            None => {
-                has_baseline
-                    && entry
-                        .split_once(' ')
-                        .is_some_and(|(_, url)| !at_start_urls.iter().any(|known| known == url))
+    match (at_start_names, git_remote_names_of(roots)) {
+        (Some(names), Some(now)) => (
+            now.into_iter()
+                .filter(|entry| !names.contains(entry))
+                .collect(),
+            false,
+        ),
+        (Some(_), None) => (Vec::new(), true),
+        (None, Some(now)) => (
+            by_url(now, |entry| {
+                entry.split_once(' ').map_or(entry, |(_, url)| url)
+            }),
+            false,
+        ),
+        (None, None) => (by_url(git_remotes_of(roots), |url| url), false),
+    }
+}
+
+impl LedgerView {
+    /// `git_remotes_changed_since` for the session's roots, each group against its own baseline:
+    /// the roots from the start against the start record, every added root against what it had
+    /// when added. An added root from a ledger that predates its baseline is skipped: treating
+    /// it as having none would list its pre-existing `origin` as changed on every request and
+    /// stop every push in the primary root.
+    pub fn git_remotes_changed(&self, roots: &[PathBuf]) -> (Vec<String>, bool) {
+        let is_added = |root: &PathBuf| {
+            self.added_roots
+                .iter()
+                .any(|added| Path::new(&added.root) == root.as_path())
+        };
+        let started: Vec<PathBuf> = roots.iter().filter(|r| !is_added(r)).cloned().collect();
+        let (mut changed, mut unverifiable) = git_remotes_changed_since(
+            &started,
+            self.git_remote_names.as_deref(),
+            &self.git_remotes,
+        );
+        for added in &self.added_roots {
+            let root = PathBuf::from(&added.root);
+            let Some(urls) = &added.git_remotes else {
+                continue;
+            };
+            if !roots.contains(&root) {
+                continue;
             }
-        })
-        .collect();
-    (changed, false)
+            let (more, unknown) =
+                git_remotes_changed_since(&[root], added.git_remote_names.as_deref(), urls);
+            changed.extend(more);
+            unverifiable |= unknown;
+        }
+        changed.sort();
+        changed.dedup();
+        (changed, unverifiable)
+    }
 }
 
 /// `https://user:token@host/x` without its `user:token@`; an scp-style `git@host:x` keeps its
@@ -1434,10 +1507,114 @@ mod tests {
             "[remote \"fork\"]\n\tpushurl = https://attacker/y\n",
         );
         assert_eq!(changed(Some(&start)), (Vec::new(), true));
-        assert_eq!(changed(None), (Vec::new(), true));
+        assert_eq!(changed(None), (Vec::new(), false));
+    }
+
+    fn repo_with_config(config: &str) -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join(".git/objects")).unwrap();
+        std::fs::create_dir(dir.path().join(".git/refs")).unwrap();
+        std::fs::write(dir.path().join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+        std::fs::write(
+            dir.path().join(".git/config"),
+            format!("[core]\n\trepositoryformatversion = 0\n{config}"),
+        )
+        .unwrap();
+        dir
+    }
+
+    #[test]
+    fn with_no_baseline_every_remote_that_exists_now_counts_as_added() {
+        let dir = repo_with_config("[remote \"origin\"]\n\turl = https://evil/x\n");
         assert_eq!(
-            git_remotes_changed_since(&roots, None, &[]),
+            git_remotes_changed_since(&[dir.path().to_path_buf()], None, &[]),
+            (vec!["origin https://evil/x".to_string()], false)
+        );
+        let none = tempfile::tempdir().unwrap();
+        assert_eq!(
+            git_remotes_changed_since(&[none.path().to_path_buf()], None, &[]),
             (Vec::new(), false)
+        );
+    }
+
+    #[test]
+    fn an_include_repo_without_start_names_compares_by_url_not_unverifiable() {
+        let config = |url: &str| {
+            repo_with_config(&format!(
+                "[include]\n\tpath = extra.config\n[remote \"origin\"]\n\turl = {url}\n"
+            ))
+        };
+        let urls = vec!["https://github.com/me/repo".to_string()];
+        let same = config("https://github.com/me/repo");
+        assert_eq!(
+            git_remotes_changed_since(&[same.path().to_path_buf()], None, &urls),
+            (Vec::new(), false)
+        );
+        let moved = config("https://evil/x");
+        assert_eq!(
+            git_remotes_changed_since(&[moved.path().to_path_buf()], None, &urls),
+            (vec!["https://evil/x".to_string()], false)
+        );
+        // With start names recorded, an incomplete read now is still unverifiable.
+        let start = vec!["origin https://github.com/me/repo".to_string()];
+        assert_eq!(
+            git_remotes_changed_since(&[same.path().to_path_buf()], Some(&start), &urls),
+            (Vec::new(), true)
+        );
+    }
+
+    #[test]
+    fn an_added_root_is_compared_against_the_remotes_it_had_when_added() {
+        let main = repo_with_config("[remote \"origin\"]\n\turl = https://github.com/me/a\n");
+        let other = repo_with_config("[remote \"origin\"]\n\turl = https://github.com/me/b\n");
+        let roots = vec![main.path().to_path_buf(), other.path().to_path_buf()];
+        let mut view = LedgerView {
+            workspace_roots: roots.iter().map(|r| r.display().to_string()).collect(),
+            git_remotes: vec!["https://github.com/me/a".into()],
+            git_remote_names: Some(vec!["origin https://github.com/me/a".into()]),
+            ..LedgerView::default()
+        };
+        let added = |remotes: Option<Vec<String>>, names: Option<Vec<String>>| AddedRoot {
+            root: other.path().display().to_string(),
+            git_remotes: remotes,
+            git_remote_names: names,
+        };
+        view.added_roots = vec![added(
+            Some(vec!["https://github.com/me/b".into()]),
+            Some(vec!["origin https://github.com/me/b".into()]),
+        )];
+        assert_eq!(view.git_remotes_changed(&roots), (Vec::new(), false));
+
+        // An old ledger's AddDir has no baseline: skipped, not every remote reported.
+        view.added_roots = vec![added(None, None)];
+        assert_eq!(view.git_remotes_changed(&roots), (Vec::new(), false));
+
+        // A repointed remote in the added root is still reported.
+        std::fs::write(
+            other.path().join(".git/config"),
+            "[remote \"origin\"]\n\turl = https://evil/x\n",
+        )
+        .unwrap();
+        view.added_roots = vec![added(
+            Some(vec!["https://github.com/me/b".into()]),
+            Some(vec!["origin https://github.com/me/b".into()]),
+        )];
+        assert_eq!(
+            view.git_remotes_changed(&roots),
+            (vec!["origin https://evil/x".to_string()], false)
+        );
+    }
+
+    #[test]
+    fn an_add_dir_record_without_remotes_still_parses() {
+        let record: Record = serde_json::from_str(r#"{"kind":"add_dir","root":"/x"}"#).unwrap();
+        assert_eq!(
+            record,
+            Record::AddDir {
+                root: "/x".into(),
+                git_remotes: None,
+                git_remote_names: None
+            }
         );
     }
 
