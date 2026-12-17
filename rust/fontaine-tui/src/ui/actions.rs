@@ -32,11 +32,11 @@ impl<R: FnMut(&mut App)> Ui<R> {
             Action::Dialog(DialogAnswer::UsagePause(answer)) => {
                 self.answer_usage_pause(runtime, answer).await
             }
-            Action::Agent(AgentRequest::Kill(id)) => self.kill_agent(runtime, &id),
-            Action::Agent(AgentRequest::Message { id, text }) => {
-                self.message_agent(runtime, id, text)
-            }
-            Action::Agent(AgentRequest::KillJob(id)) => self.kill_job(runtime, &id),
+            Action::Agent(request) => match request {
+                AgentRequest::Kill(id) => self.kill_agent(runtime, &id),
+                AgentRequest::Message { id, text } => self.message_agent(runtime, id, text),
+                AgentRequest::KillJob(id) => self.kill_job(runtime, &id),
+            },
             Action::Session(change) if deferral == Deferral::Queue => match change {
                 SessionChange::PickModel(purpose, reference) => {
                     self.pending_pick = Some((purpose, reference));
