@@ -29,6 +29,7 @@ mod markdown;
 pub mod model_match;
 pub mod model_picker;
 mod notify;
+mod overlays;
 mod paste_burst;
 pub mod picker;
 pub mod plugin_prompt;

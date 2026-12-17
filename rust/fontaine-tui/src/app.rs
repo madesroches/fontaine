@@ -35,6 +35,7 @@ use crate::input::{
 use crate::keymap::Keymap;
 use crate::model_picker::{ModelPicker, PickerKey, PickerPurpose};
 use crate::notify::PromptKind;
+use crate::overlays::Layer;
 use crate::question::QuestionPanel;
 use crate::resume_picker::{ResumeKey, ResumePicker};
 use crate::rewind::{RewindKey, RewindPicker};
@@ -1251,26 +1252,12 @@ impl App {
         self.recent_warnings.push_back(message.to_string());
     }
 
-    /// The first prompt that waits for an answer, in `view::overlay`'s order, with its id. It
+    /// The first prompt that waits for an answer, in [`App::layers`] order, with its id. It
     /// looks at pending state rather than the displayed overlay, so a prompt under a panel that
     /// outranks it still counts.
     pub(crate) fn pending_prompt(&self) -> Option<(PromptKind, u64)> {
-        if let Some(found) = self
-            .dialogs
-            .open()
-            .find_map(|d| Some((d.kind().prompt_kind()?, d.id())))
-        {
-            return Some(found);
-        }
-        if let Some(p) = &self.approval {
-            return Some((PromptKind::Approval, p.id));
-        }
-        if let Some(p) = self.questions.front() {
-            return Some((PromptKind::Question, p.id));
-        }
-        self.elicitations
-            .front()
-            .map(|p| (PromptKind::Elicitation, p.id()))
+        self.layers()
+            .find_map(|layer| Some((layer.prompt_kind()?, self.prompt_id(layer)?)))
     }
 
     /// Answers every open or queued prompt the way `AfkApprover` would, because nobody is asked
@@ -1380,55 +1367,49 @@ impl App {
         match input {
             Input::Key(key) if key.kind != KeyEventKind::Release => self.handle_key(key),
             Input::Paste(text) => {
-                // A pasted key lands in the dialog's masked field, never in the message box.
-                // Overlays that take keys before the dialog also own the paste.
-                let above_dialog = self.dialogs.any_open()
-                    || self.denied.is_some()
-                    || self.models.is_some()
-                    || self.resume.is_some()
-                    || self.rewind.is_some()
-                    || self.config.is_some();
-                if !above_dialog && let Some(dialog) = &mut self.accounts {
-                    dialog.handle_paste(&text);
-                } else if !above_dialog && let Some(screen) = &mut self.roles {
-                    screen.handle_paste(&text);
-                } else if above_dialog {
-                    // An overlay above the dialog owns the keys; nothing takes the paste.
-                } else if self.approval.is_some()
-                    || !self.questions.is_empty()
-                    || !self.elicitations.is_empty()
-                {
-                    // Only the MCP form takes a paste, into its focused field, and only when
-                    // it is the overlay `handle_key` would hand keys to.
-                    if self.approval.is_none()
-                        && self.questions.is_empty()
-                        && self.agents.is_none()
-                        && let Some(panel) = self.elicitations.front_mut()
-                    {
-                        panel.handle_paste(&text);
-                    }
-                } else if !self.covered() {
-                    if let Some(search) = &mut self.search {
-                        search.query.push_str(&text.replace(['\r', '\n'], " "));
-                        self.search_step(false);
-                    } else if let Some(pending) = dropped_pdf(&text) {
-                        // A terminal delivers a dropped file as a paste of its path; a PDF
-                        // becomes an attachment, other paths stay typed text.
-                        if pending.size > MAX_ATTACHMENT_BYTES {
-                            self.attach_notice = Some(format!(
-                                "{} is {} and was not attached: attachments are capped at {}",
-                                pending.label,
-                                fontaine_sdk::tools::notebook::human_size(pending.size),
-                                fontaine_sdk::tools::notebook::human_size(MAX_ATTACHMENT_BYTES),
-                            ));
-                        } else {
-                            self.input.attach(pending);
-                            self.history.reset();
+                // A pasted key lands in the dialog's masked field, never in the message box: the
+                // overlay that has the keys owns the paste.
+                match self.top_layer() {
+                    Some(Layer::Accounts) => {
+                        if let Some(dialog) = &mut self.accounts {
+                            dialog.handle_paste(&text);
                         }
-                    } else {
-                        self.input.insert_str(&text);
-                        self.history.reset();
-                        self.refresh_completion();
+                    }
+                    Some(Layer::Roles) => {
+                        if let Some(screen) = &mut self.roles {
+                            screen.handle_paste(&text);
+                        }
+                    }
+                    // Only the MCP form takes a paste, into its focused field.
+                    Some(Layer::Elicitation) => {
+                        if let Some(panel) = self.elicitations.front_mut() {
+                            panel.handle_paste(&text);
+                        }
+                    }
+                    Some(_) => {}
+                    None => {
+                        if let Some(search) = &mut self.search {
+                            search.query.push_str(&text.replace(['\r', '\n'], " "));
+                            self.search_step(false);
+                        } else if let Some(pending) = dropped_pdf(&text) {
+                            // A terminal delivers a dropped file as a paste of its path; a PDF
+                            // becomes an attachment, other paths stay typed text.
+                            if pending.size > MAX_ATTACHMENT_BYTES {
+                                self.attach_notice = Some(format!(
+                                    "{} is {} and was not attached: attachments are capped at {}",
+                                    pending.label,
+                                    fontaine_sdk::tools::notebook::human_size(pending.size),
+                                    fontaine_sdk::tools::notebook::human_size(MAX_ATTACHMENT_BYTES),
+                                ));
+                            } else {
+                                self.input.attach(pending);
+                                self.history.reset();
+                            }
+                        } else {
+                            self.input.insert_str(&text);
+                            self.history.reset();
+                            self.refresh_completion();
+                        }
                     }
                 }
                 Action::None
@@ -1509,7 +1490,7 @@ impl App {
 
     /// Whether an overlay has the keyboard.
     pub fn covered(&self) -> bool {
-        self.dialogs.is_open(DialogKind::Ticket) || self.covered_by_other_than_ticket()
+        self.layers().next().is_some()
     }
 
     /// Whether a one-off dialog covers the live area. The per-call dialogs are left out: closing
@@ -1517,28 +1498,13 @@ impl App {
     /// A one-off dialog counts even with a per-call dialog pending: it is drawn ahead of it. The
     /// transcript view is the exception to "drawn": it is hidden while one is pending, yet counts.
     pub(crate) fn overlay_open(&self) -> bool {
-        self.dialogs.any_open() || self.one_off_other_than_ticket()
+        self.layers().any(|layer| !layer.per_call())
     }
 
     /// Whether an overlay other than the ticket dialog has the keyboard.
     pub(crate) fn covered_by_other_than_ticket(&self) -> bool {
-        self.approval.is_some()
-            || !self.questions.is_empty()
-            || !self.elicitations.is_empty()
-            || self.one_off_other_than_ticket()
-    }
-
-    fn one_off_other_than_ticket(&self) -> bool {
-        self.dialogs.open().any(|d| d.kind() != DialogKind::Ticket)
-            || self.denied.is_some()
-            || self.models.is_some()
-            || self.resume.is_some()
-            || self.rewind.is_some()
-            || self.config.is_some()
-            || self.accounts.is_some()
-            || self.roles.is_some()
-            || self.agents.is_some()
-            || self.transcript_view.is_some()
+        self.layers()
+            .any(|layer| layer != Layer::Dialog(DialogKind::Ticket))
     }
 
     fn handle_key(&mut self, mut key: KeyEvent) -> Action {
@@ -1571,209 +1537,246 @@ impl App {
             .approval
             .as_ref()
             .is_some_and(Approval::is_typing_feedback);
-        if let Some(Dialog::Ticket(prompt)) = self.dialogs.get_mut(DialogKind::Ticket) {
-            return match prompt.handle_key(key) {
-                crate::ticket_prompt::TicketKey::None => Action::None,
-                crate::ticket_prompt::TicketKey::Copy => Action::CopyTicket,
-                crate::ticket_prompt::TicketKey::Dismiss => {
-                    self.dialogs.close(DialogKind::Ticket);
-                    Action::None
-                }
-            };
-        }
-        if let Some(list) = &mut self.denied {
-            return match list.handle_key(key) {
-                DeniedKey::None => Action::None,
-                DeniedKey::Close => {
-                    self.denied = None;
-                    Action::None
-                }
-                DeniedKey::Retry(index) => Action::RetryDenied(index),
-            };
-        }
-        if let Some(dialog) = self.dialogs.front_mut() {
-            let kind = dialog.kind();
-            let (action, close) = match dialog {
-                // The driver's `finish_*` closes these once the answer is carried out.
-                Dialog::Unavailable(p) => (p.handle_key(key).map(Action::Guardian), false),
-                Dialog::UsagePause(p) => (p.handle_key(key).map(Action::UsagePause), false),
-                Dialog::Server(p) => (p.handle_key(key).map(Action::Server), true),
-                Dialog::Pairing(p) => (p.handle_key(key).map(Action::Pairing), true),
-                Dialog::GuardianOff(p) => (p.handle_key(key).map(Action::GuardianOff), true),
-                Dialog::Bug(p) => match p.handle_key(key) {
-                    Some(answer) => {
-                        let close = !matches!(answer, crate::bug_prompt::BugAnswer::Level(_));
-                        (Some(Action::Bug(answer)), close)
+        match self.top_layer() {
+            Some(Layer::Dialog(DialogKind::Ticket)) => {
+                let Some(Dialog::Ticket(prompt)) = self.dialogs.get_mut(DialogKind::Ticket) else {
+                    unreachable!("the ticket is the top layer, so it is open")
+                };
+                return match prompt.handle_key(key) {
+                    crate::ticket_prompt::TicketKey::None => Action::None,
+                    crate::ticket_prompt::TicketKey::Copy => Action::CopyTicket,
+                    crate::ticket_prompt::TicketKey::Dismiss => {
+                        self.dialogs.close(DialogKind::Ticket);
+                        Action::None
                     }
-                    None => (None, false),
-                },
-                Dialog::AfkReview(p) => (p.handle_key(key).map(Action::AfkReview), true),
-                Dialog::SkillTrust(p) => (p.handle_key(key).map(Action::SkillTrust), true),
-                Dialog::Plugin(p) => (p.handle_key(key).map(Action::PluginApprove), true),
-                Dialog::SetupReview(p) => (p.handle_key(key).map(Action::SetupReview), true),
-                Dialog::SetupComposition(p) => {
-                    (p.handle_key(key).map(Action::SetupComposition), true)
-                }
-                // The ticket's branch above returns whenever it is open.
-                Dialog::Ticket(_) => (None, false),
-            };
-            // A key the dialog ignores must not dismiss it: the answer grace depends on this.
-            if close && action.is_some() {
-                self.dialogs.close(kind);
+                };
             }
-            return action.unwrap_or(Action::None);
-        }
-        if let Some(picker) = &mut self.models {
-            let purpose = picker.purpose();
-            return match picker.handle_key(key) {
-                PickerKey::None => Action::None,
-                PickerKey::Close => {
-                    self.models = None;
-                    Action::None
-                }
-                PickerKey::Pick(PickerPurpose::RoleEntry, entry) => {
-                    // The roles screen stays open under the picker and takes the entry.
-                    self.models = None;
-                    if let Some(screen) = &mut self.roles {
-                        screen.finish(RolesOutcome::Picked(entry));
+            Some(Layer::Denied) => {
+                let Some(list) = &mut self.denied else {
+                    unreachable!("the denied list is the top layer, so it is open")
+                };
+                return match list.handle_key(key) {
+                    DeniedKey::None => Action::None,
+                    DeniedKey::Close => {
+                        self.denied = None;
+                        Action::None
                     }
-                    Action::None
+                    DeniedKey::Retry(index) => Action::RetryDenied(index),
+                };
+            }
+            Some(Layer::Dialog(_)) => {
+                let Some(dialog) = self.dialogs.front_mut() else {
+                    unreachable!("a dialog is the top layer, so it is open")
+                };
+                let kind = dialog.kind();
+                let (action, close) = match dialog {
+                    // The driver's `finish_*` closes these once the answer is carried out.
+                    Dialog::Unavailable(p) => (p.handle_key(key).map(Action::Guardian), false),
+                    Dialog::UsagePause(p) => (p.handle_key(key).map(Action::UsagePause), false),
+                    Dialog::Server(p) => (p.handle_key(key).map(Action::Server), true),
+                    Dialog::Pairing(p) => (p.handle_key(key).map(Action::Pairing), true),
+                    Dialog::GuardianOff(p) => (p.handle_key(key).map(Action::GuardianOff), true),
+                    Dialog::Bug(p) => match p.handle_key(key) {
+                        Some(answer) => {
+                            let close = !matches!(answer, crate::bug_prompt::BugAnswer::Level(_));
+                            (Some(Action::Bug(answer)), close)
+                        }
+                        None => (None, false),
+                    },
+                    Dialog::AfkReview(p) => (p.handle_key(key).map(Action::AfkReview), true),
+                    Dialog::SkillTrust(p) => (p.handle_key(key).map(Action::SkillTrust), true),
+                    Dialog::Plugin(p) => (p.handle_key(key).map(Action::PluginApprove), true),
+                    Dialog::SetupReview(p) => (p.handle_key(key).map(Action::SetupReview), true),
+                    Dialog::SetupComposition(p) => {
+                        (p.handle_key(key).map(Action::SetupComposition), true)
+                    }
+                    // The ticket's branch above returns whenever it is open.
+                    Dialog::Ticket(_) => (None, false),
+                };
+                // A key the dialog ignores must not dismiss it: the answer grace depends on this.
+                if close && action.is_some() {
+                    self.dialogs.close(kind);
                 }
-                PickerKey::Pick(_, reference) => {
-                    self.models = None;
-                    Action::PickModel(purpose, reference)
-                }
-                PickerKey::ManageAccounts => {
-                    self.models = None;
-                    Action::OpenAccounts
-                }
-            };
-        }
-        if let Some(picker) = &mut self.resume {
-            return match picker.handle_key(key) {
-                ResumeKey::None => Action::None,
-                ResumeKey::Close => {
-                    self.resume = None;
-                    Action::None
-                }
-                ResumeKey::Pick(id) => {
-                    self.resume = None;
-                    Action::ResumeSession(id)
-                }
-            };
-        }
-        if let Some(picker) = &mut self.rewind {
-            return match picker.handle_key(key) {
-                RewindKey::None => Action::None,
-                RewindKey::Close => {
-                    self.rewind = None;
-                    Action::None
-                }
-                RewindKey::Select(turn) => Action::SelectRewind(turn),
-                RewindKey::Run {
-                    plan,
-                    what,
-                    overwrite_changed,
-                } => {
-                    self.rewind = None;
-                    Action::Rewind {
+                return action.unwrap_or(Action::None);
+            }
+            Some(Layer::Models) => {
+                let Some(picker) = &mut self.models else {
+                    unreachable!("models is the top layer, so it is open")
+                };
+                let purpose = picker.purpose();
+                return match picker.handle_key(key) {
+                    PickerKey::None => Action::None,
+                    PickerKey::Close => {
+                        self.models = None;
+                        Action::None
+                    }
+                    PickerKey::Pick(PickerPurpose::RoleEntry, entry) => {
+                        // The roles screen stays open under the picker and takes the entry.
+                        self.models = None;
+                        if let Some(screen) = &mut self.roles {
+                            screen.finish(RolesOutcome::Picked(entry));
+                        }
+                        Action::None
+                    }
+                    PickerKey::Pick(_, reference) => {
+                        self.models = None;
+                        Action::PickModel(purpose, reference)
+                    }
+                    PickerKey::ManageAccounts => {
+                        self.models = None;
+                        Action::OpenAccounts
+                    }
+                };
+            }
+            Some(Layer::Resume) => {
+                let Some(picker) = &mut self.resume else {
+                    unreachable!("resume is the top layer, so it is open")
+                };
+                return match picker.handle_key(key) {
+                    ResumeKey::None => Action::None,
+                    ResumeKey::Close => {
+                        self.resume = None;
+                        Action::None
+                    }
+                    ResumeKey::Pick(id) => {
+                        self.resume = None;
+                        Action::ResumeSession(id)
+                    }
+                };
+            }
+            Some(Layer::Rewind) => {
+                let Some(picker) = &mut self.rewind else {
+                    unreachable!("rewind is the top layer, so it is open")
+                };
+                return match picker.handle_key(key) {
+                    RewindKey::None => Action::None,
+                    RewindKey::Close => {
+                        self.rewind = None;
+                        Action::None
+                    }
+                    RewindKey::Select(turn) => Action::SelectRewind(turn),
+                    RewindKey::Run {
                         plan,
                         what,
                         overwrite_changed,
+                    } => {
+                        self.rewind = None;
+                        Action::Rewind {
+                            plan,
+                            what,
+                            overwrite_changed,
+                        }
                     }
-                }
-            };
-        }
-        if let Some(panel) = &mut self.config {
-            return match panel.handle_key(key) {
-                ConfigKey::None => Action::None,
-                ConfigKey::Close => {
-                    self.config = None;
-                    Action::None
-                }
-                ConfigKey::OpenPicker(slot) => {
-                    self.config = None;
-                    Action::OpenPicker(slot)
-                }
-                ConfigKey::OpenAccounts => {
-                    self.config = None;
-                    Action::OpenAccounts
-                }
-                ConfigKey::OpenRoles => {
-                    self.config = None;
-                    Action::OpenRoles
-                }
-                change @ (ConfigKey::Save { .. } | ConfigKey::Reset(_)) => Action::Config(change),
-            };
-        }
-        if let Some(dialog) = &mut self.accounts {
-            return match dialog.handle_key(key) {
-                AccountsKey::None => Action::None,
-                AccountsKey::Close => {
-                    self.accounts = None;
-                    Action::None
-                }
-                // The model picker takes the screen the dialog had.
-                request @ AccountsKey::PickModel(_) => {
-                    self.accounts = None;
-                    Action::Accounts(request)
-                }
-                request => Action::Accounts(request),
-            };
-        }
-        if let Some(screen) = &mut self.roles {
-            return match screen.handle_key(key) {
-                RolesKey::None => Action::None,
-                RolesKey::Close => {
-                    self.roles = None;
-                    Action::None
-                }
-                request => Action::Roles(request),
-            };
-        }
-        // The panel can be open over a pending approval, and takes the keys while it is.
-        if let Some(panel) = &mut self.agents {
-            return match panel.handle_key(key) {
-                PanelKey::None => Action::None,
-                PanelKey::Close => {
-                    self.agents = None;
-                    // Rows the screen wrote into scrollback while the panel was tall left the
-                    // last messages out of sight; the transcript is written again in full.
-                    if std::mem::take(&mut self.committed_under_overlay) {
-                        self.view(self.viewing.clone());
-                    }
-                    Action::None
-                }
-                PanelKey::View(id) => {
-                    self.agents = None;
-                    if self.viewing.as_deref() != Some(id.as_str()) {
-                        self.view(Some(id));
-                    } else if std::mem::take(&mut self.committed_under_overlay) {
-                        self.view(self.viewing.clone());
-                    }
-                    Action::None
-                }
-                PanelKey::Kill(id) => Action::KillAgent(id),
-                PanelKey::KillJob(id) => Action::KillJob(id),
-            };
-        }
-        if crate::view::transcript_has_keys(self) {
-            let closed = self
-                .transcript_view
-                .as_mut()
-                .is_some_and(|open| open.handle_key(key, mapped) == TranscriptKey::Close);
-            if closed {
-                self.close_transcript();
+                };
             }
-            return Action::None;
-        }
-        if self.approval.is_none() && !self.questions.is_empty() {
-            self.question_key(key);
-            return Action::None;
-        }
-        if self.approval.is_none() && !self.elicitations.is_empty() {
-            self.elicitation_key(key);
-            return Action::None;
+            Some(Layer::Config) => {
+                let Some(panel) = &mut self.config else {
+                    unreachable!("config is the top layer, so it is open")
+                };
+                return match panel.handle_key(key) {
+                    ConfigKey::None => Action::None,
+                    ConfigKey::Close => {
+                        self.config = None;
+                        Action::None
+                    }
+                    ConfigKey::OpenPicker(slot) => {
+                        self.config = None;
+                        Action::OpenPicker(slot)
+                    }
+                    ConfigKey::OpenAccounts => {
+                        self.config = None;
+                        Action::OpenAccounts
+                    }
+                    ConfigKey::OpenRoles => {
+                        self.config = None;
+                        Action::OpenRoles
+                    }
+                    change @ (ConfigKey::Save { .. } | ConfigKey::Reset(_)) => {
+                        Action::Config(change)
+                    }
+                };
+            }
+            Some(Layer::Accounts) => {
+                let Some(dialog) = &mut self.accounts else {
+                    unreachable!("accounts is the top layer, so it is open")
+                };
+                return match dialog.handle_key(key) {
+                    AccountsKey::None => Action::None,
+                    AccountsKey::Close => {
+                        self.accounts = None;
+                        Action::None
+                    }
+                    // The model picker takes the screen the dialog had.
+                    request @ AccountsKey::PickModel(_) => {
+                        self.accounts = None;
+                        Action::Accounts(request)
+                    }
+                    request => Action::Accounts(request),
+                };
+            }
+            Some(Layer::Roles) => {
+                let Some(screen) = &mut self.roles else {
+                    unreachable!("roles is the top layer, so it is open")
+                };
+                return match screen.handle_key(key) {
+                    RolesKey::None => Action::None,
+                    RolesKey::Close => {
+                        self.roles = None;
+                        Action::None
+                    }
+                    request => Action::Roles(request),
+                };
+            }
+            // The panel can be open over a pending approval, and takes the keys while it is.
+            Some(Layer::Agents) => {
+                let Some(panel) = &mut self.agents else {
+                    unreachable!("agents is the top layer, so it is open")
+                };
+                return match panel.handle_key(key) {
+                    PanelKey::None => Action::None,
+                    PanelKey::Close => {
+                        self.agents = None;
+                        // Rows the screen wrote into scrollback while the panel was tall left the
+                        // last messages out of sight; the transcript is written again in full.
+                        if std::mem::take(&mut self.committed_under_overlay) {
+                            self.view(self.viewing.clone());
+                        }
+                        Action::None
+                    }
+                    PanelKey::View(id) => {
+                        self.agents = None;
+                        if self.viewing.as_deref() != Some(id.as_str()) {
+                            self.view(Some(id));
+                        } else if std::mem::take(&mut self.committed_under_overlay) {
+                            self.view(self.viewing.clone());
+                        }
+                        Action::None
+                    }
+                    PanelKey::Kill(id) => Action::KillAgent(id),
+                    PanelKey::KillJob(id) => Action::KillJob(id),
+                };
+            }
+            Some(Layer::Transcript) => {
+                let closed = self
+                    .transcript_view
+                    .as_mut()
+                    .is_some_and(|open| open.handle_key(key, mapped) == TranscriptKey::Close);
+                if closed {
+                    self.close_transcript();
+                }
+                return Action::None;
+            }
+            Some(Layer::Question) => {
+                self.question_key(key);
+                return Action::None;
+            }
+            Some(Layer::Elicitation) => {
+                self.elicitation_key(key);
+                return Action::None;
+            }
+            // The approval's own keys come after the global arms below, which must see keys
+            // while it is up.
+            Some(Layer::Approval) | None => {}
         }
         if control
             && matches!(key.code, KeyCode::Char('p' | 'n'))
@@ -6010,5 +6013,312 @@ mod tests {
             app.dialogs.close(kind);
         }
         assert!(app.pending_prompt().is_none());
+    }
+
+    fn all_dialogs_but_ticket(app: &mut App) {
+        let confirm = || ConfirmPrompt::new("t".into(), Vec::new(), "");
+        let (pause, _choice) = usage_pause_prompt();
+        for dialog in [
+            Dialog::SetupComposition(crate::setup_prompt::CompositionPrompt::new(vec![hosted()])),
+            Dialog::SetupReview(confirm()),
+            Dialog::Plugin(confirm()),
+            Dialog::SkillTrust(confirm()),
+            Dialog::AfkReview(confirm()),
+            Dialog::Bug(crate::bug_prompt::BugPrompt::new(
+                "t".into(),
+                "b".into(),
+                fontaine_sdk::core::bug_report::Level::Minimal,
+                false,
+            )),
+            Dialog::GuardianOff(confirm()),
+            Dialog::Pairing(confirm()),
+            Dialog::Server(confirm()),
+            Dialog::UsagePause(pause),
+            Dialog::Unavailable(unavailable()),
+        ] {
+            app.dialogs.begin(dialog);
+        }
+    }
+
+    fn model_picker() -> ModelPicker {
+        ModelPicker::new(
+            PickerPurpose::Main,
+            "model".into(),
+            None,
+            Vec::new(),
+            Vec::new(),
+        )
+    }
+
+    fn config_panel() -> ConfigPanel {
+        let dir = tempfile::tempdir().unwrap();
+        let config_dir = dir.path().join("config");
+        std::fs::create_dir_all(&config_dir).unwrap();
+        let work = dir.path().join("work");
+        std::fs::create_dir_all(&work).unwrap();
+        let config = fontaine_sdk::core::config::load(&fontaine_sdk::core::config::LoadParams {
+            launch_dir: &work,
+            config_dir: &config_dir,
+            data_dir: dir.path(),
+            settings_file: None,
+            cli_rules: Default::default(),
+            env: &|_| None,
+        })
+        .unwrap();
+        let running = fontaine_sdk::core::config_catalog::Running {
+            theme: config.tui.theme.as_str(),
+            main_model: "work/opus",
+            guardian_model: None,
+            effort: None,
+        };
+        ConfigPanel::new(&config, &running, None, &Default::default())
+    }
+
+    fn open_picker_layers(app: &mut App) {
+        app.models = Some(model_picker());
+        app.resume = Some(ResumePicker::new(Vec::new(), std::time::SystemTime::now()));
+        app.rewind = Some(RewindPicker::new(Vec::new()));
+        app.config = Some(config_panel());
+        app.accounts = Some(dialog_on_key_screen());
+        app.roles = Some(roles_screen());
+        app.agents = Some(AgentsPanel::new());
+    }
+
+    /// Closes the top layer by emptying its slot.
+    fn close_layer(app: &mut App, layer: Layer) {
+        match layer {
+            Layer::Dialog(kind) => {
+                app.dialogs.close(kind);
+            }
+            Layer::Denied => app.denied = None,
+            Layer::Models => app.models = None,
+            Layer::Resume => app.resume = None,
+            Layer::Rewind => app.rewind = None,
+            Layer::Config => app.config = None,
+            Layer::Accounts => app.accounts = None,
+            Layer::Roles => app.roles = None,
+            Layer::Agents => app.agents = None,
+            Layer::Approval => app.approval = None,
+            Layer::Question => {
+                app.questions.pop_front();
+            }
+            Layer::Elicitation => {
+                app.elicitations.pop_front();
+            }
+            Layer::Transcript => app.transcript_view = None,
+        }
+    }
+
+    #[test]
+    fn layers_list_every_open_overlay_in_one_order() {
+        let mut app = app();
+        all_dialogs_but_ticket(&mut app);
+        app.dialogs
+            .begin(Dialog::Ticket(crate::ticket_prompt::TicketPrompt::new(
+                "t".into(),
+                "q".into(),
+                "1m".into(),
+            )));
+        app.denied = Some(DeniedList::new(Vec::new()));
+        open_picker_layers(&mut app);
+        app.approval = Some(approval());
+        app.begin_question("root".into(), vec![ask(false)], oneshot::channel().0);
+        let _rx = open_elicitation(&mut app);
+        app.transcript_view = Some(TranscriptView::new());
+
+        let mut expected = vec![Layer::Dialog(DialogKind::Ticket), Layer::Denied];
+        expected.extend(
+            DialogKind::ALL
+                .into_iter()
+                .filter(|kind| *kind != DialogKind::Ticket)
+                .map(Layer::Dialog),
+        );
+        expected.extend([
+            Layer::Models,
+            Layer::Resume,
+            Layer::Rewind,
+            Layer::Config,
+            Layer::Accounts,
+            Layer::Roles,
+            Layer::Agents,
+            Layer::Approval,
+            Layer::Question,
+            Layer::Elicitation,
+            Layer::Transcript,
+        ]);
+        assert_eq!(app.layers().collect::<Vec<_>>(), expected);
+
+        while let Some(top) = app.top_layer() {
+            let title = crate::view::overlay(&app, 80, 40, false).title;
+            let expected_title = match top {
+                Layer::Dialog(kind) => kind.title(),
+                Layer::Denied => "denied",
+                Layer::Models => "model",
+                Layer::Resume => "resume",
+                Layer::Rewind => "rewind",
+                Layer::Config => "config",
+                Layer::Accounts => "accounts",
+                Layer::Roles => "roles",
+                Layer::Agents => "agents",
+                Layer::Approval => "approval",
+                Layer::Question => "question",
+                Layer::Elicitation => "MCP input",
+                Layer::Transcript => "transcript",
+            };
+            assert_eq!(title, expected_title, "{top:?}");
+            // Every overlay here was opened once, so each prompt's id is 1 (a hand-built
+            // approval keeps 0).
+            use crate::notify::PromptKind as P;
+            let first_prompt = app.layers().find_map(|l| match l {
+                Layer::Dialog(DialogKind::Ticket) => None,
+                Layer::Dialog(DialogKind::Unavailable) => Some((P::Unavailable, 1)),
+                Layer::Dialog(DialogKind::UsagePause) => Some((P::UsagePause, 1)),
+                Layer::Dialog(DialogKind::Server) => Some((P::Server, 1)),
+                Layer::Dialog(DialogKind::Pairing) => Some((P::Pairing, 1)),
+                Layer::Dialog(DialogKind::GuardianOff) => Some((P::GuardianOff, 1)),
+                Layer::Dialog(DialogKind::Bug) => Some((P::Bug, 1)),
+                Layer::Dialog(DialogKind::AfkReview) => Some((P::AfkReview, 1)),
+                Layer::Dialog(DialogKind::SkillTrust) => Some((P::Skills, 1)),
+                Layer::Dialog(DialogKind::Plugin) => Some((P::Plugin, 1)),
+                Layer::Dialog(DialogKind::SetupReview) => Some((P::SetupReview, 1)),
+                Layer::Dialog(DialogKind::SetupComposition) => Some((P::SetupComposition, 1)),
+                Layer::Approval => Some((P::Approval, 0)),
+                Layer::Question => Some((P::Question, 1)),
+                Layer::Elicitation => Some((P::Elicitation, 1)),
+                _ => None,
+            });
+            assert_eq!(app.pending_prompt(), first_prompt, "{top:?}");
+            assert_eq!(
+                crate::view::transcript_has_keys(&app),
+                top == Layer::Transcript,
+                "{top:?}"
+            );
+            close_layer(&mut app, top);
+        }
+        assert!(app.pending_prompt().is_none());
+        assert!(!app.covered());
+    }
+
+    #[test]
+    fn a_paste_follows_the_top_layer() {
+        let mut app = app();
+        app.accounts = Some(dialog_on_key_screen());
+        app.models = Some(model_picker());
+        app.handle_input(Input::Paste("sk-abc".into()));
+        assert!(app.input.is_empty());
+        app.models = None;
+        assert_eq!(
+            {
+                app.handle_input(Input::Paste("sk-abc".into()));
+                press(&mut app, KeyCode::Enter)
+            },
+            Action::Accounts(AccountsKey::StoreKey {
+                account: "work".into(),
+                key: crate::accounts_screen::Secret::new("sk-abc"),
+            })
+        );
+
+        let mut app = self::app();
+        let mut rx = open_elicitation(&mut app);
+        app.agents = Some(AgentsPanel::new());
+        app.handle_input(Input::Paste("Ada".into()));
+        assert!(app.input.is_empty());
+        app.agents = None;
+        press(&mut app, KeyCode::Enter);
+        assert!(
+            rx.try_recv().is_err(),
+            "the dropped paste left the field empty"
+        );
+    }
+
+    #[test]
+    fn every_prompt_layer_draws_an_overlay_that_needs_an_answer() {
+        let check = |app: &App, layer: Layer| {
+            let overlay = crate::view::overlay(app, 80, 40, false);
+            assert_eq!(app.top_layer(), Some(layer));
+            assert_eq!(overlay.prompt, layer.prompt_kind(), "{layer:?}");
+            assert_eq!(
+                overlay.needs_answer(),
+                layer.prompt_kind().is_some(),
+                "{layer:?}"
+            );
+        };
+        for kind in DialogKind::ALL {
+            let mut app = app();
+            if kind == DialogKind::Ticket {
+                app.dialogs
+                    .begin(Dialog::Ticket(crate::ticket_prompt::TicketPrompt::new(
+                        "t".into(),
+                        "q".into(),
+                        "1m".into(),
+                    )));
+            } else {
+                all_dialogs_but_ticket(&mut app);
+                for other in DialogKind::ALL {
+                    if other != kind && other != DialogKind::Ticket {
+                        app.dialogs.close(other);
+                    }
+                }
+            }
+            check(&app, Layer::Dialog(kind));
+            assert_eq!(kind.prompt_kind().is_some(), kind != DialogKind::Ticket);
+        }
+        let mut app = self::app();
+        app.approval = Some(approval());
+        check(&app, Layer::Approval);
+        let mut app = self::app();
+        app.begin_question("root".into(), vec![ask(false)], oneshot::channel().0);
+        check(&app, Layer::Question);
+        let mut app = self::app();
+        let _rx = open_elicitation(&mut app);
+        check(&app, Layer::Elicitation);
+
+        type Open = fn(&mut App);
+        let panels: [(Layer, Open); 8] = [
+            (Layer::Denied, |a| {
+                a.denied = Some(DeniedList::new(Vec::new()))
+            }),
+            (Layer::Models, |a| a.models = Some(model_picker())),
+            (Layer::Resume, |a| {
+                a.resume = Some(ResumePicker::new(Vec::new(), std::time::SystemTime::now()));
+            }),
+            (Layer::Rewind, |a| {
+                a.rewind = Some(RewindPicker::new(Vec::new()))
+            }),
+            (Layer::Config, |a| a.config = Some(config_panel())),
+            (Layer::Accounts, |a| {
+                a.accounts = Some(dialog_on_key_screen())
+            }),
+            (Layer::Roles, |a| a.roles = Some(roles_screen())),
+            (Layer::Agents, |a| a.agents = Some(AgentsPanel::new())),
+        ];
+        for (layer, open) in panels {
+            let mut app = self::app();
+            open(&mut app);
+            check(&app, layer);
+        }
+        let mut app = self::app();
+        app.transcript_view = Some(TranscriptView::new());
+        check(&app, Layer::Transcript);
+    }
+
+    #[test]
+    fn covered_and_overlay_open_tell_per_call_prompts_from_one_off_overlays() {
+        let mut app = app();
+        app.approval = Some(approval());
+        assert!(app.covered() && !app.overlay_open());
+
+        let mut app = self::app();
+        app.transcript_view = Some(TranscriptView::new());
+        assert!(app.covered() && app.overlay_open());
+
+        let mut app = self::app();
+        app.dialogs
+            .begin(Dialog::Ticket(crate::ticket_prompt::TicketPrompt::new(
+                "t".into(),
+                "q".into(),
+                "1m".into(),
+            )));
+        assert!(app.covered() && !app.covered_by_other_than_ticket());
     }
 }
