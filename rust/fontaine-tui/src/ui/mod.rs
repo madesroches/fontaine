@@ -47,6 +47,14 @@ use fontaine_sdk::tools::jobs::JobInfo;
 use fontaine_sdk::tools::lock::read_recovering;
 use std::time::Duration;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PromptPhase {
+    /// A turn is running: every open prompt still belongs to a live call.
+    InTurn,
+    /// The turn has ended: only what outlives it opens.
+    AfterTurn,
+}
+
 /// Running background jobs as (shells, monitors).
 fn split(jobs: &[JobInfo]) -> (usize, usize) {
     let monitors = jobs.iter().filter(|job| job.monitor).count();
@@ -652,6 +660,18 @@ impl<R: FnMut(&mut App)> Ui<R> {
     }
 
     fn on_prompt(&mut self, runtime: Option<&AgentRuntime>, prompt: Prompt) {
+        self.open_prompt(runtime, prompt, PromptPhase::InTurn);
+    }
+
+    /// Handles what queued up during a turn that has ended: the asks belong to calls that no
+    /// longer exist, so they are dropped, but notices still count.
+    fn drain_prompts(&mut self) {
+        while let Ok(prompt) = self.prompts.try_recv() {
+            self.open_prompt(None, prompt, PromptPhase::AfterTurn);
+        }
+    }
+
+    fn open_prompt(&mut self, runtime: Option<&AgentRuntime>, prompt: Prompt, phase: PromptPhase) {
         let prompt = if self.app.afk {
             match answer_unattended(prompt) {
                 Ok(()) => return,
@@ -660,6 +680,7 @@ impl<R: FnMut(&mut App)> Ui<R> {
         } else {
             prompt
         };
+        let in_turn = phase == PromptPhase::InTurn;
         match prompt {
             // The call's turn was cut short while the prompt sat in the queue.
             Prompt::Ask(_, reply, _) if reply.is_closed() => {}
@@ -667,31 +688,6 @@ impl<R: FnMut(&mut App)> Ui<R> {
             Prompt::UsagePaused(_, reply) if reply.is_closed() => {}
             Prompt::Question(_, _, reply, _) if reply.is_closed() => {}
             Prompt::Elicit(_, reply) if reply.is_closed() => {}
-            Prompt::Elicit(request, reply) => self.app.begin_elicitation(*request, reply),
-            Prompt::Question(agent, questions, reply, by) => {
-                self.app
-                    .begin_question_with(agent, questions, reply, Some(by));
-            }
-            Prompt::Ask(request, reply, by) => {
-                self.app.begin_approval_with(*request, reply, Some(by));
-            }
-            Prompt::Unavailable(info, reply) => {
-                let candidates = runtime.map_or_else(Vec::new, AgentRuntime::guardian_candidates);
-                self.app
-                    .dialogs
-                    .begin(Dialog::Unavailable(UnavailablePrompt::new(
-                        *info, candidates, reply,
-                    )));
-            }
-            Prompt::UsagePaused(info, reply) => {
-                let candidates =
-                    runtime.map_or_else(Vec::new, |runtime| runtime.usage_switch_candidates(&info));
-                self.app
-                    .dialogs
-                    .begin(Dialog::UsagePause(UsagePausePrompt::new(
-                        *info, candidates, reply,
-                    )));
-            }
             Prompt::Notice(severity, message) => {
                 if severity == fontaine_sdk::core::notice::Severity::Warning {
                     self.app.remember_warning(&message);
@@ -702,58 +698,35 @@ impl<R: FnMut(&mut App)> Ui<R> {
                     hint: None,
                 })
             }
-        }
-    }
-
-    /// Handles what queued up during a turn that has ended: the asks belong to calls that no
-    /// longer exist, so they are dropped, but notices still count.
-    fn drain_prompts(&mut self) {
-        while let Ok(prompt) = self.prompts.try_recv() {
-            let prompt = if self.app.afk {
-                match answer_unattended(prompt) {
-                    Ok(()) => continue,
-                    Err(prompt) => prompt,
-                }
-            } else {
-                prompt
-            };
-            match prompt {
-                Prompt::Notice(severity, message) => {
-                    if severity == fontaine_sdk::core::notice::Severity::Warning {
-                        self.app.remember_warning(&message);
-                    }
-                    self.app.transcript.push_notice(Notice {
-                        severity,
-                        headline: message,
-                        hint: None,
-                    })
-                }
-                // A subagent's call is still waiting for its answer.
-                Prompt::Ask(request, reply, by)
-                    if request.agent != ROOT_AGENT && !reply.is_closed() =>
-                {
-                    self.app.begin_approval_with(*request, reply, Some(by));
-                }
-                // Asked while no call was in flight, so the request is still open.
-                Prompt::Elicit(request, reply) if !reply.is_closed() => {
-                    self.app.begin_elicitation(*request, reply);
-                }
-                // The pause outlives the turn that met it.
-                Prompt::UsagePaused(info, reply) if !reply.is_closed() => {
-                    self.app
-                        .dialogs
-                        .begin(Dialog::UsagePause(UsagePausePrompt::new(
-                            *info,
-                            Vec::new(),
-                            reply,
-                        )));
-                }
-                Prompt::Ask(..)
-                | Prompt::Unavailable(..)
-                | Prompt::UsagePaused(..)
-                | Prompt::Question(..)
-                | Prompt::Elicit(..) => {}
+            // Asked while no call was in flight, so the request is still open.
+            Prompt::Elicit(request, reply) => self.app.begin_elicitation(*request, reply),
+            // The pause outlives the turn that met it.
+            Prompt::UsagePaused(info, reply) => {
+                let candidates =
+                    runtime.map_or_else(Vec::new, |runtime| runtime.usage_switch_candidates(&info));
+                self.app
+                    .dialogs
+                    .begin(Dialog::UsagePause(UsagePausePrompt::new(
+                        *info, candidates, reply,
+                    )));
             }
+            Prompt::Question(agent, questions, reply, by) if in_turn => {
+                self.app
+                    .begin_question_with(agent, questions, reply, Some(by));
+            }
+            // After the turn only a subagent's call is still waiting for its answer.
+            Prompt::Ask(request, reply, by) if in_turn || request.agent != ROOT_AGENT => {
+                self.app.begin_approval_with(*request, reply, Some(by));
+            }
+            Prompt::Unavailable(info, reply) if in_turn => {
+                let candidates = runtime.map_or_else(Vec::new, AgentRuntime::guardian_candidates);
+                self.app
+                    .dialogs
+                    .begin(Dialog::Unavailable(UnavailablePrompt::new(
+                        *info, candidates, reply,
+                    )));
+            }
+            Prompt::Ask(..) | Prompt::Unavailable(..) | Prompt::Question(..) => {}
         }
     }
 

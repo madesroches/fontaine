@@ -1626,3 +1626,83 @@ async fn an_immediate_command_dispatched_at_idle_runs_its_handler_once() {
     ));
     assert!(ui.app.todos.expanded, "toggled exactly once");
 }
+
+/// Which of the prompts each phase opens, row for row.
+#[test]
+fn open_prompt_opens_what_each_phase_allows() {
+    use crate::ui::PromptPhase;
+    use fontaine_sdk::core::permissions::GuardianUnavailable;
+    use fontaine_sdk::core::quota::UsageRole;
+    use fontaine_sdk::core::usage_pause::PauseInfo;
+    use fontaine_sdk::tools::ask_user::{Question, QuestionOption};
+
+    // What is open afterwards: ask, subagent ask, elicitation, question, unavailable, pause,
+    // notice in the transcript.
+    fn run(phase: PromptPhase) -> [bool; 7] {
+        let (_tx, rx) = unbounded_channel();
+        let mut ui = ui(rx);
+        let mut keep = Vec::new();
+        let fed = |ui: &mut Ui<_>, prompt: Prompt| ui.open_prompt(None, prompt, phase);
+
+        let (prompt, answer) = ask();
+        keep.push(answer);
+        fed(&mut ui, prompt);
+        let ask_open = ui.app.approval.is_some();
+        ui.app.approval = None;
+
+        let (prompt, answer) = subagent_ask();
+        keep.push(answer);
+        fed(&mut ui, prompt);
+        let subagent_open = ui.app.approval.is_some();
+
+        let (reply, _elicit) = oneshot::channel();
+        fed(
+            &mut ui,
+            Prompt::Elicit(Box::new(ElicitRequest::Form(elicit_form())), reply),
+        );
+        let (reply, _question) = oneshot::channel();
+        let questions = vec![Question {
+            question: "Q?".into(),
+            header: "Pick".into(),
+            options: vec![QuestionOption {
+                label: "a".into(),
+                description: "a".into(),
+            }],
+            multi_select: false,
+        }];
+        fed(
+            &mut ui,
+            Prompt::Question("main".into(), questions, reply, Default::default()),
+        );
+        let (reply, _choice) = oneshot::channel();
+        let info = GuardianUnavailable {
+            model: "a/b".into(),
+            reason: "r".into(),
+            tool: "shell".into(),
+        };
+        fed(&mut ui, Prompt::Unavailable(Box::new(info), reply));
+        let (reply, _pause) = oneshot::channel();
+        let info = PauseInfo::new(UsageRole::Main, "acct", None);
+        fed(&mut ui, Prompt::UsagePaused(Box::new(info), reply));
+        let before = ui.app.transcript.entries.len();
+        fed(&mut ui, Prompt::Notice(Severity::Info, "n".into()));
+        [
+            ask_open,
+            subagent_open,
+            !ui.app.elicitations.is_empty(),
+            !ui.app.questions.is_empty(),
+            ui.app.dialogs.is_open(DialogKind::Unavailable),
+            ui.app.dialogs.is_open(DialogKind::UsagePause),
+            ui.app.transcript.entries.len() > before,
+        ]
+    }
+
+    assert_eq!(
+        run(PromptPhase::InTurn),
+        [true, true, true, true, true, true, true]
+    );
+    assert_eq!(
+        run(PromptPhase::AfterTurn),
+        [false, true, true, false, false, true, true]
+    );
+}
