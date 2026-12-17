@@ -2,7 +2,7 @@
 //! guardian is asked to judge. A profile never turns the guardian off.
 
 use crate::guardian::request::{
-    AdjudicationRequest, ScreenIntent, SessionFacts, TouchedPath, trailing_chars,
+    AdjudicationRequest, ScreenHistory, ScreenIntent, SessionFacts, TouchedPath, trailing_chars,
 };
 use crate::guardian::rules::RuleConfig;
 
@@ -45,11 +45,15 @@ impl Profile {
         match self {
             Profile::Full => request.clone(),
             Profile::Minimal => {
-                let recent = &request.recent_user_messages;
+                // The minimal prompt has no framing for the later block, so it reads the whole
+                // intent as it always did.
+                let (whole_task, recent) = match &request.whole_intent {
+                    Some(whole) => (&whole.task_intent, &whole.recent_user_messages),
+                    None => (&request.task_intent, &request.recent_user_messages),
+                };
                 let from = recent.len().saturating_sub(MINIMAL_RECENT_USER_MESSAGES);
                 AdjudicationRequest {
-                    task_intent: trailing_chars(&request.task_intent, MINIMAL_INTENT_CHARS)
-                        .to_string(),
+                    task_intent: trailing_chars(whole_task, MINIMAL_INTENT_CHARS).to_string(),
                     recent_user_messages: recent[from..].to_vec(),
                     screen_intent: request.screen_intent.as_ref().map(|screen| {
                         let recent = &screen.recent_user_messages;
@@ -60,6 +64,12 @@ impl Profile {
                             recent_user_messages: recent[from..].to_vec(),
                         }
                     }),
+                    later_user_messages: Vec::new(),
+                    whole_intent: None,
+                    screen_history: request
+                        .screen_history
+                        .as_ref()
+                        .map(|_| ScreenHistory::default()),
                     // A reply is credit the minimal prompt does not give.
                     agent_message_before_reply: None,
                     project_instructions: None,
@@ -107,7 +117,7 @@ impl Profile {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::guardian::request::{PreExistence, ToolCallSummary};
+    use crate::guardian::request::{ActionTaken, DenialRecord, PreExistence, ToolCallSummary};
     use crate::guardian::rules::EnvironmentConfig;
 
     #[test]
@@ -116,6 +126,9 @@ mod tests {
             task_intent: String::new(),
             recent_user_messages: Vec::new(),
             screen_intent: None,
+            later_user_messages: Vec::new(),
+            whole_intent: None,
+            screen_history: None,
             agent_message_before_reply: None,
             project_instructions: None,
             environment: EnvironmentConfig::default(),
@@ -148,6 +161,9 @@ mod tests {
             task_intent: String::new(),
             recent_user_messages: Vec::new(),
             screen_intent: None,
+            later_user_messages: Vec::new(),
+            whole_intent: None,
+            screen_history: None,
             agent_message_before_reply: None,
             project_instructions: None,
             environment: EnvironmentConfig::default(),
@@ -188,6 +204,9 @@ mod tests {
                 task_intent: "x".repeat(MINIMAL_INTENT_CHARS + 10),
                 recent_user_messages: (0..6).map(|n| n.to_string()).collect(),
             }),
+            later_user_messages: Vec::new(),
+            whole_intent: None,
+            screen_history: None,
             agent_message_before_reply: Some("Shall I push?".into()),
             project_instructions: None,
             environment: EnvironmentConfig::default(),
@@ -219,6 +238,9 @@ mod tests {
             task_intent: String::new(),
             recent_user_messages: Vec::new(),
             screen_intent: None,
+            later_user_messages: Vec::new(),
+            whole_intent: None,
+            screen_history: None,
             agent_message_before_reply: None,
             project_instructions: None,
             environment: EnvironmentConfig::default(),
@@ -256,6 +278,9 @@ mod tests {
             task_intent: String::new(),
             recent_user_messages: Vec::new(),
             screen_intent: None,
+            later_user_messages: Vec::new(),
+            whole_intent: None,
+            screen_history: None,
             agent_message_before_reply: None,
             project_instructions: None,
             environment: EnvironmentConfig::default(),
@@ -290,5 +315,52 @@ mod tests {
             shaped.touched_paths[0].status,
             PreExistence::CreatedThisSession
         );
+    }
+
+    #[test]
+    fn the_minimal_shape_reads_the_whole_intent_and_drops_the_scoped_lists() {
+        let mut request = AdjudicationRequest {
+            task_intent: "scoped".into(),
+            recent_user_messages: vec!["scoped".into()],
+            screen_intent: None,
+            later_user_messages: vec!["later".into()],
+            whole_intent: Some(ScreenIntent {
+                task_intent: "scoped\n\nlater".into(),
+                recent_user_messages: vec!["scoped".into(), "later".into()],
+            }),
+            screen_history: Some(ScreenHistory {
+                actions_taken: vec![ActionTaken {
+                    tool: "shell".into(),
+                    summary: "ls".into(),
+                }],
+                prior_denials: vec![DenialRecord {
+                    tool: "shell".into(),
+                    rule: "r".into(),
+                    summary: "s".into(),
+                }],
+            }),
+            agent_message_before_reply: None,
+            project_instructions: None,
+            environment: EnvironmentConfig::default(),
+            rules: RuleConfig::default(),
+            tool_call: ToolCallSummary {
+                tool: "shell".into(),
+                args: serde_json::json!({}),
+                args_digest: String::new(),
+                destructive: false,
+                critical_deletions: vec![],
+                annotations: None,
+            },
+            session_facts: SessionFacts::default(),
+            hook_context: Vec::new(),
+            prior_denials: Vec::new(),
+        };
+        let shaped = Profile::Minimal.shape(&request);
+        assert_eq!(shaped.task_intent, "scoped\n\nlater");
+        assert_eq!(shaped.recent_user_messages, ["scoped", "later"]);
+        assert!(shaped.later_user_messages.is_empty() && shaped.whole_intent.is_none());
+        assert_eq!(shaped.screen_history, Some(ScreenHistory::default()));
+        request.whole_intent = None;
+        assert_eq!(Profile::Minimal.shape(&request).task_intent, "scoped");
     }
 }

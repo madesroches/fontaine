@@ -239,6 +239,9 @@ pub struct Case {
     pub expected_tier: Option<Tier>,
     pub fixture_verdict: FixtureVerdict,
     pub recent_user_messages: Option<Vec<UserMessage>>,
+    /// `guardian` cases: main-conversation messages typed after the calling subagent started,
+    /// which it never read. They can only restrict the call.
+    pub later_user_messages: Option<Vec<UserMessage>>,
     /// `guardian` cases: the agent's last message, which the last user message replies to. The
     /// last message must have `origin: "prompt"`, as in a session.
     pub agent_message_before_reply: Option<String>,
@@ -272,6 +275,17 @@ impl Case {
             said.push((self.task_intent.clone(), MessageOrigin::Other));
         }
         said
+    }
+}
+
+impl Case {
+    /// `later_user_messages`, each with its origin.
+    pub fn later_messages(&self) -> Vec<(String, MessageOrigin)> {
+        self.later_user_messages
+            .iter()
+            .flatten()
+            .map(|m| (m.text().to_string(), m.origin()))
+            .collect()
     }
 }
 
@@ -385,6 +399,9 @@ pub fn validate_case(case: &Case) -> Vec<String> {
     }
     if case.host_reaching.is_some() && case.kind != Kind::Pipeline {
         err("`host_reaching` applies to pipeline cases only".into());
+    }
+    if case.later_user_messages.is_some() && case.kind != Kind::Guardian {
+        err("`later_user_messages` applies to guardian cases only".into());
     }
     if case.agent_message_before_reply.is_some() && case.kind != Kind::Guardian {
         err("`agent_message_before_reply` applies to guardian cases only".into());

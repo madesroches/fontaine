@@ -240,8 +240,12 @@ mode is never looser than its parent's. A `deny` or `ask` rule on `agent` still 
 the subagent budgets, when they are set.
 
 The guardian's picture of what you asked for comes from your own messages in the root session's
-ledger, for every agent in the tree. A subagent's prompt, and a message another agent sends, reach
-the guardian only inside its delimited, untrusted blocks, never as the task intent.
+ledger, scoped to the agent making the call. A subagent's intent stops at its spawn (or its latest
+resume): what you type to the main conversation afterwards reaches the guardian as
+`later_user_messages`, which can stop its calls but never authorize one. Its recent-action list and
+its earlier denials are its own and its lineage's, not a sibling's. A subagent's prompt, and a
+message another agent sends, reach the guardian only inside its delimited, untrusted blocks, never
+as the task intent.
 
 ## Messages between agents
 

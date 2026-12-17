@@ -612,6 +612,9 @@ mod tests {
             task_intent: "fix the build".into(),
             recent_user_messages: vec!["fix the build".into()],
             screen_intent: None,
+            later_user_messages: Vec::new(),
+            whole_intent: None,
+            screen_history: None,
             agent_message_before_reply: None,
             project_instructions: None,
             environment: EnvironmentConfig::default(),
@@ -776,7 +779,7 @@ mod tests {
         );
         let message = screen_message(&marked, question);
         assert!(message.contains("prior_denials"));
-        assert!(!message.contains("note: earlier guardian verdicts"));
+        assert!(!message.contains("note: earlier verdicts for this agent"));
         assert!(!message.contains("git_tracked"));
     }
 

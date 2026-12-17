@@ -20,6 +20,7 @@ use crate::core::owner_only;
 use crate::core::project_env::ProjectEnvironment;
 use crate::core::tier::Tier;
 use crate::core::usage_pause::PauseEnd;
+use crate::tools::gate::ROOT_AGENT;
 use crate::tools::lock::lock;
 
 pub const LEDGER_DIR: &str = "ledger";
@@ -447,6 +448,14 @@ pub struct AgentRecord {
     /// What it was told to do at spawn, when the record says. Agent-written, never intent.
     pub task: Option<String>,
     pub ended: Option<String>,
+    /// `user_messages.len()` when the agent was spawned or last resumed, in the coordinate of
+    /// `AgentMessage::after`: the main-conversation messages before it are what the agent's own
+    /// model read, so they are all the root intent it has.
+    pub intent_upto: usize,
+    /// `LedgerView::main_turns` at the same point.
+    pub turn_at_spawn: u64,
+    /// `LedgerView::denials.len()` at the same point.
+    pub denials_at_spawn: usize,
 }
 
 /// What the ledger's records add up to, kept beside the file so the guardian's request is built
@@ -482,6 +491,9 @@ pub struct LedgerView {
     pub next_agent: u64,
     pub actions: Vec<ActionEntry>,
     pub denials: Vec<DenialEntry>,
+    /// The main-conversation turns the human has started: every main `UserMessage` that is not a
+    /// dialog answer. A clear or a rewind never lowers it, so a turn number is never reused.
+    pub main_turns: u64,
     afk: AfkLedgerState,
     touched: HashSet<String>,
     /// Distinct resolved paths of allowed `write`, `edit` and `notebook_edit` calls, in the order
@@ -532,6 +544,7 @@ impl Default for LedgerView {
             next_agent: 1,
             actions: Vec::new(),
             denials: Vec::new(),
+            main_turns: 0,
             afk: AfkLedgerState::default(),
             touched: HashSet::new(),
             written: Vec::new(),
@@ -575,6 +588,8 @@ pub struct DenialEntry {
     pub agent: String,
     pub rule: String,
     pub summary: String,
+    /// `LedgerView::main_turns` when the denial was recorded.
+    pub turn: u64,
 }
 
 /// Whether a path was there before the session began.
@@ -593,21 +608,29 @@ impl LedgerView {
     /// and those typed to `caller` or one of its `ancestors`, in the order they were typed.
     /// The words of a sibling's or a descendant's view never count.
     pub fn intent_for(&self, ancestry: &[String]) -> Vec<String> {
-        self.intent_with_origin(ancestry)
+        self.intent_with_origin(ancestry, None)
             .into_iter()
             .map(|(text, _)| text)
             .collect()
     }
 
     /// `intent_for`, each message with its origin. A message typed to a subagent is `Other`.
-    pub fn intent_with_origin(&self, ancestry: &[String]) -> Vec<(String, MessageOrigin)> {
+    /// With `upto`, only the main-conversation messages before that position count: the ones the
+    /// caller's top ancestor had been given at its spawn. The messages typed in the views of
+    /// `ancestry` count wherever they fall.
+    pub fn intent_with_origin(
+        &self,
+        ancestry: &[String],
+        upto: Option<usize>,
+    ) -> Vec<(String, MessageOrigin)> {
         let mut merged = Vec::new();
         let mut agents = self
             .agent_messages
             .iter()
             .filter(|message| ancestry.contains(&message.agent))
             .peekable();
-        for (at, text) in self.user_messages.iter().enumerate() {
+        let cut = upto.unwrap_or(usize::MAX);
+        for (at, text) in self.user_messages.iter().enumerate().take(cut) {
             while let Some(message) = agents.next_if(|message| message.after <= at) {
                 merged.push((message.text.clone(), MessageOrigin::Other));
             }
@@ -618,23 +641,47 @@ impl LedgerView {
         merged
     }
 
+    /// The main-conversation messages typed at or after `upto`, each with its origin: what a
+    /// subagent's own model never read. Empty without a cutoff.
+    pub fn later_main_messages(&self, upto: Option<usize>) -> Vec<(String, MessageOrigin)> {
+        let Some(upto) = upto else {
+            return Vec::new();
+        };
+        self.user_messages
+            .iter()
+            .enumerate()
+            .skip(upto)
+            .map(|(at, text)| {
+                let origin = self.user_origins.get(at).copied().unwrap_or_default();
+                (text.clone(), origin)
+            })
+            .collect()
+    }
+
     /// The agent's last message before the user's latest main-conversation message, when that
     /// message was typed at the idle prompt in reply to it and is also the last entry of
-    /// `intent_for(ancestry)`.
+    /// `intent_with_origin(ancestry, upto)`.
+    ///
+    /// With `upto`, the latest message is the one just before the cutoff, so a later root reply
+    /// is never paired with a subagent's call.
     ///
     /// Several replies can share a position when harness-started turns record no user message;
     /// the last is the one the user saw. A message of any other origin was not typed in reply to
     /// the last answer, so it pairs with nothing.
-    pub fn reply_before_last(&self, ancestry: &[String]) -> Option<&str> {
-        let last = self.user_messages.len().checked_sub(1)?;
+    pub fn reply_before_last(&self, ancestry: &[String], upto: Option<usize>) -> Option<&str> {
+        let end = upto
+            .unwrap_or(self.user_messages.len())
+            .min(self.user_messages.len());
+        let last = end.checked_sub(1)?;
         if self.user_origins.get(last) != Some(&MessageOrigin::Prompt) {
             return None;
         }
-        // Positional, not by text: a subagent message equal to the main one must not pair.
+        // Positional, not by text: a subagent message equal to the main one must not pair. One
+        // typed in the view after the cutoff merges behind it and would be the last entry.
         if self
             .agent_messages
             .iter()
-            .any(|message| ancestry.contains(&message.agent) && message.after == last + 1)
+            .any(|message| ancestry.contains(&message.agent) && message.after > last)
         {
             return None;
         }
@@ -643,6 +690,66 @@ impl LedgerView {
             .rev()
             .find(|reply| reply.after == last)
             .map(|reply| reply.text.as_str())
+    }
+
+    /// The denials `caller` may be shown: its own and its descendants', and those of the agents
+    /// that started it made before they started its line (`ancestry`: the caller and every agent
+    /// above it below the root). Siblings' and cousins' are left out. The root's view is
+    /// bounded to this root turn and the one before; a subagent's ancestors' denials to the same
+    /// window at its top ancestor's spawn. A link with no `spawned` record bounds nothing.
+    pub fn lineage_denials(&self, caller: &str, ancestry: &[String]) -> Vec<&DenialEntry> {
+        let record = |id: &str| self.agents.iter().rev().find(|agent| agent.id == id);
+        let is_descendant = |agent: &str| {
+            let mut at = agent.to_string();
+            // A tree is a few layers deep; the bound keeps a corrupt parent link finite.
+            for _ in 0..64 {
+                if at == caller {
+                    return true;
+                }
+                match record(&at) {
+                    Some(found) => {
+                        at = found
+                            .parent
+                            .clone()
+                            .unwrap_or_else(|| ROOT_AGENT.to_string());
+                    }
+                    None => return false,
+                }
+            }
+            false
+        };
+        // Each ancestor with the number of denials the ledger held when the next link was spawned.
+        let ancestors: Vec<(&str, Option<usize>)> = ancestry
+            .iter()
+            .enumerate()
+            .map(|(at, link)| {
+                let parent = ancestry.get(at + 1).map_or(ROOT_AGENT, String::as_str);
+                (parent, record(link).map(|found| found.denials_at_spawn))
+            })
+            .collect();
+        let top_turn = ancestry
+            .last()
+            .and_then(|top| record(top))
+            .map(|top| top.turn_at_spawn.saturating_sub(1));
+        let root_window = self.main_turns.saturating_sub(1);
+        self.denials
+            .iter()
+            .enumerate()
+            .filter(|(index, denial)| {
+                if caller == ROOT_AGENT {
+                    return denial.turn >= root_window;
+                }
+                if is_descendant(&denial.agent) {
+                    return true;
+                }
+                ancestors.iter().any(|(ancestor, bound)| {
+                    *ancestor == denial.agent
+                        && bound.is_none_or(|before| *index < before)
+                        && top_turn.is_none_or(|from| denial.turn >= from)
+                })
+            })
+            .map(|(_, denial)| denial)
+            .collect()
     }
 
     /// The figures `/recap` reports. Only the human's messages honor `/clear` and `/rewind`;
@@ -722,6 +829,9 @@ impl LedgerView {
             } => {
                 self.user_messages.push(text.clone());
                 self.user_origins.push(*origin);
+                if *origin != MessageOrigin::Dialog {
+                    self.main_turns += 1;
+                }
             }
             Record::UserMessage {
                 text,
@@ -741,6 +851,11 @@ impl LedgerView {
                 self.user_origins.clear();
                 self.agent_replies.clear();
                 self.agent_messages.clear();
+                // Nothing before the clear is kept, and everything after it was typed after
+                // every spawn.
+                for agent in &mut self.agents {
+                    agent.intent_upto = 0;
+                }
             }
             Record::Action {
                 tool,
@@ -776,6 +891,7 @@ impl LedgerView {
                 agent: agent.clone(),
                 rule: rule.clone().unwrap_or_else(|| reason.clone()),
                 summary: summary.clone(),
+                turn: self.main_turns,
             }),
             Record::AddDir { root } => self.workspace_roots.push(root.clone()),
             Record::Rewound {
@@ -793,6 +909,9 @@ impl LedgerView {
                 // Typed after the first dropped message, a subagent's message goes with it: that
                 // is stricter, never looser.
                 self.agent_messages.retain(|message| message.after <= keep);
+                for agent in &mut self.agents {
+                    agent.intent_upto = agent.intent_upto.min(keep);
+                }
             }
             Record::Agent {
                 event,
@@ -815,6 +934,9 @@ impl LedgerView {
                         model: model.clone(),
                         task: task.clone(),
                         ended: None,
+                        intent_upto: self.user_messages.len(),
+                        turn_at_spawn: self.main_turns,
+                        denials_at_spawn: self.denials.len(),
                     });
                 }
                 "finished" => {
@@ -823,9 +945,13 @@ impl LedgerView {
                     }
                 }
                 // A resumed agent is unfinished again until a new finished record lands.
+                // It starts from the root's instruction, so the resume is the new spawn point.
                 "resumed" => {
                     if let Some(entry) = self.agents.iter_mut().rev().find(|a| a.id == *agent) {
                         entry.ended = None;
+                        entry.intent_upto = self.user_messages.len();
+                        entry.turn_at_spawn = self.main_turns;
+                        entry.denials_at_spawn = self.denials.len();
                     }
                 }
                 _ => {}
@@ -1812,7 +1938,7 @@ mod tests {
         let ancestry: Vec<String> = ancestry.iter().map(|s| s.to_string()).collect();
         ledger
             .view()
-            .reply_before_last(&ancestry)
+            .reply_before_last(&ancestry, None)
             .map(str::to_string)
     }
 
@@ -1942,6 +2068,259 @@ mod tests {
         assert_eq!(pair(&reopened, &[]).as_deref(), Some("Shall I?"));
     }
 
+    fn denied(ledger: &Ledger, agent: &str, summary: &str) {
+        ledger
+            .append(Record::Denial {
+                tool: "shell".into(),
+                agent: agent.into(),
+                reason: "r".into(),
+                rule: Some("deny(shell)".into()),
+                summary: summary.into(),
+                tier: None,
+                tool_use_id: None,
+                digest: None,
+                paths: Vec::new(),
+                converted: None,
+                fail_closed: None,
+                explanation: None,
+                remote: None,
+            })
+            .unwrap();
+    }
+
+    fn chain(ids: &[&str]) -> Vec<String> {
+        ids.iter().map(|s| s.to_string()).collect()
+    }
+
+    fn summaries(view: &LedgerView, caller: &str, ids: &[&str]) -> Vec<String> {
+        view.lineage_denials(caller, &chain(ids))
+            .into_iter()
+            .map(|d| d.summary.clone())
+            .collect()
+    }
+
+    #[test]
+    fn a_spawn_records_where_the_conversation_stood_and_a_resume_moves_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let ledger = Ledger::create(dir.path()).unwrap();
+        say(&ledger, "one");
+        denied(&ledger, ROOT_AGENT, "d0");
+        ledger
+            .append(agent_event("spawned", "agent-1", Some(ROOT_AGENT), None))
+            .unwrap();
+        say(&ledger, "two");
+        say(&ledger, "three");
+        let position = |ledger: &Ledger| {
+            let view = ledger.view();
+            let at = &view.agents[0];
+            (at.intent_upto, at.turn_at_spawn, at.denials_at_spawn)
+        };
+        assert_eq!(position(&ledger), (1, 1, 1));
+        assert_eq!(ledger.view().main_turns, 3);
+        ledger
+            .append(agent_event("resumed", "agent-1", None, None))
+            .unwrap();
+        assert_eq!(position(&ledger), (3, 3, 1));
+        drop(ledger);
+        let reopened = Ledger::open(dir.path()).unwrap();
+        assert_eq!(reopened.view().agents[0].intent_upto, 3);
+    }
+
+    #[test]
+    fn a_clear_zeroes_the_cutoff_and_a_rewind_clamps_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let ledger = Ledger::create(dir.path()).unwrap();
+        say(&ledger, "one");
+        say(&ledger, "two");
+        ledger
+            .append(agent_event("spawned", "agent-1", Some(ROOT_AGENT), None))
+            .unwrap();
+        ledger
+            .append(Record::Rewound {
+                turn: 2,
+                what: RewindWhat::Both,
+                dropped_user_messages: 1,
+            })
+            .unwrap();
+        assert_eq!(ledger.view().agents[0].intent_upto, 1);
+        ledger.append(Record::ContextCleared {}).unwrap();
+        say(&ledger, "after the clear");
+        let view = ledger.view();
+        assert_eq!(view.agents[0].intent_upto, 0);
+        assert_eq!(view.main_turns, 3, "a clear never reuses a turn number");
+        assert!(
+            view.intent_with_origin(&chain(&["agent-1"]), Some(0))
+                .is_empty()
+        );
+        assert_eq!(
+            view.later_main_messages(Some(0)),
+            [("after the clear".to_string(), MessageOrigin::Other)]
+        );
+    }
+
+    #[test]
+    fn a_cutoff_keeps_the_chain_views_words_wherever_they_fall() {
+        let dir = tempfile::tempdir().unwrap();
+        let ledger = Ledger::create(dir.path()).unwrap();
+        say(&ledger, "main one");
+        say(&ledger, "main two");
+        say(&ledger, "main three");
+        let view = ledger.view();
+        let got = |view: &LedgerView, upto| -> Vec<String> {
+            view.intent_with_origin(&chain(&["agent-1"]), upto)
+                .into_iter()
+                .map(|(text, _)| text)
+                .collect()
+        };
+        assert_eq!(got(&view, Some(2)), ["main one", "main two"]);
+        drop(view);
+        said(&ledger, "to agent-1", Some("agent-1"));
+        say(&ledger, "main four");
+        let view = ledger.view();
+        assert_eq!(got(&view, Some(2)), ["main one", "main two", "to agent-1"]);
+        assert_eq!(
+            view.later_main_messages(Some(2))
+                .into_iter()
+                .map(|(text, _)| text)
+                .collect::<Vec<_>>(),
+            ["main three", "main four"]
+        );
+        assert!(view.later_main_messages(None).is_empty());
+    }
+
+    #[test]
+    fn the_reply_pairing_stops_at_the_cutoff() {
+        let dir = tempfile::tempdir().unwrap();
+        let ledger = Ledger::create(dir.path()).unwrap();
+        said_as(&ledger, "rebase it", MessageOrigin::Prompt);
+        replied(&ledger, "Shall I force-push?");
+        said_as(&ledger, "yes", MessageOrigin::Prompt);
+        let upto = Some(ledger.view().user_messages.len());
+        replied(&ledger, "Pushed. Anything else?");
+        said_as(&ledger, "yes please", MessageOrigin::Prompt);
+        let view = ledger.view();
+        let ids = chain(&["agent-1"]);
+        assert_eq!(
+            view.reply_before_last(&ids, upto),
+            Some("Shall I force-push?")
+        );
+        assert_eq!(
+            view.reply_before_last(&[], None),
+            Some("Pushed. Anything else?")
+        );
+        drop(view);
+        said(&ledger, "steer", Some("agent-1"));
+        let view = ledger.view();
+        assert_eq!(view.reply_before_last(&ids, upto), None);
+        assert_eq!(
+            view.reply_before_last(&chain(&["agent-2"]), upto),
+            Some("Shall I force-push?")
+        );
+    }
+
+    #[test]
+    fn a_dialog_answer_is_not_a_main_turn() {
+        let dir = tempfile::tempdir().unwrap();
+        let ledger = Ledger::create(dir.path()).unwrap();
+        said_as(&ledger, "do it", MessageOrigin::Prompt);
+        denied(&ledger, ROOT_AGENT, "denied");
+        said_as(&ledger, "answered", MessageOrigin::Dialog);
+        said_as(&ledger, "do it anyway", MessageOrigin::Prompt);
+        let view = ledger.view();
+        assert_eq!(view.main_turns, 2);
+        assert_eq!(summaries(&view, ROOT_AGENT, &[]), ["denied"]);
+    }
+
+    #[test]
+    fn the_root_sees_its_own_and_its_descendants_denials_for_two_turns() {
+        let dir = tempfile::tempdir().unwrap();
+        let ledger = Ledger::create(dir.path()).unwrap();
+        say(&ledger, "t1");
+        denied(&ledger, ROOT_AGENT, "old");
+        say(&ledger, "t2");
+        denied(&ledger, "agent-1", "child");
+        say(&ledger, "t3");
+        let view = ledger.view();
+        assert_eq!(summaries(&view, ROOT_AGENT, &[]), ["child"]);
+        drop(view);
+        denied(&ledger, ROOT_AGENT, "own");
+        assert_eq!(summaries(&ledger.view(), ROOT_AGENT, &[]), ["child", "own"]);
+    }
+
+    #[test]
+    fn a_subagent_sees_its_lineage_and_not_its_siblings() {
+        let dir = tempfile::tempdir().unwrap();
+        let ledger = Ledger::create(dir.path()).unwrap();
+        say(&ledger, "t1");
+        denied(&ledger, ROOT_AGENT, "root before");
+        ledger
+            .append(agent_event("spawned", "agent-1", Some(ROOT_AGENT), None))
+            .unwrap();
+        denied(&ledger, ROOT_AGENT, "root after");
+        denied(&ledger, "agent-1", "own before child");
+        ledger
+            .append(agent_event("spawned", "agent-3", Some("agent-1"), None))
+            .unwrap();
+        denied(&ledger, "agent-1", "parent after child");
+        ledger
+            .append(agent_event("spawned", "agent-2", Some(ROOT_AGENT), None))
+            .unwrap();
+        denied(&ledger, "agent-2", "sibling");
+        denied(&ledger, "agent-3", "grandchild");
+        for _ in 0..4 {
+            say(&ledger, "later");
+        }
+        denied(&ledger, "agent-1", "own much later");
+        let view = ledger.view();
+        // agent-1: its own always and its descendants'; the root's only from before its spawn,
+        // and only inside the window at its spawn.
+        assert_eq!(
+            summaries(&view, "agent-1", &["agent-1"]),
+            [
+                "root before",
+                "own before child",
+                "parent after child",
+                "grandchild",
+                "own much later"
+            ]
+        );
+        // agent-3: its own, its parent's from before it was spawned, the root's from before
+        // agent-1 was.
+        assert_eq!(
+            summaries(&view, "agent-3", &["agent-3", "agent-1"]),
+            ["root before", "own before child", "grandchild"]
+        );
+    }
+
+    #[test]
+    fn an_ancestor_outside_the_spawn_window_and_a_link_without_a_record() {
+        let dir = tempfile::tempdir().unwrap();
+        let ledger = Ledger::create(dir.path()).unwrap();
+        say(&ledger, "t1");
+        denied(&ledger, ROOT_AGENT, "stale");
+        say(&ledger, "t2");
+        say(&ledger, "t3");
+        denied(&ledger, ROOT_AGENT, "fresh");
+        ledger
+            .append(agent_event("spawned", "agent-1", Some(ROOT_AGENT), None))
+            .unwrap();
+        let view = ledger.view();
+        assert_eq!(summaries(&view, "agent-1", &["agent-1"]), ["fresh"]);
+        // With no spawned record nothing bounds the ancestors' denials.
+        assert_eq!(
+            summaries(&view, "agent-9", &["agent-9"]),
+            ["stale", "fresh"]
+        );
+        assert_eq!(
+            summaries(&view, "agent-1", &["agent-1"]),
+            summaries(
+                &Ledger::open(dir.path()).unwrap().view(),
+                "agent-1",
+                &["agent-1"]
+            )
+        );
+    }
+
     fn agent_event(event: &str, agent: &str, parent: Option<&str>, detail: Option<&str>) -> Record {
         Record::Agent {
             event: event.into(),
@@ -1990,6 +2369,9 @@ mod tests {
                         model: None,
                         task: None,
                         ended: Some("done".into()),
+                        intent_upto: 0,
+                        turn_at_spawn: 0,
+                        denials_at_spawn: 0,
                     },
                     AgentRecord {
                         id: "agent-2".into(),
@@ -1999,6 +2381,9 @@ mod tests {
                         model: None,
                         task: None,
                         ended: None,
+                        intent_upto: 0,
+                        turn_at_spawn: 0,
+                        denials_at_spawn: 0,
                     },
                 ]
             );
