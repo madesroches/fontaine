@@ -8,7 +8,7 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::Line;
 
-use crate::picker::{self, MAX_ROWS};
+use crate::picker::{self, ListCursor, MAX_ROWS};
 use crate::text::clip;
 use crate::theme::Theme;
 
@@ -93,7 +93,7 @@ pub struct ModelPicker {
     groups: Vec<Group>,
     query: String,
     /// Index into the visible model rows, with the manage row one past them.
-    selected: usize,
+    selected: ListCursor,
     /// Whether the last row opens `/accounts`.
     manage_accounts: bool,
     /// Role names an entry may be, each with the list it stands for; offered ahead of the
@@ -153,11 +153,11 @@ impl ModelPicker {
             recent,
             groups,
             query: String::new(),
-            selected: 0,
+            selected: ListCursor::default(),
             manage_accounts: false,
             roles: Vec::new(),
         };
-        picker.selected = picker.current_index().unwrap_or(0);
+        picker.selected = ListCursor::at(picker.current_index().unwrap_or(0));
         picker
     }
 
@@ -171,7 +171,7 @@ impl ModelPicker {
     /// accounts. `$main` is one of the names when `main` is defined.
     pub fn with_roles(mut self, roles: Vec<(String, String)>) -> ModelPicker {
         self.roles = roles;
-        self.selected = self.current_index().unwrap_or(0);
+        self.selected = ListCursor::at(self.current_index().unwrap_or(0));
         self
     }
 
@@ -346,21 +346,21 @@ impl ModelPicker {
                 // The current model is picked too: that is how a model given by `--model`, or
                 // one the settings file no longer names, becomes the saved default.
                 let rows = self.visible();
-                if self.shows_manage() && self.selected == Self::model_count(&rows) {
+                if self.shows_manage() && self.selected.get() == Self::model_count(&rows) {
                     return PickerKey::ManageAccounts;
                 }
                 let mut picked = rows.into_iter().filter_map(|row| match row {
                     Row::Model { reference, .. } => Some(reference),
                     _ => None,
                 });
-                return match picked.nth(self.selected) {
+                return match picked.nth(self.selected.get()) {
                     Some(reference) => PickerKey::Pick(self.purpose, reference),
                     None => PickerKey::None,
                 };
             }
             KeyCode::Up | KeyCode::Down => {
                 let n = Self::model_count(&self.visible()) + usize::from(self.shows_manage());
-                self.selected = picker::step(self.selected, n, key.code == KeyCode::Up);
+                self.selected.step(n, key.code == KeyCode::Up);
             }
             _ => {
                 picker::edit_query(&mut self.query, &mut self.selected, &key);
@@ -429,7 +429,7 @@ impl ModelPicker {
                     reference,
                     current,
                 } => {
-                    let chosen = seen == self.selected;
+                    let chosen = seen == self.selected.get();
                     let mark = if *current { " (current)" } else { "" };
                     let style = if chosen {
                         selected_row = i;
@@ -445,7 +445,7 @@ impl ModelPicker {
             }
         }
         if self.shows_manage() {
-            let chosen = seen == self.selected;
+            let chosen = seen == self.selected.get();
             let style = if chosen {
                 selected_row = lines.len();
                 selected_heading = None;
@@ -561,10 +561,10 @@ mod tests {
             "{shown:?}"
         );
         let rows = ModelPicker::model_count(&p.visible());
-        p.selected = rows;
+        p.selected.set(rows);
         assert_eq!(p.handle_key(key(KeyCode::Enter)), PickerKey::ManageAccounts);
         // A filter the row does not match hides it.
-        p.selected = 0;
+        p.selected.set(0);
         type_text(&mut p, "sonnet");
         assert!(!text(&p).iter().any(|l| l.contains("manage accounts")));
         // A picker without it has no such row.

@@ -22,6 +22,7 @@ use ratatui::text::{Line, Span};
 use toml_edit::{Table, Value};
 
 use crate::input::typed_char;
+use crate::picker::ListCursor;
 use crate::text::clip;
 use crate::theme::Theme;
 
@@ -278,7 +279,7 @@ struct MapEdit {
     account: String,
     key: &'static str,
     pairs: Vec<(String, String)>,
-    selected: usize,
+    selected: ListCursor,
     typing: Option<MapTyping>,
     error: Option<String>,
 }
@@ -296,7 +297,7 @@ struct ModelsEdit {
     only: bool,
     items: Vec<ModelItem>,
     /// 0 and 1 are the two options, then the items, then "add a name".
-    selected: usize,
+    selected: ListCursor,
     adding: Option<String>,
     /// Whether the provider's listing was read; without it only the current names are offered.
     has_listing: bool,
@@ -310,7 +311,7 @@ struct ModelsEdit {
 enum Screen {
     List,
     Kind {
-        selected: usize,
+        selected: ListCursor,
     },
     Name {
         kind: AccountKind,
@@ -371,12 +372,12 @@ enum Focus {
 pub struct AccountsScreen {
     rows: Vec<AccountRow>,
     /// Index into the rows, with one more for "add account".
-    selected: usize,
+    selected: ListCursor,
     /// The detail of each account the host has read, by name.
     details: BTreeMap<String, AccountDetail>,
     focus: Focus,
     /// Index into the selected account's fields.
-    field: usize,
+    field: ListCursor,
     /// What the last test of each account said, and when.
     status: BTreeMap<String, (Instant, String)>,
     /// Whether the last draw had room for the list and the detail side by side. Until something
@@ -463,7 +464,7 @@ fn map_body(
         let text = clip(
             &format!(
                 "{} {name} = {value}",
-                if i == edit.selected && edit.typing.is_none() {
+                if i == edit.selected.get() && edit.typing.is_none() {
                     ">"
                 } else {
                     " "
@@ -471,7 +472,7 @@ fn map_body(
             ),
             width,
         );
-        out.push(if i == edit.selected && edit.typing.is_none() {
+        out.push(if i == edit.selected.get() && edit.typing.is_none() {
             Line::styled(text, bold.add_modifier(Modifier::REVERSED))
         } else {
             Line::raw(text)
@@ -537,7 +538,7 @@ fn models_body(
         "only these"
     };
     let hint = |on: bool, at: usize, text: String| {
-        let marker = if edit.adding.is_none() && edit.selected == at {
+        let marker = if edit.adding.is_none() && edit.selected.get() == at {
             ">"
         } else {
             " "
@@ -546,7 +547,7 @@ fn models_body(
             &format!("{marker} ({}) {text}", if on { '•' } else { ' ' }),
             width,
         );
-        if edit.adding.is_none() && edit.selected == at {
+        if edit.adding.is_none() && edit.selected.get() == at {
             Line::styled(text, bold.add_modifier(Modifier::REVERSED))
         } else {
             Line::raw(text)
@@ -556,7 +557,7 @@ fn models_body(
     out.push(hint(edit.only, 1, some.to_string()));
     for (i, item) in edit.items.iter().enumerate() {
         let at = i + 2;
-        let marker = if edit.adding.is_none() && edit.selected == at {
+        let marker = if edit.adding.is_none() && edit.selected.get() == at {
             ">"
         } else {
             " "
@@ -574,7 +575,7 @@ fn models_body(
             ),
             width,
         );
-        out.push(if edit.adding.is_none() && edit.selected == at {
+        out.push(if edit.adding.is_none() && edit.selected.get() == at {
             Line::styled(text, bold.add_modifier(Modifier::REVERSED))
         } else {
             Line::raw(text)
@@ -584,7 +585,7 @@ fn models_body(
     match &edit.adding {
         Some(name) => out.push(Line::raw(clip(&format!("      name: {name}▏"), width))),
         None => {
-            let selected = edit.selected == add_at;
+            let selected = edit.selected.get() == add_at;
             let text = clip(
                 &format!("{}     + add a name…", if selected { ">" } else { " " }),
                 width,
@@ -609,10 +610,10 @@ impl AccountsScreen {
     pub fn new(rows: Vec<AccountRow>, target: Option<&str>) -> (AccountsScreen, AccountsKey) {
         let mut dialog = AccountsScreen {
             rows,
-            selected: 0,
+            selected: ListCursor::default(),
             details: BTreeMap::new(),
             focus: Focus::List,
-            field: 0,
+            field: ListCursor::default(),
             status: BTreeMap::new(),
             wide: Cell::new(true),
             screen: Screen::List,
@@ -682,12 +683,12 @@ impl AccountsScreen {
     }
 
     fn selected_account(&self) -> Option<String> {
-        self.rows.get(self.selected).map(|r| r.name.clone())
+        self.rows.get(self.selected.get()).map(|r| r.name.clone())
     }
 
     fn selected_detail(&self) -> Option<&AccountDetail> {
         self.rows
-            .get(self.selected)
+            .get(self.selected.get())
             .and_then(|row| self.details.get(&row.name))
     }
 
@@ -697,7 +698,7 @@ impl AccountsScreen {
             self.notice = Some(self.unknown(name));
             return AccountsKey::None;
         };
-        self.selected = at;
+        self.selected.set(at);
         self.enter_fields()
     }
 
@@ -705,7 +706,7 @@ impl AccountsScreen {
     pub fn start_log_out(&mut self, name: &str) {
         match self.rows.iter().position(|r| r.name == name) {
             Some(at) => {
-                self.selected = at;
+                self.selected.set(at);
                 self.screen = Screen::Confirm {
                     what: Confirm::LogOut,
                     account: name.to_string(),
@@ -742,7 +743,7 @@ impl AccountsScreen {
             return AccountsKey::None;
         };
         self.focus = Focus::Fields;
-        self.field = 0;
+        self.field.set(0);
         if self.details.contains_key(&account) {
             AccountsKey::None
         } else {
@@ -804,7 +805,7 @@ impl AccountsScreen {
     fn back_to_list(&mut self) {
         self.screen = Screen::List;
         self.adding = None;
-        self.selected = self.selected.min(self.rows.len());
+        self.selected.set(self.selected.get().min(self.rows.len()));
     }
 
     fn key_is_optional(&self, account: &str) -> bool {
@@ -875,11 +876,11 @@ impl AccountsScreen {
         match key.code {
             KeyCode::Esc => return AccountsKey::Close,
             KeyCode::Up | KeyCode::Char('k') => {
-                self.selected = (self.selected + count - 1) % count;
+                self.selected.step(count, true);
                 return self.wanted_detail().unwrap_or(AccountsKey::None);
             }
             KeyCode::Down | KeyCode::Char('j') => {
-                self.selected = (self.selected + 1) % count;
+                self.selected.step(count, false);
                 return self.wanted_detail().unwrap_or(AccountsKey::None);
             }
             KeyCode::Tab | KeyCode::Right => return self.enter_fields(),
@@ -905,12 +906,8 @@ impl AccountsScreen {
             KeyCode::Esc | KeyCode::Tab | KeyCode::BackTab | KeyCode::Left => {
                 self.focus = Focus::List;
             }
-            KeyCode::Up | KeyCode::Char('k') if count > 0 => {
-                self.field = (self.field + count - 1) % count;
-            }
-            KeyCode::Down | KeyCode::Char('j') if count > 0 => {
-                self.field = (self.field + 1) % count;
-            }
+            KeyCode::Up | KeyCode::Char('k') => self.field.step(count, true),
+            KeyCode::Down | KeyCode::Char('j') => self.field.step(count, false),
             KeyCode::Enter => return self.edit_field(),
             KeyCode::Delete => return self.reset_field(),
             KeyCode::Char(c) if !matches!(c, 'j' | 'k') => return self.account_action(c),
@@ -921,7 +918,7 @@ impl AccountsScreen {
 
     fn focused_field(&self) -> Option<(String, accounts::FieldView)> {
         let detail = self.selected_detail()?;
-        let view = detail.fields.get(self.field)?;
+        let view = detail.fields.get(self.field.get())?;
         Some((detail.name.clone(), view.clone()))
     }
 
@@ -1018,7 +1015,7 @@ impl AccountsScreen {
                     account,
                     key: view.key,
                     pairs,
-                    selected: 0,
+                    selected: ListCursor::default(),
                     typing: None,
                     error: None,
                 });
@@ -1221,7 +1218,7 @@ impl AccountsScreen {
                         Some(at) if at < edit.pairs.len() => edit.pairs[at] = pair,
                         _ => {
                             edit.pairs.push(pair);
-                            edit.selected = edit.pairs.len() - 1;
+                            edit.selected.set(edit.pairs.len() - 1);
                         }
                     }
                     edit.typing = None;
@@ -1242,12 +1239,8 @@ impl AccountsScreen {
         let count = edit.pairs.len();
         match key.code {
             KeyCode::Esc => self.back_to_list(),
-            KeyCode::Up | KeyCode::Char('k') if count > 0 => {
-                edit.selected = (edit.selected + count - 1) % count;
-            }
-            KeyCode::Down | KeyCode::Char('j') if count > 0 => {
-                edit.selected = (edit.selected + 1) % count;
-            }
+            KeyCode::Up | KeyCode::Char('k') => edit.selected.step(count, true),
+            KeyCode::Down | KeyCode::Char('j') => edit.selected.step(count, false),
             KeyCode::Char('a') => {
                 edit.typing = Some(MapTyping {
                     index: None,
@@ -1257,17 +1250,18 @@ impl AccountsScreen {
                 });
             }
             KeyCode::Char('e') | KeyCode::Char(' ') if count > 0 => {
-                let (name, value) = edit.pairs[edit.selected].clone();
+                let (name, value) = edit.pairs[edit.selected.get()].clone();
                 edit.typing = Some(MapTyping {
-                    index: Some(edit.selected),
+                    index: Some(edit.selected.get()),
                     name,
                     value,
                     on_value: true,
                 });
             }
             KeyCode::Char('x') | KeyCode::Delete if count > 0 => {
-                edit.pairs.remove(edit.selected);
-                edit.selected = edit.selected.min(edit.pairs.len().saturating_sub(1));
+                edit.pairs.remove(edit.selected.get());
+                edit.selected
+                    .set(edit.selected.get().min(edit.pairs.len().saturating_sub(1)));
             }
             KeyCode::Enter => match account_fields::pairs_to_table(edit.key, &edit.pairs) {
                 Ok(table) => {
@@ -1328,10 +1322,10 @@ impl AccountsScreen {
         let count = edit.items.len() + 3;
         match key.code {
             KeyCode::Esc => self.back_to_list(),
-            KeyCode::Up | KeyCode::Char('k') => edit.selected = (edit.selected + count - 1) % count,
-            KeyCode::Down | KeyCode::Char('j') => edit.selected = (edit.selected + 1) % count,
+            KeyCode::Up | KeyCode::Char('k') => edit.selected.step(count, true),
+            KeyCode::Down | KeyCode::Char('j') => edit.selected.step(count, false),
             KeyCode::Char('a') => edit.adding = Some(String::new()),
-            KeyCode::Char(' ') => match edit.selected {
+            KeyCode::Char(' ') => match edit.selected.get() {
                 0 => edit.only = false,
                 1 => edit.only = true,
                 at if at == count - 1 => edit.adding = Some(String::new()),
@@ -1407,7 +1401,9 @@ impl AccountsScreen {
     }
 
     fn start_add(&mut self) -> AccountsKey {
-        self.screen = Screen::Kind { selected: 0 };
+        self.screen = Screen::Kind {
+            selected: ListCursor::default(),
+        };
         AccountsKey::None
     }
 
@@ -1419,11 +1415,11 @@ impl AccountsScreen {
         let count = kinds.len();
         match key.code {
             KeyCode::Esc => self.back_to_list(),
-            KeyCode::Up | KeyCode::Char('k') => *selected = (*selected + count - 1) % count,
-            KeyCode::Down | KeyCode::Char('j') => *selected = (*selected + 1) % count,
+            KeyCode::Up | KeyCode::Char('k') => selected.step(count, true),
+            KeyCode::Down | KeyCode::Char('j') => selected.step(count, false),
             KeyCode::Enter => {
                 self.screen = Screen::Name {
-                    kind: kinds[*selected],
+                    kind: kinds[selected.get()],
                     input: String::new(),
                     error: None,
                 };
@@ -1697,7 +1693,7 @@ impl AccountsScreen {
         match outcome {
             Outcome::Rows(rows) => {
                 self.rows = rows;
-                self.selected = self.selected.min(self.rows.len());
+                self.selected.set(self.selected.get().min(self.rows.len()));
                 // What the rows say about sign-in state may have moved the detail with it.
                 self.details.clear();
             }
@@ -1736,7 +1732,7 @@ impl AccountsScreen {
             }
             Outcome::Done(text) => {
                 self.adding = None;
-                self.selected = self.selected.min(self.rows.len());
+                self.selected.set(self.selected.get().min(self.rows.len()));
                 self.screen = Screen::Message {
                     text,
                     failed: false,
@@ -1763,14 +1759,15 @@ impl AccountsScreen {
                     self.back_to_list();
                 }
                 let count = self.selected_detail().map_or(0, |d| d.fields.len());
-                self.field = self.field.min(count.saturating_sub(1));
+                self.field
+                    .set(self.field.get().min(count.saturating_sub(1)));
             }
             Outcome::Listed { account, probe } => return self.listed(account, probe),
             Outcome::Renamed { from, to } => {
                 self.details.remove(&from);
                 self.status.remove(&from);
                 if let Some(at) = self.rows.iter().position(|r| r.name == to) {
-                    self.selected = at;
+                    self.selected.set(at);
                 }
                 self.back_to_list();
                 self.notice = Some(format!("renamed `{from}` to `{to}`"));
@@ -1862,7 +1859,7 @@ impl AccountsScreen {
             account,
             only: current.is_some(),
             items,
-            selected: 0,
+            selected: ListCursor::default(),
             adding: None,
             has_listing,
             note,
@@ -1986,7 +1983,7 @@ impl AccountsScreen {
                 let mut out = vec![Line::styled("kind of account", bold)];
                 for (i, kind) in accounts::kinds().into_iter().enumerate() {
                     let text = clip(&format!("  {}", kind.as_str()), width);
-                    out.push(if i == *selected {
+                    out.push(if i == selected.get() {
                         Line::styled(text, bold.add_modifier(Modifier::REVERSED))
                     } else {
                         Line::raw(text)
@@ -2221,21 +2218,21 @@ impl AccountsScreen {
             .iter()
             .enumerate()
             .map(|(i, row)| {
-                let marker = if i == self.selected { ">" } else { " " };
+                let marker = if i == self.selected.get() { ">" } else { " " };
                 let text = clip(
                     &format!("{marker} {:<name_w$}  {}", row.name, row.state),
                     width,
                 );
-                if i == self.selected && self.focus == Focus::List {
+                if i == self.selected.get() && self.focus == Focus::List {
                     Line::styled(text, bold.add_modifier(Modifier::REVERSED))
-                } else if i == self.selected {
+                } else if i == self.selected.get() {
                     Line::styled(text, bold)
                 } else {
                     Line::raw(text)
                 }
             })
             .collect();
-        let add = self.selected == self.rows.len();
+        let add = self.selected.get() == self.rows.len();
         lines.push(if add {
             Line::styled(
                 clip("> + add account", width),
@@ -2246,7 +2243,7 @@ impl AccountsScreen {
         });
         let room = max_rows.max(1);
         let start = if lines.len() > room {
-            (self.selected + 1)
+            (self.selected.get() + 1)
                 .saturating_sub(room)
                 .min(lines.len() - room)
         } else {
@@ -2267,7 +2264,7 @@ impl AccountsScreen {
         let bold = Style::default().add_modifier(Modifier::BOLD);
         let dim = Style::default().add_modifier(Modifier::DIM);
         let warn = Style::default().fg(theme.warning);
-        let Some(row) = self.rows.get(self.selected) else {
+        let Some(row) = self.rows.get(self.selected.get()) else {
             return vec![Line::styled("choose an account, or add one", dim)];
         };
         let mut out: Vec<Line<'static>> = Vec::new();
@@ -2302,12 +2299,16 @@ impl AccountsScreen {
                     )));
                 }
             }
-            let marker = if focused && i == self.field { ">" } else { " " };
+            let marker = if focused && i == self.field.get() {
+                ">"
+            } else {
+                " "
+            };
             let text = clip(
                 &format!("{marker} {:<16} {}", field.key, field.effective),
                 width,
             );
-            out.push(if focused && i == self.field {
+            out.push(if focused && i == self.field.get() {
                 Line::styled(text, bold.add_modifier(Modifier::REVERSED))
             } else if detail.defined_in == DefinedIn::Settings {
                 Line::styled(text, dim)
@@ -2384,7 +2385,7 @@ impl AccountsScreen {
             .iter()
             .enumerate()
             .map(|(i, row)| {
-                let marker = if i == self.selected { ">" } else { " " };
+                let marker = if i == self.selected.get() { ">" } else { " " };
                 let text = format!(
                     "{marker} {:<name_w$}  {:<kind_w$}  {:<endpoint_w$}  {}",
                     row.name,
@@ -2393,14 +2394,14 @@ impl AccountsScreen {
                     row.state,
                 );
                 let text = clip(&text, width);
-                if i == self.selected {
+                if i == self.selected.get() {
                     Line::styled(text, bold.add_modifier(Modifier::REVERSED))
                 } else {
                     Line::raw(text)
                 }
             })
             .collect();
-        let add = self.selected == self.rows.len();
+        let add = self.selected.get() == self.rows.len();
         lines.push(if add {
             Line::styled(
                 clip("> + add account", width),
@@ -2416,7 +2417,7 @@ impl AccountsScreen {
         }
         let room = window.saturating_sub(out.len()).max(1);
         let start = if lines.len() > room {
-            (self.selected + 1)
+            (self.selected.get() + 1)
                 .saturating_sub(room)
                 .min(lines.len() - room)
         } else {
@@ -2799,7 +2800,7 @@ mod tests {
     fn pick_kind(d: &mut AccountsScreen, kind: &str) {
         press(d, KeyCode::Char('a'));
         while accounts::kinds()[match &d.screen {
-            Screen::Kind { selected } => *selected,
+            Screen::Kind { selected } => selected.get(),
             _ => unreachable!(),
         }]
         .as_str()

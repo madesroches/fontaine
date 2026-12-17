@@ -12,6 +12,7 @@ use tokio::sync::oneshot;
 
 use crate::confirm_prompt::ANSWER_GRACE;
 use crate::input::{InputBuffer, wrap};
+use crate::picker::ListCursor;
 use crate::question::clean_multiline;
 use crate::theme::Theme;
 use crate::url_elicitation::{ElicitKey, UrlElicitationPanel};
@@ -246,18 +247,17 @@ impl ElicitationPanel {
             KeyCode::Esc => return Some(ElicitReply::Cancel),
             KeyCode::Char('d') if control => return Some(ElicitReply::Decline),
             KeyCode::Enter => return self.submit(),
-            KeyCode::Tab | KeyCode::Down => self.move_focus(1),
-            KeyCode::BackTab | KeyCode::Up => self.move_focus(-1),
+            KeyCode::Tab | KeyCode::Down => self.move_focus(false),
+            KeyCode::BackTab | KeyCode::Up => self.move_focus(true),
             _ => self.edit(key),
         }
         None
     }
 
-    fn move_focus(&mut self, by: isize) {
-        let count = self.fields.len();
-        if count > 0 {
-            self.focus = (self.focus as isize + by).rem_euclid(count as isize) as usize;
-        }
+    fn move_focus(&mut self, up: bool) {
+        let mut focus = ListCursor::at(self.focus);
+        focus.step(self.fields.len(), up);
+        self.focus = focus.get();
     }
 
     fn edit(&mut self, key: KeyEvent) {
@@ -285,8 +285,11 @@ impl ElicitationPanel {
                 _ => {}
             },
             Entry::Select { cursor, chosen } => match key.code {
-                KeyCode::Left if options > 0 => *cursor = (*cursor + options - 1) % options,
-                KeyCode::Right if options > 0 => *cursor = (*cursor + 1) % options,
+                KeyCode::Left | KeyCode::Right => {
+                    let mut at = ListCursor::at(*cursor);
+                    at.step(options, key.code == KeyCode::Left);
+                    *cursor = at.get();
+                }
                 KeyCode::Char(' ') if plain => {
                     // Picking the chosen option again clears an optional field.
                     *chosen = if *chosen == Some(*cursor) && !required {
@@ -298,8 +301,11 @@ impl ElicitationPanel {
                 _ => {}
             },
             Entry::Multi { cursor, checked } => match key.code {
-                KeyCode::Left if options > 0 => *cursor = (*cursor + options - 1) % options,
-                KeyCode::Right if options > 0 => *cursor = (*cursor + 1) % options,
+                KeyCode::Left | KeyCode::Right => {
+                    let mut at = ListCursor::at(*cursor);
+                    at.step(options, key.code == KeyCode::Left);
+                    *cursor = at.get();
+                }
                 KeyCode::Char(' ') if plain => {
                     if let Some(slot) = checked.get_mut(*cursor) {
                         *slot = !*slot;

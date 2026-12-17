@@ -7,6 +7,7 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::Line;
 
+use crate::picker::ListCursor;
 use crate::text::clip;
 
 /// The most rows the body shows at once.
@@ -49,19 +50,19 @@ enum Stage {
     Turns,
     Menu {
         plan: RewindPlan,
-        selected: usize,
+        selected: ListCursor,
     },
     Confirm {
         plan: RewindPlan,
         what: RewindWhat,
-        selected: usize,
+        selected: ListCursor,
     },
 }
 
 pub struct RewindPicker {
     turns: Vec<TurnSummary>,
     /// Index into `turns`.
-    selected: usize,
+    selected: ListCursor,
     stage: Stage,
 }
 
@@ -73,18 +74,11 @@ fn first_line(text: &str) -> String {
         .to_string()
 }
 
-fn step(delta: isize, selected: usize, len: usize) -> usize {
-    if len == 0 {
-        return 0;
-    }
-    (selected as isize + delta).rem_euclid(len as isize) as usize
-}
-
 impl RewindPicker {
     /// `turns` are the prompts a rewind may go back to, oldest first.
     pub fn new(turns: Vec<TurnSummary>) -> RewindPicker {
         RewindPicker {
-            selected: turns.len().saturating_sub(1),
+            selected: ListCursor::at(turns.len().saturating_sub(1)),
             turns,
             stage: Stage::Turns,
         }
@@ -96,7 +90,10 @@ impl RewindPicker {
 
     /// The host's answer to [`RewindKey::Select`]: what the prompt's rewind would do.
     pub fn offer(&mut self, plan: RewindPlan) {
-        self.stage = Stage::Menu { plan, selected: 0 };
+        self.stage = Stage::Menu {
+            plan,
+            selected: ListCursor::default(),
+        };
     }
 
     /// The options of the confirmation: with files changed since, the human chooses whether
@@ -117,26 +114,30 @@ impl RewindPicker {
         if key.kind == KeyEventKind::Release {
             return RewindKey::None;
         }
-        let delta = match key.code {
-            KeyCode::Up => -1,
-            KeyCode::Down => 1,
-            _ => 0,
+        let up = match key.code {
+            KeyCode::Up => Some(true),
+            KeyCode::Down => Some(false),
+            _ => None,
         };
         match &mut self.stage {
             Stage::Turns => match key.code {
                 KeyCode::Esc => return RewindKey::Close,
                 KeyCode::Enter => {
-                    if let Some(turn) = self.turns.get(self.selected) {
+                    if let Some(turn) = self.turns.get(self.selected.get()) {
                         return RewindKey::Select(turn.turn);
                     }
                 }
-                _ => self.selected = step(delta, self.selected, self.turns.len()),
+                _ => {
+                    if let Some(up) = up {
+                        self.selected.step(self.turns.len(), up);
+                    }
+                }
             },
             Stage::Menu { plan, selected } => match key.code {
                 KeyCode::Esc => self.stage = Stage::Turns,
                 KeyCode::Enter => {
                     let plan = plan.clone();
-                    match CHOICES[*selected].0 {
+                    match CHOICES[selected.get()].0 {
                         Choice::NeverMind => return RewindKey::Close,
                         Choice::Conversation => {
                             return RewindKey::Run {
@@ -149,19 +150,23 @@ impl RewindPicker {
                             self.stage = Stage::Confirm {
                                 plan,
                                 what: RewindWhat::Both,
-                                selected: 0,
+                                selected: ListCursor::default(),
                             }
                         }
                         Choice::Code => {
                             self.stage = Stage::Confirm {
                                 plan,
                                 what: RewindWhat::Code,
-                                selected: 0,
+                                selected: ListCursor::default(),
                             }
                         }
                     }
                 }
-                _ => *selected = step(delta, *selected, CHOICES.len()),
+                _ => {
+                    if let Some(up) = up {
+                        selected.step(CHOICES.len(), up);
+                    }
+                }
             },
             Stage::Confirm {
                 plan,
@@ -172,9 +177,12 @@ impl RewindPicker {
                 match key.code {
                     KeyCode::Esc => {
                         let plan = plan.clone();
-                        self.stage = Stage::Menu { plan, selected: 0 };
+                        self.stage = Stage::Menu {
+                            plan,
+                            selected: ListCursor::default(),
+                        };
                     }
-                    KeyCode::Enter => match options[*selected].1 {
+                    KeyCode::Enter => match options[selected.get()].1 {
                         None => return RewindKey::Close,
                         Some(overwrite_changed) => {
                             return RewindKey::Run {
@@ -184,7 +192,11 @@ impl RewindPicker {
                             };
                         }
                     },
-                    _ => *selected = step(delta, *selected, options.len()),
+                    _ => {
+                        if let Some(up) = up {
+                            selected.step(options.len(), up);
+                        }
+                    }
                 }
             }
         }
@@ -223,17 +235,11 @@ impl RewindPicker {
                         let suffix = format!("  ({files})");
                         let room = width.saturating_sub(suffix.chars().count() + 4).max(10);
                         let prompt = clip(&first_line(&turn.prompt), room);
-                        Self::row(format!("{prompt}{suffix}"), i == self.selected, width)
+                        Self::row(format!("{prompt}{suffix}"), i == self.selected.get(), width)
                     })
                     .collect();
                 let window = max_rows.clamp(1, MAX_ROWS);
-                let start = if rows.len() > window {
-                    self.selected
-                        .saturating_sub(window / 2)
-                        .min(rows.len() - window)
-                } else {
-                    0
-                };
+                let start = self.selected.window_start(rows.len(), window);
                 out.extend(rows.into_iter().skip(start).take(window));
                 out
             }
@@ -243,7 +249,7 @@ impl RewindPicker {
                     width,
                 ))];
                 for (i, (_, label)) in CHOICES.iter().enumerate() {
-                    out.push(Self::row((*label).to_string(), i == *selected, width));
+                    out.push(Self::row((*label).to_string(), i == selected.get(), width));
                 }
                 out
             }
@@ -262,7 +268,7 @@ impl RewindPicker {
                 head.extend(plan_lines(plan, width));
                 let mut tail = vec![Line::styled(clip(SHELL_CAVEAT, width), dim)];
                 for (i, (label, _)) in Self::confirm_options(plan).iter().enumerate() {
-                    tail.push(Self::row((*label).to_string(), i == *selected, width));
+                    tail.push(Self::row((*label).to_string(), i == selected.get(), width));
                 }
                 // The options come last and always show; a long file list gives way to them.
                 let room = max_rows.saturating_sub(tail.len()).max(2);
