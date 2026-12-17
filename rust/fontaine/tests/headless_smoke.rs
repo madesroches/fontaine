@@ -460,10 +460,12 @@ async fn the_responses_wire_works_for_the_priced_openai_kind() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_turn_that_cannot_connect_names_the_cause() {
-    let closed = {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        listener.local_addr().unwrap().port()
-    };
+    // A dropped listener's port can be taken by a parallel test's server before the run
+    // connects. The client end of a live connection keeps its port reserved with nothing
+    // listening on it, so a connect there is refused.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let held = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let closed = held.local_addr().unwrap().port();
     let s = Sandbox::compatible(&format!("http://127.0.0.1:{closed}/v1"));
     let out = s.headless(&["hi"]).await;
     assert_eq!(out.code, Some(1), "{}", out.stderr);
