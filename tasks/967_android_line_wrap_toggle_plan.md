@@ -70,7 +70,9 @@ saved.
 
 - `Frame` gains `wrap: bool`: transcript lines wrap at the transcript's width.
 - `UiState` gains `spans_scroll_x: f32`, the ScrollX the transcript was drawn at, set beside
-  `spans_scroll`; the harness reads it, as the child's ScrollX is otherwise unobservable.
+  `spans_scroll`; the harness reads it, as the child's ScrollX is otherwise unobservable. The field
+  and its write are `#[cfg(test)]` (only ui/tests.rs reads it; a never-read field would fail the
+  non-test Android clippy build), like the `ITEM_RECTS` / `record_item_rect` hooks in ui/widgets.rs.
 - `UiState` gains `last_wrap: Option<bool>`, the wrap the transcript was last drawn with (`None`
   until drawn once, so the first frame never anchors, as with `last_scale`).
 
@@ -132,9 +134,9 @@ transcript reflow behind the dim.
 
 1. `store.rs`: `UiSettings::wrap`, `skip_serializing_if`, `settings`/`update_settings`, move
    `text_scale`/`set_text_scale` onto them, add `wrap`/`set_wrap`; unit tests.
-2. `ui/state.rs`: `Tap::ToggleWrap`, `Frame::wrap`, `UiState::last_wrap`, `UiState::spans_scroll_x`.
+2. `ui/state.rs`: `Tap::ToggleWrap`, `Frame::wrap`, `UiState::last_wrap`, `#[cfg(test)]` `UiState::spans_scroll_x`.
 3. `ui/session.rs`: conditional `HORIZONTAL_SCROLLBAR`, the wrap push around the rows, the
-   layout-changed anchoring generalisation, `reset_scroll_x` when wrap turns on, `last_wrap`, `spans_scroll_x`;
+   layout-changed anchoring generalisation, `reset_scroll_x` when wrap turns on, `last_wrap`, `#[cfg(test)]` `spans_scroll_x` write;
    update the `colored_line` (ui/widgets.rs) and `UiState::reset_scroll_x` doc comments for the
    wrap case.
 4. `ui/overlays.rs`: pass `wrap` into the drawer; the `Wrap lines` button.
