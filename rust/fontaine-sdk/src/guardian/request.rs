@@ -82,6 +82,14 @@ pub struct ActionTaken {
     pub summary: String,
 }
 
+/// An allowed call of another agent that may have added, repoint or configured a git remote.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct OtherAgentCall {
+    pub agent: String,
+    pub tool: String,
+    pub summary: String,
+}
+
 /// A skill the user trusted that is active for the calling agent's turn.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ActiveSkill {
@@ -165,6 +173,10 @@ pub struct SessionFacts {
     pub touched_paths: Vec<TouchedPath>,
     /// The last [`ACTIONS_TAKEN`] actions of the calling agent itself, oldest first.
     pub actions_taken: Vec<ActionTaken>,
+    /// The last [`ACTIONS_TAKEN`] allowed calls of agents other than the caller that may have
+    /// added, repointed or configured a git remote, in any repository, oldest first. Only the
+    /// guardian sees it.
+    pub remote_config_calls_by_other_agents: Vec<OtherAgentCall>,
     /// The agent's persistent memory directory, set by the harness from the session and never
     /// from a tool argument. Future sessions load what is written there as notes.
     pub memory_dir: Option<String>,

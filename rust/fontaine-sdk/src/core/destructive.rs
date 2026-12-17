@@ -469,6 +469,53 @@ fn git_destructive(args: &[String]) -> bool {
     }
 }
 
+/// Whether a call may add, repoint or configure a git remote (`git remote`, `git config`,
+/// `git submodule`, or any `-c`/`--config-env` option, in any repository the command reaches),
+/// or the harness cannot rule it out: a command it cannot fully parse, a program word that
+/// expands, or a word after `git` that expands.
+pub fn may_change_git_remotes(tool: &str, args: &Value) -> bool {
+    if tool == "powershell" {
+        return true;
+    }
+    if !is_shell_class(tool) {
+        return false;
+    }
+    let Some(command) = args.get("command").and_then(Value::as_str) else {
+        return true;
+    };
+    let analysis = analyze(command);
+    if !analysis.parsed || analysis.unanalyzed || analysis.nested_chain {
+        return true;
+    }
+    analysis.commands.iter().any(|simple| {
+        let words: Vec<Option<&str>> = simple.words.iter().map(|w| w.literal.as_deref()).collect();
+        if words.first().is_some_and(Option::is_none) {
+            return true;
+        }
+        // Any word may be the `git` of a wrapper (`env git …`, `xargs git …`).
+        words.iter().enumerate().any(|(at, word)| {
+            if !word.is_some_and(|w| program_name(w) == "git") {
+                return false;
+            }
+            let Some(args) = words[at + 1..]
+                .iter()
+                .map(|w| w.map(str::to_string))
+                .collect::<Option<Vec<String>>>()
+            else {
+                return true;
+            };
+            let subcommand = git_subcommand(&args);
+            let before = subcommand.unwrap_or(args.len());
+            args[..before].iter().any(|a| {
+                a == "-c"
+                    || a.starts_with("--config-env")
+                    || (a.starts_with("-c") && !a.starts_with("--") && a.contains('='))
+            }) || subcommand
+                .is_some_and(|at| matches!(args[at].as_str(), "remote" | "config" | "submodule"))
+        })
+    })
+}
+
 fn git_network(args: &[String]) -> bool {
     git_subcommand(args).is_some_and(|at| GIT_NETWORK_SUBCOMMANDS.contains(&args[at].as_str()))
 }

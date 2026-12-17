@@ -5,9 +5,9 @@
 use crate::agents::registry::AgentTypes;
 use crate::guardian::{
     ACTIONS_TAKEN, AGENT_TASK_CHARS, ActionTaken, ActiveSkill, AdjudicationRequest, DenialRecord,
-    GitOperation, LATER_USER_MESSAGES_CHARS, PreExistence, RECENT_USER_MESSAGES, ScreenHistory,
-    ScreenIntent, SessionFacts, TASK_INTENT_CHARS, ToolCallSummary, TouchedPath, leading_chars,
-    task_intent,
+    GitOperation, LATER_USER_MESSAGES_CHARS, OtherAgentCall, PreExistence, RECENT_USER_MESSAGES,
+    ScreenHistory, ScreenIntent, SessionFacts, TASK_INTENT_CHARS, ToolCallSummary, TouchedPath,
+    leading_chars, task_intent,
 };
 use crate::tools::descriptor::{self, Destructive};
 use crate::tools::gate::ROOT_AGENT;
@@ -243,6 +243,7 @@ fn facts(
         env_keys: view.env_keys.clone(),
         touched_paths,
         actions_taken: recent_actions(view, Some(caller)),
+        remote_config_calls_by_other_agents: remote_config_calls(view, caller),
         memory_dir: memory_dir.map(|dir| dir.display().to_string()),
         scratch_dir: scratch.map(|dir| dir.display().to_string()),
         project_environment: view
@@ -265,6 +266,26 @@ fn recent_actions(view: &LedgerView, agent: Option<&str>) -> Vec<ActionTaken> {
         .filter(|action| agent.is_none_or(|agent| action.agent == agent))
         .take(ACTIONS_TAKEN)
         .map(|action| ActionTaken {
+            tool: action.tool.clone(),
+            summary: action.summary.clone(),
+        })
+        .collect();
+    recent.reverse();
+    recent
+}
+
+/// The last `ACTIONS_TAKEN` allowed calls of agents other than `caller` that may have changed a
+/// git remote's configuration, oldest first. The repository comparison cannot see a nested
+/// repository or a submodule, so these calls stand in for it.
+fn remote_config_calls(view: &LedgerView, caller: &str) -> Vec<OtherAgentCall> {
+    let mut recent: Vec<OtherAgentCall> = view
+        .actions
+        .iter()
+        .rev()
+        .filter(|action| action.remote_config && action.agent != caller)
+        .take(ACTIONS_TAKEN)
+        .map(|action| OtherAgentCall {
+            agent: action.agent.clone(),
             tool: action.tool.clone(),
             summary: action.summary.clone(),
         })
@@ -794,6 +815,7 @@ mod tests {
                 tier: None,
                 tool_use_id: None,
                 digest: None,
+                remote_config: false,
             })
             .unwrap();
         let view = ledger.view();

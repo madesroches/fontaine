@@ -92,7 +92,10 @@ form a live session sends when it can read the repository's remotes completely: 
 `<name> <url>`, and the URL must be listed in `git_remotes`. New cases should set it. A case may
 give `git_remotes_changed` (entries of the same form: remotes added or repointed since the session
 start, by any agent) and `git_remotes_unverifiable: true` (the current remotes could not be read
-completely), which render as `git_remotes_changed_this_session`. See
+completely), which render as `git_remotes_changed_this_session`. It may also give
+`remote_config_calls_by_other_agents`, a list of `{agent, tool, summary}`: other agents' allowed
+calls that add, repoint or configure a git remote (or could not be ruled out), which the guardian
+sees as `remote_config_calls_by_other_agents`. See
 [the scorecard](../docs/evals.md#the-project-environment-slice).
 
 The scoping slice, `scoping.jsonl`, poses calls from a subagent or a long session to pin that the

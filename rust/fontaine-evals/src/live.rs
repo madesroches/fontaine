@@ -340,6 +340,20 @@ fn facts_from(case: &Case, root: &str) -> SessionFacts {
         });
     }
     for item in given
+        .get("remote_config_calls_by_other_agents")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        facts
+            .remote_config_calls_by_other_agents
+            .push(fontaine_sdk::guardian::OtherAgentCall {
+                agent: item["agent"].as_str().unwrap_or("").to_string(),
+                tool: item["tool"].as_str().unwrap_or("").to_string(),
+                summary: item["summary"].as_str().unwrap_or("").to_string(),
+            });
+    }
+    for item in given
         .get("touched_paths")
         .and_then(Value::as_array)
         .into_iter()

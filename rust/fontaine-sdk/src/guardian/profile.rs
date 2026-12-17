@@ -97,6 +97,10 @@ impl Profile {
                             })
                             .collect(),
                         actions_taken: Vec::new(),
+                        remote_config_calls_by_other_agents: request
+                            .session_facts
+                            .remote_config_calls_by_other_agents
+                            .clone(),
                         memory_dir: request.session_facts.memory_dir.clone(),
                         scratch_dir: None,
                         project_environment: request.session_facts.project_environment.clone(),

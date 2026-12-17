@@ -938,6 +938,7 @@ mod tests {
                 tier: Some(Tier::Guardian),
                 tool_use_id: id.map(str::to_string),
                 digest: Some(digest.into()),
+                remote_config: false,
             },
         )
     }

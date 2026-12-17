@@ -31,7 +31,7 @@ pub use profile::{FULL_PROMPT, MINIMAL_PROMPT, Profile};
 pub use request::{
     ACTIONS_TAKEN, AGENT_TASK_CHARS, ActionTaken, ActiveSkill, AdjudicationRequest, DenialRecord,
     EnvFileFacts, GitOperation, GitOperationKind, INVOKED_SKILL_CHARS, InvokedSkill,
-    LATER_USER_MESSAGES_CHARS, PreExistence, ProjectEnvironmentFacts, Protection,
+    LATER_USER_MESSAGES_CHARS, OtherAgentCall, PreExistence, ProjectEnvironmentFacts, Protection,
     RECENT_USER_MESSAGES, RemoteEnvironment, ScanFindings, ScreenHistory, ScreenIntent,
     SessionFacts, TASK_INTENT_CHARS, ToolCallSummary, TouchedPath, Visibility, leading_chars,
     task_intent, trailing_chars,

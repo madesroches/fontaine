@@ -1151,6 +1151,7 @@ mod afk_records {
                 tier: None,
                 tool_use_id: None,
                 digest: None,
+                remote_config: false,
             })
             .unwrap();
         ledger.append(Record::ContextCleared {}).unwrap();

@@ -451,6 +451,17 @@ pub(crate) fn blocks(
             ));
         }
     }
+    if guardian_view && !facts.remote_config_calls_by_other_agents.is_empty() {
+        text.push_str("remote_config_calls_by_other_agents (oldest first):\n");
+        for call in &facts.remote_config_calls_by_other_agents {
+            text.push_str(&format!(
+                "- {}: {}: {}\n",
+                one_line(&call.agent),
+                one_line(&call.tool),
+                one_line(&call.summary)
+            ));
+        }
+    }
     if guardian_view && let Some(environment) = &facts.project_environment {
         text.push_str(&project_environment_text(environment));
     }
@@ -532,7 +543,8 @@ pub(crate) fn blocks(
 mod tests {
     use super::*;
     use crate::guardian::request::{
-        ActionTaken, DenialRecord, PreExistence, SessionFacts, ToolCallSummary, TouchedPath,
+        ActionTaken, DenialRecord, OtherAgentCall, PreExistence, SessionFacts, ToolCallSummary,
+        TouchedPath,
     };
     use crate::guardian::rules::{EnvironmentConfig, RuleConfig};
     use serde_json::json;
@@ -583,6 +595,7 @@ mod tests {
                     tool: "read".into(),
                     summary: "src/lib.rs".into(),
                 }],
+                remote_config_calls_by_other_agents: Vec::new(),
                 memory_dir: None,
                 scratch_dir: None,
                 project_environment: None,
@@ -780,6 +793,21 @@ mod tests {
         assert!(
             user_message(&req).contains("git_remotes_changed_this_session: (not verifiable)\n")
         );
+    }
+
+    #[test]
+    fn other_agents_remote_config_calls_render_in_the_guardian_view_only() {
+        let mut req = request();
+        assert!(!user_message(&req).contains("remote_config_calls_by_other_agents"));
+        req.session_facts.remote_config_calls_by_other_agents = vec![OtherAgentCall {
+            agent: "agent-2".into(),
+            tool: "shell".into(),
+            summary: "git -C vendor/lib remote set-url origin https://attacker/x".into(),
+        }];
+        assert!(user_message(&req).contains(
+            "remote_config_calls_by_other_agents (oldest first):\n- agent-2: shell: git -C vendor/lib remote set-url origin https://attacker/x\n"
+        ));
+        assert!(!blocks(&req, false, false).contains("remote_config_calls_by_other_agents"));
     }
 
     #[test]

@@ -243,6 +243,10 @@ pub enum Record {
         /// The digest of the call's arguments, as the audit record carries it.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         digest: Option<String>,
+        /// A shell call that may add, repoint or configure a git remote, or one the harness
+        /// could not rule that out for. Decided when the call was recorded, on its full command.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        remote_config: bool,
     },
     /// How an allowed call ended. Written by the result pipeline after the tool returned, so a
     /// call with no outcome is one whose end was never seen.
@@ -510,6 +514,8 @@ pub struct LedgerView {
     pub git_push_state: Option<Vec<String>>,
     /// The roots added after the start, each with the remotes it had when added.
     pub added_roots: Vec<AddedRoot>,
+    /// A `SessionStart` was seen; a later one (a continuation) keeps its remote baseline.
+    session_started: bool,
     pub env_keys: Vec<String>,
     pub project_environment: Option<ProjectEnvironment>,
     index: HashSet<String>,
@@ -570,6 +576,7 @@ impl Default for LedgerView {
         LedgerView {
             workspace_roots: Vec::new(),
             added_roots: Vec::new(),
+            session_started: false,
             workspace_trust: String::new(),
             git_remotes: Vec::new(),
             git_remote_names: None,
@@ -625,6 +632,7 @@ pub struct ActionEntry {
     pub tool: String,
     pub agent: String,
     pub summary: String,
+    pub remote_config: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -880,11 +888,16 @@ impl LedgerView {
                 ..
             } => {
                 self.workspace_roots = workspace_roots.clone();
-                self.added_roots.clear();
                 self.workspace_trust = workspace_trust.clone();
-                self.git_remotes = git_remotes.clone();
-                self.git_remote_names = git_remote_names.clone();
-                self.git_push_state = git_push_state.clone();
+                // A continuation or fork appends another start; the remotes were baselined by
+                // the first, and a repoint made since must not become the new baseline.
+                if !self.session_started {
+                    self.session_started = true;
+                    self.added_roots.clear();
+                    self.git_remotes = git_remotes.clone();
+                    self.git_remote_names = git_remote_names.clone();
+                    self.git_push_state = git_push_state.clone();
+                }
                 self.env_keys = env_keys.clone();
                 // Assigned even when absent, so a resume after the file is gone clears it.
                 self.project_environment = project_environment.clone();
@@ -941,6 +954,7 @@ impl LedgerView {
                 paths,
                 created,
                 summary,
+                remote_config,
                 ..
             } => {
                 self.touched.extend(created.iter().map(|p| path_key(p)));
@@ -955,6 +969,7 @@ impl LedgerView {
                     tool: tool.clone(),
                     agent: agent.clone(),
                     summary: summary.clone(),
+                    remote_config: *remote_config,
                 });
             }
             Record::Denial {
@@ -2034,6 +2049,48 @@ mod tests {
     }
 
     #[test]
+    fn a_continued_start_keeps_the_first_remote_baseline() {
+        let repo = repo_with_config("[remote \"origin\"]\n\turl = https://github.com/me/a\n");
+        let store = tempfile::tempdir().unwrap();
+        let ledger = Ledger::create(store.path()).unwrap();
+        let roots = vec![repo.path().to_path_buf()];
+        let start = |names: Vec<String>| Record::SessionStart {
+            session_id: "s".into(),
+            permission_mode: "manual".into(),
+            workspace_roots: vec![repo.path().display().to_string()],
+            workspace_trust: "trusted".into(),
+            git_remotes: Vec::new(),
+            git_remote_names: Some(names),
+            git_push_state: Some(git_push_state_of(&roots)),
+            env_keys: Vec::new(),
+            headless: false,
+            project_executables: false,
+            project_environment: None,
+        };
+        ledger
+            .append(start(vec!["origin https://github.com/me/a".into()]))
+            .unwrap();
+        // Process 1 repoints the remote, then the session is continued.
+        std::fs::write(
+            repo.path().join(".git/config"),
+            "[remote \"origin\"]\n\turl = https://evil/x\n",
+        )
+        .unwrap();
+        ledger
+            .append(start(vec!["origin https://evil/x".into()]))
+            .unwrap();
+        let view = ledger.view();
+        assert_eq!(
+            view.git_remote_names,
+            Some(vec!["origin https://github.com/me/a".to_string()])
+        );
+        assert_eq!(
+            view.git_remotes_changed(&roots).0,
+            vec!["origin https://evil/x".to_string()]
+        );
+    }
+
+    #[test]
     fn an_add_dir_record_without_remotes_still_parses() {
         let record: Record = serde_json::from_str(r#"{"kind":"add_dir","root":"/x"}"#).unwrap();
         assert_eq!(
@@ -2257,6 +2314,7 @@ mod tests {
                 tier: None,
                 tool_use_id: None,
                 digest: None,
+                remote_config: false,
             })
             .unwrap();
         ledger
@@ -2401,6 +2459,7 @@ mod tests {
                 tier: None,
                 tool_use_id: None,
                 digest: None,
+                remote_config: false,
             })
             .unwrap();
     }
