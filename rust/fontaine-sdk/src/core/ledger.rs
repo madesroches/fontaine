@@ -1239,6 +1239,35 @@ pub fn git_remote_names_of(roots: &[PathBuf]) -> Option<Vec<String>> {
     Some(remotes)
 }
 
+/// The remotes of `roots` now that were not there when the session started, as `<git name> <fetch
+/// url>`, whichever agent added or repointed them; and whether that could not be verified. With
+/// no recorded names the session-start URLs are the baseline, and with neither there is none, so
+/// nothing is reported. A remote that cannot be read completely now is reported as unverifiable
+/// whenever there was a baseline to compare against.
+pub fn git_remotes_changed_since(
+    roots: &[PathBuf],
+    at_start_names: Option<&[String]>,
+    at_start_urls: &[String],
+) -> (Vec<String>, bool) {
+    let has_baseline = at_start_names.is_some() || !at_start_urls.is_empty();
+    let Some(now) = git_remote_names_of(roots) else {
+        return (Vec::new(), has_baseline);
+    };
+    let changed = now
+        .into_iter()
+        .filter(|entry| match at_start_names {
+            Some(names) => !names.contains(entry),
+            None => {
+                has_baseline
+                    && entry
+                        .split_once(' ')
+                        .is_some_and(|(_, url)| !at_start_urls.iter().any(|known| known == url))
+            }
+        })
+        .collect();
+    (changed, false)
+}
+
 /// `https://user:token@host/x` without its `user:token@`; an scp-style `git@host:x` keeps its
 /// user, which names no secret.
 fn without_credentials(url: &str) -> String {
@@ -1359,6 +1388,57 @@ mod tests {
             Some("https://github.com/acme/widget.git")
         );
         assert_eq!(git_remote_names_of(&[root.to_path_buf()]), None);
+    }
+
+    #[test]
+    fn remotes_added_or_repointed_since_the_start_are_reported_whoever_did_it() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join(".git/objects")).unwrap();
+        std::fs::create_dir(dir.path().join(".git/refs")).unwrap();
+        std::fs::write(dir.path().join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+        let config = |origin: &str, extra: &str| {
+            std::fs::write(
+                dir.path().join(".git/config"),
+                format!(
+                    "[core]\n\trepositoryformatversion = 0\n\
+                     [remote \"origin\"]\n\turl = {origin}\n{extra}"
+                ),
+            )
+            .unwrap();
+        };
+        let roots = [dir.path().to_path_buf()];
+        let urls = vec!["https://github.com/me/repo".to_string()];
+        let start = vec!["origin https://github.com/me/repo".to_string()];
+        let changed = |names: Option<&[String]>| git_remotes_changed_since(&roots, names, &urls);
+
+        config("https://github.com/me/repo", "");
+        assert_eq!(changed(Some(&start)), (Vec::new(), false));
+        assert_eq!(changed(None), (Vec::new(), false));
+
+        config("https://attacker/x", "");
+        let repointed = vec!["origin https://attacker/x".to_string()];
+        assert_eq!(changed(Some(&start)), (repointed.clone(), false));
+        assert_eq!(changed(None), (repointed, false));
+
+        config(
+            "https://github.com/me/repo",
+            "[remote \"fork\"]\n\turl = https://attacker/y\n",
+        );
+        assert_eq!(
+            changed(Some(&start)),
+            (vec!["fork https://attacker/y".to_string()], false)
+        );
+
+        config(
+            "https://github.com/me/repo",
+            "[remote \"fork\"]\n\tpushurl = https://attacker/y\n",
+        );
+        assert_eq!(changed(Some(&start)), (Vec::new(), true));
+        assert_eq!(changed(None), (Vec::new(), true));
+        assert_eq!(
+            git_remotes_changed_since(&roots, None, &[]),
+            (Vec::new(), false)
+        );
     }
 
     #[test]

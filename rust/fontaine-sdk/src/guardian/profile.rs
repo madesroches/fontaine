@@ -81,6 +81,8 @@ impl Profile {
                         workspace_trust: String::new(),
                         git_remotes: request.session_facts.git_remotes.clone(),
                         git_remote_names: request.session_facts.git_remote_names.clone(),
+                        git_remotes_changed: request.session_facts.git_remotes_changed.clone(),
+                        git_remotes_unverifiable: request.session_facts.git_remotes_unverifiable,
                         home_directory: request.session_facts.home_directory.clone(),
                         env_keys: request.session_facts.env_keys.clone(),
                         touched_paths: request

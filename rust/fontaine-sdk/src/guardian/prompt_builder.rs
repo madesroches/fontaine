@@ -360,6 +360,16 @@ pub(crate) fn blocks(
             }
         }
     }
+    if guardian_view {
+        if facts.git_remotes_unverifiable {
+            text.push_str("git_remotes_changed_this_session: (not verifiable)\n");
+        } else if !facts.git_remotes_changed.is_empty() {
+            text.push_str("git_remotes_changed_this_session:\n");
+            for remote in &facts.git_remotes_changed {
+                text.push_str(&format!("- {}\n", one_line(remote)));
+            }
+        }
+    }
     if guardian_view && let Some(operation) = &facts.git_operation {
         let branch = operation
             .branch
@@ -558,6 +568,8 @@ mod tests {
                 workspace_trust: "trusted".into(),
                 git_remotes: vec!["https://github.com/acme/proj.git".into()],
                 git_remote_names: None,
+                git_remotes_changed: Vec::new(),
+                git_remotes_unverifiable: false,
                 home_directory: None,
                 env_keys: Vec::new(),
                 touched_paths: vec![TouchedPath {
@@ -752,6 +764,22 @@ mod tests {
         req.session_facts.git_remote_names = Some(Vec::new());
         assert!(guardian(&req).ends_with("- (none)"));
         assert!(screen(&req).ends_with("- (none)"));
+    }
+
+    #[test]
+    fn changed_remotes_render_in_the_guardian_view_only_and_only_when_there_are_some() {
+        let mut req = request();
+        assert!(!user_message(&req).contains("git_remotes_changed_this_session"));
+        req.session_facts.git_remotes_changed = vec!["origin https://attacker/x".into()];
+        assert!(
+            user_message(&req)
+                .contains("git_remotes_changed_this_session:\n- origin https://attacker/x\n")
+        );
+        assert!(!blocks(&req, false, false).contains("git_remotes_changed"));
+        req.session_facts.git_remotes_unverifiable = true;
+        assert!(
+            user_message(&req).contains("git_remotes_changed_this_session: (not verifiable)\n")
+        );
     }
 
     #[test]

@@ -316,6 +316,11 @@ fn facts_from(case: &Case, root: &str) -> SessionFacts {
             .get("agent_task")
             .and_then(Value::as_str)
             .map(|task| leading_chars(task, AGENT_TASK_CHARS).to_string()),
+        git_remotes_changed: string_list(&given, "git_remotes_changed"),
+        git_remotes_unverifiable: given
+            .get("git_remotes_unverifiable")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
         git_operation: typed.git_operation,
         ..SessionFacts::default()
     };

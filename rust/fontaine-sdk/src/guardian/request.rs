@@ -149,6 +149,12 @@ pub struct SessionFacts {
     /// The same remotes as `<git name> <fetch url>`. `None` when the harness did not read them,
     /// which is different from `Some` of an empty list: the repository had no remotes.
     pub git_remote_names: Option<Vec<String>>,
+    /// Remotes (`<git name> <fetch url>`) now in the repository that were not there when the
+    /// session started: added or repointed by any agent. Read by the harness at request time.
+    /// Only the guardian sees it.
+    pub git_remotes_changed: Vec<String>,
+    /// The current remotes could not be read completely, so a change cannot be ruled out.
+    pub git_remotes_unverifiable: bool,
     /// The home directory of the user running the session, set by the harness and never from a
     /// tool argument. Only the guardian sees it.
     pub home_directory: Option<String>,
