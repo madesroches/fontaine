@@ -74,16 +74,22 @@ A private helper in `accounts_screen.rs`:
 fn window(lines: Vec<Line<'static>>, selected: usize, room: usize, dim: Style) -> Vec<Line<'static>>
 ```
 
-It uses `picker::window_start`, which knows nothing about markers, so the markers are decided
-first. If `lines.len() <= room`, return all lines. Otherwise: from `room` and the selection's
-position, decide which markers are needed (a top marker when the selection is not within the first
-`room − 1` rows, a bottom marker when it is not within the last `room − 1`; both when it is in
-neither); call `window_start(selected, lines.len(), room − markers)` with that reduced item window;
-then re-check each marker against the resulting start (a marker is shown only if rows are hidden on
-that side, and a dropped marker's row goes back to items). The result never exceeds `room`, at
-least one item row is always shown, and the selected item row is always in the output when the
-selection is on an item. When `room` cannot hold the markers plus one item, the markers are
-dropped, one side first, then both.
+It does not use `picker::window_start`, which centres the selection and knows nothing about
+markers; the window's shape is fixed from the selection's position instead, so no re-check is
+needed. `selected` is first clamped to `n − 1` (the models editor's add row passes an
+out-of-range value). With `n = lines.len()`:
+
+- `n <= room`: all lines, no markers.
+- `room == 1`: only the selected row, no markers.
+- Top, when `selected < room − 1`: items `0..room − 1`, then "↓ N more".
+- Bottom, when `selected >= n − (room − 1)`: "↑ N more", then the last `room − 1` items.
+- Middle: "↑ N more", then `w = room − 2` items starting at
+  `selected.saturating_sub(w / 2).clamp(1, n − w − 1)`, then "↓ N more". For `room == 2` this is
+  the selected row followed by "↓ N more" (rows always follow in the middle case).
+
+Invariants: the output never exceeds `room`; the selected row is always present; for `room >= 3`
+a marker is shown if and only if rows are hidden on that side, with the exact hidden count (for
+`room <= 2` rows above the selection may be hidden unmarked).
 
 ### Models editor
 
@@ -122,7 +128,7 @@ The title, note, two options, add row and error are fixed; only the items are wi
 `max_rows` as small as 1, and a body squeezed below its fixed lines may exceed `max_rows`). With no match the item part is one dim line,
 `no model matches "<q>"`. The add row reads `+ add "<q>"…` when the query is non-empty and is not
 already the id of an item, else `+ add a name…`. The items are windowed around
-`selected.saturating_sub(2)` (`picker::window_start` clamps the add row's out-of-range value), so
+`selected.saturating_sub(2)` (the helper clamps the add row's out-of-range value), so
 the options show the top of the list and the add row the end.
 
 **Footer**: two lines, as in the model picker: `filter: <q>▏`, then
@@ -231,8 +237,10 @@ Unit tests in `accounts_screen.rs` (render through `body_as` with a chosen `max_
 - `checked_only`: Tab shows only the checked items; Tab again shows all.
 - `a`, `j`, `k` type into the filter; Ctrl-A opens the name field. When the query equals an
   existing id the add row reads `+ add a name…` and the field opens empty.
-- Windowing with a small room (4–6) over 200 lines: with the selection mid-list and at the end
-  (e.g. 199), the selected row is in the output, markers included, and the output is at most `room`.
+- Windowing over `n = 200` lines for `room` in {1, 2, 4, 10} and selections 0, `room − 2`,
+  `room − 1`, mid, `n − room`, `n − 1`: the output is at most `room`, the selected row is in it,
+  and for `room >= 3` each marker is present exactly when rows are hidden on that side, with the
+  exact hidden count (e.g. selection 5 of 200 at room 10 shows items 0–8 and "↓ 191 more", no "↑").
 - Map editor with 50 pairs and `max_rows = 8`: the selected pair stays in view after End and
   PgUp.
 - Kind list with a small `max_rows`: the selected kind is in view after End.
