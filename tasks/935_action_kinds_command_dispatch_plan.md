@@ -32,8 +32,9 @@ The dialog answers (`Guardian`, `UsagePause`, `Server`, `Pairing`, `GuardianOff`
 `Bug`, `AfkReview`, `SkillTrust`, `PluginApprove`, `SetupReview`, `SetupComposition`) are produced
 in one place, `App::handle_key`'s `Layer::Dialog` and ticket branches (`app.rs:1541-1600`), which
 reads #933's `App::top_layer()`. They are consumed either by `common_action` (`Guardian`,
-`UsagePause`), by `act_on` (`CopyTicket`, `ui/mod.rs:144-154`), by `dialog_input` (`Pairing`,
-`ui/remote.rs:1161-1172`), or by the dedicated wait loop of the command that opened the dialog
+`UsagePause`), by `act_on` (`CopyTicket`, `ui/mod.rs:144-154`), by the wait loops in `ui/commands/afk.rs:148` and
+`ui/commands/guardian.rs:64` (`CopyTicket`, read through `dialog_input` rather than `act_on`), by
+`dialog_input` (`Pairing`, `ui/remote.rs:1161-1172`), or by the dedicated wait loop of the command that opened the dialog
 (`ui/commands/{afk,auto_mode_setup,bug,guardian,plugin,skills}.rs`, `ui/mcp.rs:95`). No input loop
 does anything with them; each just lists them.
 
@@ -118,8 +119,11 @@ Consumers:
   `SessionChange` variant, each in its own arm. Under `Deferral::Now` it returns `Session` unchanged, as today.
 - `common_action_now` matches every `SessionChange` variant and returns `ResumeSession` explicitly, as today.
 - None of these inner matches ends in a catch-all `other =>`: otherwise a new `SessionChange` variant would compile and be silently dropped by the loops' `Action::Session(_)` ignore arm.
-- `act_on` matches `Action::Dialog(DialogAnswer::CopyTicket)`; `dialog_input` matches
+- `act_on` matches `Action::Dialog(DialogAnswer::CopyTicket)`, as do the wait loops in
+  `ui/commands/afk.rs` and `ui/commands/guardian.rs`; `dialog_input` matches
   `Action::Dialog(DialogAnswer::Pairing(_))`.
+- The idle loop and the replay loop keep their explicit `Action::Session(SessionChange::ResumeSession(id))`
+  handler arm ahead of the `Action::Session(_)` ignore arm, because `common_action_now` returns it on purpose.
 - Each dialog wait loop matches `Action::Dialog(DialogAnswer::X(answer))`.
 - `App::handle_key` builds `Action::Dialog(DialogAnswer::X(..))`. Its `map(Action::X)` calls become
   `map(|a| Action::Dialog(DialogAnswer::X(a)))`, or a small `fn dialog(answer: DialogAnswer) -> Action`
@@ -172,10 +176,10 @@ Both matches stop encoding that classification:
    `handle_key` and every other constructor in `app.rs` (pickers at ~1620-1730, agents panel ~1755,
    agent list ~1955, `MessageAgent` ~2510) and the `app.rs` tests that compare actions.
 2. `ui/actions.rs`: rewrite `common_action` / `common_action_now` over the kinds.
-3. `ui/mod.rs`: `act_on` (`CopyTicket`), the idle loop's match, and the command dispatch changes
+3. `ui/mod.rs`: `act_on` (`CopyTicket`), the idle loop's match (keeping its `ResumeSession` arm), and the command dispatch changes
    (`dispatch_inner` immediate arm runs the handler; `run_immediate_inner` reverse arm becomes
    `unreachable!`).
-4. `ui/turn.rs` (three loops), `ui/accounts.rs` (sign-in loop and `ends_sign_in`),
+4. `ui/turn.rs` (three loops; the replay loop keeps its `ResumeSession` arm), `ui/accounts.rs` (sign-in loop and `ends_sign_in`),
    `ui/remote.rs` (`dialog_input`), `ui/mcp.rs`, `ui/commands/{afk,auto_mode_setup,bug,guardian,plugin,skills}.rs`:
    update matches and ignore arms.
 5. `ui/tests.rs`: update existing action constructors; add the immediate-handler test
