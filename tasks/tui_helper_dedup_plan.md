@@ -24,11 +24,12 @@ width-1 chars + '…' }`:
   `statusbar.rs:151,369`
 - `todo_panel.rs:22` `clip`: clips the **first line** of the text
 - `view.rs:767` `clip`: the only one that handles `width == 0` (returns `""`; the others return
-  `"…"`, one column too wide); plus an inline copy at `view.rs:55-60`
+  `"…"`, one column too wide, including the inline copy at `view.rs:55-60`)
 - `resume_picker.rs:144-149`: inline copy with `room - 1`
 - `agent_list.rs:438-439`: inline head cut that keeps the spend column
 - `model_picker.rs:389` and `resume_picker.rs:104`: closures `text.chars().take(width)` with
-  **no** ellipsis
+  **no** ellipsis; likewise `view.rs:256` (the `queued: {first}` row) and `view.rs:671` (the
+  slash-menu description, `.take(room)`)
 
 `statusbar.rs:597` `truncate_row` is different on purpose: it measures display width and cuts
 from the **left** (keeps the tail of a path). It is not a copy.
@@ -117,8 +118,9 @@ Edge cases, settled once:
   `statusbar::truncate_row`, which is not touched.
 - `clip` does not look at newlines. `todo_panel` keeps its first-line rule at its call sites by
   passing `first_line`-style input (`text.lines().next().unwrap_or("")`).
-- The two no-ellipsis pickers (`model_picker`, `resume_picker`) switch to `clip`, so their cut
-  rows now end in `…` like every other overlay.
+- The no-ellipsis cuts (`model_picker`, `resume_picker`, and the `view.rs` queued row and
+  slash-menu description) switch to `clip`, so their cut rows now end in `…` like every other
+  overlay.
 
 Every copy listed under Current State is deleted and its callers use `text::clip`, including
 `transcript::truncate` (callers in `reports.rs` and `statusbar.rs` switch) and the inline copies
@@ -156,7 +158,9 @@ impl ListCursor {
 - `picker::edit_query(query, selected, key)` takes `&mut ListCursor` in place of `&mut usize` and
   calls `set(0)` when the query changes; `model_picker` and `resume_picker` pass their cursor.
 - The free `picker::step` is removed; `picker::window_start` stays as the primitive the method
-  calls, since `roles_screen` windows over rendered line rows rather than a selection index.
+  calls. `roles_screen` and `model_picker` (`:458`) keep calling it with a rendered row index
+  (headings count as rows), not a selection index; only `resume_picker` and `config_panel` use
+  the method.
 - Each listed site stores a `ListCursor` in place of its `selected: usize` (struct fields and the
   `rewind` stage variants alike) and calls `step`; the reads become `.get()`.
 - `config_panel.rs` drops its inline window arithmetic for `window_start`.
@@ -164,8 +168,8 @@ impl ListCursor {
   `Pick::Back` to `picking = false` and `Pick::Chosen(i)` to the `Pick(candidates[i])` answer.
 - `question.rs` uses `ListCursor::digit` for its `1`–`9` row jump.
 - `rewind.rs` drops its own `step`; Up/Down map to `step(len, up)`.
-- `elicitation.rs`: the Left-over-options cursors use `step`. The `focus` move at `:259` takes a
-  signed delta; it uses `step` only if every caller passes ±1, otherwise it stays.
+- `elicitation.rs`: the Left-over-options cursors use `step`. The `focus` move at `:259`
+  uses `step` (its only callers pass ±1).
 - Each site keeps its own key set (for example `approval.rs` has no Tab-up, `config_panel.rs`
   has no j/k); only the arithmetic is shared. The `n > 0` guards that exist today stay, or go
   where `step` now covers the empty list.
@@ -307,7 +311,8 @@ per kind and start at 1.
 ## Documentation
 
 None: no user-facing behavior changes apart from `…` at the end of a cut row in the `/model` and
-`/resume` pickers, which needs no doc. `CHANGELOG.md` gets an entry.
+`/resume` pickers, the queued row and the slash menu, which needs no doc.
+`CHANGELOG.md` gets an entry.
 
 ## Testing Strategy
 
@@ -318,8 +323,8 @@ None: no user-facing behavior changes apart from `…` at the end of a cut row i
   ignored key.
 - Existing tests of every migrated widget (`denials`, `usage_prompt`, `approval`, `question`,
   `rewind`, `config_panel`, `accounts_screen`, `roles_screen`, `agents_panel`, `model_picker`,
-  `resume_picker`, `todo_panel`, `view`) must stay green unchanged, except where a picker test
-  asserted a no-ellipsis cut.
+  `resume_picker`, `todo_panel`, `view`) stay green, with only the mechanical `app.<field>` →
+  `app.session.<field>` renames.
 - `open_prompt`: a table test in `ui/tests.rs` that feeds each `Prompt` variant through both
   phases and checks what opened, pinning the table above (the existing `on_prompt` /
   `drain_prompts` tests stay).
