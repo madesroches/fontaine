@@ -66,7 +66,7 @@ All notable changes are recorded here. The format follows
   those from before its spawn (for the root, every denial, its subagents' included, is limited to the
   current turn and the one before), so a sibling's polling or an unrelated denial no longer colors a
   verdict. A `git_remotes_changed_this_session` fact lists the remotes added or repointed since the
-  session start by any agent, so one agent's new remote reaches every agent's guardian, and a `remote_config_calls_by_other_agents` list shows other agents' remote-configuring or unparsed shell calls, which covers a repoint in a nested repository or submodule; a continued or forked session keeps its first remote baseline. The screen, the reads of a composition and the minimal profile
+  session start by any agent, so one agent's new remote reaches every agent's guardian, and a `remote_config_calls_by_other_agents` list shows other agents' remote-configuring calls (`git remote`/`config`/`submodule`/`clone`/`init`, `gh repo clone|fork`, writes to a `.git` path, `powershell`) and any call it cannot rule out, which covers a repoint in a nested repository or submodule; a continued or forked session keeps its first remote baseline. The screen, the reads of a composition and the minimal profile
   keep today's whole intent and session-wide lists. The prompt says a reason must not assert the
   state of a target (CI checks, a merge state) from the actions list (#976).
 - The guardian's memory-write rule denies only a narrow core: secrets, notes that grant

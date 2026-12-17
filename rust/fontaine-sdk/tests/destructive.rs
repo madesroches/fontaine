@@ -905,6 +905,10 @@ fn remote_config_calls_are_the_git_remote_edits_and_whatever_cannot_be_ruled_out
         "git -C vendor init",
         "gh repo fork me/x",
         "gh repo clone me/x",
+        "sed -i 's/a/b/' vendor/*/.git/config",
+        "echo x >> vendor/lib/.gi?/config",
+        "cp evil vendor/{lib,x}/.git/config",
+        "echo x > vendor/*/config",
         // Not fully parsed or analyzed: the harness cannot rule it out.
         "git remote set-url origin $(cat /tmp/u)",
         "git $SUB origin x",
@@ -924,6 +928,8 @@ fn remote_config_calls_are_the_git_remote_edits_and_whatever_cannot_be_ruled_out
         "grep url vendor/lib/.git/config",
         "gh repo view me/x",
         "echo hi > .gitignore",
+        "ls vendor/*",
+        "cat vendor/*/.git/config",
     ] {
         assert!(!call(command), "{command}");
     }

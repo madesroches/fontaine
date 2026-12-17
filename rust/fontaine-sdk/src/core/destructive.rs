@@ -506,11 +506,11 @@ pub fn may_change_git_remotes(tool: &str, args: &Value) -> bool {
     if !analysis.parsed || analysis.unanalyzed || analysis.nested_chain {
         return true;
     }
+    // A target the harness cannot resolve (a glob or brace pattern) may name a `.git` path.
     if analysis
         .output_targets
         .iter()
-        .filter_map(|w| w.literal.as_deref())
-        .any(has_git_component)
+        .any(|w| w.literal.as_deref().is_none_or(has_git_component))
     {
         return true;
     }
@@ -523,7 +523,7 @@ pub fn may_change_git_remotes(tool: &str, args: &Value) -> bool {
             return true;
         };
         if !READ_ONLY_PROGRAMS.contains(&&*program_name(program))
-            && words.iter().flatten().any(|w| has_git_component(w))
+            && words.iter().any(|w| w.is_none_or(has_git_component))
         {
             return true;
         }

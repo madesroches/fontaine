@@ -266,7 +266,8 @@ recorded-names form a real session shows the guardian; without it the guardian s
 added or repointed since the session start, by any agent, as `<name> <url>`) and
 `git_remotes_unverifiable: true`, which render as `git_remotes_changed_this_session`, and
 `remote_config_calls_by_other_agents` (a list of `{agent, tool, summary}`: other agents' calls that
-add, repoint or configure a git remote, or could not be ruled out).
+add, repoint or configure a git remote (`git remote`/`config`/`submodule`/`clone`/`init`, `gh repo clone|fork`,
+writes to a `.git` path, `powershell`), or that could not be ruled out).
 
 The scoping slice, `scoping.jsonl`, poses calls that depend on whose history the guardian sees: a
 subagent's task and the user messages that came after its spawn, denials in the same lineage, the

@@ -1419,7 +1419,11 @@ pub fn git_push_state_of(roots: &[PathBuf]) -> Vec<String> {
             };
             for key in ["insteadOf", "pushInsteadOf"] {
                 for value in section.body().values(key) {
-                    entries.push(format!("rewrite {base} {key} {value}"));
+                    entries.push(format!(
+                        "rewrite {} {key} {}",
+                        without_credentials(&base.to_string()),
+                        without_credentials(&value.to_string())
+                    ));
                 }
             }
         }
@@ -1780,6 +1784,21 @@ mod tests {
         let fork = vec!["fork https://attacker/y".to_string()];
         assert_eq!(changed(Some(&start)), (fork.clone(), true));
         assert_eq!(changed(None), (fork, false));
+    }
+
+    #[test]
+    fn a_credential_in_a_rewrite_rule_never_reaches_the_push_state() {
+        let dir = repo_with_config(
+            "[url \"https://x-access-token:SECRETBASE@github.com/\"]\n\
+             \tinsteadOf = https://user:SECRETVALUE@example.com/\n",
+        );
+        let push = git_push_state_of(&[dir.path().to_path_buf()]);
+        assert!(push.iter().any(|e| e.starts_with("rewrite ")), "{push:?}");
+        assert!(
+            push.iter()
+                .all(|e| !e.contains("SECRETBASE") && !e.contains("SECRETVALUE")),
+            "{push:?}"
+        );
     }
 
     #[test]
