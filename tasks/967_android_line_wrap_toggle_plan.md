@@ -178,6 +178,10 @@ transcript reflow behind the dim.
   wrap is opt-in and the transcript already draws every block every frame; a list clipper or
   cached wrapped heights is the follow-up if it shows on a device.
 
+## Decisions
+
+- 2026-12-16: AFK: Accepted per-frame measuring with wrap on (option a, no off-screen culling), recorded in Trade-offs, because wrap is opt-in and off by default and culling is a smaller-risk follow-up if it shows on a device.
+
 ## Documentation
 
 `docs/android.md`, "In a session":
