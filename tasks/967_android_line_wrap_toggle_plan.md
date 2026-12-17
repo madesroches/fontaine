@@ -88,8 +88,10 @@ saved.
    `right` already takes the wider of the window edge and the item's right edge, so it stays
    correct.
 3. **Switching.** When `state.last_wrap` is `Some(old)` and differs from `frame.wrap`:
-   - `state.reset_scroll_x = true` is set before the child begins, so turning wrap on starts at
-     the left edge and turning it off does not inherit a stale offset.
+   - `state.reset_scroll_x = true` is set before the child begins only when wrap turns on:
+     `reasoning_toggle` shifts its full-width button by ScrollX, which would keep a horizontal
+     range alive. Turning wrap off needs no reset (the range is 0 while wrapped, so ScrollX is
+     already clamped to 0).
    - The vertical scroll is anchored on the drawn spans exactly as the pinch does, with the
      focus at the top of the visible transcript (`focus_y = 0` relative to the child, i.e. the
      first visible block and the fraction of it above the view's top). The existing
@@ -97,8 +99,7 @@ saved.
      "layout changed" (`scale changed || wrap changed`); the pre-draw `set_next_window_scroll`
      estimate stays scale-only (its line-height ratio says nothing about a wrap change), so a
      wrap switch corrects one frame late, which is behind the drawer's dimmed modal.
-   - Horizontal anchoring (`zoom::anchored_scroll`) runs only when the scale changed and wrap is
-     off.
+   - Horizontal anchoring (`zoom::anchored_scroll`) stays scale-only.
    - `state.last_wrap = Some(frame.wrap)` is recorded beside `last_scale`.
    Follow mode is unchanged: a transcript at the bottom stays at the end after the reflow.
 4. **Selection.** Blocks and their indices do not depend on wrapping, so an existing block
@@ -109,7 +110,7 @@ saved.
 
 A new `Tap::ToggleWrap`. `drawer` and `drawer_body` take the `Frame` (or just its `wrap`), and
 `drawer_body` draws one full-width button below `session_tiles`:
-`"Wrap lines: on##wrap"` with `ACCENT` colours when on, `"Wrap lines: off##wrap"` with `NEUTRAL`
+`"Wrap lines: on##wrap-on"` with `ACCENT` colours when on, `"Wrap lines: off##wrap-off"` with `NEUTRAL`
 when off — the same on/off colouring the Todos and Commands tiles use. A tap pushes
 `Tap::ToggleWrap` and leaves the drawer open, so the person sees the label change and the
 transcript reflow behind the dim.
@@ -136,7 +137,8 @@ transcript reflow behind the dim.
    test flips `h.wrap` itself on `Tap::ToggleWrap`); new harness tests.
 6. `android/mod.rs`: `Activity::wrap`, startup read, `FrameParams::wrap`, `handle_tap` arm.
 7. `docs/android.md`: replace "Transcript lines are not wrapped" with the two modes and the
-   toggle; add **Wrap lines** to the drawer description.
+   toggle (keeping the drag/flick and scroll-bar sentences); add **Wrap lines** to the drawer
+   description.
 8. `CHANGELOG.md` entry (done by the `pr` step).
 
 ## Files to Modify
@@ -167,8 +169,6 @@ transcript reflow behind the dim.
   so keeping the raw ScrollY would land on unrelated text in a long transcript; anchoring the top
   block reuses the pinch's span machinery.
 
-## Decisions
-
 ## Documentation
 
 `docs/android.md`, "In a session":
@@ -178,6 +178,9 @@ transcript reflow behind the dim.
   scrolls only up and down. The switch takes effect at once, keeps the reading position and is
   kept across restarts.
 - The drawer bullet listing Todos, Commands and Leave gains **Wrap lines**.
+- The drag/flick axis sentences and "The scroll bars still work. The composer and the docked card
+  do wrap." in the replaced bullet are kept; with **Wrap lines** on only the vertical scroll bar
+  exists.
 
 ## Testing Strategy
 
@@ -190,15 +193,16 @@ Unit tests (host, every OS):
   replaced by a valid file on the next `set_wrap`; a scale-only save still writes exactly
   `{"text_scale":1.23}`.
 - `ui/tests.rs` harness, with a transcript holding one line far wider than the display:
-  - wrap off: the transcript has a horizontal scroll range (`scroll_max_x > 0`, as today);
-  - wrap on: that line's block span is several rows tall, no row is drawn past the transcript's
-    right edge, and there is no horizontal scroll range;
+  - wrap off: a first leftward drag on the wide transcript scrolls rather than returning
+    `Tap::Back` (as today);
+  - wrap on: that line's block span is several rows tall, a first leftward drag returns
+    `[Tap::Back]`, and `transcript_rect().h` is taller than with wrap off (no horizontal bar);
   - switching wrap on while scrolled sideways resets ScrollX to 0;
   - switching wrap in a long transcript scrolled to the middle keeps the block at the view's top
     within a pixel of the view's top after the switch settles (both directions);
   - an existing block selection survives a switch;
-  - the drawer shows the `wrap` button; tapping it yields `[Tap::ToggleWrap]` and leaves the
-    chrome `Drawer`; its label reads `on`/`off` from `Frame::wrap`.
+  - the drawer shows `drawn("wrap-off")` with wrap off and `drawn("wrap-on")` with wrap on;
+    tapping the drawn id yields `[Tap::ToggleWrap]` and leaves the chrome `Drawer`.
 
 The `handle_tap` arm and the startup read in `android/mod.rs` only compile for Android; they are
 one-line calls into the tested store methods, covered by Manual Verification.
@@ -210,6 +214,5 @@ because the `Activity` only runs on Android.
 
 1. Open the drawer and tap **Wrap lines: off**: the label turns to **on**, the transcript behind
    the dim reflows with long lines wrapped, and the session stays connected (no "reconnecting").
-2. Close the drawer: there is no horizontal scroll bar and a leftward swipe leaves the session.
-3. Force-stop the app, reopen it and enter the session: lines are still wrapped; pinch the text
+2. Force-stop the app, reopen it and enter the session: lines are still wrapped; pinch the text
    size, force-stop again: both the size and the wrap are kept.
