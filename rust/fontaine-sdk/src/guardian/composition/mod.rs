@@ -67,14 +67,10 @@ impl CompositionError {
 
     /// The message followed by its cause, for a report that does not walk `source()`.
     pub fn detail(&self) -> String {
-        let mut text = self.message.clone();
-        let mut source = std::error::Error::source(self);
-        while let Some(cause) = source {
-            text.push_str(": ");
-            text.push_str(&cause.to_string());
-            source = cause.source();
+        match std::error::Error::source(self) {
+            Some(source) => format!("{}: {}", self.message, chain(source)),
+            None => self.message.clone(),
         }
-        text
     }
 
     fn at(key: &str, message: impl Into<String>) -> Self {

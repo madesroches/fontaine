@@ -619,9 +619,10 @@ impl<R: FnMut(&mut crate::App)> Ui<R> {
             )) {
                 Ok(catalog) => Some(catalog.plugins.len()),
                 Err(e) => {
-                    self.app
-                        .transcript
-                        .warning(format!("marketplace `{}`: {e}", marketplace.name), None);
+                    self.app.transcript.warning(
+                        format!("marketplace `{}`: {}", marketplace.name, chain(&e)),
+                        None,
+                    );
                     None
                 }
             };
