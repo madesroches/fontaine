@@ -127,7 +127,7 @@ pub(super) fn overlays(
     } else {
         state.composer_h = 0.0;
     }
-    drawer(ui, view, state, &rects, safe, taps);
+    drawer(ui, view, frame.wrap, state, &rects, safe, taps);
 }
 
 /// The pill's text: the mode, the agent on screen and how many agents wait on a dialog; the
@@ -360,6 +360,7 @@ fn composer(
 fn drawer(
     ui: &Ui<'_>,
     view: &View<'_>,
+    wrap: bool,
     state: &mut UiState,
     rects: &ChromeRects,
     safe: Rect,
@@ -383,7 +384,7 @@ fn drawer(
         return;
     };
     if wanted {
-        drawer_body(ui, view, state, rects, safe, taps);
+        drawer_body(ui, view, wrap, state, rects, safe, taps);
         // A press outside the drawer, on the dimmed transcript, closes it.
         if pressed_outside_current_window(ui) {
             taps.push(Tap::CloseChrome);
@@ -409,6 +410,7 @@ fn pressed_outside_current_window(ui: &Ui<'_>) -> bool {
 fn drawer_body(
     ui: &Ui<'_>,
     view: &View<'_>,
+    wrap: bool,
     state: &mut UiState,
     rects: &ChromeRects,
     safe: Rect,
@@ -438,6 +440,14 @@ fn drawer_body(
     mode_combo(ui, view, taps);
     agent_combo(ui, view, taps);
     session_tiles(ui, view, state, taps);
+    let (label, colors) = if wrap {
+        ("Wrap lines: on##wrap-on", &ACCENT)
+    } else {
+        ("Wrap lines: off##wrap-off", &NEUTRAL)
+    };
+    if styled_button(ui, label, avail_width(ui), colors) {
+        taps.push(Tap::ToggleWrap);
+    }
     if !view.queued.is_empty() {
         caption(ui, "queued");
         for line in view.queued {

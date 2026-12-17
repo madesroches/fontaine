@@ -57,29 +57,60 @@ pub(super) fn session(
         ui.is_mouse_released(0) && ui.io().mouse_down_duration_prev(0) >= LONG_PRESS_SECS;
     let active_before = ui.active_id();
     let zoomed_from = state.last_scale.filter(|old| *old != frame.text_scale);
-    let focus_y = frame.zoom_focus.map_or(0.0, |(_, y)| y - state.spans_top);
+    let wrap_changed = state.last_wrap.is_some_and(|old| old != frame.wrap);
+    // Reasoning's toggle row is shifted by ScrollX, which would keep a horizontal range alive.
+    // Turning wrap off needs no reset: the range is 0 while wrapped, so ScrollX is clamped to 0.
+    if wrap_changed && frame.wrap {
+        state.reset_scroll_x = true;
+    }
+    // A wrap switch keeps the first readable row, below the status-pill gap, in place: with the
+    // scroll inside that gap no block span would be under the child's top.
+    let focus_y = match frame.zoom_focus {
+        Some((_, y)) => y - state.spans_top,
+        None if wrap_changed => frame_top(frame) + rects.pad_top - state.spans_top,
+        None => 0.0,
+    };
     // The scroll in effect this frame, not the one last frame's spans were laid out at: a scroll
     // set last frame applies only now, so a pinch that rescales every frame would drift.
-    let anchored = zoomed_from.and_then(|_| {
-        let content = content_spans(state, &state.block_spans);
-        let (at, fraction) = zoom::anchor(&content, focus_y + state.scroll_next)?;
+    let anchored = (zoomed_from.is_some() || wrap_changed)
+        .then(|| {
+            let content = content_spans(state, &state.block_spans);
+            let focus = focus_y + state.scroll_next;
+            // With the focus above block 0 (the view at the top) the scroll is left as it is.
+            if wrap_changed && content.first().is_some_and(|first| first.0 > focus) {
+                return None;
+            }
+            let (at, fraction) = zoom::anchor(&content, focus)?;
+            Some((at, fraction, content))
+        })
+        .flatten();
+    let estimate = zoomed_from.and_then(|_| {
+        let (at, fraction, content) = anchored.as_ref()?;
         // The line height, not the scale: the font size is rounded to whole pixels, so a small
         // scale step often leaves the rows as they were.
         let ratio = line / state.last_line.filter(|l| *l > 0.0)?;
-        Some((
-            at,
-            fraction,
-            zoom::scaled_anchor_y(&content, at, fraction, ratio),
-        ))
+        Some(zoom::scaled_anchor_y(content, *at, *fraction, ratio))
     });
-    if let Some((_, _, point)) = anchored {
+    if let Some(point) = estimate {
         // The rows are laid out at the new size in the frame the scale changes, but a scroll set
         // inside that frame applies a frame later: estimate it now so that frame already keeps
         // the focus in place. A negative x keeps ScrollX. The child's begin below consumes it.
+        // A wrap switch has no such estimate, so it corrects one frame late.
         ui.set_next_window_scroll(v2(-1.0, (point - focus_y).max(0.0)));
     }
-    let child = ui.child("transcript", v2(0.0, height), 0, flag::HORIZONTAL_SCROLLBAR);
+    let child = ui.child(
+        "transcript",
+        v2(0.0, height),
+        0,
+        if frame.wrap {
+            0
+        } else {
+            flag::HORIZONTAL_SCROLLBAR
+        },
+    );
     if child.visible() {
+        // Dropped before the child ends. Wrap position 0 is the child's content edge.
+        let _wrap = frame.wrap.then(|| ui.text_wrap(0.0));
         state.block_spans.clear();
         let reset_x = std::mem::take(&mut state.reset_scroll_x);
         if reset_x {
@@ -136,24 +167,35 @@ pub(super) fn session(
         }
         state.spans_top = origin.y;
         state.spans_scroll = scroll_y;
+        #[cfg(test)]
+        {
+            state.spans_scroll_x = scroll_x;
+        }
         state.last_scale = Some(frame.text_scale);
+        state.last_wrap = Some(frame.wrap);
         state.last_line = Some(line);
-        if let Some(old) = zoomed_from {
-            // Anchored on the drawn spans, not the font ratio: the item spacing, top gap and
-            // padding do not scale, so the ratio would drift. The scroll takes effect next frame.
-            if let Some((at, fraction, _)) = anchored
-                && let Some(&(top, bottom)) = state.block_spans.get(at)
-            {
-                let span = (top - origin.y + scroll_y, bottom - origin.y + scroll_y);
-                ui.set_scroll_y(zoom::anchored_scroll_y(span, fraction, focus.1));
-            }
-            if !reset_x {
-                ui.set_scroll_x(zoom::anchored_scroll(
-                    scroll_x,
-                    focus.0,
-                    frame.text_scale / old,
-                ));
-            }
+        // Anchored on the drawn spans, not the font ratio: the item spacing, top gap and
+        // padding do not scale, so the ratio would drift. The scroll takes effect next frame.
+        if let Some((at, fraction, _)) = anchored
+            && let Some(&(top, bottom)) = state.block_spans.get(at)
+        {
+            let span = (top - origin.y + scroll_y, bottom - origin.y + scroll_y);
+            // A pinch's focus is where the fingers are; a wrap switch's is the readable top.
+            let focus = if frame.zoom_focus.is_some() {
+                focus.1
+            } else {
+                focus_y
+            };
+            ui.set_scroll_y(zoom::anchored_scroll_y(span, fraction, focus));
+        }
+        if let Some(old) = zoomed_from
+            && !reset_x
+        {
+            ui.set_scroll_x(zoom::anchored_scroll(
+                scroll_x,
+                focus.0,
+                frame.text_scale / old,
+            ));
         }
         let handle_pressed = handle_press(ui, state, frame.scale, active_before == 0);
         if drag_scroll(

@@ -422,6 +422,7 @@ struct FrameParams<'a> {
     content_rect: Rect,
     scale: f32,
     text_scale: f32,
+    wrap: bool,
     zoom_focus: Option<(f32, f32)>,
     pinching: bool,
 }
@@ -462,6 +463,7 @@ fn render(surface: &Surface, app: &App, state: &mut UiState, params: &FrameParam
             // anchor the pinch sets.
             scroll_to_end: !params.pinching,
             text_scale: params.text_scale,
+            wrap: params.wrap,
             zoom_focus: params.zoom_focus,
         };
         let taps = ui::draw(&view, &frame, state);
@@ -514,6 +516,8 @@ struct Activity {
     scale: f32,
     /// Transcript text size as a factor of the base size, changed by pinching.
     text_scale: f32,
+    /// Transcript lines wrap at the screen width instead of scrolling sideways.
+    wrap: bool,
     router: TouchRouter,
     /// The pinch centre in screen pixels, while a pinch moved since the last frame.
     zoom_focus: Option<(f32, f32)>,
@@ -829,6 +833,12 @@ impl Activity {
                     ime_bridge::hide(&self.android);
                 }
             }
+            Tap::ToggleWrap => {
+                self.wrap = !self.wrap;
+                if let Err(e) = self.store.set_wrap(self.wrap) {
+                    self.report("cannot save the line wrap setting", &e);
+                }
+            }
             Tap::CloseChrome => {
                 self.ui_state.chrome = self.ui_state.chrome.dismiss_drawer();
             }
@@ -1099,6 +1109,7 @@ impl Activity {
             content_rect: self.android.content_rect(),
             scale: self.scale,
             text_scale: self.text_scale,
+            wrap: self.wrap,
             zoom_focus: self.zoom_focus,
             pinching: self.router.is_pinching(),
         };
@@ -1164,6 +1175,10 @@ fn android_main(app: AndroidApp) {
         log::warn!("cannot read the text size: {}", chain(&e));
         zoom::DEFAULT_TEXT_SCALE
     });
+    let wrap = store.wrap().unwrap_or_else(|e| {
+        log::warn!("cannot read the line wrap setting: {}", chain(&e));
+        false
+    });
     let mut activity = Activity {
         android: app.clone(),
         app: App::new(),
@@ -1188,6 +1203,7 @@ fn android_main(app: AndroidApp) {
         label,
         scale,
         text_scale,
+        wrap,
         router: TouchRouter::default(),
         zoom_focus: None,
         ui_state: UiState::default(),
