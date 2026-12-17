@@ -91,7 +91,7 @@ impl App {
 }
 ```
 
-`layers()` chains three parts: the ticket if it is open, `Denied` if open, the other open dialogs
+`layers()` chains four parts: the ticket if it is open, `Denied` if open, the other open dialogs
 from `dialogs.open()`, and then a fixed array of `(Layer, bool)` for `Models` … `Transcript`,
 filtered on the flag. The order is written once, here. `prompt_kind` is
 `DialogKind::prompt_kind` for `Dialog(k)`, the matching `PromptKind` for the three per-call
@@ -138,10 +138,7 @@ signals through `pending_prompt` and the `Notifier`. That path already covered a
 
 ### `App` fields
 
-The per-overlay `Option` fields stay. Deriving the order from them is enough to give one source of
-truth, and moving ~350 field accesses across `ui/commands/*` into a stack is churn the precedence
-fix does not need. The issue's "App shrinks" bullet is conditional on those fields going away, so
-it does not apply here (see Decisions).
+The per-overlay `Option` fields stay (see Decisions).
 
 ## Implementation Steps
 
@@ -154,7 +151,8 @@ it does not apply here (see Decisions).
    `top_layer()`. Add `Overlay::prompt` and set it. Make `needs_answer` read it. Fix the doc
    comment.
 4. Tests (below).
-5. From `rust/`: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`,
+5. Docs: update the bell sentence in `docs/terminal.md`.
+6. From `rust/`: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`,
    `cargo test -p fontaine-tui`, `RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --workspace`,
    `IMGUI_SYS_SKIP_CC=1 cargo clippy --all-targets --target x86_64-pc-windows-gnu -- -D warnings`.
 
@@ -163,6 +161,7 @@ it does not apply here (see Decisions).
 - New: `rust/fontaine-tui/src/overlays.rs`
 - `rust/fontaine-tui/src/{lib,app,view}.rs`
 - Tests in `rust/fontaine-tui/src/{app,view,linear}.rs` as needed
+- `docs/terminal.md`
 
 ## Trade-offs
 
@@ -178,10 +177,13 @@ it does not apply here (see Decisions).
 
 ## Decisions
 
+- Keep the per-overlay `Option` fields and derive the order with `layers()`; the issue's "App shrinks" bullet is conditional on removing them, so it does not apply.
+
 ## Documentation
 
-None. The change is internal to `fontaine-tui`. `CHANGELOG.md` gets an entry when the PR is
-opened, noting the linear-mode bell for pairing, AFK review and plugin dialogs.
+Update the bell sentence in `docs/terminal.md` (Screen-reader mode) to say the bell rings when any
+prompt that waits for an answer opens. `CHANGELOG.md` gets an entry when the PR is opened, noting
+the linear-mode bell for pairing, AFK review and plugin dialogs.
 
 ## Testing Strategy
 
@@ -195,11 +197,8 @@ pass unchanged.
   `top_layer()`, that `pending_prompt()` names the first layer in `layers()` with a prompt kind,
   and that `transcript_has_keys` is true exactly when the transcript is on top. This pins the
   shared order that each hand-written chain used to repeat.
-- **Key routing follows `top_layer`:** with one panel open over an approval (for example
-  `agents`), and with the transcript view open over nothing, pressing Esc closes the top layer
-  only. The existing `handle_key` tests cover the per-layer bodies.
 - **Paste follows `top_layer`:** with the accounts screen open under the model picker, a paste is
-  dropped. With only the elicitation form open, it lands in the focused field. With the `agents`
+  dropped. With the `agents`
   panel over an elicitation, it is dropped.
 - **`needs_answer` regression (the issue's bug):** for every `DialogKind` with a `prompt_kind`, and
   for an approval, a question and an elicitation, the drawn overlay's `needs_answer()` is true and
