@@ -1,0 +1,242 @@
+# /accounts Models Editor: Scrolling, Paging and Filter Plan
+
+**GitHub Issue**: https://github.com/madesroches/fontaine/issues/980
+
+## Overview
+
+The `/accounts` models editor cannot be used with a provider that lists hundreds of models
+(OpenRouter). Its body ignores `max_rows`, so the overlay pins the view to the bottom of the list
+and the selected row scrolls out of sight. It has no PgUp/PgDn/Home/End and no way to narrow the
+list. This plan windows the editor around the selection, adds paging keys shared through
+`ListCursor`, and adds a type-to-filter query like the model and resume pickers have. The same
+windowing and paging go to the map editor (`model_facts`, `wires`, `context_editing`) and the
+`Kind` list, and paging goes to the account list and the fields.
+
+## Current State
+
+All in `rust/fontaine-tui/src/accounts_screen.rs` unless noted.
+
+- `ModelsEdit` (~line 293) holds `items: Vec<ModelItem>`, `only`, `selected: ListCursor` (0 and 1
+  are the two options, then the items, then "add a name"), `adding: Option<String>`, `note`,
+  `error`, `narrows`, `has_listing`.
+- `models_body` (~line 510) is called from `body_as` (~line 1950) without `max_rows`. It returns
+  the title, an optional note, the two options, every item, the add row and an optional error.
+- `view.rs` `draw_overlay` (~line 681) scrolls a body that is too tall to its **tail**
+  (`hidden = body.len() - body_area.height`), so the view stays at the bottom whatever the
+  selection is. Every other body bounds itself to `max_rows`, so this fallback never fires for them.
+- `models_key` (~line 1282): Up/k and Down/j step, `a` opens the name field, Space toggles (options
+  set `only`; the add row opens the name field; an item flips `on` and sets `only`), Enter saves
+  `Some(checked ids)` when `only` and refuses an empty list, Esc goes back to the list.
+- `map_body` (~line 444) and `map_key` (~line 1188): same problem, no `max_rows`, Up/Down only.
+- `Screen::Kind` in `body_as` ignores `max_rows`; `kind_key` has Up/Down only.
+- `list_body` / `short_list` window with their own start computation (selection at the bottom of
+  the window); `detail_body` windows the fields. `list_key` / `fields_key` have Up/Down only.
+- `picker.rs`: `ListCursor` (`step` wraps, `window_start`, `pick_key`), free `window_start`,
+  `edit_query` (Backspace or a typed char edits the query and resets the cursor to 0), `MAX_ROWS`.
+  `model_picker.rs` and `resume_picker.rs` filter with `edit_query` and show the query in the
+  footer as `filter: <q>▏`, returning `("filter: ", query)` from `field()`.
+- `body_as` stores whether the last draw was wide in `wide: Cell<bool>`; key handlers read it.
+- Tests: `open_models` helper and three models-editor tests (~line 3410–3535); `text(d)` renders
+  with `body(99, 20, …)`.
+- Docs: `docs/tui.md` "The models editor" paragraph (~line 1209) and the `/accounts` key table
+  (~line 1160).
+
+## Design
+
+### Paging on `ListCursor` (`picker.rs`)
+
+```rust
+/// Moves by `page` rows, clamped to the ends rather than wrapping.
+pub(crate) fn page(&mut self, len: usize, page: usize, up: bool)
+pub(crate) fn home(&mut self)
+pub(crate) fn end(&mut self, len: usize)
+/// PgUp/PgDn/Home/End; true when the key was one of them.
+pub(crate) fn jump_key(&mut self, key: &KeyEvent, len: usize, page: usize) -> bool
+```
+
+An empty list leaves the cursor alone; `page` is at least 1.
+
+The key handlers do not know the window height, so `AccountsScreen` gets `page: Cell<usize>`
+next to `wide`, set by `body_as` to the item room of the last draw (the rows left for the
+scrolling part once the fixed lines are counted), default `picker::MAX_ROWS`. Every screen that
+handles paging reads it.
+
+### Windowing helper
+
+A private helper in `accounts_screen.rs`:
+
+```rust
+/// `room` rows of `lines` around `selected`, with "↑ N more" / "↓ N more" dim markers taking
+/// a row each when rows are hidden on that side.
+fn window(lines: Vec<Line<'static>>, selected: usize, room: usize, dim: Style) -> Vec<Line<'static>>
+```
+
+It uses `picker::window_start`. When rows are hidden the markers count against `room`, so the
+result never exceeds `room` (at least one item row is always shown). It returns the item room it
+used so `body_as` can store it in `page`.
+
+### Models editor
+
+New fields on `ModelsEdit`:
+
+- `query: String`, the filter.
+- `checked_only: bool`, toggled by Tab, to review the current selection.
+
+The visible rows are computed by one method, used by both the body and the keys:
+
+```rust
+/// Indices into `items` that the filter and `checked_only` keep, in order.
+fn matches(&self) -> Vec<usize>
+```
+
+It matches case-insensitively on substrings of the model id. The selection indexes the visible
+rows: 0 and 1 are the options, then `2 + k` is `items[matches[k]]`, then the add row.
+
+**Body** (`models_body` takes `max_rows`):
+
+```
+models · openrouter                      12 of 342   (title; "· checked only" appended when on)
+the listing failed: …                                 (note, if any)
+  ( ) every model the provider lists   removes `models`
+> (•) only these
+      ↑ 40 more
+      [x] anthropic/claude-opus-5-5
+      …                                               (windowed items)
+      ↓ 290 more
+      + add "foo"…   /  + add a name…                 (add row, fixed)
+an error line                                          (if any, fixed)
+```
+
+The title, note, two options, add row and error are fixed; only the items are windowed, with
+`room = max_rows - fixed`. With no match the item part is one dim line,
+`no model matches "<q>"`. The add row reads `+ add "<q>"…` when the query is non-empty and is not
+already the id of an item, else `+ add a name…`.
+
+**Footer**: two lines, as in the model picker: `filter: <q>▏`, then
+`type to filter · ↑↓ PgUp/PgDn select · Space toggle · Tab checked only · Ctrl-A add · Enter save · Esc clear/cancel`.
+The name-entry footer is unchanged. `field()` returns `("filter: ", query)` when not adding, so a
+renderer that echoes typing shows the filter.
+
+**Keys** (`models_key`, when not adding), following the preferred option in the issue — typing
+filters straight away and the actions move off letters:
+
+| Key | Action |
+|---|---|
+| Up, Down | Step, wrapping (`ListCursor::step`). `j`/`k` are no longer bound: they type. |
+| PgUp, PgDn, Home, End | `ListCursor::jump_key` with `page`. |
+| Space | As today on the visible row; on the add row it opens the name field pre-filled with the query. |
+| Ctrl-A | Opens the name field pre-filled with the query. `a` no longer adds: it types. |
+| Tab | Toggles `checked_only`. |
+| Backspace / typed char | `picker::edit_query`; then the selection goes to the first match (2) if any, else to the add row. Space is never typed into the query (ids hold no whitespace). |
+| Esc | Clears a non-empty query (selection to the first match); on an empty query, back to the list. |
+| Enter | Saves the full set of `items` with `on`, hidden or not — unchanged. |
+
+Toggling `checked_only` also resets the selection to the first match. A name added by hand clears
+the query so the new, checked item is in view, and the selection moves to it.
+
+### Map editor
+
+`map_body` takes `max_rows`; the pairs are windowed with the helper (title and hint line fixed
+above, the typing lines and error fixed below). `map_key` gets `jump_key` with `page`. Letters stay
+bound here (`a`, `e`, `x`): the maps are short and have no filter.
+
+### Kind list, account list and fields
+
+- The `Kind` body windows its rows with the helper; `kind_key` gets `jump_key`.
+- `list_key` and `fields_key` get `jump_key` (the list's length is `rows.len() + 1`, the fields'
+  `detail.fields.len()`), with the same `wanted_detail()` return as Up/Down on the list.
+- `list_body` and `short_list` keep their own start computation: they already keep the selection
+  in view and an existing test pins their layout (`a_long_list_keeps_the_selection_in_view`).
+
+## Implementation Steps
+
+1. `picker.rs`: add `page`, `home`, `end`, `jump_key` to `ListCursor`, with unit tests (clamping,
+   empty list, each key, non-paging key returns false).
+2. `accounts_screen.rs`: add the `page: Cell<usize>` field and the `window` helper.
+3. Models editor: add `query` and `checked_only`, `matches()`, rewrite `models_body` with
+   `max_rows` and the window, update `models_key`, `footer`, `field`, and set `page` in `body_as`.
+   Update the existing models tests for the new keys (`a` → Ctrl-A in
+   `a_failed_listing_still_opens_the_editor_…`).
+4. Map editor: `map_body` with `max_rows` and the window; `jump_key` in `map_key`.
+5. Kind list windowing and `jump_key`; `jump_key` in `list_key` and `fields_key`; update the
+   `/accounts` footers to mention PgUp/PgDn where they list movement keys.
+6. Tests (see Testing Strategy).
+7. Docs: `docs/tui.md`.
+
+## Files to Modify
+
+- `rust/fontaine-tui/src/picker.rs`
+- `rust/fontaine-tui/src/accounts_screen.rs`
+- `docs/tui.md`
+
+## Trade-offs
+
+- **Type-to-filter vs a `/` filter field.** The issue prefers typing straight away; it matches the
+  model and resume pickers and needs no extra key to discover. The cost is that `a`, `j` and `k`
+  stop being actions in this editor; Ctrl-A and the add row replace `a`, and the arrows replace
+  `j`/`k`.
+- **Fixing `draw_overlay` instead.** Making the overlay scroll to the selection would need it to
+  know which line is selected. Every other body already bounds itself to `max_rows`, so the
+  editor follows that contract instead.
+- **A page height cached in a `Cell`.** The key handlers run without the geometry; `wide` already
+  sets the precedent of the last draw informing the keys.
+- **Paging in the model picker.** The issue mentions it as a possible follow-on of the shared
+  helper; it is out of scope here, the helper makes it a one-line change later.
+
+## Decisions
+
+## Documentation
+
+`docs/tui.md`:
+- "The models editor" paragraph: typing filters (case-insensitive substring of the id), "N of M"
+  in the title, Space toggles the selected match, Tab shows only the checked models, Esc clears
+  the filter before it closes, checked models the filter hides stay checked and are saved,
+  Ctrl-A or the `+ add` row adds a name (pre-filled with the filter), PgUp/PgDn/Home/End move by a
+  page or to an end.
+- The `/accounts` key table: add PgUp, PgDn, Home, End.
+
+## Testing Strategy
+
+Unit tests in `accounts_screen.rs` (render through `body_as` with a chosen `max_rows`) and
+`picker.rs`:
+
+- `ListCursor::page`/`home`/`end`/`jump_key`: clamping at both ends, empty list, page of 1.
+- A models editor with 200 items and `max_rows = 10`: the body is at most 10 lines; after
+  stepping Down past the window, after PgDn, and after End, the selected (reversed) row is in the
+  body; Home brings back the first item; the "↑/↓ N more" markers show the hidden counts.
+- Filtering: typing narrows the rows to the case-insensitive substring matches, the title shows
+  "N of M", and the selection is on the first match; Space toggles that match; Backspace widens;
+  Esc clears the query and a second Esc leaves the editor.
+- Hidden checked items: check `a`, filter to `b`, check `b`, Enter saves `["a", "b", …]`.
+- No match: the body says `no model matches`, the add row offers the query, Space on it opens the
+  name field pre-filled; Enter adds it checked and clears the query.
+- `checked_only`: Tab shows only the checked items; Tab again shows all.
+- `a`, `j`, `k` type into the filter; Ctrl-A opens the name field.
+- Map editor with 50 pairs and `max_rows = 8`: the selected pair stays in view after End and
+  PgUp.
+- Kind list with a small `max_rows`: the selected kind is in view after End.
+- List and fields: PgDn/End move the selection (clamped) and the list request for the detail is
+  returned as with Down.
+- A render test through `view.rs` (TestBackend) of the Accounts layer with the models editor on
+  200 items in a short terminal, asserting the selected row's text is in the buffer after End:
+  this pins the original bug, which was the overlay pinning the tail.
+
+## Manual Verification
+
+The issue asks for a reproduction in real tmux with an OpenRouter-sized listing, since the overlay
+scroll fallback is what hid the selection:
+
+1. `cargo build -p fontaine` (from `rust/`).
+2. `env -u TMUX tmux -L repro -f /dev/null new-session -d -s repro -x 100 -y 20 target/debug/fontaine`
+   with an OpenRouter account configured; then `send-keys` `/accounts` Enter, select the account,
+   `e`.
+3. Send Down 30 times, PgDn, End; after each `capture-pane -p -t repro` shows the reversed row
+   and the "N more" markers. Type `opus`: the list narrows and the title shows "N of M".
+
+This needs a live OpenRouter key, so it is not automated (no live API in tests); the TestBackend
+render test above covers the same overlay path without it.
+
+## Open Questions
+
+- Should Enter on the `+ add` row add the name instead of saving? This plan keeps Enter as save
+  everywhere (unchanged behavior) and uses Space/Ctrl-A on the add row.
