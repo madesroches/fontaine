@@ -6166,9 +6166,27 @@ mod tests {
                 Layer::Transcript => "transcript",
             };
             assert_eq!(title, expected_title, "{top:?}");
-            let first_prompt = app
-                .layers()
-                .find_map(|l| Some((l.prompt_kind()?, app.prompt_id(l)?)));
+            // Every overlay here was opened once, so each prompt's id is 1 (a hand-built
+            // approval keeps 0).
+            use crate::notify::PromptKind as P;
+            let first_prompt = app.layers().find_map(|l| match l {
+                Layer::Dialog(DialogKind::Ticket) => None,
+                Layer::Dialog(DialogKind::Unavailable) => Some((P::Unavailable, 1)),
+                Layer::Dialog(DialogKind::UsagePause) => Some((P::UsagePause, 1)),
+                Layer::Dialog(DialogKind::Server) => Some((P::Server, 1)),
+                Layer::Dialog(DialogKind::Pairing) => Some((P::Pairing, 1)),
+                Layer::Dialog(DialogKind::GuardianOff) => Some((P::GuardianOff, 1)),
+                Layer::Dialog(DialogKind::Bug) => Some((P::Bug, 1)),
+                Layer::Dialog(DialogKind::AfkReview) => Some((P::AfkReview, 1)),
+                Layer::Dialog(DialogKind::SkillTrust) => Some((P::Skills, 1)),
+                Layer::Dialog(DialogKind::Plugin) => Some((P::Plugin, 1)),
+                Layer::Dialog(DialogKind::SetupReview) => Some((P::SetupReview, 1)),
+                Layer::Dialog(DialogKind::SetupComposition) => Some((P::SetupComposition, 1)),
+                Layer::Approval => Some((P::Approval, 0)),
+                Layer::Question => Some((P::Question, 1)),
+                Layer::Elicitation => Some((P::Elicitation, 1)),
+                _ => None,
+            });
             assert_eq!(app.pending_prompt(), first_prompt, "{top:?}");
             assert_eq!(
                 crate::view::transcript_has_keys(&app),
