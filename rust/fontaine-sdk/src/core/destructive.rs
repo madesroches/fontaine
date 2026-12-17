@@ -469,13 +469,32 @@ fn git_destructive(args: &[String]) -> bool {
     }
 }
 
+/// Whether a path names something inside a `.git` directory, or one itself: where a repository
+/// keeps its remotes, so any write to it can repoint one.
+fn has_git_component(path: &str) -> bool {
+    path.split(['/', '\\']).any(|part| part == ".git")
+}
+
+/// Programs that only read their operands, so a `.git` path given to one changes nothing.
+const READ_ONLY_PROGRAMS: &[&str] = &[
+    "cat", "head", "tail", "less", "more", "ls", "grep", "wc", "stat",
+];
+
 /// Whether a call may add, repoint or configure a git remote (`git remote`, `git config`,
-/// `git submodule`, or any `-c`/`--config-env` option, in any repository the command reaches),
-/// or the harness cannot rule it out: a command it cannot fully parse, a program word that
-/// expands, or a word after `git` that expands.
+/// `git submodule`, `git clone`, `git init`, `gh repo clone|fork`, or any `-c`/`--config-env`
+/// option, in any repository the command reaches), writes to a path with a `.git` component (by
+/// a file tool, a redirect, or any shell word naming one that is not a read-only program's
+/// operand), or the harness cannot rule it out: a command it cannot fully parse, a program word
+/// that expands, or a word after `git` that expands.
 pub fn may_change_git_remotes(tool: &str, args: &Value) -> bool {
     if tool == "powershell" {
         return true;
+    }
+    if matches!(tool, "write" | "edit" | "notebook_edit") {
+        return args
+            .get("path")
+            .and_then(Value::as_str)
+            .is_some_and(has_git_component);
     }
     if !is_shell_class(tool) {
         return false;
@@ -487,9 +506,32 @@ pub fn may_change_git_remotes(tool: &str, args: &Value) -> bool {
     if !analysis.parsed || analysis.unanalyzed || analysis.nested_chain {
         return true;
     }
+    if analysis
+        .output_targets
+        .iter()
+        .filter_map(|w| w.literal.as_deref())
+        .any(has_git_component)
+    {
+        return true;
+    }
     analysis.commands.iter().any(|simple| {
         let words: Vec<Option<&str>> = simple.words.iter().map(|w| w.literal.as_deref()).collect();
-        if words.first().is_some_and(Option::is_none) {
+        let Some(first) = words.first() else {
+            return false;
+        };
+        let Some(program) = first else {
+            return true;
+        };
+        if !READ_ONLY_PROGRAMS.contains(&&*program_name(program))
+            && words.iter().flatten().any(|w| has_git_component(w))
+        {
+            return true;
+        }
+        // `gh repo clone` and `gh repo fork` create a repository with remotes.
+        if program_name(program) == "gh"
+            && words.get(1) == Some(&Some("repo"))
+            && matches!(words.get(2), Some(Some("clone" | "fork")))
+        {
             return true;
         }
         // Any word may be the `git` of a wrapper (`env git …`, `xargs git …`).
@@ -510,8 +552,12 @@ pub fn may_change_git_remotes(tool: &str, args: &Value) -> bool {
                 a == "-c"
                     || a.starts_with("--config-env")
                     || (a.starts_with("-c") && !a.starts_with("--") && a.contains('='))
-            }) || subcommand
-                .is_some_and(|at| matches!(args[at].as_str(), "remote" | "config" | "submodule"))
+            }) || subcommand.is_some_and(|at| {
+                matches!(
+                    args[at].as_str(),
+                    "remote" | "config" | "submodule" | "clone" | "init"
+                )
+            })
         })
     })
 }

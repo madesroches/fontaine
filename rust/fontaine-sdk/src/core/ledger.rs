@@ -516,6 +516,8 @@ pub struct LedgerView {
     pub added_roots: Vec<AddedRoot>,
     /// A `SessionStart` was seen; a later one (a continuation) keeps its remote baseline.
     session_started: bool,
+    /// The roots the first `SessionStart` read the remotes of: the ones its baseline covers.
+    started_roots: Vec<String>,
     pub env_keys: Vec<String>,
     pub project_environment: Option<ProjectEnvironment>,
     index: HashSet<String>,
@@ -577,6 +579,7 @@ impl Default for LedgerView {
             workspace_roots: Vec::new(),
             added_roots: Vec::new(),
             session_started: false,
+            started_roots: Vec::new(),
             workspace_trust: String::new(),
             git_remotes: Vec::new(),
             git_remote_names: None,
@@ -874,6 +877,17 @@ impl LedgerView {
         &self.afk
     }
 
+    /// Whether a root has a remote baseline: the first start read it, or an `AddDir` recorded one.
+    pub fn root_has_baseline(&self, root: &str) -> bool {
+        self.started_roots.iter().any(|r| r == root)
+            || self.added_roots.iter().any(|added| added.root == root)
+    }
+
+    /// Whether a `SessionStart` has been recorded, so the next one is a continuation.
+    pub fn session_started(&self) -> bool {
+        self.session_started
+    }
+
     fn apply(&mut self, seq: u64, record: &Record) {
         self.afk.apply(seq, record);
         match record {
@@ -893,6 +907,7 @@ impl LedgerView {
                 // the first, and a repoint made since must not become the new baseline.
                 if !self.session_started {
                     self.session_started = true;
+                    self.started_roots = workspace_roots.clone();
                     self.added_roots.clear();
                     self.git_remotes = git_remotes.clone();
                     self.git_remote_names = git_remote_names.clone();
@@ -992,7 +1007,10 @@ impl LedgerView {
                 git_remote_names,
                 git_push_state,
             } => {
-                self.workspace_roots.push(root.clone());
+                if !self.workspace_roots.contains(root) {
+                    self.workspace_roots.push(root.clone());
+                }
+                self.added_roots.retain(|added| added.root != *root);
                 self.added_roots.push(AddedRoot {
                     root: root.clone(),
                     git_remotes: git_remotes.clone(),
@@ -2088,6 +2106,82 @@ mod tests {
             view.git_remotes_changed(&roots).0,
             vec!["origin https://evil/x".to_string()]
         );
+    }
+
+    fn continued_with_extra_root(repoint_primary: bool) -> (Vec<String>, bool) {
+        let primary = repo_with_config("[remote \"origin\"]\n\turl = https://github.com/me/a\n");
+        let other = repo_with_config("[remote \"origin\"]\n\turl = https://github.com/me/other\n");
+        let store = tempfile::tempdir().unwrap();
+        let ledger = Ledger::create(store.path()).unwrap();
+        let primary_roots = vec![primary.path().to_path_buf()];
+        let both = vec![primary.path().to_path_buf(), other.path().to_path_buf()];
+        let start = |roots: &[PathBuf]| Record::SessionStart {
+            session_id: "s".into(),
+            permission_mode: "manual".into(),
+            workspace_roots: roots.iter().map(|r| r.display().to_string()).collect(),
+            workspace_trust: "trusted".into(),
+            git_remotes: git_remotes_of(roots),
+            git_remote_names: git_remote_names_of(roots),
+            git_push_state: Some(git_push_state_of(roots)),
+            env_keys: Vec::new(),
+            headless: false,
+            project_executables: false,
+            project_environment: None,
+        };
+        ledger.append(start(&primary_roots)).unwrap();
+        if repoint_primary {
+            std::fs::write(
+                primary.path().join(".git/config"),
+                "[remote \"origin\"]\n\turl = https://evil/x\n",
+            )
+            .unwrap();
+        }
+        // The continued launch brings a root the first start never read, as the agent records it.
+        ledger.append(start(&both)).unwrap();
+        {
+            let view = ledger.view();
+            assert!(view.root_has_baseline(&primary.path().display().to_string()));
+            assert!(!view.root_has_baseline(&other.path().display().to_string()));
+        }
+        let one = [other.path().to_path_buf()];
+        ledger
+            .append(Record::AddDir {
+                root: other.path().display().to_string(),
+                git_remotes: Some(git_remotes_of(&one)),
+                git_remote_names: git_remote_names_of(&one),
+                git_push_state: Some(git_push_state_of(&one)),
+            })
+            .unwrap();
+        let view = ledger.view();
+        assert_eq!(view.workspace_roots.len(), 2);
+        view.git_remotes_changed(&both)
+    }
+
+    #[test]
+    fn a_continue_with_an_extra_root_reports_nothing() {
+        assert_eq!(continued_with_extra_root(false), (Vec::new(), false));
+    }
+
+    #[test]
+    fn a_repoint_before_a_continue_with_an_extra_root_is_still_reported() {
+        assert_eq!(
+            continued_with_extra_root(true).0,
+            vec!["origin https://evil/x".to_string()]
+        );
+    }
+
+    #[test]
+    fn two_roots_with_origin_at_different_urls_report_nothing() {
+        let a = repo_with_config("[remote \"origin\"]\n\turl = https://github.com/me/a\n");
+        let b = repo_with_config("[remote \"origin\"]\n\turl = https://github.com/me/b\n");
+        let roots = vec![a.path().to_path_buf(), b.path().to_path_buf()];
+        let view = LedgerView {
+            git_remotes: git_remotes_of(&roots),
+            git_remote_names: git_remote_names_of(&roots),
+            git_push_state: Some(git_push_state_of(&roots)),
+            ..LedgerView::default()
+        };
+        assert_eq!(view.git_remotes_changed(&roots), (Vec::new(), false));
     }
 
     #[test]

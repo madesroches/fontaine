@@ -959,6 +959,32 @@ impl AgentRuntime {
         Ok(root)
     }
 
+    /// A continuation's launch may bring roots the first start never read (`--add-dir`, a changed
+    /// config); the roots of this launch that have no remote baseline yet.
+    fn roots_without_baseline(&self) -> Vec<PathBuf> {
+        let view = self.state.ledger.view();
+        if !view.session_started() {
+            return Vec::new();
+        }
+        self.indexed_roots()
+            .into_iter()
+            .filter(|root| !view.root_has_baseline(&root.display().to_string()))
+            .collect()
+    }
+
+    /// Baselines each root as `/add-dir` would, not against the first start's remotes.
+    fn record_root_baselines(&self, roots: Vec<PathBuf>) {
+        for root in roots {
+            let one = std::slice::from_ref(&root);
+            self.append(Record::AddDir {
+                root: root.display().to_string(),
+                git_remotes: Some(git_remotes_of(one)),
+                git_remote_names: git_remote_names_of(one),
+                git_push_state: Some(git_push_state_of(one)),
+            });
+        }
+    }
+
     /// The facts the ledger opens with: the roots, trust, git remotes, the names of the `[env]`
     /// overrides and the pre-session file index.
     pub async fn record_session_start(&self) {
@@ -988,6 +1014,7 @@ impl AgentRuntime {
             self.approver.warn(&message);
         }
         let trusted = trust::is_trusted(&self.setup.data_dir, &self.config.workspace);
+        let new_roots = self.roots_without_baseline();
         self.append(Record::SessionStart {
             session_id: self.session.id.clone(),
             permission_mode: self.start_mode.as_str().to_string(),
@@ -1007,6 +1034,7 @@ impl AgentRuntime {
             project_executables: self.setup.project_executables,
             project_environment,
         });
+        self.record_root_baselines(new_roots);
         if let Some(notice) = setup_notice {
             self.approver.warn(&notice.to_string());
             self.state.mark_setup_warning_shown();
