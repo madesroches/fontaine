@@ -259,9 +259,9 @@ end of the line prints the whole input again on a fresh line. When output arrive
 typing, it is printed on the lines above and your input is echoed again below it, so the cursor
 always ends on the input line.
 
-A bell (BEL) sounds when a reply finishes and when a prompt that needs an answer opens: an
-approval, a question, an MCP server or skill trust prompt, the auto-mode setup review, the
-guardian confirmation or the unavailable-guardian prompt. `[tui] notify` does not apply here.
+A bell (BEL) sounds when a reply finishes and when any prompt that waits for an answer opens:
+an approval, a question, an MCP request, or a confirmation such as the pairing, skill trust,
+plugin, AFK review, auto-mode setup or guardian dialogs. `[tui] notify` does not apply here.
 
 Known limitations:
 

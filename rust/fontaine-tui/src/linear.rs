@@ -1286,6 +1286,23 @@ mod tests {
     }
 
     #[test]
+    fn the_bell_rings_when_a_pairing_afk_or_plugin_dialog_opens() {
+        for dialog in [
+            Dialog::Pairing(crate::guardian_prompt::new()),
+            Dialog::AfkReview(crate::guardian_prompt::new()),
+            Dialog::Plugin(crate::guardian_prompt::new()),
+        ] {
+            let mut rig = Rig::new();
+            rig.app.running = true;
+            rig.render();
+            let kind = dialog.kind();
+            rig.app.dialogs.begin(dialog);
+            let out = rig.render();
+            assert!(out.contains('\x07'), "{kind:?}: {out:?}");
+        }
+    }
+
+    #[test]
     fn the_bell_rings_for_prompts_that_need_an_answer_and_not_for_others() {
         let mut rig = Rig::new();
         rig.app.running = true;

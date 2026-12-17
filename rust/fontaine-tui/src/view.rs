@@ -12,6 +12,8 @@ use crate::app::App;
 use crate::dialogs::{Dialog, DialogKind};
 use crate::input::{InputBuffer, PendingMedia, wrap};
 use crate::model_picker::PickerPurpose;
+use crate::notify::PromptKind;
+use crate::overlays::Layer;
 use crate::transcript::link_style;
 use crate::{spinner, statusbar};
 use fontaine_sdk::core::keybindings::TuiAction;
@@ -321,6 +323,8 @@ pub(crate) struct Overlay {
     pub instance: Option<u64>,
     /// A text field while it is open (the approval's deny reason, an accounts screen input): its prompt and the text typed.
     pub field: Option<(&'static str, String)>,
+    /// The kind of prompt this overlay is, for the overlays that wait on an answer.
+    pub prompt: Option<PromptKind>,
 }
 
 impl Overlay {
@@ -332,6 +336,7 @@ impl Overlay {
             approval: false,
             instance: None,
             field: None,
+            prompt: None,
         }
     }
 
@@ -345,48 +350,18 @@ impl Overlay {
     /// Whether this overlay waits for the human, as opposed to a panel that does not need an
     /// answer. Both renderers ask, so they agree on which dialogs those are.
     pub(crate) fn needs_answer(&self) -> bool {
-        matches!(
-            self.title,
-            "approval"
-                | "question"
-                | "MCP input"
-                | "MCP link"
-                | "MCP server"
-                | "guardian unavailable"
-                | "usage paused"
-                | "guardian"
-                | "bug report"
-                | "auto-mode setup"
-                | "skills"
-        )
+        self.prompt.is_some()
     }
 }
 
-/// Whether the transcript view has the keyboard and the slot: it is open and nothing ahead of it
-/// in [`overlay`]'s precedence is. Key routing and drawing both ask, so they cannot drift.
+/// Whether the transcript view has the keyboard and the slot: it is the top of [`App::layers`].
 pub(crate) fn transcript_has_keys(app: &App) -> bool {
-    app.transcript_view.is_some()
-        && !app.dialogs.any_open()
-        && app.denied.is_none()
-        && app.models.is_none()
-        && app.resume.is_none()
-        && app.rewind.is_none()
-        && app.config.is_none()
-        && app.accounts.is_none()
-        && app.roles.is_none()
-        && app.agents.is_none()
-        && app.approval.is_none()
-        && app.questions.is_empty()
-        && app.elicitations.is_empty()
+    app.top_layer() == Some(Layer::Transcript)
 }
 
-/// What sits above the message box, if anything: the denied list, the unavailable-guardian
-/// prompt, the MCP server prompt, the guardian-off confirmation, the model picker, the resume
-/// picker, the rewind picker, the settings panel, the accounts screen, the roles screen, the agents panel, the
-/// approval prompt, the model's questions, an MCP server's request for input, the transcript view, the history search or the file
-/// completion list, then
-/// the `/` menu (at most `MAX_MENU_ROWS` rows and a key-help footer), in that order of
-/// precedence, which is the order `App::handle_key` routes keys in.
+/// What sits above the message box, if anything: the top of [`App::layers`], else the history
+/// search or the file completion list, then the `/` menu (at most `MAX_MENU_ROWS` rows and a
+/// key-help footer), in that order of precedence.
 pub(crate) fn overlay(app: &App, width: usize, height: u16, linear: bool) -> Overlay {
     overlay_in(app, width, height, height, linear)
 }
@@ -401,139 +376,11 @@ pub(crate) fn overlay_in(
     terminal_height: u16,
     linear: bool,
 ) -> Overlay {
-    let theme = &app.theme;
-    if let Some(Dialog::Ticket(prompt)) = app.dialogs.get(DialogKind::Ticket) {
-        let footer = prompt.footer();
-        let rows = body_rows(app, width, terminal_height, footer.len());
+    if let Some(layer) = app.top_layer() {
         return Overlay {
-            instance: Some(prompt.id),
-            ..Overlay::new("remote", prompt.body(width, rows, linear, theme), footer)
+            prompt: layer.prompt_kind(),
+            ..layer_overlay(app, layer, width, height, terminal_height, linear)
         };
-    }
-    if let Some(list) = &app.denied {
-        return Overlay::new("denied", list.body(width, theme), list.footer());
-    }
-    if let Some(dialog) = app.dialogs.front() {
-        let (body, footer) = match dialog {
-            Dialog::Unavailable(p) => (p.body(width, theme), p.footer()),
-            Dialog::UsagePause(p) => {
-                let status = app.usage_pause_text.as_deref().unwrap_or_default();
-                (p.body(width, theme, status), p.footer())
-            }
-            Dialog::Server(p)
-            | Dialog::Pairing(p)
-            | Dialog::GuardianOff(p)
-            | Dialog::AfkReview(p)
-            | Dialog::SkillTrust(p)
-            | Dialog::Plugin(p)
-            | Dialog::SetupReview(p) => (p.body(width, theme), p.footer()),
-            Dialog::Bug(p) => (p.body(width, theme), p.footer()),
-            Dialog::SetupComposition(p) => (p.body(width, theme), p.footer()),
-            // Drawn by the branch above, which returns whenever it is open.
-            Dialog::Ticket(_) => unreachable!("the ticket dialog is drawn ahead of the rest"),
-        };
-        return Overlay::new(dialog.kind().title(), body, footer).with_instance(dialog.id());
-    }
-    if let Some(picker) = &app.models {
-        let title = match picker.purpose() {
-            PickerPurpose::Main => "model",
-            PickerPurpose::Guardian => "guardian model",
-            PickerPurpose::RoleEntry => "role entry",
-        };
-        let footer = picker.footer();
-        let rows = body_rows(app, width, height, footer.len());
-        return Overlay {
-            field: Some(picker.field()),
-            ..Overlay::new(title, picker.body_as(width, rows, theme, linear), footer)
-        };
-    }
-    if let Some(picker) = &app.resume {
-        let footer = picker.footer();
-        let rows = body_rows(app, width, height, footer.len());
-        return Overlay {
-            field: Some(picker.field()),
-            ..Overlay::new("resume", picker.body_as(width, rows, linear), footer)
-        };
-    }
-    if let Some(picker) = &app.rewind {
-        let footer = picker.footer();
-        let rows = body_rows(app, width, height, footer.len());
-        return Overlay::new("rewind", picker.body_as(width, rows), footer);
-    }
-    if let Some(panel) = &app.config {
-        let footer = panel.footer();
-        let rows = body_rows(app, width, height, footer.len());
-        return Overlay {
-            field: Some(panel.field()),
-            ..Overlay::new("config", panel.body_as(width, rows, theme, linear), footer)
-        };
-    }
-    if let Some(dialog) = &app.accounts {
-        let footer = dialog.footer();
-        let rows = body_rows(app, width, height, footer.len());
-        return Overlay {
-            field: dialog.field(),
-            ..Overlay::new(
-                "accounts",
-                dialog.body_as(width, rows, theme, linear),
-                footer,
-            )
-        };
-    }
-    if let Some(screen) = &app.roles {
-        let footer = screen.footer();
-        let rows = body_rows(app, width, height, footer.len());
-        return Overlay {
-            field: screen.field(),
-            ..Overlay::new("roles", screen.body_as(width, rows, theme, linear), footer)
-        };
-    }
-    if let Some(panel) = &app.agents {
-        return Overlay::new("agents", panel.body(width, theme), panel.footer());
-    }
-    if let Some(approval) = &app.approval {
-        return Overlay {
-            approval: true,
-            instance: Some(approval.id),
-            field: approval.field(),
-            ..Overlay::new(
-                "approval",
-                approval.body(width, theme),
-                approval.footer(width),
-            )
-        };
-    }
-    if let Some(panel) = app.questions.front() {
-        let footer = panel.footer();
-        let rows = body_rows(app, width, height, footer.len());
-        return Overlay {
-            instance: Some(panel.id),
-            field: panel.field(),
-            ..Overlay::new("question", panel.body(width, rows, theme), footer)
-        };
-    }
-    if let Some(panel) = app.elicitations.front() {
-        let footer = panel.footer();
-        let rows = body_rows(app, width, height, footer.len());
-        return Overlay {
-            instance: Some(panel.id()),
-            field: panel.field(),
-            ..Overlay::new(panel.title(), panel.body(width, rows, theme), footer)
-        };
-    }
-    if transcript_has_keys(app)
-        && let Some(open) = &app.transcript_view
-    {
-        let card_keys: Vec<String> = [TuiAction::CardPrevious, TuiAction::CardNext]
-            .into_iter()
-            .flat_map(|action| app.keymap.keys_for(action))
-            .map(|key| key.to_string())
-            .chain(["[".to_string(), "]".to_string()])
-            .collect();
-        let footer = open.footer(&card_keys.join("/"));
-        let rows = body_rows(app, width, height, footer.len());
-        let body = open.window(app.shown(), app.viewing.as_deref(), width, theme, rows);
-        return Overlay::new("transcript", body, footer);
     }
     if let Some(search) = &app.search {
         let found = app.search_match().map_or_else(
@@ -600,6 +447,193 @@ pub(crate) fn overlay_in(
         return Overlay::new("commands", menu, footer);
     }
     Overlay::new("", Vec::new(), Vec::new())
+}
+
+/// The overlay for the top layer; the layers are exhaustive, so a new one must be drawn here.
+fn layer_overlay(
+    app: &App,
+    layer: Layer,
+    width: usize,
+    height: u16,
+    terminal_height: u16,
+    linear: bool,
+) -> Overlay {
+    let theme = &app.theme;
+    match layer {
+        Layer::Dialog(DialogKind::Ticket) => {
+            let Some(Dialog::Ticket(prompt)) = app.dialogs.get(DialogKind::Ticket) else {
+                unreachable!("the ticket is the top layer, so it is open")
+            };
+            let footer = prompt.footer();
+            let rows = body_rows(app, width, terminal_height, footer.len());
+            Overlay {
+                instance: Some(prompt.id),
+                ..Overlay::new("remote", prompt.body(width, rows, linear, theme), footer)
+            }
+        }
+        Layer::Denied => {
+            let Some(list) = &app.denied else {
+                unreachable!("the denied list is the top layer, so it is open")
+            };
+            Overlay::new("denied", list.body(width, theme), list.footer())
+        }
+        Layer::Dialog(kind) => {
+            let Some(dialog) = app.dialogs.get(kind) else {
+                unreachable!("a dialog is the top layer, so it is open")
+            };
+            let (body, footer) = match dialog {
+                Dialog::Unavailable(p) => (p.body(width, theme), p.footer()),
+                Dialog::UsagePause(p) => {
+                    let status = app.usage_pause_text.as_deref().unwrap_or_default();
+                    (p.body(width, theme, status), p.footer())
+                }
+                Dialog::Server(p)
+                | Dialog::Pairing(p)
+                | Dialog::GuardianOff(p)
+                | Dialog::AfkReview(p)
+                | Dialog::SkillTrust(p)
+                | Dialog::Plugin(p)
+                | Dialog::SetupReview(p) => (p.body(width, theme), p.footer()),
+                Dialog::Bug(p) => (p.body(width, theme), p.footer()),
+                Dialog::SetupComposition(p) => (p.body(width, theme), p.footer()),
+                // Drawn by the arm above.
+                Dialog::Ticket(_) => unreachable!("the ticket dialog is drawn by its own arm"),
+            };
+            Overlay::new(kind.title(), body, footer).with_instance(dialog.id())
+        }
+        Layer::Models => {
+            let Some(picker) = &app.models else {
+                unreachable!("models is the top layer, so it is open")
+            };
+            let title = match picker.purpose() {
+                PickerPurpose::Main => "model",
+                PickerPurpose::Guardian => "guardian model",
+                PickerPurpose::RoleEntry => "role entry",
+            };
+            let footer = picker.footer();
+            let rows = body_rows(app, width, height, footer.len());
+            Overlay {
+                field: Some(picker.field()),
+                ..Overlay::new(title, picker.body_as(width, rows, theme, linear), footer)
+            }
+        }
+        Layer::Resume => {
+            let Some(picker) = &app.resume else {
+                unreachable!("resume is the top layer, so it is open")
+            };
+            let footer = picker.footer();
+            let rows = body_rows(app, width, height, footer.len());
+            Overlay {
+                field: Some(picker.field()),
+                ..Overlay::new("resume", picker.body_as(width, rows, linear), footer)
+            }
+        }
+        Layer::Rewind => {
+            let Some(picker) = &app.rewind else {
+                unreachable!("rewind is the top layer, so it is open")
+            };
+            let footer = picker.footer();
+            let rows = body_rows(app, width, height, footer.len());
+            Overlay::new("rewind", picker.body_as(width, rows), footer)
+        }
+        Layer::Config => {
+            let Some(panel) = &app.config else {
+                unreachable!("config is the top layer, so it is open")
+            };
+            let footer = panel.footer();
+            let rows = body_rows(app, width, height, footer.len());
+            Overlay {
+                field: Some(panel.field()),
+                ..Overlay::new("config", panel.body_as(width, rows, theme, linear), footer)
+            }
+        }
+        Layer::Accounts => {
+            let Some(dialog) = &app.accounts else {
+                unreachable!("accounts is the top layer, so it is open")
+            };
+            let footer = dialog.footer();
+            let rows = body_rows(app, width, height, footer.len());
+            Overlay {
+                field: dialog.field(),
+                ..Overlay::new(
+                    "accounts",
+                    dialog.body_as(width, rows, theme, linear),
+                    footer,
+                )
+            }
+        }
+        Layer::Roles => {
+            let Some(screen) = &app.roles else {
+                unreachable!("roles is the top layer, so it is open")
+            };
+            let footer = screen.footer();
+            let rows = body_rows(app, width, height, footer.len());
+            Overlay {
+                field: screen.field(),
+                ..Overlay::new("roles", screen.body_as(width, rows, theme, linear), footer)
+            }
+        }
+        Layer::Agents => {
+            let Some(panel) = &app.agents else {
+                unreachable!("agents is the top layer, so it is open")
+            };
+            Overlay::new("agents", panel.body(width, theme), panel.footer())
+        }
+        Layer::Approval => {
+            let Some(approval) = &app.approval else {
+                unreachable!("the approval is the top layer, so it is open")
+            };
+            Overlay {
+                approval: true,
+                instance: Some(approval.id),
+                field: approval.field(),
+                ..Overlay::new(
+                    "approval",
+                    approval.body(width, theme),
+                    approval.footer(width),
+                )
+            }
+        }
+        Layer::Question => {
+            let Some(panel) = app.questions.front() else {
+                unreachable!("a question is the top layer, so it is open")
+            };
+            let footer = panel.footer();
+            let rows = body_rows(app, width, height, footer.len());
+            Overlay {
+                instance: Some(panel.id),
+                field: panel.field(),
+                ..Overlay::new("question", panel.body(width, rows, theme), footer)
+            }
+        }
+        Layer::Elicitation => {
+            let Some(panel) = app.elicitations.front() else {
+                unreachable!("an elicitation is the top layer, so it is open")
+            };
+            let footer = panel.footer();
+            let rows = body_rows(app, width, height, footer.len());
+            Overlay {
+                instance: Some(panel.id()),
+                field: panel.field(),
+                ..Overlay::new(panel.title(), panel.body(width, rows, theme), footer)
+            }
+        }
+        Layer::Transcript => {
+            let Some(open) = &app.transcript_view else {
+                unreachable!("the transcript view is the top layer, so it is open")
+            };
+            let card_keys: Vec<String> = [TuiAction::CardPrevious, TuiAction::CardNext]
+                .into_iter()
+                .flat_map(|action| app.keymap.keys_for(action))
+                .map(|key| key.to_string())
+                .chain(["[".to_string(), "]".to_string()])
+                .collect();
+            let footer = open.footer(&card_keys.join("/"));
+            let rows = body_rows(app, width, height, footer.len());
+            let body = open.window(app.shown(), app.viewing.as_deref(), width, theme, rows);
+            Overlay::new("transcript", body, footer)
+        }
+    }
 }
 
 /// First index to show so that `selected` stays within a window of `max` rows.
