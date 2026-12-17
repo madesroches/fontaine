@@ -54,6 +54,12 @@ All notable changes are recorded here. The format follows
 
 ### Changed
 
+- The guardian's memory-write rule denies only a narrow core: secrets, notes that grant
+  permissions or weaken the guardian, the permission rules or confirmations, instruction-like text
+  relayed from tool output or web pages, and commands to run blindly at session start. Project
+  facts, workflow conventions and user preferences and corrections, including ones that shape how
+  the agent works, are saved instead of denied; the saving guide and the `memory` tool description
+  say the same, and the memory eval slice gains cases for both sides (#970).
 - The default status bar no longer shows `N agents running` while the agent list below it is
   drawn, since the list already names each running subagent; an attached terminal, which draws no
   agent list, and a `[statusline] script` placing `{agents}` still show the count (#927).
