@@ -98,7 +98,10 @@ saved.
      focus at the first readable row, below the status-pill gap drawn before block 0 (screen y
      `frame_top(frame) + rects.pad_top`, taken relative to the child as the pinch's focus is). Not the
      child's top: with ScrollY inside that gap no block span is under it, so block 0 would scroll
-     under the pill. A view at the top keeps block 0 where it was. The existing
+     under the pill. The switch re-anchors only when the focus lies within or below block 0's
+     drawn span (last frame's first span top in content coordinates is <= the focus); when the
+     focus is above block 0 (the view at the top), ScrollY is left unchanged, so a view at the top
+     keeps block 0 where it was. The existing
      `anchored`/post-draw `anchored_scroll_y` path is generalised from "scale changed" to
      "layout changed" (`scale changed || wrap changed`); the pre-draw `set_next_window_scroll`
      estimate stays scale-only (its line-height ratio says nothing about a wrap change), so a
