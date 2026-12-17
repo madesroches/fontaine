@@ -114,7 +114,9 @@ The title, note, two options, add row and error are fixed; only the items are wi
 `room = max_rows.saturating_sub(fixed).max(1)` (`body_rows` in `view.rs` can hand over a
 `max_rows` as small as 1, and a body squeezed below its fixed lines may exceed `max_rows`). With no match the item part is one dim line,
 `no model matches "<q>"`. The add row reads `+ add "<q>"…` when the query is non-empty and is not
-already the id of an item, else `+ add a name…`.
+already the id of an item, else `+ add a name…`. The items are windowed around
+`selected.saturating_sub(2)` (`picker::window_start` clamps the add row's out-of-range value), so
+the options show the top of the list and the add row the end.
 
 **Footer**: two lines, as in the model picker: `filter: <q>▏`, then
 `type to filter · ↑↓ PgUp/PgDn select · Space toggle · Tab checked only · Ctrl-A add · Enter save · Esc clear/cancel`.
@@ -165,7 +167,9 @@ bound here (`a`, `e`, `x`): the maps are short and have no filter.
 4. Map editor: `map_body` with `max_rows` and the window; `jump_key` in `map_key`.
 5. Kind list windowing and `jump_key`; `jump_key` in `list_key` and `fields_key`; update the
    `/accounts` footers to mention PgUp/PgDn where they list movement keys.
-6. Tests (see Testing Strategy).
+6. Tests (see Testing Strategy). The models-editor test helpers in `accounts_screen.rs`'s
+   `mod tests` (`open_models`, `detail_of`, `field_view`, `select`, `listing`) become `pub(crate)`
+   (inside the `#[cfg(test)]` module) so the `view.rs` render test can open the models editor.
 7. Docs: `docs/tui.md`.
 8. `CHANGELOG.md`: an `[Unreleased]` → `Fixed` entry citing #980.
 
@@ -245,3 +249,7 @@ scroll fallback is what hid the selection:
 
 This needs a live OpenRouter key, so it is not automated (no live API in tests); the TestBackend
 render test above covers the same overlay path without it.
+
+## Open Questions
+
+- With `checked_only` on, should a model the user unchecks with Space disappear from the visible list at once (the cursor then lands on the next model, so a second Space unchecks that one instead of undoing), or stay visible until the next Tab? The code cannot settle it: it is a UX call with no precedent in the codebase.
