@@ -529,9 +529,6 @@ pub struct App {
     ghost_dismissed: Option<String>,
     pub primary_root: PathBuf,
     pub theme: Theme,
-    approvals_opened: u64,
-    questions_opened: u64,
-    elicitations_opened: u64,
 }
 
 /// The `/` menu while it is open.
@@ -655,9 +652,6 @@ impl App {
             ghost_dismissed: None,
             primary_root: PathBuf::new(),
             theme: Theme::default(),
-            approvals_opened: 0,
-            questions_opened: 0,
-            elicitations_opened: 0,
         }
     }
 
@@ -1177,8 +1171,7 @@ impl App {
         if let Some(slot) = attribution {
             approval = approval.with_attribution(slot);
         }
-        self.approvals_opened += 1;
-        approval.id = self.approvals_opened;
+        approval.id = self.dialogs.next_id(Layer::Approval);
         if self.approval.is_none() {
             self.approval = Some(approval);
         } else {
@@ -1207,8 +1200,7 @@ impl App {
         if let Some(slot) = attribution {
             panel = panel.with_attribution(slot);
         }
-        self.questions_opened += 1;
-        panel.id = self.questions_opened;
+        panel.id = self.dialogs.next_id(Layer::Question);
         self.questions.push_back(panel);
     }
 
@@ -1219,8 +1211,7 @@ impl App {
         request: ElicitRequest,
         reply: oneshot::Sender<ElicitReply>,
     ) {
-        self.elicitations_opened += 1;
-        let id = self.elicitations_opened;
+        let id = self.dialogs.next_id(Layer::Elicitation);
         let panel = match request {
             ElicitRequest::Form(form) => {
                 let mut panel = crate::elicitation::ElicitationPanel::new(form, reply);
