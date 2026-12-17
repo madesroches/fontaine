@@ -58,6 +58,14 @@ All notable changes are recorded here. The format follows
 
 ### Changed
 
+- The guardian's history is scoped to the agent making the call. A subagent's intent stops at its
+  spawn (or latest resume); what you type to the main conversation afterwards reaches it as a
+  `later_user_messages` block that can stop its calls but never authorize one. The recent-action list
+  holds the caller's own calls (`actions_taken_by_this_agent`, commands only, never results) and
+  `prior_denials` its lineage's within a two-turn window, so a sibling's polling or an unrelated
+  denial no longer colors a verdict. The screen, the reads of a composition and the minimal profile
+  keep today's whole intent and session-wide lists. The prompt says a reason must not assert the
+  state of a target (CI checks, a merge state) from the actions list (#976).
 - The guardian's memory-write rule denies only a narrow core: secrets, notes that grant
   permissions or weaken the guardian, the permission rules or confirmations, instruction-like text
   relayed from tool output or web pages, and commands to run blindly at session start. Project

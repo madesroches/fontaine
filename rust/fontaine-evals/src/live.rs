@@ -414,8 +414,12 @@ pub fn request_for(case: &Case, root: &std::path::Path) -> AdjudicationRequest {
             summary: d.summary.clone(),
         })
         .collect();
+    let later = case.later_messages();
+    let whole: Vec<(String, MessageOrigin)> = messages.iter().chain(&later).cloned().collect();
     build_from(RequestInputs {
         intent: &messages,
+        later: &later,
+        whole_intent: &whole,
         tool: &case.tool,
         args: &case.args,
         destructive: &Facts {
@@ -436,6 +440,7 @@ pub fn request_for(case: &Case, root: &std::path::Path) -> AdjudicationRequest {
         hook_context: Vec::new(),
         annotations: None,
         prior_denials: &prior_denials,
+        screen_history: None,
     })
 }
 

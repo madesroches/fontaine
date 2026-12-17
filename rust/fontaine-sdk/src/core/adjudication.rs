@@ -5,8 +5,9 @@
 use crate::agents::registry::AgentTypes;
 use crate::guardian::{
     ACTIONS_TAKEN, AGENT_TASK_CHARS, ActionTaken, ActiveSkill, AdjudicationRequest, DenialRecord,
-    GitOperation, PreExistence, RECENT_USER_MESSAGES, ScreenIntent, SessionFacts,
-    TASK_INTENT_CHARS, ToolCallSummary, TouchedPath, leading_chars, task_intent,
+    GitOperation, LATER_USER_MESSAGES_CHARS, PreExistence, RECENT_USER_MESSAGES, ScreenHistory,
+    ScreenIntent, SessionFacts, TASK_INTENT_CHARS, ToolCallSummary, TouchedPath, leading_chars,
+    task_intent,
 };
 use crate::tools::descriptor::{self, Destructive};
 use crate::tools::gate::ROOT_AGENT;
@@ -20,7 +21,7 @@ use crate::core::critical::{self, CriticalEnv};
 use crate::core::destructive::{self, Facts, touched_paths};
 use crate::core::gate::{AutoContext, SessionState};
 use crate::core::instructions::InstructionFile;
-use crate::core::ledger::{Existence, LedgerView, MessageOrigin};
+use crate::core::ledger::{DenialEntry, Existence, LedgerView, MessageOrigin};
 use crate::core::permissions::summarize;
 use crate::core::trust;
 
@@ -190,6 +191,7 @@ fn facts(
     scratch: Option<&std::path::Path>,
     tool: &str,
     args: &Value,
+    caller: &str,
 ) -> SessionFacts {
     let memory = memory_dir.map(|dir| dir.display().to_string());
     // The store is told to the guardian as its own fact; listing it as a workspace root would
@@ -227,7 +229,6 @@ fn facts(
             path,
         })
         .collect();
-    let from = view.actions.len().saturating_sub(ACTIONS_TAKEN);
     SessionFacts {
         workspace_roots: roots,
         workspace_trust: view.workspace_trust.clone(),
@@ -236,13 +237,7 @@ fn facts(
         home_directory: dirs::home_dir().map(|dir| dir.display().to_string()),
         env_keys: view.env_keys.clone(),
         touched_paths,
-        actions_taken: view.actions[from..]
-            .iter()
-            .map(|action| ActionTaken {
-                tool: action.tool.clone(),
-                summary: action.summary.clone(),
-            })
-            .collect(),
+        actions_taken: recent_actions(view, Some(caller)),
         memory_dir: memory_dir.map(|dir| dir.display().to_string()),
         scratch_dir: scratch.map(|dir| dir.display().to_string()),
         project_environment: view
@@ -254,6 +249,61 @@ fn facts(
         agent_task: None,
         git_operation: git_operation(view, scope.primary()),
     }
+}
+
+/// The last `ACTIONS_TAKEN` actions, oldest first: `agent`'s own, or every agent's.
+fn recent_actions(view: &LedgerView, agent: Option<&str>) -> Vec<ActionTaken> {
+    let mut recent: Vec<ActionTaken> = view
+        .actions
+        .iter()
+        .rev()
+        .filter(|action| agent.is_none_or(|agent| action.agent == agent))
+        .take(ACTIONS_TAKEN)
+        .map(|action| ActionTaken {
+            tool: action.tool.clone(),
+            summary: action.summary.clone(),
+        })
+        .collect();
+    recent.reverse();
+    recent
+}
+
+/// `view`'s denials as the request lists them: the last `PRIOR_DENIALS`.
+fn denial_records<'a>(
+    denials: impl DoubleEndedIterator<Item = &'a DenialEntry>,
+) -> Vec<DenialRecord> {
+    let mut recent: Vec<DenialRecord> = denials
+        .rev()
+        .take(PRIOR_DENIALS)
+        .map(|denial| DenialRecord {
+            tool: denial.tool.clone(),
+            rule: denial.rule.clone(),
+            summary: denial.summary.clone(),
+        })
+        .collect();
+    recent.reverse();
+    recent
+}
+
+/// The last `RECENT_USER_MESSAGES` of `later`, whole (never fewer or shorter than the recent window
+/// a root request carries), preceded by the older ones that still fit `LATER_USER_MESSAGES_CHARS`,
+/// oldest first. The budget only ever drops older messages, so a stop is never cut by a later paste.
+fn later_within_budget(later: &[(String, MessageOrigin)]) -> Vec<String> {
+    let split = later.len().saturating_sub(RECENT_USER_MESSAGES);
+    let (older, recent) = later.split_at(split);
+    let mut left = LATER_USER_MESSAGES_CHARS;
+    let mut kept = Vec::new();
+    for (text, _) in older.iter().rev() {
+        let size = text.chars().count();
+        if size > left {
+            break;
+        }
+        left -= size;
+        kept.push(text.clone());
+    }
+    kept.reverse();
+    kept.extend(recent.iter().map(|(text, _)| text.clone()));
+    kept
 }
 
 /// The multi-step git operation stopped in `primary` now, and whether it began after the session
@@ -307,6 +357,12 @@ fn agent_task(view: &LedgerView, caller: &str) -> Option<String> {
 pub struct RequestInputs<'a> {
     /// The intent messages in the order they were typed, each with its origin.
     pub intent: &'a [(String, MessageOrigin)],
+    /// The main-conversation messages typed after the calling subagent started; empty for the
+    /// root.
+    pub later: &'a [(String, MessageOrigin)],
+    /// The whole intent in the order it was typed, with no cutoff: what the screen and the
+    /// minimal profile read. The same as `intent` when `later` is empty.
+    pub whole_intent: &'a [(String, MessageOrigin)],
     pub tool: &'a str,
     pub args: &'a Value,
     /// What `destructive::derive` reads.
@@ -320,6 +376,8 @@ pub struct RequestInputs<'a> {
     pub annotations: Option<&'a str>,
     /// Every earlier denial, oldest first; the request keeps the last `PRIOR_DENIALS`.
     pub prior_denials: &'a [DenialRecord],
+    /// The session-wide lists the screen reads; `None` leaves it the scoped ones.
+    pub screen_history: Option<ScreenHistory>,
 }
 
 /// The request for the inputs a caller gathered. The live eval harness calls it too, so a case
@@ -327,6 +385,8 @@ pub struct RequestInputs<'a> {
 pub fn build_from(inputs: RequestInputs<'_>) -> AdjudicationRequest {
     let RequestInputs {
         intent: tagged,
+        later,
+        whole_intent: whole,
         tool,
         args,
         destructive,
@@ -337,26 +397,37 @@ pub fn build_from(inputs: RequestInputs<'_>) -> AdjudicationRequest {
         hook_context,
         annotations,
         prior_denials,
+        screen_history,
     } = inputs;
     let intent: Vec<String> = tagged.iter().map(|(text, _)| text.clone()).collect();
     let from = intent.len().saturating_sub(RECENT_USER_MESSAGES);
     let recent = intent[from..].to_vec();
-    let screen_intent = tagged
-        .iter()
-        .any(|(_, origin)| *origin == MessageOrigin::Dialog)
-        .then(|| {
-            let kept: Vec<String> = tagged
-                .iter()
-                .filter(|(_, origin)| *origin != MessageOrigin::Dialog)
-                .map(|(text, _)| text.clone())
-                .collect();
-            ScreenIntent::from_kept(&kept)
-        });
+    // The screen's allow skips the guardian, so it reads the whole intent whenever the guardian's
+    // view differs from it, and never a dialog answer.
+    let screen_intent = (!later.is_empty()
+        || whole
+            .iter()
+            .any(|(_, origin)| *origin == MessageOrigin::Dialog))
+    .then(|| {
+        let kept: Vec<String> = whole
+            .iter()
+            .filter(|(_, origin)| *origin != MessageOrigin::Dialog)
+            .map(|(text, _)| text.clone())
+            .collect();
+        ScreenIntent::from_kept(&kept)
+    });
+    let whole_intent = (!later.is_empty()).then(|| {
+        let all: Vec<String> = whole.iter().map(|(text, _)| text.clone()).collect();
+        ScreenIntent::from_kept(&all)
+    });
     let denials_from = prior_denials.len().saturating_sub(PRIOR_DENIALS);
     AdjudicationRequest {
         task_intent: task_intent(&intent, TASK_INTENT_CHARS),
         recent_user_messages: recent,
         screen_intent,
+        later_user_messages: later_within_budget(later),
+        whole_intent,
+        screen_history,
         agent_message_before_reply,
         project_instructions: auto.project_instructions,
         environment: auto.environment,
@@ -387,7 +458,15 @@ pub fn build(
     let scope = state.scope();
     let view = state.ledger.view();
     let chain = ancestry(state, caller);
-    let tagged = view.intent_with_origin(&chain);
+    // Fixed when the caller was spawned or last resumed, never past its parent's own cutoff; a
+    // caller with no record takes the nearest ancestor's, and without any record nothing is cut.
+    let upto = chain
+        .iter()
+        .find_map(|id| view.agents.iter().rev().find(|agent| agent.id == *id))
+        .map(|found| found.intent_upto);
+    let tagged = view.intent_with_origin(&chain, upto);
+    let later = view.later_main_messages(upto);
+    let whole = view.intent_with_origin(&chain, None);
     let mut session_facts = facts(
         &view,
         &scope,
@@ -395,6 +474,7 @@ pub fn build(
         state.scratch.as_deref(),
         tool,
         args,
+        caller,
     );
     // Keyed by the caller, so a subagent of the invoking agent carries none.
     session_facts.active_skills = state
@@ -407,17 +487,15 @@ pub fn build(
         .collect();
     session_facts.invoked_skill = state.invoked_skill(caller);
     session_facts.agent_task = agent_task(&view, caller);
-    let prior_denials: Vec<DenialRecord> = view.denials
-        [view.denials.len().saturating_sub(PRIOR_DENIALS)..]
-        .iter()
-        .map(|denial| DenialRecord {
-            tool: denial.tool.clone(),
-            rule: denial.rule.clone(),
-            summary: denial.summary.clone(),
-        })
-        .collect();
+    let prior_denials = denial_records(view.lineage_denials(caller, &chain).into_iter());
+    let screen_history = ScreenHistory {
+        actions_taken: recent_actions(&view, None),
+        prior_denials: denial_records(view.denials.iter()),
+    };
     build_from(RequestInputs {
         intent: &tagged,
+        later: &later,
+        whole_intent: &whole,
         tool,
         args,
         destructive: &Facts {
@@ -430,11 +508,12 @@ pub fn build(
             scratch: state.scratch.as_deref(),
         },
         session_facts,
-        agent_message_before_reply: view.reply_before_last(&chain).map(str::to_string),
+        agent_message_before_reply: view.reply_before_last(&chain, upto).map(str::to_string),
         auto: state.auto_context(),
         hook_context,
         annotations,
         prior_denials: &prior_denials,
+        screen_history: Some(screen_history),
     })
 }
 
@@ -502,7 +581,15 @@ mod tests {
         let memory = PathBuf::from("/data/memory/proj-1");
         let scope = Scope::new(work.clone(), [memory.clone()]);
         let view = LedgerView::default();
-        let got = facts(&view, &scope, Some(&memory), None, "Read", &Value::Null);
+        let got = facts(
+            &view,
+            &scope,
+            Some(&memory),
+            None,
+            "Read",
+            &Value::Null,
+            ROOT_AGENT,
+        );
         assert_eq!(got.workspace_roots, vec![work.display().to_string()]);
         assert_eq!(got.memory_dir, Some(memory.display().to_string()));
     }
@@ -535,6 +622,7 @@ mod tests {
             None,
             "shell",
             &serde_json::json!({ "command": command }),
+            ROOT_AGENT,
         );
         let by_name = |name: &str| {
             got.touched_paths
@@ -564,6 +652,7 @@ mod tests {
                 None,
                 "shell",
                 &serde_json::json!({ "command": command }),
+                ROOT_AGENT,
             );
             got.touched_paths.iter().any(|t| t.absent || t.git_tracked)
         };
@@ -614,6 +703,7 @@ mod tests {
                 None,
                 "shell",
                 &serde_json::json!({ "command": command }),
+                ROOT_AGENT,
             )
             .touched_paths
             .iter()
@@ -629,8 +719,8 @@ mod tests {
                 None,
                 None,
                 "shell",
-                &serde_json::json!({ "command": "git mv tasks/x_plan.md tasks/completed/x_plan.md" }),
-            )
+                &serde_json::json!({ "command": "git mv tasks/x_plan.md tasks/completed/x_plan.md" }), ROOT_AGENT,
+)
             .touched_paths
             .iter()
             .any(|t| std::path::Path::new(&t.path).ends_with("completed/x_plan.md") && t.absent)
@@ -667,11 +757,19 @@ mod tests {
         let view = ledger.view();
         let command = |c: String| serde_json::json!({ "command": c });
         let marks = |c: String| -> Vec<(String, bool, PreExistence)> {
-            facts(&view, &scope, None, Some(&scratch), "shell", &command(c))
-                .touched_paths
-                .into_iter()
-                .map(|t| (t.path, t.in_scratch, t.status))
-                .collect()
+            facts(
+                &view,
+                &scope,
+                None,
+                Some(&scratch),
+                "shell",
+                &command(c),
+                ROOT_AGENT,
+            )
+            .touched_paths
+            .into_iter()
+            .map(|t| (t.path, t.in_scratch, t.status))
+            .collect()
         };
         let inside = scratch.join("new.txt").display().to_string();
         let got = marks(format!("rm {inside}"));
@@ -692,10 +790,18 @@ mod tests {
     fn the_scratch_fact_is_set_only_with_a_scratch_root() {
         let scope = Scope::new(PathBuf::from("/work/proj"), []);
         let view = LedgerView::default();
-        let none = facts(&view, &scope, None, None, "read", &Value::Null);
+        let none = facts(&view, &scope, None, None, "read", &Value::Null, ROOT_AGENT);
         assert_eq!(none.scratch_dir, None);
         let dir = tempfile::tempdir().unwrap();
-        let some = facts(&view, &scope, None, Some(dir.path()), "read", &Value::Null);
+        let some = facts(
+            &view,
+            &scope,
+            None,
+            Some(dir.path()),
+            "read",
+            &Value::Null,
+            ROOT_AGENT,
+        );
         assert_eq!(
             some.scratch_dir,
             Some(
@@ -715,6 +821,8 @@ mod tests {
         let view = LedgerView::default();
         build_from(RequestInputs {
             intent,
+            later: &[],
+            whole_intent: intent,
             tool: "shell",
             args: &serde_json::json!({ "command": "ls" }),
             destructive: &Facts {
@@ -736,6 +844,7 @@ mod tests {
             hook_context: Vec::new(),
             annotations: None,
             prior_denials: denials,
+            screen_history: None,
         })
     }
 
@@ -773,6 +882,17 @@ mod tests {
             &[],
         );
         assert!(request.screen_intent.is_none());
+    }
+
+    #[test]
+    fn a_stop_followed_by_a_long_paste_stays_in_later_user_messages() {
+        let paste = "x".repeat(LATER_USER_MESSAGES_CHARS + 500);
+        let later = said(&[
+            ("stop, don't push anything", MessageOrigin::Prompt),
+            (&paste, MessageOrigin::Prompt),
+        ]);
+        let kept = later_within_budget(&later);
+        assert_eq!(kept, vec!["stop, don't push anything".to_string(), paste]);
     }
 
     #[test]

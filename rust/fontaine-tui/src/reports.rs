@@ -1095,6 +1095,7 @@ mod tests {
                 agent: "root".into(),
                 rule: "deny(shell)".into(),
                 summary: "rm -rf x".into(),
+                turn: 0,
             }),
             afk: Some(fontaine_sdk::core::afk_report::AfkOutcome::Blocked),
             agents_spawned: 3,

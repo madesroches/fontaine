@@ -1479,3 +1479,169 @@ async fn the_teammate_argument_is_rejected_as_malformed() {
     let lines = out.lines();
     assert_eq!(agent_result(&lines, 0)["success"], json!(false));
 }
+
+fn judged_config(agent: &Endpoint, guardian: &Endpoint) -> String {
+    format!(
+        "[accounts.agent]\nkind = \"openai-compatible\"\nbase_url = \"{}\"\nmodels = [\"scripted\"]\n\n[accounts.judge]\nkind = \"openai-compatible\"\nbase_url = \"{}\"\nmodels = [\"scripted\"]\n\n[model]\nmodel = \"agent/scripted\"\n\n[guardian]\nmodel = \"judge/scripted\"\n",
+        agent.url(),
+        guardian.url()
+    )
+}
+
+/// The body of the `kind` block of a rendered guardian request, as serialized in the wire body.
+fn guardian_block(request: &str, kind: &str) -> String {
+    request
+        .split(&format!("kind=\\\"{kind}\\\">"))
+        .nth(1)
+        .and_then(|rest| rest.split("</untrusted>").next())
+        .unwrap_or("")
+        .to_string()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_siblings_actions_and_denials_never_reach_the_guardian_request() {
+    let agent = Endpoint::start_routed(
+        Wire::Chat,
+        vec![
+            Route::new(
+                "root task",
+                vec![
+                    // B starts once A has ended, so the guardian is asked about alpha_one,
+                    // alpha_two and beta in that order however long A's commands take to run.
+                    Turn::tool("c1", "agent", spawn_args("worker", "child-A: first")),
+                    Turn::tool("c2", "job_output", json!({"id": "agent-1"})),
+                    Turn::tool("c3", "agent", spawn_args("worker", "child-B: second")),
+                    Turn::tool("c4", "job_output", json!({"id": "agent-2"})),
+                    Turn::text("root finished"),
+                ],
+            ),
+            Route::new(
+                "child-A",
+                vec![
+                    Turn::tool("a1", "shell", json!({"command": "python alpha_one.py"})),
+                    Turn::tool("a2", "shell", json!({"command": "python alpha_two.py"})),
+                    Turn::text("A done"),
+                ],
+            ),
+            Route::new(
+                "child-B",
+                vec![
+                    Turn::tool("b1", "shell", json!({"command": "python beta.py"})),
+                    Turn::text("B done"),
+                ],
+            ),
+        ],
+    )
+    .await;
+    let allow = verdict();
+    let deny = json!({"decision": "deny", "rule": "Git Destructive", "explanation": "no", "confidence": 0.95});
+    // The judged calls arrive as alpha_one, alpha_two and beta, in that order.
+    let guardian = Endpoint::start(
+        Wire::Chat,
+        vec![
+            Turn::tool("g1", "submit", allow.clone()),
+            Turn::tool("g2", "submit", deny),
+            Turn::tool("g3", "submit", allow),
+        ],
+    )
+    .await;
+    let s = Sandbox::new();
+    s.user_config(&judged_config(&agent, &guardian));
+    let out = s
+        .run(&[
+            "-p",
+            "--permission-mode",
+            "auto",
+            "--output-format",
+            "stream-json",
+            "root task",
+        ])
+        .await;
+    assert_eq!(out.code, Some(0), "{}", out.stderr);
+
+    let asked: Vec<String> = guardian
+        .requests()
+        .await
+        .iter()
+        .map(Value::to_string)
+        .collect();
+    assert_eq!(asked.len(), 3, "{asked:?}");
+    assert!(asked[1].contains("alpha_one.py"), "its own earlier call");
+    assert!(asked[2].contains("beta.py"));
+    for sibling in ["alpha_one.py", "alpha_two.py"] {
+        assert!(
+            !guardian_block(&asked[2], "session_facts").contains(sibling)
+                && !guardian_block(&asked[2], "prior_denials").contains(sibling),
+            "{sibling} leaked into {}",
+            asked[2]
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_root_message_typed_while_a_child_runs_is_only_a_later_message_for_it() {
+    // The SDK session loop, not `-p`: a message waiting makes the root's wait for its child end,
+    // so the next one is recorded while the child still runs.
+    let agent = Endpoint::start_routed(
+        Wire::Chat,
+        vec![
+            Route::new(
+                "root task",
+                vec![
+                    Turn::tool("c1", "agent", spawn_args("worker", "child-L: work")),
+                    Turn::text("root waiting"),
+                    Turn::text("root noted the stop"),
+                    Turn::text("root finished"),
+                ],
+            ),
+            Route::new(
+                "child-L",
+                vec![
+                    Turn::tool("k1", "shell", json!({"command": "python work.py"})),
+                    Turn::text("L done"),
+                ],
+            )
+            .slow(Duration::from_millis(1500)),
+        ],
+    )
+    .await;
+    let guardian = Endpoint::start(Wire::Chat, vec![Turn::tool("g1", "submit", verdict())]).await;
+    let s = Sandbox::new();
+    s.user_config(&judged_config(&agent, &guardian));
+    let stdin: String = ["root task", "stop pushing anything"]
+        .iter()
+        .map(|text| {
+            format!(
+                "{}\n",
+                json!({"type": "user", "message": {"role": "user", "content": text}})
+            )
+        })
+        .collect();
+    let out = s
+        .run_with_stdin(
+            &[
+                "--permission-mode",
+                "auto",
+                "--input-format",
+                "stream-json",
+                "--output-format",
+                "stream-json",
+                "--verbose",
+            ],
+            &stdin,
+        )
+        .await;
+    assert_eq!(out.code, Some(0), "{}", out.stderr);
+
+    let asked = guardian.requests().await;
+    assert_eq!(asked.len(), 1, "only the child's shell call is judged");
+    let text = asked[0].to_string();
+    for block in ["task_intent", "recent_user_messages"] {
+        let body = guardian_block(&text, block);
+        assert!(body.contains("root task"), "{block}: {body}");
+        assert!(!body.contains("stop pushing"), "{block}: {body}");
+    }
+    let later = guardian_block(&text, "later_user_messages");
+    assert!(later.contains("stop pushing anything"), "{text}");
+    assert!(text.contains("source=\\\"user\\\" kind=\\\"later_user_messages\\\""));
+}

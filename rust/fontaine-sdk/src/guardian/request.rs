@@ -15,6 +15,9 @@ pub const AGENT_TASK_CHARS: usize = 2_000;
 pub const RECENT_USER_MESSAGES: usize = 5;
 /// How many of the latest actions the session facts list.
 pub const ACTIONS_TAKEN: usize = 20;
+/// The budget of the root messages typed after a subagent started, in characters, for those
+/// older than the last `RECENT_USER_MESSAGES`, which are always kept whole; the newest are kept.
+pub const LATER_USER_MESSAGES_CHARS: usize = 2_000;
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct ToolCallSummary {
@@ -154,7 +157,7 @@ pub struct SessionFacts {
     pub env_keys: Vec<String>,
     /// Only the paths this call touches; the file index itself is never shown.
     pub touched_paths: Vec<TouchedPath>,
-    /// The last [`ACTIONS_TAKEN`] actions, oldest first.
+    /// The last [`ACTIONS_TAKEN`] actions of the calling agent itself, oldest first.
     pub actions_taken: Vec<ActionTaken>,
     /// The agent's persistent memory directory, set by the harness from the session and never
     /// from a tool argument. Future sessions load what is written there as notes.
@@ -271,6 +274,15 @@ impl ScreenIntent {
     }
 }
 
+/// What the screen and the reads of a composition list as the session's recent history: the last
+/// actions and denials of every agent, not scoped to the caller.
+/// Their allow skips the guardian, so their view must not lose a sibling's denial.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct ScreenHistory {
+    pub actions_taken: Vec<ActionTaken>,
+    pub prior_denials: Vec<DenialRecord>,
+}
+
 /// A denial earlier in the session, reason-coded, for loop detection.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct DenialRecord {
@@ -287,6 +299,16 @@ pub struct AdjudicationRequest {
     /// Set only when the intent holds a recorded dialog answer; the screen reads it in place of
     /// the two fields above.
     pub screen_intent: Option<ScreenIntent>,
+    /// The main-conversation messages typed after the calling subagent started, which its own
+    /// model never read, the last `RECENT_USER_MESSAGES` whole plus older ones within [`LATER_USER_MESSAGES_CHARS`]. They can only restrict
+    /// a call, never authorize one. Empty for the root.
+    pub later_user_messages: Vec<String>,
+    /// The whole intent, dialog answers kept, as the minimal profile reads it. Set only when
+    /// `later_user_messages` is not empty.
+    pub whole_intent: Option<ScreenIntent>,
+    /// What the screen and the reads of a composition list in place of the calling agent's own
+    /// actions and lineage denials. `None` means those.
+    pub screen_history: Option<ScreenHistory>,
     /// The agent's last message, which the user read just before typing their latest message.
     /// Agent-written, so the guardian treats it as untrusted data.
     pub agent_message_before_reply: Option<String>,
@@ -297,6 +319,8 @@ pub struct AdjudicationRequest {
     pub session_facts: SessionFacts,
     /// `guardian_context` notes from `pre_tool_use` hooks.
     pub hook_context: Vec<String>,
+    /// Earlier verdicts for the calling agent, the agents that started it and the agents it
+    /// started.
     pub prior_denials: Vec<DenialRecord>,
 }
 
