@@ -18,11 +18,12 @@ use crate::accounts_screen::AccountsKey;
 use crate::app::SessionChange;
 use crate::dialogs::DialogKind;
 use crate::recent::RecentModels;
+use crate::ui::StatuslineTrigger;
 use crate::ui::accounts::queue_accounts_request;
 use crate::ui::turn::{
     CommandOutcome, EndOfTurn, Serve, Submission, TurnEnd, end_of_turn, front_push, restore_block,
 };
-use crate::{Action, App, Input, Prompt, StatuslineTrigger, Ui, transcript};
+use crate::{Action, App, Input, Prompt, Ui, transcript};
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 #[test]
@@ -66,21 +67,21 @@ async fn a_cancel_ends_the_sign_in_before_the_queue_can_take_it() {
 fn a_dropped_draw_trigger_owes_one_trailing_run() {
     let mut ui = ui(unbounded_channel().1);
     let (tx, mut rx) = unbounded_channel();
-    ui.statusline_tx = Some(tx);
-    ui.statusline_last_run = Some(std::time::Instant::now());
+    ui.statusline.tx = Some(tx);
+    ui.statusline.last_run = Some(std::time::Instant::now());
     ui.trigger_statusline(StatuslineTrigger::Draw);
-    assert!(ui.statusline_dirty && rx.try_recv().is_err());
+    assert!(ui.statusline.dirty && rx.try_recv().is_err());
 
     // The redraw of a run's own result must not owe another run.
-    ui.statusline_dirty = false;
-    ui.statusline_result_redraw = true;
+    ui.statusline.dirty = false;
+    ui.statusline.result_redraw = true;
     ui.trigger_statusline(StatuslineTrigger::Draw);
-    assert!(!ui.statusline_dirty);
+    assert!(!ui.statusline.dirty);
 
-    ui.statusline_last_run = None;
-    ui.statusline_dirty = true;
+    ui.statusline.last_run = None;
+    ui.statusline.dirty = true;
     ui.trigger_statusline(StatuslineTrigger::Draw);
-    assert!(!ui.statusline_dirty && rx.try_recv().is_ok());
+    assert!(!ui.statusline.dirty && rx.try_recv().is_ok());
 }
 
 #[test]
@@ -106,7 +107,6 @@ fn ui(prompts: UnboundedReceiver<Prompt>) -> Ui<impl FnMut(&mut App)> {
         fontaine_sdk::core::quota::QuotaPoller::new(),
         fontaine_sdk::core::quota::QuotaPoller::new(),
     ];
-    let (result_tx, result_rx) = tokio::sync::mpsc::unbounded_channel();
     Ui {
         hook_notifier: crate::notify::Notifier::new(fontaine_sdk::core::config::NotifyMethod::Off),
         afk_stops: tokio::sync::watch::channel(0).1,
@@ -157,22 +157,14 @@ fn ui(prompts: UnboundedReceiver<Prompt>) -> Ui<impl FnMut(&mut App)> {
         quit_budget: crate::FINAL_SHUTDOWN_BUDGET,
         on_quit: None,
         quit_started: None,
-        statusline_task: None,
         quota_rx: [quota[0].subscribe(), quota[1].subscribe()],
         quota,
         quota_warned: Default::default(),
-        statusline_tx: None,
-        statusline_rx: None,
-        statusline_result_tx: result_tx,
-        statusline_result_rx: result_rx,
-        statusline_command: None,
-        statusline_program: None,
-        statusline_default: crate::statusbar::default_program().clone(),
-        statusline_warned: false,
-        statusline_running: false,
-        statusline_last_run: None,
-        statusline_dirty: false,
-        statusline_result_redraw: false,
+        statusline: crate::ui::StatusLineRunner::new(
+            None,
+            None,
+            crate::statusbar::default_program().clone(),
+        ),
     }
 }
 
@@ -830,7 +822,7 @@ fn prompts_that_arrive_during_afk_mode_are_answered_without_an_overlay() {
 
     let (tx, rx) = unbounded_channel();
     let mut ui = ui(rx);
-    ui.app.afk = true;
+    ui.app.session.afk = true;
 
     let (prompt, mut answer) = ask();
     ui.on_prompt(None, prompt);
@@ -1339,7 +1331,7 @@ fn bar_text(app: &App) -> String {
 async fn a_script_is_rendered_over_the_current_snapshot() {
     let (runtime, _tmp) = runtime();
     let mut ui = ui(unbounded_channel().1);
-    ui.statusline_program = Some(
+    ui.statusline.program = Some(
         fontaine_sdk::core::statusline::StatuslineProgram::compile(
             r#"pub fn statusline(ctx) { ctx.format("{model}|{mode}|{session_id}") }"#,
         )
@@ -1354,7 +1346,7 @@ async fn a_script_is_rendered_over_the_current_snapshot() {
 async fn a_script_that_fails_renders_the_default_program_on_the_current_snapshot() {
     let (runtime, _tmp) = runtime();
     let mut ui = ui(unbounded_channel().1);
-    ui.statusline_program = Some(
+    ui.statusline.program = Some(
         fontaine_sdk::core::statusline::StatuslineProgram::compile(
             r#"pub fn statusline(ctx) { ctx.format("{no_such_name}") }"#,
         )
@@ -1384,7 +1376,7 @@ async fn a_script_that_fails_renders_the_default_program_on_the_current_snapshot
 async fn a_failing_script_warns_once_per_session() {
     let (runtime, _tmp) = runtime();
     let mut ui = ui(unbounded_channel().1);
-    ui.statusline_program = Some(
+    ui.statusline.program = Some(
         fontaine_sdk::core::statusline::StatuslineProgram::compile(
             "pub fn statusline(ctx) { loop {} }",
         )
@@ -1407,7 +1399,7 @@ async fn a_failing_script_warns_once_per_session() {
         1,
         "{shown}"
     );
-    assert!(ui.statusline_warned);
+    assert!(ui.statusline.warned);
 }
 
 #[tokio::test]
@@ -1417,7 +1409,7 @@ async fn the_command_line_reaches_the_bar_through_the_default_hint_or_the_comman
     ui.app.status.command_line = Some("FROM-COMMAND".into());
     ui.draw(&runtime);
     assert!(bar_text(&ui.app).contains("FROM-COMMAND"));
-    ui.statusline_program = Some(
+    ui.statusline.program = Some(
         fontaine_sdk::core::statusline::StatuslineProgram::compile(
             r#"pub fn statusline(ctx) { ctx.format("{model} {command}") }"#,
         )
@@ -1625,4 +1617,119 @@ async fn an_immediate_command_dispatched_at_idle_runs_its_handler_once() {
         std::ops::ControlFlow::Continue(super::CommandOutcome::Done)
     ));
     assert!(ui.app.todos.expanded, "toggled exactly once");
+}
+
+/// Which of the prompts each phase opens, row for row.
+#[test]
+fn open_prompt_opens_what_each_phase_allows() {
+    use crate::ui::PromptPhase;
+    use fontaine_sdk::core::permissions::GuardianUnavailable;
+    use fontaine_sdk::core::quota::UsageRole;
+    use fontaine_sdk::core::usage_pause::PauseInfo;
+    use fontaine_sdk::tools::ask_user::{Question, QuestionOption};
+
+    // What is open afterwards: ask, subagent ask, elicitation, question, unavailable, pause,
+    // notice in the transcript.
+    fn run(phase: PromptPhase) -> [bool; 7] {
+        let (_tx, rx) = unbounded_channel();
+        let mut ui = ui(rx);
+        let mut keep = Vec::new();
+        let fed = |ui: &mut Ui<_>, prompt: Prompt| ui.open_prompt(None, prompt, phase);
+
+        let (prompt, answer) = ask();
+        keep.push(answer);
+        fed(&mut ui, prompt);
+        let ask_open = ui.app.approval.is_some();
+        ui.app.approval = None;
+
+        let (prompt, answer) = subagent_ask();
+        keep.push(answer);
+        fed(&mut ui, prompt);
+        let subagent_open = ui.app.approval.is_some();
+
+        let (reply, _elicit) = oneshot::channel();
+        fed(
+            &mut ui,
+            Prompt::Elicit(Box::new(ElicitRequest::Form(elicit_form())), reply),
+        );
+        let (reply, _question) = oneshot::channel();
+        let questions = vec![Question {
+            question: "Q?".into(),
+            header: "Pick".into(),
+            options: vec![QuestionOption {
+                label: "a".into(),
+                description: "a".into(),
+            }],
+            multi_select: false,
+        }];
+        fed(
+            &mut ui,
+            Prompt::Question("main".into(), questions, reply, Default::default()),
+        );
+        let (reply, _choice) = oneshot::channel();
+        let info = GuardianUnavailable {
+            model: "a/b".into(),
+            reason: "r".into(),
+            tool: "shell".into(),
+        };
+        fed(&mut ui, Prompt::Unavailable(Box::new(info), reply));
+        let (reply, _pause) = oneshot::channel();
+        let info = PauseInfo::new(UsageRole::Main, "acct", None);
+        fed(&mut ui, Prompt::UsagePaused(Box::new(info), reply));
+        let before = ui.app.transcript.entries.len();
+        fed(&mut ui, Prompt::Notice(Severity::Info, "n".into()));
+        [
+            ask_open,
+            subagent_open,
+            !ui.app.elicitations.is_empty(),
+            !ui.app.questions.is_empty(),
+            ui.app.dialogs.is_open(DialogKind::Unavailable),
+            ui.app.dialogs.is_open(DialogKind::UsagePause),
+            ui.app.transcript.entries.len() > before,
+        ]
+    }
+
+    assert_eq!(
+        run(PromptPhase::InTurn),
+        [true, true, true, true, true, true, true]
+    );
+    assert_eq!(
+        run(PromptPhase::AfterTurn),
+        [false, true, true, false, false, true, true]
+    );
+}
+
+/// A handler reads `App` straight after a change, before any draw would refresh it.
+#[tokio::test]
+async fn the_session_snapshot_is_fresh_straight_after_a_mode_or_guardian_change() {
+    let (mut runtime, _tmp) = runtime();
+    let (input_tx, input_rx) = unbounded_channel();
+    let mut ui = ui(unbounded_channel().1);
+    ui.input = input_rx;
+    assert_eq!(ui.app.session.mode, PermissionMode::Manual);
+
+    ui.change_mode(
+        &runtime,
+        PermissionMode::AcceptEdits,
+        fontaine_sdk::core::afk_report::AfkSource::Cycle,
+        None,
+    )
+    .expect("the mode changes");
+    assert_eq!(ui.app.session.mode, PermissionMode::AcceptEdits);
+
+    // The dialog ignores answers for a moment after it opens.
+    tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+        let _ = input_tx.send(Input::Key(KeyEvent::new(
+            KeyCode::Char('y'),
+            KeyModifiers::NONE,
+        )));
+    });
+    let _ = ui.guardian_disable(&mut runtime).await;
+    assert!(runtime.state.guardian_off());
+    assert!(ui.app.session.guardian_off, "no draw ran after the toggle");
+
+    ui.guardian_enable(&runtime);
+    assert!(!runtime.state.guardian_off());
+    assert!(!ui.app.session.guardian_off, "no draw ran after the toggle");
 }

@@ -420,17 +420,11 @@ pub struct App {
     /// The linear renderer draws no agent list, so the keyboard must never move onto it.
     pub linear: bool,
     pub(crate) links: crate::hyperlink::Links,
-    /// What the human typed to the viewed agent that it has not read yet.
-    pub queued_agent: Vec<String>,
+    /// What the surface shows of the session, refreshed whole.
+    pub session: SessionSnapshot,
     pub input: InputBuffer,
     /// The keystroke→action table in force; built from `[keybindings]` over the defaults.
     pub keymap: Keymap,
-    /// Whether the current model's catalog row says it takes images, for the attach warning.
-    pub model_accepts_images: bool,
-    pub mode: PermissionMode,
-    pub model: String,
-    /// The session's reasoning effort; `None` is the model's own default.
-    pub effort: Option<fontaine_sdk::core::effort::Effort>,
     pub running: bool,
     /// When the main conversation's current model turn began; see [`App::set_running`].
     pub turn_started: Option<std::time::Instant>,
@@ -485,12 +479,6 @@ pub struct App {
     pub usage: Vec<fontaine_sdk::core::quota::AccountUsage>,
     /// When `usage` was taken: a draw reads no clock and does no I/O.
     pub usage_as_of: std::time::SystemTime,
-    /// The escape hatch is on; the status bar says so for as long as it stays on.
-    pub guardian_off: bool,
-    /// AFK mode is on; the status bar says so.
-    pub afk: bool,
-    /// A temperature stop waits for `/afk review`; the status bar says so.
-    pub afk_stopped: bool,
     /// The `/model` or `/guardian-model` picker while it is open.
     pub models: Option<ModelPicker>,
     /// The `/resume` picker while it is open.
@@ -505,13 +493,8 @@ pub struct App {
     pub accounts: Option<AccountsScreen>,
     /// The roles screen while it is open.
     pub roles: Option<RolesScreen>,
-    /// A self-paced loop has its next iteration pending, which Esc at the idle prompt cancels.
-    pub wakeup_pending: bool,
     /// `/denied` while it is open.
     pub denied: Option<DeniedList>,
-    /// `paused — work usage window spent, resets 14:30 (in 2h 14m)` while a pause is in force,
-    /// as of the last redraw so rendering reads no clock.
-    pub usage_pause_text: Option<String>,
     /// Harness notes the next message to the agent carries, such as a retry the human approved.
     /// They are not the user's words and never enter the ledger as such.
     pub pending_notices: Vec<String>,
@@ -519,8 +502,6 @@ pub struct App {
     pub flush: bool,
     /// A `!` command is running; nothing can be queued or sent until it ends.
     pub shell_running: bool,
-    /// Messages waiting for the agent's next tool result, copied from the session.
-    pub queued: Vec<String>,
     pub history: History,
     /// Show the most recent history entry that extends the typed text as ghost text.
     pub history_completion: bool,
@@ -529,9 +510,33 @@ pub struct App {
     ghost_dismissed: Option<String>,
     pub primary_root: PathBuf,
     pub theme: Theme,
-    approvals_opened: u64,
-    questions_opened: u64,
-    elicitations_opened: u64,
+}
+
+/// What the surface shows of the session, refreshed whole from the runtime (or, on a device,
+/// from the host's status) so no field is newer than another.
+#[derive(Clone, Debug)]
+pub struct SessionSnapshot {
+    pub mode: PermissionMode,
+    /// The escape hatch is on; the status bar says so for as long as it stays on.
+    pub guardian_off: bool,
+    /// AFK mode is on; the status bar says so.
+    pub afk: bool,
+    /// A temperature stop waits for `/afk review`; the status bar says so.
+    pub afk_stopped: bool,
+    pub model: String,
+    /// The session's reasoning effort; `None` is the model's own default.
+    pub effort: Option<fontaine_sdk::core::effort::Effort>,
+    /// Whether the current model's catalog row says it takes images, for the attach warning.
+    pub model_accepts_images: bool,
+    /// Messages waiting for the agent's next tool result, copied from the session.
+    pub queued: Vec<String>,
+    /// What the human typed to the viewed agent that it has not read yet.
+    pub queued_agent: Vec<String>,
+    /// A self-paced loop has its next iteration pending, which Esc at the idle prompt cancels.
+    pub wakeup_pending: bool,
+    /// `paused — work usage window spent, resets 14:30 (in 2h 14m)` while a pause is in force,
+    /// as of the last redraw so rendering reads no clock.
+    pub usage_pause_text: Option<String>,
 }
 
 /// The `/` menu while it is open.
@@ -597,13 +602,21 @@ impl App {
             agent_list: AgentList::default(),
             linear: false,
             links: crate::hyperlink::Links::default(),
-            queued_agent: Vec::new(),
+            session: SessionSnapshot {
+                mode,
+                guardian_off: false,
+                afk: false,
+                afk_stopped: false,
+                model,
+                effort: None,
+                model_accepts_images: false,
+                queued: Vec::new(),
+                queued_agent: Vec::new(),
+                wakeup_pending: false,
+                usage_pause_text: None,
+            },
             input: InputBuffer::default(),
             keymap: Keymap::default(),
-            model_accepts_images: false,
-            mode,
-            model,
-            effort: None,
             running: false,
             turn_started: None,
             turn_elapsed: None,
@@ -632,9 +645,6 @@ impl App {
             bug_drafts: None,
             usage: Vec::new(),
             usage_as_of: std::time::SystemTime::UNIX_EPOCH,
-            guardian_off: false,
-            afk: false,
-            afk_stopped: false,
             models: None,
             resume: None,
             rewind: None,
@@ -642,22 +652,16 @@ impl App {
             config: None,
             accounts: None,
             roles: None,
-            wakeup_pending: false,
             denied: None,
-            usage_pause_text: None,
             pending_notices: Vec::new(),
             flush: false,
             shell_running: false,
-            queued: Vec::new(),
             history: History::in_memory(""),
             history_completion: true,
             search: None,
             ghost_dismissed: None,
             primary_root: PathBuf::new(),
             theme: Theme::default(),
-            approvals_opened: 0,
-            questions_opened: 0,
-            elicitations_opened: 0,
         }
     }
 
@@ -1177,8 +1181,7 @@ impl App {
         if let Some(slot) = attribution {
             approval = approval.with_attribution(slot);
         }
-        self.approvals_opened += 1;
-        approval.id = self.approvals_opened;
+        approval.id = self.dialogs.next_id(Layer::Approval);
         if self.approval.is_none() {
             self.approval = Some(approval);
         } else {
@@ -1207,8 +1210,7 @@ impl App {
         if let Some(slot) = attribution {
             panel = panel.with_attribution(slot);
         }
-        self.questions_opened += 1;
-        panel.id = self.questions_opened;
+        panel.id = self.dialogs.next_id(Layer::Question);
         self.questions.push_back(panel);
     }
 
@@ -1219,8 +1221,7 @@ impl App {
         request: ElicitRequest,
         reply: oneshot::Sender<ElicitReply>,
     ) {
-        self.elicitations_opened += 1;
-        let id = self.elicitations_opened;
+        let id = self.dialogs.next_id(Layer::Elicitation);
         let panel = match request {
             ElicitRequest::Form(form) => {
                 let mut panel = crate::elicitation::ElicitationPanel::new(form, reply);
@@ -1932,7 +1933,7 @@ impl App {
             self.refresh_slash();
             return action;
         }
-        if key.code == KeyCode::Esc && self.wakeup_pending && !self.running {
+        if key.code == KeyCode::Esc && self.session.wakeup_pending && !self.running {
             return Action::CancelWakeup;
         }
         if key.code == KeyCode::Esc && self.ghost_text().is_some() && self.input.is_empty() {
@@ -2483,7 +2484,7 @@ impl App {
     /// history.
     fn up(&mut self) -> Action {
         // What is queued for the main conversation is out of sight in an agent's view.
-        if self.viewing.is_none() && !self.queued.is_empty() && !self.shell_running {
+        if self.viewing.is_none() && !self.session.queued.is_empty() && !self.shell_running {
             return Action::EditQueued;
         }
         self.recall_older();
@@ -4011,7 +4012,7 @@ mod tests {
             let mut app = app();
             app.running = true;
             app.shell_running = shell;
-            app.queued = vec!["older".into()];
+            app.session.queued = vec!["older".into()];
             type_text(&mut app, text);
             assert!(
                 matches!(
@@ -4037,7 +4038,7 @@ mod tests {
         let mut app = app();
         app.running = true;
         app.shell_running = true;
-        app.queued = vec!["old".into()];
+        app.session.queued = vec!["old".into()];
         for text in ["hello", "/denied", "!ls"] {
             app.input.take();
             type_text(&mut app, text);
@@ -4055,7 +4056,7 @@ mod tests {
     fn up_takes_back_queued_messages() {
         let mut app = app();
         app.running = true;
-        app.queued = vec!["one".into()];
+        app.session.queued = vec!["one".into()];
         assert_eq!(press(&mut app, KeyCode::Up), Action::EditQueued);
         app.restore_to_input("one\n\ntwo");
         assert_eq!(app.input.text(), "one\n\ntwo");
@@ -4593,7 +4594,8 @@ mod tests {
         let mut app = app();
         let (prompt, _choice) = usage_pause_prompt();
         app.dialogs.begin(Dialog::UsagePause(prompt));
-        app.usage_pause_text = Some("paused — work usage window spent, reset time unknown".into());
+        app.session.usage_pause_text =
+            Some("paused — work usage window spent, reset time unknown".into());
         let overlay = crate::view::overlay(&app, 80, 24, false);
         assert_eq!(overlay.title, "usage paused");
         assert!(overlay.needs_answer());
@@ -5459,16 +5461,16 @@ mod tests {
 
         // A pending loop wakeup: Esc cancels it even with a suggestion shown.
         let mut app = self::app();
-        app.wakeup_pending = true;
+        app.session.wakeup_pending = true;
         app.suggest.suggestion = Some("next".into());
         assert_eq!(press(&mut app, KeyCode::Esc), Action::CancelWakeup);
         assert_eq!(app.suggest.unused_suggestions, 0);
         app.suggest.suggestion = None;
         // The second Esc is a first press.
         let mut app = self::app();
-        app.wakeup_pending = true;
+        app.session.wakeup_pending = true;
         assert_eq!(press(&mut app, KeyCode::Esc), Action::CancelWakeup);
-        app.wakeup_pending = false;
+        app.session.wakeup_pending = false;
         assert_eq!(press(&mut app, KeyCode::Esc), Action::None);
         assert_eq!(press(&mut app, KeyCode::Esc), Action::OpenRewind);
 

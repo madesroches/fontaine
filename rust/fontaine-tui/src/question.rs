@@ -14,6 +14,7 @@ use tokio::sync::oneshot;
 
 use crate::confirm_prompt::ANSWER_GRACE;
 use crate::input::{InputBuffer, typed_char, wrap};
+use crate::picker::ListCursor;
 use crate::theme::Theme;
 
 pub const OTHER_PROMPT: &str = "Other: ";
@@ -51,7 +52,7 @@ pub struct QuestionPanel {
     answers: Vec<QuestionAnswer>,
     /// The highlighted row: the options, then "Other". The highlight is the mode: on the
     /// "Other" row every printable key edits the field, anywhere else the keys navigate.
-    selected: usize,
+    selected: ListCursor,
     checked: Vec<bool>,
     other: InputBuffer,
     opened: Instant,
@@ -73,7 +74,7 @@ impl QuestionPanel {
             contributors: Vec::new(),
             current: 0,
             answers: Vec::new(),
-            selected: 0,
+            selected: ListCursor::default(),
             checked,
             other: InputBuffer::default(),
             opened: Instant::now(),
@@ -143,7 +144,7 @@ impl QuestionPanel {
     }
 
     fn on_other_row(&self) -> bool {
-        self.selected == self.question().options.len()
+        self.selected.get() == self.question().options.len()
     }
 
     /// Whether the person has typed into "Other" or checked a box, which an answer would eat.
@@ -190,7 +191,7 @@ impl QuestionPanel {
             .iter()
             .position(|option| option.label.trim().to_lowercase() == said)
             .ok_or(DeviceRefusal::NotOffered)?;
-        self.selected = row;
+        self.selected.set(row);
         if self.question().multi_select {
             self.checked = vec![false; self.question().options.len()];
             self.checked[row] = true;
@@ -221,9 +222,9 @@ impl QuestionPanel {
             // answer goes to the field, Ctrl/Alt-modified keys included.
             match key.code {
                 KeyCode::Enter => return self.confirm(),
-                KeyCode::Esc => self.selected = 0,
-                KeyCode::Up => self.selected = (self.selected + rows - 1) % rows,
-                KeyCode::Down | KeyCode::Tab => self.selected = (self.selected + 1) % rows,
+                KeyCode::Esc => self.selected.set(0),
+                KeyCode::Up => self.selected.step(rows, true),
+                KeyCode::Down | KeyCode::Tab => self.selected.step(rows, false),
                 _ => {
                     self.other.handle_key(key);
                 }
@@ -232,27 +233,28 @@ impl QuestionPanel {
         }
         match key.code {
             KeyCode::Esc => return Some(QuestionReply::Declined),
-            KeyCode::Up => self.selected = (self.selected + rows - 1) % rows,
-            KeyCode::Down | KeyCode::Tab => self.selected = (self.selected + 1) % rows,
+            KeyCode::Up => self.selected.step(rows, true),
+            KeyCode::Down | KeyCode::Tab => self.selected.step(rows, false),
             KeyCode::Enter => return self.confirm(),
             KeyCode::Char(_) => {
                 let c = typed_char(&key)?;
                 match c {
-                    'k' => self.selected = (self.selected + rows - 1) % rows,
-                    'j' => self.selected = (self.selected + 1) % rows,
+                    'k' => self.selected.step(rows, true),
+                    'j' => self.selected.step(rows, false),
                     ' ' if self.question().multi_select => {
-                        self.checked[self.selected] = !self.checked[self.selected];
+                        let at = self.selected.get();
+                        self.checked[at] = !self.checked[at];
                     }
                     '1'..='9' => {
                         let row = usize::from(c as u8 - b'1');
                         if row < rows {
-                            self.selected = row;
+                            self.selected.set(row);
                         }
                     }
                     _ => {
                         // Typing anywhere drops into the field: the highlight follows to the
                         // "Other" row and the character starts the answer.
-                        self.selected = options;
+                        self.selected.set(options);
                         self.other.insert(c);
                     }
                 }
@@ -276,7 +278,7 @@ impl QuestionPanel {
         if self.question().multi_select {
             return self.finish(self.chosen(), note);
         }
-        let label = self.question().options[self.selected].label.clone();
+        let label = self.question().options[self.selected.get()].label.clone();
         self.finish(vec![label], note)
     }
 
@@ -311,7 +313,7 @@ impl QuestionPanel {
             return Some(QuestionReply::Answered(std::mem::take(&mut self.answers)));
         }
         self.current += 1;
-        self.selected = 0;
+        self.selected.set(0);
         self.checked = vec![false; self.question().options.len()];
         self.other = InputBuffer::default();
         None
@@ -341,7 +343,7 @@ impl QuestionPanel {
         let (mut sel_start, mut sel_end) = (0, 0);
         let options = question.options.len();
         for row in 0..=options {
-            let selected = row == self.selected;
+            let selected = row == self.selected.get();
             if selected {
                 sel_start = rows.len();
             }
@@ -474,13 +476,17 @@ mod tests {
     fn navigation_wraps_and_numbers_jump() {
         let (mut panel, _rx) = panel(vec![question("Q?", false)]);
         press(&mut panel, KeyCode::Up);
-        assert_eq!(panel.selected, 3, "wraps to the Other row");
+        assert_eq!(panel.selected.get(), 3, "wraps to the Other row");
         press(&mut panel, KeyCode::Down);
-        assert_eq!(panel.selected, 0);
+        assert_eq!(panel.selected.get(), 0);
         press(&mut panel, KeyCode::Char('3'));
-        assert_eq!(panel.selected, 2);
+        assert_eq!(panel.selected.get(), 2);
         press(&mut panel, KeyCode::Char('9'));
-        assert_eq!(panel.selected, 2, "a number past the last row is ignored");
+        assert_eq!(
+            panel.selected.get(),
+            2,
+            "a number past the last row is ignored"
+        );
     }
 
     #[test]
@@ -528,7 +534,8 @@ mod tests {
         let (mut panel, _rx) = panel(vec![question("Q?", false)]);
         press(&mut panel, KeyCode::Char('m'));
         assert_eq!(
-            panel.selected, 3,
+            panel.selected.get(),
+            3,
             "the highlight follows the typed character"
         );
         type_text(&mut panel, "y own");
@@ -547,11 +554,11 @@ mod tests {
     fn bound_keys_keep_their_meaning_on_option_rows() {
         let (mut panel, _rx) = panel(vec![question("Q?", true)]);
         press(&mut panel, KeyCode::Char('j'));
-        assert_eq!(panel.selected, 1, "j still moves down");
+        assert_eq!(panel.selected.get(), 1, "j still moves down");
         press(&mut panel, KeyCode::Char('k'));
-        assert_eq!(panel.selected, 0, "k still moves up");
+        assert_eq!(panel.selected.get(), 0, "k still moves up");
         press(&mut panel, KeyCode::Char('2'));
-        assert_eq!(panel.selected, 1, "digits still jump");
+        assert_eq!(panel.selected.get(), 1, "digits still jump");
         press(&mut panel, KeyCode::Char(' '));
         assert!(panel.checked[1], "Space still toggles");
         assert!(panel.other.is_empty(), "no text was typed");
@@ -561,9 +568,13 @@ mod tests {
     fn digits_typed_on_the_other_row_stay_in_the_text() {
         let (mut panel, _rx) = panel(vec![question("Q?", false)]);
         press(&mut panel, KeyCode::Up);
-        assert_eq!(panel.selected, 3);
+        assert_eq!(panel.selected.get(), 3);
         type_text(&mut panel, "42 jk");
-        assert_eq!(panel.selected, 3, "digits and letters do not navigate here");
+        assert_eq!(
+            panel.selected.get(),
+            3,
+            "digits and letters do not navigate here"
+        );
         assert_eq!(panel.other.text(), "42 jk");
         assert_eq!(
             press(&mut panel, KeyCode::Enter),
@@ -579,11 +590,11 @@ mod tests {
     fn text_typed_alongside_a_choice_rides_as_a_note() {
         let (mut panel, _rx) = panel(vec![question("Q?", false)]);
         type_text(&mut panel, "only if small");
-        assert_eq!(panel.selected, 3);
+        assert_eq!(panel.selected.get(), 3);
         press(&mut panel, KeyCode::Up);
         press(&mut panel, KeyCode::Up);
         press(&mut panel, KeyCode::Up);
-        assert_eq!(panel.selected, 0);
+        assert_eq!(panel.selected.get(), 0);
         assert_eq!(
             press(&mut panel, KeyCode::Enter),
             Some(QuestionReply::Answered(vec![answered(
@@ -598,7 +609,7 @@ mod tests {
     fn other_takes_typed_text() {
         let (mut panel, _rx) = panel(vec![question("Q?", false)]);
         press(&mut panel, KeyCode::Up);
-        assert_eq!(panel.selected, 3);
+        assert_eq!(panel.selected.get(), 3);
         assert_eq!(
             press(&mut panel, KeyCode::Enter),
             None,
@@ -620,7 +631,7 @@ mod tests {
         let (mut panel, _rx) = panel(vec![question("Q?", true)]);
         press(&mut panel, KeyCode::Char(' '));
         press(&mut panel, KeyCode::Up);
-        assert_eq!(panel.selected, 3);
+        assert_eq!(panel.selected.get(), 3);
         assert_eq!(
             press(&mut panel, KeyCode::Enter),
             None,
@@ -639,7 +650,7 @@ mod tests {
         let (mut panel, _rx) = panel(vec![question("Q?", true)]);
         press(&mut panel, KeyCode::Char(' '));
         press(&mut panel, KeyCode::Up);
-        assert_eq!(panel.selected, 3);
+        assert_eq!(panel.selected.get(), 3);
         type_text(&mut panel, "extra");
         assert_eq!(
             press(&mut panel, KeyCode::Enter),
@@ -655,10 +666,11 @@ mod tests {
     fn esc_leaves_the_other_row_and_keeps_the_text() {
         let (mut panel, _rx) = panel(vec![question("Q?", false)]);
         press(&mut panel, KeyCode::Char('x'));
-        assert_eq!(panel.selected, 3);
+        assert_eq!(panel.selected.get(), 3);
         assert_eq!(press(&mut panel, KeyCode::Esc), None);
         assert_eq!(
-            panel.selected, 0,
+            panel.selected.get(),
+            0,
             "Esc moves the highlight back to the options"
         );
         assert_eq!(panel.other.text(), "x", "the text stays for a later answer");
@@ -673,7 +685,7 @@ mod tests {
         let (mut panel, _rx) = panel(vec![question("One?", false), question("Two?", false)]);
         assert_eq!(press(&mut panel, KeyCode::Enter), None);
         assert_eq!(panel.current, 1);
-        assert_eq!(panel.selected, 0);
+        assert_eq!(panel.selected.get(), 0);
         assert_eq!(
             press(&mut panel, KeyCode::Esc),
             Some(QuestionReply::Declined)
@@ -698,14 +710,14 @@ mod tests {
         assert_eq!(panel.handle_key_at(key(KeyCode::Enter), opened), None);
         assert_eq!(panel.handle_key_at(key(KeyCode::Esc), opened), None);
         assert_eq!(panel.handle_key_at(key(KeyCode::Char('2')), opened), None);
-        assert_eq!(panel.selected, 0);
+        assert_eq!(panel.selected.get(), 0);
         assert!(
             panel.other.is_empty(),
             "a character inside the grace period does not reach the field"
         );
         // Arrows are navigation, not answers.
         panel.handle_key_at(key(KeyCode::Down), opened);
-        assert_eq!(panel.selected, 1);
+        assert_eq!(panel.selected.get(), 1);
         let mut repeat = key(KeyCode::Enter);
         repeat.kind = KeyEventKind::Repeat;
         assert_eq!(panel.handle_key_at(repeat, opened + ANSWER_GRACE), None);
@@ -775,7 +787,7 @@ mod tests {
         let (mut panel, _rx) = panel(vec![question("Q?", false)]);
         let theme = Theme::default();
         for target in 0..4 {
-            panel.selected = target;
+            panel.selected.set(target);
             let body = panel.body(40, 6, &theme);
             assert!(body.len() <= 6, "{} rows", body.len());
             let shown: Vec<String> = body
@@ -882,7 +894,7 @@ mod tests {
                 ),
                 later,
             );
-            assert_eq!(panel.selected, 3);
+            assert_eq!(panel.selected.get(), 3);
             assert_eq!(panel.other.text(), "@");
         });
     }

@@ -131,8 +131,7 @@ impl<R: FnMut(&mut App)> Ui<R> {
                 Action::Dialog(DialogAnswer::AfkReview(true)) => {
                     let was_afk = runtime.state.afk_on();
                     if runtime.review_afk_stop() {
-                        self.app.mode = runtime.state.mode();
-                        self.app.afk = runtime.state.afk_on();
+                        self.refresh_session(runtime);
                         self.app.transcript.notice(if was_afk {
                             "reviewed: the session can run again, now in manual mode"
                         } else {

@@ -21,6 +21,7 @@ use crate::diff::diff_rows;
 use crate::hyperlink::Kinds;
 use crate::input::wrap;
 use crate::markdown::{self, chunk_spans, link_spans, link_wrap, link_wrap_open};
+use crate::text::clip;
 use crate::theme::{Glyphs, Theme};
 
 type Cells = Vec<Span<'static>>;
@@ -1307,14 +1308,6 @@ pub(crate) fn is_settled(entry: &Entry) -> bool {
     )
 }
 
-pub(crate) fn truncate(text: &str, width: usize) -> String {
-    if text.chars().count() <= width {
-        return text.to_string();
-    }
-    let kept: String = text.chars().take(width.saturating_sub(1)).collect();
-    format!("{kept}…")
-}
-
 fn prefixed(text: &str, width: usize, first: &str, style: Style, out: &mut Vec<Line<'static>>) {
     prefixed_body(text, width, first, style, Style::default(), None, out);
 }
@@ -1643,7 +1636,7 @@ fn tool_lines(
     let wide = card
         && (call.contains('\n')
             || call.chars().count() + tool.chars().count() + 3 > width.saturating_sub(2));
-    let line = truncate(
+    let line = clip(
         &if wide {
             format!("• {tool}")
         } else {
@@ -1685,7 +1678,7 @@ fn tool_lines(
         prefixed(&format!("denied: {why}"), width, "    ", style, out);
         return;
     }
-    let detail = truncate(&detail, width.saturating_sub(line.chars().count() + 3));
+    let detail = clip(&detail, width.saturating_sub(line.chars().count() + 3));
     out.push(Line::from(vec![
         Span::styled(line, dim),
         Span::styled(format!(" {mark}"), style),

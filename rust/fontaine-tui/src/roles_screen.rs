@@ -11,6 +11,8 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 
 use crate::input::typed_char;
+use crate::picker::ListCursor;
+use crate::text::clip;
 use crate::theme::Theme;
 
 /// The width from which the list and the detail share the screen.
@@ -97,7 +99,7 @@ struct Draft {
     original: Vec<String>,
     entries: Vec<String>,
     /// Index into the entries, with one more for "add entry".
-    selected: usize,
+    selected: ListCursor,
     /// A refusal or a failed save, shown under the entries.
     status: Option<String>,
 }
@@ -111,7 +113,7 @@ impl Draft {
 pub struct RolesScreen {
     rows: Vec<RoleRow>,
     /// Index into the rows, with one more for "add role".
-    selected: usize,
+    selected: ListCursor,
     focus: Focus,
     draft: Option<Draft>,
     screen: Screen,
@@ -125,15 +127,6 @@ pub struct RolesScreen {
     wide: std::cell::Cell<bool>,
     /// A request is out and the host has not answered.
     busy: bool,
-}
-
-fn clip(text: &str, width: usize) -> String {
-    if text.chars().count() <= width {
-        return text.to_string();
-    }
-    let mut out: String = text.chars().take(width.saturating_sub(1)).collect();
-    out.push('…');
-    out
 }
 
 fn count(n: usize) -> String {
@@ -156,7 +149,7 @@ impl RolesScreen {
     pub fn new(rows: Vec<RoleRow>, target: Option<&str>, serving: Option<String>) -> RolesScreen {
         let mut screen = RolesScreen {
             rows,
-            selected: 0,
+            selected: ListCursor::default(),
             focus: Focus::List,
             draft: None,
             screen: Screen::Browse,
@@ -169,7 +162,7 @@ impl RolesScreen {
         if let Some(name) = target.filter(|t| !t.is_empty()) {
             match screen.rows.iter().position(|r| r.name == name) {
                 Some(at) => {
-                    screen.selected = at;
+                    screen.selected.set(at);
                     screen.enter_entries();
                 }
                 None => {
@@ -185,7 +178,7 @@ impl RolesScreen {
     }
 
     fn row(&self) -> Option<&RoleRow> {
-        self.rows.get(self.selected)
+        self.rows.get(self.selected.get())
     }
 
     fn read_only(&self) -> bool {
@@ -223,7 +216,7 @@ impl RolesScreen {
             name: row.name.clone(),
             original: row.entries.clone(),
             entries: row.entries.clone(),
-            selected: 0,
+            selected: ListCursor::default(),
             status: None,
         };
         self.focus = Focus::Entries;
@@ -235,7 +228,7 @@ impl RolesScreen {
         self.draft = None;
         if let Some(name) = self.local_new.take() {
             self.rows.retain(|r| r.name != name);
-            self.selected = self.selected.min(self.rows.len());
+            self.selected.set(self.selected.get().min(self.rows.len()));
         }
     }
 
@@ -281,15 +274,15 @@ impl RolesScreen {
         let total = self.rows.len() + 1;
         match key.code {
             KeyCode::Esc => return RolesKey::Close,
-            KeyCode::Up | KeyCode::Char('k') => self.selected = (self.selected + total - 1) % total,
-            KeyCode::Down | KeyCode::Char('j') => self.selected = (self.selected + 1) % total,
+            KeyCode::Up | KeyCode::Char('k') => self.selected.step(total, true),
+            KeyCode::Down | KeyCode::Char('j') => self.selected.step(total, false),
             KeyCode::Tab | KeyCode::Right => {
-                if self.selected < self.rows.len() {
+                if self.selected.get() < self.rows.len() {
                     self.enter_entries();
                 }
             }
             KeyCode::Enter => {
-                if self.selected < self.rows.len() {
+                if self.selected.get() < self.rows.len() {
                     self.enter_entries();
                 } else {
                     self.start_add();
@@ -420,7 +413,7 @@ impl RolesScreen {
     fn add_role(&mut self, name: String) {
         self.screen = Screen::Browse;
         match self.rows.iter().position(|r| r.name == name) {
-            Some(at) => self.selected = at,
+            Some(at) => self.selected.set(at),
             None => {
                 let row = RoleRow {
                     name: name.clone(),
@@ -440,7 +433,7 @@ impl RolesScreen {
                     .position(|r| !r.builtin && r.name > name)
                     .unwrap_or(self.rows.len());
                 self.rows.insert(at, row);
-                self.selected = at;
+                self.selected.set(at);
                 self.local_new = Some(name);
             }
         }
@@ -489,18 +482,20 @@ impl RolesScreen {
             KeyCode::Down if shift => move_entry(draft, false, read_only),
             KeyCode::Char('K') => move_entry(draft, true, read_only),
             KeyCode::Char('J') => move_entry(draft, false, read_only),
-            KeyCode::Up | KeyCode::Char('k') => {
-                draft.selected = (draft.selected + total - 1) % total
-            }
-            KeyCode::Down | KeyCode::Char('j') => draft.selected = (draft.selected + 1) % total,
+            KeyCode::Up | KeyCode::Char('k') => draft.selected.step(total, true),
+            KeyCode::Down | KeyCode::Char('j') => draft.selected.step(total, false),
             KeyCode::Char('a') => return self.pick_entry(),
-            KeyCode::Enter if draft.selected == draft.entries.len() => return self.pick_entry(),
+            KeyCode::Enter if draft.selected.get() == draft.entries.len() => {
+                return self.pick_entry();
+            }
             KeyCode::Delete | KeyCode::Char('x') => {
                 if read_only {
                     draft.status = Some("read-only".to_string());
-                } else if draft.selected < draft.entries.len() {
-                    draft.entries.remove(draft.selected);
-                    draft.selected = draft.selected.min(draft.entries.len());
+                } else if draft.selected.get() < draft.entries.len() {
+                    draft.entries.remove(draft.selected.get());
+                    draft
+                        .selected
+                        .set(draft.selected.get().min(draft.entries.len()));
                 }
             }
             KeyCode::Char('s') => return self.save(),
@@ -572,10 +567,11 @@ impl RolesScreen {
                 self.rows = rows;
                 self.serving = serving;
                 self.local_new = None;
-                self.selected = name
-                    .and_then(|name| self.rows.iter().position(|r| r.name == name))
-                    .unwrap_or(0)
-                    .min(self.rows.len());
+                self.selected.set(
+                    name.and_then(|name| self.rows.iter().position(|r| r.name == name))
+                        .unwrap_or(0)
+                        .min(self.rows.len()),
+                );
                 if let Some(draft) = &self.draft
                     && !self.rows.iter().any(|r| r.name == draft.name)
                 {
@@ -589,7 +585,7 @@ impl RolesScreen {
                         draft.status = Some(format!("`{entry}` is already in the role"));
                     } else {
                         draft.entries.push(entry);
-                        draft.selected = draft.entries.len() - 1;
+                        draft.selected.set(draft.entries.len() - 1);
                     }
                 }
             }
@@ -600,7 +596,7 @@ impl RolesScreen {
                 self.local_new = None;
                 self.focus = Focus::List;
                 if let Some(at) = self.rows.iter().position(|r| r.name == name) {
-                    self.selected = at;
+                    self.selected.set(at);
                 }
             }
             RolesOutcome::Failed(text) => {
@@ -868,7 +864,7 @@ impl RolesScreen {
             if !row.builtin && (i == 0 || self.rows[i - 1].builtin) {
                 lines.push(Line::styled("yours", dim));
             }
-            let chosen = i == self.selected;
+            let chosen = i == self.selected.get();
             let marker = if chosen { ">" } else { " " };
             let star = if dirty == Some(&row.name) { " *" } else { "" };
             let mut text = format!(
@@ -897,7 +893,7 @@ impl RolesScreen {
         if !self.rows.iter().any(|r| !r.builtin) {
             lines.push(Line::styled("yours", dim));
         }
-        let chosen = self.selected == self.rows.len();
+        let chosen = self.selected.get() == self.rows.len();
         if chosen {
             selected_line = lines.len();
         }
@@ -967,7 +963,7 @@ impl RolesScreen {
         out.push(Line::styled("Entries", bold));
         let serving_at = self.serving_index(row, entries);
         for (i, entry) in entries.iter().enumerate() {
-            let chosen = editing && self.draft.as_ref().is_some_and(|d| d.selected == i);
+            let chosen = editing && self.draft.as_ref().is_some_and(|d| d.selected.get() == i);
             let mut text = format!(
                 "{}  {i1:<2} {entry}",
                 if chosen { ">" } else { " " },
@@ -1007,7 +1003,7 @@ impl RolesScreen {
                 && self
                     .draft
                     .as_ref()
-                    .is_some_and(|d| d.selected == entries.len());
+                    .is_some_and(|d| d.selected.get() == entries.len());
             let text = format!(
                 "{}  + add entry{}",
                 if chosen { ">" } else { " " },
@@ -1054,7 +1050,7 @@ impl RolesScreen {
             .draft
             .as_ref()
             .filter(|_| editing)
-            .map_or(0, |d| 3 + d.selected);
+            .map_or(0, |d| 3 + d.selected.get());
         let start = crate::picker::window_start(
             selected_line.min(out.len().saturating_sub(1)),
             out.len(),
@@ -1109,14 +1105,14 @@ fn move_entry(draft: &mut Draft, up: bool, read_only: bool) {
         draft.status = Some("read-only".to_string());
         return;
     }
-    let at = draft.selected;
+    let at = draft.selected.get();
     if at >= draft.entries.len() {
         return;
     }
     let to = if up { at.checked_sub(1) } else { Some(at + 1) };
     if let Some(to) = to.filter(|to| *to < draft.entries.len()) {
         draft.entries.swap(at, to);
-        draft.selected = to;
+        draft.selected.set(to);
     }
 }
 
@@ -1209,7 +1205,9 @@ mod tests {
     }
 
     fn select(screen: &mut RolesScreen, name: &str) {
-        screen.selected = screen.rows.iter().position(|r| r.name == name).unwrap();
+        screen
+            .selected
+            .set(screen.rows.iter().position(|r| r.name == name).unwrap());
     }
 
     fn text(screen: &RolesScreen, width: usize) -> Vec<String> {
@@ -1296,7 +1294,7 @@ mod tests {
             s.draft.as_ref().unwrap().entries,
             ["a/sonnet", "b/kimi", "c/new"]
         );
-        s.draft.as_mut().unwrap().selected = 0;
+        s.draft.as_mut().unwrap().selected.set(0);
         s.handle_key(key(KeyCode::Delete));
         assert_eq!(s.draft.as_ref().unwrap().entries, ["b/kimi", "c/new"]);
         assert_eq!(
@@ -1366,7 +1364,7 @@ mod tests {
         s.handle_key(key(KeyCode::Esc));
         s.handle_key(key(KeyCode::Char('y')));
         assert_eq!(s.focus, Focus::List);
-        assert_eq!(s.rows[s.selected].entries, ["b/kimi", "a/sonnet"]);
+        assert_eq!(s.rows[s.selected.get()].entries, ["b/kimi", "a/sonnet"]);
     }
 
     #[test]

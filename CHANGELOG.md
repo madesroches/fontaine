@@ -115,6 +115,9 @@ All notable changes are recorded here. The format follows
   `agent::resolved_server` and `agent::server_spec` return `RuntimeError`;
   `McpResourceQueries::read_resource` returns a boxed error; `PluginError` and `CompositionError`
   gain a `source` and are no longer `Clone`, `PartialEq` or `Eq` (#941).
+- TUI: text cut to fit in the `/model` and `/resume` pickers, the queued-message row and the
+  slash-command menu now ends in `…`, like every other overlay, and the TUI's clipping,
+  list-cursor, prompt-opening and dialog-id helpers are each written once (#944).
 
 ### Fixed
 

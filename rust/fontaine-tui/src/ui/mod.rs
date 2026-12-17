@@ -8,6 +8,8 @@ mod remote;
 mod roles;
 pub(crate) use remote::{RemoteState, StartPlan};
 mod schedule;
+mod statusline;
+pub(crate) use statusline::{StatusLineRunner, StatuslineTrigger};
 #[cfg(test)]
 pub(crate) mod test_support;
 #[cfg(test)]
@@ -22,7 +24,7 @@ use std::time::{Instant, SystemTime};
 
 use crate::agent_list;
 use crate::agents_panel::{AgentsPanel, BoardRow, JobRow, PanelRow, trimmed_count};
-use crate::app::{DialogAnswer, SessionChange};
+use crate::app::{DialogAnswer, SessionChange, SessionSnapshot};
 use crate::config_panel::ConfigKey;
 use crate::denials::{DeniedList, UnavailablePrompt};
 use crate::input::{MAX_ATTACHMENT_BYTES, PendingAttachment, PendingMedia};
@@ -31,7 +33,7 @@ use crate::ui::schedule::IDLE_POLL;
 use crate::ui::turn::{CommandOutcome, SkillRun, Submission};
 use crate::usage_prompt::UsagePausePrompt;
 use crate::{Action, App, Command, Input, Prompt, Ui, parse_command};
-use crate::{StatuslineTrigger, reports, statusbar};
+use crate::{reports, statusbar};
 use fontaine_sdk::core::afk_report::AfkSource;
 use fontaine_sdk::core::agent::{AgentRuntime, Delivered, MessageRefusal, SuggestionInputs};
 use fontaine_sdk::core::config::PermissionMode;
@@ -39,13 +41,21 @@ use fontaine_sdk::core::gate::AfkRefusal;
 use fontaine_sdk::core::ledger::{MessageOrigin, RemoteSender};
 use fontaine_sdk::core::notice::Notice;
 use fontaine_sdk::core::quota::{AccountUsage, Quota, QuotaSource, UsageRole};
-use fontaine_sdk::core::statusline::{self, StatuslineState};
+use fontaine_sdk::core::statusline::{self as sdk_statusline, StatuslineState};
 use fontaine_sdk::core::usage_ledger::{UsageLedger, UsageSource};
 use fontaine_sdk::tools::error_chain::chain;
 use fontaine_sdk::tools::gate::ROOT_AGENT;
 use fontaine_sdk::tools::jobs::JobInfo;
 use fontaine_sdk::tools::lock::read_recovering;
 use std::time::Duration;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PromptPhase {
+    /// A turn is running: every open prompt still belongs to a live call.
+    InTurn,
+    /// The turn has ended: only what outlives it opens.
+    AfterTurn,
+}
 
 /// Running background jobs as (shells, monitors).
 fn split(jobs: &[JobInfo]) -> (usize, usize) {
@@ -73,9 +83,6 @@ const LIST_TICK: Duration = Duration::from_secs(1);
 
 /// How often the spinner redraws while it shows.
 const TICK: Duration = Duration::from_millis(crate::spinner::FRAME_MS);
-
-/// Minimum time between draw-coalesced status-line script runs.
-const STATUSLINE_DEBOUNCE: Duration = Duration::from_millis(300);
 
 /// The shortest of the waits that apply: the spinner's tick while it shows, and the caller's own.
 fn soonest_tick(app: &App, waits: &[Option<Duration>]) -> Option<Duration> {
@@ -119,7 +126,7 @@ impl<R: FnMut(&mut App)> Ui<R> {
         self.pending_config.clear();
         self.pending_accounts.clear();
         self.pending_roles.clear();
-        if let Some(task) = self.statusline_task.take() {
+        if let Some(task) = self.statusline.task.take() {
             task.abort();
         }
         self.app.suggest.pending_suggestion = None;
@@ -180,20 +187,59 @@ impl<R: FnMut(&mut App)> Ui<R> {
         }
     }
 
+    /// Everything the surface shows of the session, read from the runtime in one go. The queued
+    /// labels name devices, which is why it needs `self.remote`.
+    fn session_snapshot(&self, runtime: &AgentRuntime) -> SessionSnapshot {
+        let pause = runtime.state.usage_pause();
+        SessionSnapshot {
+            mode: runtime.state.mode(),
+            guardian_off: runtime.state.guardian_off(),
+            afk: runtime.state.afk_on(),
+            afk_stopped: runtime.state.afk().stopped.is_some(),
+            model: runtime.models.main.reference.to_string(),
+            effort: runtime.state.effort(),
+            model_accepts_images: runtime
+                .models
+                .main
+                .completion
+                .spec()
+                .is_some_and(|spec| spec.input.image),
+            queued: runtime
+                .steering
+                .queued_entries()
+                .into_iter()
+                .map(|line| match line.remote {
+                    Some(from) => format!(
+                        "[remote {}] {}",
+                        remote::device_name(&self.remote, &from.node),
+                        line.raw
+                    ),
+                    None => line.raw,
+                })
+                .collect(),
+            queued_agent: self
+                .app
+                .viewing
+                .as_deref()
+                .map(|id| runtime.steering.queued_for(id))
+                .unwrap_or_default(),
+            wakeup_pending: runtime.config.schedule.enabled
+                && runtime.session.scheduler().wakeup_pending(),
+            usage_pause_text: pause.info().map(|info| {
+                fontaine_sdk::core::usage_pause::status_line(
+                    &info,
+                    pause.next_check(),
+                    std::time::SystemTime::now(),
+                )
+            }),
+        }
+    }
+
+    fn refresh_session(&mut self, runtime: &AgentRuntime) {
+        self.app.session = self.session_snapshot(runtime);
+    }
+
     fn draw(&mut self, runtime: &AgentRuntime) {
-        self.app.mode = runtime.state.mode();
-        self.app.guardian_off = runtime.state.guardian_off();
-        let afk = runtime.state.afk();
-        self.app.afk = runtime.state.afk_on();
-        self.app.afk_stopped = afk.stopped.is_some();
-        self.app.model = runtime.models.main.reference.to_string();
-        self.app.effort = runtime.state.effort();
-        self.app.model_accepts_images = runtime
-            .models
-            .main
-            .completion
-            .spec()
-            .is_some_and(|spec| spec.input.image);
         self.sync_usage(runtime);
         self.app.prune_closed();
         self.app.status.home = runtime.home().map(Path::to_path_buf);
@@ -223,25 +269,7 @@ impl<R: FnMut(&mut App)> Ui<R> {
         }
         self.show_delivered_to_agents(runtime);
         self.sync_remote(runtime);
-        self.app.queued = runtime
-            .steering
-            .queued_entries()
-            .into_iter()
-            .map(|line| match line.remote {
-                Some(from) => format!(
-                    "[remote {}] {}",
-                    remote::device_name(&self.remote, &from.node),
-                    line.raw
-                ),
-                None => line.raw,
-            })
-            .collect();
-        self.app.queued_agent = self
-            .app
-            .viewing
-            .as_deref()
-            .map(|id| runtime.steering.queued_for(id))
-            .unwrap_or_default();
+        self.refresh_session(runtime);
         let scheduler = runtime.session.scheduler();
         let scheduling = runtime.config.schedule.enabled;
         self.app.bug_drafts = (runtime.config.feedback.drafts
@@ -249,7 +277,6 @@ impl<R: FnMut(&mut App)> Ui<R> {
             .then(|| self.pending_drafts.count(&self.data_dir))
             .filter(|n| *n > 0);
         self.app.status.scheduled = if scheduling { scheduler.count() } else { 0 };
-        self.app.wakeup_pending = scheduling && scheduler.wakeup_pending();
         self.app.status.goal = runtime.session.goal().indicator();
         self.app.spinner_frame =
             (self.spinner_epoch.elapsed().as_millis() / TICK.as_millis()) as u64;
@@ -264,13 +291,6 @@ impl<R: FnMut(&mut App)> Ui<R> {
             started
                 .elapsed()
                 .saturating_sub(paused.saturating_sub(self.paused_base))
-        });
-        self.app.usage_pause_text = pause.info().map(|info| {
-            fontaine_sdk::core::usage_pause::status_line(
-                &info,
-                pause.next_check(),
-                std::time::SystemTime::now(),
-            )
         });
         // The completion index is advisory: a stale list only misses a suggestion.
         let files = read_recovering(&runtime.files).clone();
@@ -327,9 +347,9 @@ impl<R: FnMut(&mut App)> Ui<R> {
             version: env!("CARGO_PKG_VERSION").to_string(),
             cost_total_usd,
             cost_estimated,
-            scripted: self.statusline_program.is_some(),
+            scripted: self.statusline.program.is_some(),
         };
-        let rendered = self.statusline_program.as_ref().map(|program| {
+        let rendered = self.statusline.program.as_ref().map(|program| {
             statusbar::render_program(program, &statusbar::snapshot(&self.app, &data))
         });
         let runs = match rendered {
@@ -344,7 +364,7 @@ impl<R: FnMut(&mut App)> Ui<R> {
             // A failed script leaves the command's line to the default's hint.
             data.scripted = false;
             statusbar::render_program(
-                &self.statusline_default,
+                &self.statusline.default,
                 &statusbar::snapshot(&self.app, &data),
             )
             .expect("the embedded status line renders over any snapshot")
@@ -353,7 +373,7 @@ impl<R: FnMut(&mut App)> Ui<R> {
     }
 
     fn warn_statusline_failed(&mut self, reason: &str) {
-        if std::mem::replace(&mut self.statusline_warned, true) {
+        if std::mem::replace(&mut self.statusline.warned, true) {
             return;
         }
         let message = format!("{reason}; the default status line is shown instead");
@@ -366,54 +386,19 @@ impl<R: FnMut(&mut App)> Ui<R> {
     }
 
     fn trigger_statusline(&mut self, trigger: StatuslineTrigger) {
-        let Some(tx) = &self.statusline_tx else {
-            return;
-        };
-        let is_draw = matches!(trigger, StatuslineTrigger::Draw);
-        let redraw_of_result = is_draw && std::mem::take(&mut self.statusline_result_redraw);
-        let debounced = is_draw
-            && self
-                .statusline_last_run
-                .is_some_and(|t| t.elapsed() < STATUSLINE_DEBOUNCE);
-        if self.statusline_running || debounced {
-            if is_draw && !redraw_of_result {
-                self.statusline_dirty = true;
-            }
-            return;
-        }
-        if is_draw {
-            self.statusline_dirty = false;
-        }
-        let _ = tx.send(trigger);
+        self.statusline.trigger(trigger);
     }
 
     /// The status-line refresh timer, when configured.
     fn statusline_tick(&self, runtime: &AgentRuntime) -> Option<Duration> {
-        // A scheduled trigger is a no-op without a script or mid-run, so a zero tick there
-        // would spin the loop.
-        if self.statusline_command.is_none() || self.statusline_running {
-            return None;
-        }
-        let since = self
-            .statusline_last_run
-            .map_or(Duration::MAX, |t| t.elapsed());
-        // The trailing run owed for a dropped draw trigger; waking only once the debounce
-        // has passed keeps it from spinning.
-        let owed = self
-            .statusline_dirty
-            .then(|| STATUSLINE_DEBOUNCE.saturating_sub(since));
-        let scheduled = runtime
-            .config
-            .statusline
-            .refresh_interval_secs
-            .map(|secs| Duration::from_secs(secs).saturating_sub(since));
-        [owed, scheduled].into_iter().flatten().min()
+        self.statusline
+            .tick(runtime.config.statusline.refresh_interval_secs)
     }
 
     /// Builds the status-line payload from live state.
-    async fn build_statusline_payload(&self, runtime: &AgentRuntime) -> statusline::Payload {
+    async fn build_statusline_payload(&self, runtime: &AgentRuntime) -> sdk_statusline::Payload {
         let app = &self.app;
-        let model = app.model.clone();
+        let model = app.session.model.clone();
         let cwd = app.status.cwd.clone();
         let project_dir = app.primary_root.clone();
         let added_dirs: Vec<String> = runtime
@@ -430,14 +415,14 @@ impl<R: FnMut(&mut App)> Ui<R> {
             .collect();
         let session_id = runtime.session.id.clone();
         let version = env!("CARGO_PKG_VERSION").to_string();
-        let effort = app.effort;
-        let mode = app.mode;
+        let effort = app.session.effort;
+        let mode = app.session.mode;
         let guardian = runtime.state.guardian();
         let guardian_model = guardian
             .unavailable_reason()
             .is_none()
             .then(|| guardian.label().to_string());
-        let guardian_off = app.guardian_off;
+        let guardian_off = app.session.guardian_off;
         let recent_verdicts = app.recent_verdicts();
         let account_usage = app.usage.clone();
         let context = match runtime.context_usage().await {
@@ -445,7 +430,7 @@ impl<R: FnMut(&mut App)> Ui<R> {
             Err(_) => (None, None),
         };
         let (cost_total_usd, _) = session_cost(runtime.state.usage_ledger());
-        statusline::build_payload(
+        sdk_statusline::build_payload(
             model,
             &cwd,
             &project_dir,
@@ -462,65 +447,22 @@ impl<R: FnMut(&mut App)> Ui<R> {
             context.1,
             cost_total_usd,
         )
-        .with_afk(self.app.afk, self.app.afk_stopped)
+        .with_afk(self.app.session.afk, self.app.session.afk_stopped)
         .with_activity(&runtime.activity().borrow())
-    }
-
-    /// Runs the configured command with the given payload, publishing the result back to
-    /// `app.status.command_line`. Spawns a `'static` task so the run loop never awaits the script.
-    fn run_statusline(&mut self, payload: statusline::Payload) {
-        if self.statusline_running {
-            return;
-        }
-        let Some(command) = self.statusline_command.clone() else {
-            return;
-        };
-        let result_tx = self.statusline_result_tx.clone();
-        self.statusline_running = true;
-        self.statusline_dirty = false;
-        self.statusline_last_run = Some(std::time::Instant::now());
-        self.statusline_task = Some(tokio::spawn(async move {
-            let _ = result_tx.send(command.run(&payload).await);
-        }));
     }
 
     /// Applies finished status-line results if any arrived. Returns true when a new line
     /// landed, so the caller can redraw before parking in the select.
     fn finish_statusline(&mut self) -> bool {
         let mut landed = false;
-        while let Ok(line) = self.statusline_result_rx.try_recv() {
-            self.statusline_running = false;
-            self.statusline_result_redraw = true;
-            // Debounce from the finish: a slow script must not retrigger on the redraw
-            // its own result causes.
-            self.statusline_last_run = Some(std::time::Instant::now());
+        while let Ok(line) = self.statusline.result_rx.try_recv() {
+            self.statusline.result_arrived();
             if let Some(line) = line {
                 self.app.status.command_line = Some(line);
                 landed = true;
             }
         }
         landed
-    }
-
-    /// Drains queued status-line triggers and returns whether at least one was pending.
-    fn drain_statusline_triggers(&mut self) -> bool {
-        let rx = match &mut self.statusline_rx {
-            Some(rx) => rx,
-            None => return false,
-        };
-        let mut due = false;
-        while let Ok(trigger) = rx.try_recv() {
-            due = true;
-            if matches!(trigger, StatuslineTrigger::Draw)
-                && self
-                    .statusline_last_run
-                    .is_some_and(|t| t.elapsed() < STATUSLINE_DEBOUNCE)
-            {
-                due = false;
-                self.statusline_dirty = true;
-            }
-        }
-        due
     }
 
     /// Points each role's poller at its account's quota source and takes the last snapshots.
@@ -652,7 +594,19 @@ impl<R: FnMut(&mut App)> Ui<R> {
     }
 
     fn on_prompt(&mut self, runtime: Option<&AgentRuntime>, prompt: Prompt) {
-        let prompt = if self.app.afk {
+        self.open_prompt(runtime, prompt, PromptPhase::InTurn);
+    }
+
+    /// Handles what queued up during a turn that has ended: the asks belong to calls that no
+    /// longer exist, so they are dropped, but notices still count.
+    fn drain_prompts(&mut self) {
+        while let Ok(prompt) = self.prompts.try_recv() {
+            self.open_prompt(None, prompt, PromptPhase::AfterTurn);
+        }
+    }
+
+    fn open_prompt(&mut self, runtime: Option<&AgentRuntime>, prompt: Prompt, phase: PromptPhase) {
+        let prompt = if self.app.session.afk {
             match answer_unattended(prompt) {
                 Ok(()) => return,
                 Err(prompt) => prompt,
@@ -660,6 +614,7 @@ impl<R: FnMut(&mut App)> Ui<R> {
         } else {
             prompt
         };
+        let in_turn = phase == PromptPhase::InTurn;
         match prompt {
             // The call's turn was cut short while the prompt sat in the queue.
             Prompt::Ask(_, reply, _) if reply.is_closed() => {}
@@ -667,31 +622,6 @@ impl<R: FnMut(&mut App)> Ui<R> {
             Prompt::UsagePaused(_, reply) if reply.is_closed() => {}
             Prompt::Question(_, _, reply, _) if reply.is_closed() => {}
             Prompt::Elicit(_, reply) if reply.is_closed() => {}
-            Prompt::Elicit(request, reply) => self.app.begin_elicitation(*request, reply),
-            Prompt::Question(agent, questions, reply, by) => {
-                self.app
-                    .begin_question_with(agent, questions, reply, Some(by));
-            }
-            Prompt::Ask(request, reply, by) => {
-                self.app.begin_approval_with(*request, reply, Some(by));
-            }
-            Prompt::Unavailable(info, reply) => {
-                let candidates = runtime.map_or_else(Vec::new, AgentRuntime::guardian_candidates);
-                self.app
-                    .dialogs
-                    .begin(Dialog::Unavailable(UnavailablePrompt::new(
-                        *info, candidates, reply,
-                    )));
-            }
-            Prompt::UsagePaused(info, reply) => {
-                let candidates =
-                    runtime.map_or_else(Vec::new, |runtime| runtime.usage_switch_candidates(&info));
-                self.app
-                    .dialogs
-                    .begin(Dialog::UsagePause(UsagePausePrompt::new(
-                        *info, candidates, reply,
-                    )));
-            }
             Prompt::Notice(severity, message) => {
                 if severity == fontaine_sdk::core::notice::Severity::Warning {
                     self.app.remember_warning(&message);
@@ -702,58 +632,35 @@ impl<R: FnMut(&mut App)> Ui<R> {
                     hint: None,
                 })
             }
-        }
-    }
-
-    /// Handles what queued up during a turn that has ended: the asks belong to calls that no
-    /// longer exist, so they are dropped, but notices still count.
-    fn drain_prompts(&mut self) {
-        while let Ok(prompt) = self.prompts.try_recv() {
-            let prompt = if self.app.afk {
-                match answer_unattended(prompt) {
-                    Ok(()) => continue,
-                    Err(prompt) => prompt,
-                }
-            } else {
-                prompt
-            };
-            match prompt {
-                Prompt::Notice(severity, message) => {
-                    if severity == fontaine_sdk::core::notice::Severity::Warning {
-                        self.app.remember_warning(&message);
-                    }
-                    self.app.transcript.push_notice(Notice {
-                        severity,
-                        headline: message,
-                        hint: None,
-                    })
-                }
-                // A subagent's call is still waiting for its answer.
-                Prompt::Ask(request, reply, by)
-                    if request.agent != ROOT_AGENT && !reply.is_closed() =>
-                {
-                    self.app.begin_approval_with(*request, reply, Some(by));
-                }
-                // Asked while no call was in flight, so the request is still open.
-                Prompt::Elicit(request, reply) if !reply.is_closed() => {
-                    self.app.begin_elicitation(*request, reply);
-                }
-                // The pause outlives the turn that met it.
-                Prompt::UsagePaused(info, reply) if !reply.is_closed() => {
-                    self.app
-                        .dialogs
-                        .begin(Dialog::UsagePause(UsagePausePrompt::new(
-                            *info,
-                            Vec::new(),
-                            reply,
-                        )));
-                }
-                Prompt::Ask(..)
-                | Prompt::Unavailable(..)
-                | Prompt::UsagePaused(..)
-                | Prompt::Question(..)
-                | Prompt::Elicit(..) => {}
+            // Asked while no call was in flight, so the request is still open.
+            Prompt::Elicit(request, reply) => self.app.begin_elicitation(*request, reply),
+            // The pause outlives the turn that met it.
+            Prompt::UsagePaused(info, reply) => {
+                let candidates =
+                    runtime.map_or_else(Vec::new, |runtime| runtime.usage_switch_candidates(&info));
+                self.app
+                    .dialogs
+                    .begin(Dialog::UsagePause(UsagePausePrompt::new(
+                        *info, candidates, reply,
+                    )));
             }
+            Prompt::Question(agent, questions, reply, by) if in_turn => {
+                self.app
+                    .begin_question_with(agent, questions, reply, Some(by));
+            }
+            // After the turn only a subagent's call is still waiting for its answer.
+            Prompt::Ask(request, reply, by) if in_turn || request.agent != ROOT_AGENT => {
+                self.app.begin_approval_with(*request, reply, Some(by));
+            }
+            Prompt::Unavailable(info, reply) if in_turn => {
+                let candidates = runtime.map_or_else(Vec::new, AgentRuntime::guardian_candidates);
+                self.app
+                    .dialogs
+                    .begin(Dialog::Unavailable(UnavailablePrompt::new(
+                        *info, candidates, reply,
+                    )));
+            }
+            Prompt::Ask(..) | Prompt::Unavailable(..) | Prompt::Question(..) => {}
         }
     }
 
@@ -768,8 +675,7 @@ impl<R: FnMut(&mut App)> Ui<R> {
         remote: Option<RemoteSender>,
     ) -> Result<bool, AfkRefusal> {
         let change = runtime.state.set_mode(to, source, remote)?;
-        self.app.mode = runtime.state.mode();
-        self.app.afk = runtime.state.afk_on();
+        self.refresh_session(runtime);
         if let Some(stretch) = change.closed_stretch {
             self.pending_afk_review.push(stretch);
         }
@@ -987,13 +893,13 @@ impl<R: FnMut(&mut App)> Ui<R> {
                 // undrawn line.
                 continue;
             }
-            if self.drain_statusline_triggers() {
+            if self.statusline.drain_triggers() {
                 let payload = self.build_statusline_payload(runtime).await;
-                self.run_statusline(payload);
+                self.statusline.run(payload);
             }
             let [main_quota, guardian_quota] = &mut self.quota_rx;
-            let mut statusline_rx = self.statusline_rx.as_mut();
-            let statusline_result_rx = &mut self.statusline_result_rx;
+            let mut statusline_rx = self.statusline.rx.as_mut();
+            let statusline_result_rx = &mut self.statusline.result_rx;
             let afk_stops = &mut self.afk_stops;
             let activity = &mut self.activity;
             let mut activity_changed = false;
@@ -1032,15 +938,13 @@ impl<R: FnMut(&mut App)> Ui<R> {
                         }
                     } => {
                         let payload = self.build_statusline_payload(runtime).await;
-                        self.run_statusline(payload);
+                        self.statusline.run(payload);
                         Action::None
                     }
                     // A finished run wakes the loop so its line lands in the bar without
                     // waiting for an unrelated event.
                     Some(line) = statusline_result_rx.recv() => {
-                        self.statusline_running = false;
-                        self.statusline_result_redraw = true;
-                        self.statusline_last_run = Some(std::time::Instant::now());
+                        self.statusline.result_arrived();
                         if let Some(line) = line {
                             self.app.status.command_line = Some(line);
                         }
@@ -1157,7 +1061,7 @@ impl<R: FnMut(&mut App)> Ui<R> {
     async fn start_suggestion(&mut self, runtime: &AgentRuntime) {
         if !self.app.input.is_empty()
             || self.app.viewing.is_some()
-            || self.app.wakeup_pending
+            || self.app.session.wakeup_pending
             || self.app.linear
         {
             return;
@@ -1348,7 +1252,7 @@ impl<R: FnMut(&mut App)> Ui<R> {
                     media,
                     size,
                 });
-                if !self.app.model_accepts_images {
+                if !self.app.session.model_accepts_images {
                     self.app.attach_notice = Some("model does not accept images".into());
                 }
             }
@@ -1769,7 +1673,7 @@ impl<R: FnMut(&mut App)> Ui<R> {
         let entries = runtime.steering.retract_typed();
         if entries.is_empty() {
             // The hook delivered them since the last draw, so the display is stale.
-            self.app.queued.clear();
+            self.app.session.queued.clear();
             self.app.recall_older();
         } else {
             let raws: Vec<&str> = entries.iter().map(|entry| entry.raw()).collect();

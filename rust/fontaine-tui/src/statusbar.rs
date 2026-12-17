@@ -146,10 +146,7 @@ fn location(app: &App) -> String {
     }
     let dir = dir_label(&app.status.cwd, app.status.home.as_deref());
     match &app.status.branch {
-        Some(branch) => format!(
-            "{dir} ({})",
-            crate::transcript::truncate(branch, BRANCH_COLUMNS)
-        ),
+        Some(branch) => format!("{dir} ({})", crate::text::clip(branch, BRANCH_COLUMNS)),
         None => dir,
     }
 }
@@ -366,7 +363,7 @@ pub fn snapshot(app: &App, data: &SnapshotData) -> StatuslineSnapshot {
         .status
         .branch
         .as_deref()
-        .map(|branch| crate::transcript::truncate(branch, BRANCH_COLUMNS));
+        .map(|branch| crate::text::clip(branch, BRANCH_COLUMNS));
     let panel_keys = binding(app, TuiAction::AgentsPanel).filter(|_| !app.attached_device);
     let context = context_percentage(app);
     let used = context.map(|used| used.min(100));
@@ -378,7 +375,10 @@ pub fn snapshot(app: &App, data: &SnapshotData) -> StatuslineSnapshot {
     });
     put(
         "mode",
-        vec![StyledText::new(mode_label(app.mode), mode_role(app.mode))],
+        vec![StyledText::new(
+            mode_label(app.session.mode),
+            mode_role(app.session.mode),
+        )],
     );
     put(
         "vim",
@@ -390,12 +390,13 @@ pub fn snapshot(app: &App, data: &SnapshotData) -> StatuslineSnapshot {
     put("location", dim(location(app)));
     put("dir", dim(dir.clone()));
     put("branch", dim(branch.clone().unwrap_or_default()));
-    put("model", dim(app.model.clone()));
+    put("model", dim(app.session.model.clone()));
     put("quota", quota_runs(app, UsageRole::Main));
     put("quota.guardian", quota_runs(app, UsageRole::Guardian));
     put(
         "effort",
         dim(app
+            .session
             .effort
             .map_or_else(String::new, |level| format!("effort {level}"))),
     );
@@ -480,19 +481,19 @@ pub fn snapshot(app: &App, data: &SnapshotData) -> StatuslineSnapshot {
             .and_then(|figures| figures.window),
         cost_total_cost_usd: data.cost_total_usd,
     };
-    snapshot.mode = app.mode.as_str().to_string();
-    snapshot.model = app.model.clone();
+    snapshot.mode = app.session.mode.as_str().to_string();
+    snapshot.model = app.session.model.clone();
     snapshot.dir = dir;
     snapshot.branch = branch;
     snapshot.cwd = app.status.cwd.display().to_string();
     snapshot.project_dir = app.primary_root.display().to_string();
     snapshot.session_id = data.session_id.clone();
     snapshot.version = data.version.clone();
-    snapshot.effort = app.effort.map(|level| level.as_str().to_string());
+    snapshot.effort = app.session.effort.map(|level| level.as_str().to_string());
     snapshot.vim = app.input.vim_label().map(str::to_string);
-    snapshot.afk = app.afk;
-    snapshot.afk_stopped = app.afk_stopped;
-    snapshot.guardian_off = app.guardian_off;
+    snapshot.afk = app.session.afk;
+    snapshot.afk_stopped = app.session.afk_stopped;
+    snapshot.guardian_off = app.session.guardian_off;
     snapshot.running_agents = app.status.running_agents;
     snapshot.background_shells = app.status.background_shells;
     snapshot.background_monitors = app.status.background_monitors;
@@ -551,7 +552,7 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
 /// The safety badges, which a script cannot drop, then `runs`.
 fn draw(frame: &mut Frame, area: Rect, app: &App, runs: &[StyledText]) {
     let mut spans = Vec::new();
-    if app.guardian_off {
+    if app.session.guardian_off {
         spans.push(Span::styled(
             " ⚠ guardian off ",
             Style::default()
@@ -559,7 +560,7 @@ fn draw(frame: &mut Frame, area: Rect, app: &App, runs: &[StyledText]) {
                 .add_modifier(Modifier::BOLD),
         ));
     }
-    if app.afk_stopped {
+    if app.session.afk_stopped {
         spans.push(Span::styled(
             " AFK STOPPED ",
             Style::default()
@@ -728,7 +729,7 @@ mod tests {
     fn a_set_effort_follows_the_model_and_an_unset_one_shows_nothing() {
         let mut app = App::new(PermissionMode::Manual, "m".into());
         assert!(!bar(&app).contains("effort"), "{}", bar(&app));
-        app.effort = Some(fontaine_sdk::core::effort::Effort::High);
+        app.session.effort = Some(fontaine_sdk::core::effort::Effort::High);
         assert!(bar(&app).contains("· m · effort high ·"), "{}", bar(&app));
     }
 
@@ -774,7 +775,7 @@ mod tests {
         let text = bar(&app);
         assert!(text.contains("a turn is running"), "{text}");
         assert!(!text.contains("esc to interrupt"), "{text}");
-        assert!(text.contains(mode_label(app.mode).trim()), "{text}");
+        assert!(text.contains(mode_label(app.session.mode).trim()), "{text}");
 
         app.running = false;
         let text = bar(&app);
@@ -1027,7 +1028,7 @@ mod tests {
     #[test]
     fn the_quota_sits_after_the_model_and_before_the_effort() {
         let mut app = App::new(PermissionMode::Manual, "m".into());
-        app.effort = Some(fontaine_sdk::core::effort::Effort::High);
+        app.session.effort = Some(fontaine_sdk::core::effort::Effort::High);
         assert!(!bar(&app).contains("kimi"), "{}", bar(&app));
         app.usage = vec![view(vec![
             window("month", 0.16, None),
@@ -1045,7 +1046,7 @@ mod tests {
     #[test]
     fn the_guardian_segment_follows_the_main_one_before_the_effort() {
         let mut app = App::new(PermissionMode::Manual, "m".into());
-        app.effort = Some(fontaine_sdk::core::effort::Effort::High);
+        app.session.effort = Some(fontaine_sdk::core::effort::Effort::High);
         app.usage = vec![
             view(vec![window("month", 0.16, None)]),
             usage(UsageRole::Guardian, vec![window("month", 0.8, None)]),
@@ -1219,7 +1220,7 @@ mod tests {
     #[test]
     fn a_command_line_keeps_the_guardian_off_badge_first() {
         let mut app = App::new(PermissionMode::Manual, "m".into());
-        app.guardian_off = true;
+        app.session.guardian_off = true;
         app.status.command_line = Some("custom".into());
         let text = bar(&app);
         let guardian_pos = text.find("guardian off").expect("guardian badge");
@@ -1266,7 +1267,7 @@ mod tests {
     fn populated() -> App {
         let mut app = located("/work/proj", Some("main"));
         app.input.mode = fontaine_sdk::core::config::EditorMode::Vim;
-        app.effort = Some(fontaine_sdk::core::effort::Effort::High);
+        app.session.effort = Some(fontaine_sdk::core::effort::Effort::High);
         app.usage = vec![
             view(vec![window("5h", 0.4, None)]),
             usage(UsageRole::Guardian, vec![window("5h", 0.8, None)]),
@@ -1487,8 +1488,8 @@ mod tests {
     #[test]
     fn the_two_badges_come_before_any_script_and_the_row_clips_on_the_right() {
         let mut app = App::new(PermissionMode::Manual, "m".into());
-        app.guardian_off = true;
-        app.afk_stopped = true;
+        app.session.guardian_off = true;
+        app.session.afk_stopped = true;
         let text = scripted(&app, r#"pub fn statusline(ctx) { "SCRIPT" }"#, 120);
         assert!(
             text.starts_with(" ⚠ guardian off  AFK STOPPED SCRIPT"),
@@ -1513,7 +1514,7 @@ mod tests {
             text_of(terminal.backend().buffer())
         };
         assert_eq!(draw_cache(&app).trim(), "");
-        app.guardian_off = true;
+        app.session.guardian_off = true;
         assert_eq!(draw_cache(&app).trim(), "⚠ guardian off");
         render_default(&mut app);
         assert!(draw_cache(&app).contains("manual"), "{}", draw_cache(&app));
@@ -1523,7 +1524,7 @@ mod tests {
     fn the_command_run_is_cut_to_what_the_other_runs_leave() {
         let mut app = App::new(PermissionMode::Manual, "m".into());
         app.status.command_line = Some("0123456789".repeat(10));
-        app.guardian_off = true;
+        app.session.guardian_off = true;
         let text = scripted(
             &app,
             r#"pub fn statusline(ctx) { ctx.format("{command} · {model}") }"#,
@@ -1539,8 +1540,8 @@ mod tests {
     fn the_default_program_renders_a_fully_populated_bar_within_its_budget() {
         let mut app = populated();
         app.running = true;
-        app.guardian_off = true;
-        app.afk_stopped = true;
+        app.session.guardian_off = true;
+        app.session.afk_stopped = true;
         let runs = render_program(default_program(), &snapshot(&app, &data()));
         assert!(runs.is_ok(), "{runs:?}");
     }

@@ -15,6 +15,7 @@ use ratatui::text::Line;
 
 use crate::agent_list::wrapped_dimming_id;
 use crate::input::wrap;
+use crate::picker::ListCursor;
 use crate::theme::Theme;
 
 /// One row, as the driver reads it from the agent tree.
@@ -85,7 +86,7 @@ pub struct AgentsPanel {
     board: Vec<BoardRow>,
     /// The background jobs, listed below the agents; the selection runs through both.
     jobs: Vec<JobRow>,
-    selected: usize,
+    selected: ListCursor,
 }
 
 pub fn status_label(status: ChildStatus) -> &'static str {
@@ -210,7 +211,9 @@ impl AgentsPanel {
                     .map(|at| at + self.rows.len())
             })
         });
-        self.selected = at.unwrap_or_else(|| self.selected.min(self.len().saturating_sub(1)));
+        self.selected = ListCursor::at(
+            at.unwrap_or_else(|| self.selected.get().min(self.len().saturating_sub(1))),
+        );
     }
 
     fn len(&self) -> usize {
@@ -218,8 +221,8 @@ impl AgentsPanel {
     }
 
     fn selected_entry_id(&self) -> Option<String> {
-        match self.selected.checked_sub(self.rows.len()) {
-            None => self.rows.get(self.selected).map(|r| r.id.clone()),
+        match self.selected.get().checked_sub(self.rows.len()) {
+            None => self.rows.get(self.selected.get()).map(|r| r.id.clone()),
             Some(job) => self.jobs.get(job).map(|j| j.id.clone()),
         }
     }
@@ -234,7 +237,7 @@ impl AgentsPanel {
 
     /// The selected agent; none when a job is selected.
     pub fn selected_id(&self) -> Option<String> {
-        self.rows.get(self.selected).map(|r| r.id.clone())
+        self.rows.get(self.selected.get()).map(|r| r.id.clone())
     }
 
     pub fn handle_key(&mut self, key: KeyEvent) -> PanelKey {
@@ -244,21 +247,17 @@ impl AgentsPanel {
         let n = self.len();
         match key.code {
             KeyCode::Esc | KeyCode::Char('q') => return PanelKey::Close,
-            KeyCode::Up | KeyCode::Char('k') if n > 0 => {
-                self.selected = (self.selected + n - 1) % n;
-            }
-            KeyCode::Down | KeyCode::Char('j') | KeyCode::Tab if n > 0 => {
-                self.selected = (self.selected + 1) % n;
-            }
-            KeyCode::Enter | KeyCode::Char('i') if self.selected < self.rows.len() => {
-                return PanelKey::View(self.rows[self.selected].id.clone());
+            KeyCode::Up | KeyCode::Char('k') => self.selected.step(n, true),
+            KeyCode::Down | KeyCode::Char('j') | KeyCode::Tab => self.selected.step(n, false),
+            KeyCode::Enter | KeyCode::Char('i') if self.selected.get() < self.rows.len() => {
+                return PanelKey::View(self.rows[self.selected.get()].id.clone());
             }
             KeyCode::Char('x') | KeyCode::Char('K')
                 if n > 0 && !key.modifiers.contains(KeyModifiers::CONTROL) =>
             {
-                match self.selected.checked_sub(self.rows.len()) {
+                match self.selected.get().checked_sub(self.rows.len()) {
                     None => {
-                        let row = &self.rows[self.selected];
+                        let row = &self.rows[self.selected.get()];
                         if row.status.is_running() || row.idle {
                             return PanelKey::Kill(row.id.clone());
                         }
@@ -289,7 +288,7 @@ impl AgentsPanel {
             out.push(Line::styled("Subagents", bold.fg(theme.heading)));
         }
         for (i, row) in self.rows.iter().enumerate() {
-            let marker = if i == self.selected { ">" } else { " " };
+            let marker = if i == self.selected.get() { ">" } else { " " };
             let indent = "  ".repeat(row.depth.saturating_sub(1));
             let head = format!(
                 "{marker} {indent}{} ({}) {} {} {}",
@@ -299,7 +298,7 @@ impl AgentsPanel {
                 row.model,
                 row_label(row.status, row.idle)
             );
-            let style = if i == self.selected {
+            let style = if i == self.selected.get() {
                 bold.add_modifier(Modifier::REVERSED)
             } else {
                 Style::default()
@@ -331,7 +330,7 @@ impl AgentsPanel {
             out.push(Line::styled("Background jobs", bold.fg(theme.heading)));
         }
         for (i, job) in self.jobs.iter().enumerate() {
-            let selected = self.rows.len() + i == self.selected;
+            let selected = self.rows.len() + i == self.selected.get();
             let marker = if selected { ">" } else { " " };
             let kind = if job.monitor { "monitor " } else { "" };
             let head = format!(

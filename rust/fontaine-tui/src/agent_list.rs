@@ -14,6 +14,7 @@ use ratatui::text::{Line, Span};
 
 use crate::agents_panel::{SpendView, row_label, spend_text, writing_text};
 use crate::input::{typed_char, wrap};
+use crate::text::clip;
 
 /// How long an agent that failed, was killed or ran out of budget stays listed.
 pub const ENDED_LISTED: Duration = Duration::from_secs(30);
@@ -435,9 +436,7 @@ impl AgentList {
                 // Cutting the tail would hide the unpriced figure, so the leading columns
                 // give way instead.
                 let keep = width - spend_len;
-                let mut cut: String = head.chars().take(keep.saturating_sub(1)).collect();
-                cut.push('…');
-                cut + &spend
+                clip(&head, keep) + &spend
             } else {
                 // An ordinary row, or an unpriced one whose spend alone fills the width: cut the end.
                 (head + &spend).chars().take(width).collect()
