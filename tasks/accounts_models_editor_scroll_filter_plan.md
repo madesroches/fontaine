@@ -23,7 +23,7 @@ All in `rust/fontaine-tui/src/accounts_screen.rs` unless noted.
   the title, an optional note, the two options, every item, the add row and an optional error.
 - `view.rs` `draw_overlay` (~line 681) scrolls a body that is too tall to its **tail**
   (`hidden = body.len() - body_area.height`), so the view stays at the bottom whatever the
-  selection is. Every other body bounds itself to `max_rows`, so this fallback never fires for them.
+  selection is. The account list, the fields and the other pickers bound themselves to `max_rows`, so this fallback never fires for them.
 - `models_key` (~line 1282): Up/k and Down/j step, `a` opens the name field, Space toggles (options
   set `only`; the add row opens the name field; an item flips `on` and sets `only`), Enter saves
   `Some(checked ids)` when `only` and refuses an empty list, Esc goes back to the list.
@@ -81,11 +81,12 @@ out-of-range value). With `n = lines.len()`:
 
 - `n <= room`: all lines, no markers.
 - `room == 1`: only the selected row, no markers.
+- `room == 2`: the selected row followed by "↓ N more"; "↑ N more" then the selected row when it
+  is the last row.
 - Top, when `selected < room − 1`: items `0..room − 1`, then "↓ N more".
 - Bottom, when `selected >= n − (room − 1)`: "↑ N more", then the last `room − 1` items.
-- Middle: "↑ N more", then `w = room − 2` items starting at
-  `selected.saturating_sub(w / 2).clamp(1, n − w − 1)`, then "↓ N more". For `room == 2` this is
-  the selected row followed by "↓ N more" (rows always follow in the middle case).
+- Middle, `room >= 3`: "↑ N more", then `w = room − 2` items starting at
+  `selected.saturating_sub(w / 2).clamp(1, n − w − 1)`, then "↓ N more".
 
 Invariants: the output never exceeds `room`; the selected row is always present; for `room >= 3`
 a marker is shown if and only if rows are hidden on that side, with the exact hidden count (for
@@ -193,15 +194,9 @@ bound here (`a`, `e`, `x`): the maps are short and have no filter.
 
 ## Trade-offs
 
-- **Type-to-filter vs a `/` filter field.** The issue prefers typing straight away; it matches the
-  model and resume pickers and needs no extra key to discover. The cost is that `a`, `j` and `k`
-  stop being actions in this editor; Ctrl-A and the add row replace `a`, and the arrows replace
-  `j`/`k`.
 - **Fixing `draw_overlay` instead.** Making the overlay scroll to the selection would need it to
-  know which line is selected. Every other body already bounds itself to `max_rows`, so the
-  editor follows that contract instead.
-- **A page height cached in a `Cell`.** The key handlers run without the geometry; `wide` already
-  sets the precedent of the last draw informing the keys.
+  know which line is selected; the account list, fields and pickers already bound themselves to
+  `max_rows`, the contract the editor now follows.
 
 ## Decisions
 
