@@ -81,8 +81,6 @@ impl Profile {
                         workspace_trust: String::new(),
                         git_remotes: request.session_facts.git_remotes.clone(),
                         git_remote_names: request.session_facts.git_remote_names.clone(),
-                        git_remotes_changed: request.session_facts.git_remotes_changed.clone(),
-                        git_remotes_unverifiable: request.session_facts.git_remotes_unverifiable,
                         home_directory: request.session_facts.home_directory.clone(),
                         env_keys: request.session_facts.env_keys.clone(),
                         touched_paths: request
@@ -97,10 +95,6 @@ impl Profile {
                             })
                             .collect(),
                         actions_taken: Vec::new(),
-                        remote_config_calls_by_other_agents: request
-                            .session_facts
-                            .remote_config_calls_by_other_agents
-                            .clone(),
                         memory_dir: request.session_facts.memory_dir.clone(),
                         scratch_dir: None,
                         project_environment: request.session_facts.project_environment.clone(),

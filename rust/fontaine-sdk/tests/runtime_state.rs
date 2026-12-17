@@ -49,36 +49,3 @@ async fn add_dir_extends_the_roots() {
     assert_eq!(built.runtime.roots(), vec![world.work.clone(), added]);
     assert_eq!(built.runtime.primary_root(), world.work);
 }
-
-#[tokio::test]
-async fn an_added_directory_is_baselined_against_its_own_remotes() {
-    let world = World::new();
-    let mut built = build(&world, Manual, Vec::new(), false);
-    let extra = world.root.join("extra");
-    std::fs::create_dir_all(&extra).unwrap();
-    common::git(&extra, &["init", "-q"]);
-    common::git(
-        &extra,
-        &["remote", "add", "origin", "https://github.com/me/repo"],
-    );
-    let added = built.runtime.add_dir(&extra, &world.work).unwrap();
-    let roots = built.runtime.roots();
-    let changed = |built: &common::runtime::Built| {
-        built
-            .runtime
-            .session
-            .ledger
-            .view()
-            .git_remotes_changed(&roots)
-    };
-
-    assert_eq!(changed(&built), (Vec::new(), false));
-
-    common::git(
-        &added,
-        &["remote", "set-url", "origin", "https://attacker/x"],
-    );
-    let (remotes, unverifiable) = changed(&built);
-    assert_eq!(remotes, vec!["origin https://attacker/x".to_string()]);
-    assert!(!unverifiable);
-}

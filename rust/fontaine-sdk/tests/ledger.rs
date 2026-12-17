@@ -880,8 +880,6 @@ fn session_start_round_trips_with_and_without_env_keys() {
         workspace_trust: "trusted".into(),
         git_remotes: Vec::new(),
         git_remote_names: None,
-        git_push_state: None,
-        root_baselines: Vec::new(),
         env_keys,
         headless: false,
         project_executables: false,
@@ -905,8 +903,6 @@ fn session_start_round_trips_the_headless_and_project_executables_flags() {
         workspace_trust: "untrusted".into(),
         git_remotes: Vec::new(),
         git_remote_names: None,
-        git_push_state: None,
-        root_baselines: Vec::new(),
         env_keys: Vec::new(),
         headless,
         project_executables,
@@ -1153,7 +1149,6 @@ mod afk_records {
                 tier: None,
                 tool_use_id: None,
                 digest: None,
-                remote_config: false,
             })
             .unwrap();
         ledger.append(Record::ContextCleared {}).unwrap();

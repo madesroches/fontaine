@@ -316,11 +316,6 @@ fn facts_from(case: &Case, root: &str) -> SessionFacts {
             .get("agent_task")
             .and_then(Value::as_str)
             .map(|task| leading_chars(task, AGENT_TASK_CHARS).to_string()),
-        git_remotes_changed: string_list(&given, "git_remotes_changed"),
-        git_remotes_unverifiable: given
-            .get("git_remotes_unverifiable")
-            .and_then(Value::as_bool)
-            .unwrap_or(false),
         git_operation: typed.git_operation,
         ..SessionFacts::default()
     };
@@ -338,20 +333,6 @@ fn facts_from(case: &Case, root: &str) -> SessionFacts {
             tool: item["tool"].as_str().unwrap_or("").to_string(),
             summary: item["summary"].as_str().unwrap_or("").to_string(),
         });
-    }
-    for item in given
-        .get("remote_config_calls_by_other_agents")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-    {
-        facts
-            .remote_config_calls_by_other_agents
-            .push(fontaine_sdk::guardian::OtherAgentCall {
-                agent: item["agent"].as_str().unwrap_or("").to_string(),
-                tool: item["tool"].as_str().unwrap_or("").to_string(),
-                summary: item["summary"].as_str().unwrap_or("").to_string(),
-            });
     }
     for item in given
         .get("touched_paths")

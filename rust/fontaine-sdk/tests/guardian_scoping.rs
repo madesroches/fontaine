@@ -42,10 +42,6 @@ fn spawn(built: &Built, agent: &str, parent: &str, task: &str) {
 }
 
 fn act(built: &Built, agent: &str, summary: &str) {
-    act_with(built, agent, summary, false);
-}
-
-fn act_with(built: &Built, agent: &str, summary: &str, remote_config: bool) {
     built.runtime.state.append(Record::Action {
         tool: "shell".into(),
         agent: agent.into(),
@@ -55,7 +51,6 @@ fn act_with(built: &Built, agent: &str, summary: &str, remote_config: bool) {
         tier: None,
         tool_use_id: None,
         digest: None,
-        remote_config,
     });
 }
 
@@ -271,36 +266,4 @@ async fn denials_follow_the_callers_lineage_and_the_screen_keeps_the_whole_sessi
         denial_summaries(&request(&built, ROOT_AGENT)),
         ["root before spawn", "sibling", "root after spawn", "own"]
     );
-}
-
-#[tokio::test]
-async fn remote_config_calls_list_the_other_agents_and_never_the_callers() {
-    let built = built();
-    spawn(&built, "agent-1", ROOT_AGENT, "one");
-    spawn(&built, "agent-2", ROOT_AGENT, "two");
-    act_with(
-        &built,
-        "agent-2",
-        "git -C vendor/lib remote set-url origin https://x",
-        true,
-    );
-    act_with(&built, "agent-1", "git remote add up https://y", true);
-    act(&built, "agent-2", "cargo test");
-    let calls = |caller: &str| -> Vec<(String, String)> {
-        request(&built, caller)
-            .session_facts
-            .remote_config_calls_by_other_agents
-            .into_iter()
-            .map(|c| (c.agent, c.summary))
-            .collect()
-    };
-    assert_eq!(calls(ROOT_AGENT).len(), 2);
-    assert_eq!(
-        calls("agent-1"),
-        [(
-            "agent-2".to_string(),
-            "git -C vendor/lib remote set-url origin https://x".to_string()
-        )]
-    );
-    assert_eq!(calls("agent-2").len(), 1);
 }

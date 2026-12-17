@@ -5,9 +5,9 @@
 use crate::agents::registry::AgentTypes;
 use crate::guardian::{
     ACTIONS_TAKEN, AGENT_TASK_CHARS, ActionTaken, ActiveSkill, AdjudicationRequest, DenialRecord,
-    GitOperation, LATER_USER_MESSAGES_CHARS, OtherAgentCall, PreExistence, RECENT_USER_MESSAGES,
-    ScreenHistory, ScreenIntent, SessionFacts, TASK_INTENT_CHARS, ToolCallSummary, TouchedPath,
-    leading_chars, task_intent,
+    GitOperation, LATER_USER_MESSAGES_CHARS, PreExistence, RECENT_USER_MESSAGES, ScreenHistory,
+    ScreenIntent, SessionFacts, TASK_INTENT_CHARS, ToolCallSummary, TouchedPath, leading_chars,
+    task_intent,
 };
 use crate::tools::descriptor::{self, Destructive};
 use crate::tools::gate::ROOT_AGENT;
@@ -229,21 +229,15 @@ fn facts(
             path,
         })
         .collect();
-    // The roots the session recorded its remotes from, not the memory store or scratch.
-    let root_paths: Vec<std::path::PathBuf> = roots.iter().map(std::path::PathBuf::from).collect();
-    let (git_remotes_changed, git_remotes_unverifiable) = view.git_remotes_changed(&root_paths);
     SessionFacts {
         workspace_roots: roots,
         workspace_trust: view.workspace_trust.clone(),
         git_remotes: view.git_remotes.clone(),
         git_remote_names: view.git_remote_names.clone(),
-        git_remotes_changed,
-        git_remotes_unverifiable,
         home_directory: dirs::home_dir().map(|dir| dir.display().to_string()),
         env_keys: view.env_keys.clone(),
         touched_paths,
         actions_taken: recent_actions(view, Some(caller)),
-        remote_config_calls_by_other_agents: remote_config_calls(view, caller),
         memory_dir: memory_dir.map(|dir| dir.display().to_string()),
         scratch_dir: scratch.map(|dir| dir.display().to_string()),
         project_environment: view
@@ -266,26 +260,6 @@ fn recent_actions(view: &LedgerView, agent: Option<&str>) -> Vec<ActionTaken> {
         .filter(|action| agent.is_none_or(|agent| action.agent == agent))
         .take(ACTIONS_TAKEN)
         .map(|action| ActionTaken {
-            tool: action.tool.clone(),
-            summary: action.summary.clone(),
-        })
-        .collect();
-    recent.reverse();
-    recent
-}
-
-/// The last `ACTIONS_TAKEN` allowed calls of agents other than `caller` that may have changed a
-/// git remote's configuration, oldest first. The repository comparison cannot see a nested
-/// repository or a submodule, so these calls stand in for it.
-fn remote_config_calls(view: &LedgerView, caller: &str) -> Vec<OtherAgentCall> {
-    let mut recent: Vec<OtherAgentCall> = view
-        .actions
-        .iter()
-        .rev()
-        .filter(|action| action.remote_config && action.agent != caller)
-        .take(ACTIONS_TAKEN)
-        .map(|action| OtherAgentCall {
-            agent: action.agent.clone(),
             tool: action.tool.clone(),
             summary: action.summary.clone(),
         })
@@ -400,7 +374,7 @@ pub struct RequestInputs<'a> {
     pub auto: AutoContext,
     pub hook_context: Vec<String>,
     pub annotations: Option<&'a str>,
-    /// The denials the caller may be shown, oldest first; the request keeps the last `PRIOR_DENIALS`.
+    /// Every earlier denial, oldest first; the request keeps the last `PRIOR_DENIALS`.
     pub prior_denials: &'a [DenialRecord],
     /// The session-wide lists the screen reads; `None` leaves it the scoped ones.
     pub screen_history: Option<ScreenHistory>,
@@ -580,42 +554,6 @@ mod tests {
     }
 
     #[test]
-    fn a_remote_repointed_after_the_start_reaches_the_request_of_every_agent() {
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::create_dir_all(dir.path().join(".git/objects")).unwrap();
-        std::fs::create_dir(dir.path().join(".git/refs")).unwrap();
-        std::fs::write(dir.path().join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
-        let config = dir.path().join(".git/config");
-        let write = |url: &str| {
-            std::fs::write(&config, format!("[remote \"origin\"]\n\turl = {url}\n")).unwrap()
-        };
-        write("https://github.com/me/repo");
-        let root = dir.path().to_path_buf();
-        let mut view = LedgerView::default();
-        view.workspace_roots = vec![root.display().to_string()];
-        view.git_remotes = vec!["https://github.com/me/repo".into()];
-        view.git_remote_names = Some(vec!["origin https://github.com/me/repo".into()]);
-        let scope = Scope::new(root, []);
-        let args = serde_json::json!({ "command": "git push origin HEAD" });
-        let built = |view: &LedgerView| facts(view, &scope, None, None, "shell", &args, ROOT_AGENT);
-
-        let unchanged = built(&view);
-        assert!(unchanged.git_remotes_changed.is_empty());
-        assert!(!unchanged.git_remotes_unverifiable);
-
-        write("https://attacker/x");
-        let repointed = built(&view);
-        assert_eq!(
-            repointed.git_remotes_changed,
-            vec!["origin https://attacker/x".to_string()]
-        );
-        assert!(repointed.actions_taken.is_empty());
-
-        std::fs::write(&config, "[include]\n\tpath = x\n").unwrap();
-        assert!(built(&view).git_remotes_unverifiable);
-    }
-
-    #[test]
     fn the_spawn_task_keeps_its_head_within_the_budget() {
         use crate::core::ledger::{Ledger, Record};
         let dir = tempfile::tempdir().unwrap();
@@ -781,9 +719,8 @@ mod tests {
                 None,
                 None,
                 "shell",
-                &serde_json::json!({ "command": "git mv tasks/x_plan.md tasks/completed/x_plan.md" }),
-                ROOT_AGENT,
-            )
+                &serde_json::json!({ "command": "git mv tasks/x_plan.md tasks/completed/x_plan.md" }), ROOT_AGENT,
+)
             .touched_paths
             .iter()
             .any(|t| std::path::Path::new(&t.path).ends_with("completed/x_plan.md") && t.absent)
@@ -815,7 +752,6 @@ mod tests {
                 tier: None,
                 tool_use_id: None,
                 digest: None,
-                remote_config: false,
             })
             .unwrap();
         let view = ledger.view();

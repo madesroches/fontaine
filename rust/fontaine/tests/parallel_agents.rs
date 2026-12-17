@@ -1534,14 +1534,13 @@ async fn a_siblings_actions_and_denials_never_reach_the_guardian_request() {
     .await;
     let allow = verdict();
     let deny = json!({"decision": "deny", "rule": "Git Destructive", "explanation": "no", "confidence": 0.95});
-    // Routed by the judged call's text; alpha_two's request also lists alpha_one as its own
-    // earlier action, so it goes first.
-    let guardian = Endpoint::start_routed(
+    // The judged calls arrive as alpha_one, alpha_two and beta, in that order.
+    let guardian = Endpoint::start(
         Wire::Chat,
         vec![
-            Route::new("beta.py", vec![Turn::tool("g3", "submit", allow.clone())]),
-            Route::new("alpha_two.py", vec![Turn::tool("g2", "submit", deny)]),
-            Route::new("alpha_one.py", vec![Turn::tool("g1", "submit", allow)]),
+            Turn::tool("g1", "submit", allow.clone()),
+            Turn::tool("g2", "submit", deny),
+            Turn::tool("g3", "submit", allow),
         ],
     )
     .await;
@@ -1566,22 +1565,14 @@ async fn a_siblings_actions_and_denials_never_reach_the_guardian_request() {
         .map(Value::to_string)
         .collect();
     assert_eq!(asked.len(), 3, "{asked:?}");
-    let request_for = |call: &str| {
-        asked
-            .iter()
-            .find(|request| request.contains(call))
-            .unwrap_or_else(|| panic!("no request for {call}: {asked:?}"))
-    };
-    assert!(
-        request_for("alpha_two.py").contains("alpha_one.py"),
-        "its own earlier call"
-    );
-    let beta = request_for("beta.py");
+    assert!(asked[1].contains("alpha_one.py"), "its own earlier call");
+    assert!(asked[2].contains("beta.py"));
     for sibling in ["alpha_one.py", "alpha_two.py"] {
         assert!(
-            !guardian_block(beta, "session_facts").contains(sibling)
-                && !guardian_block(beta, "prior_denials").contains(sibling),
-            "{sibling} leaked into {beta}"
+            !guardian_block(&asked[2], "session_facts").contains(sibling)
+                && !guardian_block(&asked[2], "prior_denials").contains(sibling),
+            "{sibling} leaked into {}",
+            asked[2]
         );
     }
 }

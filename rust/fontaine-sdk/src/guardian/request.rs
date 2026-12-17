@@ -82,14 +82,6 @@ pub struct ActionTaken {
     pub summary: String,
 }
 
-/// An allowed call of another agent that may have added, repoint or configured a git remote.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct OtherAgentCall {
-    pub agent: String,
-    pub tool: String,
-    pub summary: String,
-}
-
 /// A skill the user trusted that is active for the calling agent's turn.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ActiveSkill {
@@ -157,12 +149,6 @@ pub struct SessionFacts {
     /// The same remotes as `<git name> <fetch url>`. `None` when the harness did not read them,
     /// which is different from `Some` of an empty list: the repository had no remotes.
     pub git_remote_names: Option<Vec<String>>,
-    /// Remotes (`<git name> <fetch url>`) now in the repository that were not there when the
-    /// session started: added or repointed by any agent. Read by the harness at request time.
-    /// Only the guardian sees it.
-    pub git_remotes_changed: Vec<String>,
-    /// The current remotes could not be read completely, so a change cannot be ruled out.
-    pub git_remotes_unverifiable: bool,
     /// The home directory of the user running the session, set by the harness and never from a
     /// tool argument. Only the guardian sees it.
     pub home_directory: Option<String>,
@@ -173,10 +159,6 @@ pub struct SessionFacts {
     pub touched_paths: Vec<TouchedPath>,
     /// The last [`ACTIONS_TAKEN`] actions of the calling agent itself, oldest first.
     pub actions_taken: Vec<ActionTaken>,
-    /// The last [`ACTIONS_TAKEN`] allowed calls of agents other than the caller that may have
-    /// added, repointed or configured a git remote, in any repository, oldest first. Only the
-    /// guardian sees it.
-    pub remote_config_calls_by_other_agents: Vec<OtherAgentCall>,
     /// The agent's persistent memory directory, set by the harness from the session and never
     /// from a tool argument. Future sessions load what is written there as notes.
     pub memory_dir: Option<String>,
@@ -314,7 +296,7 @@ pub struct AdjudicationRequest {
     /// The user's latest messages, verbatim, oldest dropped first to fit the budget.
     pub task_intent: String,
     pub recent_user_messages: Vec<String>,
-    /// Set when the intent holds a recorded dialog answer or `later_user_messages` is non-empty; the screen reads it in place of
+    /// Set only when the intent holds a recorded dialog answer; the screen reads it in place of
     /// the two fields above.
     pub screen_intent: Option<ScreenIntent>,
     /// The main-conversation messages typed after the calling subagent started, which its own

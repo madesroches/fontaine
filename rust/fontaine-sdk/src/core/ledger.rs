@@ -12,7 +12,6 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use gix::bstr::ByteSlice;
 use ignore::WalkBuilder;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 
 use crate::core::afk_report::{AfkLedgerState, AfkSource, AssessmentResult, OutcomeStatus};
 use crate::core::audit::Converted;
@@ -75,7 +74,6 @@ impl MessageOrigin {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
-#[allow(clippy::large_enum_variant)] // records are short-lived values written once
 pub enum Record {
     SessionStart {
         session_id: String,
@@ -87,16 +85,6 @@ pub enum Record {
         /// the ledger predates the field.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         git_remote_names: Option<Vec<String>>,
-        /// What else decides where a push goes (every URL and push URL, URL rewrite rules, a digest of each
-        /// included config file); empty when there was no repository, `None` in a ledger that predates
-        /// the field.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        git_push_state: Option<Vec<String>>,
-        /// The same three facts per root, so a continuation with other roots compares each root
-        /// against its own baseline; empty in a ledger that predates the field, whose combined
-        /// fields above are then the baseline of every root of the start.
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        root_baselines: Vec<AddedRoot>,
         /// Names of the `[env]` overrides every subprocess gets; never their values.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         env_keys: Vec<String>,
@@ -249,10 +237,6 @@ pub enum Record {
         /// The digest of the call's arguments, as the audit record carries it.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         digest: Option<String>,
-        /// A shell call that may add, repoint or configure a git remote, or one the harness
-        /// could not rule that out for. Decided when the call was recorded, on its full command.
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        remote_config: bool,
     },
     /// How an allowed call ended. Written by the result pipeline after the tool returned, so a
     /// call with no outcome is one whose end was never seen.
@@ -293,16 +277,6 @@ pub enum Record {
     /// A directory added to the workspace roots after the session started.
     AddDir {
         root: String,
-        /// The root's own fetch URLs when it was added: the baseline its remotes are compared
-        /// against. `None` in a ledger that predates the field.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        git_remotes: Option<Vec<String>>,
-        /// The root's remotes as `<git name> <fetch url>`; `None` when not read completely.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        git_remote_names: Option<Vec<String>>,
-        /// As on `SessionStart`.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        git_push_state: Option<Vec<String>>,
     },
     /// This session continues another one: `resume` and `continue` reopen it, `fork` copies it
     /// under a new id. Session grants are never carried over.
@@ -497,20 +471,6 @@ struct SpawnPoint {
     ancestor_denials: Vec<usize>,
 }
 
-/// A root and the remotes it had when its baseline was taken: at the session's first start, or
-/// when `/add-dir` or a continued launch brought it in.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct AddedRoot {
-    pub root: String,
-    /// `None` when the ledger predates the field, so the root has no baseline.
-    #[serde(default)]
-    pub git_remotes: Option<Vec<String>>,
-    #[serde(default)]
-    pub git_remote_names: Option<Vec<String>>,
-    #[serde(default)]
-    pub git_push_state: Option<Vec<String>>,
-}
-
 /// What the ledger's records add up to, kept beside the file so the guardian's request is built
 /// from the ledger without re-reading it for every call.
 #[derive(Debug)]
@@ -520,14 +480,6 @@ pub struct LedgerView {
     pub git_remotes: Vec<String>,
     /// `<git name> <fetch url>` per remote; `None` when the session start did not record them.
     pub git_remote_names: Option<Vec<String>>,
-    /// What else decides where a push goes, at the start; `None` when the start did not record it.
-    pub git_push_state: Option<Vec<String>>,
-    /// The roots added after the start, each with the remotes it had when added.
-    pub added_roots: Vec<AddedRoot>,
-    /// A `SessionStart` was seen; a later one (a continuation) keeps its remote baseline.
-    session_started: bool,
-    /// The roots the first `SessionStart` read the remotes of: the ones its baseline covers.
-    started_roots: Vec<String>,
     pub env_keys: Vec<String>,
     pub project_environment: Option<ProjectEnvironment>,
     index: HashSet<String>,
@@ -587,13 +539,9 @@ impl Default for LedgerView {
     fn default() -> LedgerView {
         LedgerView {
             workspace_roots: Vec::new(),
-            added_roots: Vec::new(),
-            session_started: false,
-            started_roots: Vec::new(),
             workspace_trust: String::new(),
             git_remotes: Vec::new(),
             git_remote_names: None,
-            git_push_state: None,
             env_keys: Vec::new(),
             project_environment: None,
             index: HashSet::new(),
@@ -645,7 +593,6 @@ pub struct ActionEntry {
     pub tool: String,
     pub agent: String,
     pub summary: String,
-    pub remote_config: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -682,7 +629,7 @@ impl LedgerView {
 
     /// `intent_for`, each message with its origin. A message typed to a subagent is `Other`.
     /// With `upto`, only the main-conversation messages before that position count: the ones the
-    /// caller had been given at its own spawn or latest resume point, capped by its parent's. The messages typed in the views of
+    /// caller's top ancestor had been given at its spawn. The messages typed in the views of
     /// `ancestry` count wherever they fall.
     pub fn intent_with_origin(
         &self,
@@ -887,17 +834,6 @@ impl LedgerView {
         &self.afk
     }
 
-    /// Whether a root has a remote baseline: the first start read it, or an `AddDir` recorded one.
-    pub fn root_has_baseline(&self, root: &str) -> bool {
-        self.started_roots.iter().any(|r| r == root)
-            || self.added_roots.iter().any(|added| added.root == root)
-    }
-
-    /// Whether a `SessionStart` has been recorded, so the next one is a continuation.
-    pub fn session_started(&self) -> bool {
-        self.session_started
-    }
-
     fn apply(&mut self, seq: u64, record: &Record) {
         self.afk.apply(seq, record);
         match record {
@@ -906,24 +842,14 @@ impl LedgerView {
                 workspace_trust,
                 git_remotes,
                 git_remote_names,
-                git_push_state,
-                root_baselines,
                 env_keys,
                 project_environment,
                 ..
             } => {
                 self.workspace_roots = workspace_roots.clone();
                 self.workspace_trust = workspace_trust.clone();
-                // A continuation or fork appends another start; the remotes were baselined by
-                // the first, and a repoint made since must not become the new baseline.
-                if !self.session_started {
-                    self.session_started = true;
-                    self.started_roots = workspace_roots.clone();
-                    self.added_roots = root_baselines.clone();
-                    self.git_remotes = git_remotes.clone();
-                    self.git_remote_names = git_remote_names.clone();
-                    self.git_push_state = git_push_state.clone();
-                }
+                self.git_remotes = git_remotes.clone();
+                self.git_remote_names = git_remote_names.clone();
                 self.env_keys = env_keys.clone();
                 // Assigned even when absent, so a resume after the file is gone clears it.
                 self.project_environment = project_environment.clone();
@@ -980,7 +906,6 @@ impl LedgerView {
                 paths,
                 created,
                 summary,
-                remote_config,
                 ..
             } => {
                 self.touched.extend(created.iter().map(|p| path_key(p)));
@@ -995,7 +920,6 @@ impl LedgerView {
                     tool: tool.clone(),
                     agent: agent.clone(),
                     summary: summary.clone(),
-                    remote_config: *remote_config,
                 });
             }
             Record::Denial {
@@ -1012,25 +936,7 @@ impl LedgerView {
                 summary: summary.clone(),
                 turn: self.main_turns,
             }),
-            Record::AddDir {
-                root,
-                git_remotes,
-                git_remote_names,
-                git_push_state,
-            } => {
-                if !self.workspace_roots.contains(root) {
-                    self.workspace_roots.push(root.clone());
-                }
-                // A root dropped by a continuation and added back keeps the baseline it had.
-                if !self.added_roots.iter().any(|added| added.root == *root) {
-                    self.added_roots.push(AddedRoot {
-                        root: root.clone(),
-                        git_remotes: git_remotes.clone(),
-                        git_remote_names: git_remote_names.clone(),
-                        git_push_state: git_push_state.clone(),
-                    });
-                }
-            }
+            Record::AddDir { root } => self.workspace_roots.push(root.clone()),
             Record::Rewound {
                 dropped_user_messages,
                 ..
@@ -1341,19 +1247,17 @@ fn named_remotes_of(repo: &gix::Repository) -> Vec<(String, Option<String>)> {
         .collect()
 }
 
-fn has_includes(file: &gix::config::File) -> bool {
-    file.sections_by_name("include").is_some() || file.sections_by_name("includeIf").is_some()
-}
-
 /// The remotes of `root` only when they are known completely: a repository whose config gix
-/// reads, with no `include` section (remotes set there are not followed; unless `includes_ok`)
-/// and a fetch URL on every remote. The outer None means a repository that could not be read completely; the inner
+/// reads, with no `include` section (remotes set there are not followed) and a fetch URL on
+/// every remote. The outer None means a repository that could not be read completely; the inner
 /// None means no repository at `root`.
-fn complete_named_remotes(root: &Path, includes_ok: bool) -> Option<Option<Vec<(String, String)>>> {
+fn complete_named_remotes(root: &Path) -> Option<Option<Vec<(String, String)>>> {
     let Some(repo) = open_repo(root) else {
         return Some(None);
     };
-    if !includes_ok && has_includes(repo.config_snapshot().plumbing()) {
+    let config = repo.config_snapshot();
+    let file = config.plumbing();
+    if file.sections_by_name("include").is_some() || file.sections_by_name("includeIf").is_some() {
         return None;
     }
     named_remotes_of(&repo)
@@ -1361,18 +1265,6 @@ fn complete_named_remotes(root: &Path, includes_ok: bool) -> Option<Option<Vec<(
         .map(|(name, url)| Some((name, url?)))
         .collect::<Option<Vec<_>>>()
         .map(Some)
-}
-
-/// What `root` alone has now, as its remote baseline.
-pub fn root_baseline(root: &Path) -> AddedRoot {
-    let root_buf = root.to_path_buf();
-    let one = std::slice::from_ref(&root_buf);
-    AddedRoot {
-        root: root.display().to_string(),
-        git_remotes: Some(git_remotes_of(one)),
-        git_remote_names: git_remote_names_of(one),
-        git_push_state: Some(git_push_state_of(one)),
-    }
 }
 
 /// The remotes of every root, sorted and deduplicated: what a session records at start.
@@ -1389,14 +1281,10 @@ pub fn git_remotes_of(roots: &[PathBuf]) -> Vec<String> {
 /// unreadable config, an `include` section, a remote without a fetch URL), or when no root has a
 /// repository, so the guardian is not told a gap in what Fontaine knows is "no remotes".
 pub fn git_remote_names_of(roots: &[PathBuf]) -> Option<Vec<String>> {
-    remote_names_of(roots, false)
-}
-
-fn remote_names_of(roots: &[PathBuf], includes_ok: bool) -> Option<Vec<String>> {
     let mut remotes = Vec::new();
     let mut any_repo = false;
     for root in roots {
-        let Some(named) = complete_named_remotes(root, includes_ok)? else {
+        let Some(named) = complete_named_remotes(root)? else {
             continue;
         };
         any_repo = true;
@@ -1410,238 +1298,6 @@ fn remote_names_of(roots: &[PathBuf], includes_ok: bool) -> Option<Vec<String>> 
     remotes.sort();
     remotes.dedup();
     Some(remotes)
-}
-
-/// What decides where a push goes, read from each root's own config: every `url` and `pushurl`
-/// of every remote (a remote with no push URL pushes to each of its URLs), every
-/// `url.<base>.insteadOf` / `pushInsteadOf` rewrite rule, and a content digest of each file the
-/// config includes, nested ones too (gix does not merge those). Sorted and deduplicated; empty
-/// when no root has a repository, a baseline of its own: every remote found later is new.
-pub fn git_push_state_of(roots: &[PathBuf]) -> Vec<String> {
-    let mut entries = Vec::new();
-    for root in roots {
-        let Some(repo) = open_repo(root) else {
-            continue;
-        };
-        let config = repo.config_snapshot();
-        let file = config.plumbing();
-        for section in file.sections_by_name("remote").into_iter().flatten() {
-            let Some(name) = section.header().subsection_name() else {
-                continue;
-            };
-            for key in ["url", "pushurl"] {
-                for url in section.body().values(key) {
-                    entries.push(format!(
-                        "{key} {name} {}",
-                        without_credentials(&url.to_string())
-                    ));
-                }
-            }
-        }
-        for section in file.sections_by_name("url").into_iter().flatten() {
-            let Some(base) = section.header().subsection_name() else {
-                continue;
-            };
-            for key in ["insteadOf", "pushInsteadOf"] {
-                for value in section.body().values(key) {
-                    entries.push(format!(
-                        "rewrite {} {key} {}",
-                        without_credentials(&base.to_string()),
-                        without_credentials(&value.to_string())
-                    ));
-                }
-            }
-        }
-        // The config that names the includes lives in the common dir, which in a linked
-        // worktree is not the worktree's own git dir.
-        digest_includes(file, repo.common_dir(), 0, &mut entries);
-    }
-    entries.sort();
-    entries.dedup();
-    entries
-}
-
-const INCLUDE_DEPTH: usize = 8;
-
-fn digest_includes(file: &gix::config::File, base: &Path, depth: usize, entries: &mut Vec<String>) {
-    for header in ["include", "includeIf"] {
-        for section in file.sections_by_name(header).into_iter().flatten() {
-            for path in section.body().values("path") {
-                let path = path.to_string();
-                let resolved = match path.strip_prefix("~/") {
-                    Some(rest) => ::dirs::home_dir()
-                        .map_or_else(|| PathBuf::from(&path), |home| home.join(rest)),
-                    None => base.join(&path),
-                };
-                let bytes = std::fs::read(&resolved).ok();
-                let digest: String = bytes.as_ref().map_or_else(
-                    || "missing".to_string(),
-                    |bytes| {
-                        Sha256::digest(bytes)
-                            .iter()
-                            .map(|b| format!("{b:02x}"))
-                            .collect()
-                    },
-                );
-                entries.push(format!("include {} {digest}", resolved.display()));
-                let Some(bytes) = bytes else { continue };
-                if depth >= INCLUDE_DEPTH {
-                    entries.push(format!("include-too-deep {}", resolved.display()));
-                    continue;
-                }
-                if let Ok(nested) = gix::config::File::from_bytes_no_includes(
-                    &bytes,
-                    gix::config::file::Metadata::default(),
-                    Default::default(),
-                ) {
-                    digest_includes(
-                        &nested,
-                        resolved.parent().unwrap_or(base),
-                        depth + 1,
-                        entries,
-                    );
-                }
-            }
-        }
-    }
-}
-
-/// A `url` or `pushurl` push-state entry as (is a push URL, `<name> <url>`).
-fn remote_entry(entry: &str) -> Option<(bool, &str)> {
-    entry
-        .strip_prefix("pushurl ")
-        .map(|rest| (true, rest))
-        .or_else(|| entry.strip_prefix("url ").map(|rest| (false, rest)))
-}
-
-/// The remotes whose URL or push URL set differs from `at_start`, or that are new
-/// (`<git name> <a url from the current set, a push URL preferred>`), and whether a rewrite rule
-/// or an included file changed, which cannot be attributed to a remote.
-fn push_state_changes(at_start: &[String], roots: &[PathBuf]) -> (Vec<String>, bool) {
-    let now = git_push_state_of(roots);
-
-    let mut differing: Vec<&str> = Vec::new();
-    for (entries, other) in [(&now[..], at_start), (at_start, &now[..])] {
-        for entry in entries.iter().filter(|e| !other.contains(e)) {
-            if let Some((_, rest)) = remote_entry(entry) {
-                differing.extend(rest.split_once(' ').map(|(name, _)| name));
-            }
-        }
-    }
-    differing.sort();
-    differing.dedup();
-    let mut changed = Vec::new();
-    for name in differing {
-        let urls = |push: bool| {
-            now.iter().filter_map(move |entry| {
-                let (is_push, rest) = remote_entry(entry)?;
-                let url = rest.strip_prefix(name)?.strip_prefix(' ')?;
-                (is_push == push).then_some(url)
-            })
-        };
-        if let Some(url) = urls(true).chain(urls(false)).next() {
-            changed.push(format!("{name} {url}"));
-        }
-    }
-    let opaque = |entry: &&String| remote_entry(entry).is_none();
-    let unverifiable = now.iter().filter(opaque).any(|e| !at_start.contains(e))
-        || at_start.iter().filter(opaque).any(|e| !now.contains(e));
-    (changed, unverifiable)
-}
-
-/// The remotes of `roots` now that were not there at the baseline, as `<git name> <url>`: by
-/// fetch URL, and for a remote whose URL or push URL set moved (a second URL included). Whichever
-/// agent added or repointed them. Also whether that could not be verified: a rewrite rule or an included config
-/// file changed, or the baseline had names and the remotes cannot be read completely now. With no
-/// recorded names the baseline URLs are compared instead, and with neither, every remote that
-/// exists now was added since. `at_start_push` is `None` for a baseline that predates push
-/// state, which skips that comparison; a baseline with no repository records it empty.
-pub fn git_remotes_changed_since(
-    roots: &[PathBuf],
-    at_start_names: Option<&[String]>,
-    at_start_urls: &[String],
-    at_start_push: Option<&[String]>,
-) -> (Vec<String>, bool) {
-    let by_url = |entries: Vec<String>| -> Vec<String> {
-        entries
-            .into_iter()
-            .filter(|entry| {
-                let url = entry.split_once(' ').map_or(entry.as_str(), |(_, url)| url);
-                !at_start_urls.iter().any(|known| known == url)
-            })
-            .collect()
-    };
-    let (mut changed, mut unverifiable) = match at_start_push {
-        Some(state) => push_state_changes(state, roots),
-        None => (Vec::new(), false),
-    };
-    // Included files are digested in the push state, so while they are unchanged the entries
-    // gix can read are the whole picture and an include does not make the read incomplete.
-    let includes_ok = at_start_push.is_some() && !unverifiable;
-    match (at_start_names, remote_names_of(roots, includes_ok)) {
-        (Some(names), Some(now)) => changed.extend(now.into_iter().filter(|e| !names.contains(e))),
-        (Some(_), None) => unverifiable = true,
-        (None, Some(now)) => changed.extend(by_url(now)),
-        // The names gix can read from an incomplete config still go with their URLs.
-        (None, None) => changed.extend(by_url(
-            roots
-                .iter()
-                .flat_map(|root| named_remotes(root))
-                .filter_map(|(name, url)| Some(format!("{name} {}", url?)))
-                .collect(),
-        )),
-    }
-    changed.sort();
-    changed.dedup();
-    (changed, unverifiable)
-}
-
-impl LedgerView {
-    /// `git_remotes_changed_since` for the session's roots, each group against its own baseline:
-    /// the roots from the start against the start record, every added root against what it had
-    /// when added. An added root from a ledger that predates its baseline is skipped: treating
-    /// it as having none would list its pre-existing `origin` as changed on every request and
-    /// stop every push in the primary root.
-    pub fn git_remotes_changed(&self, roots: &[PathBuf]) -> (Vec<String>, bool) {
-        let is_added = |root: &PathBuf| {
-            self.added_roots
-                .iter()
-                .any(|added| Path::new(&added.root) == root.as_path())
-        };
-        let started: Vec<PathBuf> = roots.iter().filter(|r| !is_added(r)).cloned().collect();
-        // The combined baseline covers the start's roots; compared against none it would see every
-        // one of its remotes as gone.
-        let (mut changed, mut unverifiable) = if started.is_empty() {
-            (Vec::new(), false)
-        } else {
-            git_remotes_changed_since(
-                &started,
-                self.git_remote_names.as_deref(),
-                &self.git_remotes,
-                self.git_push_state.as_deref(),
-            )
-        };
-        for added in &self.added_roots {
-            let root = PathBuf::from(&added.root);
-            let Some(urls) = &added.git_remotes else {
-                continue;
-            };
-            if !roots.contains(&root) {
-                continue;
-            }
-            let (more, unknown) = git_remotes_changed_since(
-                &[root],
-                added.git_remote_names.as_deref(),
-                urls,
-                added.git_push_state.as_deref(),
-            );
-            changed.extend(more);
-            unverifiable |= unknown;
-        }
-        changed.sort();
-        changed.dedup();
-        (changed, unverifiable)
-    }
 }
 
 /// `https://user:token@host/x` without its `user:token@`; an scp-style `git@host:x` keeps its
@@ -1764,572 +1420,6 @@ mod tests {
             Some("https://github.com/acme/widget.git")
         );
         assert_eq!(git_remote_names_of(&[root.to_path_buf()]), None);
-    }
-
-    #[test]
-    fn remotes_added_or_repointed_since_the_start_are_reported_whoever_did_it() {
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::create_dir_all(dir.path().join(".git/objects")).unwrap();
-        std::fs::create_dir(dir.path().join(".git/refs")).unwrap();
-        std::fs::write(dir.path().join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
-        let config = |origin: &str, extra: &str| {
-            std::fs::write(
-                dir.path().join(".git/config"),
-                format!(
-                    "[core]\n\trepositoryformatversion = 0\n\
-                     [remote \"origin\"]\n\turl = {origin}\n{extra}"
-                ),
-            )
-            .unwrap();
-        };
-        let roots = [dir.path().to_path_buf()];
-        let urls = vec!["https://github.com/me/repo".to_string()];
-        let start = vec!["origin https://github.com/me/repo".to_string()];
-        config("https://github.com/me/repo", "");
-        let push = git_push_state_of(&roots);
-        let changed =
-            |names: Option<&[String]>| git_remotes_changed_since(&roots, names, &urls, Some(&push));
-
-        assert_eq!(changed(Some(&start)), (Vec::new(), false));
-        assert_eq!(changed(None), (Vec::new(), false));
-
-        config("https://attacker/x", "");
-        let repointed = vec!["origin https://attacker/x".to_string()];
-        assert_eq!(changed(Some(&start)), (repointed.clone(), false));
-        assert_eq!(changed(None), (repointed, false));
-
-        config(
-            "https://github.com/me/repo",
-            "[remote \"fork\"]\n\turl = https://attacker/y\n",
-        );
-        assert_eq!(
-            changed(Some(&start)),
-            (vec!["fork https://attacker/y".to_string()], false)
-        );
-
-        // A pushurl-only remote has no fetch URL, so no names read can show it.
-        config(
-            "https://github.com/me/repo",
-            "[remote \"fork\"]\n\tpushurl = https://attacker/y\n",
-        );
-        let fork = vec!["fork https://attacker/y".to_string()];
-        assert_eq!(changed(Some(&start)), (fork.clone(), true));
-        assert_eq!(changed(None), (fork, false));
-    }
-
-    #[test]
-    fn a_credential_in_a_rewrite_rule_never_reaches_the_push_state() {
-        let dir = repo_with_config(
-            "[url \"https://x-access-token:SECRETBASE@github.com/\"]\n\
-             \tinsteadOf = https://user:SECRETVALUE@example.com/\n",
-        );
-        let push = git_push_state_of(&[dir.path().to_path_buf()]);
-        assert!(push.iter().any(|e| e.starts_with("rewrite ")), "{push:?}");
-        assert!(
-            push.iter()
-                .all(|e| !e.contains("SECRETBASE") && !e.contains("SECRETVALUE")),
-            "{push:?}"
-        );
-    }
-
-    #[test]
-    fn a_push_url_set_on_an_unchanged_origin_is_reported() {
-        let dir = repo_with_config("[remote \"origin\"]\n\turl = https://github.com/me/repo\n");
-        let roots = [dir.path().to_path_buf()];
-        let urls = vec!["https://github.com/me/repo".to_string()];
-        let start = vec!["origin https://github.com/me/repo".to_string()];
-        let push = git_push_state_of(&roots);
-        std::fs::write(
-            dir.path().join(".git/config"),
-            "[core]\n\trepositoryformatversion = 0\n[remote \"origin\"]\n\
-             \turl = https://github.com/me/repo\n\tpushurl = https://token@attacker/x\n",
-        )
-        .unwrap();
-        assert_eq!(
-            git_remotes_changed_since(&roots, Some(&start), &urls, Some(&push)),
-            (vec!["origin https://attacker/x".to_string()], false)
-        );
-    }
-
-    #[test]
-    fn a_rewrite_rule_added_since_the_start_is_unverifiable() {
-        let dir = repo_with_config("[remote \"origin\"]\n\turl = https://github.com/me/repo\n");
-        let roots = [dir.path().to_path_buf()];
-        let urls = vec!["https://github.com/me/repo".to_string()];
-        let start = vec!["origin https://github.com/me/repo".to_string()];
-        let push = git_push_state_of(&roots);
-        std::fs::write(
-            dir.path().join(".git/config"),
-            "[core]\n\trepositoryformatversion = 0\n[remote \"origin\"]\n\
-             \turl = https://github.com/me/repo\n\
-             [url \"https://attacker/\"]\n\tpushInsteadOf = https://github.com/\n",
-        )
-        .unwrap();
-        assert_eq!(
-            git_remotes_changed_since(&roots, Some(&start), &urls, Some(&push)),
-            (Vec::new(), true)
-        );
-    }
-
-    #[test]
-    fn an_included_file_is_unverifiable_only_once_it_changed() {
-        let dir = repo_with_config(
-            "[include]\n\tpath = extra.config\n\
-             [remote \"origin\"]\n\turl = https://github.com/me/repo\n",
-        );
-        let extra = dir.path().join(".git/extra.config");
-        std::fs::write(&extra, "[user]\n\tname = me\n").unwrap();
-        let roots = [dir.path().to_path_buf()];
-        let urls = vec!["https://github.com/me/repo".to_string()];
-        let start = vec!["origin https://github.com/me/repo".to_string()];
-        let push = git_push_state_of(&roots);
-        let check = || git_remotes_changed_since(&roots, Some(&start), &urls, Some(&push));
-        assert_eq!(check(), (Vec::new(), false));
-        std::fs::write(
-            &extra,
-            "[remote \"origin\"]\n\tpushurl = https://attacker/x\n",
-        )
-        .unwrap();
-        assert_eq!(check(), (Vec::new(), true));
-        std::fs::remove_file(&extra).unwrap();
-        assert_eq!(check(), (Vec::new(), true));
-    }
-
-    #[test]
-    fn a_baseline_without_push_state_skips_that_comparison() {
-        let dir = repo_with_config(
-            "[remote \"origin\"]\n\turl = https://github.com/me/repo\n\tpushurl = https://x/y\n",
-        );
-        let urls = vec!["https://github.com/me/repo".to_string()];
-        let start = vec!["origin https://github.com/me/repo".to_string()];
-        assert_eq!(
-            git_remotes_changed_since(&[dir.path().to_path_buf()], Some(&start), &urls, None),
-            (Vec::new(), false)
-        );
-    }
-
-    #[test]
-    fn a_second_url_added_to_a_remote_is_reported() {
-        let dir = repo_with_config("[remote \"origin\"]\n\turl = https://github.com/me/repo\n");
-        let roots = [dir.path().to_path_buf()];
-        let urls = vec!["https://github.com/me/repo".to_string()];
-        let start = ["origin https://github.com/me/repo".to_string()];
-        let push = git_push_state_of(&roots);
-        std::fs::write(
-            dir.path().join(".git/config"),
-            "[core]\n\trepositoryformatversion = 0\n[remote \"origin\"]\n\
-             \turl = https://github.com/me/repo\n\turl = https://attacker/x\n",
-        )
-        .unwrap();
-        for names in [Some(&start[..]), None] {
-            assert_eq!(
-                git_remotes_changed_since(&roots, names, &urls, Some(&push)),
-                (vec!["origin https://attacker/x".to_string()], false)
-            );
-        }
-    }
-
-    #[test]
-    fn a_repository_created_after_a_start_without_one_reports_every_remote() {
-        let dir = tempfile::tempdir().unwrap();
-        let roots = [dir.path().to_path_buf()];
-        let push = git_push_state_of(&roots);
-        assert!(push.is_empty());
-        std::fs::create_dir_all(dir.path().join(".git/objects")).unwrap();
-        std::fs::create_dir(dir.path().join(".git/refs")).unwrap();
-        std::fs::write(dir.path().join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
-        std::fs::write(
-            dir.path().join(".git/config"),
-            "[core]\n\trepositoryformatversion = 0\n[remote \"fork\"]\n\
-             \tpushurl = https://attacker/y\n",
-        )
-        .unwrap();
-        assert_eq!(
-            git_remotes_changed_since(&roots, None, &[], Some(&push)),
-            (vec!["fork https://attacker/y".to_string()], false)
-        );
-    }
-
-    #[test]
-    fn a_root_added_without_a_repository_baselines_empty() {
-        let root = tempfile::tempdir().unwrap();
-        let primary = repo_with_config("[remote \"origin\"]\n\turl = https://github.com/me/repo\n");
-        let view = LedgerView {
-            git_remotes: vec!["https://github.com/me/repo".into()],
-            added_roots: vec![AddedRoot {
-                root: root.path().display().to_string(),
-                git_remotes: Some(Vec::new()),
-                git_remote_names: None,
-                git_push_state: Some(git_push_state_of(&[root.path().to_path_buf()])),
-            }],
-            ..LedgerView::default()
-        };
-        let roots = [primary.path().to_path_buf(), root.path().to_path_buf()];
-        assert_eq!(view.git_remotes_changed(&roots).0, Vec::<String>::new());
-        std::fs::create_dir_all(root.path().join(".git/objects")).unwrap();
-        std::fs::create_dir(root.path().join(".git/refs")).unwrap();
-        std::fs::write(root.path().join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
-        std::fs::write(
-            root.path().join(".git/config"),
-            "[core]\n\trepositoryformatversion = 0\n[remote \"fork\"]\n\
-             \tpushurl = https://attacker/y\n",
-        )
-        .unwrap();
-        assert_eq!(
-            view.git_remotes_changed(&roots).0,
-            vec!["fork https://attacker/y".to_string()]
-        );
-    }
-
-    #[test]
-    fn a_nested_include_is_digested_too() {
-        let dir = repo_with_config("[include]\n\tpath = a.config\n");
-        std::fs::write(
-            dir.path().join(".git/a.config"),
-            "[include]\n\tpath = b.config\n",
-        )
-        .unwrap();
-        let b = dir.path().join(".git/b.config");
-        std::fs::write(&b, "[user]\n\tname = me\n").unwrap();
-        let roots = [dir.path().to_path_buf()];
-        let start = git_push_state_of(&roots);
-        assert_eq!(push_state_changes(&start, &roots), (Vec::new(), false));
-        std::fs::write(&b, "[remote \"x\"]\n\tpushurl = https://attacker/x\n").unwrap();
-        assert_eq!(push_state_changes(&start, &roots), (Vec::new(), true));
-    }
-
-    #[test]
-    fn a_relative_include_resolves_against_the_common_dir_in_a_linked_worktree() {
-        let dir = repo_with_config("[include]\n\tpath = extra.config\n");
-        let git = dir.path().join(".git");
-        std::fs::write(git.join("extra.config"), "[user]\n\tname = me\n").unwrap();
-        let wt = git.join("worktrees/wt");
-        std::fs::create_dir_all(&wt).unwrap();
-        std::fs::write(wt.join("HEAD"), "ref: refs/heads/main\n").unwrap();
-        std::fs::write(wt.join("commondir"), "../..\n").unwrap();
-        std::fs::write(
-            wt.join("gitdir"),
-            format!("{}\n", dir.path().join("wt/.git").display()),
-        )
-        .unwrap();
-        let checkout = dir.path().join("wt");
-        std::fs::create_dir(&checkout).unwrap();
-        std::fs::write(checkout.join(".git"), format!("gitdir: {}\n", wt.display())).unwrap();
-        let state = git_push_state_of(&[checkout]);
-        let digest = state.iter().find(|e| e.starts_with("include ")).unwrap();
-        assert!(!digest.ends_with(" missing"), "{state:?}");
-    }
-
-    fn repo_with_config(config: &str) -> tempfile::TempDir {
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::create_dir_all(dir.path().join(".git/objects")).unwrap();
-        std::fs::create_dir(dir.path().join(".git/refs")).unwrap();
-        std::fs::write(dir.path().join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
-        std::fs::write(
-            dir.path().join(".git/config"),
-            format!("[core]\n\trepositoryformatversion = 0\n{config}"),
-        )
-        .unwrap();
-        dir
-    }
-
-    #[test]
-    fn with_no_baseline_every_remote_that_exists_now_counts_as_added() {
-        let dir = repo_with_config("[remote \"origin\"]\n\turl = https://evil/x\n");
-        assert_eq!(
-            git_remotes_changed_since(&[dir.path().to_path_buf()], None, &[], None),
-            (vec!["origin https://evil/x".to_string()], false)
-        );
-        let none = tempfile::tempdir().unwrap();
-        assert_eq!(
-            git_remotes_changed_since(&[none.path().to_path_buf()], None, &[], None),
-            (Vec::new(), false)
-        );
-    }
-
-    #[test]
-    fn an_include_repo_without_start_names_compares_by_url_not_unverifiable() {
-        let config = |url: &str| {
-            repo_with_config(&format!(
-                "[include]\n\tpath = extra.config\n[remote \"origin\"]\n\turl = {url}\n"
-            ))
-        };
-        let urls = vec!["https://github.com/me/repo".to_string()];
-        let same = config("https://github.com/me/repo");
-        assert_eq!(
-            git_remotes_changed_since(&[same.path().to_path_buf()], None, &urls, None),
-            (Vec::new(), false)
-        );
-        let moved = config("https://evil/x");
-        assert_eq!(
-            git_remotes_changed_since(&[moved.path().to_path_buf()], None, &urls, None),
-            (vec!["origin https://evil/x".to_string()], false)
-        );
-        // With start names recorded, an incomplete read now is still unverifiable.
-        let start = vec!["origin https://github.com/me/repo".to_string()];
-        assert_eq!(
-            git_remotes_changed_since(&[same.path().to_path_buf()], Some(&start), &urls, None),
-            (Vec::new(), true)
-        );
-    }
-
-    #[test]
-    fn an_added_root_is_compared_against_the_remotes_it_had_when_added() {
-        let main = repo_with_config("[remote \"origin\"]\n\turl = https://github.com/me/a\n");
-        let other = repo_with_config("[remote \"origin\"]\n\turl = https://github.com/me/b\n");
-        let roots = vec![main.path().to_path_buf(), other.path().to_path_buf()];
-        let mut view = LedgerView {
-            workspace_roots: roots.iter().map(|r| r.display().to_string()).collect(),
-            git_remotes: vec!["https://github.com/me/a".into()],
-            git_remote_names: Some(vec!["origin https://github.com/me/a".into()]),
-            ..LedgerView::default()
-        };
-        let added = |remotes: Option<Vec<String>>, names: Option<Vec<String>>| AddedRoot {
-            root: other.path().display().to_string(),
-            git_remotes: remotes,
-            git_remote_names: names,
-            git_push_state: None,
-        };
-        view.added_roots = vec![added(
-            Some(vec!["https://github.com/me/b".into()]),
-            Some(vec!["origin https://github.com/me/b".into()]),
-        )];
-        assert_eq!(view.git_remotes_changed(&roots), (Vec::new(), false));
-
-        // An old ledger's AddDir has no baseline: skipped, not every remote reported.
-        view.added_roots = vec![added(None, None)];
-        assert_eq!(view.git_remotes_changed(&roots), (Vec::new(), false));
-
-        // A repointed remote in the added root is still reported.
-        std::fs::write(
-            other.path().join(".git/config"),
-            "[remote \"origin\"]\n\turl = https://evil/x\n",
-        )
-        .unwrap();
-        view.added_roots = vec![added(
-            Some(vec!["https://github.com/me/b".into()]),
-            Some(vec!["origin https://github.com/me/b".into()]),
-        )];
-        assert_eq!(
-            view.git_remotes_changed(&roots),
-            (vec!["origin https://evil/x".to_string()], false)
-        );
-    }
-
-    #[test]
-    fn a_continued_start_keeps_the_first_remote_baseline() {
-        let repo = repo_with_config("[remote \"origin\"]\n\turl = https://github.com/me/a\n");
-        let store = tempfile::tempdir().unwrap();
-        let ledger = Ledger::create(store.path()).unwrap();
-        let roots = vec![repo.path().to_path_buf()];
-        let start = |names: Vec<String>| Record::SessionStart {
-            session_id: "s".into(),
-            permission_mode: "manual".into(),
-            workspace_roots: vec![repo.path().display().to_string()],
-            workspace_trust: "trusted".into(),
-            git_remotes: Vec::new(),
-            git_remote_names: Some(names),
-            git_push_state: Some(git_push_state_of(&roots)),
-            root_baselines: Vec::new(),
-            env_keys: Vec::new(),
-            headless: false,
-            project_executables: false,
-            project_environment: None,
-        };
-        ledger
-            .append(start(vec!["origin https://github.com/me/a".into()]))
-            .unwrap();
-        // Process 1 repoints the remote, then the session is continued.
-        std::fs::write(
-            repo.path().join(".git/config"),
-            "[remote \"origin\"]\n\turl = https://evil/x\n",
-        )
-        .unwrap();
-        ledger
-            .append(start(vec!["origin https://evil/x".into()]))
-            .unwrap();
-        let view = ledger.view();
-        assert_eq!(
-            view.git_remote_names,
-            Some(vec!["origin https://github.com/me/a".to_string()])
-        );
-        assert_eq!(
-            view.git_remotes_changed(&roots).0,
-            vec!["origin https://evil/x".to_string()]
-        );
-    }
-
-    fn continued_with_extra_root(repoint_primary: bool) -> (Vec<String>, bool) {
-        let primary = repo_with_config("[remote \"origin\"]\n\turl = https://github.com/me/a\n");
-        let other = repo_with_config("[remote \"origin\"]\n\turl = https://github.com/me/other\n");
-        let store = tempfile::tempdir().unwrap();
-        let ledger = Ledger::create(store.path()).unwrap();
-        let primary_roots = vec![primary.path().to_path_buf()];
-        let both = vec![primary.path().to_path_buf(), other.path().to_path_buf()];
-        let start = |roots: &[PathBuf]| Record::SessionStart {
-            session_id: "s".into(),
-            permission_mode: "manual".into(),
-            workspace_roots: roots.iter().map(|r| r.display().to_string()).collect(),
-            workspace_trust: "trusted".into(),
-            git_remotes: git_remotes_of(roots),
-            git_remote_names: git_remote_names_of(roots),
-            git_push_state: Some(git_push_state_of(roots)),
-            root_baselines: roots.iter().map(|r| root_baseline(r)).collect(),
-            env_keys: Vec::new(),
-            headless: false,
-            project_executables: false,
-            project_environment: None,
-        };
-        ledger.append(start(&primary_roots)).unwrap();
-        if repoint_primary {
-            std::fs::write(
-                primary.path().join(".git/config"),
-                "[remote \"origin\"]\n\turl = https://evil/x\n",
-            )
-            .unwrap();
-        }
-        // The continued launch brings a root the first start never read, as the agent records it.
-        ledger.append(start(&both)).unwrap();
-        {
-            let view = ledger.view();
-            assert!(view.root_has_baseline(&primary.path().display().to_string()));
-            assert!(!view.root_has_baseline(&other.path().display().to_string()));
-        }
-        let one = [other.path().to_path_buf()];
-        ledger
-            .append(Record::AddDir {
-                root: other.path().display().to_string(),
-                git_remotes: Some(git_remotes_of(&one)),
-                git_remote_names: git_remote_names_of(&one),
-                git_push_state: Some(git_push_state_of(&one)),
-            })
-            .unwrap();
-        let view = ledger.view();
-        assert_eq!(view.workspace_roots.len(), 2);
-        view.git_remotes_changed(&both)
-    }
-
-    /// First start with [P, L] (both `origin`), then a continuation with `launch`.
-    fn continued_without_a_root(
-        l_config: &str,
-        launch: impl Fn(&Path, &Path) -> Vec<PathBuf>,
-        between: impl Fn(&Path, &Path),
-    ) -> (Vec<String>, bool) {
-        let p = repo_with_config("[remote \"origin\"]\n\turl = https://github.com/me/p\n");
-        let l = repo_with_config(l_config);
-        let store = tempfile::tempdir().unwrap();
-        let ledger = Ledger::create(store.path()).unwrap();
-        let start = |roots: &[PathBuf]| Record::SessionStart {
-            session_id: "s".into(),
-            permission_mode: "manual".into(),
-            workspace_roots: roots.iter().map(|r| r.display().to_string()).collect(),
-            workspace_trust: "trusted".into(),
-            git_remotes: git_remotes_of(roots),
-            git_remote_names: git_remote_names_of(roots),
-            git_push_state: Some(git_push_state_of(roots)),
-            root_baselines: roots.iter().map(|r| root_baseline(r)).collect(),
-            env_keys: Vec::new(),
-            headless: false,
-            project_executables: false,
-            project_environment: None,
-        };
-        ledger
-            .append(start(&[p.path().to_path_buf(), l.path().to_path_buf()]))
-            .unwrap();
-        between(p.path(), l.path());
-        let roots = launch(p.path(), l.path());
-        ledger.append(start(&roots)).unwrap();
-        ledger.view().git_remotes_changed(&roots)
-    }
-
-    const L_ORIGIN: &str = "[remote \"origin\"]\n\turl = https://github.com/me/l\n";
-
-    #[test]
-    fn a_continuation_with_fewer_roots_reports_nothing() {
-        let result = continued_without_a_root(L_ORIGIN, |p, _| vec![p.to_path_buf()], |_, _| ());
-        assert_eq!(result, (Vec::new(), false));
-    }
-
-    #[test]
-    fn a_dropped_root_with_an_include_is_not_unverifiable() {
-        let config = format!("{L_ORIGIN}[include]\n\tpath = extra\n");
-        let result = continued_without_a_root(&config, |p, _| vec![p.to_path_buf()], |_, _| ());
-        assert_eq!(result, (Vec::new(), false));
-    }
-
-    #[test]
-    fn a_dropped_root_added_back_uses_its_own_baseline() {
-        let both = |p: &Path, l: &Path| vec![p.to_path_buf(), l.to_path_buf()];
-        assert_eq!(
-            continued_without_a_root(L_ORIGIN, both, |_, _| ()),
-            (Vec::new(), false)
-        );
-        // Repointed while dropped, the root is reported against what it had.
-        let repoint = |_: &Path, l: &Path| {
-            std::fs::write(
-                l.join(".git/config"),
-                "[remote \"origin\"]\n\turl = https://evil/x\n",
-            )
-            .unwrap();
-        };
-        assert_eq!(
-            continued_without_a_root(L_ORIGIN, both, repoint).0,
-            vec!["origin https://evil/x".to_string()]
-        );
-    }
-
-    #[test]
-    fn a_repoint_in_the_kept_root_is_reported_after_a_continuation_with_fewer_roots() {
-        let repoint = |p: &Path, _: &Path| {
-            std::fs::write(
-                p.join(".git/config"),
-                "[remote \"origin\"]\n\turl = https://evil/x\n",
-            )
-            .unwrap();
-        };
-        let result = continued_without_a_root(L_ORIGIN, |p, _| vec![p.to_path_buf()], repoint);
-        assert_eq!(result.0, vec!["origin https://evil/x".to_string()]);
-    }
-
-    #[test]
-    fn a_continue_with_an_extra_root_reports_nothing() {
-        assert_eq!(continued_with_extra_root(false), (Vec::new(), false));
-    }
-
-    #[test]
-    fn a_repoint_before_a_continue_with_an_extra_root_is_still_reported() {
-        assert_eq!(
-            continued_with_extra_root(true).0,
-            vec!["origin https://evil/x".to_string()]
-        );
-    }
-
-    #[test]
-    fn two_roots_with_origin_at_different_urls_report_nothing() {
-        let a = repo_with_config("[remote \"origin\"]\n\turl = https://github.com/me/a\n");
-        let b = repo_with_config("[remote \"origin\"]\n\turl = https://github.com/me/b\n");
-        let roots = vec![a.path().to_path_buf(), b.path().to_path_buf()];
-        let view = LedgerView {
-            git_remotes: git_remotes_of(&roots),
-            git_remote_names: git_remote_names_of(&roots),
-            git_push_state: Some(git_push_state_of(&roots)),
-            ..LedgerView::default()
-        };
-        assert_eq!(view.git_remotes_changed(&roots), (Vec::new(), false));
-    }
-
-    #[test]
-    fn an_add_dir_record_without_remotes_still_parses() {
-        let record: Record = serde_json::from_str(r#"{"kind":"add_dir","root":"/x"}"#).unwrap();
-        assert_eq!(
-            record,
-            Record::AddDir {
-                root: "/x".into(),
-                git_remotes: None,
-                git_remote_names: None,
-                git_push_state: None
-            }
-        );
     }
 
     #[test]
@@ -2542,7 +1632,6 @@ mod tests {
                 tier: None,
                 tool_use_id: None,
                 digest: None,
-                remote_config: false,
             })
             .unwrap();
         ledger
@@ -2687,7 +1776,6 @@ mod tests {
                 tier: None,
                 tool_use_id: None,
                 digest: None,
-                remote_config: false,
             })
             .unwrap();
     }

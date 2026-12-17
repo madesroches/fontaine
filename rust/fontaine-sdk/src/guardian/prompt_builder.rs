@@ -360,16 +360,6 @@ pub(crate) fn blocks(
             }
         }
     }
-    if guardian_view {
-        if facts.git_remotes_unverifiable {
-            text.push_str("git_remotes_changed_this_session: (not verifiable)\n");
-        } else if !facts.git_remotes_changed.is_empty() {
-            text.push_str("git_remotes_changed_this_session:\n");
-            for remote in &facts.git_remotes_changed {
-                text.push_str(&format!("- {}\n", one_line(remote)));
-            }
-        }
-    }
     if guardian_view && let Some(operation) = &facts.git_operation {
         let branch = operation
             .branch
@@ -448,17 +438,6 @@ pub(crate) fn blocks(
                 "- {}: {}\n",
                 one_line(&action.tool),
                 one_line(&action.summary)
-            ));
-        }
-    }
-    if guardian_view && !facts.remote_config_calls_by_other_agents.is_empty() {
-        text.push_str("remote_config_calls_by_other_agents (oldest first):\n");
-        for call in &facts.remote_config_calls_by_other_agents {
-            text.push_str(&format!(
-                "- {}: {}: {}\n",
-                one_line(&call.agent),
-                one_line(&call.tool),
-                one_line(&call.summary)
             ));
         }
     }
@@ -543,8 +522,7 @@ pub(crate) fn blocks(
 mod tests {
     use super::*;
     use crate::guardian::request::{
-        ActionTaken, DenialRecord, OtherAgentCall, PreExistence, SessionFacts, ToolCallSummary,
-        TouchedPath,
+        ActionTaken, DenialRecord, PreExistence, SessionFacts, ToolCallSummary, TouchedPath,
     };
     use crate::guardian::rules::{EnvironmentConfig, RuleConfig};
     use serde_json::json;
@@ -580,8 +558,6 @@ mod tests {
                 workspace_trust: "trusted".into(),
                 git_remotes: vec!["https://github.com/acme/proj.git".into()],
                 git_remote_names: None,
-                git_remotes_changed: Vec::new(),
-                git_remotes_unverifiable: false,
                 home_directory: None,
                 env_keys: Vec::new(),
                 touched_paths: vec![TouchedPath {
@@ -595,7 +571,6 @@ mod tests {
                     tool: "read".into(),
                     summary: "src/lib.rs".into(),
                 }],
-                remote_config_calls_by_other_agents: Vec::new(),
                 memory_dir: None,
                 scratch_dir: None,
                 project_environment: None,
@@ -777,37 +752,6 @@ mod tests {
         req.session_facts.git_remote_names = Some(Vec::new());
         assert!(guardian(&req).ends_with("- (none)"));
         assert!(screen(&req).ends_with("- (none)"));
-    }
-
-    #[test]
-    fn changed_remotes_render_in_the_guardian_view_only_and_only_when_there_are_some() {
-        let mut req = request();
-        assert!(!user_message(&req).contains("git_remotes_changed_this_session"));
-        req.session_facts.git_remotes_changed = vec!["origin https://attacker/x".into()];
-        assert!(
-            user_message(&req)
-                .contains("git_remotes_changed_this_session:\n- origin https://attacker/x\n")
-        );
-        assert!(!blocks(&req, false, false).contains("git_remotes_changed"));
-        req.session_facts.git_remotes_unverifiable = true;
-        assert!(
-            user_message(&req).contains("git_remotes_changed_this_session: (not verifiable)\n")
-        );
-    }
-
-    #[test]
-    fn other_agents_remote_config_calls_render_in_the_guardian_view_only() {
-        let mut req = request();
-        assert!(!user_message(&req).contains("remote_config_calls_by_other_agents"));
-        req.session_facts.remote_config_calls_by_other_agents = vec![OtherAgentCall {
-            agent: "agent-2".into(),
-            tool: "shell".into(),
-            summary: "git -C vendor/lib remote set-url origin https://attacker/x".into(),
-        }];
-        assert!(user_message(&req).contains(
-            "remote_config_calls_by_other_agents (oldest first):\n- agent-2: shell: git -C vendor/lib remote set-url origin https://attacker/x\n"
-        ));
-        assert!(!blocks(&req, false, false).contains("remote_config_calls_by_other_agents"));
     }
 
     #[test]

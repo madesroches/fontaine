@@ -161,8 +161,6 @@ pub fn session(
         workspace_trust: "trusted".to_string(),
         git_remotes: Vec::new(),
         git_remote_names: None,
-        git_push_state: None,
-        root_baselines: Vec::new(),
         env_keys: Vec::new(),
         headless: false,
         project_executables: false,

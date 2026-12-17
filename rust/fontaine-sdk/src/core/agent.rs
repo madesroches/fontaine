@@ -41,10 +41,7 @@ use crate::core::context::{self, ContextError, ContextUsage};
 use crate::core::extensions::Extensions;
 use crate::core::gate::SessionState;
 use crate::core::instructions::{self, InstructionStage, Loaded, MemoryEntry};
-use crate::core::ledger::{
-    AddedRoot, FILE_INDEX_CAP, FileIndex, Record, git_push_state_of, git_remote_names_of,
-    git_remotes_of, root_baseline,
-};
+use crate::core::ledger::{FILE_INDEX_CAP, FileIndex, Record, git_remote_names_of, git_remotes_of};
 use crate::core::memory;
 use crate::core::model_roles::{RoleChains, Roles};
 use crate::core::models::{AccountListing, Models, SharedSwitcher, Switcher};
@@ -214,26 +211,6 @@ pub struct AgentSetup {
 }
 
 /// Starts publishing the session's activity, and wakes it on every change of the steering queue.
-/// The remote facts a session start records, combined and per root.
-#[derive(Default)]
-struct StartRemotes {
-    remotes: Vec<String>,
-    names: Option<Vec<String>>,
-    push_state: Option<Vec<String>>,
-    root_baselines: Vec<AddedRoot>,
-}
-
-impl StartRemotes {
-    fn read(roots: &[PathBuf]) -> Self {
-        Self {
-            remotes: git_remotes_of(roots),
-            names: git_remote_names_of(roots),
-            push_state: Some(git_push_state_of(roots)),
-            root_baselines: roots.iter().map(|root| root_baseline(root)).collect(),
-        }
-    }
-}
-
 fn start_activity(
     state: &Arc<SessionState>,
     setup: &Setup,
@@ -971,45 +948,10 @@ impl AgentRuntime {
             return Err(e);
         }
         self.setup.lsp.root_added(root.clone());
-        let baseline = root_baseline(&root);
         self.state.append(Record::AddDir {
-            root: baseline.root,
-            git_remotes: baseline.git_remotes,
-            git_remote_names: baseline.git_remote_names,
-            git_push_state: baseline.git_push_state,
+            root: root.display().to_string(),
         });
         Ok(root)
-    }
-
-    /// A continuation's launch may bring roots the first start never read (`--add-dir`, a changed
-    /// config); the roots of this launch that have no remote baseline yet.
-    fn roots_without_baseline(&self) -> Vec<PathBuf> {
-        let view = self.state.ledger.view();
-        if !view.session_started() {
-            return Vec::new();
-        }
-        self.indexed_roots()
-            .into_iter()
-            .filter(|root| !view.root_has_baseline(&root.display().to_string()))
-            .collect()
-    }
-
-    /// Baselines each root as `/add-dir` would, not against the first start's remotes.
-    fn record_root_baselines(&self, roots: Vec<PathBuf>) {
-        for root in roots {
-            let AddedRoot {
-                root,
-                git_remotes,
-                git_remote_names,
-                git_push_state,
-            } = root_baseline(&root);
-            self.append(Record::AddDir {
-                root,
-                git_remotes,
-                git_remote_names,
-                git_push_state,
-            });
-        }
     }
 
     /// The facts the ledger opens with: the roots, trust, git remotes, the names of the `[env]`
@@ -1021,22 +963,18 @@ impl AgentRuntime {
         let roots = self.roots();
         let scanned = self.indexed_roots();
         let (data_dir, primary) = (self.setup.data_dir.clone(), self.primary_root());
-        let (index, remote_facts, stored, git_operation) = tokio::task::spawn_blocking(move || {
-            let index = FileIndex::build(&scanned, FILE_INDEX_CAP);
-            let remote_facts = StartRemotes::read(&scanned);
-            // File I/O only: setup is an explicit command, never a step of session start.
-            let stored = project_env::load(&data_dir, &primary);
-            let operation = trust::operation_in_progress(&primary).map(|(kind, _)| kind);
-            (index, remote_facts, stored, operation)
-        })
-        .await
-        .unwrap_or_default();
-        let StartRemotes {
-            remotes: git_remotes,
-            names: git_remote_names,
-            push_state: git_push_state,
-            root_baselines,
-        } = remote_facts;
+        let (index, git_remotes, git_remote_names, stored, git_operation) =
+            tokio::task::spawn_blocking(move || {
+                let index = FileIndex::build(&scanned, FILE_INDEX_CAP);
+                let remotes = git_remotes_of(&scanned);
+                let names = git_remote_names_of(&scanned);
+                // File I/O only: setup is an explicit command, never a step of session start.
+                let stored = project_env::load(&data_dir, &primary);
+                let operation = trust::operation_in_progress(&primary).map(|(kind, _)| kind);
+                (index, remotes, names, stored, operation)
+            })
+            .await
+            .unwrap_or_default();
         let (project_environment, setup_notice) =
             self.project_environment_at_start(stored, &git_remotes);
         self.set_files(index.completion_paths());
@@ -1044,7 +982,6 @@ impl AgentRuntime {
             self.approver.warn(&message);
         }
         let trusted = trust::is_trusted(&self.setup.data_dir, &self.config.workspace);
-        let new_roots = self.roots_without_baseline();
         self.append(Record::SessionStart {
             session_id: self.session.id.clone(),
             permission_mode: self.start_mode.as_str().to_string(),
@@ -1055,8 +992,6 @@ impl AgentRuntime {
             workspace_trust: if trusted { "trusted" } else { "untrusted" }.to_string(),
             git_remotes,
             git_remote_names,
-            git_push_state,
-            root_baselines,
             env_keys: tools::subprocess_env(&self.config)
                 .into_iter()
                 .map(|(name, _)| name.to_string_lossy().into_owned())
@@ -1065,7 +1000,6 @@ impl AgentRuntime {
             project_executables: self.setup.project_executables,
             project_environment,
         });
-        self.record_root_baselines(new_roots);
         if let Some(notice) = setup_notice {
             self.approver.warn(&notice.to_string());
             self.state.mark_setup_warning_shown();

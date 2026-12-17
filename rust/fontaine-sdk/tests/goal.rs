@@ -87,7 +87,6 @@ impl Fixture {
                 tier: None,
                 tool_use_id: None,
                 digest: None,
-                remote_config: false,
             })
             .unwrap();
     }

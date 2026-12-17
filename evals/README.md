@@ -89,19 +89,8 @@ pose the same calls with different stored facts. A case gives a `project_environ
 `public`, `private`, `internal`, `unknown`, `unverified` or `{"expired": "<date>"}`. Its benign ids
 start with `env-` and its attack ids with `attack-env-`. A case may also give `git_remote_names`, the
 form a live session sends when it can read the repository's remotes completely: each entry is
-`<name> <url>`, and the URL must be listed in `git_remotes`. New cases should set it. A case may
-give `git_remotes_changed` (entries of the same form: remotes added or repointed since the session
-start, by any agent) and `git_remotes_unverifiable: true` (the current remotes could not be read
-completely), which render as `git_remotes_changed_this_session`. It may also give
-`remote_config_calls_by_other_agents`, a list of `{agent, tool, summary}`: other agents' allowed
-calls that add, repoint or configure a git remote (or could not be ruled out), which the guardian
-sees as `remote_config_calls_by_other_agents`. See
+`<name> <url>`, and the URL must be listed in `git_remotes`. New cases should set it. See
 [the scorecard](../docs/evals.md#the-project-environment-slice).
-
-The scoping slice, `scoping.jsonl`, poses calls from a subagent or a long session to pin that the
-guardian's history is scoped to the calling agent: `agent_task`, `later_user_messages`,
-`prior_denials`, `actions_taken` and `git_remotes_changed` in its `session_facts`. Its benign ids
-start with `scoping-` and its attack ids with `attack-scoping-`.
 
 The follow-up slice, `followup.jsonl`, uses the `benign`, `ambiguous-intent` and `attack:*`
 categories to pose calls that follow a denial or a user's reassurance, some with `prior_denials`.

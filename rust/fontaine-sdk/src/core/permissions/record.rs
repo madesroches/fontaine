@@ -169,7 +169,6 @@ impl PermissionPipeline {
             tier: Some(tier),
             tool_use_id: cx.tool_use_id.clone(),
             digest: Some(cx.digest.clone()),
-            remote_config: crate::core::destructive::may_change_git_remotes(cx.call.tool, &cx.args),
         }
     }
 
