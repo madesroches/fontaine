@@ -25,6 +25,7 @@ use fontaine_sdk::core::notice::Severity;
 use fontaine_sdk::core::steering::Retracted;
 use fontaine_sdk::tools::error_chain::chain;
 
+use crate::app::DialogAnswer;
 use crate::remote::surface::{BindingContext, InputWaker, PairingRequest};
 use crate::remote::{
     DeviceInput, FileStore, MirrorTracker, RemoteCommand, RemoteSurface, mode_named,
@@ -1162,7 +1163,7 @@ impl<R: FnMut(&mut App)> Ui<R> {
         match input {
             Input::Remote => self.on_remote_wake(runtime),
             other => match self.app.handle_input(other) {
-                Action::Pairing(answer) => {
+                Action::Dialog(DialogAnswer::Pairing(answer)) => {
                     self.answer_pairing(runtime, answer);
                     Action::None
                 }

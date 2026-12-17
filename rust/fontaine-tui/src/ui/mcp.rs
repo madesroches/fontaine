@@ -1,3 +1,4 @@
+use crate::app::DialogAnswer;
 use crate::commands::{McpRequest, parse_mcp};
 use crate::dialogs::Dialog;
 use crate::reports::McpState;
@@ -92,7 +93,7 @@ impl<R: FnMut(&mut App)> Ui<R> {
                     return false;
                 };
                 match self.act_on(runtime, input) {
-                    Action::Server(answer) => break answer,
+                    Action::Dialog(DialogAnswer::Server(answer)) => break answer,
                     Action::Quit => return false,
                     _ => {}
                 }

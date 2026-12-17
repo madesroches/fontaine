@@ -4,6 +4,7 @@ use crate::accounts_screen::{
     AccountsKey, AccountsScreen, Outcome, Secret, log_out_summary, sign_in_failure,
     stored_key_summary,
 };
+use crate::app::SessionChange;
 use crate::ui::actions::Deferral;
 use crate::{Action, App, Command, Ui};
 use fontaine_sdk::core::accounts::{self, AccountsError, ExternalCheckError, NewAccount};
@@ -30,7 +31,7 @@ pub(crate) fn queue_accounts_request(queue: &mut VecDeque<AccountsKey>, request:
 pub(crate) fn ends_sign_in(action: &Action) -> bool {
     matches!(
         action,
-        Action::Accounts(AccountsKey::CancelSignIn) | Action::Interrupt
+        Action::Session(SessionChange::Accounts(AccountsKey::CancelSignIn)) | Action::Interrupt
     )
 }
 
@@ -348,38 +349,18 @@ impl<R: FnMut(&mut App)> Ui<R> {
                                 Action::SelectRewind(_) => self.app.rewind = None,
                                 Action::OpenRewind | Action::Rewind { .. } => {}
                                 Action::RetryDenied(_)
-                                | Action::Guardian(_)
-                                | Action::UsagePause(_)
-                                | Action::KillAgent(_)
-                                | Action::MessageAgent { .. }
-                                | Action::KillJob(_)
-                                | Action::PickModel(..)
-                                | Action::ResumeSession(_)
-                                | Action::Accounts(_)
-                                | Action::Config(_)
-                                | Action::OpenPicker(_)
-                                | Action::OpenAccounts
-                                | Action::Roles(_)
-                                | Action::OpenRoles
-                                | Action::Server(_)
                                 | Action::None
-                                | Action::CopyTicket
                                 | Action::Submit(..)
                                 | Action::AttachClipboard
                                 | Action::Queue(_)
                                 | Action::Command { .. }
                                 | Action::EditQueued
                                 | Action::Shell(_)
-                                | Action::GuardianOff(_)
-                                | Action::Pairing(_)
-                                | Action::Bug(_)
-                                | Action::AfkReview(_)
-                                | Action::SkillTrust(_)
-                                | Action::PluginApprove(_)
-                                | Action::SetupReview(_)
-                                | Action::SetupComposition(_)
                                 | Action::CancelWakeup
-                                | Action::Interrupt => {}
+                                | Action::Interrupt
+                                | Action::Dialog(_)
+                                | Action::Session(_)
+                                | Action::Agent(_) => {}
                             }
                         }
                     },

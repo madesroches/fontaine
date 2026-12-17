@@ -151,6 +151,11 @@ All notable changes are recorded here. The format follows
   compositions, `!` commands, MCP server resolution and resource reads now keep an error's cause
   instead of flattening it into text, and the guardian's fail-closed explanations, the plugin update
   warnings and `/plugin marketplace list` show the full chain (#941).
+- The TUI's input loops no longer list every dialog answer, session change and agent request they
+  ignore: `Action` groups them into `Dialog`, `Session` and `Agent` kinds, so a new dialog answer
+  needs no edit in any loop. A slash command's immediate-or-queued split is read only from its
+  `BUILTINS` row: idle dispatch runs the immediate handler through the same arm, and a row marked
+  immediate without a synchronous handler fails a test instead of silently doing nothing (#935).
 
 ## [0.2.0] - 2026-12-08
 

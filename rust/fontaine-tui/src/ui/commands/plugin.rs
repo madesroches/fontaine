@@ -13,6 +13,7 @@ use fontaine_sdk::core::plugins;
 use fontaine_sdk::core::skill_trust;
 use fontaine_sdk::tools::error_chain::chain;
 
+use crate::app::DialogAnswer;
 use crate::plugin_prompt::{self, Change, Why};
 use crate::skill_trust_prompt::{self, SkillTrustFooter};
 use crate::{Action, Ui};
@@ -225,7 +226,7 @@ impl<R: FnMut(&mut crate::App)> Ui<R> {
                 return None;
             };
             match self.dialog_input(runtime, input) {
-                Action::PluginApprove(answer) => return Some(answer),
+                Action::Dialog(DialogAnswer::PluginApprove(answer)) => return Some(answer),
                 Action::Quit => return None,
                 _ => {}
             }
@@ -254,7 +255,7 @@ impl<R: FnMut(&mut crate::App)> Ui<R> {
                 return None;
             };
             match self.dialog_input(runtime, input) {
-                Action::SkillTrust(answer) => return Some(answer),
+                Action::Dialog(DialogAnswer::SkillTrust(answer)) => return Some(answer),
                 Action::Quit => return None,
                 _ => {}
             }

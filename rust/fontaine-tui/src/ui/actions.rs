@@ -1,3 +1,4 @@
+use crate::app::{AgentRequest, DialogAnswer, SessionChange};
 use crate::config_panel::ConfigKey;
 use crate::{Action, App, Ui};
 use fontaine_sdk::core::agent::AgentRuntime;
@@ -25,35 +26,33 @@ impl<R: FnMut(&mut App)> Ui<R> {
     ) -> Option<Action> {
         match action {
             Action::RetryDenied(index) if retry => self.retry_denied(runtime, index),
-            Action::Guardian(answer) => self.answer_unavailable(runtime, answer).await,
-            Action::UsagePause(answer) => self.answer_usage_pause(runtime, answer).await,
-            Action::KillAgent(id) => self.kill_agent(runtime, &id),
-            Action::MessageAgent { id, text } => self.message_agent(runtime, id, text),
-            Action::KillJob(id) => self.kill_job(runtime, &id),
-            Action::PickModel(purpose, reference) if deferral == Deferral::Queue => {
-                self.pending_pick = Some((purpose, reference));
+            Action::Dialog(DialogAnswer::Guardian(answer)) => {
+                self.answer_unavailable(runtime, answer).await
             }
-            Action::ResumeSession(id) if deferral == Deferral::Queue => {
-                self.pending_resume = Some(id);
+            Action::Dialog(DialogAnswer::UsagePause(answer)) => {
+                self.answer_usage_pause(runtime, answer).await
             }
-            Action::Accounts(request) if deferral == Deferral::Queue => {
-                self.queue_accounts(request);
-            }
-            Action::Roles(request) if deferral == Deferral::Queue => {
-                self.pending_roles.push_back(request);
-            }
-            Action::Config(change) if deferral == Deferral::Queue => {
-                self.pending_config.push_back(change);
-            }
-            Action::OpenPicker(slot) if deferral == Deferral::Queue => {
-                self.pending_config.push_back(ConfigKey::OpenPicker(slot));
-            }
-            Action::OpenAccounts if deferral == Deferral::Queue => {
-                self.pending_config.push_back(ConfigKey::OpenAccounts);
-            }
-            Action::OpenRoles if deferral == Deferral::Queue => {
-                self.pending_config.push_back(ConfigKey::OpenRoles);
-            }
+            Action::Agent(request) => match request {
+                AgentRequest::Kill(id) => self.kill_agent(runtime, &id),
+                AgentRequest::Message { id, text } => self.message_agent(runtime, id, text),
+                AgentRequest::KillJob(id) => self.kill_job(runtime, &id),
+            },
+            Action::Session(change) if deferral == Deferral::Queue => match change {
+                SessionChange::PickModel(purpose, reference) => {
+                    self.pending_pick = Some((purpose, reference));
+                }
+                SessionChange::ResumeSession(id) => self.pending_resume = Some(id),
+                SessionChange::Accounts(request) => self.queue_accounts(request),
+                SessionChange::Roles(request) => self.pending_roles.push_back(request),
+                SessionChange::Config(change) => self.pending_config.push_back(change),
+                SessionChange::OpenPicker(slot) => {
+                    self.pending_config.push_back(ConfigKey::OpenPicker(slot));
+                }
+                SessionChange::OpenAccounts => {
+                    self.pending_config.push_back(ConfigKey::OpenAccounts);
+                }
+                SessionChange::OpenRoles => self.pending_config.push_back(ConfigKey::OpenRoles),
+            },
             other => return Some(other),
         }
         None
@@ -66,17 +65,22 @@ impl<R: FnMut(&mut App)> Ui<R> {
         runtime: &mut AgentRuntime,
         action: Action,
     ) -> Option<Action> {
-        match action {
-            Action::PickModel(purpose, reference) => {
+        let Action::Session(change) = action else {
+            return Some(action);
+        };
+        match change {
+            SessionChange::PickModel(purpose, reference) => {
                 self.apply_pick(runtime, purpose, &reference).await;
             }
-            Action::Accounts(request) => self.accounts_request(runtime, request).await,
-            Action::Config(change) => self.config_change(runtime, change),
-            Action::OpenPicker(slot) => self.open_config_picker(runtime, slot).await,
-            Action::OpenAccounts => self.open_accounts(runtime, None).await,
-            Action::Roles(request) => self.roles_request(runtime, request).await,
-            Action::OpenRoles => self.open_roles(runtime, None).await,
-            other => return Some(other),
+            SessionChange::Accounts(request) => self.accounts_request(runtime, request).await,
+            SessionChange::Config(change) => self.config_change(runtime, change),
+            SessionChange::OpenPicker(slot) => self.open_config_picker(runtime, slot).await,
+            SessionChange::OpenAccounts => self.open_accounts(runtime, None).await,
+            SessionChange::Roles(request) => self.roles_request(runtime, request).await,
+            SessionChange::OpenRoles => self.open_roles(runtime, None).await,
+            SessionChange::ResumeSession(id) => {
+                return Some(Action::Session(SessionChange::ResumeSession(id)));
+            }
         }
         None
     }

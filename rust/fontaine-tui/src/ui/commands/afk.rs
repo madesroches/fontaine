@@ -1,5 +1,6 @@
 use std::ops::ControlFlow;
 
+use crate::app::DialogAnswer;
 use crate::commands::{AfkRequest, parse_afk};
 use crate::dialogs::{Dialog, DialogKind};
 use crate::reports;
@@ -127,7 +128,7 @@ impl<R: FnMut(&mut App)> Ui<R> {
                 return ControlFlow::Continue(());
             };
             match self.dialog_input(runtime, input) {
-                Action::AfkReview(true) => {
+                Action::Dialog(DialogAnswer::AfkReview(true)) => {
                     let was_afk = runtime.state.afk_on();
                     if runtime.review_afk_stop() {
                         self.app.mode = runtime.state.mode();
@@ -140,12 +141,12 @@ impl<R: FnMut(&mut App)> Ui<R> {
                     }
                     return ControlFlow::Continue(());
                 }
-                Action::AfkReview(false) => {
+                Action::Dialog(DialogAnswer::AfkReview(false)) => {
                     self.app.transcript.notice("the session stays stopped");
                     return ControlFlow::Continue(());
                 }
                 Action::Quit => return ControlFlow::Break(()),
-                Action::CopyTicket => self.copy_ticket(),
+                Action::Dialog(DialogAnswer::CopyTicket) => self.copy_ticket(),
                 _ => {}
             }
         }

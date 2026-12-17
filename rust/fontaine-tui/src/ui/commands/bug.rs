@@ -1,5 +1,6 @@
 use std::ops::ControlFlow;
 
+use crate::app::DialogAnswer;
 use crate::bug_prompt::{BugAnswer, BugPrompt};
 use crate::dialogs::{Dialog, DialogKind};
 use crate::{Action, Ui};
@@ -80,7 +81,7 @@ impl<R: FnMut(&mut crate::App)> Ui<R> {
                 return ControlFlow::Continue(());
             };
             match self.dialog_input(runtime, input) {
-                Action::Bug(BugAnswer::Level(next)) => {
+                Action::Dialog(DialogAnswer::Bug(BugAnswer::Level(next))) => {
                     level = next;
                     if level == Level::Full && facts.transcript.is_empty() {
                         match fontaine_sdk::core::export::transcript_tail(
@@ -101,13 +102,13 @@ impl<R: FnMut(&mut crate::App)> Ui<R> {
                         prompt.set_text(rendered.title, rendered.body, level);
                     }
                 }
-                Action::Bug(BugAnswer::Cancel) => {
+                Action::Dialog(DialogAnswer::Bug(BugAnswer::Cancel)) => {
                     self.app
                         .transcript
                         .notice("bug report cancelled; nothing was written or sent");
                     return ControlFlow::Continue(());
                 }
-                Action::Bug(BugAnswer::Submit { method, level }) => {
+                Action::Dialog(DialogAnswer::Bug(BugAnswer::Submit { method, level })) => {
                     let rendered = render(&facts, level, &redactor);
                     let done = self.submit_bug(runtime, method, level, rendered).await;
                     if done

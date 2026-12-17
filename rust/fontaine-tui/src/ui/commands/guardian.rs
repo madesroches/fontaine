@@ -1,5 +1,6 @@
 use std::ops::ControlFlow;
 
+use crate::app::DialogAnswer;
 use crate::dialogs::{Dialog, DialogKind};
 use crate::{Action, Ui};
 use fontaine_sdk::core::agent::AgentRuntime;
@@ -47,7 +48,7 @@ impl<R: FnMut(&mut crate::App)> Ui<R> {
             };
             let action = self.dialog_input(runtime, input);
             match action {
-                Action::GuardianOff(true) => {
+                Action::Dialog(DialogAnswer::GuardianOff(true)) => {
                     match runtime.state.set_guardian_off(true) {
                         Ok(()) => self.app.transcript.notice(
                             "guardian off for this session: every call runs without the guardian or the permission rules — /guardian-enable turns it back on",
@@ -56,12 +57,12 @@ impl<R: FnMut(&mut crate::App)> Ui<R> {
                     }
                     return ControlFlow::Continue(());
                 }
-                Action::GuardianOff(false) => {
+                Action::Dialog(DialogAnswer::GuardianOff(false)) => {
                     self.app.transcript.notice("guardian left on");
                     return ControlFlow::Continue(());
                 }
                 Action::Quit => return ControlFlow::Break(()),
-                Action::CopyTicket => self.copy_ticket(),
+                Action::Dialog(DialogAnswer::CopyTicket) => self.copy_ticket(),
                 _ => {}
             }
         }
