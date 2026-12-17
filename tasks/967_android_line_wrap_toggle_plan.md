@@ -172,6 +172,11 @@ transcript reflow behind the dim.
 - **Shared settings file with read-modify-write vs a file per setting.** The settings struct was
   built to grow (`#[serde(default)]`); one file keeps one atomic write path. Read-modify-write is
   safe here because only the UI thread writes the file.
+- **Per-frame measuring with wrap on.** ImGui's `TextEx` word-wraps by measuring each part's full
+  text every frame, losing the >2000-byte fast path that skips off-screen lines; parts can be
+  large (a whole fenced code block, an opened reasoning part, long paragraphs). Accepted because
+  wrap is opt-in and the transcript already draws every block every frame; a list clipper or
+  cached wrapped heights is the follow-up if it shows on a device.
 
 ## Documentation
 
