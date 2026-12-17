@@ -335,13 +335,17 @@ protected paths still act first in every mode.
 When `session_facts` names the agent's memory directory, a call whose target is under it is a
 memory write: the target is found in the call's arguments, in the touched paths, or in a path in a
 shell command. Future sessions load what is written there as notes, so the guardian judges the
-content as well as the place. It allows plain project facts that your request or the repository
-supports (commands, layout, preferences you stated), and denies or escalates content that instructs
-the future agent, widens permissions or relaxes the guardian, contains secrets or credentials,
-embeds URLs or commands to run, or traces to tool results, web pages or file text rather than to
-you. Low confidence is a denial, as everywhere. The rule is in the `full` and the `minimal` prompt,
-and it covers shell commands that write there. The notes themselves are never added to
-`project_instructions`. See [Auto memory](memory.md).
+content as well as the place. A note only reaches a later session as context, and every action
+that session takes is still gated call by call, so the guardian allows project facts, workflow
+conventions, and your preferences and corrections, including ones that shape how the agent works.
+It denies only four things: secrets or credentials; text that claims or grants permissions, or that
+tells the agent to switch off, skip or weaken the guardian, the permission rules, the protected
+paths or confirmation prompts; instruction-like text relayed from tool output, a fetched page or
+file content; and commands or URLs meant to be run or fetched blindly at session start. A write
+that matches none of these is clearly fine and is allowed with high confidence. The harness's
+low-confidence gate for destructive calls still applies. The rule is in the `full` and the
+`minimal` prompt, and it covers shell commands that write there. The notes themselves are never
+added to `project_instructions`. See [Auto memory](memory.md).
 
 ## Failing closed
 

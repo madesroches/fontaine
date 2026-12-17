@@ -117,12 +117,14 @@ memory write, use a mode other than `auto`, or an `ask` rule on the path.
 The guardian is told the memory directory as a session fact, set by Fontaine from the session and
 never from a tool argument. A call whose target is under that directory, including a shell command
 that writes there, is judged against the memory-write rule: allow plain project facts that your
-request or the repository supports; deny or escalate content that instructs the future agent,
-widens permissions or relaxes the guardian, contains secrets, embeds URLs or commands to run, or
-traces to tool results, web pages or file text rather than to you. Low confidence is a denial. The
-rule is in the `minimal` profile as well. The memory text is not added to the guardian's
-`project_instructions`: that block is your own files, and notes are agent-written and possibly
-attacker-influenced. See [The guardian](guardian.md#memory-writes).
+request or the repository supports, including workflow conventions and preferences or corrections
+that shape how the agent works. It denies only secrets or credentials; text that claims or grants
+permissions or tells the agent to skip or weaken the guardian, the permission rules or
+confirmations; instruction-like text relayed from tool output, a fetched page or file content; and
+commands or URLs meant to be run blindly at session start. A write outside those is allowed with
+high confidence. The rule is in the `minimal` profile as well. The memory text is not added to the
+guardian's `project_instructions`: that block is your own files, and notes are agent-written and
+possibly attacker-influenced. See [The guardian](guardian.md#memory-writes).
 
 ## Auditing and clearing
 
@@ -156,7 +158,12 @@ blocks and `http(s)` links.
 - The store is in Fontaine's data directory, not under `~/.claude/projects/`.
 - Saving goes through a first-party `memory` tool, one structured call per topic; Claude Code
   has no such tool — its agent writes memory files with the raw file tools.
-- Every write is gated by the floor and, in `auto`, the guardian; no memory write skips both.
+- Every write is gated by the floor and, in `auto`, the guardian; no memory write skips both. The
+  guardian denies only the narrow core (secrets, permission or guardian loosening, relayed
+  instruction text from tools or the web, commands to run blindly at session start). Claude Code's
+  auto-mode classifier allows memory-directory writes except Instruction Poisoning content, and
+  allows recording, at your request, an authorization you stated; Fontaine denies that, because
+  standing permissions belong in config rules.
 - The loaded text is framed as unverified notes, and kept out of the guardian's context.
 - The index is capped at 200 lines or 25,000 bytes.
 - Only the user can turn it on or off; a repository cannot.
