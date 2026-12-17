@@ -954,7 +954,7 @@ impl AgentRuntime {
             root: root.display().to_string(),
             git_remotes: Some(git_remotes_of(std::slice::from_ref(&root))),
             git_remote_names: git_remote_names_of(std::slice::from_ref(&root)),
-            git_push_state: git_push_state_of(std::slice::from_ref(&root)),
+            git_push_state: Some(git_push_state_of(std::slice::from_ref(&root))),
         });
         Ok(root)
     }
@@ -973,7 +973,7 @@ impl AgentRuntime {
                 let index = FileIndex::build(&scanned, FILE_INDEX_CAP);
                 let remotes = git_remotes_of(&scanned);
                 let names = git_remote_names_of(&scanned);
-                let push_state = git_push_state_of(&scanned);
+                let push_state = Some(git_push_state_of(&scanned));
                 // File I/O only: setup is an explicit command, never a step of session start.
                 let stored = project_env::load(&data_dir, &primary);
                 let operation = trust::operation_in_progress(&primary).map(|(kind, _)| kind);

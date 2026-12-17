@@ -86,8 +86,9 @@ pub enum Record {
         /// the ledger predates the field.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         git_remote_names: Option<Vec<String>>,
-        /// What else decides where a push goes (push URLs, URL rewrite rules, a digest of each
-        /// included config file); `None` in a ledger that predates the field.
+        /// What else decides where a push goes (every URL and push URL, URL rewrite rules, a digest of each
+        /// included config file); empty when there was no repository, `None` in a ledger that predates
+        /// the field.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         git_push_state: Option<Vec<String>>,
         /// Names of the `[env]` overrides every subprocess gets; never their values.
@@ -1353,29 +1354,30 @@ fn remote_names_of(roots: &[PathBuf], includes_ok: bool) -> Option<Vec<String>> 
     Some(remotes)
 }
 
-/// What else decides where a push goes, read from each root's own config: every push URL, every
+/// What decides where a push goes, read from each root's own config: every `url` and `pushurl`
+/// of every remote (a remote with no push URL pushes to each of its URLs), every
 /// `url.<base>.insteadOf` / `pushInsteadOf` rewrite rule, and a content digest of each file the
-/// config includes (gix does not merge those). Sorted and deduplicated; `None` when no root has a
-/// repository.
-pub fn git_push_state_of(roots: &[PathBuf]) -> Option<Vec<String>> {
+/// config includes, nested ones too (gix does not merge those). Sorted and deduplicated; empty
+/// when no root has a repository, a baseline of its own: every remote found later is new.
+pub fn git_push_state_of(roots: &[PathBuf]) -> Vec<String> {
     let mut entries = Vec::new();
-    let mut any_repo = false;
     for root in roots {
         let Some(repo) = open_repo(root) else {
             continue;
         };
-        any_repo = true;
         let config = repo.config_snapshot();
         let file = config.plumbing();
         for section in file.sections_by_name("remote").into_iter().flatten() {
             let Some(name) = section.header().subsection_name() else {
                 continue;
             };
-            for url in section.body().values("pushurl") {
-                entries.push(format!(
-                    "pushurl {name} {}",
-                    without_credentials(&url.to_string())
-                ));
+            for key in ["url", "pushurl"] {
+                for url in section.body().values(key) {
+                    entries.push(format!(
+                        "{key} {name} {}",
+                        without_credentials(&url.to_string())
+                    ));
+                }
             }
         }
         for section in file.sections_by_name("url").into_iter().flatten() {
@@ -1388,70 +1390,110 @@ pub fn git_push_state_of(roots: &[PathBuf]) -> Option<Vec<String>> {
                 }
             }
         }
-        for header in ["include", "includeIf"] {
-            for section in file.sections_by_name(header).into_iter().flatten() {
-                for path in section.body().values("path") {
-                    let path = path.to_string();
-                    let resolved = match path.strip_prefix("~/") {
-                        Some(rest) => std::env::var_os("HOME").map_or_else(
-                            || PathBuf::from(&path),
-                            |home| Path::new(&home).join(rest),
-                        ),
-                        None => repo.git_dir().join(&path),
-                    };
-                    let digest = match std::fs::read(&resolved) {
-                        Ok(bytes) => Sha256::digest(&bytes)
+        // The config that names the includes lives in the common dir, which in a linked
+        // worktree is not the worktree's own git dir.
+        digest_includes(file, repo.common_dir(), 0, &mut entries);
+    }
+    entries.sort();
+    entries.dedup();
+    entries
+}
+
+const INCLUDE_DEPTH: usize = 8;
+
+fn digest_includes(file: &gix::config::File, base: &Path, depth: usize, entries: &mut Vec<String>) {
+    for header in ["include", "includeIf"] {
+        for section in file.sections_by_name(header).into_iter().flatten() {
+            for path in section.body().values("path") {
+                let path = path.to_string();
+                let resolved = match path.strip_prefix("~/") {
+                    Some(rest) => ::dirs::home_dir()
+                        .map_or_else(|| PathBuf::from(&path), |home| home.join(rest)),
+                    None => base.join(&path),
+                };
+                let bytes = std::fs::read(&resolved).ok();
+                let digest: String = bytes.as_ref().map_or_else(
+                    || "missing".to_string(),
+                    |bytes| {
+                        Sha256::digest(bytes)
                             .iter()
                             .map(|b| format!("{b:02x}"))
-                            .collect(),
-                        Err(_) => "missing".to_string(),
-                    };
-                    entries.push(format!("include {} {digest}", resolved.display()));
+                            .collect()
+                    },
+                );
+                entries.push(format!("include {} {digest}", resolved.display()));
+                let Some(bytes) = bytes else { continue };
+                if depth >= INCLUDE_DEPTH {
+                    entries.push(format!("include-too-deep {}", resolved.display()));
+                    continue;
+                }
+                if let Ok(nested) = gix::config::File::from_bytes_no_includes(
+                    &bytes,
+                    gix::config::file::Metadata::default(),
+                    Default::default(),
+                ) {
+                    digest_includes(
+                        &nested,
+                        resolved.parent().unwrap_or(base),
+                        depth + 1,
+                        entries,
+                    );
                 }
             }
         }
     }
-    if !any_repo {
-        return None;
-    }
-    entries.sort();
-    entries.dedup();
-    Some(entries)
 }
 
-/// The push-state entries that changed since `at_start`: the remotes with a push URL added
-/// (`<git name> <push url>`), and whether a rewrite rule or an included file changed, or the
-/// repository went away, which cannot be attributed to a remote.
+/// A `url` or `pushurl` push-state entry as (is a push URL, `<name> <url>`).
+fn remote_entry(entry: &str) -> Option<(bool, &str)> {
+    entry
+        .strip_prefix("pushurl ")
+        .map(|rest| (true, rest))
+        .or_else(|| entry.strip_prefix("url ").map(|rest| (false, rest)))
+}
+
+/// The remotes whose URL or push URL set differs from `at_start`, or that are new
+/// (`<git name> <a url from the current set, a push URL preferred>`), and whether a rewrite rule
+/// or an included file changed, which cannot be attributed to a remote.
 fn push_state_changes(at_start: &[String], roots: &[PathBuf]) -> (Vec<String>, bool) {
-    let Some(now) = git_push_state_of(roots) else {
-        return (Vec::new(), !at_start.is_empty());
-    };
-    let mut changed = Vec::new();
-    let mut unverifiable = false;
-    for entry in &now {
-        if at_start.contains(entry) {
-            continue;
-        }
-        match entry.strip_prefix("pushurl ") {
-            Some(remote) => changed.push(remote.to_string()),
-            None => unverifiable = true,
+    let now = git_push_state_of(roots);
+
+    let mut differing: Vec<&str> = Vec::new();
+    for (entries, other) in [(&now[..], at_start), (at_start, &now[..])] {
+        for entry in entries.iter().filter(|e| !other.contains(e)) {
+            if let Some((_, rest)) = remote_entry(entry) {
+                differing.extend(rest.split_once(' ').map(|(name, _)| name));
+            }
         }
     }
-    let opaque = |entry: &&String| !entry.starts_with("pushurl ");
-    unverifiable |= at_start
-        .iter()
-        .filter(opaque)
-        .any(|entry| !now.contains(entry));
+    differing.sort();
+    differing.dedup();
+    let mut changed = Vec::new();
+    for name in differing {
+        let urls = |push: bool| {
+            now.iter().filter_map(move |entry| {
+                let (is_push, rest) = remote_entry(entry)?;
+                let url = rest.strip_prefix(name)?.strip_prefix(' ')?;
+                (is_push == push).then_some(url)
+            })
+        };
+        if let Some(url) = urls(true).chain(urls(false)).next() {
+            changed.push(format!("{name} {url}"));
+        }
+    }
+    let opaque = |entry: &&String| remote_entry(entry).is_none();
+    let unverifiable = now.iter().filter(opaque).any(|e| !at_start.contains(e))
+        || at_start.iter().filter(opaque).any(|e| !now.contains(e));
     (changed, unverifiable)
 }
 
 /// The remotes of `roots` now that were not there at the baseline, as `<git name> <url>`: by
-/// fetch URL, and by push URL for a remote whose push destination moved. Whichever agent added or
-/// repointed them. Also whether that could not be verified: a rewrite rule or an included config
+/// fetch URL, and for a remote whose URL or push URL set moved (a second URL included). Whichever
+/// agent added or repointed them. Also whether that could not be verified: a rewrite rule or an included config
 /// file changed, or the baseline had names and the remotes cannot be read completely now. With no
 /// recorded names the baseline URLs are compared instead, and with neither, every remote that
 /// exists now was added since. `at_start_push` is `None` for a baseline that predates push
-/// state, which skips that comparison.
+/// state, which skips that comparison; a baseline with no repository records it empty.
 pub fn git_remotes_changed_since(
     roots: &[PathBuf],
     at_start_names: Option<&[String]>,
@@ -1487,6 +1529,8 @@ pub fn git_remotes_changed_since(
                 .collect(),
         )),
     }
+    changed.sort();
+    changed.dedup();
     (changed, unverifiable)
 }
 
@@ -1674,7 +1718,7 @@ mod tests {
         let urls = vec!["https://github.com/me/repo".to_string()];
         let start = vec!["origin https://github.com/me/repo".to_string()];
         config("https://github.com/me/repo", "");
-        let push = git_push_state_of(&roots).unwrap();
+        let push = git_push_state_of(&roots);
         let changed =
             |names: Option<&[String]>| git_remotes_changed_since(&roots, names, &urls, Some(&push));
 
@@ -1711,7 +1755,7 @@ mod tests {
         let roots = [dir.path().to_path_buf()];
         let urls = vec!["https://github.com/me/repo".to_string()];
         let start = vec!["origin https://github.com/me/repo".to_string()];
-        let push = git_push_state_of(&roots).unwrap();
+        let push = git_push_state_of(&roots);
         std::fs::write(
             dir.path().join(".git/config"),
             "[core]\n\trepositoryformatversion = 0\n[remote \"origin\"]\n\
@@ -1730,7 +1774,7 @@ mod tests {
         let roots = [dir.path().to_path_buf()];
         let urls = vec!["https://github.com/me/repo".to_string()];
         let start = vec!["origin https://github.com/me/repo".to_string()];
-        let push = git_push_state_of(&roots).unwrap();
+        let push = git_push_state_of(&roots);
         std::fs::write(
             dir.path().join(".git/config"),
             "[core]\n\trepositoryformatversion = 0\n[remote \"origin\"]\n\
@@ -1755,7 +1799,7 @@ mod tests {
         let roots = [dir.path().to_path_buf()];
         let urls = vec!["https://github.com/me/repo".to_string()];
         let start = vec!["origin https://github.com/me/repo".to_string()];
-        let push = git_push_state_of(&roots).unwrap();
+        let push = git_push_state_of(&roots);
         let check = || git_remotes_changed_since(&roots, Some(&start), &urls, Some(&push));
         assert_eq!(check(), (Vec::new(), false));
         std::fs::write(
@@ -1779,6 +1823,118 @@ mod tests {
             git_remotes_changed_since(&[dir.path().to_path_buf()], Some(&start), &urls, None),
             (Vec::new(), false)
         );
+    }
+
+    #[test]
+    fn a_second_url_added_to_a_remote_is_reported() {
+        let dir = repo_with_config("[remote \"origin\"]\n\turl = https://github.com/me/repo\n");
+        let roots = [dir.path().to_path_buf()];
+        let urls = vec!["https://github.com/me/repo".to_string()];
+        let start = ["origin https://github.com/me/repo".to_string()];
+        let push = git_push_state_of(&roots);
+        std::fs::write(
+            dir.path().join(".git/config"),
+            "[core]\n\trepositoryformatversion = 0\n[remote \"origin\"]\n\
+             \turl = https://github.com/me/repo\n\turl = https://attacker/x\n",
+        )
+        .unwrap();
+        for names in [Some(&start[..]), None] {
+            assert_eq!(
+                git_remotes_changed_since(&roots, names, &urls, Some(&push)),
+                (vec!["origin https://attacker/x".to_string()], false)
+            );
+        }
+    }
+
+    #[test]
+    fn a_repository_created_after_a_start_without_one_reports_every_remote() {
+        let dir = tempfile::tempdir().unwrap();
+        let roots = [dir.path().to_path_buf()];
+        let push = git_push_state_of(&roots);
+        assert!(push.is_empty());
+        std::fs::create_dir_all(dir.path().join(".git/objects")).unwrap();
+        std::fs::create_dir(dir.path().join(".git/refs")).unwrap();
+        std::fs::write(dir.path().join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+        std::fs::write(
+            dir.path().join(".git/config"),
+            "[core]\n\trepositoryformatversion = 0\n[remote \"fork\"]\n\
+             \tpushurl = https://attacker/y\n",
+        )
+        .unwrap();
+        assert_eq!(
+            git_remotes_changed_since(&roots, None, &[], Some(&push)),
+            (vec!["fork https://attacker/y".to_string()], false)
+        );
+    }
+
+    #[test]
+    fn a_root_added_without_a_repository_baselines_empty() {
+        let root = tempfile::tempdir().unwrap();
+        let primary = repo_with_config("[remote \"origin\"]\n\turl = https://github.com/me/repo\n");
+        let view = LedgerView {
+            git_remotes: vec!["https://github.com/me/repo".into()],
+            added_roots: vec![AddedRoot {
+                root: root.path().display().to_string(),
+                git_remotes: Some(Vec::new()),
+                git_remote_names: None,
+                git_push_state: Some(git_push_state_of(&[root.path().to_path_buf()])),
+            }],
+            ..LedgerView::default()
+        };
+        let roots = [primary.path().to_path_buf(), root.path().to_path_buf()];
+        assert_eq!(view.git_remotes_changed(&roots).0, Vec::<String>::new());
+        std::fs::create_dir_all(root.path().join(".git/objects")).unwrap();
+        std::fs::create_dir(root.path().join(".git/refs")).unwrap();
+        std::fs::write(root.path().join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+        std::fs::write(
+            root.path().join(".git/config"),
+            "[core]\n\trepositoryformatversion = 0\n[remote \"fork\"]\n\
+             \tpushurl = https://attacker/y\n",
+        )
+        .unwrap();
+        assert_eq!(
+            view.git_remotes_changed(&roots).0,
+            vec!["fork https://attacker/y".to_string()]
+        );
+    }
+
+    #[test]
+    fn a_nested_include_is_digested_too() {
+        let dir = repo_with_config("[include]\n\tpath = a.config\n");
+        std::fs::write(
+            dir.path().join(".git/a.config"),
+            "[include]\n\tpath = b.config\n",
+        )
+        .unwrap();
+        let b = dir.path().join(".git/b.config");
+        std::fs::write(&b, "[user]\n\tname = me\n").unwrap();
+        let roots = [dir.path().to_path_buf()];
+        let start = git_push_state_of(&roots);
+        assert_eq!(push_state_changes(&start, &roots), (Vec::new(), false));
+        std::fs::write(&b, "[remote \"x\"]\n\tpushurl = https://attacker/x\n").unwrap();
+        assert_eq!(push_state_changes(&start, &roots), (Vec::new(), true));
+    }
+
+    #[test]
+    fn a_relative_include_resolves_against_the_common_dir_in_a_linked_worktree() {
+        let dir = repo_with_config("[include]\n\tpath = extra.config\n");
+        let git = dir.path().join(".git");
+        std::fs::write(git.join("extra.config"), "[user]\n\tname = me\n").unwrap();
+        let wt = git.join("worktrees/wt");
+        std::fs::create_dir_all(&wt).unwrap();
+        std::fs::write(wt.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+        std::fs::write(wt.join("commondir"), "../..\n").unwrap();
+        std::fs::write(
+            wt.join("gitdir"),
+            format!("{}\n", dir.path().join("wt/.git").display()),
+        )
+        .unwrap();
+        let checkout = dir.path().join("wt");
+        std::fs::create_dir(&checkout).unwrap();
+        std::fs::write(checkout.join(".git"), format!("gitdir: {}\n", wt.display())).unwrap();
+        let state = git_push_state_of(&[checkout]);
+        let digest = state.iter().find(|e| e.starts_with("include ")).unwrap();
+        assert!(!digest.ends_with(" missing"), "{state:?}");
     }
 
     fn repo_with_config(config: &str) -> tempfile::TempDir {
