@@ -344,6 +344,9 @@ Each UI keeps its own local commands and rendering:
 - AFK: An undecodable host frame clears the resume point, so the reconnect gets a snapshot instead
   of replaying the frame forever; Android's per-event "update skipped" notice gives way to that
   resync.
+- AFK: Only a host frame whose JSON fails to decode (`Frame::Undecodable`) clears the resume
+  point; I/O losses, stalls and over-cap frames keep it. Reason: the narrowest signal that ends the
+  replay loop without turning every network blip into a full snapshot.
 - AFK: The TUI keeps sending `deny` for an answer it cannot map (`AllowAlways`/`AllowUpdated`).
   Android keeps sending nothing for an un-offered choice. Only the "never send always allow" check
   and the label strings are shared, which is the conservative reading that changes neither
@@ -360,9 +363,9 @@ Each UI keeps its own local commands and rendering:
     later remote wire decisions sit, that supersedes the 2026-11-18 (#710) lenient-mirror line:
     "the wire DTOs live in `fontaine-remote::mirror`; both clients use them."
   - Prefix the 2026-11-18 (#710) lenient-mirror line in `### Build and release` with
-    "(Superseded by the 2026-12-17 (#938) line in `### TUI`.)".
+    "(Superseded by the <landing date> (#938) line in `### TUI`.)".
   - Annotate the 2026-12-06 (#274) Decisions line about the `undecodable snapshot` when an older
-    build reads an `/expand` card (around line 1491) with "(No longer applies since 2026-12-17
+    build reads an `/expand` card (around line 1491) with "(No longer applies since <landing date>
     (#938): an unknown entry kind decodes as `Other`.)".
 - `rust/fontaine-remote/src/lib.rs` crate doc (says the host does all file I/O itself): reword like
   the workspace-layout line (no file I/O of its own; the `fs` helpers act only on a path the
