@@ -98,10 +98,14 @@ Transport changes:
   `RemoteEvent::Oversized`.
 - `link.rs` matches `HostMsg::Event { event: RemoteEvent::Oversized, .. }`.
 - Frame decoding cannot regress into dropping the connection on a newer host's event, because
-  `RemoteEvent`, `Dialog` and `Entry` all absorb unknown kinds. A frame that is still malformed
-  (such as `set` without `at`) stays "undecodable message", as any malformed frame is today.
-- The snapshot stays `state: String` on the wire and in `ClientEvent::Snapshot`. It must be split
-  into parts, and each client parses it with `Snapshot::parse`.
+  `RemoteEvent`, `Dialog` and `Entry` all absorb unknown kinds. An event of a known kind can
+  still fail to decode (such as `set` without `at`), and that now fails the whole host frame.
+  `link.rs` clears `progress.epoch` and `progress.last_seq` before returning `Lost` for an
+  undecodable host frame, as it does for the oversized stand-in. The reconnect then gets a fresh
+  snapshot instead of a replay of the same frame, and snapshot entries decode leniently.
+- The snapshot stays `state: String`, because the host already splits it into parts
+  (`split_snapshot`) and the client reassembles them; each client parses the joined text with
+  `Snapshot::parse`.
 
 ### 2. The client mirror: shared event application
 
@@ -149,7 +153,9 @@ it implements the sink:
 Android uses `Transcripts` directly. The TUI implements `TranscriptSink` on an adapter over its
 `App`, built on the existing `mirror_set/append/truncate`. `agent_gone` also calls
 `app.view(None)` when that agent is on screen, and `retain_agents` covers the snapshot's agent
-pruning. `Applied::Cleared` is what sets `app.reprint` today.
+pruning, calling `app.view(None)` too when the agent on screen is dropped.
+`Applied::Cleared` is what sets `app.reprint` today, and `RemoteClientUi::snapshot` sets
+`app.reprint = true` after the shared `apply_snapshot`.
 
 ### 3. The client rules: `fontaine_remote::device`
 
@@ -217,9 +223,14 @@ Each UI keeps its own local commands and rendering:
   - `Dialog::Unknown` is treated like `HostOnly { what: "a prompt" }`.
 - It uses `apply_event`/`apply_snapshot`, `MessageIds`, `route_line` and `approval_answer`.
   `AllowAlways` and `AllowUpdated` still fall back to sending `deny`, as today.
-- The attach loop stops failing on an event it cannot decode. That case can no longer reach it,
-  because `ClientEvent::Event` is typed. The snapshot path still fails the attach when
-  `Snapshot::parse` errors.
+  `offered` is the `choices` of `self.shown`'s `Dialog::Approval`, and a `None` from
+  `approval_answer` reopens the dialog, as an unsent pick does today.
+- The sink adapter is `pub(crate)`, so the `event.rs` tests that drive `client_ui`'s apply
+  functions can use it.
+- The attach loop stops failing on an event it cannot decode: `ClientEvent::Event` is typed, and
+  an undecodable host frame ends the link as `Lost` with the resume point cleared (see §1), so
+  it never reaches the loop. The snapshot path still fails the attach when `Snapshot::parse`
+  errors.
 - `ui/remote.rs:1013` publishes `&event`.
 - `remote/mod.rs` re-exports `AgentSummary`, `SkillSummary` and `Dialog` from
   `fontaine_remote::mirror` for `App`'s fields, `commands::skill_summaries` and `app.rs`.
@@ -311,6 +322,9 @@ Each UI keeps its own local commands and rendering:
   notice at the host's position, an unknown event is ignored, and an unknown dialog waits on the
   host. Before, it failed the whole attach. Reason: the issue asks for one lenient model, and a
   typed `HostMsg::Event` that failed on an unknown kind would drop the connection for both clients.
+- AFK: An undecodable host frame clears the resume point, so the reconnect gets a snapshot instead
+  of replaying the frame forever; Android's per-event "update skipped" notice gives way to that
+  resync.
 - AFK: The TUI keeps sending `deny` for an answer it cannot map (`AllowAlways`/`AllowUpdated`).
   Android keeps sending nothing for an un-offered choice. Only the "never send always allow" check
   and the label strings are shared, which is the conservative reading that changes neither
@@ -326,13 +340,15 @@ Each UI keeps its own local commands and rendering:
   - Add a dated Decisions line at the end of the `### TUI` subsection of `## Decisions`, where the
     later remote wire decisions sit, that supersedes the 2026-11-18 (#710) lenient-mirror line:
     "the wire DTOs live in `fontaine-remote::mirror`; both clients use them."
+  - Prefix the 2026-11-18 (#710) lenient-mirror line in `### Build and release` with
+    "(Superseded by the (#938) line in `### TUI`.)".
 - `rust/fontaine-remote/src/lib.rs` crate doc (now "does all file I/O itself"): reword like the
   workspace-layout line (no file I/O of its own; the `fs` helpers act only on a path the caller
   hands them) and say the crate owns the device wire model and client rules.
 - `CHANGELOG.md`, `[Unreleased]` → `### Changed`, citing #938: an attached terminal shows an
   unknown entry kind from a newer host as a notice instead of failing the attach, and the device
   wire model moved into `fontaine-remote`.
-- `docs/android.md:215` stays true. `docs/remote.md`: one sentence in its limitations section that
+- `docs/android.md:215` stays true. `docs/remote.md`: one sentence in its Limits section that
   an attached terminal shows an entry kind from a newer host as a notice instead of disconnecting.
 
 ## Testing Strategy
@@ -367,8 +383,11 @@ All unit tests run against constructed values, with no network.
   stable across reopen, owner-only on Unix, a wrong-length file is `InvalidData`, no `.tmp` left
   behind), and `chain`'s tests move with it.
 - **fontaine-remote transport:** the `link.rs` keepalive test and the hub tests use typed events.
+  A new `link.rs` unit test feeds a frame holding a malformed `set` event (no `at`) and checks
+  that the pump ends as `Lost` and leaves `progress.epoch` and `last_seq` as `None`.
   A new hub test publishes a `RemoteEvent::Set` whose entry text exceeds
-  `HOST_FRAME_CAP` and checks that the published frame decodes to `RemoteEvent::Oversized`. `tests/loopback.rs` keeps its sequence and replay checks with typed
+  `HOST_FRAME_CAP` and checks that the published frame decodes to `RemoteEvent::Oversized`.
+  `tests/loopback.rs` keeps its sequence and replay checks with typed
   events. It is the existing real-iroh loopback test and catches what a pure unit test cannot:
   that a typed event survives the real framing, ring and resume path.
 - **fontaine-tui:**
@@ -387,8 +406,9 @@ All unit tests run against constructed values, with no network.
   - The mode-label check moves to `fontaine_remote::device::mode_label`: every `cycle_modes()`
     name has an entry in `MODE_LABELS`.
   - `client_ui` tests: an `Other` entry lands as a notice at its position and a later `Set` still
-    addresses the right entry; an `Unknown` dialog shows the host-waiting line. The existing
-    line-routing and approval tests keep passing.
+    addresses the right entry; an `Unknown` dialog shows the host-waiting line; a snapshot that
+    drops the viewed agent returns the view to main. The existing line-routing and approval
+    tests keep passing.
   - `approval.rs`: `Choice::label` equals the `device` constants.
 - **fontaine-android:** the existing `app.rs`, `live.rs`, `select.rs` and `ui/tests.rs` tests,
   adapted to the full entry shape. They are the coverage for Android's use of the shared rules
