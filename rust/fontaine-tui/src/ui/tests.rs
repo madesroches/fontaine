@@ -1304,7 +1304,7 @@ fn background_jobs_split_into_shells_and_monitors() {
     use fontaine_sdk::tools::jobs::JobInfo;
     let job = |monitor| JobInfo {
         id: "job-1".into(),
-        owner: "root".into(),
+        owner: ROOT_AGENT.into(),
         command: "sleep 1".into(),
         monitor,
         description: None,
