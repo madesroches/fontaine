@@ -182,6 +182,9 @@ All notable changes are recorded here. The format follows
   leaves a run of empty rows between the transcript rows already in scrollback and the rows still
   held in the live area: once rows have been written above it, the held rows continue them and
   the freed rows become padding above the input box (#990).
+- The Dev channel `build-android` job builds again: `setup-android` builds cargo-ndk from source
+  instead of downloading a binary that needs a newer glibc than the `ubuntu-22.04` runners have, and
+  `android.yml` runs on that image without a dependency cache so a PR catches this (#1000).
 - The `/accounts` models editor works on a provider that lists hundreds of models: it windows the
   list around the selection with `↑ N more` / `↓ N more` markers, takes PgUp/PgDn/Home/End, filters
   as you type (`N of M` in the title), and Tab shows only the checked models; Ctrl-A adds a name.
