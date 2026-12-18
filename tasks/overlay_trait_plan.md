@@ -77,7 +77,7 @@ The view model, `Serialize + Deserialize + Clone + Debug + PartialEq`, tagged fo
 
 ```rust
 #[serde(tag = "view", rename_all = "snake_case")]
-pub(crate) enum OverlayView { List(ListView) }
+pub(crate) enum OverlayView { List(ListView), Confirm(ConfirmView) }
 
 pub(crate) struct ListView {
     /// The line above the rows.
@@ -102,8 +102,9 @@ pub(crate) enum ListRow {
         /// (resume: `{label} ({when}{, branch}, {id})`; model picker: `{reference}{ (current)}` or
         /// `{reference} — unavailable: {reason}`).
         plain: Option<String>,
-        /// Appended after two spaces by the styled renderer (a session's age); `render` clips the
-        /// label so the row fits.
+        /// Appended after two spaces by the styled renderer (a session's age, a prompt's file
+        /// count); when set, `render` clips the label to `max(width - chars(trailing) - 6, 10)`,
+        /// whatever the marker.
         trailing: Option<String>,
         marker: Option<String>,
         current: bool,
@@ -111,10 +112,36 @@ pub(crate) enum ListRow {
     },
     Note { text: String, dim: bool },
 }
+
+/// Rewind's `Menu` and `Confirm` stages: options that always show under lines that give way.
+pub(crate) struct ConfirmView {
+    /// `rewind to: {prompt}`, clipped to width.
+    pub header: String,
+    /// Drawn as is, unclipped (Confirm of `Both`: "the conversation goes back to that prompt too").
+    pub notice: Option<String>,
+    /// The plan lines, each a `Note` clipped to width.
+    pub head: Vec<ListRow>,
+    /// Always shown between `head` and the options (Confirm: the dim shell caveat; Menu: empty).
+    pub tail: Vec<ListRow>,
+    pub options: Vec<String>,
+    /// Index into `options`.
+    pub selected: usize,
+    pub keys: String,
+}
 ```
 
-`OverlayView` has one variant now; panels and forms add theirs when they move. How rewind's
-`Confirm` stage maps onto it is Open Question 1.
+`OverlayView` has two variants now; panels and forms add theirs when they move. Rewind's `Turns`
+stage is a `List`; `Menu` and `Confirm` are `Confirm` (Menu with no `notice`, empty `head` and
+`tail`). The `Confirm` render arm is today's Confirm code: options drawn `  {option}`, clipped,
+selected bold+reversed; the lines that give way are header, notice, then `head`, and
+`room = max_rows.saturating_sub(tail.len() + options.len()).max(2)` (counting the header, not
+clamped to `MAX_ROWS`); more of them than `room` keeps `room - 1` plus a dim
+`  … {hidden} more lines`; no windowing. For Menu one line never exceeds `room >= 2`, so it is
+drawn whole and unwindowed exactly as today.
+
+The clip rule on `trailing` reproduces both pickers: resume (`  {marker} {label}  {when}`, today
+`width - when - 6`) and rewind (`  {prompt}  ({files})`, today `width - suffix - 4` with the
+suffix's two spaces, so the same `width - trailing - 6`, the row ending two columns short).
 
 Styled render draws `current` as " (current)" after the label (model picker); `marker`, when `Some`,
 is prefixed as "{marker} " and when `None` there is no marker column. Resume passes `Some("⎇")` for
@@ -126,8 +153,7 @@ branches and `Some(" ")` otherwise; rewind and the model picker pass `None`.
 and footer, folding together what each picker draws today:
 
 - header line, `empty` text when `rows` is empty, row windowing with `picker::window_start` and
-  `MAX_ROWS` (rewind's `Menu` is unwindowed today, so it follows whatever mechanism Open Question 1
-  picks), keeping the selected item's heading in view (today's model-picker rule, now for every
+  `MAX_ROWS` (lists only; rewind's unwindowed `Menu` is a `ConfirmView`, see §2), keeping the selected item's heading in view (today's model-picker rule, now for every
   list; it reproduces today's window for the model picker's "manage accounts…" row, which is always
   the last line, so no anchor flag is needed), `fit`/`clip` to width, selected row bold+reversed, headings bold in `theme.heading`;
 - footer: `filter: {filter}▏` when `filter` is `Some`, then `keys` dimmed;
@@ -135,7 +161,7 @@ and footer, folding together what each picker draws today:
 
 `view.rs` gets one arm body shared by `Layer::Models | Resume | Rewind`: fetch the view model
 through a small `App::list_overlay(layer) -> Option<OverlayView>` helper, compute the footer rows
-from it (`1 + usize::from(view.filter.is_some())`), derive `body_rows` from that, then render.
+from it (`1 + usize::from(view.filter.is_some())` for a `List`, 1 for a `Confirm`), derive `body_rows` from that, then render.
 The `Models` and `Resume` arms take the field from `ListView.filter` as `("filter: ",
 filter)`. Titles stay static per layer (`"model"`/`"guardian model"`/`"role entry"` from
 `PickerPurpose` as today, `"resume"`, `"rewind"`). The pickers' `body`,
@@ -158,13 +184,15 @@ The three picker arms in `App::handle_key` keep their `Key`→`Action` mapping b
 1. `app.rs`: `host_only_what` exhaustive `PromptKind` match with the phrases above, called by
    `device_dialog`; unit test over every kind.
 2. New `fontaine-tui/src/overlay_view.rs`: `OverlayWidget`, `OverlayView`, `ListView`, `ListRow`,
-   `render`. Declare `mod overlay_view;` in `lib.rs`. Unit tests for `render` (windowing,
-   heading kept in view, empty text, filter footer, plain vs styled, Confirm truncation) and a serde
-   round-trip of a `ListView`.
+   `ConfirmView`, `render`. Declare `mod overlay_view;` in `lib.rs`. Unit tests for `render` (windowing,
+   heading kept in view, empty text, filter footer, plain vs styled, `trailing` clip budget with and
+   without a marker, Confirm truncation, Menu unwindowed at a small `max_rows`) and a serde
+   round-trip of a `ListView` and a `ConfirmView`.
 3. `resume_picker.rs`: implement the trait; `view_model()` replaces `body_as`/`footer`; tests moved
    onto `render(view_model())`.
 4. `model_picker.rs`: same; `qualified` maps to `plain`.
-5. `rewind.rs`: same across the three stages; delete its local `MAX_ROWS` (windowing moves to `render`).
+5. `rewind.rs`: same across the three stages (`Turns` → `List` with the file count as `trailing`
+   and `marker: None`; `Menu`/`Confirm` → `Confirm`); delete its local `MAX_ROWS` (windowing moves to `render`).
 Steps 3–6 land together in one commit: each picker's old `body`/`body_as`/`footer`/`field` is deleted in 3–5 while `view.rs`, `setup.rs` and `linear.rs` still call it until 6.
 
 6. `view.rs`: one shared arm for the three picker layers via `render`; `app.rs` picker key arms go
@@ -190,11 +218,14 @@ Steps 3–6 land together in one commit: each picker's old `body`/`body_as`/`foo
 - 2026-12-17: Pickers move first; panels and forms follow in later PRs with their own view variants.
 - 2026-12-17: View models are not sent to devices yet; that is #904/#905.
 - 2026-12-17: The renderer owns windowing, so the view model is free of terminal size.
+- 2026-12-17 AFK: Rewind's `Menu` and `Confirm` stages map to a second `OverlayView::Confirm(ConfirmView)` variant whose render arm is today's Confirm truncation, not new flags on `ListView`, so their text stays unchanged and `ListView` gains no rewind-only fields.
+- 2026-12-17 AFK: `ListRow::Item` gets no clip-budget field; one fixed rule (with `trailing`, clip the label to `max(width - chars(trailing) - 6, 10)` whatever the marker) reproduces both resume's and rewind's clipping exactly.
 
 ## Documentation
 
-None: internal refactor with no user-visible change except the device's "waiting on" phrase for the six newly named prompt kinds. The device "waiting on" phrases for the six
-newly named kinds are not documented anywhere today (`docs/android.md` describes host-only dialogs generically and lists no per-kind phrase, so no doc change).
+None: internal refactor with no user-visible change except the device's "waiting on" phrase for
+the six newly named prompt kinds, which is documented nowhere today (`docs/android.md` describes
+host-only dialogs generically and lists no per-kind phrase).
 
 ## Testing Strategy
 
@@ -203,18 +234,3 @@ newly named kinds are not documented anywhere today (`docs/android.md` describes
 - Existing app.rs layer-order and paste tests, and `fontaine-tui/tests/{rewind,sessions,…}`
   integration tests, unchanged and green.
 
-## Open Questions
-
-- Rewind's `Confirm` stage (rewind.rs:248-268) truncates only the head (header, "conversation goes
-  back" line, plan lines); the dim `SHELL_CAVEAT` sits in the tail and always shows, and `room =
-  max_rows - tail.len()` counts the header and is not clamped to `MAX_ROWS`. Menu has no
-  windowing. `ListView` as defined cannot express this, and the code does not choose between two
-  mechanisms: (a) keep Confirm a `ListView` with new fields (a keep flag on `Note`, an unwindowed
-  whole-body bound, truncation counting the header), or (b) a separate `OverlayView` variant for
-  Confirm with its own render arm?
-- Resume clips its label to `width - when - 6` (row ends exactly at width; overhead `  {marker}
-  {label}  {when}`), rewind clips its prompt to `width - suffix - 4` with the suffix including its
-  2 spaces (row ends 2 columns short, no marker column); both `.max(10)`. One shared "render clips
-  the label so the row fits" rule cannot keep both unchanged. Give `ListRow::Item` a way to state
-  its clip budget (per-row overhead/slack), or accept that one picker's clipping changes and drop
-  "unchanged" for it?
