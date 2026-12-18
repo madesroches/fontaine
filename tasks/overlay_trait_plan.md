@@ -10,7 +10,7 @@ ships the issue's first two steps and the first slice of the third: make the dev
 exhaustive over `PromptKind`, define one `OverlayWidget` trait with a serialisable `view_model()`,
 and move the three pickers (`/model`, `/resume`, `/rewind`) onto it, with the terminal drawing them
 from the view model. Mirroring overlays to devices stays with #904/#905; the other widgets move in
-later PRs. No user-visible behaviour changes.
+later PRs. No user-visible change except the device's "waiting on" phrase for the six newly named prompt kinds.
 
 ## Current State
 
@@ -165,9 +165,12 @@ The three picker arms in `App::handle_key` keep their `Key`→`Action` mapping b
    onto `render(view_model())`.
 4. `model_picker.rs`: same; `qualified` maps to `plain`.
 5. `rewind.rs`: same across the three stages; delete its local `MAX_ROWS` (windowing moves to `render`).
+Steps 3–6 land together in one commit: each picker's old `body`/`body_as`/`footer`/`field` is deleted in 3–5 while `view.rs`, `setup.rs` and `linear.rs` still call it until 6.
+
 6. `view.rs`: one shared arm for the three picker layers via `render`; `app.rs` picker key arms go
    through the trait; `setup.rs` model screen and the `linear.rs` test move onto
-   `render(view_model())`.
+   `render(view_model())`; `setup.rs`'s `picker.handle_key(key)` call goes through `OverlayWidget`
+   (add `use crate::overlay_view::OverlayWidget`).
 7. Checks: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test -p
    fontaine-tui`.
 
@@ -190,7 +193,7 @@ The three picker arms in `App::handle_key` keep their `Key`→`Action` mapping b
 
 ## Documentation
 
-None: internal refactor with no user-visible change. The device "waiting on" phrases for the six
+None: internal refactor with no user-visible change except the device's "waiting on" phrase for the six newly named prompt kinds. The device "waiting on" phrases for the six
 newly named kinds are not documented anywhere today (`docs/android.md` describes host-only dialogs generically and lists no per-kind phrase, so no doc change).
 
 ## Testing Strategy
