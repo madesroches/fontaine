@@ -9,6 +9,7 @@ use crate::tools::error_chain::chain;
 use crate::tools::gate::ROOT_AGENT;
 
 use super::AgentRuntime;
+use crate::agents::spawn::Remind;
 use crate::core::afk_report::{self, AfkOutcome, AfkReport, Assessment, AssessmentResult};
 use crate::core::gate::Blocked;
 use crate::core::goal::PauseReason;
@@ -122,9 +123,9 @@ impl AgentRuntime {
             "an AFK stop ended the session's activity; /afk review lets it continue",
         );
         for id in self.state.agents().running_ids() {
-            self.kill_agent_no_remind(&id);
+            self.kill_agent(&id, Remind::No);
         }
-        self.retire_idle_agents_no_remind("the AFK stop ended the session's activity");
+        self.retire_idle_agents("the AFK stop ended the session's activity", Remind::No);
         self.state.agents().discard_root_reminders();
         for job in self.setup.jobs.snapshot().into_iter().filter(|j| j.running) {
             self.setup.jobs.kill_by_user(&job.id);

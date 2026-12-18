@@ -430,25 +430,31 @@ impl<R: FnMut(&mut App)> Ui<R> {
             Err(_) => (None, None),
         };
         let (cost_total_usd, _) = session_cost(runtime.state.usage.ledger());
-        sdk_statusline::build_payload(
-            model,
-            &cwd,
-            &project_dir,
-            added_dirs,
+        sdk_statusline::Payload {
+            model: sdk_statusline::ModelInfo::new(model),
+            cwd: cwd.display().to_string(),
+            workspace: sdk_statusline::WorkspaceInfo::new(&cwd, &project_dir, added_dirs),
             session_id,
             version,
-            effort,
-            mode,
-            guardian_model,
-            guardian_off,
+            effort: effort.map(sdk_statusline::EffortInfo::from),
+            mode: mode.as_str().to_string(),
+            guardian: sdk_statusline::GuardianInfo {
+                model: guardian_model,
+                off: guardian_off,
+            },
             recent_verdicts,
-            account_usage,
-            context.0,
-            context.1,
-            cost_total_usd,
-        )
-        .with_afk(self.app.session.afk, self.app.session.afk_stopped)
-        .with_activity(&runtime.activity().borrow())
+            afk: sdk_statusline::AfkInfo {
+                on: self.app.session.afk,
+                stopped: self.app.session.afk_stopped,
+            },
+            account_usage: account_usage
+                .iter()
+                .map(fontaine_sdk::core::quota::AccountUsage::json)
+                .collect(),
+            activity: Some(runtime.activity().borrow().to_json()),
+            context_window: sdk_statusline::ContextWindowInfo::from_usage(context.0, context.1),
+            cost: cost_total_usd.map(|total_cost_usd| sdk_statusline::CostInfo { total_cost_usd }),
+        }
     }
 
     /// Applies finished status-line results if any arrived. Returns true when a new line
@@ -1088,7 +1094,7 @@ impl<R: FnMut(&mut App)> Ui<R> {
     /// The notice lands where the human is looking: an agent's view, or the main chat.
     fn kill_agent(&mut self, runtime: &AgentRuntime, id: &str) {
         let label = agent_label(runtime, id);
-        if runtime.kill_agent(id) {
+        if runtime.kill_agent(id, fontaine_sdk::agents::spawn::Remind::Yes) {
             self.app.shown_mut().notice(format!("killed {label}"));
         }
     }

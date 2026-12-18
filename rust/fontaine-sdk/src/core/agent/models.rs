@@ -53,18 +53,30 @@ fn reaches_main(roles: &std::collections::BTreeMap<String, Vec<String>>, name: &
     false
 }
 
+/// A one-shot job's move from one entry of its model list to the next.
+pub(super) struct FallThrough<'a> {
+    pub agent: &'a str,
+    pub subject: &'a str,
+    pub chain: &'a ModelChain,
+    pub from: &'a ModelRef,
+    pub to: &'a ModelRef,
+    pub class: &'a str,
+}
+
 /// Records a one-shot job's move to the next entry of its list, and says so.
-#[allow(clippy::too_many_arguments)]
 pub(super) fn announce_fall_through(
     state: &SessionState,
     approver: &dyn Approver,
-    agent: &str,
-    subject: &str,
-    chain: &ModelChain,
-    from: &ModelRef,
-    to: &ModelRef,
-    class: &str,
+    move_: &FallThrough<'_>,
 ) {
+    let FallThrough {
+        agent,
+        subject,
+        chain,
+        from,
+        to,
+        class,
+    } = *move_;
     state.record_model_fall_through(
         agent,
         chain.role.as_deref(),
@@ -329,25 +341,8 @@ impl AgentRuntime {
     }
 
     /// Records a one-shot job's move to the next entry of its list, and says so.
-    pub(super) fn announce_fall_through(
-        &self,
-        agent: &str,
-        subject: &str,
-        chain: &ModelChain,
-        from: &ModelRef,
-        to: &ModelRef,
-        class: &str,
-    ) {
-        announce_fall_through(
-            &self.state,
-            self.approver(),
-            agent,
-            subject,
-            chain,
-            from,
-            to,
-            class,
-        );
+    pub(super) fn announce_fall_through(&self, move_: &FallThrough<'_>) {
+        announce_fall_through(&self.state, self.approver(), move_);
     }
 
     /// The reasoning effort the next main turn sends, checked against the current model. A level
@@ -461,14 +456,14 @@ impl AgentRuntime {
             }
             list.settle(index);
             tried.note(index);
-            self.announce_fall_through(
-                crate::tools::gate::ROOT_AGENT,
-                list.role.as_deref().unwrap_or("main"),
-                &list,
-                &from,
-                &to,
+            self.announce_fall_through(&FallThrough {
+                agent: crate::tools::gate::ROOT_AGENT,
+                subject: list.role.as_deref().unwrap_or("main"),
+                chain: &list,
+                from: &from,
+                to: &to,
                 class,
-            );
+            });
             return Some(FellThrough { from, to });
         }
         None

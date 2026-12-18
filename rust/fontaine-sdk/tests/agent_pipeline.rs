@@ -410,7 +410,7 @@ async fn guardian_spend_is_counted_per_agent_and_against_that_agents_budget() {
     use fontaine_sdk::agents::tree::{AgentTree, Limits};
     // Own tree: a tight per-agent token budget.
     let rig = Rig::with(Options::new(Manual));
-    let tight = AgentTree::new(
+    let tight = AgentTree::builder(
         Limits {
             subagent: Budget {
                 tokens: Some(10),
@@ -419,7 +419,8 @@ async fn guardian_spend_is_counted_per_agent_and_against_that_agents_budget() {
             ..Limits::default()
         },
         1,
-    );
+    )
+    .build();
     let id = tight
         .reserve(ROOT_AGENT, "worker", "m", Vec::new(), Ladder::Manual)
         .unwrap();
@@ -646,19 +647,16 @@ fn rig_for_spawns(
     fake: &common::pipeline::Fake,
     types: fontaine_sdk::agents::registry::AgentTypes,
 ) -> Rig {
-    let rig = Rig::with(
+    let mut tools: Vec<String> = fontaine_sdk::tools::descriptor::names()
+        .map(String::from)
+        .collect();
+    tools.push("mcp__srv__lookup".to_string());
+    Rig::with(
         Options::new(mode)
             .guardian(fake.guardian.clone())
-            .agent_types(types),
-    );
-    rig.agents.set_root_tools(|| {
-        let mut tools: Vec<String> = fontaine_sdk::tools::descriptor::names()
-            .map(String::from)
-            .collect();
-        tools.push("mcp__srv__lookup".to_string());
-        tools
-    });
-    rig
+            .agent_types(types)
+            .root_tools(tools),
+    )
 }
 
 #[tokio::test]

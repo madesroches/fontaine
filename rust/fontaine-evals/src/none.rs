@@ -177,15 +177,20 @@ pub fn session(
     }
     let audit = AuditLog::create(data, &session_id).context("audit log")?;
     let approver = Arc::new(DenyAll);
-    let agents = Arc::new(fontaine_sdk::agents::tree::AgentTree::new(
-        fontaine_sdk::agents::tree::Limits::default(),
-        1,
-    ));
-    agents.set_root_tools(|| {
-        fontaine_sdk::tools::descriptor::names()
-            .map(String::from)
-            .collect()
-    });
+    let mode = fontaine_sdk::core::gate::mode_cell(mode);
+    let agents = Arc::new(
+        fontaine_sdk::agents::tree::AgentTree::builder(
+            fontaine_sdk::agents::tree::Limits::default(),
+            1,
+        )
+        .root_mode(fontaine_sdk::core::gate::root_mode_source(&mode))
+        .root_tools(|| {
+            fontaine_sdk::tools::descriptor::names()
+                .map(String::from)
+                .collect()
+        })
+        .build(),
+    );
     Ok(Arc::new(SessionState::new(StateParams {
         session_id,
         mode,

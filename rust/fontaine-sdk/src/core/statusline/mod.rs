@@ -20,8 +20,6 @@ use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 
 use crate::core::audit::DecisionRecord;
-use crate::core::config::PermissionMode;
-use crate::core::quota::AccountUsage;
 
 /// How long a status-line command may run before it is killed. Not configurable in this
 /// iteration; a hung script must not stall the bar.
@@ -114,23 +112,46 @@ pub struct AfkInfo {
     pub stopped: bool,
 }
 
-impl Payload {
-    /// The payload with the AFK fields set; `build_payload` leaves them off.
-    pub fn with_afk(mut self, on: bool, stopped: bool) -> Payload {
-        self.afk = AfkInfo { on, stopped };
-        self
-    }
-
-    /// The payload with the session's activity set; `build_payload` leaves it off.
-    pub fn with_activity(mut self, activity: &crate::core::activity::SessionActivity) -> Payload {
-        self.activity = Some(activity.to_json());
-        self
-    }
-}
-
 #[derive(Clone, Debug, Serialize)]
 pub struct ContextWindowInfo {
     pub used_percentage: u32,
+}
+
+impl ContextWindowInfo {
+    /// `None` unless both the usage and a non-zero window are known.
+    pub fn from_usage(used: Option<u64>, window: Option<u32>) -> Option<Self> {
+        used.zip(window)
+            .and_then(|(used, window)| used_percentage(used, window))
+            .map(|used_percentage| ContextWindowInfo { used_percentage })
+    }
+}
+
+impl ModelInfo {
+    /// The model's reference doubles as its display name.
+    pub fn new(model: String) -> Self {
+        ModelInfo {
+            id: model.clone(),
+            display_name: model,
+        }
+    }
+}
+
+impl WorkspaceInfo {
+    pub fn new(cwd: &Path, project_dir: &Path, added_dirs: Vec<String>) -> Self {
+        WorkspaceInfo {
+            current_dir: cwd.display().to_string(),
+            project_dir: project_dir.display().to_string(),
+            added_dirs,
+        }
+    }
+}
+
+impl From<crate::core::effort::Effort> for EffortInfo {
+    fn from(effort: crate::core::effort::Effort) -> Self {
+        EffortInfo {
+            level: effort.as_str().to_string(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -287,60 +308,6 @@ fn strip_ansi(text: &str) -> String {
     out
 }
 
-/// Builds the payload from the pieces the TUI assembles. Kept as a free function so the TUI
-/// can read live state and pass it in without exposing runtime internals to serialization.
-// One argument per independently-sourced piece of live TUI state; a struct would only rename them.
-#[allow(clippy::too_many_arguments)]
-pub fn build_payload(
-    model: String,
-    cwd: &Path,
-    project_dir: &Path,
-    added_dirs: Vec<String>,
-    session_id: String,
-    version: String,
-    effort: Option<crate::core::effort::Effort>,
-    mode: PermissionMode,
-    guardian_model: Option<String>,
-    guardian_off: bool,
-    recent_verdicts: Vec<RecentVerdict>,
-    account_usage: Vec<AccountUsage>,
-    context_used: Option<u64>,
-    context_window: Option<u32>,
-    cost_total_usd: Option<f64>,
-) -> Payload {
-    Payload {
-        model: ModelInfo {
-            id: model.clone(),
-            display_name: model,
-        },
-        cwd: cwd.display().to_string(),
-        workspace: WorkspaceInfo {
-            current_dir: cwd.display().to_string(),
-            project_dir: project_dir.display().to_string(),
-            added_dirs,
-        },
-        session_id,
-        version,
-        effort: effort.map(|e| EffortInfo {
-            level: e.as_str().to_string(),
-        }),
-        mode: mode.as_str().to_string(),
-        guardian: GuardianInfo {
-            model: guardian_model,
-            off: guardian_off,
-        },
-        recent_verdicts,
-        afk: AfkInfo::default(),
-        account_usage: account_usage.iter().map(AccountUsage::json).collect(),
-        activity: None,
-        context_window: context_used
-            .zip(context_window)
-            .and_then(|(used, window)| used_percentage(used, window))
-            .map(|used_percentage| ContextWindowInfo { used_percentage }),
-        cost: cost_total_usd.map(|total_cost_usd| CostInfo { total_cost_usd }),
-    }
-}
-
 /// The share of the context window in use, rounded; `None` for a zero window.
 pub fn used_percentage(used: u64, window: u32) -> Option<u32> {
     (window > 0).then(|| ((used as f64 / f64::from(window)) * 100.0).round() as u32)
@@ -360,24 +327,32 @@ mod tests {
         )
     }
 
+    fn payload_of(model: &str, dir: &str, session_id: &str) -> Payload {
+        Payload {
+            model: ModelInfo::new(model.into()),
+            cwd: dir.into(),
+            workspace: WorkspaceInfo::new(Path::new(dir), Path::new(dir), Vec::new()),
+            session_id: session_id.into(),
+            version: "0.0.0".into(),
+            effort: None,
+            mode: "auto".into(),
+            guardian: GuardianInfo {
+                model: None,
+                off: false,
+            },
+            recent_verdicts: Vec::new(),
+            afk: AfkInfo::default(),
+            account_usage: Vec::new(),
+            activity: None,
+            context_window: None,
+            cost: None,
+        }
+    }
+
     fn payload() -> Payload {
-        build_payload(
-            "test/model".into(),
-            Path::new("/work"),
-            Path::new("/work"),
-            Vec::new(),
-            "s1".into(),
-            "0.0.0".into(),
-            None,
-            PermissionMode::Auto,
-            Some("guardian/model".into()),
-            false,
-            Vec::new(),
-            Vec::new(),
-            None,
-            None,
-            None,
-        )
+        let mut p = payload_of("test/model", "/work", "s1");
+        p.guardian.model = Some("guardian/model".into());
+        p
     }
 
     #[tokio::test]
@@ -453,23 +428,9 @@ mod tests {
 
     #[test]
     fn payload_omits_absent_values() {
-        let p = build_payload(
-            "a/b".into(),
-            Path::new("/w"),
-            Path::new("/w"),
-            vec!["/extra".into()],
-            "s".into(),
-            env!("CARGO_PKG_VERSION").into(),
-            None,
-            PermissionMode::Manual,
-            None,
-            false,
-            Vec::new(),
-            Vec::new(),
-            None,
-            None,
-            None,
-        );
+        let mut p = payload_of("a/b", "/w", "s");
+        p.workspace.added_dirs = vec!["/extra".into()];
+        p.version = env!("CARGO_PKG_VERSION").into();
         let value = serde_json::to_value(&p).unwrap();
         assert!(value.get("effort").is_none());
         assert!(value.get("context_window").is_none());
@@ -484,24 +445,9 @@ mod tests {
 
     #[test]
     fn context_window_used_percentage_rounds() {
-        let p = build_payload(
-            "a/b".into(),
-            Path::new("/w"),
-            Path::new("/w"),
-            Vec::new(),
-            "s".into(),
-            "0".into(),
-            None,
-            PermissionMode::Auto,
-            None,
-            false,
-            Vec::new(),
-            Vec::new(),
-            Some(1_600),
-            Some(10_000),
-            None,
-        );
-        assert_eq!(p.context_window.unwrap().used_percentage, 16);
+        let context = ContextWindowInfo::from_usage(Some(1_600), Some(10_000));
+        assert_eq!(context.unwrap().used_percentage, 16);
+        assert!(ContextWindowInfo::from_usage(Some(1), Some(0)).is_none());
     }
 
     #[test]

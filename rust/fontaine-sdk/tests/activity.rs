@@ -777,24 +777,27 @@ fn the_shared_object_is_what_the_status_line_carries() {
         pending_notifications: 0,
         queued_prompts: 4,
     };
-    let payload = fontaine_sdk::core::statusline::build_payload(
-        "m".into(),
-        std::path::Path::new("/w"),
-        std::path::Path::new("/w"),
-        Vec::new(),
-        "s".into(),
-        "1".into(),
-        None,
-        Manual,
-        None,
-        false,
-        Vec::new(),
-        Vec::new(),
-        None,
-        None,
-        None,
-    )
-    .with_activity(&activity);
+    use fontaine_sdk::core::statusline as sl;
+    let dir = std::path::Path::new("/w");
+    let payload = sl::Payload {
+        model: sl::ModelInfo::new("m".into()),
+        cwd: "/w".into(),
+        workspace: sl::WorkspaceInfo::new(dir, dir, Vec::new()),
+        session_id: "s".into(),
+        version: "1".into(),
+        effort: None,
+        mode: Manual.as_str().to_string(),
+        guardian: sl::GuardianInfo {
+            model: None,
+            off: false,
+        },
+        recent_verdicts: Vec::new(),
+        afk: sl::AfkInfo::default(),
+        account_usage: Vec::new(),
+        activity: Some(activity.to_json()),
+        context_window: None,
+        cost: None,
+    };
     let json = serde_json::to_value(&payload).unwrap();
     assert_eq!(json["activity"], activity.to_json());
     assert_eq!(ActivityReason::Clear.as_str(), "clear");

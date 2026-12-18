@@ -8,8 +8,8 @@ use rig_core::tool::{Tool, ToolContext, ToolExecutionError, ToolOutput};
 use serde::Deserialize;
 use serde_json::json;
 
-use crate::agents::root_ledger::{AgentEvent, RootLedger};
-use crate::agents::spawn::task_event;
+use crate::agents::root_ledger::AgentEvent;
+use crate::agents::spawn::{Spawner, task_event};
 use crate::agents::tasks::{BoardError, Task, TaskBoard, TaskStatus, Teams};
 use crate::agents::tree::AgentTree;
 use crate::tools::agent_id;
@@ -184,16 +184,16 @@ pub struct BoardUpdateArgs {
 
 #[derive(Clone)]
 pub struct BoardUpdateTool {
-    pub tree: Arc<AgentTree>,
-    pub ledger: Arc<dyn RootLedger>,
+    pub spawner: Spawner,
 }
 
 impl BoardUpdateTool {
     /// The board `create` adds to: the caller's own when it can start agents to work it, else the
     /// board of the parent it serves.
     fn create_board(&self, teams: &Teams, agent: &str) -> Arc<TaskBoard> {
-        let can_spawn = self.tree.tools_of(agent).iter().any(|tool| tool == "agent");
-        match self.tree.parent_of(agent) {
+        let tree = &self.spawner.tree;
+        let can_spawn = tree.tools_of(agent).iter().any(|tool| tool == "agent");
+        match tree.parent_of(agent) {
             Some(parent) if !can_spawn => teams.boards.own(&parent),
             _ => teams.boards.own(agent),
         }
@@ -206,7 +206,7 @@ impl BoardUpdateTool {
         agent: &str,
         id: &str,
     ) -> Result<Arc<TaskBoard>, ToolExecutionError> {
-        let parent = self.tree.parent_of(agent);
+        let parent = self.spawner.tree.parent_of(agent);
         teams
             .boards
             .find(agent, parent.as_deref(), id)
@@ -268,7 +268,7 @@ impl Tool for BoardUpdateTool {
         args: BoardUpdateArgs,
     ) -> Result<ToolOutput, ToolExecutionError> {
         let agent = agent_id::caller(context)?;
-        let teams = board_of(&self.tree)?;
+        let teams = board_of(&self.spawner.tree)?;
         let (event, task) = match args.action {
             BoardAction::Create => {
                 let title = need(&args.title, "title", "create")?;
@@ -326,7 +326,7 @@ impl Tool for BoardUpdateTool {
                 ("released", task)
             }
         };
-        task_event(event, &agent, &self.tree.name_of(&agent), &task.id);
+        task_event(event, &agent, &self.spawner.tree.name_of(&agent), &task.id);
         let caller = agent.clone();
         let ledger_event = match event {
             "created" => AgentEvent::TaskCreated {
@@ -346,10 +346,10 @@ impl Tool for BoardUpdateTool {
                 agent,
             },
         };
-        self.ledger.append_event(ledger_event);
+        self.spawner.ledger.append_event(ledger_event);
         // A task that became claimable may be work for an owner that is idle or between turns.
         if matches!(event, "created" | "completed" | "released") {
-            crate::agents::spawn::remind_owners(&self.tree, &self.ledger, Some(&caller));
+            self.spawner.remind_owners(Some(&caller));
         }
         Ok(ToolOutput::json(json!({
             "task": task.id,
