@@ -132,6 +132,10 @@ All notable changes are recorded here. The format follows
 - TUI: text cut to fit in the `/model` and `/resume` pickers, the queued-message row and the
   slash-command menu now ends in `…`, like every other overlay, and the TUI's clipping,
   list-cursor, prompt-opening and dialog-id helpers are each written once (#944).
+- A paired device waiting on a host-only prompt now names it (an MCP server decision, a bug report
+  confirmation, a skill trust decision, a plugin approval, the auto-mode setup review) instead of
+  "a prompt". The `/model`, `/resume` and `/rewind` pickers share one overlay trait and a
+  serialisable view model that the terminal draws from; their text is unchanged (#934).
 
 ### Fixed
 
