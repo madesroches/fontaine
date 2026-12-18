@@ -2533,6 +2533,9 @@ mod tests {
             harness.render(&mut app, "filling");
         }
         assert!(!harness.scrollback().is_empty());
+        app.input.set_text("a\nb\nc\nd\ne");
+        harness.render_unchecked(&mut app);
+        app.input.set_text("");
         app.transcript.clear();
         app.transcript.notice("after the rewind");
         harness.render(&mut app, "after the rewind");
