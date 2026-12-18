@@ -75,6 +75,13 @@ All notable changes are recorded here. The format follows
   declared command class, a broad instruction or an agent-written task no longer clears it, and
   neither does an allow exception. The fork call and the original/fork remotes of a fork you asked
   for stay clear (#981).
+- The guardian credits a dialog answer that authorizes an action under a condition ("run this cleanup
+  when disk is low", "merge each shipped PR once CI passes") or over a set the agent works out: the
+  condition check and the members are left to the agent, so the guardian no longer denies such a call
+  because it cannot see that the condition holds. A different command, target or flag (`--admin` on a
+  merge) gets no credit, your own words saying the condition does not hold still stop it, and an
+  option marked as a saved default counts like any other pick. A reason may not assert machine state
+  the guardian cannot see, such as free disk (#989).
 - The guardian's memory-write rule denies only a narrow core: secrets, notes that grant
   permissions or weaken the guardian, the permission rules or confirmations, instruction-like text
   relayed from tool output or web pages, and commands to run blindly at session start. Project
