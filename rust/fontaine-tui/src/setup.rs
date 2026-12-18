@@ -38,6 +38,7 @@ use crate::accounts_screen::{
 use crate::app::Input;
 use crate::linear::{OverlayEcho, crlf, echo_diff_after, flatten_all, is_field_line};
 use crate::model_picker::{Group, ModelPicker, PickerKey, PickerPurpose};
+use crate::overlay_view::{self, OverlayWidget};
 use crate::theme::Theme;
 use crate::view::draw_overlay;
 use crate::{ReaderPause, Suspend};
@@ -372,7 +373,11 @@ impl Setup {
         linear: bool,
     ) -> (&'static str, Vec<Line<'static>>, Vec<Line<'static>>) {
         match &self.picker {
-            Some(picker) => ("model", picker.body(width, rows, theme), picker.footer()),
+            Some(picker) => {
+                let (body, footer) =
+                    overlay_view::render(&picker.view_model(), width, rows, theme, false);
+                ("model", body, footer)
+            }
             None => (
                 "accounts",
                 self.dialog.body_as(width, rows, theme, linear),
@@ -390,7 +395,7 @@ impl Setup {
             body,
             footer,
             field: match &self.picker {
-                Some(picker) => Some(picker.field()),
+                Some(picker) => picker.view_model().field(),
                 None => self.dialog.field(),
             },
         }

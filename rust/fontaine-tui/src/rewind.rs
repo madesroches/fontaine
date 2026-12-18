@@ -4,14 +4,9 @@
 
 use fontaine_sdk::core::checkpoint::{PlannedFile, RewindPlan, RewindWhat, TurnSummary};
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind};
-use ratatui::style::{Modifier, Style};
-use ratatui::text::Line;
 
+use crate::overlay_view::{ConfirmView, ListRow, ListView, OverlayView, OverlayWidget};
 use crate::picker::ListCursor;
-use crate::text::clip;
-
-/// The most rows the body shows at once.
-const MAX_ROWS: usize = 14;
 
 const SHELL_CAVEAT: &str = "changes made through the shell, `!` commands or MCP tools are not tracked and stay as they are";
 
@@ -109,8 +104,12 @@ impl RewindPicker {
             vec![("Restore", Some(false)), ("Cancel", None)]
         }
     }
+}
 
-    pub fn handle_key(&mut self, key: KeyEvent) -> RewindKey {
+impl OverlayWidget for RewindPicker {
+    type Key = RewindKey;
+
+    fn handle_key(&mut self, key: KeyEvent) -> RewindKey {
         if key.kind == KeyEventKind::Release {
             return RewindKey::None;
         }
@@ -203,109 +202,82 @@ impl RewindPicker {
         RewindKey::None
     }
 
-    fn row(text: String, chosen: bool, width: usize) -> Line<'static> {
-        let style = if chosen {
-            Style::default().add_modifier(Modifier::BOLD | Modifier::REVERSED)
-        } else {
-            Style::default()
-        };
-        Line::styled(clip(&format!("  {text}"), width), style)
-    }
-
-    /// `max_rows` bounds the rows under the header.
-    pub fn body_as(&self, width: usize, max_rows: usize) -> Vec<Line<'static>> {
-        let dim = Style::default().add_modifier(Modifier::DIM);
+    fn view_model(&self) -> OverlayView {
         match &self.stage {
-            Stage::Turns => {
-                let mut out = vec![Line::raw(clip("rewind to the start of a prompt", width))];
-                if self.turns.is_empty() {
-                    out.push(Line::styled("no prompt to rewind to yet", dim));
-                    return out;
-                }
-                let rows: Vec<Line<'static>> = self
+            Stage::Turns => OverlayView::List(ListView {
+                header: "rewind to the start of a prompt".to_string(),
+                filter: None,
+                rows: self
                     .turns
                     .iter()
-                    .enumerate()
-                    .map(|(i, turn)| {
-                        let files = match turn.files {
-                            0 => "no files".to_string(),
-                            1 => "1 file".to_string(),
-                            n => format!("{n} files"),
-                        };
-                        let suffix = format!("  ({files})");
-                        let room = width.saturating_sub(suffix.chars().count() + 4).max(10);
-                        let prompt = clip(&first_line(&turn.prompt), room);
-                        Self::row(format!("{prompt}{suffix}"), i == self.selected.get(), width)
+                    .map(|turn| ListRow::Item {
+                        label: first_line(&turn.prompt),
+                        plain: None,
+                        trailing: Some(match turn.files {
+                            0 => "(no files)".to_string(),
+                            1 => "(1 file)".to_string(),
+                            n => format!("({n} files)"),
+                        }),
+                        marker: None,
+                        current: false,
+                        dim: false,
                     })
-                    .collect();
-                let window = max_rows.clamp(1, MAX_ROWS);
-                let start = self.selected.window_start(rows.len(), window);
-                out.extend(rows.into_iter().skip(start).take(window));
-                out
-            }
-            Stage::Menu { plan, selected } => {
-                let mut out = vec![Line::raw(clip(
-                    &format!("rewind to: {}", first_line(&plan.prompt)),
-                    width,
-                ))];
-                for (i, (_, label)) in CHOICES.iter().enumerate() {
-                    out.push(Self::row((*label).to_string(), i == selected.get(), width));
-                }
-                out
-            }
+                    .collect(),
+                selected: (!self.turns.is_empty()).then_some(self.selected.get()),
+                empty: Some("no prompt to rewind to yet".to_string()),
+                keys: "↑/↓ select · Enter choose · Esc cancel".to_string(),
+            }),
+            Stage::Menu { plan, selected } => OverlayView::Confirm(ConfirmView {
+                header: format!("rewind to: {}", first_line(&plan.prompt)),
+                notice: None,
+                head: Vec::new(),
+                tail: Vec::new(),
+                options: CHOICES
+                    .iter()
+                    .map(|(_, label)| (*label).to_string())
+                    .collect(),
+                selected: selected.get(),
+                keys: "↑/↓ select · Enter confirm · Esc back".to_string(),
+            }),
             Stage::Confirm {
                 plan,
                 what,
                 selected,
-            } => {
-                let mut head = vec![Line::raw(clip(
-                    &format!("rewind to: {}", first_line(&plan.prompt)),
-                    width,
-                ))];
-                if *what == RewindWhat::Both {
-                    head.push(Line::raw("the conversation goes back to that prompt too"));
-                }
-                head.extend(plan_lines(plan, width));
-                let mut tail = vec![Line::styled(clip(SHELL_CAVEAT, width), dim)];
-                for (i, (label, _)) in Self::confirm_options(plan).iter().enumerate() {
-                    tail.push(Self::row((*label).to_string(), i == selected.get(), width));
-                }
-                // The options come last and always show; a long file list gives way to them.
-                let room = max_rows.saturating_sub(tail.len()).max(2);
-                if head.len() > room {
-                    let hidden = head.len() - (room - 1);
-                    head.truncate(room - 1);
-                    head.push(Line::styled(format!("  … {hidden} more lines"), dim));
-                }
-                head.extend(tail);
-                head
-            }
+            } => OverlayView::Confirm(ConfirmView {
+                header: format!("rewind to: {}", first_line(&plan.prompt)),
+                notice: (*what == RewindWhat::Both)
+                    .then(|| "the conversation goes back to that prompt too".to_string()),
+                head: plan_lines(plan),
+                tail: vec![ListRow::Note {
+                    text: SHELL_CAVEAT.to_string(),
+                    dim: true,
+                }],
+                options: Self::confirm_options(plan)
+                    .iter()
+                    .map(|(label, _)| (*label).to_string())
+                    .collect(),
+                selected: selected.get(),
+                keys: "↑/↓ select · Enter confirm · Esc back".to_string(),
+            }),
         }
-    }
-
-    pub fn footer(&self) -> Vec<Line<'static>> {
-        let dim = Style::default().add_modifier(Modifier::DIM);
-        let text = match self.stage {
-            Stage::Turns => "↑/↓ select · Enter choose · Esc cancel",
-            Stage::Menu { .. } | Stage::Confirm { .. } => "↑/↓ select · Enter confirm · Esc back",
-        };
-        vec![Line::styled(text, dim)]
     }
 }
 
-fn plan_lines(plan: &RewindPlan, width: usize) -> Vec<Line<'static>> {
-    let dim = Style::default().add_modifier(Modifier::DIM);
+fn plan_lines(plan: &RewindPlan) -> Vec<ListRow> {
     let mut out = Vec::new();
     let mut group = |title: &str, files: Vec<String>| {
         if files.is_empty() {
             return;
         }
-        out.push(Line::raw(clip(
-            &format!("{title} ({}):", files.len()),
-            width,
-        )));
+        out.push(ListRow::Note {
+            text: format!("{title} ({}):", files.len()),
+            dim: false,
+        });
         for file in files {
-            out.push(Line::styled(clip(&format!("    {file}"), width), dim));
+            out.push(ListRow::Note {
+                text: format!("    {file}"),
+                dim: true,
+            });
         }
     };
     let shown = |f: &PlannedFile| f.path.display().to_string();
@@ -325,7 +297,10 @@ fn plan_lines(plan: &RewindPlan, width: usize) -> Vec<Line<'static>> {
             .collect(),
     );
     if plan.files.is_empty() {
-        out.push(Line::styled("no file was changed by tracked edits", dim));
+        out.push(ListRow::Note {
+            text: "no file was changed by tracked edits".to_string(),
+            dim: true,
+        });
     }
     out
 }
@@ -338,6 +313,8 @@ mod tests {
     use ratatui::crossterm::event::KeyModifiers;
 
     use super::*;
+    use crate::overlay_view::render;
+    use crate::theme::Theme;
 
     fn key(code: KeyCode) -> KeyEvent {
         KeyEvent::new(code, KeyModifiers::NONE)
@@ -370,8 +347,8 @@ mod tests {
     }
 
     fn text(picker: &RewindPicker) -> String {
-        picker
-            .body_as(80, 14)
+        render(&picker.view_model(), 80, 14, &Theme::default(), false)
+            .0
             .iter()
             .map(|l| l.to_string())
             .collect::<Vec<_>>()
@@ -493,10 +470,10 @@ mod tests {
             }],
             ..plan(1, false)
         };
-        let lines: Vec<String> = plan_lines(&plan, 80)
-            .iter()
-            .map(|l| l.to_string())
-            .collect();
-        assert!(lines[0].starts_with("files restored (1)"), "{lines:?}");
+        let lines = plan_lines(&plan);
+        assert!(
+            matches!(&lines[0], ListRow::Note { text, .. } if text.starts_with("files restored (1)")),
+            "{lines:?}"
+        );
     }
 }

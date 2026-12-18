@@ -13,6 +13,7 @@ use crate::dialogs::{Dialog, DialogKind};
 use crate::input::{InputBuffer, PendingMedia, wrap};
 use crate::model_picker::PickerPurpose;
 use crate::notify::PromptKind;
+use crate::overlay_view;
 use crate::overlays::Layer;
 use crate::text::clip;
 use crate::transcript::link_style;
@@ -497,40 +498,25 @@ fn layer_overlay(
             };
             Overlay::new(kind.title(), body, footer).with_instance(dialog.id())
         }
-        Layer::Models => {
-            let Some(picker) = &app.models else {
-                unreachable!("models is the top layer, so it is open")
+        Layer::Models | Layer::Resume | Layer::Rewind => {
+            let view = app
+                .list_overlay(layer)
+                .expect("a picker is the top layer, so it is open");
+            let title = match (layer, &app.models) {
+                (Layer::Models, Some(picker)) => match picker.purpose() {
+                    PickerPurpose::Main => "model",
+                    PickerPurpose::Guardian => "guardian model",
+                    PickerPurpose::RoleEntry => "role entry",
+                },
+                (Layer::Resume, _) => "resume",
+                _ => "rewind",
             };
-            let title = match picker.purpose() {
-                PickerPurpose::Main => "model",
-                PickerPurpose::Guardian => "guardian model",
-                PickerPurpose::RoleEntry => "role entry",
-            };
-            let footer = picker.footer();
-            let rows = body_rows(app, width, height, footer.len());
+            let rows = body_rows(app, width, height, view.footer_rows());
+            let (body, footer) = overlay_view::render(&view, width, rows, theme, linear);
             Overlay {
-                field: Some(picker.field()),
-                ..Overlay::new(title, picker.body_as(width, rows, theme, linear), footer)
+                field: view.field(),
+                ..Overlay::new(title, body, footer)
             }
-        }
-        Layer::Resume => {
-            let Some(picker) = &app.resume else {
-                unreachable!("resume is the top layer, so it is open")
-            };
-            let footer = picker.footer();
-            let rows = body_rows(app, width, height, footer.len());
-            Overlay {
-                field: Some(picker.field()),
-                ..Overlay::new("resume", picker.body_as(width, rows, linear), footer)
-            }
-        }
-        Layer::Rewind => {
-            let Some(picker) = &app.rewind else {
-                unreachable!("rewind is the top layer, so it is open")
-            };
-            let footer = picker.footer();
-            let rows = body_rows(app, width, height, footer.len());
-            Overlay::new("rewind", picker.body_as(width, rows), footer)
         }
         Layer::Config => {
             let Some(panel) = &app.config else {
