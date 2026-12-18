@@ -1414,7 +1414,7 @@ pub fn checkin_prompt_text(check: &CheckIn) -> String {
         ""
     };
     format!(
-        "[Harness note, not the user's words: a goal is active and background work is still running:{work}\nRead its output; if it is progressing, end your turn and keep waiting; fix or stop anything that is stuck.{paused}]\n\nGoal: {}",
+        "[Harness note, not the user's words: a goal is active and background work is still running:{work}\nRead its output; if it is progressing, end your turn and keep waiting; fix or stop anything that is stuck. A job listed with an owning agent is reached through that agent (`send_message`), since your `job_output` and `job_cancel` cannot reach it.{paused}]\n\nGoal: {}",
         check.condition
     )
 }

@@ -22,10 +22,16 @@ use rig_tools::process::{Group, OutputLine, Process, STOP_GRACE};
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 
+use crate::tools::gate::ROOT_AGENT;
 use crate::tools::lock::{lock, lock_recovering};
 
-/// Most background and monitor jobs running at once.
+/// Most background and monitor jobs running at once, across every agent.
 pub const MAX_RUNNING: usize = 8;
+/// Most jobs one subagent may have running.
+pub const MAX_RUNNING_PER_SUBAGENT: usize = 2;
+/// Most jobs all subagents together may have running; the rest of [`MAX_RUNNING`] is kept for
+/// the main conversation, which the per-subagent cap alone would not do with several subagents.
+pub const MAX_RUNNING_SUBAGENTS: usize = MAX_RUNNING - 2;
 /// Output a job keeps; older lines are dropped and counted.
 const BUFFER_BYTES: usize = 1024 * 1024;
 /// Output past which a job is killed.
@@ -71,8 +77,14 @@ impl ContextValue for NoPromote {
 pub enum JobError {
     UnknownJob(String),
     TooMany,
+    /// The calling subagent already runs [`MAX_RUNNING_PER_SUBAGENT`] jobs.
+    TooManyForAgent,
+    /// Subagents together already run [`MAX_RUNNING_SUBAGENTS`] jobs.
+    TooManyForSubagents,
     NotRoot,
-    Spawn { source: io::Error },
+    Spawn {
+        source: io::Error,
+    },
 }
 
 impl fmt::Display for JobError {
@@ -82,6 +94,15 @@ impl fmt::Display for JobError {
             JobError::TooMany => write!(
                 f,
                 "{MAX_RUNNING} jobs are already running; stop one with job_cancel first"
+            ),
+            JobError::TooManyForAgent => write!(
+                f,
+                "you already run {MAX_RUNNING_PER_SUBAGENT} monitors; stop one with job_cancel first"
+            ),
+            JobError::TooManyForSubagents => write!(
+                f,
+                "subagents already run {MAX_RUNNING_SUBAGENTS} jobs, the most they may run \
+                 together; wait for one to end"
             ),
             JobError::NotRoot => write!(f, "only the main agent runs background jobs"),
             JobError::Spawn { .. } => write!(f, "could not run sh"),
@@ -102,6 +123,8 @@ impl std::error::Error for JobError {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct JobNote {
     pub job: String,
+    /// The agent that started the job, which the note is for.
+    pub owner: String,
     pub text: String,
 }
 
@@ -415,6 +438,7 @@ struct Monitor {
 
 struct Job {
     id: String,
+    owner: String,
     command: String,
     mode: Mode,
     started: Instant,
@@ -449,6 +473,7 @@ impl Job {
     fn info(&self) -> JobInfo {
         JobInfo {
             id: self.id.clone(),
+            owner: self.owner.clone(),
             command: self.command.clone(),
             monitor: self.monitor.is_some(),
             description: self.monitor.as_ref().map(|m| m.description.clone()),
@@ -495,6 +520,35 @@ impl Inner {
 
     fn counted(&self) -> usize {
         self.jobs.iter().filter(|job| job.counts()).count()
+    }
+
+    fn counted_by(&self, owner: &str) -> usize {
+        self.jobs
+            .iter()
+            .filter(|job| job.counts() && job.owner == owner)
+            .count()
+    }
+
+    fn counted_by_subagents(&self) -> usize {
+        self.jobs
+            .iter()
+            .filter(|job| job.counts() && job.owner != ROOT_AGENT)
+            .count()
+    }
+
+    fn room_for(&self, owner: &str) -> Result<(), JobError> {
+        if owner != ROOT_AGENT {
+            if self.counted_by(owner) >= MAX_RUNNING_PER_SUBAGENT {
+                return Err(JobError::TooManyForAgent);
+            }
+            if self.counted_by_subagents() >= MAX_RUNNING_SUBAGENTS {
+                return Err(JobError::TooManyForSubagents);
+            }
+        }
+        if self.counted() >= MAX_RUNNING {
+            return Err(JobError::TooMany);
+        }
+        Ok(())
     }
 
     fn remove(&mut self, id: &str) {
@@ -596,6 +650,7 @@ impl Shared {
         }
         let note = JobNote {
             job: job.id.clone(),
+            owner: job.owner.clone(),
             text,
         };
         self.post(note);
@@ -628,6 +683,7 @@ impl Shared {
                 if job.monitor.is_none() {
                     let note = JobNote {
                         job: job.id.clone(),
+                        owner: job.owner.clone(),
                         text: format!("[Background job {} was killed by the user.]", job.id),
                     };
                     self.post(note);
@@ -712,6 +768,7 @@ fn end_note(job: &Job) -> JobNote {
     }
     JobNote {
         job: job.id.clone(),
+        owner: job.owner.clone(),
         text,
     }
 }
@@ -730,6 +787,8 @@ pub fn format_age(age: Duration) -> String {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct JobInfo {
     pub id: String,
+    /// The id of the agent that started it.
+    pub owner: String,
     pub command: String,
     pub monitor: bool,
     /// A monitor's own description of what it watches.
@@ -742,6 +801,8 @@ pub struct JobInfo {
 
 /// What a job started with.
 pub struct Start {
+    /// The id of the agent whose call started the job; `ROOT_AGENT` for the main conversation.
+    pub owner: String,
     pub command: String,
     pub background: bool,
     pub monitor: Option<MonitorSpec>,
@@ -830,9 +891,18 @@ impl Jobs {
         *lock(&self.shared.sink, "job sink") = Some(sink);
     }
 
-    /// Whether another background job or monitor may start.
-    pub fn has_room(&self) -> bool {
-        lock(&self.shared.inner, "job registry").counted() < MAX_RUNNING
+    /// Whether another background job or monitor may start for `owner`, and the cap that stops
+    /// it if not.
+    pub fn has_room_for(&self, owner: &str) -> Result<(), JobError> {
+        lock(&self.shared.inner, "job registry").room_for(owner)
+    }
+
+    /// Whether `owner` has a job or monitor running.
+    pub fn owns_running(&self, owner: &str) -> bool {
+        lock(&self.shared.inner, "job registry")
+            .jobs
+            .iter()
+            .any(|job| job.running() && job.owner == owner)
     }
 
     /// Registers `process` as a job and starts the thread that runs it.
@@ -851,8 +921,8 @@ impl Jobs {
         });
         let id = {
             let mut inner = lock(&self.shared.inner, "job registry");
-            if background && inner.counted() >= MAX_RUNNING {
-                return Err(JobError::TooMany);
+            if background {
+                inner.room_for(&spec.owner)?;
             }
             let id = loop {
                 let candidate = format!("job-{}", &uuid::Uuid::new_v4().simple().to_string()[..4]);
@@ -863,6 +933,7 @@ impl Jobs {
             let now = Instant::now();
             inner.jobs.push(Job {
                 id: id.clone(),
+                owner: spec.owner,
                 command: spec.command,
                 mode: if background {
                     Mode::Background
@@ -1001,6 +1072,16 @@ impl Jobs {
             .collect()
     }
 
+    /// The jobs `owner` started.
+    pub fn snapshot_of(&self, owner: &str) -> Vec<JobInfo> {
+        lock(&self.shared.inner, "job registry")
+            .jobs
+            .iter()
+            .filter(|job| job.owner == owner)
+            .map(Job::info)
+            .collect()
+    }
+
     /// The jobs that keep a goal waiting: background shells and monitors still running.
     pub fn running_background(&self) -> Vec<JobInfo> {
         lock(&self.shared.inner, "job registry")
@@ -1026,7 +1107,12 @@ impl Jobs {
     /// returns posts no note. A monitor has no read path: the wait reports only whether a note
     /// went out since it began, the monitor ended, or the wait expired, and its end note is
     /// posted by the parked guard, exactly once.
-    pub async fn output(&self, id: &str, wait: Duration) -> Result<JobOutput, JobError> {
+    pub async fn output(
+        &self,
+        caller: &str,
+        id: &str,
+        wait: Duration,
+    ) -> Result<JobOutput, JobError> {
         let mut changes = self.shared.changed.subscribe();
         let deadline = Instant::now().checked_add(wait);
         let mut waiting: Option<WaitGuard> = None;
@@ -1038,6 +1124,7 @@ impl Jobs {
                 let mut inner = lock(&self.shared.inner, "job registry");
                 let job = inner
                     .find_mut(id)
+                    .filter(|job| job.owner == caller)
                     .ok_or_else(|| JobError::UnknownJob(id.to_owned()))?;
                 if job.monitor.is_some() {
                     let watermark = *watermark.get_or_insert_with(|| {
@@ -1100,14 +1187,15 @@ impl Jobs {
         }
     }
 
-    /// Stops `id` and returns what it printed since it was last read.
-    pub async fn cancel(&self, id: &str) -> Result<Read, JobError> {
+    /// Stops `id`, a job `caller` started, and returns what it printed since it was last read.
+    pub async fn cancel(&self, caller: &str, id: &str) -> Result<Read, JobError> {
         let mut changes = self.shared.changed.subscribe();
         // A job that ended before this call keeps its end news's marker, so it is told once.
         let ours = {
             let inner = lock(&self.shared.inner, "job registry");
             let job = inner
                 .find(id)
+                .filter(|job| job.owner == caller)
                 .ok_or_else(|| JobError::UnknownJob(id.to_owned()))?;
             job.running() && job.control.request(Kill::Model)
         };
@@ -1130,13 +1218,28 @@ impl Jobs {
 
     /// Stops every running job and waits for their threads to end it. Nothing is posted.
     pub async fn terminate_all(&self) {
+        self.stop_where(|_| true).await;
+    }
+
+    /// Stops the running jobs `owner` started and waits for their threads to end them. Nothing
+    /// is posted.
+    pub async fn stop_owned(&self, owner: &str) {
+        self.stop_where(|job| job.owner == owner).await;
+    }
+
+    async fn stop_where(&self, wanted: impl Fn(&Job) -> bool) {
         let mut changes = self.shared.changed.subscribe();
-        self.request_all();
+        {
+            let inner = lock(&self.shared.inner, "job registry");
+            for job in inner.jobs.iter().filter(|job| job.running() && wanted(job)) {
+                job.control.request(Kill::Shutdown);
+            }
+        }
         let give_up = Instant::now() + STOP_GRACE + Duration::from_secs(5);
         while lock(&self.shared.inner, "job registry")
             .jobs
             .iter()
-            .any(Job::running)
+            .any(|job| job.running() && wanted(job))
             && Instant::now() < give_up
         {
             let _ = tokio::time::timeout(POLL * 10, changes.changed()).await;
@@ -1167,13 +1270,6 @@ impl Jobs {
             && Instant::now() < deadline
         {
             let _ = tokio::time::timeout(POLL * 10, changes.changed()).await;
-        }
-    }
-
-    fn request_all(&self) {
-        let inner = lock(&self.shared.inner, "job registry");
-        for job in inner.jobs.iter().filter(|job| job.running()) {
-            job.control.request(Kill::Shutdown);
         }
     }
 }

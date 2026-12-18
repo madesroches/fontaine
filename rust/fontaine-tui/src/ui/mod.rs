@@ -564,6 +564,8 @@ impl<R: FnMut(&mut App)> Ui<R> {
             .snapshot()
             .into_iter()
             .map(|job| JobRow {
+                owner_name: (job.owner != ROOT_AGENT)
+                    .then(|| runtime.state.agents().name_of(&job.owner)),
                 id: job.id,
                 command: job.command,
                 monitor: job.monitor,

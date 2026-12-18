@@ -2315,6 +2315,11 @@ fn goal_pause_reasons(runtime: &fontaine_sdk::core::agent::AgentRuntime) -> Vec<
 /// A monitor on a process that outlives the test body, the way a watch outlives a turn.
 #[cfg(unix)]
 fn start_monitor(runtime: &fontaine_sdk::core::agent::AgentRuntime) -> String {
+    start_monitor_as(runtime, fontaine_sdk::tools::gate::ROOT_AGENT)
+}
+
+#[cfg(unix)]
+fn start_monitor_as(runtime: &fontaine_sdk::core::agent::AgentRuntime, owner: &str) -> String {
     let process = rig_tools::process::Launcher::default()
         .spawn(
             "sh",
@@ -2326,6 +2331,7 @@ fn start_monitor(runtime: &fontaine_sdk::core::agent::AgentRuntime) -> String {
         .jobs()
         .start(
             fontaine_sdk::tools::jobs::Start {
+                owner: owner.to_owned(),
                 command: "sleep 30".to_owned(),
                 background: true,
                 monitor: Some(fontaine_sdk::tools::jobs::MonitorSpec {
@@ -2336,6 +2342,20 @@ fn start_monitor(runtime: &fontaine_sdk::core::agent::AgentRuntime) -> String {
             process,
         )
         .expect("the monitor starts")
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_subagents_monitor_names_its_owning_agent_in_the_check_in() {
+    let world = World::new();
+    let (runtime, _) = runtime_with_evaluator(&world, Vec::new(), ScannerStart::default());
+    runtime.set_goal("the deploy is green").unwrap();
+    let id = start_monitor_as(&runtime, "agent-9");
+    assert_eq!(
+        runtime.background_work(),
+        [format!("monitor {id} (agent agent-9): watching the deploy")]
+    );
+    runtime.jobs().terminate_all().await;
 }
 
 #[cfg(unix)]

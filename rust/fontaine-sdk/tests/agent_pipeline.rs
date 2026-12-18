@@ -1322,6 +1322,76 @@ mod killed {
         assert!(file.is_file(), "{file:?}");
     }
 
+    fn monitor_turn(command: &str) -> Vec<MockStreamEvent> {
+        tool_turn(
+            "monitor",
+            json!({"command": command, "description": "watching"}),
+        )
+    }
+
+    /// Releases every held child request until dropped, for a run with several model calls.
+    fn release_always(release: Arc<Notify>) -> tokio::task::JoinHandle<()> {
+        tokio::spawn(async move {
+            loop {
+                release.notify_one();
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+    }
+
+    #[tokio::test]
+    async fn a_child_whose_answer_leaves_a_monitor_running_gets_a_turn_with_its_line() {
+        let w = World::new();
+        w.user_file("[permissions]\nallow = [\"agent\", \"monitor\"]\n");
+        let (built, _seen, release) = build_held(
+            &w,
+            PermissionMode::Manual,
+            vec![spawn_turn("worker", "dig into it"), text_turn("root done")],
+            vec![
+                monitor_turn("sleep 1; echo marker-line"),
+                text_turn("child answer"),
+                text_turn("saw the line"),
+            ],
+            None,
+        );
+        let releasing = release_always(release);
+        root_turn(&built, "start it").await;
+        let report = wait_report(&built, "agent-1").await;
+        releasing.abort();
+        assert_eq!(report.status, ChildStatus::Done);
+        let log = child_log(&built, "agent-1").await;
+        assert!(log.contains("marker-line"), "{log}");
+        assert!(log.contains("saw the line"), "{log}");
+        assert!(!built.runtime.jobs().owns_running("agent-1"));
+    }
+
+    #[tokio::test]
+    async fn a_killed_childs_monitor_is_stopped() {
+        let w = World::new();
+        w.user_file("[permissions]\nallow = [\"agent\", \"monitor\"]\n");
+        let (built, _seen, release) = build_held(
+            &w,
+            PermissionMode::Manual,
+            vec![spawn_turn("worker", "dig into it"), text_turn("root done")],
+            vec![monitor_turn("sleep 60"), text_turn("child answer")],
+            None,
+        );
+        let releasing = release_always(release);
+        root_turn(&built, "start it").await;
+        for _ in 0..500 {
+            if built.runtime.jobs().owns_running("agent-1") {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert!(built.runtime.jobs().owns_running("agent-1"));
+        assert!(built.runtime.state.agents().kill("agent-1"));
+        let report = wait_report(&built, "agent-1").await;
+        releasing.abort();
+        assert_eq!(report.status, ChildStatus::Killed);
+        assert!(!built.runtime.jobs().owns_running("agent-1"));
+    }
+
     async fn journal_len(built: &Built, id: &str) -> usize {
         rig_memory::load_async(&built.runtime.session.store(), &format!("{id}.inflight"))
             .await

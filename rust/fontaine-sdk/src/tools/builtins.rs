@@ -535,8 +535,8 @@ async fn run_job(
     );
     let quiet = quiet_for(call.timeout_secs, timeout);
     let background = call.run_in_background.unwrap_or(false);
-    if background && !jobs.has_room() {
-        return Err(job_error(&JobError::TooMany));
+    if background {
+        jobs.has_room_for(agent).map_err(|e| job_error(&e))?;
     }
     let harness_call = context
         .get::<NoPromote>()
@@ -554,6 +554,7 @@ async fn run_job(
     let id = jobs
         .start(
             Start {
+                owner: agent.to_owned(),
                 command: call.command,
                 background,
                 monitor: None,
@@ -846,6 +847,7 @@ impl PowerShellTool {
         let id = jobs
             .start(
                 Start {
+                    owner: ROOT_AGENT.to_string(),
                     command: args.command,
                     background: false,
                     monitor: None,

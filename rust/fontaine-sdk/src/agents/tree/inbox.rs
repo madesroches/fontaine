@@ -6,7 +6,7 @@ pub enum NotificationKind {
     Message,
     /// The report of a subagent that ended.
     Report,
-    /// A background job or monitor of the main agent ended or printed lines.
+    /// A background job or monitor of the recipient ended or printed lines.
     Job,
     /// The harness reminding a board's owner that tasks wait for agents.
     Reminder,

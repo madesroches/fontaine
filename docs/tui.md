@@ -124,8 +124,7 @@ mode labels are `manual`,
 
 The whole line after those two badges is the output of a [Rune script](#the-status-line-script); the embedded default script draws the bar described here. The context figure is refreshed when a turn settles and after `/clear`, `/compact`, `/model` and `/rewind`, so it holds its last value while a turn runs.
 
-The background-job clause counts the main conversation's jobs only, since subagents cannot start
-background jobs. When the agents panel has a [key bound](#remapping-the-keys) the clause ends with
+The background-job clause counts every agent's jobs, including a subagent's monitors. When the agents panel has a [key bound](#remapping-the-keys) the clause ends with
 `(<keys> to manage)`, which is where a job can be stopped; an attached device shows the count
 without the hint, because the panel is the host's alone.
 
@@ -1545,7 +1544,7 @@ the goal's.
 evaluated: it waits, and is evaluated after the turn that reads the work's report. After 30
 minutes of waiting the model is asked to check on the work (`goal: checking on background work`): a
 turn that lists what still runs and tells it to read the output, keep waiting if the work is
-progressing, and fix or stop anything stuck. Later check-ins come after 1 hour and then every 2
+progressing, and fix or stop anything stuck. A job listed with an owning agent, such as a subagent's monitor, is reached through that agent with `send_message`, since the main conversation cannot read or cancel it. Later check-ins come after 1 hour and then every 2
 hours. A check-in counts as a goal turn toward `[goal] max_turns`, and one that falls due at the cap
 or past `max_cost_usd` pauses the goal. Check-ins that start while the session sits idle stop after 3 until you send a
 message; the third one says so. `[goal] checkin_minutes` sets the first interval, and `0` turns
@@ -1632,7 +1631,7 @@ not printed yet.
 ## The agents panel
 
 `/agents` (or `/tasks`) opens the full overview: one row per [subagent](agents.md), ended
-ones included until a `/clear` prunes them, and below it one row per [background job](tools.md#background-jobs) of the main conversation (its id, its state, its age and the start of its command): an agent row shows its name with its id dimmed after it (`survey-tech-debt (agent-3)`), its type, its
+ones included until a `/clear` prunes them, and below it one row per [background job](tools.md#background-jobs) of any agent (its id, with the owning subagent's name in parentheses after it when it is not the main conversation's, its state, its age and the start of its command): an agent row shows its name with its id dimmed after it (`survey-tech-debt (agent-3)`), its type, its
 model, its status (`running`, `waiting-on-permission`, `idle`, `done`, `killed`, `budget-exhausted` or
 `failed`; `idle` is an agent that finished its turn and can be woken; `done` is final) and what it has used, such as `1.5k tok · $0.0021`; each `/ <cap>` form
 (`1.5k / 200k tok`, `$0.0021 / $2.00`) appears only for a budget that is set, and `cost n/a`
@@ -1660,15 +1659,15 @@ out, since an agent wrote it. `/tasks` stays an alias of `/agents`; the board is
 
 `x` kills the selected subagent: its row shows `killed` and what it had spent, and its pending
 approval prompts are cancelled as denied. On a job row it stops the job and its process group,
-and the main conversation is told in a note that the job was killed by you; Enter does nothing on a
+and the agent that started it is told in a note that the job was killed by you; Enter does nothing on a
 job row. Esc closes the panel. While the panel is
 open it has the keyboard, so a pending approval waits until you close it. Closing a panel that
 was tall enough to push the transcript into scrollback writes the transcript again, so the last
 messages are on screen.
 
 When a subagent finishes while nothing is running, the main conversation gets a turn of
-its own to read the report. A background job that ends, or a monitor that prints lines, does the
-same: the transcript says `an agent reported back` or `a background job reported back`
+its own to read the report. A background job of the main conversation that ends, or a monitor of
+its own that prints lines, does the same (a subagent's monitor lines go to that subagent instead): the transcript says `an agent reported back` or `a background job reported back`
 (a job note wins the label when both wait at once), or `tasks on your board are waiting for
 agents` for a reminder about its task board, and the turn reads the notice,
 which names the output as untrusted data. `/clear` and a `/rewind` that restores the conversation stop running jobs and discard their

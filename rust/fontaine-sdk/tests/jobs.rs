@@ -164,7 +164,7 @@ async fn a_background_job_is_listed_read_and_cancelled_through_the_tools() {
 }
 
 #[tokio::test]
-async fn a_subagent_gets_no_jobs_and_keeps_kill_at_timeout() {
+async fn a_subagents_shell_gets_no_background_job_and_keeps_kill_at_timeout() {
     let (_d, tools, jobs, _) = session();
     let refused = run_as_child(
         &tools,
@@ -187,24 +187,82 @@ async fn a_subagent_gets_no_jobs_and_keeps_kill_at_timeout() {
     .unwrap();
     assert!(out.contains("timed out after 1s and stopped"), "{out}");
     assert!(jobs.snapshot().is_empty(), "a subagent's call is no job");
+}
 
-    let refused = run_as_child(&tools, "job_output", json!({}))
-        .await
-        .unwrap_err();
-    assert!(
-        refused.contains("only with the id or name of a subagent it started"),
-        "{refused}"
-    );
-    for (name, args) in [
-        ("job_cancel", json!({"id": "job-0000"})),
-        ("monitor", json!({"command": "true", "description": "x"})),
-    ] {
-        let refused = run_as_child(&tools, name, args).await.unwrap_err();
+#[tokio::test]
+async fn a_subagents_monitor_is_owned_by_it_and_unreachable_by_anyone_else() {
+    let (_d, tools, jobs, notes) = session();
+    let out = run_as_child(
+        &tools,
+        "monitor",
+        json!({"command": "echo ping; sleep 30", "description": "pings"}),
+    )
+    .await
+    .unwrap();
+    assert!(out.contains("At most 2 jobs run at once"), "{out}");
+    let id = job_id(&out);
+    until("the notification", || !notes.0.lock().unwrap().is_empty()).await;
+    let note = notes.0.lock().unwrap()[0].clone();
+    assert_eq!(note.owner, "child-1");
+    assert_eq!(note.job, id);
+
+    let listed = run_as_child(&tools, "job_output", json!({})).await.unwrap();
+    assert!(listed.contains(&id), "{listed}");
+    let root_list = text(&call(&tools, "job_output", json!({})).await.unwrap());
+    assert_eq!(root_list, "No jobs.");
+
+    let mut second = ToolContext::new();
+    second.insert(AgentId("child-2".to_string())).unwrap();
+    for name in ["job_output", "job_cancel"] {
+        let args = json!({"id": id});
+        let other = tool(&tools, name)
+            .tool
+            .run_with(&mut second, args.clone())
+            .await
+            .map(|out| out.render())
+            .map_err(|e| e.model_output().render())
+            .unwrap_err();
+        assert!(other.contains(&format!("there is no job {id}")), "{other}");
+        let root = call(&tools, name, args).await.unwrap_err();
         assert!(
-            refused.contains("only available to the main agent"),
-            "{name}: {refused}"
+            root.model_output()
+                .render()
+                .contains(&format!("there is no job {id}")),
+            "{name}"
         );
     }
+    assert!(jobs.owns_running("child-1"));
+    let cancelled = run_as_child(&tools, "job_cancel", json!({"id": id}))
+        .await
+        .unwrap();
+    assert!(
+        cancelled.contains("cancelled") || cancelled.contains(&id),
+        "{cancelled}"
+    );
+    assert!(!jobs.owns_running("child-1"));
+}
+
+#[tokio::test]
+async fn a_third_concurrent_subagent_monitor_is_refused_naming_job_cancel() {
+    let (_d, tools, jobs, _) = session();
+    for _ in 0..2 {
+        run_as_child(
+            &tools,
+            "monitor",
+            json!({"command": "sleep 30", "description": "x"}),
+        )
+        .await
+        .unwrap();
+    }
+    let refused = run_as_child(
+        &tools,
+        "monitor",
+        json!({"command": "sleep 30", "description": "x"}),
+    )
+    .await
+    .unwrap_err();
+    assert!(refused.contains("job_cancel"), "{refused}");
+    jobs.terminate_all().await;
 }
 
 #[tokio::test]
@@ -511,13 +569,12 @@ async fn an_agent_id_reaches_the_agent_seam_from_a_subagent_and_other_ids_do_not
         asked.lock().unwrap().clone(),
         vec![("child-1".into(), "agent-2".into(), Some(Duration::ZERO))]
     );
-    for args in [json!({"id": "job-0000"}), json!({})] {
-        let refused = run_as_child(&tools, "job_output", args).await.unwrap_err();
-        assert!(
-            refused.contains("only with the id or name of a subagent it started"),
-            "{refused}"
-        );
-    }
+    let own = run_as_child(&tools, "job_output", json!({})).await.unwrap();
+    assert_eq!(own, "No jobs.");
+    let unknown = run_as_child(&tools, "job_output", json!({"id": "job-0000"}))
+        .await
+        .unwrap_err();
+    assert!(unknown.contains("there is no job job-0000"), "{unknown}");
 }
 
 #[tokio::test]
@@ -899,10 +956,7 @@ async fn job_cancel_stops_a_subagent_by_id_or_name_from_a_subagent() {
     let refused = run_as_child(&tools, "job_cancel", json!({"id": "job-0000"}))
         .await
         .unwrap_err();
-    assert!(
-        refused.contains("only available to the main agent"),
-        "{refused}"
-    );
+    assert!(refused.contains("there is no job job-0000"), "{refused}");
     let described = tool(&tools, "job_cancel").tool.definition().description;
     assert!(described.contains("subagent"), "{described}");
 }

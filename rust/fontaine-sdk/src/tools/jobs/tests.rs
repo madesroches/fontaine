@@ -4,6 +4,7 @@ use std::path::Path;
 use rig_tools::process::{Launcher, Spawn};
 
 use super::*;
+use crate::tools::gate::ROOT_AGENT;
 
 #[derive(Default)]
 struct FakeSink {
@@ -38,6 +39,7 @@ fn process(command: &str) -> Process {
 fn start(jobs: &Jobs, command: &str, background: bool) -> String {
     jobs.start(
         Start {
+            owner: ROOT_AGENT.to_owned(),
             command: command.to_owned(),
             background,
             monitor: None,
@@ -50,6 +52,7 @@ fn start(jobs: &Jobs, command: &str, background: bool) -> String {
 fn monitor(jobs: &Jobs, command: &str, timeout: Option<Duration>) -> String {
     jobs.start(
         Start {
+            owner: ROOT_AGENT.to_owned(),
             command: command.to_owned(),
             background: true,
             monitor: Some(MonitorSpec {
@@ -233,9 +236,13 @@ async fn a_ninth_background_job_is_refused_and_a_promotion_past_the_cap_stops_th
     for _ in 0..MAX_RUNNING {
         start(&jobs, "sleep 30", true);
     }
-    assert!(!jobs.has_room());
+    assert!(matches!(
+        jobs.has_room_for(ROOT_AGENT),
+        Err(JobError::TooMany)
+    ));
     let refused = jobs.start(
         Start {
+            owner: ROOT_AGENT.to_owned(),
             command: "sleep 30".to_owned(),
             background: true,
             monitor: None,
@@ -296,7 +303,7 @@ async fn cancelling_a_job_ends_its_whole_group_even_when_it_is_silent() {
     let id = start(&jobs, &command, true);
     let pid = pid_in(&pid_file).await;
     let started = Instant::now();
-    let read = jobs.cancel(&id).await.expect("the job exists");
+    let read = jobs.cancel(ROOT_AGENT, &id).await.expect("the job exists");
     assert!(started.elapsed() < Duration::from_secs(10));
     assert!(matches!(
         read.end.map(|e| e.end),
@@ -338,12 +345,12 @@ async fn the_buffer_drops_old_lines_and_counts_them_and_a_read_returns_only_new_
         }
     })
     .await;
-    let first = as_read(jobs.output(&id, Duration::ZERO).await.unwrap());
+    let first = as_read(jobs.output(ROOT_AGENT, &id, Duration::ZERO).await.unwrap());
     assert!(first.chunk.missed > 0, "lines were dropped");
     let kept: usize = first.chunk.lines.iter().map(|(_, line)| line.len()).sum();
     assert!(kept <= BUFFER_BYTES, "{kept}");
     assert_eq!(first.chunk.lines.last().map(|(seq, _)| *seq), Some(59999));
-    let second = as_read(jobs.output(&id, Duration::ZERO).await.unwrap());
+    let second = as_read(jobs.output(ROOT_AGENT, &id, Duration::ZERO).await.unwrap());
     assert!(second.chunk.is_empty());
     assert_eq!(second.chunk.missed, 0);
     jobs.terminate_all().await;
@@ -354,7 +361,11 @@ async fn waiting_is_not_cut_short_by_new_output() {
     let (jobs, _) = jobs();
     let id = start(&jobs, "echo news; sleep 30", true);
     let started = Instant::now();
-    let read = as_read(jobs.output(&id, Duration::from_secs(2)).await.unwrap());
+    let read = as_read(
+        jobs.output(ROOT_AGENT, &id, Duration::from_secs(2))
+            .await
+            .unwrap(),
+    );
     assert!(started.elapsed() >= Duration::from_millis(1900));
     assert_eq!(lines(&read.chunk), "news\n");
     assert!(read.end.is_none());
@@ -366,17 +377,21 @@ async fn the_end_news_goes_out_exactly_once_whichever_side_gets_it() {
     // The waiter holds the news when the job ends: no note.
     let (jobs, sink) = jobs();
     let id = start(&jobs, "sleep 1", true);
-    let read = as_read(jobs.output(&id, Duration::from_secs(20)).await.unwrap());
+    let read = as_read(
+        jobs.output(ROOT_AGENT, &id, Duration::from_secs(20))
+            .await
+            .unwrap(),
+    );
     assert!(read.end.is_some() && !read.already_reported);
     tokio::time::sleep(Duration::from_millis(400)).await;
     assert!(sink.notes().is_empty(), "{:?}", sink.notes());
-    let again = as_read(jobs.output(&id, Duration::ZERO).await.unwrap());
+    let again = as_read(jobs.output(ROOT_AGENT, &id, Duration::ZERO).await.unwrap());
     assert!(again.already_reported, "the end was consumed");
 
     // The note goes out first: the read returns a marker.
     let id = start(&jobs, "echo quick", true);
     until("the note", || !sink.notes().is_empty()).await;
-    let read = as_read(jobs.output(&id, Duration::ZERO).await.unwrap());
+    let read = as_read(jobs.output(ROOT_AGENT, &id, Duration::ZERO).await.unwrap());
     assert!(read.already_reported);
     assert!(read.chunk.is_empty());
     assert_eq!(sink.notes().len(), 1);
@@ -388,7 +403,7 @@ async fn an_abandoned_wait_hands_the_held_note_on() {
     let id = start(&jobs, "sleep 1", true);
     let waiting = tokio::time::timeout(
         Duration::from_millis(300),
-        jobs.output(&id, Duration::from_secs(30)),
+        jobs.output(ROOT_AGENT, &id, Duration::from_secs(30)),
     )
     .await;
     assert!(waiting.is_err(), "the wait was dropped");
@@ -409,7 +424,7 @@ async fn the_user_killing_a_job_tells_the_model_and_leaves_the_tail_readable() {
     assert!(jobs.kill_by_user(&id));
     until("the note", || !sink.notes().is_empty()).await;
     assert!(sink.notes()[0].text.contains("killed by the user"));
-    let read = as_read(jobs.output(&id, Duration::ZERO).await.unwrap());
+    let read = as_read(jobs.output(ROOT_AGENT, &id, Duration::ZERO).await.unwrap());
     assert!(read.user_killed && !read.already_reported);
     assert!(lines(&read.chunk).contains("before"));
 }
@@ -429,7 +444,7 @@ async fn a_monitor_wait_reports_status_and_never_output() {
     let id = monitor(&jobs, "sleep 30", Some(Duration::from_secs(60)));
     let started = Instant::now();
     let (end, note_posted, already_reported) =
-        as_wait(jobs.output(&id, Duration::ZERO).await.unwrap());
+        as_wait(jobs.output(ROOT_AGENT, &id, Duration::ZERO).await.unwrap());
     assert!(
         started.elapsed() < Duration::from_secs(2),
         "a zero wait returns at once"
@@ -442,7 +457,7 @@ async fn a_monitor_wait_reports_status_and_never_output() {
         "the monitor is still listed"
     );
     assert!(matches!(
-        jobs.output("job-nope", Duration::ZERO).await,
+        jobs.output(ROOT_AGENT, "job-nope", Duration::ZERO).await,
         Err(JobError::UnknownJob(_))
     ));
     jobs.terminate_all().await;
@@ -457,8 +472,11 @@ async fn a_monitor_wait_wakes_when_a_notification_is_posted() {
         Some(Duration::from_secs(60)),
     );
     let started = Instant::now();
-    let (end, note_posted, already_reported) =
-        as_wait(jobs.output(&id, Duration::from_secs(60)).await.unwrap());
+    let (end, note_posted, already_reported) = as_wait(
+        jobs.output(ROOT_AGENT, &id, Duration::from_secs(60))
+            .await
+            .unwrap(),
+    );
     assert!(
         started.elapsed() < Duration::from_secs(10),
         "the wait returned after the post, not the deadline"
@@ -475,8 +493,11 @@ async fn a_monitor_wait_returns_promptly_at_its_end_and_the_end_note_goes_out_on
     let (jobs, sink) = jobs();
     let id = monitor(&jobs, "echo done", Some(Duration::from_secs(60)));
     let started = Instant::now();
-    let (end, _note_posted, already_reported) =
-        as_wait(jobs.output(&id, Duration::from_secs(60)).await.unwrap());
+    let (end, _note_posted, already_reported) = as_wait(
+        jobs.output(ROOT_AGENT, &id, Duration::from_secs(60))
+            .await
+            .unwrap(),
+    );
     assert!(started.elapsed() < Duration::from_secs(10));
     let end = end.expect("it ended");
     assert!(matches!(end.end, End::Exited(status) if status.code() == Some(0)));
@@ -489,7 +510,8 @@ async fn a_monitor_wait_returns_promptly_at_its_end_and_the_end_note_goes_out_on
         notes[0].text
     );
     // The end note was consumed by the wait's guard: a second wait reports it.
-    let (end, _, already_reported) = as_wait(jobs.output(&id, Duration::ZERO).await.unwrap());
+    let (end, _, already_reported) =
+        as_wait(jobs.output(ROOT_AGENT, &id, Duration::ZERO).await.unwrap());
     assert!(end.is_some() && already_reported, "the end was reported");
     assert_eq!(sink.notes().len(), 1, "the end note went out exactly once");
 }
@@ -499,8 +521,11 @@ async fn a_monitor_wait_times_out_and_the_later_end_note_is_still_delivered_once
     let (jobs, sink) = jobs();
     let id = monitor(&jobs, "sleep 30", Some(Duration::from_secs(2)));
     let started = Instant::now();
-    let (end, note_posted, already_reported) =
-        as_wait(jobs.output(&id, Duration::from_secs(1)).await.unwrap());
+    let (end, note_posted, already_reported) = as_wait(
+        jobs.output(ROOT_AGENT, &id, Duration::from_secs(1))
+            .await
+            .unwrap(),
+    );
     assert!(started.elapsed() < Duration::from_secs(10));
     assert!(end.is_none() && !note_posted && !already_reported);
     until("the end note", || !sink.notes().is_empty()).await;
@@ -520,7 +545,7 @@ async fn a_dropped_monitor_wait_leaves_no_spurious_note_and_hands_the_held_end_n
     let id = monitor(&jobs, "sleep 2; echo late", Some(Duration::from_secs(60)));
     let waiting = tokio::time::timeout(
         Duration::from_millis(300),
-        jobs.output(&id, Duration::from_secs(30)),
+        jobs.output(ROOT_AGENT, &id, Duration::from_secs(30)),
     );
     assert!(waiting.await.is_err(), "the wait was dropped mid-wait");
     until("the waiters count to settle", || {
@@ -533,8 +558,11 @@ async fn a_dropped_monitor_wait_leaves_no_spurious_note_and_hands_the_held_end_n
 
     // The end comes while a wait is parked: the note is held for it, and the leaving
     // guard posts it exactly once.
-    let (end, _, already_reported) =
-        as_wait(jobs.output(&id, Duration::from_secs(30)).await.unwrap());
+    let (end, _, already_reported) = as_wait(
+        jobs.output(ROOT_AGENT, &id, Duration::from_secs(30))
+            .await
+            .unwrap(),
+    );
     assert!(end.is_some() && !already_reported);
     let notes = sink.notes();
     assert_eq!(notes.len(), 1, "{notes:?}");
@@ -559,7 +587,7 @@ async fn the_user_killing_a_monitored_wait_posts_one_end_note_with_the_tail() {
             .is_some_and(|job| job.buffer.next > 0)
     })
     .await;
-    let waiting = jobs.output(&id, Duration::from_secs(30));
+    let waiting = jobs.output(ROOT_AGENT, &id, Duration::from_secs(30));
     let killing = async {
         until("the wait to park", || {
             lock(&jobs.shared.inner, "job registry")
@@ -580,7 +608,8 @@ async fn the_user_killing_a_monitored_wait_posts_one_end_note_with_the_tail() {
         "{}",
         notes[0].text
     );
-    let (end, _, already_reported) = as_wait(jobs.output(&id, Duration::ZERO).await.unwrap());
+    let (end, _, already_reported) =
+        as_wait(jobs.output(ROOT_AGENT, &id, Duration::ZERO).await.unwrap());
     assert!(end.is_some() && already_reported);
     assert_eq!(sink.notes().len(), 1, "the end note went out exactly once");
 }
@@ -610,9 +639,10 @@ async fn the_user_killing_an_unwatched_monitor_posts_the_end_note_at_once() {
     );
     assert!(notes[0].text.contains("before"), "the tail rides along");
     // The cursor sits at the buffer end: a cancel returns the marker, not the output.
-    let read = jobs.cancel(&id).await.unwrap();
+    let read = jobs.cancel(ROOT_AGENT, &id).await.unwrap();
     assert!(read.chunk.is_empty() && read.end.is_some());
-    let (end, _, already_reported) = as_wait(jobs.output(&id, Duration::ZERO).await.unwrap());
+    let (end, _, already_reported) =
+        as_wait(jobs.output(ROOT_AGENT, &id, Duration::ZERO).await.unwrap());
     assert!(
         end.is_some() && already_reported,
         "nothing further is promised"
@@ -657,6 +687,7 @@ fn bare_monitor(
     let old = Instant::now() - Duration::from_secs(10);
     shared.inner.lock().unwrap().jobs.push(Job {
         id: "job-test".to_owned(),
+        owner: ROOT_AGENT.to_owned(),
         command: "x".to_owned(),
         mode: Mode::Background,
         started: old,
@@ -832,7 +863,7 @@ async fn cancelling_after_the_end_note_returns_the_marker_not_the_output_again()
     let (jobs, sink) = jobs();
     let id = start(&jobs, "echo quick", true);
     until("the note", || !sink.notes().is_empty()).await;
-    let read = jobs.cancel(&id).await.unwrap();
+    let read = jobs.cancel(ROOT_AGENT, &id).await.unwrap();
     assert!(read.already_reported);
     assert!(read.chunk.is_empty());
 }
@@ -842,7 +873,7 @@ async fn cancelling_a_monitor_does_not_return_lines_it_already_sent() {
     let (jobs, sink) = jobs();
     let id = monitor(&jobs, "echo l1; sleep 30", Some(Duration::from_secs(20)));
     until("the batch", || !sink.notes().is_empty()).await;
-    let read = jobs.cancel(&id).await.unwrap();
+    let read = jobs.cancel(ROOT_AGENT, &id).await.unwrap();
     assert!(read.chunk.is_empty(), "{}", lines(&read.chunk));
     assert!(read.end.is_some() && !read.already_reported);
 }
@@ -866,7 +897,7 @@ async fn a_wait_too_long_to_represent_has_no_deadline_instead_of_expiring() {
     let id = start(&jobs, "sleep 1; echo hi", true);
     let started = Instant::now();
     let JobOutput::Read(read) = jobs
-        .output(&id, Duration::from_secs(u64::MAX))
+        .output(ROOT_AGENT, &id, Duration::from_secs(u64::MAX))
         .await
         .unwrap()
     else {
@@ -944,5 +975,117 @@ async fn waiting_for_a_forced_stop_gives_up_at_its_deadline() {
         .await;
     assert!(started.elapsed() >= Duration::from_millis(200));
     assert_eq!(running(&jobs), 1);
+    jobs.terminate_all().await;
+}
+
+fn start_as(jobs: &Jobs, owner: &str, command: &str) -> String {
+    jobs.start(
+        Start {
+            owner: owner.to_owned(),
+            command: command.to_owned(),
+            background: true,
+            monitor: None,
+        },
+        process(command),
+    )
+    .expect("the job starts")
+}
+
+#[tokio::test]
+async fn a_note_carries_the_owner_of_its_job() {
+    let (jobs, sink) = jobs();
+    let id = jobs
+        .start(
+            Start {
+                owner: "agent-1".to_owned(),
+                command: "echo hi; sleep 30".to_owned(),
+                background: true,
+                monitor: Some(MonitorSpec {
+                    description: "watching".to_owned(),
+                    timeout: None,
+                }),
+            },
+            process("echo hi; sleep 30"),
+        )
+        .expect("the monitor starts");
+    until("the monitor's note", || !sink.notes().is_empty()).await;
+    let note = sink.notes().remove(0);
+    assert_eq!(note.job, id);
+    assert_eq!(note.owner, "agent-1");
+    jobs.terminate_all().await;
+}
+
+#[tokio::test]
+async fn snapshot_of_and_the_job_tools_see_only_the_owners_jobs() {
+    let (jobs, _) = jobs();
+    let mine = start_as(&jobs, "agent-1", "sleep 30");
+    let theirs = start_as(&jobs, ROOT_AGENT, "sleep 30");
+    let ids = |owner: &str| -> Vec<String> {
+        jobs.snapshot_of(owner).into_iter().map(|j| j.id).collect()
+    };
+    assert_eq!(ids("agent-1"), std::slice::from_ref(&mine));
+    assert_eq!(ids(ROOT_AGENT), std::slice::from_ref(&theirs));
+    assert_eq!(jobs.snapshot().len(), 2);
+    assert!(matches!(
+        jobs.output(ROOT_AGENT, &mine, Duration::ZERO).await,
+        Err(JobError::UnknownJob(_))
+    ));
+    assert!(matches!(
+        jobs.cancel("agent-2", &mine).await,
+        Err(JobError::UnknownJob(_))
+    ));
+    assert!(jobs.snapshot().iter().all(|job| job.running));
+    jobs.terminate_all().await;
+}
+
+#[tokio::test]
+async fn caps_apply_per_subagent_to_all_subagents_and_to_the_session() {
+    let (jobs, _) = jobs();
+    for owner in ["agent-1", "agent-2", "agent-3"] {
+        for _ in 0..MAX_RUNNING_PER_SUBAGENT {
+            assert!(jobs.has_room_for(owner).is_ok());
+            start_as(&jobs, owner, "sleep 30");
+        }
+    }
+    assert!(matches!(
+        jobs.has_room_for("agent-1"),
+        Err(JobError::TooManyForAgent)
+    ));
+    assert!(matches!(
+        jobs.has_room_for("agent-4"),
+        Err(JobError::TooManyForSubagents)
+    ));
+    let refused = jobs.start(
+        Start {
+            owner: "agent-4".to_owned(),
+            command: "sleep 30".to_owned(),
+            background: true,
+            monitor: None,
+        },
+        process("sleep 30"),
+    );
+    assert!(matches!(refused, Err(JobError::TooManyForSubagents)));
+    for _ in 0..MAX_RUNNING - MAX_RUNNING_SUBAGENTS {
+        assert!(jobs.has_room_for(ROOT_AGENT).is_ok());
+        start_as(&jobs, ROOT_AGENT, "sleep 30");
+    }
+    assert!(matches!(
+        jobs.has_room_for(ROOT_AGENT),
+        Err(JobError::TooMany)
+    ));
+    jobs.terminate_all().await;
+}
+
+#[tokio::test]
+async fn stop_owned_stops_only_that_owners_jobs_and_posts_nothing() {
+    let (jobs, sink) = jobs();
+    start_as(&jobs, "agent-1", "sleep 30");
+    start_as(&jobs, "agent-1", "sleep 30");
+    start_as(&jobs, ROOT_AGENT, "sleep 30");
+    assert!(jobs.owns_running("agent-1"));
+    jobs.stop_owned("agent-1").await;
+    assert!(!jobs.owns_running("agent-1"));
+    assert!(jobs.owns_running(ROOT_AGENT));
+    assert!(sink.notes().is_empty());
     jobs.terminate_all().await;
 }

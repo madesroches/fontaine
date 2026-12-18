@@ -496,9 +496,16 @@ impl AgentRuntime {
             .into_iter()
             .map(|id| format!("agent {id}"));
         let jobs = self.setup.jobs.running_background().into_iter().map(|job| {
+            let owner = if job.owner == ROOT_AGENT {
+                String::new()
+            } else {
+                format!(" (agent {})", self.state.agents().name_of(&job.owner))
+            };
             let line = match &job.description {
-                Some(description) if job.monitor => format!("monitor {}: {description}", job.id),
-                _ => format!("shell {}: {}", job.id, job.command),
+                Some(description) if job.monitor => {
+                    format!("monitor {}{owner}: {description}", job.id)
+                }
+                _ => format!("shell {}{owner}: {}", job.id, job.command),
             };
             cut(&line, WORK_LINE_CHARS)
         });

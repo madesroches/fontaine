@@ -43,10 +43,12 @@ pub struct PanelRow {
     pub idle: bool,
 }
 
-/// One background job or monitor of the main agent, as the driver reads it from the registry.
+/// One background job or monitor of any agent, as the driver reads it from the registry.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct JobRow {
     pub id: String,
+    /// The name of the subagent that started it; `None` for the main agent.
+    pub owner_name: Option<String>,
     pub command: String,
     pub monitor: bool,
     pub age: Duration,
@@ -333,8 +335,12 @@ impl AgentsPanel {
             let selected = self.rows.len() + i == self.selected.get();
             let marker = if selected { ">" } else { " " };
             let kind = if job.monitor { "monitor " } else { "" };
+            let owner = job
+                .owner_name
+                .as_ref()
+                .map_or_else(String::new, |name| format!(" ({name})"));
             let head = format!(
-                "{marker} {} {kind}{} {}",
+                "{marker} {}{owner} {kind}{} {}",
                 job.id,
                 job.state,
                 format_age(job.age)
@@ -608,6 +614,7 @@ mod tests {
     fn job(id: &str, running: bool) -> JobRow {
         JobRow {
             id: id.into(),
+            owner_name: None,
             command: "npm start".into(),
             monitor: false,
             age: Duration::from_secs(252),
@@ -645,6 +652,21 @@ mod tests {
         // A refresh keeps the selection on the same job.
         panel.set_jobs(vec![job("job-0000", true), job("job-9c01", false)]);
         assert_eq!(panel.selected_entry_id().as_deref(), Some("job-9c01"));
+    }
+
+    #[test]
+    fn a_subagents_job_row_names_its_owner() {
+        let mut panel = AgentsPanel::new();
+        let mut owned = job("job-3f2a", true);
+        owned.owner_name = Some("fixer".into());
+        panel.set_jobs(vec![owned]);
+        let text: String = panel
+            .body(80, &Theme::default())
+            .iter()
+            .map(|l| l.to_string())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(text.contains("job-3f2a (fixer) running 4m12s"), "{text}");
     }
 
     #[test]

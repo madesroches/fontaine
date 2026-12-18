@@ -18,9 +18,9 @@ result passes one post-call step before the model sees it.
 | `notebook_edit` | workspace write | Saves the notebook for [`/rewind`](checkpoints.md) first. Edits one cell of a Jupyter notebook (`.ipynb`): `replace` a cell's source (default), `insert` a new cell after `cell_id` (at the start when none) or `delete` a cell. Arguments: `path`, `cell_id`, `cell_type` (`code` or `markdown`; required to insert), `edit_mode`, `new_source`. Name a cell by its id, or `cell-N` (0-based) when it has none. Replacing a code cell clears its outputs. The notebook must have been read first, and is refused if it changed since. The rest of the notebook and its key order are kept; indentation other than spaces is normalized to nbformat's 1-space form, and number formatting outside the edited cell may be normalized (`1e-05` becomes `0.00001`). A `.ipynb` that does not parse as a notebook (invalid JSON, nbformat 3) is read as plain text. `edit` and `write` still work on a notebook but their descriptions point the model here. |
 | `shell` | arbitrary | Runs a shell command. On Windows only with Git Bash. A command still running at its timeout keeps running as a [background job](#background-jobs). Arguments: `command`, `timeout_secs`, `cwd`, `run_in_background`. |
 | `powershell` | arbitrary | Windows only: runs a [PowerShell](#powershell) command. A command still running at its timeout keeps running as a [background job](#background-jobs). Arguments: `command`, `timeout_secs`, `cwd`, `run_in_background`. Registered only when a PowerShell interpreter is found; without Git Bash it is the only command tool. |
-| `job_output` | read-only | Lists the [background jobs](#background-jobs) you started, or reads what one printed since it was last read, waiting for it to end if asked; on a [monitor](#monitor) it waits and reports status instead; on a subagent's id it [waits for it to end](agents.md#waiting-for-a-subagent). Arguments: `id`, `wait_secs` (no ceiling; default 0 for a job, until it ends for a subagent). Jobs and the list: main conversation only; a subagent may use it only with the id of a subagent it started. |
-| `job_cancel` | arbitrary | Stops a background job or monitor with its whole process group, or a subagent you started, with its running descendants; stopping a subagent is final. Argument: `id`. Jobs and monitors: main conversation only; subagents: any agent that started them. |
-| `monitor` | arbitrary | Runs a command in the background and delivers each line it prints as a [notification](#monitor). On Windows only with Git Bash. Arguments: `command`, `description` and an optional `timeout_secs` (no default). Main conversation only. |
+| `job_output` | read-only | Lists the [background jobs](#background-jobs) you started, or reads what one printed since it was last read, waiting for it to end if asked; on a [monitor](#monitor) it waits and reports status instead; on a subagent's id it [waits for it to end](agents.md#waiting-for-a-subagent). Arguments: `id`, `wait_secs` (no ceiling; default 0 for a job, until it ends for a subagent). The list and job ids are per agent: each agent sees only the jobs it started, and may also use the id of a subagent it started. |
+| `job_cancel` | arbitrary | Stops a background job or monitor with its whole process group, or a subagent you started, with its running descendants; stopping a subagent is final. Argument: `id`. Jobs and monitors: only the agent that started them; subagents: any agent that started them. |
+| `monitor` | arbitrary | Runs a command in the background and delivers each line it prints as a [notification](#monitor). On Windows only with Git Bash. Arguments: `command`, `description` and an optional `timeout_secs` (no default). The main conversation and subagents; each monitor belongs to the agent that started it. |
 | `webfetch` | arbitrary | Fetches one web page. |
 | `websearch` | arbitrary | Searches the web through the backend set in [`[websearch]`](configuration.md#websearch); registered when one is configured, or by default when `docker` or `podman` is installed. Arguments: `query`, `allowed_domains`, `blocked_domains`. |
 | `list_mcp_resources` | arbitrary | Lists the resources of every connected [MCP server](mcp.md#resources) that declared the resources capability: one line per resource with its server, uri, name, description and mime type, or an explanation when none did. Always registered; the result is the server's cached listing, read with no per-call server request, but it is server-declared text, so it takes the same gate as every other MCP surface. |
@@ -380,7 +380,7 @@ running is killed as soon as the shell exits, so `server &` dies with its shell.
 model's turn ends, not when the instance is idle; a running job keeps the session `active`, and the
 [`activity_changed`](hooks.md#session-activity-activity_changed) hook says when it is free.
 
-- **Being told.** When a background job ends, the main conversation gets a notification with the
+- **Being told.** When a background job ends, the agent that started it (the main conversation, or a subagent that ran a [monitor](#monitor)) gets a notification with the
   exit status, the time it ran and the last 40 lines (at most 50 KB; a monitor's batch is cut
   the same way, keeping the newest lines and saying how many were dropped), framed as a harness note that says the
   output is data from a program and not the user. It starts a turn of its own when nothing else
@@ -388,7 +388,7 @@ model's turn ends, not when the instance is idle; a running job keeps the sessio
   Job output is screened like any tool result: the tool-result scanner, secret redaction and
   `post_tool_use` and `post_tool_use_failure` hooks all see it. A job the model stopped itself posts nothing, and neither does
   one whose end `job_output` already returned.
-- **`job_output`.** With no `id` it lists every job: id, state, age and the start of its command.
+- **`job_output`.** With no `id` it lists the jobs the caller started: id, state, age and the start of its command.
   With an `id` it returns what the job printed since it was last read and whether it still runs.
   `wait_secs` (no ceiling) waits for the job to end or the wait to elapse, then returns what it
   printed (output alone does not end the wait; use [`monitor`](#monitor) for that), so the model has no need to poll with `sleep`; any wait returns early when a message from
@@ -407,19 +407,23 @@ model's turn ends, not when the instance is idle; a running job keeps the sessio
   lines or 50 KB a read is cut as a `shell` result is.
 - **Limits.** These are fixed by the harness and nothing the model passes can raise them: at most 8
   background jobs and monitors running at once (a ninth is refused with a message naming
-  `job_cancel`, and a command that would move to the background past the cap is stopped instead),
-  50 finished jobs kept, and no per-job deadline for a background job, since a development server
+  `job_cancel`, and a command that would move to the background past the cap is stopped instead).
+  Subagents share that cap: one subagent may run at most 2 monitors at once, and all subagents
+  together at most 6, so 2 slots stay for the main conversation. 50 finished jobs are kept, and no per-job deadline for a background job, since a development server
   is a legitimate use.
-- **Who can use them.** The main conversation. A subagent's `shell` call never becomes a job
-  and keeps its kill-at-timeout, and its `run_in_background` and `monitor` calls are refused
-  outright; its `job_cancel` and `job_output` work only on the id or name of a subagent it started.
+- **Who can use them.** Every job belongs to the agent whose call started it, and only that agent
+  can list, read, wait on or cancel it; another agent gets the same "no such job" answer as for an
+  unknown id. Background `shell` calls are for the main conversation: a subagent's `shell` call never
+  becomes a job and keeps its kill-at-timeout, and its `run_in_background` is refused outright. A
+  subagent can run [`monitor`](#monitor), and `job_output` and `job_cancel` work on the monitors it
+  started and on the id or name of a subagent it started.
 - **Permissions.** The command is judged by the [permission pipeline](permissions.md) when
   `shell` is called, as for any command. Moving to the background does not ask again.
   `job_output` is read-only and names no path; `job_cancel` is an arbitrary tool because it
   signals a process or stops an agent, but it can only reach a job or subagent this session's caller started, by id.
 - **Ending.** Every job is terminated when the session ends: on exit of the terminal UI, at the
   end of a headless run, and on `/resume` and `/branch`. `/clear` and a `/rewind` that restores the
-  conversation terminate running jobs and drop the notes they queued. The [agents panel](tui.md#the-agents-panel) lists the jobs
+  conversation terminate running jobs and drop the notes they queued. A subagent's jobs also stop when its run ends. The [agents panel](tui.md#the-agents-panel) lists the jobs
   and kills one.
 
 ## Monitor
@@ -442,8 +446,12 @@ own: allow it with a `monitor(...)` rule or leave it to the guardian.
   output — it waits (for `wait_secs`, and until a message arrives or you queue a command, skill or `!` line) and reports whether a
   notification was posted, the monitor ended, or it still runs; its lines and its final notice
   always arrive as notifications.
-- It is for the main conversation only, and it counts against the limit
-  of 8 running jobs.
+- A subagent may run one too. Its lines are delivered to that subagent, never to its parent or the
+  main conversation, and its run does not end while a monitor of its own still runs: a monitor's
+  lines start further turns, as a subagent's own subagents' reports do. The monitors stop when the
+  subagent ends, is killed or fails. One subagent runs at most 2 monitors, and all subagents together
+  at most 6.
+- It counts against the limit of 8 running jobs.
 
 ## Web fetch
 
