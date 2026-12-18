@@ -50,7 +50,7 @@ jobs use, so a pull request catches this kind of break before it reaches `main`.
 ## Implementation Steps
 
 1. `.github/actions/setup-android/action.yml`: replace the `taiki-e/install-action` step with the
-   `cargo install` step above. Update the `description` if it describes the install method.
+   `cargo install` step above.
 2. `.github/workflows/android.yml`: `runs-on: ubuntu-22.04`, with a short comment saying it matches
    the release and dev `build-android` runner.
 3. Add a `## Decisions` line to `tasks/fontaine_harness_plan.md` (append at the end of the `### Build and release` subsection of `## Decisions`): cargo-ndk
@@ -75,8 +75,8 @@ jobs use, so a pull request catches this kind of break before it reaches `main`.
 - **Bump install-action** to a version that knows cargo-ndk 4.1.2: install-action has no cargo-ndk
   manifest at all, so it would still fall back to cargo-binstall, which picks the
   `x86_64-unknown-linux-gnu` asset, and the glibc 2.39 requirement would remain.
-- **Source build**: it costs about a minute on the uncached dev and release jobs. In exchange it
-  works on any image, and those jobs ran it this way until #998.
+- **Source build**: it costs about a minute on every job using `setup-android`, including
+  `android.yml` on each PR. In exchange it works on any image.
 
 ## Documentation
 
@@ -85,12 +85,10 @@ None; no `docs/` page describes the CI install method.
 ## Testing Strategy
 
 The defect only shows in GitHub Actions, so there is no unit-test tier. The regression pin is
-`android.yml` running on `ubuntu-22.04`. Every PR that touches the Android build now runs
+`android.yml` running on `ubuntu-22.04`. Every PR now runs
 `setup-android` and `build-apk.sh` on the image the dev and release jobs use, so this exact failure
-(a cargo-ndk binary that cannot load on the release runner) fails PR CI. `--force` is what keeps a
-cached `~/.cargo/bin` binary from masking a host mismatch.
-`.github/scripts/check-pinned-actions.sh` must stay green. The new step uses no action, so that is
-trivially true.
+(a cargo-ndk binary that cannot load on the release runner) fails PR CI.
+`.github/scripts/check-pinned-actions.sh` must stay green.
 
 ## Manual Verification
 
