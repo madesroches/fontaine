@@ -76,7 +76,7 @@ removes every `set_var` by passing the environment explicitly.
     `ollama_schema.rs:297`, `guardian_cache_notice.rs:22`, `instructions.rs:532` (`Quiet`). The
     others (`afk.rs`, `remote_answers.rs`, `elicitation_hooks.rs`, `permissions.rs`,
     `pipeline.rs`'s `Scripted`, `fontaine/tests/embed.rs`) have bespoke behaviour.
-- **Answer grace.** `fontaine-tui/src/confirm_prompt.rs:13` `ANSWER_GRACE = 400 ms`. Every prompt
+- **Answer grace.** `fontaine-tui/src/confirm_prompt.rs:14` `ANSWER_GRACE = 400 ms`. Every prompt
   stores `opened: std::time::Instant` and drops answer keys while
   `now - opened < ANSWER_GRACE` in `handle_key_at(key, now)`; `handle_key(key)` passes
   `Instant::now()`. `App::handle_key` (`app.rs:1541-1834`, plus `:2232, 2247, 2275`) dispatches to
@@ -209,9 +209,9 @@ as `about_effort()` become local free functions over `warnings()`; `instructions
 
 Both `Claude` structs hold a `fontaine_testkit::claude_cli::Profile` instead of a bare `dir`, and
 delegate `scenario`, `log`, `model_runs` and `toml_path` to it (`argv` delegation is SDK-only: only the
-SDK harness has one, `core_common/claude_cli.rs:~150`); the SDK `scenario` takes its `Value` by value, so
-its callers change to `&value` (`provider_warn_claude_reminder.rs`, `provider_warn_claude_subscription.rs`,
-`four_steps` in `core_common/claude_cli.rs`), and `claude.dir` reads become `claude.profile.dir`
+SDK harness has one, `core_common/claude_cli.rs:~150`); both `Claude::scenario` wrappers (SDK `core_common/claude_cli.rs`
+and bin `fontaine/tests/claude_subscription.rs`) keep taking `Value` and pass `&scenario` to
+`Profile::scenario`, so no caller changes; `claude.dir` reads become `claude.profile.dir`
 (the bin's `claude_subscription.rs:~369, 375`; the SDK's `claude_subscription.rs:~626, ~1853`). What remains in each file is
 what its world needs (the SDK's env closure and `resolve`; the bin's `Sandbox` env removal and
 `headless`/`auto`). The SDK side picks up the truncated-tail fix in `log`.
@@ -226,8 +226,8 @@ other dispatch target already has one):
 - `DriveOptions` (`shutdown.rs:16`) gains `pub answer_grace: Duration`, default `ANSWER_GRACE`;
   `drive` copies it into a new `App` field `answer_grace` (default `ANSWER_GRACE` in `App::new`).
 - `App` gets `fn key_now(&self) -> Instant` = `Instant::now() + ANSWER_GRACE.saturating_sub(self.answer_grace)`,
-  and every prompt dispatch in `App` (`handle_key` and `:2232, 2247, 2275`) calls
-  `handle_key_at(key, self.key_now())` instead of `handle_key(key)`. A zero grace thus presents
+  and every prompt that has an answer grace (the `Dialog::*` arms, and `:2232, 2247, 2275`) calls
+  `handle_key_at(key, self.key_now())` instead of `handle_key(key)`; the other dispatch targets have no grace and keep `handle_key`. A zero grace thus presents
   every prompt with a time already past its grace; every `now` in the prompts is used only for that
   comparison, so nothing else moves. `answer_grace` above `ANSWER_GRACE` is not supported (the
   setting only shortens it); `key_now` documents that.
@@ -278,7 +278,7 @@ Every fixed sleep is then handled by this rule:
   `accounts.rs:358`, `tui.rs:1562`, `rewind.rs:107` (the `/rewind` picker is a modal).
 - `agents.rs:209,406` and `agents.rs:291,306,338` → `quiesce()` (the MCP connect is awaited before the UI
   loop runs, so the first park follows it; these check a marker file, which `wait_for_live` cannot observe).
-- `quiesce()` must only be called when no turn, approval or modal is open; it would hang otherwise.
+- `quiesce()` must only be called when no turn, approval, `serve_modal`-served modal (such as the queued `/rewind` picker) or `/bug` dialog (its own input loop in `ui/commands/bug.rs`) is open; it would hang otherwise.
 - Polls inside `wait_until*`, `quit.rs` and `tui.rs:1142` stay.
 
 ### 7. No `set_var`
@@ -344,8 +344,7 @@ After this, `rg -n 'env::(set|remove)_var' rust` finds nothing in tests.
 - `rust/fontaine-evals/Cargo.toml`, `rust/fontaine-evals/tests/{common/mod.rs, live.rs}`
 - `rust/fontaine-sdk/Cargo.toml`; `rust/fontaine-sdk/tests/core_common/{mod.rs, pipeline.rs, claude_cli.rs}`,
   `guardian_common/mod.rs`, and the SDK test files named in Current State (including `containment.rs`,
-  `grep_ls.rs`, `claude_subscription.rs`, `provider_warn_claude_reminder.rs`,
-  `provider_warn_claude_subscription.rs`)
+  `grep_ls.rs`, `claude_subscription.rs`)
 - `rust/fontaine-sdk/src/core/bug_submit.rs`, `src/core/plugin_ops/tests.rs`,
   `src/core/providers/claude_subscription/context/tests.rs`
 - `rust/fontaine/tests/{common/mod.rs, auto_headless.rs, headless_tools.rs, afk.rs, parallel_agents.rs,
