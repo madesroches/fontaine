@@ -42,8 +42,7 @@ manifest inconsistencies the issue lists.
   `grep -q '"provider":{"source":"cargo-dist","version":"0.32.0"}'` checks) and CONTRIBUTING.md
   `## Releasing` step 4 (a copy of the install command).
 - `rust/fontaine/src/update/receipt.rs:212` and `rust/fontaine/tests/update_cmd.rs:79` also contain
-  `0.32.0`, as test receipt data; the reader never checks the provider version (only
-  `provider.source`, `receipt.rs:341`), so these are not pins.
+  `0.32.0`, as test receipt data.
 
 ### Setup steps
 - "Free disk space": parallel (`rm &` + `wait`) in `ci.yml` `check` (:68-75), serial in `ci.yml`
@@ -173,8 +172,8 @@ then "Locate the NDK" writing `ANDROID_NDK_HOME` to `$GITHUB_ENV`. Expects `setu
   - The header comments that describe the jobs are updated where they name the moved steps.
 - `update-e2e.yml` `update`: add, as the job's first step, a sparse `actions/checkout` (same SHA, `persist-credentials:
   false`, `sparse-checkout: | rust/Cargo.toml .github/scripts`, `sparse-checkout-cone-mode: false`)
-  and build the receipt with `--arg dist "$(.github/scripts/dist-version.sh)"` in place of the
-  literal.
+  and build the receipt from `dist="$(.github/scripts/dist-version.sh)"`, run as its own command
+  before the `jq` call, passed as `--arg dist "$dist"` in place of the literal.
 - `ci.yml` "Release signing": `dist_version="$("$scripts/dist-version.sh")"` near the top; the two
   heredoc fixtures write `@DIST_VERSION@` in place of `0.32.0` and are filtered through
   `sed "s/@DIST_VERSION@/$dist_version/"` (`make_installer` already pipes through `sed`; add the
@@ -283,12 +282,10 @@ No Rust behavior changes apart from comments, so the checks are CI's own:
   warnings`), `cargo check --locked` (proves `Cargo.lock` is untouched), `cargo deny check`;
   every edited workflow and action parses as YAML (a `python3 -c 'import yaml…'` load, plus
   `actionlint` if installed); `bash -n` on the new scripts; `.github/scripts/check-pinned-actions.sh`
-  passes, and fails on a temporary copy of an action with an unpinned `uses:` (run against a scratch
-  directory, then removed); `.github/scripts/dist-version.sh` prints `0.32.0`.
+  passes, and fails with no argument, naming the file, on a temporary
+  `.github/actions/tmp-unpinned/action.yml` with an unpinned `uses:` (directory removed afterwards); `.github/scripts/dist-version.sh` prints `0.32.0`.
 - On the PR: `ci.yml` (`check` on both OSes, `sdk-compat`) exercises `setup-rust` with and without
-  the cache, the fixture substitution in "Release signing" and its `dist-version.sh` cases (key
-  present once prints it, also with a CRLF line ending, without the CR; key missing and key
-  duplicated fail); `release.yml`'s `plan` job (runs on
+  the cache, the fixture substitution in "Release signing" and its `dist-version.sh` cases; `release.yml`'s `plan` job (runs on
   every PR) exercises `install-dist.sh` and `dist-version.sh` end to end; `android.yml` exercises
   `setup-rust`, `setup-android` and `android-sign.sh` with a disposable keystore.
 
