@@ -12,7 +12,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use super::AgentRuntime;
-use super::models::announce_fall_through;
+use super::models::{FallThrough, announce_fall_through};
 use crate::core::config::PermissionMode;
 use crate::core::gate::SessionState;
 use crate::core::goal::{
@@ -156,12 +156,14 @@ impl ChainJob<'_> {
                     announce_fall_through(
                         self.state,
                         self.approver,
-                        ROOT_AGENT,
-                        subject,
-                        self.chain,
-                        &self.chain.entries[from],
-                        &self.chain.entries[done.index],
-                        "quota",
+                        &FallThrough {
+                            agent: ROOT_AGENT,
+                            subject,
+                            chain: self.chain,
+                            from: &self.chain.entries[from],
+                            to: &self.chain.entries[done.index],
+                            class: "quota",
+                        },
                     );
                 }
                 Ok(done.value)

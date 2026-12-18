@@ -16,7 +16,7 @@ use common::pipeline::Rig;
 use fontaine_sdk::agents::registry::AgentTypes;
 use fontaine_sdk::agents::root_ledger::{AgentEvent, RootLedger};
 use fontaine_sdk::agents::runner::{ChildHandle, ChildRunner, SpawnRequest};
-use fontaine_sdk::agents::spawn::{AgentTool, SendMessageTool};
+use fontaine_sdk::agents::spawn::{AgentTool, SendMessageTool, Spawner};
 use fontaine_sdk::agents::tools::{BoardShowTool, BoardUpdateTool};
 use fontaine_sdk::agents::tree::{AgentTree, Limits};
 use fontaine_sdk::core::config::PermissionMode::{self, Manual};
@@ -150,24 +150,23 @@ fn extension_asking(ask_user: AskUserTool) -> ExtensionTools {
 }
 
 fn extension_memory(ask_user: AskUserTool, with_memory: bool) -> ExtensionTools {
-    let tree = Arc::new(AgentTree::new(Limits::default(), 1));
+    let tree = Arc::new(AgentTree::builder(Limits::default(), 1).build());
+    let spawner = Spawner {
+        tree: tree.clone(),
+        ledger: Arc::new(NoLedger),
+    };
     let mut tools = vec![
         ExtensionTool::new(AgentTool {
-            tree: tree.clone(),
+            spawner: spawner.clone(),
             types: Arc::new(fontaine_sdk::tools::live::Live::new(AgentTypes::builtin())),
             runner: Arc::new(NoRunner),
-            ledger: Arc::new(NoLedger),
             roles: String::new(),
         }),
         ExtensionTool::new(SendMessageTool {
-            tree: tree.clone(),
-            ledger: Arc::new(NoLedger),
+            spawner: spawner.clone(),
         }),
         ExtensionTool::new(BoardShowTool { tree: tree.clone() }),
-        ExtensionTool::new(BoardUpdateTool {
-            tree,
-            ledger: Arc::new(NoLedger),
-        }),
+        ExtensionTool::new(BoardUpdateTool { spawner }),
         ExtensionTool::new(SkillTool {
             source: Arc::new(NoSkills),
         }),

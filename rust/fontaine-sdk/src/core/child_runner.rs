@@ -1273,12 +1273,14 @@ async fn fall_through_child(
     let skip = if on_fallback(&list) { spent } else { &none };
     let moved = switch_child(
         shared,
-        &list,
+        SwitchRequest {
+            list: &list,
+            spent: skip,
+            from: &from.to_string(),
+            class: failure.class.unwrap_or("quota"),
+        },
         order,
         tried,
-        skip,
-        &from.to_string(),
-        failure.class.unwrap_or("quota"),
         |to| fall_through_notice(&shared.id, &from, to, failure.class.unwrap_or("quota")),
     )
     .await;
@@ -1326,12 +1328,14 @@ async fn fall_back_child(
     let order = 0..list.chain.entries.len();
     let moved = switch_child(
         shared,
-        &list,
+        SwitchRequest {
+            list: &list,
+            spent,
+            from: &from,
+            class: failure.class.unwrap_or("quota"),
+        },
         order,
         tried,
-        spent,
-        &from,
-        failure.class.unwrap_or("quota"),
         |to| fall_back_notice(&shared.id, &from, to),
     )
     .await;
@@ -1347,20 +1351,30 @@ fn on_fallback(list: &ChildList) -> bool {
     list.chain.role.as_deref() == Some(FALLBACK_ROLE)
 }
 
+/// Where a child's model switch starts from and which accounts it must avoid.
+struct SwitchRequest<'a> {
+    list: &'a ChildList,
+    spent: &'a BTreeSet<String>,
+    from: &'a str,
+    class: &'a str,
+}
+
 /// Rebuilds the child on the first entry of `order` that resolves, fits an explicit budget cap and
 /// is not on a `spent` account, noting every entry it passes over. `from` is what the child leaves,
 /// for the record. False when no entry could serve.
-#[allow(clippy::too_many_arguments)]
 async fn switch_child(
     shared: &RunShared,
-    list: &ChildList,
+    request: SwitchRequest<'_>,
     order: impl IntoIterator<Item = usize>,
     tried: &mut Tried,
-    spent: &BTreeSet<String>,
-    from: &str,
-    class: &str,
     notice: impl FnOnce(&ModelRef) -> String,
 ) -> bool {
+    let SwitchRequest {
+        list,
+        spent,
+        from,
+        class,
+    } = request;
     let context = &shared.context;
     for index in order {
         let reference = &list.chain.entries[index];
@@ -1539,7 +1553,7 @@ mod tests {
 
     #[test]
     fn a_derived_child_model_warns_once_and_main_and_guardian_stay_quiet() {
-        let tree = AgentTree::new(crate::agents::tree::Limits::default(), 1);
+        let tree = AgentTree::builder(crate::agents::tree::Limits::default(), 1).build();
         let approver = Recording::default();
         let main = ModelRef::parse("claude/sonnet").unwrap();
         let warn = |reference: &str| {
@@ -1598,7 +1612,7 @@ mod tests {
     }
 
     fn tree() -> Arc<AgentTree> {
-        Arc::new(AgentTree::new(crate::agents::tree::Limits::default(), 1))
+        Arc::new(AgentTree::builder(crate::agents::tree::Limits::default(), 1).build())
     }
 
     #[test]
@@ -1641,9 +1655,11 @@ mod tests {
 
         let dir = tempfile::tempdir().unwrap();
         let ledger = Arc::new(Ledger::create(dir.path()).unwrap());
+        let mode = crate::core::gate::mode_cell(PermissionMode::Manual);
+        let mode_for_tree = mode.clone();
         let state = Arc::new(SessionState::new(StateParams {
             session_id: "window-test".into(),
-            mode: PermissionMode::Manual,
+            mode,
             scope: Arc::new(Scope::new(dir.path().to_path_buf(), [])),
             deny: Vec::new(),
             ask: Vec::new(),
@@ -1657,7 +1673,11 @@ mod tests {
             memory_root: None,
             guardian: no_guardian(),
             auto: AutoContext::default(),
-            agents: Arc::new(AgentTree::new(Limits::default(), 1)),
+            agents: Arc::new(
+                AgentTree::builder(Limits::default(), 1)
+                    .root_mode(crate::core::gate::root_mode_source(&mode_for_tree))
+                    .build(),
+            ),
             agent_types: Arc::new(crate::tools::live::Live::new(
                 crate::agents::registry::AgentTypes::builtin(),
             )),
@@ -1705,7 +1725,7 @@ mod tests {
 
     #[test]
     fn a_message_the_human_typed_to_a_child_wakes_its_wait_and_no_other() {
-        let tree = Arc::new(AgentTree::new(crate::agents::tree::Limits::default(), 1));
+        let tree = Arc::new(AgentTree::builder(crate::agents::tree::Limits::default(), 1).build());
         let steering = Steering::default();
         let wake = CoreWake {
             tree,
@@ -1720,7 +1740,7 @@ mod tests {
 
     #[test]
     fn a_queued_command_wakes_the_root_wait_once_and_a_lone_message_has_no_notice() {
-        let tree = Arc::new(AgentTree::new(crate::agents::tree::Limits::default(), 1));
+        let tree = Arc::new(AgentTree::builder(crate::agents::tree::Limits::default(), 1).build());
         let steering = Steering::default();
         let wake = CoreWake {
             tree,

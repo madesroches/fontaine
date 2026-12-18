@@ -25,13 +25,15 @@ use crate::tools::shell_cwd::ShellCwd;
 use rig_agent::tool::server::{ToolServer, ToolServerHandle};
 
 use super::{AgentSetup, Setup};
+use crate::agents::spawn::LifecycleGate;
 use crate::core::adjudication::project_instructions;
 use crate::core::child_runner::{ChildContext, CoreChildRunner, MainModel, NotificationStage};
 use crate::core::config::{Account, AgentMode, Config};
 use crate::core::extensions::Extensions;
 use crate::core::fork_context::ParentContext;
 use crate::core::gate::{
-    AutoContext, AutoEdits, CompositionStage, SessionState, StateParams, no_guardian,
+    AutoContext, AutoEdits, CompositionStage, ModeCell, SessionState, StateParams, mode_cell,
+    no_guardian, root_mode_source,
 };
 use crate::core::instructions::{self, InstructionStage, Sources};
 use crate::core::model_roles::{RoleChains, Roles};
@@ -390,9 +392,10 @@ pub fn build_agent_types_with(
 pub(super) fn session_types_and_state(
     setup: &mut AgentSetup,
     tree: &Arc<AgentTree>,
+    mode: ModeCell,
 ) -> Result<(Arc<Live<AgentTypes>>, Arc<SessionState>), RuntimeError> {
     let agent_types = session_agent_types(setup)?;
-    let state = session_state(setup, tree, &agent_types);
+    let state = session_state(setup, tree, mode, &agent_types);
     Ok((agent_types, state))
 }
 
@@ -443,15 +446,44 @@ pub(super) fn agent_limits(config: &Config) -> Limits {
 /// The session's agent tree. The ledger of a resumed session anchors the id counter, so new ids
 /// never collide with the per-agent logs a previous process persisted, and the taken names, so a
 /// name is never reused.
-pub(super) fn agent_tree(setup: &AgentSetup) -> Arc<AgentTree> {
+///
+/// The mode cell and the tool server are made first because the tree reads the root's mode and
+/// tools from them; the teams, lifecycle gate and runner, which hold the session state that holds
+/// the tree, are wired afterwards.
+pub(super) fn agent_tree(setup: &AgentSetup) -> TreeParts {
     let view = setup.session.ledger.view();
-    let tree = AgentTree::new(agent_limits(&setup.config), view.next_agent);
-    tree.seed_names(view.agents.iter().map(|agent| agent.name.clone()));
+    let mode = mode_cell(setup.mode);
+    let tool_server = ToolServer::new().run();
+    let tools = tool_server.clone();
     // The tree reports through the approver the surface gave, not the session's wrapper of it,
     // which holds the tree.
     let approver = setup.approver.clone();
-    tree.set_warn(move |message| approver.warn(message));
-    Arc::new(tree)
+    let tree = AgentTree::builder(agent_limits(&setup.config), view.next_agent)
+        .seed_names(view.agents.iter().map(|agent| agent.name.clone()))
+        .warn(move |message| approver.warn(message))
+        .root_mode(root_mode_source(&mode))
+        .root_tools(move || {
+            tools
+                .toolset()
+                .names()
+                .map(str::to_owned)
+                .collect::<Vec<String>>()
+        })
+        .root_model(setup.models.main.reference.to_string())
+        .late_session_wiring()
+        .build();
+    TreeParts {
+        tree: Arc::new(tree),
+        mode,
+        tool_server,
+    }
+}
+
+/// What `agent_tree` builds for the session around the tree.
+pub(super) struct TreeParts {
+    pub(super) tree: Arc<AgentTree>,
+    pub(super) mode: ModeCell,
+    pub(super) tool_server: ToolServerHandle,
 }
 
 /// What the ledger says about the agents an earlier process of the session spawned, in spawn
@@ -506,6 +538,7 @@ pub(super) fn rebuild_agents(
 pub(super) fn session_state(
     setup: &AgentSetup,
     tree: &Arc<AgentTree>,
+    mode: ModeCell,
     agent_types: &Arc<Live<AgentTypes>>,
 ) -> Arc<SessionState> {
     let permissions = &setup.config.permissions;
@@ -521,7 +554,7 @@ pub(super) fn session_state(
     let telemetry = &setup.config.telemetry;
     let state = Arc::new(SessionState::new(StateParams {
         session_id: setup.session.id.clone(),
-        mode: setup.mode,
+        mode,
         scope,
         deny: permissions.deny.clone(),
         ask: permissions.ask.clone(),
@@ -628,6 +661,9 @@ pub(super) struct Gates {
     pub(super) instruction_stage: Arc<InstructionStage>,
     pub(super) results: Arc<ResultPipeline>,
     pub(super) llm_scanner: Option<Arc<RwLock<Backend>>>,
+    /// `None` when `[agents] teams = false`.
+    pub(super) teams: Option<Arc<Teams>>,
+    pub(super) subagents: Arc<dyn LifecycleGate>,
 }
 
 pub(super) fn gates(
@@ -646,6 +682,8 @@ pub(super) fn gates(
         lifecycle,
         plugins,
         elicitation,
+        teams,
+        subagents,
     } = permission_pipeline(setup, state, &retained.hook_deps)?;
     retained.lifecycle = lifecycle;
     retained.plugin_hooks = plugins.clone();
@@ -676,6 +714,8 @@ pub(super) fn gates(
         instruction_stage,
         results,
         llm_scanner,
+        teams,
+        subagents,
     })
 }
 
@@ -719,7 +759,7 @@ fn start_teams(
     task_created: Vec<UserHook>,
     teammate_idle: Vec<UserHook>,
     plugins: &LivePlugins,
-) {
+) -> Arc<Teams> {
     let store = Arc::new(SessionTasks::new(
         &setup.session.dir,
         setup.approver.clone(),
@@ -735,9 +775,7 @@ fn start_teams(
         .with_task_created(task_created)
         .with_plugins(plugins.clone()),
     );
-    state
-        .agents()
-        .set_teams(Arc::new(Teams::new(boards, gate).headless(setup.headless)));
+    Arc::new(Teams::new(boards, gate).headless(setup.headless))
 }
 
 /// What the user's hooks build: the pre-tool pipeline, the post-tool hooks the result pipeline
@@ -750,6 +788,10 @@ pub(super) struct HookStages {
     /// The hooks plugins bring, which a reload swaps.
     pub(super) plugins: LivePlugins,
     pub(super) elicitation: Vec<Arc<dyn crate::core::permissions::ElicitationHook>>,
+    /// The task boards and quality gates; `None` when teams are off.
+    pub(super) teams: Option<Arc<Teams>>,
+    /// The subagent lifecycle hooks, which the session wires into the agent tree.
+    pub(super) subagents: Arc<dyn LifecycleGate>,
 }
 
 /// The one client every `http` hook posts with. Always built, so a plugin loaded later in the
@@ -846,7 +888,7 @@ pub(super) fn permission_pipeline(
     for warning in hooks.warnings(teams) {
         setup.approver.warn(&warning);
     }
-    if teams {
+    let teams = teams.then(|| {
         let revivable = revivable_ids(&rebuild_records(&setup.session), &state.agent_types())
             .into_iter()
             .collect();
@@ -858,8 +900,8 @@ pub(super) fn permission_pipeline(
             std::mem::take(&mut hooks.task_created),
             std::mem::take(&mut hooks.teammate_idle),
             &plugins,
-        );
-    }
+        )
+    });
     // Installed even when no hook exists yet: a plugin loaded later can bring one.
     let subagents = SubagentGate::new(
         std::mem::take(&mut hooks.subagent_start),
@@ -869,7 +911,7 @@ pub(super) fn permission_pipeline(
     )
     .with_plugins(plugins.clone())
     .bare(setup.bare);
-    state.agents().set_lifecycle(Arc::new(subagents));
+    let subagents: Arc<dyn LifecycleGate> = Arc::new(subagents);
     let pipeline = Arc::new(PermissionPipeline::new(PipelineParams {
         state: state.clone(),
         approver: setup.approver.clone(),
@@ -894,6 +936,8 @@ pub(super) fn permission_pipeline(
         .bare(setup.bare),
         plugins,
         elicitation: std::mem::take(&mut hooks.elicitation),
+        teams,
+        subagents,
     })
 }
 
@@ -1040,17 +1084,15 @@ impl<'a> ChildDeps<'a> {
 }
 
 /// The main model slot and the tool server the root agent and its subagents share, the runner
-/// that starts the subagents, and the kill switches the runner and the tools both take. The
-/// tree is wired to the model and tools.
+/// that starts the subagents, and the kill switches the runner and the tools both take.
 pub(super) fn subagent_support(
     deps: &ChildDeps<'_>,
-    tree: &AgentTree,
+    tool_server: &ToolServerHandle,
     models: &Models,
     config: &Config,
     mcp: &super::mcp_supervisor::McpServers,
 ) -> (
     Arc<RwLock<MainModel>>,
-    ToolServerHandle,
     Arc<CoreChildRunner>,
     Arc<KillSwitches>,
 ) {
@@ -1059,20 +1101,27 @@ pub(super) fn subagent_support(
         chain: models.main_chain.clone(),
         listing: models.main_listing.clone(),
     }));
-    let tool_server = ToolServer::new().run();
     let kills = Arc::new(KillSwitches::new());
     let runner = child_runner(
         deps,
-        &tool_server,
+        tool_server,
         &main,
         config.telemetry.records_content(),
         &kills,
         mcp,
     );
-    wire_root_tree(tree, models, &tool_server);
+    (main, runner, kills)
+}
+
+/// Hands the tree the collaborators that hold the session state: the teams, the lifecycle gate
+/// and the runner. Nothing reads them before this runs.
+pub(super) fn wire_session(tree: &AgentTree, gates: &Gates, runner: &Arc<CoreChildRunner>) {
     let revival: Arc<dyn crate::agents::runner::ChildRunner> = runner.clone();
-    tree.set_runner(&revival);
-    (main, tool_server, runner, kills)
+    tree.wire_session(crate::agents::tree::SessionWiring {
+        teams: gates.teams.clone(),
+        lifecycle: gates.subagents.clone(),
+        runner: Some(Arc::downgrade(&revival)),
+    });
 }
 
 /// The runner that starts subagents on the session's tools and models.
@@ -1180,19 +1229,6 @@ pub(super) fn extension_runtimes(
         project_executables,
     ));
     (extensions, skills)
-}
-
-/// Tells the agent tree which model and tools the root agent has.
-fn wire_root_tree(tree: &AgentTree, models: &Models, tool_server: &ToolServerHandle) {
-    tree.set_root_model(models.main.reference.to_string());
-    let handle = tool_server.clone();
-    tree.set_root_tools(move || {
-        handle
-            .toolset()
-            .names()
-            .map(str::to_owned)
-            .collect::<Vec<String>>()
-    });
 }
 
 #[cfg(test)]

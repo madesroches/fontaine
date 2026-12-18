@@ -481,7 +481,9 @@ async fn an_agent_that_was_retired_or_failed_is_not_brought_back() {
 
     let w = world("");
     let OneChild { built, .. } = with_one_child(&w, vec![]).await;
-    built.runtime.retire_idle_agents("test");
+    built
+        .runtime
+        .retire_idle_agents("test", fontaine_sdk::agents::spawn::Remind::Yes);
     let session_id = built.runtime.session.id.clone();
     drop(built);
     let restarted = tempfile::tempdir().unwrap();

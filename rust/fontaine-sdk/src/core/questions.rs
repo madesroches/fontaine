@@ -141,15 +141,20 @@ mod tests {
     fn rig(approver: Arc<dyn Approver>) -> (HumanQuestions, Arc<Ledger>, tempfile::TempDir) {
         let dir = tempfile::tempdir().unwrap();
         let ledger = Arc::new(Ledger::create(dir.path()).unwrap());
-        let agents = Arc::new(AgentTree::new(Limits::default(), 1));
-        agents.set_root_tools(|| {
-            crate::tools::descriptor::names()
-                .map(String::from)
-                .collect()
-        });
+        let mode = crate::core::gate::mode_cell(PermissionMode::Manual);
+        let agents = Arc::new(
+            AgentTree::builder(Limits::default(), 1)
+                .root_mode(crate::core::gate::root_mode_source(&mode))
+                .root_tools(|| {
+                    crate::tools::descriptor::names()
+                        .map(String::from)
+                        .collect()
+                })
+                .build(),
+        );
         let state = Arc::new(SessionState::new(StateParams {
             session_id: "questions-test".into(),
-            mode: PermissionMode::Manual,
+            mode,
             scope: Arc::new(Scope::new(dir.path().to_path_buf(), [])),
             deny: Vec::new(),
             ask: Vec::new(),

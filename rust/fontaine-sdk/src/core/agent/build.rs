@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use crate::agents::registry::AgentTypes;
-use crate::agents::spawn::{AgentTool, SendMessageTool};
+use crate::agents::spawn::{AgentTool, SendMessageTool, Spawner};
 use crate::agents::tools::{BoardShowTool, BoardUpdateTool};
 use crate::tools::advisor_tool::AdvisorTool;
 use crate::tools::ask_user::AskUserTool;
@@ -256,8 +256,10 @@ fn prompt_layers(p: &Parts<'_>) -> (prompt::PromptPieces, Sources, Loaded) {
 }
 
 fn register_tools(p: &Parts<'_>) -> Result<(), RuntimeError> {
-    let ledger_window: Arc<dyn crate::agents::root_ledger::RootLedger> =
-        Arc::new(LedgerWindow(p.state.clone()));
+    let spawner = Spawner {
+        tree: p.state.agents().clone(),
+        ledger: Arc::new(LedgerWindow(p.state.clone())),
+    };
     let websearch = p
         .config
         .websearch_config_with_notice(
@@ -308,14 +310,13 @@ fn register_tools(p: &Parts<'_>) -> Result<(), RuntimeError> {
         shell_spill: p.setup.shell_spill.clone(),
         agent_waits: Some(p.state.agents().clone()),
         agent_kills: Some(Arc::new(crate::agents::spawn::TreeKills {
-            tree: p.state.agents().clone(),
-            ledger: ledger_window.clone(),
+            spawner: spawner.clone(),
         })),
         wait_wake: Some(Arc::new(CoreWake {
             tree: p.state.agents().clone(),
             steering: p.steering.clone(),
         })),
-        extension: Some(ExtensionTools(extension_tools(p, ledger_window))),
+        extension: Some(ExtensionTools(extension_tools(p, spawner))),
         host_tools: p.setup.host_tools.clone(),
         pre_images: Some(Arc::new(StoreCapture(p.session.checkpoints().clone()))),
         kills: p.kills.clone(),
@@ -337,24 +338,19 @@ fn register_tools(p: &Parts<'_>) -> Result<(), RuntimeError> {
     Ok(())
 }
 
-fn extension_tools(
-    p: &Parts<'_>,
-    ledger_window: Arc<dyn crate::agents::root_ledger::RootLedger>,
-) -> Vec<ExtensionTool> {
+fn extension_tools(p: &Parts<'_>, spawner: Spawner) -> Vec<ExtensionTool> {
     let mut tools = vec![
         ExtensionTool::new(AgentTool {
-            tree: p.state.agents().clone(),
+            spawner: spawner.clone(),
             types: p.types.clone(),
             runner: p.runner.clone(),
-            ledger: ledger_window.clone(),
             roles: p.setup.roles.describe(),
         }),
         ExtensionTool::new(SkillTool {
             source: p.skills.clone(),
         }),
         ExtensionTool::new(SendMessageTool {
-            tree: p.state.agents().clone(),
-            ledger: ledger_window.clone(),
+            spawner: spawner.clone(),
         }),
         ExtensionTool::new(AskUserTool {
             source: Arc::new(HumanQuestions::new(
@@ -397,10 +393,7 @@ fn extension_tools(
         tools.push(ExtensionTool::new(BoardShowTool {
             tree: p.state.agents().clone(),
         }));
-        tools.push(ExtensionTool::new(BoardUpdateTool {
-            tree: p.state.agents().clone(),
-            ledger: ledger_window,
-        }));
+        tools.push(ExtensionTool::new(BoardUpdateTool { spawner }));
     }
     if p.setup.lsp.is_active() {
         tools.push(ExtensionTool::new(LspTool {

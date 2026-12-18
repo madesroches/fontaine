@@ -991,7 +991,7 @@ mod tests {
                 Some("explore"),
             ))
             .unwrap();
-        (session, AgentTree::new(Limits::default(), 3))
+        (session, AgentTree::builder(Limits::default(), 3).build())
     }
 
     async fn store_conversation(session: &Session, log: &str, conversation: &mut Conversation) {
@@ -1103,7 +1103,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let session = Session::create(dir.path(), "00000000-0000-4000-8000-000000000002").unwrap();
         store_conversation(&session, CONVERSATION_LOG, &mut sample()).await;
-        let tree = AgentTree::new(Limits::default(), 1);
+        let tree = AgentTree::builder(Limits::default(), 1).build();
         let out = dir.path().join("out.md");
         export_session(&session, &tree, &out).await.unwrap();
         let text = std::fs::read_to_string(&out).unwrap();

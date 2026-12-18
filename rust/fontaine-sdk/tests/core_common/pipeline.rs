@@ -174,6 +174,8 @@ pub struct Options {
     pub memory: bool,
     /// Replaces the built-in agent types the session can spawn.
     pub agent_types: Option<fontaine_sdk::agents::registry::AgentTypes>,
+    /// What the rig's root agent holds; the full built-in set by default.
+    pub root_tools: Option<Vec<String>>,
 }
 
 impl Options {
@@ -194,7 +196,13 @@ impl Options {
             scratch: false,
             memory: false,
             agent_types: None,
+            root_tools: None,
         }
+    }
+
+    pub fn root_tools(mut self, tools: Vec<String>) -> Options {
+        self.root_tools = Some(tools);
+        self
     }
 
     pub fn agent_types(mut self, types: fontaine_sdk::agents::registry::AgentTypes) -> Options {
@@ -270,18 +278,26 @@ impl Rig {
             config.workspace.clone(),
             scratch.iter().chain(&memory).cloned(),
         ));
-        let agents = Arc::new(AgentTree::new(Limits::default(), 1));
-        agents.set_root_tools(|| {
-            fontaine_sdk::tools::descriptor::names()
-                .map(String::from)
-                .collect()
-        });
+        let mode = fontaine_sdk::core::gate::mode_cell(options.mode);
+        let root_tools = options.root_tools.clone();
+        let agents = Arc::new(
+            AgentTree::builder(Limits::default(), 1)
+                .root_mode(fontaine_sdk::core::gate::root_mode_source(&mode))
+                .root_tools(move || {
+                    root_tools.clone().unwrap_or_else(|| {
+                        fontaine_sdk::tools::descriptor::names()
+                            .map(String::from)
+                            .collect()
+                    })
+                })
+                .build(),
+        );
         let scripted = Arc::new(Scripted::default());
         let gate_approver: Arc<dyn Approver> =
             options.approver.clone().unwrap_or_else(|| scripted.clone());
         let state = Arc::new(SessionState::new(StateParams {
             session_id: session.id.clone(),
-            mode: options.mode,
+            mode,
             scope,
             deny: config.permissions.deny.clone(),
             ask: config.permissions.ask.clone(),

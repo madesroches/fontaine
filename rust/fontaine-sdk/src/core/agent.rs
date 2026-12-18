@@ -417,15 +417,18 @@ fn warn_if_provider_injects(setup: &AgentSetup) {
 impl AgentRuntime {
     pub fn new(mut setup: AgentSetup) -> Result<AgentRuntime, RuntimeError> {
         setup::prepare(&mut setup);
-        let (plugin_state, tree) = (PluginState::at_start(&setup), setup::agent_tree(&setup));
-        let (agent_types, state) = setup::session_types_and_state(&mut setup, &tree)?;
+        let plugin_state = PluginState::at_start(&setup);
+        let parts = setup::agent_tree(&setup);
+        let (tree, tool_server) = (parts.tree, parts.tool_server);
+        let (agent_types, state) = setup::session_types_and_state(&mut setup, &tree, parts.mode)?;
         let gates = setup::gates(&mut setup, &tree, &state)?;
         let (exts, skills) = ext_runtimes(setup.extensions, &state, setup.project_executables);
         let (steering, seen, mcp) = (Steering::default(), Seen::default(), McpServers::default());
         let (retained, approver) = (&gates.retained, &setup.approver);
         let deps = ChildDeps::new(retained, &state, approver, &steering, &gates.results, &exts);
-        let (main, tool_server, runner, kills) =
-            setup::subagent_support(&deps, &tree, &setup.models, &setup.config, &mcp);
+        let (main, runner, kills) =
+            setup::subagent_support(&deps, &tool_server, &setup.models, &setup.config, &mcp);
+        setup::wire_session(&tree, &gates, &runner);
         let (agent, pieces, loaded, native) = build_agent(&Parts {
             setup: &gates.retained,
             roots: state.scope().roots(),
@@ -1253,7 +1256,7 @@ impl AgentRuntime {
         if agents.any_running() || agents.has_agent_notifications() || agents.has_subagent_mail() {
             // The hold must precede the check, so a wake deferred meanwhile gets its retry here.
             drop(wakes);
-            spawn::slot_freed(agents, &self.ledger_window(), None);
+            self.spawner().slot_freed(None);
             return Err(ClearError::SubagentsRunning);
         }
         Ok(wakes)
@@ -1286,7 +1289,7 @@ impl AgentRuntime {
         // The conversation is gone, so the agents it spawned leave the list; persisted
         // per-agent logs and the spend tally stay.
         let pruned = agents.clear_ended();
-        spawn::settle_retired(agents, &self.ledger_window(), pruned, true);
+        self.spawner().settle_retired(pruned, spawn::Remind::Yes);
         agents.discard_root_reminders();
         // Definitions loaded for the conversation that just ended would be advertised into the
         // emptied one.

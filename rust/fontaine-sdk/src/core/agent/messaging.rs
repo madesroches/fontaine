@@ -5,9 +5,7 @@ use std::sync::Arc;
 
 use crate::agents::root_ledger::RootLedger;
 use crate::agents::runner::ChildStatus;
-use crate::agents::spawn::{
-    describe, kill_agent_no_remind, resume_child, retire_all_idle_no_remind,
-};
+use crate::agents::spawn::{Remind, Spawner, describe};
 use crate::agents::tree::Refusal;
 
 use super::AgentRuntime;
@@ -98,27 +96,25 @@ impl AgentRuntime {
         Arc::new(LedgerWindow(self.state.clone()))
     }
 
-    /// Kills a child, recording an idle agent's end in the ledger.
-    pub fn kill_agent(&self, id: &str) -> bool {
-        crate::agents::spawn::kill_agent(self.state.agents(), &self.ledger_window(), id)
+    /// The tree and the ledger every spawn-side transition works on.
+    pub(crate) fn spawner(&self) -> Spawner {
+        Spawner {
+            tree: self.state.agents().clone(),
+            ledger: self.ledger_window(),
+        }
     }
 
-    /// Like [`kill_agent`](Self::kill_agent) but suppresses owner reminders. Use during an AFK
-    /// stop where the caller discards queued reminders after.
-    pub fn kill_agent_no_remind(&self, id: &str) -> bool {
-        kill_agent_no_remind(self.state.agents(), &self.ledger_window(), id)
+    /// Kills a child, recording an idle agent's end in the ledger. `Remind::No` suppresses owner
+    /// reminders, during an AFK stop where the caller discards queued reminders after.
+    pub fn kill_agent(&self, id: &str, remind: Remind) -> bool {
+        self.spawner().kill_agent(id, remind)
     }
 
     /// Retires every idle agent, such as when the conversation they were judged against is
-    /// dropped. Returns the ids retired.
-    pub fn retire_idle_agents(&self, why: &str) -> Vec<String> {
-        crate::agents::spawn::retire_all_idle(self.state.agents(), &self.ledger_window(), why)
-    }
-
-    /// Like [`retire_idle_agents`](Self::retire_idle_agents) but suppresses owner reminders. Use
-    /// during an AFK stop where the caller discards queued reminders after.
-    pub fn retire_idle_agents_no_remind(&self, why: &str) -> Vec<String> {
-        retire_all_idle_no_remind(self.state.agents(), &self.ledger_window(), why)
+    /// dropped. Returns the ids retired. `Remind::No` suppresses owner reminders, during an AFK
+    /// stop where the caller discards queued reminders after.
+    pub fn retire_idle_agents(&self, why: &str, remind: Remind) -> Vec<String> {
+        self.spawner().retire_all_idle(why, remind)
     }
 
     /// Delivers what the human typed in `id`'s view. Nothing is written to the ledger here: the
@@ -157,8 +153,7 @@ impl AgentRuntime {
             }
             None => return Err(MessageRefusal::Unknown),
         }
-        let ledger = self.ledger_window();
-        match resume_child(tree, &ledger, id, text.clone()) {
+        match self.spawner().resume_child(id, text.clone()) {
             Ok(()) => Ok(Delivered::Resumed),
             Err(Refusal::AlreadyRunning) => {
                 // Another resume won the race; its run reads the message.

@@ -260,7 +260,7 @@ mod tests {
     }
 
     fn accounting() -> UsageAccounting {
-        UsageAccounting::new(Arc::new(AgentTree::new(Limits::default(), 1)))
+        UsageAccounting::new(Arc::new(AgentTree::builder(Limits::default(), 1).build()))
     }
 
     /// Engages a pause on `account` and leaves its probe claimed.

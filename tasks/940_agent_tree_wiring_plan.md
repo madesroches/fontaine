@@ -305,6 +305,13 @@ struct Revival {
   `Spawner` read the same as today's calls and let the tools hold one field; the tree and ledger
   stay public fields so callers that only need the tree keep using it directly.
 
+## Decisions
+
+- Implementation: the `wire_session` call sits in a `setup::wire_session(&tree, &gates, &runner)` helper that `AgentRuntime::new` calls, because inlining it pushed `new` past the crate's `too_many_lines` limit; the order (right after `subagent_support`, before `build_agent`) is as designed.
+- Implementation: `setup::agent_tree` returns a `TreeParts { tree, mode, tool_server }` and `permission_pipeline` returns the teams and lifecycle gate in `HookStages`, which `gates` carries as `Gates { teams, subagents }`; `Gates` is what `wire_session` reads.
+- Implementation: `Spawner` methods are plain `impl Spawner` blocks in `spawn.rs`, and `RETIRED` stays a module-level constant rather than an associated one, so `core/export.rs` keeps `spawn::RETIRED`.
+- Implementation: the test rigs gained `Options::root_tools` (`tests/core_common/pipeline.rs`) and a `RigParts` builder input in `tests/seam.rs` so root tools, warn sink and teams are passed up front; `seam.rs` keeps the root mode in a shared `Arc<Mutex<Ladder>>` that the mid-test mode change writes.
+
 ## Documentation
 
 None: no user-visible behavior, config or CLI changes, and `docs/` does not describe these internal

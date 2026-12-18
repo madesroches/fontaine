@@ -610,12 +610,17 @@ mod tests {
     }
 
     fn state_in(dir: &std::path::Path, mode: PermissionMode) -> Arc<SessionState> {
-        let agents = Arc::new(AgentTree::new(Limits::default(), 1));
-        agents.set_root_tools(|| {
-            crate::tools::descriptor::names()
-                .map(String::from)
-                .collect()
-        });
+        let mode = crate::core::gate::mode_cell(mode);
+        let agents = Arc::new(
+            AgentTree::builder(Limits::default(), 1)
+                .root_mode(crate::core::gate::root_mode_source(&mode))
+                .root_tools(|| {
+                    crate::tools::descriptor::names()
+                        .map(String::from)
+                        .collect()
+                })
+                .build(),
+        );
         Arc::new(SessionState::new(StateParams {
             session_id: "test".into(),
             mode,

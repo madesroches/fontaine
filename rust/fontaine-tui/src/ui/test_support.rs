@@ -5,7 +5,9 @@ use std::sync::Arc;
 use fontaine_sdk::agents::tree::{AgentTree, Limits};
 use fontaine_sdk::core::audit::AuditLog;
 use fontaine_sdk::core::config::PermissionMode;
-use fontaine_sdk::core::gate::{AutoContext, SessionState, StateParams, no_guardian};
+use fontaine_sdk::core::gate::{
+    AutoContext, SessionState, StateParams, mode_cell, no_guardian, root_mode_source,
+};
 use fontaine_sdk::core::ledger::Ledger;
 use fontaine_sdk::core::permissions::DenyAll;
 use fontaine_sdk::tools::scope::Scope;
@@ -18,15 +20,20 @@ pub(crate) fn session_state() -> Arc<SessionState> {
 
 /// The state with its audit log under `dir`, for a test that reads the log back.
 pub(crate) fn session_state_in(dir: std::path::PathBuf) -> Arc<SessionState> {
-    let agents = Arc::new(AgentTree::new(Limits::default(), 1));
-    agents.set_root_tools(|| {
-        fontaine_sdk::tools::descriptor::names()
-            .map(String::from)
-            .collect()
-    });
+    let mode = mode_cell(PermissionMode::Manual);
+    let agents = Arc::new(
+        AgentTree::builder(Limits::default(), 1)
+            .root_mode(root_mode_source(&mode))
+            .root_tools(|| {
+                fontaine_sdk::tools::descriptor::names()
+                    .map(String::from)
+                    .collect()
+            })
+            .build(),
+    );
     Arc::new(SessionState::new(StateParams {
         session_id: "tui-test".into(),
-        mode: PermissionMode::Manual,
+        mode,
         scope: Arc::new(Scope::new(dir.clone(), [])),
         deny: Vec::new(),
         ask: Vec::new(),

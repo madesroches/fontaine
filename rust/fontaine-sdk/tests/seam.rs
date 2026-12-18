@@ -13,14 +13,16 @@ use fontaine_sdk::agents::runner::{
     ChildHandle, ChildReport, ChildRunner, ChildStatus, RevivalRequest, SpawnRequest,
 };
 use fontaine_sdk::agents::spawn::{
-    AgentArgs, AgentTool, SendMessageArgs, SendMessageTool, TreeKills, WakeError, kill_agent,
-    remind_main, retire, retire_all_idle, wake_idle,
+    AgentArgs, AgentTool, NoLifecycle, Remind, SendMessageArgs, SendMessageTool, Spawner,
+    TreeKills, WakeError, remind_main,
 };
 use fontaine_sdk::agents::tasks::{
     Boards, MAX_IDLE_RESUMES, QualityGate, Task, TaskBoard, TaskStatus, Teams,
 };
 use fontaine_sdk::agents::tools::{BoardShowArgs, BoardShowTool, BoardUpdateArgs, BoardUpdateTool};
-use fontaine_sdk::agents::tree::{AgentTree, Limits, NotificationKind, RebuildRecord};
+use fontaine_sdk::agents::tree::{
+    AgentTree, Limits, NotificationKind, RebuildRecord, SessionWiring,
+};
 use fontaine_sdk::guardian::AGENT_TASK_CHARS;
 use fontaine_sdk::tools::gate::{AgentId, ROOT_AGENT};
 use fontaine_sdk::tools::jobs::tools::{JobOutputArgs, JobOutputTool};
@@ -260,48 +262,94 @@ struct Rig {
     ledger: Arc<FakeLedger>,
     agent: AgentTool,
     send: SendMessageTool,
+    /// The root's mode, which a test can change while the tree runs.
+    root_mode: Arc<Mutex<Ladder>>,
+}
+
+impl Rig {
+    fn spawner(&self) -> Spawner {
+        Spawner {
+            tree: self.tree.clone(),
+            ledger: self.ledger.clone(),
+        }
+    }
+}
+
+type WarnFn = Box<dyn Fn(&str) + Send + Sync>;
+
+/// What a rig's tree is built with besides its limits and agent types.
+struct RigParts {
+    root_mode: Ladder,
+    root_tools: Vec<String>,
+    warn: Option<WarnFn>,
+    teams: Option<Arc<Teams>>,
+}
+
+impl RigParts {
+    fn new(root_mode: Ladder) -> RigParts {
+        RigParts {
+            root_mode,
+            root_tools: [
+                "ls",
+                "read",
+                "glob",
+                "grep",
+                "edit",
+                "write",
+                "shell",
+                "agent",
+                "send_message",
+            ]
+            .map(String::from)
+            .to_vec(),
+            warn: None,
+            teams: None,
+        }
+    }
 }
 
 fn rig_with(limits: Limits, types: AgentTypes, root_mode: Ladder) -> Rig {
-    let tree = Arc::new(AgentTree::new(limits, 1));
-    tree.set_root_mode(move || root_mode);
-    tree.set_root_tools(|| {
-        [
-            "ls",
-            "read",
-            "glob",
-            "grep",
-            "edit",
-            "write",
-            "shell",
-            "agent",
-            "send_message",
-        ]
-        .map(String::from)
-        .to_vec()
-    });
+    rig_from(limits, types, RigParts::new(root_mode))
+}
+
+fn rig_from(limits: Limits, types: AgentTypes, parts: RigParts) -> Rig {
     let runner = Arc::new(FakeRunner::default());
     let dyn_runner: Arc<dyn ChildRunner> = runner.clone();
-    tree.set_runner(&dyn_runner);
+    let root_mode = Arc::new(Mutex::new(parts.root_mode));
+    let mode_source = root_mode.clone();
+    let root_tools = parts.root_tools;
+    let mut builder = AgentTree::builder(limits, 1)
+        .root_mode(move || *mode_source.lock().unwrap())
+        .root_tools(move || root_tools.clone())
+        .session(SessionWiring {
+            teams: parts.teams,
+            lifecycle: Arc::new(NoLifecycle),
+            runner: Some(Arc::downgrade(&dyn_runner)),
+        });
+    if let Some(warn) = parts.warn {
+        builder = builder.warn(warn);
+    }
+    let tree = Arc::new(builder.build());
     let ledger = Arc::new(FakeLedger {
         messages: vec!["Summarize the repository".to_string()],
         ..FakeLedger::default()
     });
+    let spawner = Spawner {
+        tree: tree.clone(),
+        ledger: ledger.clone(),
+    };
     Rig {
         agent: AgentTool {
-            tree: tree.clone(),
+            spawner: spawner.clone(),
             types: Arc::new(fontaine_sdk::tools::live::Live::new(types)),
             runner: runner.clone(),
-            ledger: ledger.clone(),
             roles: String::new(),
         },
-        send: SendMessageTool {
-            tree: tree.clone(),
-            ledger: ledger.clone(),
-        },
+        send: SendMessageTool { spawner },
         tree,
         runner,
         ledger,
+        root_mode,
     }
 }
 
@@ -496,7 +544,7 @@ async fn raising_the_session_reaches_a_running_inherit_subagent() {
     let child = rig.runner.spawned()[0].id.clone();
     assert_eq!(rig.runner.spawned()[0].mode, Ladder::AcceptEdits);
     assert_eq!(rig.tree.posture(&child).mode, Ladder::AcceptEdits);
-    rig.tree.set_root_mode(|| Ladder::Auto);
+    *rig.root_mode.lock().unwrap() = Ladder::Auto;
     assert_eq!(rig.tree.posture(&child).mode, Ladder::Auto);
 }
 
@@ -756,8 +804,6 @@ async fn nesting_stops_at_three_layers_and_the_agent_tool_is_withheld_there() {
     // Each layer's registry is cut from its parent's, so give each child the parent's set.
     let mut parent = "agent-1".to_string();
     for layer in 2..=3_u32 {
-        rig.tree
-            .set_root_tools(|| ["read", "agent", "send_message"].map(String::from).to_vec());
         let mut context = as_agent(&parent);
         let next = args("nester", "deeper");
         let out = rig.agent.call(&mut context, next).await;
@@ -1297,17 +1343,16 @@ async fn a_killed_child_that_missed_a_message_is_not_resumed() {
 
 #[tokio::test]
 async fn of_two_racing_resumes_of_an_ended_child_one_starts_a_run() {
-    use fontaine_sdk::agents::spawn::resume_child;
     let rig = rig();
     *rig.runner.answer.lock().unwrap() = Some((ChildStatus::Done, "first answer".into()));
     spawn(&rig, args("worker", "look around")).await.unwrap();
     let id = rig.runner.spawned()[0].id.clone();
     until(|| !rig.tree.is_running(&id)).await;
-    let ledger: Arc<dyn RootLedger> = rig.ledger.clone();
+    let spawner = rig.spawner();
 
-    assert!(resume_child(&rig.tree, &ledger, &id, "first".into()).is_ok());
+    assert!(spawner.resume_child(&id, "first".into()).is_ok());
     assert_eq!(
-        resume_child(&rig.tree, &ledger, &id, "second".into()),
+        spawner.resume_child(&id, "second".into()),
         Err(fontaine_sdk::agents::tree::Refusal::AlreadyRunning)
     );
     assert_eq!(*rig.runner.child(0).resumes.lock().unwrap(), ["first"]);
@@ -1376,34 +1421,33 @@ fn team_rig_with(limits: Limits, headless: bool) -> TeamRig {
     let mut types = AgentTypes::builtin();
     types.enable_teams();
     types.insert(lead_type());
-    let rig = rig_with(limits, types, Ladder::Auto);
-    rig.tree.set_root_tools(|| {
-        [
-            "read",
-            "shell",
-            "agent",
-            "send_message",
-            "board_show",
-            "board_update",
-        ]
-        .map(String::from)
-        .to_vec()
-    });
     let gate = Arc::new(FakeGate::default());
     let warned = gate.clone();
-    rig.tree
-        .set_warn(move |message| warned.warnings.lock().unwrap().push(message.to_string()));
     let board = Arc::new(TaskBoard::new(None));
     let teams =
         Arc::new(Teams::new(Boards::with_root(board.clone()), gate.clone()).headless(headless));
-    rig.tree.set_teams(teams.clone());
+    let mut parts = RigParts::new(Ladder::Auto);
+    parts.root_tools = [
+        "read",
+        "shell",
+        "agent",
+        "send_message",
+        "board_show",
+        "board_update",
+    ]
+    .map(String::from)
+    .to_vec();
+    parts.warn = Some(Box::new(move |message| {
+        warned.warnings.lock().unwrap().push(message.to_string())
+    }));
+    parts.teams = Some(teams.clone());
+    let rig = rig_from(limits, types, parts);
     TeamRig {
         show: BoardShowTool {
             tree: rig.tree.clone(),
         },
         update: BoardUpdateTool {
-            tree: rig.tree.clone(),
-            ledger: rig.ledger.clone(),
+            spawner: rig.spawner(),
         },
         rig,
         gate,
@@ -1664,8 +1708,7 @@ async fn mail_queued_to_a_running_agent_goes_back_when_it_is_killed_before_readi
     let id = rig.runner.spawned()[0].id.clone();
     send(&rig, ROOT_AGENT, "busy", "unread").await.unwrap();
     assert!(rig.tree.has_subagent_mail());
-    let ledger: Arc<dyn RootLedger> = rig.ledger.clone();
-    assert!(kill_agent(&rig.tree, &ledger, &id));
+    assert!(rig.spawner().kill_agent(&id, Remind::Yes));
     until(|| {
         rig.tree.take_notifications(ROOT_AGENT).iter().any(|n| {
             n.text.contains("Your message to busy was not read") && n.text.contains("unread")
@@ -1679,8 +1722,8 @@ async fn mail_queued_to_a_running_agent_goes_back_when_it_is_killed_before_readi
 async fn a_message_to_a_killed_or_retired_agent_says_why_it_cannot_be_woken() {
     let team = team_rig();
     let (killed, _) = idle_agent(&team.rig, ROOT_AGENT, "worker", "dead").await;
-    let ledger: Arc<dyn RootLedger> = team.rig.ledger.clone();
-    assert!(kill_agent(&team.rig.tree, &ledger, &killed));
+    let spawner = team.rig.spawner();
+    assert!(spawner.kill_agent(&killed, Remind::Yes));
     let error = send(&team.rig, ROOT_AGENT, "dead", "hi").await.unwrap_err();
     assert!(
         error.contains(
@@ -1689,12 +1732,7 @@ async fn a_message_to_a_killed_or_retired_agent_says_why_it_cannot_be_woken() {
         "{error}"
     );
     let (gone, _) = idle_agent(&team.rig, ROOT_AGENT, "worker", "gone").await;
-    retire(
-        &team.rig.tree,
-        &ledger,
-        &gone,
-        "the conversation was rewound",
-    );
+    spawner.retire(&gone, "the conversation was rewound");
     let error = send(&team.rig, ROOT_AGENT, "gone", "hi").await.unwrap_err();
     assert!(
         error.contains("it was retired (the conversation was rewound)"),
@@ -1760,14 +1798,35 @@ async fn a_wake_refused_for_good_says_why_and_releases_the_tasks_but_a_full_cap_
 }
 
 #[tokio::test]
+async fn a_kill_that_suppresses_reminders_tells_no_owner_of_the_task_it_released() {
+    for (remind, reminded) in [(Remind::No, false), (Remind::Yes, true)] {
+        let team = team_rig();
+        let (id, _) = idle_agent(&team.rig, ROOT_AGENT, "worker", "one").await;
+        board_call(&team, ROOT_AGENT, create("a")).await.unwrap();
+        team.board.claim(&id, "t1").unwrap();
+        team.rig.tree.take_notifications(ROOT_AGENT);
+
+        assert!(team.rig.spawner().kill_agent(&id, remind));
+
+        assert_eq!(team.board.get("t1").unwrap().status, TaskStatus::Pending);
+        let notes = team.rig.tree.take_notifications(ROOT_AGENT);
+        assert_eq!(
+            notes.iter().any(|n| n.kind == NotificationKind::Reminder),
+            reminded,
+            "{remind:?}: {notes:?}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn killing_an_idle_agent_ends_it_and_releases_its_tasks_without_a_report() {
     let team = team_rig();
     let (id, _) = idle_agent(&team.rig, ROOT_AGENT, "worker", "one").await;
     board_call(&team, ROOT_AGENT, create("a")).await.unwrap();
     team.board.claim(&id, "t1").unwrap();
     team.rig.tree.take_notifications(ROOT_AGENT);
-    let ledger: Arc<dyn RootLedger> = team.rig.ledger.clone();
-    assert!(kill_agent(&team.rig.tree, &ledger, &id));
+    let spawner = team.rig.spawner();
+    assert!(spawner.kill_agent(&id, Remind::Yes));
     assert!(!team.rig.tree.is_idle(&id));
     assert!(!team.rig.tree.any_idle());
     assert!(team.rig.tree.was_killed(&id));
@@ -1785,7 +1844,7 @@ async fn killing_an_idle_agent_ends_it_and_releases_its_tasks_without_a_report()
         "a kill delivers no report"
     );
     assert!(
-        !kill_agent(&team.rig.tree, &ledger, &id),
+        !spawner.kill_agent(&id, Remind::Yes),
         "a second kill finds nothing to stop"
     );
 }
@@ -1812,9 +1871,9 @@ async fn mail_an_agent_never_read_goes_back_when_it_is_killed_or_retired() {
         .tree
         .requeue(&a, vec![note("for a"), report.clone()]);
     team.rig.tree.requeue(&b, vec![note("for b")]);
-    let ledger: Arc<dyn RootLedger> = team.rig.ledger.clone();
-    kill_agent(&team.rig.tree, &ledger, &a);
-    retire(&team.rig.tree, &ledger, &b, "test");
+    let spawner = team.rig.spawner();
+    spawner.kill_agent(&a, Remind::Yes);
+    spawner.retire(&b, "test");
     let back: Vec<String> = team
         .rig
         .tree
@@ -1839,9 +1898,9 @@ async fn mail_an_agent_never_read_goes_back_when_it_is_killed_or_retired() {
 async fn waking_an_agent_that_is_already_running_asks_the_caller_to_queue() {
     let team = team_rig();
     let id = start_worker(&team, "busy").await;
-    let ledger: Arc<dyn RootLedger> = team.rig.ledger.clone();
+    let spawner = team.rig.spawner();
     assert_eq!(
-        wake_idle(&team.rig.tree, &ledger, &id, "hi".into(), Vec::new(), None),
+        spawner.wake_idle(&id, "hi".into(), Vec::new(), None),
         Err(WakeError::AlreadyRunning)
     );
 }
@@ -2215,8 +2274,8 @@ async fn a_freed_slot_reminds_one_owner_per_free_slot_earliest_spawned_first() {
     // Two other agents run, so one slot is free.
     let busy_a = start_worker(&team, "busy-a").await;
     let _busy_b = start_worker(&team, "busy-b").await;
-    let ledger: Arc<dyn RootLedger> = team.rig.ledger.clone();
-    fontaine_sdk::agents::spawn::slot_freed(&team.rig.tree, &ledger, None);
+    let spawner = team.rig.spawner();
+    spawner.slot_freed(None);
     assert_eq!(first_child.data_resumes.lock().unwrap().len(), 1);
     assert!(second_child.data_resumes.lock().unwrap().is_empty());
     assert!(team.rig.tree.is_idle(&second), "left out, it keeps its key");
@@ -2275,8 +2334,8 @@ async fn a_report_for_an_idle_parent_wakes_it_once_a_slot_is_free_and_waits_unti
     team.rig
         .tree
         .notify_report(&parent, "agent-9", "Agent z finished\nresult".into());
-    let ledger: Arc<dyn RootLedger> = team.rig.ledger.clone();
-    fontaine_sdk::agents::spawn::slot_freed(&team.rig.tree, &ledger, None);
+    let spawner = team.rig.spawner();
+    spawner.slot_freed(None);
     assert!(team.rig.tree.is_idle(&parent), "no slot is free");
     assert!(team.rig.tree.has_notifications(&parent), "the report waits");
     assert_eq!(
@@ -2322,8 +2381,8 @@ async fn a_report_for_an_idle_parent_with_a_spent_session_budget_goes_to_main_an
     team.rig
         .tree
         .notify_report(&parent, "agent-9", "Agent z finished".into());
-    let ledger: Arc<dyn RootLedger> = team.rig.ledger.clone();
-    fontaine_sdk::agents::spawn::slot_freed(&team.rig.tree, &ledger, None);
+    let spawner = team.rig.spawner();
+    spawner.slot_freed(None);
     assert!(team.rig.tree.is_idle(&parent));
     assert!(!team.rig.tree.has_notifications(&parent));
     assert!(parent_child.data_resumes.lock().unwrap().is_empty());
@@ -2368,8 +2427,8 @@ async fn a_bounced_message_with_a_spent_session_budget_goes_to_main_not_the_idle
             ..Spend::default()
         },
     );
-    let ledger: Arc<dyn RootLedger> = team.rig.ledger.clone();
-    fontaine_sdk::agents::spawn::slot_freed(&team.rig.tree, &ledger, None);
+    let spawner = team.rig.spawner();
+    spawner.slot_freed(None);
     assert!(!team.rig.tree.has_notifications(&sender));
     let root = team.rig.tree.take_notifications(ROOT_AGENT);
     assert!(
@@ -2382,9 +2441,8 @@ async fn a_bounced_message_with_a_spent_session_budget_goes_to_main_not_the_idle
 async fn a_child_woken_by_the_human_reports_to_its_idle_parent_and_wakes_it() {
     let team = team_rig();
     let (_, parent_child, child_id, child) = idle_pair(&team.rig).await;
-    let ledger: Arc<dyn RootLedger> = team.rig.ledger.clone();
-    fontaine_sdk::agents::spawn::resume_child(&team.rig.tree, &ledger, &child_id, "more".into())
-        .unwrap();
+    let spawner = team.rig.spawner();
+    spawner.resume_child(&child_id, "more".into()).unwrap();
     child.finish(ChildStatus::Done, "kid's answer");
     until(|| parent_child.data_resumes.lock().unwrap().len() == 1).await;
     let woken = parent_child.data_resumes.lock().unwrap().clone();
@@ -2430,8 +2488,8 @@ async fn retiring_releases_tasks_drops_boards_and_records_retired_for_done_agent
         }],
     );
     team.rig.tree.take_notifications(ROOT_AGENT);
-    let ledger: Arc<dyn RootLedger> = team.rig.ledger.clone();
-    let mut retired = retire(&team.rig.tree, &ledger, &lead, "test");
+    let spawner = team.rig.spawner();
+    let mut retired = spawner.retire(&lead, "test");
     retired.sort();
     let mut expected = vec![lead.clone(), done.clone(), failed.clone()];
     expected.sort();
@@ -2451,7 +2509,7 @@ async fn retiring_releases_tasks_drops_boards_and_records_retired_for_done_agent
     let row = |id: &str| rows.iter().find(|r| r.id == id).unwrap().status;
     assert_eq!(row(&done), ChildStatus::Done);
     assert_eq!(row(&failed), ChildStatus::Failed);
-    assert!(retire_all_idle(&team.rig.tree, &ledger, "again").is_empty());
+    assert!(spawner.retire_all_idle("again", Remind::Yes).is_empty());
 }
 
 #[tokio::test]
@@ -2464,10 +2522,9 @@ async fn a_final_end_retires_the_idle_agents_below_it_and_an_idle_end_leaves_the
     );
 
     // Woken by the human, the lead ends for good through a kill; its idle child is retired.
-    let ledger: Arc<dyn RootLedger> = team.rig.ledger.clone();
-    fontaine_sdk::agents::spawn::resume_child(&team.rig.tree, &ledger, &lead, "more".into())
-        .unwrap();
-    assert!(kill_agent(&team.rig.tree, &ledger, &lead));
+    let spawner = team.rig.spawner();
+    spawner.resume_child(&lead, "more".into()).unwrap();
+    assert!(spawner.kill_agent(&lead, Remind::Yes));
     until(|| !team.rig.tree.is_idle(&kid)).await;
     assert!(!team.rig.tree.is_idle(&kid));
     until(|| finished_events(&team.rig).contains(&(kid.clone(), "retired".into()))).await;
@@ -2568,14 +2625,8 @@ async fn the_human_is_told_when_the_revival_their_message_woke_fails() {
     let team = team_rig();
     rebuilt(&team.rig, "agent-7", "old", "worker");
     *team.rig.runner.revive_fail.lock().unwrap() = Some("its saved conversation is missing".into());
-    let ledger: Arc<dyn RootLedger> = team.rig.ledger.clone();
-    fontaine_sdk::agents::spawn::resume_child(
-        &team.rig.tree,
-        &ledger,
-        "agent-7",
-        "look here".into(),
-    )
-    .unwrap();
+    let spawner = team.rig.spawner();
+    spawner.resume_child("agent-7", "look here".into()).unwrap();
     until(|| team.rig.tree.status_of("agent-7") == Some(ChildStatus::Failed)).await;
     let warnings = team.gate.warnings.lock().unwrap().clone();
     assert!(
@@ -2592,32 +2643,19 @@ async fn a_held_wake_is_transient_and_keeps_the_agents_tasks() {
     rebuilt(&team.rig, "agent-7", "old", "worker");
     team.board.create(ROOT_AGENT, "held", "", &[]).unwrap();
     team.board.claim("agent-7", "t1").unwrap();
-    let ledger: Arc<dyn RootLedger> = team.rig.ledger.clone();
+    let spawner = team.rig.spawner();
     let hold = team
         .rig
         .tree
         .hold_wakes("the conversation is being cleared");
-    let woke = wake_idle(
-        &team.rig.tree,
-        &ledger,
-        "agent-7",
-        "hi".into(),
-        Vec::new(),
-        None,
-    );
+    let woke = spawner.wake_idle("agent-7", "hi".into(), Vec::new(), None);
     assert!(matches!(woke, Err(WakeError::Transient(_))), "{woke:?}");
     assert_eq!(team.board.get("t1").unwrap().status, TaskStatus::InProgress);
     assert!(team.rig.tree.is_idle("agent-7"));
     drop(hold);
-    wake_idle(
-        &team.rig.tree,
-        &ledger,
-        "agent-7",
-        "hi".into(),
-        Vec::new(),
-        None,
-    )
-    .unwrap();
+    spawner
+        .wake_idle("agent-7", "hi".into(), Vec::new(), None)
+        .unwrap();
 }
 
 #[tokio::test]
@@ -2625,10 +2663,9 @@ async fn a_revival_killed_while_rebuilding_tells_the_human_and_ends_killed() {
     let team = team_rig();
     rebuilt(&team.rig, "agent-7", "old", "worker");
     *team.rig.runner.revive_fail.lock().unwrap() = Some("gone".into());
-    let ledger: Arc<dyn RootLedger> = team.rig.ledger.clone();
-    fontaine_sdk::agents::spawn::resume_child(&team.rig.tree, &ledger, "agent-7", "hello".into())
-        .unwrap();
-    kill_agent(&team.rig.tree, &ledger, "agent-7");
+    let spawner = team.rig.spawner();
+    spawner.resume_child("agent-7", "hello".into()).unwrap();
+    spawner.kill_agent("agent-7", Remind::Yes);
     until(|| !team.gate.warnings.lock().unwrap().is_empty()).await;
     let warnings = team.gate.warnings.lock().unwrap().clone();
     assert!(warnings.iter().any(|w| w.contains("hello")), "{warnings:?}");
@@ -2659,10 +2696,8 @@ async fn job_cancel_seam_kills_an_owned_child_and_its_descendants_and_refuses_ot
         .call(&mut as_agent("agent-1"), args("explore", "dig"))
         .await
         .unwrap();
-    let ledger: Arc<dyn RootLedger> = rig.ledger.clone();
     let kills = TreeKills {
-        tree: rig.tree.clone(),
-        ledger,
+        spawner: rig.spawner(),
     };
     assert_eq!(
         kills.kill("agent-1", "agent-2"),

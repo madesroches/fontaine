@@ -4,12 +4,12 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, RwLock, Weak};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
 use crate::tools::gate::ROOT_AGENT;
 use crate::tools::jobs::{AgentDelivery, AgentState, AgentWaitError, AgentWaits};
-use crate::tools::lock::{lock, lock_recovering, read, write};
+use crate::tools::lock::{lock, lock_recovering};
 use futures::future::BoxFuture;
 use tokio::sync::Notify;
 
@@ -308,8 +308,8 @@ type RootToolsSource = Arc<dyn Fn() -> Vec<String> + Send + Sync>;
 pub struct AgentTree {
     limits: Limits,
     inner: Mutex<Inner>,
-    root_mode: RwLock<RootModeSource>,
-    root_tools: RwLock<Option<RootToolsSource>>,
+    root_mode: RootModeSource,
+    root_tools: Option<RootToolsSource>,
     changed: Notify,
     /// Display-only state (step progress) wakes this, never `changed`: join and budget
     /// watchers hang off `changed` and must not run on a redraw's account.
@@ -323,26 +323,97 @@ pub struct AgentTree {
     aborted: AtomicBool,
     /// The report-watch task of each agent's current run, so a final exit can end it.
     watchers: Mutex<HashMap<String, tokio::task::AbortHandle>>,
-    teams: RwLock<Option<Arc<Teams>>>,
-    lifecycle: RwLock<Arc<dyn LifecycleGate>>,
-    warn: RwLock<Option<WarnSink>>,
-    runner: RwLock<Option<Weak<dyn ChildRunner>>>,
+    session: OnceLock<SessionWiring>,
+    warn: Option<WarnSink>,
     /// Notes taken from an inbox that are not yet in a run or back in the inbox.
     in_flight: AtomicUsize,
 }
 
 type WarnSink = Arc<dyn Fn(&str) + Send + Sync>;
 
-impl AgentTree {
-    /// Tells the tree how long the session has spent in a usage pause, so a node's run time
-    /// leaves that out.
-    pub fn set_pause_clock(&self, clock: impl Fn() -> Duration + Send + Sync + 'static) {
-        self.lock().pause_clock = Some(Arc::new(clock));
+/// The collaborators that hold the session state, which holds the tree: they can only be built
+/// after it, so they arrive in one step, once.
+pub struct SessionWiring {
+    /// `None` when `[agents] teams = false`.
+    pub teams: Option<Arc<Teams>>,
+    pub lifecycle: Arc<dyn LifecycleGate>,
+    /// Held weakly: the runner reaches the tree through the session state, and the agent tools
+    /// own it. `None` when the tree has no runner to rebuild a resumed agent's conversation.
+    pub runner: Option<Weak<dyn ChildRunner>>,
+}
+
+impl SessionWiring {
+    fn unwired() -> SessionWiring {
+        SessionWiring {
+            teams: None,
+            lifecycle: Arc::new(NoLifecycle),
+            runner: None,
+        }
+    }
+}
+
+/// Assembles an [`AgentTree`] from the collaborators that exist before it.
+pub struct AgentTreeBuilder {
+    limits: Limits,
+    next_agent: u64,
+    names: Vec<String>,
+    warn: Option<WarnSink>,
+    root_mode: RootModeSource,
+    root_tools: Option<RootToolsSource>,
+    root_model: String,
+    session: Option<SessionWiring>,
+    late_session: bool,
+}
+
+impl AgentTreeBuilder {
+    /// Names of agents a previous process of this session used, which no new agent may take.
+    pub fn seed_names(mut self, names: impl IntoIterator<Item = String>) -> Self {
+        self.names.extend(names);
+        self
     }
 
-    /// `next_agent` seeds the id counter, one past the largest ordinal a previous process
-    /// of this session reserved, so ids never collide with persisted per-agent logs.
-    pub fn new(limits: Limits, next_agent: u64) -> AgentTree {
+    /// Where the tree reports what the human should know about an agent that could not be woken
+    /// or read its mail. Independent of teams, so the report is not lost with them off.
+    pub fn warn(mut self, sink: impl Fn(&str) + Send + Sync + 'static) -> Self {
+        self.warn = Some(Arc::new(sink));
+        self
+    }
+
+    /// Where the tree reads the root session's current mode, so a child's posture follows the
+    /// parent on every call.
+    pub fn root_mode(mut self, source: impl Fn() -> Ladder + Send + Sync + 'static) -> Self {
+        self.root_mode = Arc::new(source);
+        self
+    }
+
+    /// Where the tree reads the tools the root session's registry holds now, which bound every
+    /// toolset below it. Read on each use: an MCP server can add tools while a session runs.
+    pub fn root_tools(mut self, source: impl Fn() -> Vec<String> + Send + Sync + 'static) -> Self {
+        self.root_tools = Some(Arc::new(source));
+        self
+    }
+
+    pub fn root_model(mut self, model: String) -> Self {
+        self.root_model = model;
+        self
+    }
+
+    /// The session collaborators, when they exist already (tests, the eval driver). Without this
+    /// and [`late_session_wiring`](Self::late_session_wiring) the tree has no teams, no lifecycle
+    /// hooks and no runner.
+    pub fn session(mut self, wiring: SessionWiring) -> Self {
+        self.session = Some(wiring);
+        self
+    }
+
+    /// The session calls [`AgentTree::wire_session`] before the tree is used; reading its session
+    /// collaborators before that panics.
+    pub fn late_session_wiring(mut self) -> Self {
+        self.late_session = true;
+        self
+    }
+
+    pub fn build(self) -> AgentTree {
         let root = Node {
             info: NodeInfo {
                 id: ROOT_AGENT.to_string(),
@@ -350,7 +421,7 @@ impl AgentTree {
                 parent: None,
                 agent_type: "main".to_string(),
                 depth: 0,
-                model: String::new(),
+                model: self.root_model,
                 effort: None,
                 tools: Vec::new(),
             },
@@ -370,8 +441,12 @@ impl AgentTree {
             retired: None,
             revival: None,
         };
-        AgentTree {
-            limits,
+        let session = OnceLock::new();
+        if !self.late_session {
+            let _ = session.set(self.session.unwrap_or_else(SessionWiring::unwired));
+        }
+        let tree = AgentTree {
+            limits: self.limits,
             inner: Mutex::new(Inner {
                 nodes: HashMap::from([(ROOT_AGENT.to_string(), root)]),
                 order: vec![ROOT_AGENT.to_string()],
@@ -382,68 +457,81 @@ impl AgentTree {
                 pause_clock: None,
                 ending: HashSet::new(),
             }),
-            root_mode: RwLock::new(Arc::new(|| Ladder::Manual)),
-            root_tools: RwLock::new(None),
+            root_mode: self.root_mode,
+            root_tools: self.root_tools,
             changed: Notify::new(),
             display: Notify::new(),
-            next: AtomicU64::new(next_agent),
+            next: AtomicU64::new(self.next_agent),
             unpriced_noticed: AtomicBool::new(false),
             facts_noticed: Mutex::new(HashSet::new()),
             shutdown: AtomicBool::new(false),
             aborted: AtomicBool::new(false),
             watchers: Mutex::new(HashMap::new()),
-            teams: RwLock::new(None),
-            lifecycle: RwLock::new(Arc::new(NoLifecycle)),
-            warn: RwLock::new(None),
-            runner: RwLock::new(None),
+            session,
+            warn: self.warn,
             in_flight: AtomicUsize::new(0),
+        };
+        tree.seed_names(self.names);
+        tree
+    }
+}
+
+impl AgentTree {
+    pub fn builder(limits: Limits, next_agent: u64) -> AgentTreeBuilder {
+        AgentTreeBuilder {
+            limits,
+            next_agent,
+            names: Vec::new(),
+            warn: None,
+            root_mode: Arc::new(|| Ladder::Manual),
+            root_tools: None,
+            root_model: String::new(),
+            session: None,
+            late_session: false,
         }
     }
 
-    /// Turns teams on for the session: the task boards and the quality gates. Idling and waking
+    /// Hands a tree built with [`late_session_wiring`](AgentTreeBuilder::late_session_wiring) its
+    /// session collaborators. Called exactly once; a second call panics.
+    pub fn wire_session(&self, wiring: SessionWiring) {
+        assert!(
+            self.session.set(wiring).is_ok(),
+            "the agent tree is wired once, and only when built for late wiring"
+        );
+    }
+
+    fn session(&self) -> &SessionWiring {
+        self.session
+            .get()
+            .expect("the session wires the agent tree before it runs")
+    }
+
+    /// Tells the tree how long the session has spent in a usage pause, so a node's run time
+    /// leaves that out.
+    pub fn set_pause_clock(&self, clock: impl Fn() -> Duration + Send + Sync + 'static) {
+        self.lock().pause_clock = Some(Arc::new(clock));
+    }
+
+    /// The session's task boards and quality gates; `None` when teams are off. Idling and waking
     /// do not depend on it.
-    pub fn set_teams(&self, teams: Arc<Teams>) {
-        *write(&self.teams, "teams") = Some(teams);
-    }
-
     pub fn teams(&self) -> Option<Arc<Teams>> {
-        read(&self.teams, "teams").clone()
-    }
-
-    /// Installs the subagent lifecycle hooks.
-    pub fn set_lifecycle(&self, gate: Arc<dyn LifecycleGate>) {
-        *write(&self.lifecycle, "lifecycle gate") = gate;
+        self.session().teams.clone()
     }
 
     pub fn lifecycle(&self) -> Arc<dyn LifecycleGate> {
-        read(&self.lifecycle, "lifecycle gate").clone()
-    }
-
-    /// Where the tree reports what the human should know about an agent that could not be woken
-    /// or read its mail. Independent of teams, so the report is not lost with them off.
-    pub fn set_warn(&self, sink: impl Fn(&str) + Send + Sync + 'static) {
-        *write(&self.warn, "warn sink") = Some(Arc::new(sink));
+        self.session().lifecycle.clone()
     }
 
     pub fn warn(&self, message: &str) {
-        let sink = read(&self.warn, "warn sink").clone();
-        match sink {
+        match &self.warn {
             Some(sink) => sink(message),
             None => tracing::warn!(target: "fontaine::agents", "{message}"),
         }
     }
 
     /// The runner that builds a conversation handle for an agent a resumed session rebuilt.
-    /// Held weakly: the runner reaches the tree through the session state, and the agent tools
-    /// own it.
-    pub fn set_runner(&self, runner: &Arc<dyn ChildRunner>) {
-        *write(&self.runner, "child runner") = Some(Arc::downgrade(runner));
-    }
-
     pub fn runner(&self) -> Option<Arc<dyn ChildRunner>> {
-        read(&self.runner, "child runner")
-            .as_ref()
-            .and_then(Weak::upgrade)
+        self.session().runner.as_ref().and_then(Weak::upgrade)
     }
 
     /// Whether `id` is waiting to be woken: its turn ended and nothing made that end final.
@@ -521,23 +609,13 @@ impl AgentTree {
         &self.limits
     }
 
-    /// Where the tree reads the root session's current mode, so a child's posture follows
-    /// the parent on every call.
-    pub fn set_root_mode(&self, source: impl Fn() -> Ladder + Send + Sync + 'static) {
-        *write(&self.root_mode, "root mode") = Arc::new(source);
-    }
-
     fn root_posture(&self) -> Posture {
-        let source = read(&self.root_mode, "root mode").clone();
-        Posture { mode: source() }
+        Posture {
+            mode: (self.root_mode)(),
+        }
     }
 
-    /// Where the tree reads the tools the root session's registry holds now, which bound every
-    /// toolset below it. Read on each use: an MCP server can add tools while a session runs.
-    pub fn set_root_tools(&self, source: impl Fn() -> Vec<String> + Send + Sync + 'static) {
-        *write(&self.root_tools, "root tools") = Some(Arc::new(source));
-    }
-
+    /// Follows a model switch of the root session.
     pub fn set_root_model(&self, model: String) {
         if let Some(root) = self.lock().nodes.get_mut(ROOT_AGENT) {
             root.info.model = model;
@@ -563,13 +641,11 @@ impl AgentTree {
     }
 
     /// Like [`tools_of`](Self::tools_of), but `None` when the agent's tools were never set (the
-    /// root before `set_root_tools`) or the agent is not in the tree, so a caller can tell
+    /// root of a tree built without `root_tools`) or the agent is not in the tree, so a caller can tell
     /// "unknown" from "known and empty".
     pub fn known_tools_of(&self, agent: &str) -> Option<Vec<String>> {
         if agent == ROOT_AGENT {
-            return read(&self.root_tools, "root tools")
-                .clone()
-                .map(|source| source());
+            return self.root_tools.as_ref().map(|source| source());
         }
         self.lock().nodes.get(agent).map(|n| n.info.tools.clone())
     }
@@ -733,13 +809,102 @@ mod tests {
     use futures::FutureExt;
 
     fn tree(max_parallel: u32) -> AgentTree {
-        AgentTree::new(
+        limited(Limits {
+            max_parallel,
+            ..Limits::default()
+        })
+    }
+
+    fn limited(limits: Limits) -> AgentTree {
+        AgentTree::builder(limits, 1).build()
+    }
+
+    fn tree_with_tools(max_parallel: u32, tools: &[&str]) -> AgentTree {
+        let tools: Vec<String> = tools.iter().map(|t| t.to_string()).collect();
+        AgentTree::builder(
             Limits {
                 max_parallel,
                 ..Limits::default()
             },
             1,
         )
+        .root_tools(move || tools.clone())
+        .build()
+    }
+
+    struct Idle;
+    impl crate::agents::tasks::QualityGate for Idle {
+        fn task_completed<'a>(
+            &'a self,
+            _: &'a str,
+            _: &'a crate::agents::tasks::Task,
+        ) -> BoxFuture<'a, Option<String>> {
+            Box::pin(async { None })
+        }
+        fn teammate_idle<'a>(&'a self, _: &'a str, _: &'a str) -> BoxFuture<'a, Option<String>> {
+            Box::pin(async { None })
+        }
+    }
+
+    fn teams() -> Arc<Teams> {
+        Arc::new(Teams::new(
+            crate::agents::tasks::Boards::with_root(Arc::new(
+                crate::agents::tasks::TaskBoard::new(None),
+            )),
+            Arc::new(Idle),
+        ))
+    }
+
+    #[test]
+    #[should_panic(expected = "the session wires the agent tree before it runs")]
+    fn reading_a_late_wired_tree_before_it_is_wired_panics() {
+        let tree = AgentTree::builder(Limits::default(), 1)
+            .late_session_wiring()
+            .build();
+        let _ = tree.teams();
+    }
+
+    #[test]
+    fn a_late_wired_tree_serves_what_the_session_wired() {
+        let tree = AgentTree::builder(Limits::default(), 1)
+            .late_session_wiring()
+            .build();
+        let teams = teams();
+        tree.wire_session(SessionWiring {
+            teams: Some(teams.clone()),
+            lifecycle: Arc::new(NoLifecycle),
+            runner: None,
+        });
+        assert!(Arc::ptr_eq(&tree.teams().unwrap(), &teams));
+        assert!(tree.runner().is_none());
+    }
+
+    #[test]
+    #[should_panic(expected = "wired once")]
+    fn wiring_the_session_twice_panics() {
+        let tree = AgentTree::builder(Limits::default(), 1)
+            .late_session_wiring()
+            .build();
+        for _ in 0..2 {
+            tree.wire_session(SessionWiring {
+                teams: None,
+                lifecycle: Arc::new(NoLifecycle),
+                runner: None,
+            });
+        }
+    }
+
+    #[test]
+    fn a_tree_built_without_a_session_has_no_teams_hooks_or_runner() {
+        let tree = tree(1);
+        assert!(tree.teams().is_none());
+        assert!(tree.runner().is_none());
+        let stop = tree
+            .lifecycle()
+            .subagent_stop("agent-1", "worker", "done")
+            .now_or_never()
+            .expect("the default gate answers at once");
+        assert_eq!(stop, None);
     }
 
     fn reserve(tree: &AgentTree, parent: &str) -> Result<String, Refusal> {
@@ -882,13 +1047,7 @@ mod tests {
 
     #[test]
     fn the_depth_cap_stops_a_fourth_layer() {
-        let tree = AgentTree::new(
-            Limits {
-                max_parallel: 10,
-                ..Limits::default()
-            },
-            1,
-        );
+        let tree = tree(10);
         let a = reserve(&tree, ROOT_AGENT).unwrap();
         let b = reserve(&tree, &a).unwrap();
         let c = reserve(&tree, &b).unwrap();
@@ -898,10 +1057,17 @@ mod tests {
 
     #[test]
     fn posture_follows_the_parent_on_every_call() {
-        let tree = tree(4);
         let mode = Arc::new(Mutex::new(Ladder::Auto));
         let source = mode.clone();
-        tree.set_root_mode(move || *source.lock().unwrap());
+        let tree = AgentTree::builder(
+            Limits {
+                max_parallel: 4,
+                ..Limits::default()
+            },
+            1,
+        )
+        .root_mode(move || *source.lock().unwrap())
+        .build();
         let child = tree
             .reserve(ROOT_AGENT, "worker", "m", vec![], Ladder::Auto)
             .unwrap();
@@ -914,10 +1080,17 @@ mod tests {
 
     #[test]
     fn an_inherit_child_follows_a_parent_raised_above_its_spawn_mode() {
-        let tree = tree(4);
         let mode = Arc::new(Mutex::new(Ladder::AcceptEdits));
         let source = mode.clone();
-        tree.set_root_mode(move || *source.lock().unwrap());
+        let tree = AgentTree::builder(
+            Limits {
+                max_parallel: 4,
+                ..Limits::default()
+            },
+            1,
+        )
+        .root_mode(move || *source.lock().unwrap())
+        .build();
         let inherit = ModeSetting::Inherit.ceiling();
         let child = tree
             .reserve(ROOT_AGENT, "worker", "m", vec![], inherit)
@@ -1209,20 +1382,17 @@ mod tests {
 
     #[test]
     fn debits_stop_an_agent_at_its_budget_and_count_toward_the_session() {
-        let tree = AgentTree::new(
-            Limits {
-                subagent: Budget {
-                    tokens: Some(100),
-                    cost_usd: None,
-                },
-                session: Budget {
-                    tokens: Some(150),
-                    cost_usd: None,
-                },
-                ..Limits::default()
+        let tree = limited(Limits {
+            subagent: Budget {
+                tokens: Some(100),
+                cost_usd: None,
             },
-            1,
-        );
+            session: Budget {
+                tokens: Some(150),
+                cost_usd: None,
+            },
+            ..Limits::default()
+        });
         let a = reserve(&tree, ROOT_AGENT).unwrap();
         let b = reserve(&tree, ROOT_AGENT).unwrap();
         let spend = |tokens| Spend {
@@ -1252,7 +1422,7 @@ mod tests {
         let _a = reserve(&first, ROOT_AGENT).unwrap();
         let _b = reserve(&first, ROOT_AGENT).unwrap();
         let seed = 3;
-        let second = AgentTree::new(Limits::default(), seed);
+        let second = AgentTree::builder(Limits::default(), seed).build();
         let id = reserve(&second, ROOT_AGENT).unwrap();
         assert_eq!(id, "agent-3");
         assert!(!first.rows().iter().any(|row| row.id == id));
@@ -1265,7 +1435,7 @@ mod tests {
         let _a = reserve(&before, ROOT_AGENT).unwrap();
         let _b = reserve(&before, ROOT_AGENT).unwrap();
         let seed = before.rows().len() as u64 + 1;
-        let after = AgentTree::new(Limits::default(), seed);
+        let after = AgentTree::builder(Limits::default(), seed).build();
         assert_eq!(reserve(&after, ROOT_AGENT).unwrap(), "agent-3");
     }
 
@@ -1532,16 +1702,13 @@ mod tests {
         tree.finish(&b, report(ChildStatus::Done));
         assert_eq!(tree.resume(&a), Ok(()));
 
-        let capped = AgentTree::new(
-            Limits {
-                session: Budget {
-                    tokens: Some(10),
-                    cost_usd: None,
-                },
-                ..Limits::default()
+        let capped = limited(Limits {
+            session: Budget {
+                tokens: Some(10),
+                cost_usd: None,
             },
-            1,
-        );
+            ..Limits::default()
+        });
         let c = reserve(&capped, ROOT_AGENT).unwrap();
         capped.finish(&c, report(ChildStatus::Done));
         capped.debit(
@@ -1699,16 +1866,13 @@ mod tests {
                 ..Spend::default()
             },
         );
-        let capped = AgentTree::new(
-            Limits {
-                subagent: Budget {
-                    tokens: Some(10),
-                    cost_usd: None,
-                },
-                ..Limits::default()
+        let capped = limited(Limits {
+            subagent: Budget {
+                tokens: Some(10),
+                cost_usd: None,
             },
-            1,
-        );
+            ..Limits::default()
+        });
         let over = reserve(&capped, ROOT_AGENT).unwrap();
         capped.debit(
             &over,
@@ -1977,12 +2141,7 @@ mod tests {
 
     #[test]
     fn rebuild_brings_back_done_agents_under_a_rebuilt_parent_with_a_known_type() {
-        let tree = tree(8);
-        tree.set_root_tools(|| {
-            ["read", "grep", "shell", "agent"]
-                .map(String::from)
-                .to_vec()
-        });
+        let tree = tree_with_tools(8, &["read", "grep", "shell", "agent"]);
         let types = AgentTypes::builtin();
         let records = vec![
             (record("agent-1", ROOT_AGENT, "worker"), true),
@@ -2023,8 +2182,7 @@ mod tests {
 
     #[test]
     fn a_rebuilt_node_starts_with_no_effort() {
-        let tree = tree(8);
-        tree.set_root_tools(|| ["read", "agent"].map(String::from).to_vec());
+        let tree = tree_with_tools(8, &["read", "agent"]);
         tree.rebuild(
             &[(record("agent-1", ROOT_AGENT, "worker"), true)],
             &AgentTypes::builtin(),
@@ -2034,8 +2192,7 @@ mod tests {
 
     #[tokio::test]
     async fn killing_a_rebuilt_idle_node_does_not_stall_settled() {
-        let tree = tree(8);
-        tree.set_root_tools(|| ["read", "agent"].map(String::from).to_vec());
+        let tree = tree_with_tools(8, &["read", "agent"]);
         let types = AgentTypes::builtin();
         tree.rebuild(&[(record("agent-1", ROOT_AGENT, "worker"), true)], &types);
         assert_eq!(tree.kill_outcome("agent-1").unwrap().killed, Killed::Idle);
@@ -2056,8 +2213,7 @@ mod tests {
 
     #[test]
     fn a_revived_agent_that_refuses_a_per_call_model_keeps_the_model_its_type_names() {
-        let tree = tree(8);
-        tree.set_root_tools(|| ["read", "agent"].map(String::from).to_vec());
+        let tree = tree_with_tools(8, &["read", "agent"]);
         let mut types = AgentTypes::builtin();
         let mut project = types.get("explore").unwrap().clone();
         project.name = "repo-bot".into();
@@ -2082,14 +2238,15 @@ mod tests {
 
     #[test]
     fn a_rebuilt_agents_tools_are_cut_to_the_parents_and_lose_agent_at_the_depth_cap() {
-        let tree = AgentTree::new(
+        let tree = AgentTree::builder(
             Limits {
                 max_depth: 1,
                 ..Limits::default()
             },
             1,
-        );
-        tree.set_root_tools(|| ["read".to_string()].to_vec());
+        )
+        .root_tools(|| ["read".to_string()].to_vec())
+        .build();
         let types = AgentTypes::builtin();
         tree.rebuild(&[(record("agent-1", ROOT_AGENT, "worker"), true)], &types);
         let tools = tree.tools_of("agent-1");
@@ -2106,14 +2263,15 @@ mod tests {
         let root_tools = || ["read", "agent"].map(String::from).to_vec();
         let types = AgentTypes::builtin();
         for (max_depth, keeps) in [(2, true), (1, false)] {
-            let tree = AgentTree::new(
+            let tree = AgentTree::builder(
                 Limits {
                     max_depth,
                     ..Limits::default()
                 },
                 1,
-            );
-            tree.set_root_tools(root_tools);
+            )
+            .root_tools(root_tools)
+            .build();
             tree.rebuild(&[(record("agent-1", ROOT_AGENT, "explore"), true)], &types);
             let tools = tree.tools_of("agent-1");
             assert!(tools.contains(&"read".to_string()));

@@ -151,6 +151,19 @@ pub fn root_mode(mode: PermissionMode) -> Ladder {
     }
 }
 
+/// The session's permission mode, shared by the state and the agent tree's root posture.
+pub type ModeCell = Arc<RwLock<PermissionMode>>;
+
+pub fn mode_cell(mode: PermissionMode) -> ModeCell {
+    Arc::new(RwLock::new(mode))
+}
+
+/// The root mode source an agent tree reads from the session's `cell`.
+pub fn root_mode_source(cell: &ModeCell) -> impl Fn() -> Ladder + Send + Sync + 'static {
+    let cell = cell.clone();
+    move || root_mode(*read(&cell, "mode"))
+}
+
 /// The permission mode a rung of the ladder stands for.
 pub fn permission_mode(rung: Ladder) -> PermissionMode {
     match rung {
@@ -190,7 +203,7 @@ impl Default for AutoEdits {
 
 pub struct StateParams {
     pub session_id: String,
-    pub mode: PermissionMode,
+    pub mode: ModeCell,
     pub scope: Arc<Scope>,
     pub deny: Vec<SourcedRule>,
     pub ask: Vec<SourcedRule>,
@@ -387,7 +400,7 @@ pub struct SessionState {
     pub scratch: Option<PathBuf>,
     pub memory_root: Option<PathBuf>,
     inner: RwLock<Inner>,
-    mode: Arc<RwLock<PermissionMode>>,
+    mode: ModeCell,
     guardian_off: RwLock<bool>,
     afk: RwLock<AfkState>,
     afk_ceiling: RwLock<f64>,
@@ -437,14 +450,8 @@ impl SessionState {
     pub fn new(params: StateParams) -> SessionState {
         let (decisions, rx) = unbounded_channel();
         let (previews, previews_rx) = unbounded_channel();
-        let mode = Arc::new(RwLock::new(params.mode));
+        let mode = params.mode;
         let restored_stop = params.ledger.view().afk().stopped().cloned();
-        {
-            let cell = mode.clone();
-            params
-                .agents
-                .set_root_mode(move || root_mode(*read(&cell, "mode")));
-        }
         let usage = UsageAccounting::new(params.agents.clone());
         SessionState {
             session_id: params.session_id,
@@ -1686,15 +1693,20 @@ mod tests {
     use crate::core::permissions::DenyAll;
 
     fn state_in(dir: &std::path::Path, id: &str) -> Arc<SessionState> {
-        let agents = Arc::new(AgentTree::new(Limits::default(), 1));
-        agents.set_root_tools(|| {
-            crate::tools::descriptor::names()
-                .map(String::from)
-                .collect()
-        });
+        let mode = mode_cell(PermissionMode::Auto);
+        let agents = Arc::new(
+            AgentTree::builder(Limits::default(), 1)
+                .root_mode(root_mode_source(&mode))
+                .root_tools(|| {
+                    crate::tools::descriptor::names()
+                        .map(String::from)
+                        .collect()
+                })
+                .build(),
+        );
         Arc::new(SessionState::new(StateParams {
             session_id: id.into(),
-            mode: PermissionMode::Auto,
+            mode,
             scope: Arc::new(Scope::new(dir.to_path_buf(), [])),
             deny: Vec::new(),
             ask: Vec::new(),
@@ -1715,6 +1727,17 @@ mod tests {
             effort: None,
             retry: crate::core::retry::RetryPolicy::default(),
         }))
+    }
+
+    #[test]
+    fn the_trees_root_posture_follows_the_states_mode_cell() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = state_in(dir.path(), "posture");
+        assert_eq!(state.agents().root_posture_now().mode, Ladder::Auto);
+        state
+            .set_mode(PermissionMode::Manual, AfkSource::Command, None)
+            .unwrap();
+        assert_eq!(state.agents().root_posture_now().mode, Ladder::Manual);
     }
 
     #[test]

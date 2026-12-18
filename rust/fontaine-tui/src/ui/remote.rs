@@ -1278,7 +1278,9 @@ fn apply_agent_message(
 /// interrupt.
 fn apply_stop_agent(runtime: &AgentRuntime, running: &Running, from: &str, agent: &str) {
     let label = agent_words(runtime, agent);
-    if runtime.state.agents().is_child(agent) && runtime.kill_agent(agent) {
+    if runtime.state.agents().is_child(agent)
+        && runtime.kill_agent(agent, fontaine_sdk::agents::spawn::Remind::Yes)
+    {
         running.surface.audit(
             "agent_stop",
             &format!("device {from} stopped agent {agent}"),

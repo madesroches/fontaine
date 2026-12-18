@@ -6,6 +6,7 @@ use std::fmt;
 use crate::tools::error_chain::chain;
 
 use super::AgentRuntime;
+use crate::agents::spawn::Remind;
 use crate::core::checkpoint::{CodeReport, RewindPlan, RewindWhat, TurnSummary};
 use crate::core::ledger::Record;
 use crate::core::session::ClearError;
@@ -88,7 +89,7 @@ impl AgentRuntime {
         if agents.any_running() || agents.has_agent_notifications() || agents.has_subagent_mail() {
             // The hold must precede the check, so a wake deferred meanwhile gets its retry here.
             drop(wakes);
-            crate::agents::spawn::slot_freed(agents, &self.ledger_window(), None);
+            self.spawner().slot_freed(None);
             return Err(RewindError::SubagentsRunning);
         }
         let checkpoints = self.session.checkpoints();
@@ -108,7 +109,7 @@ impl AgentRuntime {
             self.discard_unsettled_turn().await;
             self.state.clear_hook_context();
             // A woken agent would be judged against intent the rewind dropped.
-            self.retire_idle_agents("the conversation was rewound");
+            self.retire_idle_agents("the conversation was rewound", Remind::Yes);
             agents.discard_root_reminders();
             self.end_jobs().await;
             drop(clearing);
