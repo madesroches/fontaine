@@ -62,7 +62,7 @@ async fn root_turn(cost: CostBasis) -> (Option<f64>, Spend, Bucket) {
         .state
         .agents()
         .spend_of(fontaine_sdk::tools::gate::ROOT_AGENT);
-    let bucket = built.runtime.state.usage_ledger().bucket(UsageSource::Main);
+    let bucket = built.runtime.state.usage.ledger().bucket(UsageSource::Main);
     (reported.expect("a usage event"), spent, bucket)
 }
 
@@ -121,7 +121,12 @@ async fn an_unpriced_subagent_adds_tokens_but_no_cost_to_the_subagent_total() {
     )
     .await;
     assert!(matches!(outcome, TurnOutcome::Answer(_)), "{outcome:?}");
-    let total = built.runtime.state.subagent_usage();
+    let total = built
+        .runtime
+        .state
+        .usage
+        .ledger()
+        .bucket(UsageSource::Subagent);
     assert_eq!(total.input_tokens, 10);
     assert_eq!(total.cost_usd, None);
 }
@@ -477,7 +482,7 @@ async fn ledger_after_a_turn(
     )
     .await;
     assert!(matches!(outcome, TurnOutcome::Answer(_)), "{outcome:?}");
-    built.runtime.state.usage_ledger().bucket(UsageSource::Main)
+    built.runtime.state.usage.ledger().bucket(UsageSource::Main)
 }
 
 #[tokio::test]

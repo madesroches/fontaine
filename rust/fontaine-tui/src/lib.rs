@@ -518,7 +518,8 @@ pub async fn drive(
     // can, so it gets the cap a headless run has.
     runtime
         .state
-        .set_usage_wait(fontaine_sdk::core::gate::UsageWait {
+        .usage
+        .set_wait(fontaine_sdk::core::gate::UsageWait {
             cap: None,
             afk_cap: Some(Duration::from_secs(
                 runtime.config.headless.max_usage_wait_secs,

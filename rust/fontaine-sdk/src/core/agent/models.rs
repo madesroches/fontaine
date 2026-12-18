@@ -95,7 +95,9 @@ pub(super) fn guardian_quota_slot(
     state: &SessionState,
 ) -> Arc<RwLock<Option<GuardianQuota>>> {
     let quota = guardian_quota_of(model);
-    state.set_guardian_quota(quota.as_ref().map(|(_, source)| source.clone()));
+    state
+        .usage
+        .set_guardian_quota(quota.as_ref().map(|(_, source)| source.clone()));
     Arc::new(RwLock::new(quota))
 }
 
@@ -162,6 +164,7 @@ impl AgentRuntime {
         self.state.set_guardian(guardian);
         *write(&self.guardian_quota, "guardian quota") = guardian_quota_of(Some(model));
         self.state
+            .usage
             .set_guardian_quota(guardian_quota_of(Some(model)).map(|(_, source)| source));
         self.setup.lifecycle.set_guardian(model);
         if let Some(slot) = &self.llm_scanner {

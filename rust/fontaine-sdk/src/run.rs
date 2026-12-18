@@ -29,6 +29,7 @@ use crate::core::turn::{
     wait_out_usage_limit,
 };
 use crate::core::turn_recovery::{Fallback, Unsettled};
+use crate::core::usage_ledger::UsageSource;
 use crate::core::usage_pause::PauseEvent;
 use crate::core::user_hooks::PromptGate;
 use crate::events::{
@@ -212,9 +213,24 @@ pub struct Ctx<'a> {
 fn spent(runtime: &AgentRuntime) -> Option<f64> {
     session_cost(
         main_usage(runtime).cost_usd,
-        runtime.state.guardian_usage().cost_usd,
-        runtime.state.goal_usage().cost_usd,
-        runtime.state.subagent_usage().cost_usd,
+        runtime
+            .state
+            .usage
+            .ledger()
+            .bucket(UsageSource::Guardian)
+            .cost_usd,
+        runtime
+            .state
+            .usage
+            .ledger()
+            .bucket(UsageSource::Goal)
+            .cost_usd,
+        runtime
+            .state
+            .usage
+            .ledger()
+            .bucket(UsageSource::Subagent)
+            .cost_usd,
     )
 }
 
@@ -1116,7 +1132,7 @@ pub async fn run_session<I: InputSource + Sync>(
     announce(runtime, sink);
     sink.session_start(runtime, data_dir);
     let headless = &runtime.config.headless;
-    runtime.state.set_usage_wait(UsageWait {
+    runtime.state.usage.set_wait(UsageWait {
         cap: Some(
             options
                 .max_usage_wait
@@ -1126,7 +1142,7 @@ pub async fn run_session<I: InputSource + Sync>(
         exit: options.on_usage_limit.unwrap_or(headless.on_usage_limit) == OnUsageLimit::Exit,
     });
     if let Some(observer) = sink.usage_observer(&session_id) {
-        runtime.state.usage_pause().observe(observer);
+        runtime.state.usage.pause().observe(observer);
     }
 
     let mut last: Option<Handled> = None;
@@ -1180,7 +1196,8 @@ pub async fn run_session<I: InputSource + Sync>(
         // alone would let the model keep making gated calls.
         let usage_limit = runtime
             .state
-            .usage_pause()
+            .usage
+            .pause()
             .failure()
             .map(|(end, info)| (usage_limit_object(end, &info), end, info));
         if let Some((_, end, info)) = &usage_limit {

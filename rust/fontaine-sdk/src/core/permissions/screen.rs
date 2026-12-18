@@ -1,5 +1,7 @@
 use std::sync::Arc;
 
+use crate::core::gate::UsageRecord;
+use crate::core::usage_ledger::UsageSource;
 use crate::guardian::composition::{self, Composed, Decided, ReadRecord};
 use crate::guardian::{
     Adjudication, Decision as GuardianDecision, FailClosed, Guardian as LlmGuardian, WireIds,
@@ -220,13 +222,16 @@ impl PermissionPipeline {
                 UnavailableChoice::Deny => {}
             }
         }
-        self.state.add_guardian_adjudication(
-            cx.call.agent,
-            &adjudication.usage,
-            adjudication.transport.is_some() && !adjudication.cache_hit,
-            adjudication.fail_closed.is_none(),
-            &Served::direct(self.state.guardian().label()),
-            self.state.guardian().settings().cost,
+        self.state.usage.record(
+            UsageRecord::new(
+                UsageSource::Guardian,
+                cx.call.agent,
+                &adjudication.usage,
+                &Served::direct(self.state.guardian().label()),
+                self.state.guardian().settings().cost,
+            )
+            .sent(adjudication.transport.is_some() && !adjudication.cache_hit)
+            .answered(adjudication.fail_closed.is_none()),
         );
         let critical = !request.tool_call.critical_deletions.is_empty();
         self.settle(cx, adjudication, screened.as_ref(), critical)
@@ -245,7 +250,8 @@ impl PermissionPipeline {
             let guardian = self.state.guardian();
             if let Err(ended) = self
                 .state
-                .usage_gate_for(crate::core::usage_ledger::account_of(guardian.label()))
+                .usage
+                .gate_for(crate::core::usage_ledger::account_of(guardian.label()))
                 .await
             {
                 return Adjudicated::Adjudicated(Box::new((pause_ended(&guardian, &ended), None)));
@@ -265,13 +271,13 @@ impl PermissionPipeline {
                     let screened = self.note_composition(&stage, &composed, &guardian);
                     if let Some(usage) = &composed.llm_usage {
                         let served = Served::direct(guardian.label());
-                        self.state.add_guardian_usage(
+                        self.state.usage.record(UsageRecord::new(
+                            UsageSource::Guardian,
                             cx.call.agent,
                             usage,
-                            true,
                             &served,
                             guardian.settings().cost,
-                        );
+                        ));
                     }
                     // Reads that share a request share its usage, which one of them carries.
                     // What a reader reported is counted as reported: the guardian model's basis
@@ -279,13 +285,13 @@ impl PermissionPipeline {
                     for read in &composed.reads {
                         if let Some(usage) = &read.usage {
                             let served = Served::direct(&read.model);
-                            self.state.add_guardian_usage(
+                            self.state.usage.record(UsageRecord::new(
+                                UsageSource::Guardian,
                                 cx.call.agent,
                                 usage,
-                                true,
                                 &served,
                                 CostBasis::Billed,
-                            );
+                            ));
                         }
                     }
                     (composed.decided, Some(screened))
@@ -351,13 +357,16 @@ impl PermissionPipeline {
             let Some(limit) = spent else {
                 return Adjudicated::Adjudicated(Box::new((adjudication, screened)));
             };
-            self.state.add_guardian_adjudication(
-                cx.call.agent,
-                &adjudication.usage,
-                adjudication.transport.is_some() && !adjudication.cache_hit,
-                false,
-                &Served::direct(guardian.label()),
-                guardian.settings().cost,
+            self.state.usage.record(
+                UsageRecord::new(
+                    UsageSource::Guardian,
+                    cx.call.agent,
+                    &adjudication.usage,
+                    &Served::direct(guardian.label()),
+                    guardian.settings().cost,
+                )
+                .sent(adjudication.transport.is_some() && !adjudication.cache_hit)
+                .answered(false),
             );
             let account = crate::core::usage_ledger::account_of(guardian.label());
             match self
@@ -366,7 +375,7 @@ impl PermissionPipeline {
                     crate::core::quota::UsageRole::Guardian,
                     account,
                     &limit,
-                    self.state.guardian_quota(),
+                    self.state.usage.guardian_quota(),
                 )
                 .await
             {

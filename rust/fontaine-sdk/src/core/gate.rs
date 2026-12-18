@@ -7,7 +7,6 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
-use crate::agents::budget::Spend;
 use crate::agents::mode::Ladder;
 use crate::agents::registry::AgentTypes;
 use crate::agents::tree::AgentTree;
@@ -20,7 +19,7 @@ use crate::tools::live::Live;
 use crate::tools::lock::{lock, lock_recovering, read, write};
 use crate::tools::preclassify::analyze;
 use crate::tools::scope::Scope;
-use rig_core::completion::{UnsupportedOption, Usage};
+use rig_core::completion::UnsupportedOption;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::sync::watch;
 
@@ -37,10 +36,8 @@ use crate::core::preview::DiffPreview;
 use crate::core::project_env::{self, ProjectEnvironment};
 use crate::core::tier::Tier;
 use crate::core::turn::SessionEvent;
-use crate::core::usage_ledger::{Bucket, CacheWrites, Served, UsageLedger, UsageSource};
 use crate::core::usage_limit::UsageLimit;
-use crate::core::usage_pause::{PauseEnd, PauseEvent, PauseInfo, UsagePause, describe_reset};
-use crate::cost::CostBasis;
+use crate::core::usage_pause::{PauseEvent, PauseInfo};
 
 const TARGET: &str = "fontaine::telemetry";
 
@@ -375,41 +372,8 @@ pub struct TrustedSkillNote {
     pub declared: Vec<String>,
 }
 
-/// How long a surface lets a usage pause last. The default waits for as long as it takes, which
-/// only a session whose human can cancel should.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct UsageWait {
-    /// The longest wait; `None` for no limit.
-    pub cap: Option<std::time::Duration>,
-    /// The longest wait while AFK is on, when nobody is there to cancel.
-    pub afk_cap: Option<std::time::Duration>,
-    /// Do not wait at all: the first pause ends at once as a failure.
-    pub exit: bool,
-}
-
-/// A usage pause that ended in failure, which the run that waited on it must not outlive.
-#[derive(Clone, Debug)]
-pub struct UsagePauseEnded {
-    pub end: PauseEnd,
-    pub info: PauseInfo,
-}
-
-impl std::fmt::Display for UsagePauseEnded {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let how = match self.end {
-            PauseEnd::CapReached => "the wait reached its limit",
-            _ => "the wait was cancelled",
-        };
-        write!(
-            f,
-            "the {} account's usage window is spent ({}); {how}",
-            self.info.account,
-            describe_reset(self.info.reset_at, std::time::SystemTime::now()),
-        )
-    }
-}
-
-impl std::error::Error for UsagePauseEnded {}
+mod usage;
+pub use usage::{UsageAccounting, UsagePauseEnded, UsageRecord, UsageWait, spend_of};
 
 pub struct SessionState {
     pub session_id: String,
@@ -425,10 +389,6 @@ pub struct SessionState {
     inner: RwLock<Inner>,
     mode: Arc<RwLock<PermissionMode>>,
     guardian_off: RwLock<bool>,
-    usage_pause: UsagePause,
-    usage_wait: RwLock<UsageWait>,
-    /// Where the guardian's account reads its own usage figures, for a pause on that account.
-    guardian_quota: RwLock<Option<Arc<dyn crate::core::quota::QuotaSource>>>,
     afk: RwLock<AfkState>,
     afk_ceiling: RwLock<f64>,
     /// The blocked outcome was already announced for the breaker pause now in force.
@@ -454,7 +414,7 @@ pub struct SessionState {
     breaker: Mutex<LoopBreaker>,
     denied: Mutex<Vec<DeniedCall>>,
     retries: Mutex<Vec<RetryApproval>>,
-    usage: UsageLedger,
+    pub usage: UsageAccounting,
     skill_grants: Mutex<HashMap<String, Vec<SourcedRule>>>,
     skill_notes: Mutex<HashMap<String, Vec<TrustedSkillNote>>>,
     invoked_skill: Mutex<HashMap<String, InvokedSkill>>,
@@ -485,6 +445,7 @@ impl SessionState {
                 .agents
                 .set_root_mode(move || root_mode(*read(&cell, "mode")));
         }
+        let usage = UsageAccounting::new(params.agents.clone());
         SessionState {
             session_id: params.session_id,
             ledger: params.ledger,
@@ -498,9 +459,6 @@ impl SessionState {
             memory_root: params.memory_root,
             mode,
             guardian_off: RwLock::new(false),
-            usage_pause: UsagePause::new(),
-            usage_wait: RwLock::new(UsageWait::default()),
-            guardian_quota: RwLock::new(None),
             afk: RwLock::new(AfkState {
                 stretch: None,
                 stopped: restored_stop,
@@ -531,7 +489,7 @@ impl SessionState {
             breaker: Mutex::default(),
             denied: Mutex::default(),
             retries: Mutex::default(),
-            usage: UsageLedger::default(),
+            usage,
             skill_grants: Mutex::default(),
             skill_notes: Mutex::default(),
             invoked_skill: Mutex::default(),
@@ -972,21 +930,16 @@ impl SessionState {
         );
     }
 
-    /// The session's usage pause: every provider call waits at it while it is in force.
-    pub fn usage_pause(&self) -> &UsagePause {
-        &self.usage_pause
-    }
-
     /// Makes the pause's begin and end durable: ledger records, audit entries and telemetry. The
     /// session is shared, so the observer holds it weakly and the pause never keeps it alive.
     pub fn wire_usage_pause(self: &Arc<Self>) {
         let state = Arc::downgrade(self);
-        self.usage_pause.observe(Arc::new(move |event| {
+        self.usage.pause().observe(Arc::new(move |event| {
             if let Some(state) = state.upgrade() {
                 state.record_usage_event(event);
             }
         }));
-        let pause = self.usage_pause.clone();
+        let pause = self.usage.pause().clone();
         self.agents.set_pause_clock(move || pause.total_paused());
     }
 
@@ -1047,33 +1000,6 @@ impl SessionState {
         }
     }
 
-    pub fn set_guardian_quota(&self, source: Option<Arc<dyn crate::core::quota::QuotaSource>>) {
-        *write(&self.guardian_quota, "guardian quota") = source;
-    }
-
-    pub fn guardian_quota(&self) -> Option<Arc<dyn crate::core::quota::QuotaSource>> {
-        read(&self.guardian_quota, "guardian quota").clone()
-    }
-
-    /// How the surface wants usage pauses bounded.
-    pub fn set_usage_wait(&self, wait: UsageWait) {
-        *write(&self.usage_wait, "usage wait") = wait;
-    }
-
-    pub fn usage_wait(&self) -> UsageWait {
-        *read(&self.usage_wait, "usage wait")
-    }
-
-    /// The longest a pause started now may last: none at all for `exit`, the cap otherwise, and
-    /// the AFK cap while AFK is on because nobody can cancel then.
-    fn usage_deadline(&self) -> Option<std::time::Duration> {
-        let wait = self.usage_wait();
-        if wait.exit {
-            return Some(std::time::Duration::ZERO);
-        }
-        wait.cap.or_else(|| wait.afk_cap.filter(|_| self.afk_on()))
-    }
-
     /// Holds the whole run because `account`'s window is spent, and waits for it to end. `Err`
     /// when the wait was cancelled or ran out, which the caller reports as its own failure.
     pub async fn pause_for_usage(
@@ -1084,14 +1010,14 @@ impl SessionState {
         source: Option<Arc<dyn crate::core::quota::QuotaSource>>,
     ) -> Result<(), UsagePauseEnded> {
         let info = PauseInfo::new(role, account, limit.reset_at)
-            .with_deadline(self.usage_deadline())
+            .with_deadline(self.usage.deadline(self.afk_on()))
             .with_source(source);
-        if self.usage_pause.engage(info.clone()) {
+        if self.usage.pause().engage(info.clone()) {
             self.offer_usage_choice(info);
         }
         // Waits without claiming the probe: the caller's retry passes the gate itself and takes it.
-        match self.usage_pause.wait_ready().await {
-            Some(end) if end.is_failure() => Err(self.ended(end)),
+        match self.usage.pause().wait_ready().await {
+            Some(end) if end.is_failure() => Err(self.usage.ended(end)),
             _ => Ok(()),
         }
     }
@@ -1099,14 +1025,14 @@ impl SessionState {
     /// Gives a pause that began under another mode what the mode now needs: the AFK cap once
     /// nobody can cancel, and the r/c/s prompt once somebody can answer again.
     fn adapt_usage_pause_to_mode(&self, afk: bool) {
-        let Some(info) = self.usage_pause.info() else {
+        let Some(info) = self.usage.pause().info() else {
             return;
         };
         if afk {
             if info.deadline.is_none()
-                && let Some(cap) = self.usage_wait().afk_cap
+                && let Some(cap) = self.usage.wait().afk_cap
             {
-                self.usage_pause.set_deadline(cap);
+                self.usage.pause().set_deadline(cap);
             }
         } else {
             self.offer_usage_choice(info);
@@ -1120,7 +1046,7 @@ impl SessionState {
         if self.afk_on() {
             return;
         }
-        let (approver, pause) = (self.approver.clone(), self.usage_pause.clone());
+        let (approver, pause) = (self.approver.clone(), self.usage.pause().clone());
         tokio::spawn(async move {
             tokio::select! {
                 biased;
@@ -1132,44 +1058,6 @@ impl SessionState {
                 },
             }
         });
-    }
-
-    /// The gate every provider call waits at.
-    pub async fn usage_gate(&self) -> Result<(), UsagePauseEnded> {
-        match self.usage_pause.wait_open().await {
-            Some(end) if end.is_failure() => Err(self.ended(end)),
-            _ => Ok(()),
-        }
-    }
-
-    /// [`usage_gate`](Self::usage_gate) for a request made while no run is in flight (a side
-    /// question, an advisor consult, a set-up scan). A wait cancelled earlier belonged to that
-    /// run, so it does not fail this request too.
-    pub async fn usage_gate_idle(&self) -> Result<(), UsagePauseEnded> {
-        self.usage_pause.clear_failure();
-        self.usage_gate().await
-    }
-
-    /// [`usage_gate`](Self::usage_gate) for a call to a known `account`, which alone may take
-    /// the probe of a pause on that account.
-    pub async fn usage_gate_for(&self, account: &str) -> Result<(), UsagePauseEnded> {
-        let admission = self.usage_pause.admit_for(account).await;
-        // Detached: the answer comes from `note_success` or the next limit.
-        if let Some(token) = admission.probe {
-            token.detach();
-        }
-        match admission.end {
-            Some(end) if end.is_failure() => Err(self.ended(end)),
-            _ => Ok(()),
-        }
-    }
-
-    fn ended(&self, end: PauseEnd) -> UsagePauseEnded {
-        let info = self
-            .usage_pause
-            .ended_info()
-            .unwrap_or_else(|| PauseInfo::new(crate::core::quota::UsageRole::Main, "the", None));
-        UsagePauseEnded { end, info }
     }
 
     /// An audit entry for something the human did to the session rather than a tool call.
@@ -1324,172 +1212,6 @@ impl SessionState {
             .iter()
             .position(|r| r.agent == agent && r.tool == tool && r.args_digest == args_digest)
             .map(|at| retries.remove(at).source)
-    }
-
-    /// Records one model call: in the session's usage ledger under `source` and against
-    /// `agent`'s budget. `sent_request` is false for a record that stands for no request.
-    /// `served` names the model that made the call and the role it was asked for under, and
-    /// `basis` how its cost is treated.
-    pub fn record_usage(
-        &self,
-        source: UsageSource,
-        agent: &str,
-        usage: &Usage,
-        sent_request: bool,
-        served: &Served,
-        basis: CostBasis,
-    ) {
-        self.record_usage_split(source, agent, usage, None, sent_request, served, basis);
-    }
-
-    /// [`record_usage`](Self::record_usage) for a call whose reply split its cache writes by
-    /// lifetime.
-    #[allow(clippy::too_many_arguments)] // each is an independent input of one ledger entry
-    pub fn record_usage_split(
-        &self,
-        source: UsageSource,
-        agent: &str,
-        usage: &Usage,
-        writes: Option<CacheWrites>,
-        sent_request: bool,
-        served: &Served,
-        basis: CostBasis,
-    ) {
-        self.record_usage_answered(
-            source,
-            agent,
-            usage,
-            writes,
-            sent_request,
-            sent_request,
-            served,
-            basis,
-        );
-    }
-
-    /// [`record_usage`](Self::record_usage) for a request that may have failed: only one the
-    /// provider `answered` proves the window open.
-    #[allow(clippy::too_many_arguments)] // each is an independent input of one ledger entry
-    fn record_usage_answered(
-        &self,
-        source: UsageSource,
-        agent: &str,
-        usage: &Usage,
-        writes: Option<CacheWrites>,
-        sent_request: bool,
-        answered: bool,
-        served: &Served,
-        basis: CostBasis,
-    ) {
-        self.usage
-            .record(source, usage, writes, sent_request, served, basis);
-        self.agents.debit(agent, &spend_of(usage, basis));
-        // Only the paused account's own answer proves its window open, whoever held the probe.
-        // A call whose account is unknown proves nothing.
-        if answered && !served.model.is_empty() {
-            self.usage_pause.note_success(served.account());
-        }
-    }
-
-    /// The session's usage ledger.
-    pub fn usage_ledger(&self) -> &UsageLedger {
-        &self.usage
-    }
-
-    /// Counts a guardian call made for `agent`.
-    pub fn add_guardian_usage(
-        &self,
-        agent: &str,
-        usage: &Usage,
-        sent_request: bool,
-        served: &Served,
-        basis: CostBasis,
-    ) {
-        self.record_usage(
-            UsageSource::Guardian,
-            agent,
-            usage,
-            sent_request,
-            served,
-            basis,
-        );
-    }
-
-    /// [`add_guardian_usage`](Self::add_guardian_usage) for an adjudication: a request that
-    /// ended in an error or timeout is counted but did not get an answer from the provider, so
-    /// it cannot end a pause as a successful probe.
-    pub fn add_guardian_adjudication(
-        &self,
-        agent: &str,
-        usage: &Usage,
-        sent_request: bool,
-        answered: bool,
-        served: &Served,
-        basis: CostBasis,
-    ) {
-        self.record_usage_answered(
-            UsageSource::Guardian,
-            agent,
-            usage,
-            None,
-            sent_request,
-            sent_request && answered,
-            served,
-            basis,
-        );
-    }
-
-    /// [`add_guardian_usage`](Self::add_guardian_usage) for a call that may have failed, such as
-    /// a hook's or an assessment's: only one the provider `answered` can end a pause.
-    pub fn add_guardian_usage_answered(
-        &self,
-        agent: &str,
-        usage: &Usage,
-        answered: bool,
-        served: &Served,
-        basis: CostBasis,
-    ) {
-        self.record_usage_answered(
-            UsageSource::Guardian,
-            agent,
-            usage,
-            None,
-            true,
-            answered,
-            served,
-            basis,
-        );
-    }
-
-    /// What the guardian has cost across the whole tree.
-    pub fn guardian_usage(&self) -> Bucket {
-        self.usage.bucket(UsageSource::Guardian)
-    }
-
-    /// Counts a goal evaluation's model calls against the root, so the spend a goal's cost cap
-    /// reads includes them.
-    /// `answered` is false when the provider gave no response.
-    pub fn add_goal_usage(&self, usage: &Usage, answered: bool, served: &Served, basis: CostBasis) {
-        self.record_usage_answered(
-            UsageSource::Goal,
-            ROOT_AGENT,
-            usage,
-            None,
-            true,
-            answered,
-            served,
-            basis,
-        );
-    }
-
-    /// What goal evaluations have cost this session, which outlives the goal.
-    pub fn goal_usage(&self) -> Bucket {
-        self.usage.bucket(UsageSource::Goal)
-    }
-
-    /// What subagents' model calls have cost.
-    pub fn subagent_usage(&self) -> Bucket {
-        self.usage.bucket(UsageSource::Subagent)
     }
 
     /// Lets `agent` use the rules a skill carries until the end of the user turn. The invoking
@@ -1883,21 +1605,6 @@ impl SessionState {
     }
 }
 
-/// A usage report as the agent tree counts it.
-pub fn spend_of(usage: &Usage, basis: CostBasis) -> Spend {
-    Spend {
-        input_tokens: usage.input_tokens.unwrap_or(0),
-        output_tokens: usage.output_tokens.unwrap_or(0),
-        cost_usd: usage.cost.map(|cost| cost.total),
-        unpriced_tokens: if usage.cost.is_none() {
-            usage.input_tokens.unwrap_or(0) + usage.output_tokens.unwrap_or(0)
-        } else {
-            0
-        },
-        estimated: usage.cost.is_some() && basis.estimated(),
-    }
-}
-
 fn restriction_on(restrictions: &ChildRestrictions, call: &CallContext<'_>) -> Option<String> {
     if let Some(rule) = restrictions
         .deny
@@ -1977,21 +1684,6 @@ mod tests {
     use super::*;
     use crate::agents::tree::Limits;
     use crate::core::permissions::DenyAll;
-
-    #[test]
-    fn spend_of_counts_the_tokens_of_a_call_with_no_price_as_unpriced() {
-        let mut usage = Usage::new();
-        usage.input_tokens = Some(30);
-        usage.output_tokens = Some(12);
-        let unpriced = spend_of(&usage, CostBasis::Billed);
-        assert_eq!(unpriced.unpriced_tokens, 42);
-        assert_eq!(unpriced.cost_usd, None);
-
-        usage.cost = Some(rig_core::completion::Cost::from_total(0.5));
-        let priced = spend_of(&usage, CostBasis::Billed);
-        assert_eq!(priced.unpriced_tokens, 0);
-        assert_eq!(priced.cost_usd, Some(0.5));
-    }
 
     fn state_in(dir: &std::path::Path, id: &str) -> Arc<SessionState> {
         let agents = Arc::new(AgentTree::new(Limits::default(), 1));

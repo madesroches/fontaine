@@ -1316,7 +1316,7 @@ impl<R: FnMut(&mut App)> Ui<R> {
             .await;
         drop(waiting);
         if waited.is_err() {
-            runtime.state.usage_pause().cancel();
+            runtime.state.usage.pause().cancel();
         }
         waited
     }
@@ -1331,7 +1331,7 @@ impl<R: FnMut(&mut App)> Ui<R> {
         attachments: Vec<Attachment>,
     ) -> TurnEnd {
         // A wait that ended in failure stopped the run before; this is a new one.
-        runtime.state.usage_pause().clear_failure();
+        runtime.state.usage.pause().clear_failure();
         // A refusal left by a step that reset `running` without settling would show here, with
         // no input event to clear it.
         self.app.refusal = None;
@@ -1773,7 +1773,7 @@ impl<R: FnMut(&mut App)> Ui<R> {
         // The run that met a failed pause is over: idle requests that follow (`/compact`, `/btw`,
         // the goal evaluator) are not part of it and must not inherit its failure. A pick for a
         // pause this turn did not need is stale too.
-        runtime.state.usage_pause().clear_failure();
+        runtime.state.usage.pause().clear_failure();
         self.pending_usage_switch = None;
         if matches!(end, TurnEnd::Stopped) {
             // Before the goal hears how the turn ended, so the stop is the reason it pauses.

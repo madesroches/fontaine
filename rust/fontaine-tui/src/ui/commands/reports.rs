@@ -39,8 +39,8 @@ impl<R: FnMut(&mut App)> Ui<R> {
             (spend.cost_usd.unwrap_or(0.0), cap, spend.estimated)
         });
         let text = reports::cost(&reports::UsageReport {
-            by_source: runtime.state.usage_ledger().snapshot(),
-            by_model: runtime.state.usage_ledger().by_model(),
+            by_source: runtime.state.usage.ledger().snapshot(),
+            by_model: runtime.state.usage.ledger().by_model(),
             budget,
         });
         self.app.transcript.notice(text);

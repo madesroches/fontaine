@@ -56,7 +56,7 @@ fn rig(guardian: Arc<Guardian>) -> Rig {
 
 async fn until_paused(rig: &Rig) {
     for _ in 0..200 {
-        if rig.state.usage_pause().is_paused() {
+        if rig.state.usage.pause().is_paused() {
             return;
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
@@ -82,7 +82,7 @@ async fn a_spent_guardian_window_keeps_the_call_pending_and_judges_it_again_afte
             .is_err(),
         "the call stays pending"
     );
-    let info = rig.state.usage_pause().info().expect("a pause");
+    let info = rig.state.usage.pause().info().expect("a pause");
     assert_eq!(info.account, "test");
     assert_eq!(
         mock.request_count(),
@@ -90,7 +90,7 @@ async fn a_spent_guardian_window_keeps_the_call_pending_and_judges_it_again_afte
         "the failed attempts, and nothing more"
     );
 
-    rig.state.usage_pause().resume();
+    rig.state.usage.pause().resume();
     let decision = check.await;
     assert!(allowed(&decision), "re-adjudicated after the reset");
     assert_eq!(
@@ -137,7 +137,7 @@ async fn cancelling_the_wait_denies_the_pending_call_as_usage_pause_ended() {
         _ = &mut check => panic!("decided too early"),
         () = until_paused(&rig) => {}
     }
-    rig.state.usage_pause().cancel();
+    rig.state.usage.pause().cancel();
     let decision = check.await;
     assert!(!allowed(&decision));
     assert!(denied_message(&decision).contains("[UsagePauseEnded]"));
@@ -154,22 +154,22 @@ async fn cancelling_the_wait_denies_the_pending_call_as_usage_pause_ended() {
         assert!(denied_message(&decision).contains("[UsagePauseEnded]"));
     }
     assert!(!rig.state.auto_paused());
-    rig.state.usage_pause().clear_failure();
+    rig.state.usage.pause().clear_failure();
 }
 
 #[tokio::test]
 async fn an_idle_request_is_not_failed_by_an_earlier_cancelled_wait() {
     let (_, guardian) = guardian_behind(KIMI_WINDOW, 200);
     let rig = rig(guardian);
-    let pause = rig.state.usage_pause().clone();
+    let pause = rig.state.usage.pause().clone();
     pause.engage(fontaine_sdk::core::usage_pause::PauseInfo::new(
         fontaine_sdk::core::quota::UsageRole::Main,
         "test",
         None,
     ));
     pause.cancel();
-    assert!(rig.state.usage_gate().await.is_err());
-    assert!(rig.state.usage_gate_idle().await.is_ok());
+    assert!(rig.state.usage.gate().await.is_err());
+    assert!(rig.state.usage.gate_idle().await.is_ok());
     assert!(pause.failure().is_none());
 }
 
@@ -177,14 +177,14 @@ async fn an_idle_request_is_not_failed_by_an_earlier_cancelled_wait() {
 async fn a_wait_that_runs_out_denies_instead_of_allowing() {
     let (_, guardian) = guardian_behind(KIMI_WINDOW, 200);
     let rig = rig(guardian);
-    rig.state.set_usage_wait(UsageWait {
+    rig.state.usage.set_wait(UsageWait {
         cap: Some(Duration::from_millis(50)),
         afk_cap: None,
         exit: false,
     });
     let decision = rig.check("shell", shell("make all")).await;
     assert!(denied_message(&decision).contains("[UsagePauseEnded]"));
-    let ended = rig.state.usage_pause().failure().expect("the end is kept");
+    let ended = rig.state.usage.pause().failure().expect("the end is kept");
     assert_eq!(ended.0, PauseEnd::CapReached);
 }
 
@@ -192,7 +192,7 @@ async fn a_wait_that_runs_out_denies_instead_of_allowing() {
 async fn exit_ends_the_wait_at_once() {
     let (_, guardian) = guardian_behind(KIMI_WINDOW, 200);
     let rig = rig(guardian);
-    rig.state.set_usage_wait(UsageWait {
+    rig.state.usage.set_wait(UsageWait {
         cap: None,
         afk_cap: None,
         exit: true,
@@ -207,7 +207,7 @@ async fn a_throttle_without_a_window_is_still_an_ordinary_guardian_failure() {
     let rig = rig(guardian);
     let decision = rig.check("shell", shell("make all")).await;
     assert!(denied_message(&decision).contains("[GuardianUnavailable]"));
-    assert!(!rig.state.usage_pause().is_paused());
+    assert!(!rig.state.usage.pause().is_paused());
 }
 
 #[tokio::test(start_paused = true)]
@@ -215,7 +215,8 @@ async fn a_probe_won_by_the_guardian_ends_the_pause() {
     let (_, guardian) = guardian_behind(KIMI_WINDOW, 0);
     let rig = rig(guardian);
     rig.state
-        .usage_pause()
+        .usage
+        .pause()
         .engage(fontaine_sdk::core::usage_pause::PauseInfo::new(
             fontaine_sdk::core::quota::UsageRole::Guardian,
             "test",
@@ -224,9 +225,9 @@ async fn a_probe_won_by_the_guardian_ends_the_pause() {
     let decision = rig.check("shell", shell("make all")).await;
     assert!(allowed(&decision));
     // Ended by the guardian's answer, not by the lease lapsing into another backoff.
-    assert!(!rig.state.usage_pause().is_paused());
+    assert!(!rig.state.usage.pause().is_paused());
     assert_eq!(
-        rig.state.usage_pause().failure().map(|(end, _)| end),
+        rig.state.usage.pause().failure().map(|(end, _)| end),
         None,
         "not a failure"
     );
@@ -236,19 +237,20 @@ async fn a_probe_won_by_the_guardian_ends_the_pause() {
 async fn turning_afk_on_gives_a_pause_without_a_deadline_the_afk_cap() {
     let (_, guardian) = guardian_behind(KIMI_WINDOW, 0);
     let rig = rig(guardian);
-    rig.state.set_usage_wait(UsageWait {
+    rig.state.usage.set_wait(UsageWait {
         cap: None,
         afk_cap: Some(Duration::from_secs(30)),
         exit: false,
     });
     rig.state
-        .usage_pause()
+        .usage
+        .pause()
         .engage(fontaine_sdk::core::usage_pause::PauseInfo::new(
             fontaine_sdk::core::quota::UsageRole::Main,
             "test",
             None,
         ));
-    assert!(rig.state.usage_pause().info().unwrap().deadline.is_none());
+    assert!(rig.state.usage.pause().info().unwrap().deadline.is_none());
     rig.state
         .set_mode(
             fontaine_sdk::core::config::PermissionMode::Afk,
@@ -256,10 +258,10 @@ async fn turning_afk_on_gives_a_pause_without_a_deadline_the_afk_cap() {
             None,
         )
         .expect("AFK starts");
-    assert!(rig.state.usage_pause().info().unwrap().deadline.is_some());
+    assert!(rig.state.usage.pause().info().unwrap().deadline.is_some());
     tokio::time::sleep(Duration::from_secs(31)).await;
     assert_eq!(
-        rig.state.usage_pause().failure().map(|(end, _)| end),
+        rig.state.usage.pause().failure().map(|(end, _)| end),
         Some(PauseEnd::CapReached)
     );
 }

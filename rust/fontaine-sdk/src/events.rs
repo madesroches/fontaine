@@ -325,7 +325,7 @@ impl Outcome {
 /// What the main model has cost, with the summarizer that keeps its context in bounds and the
 /// advisor it consults.
 pub fn main_usage(runtime: &AgentRuntime) -> Bucket {
-    let ledger = runtime.state.usage_ledger();
+    let ledger = runtime.state.usage.ledger();
     let mut main = ledger.bucket(UsageSource::Main);
     main.merge(&ledger.bucket(UsageSource::Compaction));
     main.merge(&ledger.bucket(UsageSource::Advisor));
@@ -362,9 +362,9 @@ impl Usage {
     pub fn of(runtime: &AgentRuntime) -> Usage {
         Usage {
             main: main_usage(runtime),
-            guardian: runtime.state.guardian_usage(),
-            goal: runtime.state.goal_usage(),
-            subagents: runtime.state.subagent_usage(),
+            guardian: runtime.state.usage.ledger().bucket(UsageSource::Guardian),
+            goal: runtime.state.usage.ledger().bucket(UsageSource::Goal),
+            subagents: runtime.state.usage.ledger().bucket(UsageSource::Subagent),
         }
     }
 }

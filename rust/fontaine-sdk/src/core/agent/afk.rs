@@ -2,6 +2,8 @@
 //! of a stretch, and what happens to the running tree when the temperature ceiling stops the
 //! session.
 
+use crate::core::gate::UsageRecord;
+use crate::core::usage_ledger::UsageSource;
 use crate::guardian::evasion::assess_evasion;
 use crate::tools::error_chain::chain;
 use crate::tools::gate::ROOT_AGENT;
@@ -56,7 +58,7 @@ impl AgentRuntime {
             return;
         };
         let guardian = self.state.guardian();
-        if let Err(ended) = self.state.usage_gate_idle().await {
+        if let Err(ended) = self.state.usage.gate_idle().await {
             self.state.append(Record::AfkAssessment {
                 stretch_seq: report.stretch.started_seq,
                 result: AssessmentResult::Unavailable {
@@ -67,13 +69,13 @@ impl AgentRuntime {
         }
         let result = match assess_evasion(&guardian, &report.assessment_input()).await {
             Ok(assessed) => {
-                self.state.add_guardian_usage_answered(
+                self.state.usage.record(UsageRecord::new(
+                    UsageSource::Guardian,
                     ROOT_AGENT,
                     &assessed.usage,
-                    true,
                     &Served::direct(guardian.label()),
                     guardian.settings().cost,
-                );
+                ));
                 AssessmentResult::Completed {
                     suspected: assessed.suspected,
                 }
@@ -81,12 +83,15 @@ impl AgentRuntime {
             Err(e) => {
                 // A timed-out or unparseable answer still cost tokens, but proves nothing about the
                 // window.
-                self.state.add_guardian_usage_answered(
-                    ROOT_AGENT,
-                    &e.usage,
-                    false,
-                    &Served::direct(guardian.label()),
-                    guardian.settings().cost,
+                self.state.usage.record(
+                    UsageRecord::new(
+                        UsageSource::Guardian,
+                        ROOT_AGENT,
+                        &e.usage,
+                        &Served::direct(guardian.label()),
+                        guardian.settings().cost,
+                    )
+                    .answered(false),
                 );
                 AssessmentResult::Unavailable { reason: chain(&e) }
             }

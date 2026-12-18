@@ -10,6 +10,7 @@ use common::World;
 use common::runtime::build_with_models;
 use fontaine_sdk::core::agent::AgentRuntime;
 use fontaine_sdk::core::config::{AccountKind, PermissionMode};
+use fontaine_sdk::core::gate::UsageRecord;
 use fontaine_sdk::core::models::{
     CostBasis, GuardianChoice, GuardianModel, ModelHandle, ModelRef, Models,
 };
@@ -136,7 +137,7 @@ async fn a_throttle_is_still_retried_and_is_not_a_usage_limit() {
 #[tokio::test]
 async fn a_request_waits_at_the_gate_while_a_pause_is_in_force_and_goes_after_it() {
     let built = build(vec![answer()]);
-    let pause = built.runtime.state.usage_pause().clone();
+    let pause = built.runtime.state.usage.pause().clone();
     pause.engage(PauseInfo::new(UsageRole::Main, "test", None));
     let run = turn(&built);
     tokio::pin!(run);
@@ -162,7 +163,7 @@ async fn a_request_waits_at_the_gate_while_a_pause_is_in_force_and_goes_after_it
 #[tokio::test]
 async fn cancelling_the_wait_fails_the_turn_with_the_account_and_never_sends_the_request() {
     let built = build(vec![answer()]);
-    let pause = built.runtime.state.usage_pause().clone();
+    let pause = built.runtime.state.usage.pause().clone();
     pause.engage(PauseInfo::new(UsageRole::Main, "test", None));
     let run = turn(&built);
     tokio::pin!(run);
@@ -196,7 +197,7 @@ async fn a_spent_list_pauses_then_the_request_goes_again_after_the_window_opens(
         }),
         ..TurnFailure::new("spent")
     };
-    let pause = state.usage_pause().clone();
+    let pause = state.usage.pause().clone();
     let waiting = wait_out_usage_limit(&state, &mut failure, UsageRole::Main, "test", None);
     tokio::pin!(waiting);
     assert!(
@@ -233,10 +234,11 @@ async fn a_spent_list_pauses_then_the_request_goes_again_after_the_window_opens(
 
 #[tokio::test(start_paused = true)]
 async fn only_an_answered_request_on_the_paused_account_ends_the_pause() {
-    use fontaine_sdk::core::usage_ledger::Served;
+    use fontaine_sdk::core::usage_ledger::{Served, UsageSource};
+    use fontaine_sdk::tools::gate::ROOT_AGENT;
     let built = build(vec![answer()]);
     let state = built.runtime.state.clone();
-    let pause = state.usage_pause().clone();
+    let pause = state.usage.pause().clone();
     pause.engage(PauseInfo::new(UsageRole::Guardian, "test", None));
     tokio::time::sleep(Duration::from_secs(3600)).await;
     let probe = pause.admit().await.probe.expect("the probe is open");
@@ -244,32 +246,41 @@ async fn only_an_answered_request_on_the_paused_account_ends_the_pause() {
     let usage = Usage::default();
 
     // A request that failed, or went to another account, proves nothing.
-    state.add_goal_usage(
-        &usage,
-        false,
-        &Served::direct("test/mock"),
-        CostBasis::Billed,
+    state.usage.record(
+        UsageRecord::new(
+            UsageSource::Goal,
+            ROOT_AGENT,
+            &usage,
+            &Served::direct("test/mock"),
+            CostBasis::Billed,
+        )
+        .answered(false),
     );
-    state.add_goal_usage(
+    state.usage.record(UsageRecord::new(
+        UsageSource::Goal,
+        ROOT_AGENT,
         &usage,
-        true,
         &Served::direct("other/mock"),
         CostBasis::Billed,
-    );
-    state.add_guardian_usage_answered(
-        "root",
-        &usage,
-        false,
-        &Served::direct("test/mock"),
-        CostBasis::Billed,
+    ));
+    state.usage.record(
+        UsageRecord::new(
+            UsageSource::Guardian,
+            "root",
+            &usage,
+            &Served::direct("test/mock"),
+            CostBasis::Billed,
+        )
+        .answered(false),
     );
     assert!(pause.is_paused());
 
-    state.add_goal_usage(
+    state.usage.record(UsageRecord::new(
+        UsageSource::Goal,
+        ROOT_AGENT,
         &usage,
-        true,
         &Served::direct("test/mock"),
         CostBasis::Billed,
-    );
+    ));
     assert!(!pause.is_paused());
 }

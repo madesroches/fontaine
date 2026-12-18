@@ -81,6 +81,14 @@ All notable changes are recorded here. The format follows
 - The default status bar no longer shows `N agents running` while the agent list below it is
   drawn, since the list already names each running subagent; an attached terminal, which draws no
   agent list, and a `[statusline] script` placing `{agents}` still show the count (#927).
+- **Breaking:** `core::gate::SessionState` holds its usage concern in a public `usage:
+  UsageAccounting` field (#936). `usage_pause`, `usage_ledger`, `usage_gate`, `usage_gate_idle`,
+  `usage_gate_for`, `set_usage_wait`, `usage_wait`, `set_guardian_quota`, `guardian_quota`,
+  `guardian_usage`, `goal_usage` and `subagent_usage` move to `state.usage.{pause, ledger, gate,
+  gate_idle, gate_for, set_wait, wait, set_guardian_quota, guardian_quota}` (the three bucket reads
+  are `state.usage.ledger().bucket(UsageSource::…)`). `record_usage`, `record_usage_split`,
+  `add_guardian_usage`, `add_guardian_adjudication`, `add_guardian_usage_answered` and
+  `add_goal_usage` are replaced by `state.usage.record(UsageRecord::new(..).sent(..).answered(..))`.
 - **Breaking:** the `tools::builtins` file-tool constructors (`read_for`, `write_for`, `edit_for`,
   `notebook_edit_for`, `list_for`, `search_for`) take a `Confine` and the `_external` forms are gone;
   `SessionTodos`, `SessionGoal` and `Scheduler` replace `take_warning` with `attach_approver`; and

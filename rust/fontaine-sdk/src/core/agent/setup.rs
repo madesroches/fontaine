@@ -8,6 +8,8 @@ use crate::agents::mode::ModeSetting;
 use crate::agents::registry::{AgentType, AgentTypes, ModelSpec, TypeOrigin};
 use crate::agents::tasks::{Boards, Teams};
 use crate::agents::tree::{AgentTree, Limits, NotificationKind, RebuildRecord, revivable_ids};
+use crate::core::gate::UsageRecord;
+use crate::core::usage_ledger::UsageSource;
 use crate::guardian::composition::Composition;
 use crate::guardian::{
     BackendKind, Guardian, ModeNotice, Profile, Reader, ReaderSettings,
@@ -796,15 +798,18 @@ fn hook_deps(
         approver: setup.approver.clone(),
         usage: Some(Arc::new(move |agent, usage, answered| {
             let guardian = usage_state.guardian();
-            usage_state.add_guardian_usage_answered(
-                agent,
-                usage,
-                answered,
-                &Served::direct(guardian.label()),
-                guardian.settings().cost,
+            usage_state.usage.record(
+                UsageRecord::new(
+                    UsageSource::Guardian,
+                    agent,
+                    usage,
+                    &Served::direct(guardian.label()),
+                    guardian.settings().cost,
+                )
+                .answered(answered),
             );
         })),
-        pause: Some(state.usage_pause().clone()),
+        pause: Some(state.usage.pause().clone()),
     }
 }
 
@@ -918,7 +923,7 @@ pub(super) fn result_pipeline(
         let mut stage = ScannerStage::new(backend);
         if config.guardian.scanner == crate::core::config::Scanner::Llm {
             llm_scanner = Some(stage.handle());
-            stage = stage.with_pause(state.usage_pause().clone());
+            stage = stage.with_pause(state.usage.pause().clone());
         }
         results = results.with_stage(StageKind::Scanner, Arc::new(stage));
     }
