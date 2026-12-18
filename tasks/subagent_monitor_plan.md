@@ -67,13 +67,16 @@ calls.
   caller learns nothing about another agent's jobs. `snapshot()` (all owners) stays for the
   human surfaces.
 - Cap: `MAX_RUNNING` (8) stays one session-wide cap that every agent's jobs count against. A new
-  `MAX_RUNNING_PER_SUBAGENT = 2` caps the running jobs of any one non-root owner, so a fan-out of
-  workers cannot take every slot from the main conversation. `has_room` becomes
-  `has_room_for(owner) -> Result<(), JobError>`, which checks the per-subagent cap first
-  (`TooManyForAgent`) and then the session cap (`TooMany`); `start` runs the same check under
-  the lock. A refusal past the per-agent
-  cap is `JobError::TooManyForAgent`, worded "you already run N monitors; stop one with
-  job_cancel first".
+  `MAX_RUNNING_PER_SUBAGENT = 2` caps the running jobs of any one non-root owner. A new
+  `MAX_RUNNING_SUBAGENTS = MAX_RUNNING - 2` (6) caps the running jobs of all non-root owners
+  together, so 2 slots are left that only the main conversation can use. The per-subagent cap
+  alone does not do this: 4 subagents (the default `max_parallel`) × 2 = 8. `has_room` becomes
+  `has_room_for(owner) -> Result<(), JobError>`. For a non-root owner it checks the per-subagent
+  cap (`TooManyForAgent`), then the subagent total (`TooManyForSubagents`), then the session cap
+  (`TooMany`). For the root it checks only the session cap. `start` runs the same check under
+  the lock. `TooManyForAgent` is worded "you already run N monitors; stop one with job_cancel
+  first". `TooManyForSubagents` is worded "subagents already run 6 jobs, the most they may run
+  together; wait for one to end".
 - `Jobs::owns_running(owner) -> bool` and `Jobs::stop_owned(owner)` (async). `stop_owned`
   requests `Kill::Shutdown` on the owner's running jobs and waits up to the same bound as
   `terminate_all`, posting nothing, as `Kill::Shutdown` already does. Factor the shared
@@ -128,6 +131,11 @@ because they never enter the parent's inbox. `CoreWake::pending` is unchanged.
   names it as having a shell.
 - In `toolset`, a type that names `monitor` also gets `job_output` and `job_cancel`, as a type
   that names `agent` does. A type that disallows them still loses them.
+- In `toolset`, a bare `shell` entry in `disallowed` also removes `monitor`, as a `shell` deny
+  rule already covers `monitor`. Without this, an inheriting type (`tools: None`) that disallows
+  `shell` and `powershell` keeps `monitor`, which is a working shell once `root_only` is gone.
+  `capabilities` applies the same rule, so such a type still tags as "no shell" with `monitor`
+  in `SHELL_TOOLS`. A bare `powershell` entry does not remove `monitor`.
 - `explore` and `reviewer` stay without `monitor`. `explore` has no command tool. A `reviewer`
   has only the fixed review commands, and `monitor` cannot take its `shell(...)` specifiers.
 
@@ -146,8 +154,8 @@ because they never enter the parent's inbox. `CoreWake::pending` is unchanged.
 
 1. `tools/jobs.rs`: add the owner to `Start`, `Job`, `JobInfo` and `JobNote`. Add
    `snapshot_of`, `owns_running`, `stop_owned`, `has_room_for`,
-   `MAX_RUNNING_PER_SUBAGENT`, `JobError::TooManyForAgent`, and the
-   ownership check in `output` and `cancel`. Update every `Start { .. }` construction to pass
+   `MAX_RUNNING_PER_SUBAGENT`, `MAX_RUNNING_SUBAGENTS`, `JobError::TooManyForAgent`,
+   `JobError::TooManyForSubagents`, and the ownership check in `output` and `cancel`. Update every `Start { .. }` construction to pass
    the owner: the two `.start(` sites in `builtins.rs` are `run_job` and `PowerShellTool::run`.
    `run_job` is the only site that takes the caller (it is reached only by the root for
    background, since a subagent's `run_in_background` is refused earlier, so use the agent
@@ -165,7 +173,8 @@ because they never enter the parent's inbox. `CoreWake::pending` is unchanged.
 4. `core/child_runner.rs`: add `jobs` to `ChildContext`, extend `join_wait`, and call
    `stop_owned` in `launch`.
 5. `agents/registry.rs`: add `monitor` to `worker`, and grant `job_output` and `job_cancel` with
-   `monitor`. Add `monitor` to `SHELL_TOOLS` and drop the comment at line 180 ("`monitor` is
+   `monitor`. Make a bare `shell` entry in `disallowed` also remove `monitor`, in both `toolset`
+   and `capabilities`. Add `monitor` to `SHELL_TOOLS` and drop the comment at line 180 ("`monitor` is
    root-only, so a subagent never holds it").
 6. `fontaine-tui`: add the owner name to `JobRow` and its panel line. Fix the `JobRow` doc
    (`agents_panel.rs:46`, "of the main agent").
@@ -212,10 +221,17 @@ Lines to add to `tasks/fontaine_harness_plan.md`:
   keeps kill-at-timeout, a deviation from Claude Code 2.1.352 which allows background Bash in a
   subagent, because monitor covers the long watch and promotion would change every subagent
   shell call's timeout and cwd semantics.`
-- Tools: `2026-12-18: (#993) The 8-job cap stays session-wide and a subagent may run at most 2 jobs
-  at once, so a fan-out of workers cannot take every slot from the main conversation.`
+- Tools: `2026-12-18: (#993) The 8-job cap stays session-wide, a subagent may run at most 2 jobs
+  at once, and all subagents together at most 6, so 2 slots stay for the main conversation.`
+- Agents: `2026-12-18: (#993) A bare shell entry in an agent type's disallowed list also removes
+  monitor, as a shell deny rule covers monitor, so a type that forbids shell gets no monitor.`
 - Agents: `2026-12-18: (#993) The built-in worker names monitor, as Claude Code's general-purpose
   subagent holds Monitor, and a type that names monitor also gets job_output and job_cancel.`
+- AFK: subagents' running jobs together are capped at `MAX_RUNNING_SUBAGENTS` (6), refused
+  with `TooManyForSubagents`, so 2 of the 8 slots stay for the main conversation; checked in
+  `has_room_for` and in `start` under the lock, on top of the per-subagent cap of 2.
+- AFK: a bare `shell` entry in an agent type's `disallowed` also removes `monitor` (in `toolset`
+  and `capabilities`), matching the rule that a `shell` deny covers `monitor`.
 - TUI: `2026-12-18: (#993) The status bar's background-job count and the agents panel cover every
   agent's jobs, the panel naming a subagent owner; this supersedes the 2026-11-16 (#680) reason.`
 
@@ -223,7 +239,7 @@ Lines to add to `tasks/fontaine_harness_plan.md`:
 
 - `docs/tools.md`: line 23 (`monitor` row, "Main conversation only."), line 383 ("the main
   conversation gets a notification") and the Limits bullet at line 408 (add the per-subagent
-  cap). In "Background jobs", rewrite "Who can use them" (monitors and owner scoping
+  cap and the 6-job subagent total). In "Background jobs", rewrite "Who can use them" (monitors and owner scoping
   for subagents; background `shell` still main-only) and the `job_output` list wording. In
   "Monitor", replace "main conversation only" with owner delivery, the per-subagent cap, and
   stop-at-owner-end. Update the `job_cancel` / `job_output` table rows (lines 21-22). In the
@@ -248,7 +264,9 @@ Unit (`tools/jobs/tests.rs`):
 - A job's note carries its owner.
 - `snapshot_of` filters by owner.
 - `output` and `cancel` on another owner's job return `UnknownJob`.
-- `has_room_for` enforces the per-subagent cap and the session cap together.
+- `has_room_for` enforces the per-subagent cap, the subagent total and the session cap. With 6
+  subagent-owned jobs running across 3 owners, a fourth subagent owner is refused with
+  `TooManyForSubagents`, and the root still starts 2 more jobs before `TooMany`.
 - `stop_owned` stops only that owner's jobs and posts no note.
 
 Integration (`tests/jobs.rs`, through the registered tools with `run_as_child`), replacing
@@ -266,7 +284,12 @@ Update `an_agent_id_reaches_the_agent_seam_from_a_subagent_and_other_ids_do_not`
 subagent's `{}` now lists its own jobs, and `job-0000` gets the unknown-job error.
 
 Registry unit tests: `worker` includes `monitor`, and naming `monitor` grants `job_output` /
-`job_cancel` unless they are disallowed. Update
+`job_cancel` unless they are disallowed. A `tools: None` type that disallows bare `shell` (with or
+without a posix `shell` in the parent) gets no `monitor`; one that disallows only `powershell` or
+`shell(git *)` keeps it. Update
+`an_inheriting_type_is_no_shell_only_when_every_shell_tool_is_disallowed` (~973-991): its cases
+keep their tags because a bare `shell` entry now covers `monitor`; add a case that
+`["monitor", "powershell"]` still tags as "your tools" (the shell is left). Update
 `shell_or_powershell_counts_and_monitor_does_not` (~995-1005; rename it): `["read", "monitor"]`
 now tags as having a shell, and its `["shell(git *)", "monitor"]` "limited shell" case changes
 to match, since the bare `monitor` entry carries no specifier.
