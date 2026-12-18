@@ -14,7 +14,8 @@ mod store;
 pub(crate) mod surface;
 
 pub use client_ui::{AttachEnd, AttachParams, run_attached};
-pub(crate) use event::{AgentSummary, Dialog, MirrorTracker, SkillSummary, summarize_agents};
+pub(crate) use event::{MirrorTracker, preview_to_wire, question_to_wire, summarize_agents};
+pub(crate) use fontaine_remote::mirror::{AgentSummary, Dialog, SkillSummary};
 pub use store::FileStore;
 pub(crate) use surface::{DeviceInput, RemoteSurface};
 

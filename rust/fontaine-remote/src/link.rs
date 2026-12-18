@@ -9,6 +9,7 @@ use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
 use crate::client::{AttachError, ClientEvent, connect_error};
+use crate::mirror::RemoteEvent;
 use crate::protocol::{
     ClientMsg, HOST_FRAME_CAP, HostMsg, SnapshotAssembler, Wait, read_frame, write_frame,
 };
@@ -20,9 +21,14 @@ pub(crate) struct Link {
     pub(crate) connection: iroh::endpoint::Connection,
 }
 
+#[allow(clippy::large_enum_variant)] // read once and matched at once; never stored
 pub(crate) enum Frame {
     Host(HostMsg),
+    /// An I/O loss or a bad frame.
     Lost(AttachError),
+    /// A whole frame arrived whose JSON this build cannot decode. Replaying it would fail the
+    /// same way, so unlike `Lost` it makes the link forget its resume point.
+    Undecodable(AttachError),
 }
 
 pub(crate) async fn next_frame<R: AsyncRead + Unpin>(
@@ -32,7 +38,7 @@ pub(crate) async fn next_frame<R: AsyncRead + Unpin>(
     match read_frame(recv, HOST_FRAME_CAP, Wait::Body).await {
         Ok(body) => match serde_json::from_slice::<HostMsg>(&body) {
             Ok(message) => Frame::Host(message),
-            Err(e) => Frame::Lost(AttachError::protocol_from("undecodable message", e)),
+            Err(e) => Frame::Undecodable(AttachError::protocol_from("undecodable message", e)),
         },
         Err(crate::protocol::FrameError::Io(io)) => {
             Frame::Lost(match connection.and_then(|c| c.close_reason()) {
@@ -71,7 +77,7 @@ pub(crate) fn spawn_reader<R: AsyncRead + Unpin + Send + 'static>(
     let task = tokio::spawn(async move {
         loop {
             let frame = next_frame(&mut recv, connection.as_ref()).await;
-            let last = matches!(frame, Frame::Lost(_));
+            let last = matches!(frame, Frame::Lost(_) | Frame::Undecodable(_));
             if tx.send(frame).await.is_err() || last {
                 return;
             }
@@ -114,6 +120,11 @@ pub(crate) async fn pump_frames<W: AsyncWrite + Unpin>(
                 match frame {
                     None => return Ended::Lost(AttachError::Closed),
                     Some(Frame::Lost(error)) => return Ended::Lost(error),
+                    Some(Frame::Undecodable(error)) => {
+                        progress.epoch = None;
+                        progress.last_seq = None;
+                        return Ended::Lost(error);
+                    }
                     Some(Frame::Host(message)) => {
                         if let Some(ended) = apply(message, events, progress) {
                             return ended;
@@ -168,7 +179,10 @@ pub(crate) fn apply(
                 let _ = events.send(ClientEvent::Snapshot { epoch, seq, state });
             }
         }
-        HostMsg::Event { event, .. } if event["kind"] == "oversized" => {
+        HostMsg::Event {
+            event: RemoteEvent::Oversized,
+            ..
+        } => {
             // The host's stand-in for an event too large to send. Skipping it would leave the
             // device out of step, and a resume would replay the same stand-in, so progress is
             // dropped and the reconnect gets a snapshot.
@@ -242,7 +256,10 @@ mod tests {
         let body = encode_frame(&HostMsg::Event {
             epoch: 1,
             seq: 1,
-            event: serde_json::json!({ "kind": "x" }),
+            event: RemoteEvent::Truncate {
+                len: 1,
+                agent: None,
+            },
         });
         let mut wire = u32::try_from(body.len()).unwrap().to_be_bytes().to_vec();
         wire.extend_from_slice(&body);
@@ -259,7 +276,16 @@ mod tests {
         let Some(ClientEvent::Event { seq, event, .. }) = seen.recv().await else {
             panic!("the event was not delivered intact");
         };
-        assert_eq!((seq, event["kind"].as_str()), (1, Some("x")));
+        assert_eq!(
+            (seq, event),
+            (
+                1,
+                RemoteEvent::Truncate {
+                    len: 1,
+                    agent: None
+                }
+            )
+        );
 
         // The device wrote a ping and the interrupt meanwhile, each whole.
         let first = crate::protocol::read_frame(&mut host, 1024, Wait::Body)
@@ -278,5 +304,59 @@ mod tests {
         ));
         pump.abort();
         reader.abort();
+    }
+
+    async fn pump_with(frames: Vec<Vec<u8>>, close_after: bool) -> (Ended, Progress) {
+        let (device, mut host) = tokio::io::duplex(1 << 16);
+        let (device_read, mut device_write) = tokio::io::split(device);
+        let (frames_rx, reader) = spawn_reader(device_read, None);
+        let (events, _seen) = mpsc::unbounded_channel();
+        let (_input_tx, mut input) = mpsc::unbounded_channel();
+        let mut progress = Progress::default();
+        for body in frames {
+            let mut wire = u32::try_from(body.len()).unwrap().to_be_bytes().to_vec();
+            wire.extend_from_slice(&body);
+            host.write_all(&wire).await.unwrap();
+        }
+        if close_after {
+            drop(host);
+        }
+        let ended = pump_frames(
+            frames_rx,
+            &mut device_write,
+            &events,
+            &mut input,
+            &mut progress,
+        )
+        .await;
+        reader.abort();
+        (ended, progress)
+    }
+
+    fn event_frame(seq: u64) -> Vec<u8> {
+        encode_frame(&HostMsg::Event {
+            epoch: 1,
+            seq,
+            event: RemoteEvent::Truncate {
+                len: 0,
+                agent: None,
+            },
+        })
+    }
+
+    #[tokio::test]
+    async fn an_undecodable_event_ends_the_link_and_clears_the_resume_point() {
+        let malformed =
+            br#"{"type":"event","epoch":1,"seq":2,"event":{"kind":"set","entry":{"User":"x"}}}"#;
+        let (ended, progress) = pump_with(vec![event_frame(1), malformed.to_vec()], false).await;
+        assert!(matches!(ended, Ended::Lost(_)));
+        assert_eq!((progress.epoch, progress.last_seq), (None, None));
+    }
+
+    #[tokio::test]
+    async fn a_lost_stream_keeps_the_resume_point() {
+        let (ended, progress) = pump_with(vec![event_frame(1)], true).await;
+        assert!(matches!(ended, Ended::Lost(_)));
+        assert_eq!((progress.epoch, progress.last_seq), (Some(1), Some(1)));
     }
 }

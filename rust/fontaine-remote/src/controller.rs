@@ -517,6 +517,11 @@ async fn run_session(
     {
         let _ = inner.events.send(ControllerEvent::StoreFailed(e));
     }
+    // A link that ended with its progress cleared (an undecodable or oversized frame) must not
+    // resume from the stale point: the hub would replay the same frame.
+    if progress.epoch.is_none() || progress.last_seq.is_none() {
+        inner.resume.forget(&session);
+    }
     let _: Ended = ended;
     let _ = inner.events.send(ControllerEvent::SessionDown(session));
 }

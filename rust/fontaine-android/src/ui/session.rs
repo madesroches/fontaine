@@ -14,9 +14,9 @@ use crate::app::View;
 use crate::chrome::Chrome;
 use crate::layout::Rect;
 use crate::live;
-use crate::model::Entry;
 use crate::select::{self, Block, BlockSelection, ColorTag};
 use crate::zoom;
+use fontaine_remote::mirror::Entry;
 
 /// The full-screen transcript. What floats over it is drawn by `overlays` after this window ends.
 /// Returns the transcript's blocks, which the selection bar copies from.
@@ -138,7 +138,8 @@ pub(super) fn session(
         let mut toggled = false;
         let mut next = 0;
         for (at, entry) in view.entries.iter().enumerate() {
-            if let Entry::Reasoning { text, streaming } = entry {
+            if let Entry::Reasoning { streaming, .. } = entry {
+                let text = entry.shown_reasoning().unwrap_or_default();
                 toggled |= reasoning_toggle(
                     ui,
                     *streaming,

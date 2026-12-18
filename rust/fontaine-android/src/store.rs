@@ -2,11 +2,12 @@
 //! The device key is the app's permanent node id, which every session dials, so it is created
 //! owner-only and replaced only atomically. The bindings hold public keys only.
 
-use std::io::{self, Write};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use fontaine_remote::{ClientStore, ControllerBindings, ControllerStore, fresh_key};
+use fontaine_remote::fs::{self, write_atomic_owner_only as write_atomic};
+use fontaine_remote::{ClientStore, ControllerBindings, ControllerStore};
 use serde::{Deserialize, Serialize};
 
 use crate::zoom::clamp_text_scale;
@@ -98,43 +99,9 @@ fn invalid(source: impl std::error::Error + Send + Sync + 'static) -> io::Error 
     io::Error::new(io::ErrorKind::InvalidData, source)
 }
 
-/// Written whole to a sibling file and renamed into place, so a reader or a crash never sees a
-/// partial file; the sibling is owner-only from the moment it exists.
-fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    let parent = path.parent().expect("a store path has a parent");
-    std::fs::create_dir_all(parent)?;
-    let temp = path.with_extension("tmp");
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create(true).truncate(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    let mut file = options.open(&temp)?;
-    let written = file.write_all(bytes).and_then(|()| file.sync_all());
-    drop(file);
-    if let Err(e) = written.and_then(|()| std::fs::rename(&temp, path)) {
-        let _ = std::fs::remove_file(&temp);
-        return Err(e);
-    }
-    Ok(())
-}
-
 impl ClientStore for DirStore {
     fn device_key(&self) -> io::Result<[u8; 32]> {
-        let path = self.path(DEVICE_KEY);
-        match std::fs::read(&path) {
-            Ok(bytes) => bytes.try_into().map_err(|_| {
-                io::Error::new(io::ErrorKind::InvalidData, "the key file is not 32 bytes")
-            }),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                let key = fresh_key();
-                write_atomic(&path, &key)?;
-                Ok(key)
-            }
-            Err(e) => Err(e),
-        }
+        fs::device_key_at(&self.path(DEVICE_KEY), write_atomic)
     }
 }
 

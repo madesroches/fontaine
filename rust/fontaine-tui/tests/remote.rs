@@ -8,6 +8,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use common::{Ui, World, text_turn, tool_turn};
+use fontaine_remote::mirror::{Dialog, RemoteEvent};
 use fontaine_remote::{
     AttachOptions, Client, ClientEvent, ClientMsg, MemoryClientStore, Reason, RelayMode, Ticket,
     WireAnswer,
@@ -116,13 +117,14 @@ fn prompt(id: &str, text: &str) -> ClientMsg {
     }
 }
 
-fn dialog_of(event: &ClientEvent) -> Option<Value> {
+fn dialog_of(event: &ClientEvent) -> Option<Dialog> {
     match event {
-        ClientEvent::Event { event, .. }
-            if event["kind"] == "dialog" && !event["dialog"].is_null() =>
-        {
-            Some(event["dialog"].clone())
-        }
+        ClientEvent::Event {
+            event: RemoteEvent::Dialog {
+                dialog: Some(dialog),
+            },
+            ..
+        } => Some(dialog.clone()),
         _ => None,
     }
 }
@@ -319,18 +321,18 @@ async fn a_device_answers_an_approval_and_its_node_reaches_the_ledger_and_audit(
         ui.send("make a note");
         ui.wait_for_prompt("Allow write?").await;
         let dialog = until(&mut client, |e| {
-            dialog_of(e).filter(|d| d["dialog"] == "approval")
+            dialog_of(e).filter(|d| matches!(d, Dialog::Approval { .. }))
         })
         .await;
-        let choices: Vec<&str> = dialog["choices"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter_map(Value::as_str)
-            .collect();
-        assert!(choices.contains(&"allow once") && !choices.contains(&"always allow"));
+        let Dialog::Approval { id, choices, .. } = dialog else {
+            panic!("an approval");
+        };
+        assert!(
+            choices.iter().any(|c| c == "allow once")
+                && !choices.iter().any(|c| c == "always allow")
+        );
         client.send(ClientMsg::ApprovalAnswer {
-            id: dialog["id"].as_u64().unwrap(),
+            id,
             answer: WireAnswer {
                 choice: "allow once".into(),
                 feedback: None,
@@ -605,11 +607,10 @@ async fn a_device_clear_clears_the_host_and_keeps_the_device_attached() {
         ui.wait_for("cleared the conversation").await;
         until(&mut client, |e| match e {
             ClientEvent::Bye => panic!("the clear ended the endpoint"),
-            ClientEvent::Event { event, .. }
-                if event["kind"] == "truncate" && event["len"] == 0 =>
-            {
-                Some(())
-            }
+            ClientEvent::Event {
+                event: RemoteEvent::Truncate { len: 0, .. },
+                ..
+            } => Some(()),
             _ => None,
         })
         .await;

@@ -2,7 +2,7 @@
 //! completion above it. The host decides what runs; this list only saves typing, and a test in
 //! `fontaine-tui` pins it to the host's own gate.
 
-use crate::model::SkillSummary;
+use fontaine_remote::mirror::SkillSummary;
 
 /// A command and what it does, as the picker shows them.
 pub struct DeviceCommand {

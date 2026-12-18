@@ -1,22 +1,26 @@
-//! What a device renders from: a serde mirror of what the host's interface loop shows. The host
-//! never ships rendered frames; it ships the transcript's entries, the status-bar state and the
-//! one dialog that wants an answer, and the device paints them with the same renderers.
+//! What a device renders from: a mirror of what the host's interface loop shows. The host never
+//! ships rendered frames; it ships the transcript's entries, the status-bar state and the one
+//! dialog that wants an answer, and the device paints them with the same renderers.
 //!
-//! The mirror is computed by comparing the host's `App` with what was last published, so every
-//! change the loop makes reaches devices without a second render path.
+//! The wire types live in `fontaine_remote::mirror`, shared with every device client. This module
+//! converts the host's own types to them and computes the mirror by comparing the host's `App`
+//! with what was last published, so every change the loop makes reaches devices without a second
+//! render path.
 
 use std::collections::BTreeMap;
 
-use fontaine_remote::SessionIdentity;
-use fontaine_sdk::core::preview::DiffPreview;
+use fontaine_remote::mirror::{
+    self, AgentSummary, Dialog, RemoteEvent, Severity, Snapshot, Status, TodoStatus, ToolStatus,
+};
+use fontaine_sdk::core::notice::Severity as SdkSeverity;
+use fontaine_sdk::core::preview::{DiffKind, DiffPreview};
 use fontaine_sdk::tools::ask_user::Question;
-use fontaine_sdk::tools::todo::TodoItem;
-use serde::{Deserialize, Serialize};
+use fontaine_sdk::tools::todo::{TodoItem, TodoStatus as SdkTodoStatus};
 
 use crate::agent_list::depth_first;
 use crate::agents_panel::{SpendView, row_label, spend_text};
 use crate::app::App;
-use crate::transcript::{Entry, ToolOutput, Transcript};
+use crate::transcript::{self, Transcript};
 
 /// Longest text field of a mirrored entry. A longer one is cut, and says so, so one frame can
 /// never outgrow the host's frame cap.
@@ -35,7 +39,7 @@ fn cap(text: &mut String) {
     }
 }
 
-fn cap_preview(preview: &mut DiffPreview) {
+fn cap_preview(preview: &mut mirror::DiffPreview) {
     cap(&mut preview.path);
     for line in &mut preview.lines {
         cap(&mut line.text);
@@ -81,15 +85,19 @@ fn capped_dialog(mut dialog: Dialog) -> Dialog {
             }
         }
         Dialog::HostOnly { what } => cap(what),
+        Dialog::Unknown => {}
     }
     dialog
 }
 
 /// `entry` with every text field within `FIELD_CAP`.
-pub(crate) fn capped(entry: &Entry) -> Entry {
+pub(crate) fn capped(entry: &mirror::Entry) -> mirror::Entry {
+    use mirror::Entry;
     let mut entry = entry.clone();
     match &mut entry {
-        Entry::User(text) | Entry::Attachment(text) | Entry::Error(text) => cap(text),
+        Entry::User(text) | Entry::Attachment(text) | Entry::Error(text) | Entry::Other(text) => {
+            cap(text)
+        }
         Entry::Assistant { text, .. } => cap(text),
         Entry::Tool {
             summary,
@@ -103,8 +111,8 @@ pub(crate) fn capped(entry: &Entry) -> Entry {
             if let Some(diff) = diff {
                 cap_preview(diff);
             }
-            if let Some(ToolOutput { text, .. }) = output {
-                cap(text);
+            if let Some(output) = output {
+                cap(&mut output.text);
             }
         }
         Entry::Reasoning { text, live, .. } => {
@@ -127,23 +135,134 @@ pub(crate) fn capped(entry: &Entry) -> Entry {
     entry
 }
 
-/// One agent of the session as a device lists it. The host publishes every agent in the tree,
-/// whether or not its own terminal lists it.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub(crate) struct AgentSummary {
-    /// `None` is the main conversation.
-    pub id: Option<String>,
-    pub name: String,
-    pub parent: Option<String>,
-    pub agent_type: String,
-    pub model: String,
-    pub status: String,
-    pub depth: usize,
-    pub spend: String,
-    pub idle: bool,
+pub(crate) fn preview_to_wire(preview: &DiffPreview) -> mirror::DiffPreview {
+    mirror::DiffPreview {
+        path: preview.path.clone(),
+        added: preview.added,
+        removed: preview.removed,
+        lines: preview
+            .lines
+            .iter()
+            .map(|line| mirror::DiffLine {
+                kind: match line.kind {
+                    DiffKind::Context => mirror::DiffKind::Context,
+                    DiffKind::Added => mirror::DiffKind::Added,
+                    DiffKind::Removed => mirror::DiffKind::Removed,
+                    DiffKind::Gap => mirror::DiffKind::Gap,
+                },
+                old_no: line.old_no,
+                new_no: line.new_no,
+                text: line.text.clone(),
+            })
+            .collect(),
+        hidden: preview.hidden,
+    }
 }
 
-/// Every agent of the tree in tree order, for the host to store where `Status::of` can read it.
+pub(crate) fn question_to_wire(question: &Question) -> mirror::Question {
+    mirror::Question {
+        question: question.question.clone(),
+        header: question.header.clone(),
+        options: question
+            .options
+            .iter()
+            .map(|option| mirror::QuestionOption {
+                label: option.label.clone(),
+                description: option.description.clone(),
+            })
+            .collect(),
+        multi_select: question.multi_select,
+    }
+}
+
+pub(crate) fn todo_to_wire(item: &TodoItem) -> mirror::TodoItem {
+    mirror::TodoItem {
+        content: item.content.clone(),
+        status: match item.status {
+            SdkTodoStatus::Pending => TodoStatus::Pending,
+            SdkTodoStatus::InProgress => TodoStatus::InProgress,
+            SdkTodoStatus::Completed => TodoStatus::Completed,
+        },
+    }
+}
+
+/// The wire form of one transcript entry.
+pub(crate) fn to_wire(entry: &transcript::Entry) -> mirror::Entry {
+    use transcript::Entry as Host;
+    match entry {
+        Host::User(text) => mirror::Entry::User(text.clone()),
+        Host::Assistant { text, streaming } => mirror::Entry::Assistant {
+            text: text.clone(),
+            streaming: *streaming,
+        },
+        Host::Tool {
+            id,
+            tool,
+            summary,
+            status,
+            ordinal,
+            call,
+            output,
+            diff,
+        } => mirror::Entry::Tool {
+            id: id.clone(),
+            tool: tool.clone(),
+            summary: summary.clone(),
+            status: match status {
+                transcript::ToolStatus::Pending => ToolStatus::Pending,
+                transcript::ToolStatus::Done => ToolStatus::Done,
+                transcript::ToolStatus::Failed(why) => ToolStatus::Failed(why.clone()),
+                transcript::ToolStatus::Denied(why) => ToolStatus::Denied(why.clone()),
+                transcript::ToolStatus::Interrupted => ToolStatus::Interrupted,
+            },
+            ordinal: *ordinal,
+            call: call.clone(),
+            output: output.as_ref().map(|o| mirror::ToolOutput {
+                text: o.text.clone(),
+                clipped: o.clipped,
+            }),
+            diff: diff.as_ref().map(preview_to_wire),
+        },
+        Host::Reasoning {
+            text,
+            live,
+            streaming,
+            clipped,
+            ended,
+        } => mirror::Entry::Reasoning {
+            text: text.clone(),
+            live: live.clone(),
+            streaming: *streaming,
+            clipped: *clipped,
+            ended: *ended,
+        },
+        Host::Notice {
+            severity,
+            headline,
+            hint,
+        } => mirror::Entry::Notice {
+            severity: match severity {
+                SdkSeverity::Info => Severity::Info,
+                SdkSeverity::Warning => Severity::Warning,
+            },
+            headline: headline.clone(),
+            hint: hint.clone(),
+        },
+        Host::Attachment(name) => mirror::Entry::Attachment(name.clone()),
+        Host::Error(text) => mirror::Entry::Error(text.clone()),
+        Host::Shell {
+            command,
+            output,
+            exit_code,
+        } => mirror::Entry::Shell {
+            command: command.clone(),
+            output: output.clone(),
+            exit_code: *exit_code,
+        },
+    }
+}
+
+/// Every agent of the tree in tree order, for the host to store where `status_of` can read it.
 pub(crate) fn summarize_agents(rows: &[fontaine_sdk::agents::tree::AgentRow]) -> Vec<AgentSummary> {
     depth_first(rows)
         .into_iter()
@@ -168,189 +287,60 @@ pub(crate) fn summarize_agents(rows: &[fontaine_sdk::agents::tree::AgentRow]) ->
         .collect()
 }
 
-/// A user-invocable skill as a device offers it in command completion. The description stays
-/// on the host: a device shows only the name and the argument hint.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub(crate) struct SkillSummary {
-    pub name: String,
-    /// Empty when the skill takes no argument hint.
-    pub hint: String,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub(crate) struct Status {
-    pub mode: String,
-    pub model: String,
-    pub effort: Option<String>,
-    pub running: bool,
-    pub afk: bool,
-    pub afk_stopped: bool,
-    pub guardian_off: bool,
-    pub queued: Vec<String>,
-    pub todos: Vec<TodoItem>,
-    pub cwd: String,
-    pub branch: Option<String>,
-    pub running_agents: usize,
-    #[serde(default)]
-    pub background_shells: usize,
-    #[serde(default)]
-    pub background_monitors: usize,
-    pub scheduled: usize,
-    /// The active goal's age in seconds and whether it waits for the user.
-    pub goal: Option<(u64, bool)>,
-    /// Main first, then every subagent; empty while the session has no subagent.
-    #[serde(default)]
-    pub agents: Vec<AgentSummary>,
-    /// The modes a device may pick, as settings names in Shift+Tab order. Empty from a host that
-    /// predates the mode control: the mode is then shown and not settable.
-    #[serde(default)]
-    pub modes: Vec<String>,
-    /// The skills a device may offer after `/`, menu-checked so none shadows a built-in. Empty
-    /// from a host that predates the field.
-    #[serde(default)]
-    pub skills: Vec<SkillSummary>,
-    /// What the host says about itself, for a device to name the session by. `None` from a host
-    /// that predates the field.
-    #[serde(default)]
-    pub session: Option<SessionIdentity>,
-    /// Whether the host classifies a `Line` like a terminal line. A client sends `Line` only when
-    /// this is set: an older host drops the connection on a message it does not know.
-    #[serde(default)]
-    pub lines: bool,
-}
-
-impl Status {
-    pub(crate) fn of(app: &App) -> Status {
-        let agents = if app.agent_summaries.is_empty() {
-            Vec::new()
-        } else {
-            let main = AgentSummary {
-                id: None,
-                name: "main".to_string(),
-                parent: None,
-                agent_type: String::new(),
-                model: app.session.model.clone(),
-                status: if app.running { "running" } else { "idle" }.to_string(),
-                depth: 0,
-                spend: String::new(),
-                idle: !app.running,
-            };
-            std::iter::once(main)
-                .chain(app.agent_summaries.iter().cloned())
-                .collect()
-        };
-        Status {
-            agents,
-            mode: app.session.mode.as_str().to_string(),
+pub(crate) fn status_of(app: &App) -> Status {
+    let agents = if app.agent_summaries.is_empty() {
+        Vec::new()
+    } else {
+        let main = AgentSummary {
+            id: None,
+            name: "main".to_string(),
+            parent: None,
+            agent_type: String::new(),
             model: app.session.model.clone(),
-            effort: app.session.effort.map(|effort| effort.to_string()),
-            running: app.running,
-            afk: app.session.afk,
-            afk_stopped: app.session.afk_stopped,
-            guardian_off: app.session.guardian_off,
-            queued: app.session.queued.clone(),
-            todos: app.todos.items().to_vec(),
-            cwd: app.status.cwd.display().to_string(),
-            branch: app.status.branch.clone(),
-            running_agents: app.status.running_agents,
-            background_shells: app.status.background_shells,
-            background_monitors: app.status.background_monitors,
-            scheduled: app.status.scheduled,
-            goal: app
-                .status
-                .goal
-                .map(|(age, waiting)| (age.as_secs(), waiting)),
-            modes: crate::statusbar::cycle_modes()
-                .iter()
-                .map(|mode| mode.as_str().to_string())
-                .collect(),
-            skills: app.device_skills.clone(),
-            session: Some(app.status.session_identity.clone()),
-            lines: true,
-        }
-    }
-}
-
-/// The one dialog a device is shown. An approval and a question can be answered from the device;
-/// everything else is the host's alone and reaches the device as a "waiting on the host" line.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "dialog", rename_all = "snake_case")]
-pub(crate) enum Dialog {
-    Approval {
-        id: u64,
-        tool: String,
-        agent: String,
-        agent_name: String,
-        summary: String,
-        reason: String,
-        /// The labels the host's prompt offers; a device may pick only once, session or deny.
-        choices: Vec<String>,
-        preview: Option<DiffPreview>,
-        proposed_rule: Option<String>,
-    },
-    Question {
-        id: u64,
-        agent: String,
-        /// The sub-question showing now, from 0.
-        index: usize,
-        questions: Vec<Question>,
-    },
-    HostOnly {
-        what: String,
-    },
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub(crate) enum RemoteEvent {
-    /// Entry `at` is now `entry`; `at` may be one past the end.
-    Set {
-        at: usize,
-        entry: Entry,
-        /// The subagent whose transcript this is; absent is the main conversation.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        agent: Option<String>,
-    },
-    /// Streamed text added to the assistant entry at `at`.
-    Append {
-        at: usize,
-        text: String,
-        streaming: bool,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        agent: Option<String>,
-    },
-    Truncate {
-        len: usize,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        agent: Option<String>,
-    },
-    /// The host dropped this agent's transcript, as `/clear` does.
-    AgentGone {
-        agent: String,
-    },
+            status: if app.running { "running" } else { "idle" }.to_string(),
+            depth: 0,
+            spend: String::new(),
+            idle: !app.running,
+        };
+        std::iter::once(main)
+            .chain(app.agent_summaries.iter().cloned())
+            .collect()
+    };
     Status {
-        status: Box<Status>,
-    },
-    Dialog {
-        dialog: Option<Dialog>,
-    },
-}
-
-/// Everything a device needs to start from, as of the latest published event.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub(crate) struct Snapshot {
-    pub entries: Vec<Entry>,
-    /// Each subagent's whole transcript, by agent id.
-    #[serde(default)]
-    pub agent_entries: BTreeMap<String, Vec<Entry>>,
-    pub status: Option<Status>,
-    pub dialog: Option<Dialog>,
+        agents,
+        mode: app.session.mode.as_str().to_string(),
+        model: app.session.model.clone(),
+        effort: app.session.effort.map(|effort| effort.to_string()),
+        running: app.running,
+        afk: app.session.afk,
+        afk_stopped: app.session.afk_stopped,
+        guardian_off: app.session.guardian_off,
+        queued: app.session.queued.clone(),
+        todos: app.todos.items().iter().map(todo_to_wire).collect(),
+        cwd: app.status.cwd.display().to_string(),
+        branch: app.status.branch.clone(),
+        running_agents: app.status.running_agents,
+        background_shells: app.status.background_shells,
+        background_monitors: app.status.background_monitors,
+        scheduled: app.status.scheduled,
+        goal: app
+            .status
+            .goal
+            .map(|(age, waiting)| (age.as_secs(), waiting)),
+        modes: crate::statusbar::cycle_modes()
+            .iter()
+            .map(|mode| mode.as_str().to_string())
+            .collect(),
+        skills: app.device_skills.clone(),
+        session: Some(app.status.session_identity.clone()),
+        lines: true,
+    }
 }
 
 /// What was last published of one transcript.
 #[derive(Default)]
 struct Mirrored {
-    entries: Vec<Entry>,
+    entries: Vec<mirror::Entry>,
     /// The transcript's change counter at the last comparison, to skip an unchanged transcript.
     changes: Option<u64>,
 }
@@ -409,7 +399,7 @@ impl MirrorTracker {
             let mirrored = self.agents.entry(id.clone()).or_default();
             diff_transcript(&view.transcript, mirrored, Some(id), &mut events);
         }
-        let status = Status::of(app);
+        let status = status_of(app);
         if self.status.as_ref() != Some(&status) {
             self.status = Some(status.clone());
             events.push(RemoteEvent::Status {
@@ -438,10 +428,10 @@ fn diff_transcript(
     }
     mirrored.changes = Some(changes);
     let agent = || agent.map(str::to_string);
-    let current: Vec<Entry> = transcript
+    let current: Vec<mirror::Entry> = transcript
         .mirror_entries()
         .into_iter()
-        .map(capped)
+        .map(|entry| capped(&to_wire(entry)))
         .collect();
     let entries = &mut mirrored.entries;
     if current.len() < entries.len() {
@@ -454,8 +444,8 @@ fn diff_transcript(
     for (at, entry) in current.into_iter().enumerate() {
         match entries.get(at) {
             Some(old) if *old == entry => continue,
-            Some(Entry::Assistant { text: old, .. }) => {
-                if let Entry::Assistant { text, streaming } = &entry
+            Some(mirror::Entry::Assistant { text: old, .. }) => {
+                if let mirror::Entry::Assistant { text, streaming } = &entry
                     && text.len() > old.len()
                     && text.starts_with(old.as_str())
                 {
@@ -493,6 +483,8 @@ mod tests {
 
     use super::*;
     use crate::theme::Theme;
+    use fontaine_remote::SessionIdentity;
+    use fontaine_remote::mirror::{Entry, SkillSummary, ToolOutput};
 
     fn host() -> App {
         App::new(PermissionMode::Manual, "m".into())
@@ -508,7 +500,7 @@ mod tests {
 
     #[test]
     fn the_status_lists_the_cycle_modes_and_an_old_shape_still_parses() {
-        let status = Status::of(&host());
+        let status = status_of(&host());
         assert_eq!(status.modes, ["manual", "acceptEdits", "auto", "afk"]);
         let mut json = serde_json::to_value(&status).unwrap();
         json.as_object_mut().unwrap().remove("modes");
@@ -523,7 +515,7 @@ mod tests {
             name: "review".into(),
             hint: String::new(),
         }];
-        let status = Status::of(&app);
+        let status = status_of(&app);
         assert_eq!(status.skills, app.device_skills);
         let mut json = serde_json::to_value(&status).unwrap();
         json.as_object_mut().unwrap().remove("skills");
@@ -540,7 +532,7 @@ mod tests {
             name: Some("docs".into()),
             task: None,
         };
-        let status = Status::of(&app);
+        let status = status_of(&app);
         assert_eq!(status.session.as_ref(), Some(&app.status.session_identity));
         let mut json = serde_json::to_value(&status).unwrap();
         json.as_object_mut().unwrap().remove("session");
@@ -611,71 +603,167 @@ mod tests {
         assert_eq!(client.transcript.entries.len(), 2);
     }
 
-    // The Android app decodes what the host publishes with its own lenient mirror; this fails when
-    // a host change would leave the app unable to read what it renders.
+    fn every_entry() -> Vec<transcript::Entry> {
+        use transcript::{Entry as E, ToolOutput, ToolStatus as S};
+        let preview = sdk_preview();
+        let tool = |status| E::Tool {
+            id: "c1".into(),
+            tool: "write".into(),
+            summary: "write a".into(),
+            status,
+            ordinal: 4,
+            call: "a".into(),
+            output: Some(ToolOutput {
+                text: "out".into(),
+                clipped: true,
+            }),
+            diff: Some(preview.clone()),
+        };
+        vec![
+            E::User("hi".into()),
+            E::Assistant {
+                text: "yo".into(),
+                streaming: true,
+            },
+            tool(S::Pending),
+            tool(S::Done),
+            tool(S::Failed("boom".into())),
+            tool(S::Denied("no".into())),
+            tool(S::Interrupted),
+            E::Reasoning {
+                text: "t".into(),
+                live: "l".into(),
+                streaming: true,
+                clipped: true,
+                ended: false,
+            },
+            E::Notice {
+                severity: SdkSeverity::Info,
+                headline: "h".into(),
+                hint: None,
+            },
+            E::Notice {
+                severity: SdkSeverity::Warning,
+                headline: "h".into(),
+                hint: Some("hint".into()),
+            },
+            E::Attachment("notes.txt".into()),
+            E::Error("bad".into()),
+            E::Shell {
+                command: "ls".into(),
+                output: "a\n[exit 0]".into(),
+                exit_code: Some(0),
+            },
+            E::Shell {
+                command: "x".into(),
+                output: String::new(),
+                exit_code: None,
+            },
+        ]
+    }
+
+    fn sdk_preview() -> DiffPreview {
+        use fontaine_sdk::core::preview::DiffLine;
+        let line = |kind, old_no, new_no, text: &str| DiffLine {
+            kind,
+            old_no,
+            new_no,
+            text: text.into(),
+        };
+        DiffPreview {
+            path: "a.txt".into(),
+            added: 1,
+            removed: 1,
+            lines: vec![
+                line(DiffKind::Context, Some(1), Some(1), "c"),
+                line(DiffKind::Removed, Some(2), None, "r"),
+                line(DiffKind::Added, None, Some(2), "a"),
+                line(DiffKind::Gap, None, None, ""),
+            ],
+            hidden: 3,
+        }
+    }
+
+    // What hosts send today is what this build sends: a change to the host's types that moved a
+    // byte on the wire would break every older device.
     #[test]
-    fn the_android_mirror_decodes_what_the_host_publishes() {
-        use fontaine_android::model as app;
+    fn the_wire_form_is_byte_identical_to_the_hosts_own_serialization() {
+        for entry in every_entry() {
+            assert_eq!(
+                serde_json::to_value(&entry).unwrap(),
+                serde_json::to_value(to_wire(&entry)).unwrap(),
+                "{entry:?}"
+            );
+        }
+        let preview = sdk_preview();
+        assert_eq!(
+            serde_json::to_value(&preview).unwrap(),
+            serde_json::to_value(preview_to_wire(&preview)).unwrap()
+        );
+        let question = |multi_select| Question {
+            question: "which?".into(),
+            header: "h".into(),
+            options: vec![fontaine_sdk::tools::ask_user::QuestionOption {
+                label: "a".into(),
+                description: "d".into(),
+            }],
+            multi_select,
+        };
+        for multi in [false, true] {
+            let question = question(multi);
+            assert_eq!(
+                serde_json::to_value(&question).unwrap(),
+                serde_json::to_value(question_to_wire(&question)).unwrap()
+            );
+        }
+        for status in [
+            SdkTodoStatus::Pending,
+            SdkTodoStatus::InProgress,
+            SdkTodoStatus::Completed,
+        ] {
+            let todo = TodoItem {
+                content: "x".into(),
+                status,
+            };
+            assert_eq!(
+                serde_json::to_value(&todo).unwrap(),
+                serde_json::to_value(todo_to_wire(&todo)).unwrap()
+            );
+        }
+    }
+
+    #[test]
+    fn an_entry_survives_the_wire_and_comes_back_unchanged() {
+        for entry in every_entry() {
+            let wire = serde_json::to_string(&to_wire(&entry)).unwrap();
+            let back: mirror::Entry = serde_json::from_str(&wire).unwrap();
+            assert_eq!(super::super::client_ui::from_wire(back), entry);
+        }
+    }
+
+    // The Android app renders these entries with the same types; this fails when a host change
+    // would leave a device unable to read what it shows.
+    #[test]
+    fn a_snapshot_of_every_kind_decodes_without_a_placeholder() {
         use fontaine_sdk::core::permissions::{ApprovalRequest, Offers};
         use fontaine_sdk::core::tier::Tier;
-        use fontaine_sdk::tools::ask_user::{Question, QuestionOption};
 
         let mut host = host();
         let mut tracker = MirrorTracker::new(false);
-        host.transcript.user("make a note".into());
-        host.on_event(SessionEvent::AssistantDelta("Sure".into()));
-        host.on_event(SessionEvent::ToolCall {
-            id: "c1".into(),
-            tool: "write".into(),
-            args: json!({ "path": "notes.txt", "content": "hello" }),
-        });
-        host.on_event(SessionEvent::ToolResult {
-            id: "c1".into(),
-            tool: "write".into(),
-            success: false,
-            text: "denied by the floor".into(),
-        });
-        host.on_event(SessionEvent::ToolCall {
-            id: "c2".into(),
-            tool: "shell".into(),
-            args: json!({ "command": "ls" }),
-        });
-        host.on_event(SessionEvent::Reasoning("thought about it".into()));
-        host.on_event(SessionEvent::ToolCall {
-            id: "c3".into(),
-            tool: "job_output".into(),
-            args: json!({ "id": "worker" }),
-        });
-        host.transcript.error("a failure");
-        host.transcript.notice("a note");
-        host.transcript
-            .shell("ls".into(), "a\n[exit 0]".into(), Some(0));
-        host.transcript
-            .entries
-            .push(Entry::Attachment("notes.txt".into()));
+        host.transcript.entries = every_entry();
         host.transcript.touch();
-        // Streamed last on the agent's transcript: a later push on the main one would settle it.
         let agent_view = host.view_of("a1".into());
         agent_view.transcript.user("for the agent".into());
-        agent_view
-            .transcript
-            .on_event(SessionEvent::ReasoningDelta("weighing it".into()));
         host.agent_summaries = vec![AgentSummary {
             id: Some("a1".into()),
             name: "worker".into(),
-            parent: None,
-            agent_type: "general".into(),
-            model: "m".into(),
             status: "running".into(),
-            depth: 1,
-            spend: "1k tok".into(),
-            idle: false,
+            ..AgentSummary::default()
         }];
         host.device_skills = vec![SkillSummary {
             name: "review".into(),
             hint: "[pr]".into(),
         }];
-        host.running = true;
         let (reply, _answer) = oneshot::channel();
         host.begin_approval(
             ApprovalRequest {
@@ -692,202 +780,92 @@ mod tests {
                     always: true,
                 },
                 proposed_rule: None,
-                preview: None,
+                preview: Some(sdk_preview()),
             },
             reply,
         );
         tracker.diff(&host);
-
-        let snapshot = tracker.snapshot();
-        let wire = serde_json::to_string(&snapshot).expect("a snapshot serializes");
-        let mirrored = app::Snapshot::parse(&wire).expect("the app decodes a host snapshot");
-        assert_eq!(mirrored.entries.len(), snapshot.entries.len());
+        let wire = serde_json::to_string(&tracker.snapshot()).unwrap();
+        let snapshot = Snapshot::parse(&wire).expect("a host snapshot decodes");
+        assert_eq!(snapshot.entries.len(), every_entry().len());
         assert!(
-            mirrored
+            snapshot
                 .entries
                 .iter()
-                .all(|e| !matches!(e, app::Entry::Other(_))),
+                .all(|e| !matches!(e, mirror::Entry::Other(_))),
             "{:?}",
-            mirrored.entries
+            snapshot.entries
         );
-        assert!(mirrored.entries.iter().any(
-            |e| matches!(e, app::Entry::Reasoning { text, .. } if text == "thought about it")
-        ));
-        assert!(
-            mirrored
-                .entries
-                .iter()
-                .any(|e| matches!(e, app::Entry::Shell { command, .. } if command == "ls"))
-        );
-        assert!(
-            mirrored
-                .entries
-                .iter()
-                .any(|e| matches!(e, app::Entry::Attachment(n) if n == "notes.txt"))
-        );
-        assert!(matches!(
-            mirrored.agent_entries["a1"].as_slice(),
-            [
-                app::Entry::User(user),
-                app::Entry::Reasoning { text, streaming: true },
-            ] if user == "for the agent" && text.contains("weighing it")
-        ));
-        assert!(mirrored.entries.iter().any(|e| matches!(
-            e,
-            app::Entry::Tool { tool, call, status: app::ToolStatus::Pending, .. }
-                if tool == "job_output" && call == "worker"
-        )));
-        assert_eq!(mirrored.entries[0], app::Entry::User("make a note".into()));
-        assert!(matches!(
-            &mirrored.entries[1],
-            app::Entry::Assistant { text, .. } if text == "Sure"
-        ));
-        let failed = mirrored.entries.iter().find_map(|e| match e {
-            app::Entry::Tool {
-                tool,
-                status,
-                output,
-                ..
-            } if tool == "write" => Some((status.clone(), output.clone())),
-            _ => None,
-        });
-        let (status, output) = failed.expect("the write call is mirrored");
-        assert!(matches!(status, app::ToolStatus::Failed(_)), "{status:?}");
-        assert_eq!(output.as_deref(), Some("denied by the floor"));
-        assert!(mirrored.entries.iter().any(|e| matches!(
-            e,
-            app::Entry::Tool { tool, status: app::ToolStatus::Pending, .. } if tool == "shell"
-        )));
-        assert!(
-            mirrored
-                .entries
-                .iter()
-                .any(|e| matches!(e, app::Entry::Error(t) if t == "a failure"))
-        );
-        assert!(
-            mirrored
-                .entries
-                .iter()
-                .any(|e| matches!(e, app::Entry::Notice { headline, .. } if headline == "a note"))
-        );
-        let status = mirrored.status.expect("a status");
-        assert!(status.running);
-        assert_eq!(status.model, "m");
+        assert_eq!(snapshot.agent_entries["a1"].len(), 1);
+        let status = snapshot.status.expect("a status");
         assert_eq!(status.agents.len(), 2);
-        assert_eq!(status.agents[0].id, None);
-        assert_eq!(status.agents[1].id.as_deref(), Some("a1"));
-        assert_eq!(status.agents[1].status, "running");
-        assert_eq!(status.agents[1].spend, "1k tok");
+        assert_eq!(status.skills[0].name, "review");
         let listed: Vec<&str> = crate::statusbar::cycle_modes()
             .iter()
             .map(|mode| mode.as_str())
             .collect();
         assert_eq!(status.modes, listed);
-        assert_eq!(status.skills.len(), 1);
-        assert_eq!(status.skills[0].name, "review");
-        assert_eq!(status.skills[0].hint, "[pr]");
         for name in listed {
             assert!(
-                fontaine_android::app::MODE_LABELS
+                fontaine_remote::device::MODE_LABELS
                     .iter()
                     .any(|(known, _)| *known == name),
-                "the app has no label for the cycle mode {name}"
+                "the device has no label for the cycle mode {name}"
             );
         }
-        let Some(app::Dialog::Approval {
-            id,
-            choices,
-            agent_name,
-            ..
-        }) = mirrored.dialog
+        let Some(Dialog::Approval {
+            choices, preview, ..
+        }) = snapshot.dialog
         else {
             panic!("the approval is mirrored");
         };
-        assert_ne!(id, 0);
-        assert_eq!(agent_name, "helper");
         assert!(
             choices.iter().any(|c| c == "allow once")
                 && !choices.iter().any(|c| c == "always allow")
         );
+        assert_eq!(preview.expect("a preview").lines.len(), 4);
+    }
 
-        // Every event kind the host sends, through the same encoding the wire uses.
-        let events = [
-            RemoteEvent::Set {
-                at: 0,
-                entry: Entry::User("x".into()),
-                agent: None,
-            },
-            RemoteEvent::Set {
-                at: 0,
-                entry: Entry::User("x".into()),
-                agent: Some("a1".into()),
-            },
-            RemoteEvent::Append {
-                at: 1,
-                text: "more".into(),
-                streaming: true,
-                agent: None,
-            },
-            RemoteEvent::Truncate {
-                len: 2,
-                agent: None,
-            },
-            RemoteEvent::AgentGone { agent: "a1".into() },
-            RemoteEvent::Status {
-                status: Box::new(Status::of(&host)),
-            },
-            RemoteEvent::Dialog { dialog: None },
-            RemoteEvent::Dialog {
-                dialog: Some(Dialog::HostOnly {
-                    what: "a device pairing".into(),
-                }),
-            },
-            RemoteEvent::Dialog {
-                dialog: Some(Dialog::Question {
-                    id: 2,
-                    agent: String::new(),
-                    index: 0,
-                    questions: vec![Question {
-                        question: "which?".into(),
-                        header: "h".into(),
-                        options: vec![QuestionOption {
-                            label: "a".into(),
-                            description: "d".into(),
-                        }],
-                        multi_select: false,
-                    }],
-                }),
-            },
-        ];
-        for event in events {
-            let value = serde_json::to_value(&event).expect("an event serializes");
-            let mirrored = app::RemoteEvent::parse(value).expect("the app decodes a host event");
-            assert_ne!(mirrored, app::RemoteEvent::Unknown, "{event:?}");
-        }
-        let value = serde_json::to_value(RemoteEvent::Dialog {
+    #[test]
+    fn a_question_dialog_event_keeps_multi_select_through_the_wire() {
+        use fontaine_sdk::tools::ask_user::{Question, QuestionOption};
+        let question = Question {
+            question: "which?".into(),
+            header: "h".into(),
+            options: vec![QuestionOption {
+                label: "a".into(),
+                description: "d".into(),
+            }],
+            multi_select: true,
+        };
+        let event = RemoteEvent::Dialog {
             dialog: Some(Dialog::Question {
                 id: 2,
                 agent: String::new(),
                 index: 0,
-                questions: vec![Question {
-                    question: "which?".into(),
-                    header: "h".into(),
-                    options: vec![QuestionOption {
-                        label: "a".into(),
-                        description: "d".into(),
-                    }],
-                    multi_select: true,
-                }],
+                questions: vec![question_to_wire(&question)],
             }),
-        })
-        .unwrap();
-        let Ok(app::RemoteEvent::Dialog {
-            dialog: Some(app::Dialog::Question { questions, .. }),
-        }) = app::RemoteEvent::parse(value)
+        };
+        let back: RemoteEvent =
+            serde_json::from_value(serde_json::to_value(&event).unwrap()).unwrap();
+        assert_eq!(back, event);
+        let RemoteEvent::Dialog {
+            dialog: Some(Dialog::Question { questions, .. }),
+        } = back
         else {
-            panic!("the question is mirrored");
+            panic!("a question");
         };
         assert!(questions[0].multi_select);
+    }
+
+    #[test]
+    fn the_choice_labels_are_the_shared_constants() {
+        use crate::approval::Choice;
+        use fontaine_remote::device::{ALLOW_ONCE, ALLOW_SESSION, ALWAYS_ALLOW, DENY};
+        assert_eq!(Choice::Once.label(), ALLOW_ONCE);
+        assert_eq!(Choice::Session.label(), ALLOW_SESSION);
+        assert_eq!(Choice::Always.label(), ALWAYS_ALLOW);
+        assert_eq!(Choice::Deny.label(), DENY);
     }
 
     fn host_like() -> App {
@@ -1041,7 +1019,7 @@ mod tests {
     #[test]
     fn the_status_lists_every_agent_with_main_first_and_none_while_there_is_no_subagent() {
         let mut host = host();
-        assert!(Status::of(&host).agents.is_empty());
+        assert!(status_of(&host).agents.is_empty());
         host.agent_summaries = vec![AgentSummary {
             id: Some("a1".into()),
             name: "worker".into(),
@@ -1053,7 +1031,7 @@ mod tests {
             spend: "3 tok".into(),
             idle: false,
         }];
-        let status = Status::of(&host);
+        let status = status_of(&host);
         assert_eq!(status.agents.len(), 2);
         assert_eq!(status.agents[0].id, None);
         assert_eq!(status.agents[1].id.as_deref(), Some("a1"));
@@ -1073,7 +1051,7 @@ mod tests {
     #[test]
     fn a_status_without_lines_decodes_as_false() {
         let host = host();
-        let mut wire = serde_json::to_value(Status::of(&host)).unwrap();
+        let mut wire = serde_json::to_value(status_of(&host)).unwrap();
         assert_eq!(wire["lines"], true);
         wire.as_object_mut().unwrap().remove("lines");
         assert!(!serde_json::from_value::<Status>(wire).unwrap().lines);
@@ -1177,7 +1155,7 @@ mod tests {
         let mut app = host();
         app.status.background_shells = 2;
         app.status.background_monitors = 1;
-        let status = Status::of(&app);
+        let status = status_of(&app);
         let wire = serde_json::to_value(&status).expect("a status serializes");
         let back: Status = serde_json::from_value(wire.clone()).expect("a status parses");
         assert_eq!((back.background_shells, back.background_monitors), (2, 1));
@@ -1218,7 +1196,7 @@ mod tests {
                 id: "i".into(),
                 tool: "shell".into(),
                 summary: "ls".into(),
-                status: crate::transcript::ToolStatus::Denied("no".into()),
+                status: mirror::ToolStatus::Denied("no".into()),
                 ordinal: 2,
                 call: "ls".into(),
                 output: Some(ToolOutput {

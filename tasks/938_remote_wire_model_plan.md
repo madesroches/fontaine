@@ -351,6 +351,9 @@ Each UI keeps its own local commands and rendering:
   Android keeps sending nothing for an un-offered choice. Only the "never send always allow" check
   and the label strings are shared, which is the conservative reading that changes neither
   client's visible behavior.
+- Implementation: `ClientEvent`, the link's `Frame` and `mirror::Applied` carry `#[allow(clippy::large_enum_variant)]` with a reason, because the typed `RemoteEvent`/`Dialog` makes one variant large and boxing would change every pattern the plan specifies.
+- Implementation: `device_choices` takes `&[String]` rather than a generic iterator, and `route_line` returns `None` only for a `!` line to a host without `lines`; the Android `send_prompt` draws its message id before that refusal, which burns one id and changes nothing visible.
+- Implementation: the Windows cross-check clippy could not run here (no `x86_64-w64-mingw32-gcc` for `aws-lc-sys`), and the whole-workspace `cargo test` exceeds the 10-minute tool limit in one call, so the unchanged crates were run in a chunk that stopped at the limit with 60 test binaries green and none failing; `fontaine-remote`, `fontaine-tui`, `fontaine-android` and `fontaine --test remote_cmd` ran to completion.
 
 ## Documentation
 

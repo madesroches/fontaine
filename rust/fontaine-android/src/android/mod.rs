@@ -22,7 +22,6 @@ use sha2::{Digest, Sha256};
 use crate::app::{Action, App, Screen};
 use crate::back::{self, BackAction, BackKey};
 use crate::chrome::Chrome;
-use crate::error_chain::chain;
 use crate::field::Field;
 use crate::ime::ImeSync;
 use crate::keys::{self, Key};
@@ -34,6 +33,7 @@ use crate::ui::{self, PreviewView, Tap, UiState};
 use crate::zoom::{self, Route, TouchAction, TouchRouter};
 use camera::{Camera, Luma};
 use error::{Context, Error};
+use fontaine_remote::error_chain::chain;
 use jni_bridge::RawInsets;
 
 /// How often a camera frame is decoded: a QR decode costs more than a frame's budget.
