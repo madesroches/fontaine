@@ -196,7 +196,9 @@ history, which the harness cannot see. So reproduce in the terminal that reporte
 3. When it prints `DONE`, dump the visible screen plus all history:
    `env -u TMUX tmux -L repro capture-pane -p -t repro -S - -E -`. A healthy run holds each
    `note N` and `wordN` once and one `message ·` box, the live one. A bug shows as repeated
-   boxes or lines.
+   boxes or lines. `live_area approval` (80x30) opens an approval with a tall diff over a long
+   transcript and closes it; a healthy capture has no empty row between `note 59`, the shell
+   card, the reply and the `agent` card, or between the notes.
 4. To see which escape sequences cause it, wrap the program in `script -q -f -c <program> log`
    inside the tmux command and read `log`: a frame is the bytes between `ESC[?2026h` and
    `ESC[?2026l`.

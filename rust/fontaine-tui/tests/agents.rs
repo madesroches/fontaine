@@ -120,11 +120,13 @@ async fn parallel_subagents_one_killed_the_others_finish_and_every_call_is_audit
         // Three children ask the human at once; the asks queue rather than overwrite.
         ui.wait_for_prompt("Allow shell (worker-").await;
         open_agents(&ui);
+        // Each agent can show twice, in the panel and in the agent list under the status
+        // line, so look for each agent's own waiting row rather than counting labels.
         ui.wait_until("three rows", |s| {
-            ["agent-1", "agent-2", "agent-3"]
-                .iter()
-                .all(|a| s.contains(a))
-                && s.matches("waiting-on-permission").count() == 3
+            ["(agent-1)", "(agent-2)", "(agent-3)"].iter().all(|a| {
+                s.lines()
+                    .any(|l| l.contains(a) && l.contains("waiting-on-permission"))
+            })
         })
         .await;
         // Kill the second one.
