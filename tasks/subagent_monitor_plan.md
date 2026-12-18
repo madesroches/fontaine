@@ -37,7 +37,7 @@ calls.
   further turn. `ChildContext` (`child_runner.rs:319`) does not hold the job registry.
 - `AgentType::toolset` (`agents/registry.rs:257`) grants `job_output` and `job_cancel` when a
   type names `agent`. The built-in `worker` names `shell` but not `monitor`
-  (`registry.rs:388-404`). A `tools: None` type already inherits `monitor`, but every call is
+  (`registry.rs:388-404`). A `tools: None` type already inherits `monitor`, but every `monitor` call is
   refused at call time.
 - Surfaces read the whole registry. The status bar and the remote mirror use
   `running_background()` (`fontaine-tui/src/ui/mod.rs:259`). The agents panel uses `snapshot()`
@@ -108,7 +108,9 @@ because they never enter the parent's inbox. `CoreWake::pending` is unchanged.
 - `join_wait` keeps a child's run open while `tree.running_below(id) ||
   jobs.owns_running(id)`, so a worker that ends its turn with a monitor running gets the
   monitor's lines as further turns, as it gets its subagents' reports. It still wakes on
-  `tree.changed()`, which `push` notifies, or on its `WAKE_POLL` tick.
+  `tree.changed()`, which `push` notifies, or on its `WAKE_POLL` tick. A job end that posts no
+  note (`Kill::Shutdown`, `Cap`, `Model`) wakes only the `Jobs` watch, not the tree, so the
+  `WAKE_POLL` tick catches it.
 - `launch` calls `shared.context.jobs.stop_owned(&shared.id).await` after `run_child` returns and
   before it publishes the report. This covers a kill, a failure and a spent budget. The AFK stop
   (`handle_afk_stop`, `core/agent/afk.rs`) kills agents and then `kill_by_user`s every job in
@@ -146,12 +148,15 @@ because they never enter the parent's inbox. `CoreWake::pending` is unchanged.
    `snapshot_of`, `owns_running`, `stop_owned`, `has_room_for`,
    `MAX_RUNNING_PER_SUBAGENT`, `JobError::TooManyForAgent`, and the
    ownership check in `output` and `cancel`. Update every `Start { .. }` construction to pass
-   the owner: the two `.start(` sites in `builtins.rs` (`run_job` and `PowerShellTool::run`)
-   take the caller (`run_job` is reached only by the root for background, since a subagent's
-   `run_in_background` is refused earlier, so use the agent passed in), the harness `run` paths
-   pass `ROOT_AGENT`, and so do the monitor's own `Start` in `tools/jobs/tools.rs` (the
-   caller) and the test literals. Change `run_job`'s `has_room()` call (`builtins.rs` ~538) to
-   `has_room_for(<caller>)`.
+   the owner: the two `.start(` sites in `builtins.rs` are `run_job` and `PowerShellTool::run`.
+   `run_job` is the only site that takes the caller (it is reached only by the root for
+   background, since a subagent's `run_in_background` is refused earlier, so use the agent
+   passed in). `PowerShellTool::run` has no agent and is a harness path (the user's `!` shell),
+   so it passes `ROOT_AGENT` like the other harness `run` paths. The monitor's own `Start` in
+   `tools/jobs/tools.rs` passes the caller, and the test literals pass `ROOT_AGENT`. `has_room`
+   is replaced by `has_room_for`: change `run_job`'s call (`builtins.rs` ~538) to
+   `has_room_for(<caller>)`, and update the other callers, `tools/jobs/tools.rs:548` (monitor)
+   and `tools/jobs/tests.rs:236`.
 2. `tools/jobs/tools.rs`: open `monitor`, `job_output` and `job_cancel` to subagents with owner
    scoping, remove `root_only`, update the `job_output` description and its `id` parameter
    text (line 324, "omit to list every job" becomes "omit to list your jobs"), and make the
@@ -165,7 +170,10 @@ because they never enter the parent's inbox. `CoreWake::pending` is unchanged.
 6. `fontaine-tui`: add the owner name to `JobRow` and its panel line. Fix the `JobRow` doc
    (`agents_panel.rs:46`, "of the main agent").
 7. `agents/tree/inbox.rs:9`: fix the `NotificationKind::Job` doc ("of the main agent").
-8. `core/agent/goal.rs`: name the owning agent in `background_work` for a subagent's job.
+8. `core/agent/goal.rs`: name the owning agent in `background_work` for a subagent's job. In
+   `core/goal.rs` (~1417), change the check-in prompt ("Read its output; … fix or stop anything
+   that is stuck") to say a job listed with an owning agent is reached through that agent
+   (`send_message`), since the root's `job_output` / `job_cancel` cannot reach it.
 9. Plan Decisions and docs (below).
 
 ## Files to Modify
@@ -174,7 +182,7 @@ because they never enter the parent's inbox. `CoreWake::pending` is unchanged.
   `rust/fontaine-sdk/src/tools/jobs/tests.rs`
 - `rust/fontaine-sdk/src/tools/builtins.rs` (owner on `Start`, `has_room_for`)
 - `rust/fontaine-sdk/src/core/agent/setup.rs`
-- `rust/fontaine-sdk/src/core/agent/goal.rs`
+- `rust/fontaine-sdk/src/core/agent/goal.rs`, `rust/fontaine-sdk/src/core/goal.rs`
 - `rust/fontaine-sdk/src/core/child_runner.rs`
 - `rust/fontaine-sdk/src/agents/registry.rs`, `rust/fontaine-sdk/src/agents/tree/inbox.rs`
 - `rust/fontaine-sdk/tests/jobs.rs`, `rust/fontaine-sdk/tests/agent_pipeline.rs`
@@ -198,8 +206,8 @@ Lines to add to `tasks/fontaine_harness_plan.md`:
 - Tools: `2026-12-18: (#993) A subagent may use monitor, and job_output / job_cancel on the jobs
   it started; every job has an owner, its notes go to the owner's inbox, job ids and the job list
   are per owner (the root's included), and an agent's jobs stop when its run ends, a Done run
-  waiting until its monitors end, as Claude Code 2.1.352 does. This amends the 2026-10-27 and
-  2026-10-30 (#301) root-only lines for monitor.`
+  waiting until its monitors end, as Claude Code 2.1.352 does. This amends the 2026-10-27 line and
+  the Agents 2026-10-30 (#301) root-only lines for monitor.`
 - Tools: `2026-12-18: (#993) A subagent's shell run_in_background stays refused and its shell
   keeps kill-at-timeout, a deviation from Claude Code 2.1.352 which allows background Bash in a
   subagent, because monitor covers the long watch and promotion would change every subagent
@@ -218,7 +226,8 @@ Lines to add to `tasks/fontaine_harness_plan.md`:
   cap). In "Background jobs", rewrite "Who can use them" (monitors and owner scoping
   for subagents; background `shell` still main-only) and the `job_output` list wording. In
   "Monitor", replace "main conversation only" with owner delivery, the per-subagent cap, and
-  stop-at-owner-end. Update the `job_cancel` / `job_output` table rows (lines 21-22).
+  stop-at-owner-end. Update the `job_cancel` / `job_output` table rows (lines 21-22). In the
+  "Ending" bullet (~line 420), add that a subagent's jobs also stop when its run ends.
 - `docs/agents.md`: one paragraph on a subagent's monitors (notes to the subagent, its run waits
   for them, stopped when it ends) and that `worker` has `monitor`. Fix line 91 (built-in types
   table: `worker` tools), and lines 95 and 175 (only a type naming `agent` gets `job_output` /
@@ -228,7 +237,8 @@ Lines to add to `tasks/fontaine_harness_plan.md`:
   (panel rows cover main-conversation jobs only), lines 1662-1663 (killing a job row tells the
   job's owner, not "the main conversation") and lines 1669-1671 (only the main conversation's own
   jobs start a main-conversation turn; a subagent's job ends or monitor lines go to that
-  subagent).
+  subagent), and lines 1544-1547 (the goal "Background work" paragraph: a job listed with an
+  owning agent is reached through that agent).
 - `CHANGELOG.md`: an `[Unreleased]` line saying subagents (and the built-in `worker`) can use
   `monitor`, each job belonging to the agent that started it.
 
@@ -259,7 +269,7 @@ Registry unit tests: `worker` includes `monitor`, and naming `monitor` grants `j
 `job_cancel` unless they are disallowed. Update
 `shell_or_powershell_counts_and_monitor_does_not` (~995-1005; rename it): `["read", "monitor"]`
 now tags as having a shell, and its `["shell(git *)", "monitor"]` "limited shell" case changes
-to match, since `monitor` takes no specifiers.
+to match, since the bare `monitor` entry carries no specifier.
 
 Core:
 - A `TreeJobs` test that a note for a subagent owner lands in that node's inbox and not the
