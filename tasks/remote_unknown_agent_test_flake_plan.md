@@ -19,7 +19,7 @@ and gets the same fix.
 
 The issue lists four possible causes. A reproduction separated them. The setup ran 40 copies of the
 test binary at once, in three waves, on a 20-core machine:
-`target/debug/.../remote-* --exact a_message_or_stop_for_an_unknown_agent_is_refused_with_a_notice_and_audited`.
+`<path to the remote test binary> --exact a_message_or_stop_for_an_unknown_agent_is_refused_with_a_notice_and_audited`.
 3 of 120 runs failed, all at `remote.rs:74` (`until`'s timeout). A temporary `eprintln!` of every
 client event in `until` showed what a failing run received:
 
@@ -117,7 +117,7 @@ No product code changes, and the timeout stays at 30 s.
    `text.contains("no-such-agent")` assertion.
 3. Rewrite the `s1` ack and the `Truncate` waits in `a_device_clear_clears_the_host_and_keeps_the_device_attached`
    as one `until_both` call.
-4. Run the stress loop below on both tests and check for 0 failures.
+4. Run the stress loop below once for each of the two tests (set `TEST` to each name) and check for 0 failures.
 
 ## Files to Modify
 
@@ -128,9 +128,8 @@ No product code changes, and the timeout stays at 30 s.
 - **Make the product order the ack first** (defer the surface's `wake()` until after `tell`, or have
   the surface push the ack itself before it publishes the input). This would make the order a
   guarantee. But the decision would have to cross the `HostSession` trait into `fontaine-remote`'s
-  connection task, or the ack would be pushed from two places. No client relies on the order, and
-  `docs/remote.md` never promised it. A protocol guarantee nobody consumes is not worth a trait
-  change, so the test is wrong to assume the order.
+  connection task, or the ack would be pushed from two places. Since nothing consumes the order (see
+  Current State), a protocol guarantee is not worth that change; the test is wrong to assume it.
 - **Raise the timeout or retry**: ruled out by the issue and by AGENTS.md. A longer timeout would
   not help in any case, because the awaited event was already consumed.
 - **A deterministic regression test that forces the notice-first order**: the race sits between
@@ -140,21 +139,22 @@ No product code changes, and the timeout stays at 30 s.
 
 ## Decisions
 
+None yet.
+
 ## Documentation
 
-None. No behavior changes, and `docs/remote.md` already describes `accepted` as "queued" without
-promising an order.
+None. No behavior changes.
 
 ## Testing Strategy
 
 - The two rewritten tests are the regression coverage for this bug. They now accept either order,
   including the notice-first order the reproduction captured.
-- CI runs `cargo test -p fontaine-tui --test remote` as usual.
 - The verification for this change is the stress loop that reproduced the failure. Before the fix
   it failed 3 times in 120 runs; after it, run it on both tests and expect 0 failures:
 
   ```sh
-  # from rust/, after `cargo test -p fontaine-tui --test remote --no-run`
+  # from rust/. Set BIN to the path printed by `cargo test -p fontaine-tui --test remote --no-run`
+  # (`Executable tests/remote.rs (<path>)`), and run once with TEST set to each of the two test names.
   for wave in 1 2 3 4 5; do
     for i in $(seq 1 40); do
       ( "$BIN" --exact "$TEST" >/dev/null 2>&1 || echo FAIL ) &
