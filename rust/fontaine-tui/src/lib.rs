@@ -1021,7 +1021,7 @@ pub async fn run(
             wake: Some(wake),
             remote,
             remote_lookup: None,
-            remote_pairing_timeout: Duration::from_secs(60),
+            remote_pairing_timeout: fontaine_remote::PAIRING_TIMEOUT,
             answer_grace: confirm_prompt::ANSWER_GRACE,
             on_park: None,
         },

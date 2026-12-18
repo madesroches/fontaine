@@ -714,7 +714,7 @@ async fn hang_up_listeners() -> (u16, Option<u16>) {
     use std::io::ErrorKind;
     use tokio::net::TcpListener;
 
-    async fn hang_up(listener: TcpListener) {
+    fn hang_up(listener: TcpListener) {
         tokio::spawn(async move {
             while let Ok((stream, _)) = listener.accept().await {
                 drop(stream);
@@ -727,13 +727,13 @@ async fn hang_up_listeners() -> (u16, Option<u16>) {
         let port = v4.local_addr().unwrap().port();
         match TcpListener::bind(("::1", port)).await {
             Ok(v6) => {
-                hang_up(v4).await;
-                hang_up(v6).await;
+                hang_up(v4);
+                hang_up(v6);
                 return (port, Some(port));
             }
             Err(error) if error.kind() == ErrorKind::AddrInUse => continue,
             Err(_) => {
-                hang_up(v4).await;
+                hang_up(v4);
                 return (port, None);
             }
         }

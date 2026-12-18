@@ -32,6 +32,8 @@ const ONLINE_WAIT: Duration = Duration::from_secs(5);
 pub const KEEPALIVE: Duration = Duration::from_secs(15);
 pub const IDLE_LIMIT: Duration = Duration::from_secs(45);
 pub(crate) const WRITE_LIMIT: Duration = Duration::from_secs(30);
+/// How long the person at the host has to confirm a pairing, by default.
+pub const PAIRING_TIMEOUT: Duration = Duration::from_secs(60);
 const STREAM_TIMEOUT: Duration = Duration::from_secs(10);
 pub(crate) const LINGER: Duration = Duration::from_secs(2);
 const DRAIN_WAIT: Duration = Duration::from_secs(1);
@@ -111,7 +113,7 @@ impl ServerConfig {
             relay,
             ca_tls: None,
             address_lookup: None,
-            pairing_timeout: Duration::from_secs(60),
+            pairing_timeout: PAIRING_TIMEOUT,
             stream_timeout: STREAM_TIMEOUT,
             dial: DialTiming::default(),
         }

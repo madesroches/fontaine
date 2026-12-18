@@ -52,7 +52,7 @@ impl Default for DriveOptions {
             wake: None,
             remote: false,
             remote_lookup: None,
-            remote_pairing_timeout: Duration::from_secs(60),
+            remote_pairing_timeout: fontaine_remote::PAIRING_TIMEOUT,
             render: Box::new(|_| {}),
             clipboard: Box::new(|_| Ok(())),
             suspend: crate::no_suspend(),

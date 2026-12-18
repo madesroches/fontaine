@@ -315,14 +315,14 @@ async fn a_device_that_left_before_the_answer_is_never_recorded_as_confirmed() {
         );
         ui.wait_for_live_prompt("Pair this device?").await;
         client.stop();
-        // A vanished peer is noticed by the transport's idle timeout, or the 3 s pairing
-        // timeout, whichever comes first; the dialog must then close without a key press.
+        // The transport's idle timeout is about 30 s, so closing inside the wait below proves
+        // the 3 s pairing timeout fired; the dialog must close without a key press.
         let closed = async {
             while ui.live().contains("Pair this device?") {
                 tokio::time::sleep(Duration::from_millis(50)).await;
             }
         };
-        tokio::time::timeout(Duration::from_secs(90), closed)
+        tokio::time::timeout(Duration::from_secs(15), closed)
             .await
             .expect("the stale dialog closes by itself");
         ui.press(KeyCode::Char('y'));

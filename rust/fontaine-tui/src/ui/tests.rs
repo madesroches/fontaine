@@ -153,7 +153,7 @@ fn ui(prompts: UnboundedReceiver<Prompt>) -> Ui<impl FnMut(&mut App)> {
         wake: None,
         remote: crate::ui::RemoteState::Off,
         remote_lookup: None,
-        remote_pairing_timeout: std::time::Duration::from_secs(60),
+        remote_pairing_timeout: fontaine_remote::PAIRING_TIMEOUT,
         current_remote: None,
         quit_budget: crate::FINAL_SHUTDOWN_BUDGET,
         on_quit: None,
