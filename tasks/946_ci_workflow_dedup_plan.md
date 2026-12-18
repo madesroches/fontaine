@@ -106,7 +106,7 @@ secrets in the calling step's `env`, where they are visible in review. Composite
 only where the shared unit is a sequence of steps including other actions (`rust-cache`,
 `taiki-e/install-action`).
 
-**`dist-version.sh [Cargo.toml]`** — `sed -n 's/^cargo-dist-version = "\([^"]*\)"$/\1/p'` over the
+**`dist-version.sh [Cargo.toml]`** — `sed -n 's/^cargo-dist-version = "\([^"]*\)"[[:space:]]*$/\1/p'` (tolerates a CRLF checkout, as `check-examples-fresh.sh` does) over the
 optional manifest path, defaulting to `$(dirname "$0")/../../rust/Cargo.toml` (as
 `rust/fontaine-android/version-code.sh` takes a path); fails (non-zero, message on stderr) unless exactly one
 line matches and it looks like `X.Y.Z`. No `cargo metadata`: that would make every caller install
@@ -185,20 +185,18 @@ then "Locate the NDK" writing `ANDROID_NDK_HOME` to `$GITHUB_ENV`. Expects `setu
   was captured from, as "captured from dist 0.32.0; re-capture on a dist upgrade" (the anchors in
   `windows-installer.sh` depend on the captured text). The step also gains three `dist-version.sh`
   fixture cases next to the existing `version-code.sh` fixture check: key present once prints it,
-  key missing fails, key duplicated fails.
+  key present once with a CRLF line ending prints it without the CR, key missing fails, key
+  duplicated fails.
 - `check-pinned-actions.sh`: with no argument it scans `.github/workflows/*.y{a,}ml` and
   `.github/actions/*/action.y{a,}ml`; with arguments, each is a directory scanned the same way as
   today (keeps the one-directory form for ad-hoc use). Header comment updated.
 
 ### Manifest
-- **Caret ranges: narrow the comment, don't pin.** `prost` is pinned exactly as `"=0.14.6"` (the
-  `Cargo.lock` version; it is not a `fontaine-sdk` dependency). Move `jiff`, `tokio-util`,
-  `futures`, `base64` and `libc` into one block in `[workspace.dependencies]` under a comment saying
-  these pre-1.0 crates stay caret-ranged because `fontaine-sdk` is published and an exact pin there
-  forces one patch on every embedder (`Cargo.lock` still fixes the version Fontaine builds with),
-  and that jiff moves to 1.x separately. Reword the rig-block comment to say which crates are pinned
-  exactly (rig, `prost` and the remaining pre-1.0 crates). Record a Decisions line amending the 2026-10-21
-  dependency-policy line. No `Cargo.lock` change.
+- **`prost` exact pin.** `prost` is pinned exactly as `"=0.14.6"` (the `Cargo.lock` version; it is
+  not a `fontaine-sdk` dependency). The five `fontaine-sdk` caret crates (`jiff`, `tokio-util`,
+  `futures`, `base64`, `libc`) stay as they are until the Open Question is answered. Reword the
+  rig-block comment "Pre-1.0 families are pinned exactly…" so it says the pre-1.0 crates below are
+  pinned exactly, without claiming it for every pre-1.0 crate. No `Cargo.lock` change.
 - **`repository.workspace = true`** in `fontaine-tui`, `fontaine-remote`, `fontaine-android`,
   `fontaine-evals`, `fontaine-testkit`.
 - **`[workspace.lints.clippy] undocumented_unsafe_blocks = "deny"`** in `rust/Cargo.toml`; every crate
@@ -220,8 +218,9 @@ then "Locate the NDK" writing `ANDROID_NDK_HOME` to `$GITHUB_ENV`. Expects `setu
   copied URL. The "Every action … is pinned" paragraph says composite actions under
   `.github/actions/` are checked too, and that Dependabot raises security updates for workflow and
   composite-action pins (version updates are off: `open-pull-requests-limit: 0`).
-- Master plan workspace layout: the `ci.yml` line says `cargo nextest run` where it says
-  `cargo test`; the `.github/scripts/` list gains `dist-version.sh`, `install-dist.sh`,
+- Master plan workspace layout: in the `ci.yml` line
+  (`tasks/fontaine_harness_plan.md:213`), the one bare `cargo test` step between "Examples are fresh"
+  and `cargo test --doc` becomes `cargo nextest run` (the other `cargo test …` mentions there stay); the `.github/scripts/` list gains `dist-version.sh`, `install-dist.sh`,
   `android-sign.sh`; add `.github/actions/` (`setup-rust`, `setup-android`); the `dependabot.yml` layout line
   (`tasks/fontaine_harness_plan.md:211`, "weekly grouped `github-actions` and `cargo` updates") is
   updated to say the `github-actions` entry also scans `.github/actions/*`.
@@ -241,7 +240,7 @@ then "Locate the NDK" writing `ANDROID_NDK_HOME` to `$GITHUB_ENV`. Expects `setu
    `Cargo.toml`: `repository.workspace = true`, `[lints] workspace = true`.
 5. Add `// SAFETY:` comments until `cargo clippy --all-targets -- -D warnings` and the Windows
    cross clippy are clean.
-6. AGENTS.md, CONTRIBUTING.md, master plan workspace layout; Decisions lines at the end of
+6. AGENTS.md, CONTRIBUTING.md, master plan workspace layout, `tasks/design/testing.md`; Decisions lines at the end of
    `### Build and release` in the master plan (see `## Decisions` below for what they record).
 7. `CHANGELOG.md` `[Unreleased]` `### Changed`: one entry ending `(#946)`.
 
@@ -263,8 +262,6 @@ then "Locate the NDK" writing `ANDROID_NDK_HOME` to `$GITHUB_ENV`. Expects `setu
   a branch on the channel in most jobs, and `release.yml` must stay recognisably dist's generated
   file to be re-adaptable on a dist upgrade. Sharing the identical leaves (dist install, Android
   build setup, APK signing) removes the duplication that has drifted without that coupling.
-- **Exact-pinning the five caret crates**: rejected for now; it would force exact versions of
-  `libc`, `futures`, `base64`, `tokio-util` and `jiff` on every `fontaine-sdk` embedder.
 - **An empty or broad `[workspace.lints]`**: an empty table adds nothing; a broader set (e.g.
   `unsafe_op_in_unsafe_fn`, pedantic groups) is a separate sweep. Lifting Android's one lint to the
   workspace is the smallest change that makes the lint config uniform.
@@ -279,7 +276,7 @@ then "Locate the NDK" writing `ANDROID_NDK_HOME` to `$GITHUB_ENV`. Expects `setu
   and the reader never checks the provider version.
 
 ## Documentation
-- AGENTS.md, CONTRIBUTING.md and the master plan as above. No `docs/` page describes CI.
+- AGENTS.md, CONTRIBUTING.md, the master plan and `tasks/design/testing.md` as above. No `docs/` page describes CI.
 - `CHANGELOG.md` entry.
 
 ## Testing Strategy
@@ -293,7 +290,8 @@ No Rust behavior changes apart from comments, so the checks are CI's own:
   directory, then removed); `.github/scripts/dist-version.sh` prints `0.32.0`.
 - On the PR: `ci.yml` (`check` on both OSes, `sdk-compat`) exercises `setup-rust` with and without
   the cache, the fixture substitution in "Release signing" and its `dist-version.sh` cases (key
-  present once prints it; key missing and key duplicated fail); `release.yml`'s `plan` job (runs on
+  present once prints it, also with a CRLF line ending, without the CR; key missing and key
+  duplicated fail); `release.yml`'s `plan` job (runs on
   every PR) exercises `install-dist.sh` and `dist-version.sh` end to end; `android.yml` exercises
   `setup-rust`, `setup-android` and `android-sign.sh` with a disposable keystore.
 
@@ -310,4 +308,4 @@ These workflows do not run on a PR, so they are checked by hand after the PR is 
    piece with the dev run above.
 
 ## Open Questions
-- Should `fontaine-sdk`'s pre-1.0 dependencies `jiff`, `tokio-util`, `futures`, `base64` and `libc` be exact-pinned per the 2026-10-21 policy, or the policy narrowed so they stay caret, and on what basis? The code cannot settle it: the issue allows either, and the manifest already exact-pins ~20 other sdk pre-1.0 deps, so the "sdk is published" rationale is contradicted by the same manifest. Until answered, the Manifest section keeps them caret.
+- Should `fontaine-sdk`'s pre-1.0 dependencies `jiff`, `tokio-util`, `futures`, `base64` and `libc` be exact-pinned per the 2026-10-21 policy, or the policy narrowed so they stay caret, and on what basis? The code cannot settle it: the issue allows either, and the manifest already exact-pins 27 (23 non-optional) other sdk pre-1.0 deps, so the "sdk is published" rationale is contradicted by the same manifest. Until answered, the Manifest section keeps them caret.
