@@ -1248,7 +1248,8 @@ async fn interrupting_a_bang_command_records_it_and_tells_the_agent_nothing() {
     w.run(|ui| async move {
         ui.idle().await;
         ui.send("!sleep 5");
-        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        ui.wait_until_live("a running turn", |s| !s.contains("shift+tab mode ·"))
+            .await;
         ui.press(KeyCode::Esc);
         ui.wait_for("interrupted").await;
         ui.idle().await;
@@ -1283,7 +1284,8 @@ async fn esc_during_a_queued_bang_run_kills_it_and_the_next_entry_still_runs() {
         ui.send("next entry");
         ui.wait_for("queued: next entry").await;
         ui.wait_for("answer").await;
-        // The queued run holds the terminal now; Esc kills it like an idle one.
+        // The queued run holds the terminal now; Esc kills it like an idle one. No event marks its
+        // start: the turn is still the running one.
         tokio::time::sleep(std::time::Duration::from_millis(400)).await;
         ui.press(KeyCode::Esc);
         ui.wait_for("interrupted").await;
@@ -1559,6 +1561,7 @@ async fn a_pick_made_during_a_notification_turn_applies_when_the_turn_ends() {
         // A message queued during the notification turn replays once it ends.
         ui.send("queued after the pick");
         ui.wait_for("queued: queued after the pick").await;
+        // The notification turn is held open by the picker, so the idle loop never parks.
         tokio::time::sleep(std::time::Duration::from_millis(300)).await;
         assert!(!ui.screen().contains("model is now"), "{}", ui.screen());
         ui.wait_for("model is now other/third").await;
@@ -1783,7 +1786,8 @@ async fn text_typed_while_compacting_comes_back_to_the_input() {
         ui.idle().await;
         three_exchanges(&ui).await;
         ui.send("/compact");
-        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        ui.wait_until_live("a running turn", |s| !s.contains("shift+tab mode ·"))
+            .await;
         ui.send("typed while compacting");
         ui.wait_for("compacted the conversation: ~").await;
         ui.idle().await;
@@ -1839,7 +1843,8 @@ async fn esc_during_a_queued_compact_aborts_it_and_the_next_entry_still_runs() {
         ui.send("after compact");
         ui.wait_for("queued: after compact").await;
         ui.wait_for("turn answered").await;
-        // The queued compaction runs now; Esc aborts only it.
+        // The queued compaction runs now; Esc aborts only it. No event marks its start: the turn
+        // before it was already running.
         tokio::time::sleep(std::time::Duration::from_millis(300)).await;
         ui.press(KeyCode::Esc);
         ui.wait_for("interrupted").await;
@@ -1867,7 +1872,8 @@ async fn esc_interrupts_a_compaction_and_leaves_the_conversation() {
         ui.idle().await;
         three_exchanges(&ui).await;
         ui.send("/compact");
-        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        ui.wait_until_live("a running turn", |s| !s.contains("shift+tab mode ·"))
+            .await;
         ui.press(KeyCode::Esc);
         ui.wait_for("interrupted").await;
         ui.idle().await;
@@ -1903,7 +1909,7 @@ async fn clear_is_refused_while_a_subagent_runs_and_works_after() {
         // The bar clips its idle hint behind the running-agents segment, so wait on the
         // agents panel and give the root turn time to end instead.
         ui.wait_for("worker-1 (agent-1)").await;
-        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        ui.quiesce().await;
         ui.send("/clear");
         ui.wait_for("reports, messages or board reminders to deliver; /clear is refused")
             .await;
@@ -2037,7 +2043,7 @@ async fn a_turn_with_an_approval_reads_as_labelled_lines_in_screen_reader_mode()
         ),
         text_turn("all done"),
     ]);
-    let bytes = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let bytes = fontaine_testkit::io::SharedBuf::default();
     w.run_linear(bytes.clone(), |ui| async move {
         ui.send("make a note");
         ui.wait_for_prompt("Permission Required:").await;
@@ -2048,7 +2054,7 @@ async fn a_turn_with_an_approval_reads_as_labelled_lines_in_screen_reader_mode()
             .await;
     })
     .await;
-    let out = String::from_utf8(bytes.borrow().clone()).unwrap();
+    let out = bytes.text();
     for needle in [
         "you: make a note",
         "Permission Required:",
@@ -2176,14 +2182,14 @@ async fn config_without_a_user_file_says_nothing_was_saved() {
 #[tokio::test(flavor = "multi_thread")]
 async fn config_reads_one_plain_line_per_key_in_screen_reader_mode() {
     let w = World::new(vec![]);
-    let bytes = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let bytes = fontaine_testkit::io::SharedBuf::default();
     w.run_linear(bytes.clone(), |ui| async move {
         ui.send("/config");
         ui.wait_for("tui.theme: dark-ansi, from default, editable")
             .await;
     })
     .await;
-    let out = String::from_utf8(bytes.borrow().clone()).unwrap();
+    let out = bytes.text();
     assert!(out.contains("selected: "), "{out:?}");
     assert!(
         out.chars().all(|c| !('\u{2500}'..='\u{257f}').contains(&c)),

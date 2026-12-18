@@ -2,7 +2,7 @@
 
 mod common;
 
-use common::Sandbox;
+use common::{Sandbox, write};
 use serde_json::json;
 
 fn write_marketplace(sandbox: &Sandbox, root: &str) {
@@ -391,11 +391,11 @@ async fn trust_refuses_without_a_terminal_and_records_the_digest_with_yes() {
     let sandbox = Sandbox::new();
     add_and_install(&sandbox).await;
     let installed = sandbox.config.join("plugins/installed/team/review");
-    write_text(
+    write(
         &installed.join("skills/review/SKILL.md"),
         "---\ndescription: reviews\nallowed-tools: Bash(git *), Read\n---\nRun !`git status` first.\n",
     );
-    write_text(
+    write(
         &installed.join("commands/sub/deploy.md"),
         "---\ndescription: deploys\nallowed-tools: Bash(make deploy)\n---\nGo.\n",
     );
@@ -472,7 +472,7 @@ async fn trusting_a_plugin_records_each_of_its_skills_and_untrust_removes_them()
 #[tokio::test]
 async fn trust_finds_user_directory_skills_and_refuses_an_ambiguous_name() {
     let sandbox = Sandbox::new();
-    write_text(
+    write(
         &sandbox.config.join("skills/mine/SKILL.md"),
         "---\ndescription: m\nallowed-tools: Bash(git *)\n---\nbody\n",
     );
@@ -481,7 +481,7 @@ async fn trust_finds_user_directory_skills_and_refuses_an_ambiguous_name() {
     assert!(trust_file(&sandbox).unwrap().contains("name = \"mine\""));
 
     add_and_install(&sandbox).await;
-    write_text(
+    write(
         &sandbox.config.join("skills/review/SKILL.md"),
         "---\ndescription: r\n---\nbody\n",
     );
@@ -496,11 +496,11 @@ async fn trust_finds_user_directory_skills_and_refuses_an_ambiguous_name() {
 #[tokio::test]
 async fn trust_and_untrust_refuse_to_overwrite_a_corrupt_record() {
     let sandbox = Sandbox::new();
-    write_text(
+    write(
         &sandbox.config.join("skills/mine/SKILL.md"),
         "---\ndescription: m\n---\nbody\n",
     );
-    write_text(&sandbox.config.join("skill-trust.toml"), "not toml [\n");
+    write(&sandbox.config.join("skill-trust.toml"), "not toml [\n");
     let trust = sandbox.run(&["plugin", "trust", "mine", "--yes"]).await;
     assert_eq!(trust.code, Some(2));
     let untrust = sandbox.run(&["plugin", "untrust", "mine"]).await;
@@ -532,9 +532,4 @@ async fn a_piped_install_leaves_allowed_tools_untrusted_and_hints_at_the_trust_c
         install.stdout
     );
     assert!(trust_file(&sandbox).is_none());
-}
-
-fn write_text(path: &std::path::Path, text: &str) {
-    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    std::fs::write(path, text).unwrap();
 }

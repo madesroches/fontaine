@@ -8,6 +8,9 @@ use std::sync::{Arc, Mutex};
 use super::World;
 use fontaine_sdk::core::models::{self, ModelError, Models, ResolveParams, SharedEnv, Switcher};
 use fontaine_sdk::core::providers::claude_subscription::{CONFLICTING_ENV, inherited_env_names};
+use fontaine_testkit::claude_cli::Profile;
+#[allow(unused_imports)]
+pub use fontaine_testkit::claude_cli::{argv, toml_path};
 use fontaine_testkit::example_bin;
 use rig_core::completion::CompletionRequest;
 use rig_core::message::Message;
@@ -21,7 +24,7 @@ pub fn double() -> PathBuf {
 /// holds the scenario and the log.
 pub struct Claude {
     pub w: World,
-    pub dir: PathBuf,
+    pub profile: Profile,
     pub extra: Arc<Mutex<HashMap<String, String>>>,
 }
 
@@ -32,22 +35,21 @@ impl Claude {
 
     pub fn with_account(extra_account: &str) -> Claude {
         let w = World::new();
-        let dir = w.root.join("claude-profile");
-        std::fs::create_dir_all(&dir).unwrap();
+        let profile = Profile::new(w.root.join("claude-profile"));
         w.user_file(&format!(
             "[accounts.claude]\nkind = \"claude-subscription\"\ncli_path = {}\nclaude_config_dir = {}\n{extra_account}\n[model]\nmodel = \"claude/sonnet\"\n",
             toml_path(&double()),
-            toml_path(&dir),
+            toml_path(&profile.dir),
         ));
         Claude {
             w,
-            dir,
+            profile,
             extra: Arc::default(),
         }
     }
 
     pub fn scenario(&self, scenario: Value) {
-        std::fs::write(self.dir.join("double.json"), scenario.to_string()).unwrap();
+        self.profile.scenario(&scenario);
     }
 
     pub fn set_env(&self, name: &str, value: &str) {
@@ -102,11 +104,7 @@ impl Claude {
     }
 
     pub fn log(&self) -> Vec<Value> {
-        std::fs::read_to_string(self.dir.join("log.jsonl"))
-            .unwrap_or_default()
-            .lines()
-            .map(|line| serde_json::from_str(line).unwrap())
-            .collect()
+        self.profile.log()
     }
 
     pub fn invocations(&self) -> Vec<Value> {
@@ -134,24 +132,8 @@ impl Claude {
 
     /// The model processes' invocations: those with a `--model` argument.
     pub fn model_runs(&self) -> Vec<Value> {
-        self.invocations()
-            .into_iter()
-            .filter(|i| argv(i).contains(&"--model".to_string()))
-            .collect()
+        self.profile.model_runs()
     }
-}
-
-pub fn toml_path(path: &std::path::Path) -> String {
-    format!("{:?}", path.to_string_lossy())
-}
-
-pub fn argv(invocation: &Value) -> Vec<String> {
-    invocation["argv"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|a| a.as_str().unwrap().to_string())
-        .collect()
 }
 
 pub async fn main_handle(claude: &Claude) -> models::ModelHandle {

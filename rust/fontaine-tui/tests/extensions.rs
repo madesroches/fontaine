@@ -586,6 +586,7 @@ async fn esc_during_a_queued_skill_expansion_aborts_only_that_expansion() {
         ui.send("after skill");
         ui.wait_for("queued: after skill").await;
         ui.wait_for("answer").await;
+        // The skill expansion starts inside the running turn; no event marks it.
         tokio::time::sleep(std::time::Duration::from_millis(400)).await;
         ui.press(KeyCode::Esc);
         ui.wait_for("interrupted").await;

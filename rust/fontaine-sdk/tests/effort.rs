@@ -3,16 +3,14 @@
 #[path = "core_common/mod.rs"]
 mod common;
 
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
-use common::World;
 use common::runtime::{Built, build, build_with_approver};
+use common::{Recording, World};
 use fontaine_sdk::core::config::{AccountKind, PermissionMode::Manual};
 use fontaine_sdk::core::effort::Effort;
 use fontaine_sdk::core::models::{CostBasis, GuardianChoice, ModelHandle, ModelRef, Models};
-use fontaine_sdk::core::permissions::{Answer, ApprovalRequest, Approver};
 use fontaine_sdk::core::turn::{Flow, TurnOutcome, TurnParams, run_turn};
-use futures::future::BoxFuture;
 use rig_core::catalog::Catalog;
 use rig_core::completion::{Effort as RigEffort, Reasoning};
 use rig_core::test_utils::{MockCompletionModel, MockStreamEvent, mock_final};
@@ -77,34 +75,19 @@ fn a_model_that_does_not_reason_takes_only_off() {
     assert!(handle.generation_options(Some(Effort::Off)).0.is_some());
 }
 
-#[derive(Default)]
-struct Warnings(Mutex<Vec<String>>);
-
-impl Warnings {
-    /// The effort warnings; the runtime has others of its own.
-    fn about_effort(&self) -> Vec<String> {
-        let all = self.0.lock().unwrap();
-        all.iter()
-            .filter(|w| w.contains("effort"))
-            .cloned()
-            .collect()
-    }
-}
-
-impl Approver for Warnings {
-    fn approve<'a>(&'a self, _request: ApprovalRequest) -> BoxFuture<'a, Answer> {
-        Box::pin(async { Answer::Deny { feedback: None } })
-    }
-
-    fn warn(&self, message: &str) {
-        self.0.lock().unwrap().push(message.to_string());
-    }
+/// The effort warnings; the runtime has others of its own.
+fn about_effort(warnings: &Recording) -> Vec<String> {
+    warnings
+        .warnings()
+        .into_iter()
+        .filter(|w| w.contains("effort"))
+        .collect()
 }
 
 fn runtime_on(
     world: &World,
     handle: ModelHandle,
-    approver: Arc<Warnings>,
+    approver: Arc<Recording>,
 ) -> fontaine_sdk::core::agent::AgentRuntime {
     let models = Models {
         main_chain: fontaine_sdk::core::model_roles::ModelChain::single(handle.reference.clone()),
@@ -130,14 +113,14 @@ fn runtime_on(
 fn an_unsupported_level_is_warned_once_per_model_and_a_new_model_warns_again() {
     let world = World::new();
     world.user_file("[model]\neffort = \"max\"\n");
-    let warnings = Arc::new(Warnings::default());
+    let warnings = Arc::new(Recording::default());
     let mut runtime = runtime_on(&world, handle_with(Some(LISTED)), warnings.clone());
     assert_eq!(runtime.state.effort(), Some(Effort::Max));
 
     assert!(runtime.turn_generation_options().is_none());
     assert!(runtime.turn_generation_options().is_none());
-    assert_eq!(warnings.about_effort().len(), 1);
-    let text = warnings.about_effort()[0].clone();
+    assert_eq!(about_effort(&warnings).len(), 1);
+    let text = about_effort(&warnings)[0].clone();
     assert!(
         text.contains("`max`") && text.contains("test/mock"),
         "{text}"
@@ -147,18 +130,18 @@ fn an_unsupported_level_is_warned_once_per_model_and_a_new_model_warns_again() {
     runtime.models.main = handle_with(Some(NOT_REASONING));
     runtime.models.main.reference = ModelRef::parse("test/other").unwrap();
     assert!(runtime.turn_generation_options().is_none());
-    assert_eq!(warnings.about_effort().len(), 2);
+    assert_eq!(about_effort(&warnings).len(), 2);
 
     runtime.state.set_effort(Some(Effort::Off));
     assert!(runtime.turn_generation_options().is_some());
-    assert_eq!(warnings.about_effort().len(), 2);
+    assert_eq!(about_effort(&warnings).len(), 2);
 }
 
 #[test]
 fn interleaved_main_turns_and_child_spawns_warn_once_per_model_and_level() {
     let world = World::new();
     world.user_file("[model]\neffort = \"max\"\n");
-    let warnings = Arc::new(Warnings::default());
+    let warnings = Arc::new(Recording::default());
     let mut runtime = runtime_on(&world, handle_with(Some(LISTED)), warnings.clone());
     let other = || {
         let mut handle = handle_with(Some(NOT_REASONING));
@@ -182,7 +165,7 @@ fn interleaved_main_turns_and_child_spawns_warn_once_per_model_and_level() {
     child_spawn(&runtime, &first);
     runtime.models.main = first;
     runtime.turn_generation_options();
-    assert_eq!(warnings.about_effort().len(), 2);
+    assert_eq!(about_effort(&warnings).len(), 2);
 }
 
 fn text_turn(text: &str) -> Vec<MockStreamEvent> {

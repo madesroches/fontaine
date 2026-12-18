@@ -1037,8 +1037,7 @@ mod tests {
             3,
             &["allow once", "allow session", "deny"],
         )));
-        // Past the answer grace, as a real person's key would be.
-        std::thread::sleep(crate::confirm_prompt::ANSWER_GRACE + Duration::from_millis(50));
+        ui.app.answer_grace = Duration::ZERO;
         ui.input(key(KeyCode::Char('y')));
         assert_eq!(ui.app.transcript.entries.len(), 1);
         let message = ui.answered().expect("the answer goes to the host");
@@ -1068,7 +1067,7 @@ mod tests {
             .map(|l| l.to_string())
             .collect::<String>();
         assert!(!footer.contains("always allow") && !footer.contains("allow session"));
-        std::thread::sleep(crate::confirm_prompt::ANSWER_GRACE + Duration::from_millis(50));
+        ui.app.answer_grace = Duration::ZERO;
         ui.input(key(KeyCode::Down));
         ui.input(key(KeyCode::Enter));
         for c in "too risky".chars() {
@@ -1103,7 +1102,7 @@ mod tests {
             index: 1,
             questions: vec![question("one?"), question("two?")],
         }));
-        std::thread::sleep(crate::confirm_prompt::ANSWER_GRACE + Duration::from_millis(50));
+        ui.app.answer_grace = Duration::ZERO;
         ui.input(key(KeyCode::Char('2')));
         ui.input(key(KeyCode::Enter));
         assert_eq!(
@@ -1120,17 +1119,16 @@ mod tests {
     #[test]
     fn a_dialog_the_host_still_has_open_can_be_answered_again() {
         use fontaine_remote::mirror::{Question, QuestionOption};
-        let grace = crate::confirm_prompt::ANSWER_GRACE + Duration::from_millis(50);
         let mut ui = RemoteClientUi::new(app());
         ui.install(Some(approval_dialog(4, &["allow once", "deny"])));
-        std::thread::sleep(grace);
+        ui.app.answer_grace = Duration::ZERO;
         ui.input(key(KeyCode::Char('y')));
         assert!(ui.answered().is_some());
         assert!(ui.app.approval.is_none());
         // The host refused the answer and warned; its dialog is still pending.
         ui.host_warned();
         assert!(ui.app.approval.is_some());
-        std::thread::sleep(grace);
+        ui.app.answer_grace = Duration::ZERO;
         ui.input(key(KeyCode::Char('y')));
         assert!(matches!(
             ui.answered(),

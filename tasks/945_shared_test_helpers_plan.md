@@ -372,6 +372,11 @@ After this, `rg -n 'env::(set|remove)_var' rust` finds nothing in tests.
   copy), the issue marks the shared endpoint optional, and sharing their body builders removes the
   duplicated wire shapes, which is where the drift was.
 
+## Decisions
+
+- Implementation: the `!sleep`/`/compact` "let something start" waits in `tui.rs` wait for the idle hint to leave the live area (`wait_until_live`), since those runs show no tool row to wait on.
+- Implementation: `bug.rs` puts `PATH` into `World.env` per scenario, and `gh_ready`/`file_with_gh` treat an absent `PATH` as "no gh" in the UI without spawning.
+
 ## Documentation
 
 - `docs/architecture.md:16,35`: the testkit's description lists its helpers and its one optional

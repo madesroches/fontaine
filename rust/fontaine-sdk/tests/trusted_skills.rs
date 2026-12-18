@@ -3,43 +3,25 @@
 
 #[path = "core_common/mod.rs"]
 mod common;
-use fontaine_sdk::tools::live::Live;
 
-use std::ffi::OsString;
 use std::sync::{Arc, Mutex};
 
-use common::pipeline::{Fake, Options, Rig, allow_verdict, allowed, fake_guardian};
-use common::write;
+use common::pipeline::{Fake, Options, Rig, allowed, fake_guardian};
+use common::{Recording, no_env, write};
 use fontaine_sdk::core::config::PermissionMode::{self, Auto, Manual};
 use fontaine_sdk::core::extensions::{self, Extensions};
-use fontaine_sdk::core::permissions::{Answer, ApprovalRequest, Approver};
+use fontaine_sdk::core::permissions::Answer;
 use fontaine_sdk::core::plugins::{self, PluginContext, build_plugin, checkout_dir};
 use fontaine_sdk::core::skill_trust::{self, TrustRecord, TrustState};
 use fontaine_sdk::core::skills::SkillRuntime;
 use fontaine_sdk::core::tier::Tier;
 use fontaine_sdk::tools::gate::ROOT_AGENT;
-use futures::future::BoxFuture;
+use fontaine_sdk::tools::live::Live;
+use fontaine_testkit::guardian;
 use serde_json::{Value, json};
-
-fn no_env(_: &str) -> Option<OsString> {
-    None
-}
 
 fn shell(command: &str) -> Value {
     json!({"command": command})
-}
-
-#[derive(Default)]
-struct Warnings(Mutex<Vec<String>>);
-
-impl Approver for Warnings {
-    fn approve<'a>(&'a self, _request: ApprovalRequest) -> BoxFuture<'a, Answer> {
-        Box::pin(async { Answer::Deny { feedback: None } })
-    }
-
-    fn warn(&self, message: &str) {
-        self.0.lock().unwrap().push(message.to_string());
-    }
 }
 
 const PLUGIN_SKILL: &str = "p:pr";
@@ -54,12 +36,12 @@ fn plugin_skill_text(tools: &str) -> String {
 struct Setup {
     rig: Rig,
     fake: Fake,
-    warnings: Arc<Warnings>,
+    warnings: Arc<Recording>,
 }
 
 fn setup(mode: PermissionMode, settings: &str) -> Setup {
-    let fake = fake_guardian(allow_verdict());
-    let warnings = Arc::new(Warnings::default());
+    let fake = fake_guardian(guardian::allow(0.95));
+    let warnings = Arc::new(Recording::default());
     let mut options = Options::new(mode)
         .guardian(fake.guardian.clone())
         .settings(settings);
@@ -178,7 +160,7 @@ async fn an_untrusted_or_stale_plugin_skill_lends_nothing_and_warns_once() {
             .unwrap();
     }
     assert!(s.rig.state.skill_grants(ROOT_AGENT).is_empty());
-    let told = s.warnings.0.lock().unwrap().clone();
+    let told = s.warnings.warnings();
     assert_eq!(told.len(), 1, "{told:?}");
     assert!(
         told[0].contains("p:pr") && told[0].contains("not trusted"),
@@ -206,7 +188,7 @@ async fn an_untrusted_or_stale_plugin_skill_lends_nothing_and_warns_once() {
         .await
         .unwrap();
     assert!(s.rig.state.skill_grants(ROOT_AGENT).is_empty());
-    assert!(s.warnings.0.lock().unwrap()[0].contains("changed since you trusted it"));
+    assert!(s.warnings.warnings()[0].contains("changed since you trusted it"));
 }
 
 #[tokio::test]
@@ -696,7 +678,7 @@ async fn an_unresolvable_variable_is_refused_with_exactly_one_warning() {
                 .unwrap();
         }
         assert!(s.rig.state.skill_grants(ROOT_AGENT).is_empty(), "{entry}");
-        assert_eq!(s.warnings.0.lock().unwrap().len(), 1, "{entry}");
+        assert_eq!(s.warnings.warnings().len(), 1, "{entry}");
     }
 
     let s = setup(Manual, "");
@@ -709,5 +691,5 @@ async fn an_unresolvable_variable_is_refused_with_exactly_one_warning() {
         rt.expand("mine", "", ROOT_AGENT, false).await.unwrap();
     }
     assert!(s.rig.state.skill_grants(ROOT_AGENT).is_empty());
-    assert_eq!(s.warnings.0.lock().unwrap().len(), 1);
+    assert_eq!(s.warnings.warnings().len(), 1);
 }

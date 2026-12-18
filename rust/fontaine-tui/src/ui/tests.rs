@@ -156,6 +156,7 @@ fn ui(prompts: UnboundedReceiver<Prompt>) -> Ui<impl FnMut(&mut App)> {
         current_remote: None,
         quit_budget: crate::FINAL_SHUTDOWN_BUDGET,
         on_quit: None,
+        on_park: None,
         quit_started: None,
         quota_rx: [quota[0].subscribe(), quota[1].subscribe()],
         quota,
@@ -1717,14 +1718,12 @@ async fn the_session_snapshot_is_fresh_straight_after_a_mode_or_guardian_change(
     .expect("the mode changes");
     assert_eq!(ui.app.session.mode, PermissionMode::AcceptEdits);
 
-    // The dialog ignores answers for a moment after it opens.
-    tokio::spawn(async move {
-        tokio::time::sleep(std::time::Duration::from_millis(600)).await;
-        let _ = input_tx.send(Input::Key(KeyEvent::new(
-            KeyCode::Char('y'),
-            KeyModifiers::NONE,
-        )));
-    });
+    // The dialog ignores answers for a moment after it opens; the grace is off here.
+    ui.app.answer_grace = std::time::Duration::ZERO;
+    let _ = input_tx.send(Input::Key(KeyEvent::new(
+        KeyCode::Char('y'),
+        KeyModifiers::NONE,
+    )));
     let _ = ui.guardian_disable(&mut runtime).await;
     assert!(runtime.state.guardian_off());
     assert!(ui.app.session.guardian_off, "no draw ran after the toggle");

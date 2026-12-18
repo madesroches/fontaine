@@ -9,7 +9,8 @@ use std::path::PathBuf;
 use std::process::Stdio;
 
 use common::{Output, Sandbox, ledger, write};
-use fontaine_testkit::example_bin;
+use fontaine_testkit::claude_cli::{Profile, toml_path};
+use fontaine_testkit::{example_bin, guardian};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
@@ -19,26 +20,21 @@ const CONFLICTS: [&str; 3] = [
     "CLAUDE_CODE_OAUTH_TOKEN",
 ];
 
-fn toml_path(path: &std::path::Path) -> String {
-    format!("{:?}", path.to_string_lossy())
-}
-
 /// A sandbox with the `claude` account on the double, and the CLI profile directory that holds
 /// the scenario and the log.
 struct Claude {
     s: Sandbox,
-    dir: PathBuf,
+    profile: Profile,
 }
 
 impl Claude {
     fn new(scenario: Value) -> Claude {
         let mut s = Sandbox::new();
-        let dir = s.work.parent().unwrap().join("claude-profile");
-        std::fs::create_dir_all(&dir).unwrap();
+        let profile = Profile::new(s.work.parent().unwrap().join("claude-profile"));
         s.user_config(&format!(
             "[accounts.claude]\nkind = \"claude-subscription\"\ncli_path = {}\nclaude_config_dir = {}\n\n[model]\nmodel = \"claude/sonnet\"\n",
             toml_path(&example_bin("fontaine", "fontaine_claude_cli_double")),
-            toml_path(&dir)
+            toml_path(&profile.dir)
         ));
         for name in CONFLICTS {
             s.remove_env(name);
@@ -46,34 +42,21 @@ impl Claude {
         for name in fontaine_sdk::core::providers::claude_subscription::CONFLICTING_ENV {
             s.remove_env(name);
         }
-        let claude = Claude { s, dir };
+        let claude = Claude { s, profile };
         claude.scenario(scenario);
         claude
     }
 
     fn scenario(&self, scenario: Value) {
-        write(&self.dir.join("double.json"), &scenario.to_string());
+        self.profile.scenario(&scenario);
     }
 
     fn log(&self) -> Vec<Value> {
-        let text = std::fs::read_to_string(self.dir.join("log.jsonl")).unwrap_or_default();
-        // A double still alive (a silent run is killed asynchronously) may be mid-append; an
-        // entry without its newline is not complete yet.
-        let complete = text.rfind('\n').map_or("", |end| &text[..end]);
-        complete
-            .lines()
-            .map(|line| serde_json::from_str(line).unwrap())
-            .collect()
+        self.profile.log()
     }
 
     fn model_runs(&self) -> Vec<Value> {
-        self.log()
-            .into_iter()
-            .filter(|e| {
-                e["kind"] == "invocation"
-                    && e["argv"].as_array().unwrap().iter().any(|a| a == "--model")
-            })
-            .collect()
+        self.profile.model_runs()
     }
 
     /// The user and assistant frames each model run received, one list per run.
@@ -322,7 +305,7 @@ async fn a_native_write_never_happens_and_fontaines_gate_decides_the_edit() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_guardian_verdict_on_the_account_gates_a_shell_call_in_auto_mode() {
-    let verdict = json!({"decision": "allow", "rule": "allow", "explanation": "ordinary", "confidence": 0.97});
+    let verdict = guardian::allow(0.95);
     let claude = Claude::new(json!({"responses": [
         {"tool_use": {"name": "mcp__fontaine__shell", "id": "toolu_s", "input": {"command": "echo guarded"}},
          "denial_echo": true},
@@ -366,13 +349,18 @@ async fn a_logged_out_cli_fails_before_any_turn_without_retries() {
 /// profile holds `guardian_scenario`.
 fn with_guardian_account(guardian_scenario: Value) -> (Claude, PathBuf) {
     let claude = Claude::new(json!({}));
-    let dir = claude.dir.parent().unwrap().join("guardian-profile");
+    let dir = claude
+        .profile
+        .dir
+        .parent()
+        .unwrap()
+        .join("guardian-profile");
     std::fs::create_dir_all(&dir).unwrap();
-    write(&dir.join("double.json"), &guardian_scenario.to_string());
+    write(&dir.join("double.json"), guardian_scenario.to_string());
     claude.s.user_config(&format!(
         "[accounts.claude]\nkind = \"claude-subscription\"\ncli_path = {cli}\nclaude_config_dir = {main}\n\n[accounts.judge]\nkind = \"claude-subscription\"\ncli_path = {cli}\nclaude_config_dir = {judge}\n\n[model]\nmodel = \"claude/sonnet\"\n\n[guardian]\nmodel = \"judge/sonnet\"\n",
         cli = toml_path(&example_bin("fontaine", "fontaine_claude_cli_double")),
-        main = toml_path(&claude.dir),
+        main = toml_path(&claude.profile.dir),
         judge = toml_path(&dir),
     ));
     (claude, dir)

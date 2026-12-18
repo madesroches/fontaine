@@ -8,8 +8,8 @@ mod common;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use common::World;
 use common::runtime::{self, Built, build};
+use common::{Recording, World};
 use fontaine_sdk::core::checkpoint::RewindWhat;
 use fontaine_sdk::core::config::{AccountKind, PermissionMode::Manual};
 use fontaine_sdk::core::ledger::Record;
@@ -520,7 +520,7 @@ fn throttle_with_retry_after(secs: &str) -> Vec<MockStreamEvent> {
 #[tokio::test(start_paused = true)]
 async fn a_retry_after_is_waited_out_and_each_retry_is_announced() {
     let w = World::new();
-    let warnings = Arc::new(Warnings::default());
+    let warnings = Arc::new(Recording::default());
     let built = build_warning(
         &w,
         vec![
@@ -536,9 +536,7 @@ async fn a_retry_after_is_waited_out_and_each_retry_is_announced() {
     assert_eq!(built.main.request_count(), 3);
     assert!(started.elapsed() >= std::time::Duration::from_secs(7));
     let lines: Vec<String> = warnings
-        .0
-        .lock()
-        .unwrap()
+        .warnings()
         .iter()
         .filter(|line| line.contains("model call failed"))
         .cloned()
@@ -631,24 +629,8 @@ async fn a_run_start_the_store_refuses_is_an_error_the_turn_must_not_run() {
     assert_eq!(built.main.request_count(), 0, "the turn never ran");
 }
 
-#[derive(Default)]
-struct Warnings(std::sync::Mutex<Vec<String>>);
-
-impl fontaine_sdk::core::permissions::Approver for Warnings {
-    fn approve<'a>(
-        &'a self,
-        _request: fontaine_sdk::core::permissions::ApprovalRequest,
-    ) -> futures::future::BoxFuture<'a, fontaine_sdk::core::permissions::Answer> {
-        Box::pin(async { fontaine_sdk::core::permissions::Answer::Deny { feedback: None } })
-    }
-
-    fn warn(&self, message: &str) {
-        self.0.lock().unwrap().push(message.to_string());
-    }
-}
-
 /// A runtime over `turns` whose approver collects the session's warnings.
-fn build_warning(w: &World, turns: Vec<Vec<MockStreamEvent>>, warnings: Arc<Warnings>) -> Built {
+fn build_warning(w: &World, turns: Vec<Vec<MockStreamEvent>>, warnings: Arc<Recording>) -> Built {
     let (models, main, _) = holding(turns, usize::MAX);
     let runtime = runtime::build_with_approver(
         w,
@@ -668,7 +650,7 @@ fn build_slow(
     w: &World,
     turns: Vec<Vec<MockStreamEvent>>,
     delay: std::time::Duration,
-    warnings: Arc<Warnings>,
+    warnings: Arc<Recording>,
 ) -> Built {
     let main = MockCompletionModel::from_stream_turns(turns);
     let transport = Slow {
@@ -707,7 +689,7 @@ fn build_slow(
 #[tokio::test(start_paused = true)]
 async fn a_long_turn_still_retries_a_transient_failure() {
     let w = World::new();
-    let warnings = Arc::new(Warnings::default());
+    let warnings = Arc::new(Recording::default());
     // Longer than the default 120 s budget: the turn has outlived it before the 503 arrives.
     let built = build_slow(
         &w,
@@ -718,7 +700,7 @@ async fn a_long_turn_still_retries_a_transient_failure() {
     let outcome = run(&built, "hi").await;
     assert!(matches!(outcome, TurnOutcome::Answer(_)), "{outcome:?}");
     assert_eq!(built.main.request_count(), 2);
-    let lines = warnings.0.lock().unwrap().clone();
+    let lines = warnings.warnings();
     assert!(
         lines.iter().any(|line| line.contains("retry 1 of 4")),
         "{lines:?}"
@@ -729,7 +711,7 @@ async fn a_long_turn_still_retries_a_transient_failure() {
 async fn the_total_wait_budget_still_settles_the_retries() {
     let w = World::new();
     w.user_file("[retry]\nmax_total_delay_secs = 10\n");
-    let warnings = Arc::new(Warnings::default());
+    let warnings = Arc::new(Recording::default());
     let built = build_warning(
         &w,
         vec![
@@ -743,9 +725,7 @@ async fn the_total_wait_budget_still_settles_the_retries() {
     assert!(matches!(outcome, TurnOutcome::Failed(_)), "{outcome:?}");
     assert_eq!(built.main.request_count(), 2);
     let lines: Vec<String> = warnings
-        .0
-        .lock()
-        .unwrap()
+        .warnings()
         .iter()
         .filter(|line| line.contains("model call failed"))
         .cloned()
@@ -760,7 +740,7 @@ async fn the_total_wait_budget_still_settles_the_retries() {
 async fn a_failed_record_rewrite_refuses_the_turn_and_clears_the_stale_record() {
     let w = World::new();
     let (models, mock, _) = holding(vec![answer_turn("done")], usize::MAX);
-    let warnings = Arc::new(Warnings::default());
+    let warnings = Arc::new(Recording::default());
     let rt = runtime::build_with_approver(
         &w,
         Manual,
@@ -788,7 +768,7 @@ async fn a_failed_record_rewrite_refuses_the_turn_and_clears_the_stale_record() 
     );
     // The stale record is cleared before the refusal is returned; on this store the
     // clear fails too, and that failure is surfaced.
-    let warned = warnings.0.lock().unwrap();
+    let warned = warnings.warnings();
     let clears = warned
         .iter()
         .filter(|m| m.contains("the run's pending record could not be cleared"))

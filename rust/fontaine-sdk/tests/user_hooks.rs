@@ -5,12 +5,11 @@
 #[path = "core_common/mod.rs"]
 mod common;
 
+use fontaine_testkit::guardian;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use common::pipeline::{
-    Options, Rig, allow_verdict, allowed, denied_message, fake_guardian, hard_deny_json,
-};
+use common::pipeline::{Options, Rig, allowed, denied_message, fake_guardian};
 use fontaine_sdk::agents::tasks::{QualityGate, Task, TaskStatus};
 use fontaine_sdk::core::audit::args_digest;
 use fontaine_sdk::core::config::PermissionMode::{Auto, Manual};
@@ -310,7 +309,7 @@ async fn a_hook_allow_never_passes_a_deny_rule_or_an_ask_rule() {
 async fn in_auto_a_narrow_matchers_allow_skips_the_guardian_and_a_broad_one_is_suspended() {
     let allow = command(&["--reply", &reply("allow")]);
 
-    let fake = fake_guardian(allow_verdict());
+    let fake = fake_guardian(guardian::allow(0.95));
     let mut options = Options::new(Auto).guardian(fake.guardian.clone());
     options.hooks = vec![pre(&hook(Some("shell(cargo test)"), allow.clone(), user()))];
     let narrow = Rig::with(options);
@@ -319,7 +318,7 @@ async fn in_auto_a_narrow_matchers_allow_skips_the_guardian_and_a_broad_one_is_s
     assert_eq!(fake.calls(), 0);
 
     for matcher in [Some("shell"), Some("shell(python *)"), None] {
-        let fake = fake_guardian(allow_verdict());
+        let fake = fake_guardian(guardian::allow(0.95));
         let mut options = Options::new(Auto).guardian(fake.guardian.clone());
         options.hooks = vec![pre(&hook(matcher, allow.clone(), user()))];
         let broad = Rig::with(options);
@@ -395,24 +394,63 @@ async fn a_hook_only_runs_for_the_calls_its_matcher_covers() {
     assert!(record.exists());
 }
 
-#[tokio::test]
-async fn hook_children_get_the_scrubbed_environment() {
-    let names = [
+/// A config whose secret variables are `provider`, `telemetry` and `hf_token`.
+fn secrets_config(
+    provider: &str,
+    telemetry: &str,
+    hf_token: &str,
+) -> fontaine_sdk::core::config::Config {
+    let w = common::World::new();
+    w.user_file(&format!(
+        "[accounts.a]\nkind = \"openai\"\napi_key_env = \"{provider}\"\n[telemetry]\napi_key_env = \"{telemetry}\"\n[guardian]\nscanner = \"llm\"\nscanner_hf_token_env = \"{hf_token}\"\n",
+    ));
+    w.load().unwrap()
+}
+
+#[test]
+fn the_scrub_list_holds_the_configured_secrets_and_the_telemetry_families() {
+    let config = secrets_config(
+        "FONTAINE_TEST_PROVIDER_KEY",
+        "FONTAINE_TEST_TELEMETRY_KEY",
+        "FONTAINE_TEST_HF_TOKEN",
+    );
+    let scrub = fontaine_sdk::core::tools::scrubbed_env(
+        &config,
+        [
+            "MICROMEGAS_TEST_INGESTION",
+            "OTEL_EXPORTER_OTLP_TRACES_HEADERS",
+            "FONTAINE_TEST_KEPT",
+        ]
+        .map(std::ffi::OsString::from),
+    );
+    for gone in [
         "FONTAINE_TEST_PROVIDER_KEY",
         "FONTAINE_TEST_TELEMETRY_KEY",
         "FONTAINE_TEST_HF_TOKEN",
         "MICROMEGAS_TEST_INGESTION",
-        "FONTAINE_TEST_KEPT",
-    ];
-    // Setting a variable is unsafe on its own terms; these names are this test's alone.
-    for name in names {
-        unsafe { std::env::set_var(name, "x") };
+        "OTEL_EXPORTER_OTLP_TRACES_HEADERS",
+    ] {
+        assert!(scrub.iter().any(|n| n == gone), "{gone}: {scrub:?}");
     }
-    let w = common::World::new();
-    w.user_file(
-        "[accounts.a]\nkind = \"openai\"\napi_key_env = \"FONTAINE_TEST_PROVIDER_KEY\"\n[telemetry]\napi_key_env = \"FONTAINE_TEST_TELEMETRY_KEY\"\n[guardian]\nscanner = \"llm\"\nscanner_hf_token_env = \"FONTAINE_TEST_HF_TOKEN\"\n",
+    assert!(
+        !scrub.iter().any(|n| n == "FONTAINE_TEST_KEPT"),
+        "{scrub:?}"
     );
-    let config = w.load().unwrap();
+}
+
+#[tokio::test]
+async fn hook_children_get_the_scrubbed_environment() {
+    // Variables Cargo sets for the test process stand in for secrets, so nothing is written to
+    // the process environment.
+    let gone = ["CARGO_PKG_NAME", "CARGO_PKG_VERSION", "CARGO_MANIFEST_DIR"];
+    let kept = "CARGO_PKG_VERSION_MAJOR";
+    for name in gone.iter().chain([&kept]) {
+        assert!(
+            std::env::var_os(name).is_some_and(|v| !v.is_empty()),
+            "cargo sets {name}"
+        );
+    }
+    let config = secrets_config(gone[0], gone[1], gone[2]);
     let scrub = fontaine_sdk::core::tools::scrubbed_env(
         &config,
         std::env::vars_os()
@@ -422,7 +460,8 @@ async fn hook_children_get_the_scrubbed_environment() {
     let dir = tempfile::tempdir().unwrap();
     let report = dir.path().join("report.txt");
     let mut report_args = vec!["--report", report.to_str().unwrap()];
-    report_args.extend(names);
+    report_args.extend(gone);
+    report_args.push(kept);
     let h = hook(None, command(&report_args), user());
     let rig = Rig::with({
         let mut options = Options::new(Manual);
@@ -431,15 +470,10 @@ async fn hook_children_get_the_scrubbed_environment() {
     });
     rig.check("shell", shell("cargo test")).await;
     let text = std::fs::read_to_string(&report).unwrap();
-    for gone in [
-        "FONTAINE_TEST_PROVIDER_KEY",
-        "FONTAINE_TEST_TELEMETRY_KEY",
-        "FONTAINE_TEST_HF_TOKEN",
-        "MICROMEGAS_TEST_INGESTION",
-    ] {
-        assert!(text.contains(&format!("{gone}=absent")), "{text}");
+    for name in gone {
+        assert!(text.contains(&format!("{name}=absent")), "{text}");
     }
-    assert!(text.contains("FONTAINE_TEST_KEPT=present"), "{text}");
+    assert!(text.contains(&format!("{kept}=present")), "{text}");
 }
 
 #[tokio::test]
@@ -485,7 +519,7 @@ async fn guardian_context_reaches_the_guardian_as_an_untrusted_note() {
         "guardian_context": "the lint hook saw a dirty tree",
     }})
     .to_string();
-    let fake = fake_guardian(allow_verdict());
+    let fake = fake_guardian(guardian::allow(0.95));
     let mut options = Options::new(Auto).guardian(fake.guardian.clone());
     options.hooks = vec![pre(&hook(None, command(&["--reply", &note]), user()))];
     let rig = Rig::with(options);
@@ -613,7 +647,7 @@ fn retry_reply(retry: bool) -> String {
 
 #[tokio::test]
 async fn a_permission_denied_hook_can_let_the_agent_retry_a_guardian_denial_once() {
-    let fake = fake_guardian(hard_deny_json("Download+Execute", 0.97));
+    let fake = fake_guardian(guardian::hard_deny("Download+Execute", 0.97));
     let h = hook(None, command(&["--reply", &retry_reply(true)]), user());
     let mut options = Options::new(Auto).guardian(fake.guardian.clone());
     options.denied_hooks = vec![
@@ -635,7 +669,7 @@ async fn a_permission_denied_hook_can_let_the_agent_retry_a_guardian_denial_once
 
 #[tokio::test]
 async fn a_project_permission_denied_hooks_retry_changes_nothing() {
-    let fake = fake_guardian(hard_deny_json("Download+Execute", 0.97));
+    let fake = fake_guardian(guardian::hard_deny("Download+Execute", 0.97));
     let h = hook(None, command(&["--reply", &retry_reply(true)]), project());
     let mut options = Options::new(Auto).guardian(fake.guardian.clone());
     options.denied_hooks = vec![
@@ -960,7 +994,7 @@ async fn swapped_plugin_rules_act_at_the_floor_and_leave_other_rules_alone() {
 
 #[tokio::test]
 async fn swapped_guardian_prose_reaches_the_next_adjudication() {
-    let fake = fake_guardian(allow_verdict());
+    let fake = fake_guardian(guardian::allow(0.95));
     let rig = Rig::with(Options::new(Auto).guardian(fake.guardian.clone()));
     assert!(allowed(&rig.check("shell", shell("python one.py")).await));
     let mut auto = rig.state.auto_context();

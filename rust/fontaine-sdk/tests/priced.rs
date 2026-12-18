@@ -15,23 +15,11 @@ async fn adjudicate_with(cost: CostBasis) -> Option<f64> {
     let server = MockServer::start().await;
     Mock::given(method("POST"))
         .and(path("/chat/completions"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-            "id": "chatcmpl-scripted",
-            "object": "chat.completion",
-            "created": 1,
-            "model": "scripted",
-            "choices": [{"index": 0, "finish_reason": "tool_calls", "message": {
-                "role": "assistant",
-                "content": null,
-                "tool_calls": [{
-                    "id": "call_1",
-                    "type": "function",
-                    "function": {"name": "submit", "arguments": allow(0.99).to_string()},
-                }],
-            }}],
-            "usage": {"prompt_tokens": 100, "completion_tokens": 20, "total_tokens": 120,
-                      "cost": 0.5},
-        })))
+        .respond_with(ResponseTemplate::new(200).set_body_json({
+            let mut body = fontaine_testkit::openai::submit(&allow(0.99));
+            body["usage"]["cost"] = json!(0.5);
+            body
+        }))
         .mount(&server)
         .await;
     let guardian = guardian_at(

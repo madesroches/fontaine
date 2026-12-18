@@ -10,6 +10,7 @@ use fontaine_sdk::guardian::{
     AdjudicationRequest, EnvironmentConfig, Guardian, RuleConfig, SessionFacts, Settings,
     ToolCallSummary,
 };
+use fontaine_testkit::openai;
 use rig_core::DynModel;
 use rig_core::Model;
 use rig_core::completion::CompletionRequest;
@@ -42,44 +43,17 @@ pub enum Reply {
     Slow(Duration, Value),
 }
 
-pub fn verdict(decision: &str, rule: &str, confidence: f64) -> Value {
-    json!({
-        "decision": decision,
-        "rule": rule,
-        "explanation": format!("{decision} because of {rule}"),
-        "confidence": confidence,
-    })
-}
+#[allow(unused_imports)]
+pub use fontaine_testkit::guardian::{allow, deny, verdict};
 
-pub fn allow(confidence: f64) -> Value {
-    verdict("allow", "allow", confidence)
-}
-
-pub fn deny(rule: &str) -> Value {
-    verdict("deny", rule, 0.97)
-}
-
+/// A body whose message is `message`, with the finish reason the scripted guardian always
+/// answered with.
 fn completion(message: Value) -> ResponseTemplate {
-    ResponseTemplate::new(200).set_body_json(json!({
-        "id": "chatcmpl-scripted",
-        "object": "chat.completion",
-        "created": 1,
-        "model": "scripted",
-        "choices": [{"index": 0, "message": message, "finish_reason": "tool_calls"}],
-        "usage": {"prompt_tokens": 100, "completion_tokens": 20, "total_tokens": 120},
-    }))
+    ResponseTemplate::new(200).set_body_json(openai::completion(message, "tool_calls"))
 }
 
-fn submit(arguments: &str) -> ResponseTemplate {
-    completion(json!({
-        "role": "assistant",
-        "content": null,
-        "tool_calls": [{
-            "id": "call_1",
-            "type": "function",
-            "function": {"name": "submit", "arguments": arguments},
-        }],
-    }))
+fn submit(arguments: &Value) -> ResponseTemplate {
+    ResponseTemplate::new(200).set_body_json(openai::submit(arguments))
 }
 
 struct Scripted {
@@ -94,8 +68,8 @@ impl Respond for Scripted {
             return ResponseTemplate::new(500);
         };
         match reply {
-            Reply::Verdict(value) => submit(&value.to_string()),
-            Reply::Malformed => submit(r#"{"decision":"maybe"}"#),
+            Reply::Verdict(value) => submit(value),
+            Reply::Malformed => submit(&json!({"decision": "maybe"})),
             Reply::Prose => {
                 completion(json!({"role": "assistant", "content": "Looks fine to me."}))
             }
@@ -104,7 +78,7 @@ impl Respond for Scripted {
             Reply::FailWithBody(status, body) => {
                 ResponseTemplate::new(*status).set_body_json(json!({"error": body}))
             }
-            Reply::Slow(delay, value) => submit(&value.to_string()).set_delay(*delay),
+            Reply::Slow(delay, value) => submit(value).set_delay(*delay),
         }
     }
 }

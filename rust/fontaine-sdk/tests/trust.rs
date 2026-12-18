@@ -89,7 +89,7 @@ fn a_non_canonical_recorded_path_still_matches() {
     std::os::unix::fs::symlink(&real, &link).unwrap();
     write(
         &w.data.join("trust.toml"),
-        &format!("[[trusted]]\nroot = '{}'\n", link.join("project").display()),
+        format!("[[trusted]]\nroot = '{}'\n", link.join("project").display()),
     );
     assert!(trust::is_trusted(&w.data, &project));
     assert!(trust::is_trusted(&w.data, &link.join("project")));
@@ -100,7 +100,7 @@ fn an_unresolvable_entry_is_ignored() {
     let w = World::new();
     write(
         &w.data.join("trust.toml"),
-        &format!(
+        format!(
             "[[trusted]]\nroot = '{}'\n\n[[trusted]]\nroot = '{}'\n",
             w.root.join("gone").display(),
             w.work.display()

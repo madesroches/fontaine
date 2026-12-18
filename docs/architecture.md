@@ -13,7 +13,7 @@ fontaine/
 │   ├── fontaine-sdk/        the embeddable agent: `core`, `tools`, `agents` and `guardian` modules, the headless run loop, session assembly and the `SessionBuilder` facade
 │   ├── fontaine-tui/        terminal UI
 │   ├── fontaine-evals/      eval runner: binary and library
-│   └── fontaine-testkit/    dev-only test helper crate: builds and locates Cargo example binaries for integration tests
+│   └── fontaine-testkit/    dev-only test helper crate: builds and locates Cargo example binaries, guardian verdict and chat-completion body builders, `fs::write`, a shared write buffer and the Claude CLI double's profile directory
 ├── evals/                   golden dataset (JSONL) and its format documentation
 ├── docs/                    product documentation, one topic per page
 ├── tasks/                   design and planning documents
@@ -32,7 +32,7 @@ fontaine/
 | `fontaine-tui` | The terminal UI: transcript, input, approval prompts, the agents panel, the workspace trust prompt, the accounts screen (`accounts_screen`, opened by `/accounts`, and hosted by `setup` before the session when no main model resolves), the roles screen (`roles_screen`, opened by `/roles`) and the status bar, driven by the core turn runner. See [The terminal UI](tui.md). |
 | `fontaine-sdk::agents` | Subagent orchestration without the core: the live tree of agents (who runs, what each spent, the messages waiting), the permission-mode ladder, budgets, the agent-type registry, and the `agent` and `send_message` tools. It defines the `ChildRunner` and `RootLedger` interfaces, which `core` implements, in the same way `tools` defines the gate. See [Subagents](agents.md). |
 | `fontaine-evals` | Loads and validates the golden dataset, scores canned verdicts, runs `pipeline` cases through the real permission pipeline, scores a live guardian model and writes the models that clear the inclusion bar, scores a typed-decision model with its eval-only `screen:` scorer, and captures and diffs Claude Code baselines. |
-| `fontaine-testkit` | Dev-only test helpers shared by the crates' integration tests: `example_bin` builds a Cargo example on first use per test process and returns its path. Depends on no other Fontaine crates (only `serde_json`). |
+| `fontaine-testkit` | Dev-only test helpers shared by the crates' integration tests: `example_bin` builds a Cargo example on first use per test process and returns its path; the other modules build guardian verdicts and OpenAI chat-completion bodies, write files, share an `io::Write` buffer (with a `MakeWriter` impl behind the optional `tracing` feature) and read the Claude CLI double's log. Depends on no other Fontaine crates (only `serde_json`, and `tracing-subscriber` under the optional `tracing` feature). |
 
 ## Dependencies between crates
 

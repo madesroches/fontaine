@@ -427,7 +427,8 @@ async fn a_clear_in_a_bound_project_keeps_the_binding_up_and_off_then_clear_stay
         ui.wait_for("remote control off").await;
         ui.send("/clear");
         ui.wait_for("cleared the conversation").await;
-        // Give a wrongly restarted endpoint the time it would need to show itself.
+        // Give a wrongly restarted endpoint the time it would need to show itself; its network
+        // startup is no in-process event.
         tokio::time::sleep(Duration::from_secs(2)).await;
         ui.idle().await;
         assert!(!ui.live().contains("remote:"), "{}", ui.live());

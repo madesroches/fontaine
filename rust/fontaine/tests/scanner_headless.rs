@@ -23,7 +23,7 @@ async fn second_request(agent: &Endpoint) -> String {
 fn scanner_script(s: &Sandbox, body: &str) -> String {
     use std::os::unix::fs::PermissionsExt;
     let path = s.config.join("scan.sh");
-    common::write(&path, &format!("#!/bin/sh\n{body}\n"));
+    common::write(&path, format!("#!/bin/sh\n{body}\n"));
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
     path.display().to_string()
 }

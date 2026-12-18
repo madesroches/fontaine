@@ -4,8 +4,8 @@
 #[path = "core_common/mod.rs"]
 mod common;
 
-use common::World;
 use common::runtime::build;
+use common::{Recording, World};
 use fontaine_sdk::core::config::PermissionMode::Manual;
 use rig_core::test_utils::MockStreamEvent;
 
@@ -106,7 +106,7 @@ mod default_backend {
     #[cfg(unix)]
     use std::path::Path;
     use std::path::PathBuf;
-    use std::sync::{Arc, Mutex};
+    use std::sync::Arc;
 
     use super::*;
     use common::runtime::build_with_env;
@@ -115,28 +115,12 @@ mod default_backend {
     use fontaine_sdk::core::models::{GuardianChoice, ModelHandle, ModelRef, Models};
     use rig_core::test_utils::MockCompletionModel;
 
-    #[derive(Default)]
-    struct Collect(Mutex<Vec<String>>);
-
-    impl fontaine_sdk::core::permissions::Approver for Collect {
-        fn approve<'a>(
-            &'a self,
-            _request: fontaine_sdk::core::permissions::ApprovalRequest,
-        ) -> futures::future::BoxFuture<'a, fontaine_sdk::core::permissions::Answer> {
-            Box::pin(async { fontaine_sdk::core::permissions::Answer::Deny { feedback: None } })
-        }
-
-        fn warn(&self, message: &str) {
-            self.0.lock().unwrap().push(message.to_string());
-        }
-    }
-
     #[cfg(unix)]
     fn fake_runtime(dir: &Path, name: &str, body: &str) {
         common::write_executable(&dir.join(name), body);
     }
 
-    fn start(w: &World, path: Option<PathBuf>, approver: Arc<Collect>) -> AgentRuntime {
+    fn start(w: &World, path: Option<PathBuf>, approver: Arc<Recording>) -> AgentRuntime {
         let handle = ModelHandle::new(
             ModelRef::parse("test/mock").unwrap(),
             AccountKind::named("openai-compatible"),
@@ -189,10 +173,10 @@ mod default_backend {
         let w = World::new();
         let bin = w.root.join("bin");
         fake_runtime(&bin, "docker", "exit 0");
-        let approver = Arc::new(Collect::default());
+        let approver = Arc::new(Recording::default());
         let runtime = start(&w, Some(bin), approver.clone());
         assert!(has_tool(&runtime));
-        assert!(approver.0.lock().unwrap().is_empty());
+        assert!(approver.warnings().is_empty());
     }
 
     #[cfg(unix)]
@@ -202,10 +186,10 @@ mod default_backend {
         let bin = w.root.join("bin");
         fake_runtime(&bin, "docker", "exit 0");
         w.user_file("[websearch]\nbackend = \"off\"\n");
-        let approver = Arc::new(Collect::default());
+        let approver = Arc::new(Recording::default());
         let runtime = start(&w, Some(bin), approver.clone());
         assert!(!has_tool(&runtime));
-        assert!(approver.0.lock().unwrap().is_empty());
+        assert!(approver.warnings().is_empty());
     }
 
     #[cfg(unix)]
@@ -222,10 +206,10 @@ mod default_backend {
     #[test]
     fn no_search_path_at_all_is_said_once_at_startup() {
         let w = World::new();
-        let approver = Arc::new(Collect::default());
+        let approver = Arc::new(Recording::default());
         let runtime = start(&w, None, approver.clone());
         assert!(!has_tool(&runtime));
-        let warnings = approver.0.lock().unwrap();
+        let warnings = approver.warnings();
         assert_eq!(warnings.len(), 1, "{warnings:?}");
         assert!(
             warnings[0].contains("web search is unavailable"),
@@ -242,9 +226,9 @@ mod default_backend {
         ] {
             let w = World::new();
             w.user_file(section);
-            let approver = Arc::new(Collect::default());
+            let approver = Arc::new(Recording::default());
             start(&w, None, approver.clone());
-            assert!(approver.0.lock().unwrap().is_empty(), "{section}");
+            assert!(approver.warnings().is_empty(), "{section}");
         }
     }
 
@@ -266,7 +250,7 @@ mod default_backend {
             ),
         );
         w.user_file("[permissions]\nallow = [\"websearch\"]\n");
-        let approver = Arc::new(Collect::default());
+        let approver = Arc::new(Recording::default());
         let search_path = format!("{}:/usr/bin:/bin", bin.display());
         let runtime = start(&w, Some(PathBuf::from(search_path)), approver.clone());
 
@@ -316,7 +300,7 @@ mod default_backend {
         assert_eq!(lines[8], "docker.io/searxng/searxng:latest");
         let settings = std::fs::read_to_string(w.data.join("searxng/settings.yml")).unwrap();
         assert!(settings.contains("- json"), "{settings}");
-        let warnings = approver.0.lock().unwrap();
+        let warnings = approver.warnings();
         assert_eq!(warnings.len(), 1, "{warnings:?}");
         assert!(warnings[0].contains("pulls the image"), "{warnings:?}");
     }

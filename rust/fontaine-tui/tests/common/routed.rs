@@ -97,19 +97,19 @@ fn first_user(body: &Value) -> String {
 
 /// The answer to a request that did not ask for a stream, such as the summarizer's.
 fn unary(turn: &Turn, delay: Option<&(usize, std::time::Duration)>) -> ResponseTemplate {
-    let message = match turn {
-        Turn::Text(text) => json!({"role": "assistant", "content": text}),
-        Turn::Tool { id, name, args } => json!({
-            "role": "assistant", "content": null,
-            "tool_calls": [{"id": id, "type": "function",
-                            "function": {"name": name, "arguments": args.to_string()}}],
-        }),
+    let mut body = match turn {
+        Turn::Text(text) => fontaine_testkit::openai::text(text),
+        Turn::Tool { id, name, args } => fontaine_testkit::openai::completion(
+            json!({
+                "role": "assistant", "content": null,
+                "tool_calls": [fontaine_testkit::openai::tool_call(id, name, args)],
+            }),
+            "stop",
+        ),
     };
-    let mut response = ResponseTemplate::new(200).set_body_json(json!({
-        "id": "chatcmpl-routed", "object": "chat.completion", "created": 1, "model": "scripted",
-        "choices": [{"index": 0, "finish_reason": "stop", "message": message}],
-        "usage": {"prompt_tokens": 1000, "completion_tokens": 500, "total_tokens": 1500},
-    }));
+    body["id"] = json!("chatcmpl-routed");
+    body["usage"] = json!({"prompt_tokens": 1000, "completion_tokens": 500, "total_tokens": 1500});
+    let mut response = ResponseTemplate::new(200).set_body_json(body);
     if let Some((_, delay)) = delay {
         response = response.set_delay(*delay);
     }

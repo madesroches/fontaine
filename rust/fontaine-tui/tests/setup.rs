@@ -222,26 +222,7 @@ async fn a_pick_replaces_the_model_given_on_the_command_line() {
     assert_eq!(models.main.reference.to_string(), "gw/gw-small");
 }
 
-/// A writer whose bytes can be read after the setup took it.
-#[derive(Clone, Default)]
-struct Bytes(std::rc::Rc<std::cell::RefCell<Vec<u8>>>);
-
-impl std::io::Write for Bytes {
-    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        self.0.borrow_mut().extend_from_slice(buf);
-        Ok(buf.len())
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
-impl Bytes {
-    fn text(&self) -> String {
-        String::from_utf8(self.0.borrow().clone()).unwrap()
-    }
-}
+use fontaine_testkit::io::SharedBuf as Bytes;
 
 fn assert_plain(out: &str) {
     assert!(

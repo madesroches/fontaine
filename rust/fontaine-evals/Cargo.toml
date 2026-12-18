@@ -26,4 +26,5 @@ tokio.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+fontaine-testkit.workspace = true
 wiremock.workspace = true

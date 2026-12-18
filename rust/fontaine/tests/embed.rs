@@ -13,7 +13,7 @@ use fontaine_sdk::{
     Approver, BoxFuture, EmbedError, Event, HostTool, PermissionMode, Session, SessionBuilder,
     ToolExecutionError,
 };
-use fontaine_testkit::example_bin;
+use fontaine_testkit::{example_bin, guardian};
 use futures::StreamExt;
 use serde_json::{Value, json};
 
@@ -198,16 +198,7 @@ async fn a_host_tool_call_is_judged_by_the_guardian_in_auto() {
     let agent = Endpoint::start(Wire::Chat, host_call_script()).await;
     let guardian = Endpoint::start(
         Wire::Chat,
-        vec![Turn::tool(
-            "g1",
-            "submit",
-            json!({
-                "decision": "allow",
-                "rule": "allow",
-                "explanation": "harmless",
-                "confidence": 0.95,
-            }),
-        )],
+        vec![Turn::tool("g1", "submit", guardian::allow(0.95))],
     )
     .await;
     let s = Sandbox::new();

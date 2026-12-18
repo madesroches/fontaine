@@ -3,6 +3,7 @@
 mod common;
 
 use common::{Endpoint, Sandbox, Turn, Wire, ledger};
+use fontaine_testkit::guardian::verdict;
 use serde_json::{Value, json};
 
 fn tool_results(lines: &[Value]) -> Vec<&Value> {
@@ -108,15 +109,6 @@ fn auto_sandbox(agent: &Endpoint, judge: &Endpoint) -> Sandbox {
         judge.url()
     ));
     s
-}
-
-fn verdict(decision: &str, rule: &str, confidence: f64) -> Value {
-    json!({
-        "decision": decision,
-        "rule": rule,
-        "explanation": format!("{decision} because of {rule}"),
-        "confidence": confidence,
-    })
 }
 
 #[tokio::test(flavor = "multi_thread")]

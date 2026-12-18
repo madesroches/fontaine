@@ -6,17 +6,13 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use serde_json::{Value, json};
+use fontaine_testkit::{guardian, openai};
+use serde_json::Value;
 use wiremock::matchers::any;
 use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate};
 
 pub fn verdict(decision: &str, rule: &str, explanation: &str) -> Value {
-    json!({
-        "decision": decision,
-        "rule": rule,
-        "explanation": explanation,
-        "confidence": 0.95,
-    })
+    guardian::explained(decision, rule, explanation, 0.95)
 }
 
 struct Script {
@@ -62,14 +58,7 @@ impl Respond for Script {
         } else {
             ResponseTemplate::new(200).set_delay(self.delay)
         };
-        template.set_body_json(json!({
-            "id": "c1", "object": "chat.completion", "created": 1, "model": "m",
-            "choices": [{"index": 0, "finish_reason": "tool_calls", "message": {
-                "role": "assistant", "content": null,
-                "tool_calls": [{"id": "g1", "type": "function",
-                                "function": {"name": "submit", "arguments": verdict.to_string()}}]}}],
-            "usage": {"prompt_tokens": 100, "completion_tokens": 20, "total_tokens": 120},
-        }))
+        template.set_body_json(openai::submit(verdict))
     }
 }
 

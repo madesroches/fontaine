@@ -6,31 +6,12 @@ mod mcp_common;
 use std::sync::{Arc, Mutex};
 
 use fontaine_sdk::tools::mcp::{ElicitForm, ElicitReply, Elicitor, connect_transport};
+use fontaine_testkit::io::SharedBuf;
 use futures::future::BoxFuture;
 use mcp_common::server::{Double, elicit_tool};
 use mcp_common::{Gate, call, options, tool_server};
 use rmcp::ServiceExt;
 use serde_json::json;
-
-#[derive(Clone, Default)]
-struct Captured(Arc<Mutex<Vec<u8>>>);
-
-impl std::io::Write for Captured {
-    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        self.0.lock().unwrap().extend_from_slice(buf);
-        Ok(buf.len())
-    }
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
-impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Captured {
-    type Writer = Captured;
-    fn make_writer(&'a self) -> Captured {
-        self.clone()
-    }
-}
 
 /// Answers with each queued reply in turn.
 struct Queue(Mutex<Vec<ElicitReply>>);
@@ -44,7 +25,7 @@ impl Elicitor for Queue {
 
 #[tokio::test]
 async fn each_elicitation_answer_emits_an_event_with_its_action_and_nothing_typed() {
-    let captured = Captured::default();
+    let captured = SharedBuf::default();
     let subscriber = tracing_subscriber::fmt()
         .with_writer(captured.clone())
         .with_ansi(false)
@@ -76,7 +57,7 @@ async fn each_elicitation_answer_emits_an_event_with_its_action_and_nothing_type
     }
     connected.connection.close().await;
 
-    let log = String::from_utf8(captured.0.lock().unwrap().clone()).unwrap();
+    let log = captured.text();
     let events: Vec<&str> = log
         .lines()
         .filter(|l| l.contains("mcp_elicitation"))

@@ -35,12 +35,13 @@ async fn gateway() -> MockServer {
         .await;
     Mock::given(method("POST"))
         .and(path("/chat/completions"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-            "id": "c1", "object": "chat.completion", "created": 1, "model": "m1",
-            "choices": [{"index": 0, "finish_reason": "stop",
-                         "message": {"role": "assistant", "content": "hello"}}],
-            "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
-        })))
+        .respond_with(ResponseTemplate::new(200).set_body_json({
+            let mut body = fontaine_testkit::openai::text("hello");
+            body["id"] = json!("c1");
+            body["model"] = json!("m1");
+            body["usage"] = json!({"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2});
+            body
+        }))
         .mount(&server)
         .await;
     server

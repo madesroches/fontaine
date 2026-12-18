@@ -1,15 +1,14 @@
 #[path = "core_common/mod.rs"]
 mod common;
 
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
-use common::World;
 use common::runtime::build_with_approver;
+use common::{Recording, World};
 use fontaine_sdk::core::adjudication;
 use fontaine_sdk::core::config::{AccountKind, PermissionMode};
 use fontaine_sdk::core::ledger::{Ledger, Record};
 use fontaine_sdk::core::models::{GuardianChoice, GuardianModel, ModelHandle, ModelRef, Models};
-use fontaine_sdk::core::permissions::{Approver, DenyAll};
 use fontaine_sdk::core::project_env::{self, ProjectEnvironment, RemoteFacts, VERSION};
 use fontaine_sdk::guardian::prompt_builder::user_message;
 use fontaine_sdk::guardian::{Protection, Visibility};
@@ -19,33 +18,13 @@ use rig_core::test_utils::MockCompletionModel;
 const URL: &str = "https://github.com/acme/proj.git";
 const WARNING: &str = "auto mode doesn't know this project's environment";
 
-#[derive(Default)]
-struct Warnings(Mutex<Vec<String>>);
-
-impl Approver for Warnings {
-    fn approve<'a>(
-        &'a self,
-        request: fontaine_sdk::core::permissions::ApprovalRequest,
-    ) -> futures::future::BoxFuture<'a, fontaine_sdk::core::permissions::Answer> {
-        DenyAll.approve(request)
-    }
-
-    fn warn(&self, message: &str) {
-        self.0.lock().unwrap().push(message.to_string());
-    }
-}
-
-impl Warnings {
-    /// The warnings about the setup command; the runtime raises others (web search) too.
-    fn about_setup(&self) -> Vec<String> {
-        self.0
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|m| m.contains("auto-mode setup"))
-            .cloned()
-            .collect()
-    }
+/// The warnings about the setup command; the runtime raises others (web search) too.
+fn about_setup(warnings: &Recording) -> Vec<String> {
+    warnings
+        .warnings()
+        .into_iter()
+        .filter(|m| m.contains("auto-mode setup"))
+        .collect()
 }
 
 fn models() -> Models {
@@ -109,8 +88,8 @@ fn world_with_remote() -> World {
 fn start(
     w: &World,
     mode: PermissionMode,
-) -> (fontaine_sdk::core::agent::AgentRuntime, Arc<Warnings>) {
-    let warnings = Arc::new(Warnings::default());
+) -> (fontaine_sdk::core::agent::AgentRuntime, Arc<Recording>) {
+    let warnings = Arc::new(Recording::default());
     let runtime = build_with_approver(
         w,
         mode,
@@ -179,7 +158,7 @@ async fn an_old_public_record_stays_public_and_silent_by_default() {
     )
     .unwrap();
     runtime.record_session_start().await;
-    assert!(warnings.about_setup().is_empty());
+    assert!(about_setup(&warnings).is_empty());
     let rendered = user_message(&request(&runtime, ROOT_AGENT));
     assert!(
         rendered.contains("visibility public (GitHub API)"),
@@ -217,7 +196,7 @@ async fn an_auto_session_without_facts_warns_once_and_a_manual_one_warns_on_its_
     let (runtime, warnings) = start(&w, PermissionMode::Auto);
     runtime.record_session_start().await;
     {
-        let told = warnings.about_setup();
+        let told = about_setup(&warnings);
         assert_eq!(told.len(), 1, "{told:?}");
         assert!(told[0].contains(WARNING) && told[0].contains("fontaine auto-mode setup"));
     }
@@ -243,7 +222,7 @@ async fn an_auto_session_without_facts_warns_once_and_a_manual_one_warns_on_its_
     let w = world_with_remote();
     let (runtime, warnings) = start(&w, PermissionMode::Manual);
     runtime.record_session_start().await;
-    assert!(warnings.about_setup().is_empty());
+    assert!(about_setup(&warnings).is_empty());
     assert!(!runtime.state.setup_warning_shown());
     assert!(runtime.setup_notice_on_auto().is_none(), "manual mode");
     runtime
@@ -283,7 +262,7 @@ async fn the_switch_path_is_silent_while_the_guardian_is_off_and_when_the_remind
     w.user_file("[auto_mode]\nsetup_reminder = false\n");
     let (runtime, warnings) = start(&w, PermissionMode::Auto);
     runtime.record_session_start().await;
-    assert!(warnings.about_setup().is_empty());
+    assert!(about_setup(&warnings).is_empty());
     assert!(runtime.setup_notice_on_auto().is_none());
 }
 
@@ -299,7 +278,7 @@ async fn a_stale_or_unreadable_record_warns_to_rerun_or_about_the_file() {
     )
     .unwrap();
     runtime.record_session_start().await;
-    let told = warnings.0.lock().unwrap().clone();
+    let told = warnings.warnings();
     assert!(
         told.iter()
             .any(|m| m.contains("rerun `fontaine auto-mode setup`")),
@@ -312,7 +291,7 @@ async fn a_stale_or_unreadable_record_warns_to_rerun_or_about_the_file() {
     std::fs::create_dir_all(file.parent().unwrap()).unwrap();
     std::fs::write(&file, "{ broken").unwrap();
     runtime.record_session_start().await;
-    let told = warnings.0.lock().unwrap().clone();
+    let told = warnings.warnings();
     assert!(
         told.iter()
             .any(|m| m.contains("ignoring the project environment")),
@@ -365,7 +344,7 @@ async fn applying_mid_session_reaches_the_next_request_of_any_agent_and_changes_
         )
         .expect("not AFK mode");
     assert!(runtime.setup_notice_on_auto().is_none());
-    assert!(warnings.about_setup().is_empty());
+    assert!(about_setup(&warnings).is_empty());
 }
 
 #[test]

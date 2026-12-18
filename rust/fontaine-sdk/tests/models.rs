@@ -324,12 +324,13 @@ async fn openai_compatible_uses_chat_completions_and_is_unpriced() {
     let server = MockServer::start().await;
     Mock::given(method("POST"))
         .and(path("/chat/completions"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-            "id": "c1", "object": "chat.completion", "created": 1, "model": "m",
-            "choices": [{"index": 0, "finish_reason": "stop",
-                         "message": {"role": "assistant", "content": "hi from a gateway"}}],
-            "usage": {"prompt_tokens": 1, "completion_tokens": 2, "total_tokens": 3},
-        })))
+        .respond_with(ResponseTemplate::new(200).set_body_json({
+            let mut body = fontaine_testkit::openai::text("hi from a gateway");
+            body["id"] = json!("c1");
+            body["model"] = json!("m");
+            body["usage"] = json!({"prompt_tokens": 1, "completion_tokens": 2, "total_tokens": 3});
+            body
+        }))
         .expect(1)
         .mount(&server)
         .await;
@@ -361,11 +362,16 @@ async fn an_openai_compatible_key_is_sent_as_a_bearer_token() {
     Mock::given(method("POST"))
         .and(path("/chat/completions"))
         .and(header("authorization", "Bearer gw-key"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-            "id": "c1", "object": "chat.completion", "created": 1, "model": "m",
-            "choices": [{"index": 0, "finish_reason": "stop",
-                         "message": {"role": "assistant", "content": "ok"}}],
-        })))
+        .respond_with(ResponseTemplate::new(200).set_body_json({
+            // This gateway reports no usage.
+            let mut body = fontaine_testkit::openai::text("ok");
+            body["id"] = json!("c1");
+            body["model"] = json!("m");
+            body.as_object_mut()
+                .expect("a completion is an object")
+                .remove("usage");
+            body
+        }))
         .expect(1)
         .mount(&server)
         .await;

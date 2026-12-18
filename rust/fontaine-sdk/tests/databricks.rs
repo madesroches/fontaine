@@ -95,12 +95,11 @@ fn messages_reply() -> ResponseTemplate {
 }
 
 fn chat_reply() -> ResponseTemplate {
-    ResponseTemplate::new(200).set_body_json(json!({
-        "id": "c1", "object": "chat.completion", "created": 1, "model": "glm-5-3",
-        "choices": [{"index": 0, "finish_reason": "stop",
-                     "message": {"role": "assistant", "content": "hi from chat"}}],
-        "usage": {"prompt_tokens": 1, "completion_tokens": 2, "total_tokens": 3},
-    }))
+    let mut body = fontaine_testkit::openai::text("hi from chat");
+    body["id"] = json!("c1");
+    body["model"] = json!("glm-5-3");
+    body["usage"] = json!({"prompt_tokens": 1, "completion_tokens": 2, "total_tokens": 3});
+    ResponseTemplate::new(200).set_body_json(body)
 }
 
 fn responses_reply() -> ResponseTemplate {

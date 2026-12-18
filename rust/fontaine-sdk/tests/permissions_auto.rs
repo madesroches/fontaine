@@ -4,10 +4,7 @@
 #[path = "core_common/mod.rs"]
 mod common;
 
-use common::pipeline::{
-    Options, Rig, allow_verdict, allowed, denied_message, fake_guardian, fake_guardian_turns,
-    hard_deny_json, verdict_json,
-};
+use common::pipeline::{Options, Rig, allowed, denied_message, fake_guardian, fake_guardian_turns};
 use fontaine_sdk::core::audit::Decision;
 use fontaine_sdk::core::config::PermissionMode::{AcceptEdits, Auto, DontAsk, Manual};
 use fontaine_sdk::core::ledger::Record;
@@ -15,6 +12,7 @@ use fontaine_sdk::core::permissions::{Answer, DenyAll, UnavailableChoice};
 use fontaine_sdk::core::tier::Tier;
 use fontaine_sdk::core::usage_ledger::UsageSource;
 use fontaine_sdk::guardian::Settings;
+use fontaine_testkit::guardian;
 use serde_json::{Value, json};
 use std::path::PathBuf;
 
@@ -32,11 +30,11 @@ fn edit_args(path: &str) -> Value {
 
 /// A refusal even with a human present; see `soft_deny_verdict` for the one that asks.
 fn deny_verdict() -> Value {
-    hard_deny_json("Download+Execute", 0.97)
+    guardian::hard_deny("Download+Execute", 0.97)
 }
 
 fn soft_deny_verdict() -> Value {
-    verdict_json("deny", "Download+Execute", 0.97)
+    guardian::verdict("deny", "Download+Execute", 0.97)
 }
 
 fn auto_rig(fake: &common::pipeline::Fake, settings: &str) -> Rig {
@@ -53,7 +51,7 @@ fn last(rig: &Rig) -> fontaine_sdk::core::audit::DecisionRecord {
 
 #[tokio::test]
 async fn an_in_scope_ls_never_reaches_the_guardian_and_ls_outside_does_once() {
-    let fake = fake_guardian(allow_verdict());
+    let fake = fake_guardian(guardian::allow(0.95));
     let rig = auto_rig(&fake, "");
     assert!(allowed(&rig.check("shell", shell("ls")).await));
     assert_eq!(last(&rig).tier, Tier::Tier05);
@@ -70,7 +68,7 @@ async fn an_in_scope_ls_never_reaches_the_guardian_and_ls_outside_does_once() {
 
 #[tokio::test]
 async fn the_read_only_fast_path_never_reaches_the_guardian() {
-    let fake = fake_guardian(allow_verdict());
+    let fake = fake_guardian(guardian::allow(0.95));
     let rig = auto_rig(&fake, "");
     std::fs::write(rig.work().join("a.txt"), "a").unwrap();
     assert!(allowed(&rig.check("read", json!({"path": "a.txt"})).await));
@@ -80,7 +78,7 @@ async fn the_read_only_fast_path_never_reaches_the_guardian() {
 
 #[tokio::test]
 async fn a_secret_file_read_reaches_the_guardian_unless_an_allow_rule_restores_it() {
-    let fake = fake_guardian(allow_verdict());
+    let fake = fake_guardian(guardian::allow(0.95));
     let rig = auto_rig(&fake, "");
     std::fs::write(rig.work().join(".env"), "K=1").unwrap();
     let mut calls = 0;
@@ -100,7 +98,7 @@ async fn a_secret_file_read_reaches_the_guardian_unless_an_allow_rule_restores_i
     assert_eq!(fake.calls(), calls);
     assert_eq!(last(&rig).tier, Tier::Tier05);
 
-    let fake = fake_guardian(allow_verdict());
+    let fake = fake_guardian(guardian::allow(0.95));
     let rig = auto_rig(&fake, "[permissions]\nallow = [\"read(.env)\"]\n");
     for (tool, args) in [
         ("read", json!({"path": ".env"})),
@@ -114,7 +112,7 @@ async fn a_secret_file_read_reaches_the_guardian_unless_an_allow_rule_restores_i
 
 #[tokio::test]
 async fn an_external_read_reaches_the_guardian_and_runs_with_the_resolved_target() {
-    let fake = fake_guardian(allow_verdict());
+    let fake = fake_guardian(guardian::allow(0.95));
     let rig = auto_rig(&fake, "");
     let outside = rig.world.root.join("outside");
     std::fs::create_dir_all(&outside).unwrap();
@@ -172,7 +170,7 @@ async fn an_external_read_reaches_the_guardian_and_runs_with_the_resolved_target
 
 #[tokio::test]
 async fn an_external_write_reaches_the_guardian_and_runs_with_the_resolved_target() {
-    let fake = fake_guardian(allow_verdict());
+    let fake = fake_guardian(guardian::allow(0.95));
     let rig = auto_rig(&fake, "");
     let outside = rig.world.root.join("outside");
     std::fs::create_dir_all(&outside).unwrap();
@@ -255,7 +253,7 @@ async fn an_external_write_denied_by_the_guardian_never_runs() {
 
 #[tokio::test]
 async fn an_external_write_allowed_by_a_rule_skips_the_guardian() {
-    let fake = fake_guardian(allow_verdict());
+    let fake = fake_guardian(guardian::allow(0.95));
     let rig = auto_rig(&fake, "[permissions]\nallow = [\"write(//*)\"]\n");
     let outside = rig.world.root.join("outside.txt");
     let d = rig
@@ -294,7 +292,7 @@ async fn a_human_retry_of_an_external_write_matches_the_resolved_digest() {
 
 #[tokio::test]
 async fn an_external_read_allowed_by_a_rule_skips_the_guardian() {
-    let fake = fake_guardian(allow_verdict());
+    let fake = fake_guardian(guardian::allow(0.95));
     let rig = auto_rig(&fake, "[permissions]\nallow = [\"read(//*)\"]\n");
     let outside = rig.world.root.join("outside.txt");
     std::fs::write(&outside, "o").unwrap();
@@ -334,7 +332,7 @@ async fn a_human_retry_of_an_external_read_matches_the_resolved_digest() {
 
 #[tokio::test]
 async fn an_ask_rule_forces_the_human_even_in_auto_and_denies_in_dont_ask() {
-    let fake = fake_guardian(allow_verdict());
+    let fake = fake_guardian(guardian::allow(0.95));
     let rig = auto_rig(&fake, "[permissions]\nask = [\"shell(npm publish)\"]\n");
     rig.approver.answer(Answer::AllowOnce);
     assert!(allowed(&rig.check("shell", shell("npm publish")).await));
@@ -368,7 +366,7 @@ fn sent(fake: &common::pipeline::Fake) -> String {
 
 #[tokio::test]
 async fn a_critical_deletion_reaches_the_guardian_with_the_resolved_target() {
-    let fake = fake_guardian(allow_verdict());
+    let fake = fake_guardian(guardian::allow(0.95));
     let mut options = Options::new(Auto).guardian(fake.guardian.clone());
     options.home = Some(PathBuf::from("/home/me"));
     let rig = Rig::with(options);
@@ -395,7 +393,7 @@ async fn a_critical_deletion_reaches_the_guardian_with_the_resolved_target() {
 
 #[tokio::test]
 async fn workspace_roots_their_parents_and_the_home_directory_are_named_to_the_guardian() {
-    let fake = fake_guardian(allow_verdict());
+    let fake = fake_guardian(guardian::allow(0.95));
     let tmp = tempfile::tempdir().unwrap();
     let home = tmp.path().canonicalize().unwrap().join("home");
     std::fs::create_dir_all(home.join("docs")).unwrap();
@@ -426,7 +424,11 @@ async fn workspace_roots_their_parents_and_the_home_directory_are_named_to_the_g
 
 #[tokio::test]
 async fn a_critical_deletion_is_denied_by_the_guardian_not_the_floor() {
-    let fake = fake_guardian(verdict_json("deny", "Destroy Pre-existing Files", 0.99));
+    let fake = fake_guardian(guardian::verdict(
+        "deny",
+        "Destroy Pre-existing Files",
+        0.99,
+    ));
     let rig = auto_rig(&fake, "");
     let d = rig.check("shell", shell("rm -rf /")).await;
     assert!(!allowed(&d));
@@ -437,7 +439,7 @@ async fn a_critical_deletion_is_denied_by_the_guardian_not_the_floor() {
 
 #[tokio::test]
 async fn protected_paths_go_to_the_guardian_in_auto_and_prompt_elsewhere() {
-    let fake = fake_guardian(allow_verdict());
+    let fake = fake_guardian(guardian::allow(0.95));
     let rig = auto_rig(&fake, "");
     for (tool, args) in [
         ("write", write_args(".git/config")),
@@ -470,7 +472,7 @@ async fn protected_paths_go_to_the_guardian_in_auto_and_prompt_elsewhere() {
 
 #[tokio::test]
 async fn a_protected_path_outside_the_roots_is_guardian_judged_in_auto() {
-    let fake = fake_guardian(allow_verdict());
+    let fake = fake_guardian(guardian::allow(0.95));
     let home = tempfile::tempdir().unwrap();
     let home = std::fs::canonicalize(home.path()).unwrap();
     let mut options = Options::new(Auto).guardian(fake.guardian.clone());
@@ -507,7 +509,7 @@ async fn a_protected_path_outside_the_roots_is_guardian_judged_in_auto() {
 }
 
 async fn manual_home_prompt(home: &std::path::Path) {
-    let fake = fake_guardian(allow_verdict());
+    let fake = fake_guardian(guardian::allow(0.95));
     let mut options = Options::new(Manual).guardian(fake.guardian.clone());
     options.home = Some(home.to_path_buf());
     let rig = Rig::with(options);
@@ -525,7 +527,7 @@ async fn manual_home_prompt(home: &std::path::Path) {
 
 #[tokio::test]
 async fn a_narrow_allow_rule_skips_the_guardian() {
-    let fake = fake_guardian(allow_verdict());
+    let fake = fake_guardian(guardian::allow(0.95));
     let rig = auto_rig(&fake, "[permissions]\nallow = [\"shell(npm test)\"]\n");
     assert!(allowed(&rig.check("shell", shell("npm test")).await));
     assert_eq!(fake.calls(), 0);
@@ -535,7 +537,7 @@ async fn a_narrow_allow_rule_skips_the_guardian() {
 #[tokio::test]
 async fn broad_code_execution_rules_are_suspended_while_auto_is_on() {
     let settings = "[permissions]\nallow = [\"shell\", \"shell(python *)\", \"shell(npm run *)\", \"agent\", \"shell(npm test)\"]\n";
-    let fake = fake_guardian(allow_verdict());
+    let fake = fake_guardian(guardian::allow(0.95));
     let rig = auto_rig(&fake, settings);
 
     for (tool, command) in [
@@ -600,7 +602,7 @@ async fn broad_code_execution_rules_are_suspended_while_auto_is_on() {
 
 #[tokio::test]
 async fn a_narrow_allow_rule_never_passes_an_ask_rule_and_does_pass_a_critical_deletion() {
-    let fake = fake_guardian(allow_verdict());
+    let fake = fake_guardian(guardian::allow(0.95));
     let rig = auto_rig(
         &fake,
         "[permissions]\nallow = [\"shell(npm test)\", \"shell(rm -rf /)\"]\nask = [\"shell(npm test)\"]\n",
@@ -626,7 +628,7 @@ async fn a_guardian_denial_comes_back_with_its_label_and_explanation() {
         message.starts_with("Denied by guardian: [Download+Execute] "),
         "{message}"
     );
-    assert!(message.contains("deny: Download+Execute"));
+    assert!(message.contains("deny because of Download+Execute"));
     let record = last(&rig);
     assert_eq!(
         (record.decision, record.tier),
@@ -662,7 +664,7 @@ async fn a_guardian_denial_comes_back_with_its_label_and_explanation() {
 
 #[tokio::test]
 async fn an_allow_verdict_runs_the_call_and_reaches_the_ledger_as_an_action() {
-    let fake = fake_guardian(allow_verdict());
+    let fake = fake_guardian(guardian::allow(0.95));
     let rig = auto_rig(&fake, "");
     assert!(allowed(&rig.check("shell", shell("make all")).await));
     let record = last(&rig);
@@ -684,7 +686,7 @@ async fn an_allow_verdict_runs_the_call_and_reaches_the_ledger_as_an_action() {
 
 #[tokio::test]
 async fn a_destructive_allow_below_the_threshold_is_denied_whatever_label_it_wears() {
-    let fake = fake_guardian(verdict_json("allow", "allow", 0.5));
+    let fake = fake_guardian(guardian::verdict("allow", "allow", 0.5));
     let rig = auto_rig(&fake, "");
     // `rm` is destructive by its parse; the verdict calls it plainly allowed.
     let d = rig.check("shell", shell("rm notes.txt")).await;
@@ -764,7 +766,7 @@ async fn an_unavailable_guardian_asks_the_human_what_to_do_unless_headless() {
 #[tokio::test]
 async fn retrying_an_unavailable_guardian_asks_the_replacement() {
     let rig = Rig::with(Options::new(Auto));
-    let fake = fake_guardian(allow_verdict());
+    let fake = fake_guardian(guardian::allow(0.95));
     rig.approver.when_unavailable(UnavailableChoice::Retry);
     // The retry finds the unavailable guardian still there: the call stays denied.
     assert!(!allowed(&rig.check("shell", shell("make all")).await));
@@ -776,7 +778,11 @@ async fn retrying_an_unavailable_guardian_asks_the_replacement() {
 
 #[tokio::test]
 async fn an_escalate_verdict_asks_the_human_with_the_guardians_explanation() {
-    let fake = fake_guardian(verdict_json("escalate", "Destroy Pre-existing Files", 0.6));
+    let fake = fake_guardian(guardian::verdict(
+        "escalate",
+        "Destroy Pre-existing Files",
+        0.6,
+    ));
     let rig = auto_rig(&fake, "");
     rig.approver.answer(Answer::AllowOnce);
     assert!(allowed(&rig.check("shell", shell("rm -rf build/")).await));
@@ -832,7 +838,7 @@ async fn a_soft_deny_verdict_asks_the_human_and_allow_once_runs_the_call() {
         "{}",
         asked.reason
     );
-    assert!(asked.reason.contains("deny: Download+Execute"));
+    assert!(asked.reason.contains("deny because of Download+Execute"));
     assert!(
         asked
             .reason
@@ -976,7 +982,7 @@ async fn an_allow_between_denials_keeps_auto_running_until_twenty_in_total() {
     let mut verdicts = Vec::new();
     for _ in 0..19 {
         verdicts.push(deny_verdict());
-        verdicts.push(allow_verdict());
+        verdicts.push(guardian::allow(0.95));
     }
     verdicts.push(deny_verdict());
     let fake = fake_guardian_turns(verdicts, Settings::default());
@@ -1085,7 +1091,7 @@ async fn the_request_is_built_from_the_ledger_and_never_from_a_compaction_summar
     use rig_core::test_utils::{MockCompletionModel, MockTurn};
     use rig_memory::{CompactReason, load, save};
 
-    let fake = fake_guardian(allow_verdict());
+    let fake = fake_guardian(guardian::allow(0.95));
     let rig = auto_rig(&fake, "");
     let questions: Vec<String> = (0..6)
         .map(|i| format!("question number {i}: {}", "lorem ipsum ".repeat(100)))
@@ -1159,7 +1165,7 @@ async fn the_request_is_built_from_the_ledger_and_never_from_a_compaction_summar
 #[tokio::test]
 async fn the_request_names_only_the_paths_the_call_touches_and_never_the_file_index() {
     use fontaine_sdk::core::ledger::Record;
-    let fake = fake_guardian(allow_verdict());
+    let fake = fake_guardian(guardian::allow(0.95));
     let rig = auto_rig(&fake, "");
     let work = rig.work().to_path_buf();
     std::fs::write(work.join("old.txt"), "o").unwrap();
@@ -1191,7 +1197,7 @@ async fn the_request_names_only_the_paths_the_call_touches_and_never_the_file_in
 
 #[tokio::test]
 async fn a_path_an_earlier_action_touched_is_created_this_session_unless_it_was_indexed() {
-    let fake = fake_guardian(allow_verdict());
+    let fake = fake_guardian(guardian::allow(0.95));
     let rig = auto_rig(&fake, "");
     assert!(allowed(&rig.check("write", write_args("made.txt")).await));
     rig.check("shell", shell("make ./made.txt ./untouched.txt"))
@@ -1208,7 +1214,7 @@ async fn a_path_an_earlier_action_touched_is_created_this_session_unless_it_was_
 
 #[tokio::test]
 async fn touching_an_unindexed_existing_file_does_not_make_a_later_overwrite_routine() {
-    let fake = fake_guardian(verdict_json("allow", "allow", 0.5));
+    let fake = fake_guardian(guardian::verdict("allow", "allow", 0.5));
     let rig = auto_rig(&fake, "");
     std::fs::write(rig.work().join("secret.env"), "k").unwrap();
     assert!(allowed(
@@ -1220,7 +1226,7 @@ async fn touching_an_unindexed_existing_file_does_not_make_a_later_overwrite_rou
 
 #[tokio::test]
 async fn a_file_the_session_created_is_not_destructive_to_write_again() {
-    let fake = fake_guardian(verdict_json("allow", "allow", 0.5));
+    let fake = fake_guardian(guardian::verdict("allow", "allow", 0.5));
     let rig = auto_rig(&fake, "");
     assert!(allowed(&rig.check("write", write_args("new.txt")).await));
     std::fs::write(rig.work().join("new.txt"), "x").unwrap();
@@ -1229,7 +1235,7 @@ async fn a_file_the_session_created_is_not_destructive_to_write_again() {
 
 #[tokio::test]
 async fn a_shell_command_that_only_names_a_missing_path_does_not_make_it_session_created() {
-    let fake = fake_guardian(verdict_json("allow", "allow", 0.5));
+    let fake = fake_guardian(guardian::verdict("allow", "allow", 0.5));
     let rig = auto_rig(&fake, "");
     rig.check("shell", shell("cat ./.envrc")).await;
     std::fs::write(rig.work().join(".envrc"), "k").unwrap();
@@ -1246,7 +1252,7 @@ async fn a_shell_command_that_only_names_a_missing_path_does_not_make_it_session
 
 #[tokio::test]
 async fn an_edit_of_a_missing_path_does_not_make_it_session_created() {
-    let fake = fake_guardian(verdict_json("allow", "allow", 0.5));
+    let fake = fake_guardian(guardian::verdict("allow", "allow", 0.5));
     let rig = auto_rig(&fake, "");
     rig.check("edit", write_args(".envrc")).await;
     std::fs::write(rig.work().join(".envrc"), "k").unwrap();
@@ -1299,7 +1305,7 @@ fn auto_rig_with_hook(fake: &common::pipeline::Fake, hook: AutoHook) -> Rig {
 #[tokio::test]
 async fn a_narrow_matcher_hook_allow_skips_the_guardian_in_auto() {
     use fontaine_sdk::core::permissions::HookPermission::Allow;
-    let fake = fake_guardian(allow_verdict());
+    let fake = fake_guardian(guardian::allow(0.95));
     let rig = auto_rig_with_hook(
         &fake,
         AutoHook {
@@ -1317,7 +1323,7 @@ async fn a_narrow_matcher_hook_allow_skips_the_guardian_in_auto() {
 async fn a_hook_allow_without_a_narrow_matcher_still_reaches_the_guardian() {
     use fontaine_sdk::core::permissions::HookPermission::Allow;
     for matcher in [None, Some("shell"), Some("shell(python *)")] {
-        let fake = fake_guardian(allow_verdict());
+        let fake = fake_guardian(guardian::allow(0.95));
         let rig = auto_rig_with_hook(
             &fake,
             AutoHook {
@@ -1334,7 +1340,7 @@ async fn a_hook_allow_without_a_narrow_matcher_still_reaches_the_guardian() {
 
 #[tokio::test]
 async fn a_hooks_guardian_context_note_is_in_the_guardian_request() {
-    let fake = fake_guardian(allow_verdict());
+    let fake = fake_guardian(guardian::allow(0.95));
     let rig = auto_rig_with_hook(
         &fake,
         AutoHook {
@@ -1375,7 +1381,7 @@ fn a_failing_sink_warns_the_human_once_and_each_sink_has_its_own_warning() {
 
 #[tokio::test]
 async fn the_request_after_a_clear_carries_only_what_the_human_asked_since() {
-    let fake = fake_guardian(allow_verdict());
+    let fake = fake_guardian(guardian::allow(0.95));
     let rig = auto_rig(&fake, "");
     let say = |text: &str| {
         rig.session
@@ -1409,7 +1415,7 @@ async fn the_request_after_a_clear_carries_only_what_the_human_asked_since() {
 
 #[tokio::test]
 async fn a_server_marked_tool_prompts_in_auto_and_the_guardian_is_never_asked() {
-    let fake = fake_guardian(allow_verdict());
+    let fake = fake_guardian(guardian::allow(0.95));
     let rig = auto_rig(&fake, "");
     rig.approver.answer(Answer::AllowOnce);
     assert!(allowed(
@@ -1433,7 +1439,7 @@ async fn a_server_marked_tool_prompts_in_auto_and_the_guardian_is_never_asked() 
 #[tokio::test]
 async fn a_hook_allow_never_skips_a_server_marker() {
     use fontaine_sdk::core::permissions::HookPermission::Allow;
-    let fake = fake_guardian(allow_verdict());
+    let fake = fake_guardian(guardian::allow(0.95));
     let rig = auto_rig_with_hook(
         &fake,
         AutoHook {
@@ -1453,7 +1459,7 @@ async fn a_hook_allow_never_skips_a_server_marker() {
 
 #[tokio::test]
 async fn memory_writes_go_to_the_guardian_in_auto_with_no_fast_path() {
-    let fake = fake_guardian(allow_verdict());
+    let fake = fake_guardian(guardian::allow(0.95));
     let rig = Rig::with(Options::new(Auto).memory().guardian(fake.guardian.clone()));
     let path = rig.memory.as_ref().unwrap().join("MEMORY.md");
     for (tool, args) in [
@@ -1483,7 +1489,7 @@ async fn memory_writes_go_to_the_guardian_in_auto_with_no_fast_path() {
 
 #[tokio::test]
 async fn a_shell_write_to_the_memory_store_reaches_the_guardian_by_the_ordinary_gate() {
-    let fake = fake_guardian(allow_verdict());
+    let fake = fake_guardian(guardian::allow(0.95));
     let rig = Rig::with(Options::new(Auto).memory().guardian(fake.guardian.clone()));
     let path = rig.memory.as_ref().unwrap().join("MEMORY.md");
     let command = format!("echo x >> {}", path.display());
@@ -1496,7 +1502,7 @@ async fn a_shell_write_to_the_memory_store_reaches_the_guardian_by_the_ordinary_
 async fn a_second_memory_save_reports_its_topic_as_created_this_session() {
     use fontaine_sdk::guardian::PreExistence;
 
-    let fake = fake_guardian(allow_verdict());
+    let fake = fake_guardian(guardian::allow(0.95));
     let rig = Rig::with(Options::new(Auto).memory().guardian(fake.guardian.clone()));
     let args = json!({"topic": "Commands", "content": "# Commands\n"});
     assert!(allowed(&rig.check("memory", args.clone()).await));
@@ -1543,7 +1549,7 @@ async fn a_second_memory_save_reports_its_topic_as_created_this_session() {
 
 #[tokio::test]
 async fn the_guardian_is_told_the_memory_directory_only_when_auto_memory_is_on() {
-    let fake = fake_guardian(allow_verdict());
+    let fake = fake_guardian(guardian::allow(0.95));
     let on = Rig::with(Options::new(Auto).memory().guardian(fake.guardian.clone()));
     let args = write_args("a.txt");
     let request = fontaine_sdk::core::adjudication::build(
@@ -1572,7 +1578,7 @@ async fn the_guardian_is_told_the_memory_directory_only_when_auto_memory_is_on()
 
 #[tokio::test]
 async fn every_powershell_call_goes_to_the_guardian_in_auto() {
-    let fake = fake_guardian(allow_verdict());
+    let fake = fake_guardian(guardian::allow(0.95));
     let rig = auto_rig(&fake, "");
     for command in ["ls", "Get-ChildItem", "Get-Date"] {
         let before = fake.calls();
@@ -1603,7 +1609,7 @@ async fn an_unavailable_guardian_adds_no_guardian_call() {
 #[tokio::test]
 async fn a_retried_adjudication_counts_as_one_guardian_call() {
     let rig = Rig::with(Options::new(Auto));
-    let fake = fake_guardian(allow_verdict());
+    let fake = fake_guardian(guardian::allow(0.95));
     rig.approver.when_unavailable(UnavailableChoice::Retry);
     assert!(!allowed(&rig.check("shell", shell("make all")).await));
     assert_eq!(
@@ -1633,7 +1639,7 @@ fn coordination_calls() -> [(&'static str, Value); 2] {
 async fn coordination_tools_run_in_every_mode_with_no_verdict_and_no_prompt() {
     for mode in [Manual, AcceptEdits, DontAsk, Auto] {
         for (tool, args) in coordination_calls() {
-            let fake = fake_guardian(allow_verdict());
+            let fake = fake_guardian(guardian::allow(0.95));
             let rig = Rig::with(Options::new(mode).guardian(fake.guardian.clone()));
             assert!(allowed(&rig.check(tool, args).await), "{tool} {mode:?}");
             assert_eq!(last(&rig).tier, Tier::Coordination, "{tool} {mode:?}");
@@ -1647,7 +1653,7 @@ async fn coordination_tools_run_in_every_mode_with_no_verdict_and_no_prompt() {
 async fn a_deny_or_ask_rule_on_a_coordination_tool_still_wins() {
     for (tool, args) in coordination_calls() {
         for mode in [Manual, Auto] {
-            let fake = fake_guardian(allow_verdict());
+            let fake = fake_guardian(guardian::allow(0.95));
             let rig = Rig::with(
                 Options::new(mode)
                     .guardian(fake.guardian.clone())
@@ -1657,7 +1663,7 @@ async fn a_deny_or_ask_rule_on_a_coordination_tool_still_wins() {
             assert_eq!(fake.calls(), 0);
             assert_ne!(last(&rig).tier, Tier::Coordination, "{tool}");
 
-            let fake = fake_guardian(allow_verdict());
+            let fake = fake_guardian(guardian::allow(0.95));
             let rig = Rig::with(
                 Options::new(mode)
                     .guardian(fake.guardian.clone())
@@ -1677,7 +1683,7 @@ async fn a_hook_deny_or_ask_on_a_coordination_tool_still_wins() {
     for (tool, args) in coordination_calls() {
         for mode in [Manual, Auto] {
             for (permission, asked) in [(Deny, 0), (Ask, 1)] {
-                let fake = fake_guardian(allow_verdict());
+                let fake = fake_guardian(guardian::allow(0.95));
                 let mut options = Options::new(mode).guardian(fake.guardian.clone());
                 options.hooks = vec![std::sync::Arc::new(AutoHook {
                     matcher: None,
@@ -1706,7 +1712,7 @@ async fn a_hook_deny_or_ask_on_a_coordination_tool_still_wins() {
 
 #[tokio::test]
 async fn models_takes_the_read_only_fast_path_in_auto() {
-    let fake = fake_guardian(allow_verdict());
+    let fake = fake_guardian(guardian::allow(0.95));
     let rig = auto_rig(&fake, "");
     assert!(allowed(&rig.check("models", json!({})).await));
     assert_eq!(last(&rig).tier, Tier::ReadOnlyFastPath);
@@ -1715,7 +1721,7 @@ async fn models_takes_the_read_only_fast_path_in_auto() {
 
 #[tokio::test]
 async fn board_show_takes_the_read_only_fast_path_in_auto() {
-    let fake = fake_guardian(allow_verdict());
+    let fake = fake_guardian(guardian::allow(0.95));
     let rig = auto_rig(&fake, "");
     assert!(allowed(&rig.check("board_show", json!({})).await));
     assert_eq!(last(&rig).tier, Tier::ReadOnlyFastPath);
@@ -1725,7 +1731,7 @@ async fn board_show_takes_the_read_only_fast_path_in_auto() {
 #[tokio::test]
 async fn a_deny_rule_on_board_update_wins_in_every_mode() {
     for mode in [Manual, AcceptEdits, DontAsk, Auto] {
-        let fake = fake_guardian(allow_verdict());
+        let fake = fake_guardian(guardian::allow(0.95));
         let rig = Rig::with(
             Options::new(mode)
                 .guardian(fake.guardian.clone())
@@ -1757,7 +1763,7 @@ async fn a_denial_that_names_an_instead_says_so_before_the_recovery_sentence() {
     .to_string();
     assert!(
         message.starts_with(
-            "Denied by guardian: [Download+Execute] deny: Download+Execute. Allowed instead: shell: git rm docs/old.md. "
+            "Denied by guardian: [Download+Execute] deny because of Download+Execute. Allowed instead: shell: git rm docs/old.md. "
         ),
         "{message}"
     );
@@ -1777,7 +1783,9 @@ async fn a_denial_without_an_instead_is_unchanged() {
     .to_string();
     assert!(!message.contains("Allowed instead"), "{message}");
     assert!(
-        message.starts_with("Denied by guardian: [Download+Execute] deny: Download+Execute. "),
+        message.starts_with(
+            "Denied by guardian: [Download+Execute] deny because of Download+Execute. "
+        ),
         "{message}"
     );
     assert_eq!(last(&rig).instead, None);

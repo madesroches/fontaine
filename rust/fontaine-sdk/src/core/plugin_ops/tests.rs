@@ -1,17 +1,13 @@
 use std::path::PathBuf;
 use std::time::SystemTime;
 
+use fontaine_testkit::fs::write;
 use tempfile::TempDir;
 
 use super::*;
 use crate::core::plugins::{MarketplaceEntry, read_registry, write_registry};
 
 const HOOKS: &str = r#"{"hooks": {"PreToolUse": [{"hooks": [{"type": "command", "command": "${CLAUDE_PLUGIN_ROOT}/check.sh"}]}]}}"#;
-
-fn write(path: &Path, text: &str) {
-    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    std::fs::write(path, text).unwrap();
-}
 
 fn temp_root(tmp: &TempDir) -> PathBuf {
     tmp.path().canonicalize().unwrap()

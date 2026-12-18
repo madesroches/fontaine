@@ -217,7 +217,7 @@ async fn branch_is_refused_while_a_subagent_runs() {
             // The bar clips its idle hint behind the running-agents segment, so wait on the
             // agents panel and give the root turn time to end instead.
             ui.wait_for("worker-1 (agent-1)").await;
-            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            ui.quiesce().await;
             ui.send("/branch");
             ui.wait_for("refused").await;
         })
@@ -324,7 +324,7 @@ async fn the_resume_picker_without_other_sessions_says_so_and_escape_closes_it()
 async fn the_resume_picker_reads_out_plainly_in_screen_reader_mode() {
     let w = World::new(vec![]);
     earlier(&w, OLD, Some("Demo"), "earlier work");
-    let bytes = std::rc::Rc::default();
+    let bytes = fontaine_testkit::io::SharedBuf::default();
     let outcome = w
         .run_linear(bytes, |ui| async move {
             ui.wait_for("> ").await;

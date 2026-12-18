@@ -903,6 +903,11 @@ impl<R: FnMut(&mut App)> Ui<R> {
                 let payload = self.build_statusline_payload(runtime).await;
                 self.statusline.run(payload);
             }
+            if buffered.is_none()
+                && let Some(on_park) = self.on_park.as_mut()
+            {
+                on_park();
+            }
             let [main_quota, guardian_quota] = &mut self.quota_rx;
             let mut statusline_rx = self.statusline.rx.as_mut();
             let statusline_result_rx = &mut self.statusline.result_rx;

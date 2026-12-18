@@ -10,6 +10,7 @@ use std::process::Stdio;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use fontaine_testkit::openai;
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use tokio::io::AsyncWriteExt;
@@ -251,11 +252,7 @@ fn chat_json(turn: &Turn, usage: Usage) -> ResponseTemplate {
             json!({
                 "role": "assistant",
                 "content": null,
-                "tool_calls": [{
-                    "id": id,
-                    "type": "function",
-                    "function": {"name": name, "arguments": args.to_string()},
-                }],
+                "tool_calls": [openai::tool_call(id, name, args)],
             })
         }
         Turn::Fail(status) => return ResponseTemplate::new(*status).set_body_string("scripted"),
@@ -266,18 +263,13 @@ fn chat_json(turn: &Turn, usage: Usage) -> ResponseTemplate {
             return ResponseTemplate::new(500).set_body_string("a cut is only streamed");
         }
     };
-    ResponseTemplate::new(200).set_body_json(json!({
-        "id": "chatcmpl-scripted",
-        "object": "chat.completion",
-        "created": 1,
-        "model": "scripted",
-        "choices": [{"index": 0, "message": message, "finish_reason": "stop"}],
-        "usage": {
-            "prompt_tokens": usage.input,
-            "completion_tokens": usage.output,
-            "total_tokens": usage.input + usage.output,
-        },
-    }))
+    let mut body = openai::completion(message, "stop");
+    body["usage"] = json!({
+        "prompt_tokens": usage.input,
+        "completion_tokens": usage.output,
+        "total_tokens": usage.input + usage.output,
+    });
+    ResponseTemplate::new(200).set_body_json(body)
 }
 
 fn event(name: &str, data: Value) -> String {
@@ -825,10 +817,7 @@ impl Sandbox {
     }
 }
 
-pub fn write(path: &Path, text: &str) {
-    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    std::fs::write(path, text).unwrap();
-}
+pub use fontaine_testkit::fs::write;
 
 /// The session's ledger records, oldest first.
 pub fn ledger(s: &Sandbox, session: &str) -> Vec<Value> {

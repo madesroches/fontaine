@@ -4,6 +4,7 @@ use crate::core::providers::claude_subscription::reminder::parse_reminder;
 use crate::core::providers::claude_subscription::reminder::tests::{
     EMAIL, NONCE, TEMPLATE_2_1_319, body,
 };
+use fontaine_testkit::io::SharedBuf;
 
 fn ctx(version: Option<(u32, u32, u32)>, email: Option<&str>) -> CliContext {
     CliContext {
@@ -1116,38 +1117,16 @@ fn legacy_marks_the_last_cacheable_block_of_the_history_frame() {
     assert_eq!(marked(&frames), [(0, 1)]);
 }
 
-#[derive(Clone, Default)]
-struct Captured(Arc<Mutex<Vec<u8>>>);
-
-impl std::io::Write for Captured {
-    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        self.0.lock().unwrap().extend_from_slice(bytes);
-        Ok(bytes.len())
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
-impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Captured {
-    type Writer = Captured;
-
-    fn make_writer(&'a self) -> Self::Writer {
-        self.clone()
-    }
-}
-
 /// The events `run` emitted, one line each.
 fn logged(run: impl FnOnce()) -> Vec<String> {
-    let captured = Captured::default();
+    let captured = SharedBuf::default();
     let subscriber = tracing_subscriber::fmt()
         .with_writer(captured.clone())
         .with_max_level(tracing::Level::DEBUG)
         .with_ansi(false)
         .finish();
     tracing::subscriber::with_default(subscriber, run);
-    let text = String::from_utf8(captured.0.lock().unwrap().clone()).unwrap();
+    let text = captured.text();
     text.lines().map(str::to_string).collect()
 }
 

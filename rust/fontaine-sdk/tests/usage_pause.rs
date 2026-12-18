@@ -5,10 +5,11 @@
 #[path = "core_common/mod.rs"]
 mod common;
 
+use fontaine_testkit::guardian;
 use std::sync::Arc;
 use std::time::Duration;
 
-use common::pipeline::{Options, Rig, allowed, denied_message, verdict_json};
+use common::pipeline::{Options, Rig, allowed, denied_message};
 use fontaine_sdk::core::config::PermissionMode::Auto;
 use fontaine_sdk::core::gate::UsageWait;
 use fontaine_sdk::core::ledger::Record;
@@ -36,7 +37,11 @@ fn guardian_behind(body: &str, refusals: usize) -> (MockCompletionModel, Arc<Gua
             )
         })
         .chain(std::iter::repeat_n(
-            MockTurn::tool_call("call_1", "submit", verdict_json("allow", "allow", 0.95)),
+            MockTurn::tool_call(
+                "call_1",
+                "submit",
+                guardian::verdict("allow", "allow", 0.95),
+            ),
             200,
         ));
     let mock = MockCompletionModel::from_turns(turns);

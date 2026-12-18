@@ -14,11 +14,7 @@ use crate::Host;
 use crate::cli::MarketplaceAddArgs;
 use crate::plugin::{self, INTERACTIVE_GIT};
 use fontaine_sdk::core::plugin_ops::Fetch;
-
-fn write(path: &Path, text: &str) {
-    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    std::fs::write(path, text).unwrap();
-}
+use fontaine_testkit::fs::write;
 
 const HOOKS: &str = r#"{"hooks": {"PreToolUse": [{"hooks": [{"type": "command", "command": "${CLAUDE_PLUGIN_ROOT}/check.sh"}]}]}}"#;
 
@@ -55,7 +51,7 @@ impl Fixture {
             &plugin.join(".claude-plugin/plugin.json"),
             r#"{"name": "review"}"#,
         );
-        write(&plugin.join("skills/review/SKILL.md"), &skill("Old body."));
+        write(&plugin.join("skills/review/SKILL.md"), skill("Old body."));
         write(&plugin.join("hooks/hooks.json"), HOOKS);
         write(&plugin.join("check.sh"), "#!/bin/sh\nexit 0\n");
         let host = Host {
@@ -493,7 +489,7 @@ fn commit_plugin(repo: &Path, body: &str) -> String {
         &repo.join(".claude-plugin/plugin.json"),
         r#"{"name": "review"}"#,
     );
-    write(&repo.join("skills/review/SKILL.md"), &skill(body));
+    write(&repo.join("skills/review/SKILL.md"), skill(body));
     if !repo.join(".git").exists() {
         git(repo, &["init", "--quiet"]);
     }
@@ -520,7 +516,7 @@ fn a_sha_pinned_plugin_moves_only_when_the_catalog_sha_differs() {
     let src = root.join("src");
     write(
         &src.join(".claude-plugin/marketplace.json"),
-        &url_catalog(&url, &first),
+        url_catalog(&url, &first),
     );
     let dirs = Dirs {
         config: root.join("config"),
@@ -568,7 +564,7 @@ fn a_sha_pinned_plugin_moves_only_when_the_catalog_sha_differs() {
     // The catalog now names the second: the marketplace moves, then the plugin from its catalog.
     write(
         &src.join(".claude-plugin/marketplace.json"),
-        &url_catalog(&url, &second),
+        url_catalog(&url, &second),
     );
     let updates = run();
     assert_eq!(

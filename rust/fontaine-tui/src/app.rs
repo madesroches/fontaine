@@ -501,6 +501,8 @@ pub struct App {
     pub pending_notices: Vec<String>,
     /// Set as the session ends: the next render writes out everything still held back.
     pub flush: bool,
+    /// How long a new prompt ignores answer keys. Tests set it to zero.
+    pub answer_grace: std::time::Duration,
     /// A `!` command is running; nothing can be queued or sent until it ends.
     pub shell_running: bool,
     pub history: History,
@@ -656,6 +658,7 @@ impl App {
             denied: None,
             pending_notices: Vec::new(),
             flush: false,
+            answer_grace: crate::confirm_prompt::ANSWER_GRACE,
             shell_running: false,
             history: History::in_memory(""),
             history_completion: true,
@@ -1538,6 +1541,14 @@ impl App {
             .any(|layer| layer != Layer::Dialog(DialogKind::Ticket))
     }
 
+    /// The instant prompts compare against their answer grace. A shorter `answer_grace` is
+    /// modelled by presenting a time already that much later; only a grace at or below
+    /// `ANSWER_GRACE` is supported.
+    fn key_now(&self) -> std::time::Instant {
+        std::time::Instant::now()
+            + crate::confirm_prompt::ANSWER_GRACE.saturating_sub(self.answer_grace)
+    }
+
     fn handle_key(&mut self, mut key: KeyEvent) -> Action {
         let mut control = key.modifiers.contains(KeyModifiers::CONTROL);
         if key.code != KeyCode::Esc {
@@ -1598,6 +1609,7 @@ impl App {
                 };
             }
             Some(Layer::Dialog(_)) => {
+                let now = self.key_now();
                 let Some(dialog) = self.dialogs.front_mut() else {
                     unreachable!("a dialog is the top layer, so it is open")
                 };
@@ -1605,31 +1617,31 @@ impl App {
                 let (action, close) = match dialog {
                     // The driver's `finish_*` closes these once the answer is carried out.
                     Dialog::Unavailable(p) => (
-                        p.handle_key(key)
+                        p.handle_key_at(key, now)
                             .map(|a| Action::Dialog(DialogAnswer::Guardian(a))),
                         false,
                     ),
                     Dialog::UsagePause(p) => (
-                        p.handle_key(key)
+                        p.handle_key_at(key, now)
                             .map(|a| Action::Dialog(DialogAnswer::UsagePause(a))),
                         false,
                     ),
                     Dialog::Server(p) => (
-                        p.handle_key(key)
+                        p.handle_key_at(key, now)
                             .map(|a| Action::Dialog(DialogAnswer::Server(a))),
                         true,
                     ),
                     Dialog::Pairing(p) => (
-                        p.handle_key(key)
+                        p.handle_key_at(key, now)
                             .map(|a| Action::Dialog(DialogAnswer::Pairing(a))),
                         true,
                     ),
                     Dialog::GuardianOff(p) => (
-                        p.handle_key(key)
+                        p.handle_key_at(key, now)
                             .map(|a| Action::Dialog(DialogAnswer::GuardianOff(a))),
                         true,
                     ),
-                    Dialog::Bug(p) => match p.handle_key(key) {
+                    Dialog::Bug(p) => match p.handle_key_at(key, now) {
                         Some(answer) => {
                             let close = !matches!(answer, crate::bug_prompt::BugAnswer::Level(_));
                             (Some(Action::Dialog(DialogAnswer::Bug(answer))), close)
@@ -1637,27 +1649,27 @@ impl App {
                         None => (None, false),
                     },
                     Dialog::AfkReview(p) => (
-                        p.handle_key(key)
+                        p.handle_key_at(key, now)
                             .map(|a| Action::Dialog(DialogAnswer::AfkReview(a))),
                         true,
                     ),
                     Dialog::SkillTrust(p) => (
-                        p.handle_key(key)
+                        p.handle_key_at(key, now)
                             .map(|a| Action::Dialog(DialogAnswer::SkillTrust(a))),
                         true,
                     ),
                     Dialog::Plugin(p) => (
-                        p.handle_key(key)
+                        p.handle_key_at(key, now)
                             .map(|a| Action::Dialog(DialogAnswer::PluginApprove(a))),
                         true,
                     ),
                     Dialog::SetupReview(p) => (
-                        p.handle_key(key)
+                        p.handle_key_at(key, now)
                             .map(|a| Action::Dialog(DialogAnswer::SetupReview(a))),
                         true,
                     ),
                     Dialog::SetupComposition(p) => (
-                        p.handle_key(key)
+                        p.handle_key_at(key, now)
                             .map(|a| Action::Dialog(DialogAnswer::SetupComposition(a))),
                         true,
                     ),
@@ -2226,10 +2238,11 @@ impl App {
     }
 
     fn question_key(&mut self, key: KeyEvent) {
+        let now = self.key_now();
         let Some(panel) = self.questions.front_mut() else {
             return;
         };
-        let Some(reply) = panel.handle_key(key) else {
+        let Some(reply) = panel.handle_key_at(key, now) else {
             return;
         };
         let declined = reply == QuestionReply::Declined;
@@ -2241,10 +2254,11 @@ impl App {
     }
 
     fn elicitation_key(&mut self, key: KeyEvent) {
+        let now = self.key_now();
         let Some(panel) = self.elicitations.front_mut() else {
             return;
         };
-        let (reply, note) = match panel.handle_key(key) {
+        let (reply, note) = match panel.handle_key_at(key, now) {
             ElicitKey::Open => return,
             ElicitKey::Pending => (None, None),
             ElicitKey::Done(reply) => {
@@ -2269,10 +2283,11 @@ impl App {
     }
 
     fn approval_key(&mut self, key: KeyEvent) {
+        let now = self.key_now();
         let Some(approval) = &mut self.approval else {
             return;
         };
-        let Some(answer) = approval.handle_key(key) else {
+        let Some(answer) = approval.handle_key_at(key, now) else {
             return;
         };
         self.finish_approval(answer);
@@ -3473,7 +3488,7 @@ mod tests {
         let before = app.approval.as_ref().unwrap().selected();
         press(&mut app, KeyCode::Down);
         assert_ne!(app.approval.as_ref().unwrap().selected(), before);
-        std::thread::sleep(crate::confirm_prompt::ANSWER_GRACE);
+        app.answer_grace = std::time::Duration::ZERO;
         press(&mut app, KeyCode::Enter);
         assert!(rx.try_recv().is_err(), "the question is still waiting");
         assert_eq!(app.questions.len(), 1);
@@ -3515,6 +3530,26 @@ mod tests {
         rx
     }
 
+    #[test]
+    fn a_zero_answer_grace_answers_on_the_first_key_and_the_default_ignores_it() {
+        let mut app = app();
+        let mut rx = open_approval(&mut app, Default::default());
+        press(&mut app, KeyCode::Char('y'));
+        assert!(
+            rx.try_recv().is_err(),
+            "the default grace ignores a key at once"
+        );
+
+        let mut app = self::app();
+        app.answer_grace = std::time::Duration::ZERO;
+        let mut rx = open_approval(&mut app, Default::default());
+        press(&mut app, KeyCode::Char('y'));
+        assert!(
+            rx.try_recv().is_ok(),
+            "a zero grace answers on the first key"
+        );
+    }
+
     fn pick(choice: &str) -> DeviceAnswer {
         DeviceAnswer::Approval {
             choice: choice.into(),
@@ -3526,7 +3561,7 @@ mod tests {
     fn a_device_answer_is_refused_while_the_local_approval_is_typing_feedback() {
         let mut app = app();
         let mut rx = open_approval(&mut app, Default::default());
-        std::thread::sleep(crate::confirm_prompt::ANSWER_GRACE);
+        app.answer_grace = std::time::Duration::ZERO;
         // Enter on the deny row opens the reason field.
         press(&mut app, KeyCode::Down);
         press(&mut app, KeyCode::Enter);
@@ -6089,7 +6124,9 @@ mod tests {
                 "{kind:?} closed inside the grace"
             );
         }
-        std::thread::sleep(crate::confirm_prompt::ANSWER_GRACE);
+        for (_, app) in &mut cases {
+            app.answer_grace = std::time::Duration::ZERO;
+        }
         for (kind, app) in &mut cases {
             assert!(matches!(press(app, KeyCode::Char('p')), Action::None));
             assert!(matches!(press(app, KeyCode::Enter), Action::None));

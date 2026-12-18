@@ -1,16 +1,9 @@
 //! The runtime containment probe, against a fake root directory, and the profile it gates.
 
-use std::path::Path;
-
 use fontaine_sdk::core::config::GuardianProfile;
 use fontaine_sdk::core::containment::{probe, resolve};
 use fontaine_sdk::guardian::Profile;
-
-fn write(root: &Path, relative: &str, bytes: &[u8]) {
-    let path = root.join(relative);
-    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    std::fs::write(path, bytes).unwrap();
-}
+use fontaine_testkit::fs::write;
 
 fn root() -> tempfile::TempDir {
     tempfile::tempdir().unwrap()
@@ -54,7 +47,7 @@ mod linux {
         ];
         for (name, relative, bytes) in signals {
             let dir = root();
-            write(dir.path(), relative, bytes);
+            write(&dir.path().join(relative), bytes);
             assert!(probe(dir.path()), "{name}");
         }
     }
@@ -63,13 +56,15 @@ mod linux {
     fn an_empty_root_and_a_plain_host_are_not_contained() {
         let dir = root();
         assert!(!probe(dir.path()));
-        write(dir.path(), "proc/1/cgroup", b"0::/init.scope\n");
-        write(dir.path(), "proc/1/environ", b"PATH=/bin\0HOME=/root\0");
+        write(&dir.path().join("proc/1/cgroup"), b"0::/init.scope\n");
+        write(
+            &dir.path().join("proc/1/environ"),
+            b"PATH=/bin\0HOME=/root\0",
+        );
         assert!(!probe(dir.path()));
         // A variable that merely contains the word is not the marker.
         write(
-            dir.path(),
-            "proc/1/environ",
+            &dir.path().join("proc/1/environ"),
             b"MY_container=1\0container_x=1\0",
         );
         assert!(!probe(dir.path()));
@@ -80,10 +75,10 @@ mod linux {
         let dir = root();
         // A directory where the file should be cannot be read as one.
         std::fs::create_dir_all(dir.path().join("proc/1/environ")).unwrap();
-        write(dir.path(), "proc/1/cgroup", b"0::/init.scope\n");
+        write(&dir.path().join("proc/1/cgroup"), b"0::/init.scope\n");
         assert!(!probe(dir.path()));
         // Another signal still counts.
-        write(dir.path(), ".dockerenv", b"");
+        write(&dir.path().join(".dockerenv"), b"");
         assert!(probe(dir.path()));
     }
 }
@@ -92,8 +87,8 @@ mod linux {
 #[test]
 fn macos_and_windows_always_report_not_contained() {
     let dir = root();
-    write(dir.path(), ".dockerenv", b"");
-    write(dir.path(), "proc/1/cgroup", b"0::/docker/x\n");
+    write(&dir.path().join(".dockerenv"), b"");
+    write(&dir.path().join("proc/1/cgroup"), b"0::/docker/x\n");
     assert!(!probe(dir.path()));
 }
 

@@ -1,7 +1,7 @@
 #[path = "core_common/mod.rs"]
 mod common;
 
-use common::World;
+use common::{Recording, World};
 use fontaine_sdk::core::ledger::{FILE_INDEX_CAP, FileIndex, Ledger, Record};
 use fontaine_sdk::core::models::CostBasis;
 use fontaine_sdk::core::permissions::DenyAll;
@@ -620,27 +620,12 @@ async fn a_listed_model_without_a_window_is_compacted_only_when_a_window_is_conf
     assert_eq!(mock.request_count(), 0);
 }
 
-struct Collect(std::sync::Mutex<Vec<String>>);
-
-impl fontaine_sdk::core::permissions::Approver for Collect {
-    fn approve<'a>(
-        &'a self,
-        _request: fontaine_sdk::core::permissions::ApprovalRequest,
-    ) -> futures::future::BoxFuture<'a, fontaine_sdk::core::permissions::Answer> {
-        Box::pin(async { fontaine_sdk::core::permissions::Answer::Deny { feedback: None } })
-    }
-
-    fn warn(&self, message: &str) {
-        self.0.lock().unwrap().push(message.to_string());
-    }
-}
-
 #[tokio::test]
 async fn asking_an_unlisted_model_to_summarize_warns_and_fails() {
     let w = World::new();
     let (session, _) = session_with_history(&w, 8);
     let (mock, unlisted) = model(None, vec![MockTurn::text("unused")]);
-    let approver = Collect(Default::default());
+    let approver = Recording::default();
     let result = session
         .compact_logged(
             &unlisted,
@@ -659,7 +644,7 @@ async fn asking_an_unlisted_model_to_summarize_warns_and_fails() {
         }
     );
     assert_eq!(mock.request_count(), 0);
-    assert!(approver.0.lock().unwrap()[0].contains("catalog entry is unknown"));
+    assert!(approver.warnings()[0].contains("catalog entry is unknown"));
 }
 
 /// A failure whose message omits its cause, as a transport error that wraps a TLS or DNS
@@ -728,7 +713,7 @@ async fn a_summarizer_that_ran_out_of_quota_fails_for_the_caller_to_move_on_with
     );
     let script = MockScript::new("failing").priced_as(small_window_spec(1_000));
     let failing: DynModel<Completion> = Model::new(script, QuotaFailure).into();
-    let approver = Collect(Default::default());
+    let approver = Recording::default();
     let result = session
         .compact_logged_via(
             &main,
@@ -748,7 +733,7 @@ async fn a_summarizer_that_ran_out_of_quota_fails_for_the_caller_to_move_on_with
             falls_through: true
         }
     );
-    assert!(approver.0.lock().unwrap().is_empty());
+    assert!(approver.warnings().is_empty());
 }
 
 #[tokio::test]
@@ -794,7 +779,7 @@ async fn a_summarizer_failure_warns_with_its_whole_cause_chain() {
     let (session, _) = session_with_history(&w, 8);
     let script = MockScript::new("failing").priced_as(small_window_spec(1_000));
     let failing: DynModel<Completion> = Model::new(script, NestedFailure).into();
-    let approver = Collect(Default::default());
+    let approver = Recording::default();
     let result = session
         .compact_logged(
             &failing,
@@ -812,7 +797,7 @@ async fn a_summarizer_failure_warns_with_its_whole_cause_chain() {
             falls_through: false
         }
     );
-    let warnings = approver.0.lock().unwrap();
+    let warnings = approver.warnings();
     assert!(
         warnings[0].contains("tls handshake rejected the certificate"),
         "{warnings:?}"
@@ -1016,7 +1001,7 @@ async fn a_corrupt_trust_store_is_reported_once_at_session_start() {
     // Off, so the web-search-unavailable warning does not join the one under test.
     w.user_file("[websearch]\nbackend = \"off\"\n");
     std::fs::write(w.data.join("trust.toml"), "trusted = [[[").unwrap();
-    let approver = std::sync::Arc::new(Collect(Default::default()));
+    let approver = std::sync::Arc::new(Recording::default());
     let handle = fontaine_sdk::core::models::ModelHandle::new(
         fontaine_sdk::core::models::ModelRef::parse("test/mock").unwrap(),
         fontaine_sdk::core::config::AccountKind::named("openai-compatible"),
@@ -1044,7 +1029,7 @@ async fn a_corrupt_trust_store_is_reported_once_at_session_start() {
         approver.clone(),
     );
     runtime.record_session_start().await;
-    let warnings = approver.0.lock().unwrap();
+    let warnings = approver.warnings();
     assert_eq!(warnings.len(), 1, "{warnings:?}");
     assert!(warnings[0].contains("trust.toml"), "{warnings:?}");
 }

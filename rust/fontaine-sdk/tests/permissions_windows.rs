@@ -3,10 +3,11 @@
 #[path = "core_common/mod.rs"]
 mod common;
 
-use common::pipeline::{Options, Rig, allow_verdict, allowed, denied_message, fake_guardian};
+use common::pipeline::{Options, Rig, allowed, denied_message, fake_guardian};
 use fontaine_sdk::core::audit::Decision;
 use fontaine_sdk::core::config::PermissionMode::{Auto, Manual};
 use fontaine_sdk::core::tier::Tier;
+use fontaine_testkit::guardian;
 use serde_json::{Value, json};
 
 fn shell(command: &str) -> Value {
@@ -87,7 +88,7 @@ async fn path_rules_resolve_junctions() {
 async fn an_untranslatable_protected_external_write_is_an_argument_error_not_a_prompt() {
     // `/home/user/.bashrc` is untranslatable on Windows: normalization sets an argument
     // error, and the protected-path floor must not get ahead of the argument-error deny.
-    let fake = fake_guardian(allow_verdict());
+    let fake = fake_guardian(guardian::allow(0.95));
     for mode in [Manual, Auto] {
         let rig = Rig::with(Options::new(mode).guardian(fake.guardian.clone()));
         let d = rig

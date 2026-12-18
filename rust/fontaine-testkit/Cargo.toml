@@ -6,5 +6,9 @@ license.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 
+[features]
+tracing = ["dep:tracing-subscriber"]
+
 [dependencies]
 serde_json.workspace = true
+tracing-subscriber = { workspace = true, optional = true }

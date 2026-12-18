@@ -9,6 +9,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use common::{Endpoint, Output, Route, Sandbox, Turn, Wire, ledger};
+use fontaine_testkit::guardian;
 use serde_json::{Value, json};
 
 const ADJUDICATE: &str = "Adjudicate the tool call";
@@ -34,16 +35,7 @@ fn assert_all_valid(out: &Output) {
 }
 
 fn verdict(decision: &str, rule: &str) -> Turn {
-    Turn::tool(
-        "g1",
-        "submit",
-        json!({
-            "decision": decision,
-            "rule": rule,
-            "explanation": format!("{decision} because of {rule}"),
-            "confidence": 0.95,
-        }),
-    )
+    Turn::tool("g1", "submit", guardian::verdict(decision, rule, 0.95))
 }
 
 fn deny(rule: &str) -> Turn {

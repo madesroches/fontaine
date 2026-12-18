@@ -1,5 +1,11 @@
 //! Dev-only test helpers shared by the workspace's integration tests.
 //!
+//! Besides [`example_bin`], the crate holds helpers over `std` and `serde_json` only (it
+//! depends on no other Fontaine crate): guardian verdict builders ([`guardian`]), OpenAI
+//! chat-completion bodies ([`openai`]), `fs::write`, a shared `io::Write` buffer ([`io`],
+//! with a `MakeWriter` impl behind the optional `tracing` feature) and the Claude CLI
+//! double's profile directory ([`claude_cli`]).
+//!
 //! Integration tests spawn Cargo example binaries (`hook_marker`, `repo_mcp_server`, ...) as
 //! helper processes, from a private copy of the binary cargo built under
 //! `target/<profile>/examples/`. A workspace-wide
@@ -23,6 +29,12 @@
 //! The trade-off: a per-package run (`cargo test -p fontaine`) compiles its tests with that
 //! package's features, so its first run compiles a second copy of the dependencies whose
 //! features differ; later runs are fresh.
+
+pub mod claude_cli;
+pub mod fs;
+pub mod guardian;
+pub mod io;
+pub mod openai;
 
 use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};

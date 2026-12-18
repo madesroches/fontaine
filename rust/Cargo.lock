@@ -2239,6 +2239,7 @@ dependencies = [
  "clap",
  "dirs",
  "fontaine-sdk",
+ "fontaine-testkit",
  "reqwest",
  "serde",
  "serde_json",
@@ -2328,6 +2329,7 @@ name = "fontaine-testkit"
 version = "0.3.0"
 dependencies = [
  "serde_json",
+ "tracing-subscriber",
 ]
 
 [[package]]

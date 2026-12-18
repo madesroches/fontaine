@@ -63,10 +63,15 @@ impl<R: FnMut(&mut crate::App)> Ui<R> {
         }
         let redactor = Redactor::new(secrets);
         let mut level = Level::Minimal;
-        let gh = std::env::var_os("PATH").is_some()
-            && tokio::task::spawn_blocking(|| bug_submit::gh_ready("gh"))
-                .await
-                .unwrap_or(false);
+        let path = (self.env)("PATH");
+        let gh = match path.clone() {
+            Some(path) => tokio::task::spawn_blocking(move || {
+                bug_submit::gh_ready("gh", Some(path.as_os_str()))
+            })
+            .await
+            .unwrap_or(false),
+            None => false,
+        };
         let rendered = render(&facts, level, &redactor);
         self.app.dialogs.begin(Dialog::Bug(BugPrompt::new(
             rendered.title.clone(),
@@ -161,8 +166,9 @@ impl<R: FnMut(&mut crate::App)> Ui<R> {
         let (used, url) = match method {
             Submit::Gh => {
                 let (title, body) = (rendered.title.clone(), rendered.body.clone());
+                let path = (self.env)("PATH");
                 let filed = tokio::task::spawn_blocking(move || {
-                    bug_submit::file_with_gh("gh", &title, &body)
+                    bug_submit::file_with_gh("gh", path.as_deref(), &title, &body)
                 })
                 .await;
                 match filed {

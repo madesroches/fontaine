@@ -649,9 +649,9 @@ mod launch {
         let server = serve_searxng(sample()).await;
         let dir = tempfile::tempdir().unwrap();
         let start = script(dir.path(), "env.sh", "env > \"$1/env\"\nexec sleep 300");
-        // SAFETY: the variable is set before any thread of this test reads it, and no other
-        // test in this binary uses it.
-        unsafe { std::env::set_var("FONTAINE_TEST_SECRET_TOKEN", "hunter2") };
+        // Cargo sets it for the test process, so a child that inherited the environment would
+        // see it.
+        assert!(std::env::var_os("CARGO_MANIFEST_DIR").is_some());
         let tool = Websearch::new(
             launching(&server, &start, dir.path(), Duration::from_secs(20)),
             &Default::default(),
@@ -661,7 +661,7 @@ mod launch {
         tool.call(&mut ToolContext::new(), args("x")).await.unwrap();
         let env = read_when_written(dir.path().join("env")).await;
         assert!(env.contains("PATH="), "{env}");
-        assert!(!env.contains("hunter2"), "{env}");
+        assert!(!env.contains("CARGO_MANIFEST_DIR="), "{env}");
     }
 }
 

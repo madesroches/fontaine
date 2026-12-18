@@ -355,6 +355,8 @@ async fn a_request_made_during_a_notification_turn_is_held_until_the_turn_ends()
         ui.wait_for("an agent reported back").await;
         ui.type_text("sk-held");
         ui.press(KeyCode::Enter);
+        // A turn is running and a modal is open: nothing the idle loop could do, so only a fixed
+        // window shows the key was held.
         tokio::time::sleep(std::time::Duration::from_millis(300)).await;
         assert!(
             !ui.screen().contains("stored the key"),

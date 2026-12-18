@@ -159,7 +159,7 @@ async fn a_task_that_comes_due_mid_turn_waits_and_then_fires_once() {
             "{screen}"
         );
         ui.idle().await;
-        tokio::time::sleep(Duration::from_millis(1500)).await;
+        ui.quiesce().await;
         let screen = ui.screen();
         assert_eq!(count(&screen, "scheduled: "), 1, "{screen}");
     })
@@ -193,7 +193,7 @@ async fn loop_with_an_interval_runs_now_then_on_the_clock_until_stopped() {
         ui.wait_for("cancelled 1 scheduled task").await;
         assert!(!ui.live().contains("⏱"), "{}", ui.live());
         clock.advance(minutes(5));
-        tokio::time::sleep(Duration::from_millis(1500)).await;
+        ui.quiesce().await;
         assert!(!ui.screen().contains("never"));
     })
     .await;
@@ -265,7 +265,7 @@ async fn esc_at_the_idle_prompt_ends_a_self_paced_loop_that_waits() {
         ui.wait_until("no wakeup", |_| !ui.live().contains("⏱"))
             .await;
         clock.advance(minutes(30));
-        tokio::time::sleep(Duration::from_millis(1500)).await;
+        ui.quiesce().await;
         assert!(!ui.screen().contains("never"));
     })
     .await;
@@ -293,7 +293,7 @@ async fn a_self_paced_iteration_that_schedules_nothing_gets_one_more_try_then_en
         assert!(!ui.live().contains("⏱"), "{}", ui.live());
 
         clock.advance(minutes(60));
-        tokio::time::sleep(Duration::from_millis(1500)).await;
+        ui.quiesce().await;
         assert!(!ui.screen().contains("never"));
     })
     .await;
@@ -325,4 +325,24 @@ async fn with_scheduling_off_loop_says_so_and_the_tools_are_not_offered() {
         !seen[0].contains("cron_create"),
         "the tools are not registered"
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn quiesce_returns_only_after_a_due_task_has_run() {
+    let w = World::new(vec![
+        tool_turn("c1", "cron_create", every_minute("tick", false)),
+        text_turn("set"),
+        text_turn("ticked"),
+    ])
+    .with_config(ALLOW_SCHEDULING);
+    let clock = w.clock.clone();
+    w.run(|ui| async move {
+        ui.send("tick in a minute");
+        ui.wait_for("set").await;
+        ui.idle().await;
+        clock.advance(minutes(1) + Duration::from_secs(1));
+        ui.quiesce().await;
+        assert!(ui.screen().contains("ticked"), "{}", ui.screen());
+    })
+    .await;
 }

@@ -53,13 +53,13 @@ impl ElicitDialog {
         }
     }
 
-    pub(crate) fn handle_key(&mut self, key: KeyEvent) -> ElicitKey {
+    pub(crate) fn handle_key_at(&mut self, key: KeyEvent, now: Instant) -> ElicitKey {
         match self {
-            ElicitDialog::Form(panel) => match panel.handle_key(key) {
+            ElicitDialog::Form(panel) => match panel.handle_key_at(key, now) {
                 Some(reply) => ElicitKey::Done(reply),
                 None => ElicitKey::Open,
             },
-            ElicitDialog::Url(panel) => panel.handle_key(key),
+            ElicitDialog::Url(panel) => panel.handle_key_at(key, now),
         }
     }
 

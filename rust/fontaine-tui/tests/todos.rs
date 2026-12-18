@@ -85,14 +85,14 @@ async fn the_screen_reader_mode_prints_the_list_as_plain_lines() {
         tool_turn("c1", "todo_write", list()),
         text_turn("planned"),
     ]);
-    let bytes = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let bytes = fontaine_testkit::io::SharedBuf::default();
     w.run_linear(bytes.clone(), |ui| async move {
         ui.send("plan it");
         ui.wait_for("[~] write the fix").await;
         ui.wait_for("planned").await;
     })
     .await;
-    let out = String::from_utf8(bytes.borrow().clone()).unwrap();
+    let out = bytes.text();
     for line in ["Tasks:", "[x] read the code", "[ ] run the tests"] {
         assert!(out.contains(line), "{line} missing from {out:?}");
     }

@@ -237,7 +237,7 @@ fontaine/
 │   ├── fontaine-remote/        # remote control over iroh (`fontaine attach`, `--remote`, `/remote`): attach protocol, ticket, paired-device data type and store trait, per-device sessions, server, client; core-free, no file I/O of its own (its `fs` helpers act only on a path the caller hands them), owns the device wire model (`mirror`) and the client rules (`device`), meets the TUI only through the `HostSession` trait
 │   ├── fontaine-android/       # Android remote-control app (cdylib + rlib): portable `link`, `store`, `scan`, `app`, `ime` modules and the Dear ImGui layer `ui` (built for tests and Android) host-tested on every OS, a Java `FontaineActivity` (a `NativeActivity` subclass hosting the input-method connection, compiled by `build-apk.sh` with javac and d8), and an Android-only layer (NativeActivity, GLES, NDK camera, JNI) behind `cfg(target_os = "android")`; depends on `fontaine-remote` only
 │   ├── fontaine-evals/         # eval runner (bin + lib crate, same split): scores guardian verdicts against the dataset
-│   └── fontaine-testkit/       # dev-only test helper crate: builds/locates Cargo example binaries
+│   └── fontaine-testkit/       # dev-only test helper crate: builds/locates Cargo example binaries; guardian verdict, chat-completion body, fs, shared-buffer and Claude-double profile helpers; optional `tracing` feature
 │                               #   (`example_bin`) for integration tests
 ├── evals/                      # golden dataset (`evals/dataset/*.jsonl`) + README; runner is rust/fontaine-evals
 ├── analytics/                  # micromegas notebooks (`notebooks/fontaine-overview.json`), applied with `micromegas-screens`
@@ -256,7 +256,7 @@ fontaine-tui          ─▶ fontaine-sdk, fontaine-remote
 fontaine-remote       ─▶ (no Fontaine crates; pulls iroh)
 fontaine-android      ─▶ fontaine-remote (fontaine-tui depends on it in dev only, for the command-picker test)
 fontaine-sdk          ─▶ (no Fontaine crates; inside it `core` uses `tools`, `guardian` and `agents`, `agents` uses `tools`, and `tools` and `guardian` never use `core`)
-fontaine-testkit      ─▶ (no Fontaine crates; dev-dependency of fontaine, fontaine-sdk, fontaine-tui)
+fontaine-testkit      ─▶ (no Fontaine crates; dev-dependency of fontaine, fontaine-sdk, fontaine-tui, fontaine-evals)
 ```
 
 Cargo features: `fontaine/pg2 = ["fontaine-sdk/pg2"]` (and the same in `fontaine-evals`) forward the optional PromptGuard 2 scanner (Phase 6); CI pg2 steps and the nightly `pg2.yml` use `--features fontaine/pg2`.
