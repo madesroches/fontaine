@@ -91,9 +91,14 @@ question "<question>": picked "<label>" ("<description>")`, with `; typed "<text
 typed under "Other" or wrote a note on a choice, and only `typed "<text>"` when you picked
 nothing. The question and the options are the model's words, so the guardian credits you with the
 option you picked, read with its question, and nothing broader: no standing grant, and no action
-the option does not describe. An option that applies its action under a condition ("run this when disk is low") or to a set the agent works out ("merge each shipped PR") leaves the condition check and the members to the agent: the guardian does not deny because it cannot see that the condition holds. A different command, target or flag gets no credit from it, and an option the agent marked as a saved default counts like any other pick. The screen of a [composition](#composing-the-guardian) never reads
-these lines, because its allow skips the guardian, which is the only reader told that the question
-and options are agent-written; a typed answer leaves the screen's view too.
+the option does not describe. An option that applies its action under a condition ("run this when
+disk is low") or to a set the agent works out ("merge each shipped PR") leaves the condition check
+and the members to the agent: the guardian does not deny because it cannot see that the condition
+holds. A different command, target or flag gets no credit from it, and an option the agent marked
+as a saved default counts like any other pick. The screen of a
+[composition](#composing-the-guardian) never reads these lines, because its allow skips the
+guardian, which is the only reader told that the question and options are agent-written; a typed
+answer leaves the screen's view too.
 
 When you reply to the agent's last message in plain chat ("yes", "go ahead") at the prompt, right
 after its answer was shown, the guardian also sees that message as `agent_message_before_reply`.
