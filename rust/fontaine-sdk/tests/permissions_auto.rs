@@ -13,6 +13,7 @@ use fontaine_sdk::core::config::PermissionMode::{AcceptEdits, Auto, DontAsk, Man
 use fontaine_sdk::core::ledger::Record;
 use fontaine_sdk::core::permissions::{Answer, DenyAll, UnavailableChoice};
 use fontaine_sdk::core::tier::Tier;
+use fontaine_sdk::core::usage_ledger::UsageSource;
 use fontaine_sdk::guardian::Settings;
 use serde_json::{Value, json};
 use std::path::PathBuf;
@@ -1588,7 +1589,15 @@ async fn every_powershell_call_goes_to_the_guardian_in_auto() {
 async fn an_unavailable_guardian_adds_no_guardian_call() {
     let missing = Rig::with(Options::new(Auto).headless());
     assert!(!allowed(&missing.check("shell", shell("make all")).await));
-    assert_eq!(missing.state.guardian_usage().calls, 0);
+    assert_eq!(
+        missing
+            .state
+            .usage
+            .ledger()
+            .bucket(UsageSource::Guardian)
+            .calls,
+        0
+    );
 }
 
 #[tokio::test]
@@ -1597,10 +1606,16 @@ async fn a_retried_adjudication_counts_as_one_guardian_call() {
     let fake = fake_guardian(allow_verdict());
     rig.approver.when_unavailable(UnavailableChoice::Retry);
     assert!(!allowed(&rig.check("shell", shell("make all")).await));
-    assert_eq!(rig.state.guardian_usage().calls, 0);
+    assert_eq!(
+        rig.state.usage.ledger().bucket(UsageSource::Guardian).calls,
+        0
+    );
     rig.state.set_guardian(fake.guardian.clone());
     assert!(allowed(&rig.check("shell", shell("make all")).await));
-    assert_eq!(rig.state.guardian_usage().calls, 1);
+    assert_eq!(
+        rig.state.usage.ledger().bucket(UsageSource::Guardian).calls,
+        1
+    );
 }
 
 fn board_create() -> Value {

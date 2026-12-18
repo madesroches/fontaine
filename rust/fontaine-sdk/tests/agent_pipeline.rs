@@ -9,6 +9,7 @@ use common::pipeline::{Options, Rig, allow_verdict, allowed, fake_guardian};
 use fontaine_sdk::agents::mode::Ladder;
 use fontaine_sdk::core::audit::Decision;
 use fontaine_sdk::core::config::PermissionMode::{self, Auto, Manual};
+use fontaine_sdk::core::gate::UsageRecord;
 use fontaine_sdk::core::gate::{AgentViewEvent, ChildRestrictions};
 use fontaine_sdk::core::ledger::Record;
 use fontaine_sdk::core::models::CostBasis;
@@ -427,16 +428,28 @@ async fn guardian_spend_is_counted_per_agent_and_against_that_agents_budget() {
     usage.output_tokens = Some(8);
     // The state's own tree is the default one; its bookkeeping per agent is the same call.
     let other = child(&rig, Ladder::Manual);
-    rig.state
-        .add_guardian_usage(&other, &usage, true, &Default::default(), CostBasis::Billed);
-    rig.state.add_guardian_usage(
-        ROOT_AGENT,
+    rig.state.usage.record(UsageRecord::new(
+        UsageSource::Guardian,
+        &other,
         &usage,
-        true,
         &Default::default(),
         CostBasis::Billed,
+    ));
+    rig.state.usage.record(UsageRecord::new(
+        UsageSource::Guardian,
+        ROOT_AGENT,
+        &usage,
+        &Default::default(),
+        CostBasis::Billed,
+    ));
+    assert_eq!(
+        rig.state
+            .usage
+            .ledger()
+            .bucket(UsageSource::Guardian)
+            .input_tokens,
+        16
     );
-    assert_eq!(rig.state.guardian_usage().input_tokens, 16);
     assert_eq!(rig.agents.spend_of(&other).input_tokens, 8);
     assert_eq!(rig.agents.spend_of(&other).tokens(), 16);
     // Over a budget, the tree says so.
@@ -1689,36 +1702,49 @@ async fn cache_tokens_reach_every_usage_bucket() {
     usage.input_tokens = Some(10);
     usage.cached_input_tokens = Some(7);
     usage.cache_creation_input_tokens = Some(3);
-    rig.state.add_guardian_usage(
+    rig.state.usage.record(UsageRecord::new(
+        UsageSource::Guardian,
         ROOT_AGENT,
         &usage,
-        true,
         &Default::default(),
         CostBasis::Billed,
-    );
-    rig.state.add_guardian_usage(
+    ));
+    rig.state.usage.record(UsageRecord::new(
+        UsageSource::Guardian,
         ROOT_AGENT,
         &usage,
-        true,
         &Default::default(),
         CostBasis::Billed,
-    );
-    rig.state
-        .add_goal_usage(&usage, true, &Default::default(), CostBasis::Billed);
-    rig.state.record_usage(
+    ));
+    rig.state.usage.record(UsageRecord::new(
+        UsageSource::Goal,
+        ROOT_AGENT,
+        &usage,
+        &Default::default(),
+        CostBasis::Billed,
+    ));
+    rig.state.usage.record(UsageRecord::new(
         UsageSource::Subagent,
         ROOT_AGENT,
         &usage,
-        true,
         &Default::default(),
         CostBasis::Billed,
-    );
+    ));
     let reads = |u: fontaine_sdk::core::usage_ledger::Bucket| {
         (u.cache_read_input_tokens, u.cache_creation_input_tokens)
     };
-    assert_eq!(reads(rig.state.guardian_usage()), (14, 6));
-    assert_eq!(reads(rig.state.goal_usage()), (7, 3));
-    assert_eq!(reads(rig.state.subagent_usage()), (7, 3));
+    assert_eq!(
+        reads(rig.state.usage.ledger().bucket(UsageSource::Guardian)),
+        (14, 6)
+    );
+    assert_eq!(
+        reads(rig.state.usage.ledger().bucket(UsageSource::Goal)),
+        (7, 3)
+    );
+    assert_eq!(
+        reads(rig.state.usage.ledger().bucket(UsageSource::Subagent)),
+        (7, 3)
+    );
 }
 
 #[tokio::test]
@@ -1730,33 +1756,32 @@ async fn record_usage_lands_in_its_source_and_debits_the_calling_agent() {
     usage.output_tokens = Some(2);
     let before = rig.agents.spend_of(ROOT_AGENT).tokens();
     for source in UsageSource::ALL {
-        rig.state.record_usage(
+        rig.state.usage.record(UsageRecord::new(
             source,
             ROOT_AGENT,
             &usage,
-            true,
             &Default::default(),
             CostBasis::Billed,
-        );
+        ));
     }
     for source in UsageSource::ALL {
-        let bucket = rig.state.usage_ledger().bucket(source);
+        let bucket = rig.state.usage.ledger().bucket(source);
         assert_eq!((bucket.calls, bucket.input_tokens), (1, 5), "{source:?}");
     }
     assert_eq!(rig.agents.spend_of(ROOT_AGENT).tokens() - before, 56);
 
-    rig.state.record_usage(
+    rig.state.usage.record(UsageRecord::new(
         UsageSource::Subagent,
         &other,
         &usage,
-        true,
         &Default::default(),
         CostBasis::Billed,
-    );
+    ));
     assert_eq!(rig.agents.spend_of(&other).input_tokens, 5);
     assert_eq!(
         rig.state
-            .usage_ledger()
+            .usage
+            .ledger()
             .bucket(UsageSource::Subagent)
             .input_tokens,
         10
@@ -1768,28 +1793,34 @@ async fn a_guardian_record_that_sent_no_request_adds_no_call() {
     let rig = Rig::new(Manual);
     let mut usage = rig_core::completion::Usage::new();
     usage.input_tokens = Some(3);
-    rig.state.add_guardian_usage(
+    rig.state.usage.record(
+        UsageRecord::new(
+            UsageSource::Guardian,
+            ROOT_AGENT,
+            &usage,
+            &Default::default(),
+            CostBasis::Billed,
+        )
+        .sent(false),
+    );
+    rig.state.usage.record(
+        UsageRecord::new(
+            UsageSource::Guardian,
+            ROOT_AGENT,
+            &Default::default(),
+            &Default::default(),
+            CostBasis::Billed,
+        )
+        .sent(false),
+    );
+    rig.state.usage.record(UsageRecord::new(
+        UsageSource::Guardian,
         ROOT_AGENT,
         &usage,
-        false,
         &Default::default(),
         CostBasis::Billed,
-    );
-    rig.state.add_guardian_usage(
-        ROOT_AGENT,
-        &Default::default(),
-        false,
-        &Default::default(),
-        CostBasis::Billed,
-    );
-    rig.state.add_guardian_usage(
-        ROOT_AGENT,
-        &usage,
-        true,
-        &Default::default(),
-        CostBasis::Billed,
-    );
-    let bucket = rig.state.guardian_usage();
+    ));
+    let bucket = rig.state.usage.ledger().bucket(UsageSource::Guardian);
     assert_eq!((bucket.calls, bucket.input_tokens), (1, 6));
 }
 
@@ -1798,20 +1829,22 @@ async fn a_guardian_request_that_failed_does_not_end_the_pause_it_probed() {
     use fontaine_sdk::core::quota::UsageRole;
     use fontaine_sdk::core::usage_pause::PauseInfo;
     let rig = Rig::new(Manual);
-    let pause = rig.state.usage_pause();
+    let pause = rig.state.usage.pause();
     let usage = rig_core::completion::Usage::new();
     for (answered, paused) in [(false, true), (true, false)] {
         pause.engage(PauseInfo::new(UsageRole::Guardian, "work", None));
         tokio::time::sleep(std::time::Duration::from_secs(24 * 3600)).await;
         let admission = pause.admit().await;
         admission.probe.expect("the probe is claimed").detach();
-        rig.state.add_guardian_adjudication(
-            ROOT_AGENT,
-            &usage,
-            true,
-            answered,
-            &fontaine_sdk::core::usage_ledger::Served::direct("work/mock"),
-            CostBasis::Billed,
+        rig.state.usage.record(
+            UsageRecord::new(
+                UsageSource::Guardian,
+                ROOT_AGENT,
+                &usage,
+                &fontaine_sdk::core::usage_ledger::Served::direct("work/mock"),
+                CostBasis::Billed,
+            )
+            .answered(answered),
         );
         assert_eq!(pause.is_paused(), paused, "answered = {answered}");
     }

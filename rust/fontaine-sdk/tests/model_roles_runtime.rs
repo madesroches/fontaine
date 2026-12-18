@@ -411,7 +411,7 @@ async fn compaction_runs_on_its_role_and_falls_through_when_the_summary_request_
     assert_eq!(runtime.role_chain("compaction").unwrap().active(), 1);
 
     // The spend is recorded against the role and the entry that served.
-    let rows = runtime.state.usage_ledger().by_model();
+    let rows = runtime.state.usage.ledger().by_model();
     assert_eq!(rows.len(), 1, "{rows:?}");
     assert_eq!(rows[0].0.to_string(), "compaction · ok/o1");
     assert_eq!(rows[0].1.input_tokens, 700);
@@ -588,7 +588,7 @@ mod advisor {
             "a closing tag in the transcript cannot end the block: {sent}"
         );
 
-        let ledger = rig.runtime.state.usage_ledger();
+        let ledger = rig.runtime.state.usage.ledger();
         let bucket = ledger.bucket(UsageSource::Advisor);
         assert_eq!((bucket.calls, bucket.input_tokens), (1, 700));
         let rows = ledger.by_model();
@@ -629,7 +629,8 @@ mod advisor {
         let bucket = rig
             .runtime
             .state
-            .usage_ledger()
+            .usage
+            .ledger()
             .bucket(UsageSource::Advisor);
         assert_eq!((bucket.calls, bucket.input_tokens), (1, 700));
     }
@@ -659,7 +660,7 @@ mod advisor {
                 .any(|w| w.contains("quota/q1 is out of quota")),
             "{warnings:?}"
         );
-        let rows = rig.runtime.state.usage_ledger().by_model();
+        let rows = rig.runtime.state.usage.ledger().by_model();
         assert_eq!(rows.len(), 1, "{rows:?}");
         assert_eq!(rows[0].0.to_string(), "advisor · ok/o1");
     }
@@ -688,7 +689,8 @@ mod advisor {
         assert_eq!(
             rig.runtime
                 .state
-                .usage_ledger()
+                .usage
+                .ledger()
                 .bucket(UsageSource::Advisor)
                 .calls,
             0

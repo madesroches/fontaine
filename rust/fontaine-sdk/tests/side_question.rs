@@ -419,7 +419,7 @@ async fn a_suggestion_is_debited_under_its_own_source_and_leaves_no_trace() {
         .expect("nothing says to skip");
     assert_eq!(prepared.run().await.as_deref(), Some("now add a test"));
 
-    let ledger = runtime.state.usage_ledger();
+    let ledger = runtime.state.usage.ledger();
     let bucket = ledger.bucket(UsageSource::PromptSuggestion);
     assert_eq!((bucket.calls, bucket.input_tokens), (1, 700));
     assert_eq!(ledger.bucket(UsageSource::SideQuestion).calls, 0);
@@ -447,7 +447,8 @@ async fn a_billed_unusable_suggestion_is_still_debited_and_yields_none() {
     let bucket = built
         .runtime
         .state
-        .usage_ledger()
+        .usage
+        .ledger()
         .bucket(UsageSource::PromptSuggestion);
     assert_eq!(bucket.input_tokens, 500);
 
@@ -467,7 +468,8 @@ async fn a_billed_unusable_suggestion_is_still_debited_and_yields_none() {
         built
             .runtime
             .state
-            .usage_ledger()
+            .usage
+            .ledger()
             .bucket(UsageSource::PromptSuggestion)
             .input_tokens,
         400
@@ -489,7 +491,8 @@ async fn a_failed_suggestion_call_is_none_and_costs_nothing() {
         built
             .runtime
             .state
-            .usage_ledger()
+            .usage
+            .ledger()
             .bucket(UsageSource::PromptSuggestion)
             .calls,
         0

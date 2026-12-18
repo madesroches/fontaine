@@ -2,6 +2,7 @@
 //! happens as typed session events to a consumer, which decides how to show them and may stop
 //! the run between model calls. Headless and the TUI both run on it.
 
+use crate::core::gate::UsageRecord;
 use crate::tools::gate::{AgentId, InputModalities, ROOT_AGENT};
 use base64::Engine;
 use futures::StreamExt;
@@ -954,14 +955,9 @@ async fn drive_once(
                         "cache_write_split"
                     );
                 }
-                params.state.record_usage_split(
-                    source,
-                    params.agent_id,
-                    &usage,
-                    writes,
-                    true,
-                    &params.served,
-                    params.cost,
+                params.state.usage.record(
+                    UsageRecord::new(source, params.agent_id, &usage, &params.served, params.cost)
+                        .writes(writes),
                 );
                 let flow = on_event(SessionEvent::Usage {
                     usage,

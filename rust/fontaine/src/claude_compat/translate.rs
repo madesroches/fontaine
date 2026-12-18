@@ -434,7 +434,7 @@ fn finish_of(translator: &Translator, outcome: &Outcome, interrupted: bool) -> F
 /// The per-model usage of the session, keyed by model reference.
 fn model_usage(runtime: &AgentRuntime) -> Value {
     let mut totals: std::collections::BTreeMap<String, Bucket> = Default::default();
-    for (served, bucket) in runtime.state.usage_ledger().by_model() {
+    for (served, bucket) in runtime.state.usage.ledger().by_model() {
         totals.entry(served.model).or_default().merge(&bucket);
     }
     Value::Object(

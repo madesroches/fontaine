@@ -2,6 +2,7 @@
 //! turn. The state and the step logic are in `crate::core::goal`.
 
 use crate::agents::budget::Spend;
+use crate::core::gate::UsageRecord;
 use crate::tools::error_chain::chain;
 use crate::tools::gate::ROOT_AGENT;
 use rig_core::DynModel;
@@ -89,14 +90,13 @@ impl PreparedSuggestion {
             Err(e) => e.usage(),
         };
         if let Some(usage) = usage {
-            self.state.record_usage(
+            self.state.usage.record(UsageRecord::new(
                 UsageSource::PromptSuggestion,
                 ROOT_AGENT,
                 usage,
-                true,
                 &self.served,
                 self.cost,
-            );
+            ));
         }
         clean_suggestion(&asked.ok()?.text, self.last_user_message.as_deref())
     }
@@ -181,7 +181,7 @@ impl ChainJob<'_> {
 
 impl AgentRuntime {
     fn paused_total(&self) -> std::time::Duration {
-        self.state.usage_pause().total_paused()
+        self.state.usage.pause().total_paused()
     }
 
     /// What the session has spent so far: the root's spend, which holds the main model, the
@@ -228,9 +228,9 @@ impl AgentRuntime {
             })
         };
         let gate = if matches!(reason, CompactReason::Asked { .. }) {
-            self.state.usage_gate_idle().await
+            self.state.usage.gate_idle().await
         } else {
-            self.state.usage_gate().await
+            self.state.usage.gate().await
         };
         if let Err(ended) = gate {
             self.approver()
@@ -287,14 +287,13 @@ impl AgentRuntime {
 
     fn record_compaction(&self, result: &CompactResult, served: &Served, cost: CostBasis) {
         if let Some(usage) = result.usage() {
-            self.state.record_usage(
+            self.state.usage.record(UsageRecord::new(
                 UsageSource::Compaction,
                 ROOT_AGENT,
                 usage,
-                true,
                 served,
                 cost,
-            );
+            ));
         }
     }
 
@@ -366,7 +365,8 @@ impl AgentRuntime {
             .await
             .map_err(|e| SideQuestionError::caused_by("the conversation could not be read", e))?;
         self.state
-            .usage_gate_idle()
+            .usage
+            .gate_idle()
             .await
             .map_err(|e| SideQuestionError::caused_by("the wait for the usage window ended", e))?;
         let main = &self.models.main;
@@ -378,14 +378,13 @@ impl AgentRuntime {
             Err(e) => e.usage(),
         };
         if let Some(usage) = usage {
-            self.state.record_usage(
+            self.state.usage.record(UsageRecord::new(
                 UsageSource::SideQuestion,
                 ROOT_AGENT,
                 usage,
-                true,
                 &Served::direct(&main.reference),
                 main.cost_basis(),
-            );
+            ));
         }
         asked
     }
@@ -398,7 +397,7 @@ impl AgentRuntime {
         inputs: &SuggestionInputs,
     ) -> Option<PreparedSuggestion> {
         // A paused window is polled, not awaited, so a suggestion never waits for the reset.
-        if !should_suggest(inputs) || self.state.usage_pause().is_paused() {
+        if !should_suggest(inputs) || self.state.usage.pause().is_paused() {
             return None;
         }
         // A conversation that cannot be read is the next turn's problem to report.
@@ -598,7 +597,7 @@ impl AgentRuntime {
                 ));
             }
         };
-        if let Err(ended) = self.state.usage_gate_idle().await {
+        if let Err(ended) = self.state.usage.gate_idle().await {
             return Evaluation::Failed(ended.to_string());
         }
         let judged = evaluator
@@ -614,8 +613,10 @@ impl AgentRuntime {
             .guardian
             .as_ref()
             .map_or(CostBasis::Billed, GuardianModel::cost_basis);
-        self.state
-            .add_goal_usage(&judged.usage, judged.answered, &served, cost);
+        self.state.usage.record(
+            UsageRecord::new(UsageSource::Goal, ROOT_AGENT, &judged.usage, &served, cost)
+                .answered(judged.answered),
+        );
         judged.evaluation
     }
 

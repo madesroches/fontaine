@@ -21,6 +21,7 @@ use fontaine_sdk::core::models::{GuardianModel, ModelHandle, ModelRef};
 use fontaine_sdk::core::scanner_stage::{Backend, ScannerStart};
 use fontaine_sdk::core::session::Session;
 use fontaine_sdk::core::turn::TurnOutcome;
+use fontaine_sdk::core::usage_ledger::UsageSource;
 use fontaine_sdk::guardian::{Scan, Scanner};
 use fontaine_sdk::tools::gate::ROOT_AGENT;
 use futures::future::BoxFuture;
@@ -1940,8 +1941,24 @@ async fn an_evaluation_is_debited_to_the_root_and_tallied_for_the_session() {
     ));
     let after = runtime.tree_spend();
     assert_eq!(after.tokens() - before.tokens(), 960);
-    assert_eq!(runtime.state.goal_usage().input_tokens, 900);
-    assert_eq!(runtime.state.goal_usage().output_tokens, 60);
+    assert_eq!(
+        runtime
+            .state
+            .usage
+            .ledger()
+            .bucket(UsageSource::Goal)
+            .input_tokens,
+        900
+    );
+    assert_eq!(
+        runtime
+            .state
+            .usage
+            .ledger()
+            .bucket(UsageSource::Goal)
+            .output_tokens,
+        60
+    );
     assert_eq!(
         goal_records(&runtime),
         [(GoalEvent::Set, 0), (GoalEvent::Met, 1)]

@@ -1076,7 +1076,7 @@ async fn a_failed_pause_does_not_outlive_the_turn_that_met_it() {
     let (_tx, rx) = unbounded_channel();
     let mut ui = ui(rx);
     ui.pending_usage_switch = Some("other/model".into());
-    let pause = runtime.state.usage_pause();
+    let pause = runtime.state.usage.pause();
     pause.engage(PauseInfo::new(UsageRole::Main, "work", None));
     pause.cancel();
     assert!(pause.failure().is_some());

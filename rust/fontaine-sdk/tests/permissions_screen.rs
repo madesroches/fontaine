@@ -20,6 +20,7 @@ use fontaine_sdk::core::config::PermissionMode::Auto;
 use fontaine_sdk::core::gate::CompositionStage;
 use fontaine_sdk::core::permissions::Answer;
 use fontaine_sdk::core::tier::Tier;
+use fontaine_sdk::core::usage_ledger::UsageSource;
 use fontaine_sdk::guardian::composition::{Composition, CompositionSpec, Param, Script};
 use fontaine_sdk::guardian::{Guardian, Profile, Reader, ReaderSettings};
 use fontaine_sdk::tools::gate::ROOT_AGENT;
@@ -753,7 +754,10 @@ async fn a_failed_composition_is_a_guardian_denial_that_can_be_approved_later() 
     let warnings = rig.approver.warnings.lock().unwrap().clone();
     assert_eq!(warnings.len(), 1, "{warnings:?}");
     // The default usage record of the failed composition stands for no request.
-    assert_eq!(rig.state.guardian_usage().calls, 0);
+    assert_eq!(
+        rig.state.usage.ledger().bucket(UsageSource::Guardian).calls,
+        0
+    );
 }
 
 #[tokio::test]
@@ -920,7 +924,7 @@ async fn a_hosted_screen_allow_sends_one_request_and_records_the_pinned_model_an
         "{record:?}"
     );
 
-    let usage = rig.state.guardian_usage();
+    let usage = rig.state.usage.ledger().bucket(UsageSource::Guardian);
     assert_eq!(usage.calls, 1);
     assert_eq!(usage.input_tokens, 700);
     assert_eq!(usage.cost_usd, Some(0.000027));

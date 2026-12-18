@@ -190,7 +190,7 @@ impl<R: FnMut(&mut App)> Ui<R> {
     /// Everything the surface shows of the session, read from the runtime in one go. The queued
     /// labels name devices, which is why it needs `self.remote`.
     fn session_snapshot(&self, runtime: &AgentRuntime) -> SessionSnapshot {
-        let pause = runtime.state.usage_pause();
+        let pause = runtime.state.usage.pause();
         SessionSnapshot {
             mode: runtime.state.mode(),
             guardian_off: runtime.state.guardian_off(),
@@ -280,7 +280,7 @@ impl<R: FnMut(&mut App)> Ui<R> {
         self.app.status.goal = runtime.session.goal().indicator();
         self.app.spinner_frame =
             (self.spinner_epoch.elapsed().as_millis() / TICK.as_millis()) as u64;
-        let pause = runtime.state.usage_pause();
+        let pause = runtime.state.usage.pause();
         let paused = pause.total_paused();
         if self.paused_base_for != self.app.turn_started {
             self.paused_base_for = self.app.turn_started;
@@ -340,7 +340,7 @@ impl<R: FnMut(&mut App)> Ui<R> {
     /// default program over the same session, so the bar is never blank and its live segments
     /// never go stale; the first failure of a session is reported.
     pub(crate) fn refresh_statusline(&mut self, runtime: &AgentRuntime) {
-        let ledger = runtime.state.usage_ledger();
+        let ledger = runtime.state.usage.ledger();
         let (cost_total_usd, cost_estimated) = session_cost(ledger);
         let mut data = statusbar::SnapshotData {
             session_id: runtime.session.id.clone(),
@@ -429,7 +429,7 @@ impl<R: FnMut(&mut App)> Ui<R> {
             Ok(usage) => (Some(usage.total()), usage.window),
             Err(_) => (None, None),
         };
-        let (cost_total_usd, _) = session_cost(runtime.state.usage_ledger());
+        let (cost_total_usd, _) = session_cost(runtime.state.usage.ledger());
         sdk_statusline::build_payload(
             model,
             &cwd,

@@ -100,7 +100,7 @@ impl AgentHook for UsageGate {
         _ctx: &HookContext,
         _event: CompletionCallEvent<'_>,
     ) -> CompletionCallAction {
-        match self.state.usage_gate().await {
+        match self.state.usage.gate().await {
             Ok(()) => CompletionCallAction::Continue,
             Err(ended) => CompletionCallAction::Stop(ended.to_string()),
         }

@@ -3,6 +3,7 @@
 
 use std::sync::Arc;
 
+use crate::core::gate::UsageRecord;
 use crate::tools::advisor_tool::AdvisorSource;
 use crate::tools::error_chain::chain;
 use crate::tools::gate::ROOT_AGENT;
@@ -45,7 +46,7 @@ impl ReportedAdvisor {
             .as_ref()
             .map(|switcher| read(switcher, "model switcher").clone())
             .ok_or("the advisor cannot be consulted in this session")?;
-        self.state.usage_gate_idle().await.map_err(|e| chain(&e))?;
+        self.state.usage.gate_idle().await.map_err(|e| chain(&e))?;
         let role = self.chain.role.clone();
         let job = ChainJob {
             switcher: &switcher,
@@ -70,14 +71,13 @@ impl ReportedAdvisor {
                             Err(e) => e.usage(),
                         };
                         if let Some(usage) = usage {
-                            self.state.record_usage(
+                            self.state.usage.record(UsageRecord::new(
                                 UsageSource::Advisor,
                                 ROOT_AGENT,
                                 usage,
-                                true,
                                 &served,
                                 handle.cost_basis(),
-                            );
+                            ));
                         }
                         asked.map(|answer| (answer.text, served))
                     }
