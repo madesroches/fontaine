@@ -75,7 +75,8 @@ type in the event stream and snapshot.
   - `Serialize` is derived (externally tagged), exactly as the TUI's derive serializes now.
   - `Deserialize` for `Entry` and `ToolStatus` is hand-written through `serde_json::Value`, as
     Android does today. An unknown kind is `Other(kind)` and an unknown status is `Unknown`. Every
-    missing field takes its default (`""`, `false`, `0`, `None`).
+    missing field takes its default (`""`, `false`, `0`, `None`), and a missing `status` is
+    `ToolStatus::Unknown`.
   - A helper `Entry::shown_reasoning(&self) -> Option<&str>` returns `live` while streaming and
     `text` otherwise. This is the rule both renderers follow.
 - `DiffPreview`, `DiffLine` (with `old_no`/`new_no`), `DiffKind` (`#[serde(other)] Unknown`),
@@ -86,6 +87,11 @@ type in the event stream and snapshot.
   `event.rs`. `Status` is the TUI's superset (`effort`, `afk_stopped`, `guardian_off` included)
   with `#[serde(default)]` on the struct. `Dialog` and `RemoteEvent` keep their tags
   (`dialog`/`kind`, `snake_case`) and gain `#[serde(other)] Unknown`.
+  - These types take Android's leniency, so a host that omits a field never forces a reconnect:
+    struct-level `#[serde(default)]` (deriving `Default`) on `AgentSummary`, `SkillSummary` and
+    `Snapshot`; per-field `#[serde(default)]` on every `Dialog` variant field except `id`; and
+    defaults on `RemoteEvent::Append.streaming` and `RemoteEvent::Dialog.dialog`. The writer
+    side keeps its `skip_serializing_if` attributes.
 - `RemoteEvent::Oversized` serializes as `{"kind":"oversized"}`, the hub's existing stand-in, so
   the sentinel becomes a typed variant.
 - `Snapshot::parse(&str)` stays a convenience.
@@ -94,7 +100,7 @@ Transport changes:
 
 - `HostMsg::Event { epoch, seq, event: RemoteEvent }`, and
   `ClientEvent::Event { epoch, seq, event: RemoteEvent }`.
-- `Hub::publish(&self, event: &RemoteEvent)`. The over-cap fallback publishes
+- `Hub::publish(&self, event: RemoteEvent)`. The over-cap fallback publishes
   `RemoteEvent::Oversized`.
 - `link.rs` matches `HostMsg::Event { event: RemoteEvent::Oversized, .. }`.
 - Frame decoding cannot regress into dropping the connection on a newer host's event, because
@@ -236,7 +242,7 @@ Each UI keeps its own local commands and rendering:
   an undecodable host frame ends the link as `Lost` with the resume point cleared (see §1), so
   it never reaches the loop. The snapshot path still fails the attach when `Snapshot::parse`
   errors.
-- `ui/remote.rs:1013` publishes `&event`.
+- `ui/remote.rs:1013` publishes each owned event.
 - `remote/mod.rs` re-exports `AgentSummary`, `SkillSummary` and `Dialog` from
   `fontaine_remote::mirror` for `App`'s fields, `commands::skill_summaries` and `app.rs`.
 
@@ -267,7 +273,11 @@ Each UI keeps its own local commands and rendering:
    `Transcripts`, `TranscriptSink`, `apply_event`, `apply_snapshot` and `Applied`. Type
    `HostMsg::Event`, `ClientEvent::Event` and `Hub::publish`, and add `RemoteEvent::Oversized`.
    Update `link.rs`, `hub.rs` tests and `tests/loopback.rs` to publish real events (for example
-   `RemoteEvent::Truncate { len: n, agent: None }`). Move Android's `model.rs` tests here.
+   `RemoteEvent::Truncate { len: n, agent: None }`). Move Android's `model.rs` tests here; the
+   moved todo assertion becomes `TodoStatus::InProgress`. In `link.rs`, clear `progress.epoch` and
+   `progress.last_seq` before returning `Lost` for an undecodable host frame. In
+   `fontaine-remote/src/controller.rs`, `run_session` forgets the session's resume point when
+   the link ends with `epoch` or `last_seq` cleared.
 2. **fontaine-remote rules and helpers.** Add `device.rs`, `error_chain.rs` and `fs.rs` with
    tests. Add `tempfile` as a dev-dependency. Re-export from `lib.rs`.
 3. **TUI host.** In `remote/event.rs`, delete the moved types and add `to_wire`, `status_of` and
@@ -281,8 +291,6 @@ Each UI keeps its own local commands and rendering:
    patterns. Remove `uuid.workspace = true` from `rust/fontaine-tui/Cargo.toml`: its only use,
    the session tag in `client_ui.rs`, is replaced by `MessageIds`.
    `remote/store.rs` uses `fs::device_key_at` with `owner_only::write_atomic`.
-   In `fontaine-remote/src/controller.rs`, `run_session` forgets the session's resume point when
-   the link ends with `epoch` or `last_seq` cleared.
 5. **Android.** Delete `model.rs` and `error_chain.rs`. Update `app.rs`, `live.rs`, `select.rs`,
    `commands.rs`, `ui/*`, `android/*` and `store.rs` as described in Design §6, and adapt the
    tests and fixtures (`fixtures::event` decodes its JSON into a `RemoteEvent`).
@@ -345,7 +353,10 @@ Each UI keeps its own local commands and rendering:
     later remote wire decisions sit, that supersedes the 2026-11-18 (#710) lenient-mirror line:
     "the wire DTOs live in `fontaine-remote::mirror`; both clients use them."
   - Prefix the 2026-11-18 (#710) lenient-mirror line in `### Build and release` with
-    "(Superseded by the (#938) line in `### TUI`.)".
+    "(Superseded by the 2026-12-17 (#938) line in `### TUI`.)".
+  - Annotate the 2026-12-06 (#274) Decisions line about the `undecodable snapshot` when an older
+    build reads an `/expand` card (around line 1491) with "(No longer applies since 2026-12-17
+    (#938): an unknown entry kind decodes as `Other`.)".
 - `rust/fontaine-remote/src/lib.rs` crate doc (now "does all file I/O itself"): reword like the
   workspace-layout line (no file I/O of its own; the `fs` helpers act only on a path the caller
   hands them) and say the crate owns the device wire model and client rules.
