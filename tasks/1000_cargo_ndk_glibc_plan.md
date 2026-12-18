@@ -33,15 +33,17 @@ jobs use, so a pull request catches this kind of break before it reaches `main`.
 - name: Install cargo-ndk
   shell: bash
   working-directory: rust
-  run: cargo install cargo-ndk --version 4.1.2 --locked
+  run: cargo install cargo-ndk --version 4.1.2 --locked --force
 ```
 
 - It keeps a single pin (the action's description still says so), and it runs in `rust/` so the
   `rust-toolchain.toml` toolchain installed by `setup-rust` builds it.
-- In `android.yml`, `setup-rust` restores and saves `rust-cache`, which caches `~/.cargo/bin` by
-  default. A cache hit therefore makes `cargo install` a no-op ("already installed"), so PR cost
-  is unchanged. The dev and release jobs run with `cache: "false"` and build cargo-ndk from
-  source every time, as they did before #998 (about a minute).
+- `--force` makes the step always rebuild on the current runner. In `android.yml`, `setup-rust`
+  restores `rust-cache`, which caches `~/.cargo/bin` and `.crates.toml`/`.crates2.json`, keyed on
+  OS and arch, not runner image. The restored cache can hold the glibc-2.39 binstall binary saved
+  from `ubuntu-latest` runs on `main`, and without `--force` cargo would report it "already
+  installed". The cost is about a minute on every job using `setup-android`; the dev and release
+  jobs run with `cache: "false"` and built from source every time before #998 too.
 - `android.yml` `apk` moves to `runs-on: ubuntu-22.04`, the image `build-android` uses. A
   host-binary mismatch like this one then fails on the PR that introduces it.
 
@@ -51,7 +53,7 @@ jobs use, so a pull request catches this kind of break before it reaches `main`.
    `cargo install` step above. Update the `description` if it describes the install method.
 2. `.github/workflows/android.yml`: `runs-on: ubuntu-22.04`, with a short comment saying it matches
    the release and dev `build-android` runner.
-3. Add a `## Decisions` line to `tasks/fontaine_harness_plan.md` (the #946 CI subsection): cargo-ndk
+3. Add a `## Decisions` line to `tasks/fontaine_harness_plan.md` (append at the end of the `### Build and release` subsection of `## Decisions`): cargo-ndk
    is built from source, because install-action's binstall fallback fetches a binary needing a newer
    glibc than the `ubuntu-22.04` release runners have; `android.yml` runs on that same image.
 4. `CHANGELOG.md`: a Fixed entry.
@@ -70,8 +72,9 @@ jobs use, so a pull request catches this kind of break before it reaches `main`.
   splitting the release pipeline across images to suit one tool's download.
 - **Keep install-action with `fallback: none`**: it would fail on every runner, because the
   pinned action version has no manifest entry for 4.1.2.
-- **Bump install-action** to a version that knows cargo-ndk 4.1.2: install-action's own manifest
-  points at the same upstream gnu binary, so the glibc 2.39 requirement would remain.
+- **Bump install-action** to a version that knows cargo-ndk 4.1.2: install-action has no cargo-ndk
+  manifest at all, so it would still fall back to cargo-binstall, which picks the
+  `x86_64-unknown-linux-gnu` asset, and the glibc 2.39 requirement would remain.
 - **Source build**: it costs about a minute on the uncached dev and release jobs. In exchange it
   works on any image, and those jobs ran it this way until #998.
 
@@ -84,7 +87,8 @@ None; no `docs/` page describes the CI install method.
 The defect only shows in GitHub Actions, so there is no unit-test tier. The regression pin is
 `android.yml` running on `ubuntu-22.04`. Every PR that touches the Android build now runs
 `setup-android` and `build-apk.sh` on the image the dev and release jobs use, so this exact failure
-(a cargo-ndk binary that cannot load on the release runner) fails PR CI.
+(a cargo-ndk binary that cannot load on the release runner) fails PR CI. `--force` is what keeps a
+cached `~/.cargo/bin` binary from masking a host mismatch.
 `.github/scripts/check-pinned-actions.sh` must stay green. The new step uses no action, so that is
 trivially true.
 
