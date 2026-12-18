@@ -5,11 +5,9 @@ use std::time::SystemTime;
 
 use fontaine_sdk::core::session::SessionInfo;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind};
-use ratatui::style::{Modifier, Style};
-use ratatui::text::Line;
 
-use crate::picker::{self, ListCursor, MAX_ROWS};
-use crate::text::clip;
+use crate::overlay_view::{ListRow, ListView, OverlayView, OverlayWidget};
+use crate::picker::{self, ListCursor};
 
 /// Shown for a session that has neither a name nor a message.
 const NO_PROMPT: &str = "(no messages)";
@@ -74,8 +72,12 @@ impl ResumePicker {
             })
             .collect()
     }
+}
 
-    pub fn handle_key(&mut self, key: KeyEvent) -> ResumeKey {
+impl OverlayWidget for ResumePicker {
+    type Key = ResumeKey;
+
+    fn handle_key(&mut self, key: KeyEvent) -> ResumeKey {
         if key.kind == KeyEventKind::Release {
             return ResumeKey::None;
         }
@@ -98,90 +100,57 @@ impl ResumePicker {
         ResumeKey::None
     }
 
-    /// `max_rows` bounds the rows under the header. `plain` words the branch marker and adds
-    /// the id, for a renderer that reads rows out one at a time.
-    pub fn body_as(&self, width: usize, max_rows: usize, plain: bool) -> Vec<Line<'static>> {
-        let dim = Style::default().add_modifier(Modifier::DIM);
-        let fit = |text: String| -> String { clip(&text, width) };
-        let mut out = vec![Line::raw(fit(
-            "sessions started in this directory".to_string()
-        ))];
-        let rows = self.visible();
-        if rows.is_empty() {
-            out.push(Line::styled(
-                if !self.query.is_empty() {
-                    fit(format!("no session matches \"{}\"", self.query))
-                } else {
-                    "no other session was started in this directory".to_string()
-                },
-                dim,
-            ));
-            return out;
-        }
-        let lines: Vec<Line<'static>> = rows
+    fn view_model(&self) -> OverlayView {
+        let rows: Vec<ListRow> = self
+            .visible()
             .iter()
-            .enumerate()
-            .map(|(i, info)| {
+            .map(|info| {
                 let label = info
                     .name
                     .as_deref()
                     .or(info.first_prompt.as_deref())
                     .unwrap_or(NO_PROMPT);
                 let when = age(info.updated, self.now);
-                let text = if plain {
-                    let branch = if info.branched_from.is_some() {
-                        ", branch"
-                    } else {
-                        ""
-                    };
-                    format!("{label} ({when}{branch}, {})", short(&info.id))
-                } else {
-                    let marker = if info.branched_from.is_some() {
-                        "⎇"
-                    } else {
-                        " "
-                    };
-                    let room = width.saturating_sub(when.chars().count() + 6).max(10);
-                    let label = clip(label, room);
-                    format!("{marker} {label}  {when}")
-                };
-                let style = if i == self.selected.get() {
-                    Style::default().add_modifier(Modifier::BOLD | Modifier::REVERSED)
-                } else {
-                    Style::default()
-                };
-                Line::styled(fit(format!("  {text}")), style)
+                let branched = info.branched_from.is_some();
+                let branch = if branched { ", branch" } else { "" };
+                ListRow::Item {
+                    label: label.to_string(),
+                    plain: Some(format!("{label} ({when}{branch}, {})", short(&info.id))),
+                    trailing: Some(when),
+                    marker: Some(if branched { "⎇" } else { " " }.to_string()),
+                    current: false,
+                    dim: false,
+                }
             })
             .collect();
-        let window = max_rows.clamp(1, MAX_ROWS);
-        let start = self.selected.window_start(lines.len(), window);
-        out.extend(lines.into_iter().skip(start).take(window));
-        out
-    }
-
-    /// The filter as a prompt and what is typed, for a renderer that echoes typing instead of
-    /// redrawing the footer.
-    pub fn field(&self) -> (&'static str, String) {
-        ("filter: ", self.query.clone())
-    }
-
-    pub fn footer(&self) -> Vec<Line<'static>> {
-        let dim = Style::default().add_modifier(Modifier::DIM);
-        vec![
-            Line::raw(format!("filter: {}▏", self.query)),
-            Line::styled(
-                "type to filter · ↑/↓ select · Enter resume · Esc cancel",
-                dim,
-            ),
-        ]
+        OverlayView::List(ListView {
+            header: "sessions started in this directory".to_string(),
+            filter: Some(self.query.clone()),
+            selected: (!rows.is_empty()).then_some(self.selected.get()),
+            rows,
+            empty: Some(if self.query.is_empty() {
+                "no other session was started in this directory".to_string()
+            } else {
+                format!("no session matches \"{}\"", self.query)
+            }),
+            keys: "type to filter · ↑/↓ select · Enter resume · Esc cancel".to_string(),
+        })
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::overlay_view::render;
+    use crate::theme::Theme;
     use ratatui::crossterm::event::KeyModifiers;
+    use ratatui::style::Modifier;
+    use ratatui::text::Line;
     use std::time::Duration;
+
+    fn drawn(picker: &ResumePicker, plain: bool) -> Vec<Line<'static>> {
+        render(&picker.view_model(), 80, 10, &Theme::default(), plain).0
+    }
 
     fn key(code: KeyCode) -> KeyEvent {
         KeyEvent::new(code, KeyModifiers::NONE)
@@ -224,7 +193,7 @@ mod tests {
 
     #[test]
     fn rows_show_the_name_or_first_prompt_the_age_and_a_branch_marker() {
-        let rows = text(&picker().body_as(80, 10, false));
+        let rows = text(&drawn(&picker(), false));
         assert_eq!(rows[1], "    demo  just now");
         assert_eq!(rows[2], "    write the docs  2h ago");
         assert_eq!(rows[3], "  ⎇ fix the parser  1d ago");
@@ -232,7 +201,7 @@ mod tests {
 
     #[test]
     fn the_plain_form_words_the_marker_and_carries_the_id() {
-        let rows = text(&picker().body_as(80, 10, true));
+        let rows = text(&drawn(&picker(), true));
         assert_eq!(rows[1], "  demo (just now, aaaaaaaa)");
         assert_eq!(rows[3], "  fix the parser (1d ago, branch, cccccccc)");
     }
@@ -243,7 +212,7 @@ mod tests {
         for c in "DOCS".chars() {
             p.handle_key(key(KeyCode::Char(c)));
         }
-        let rows = text(&p.body_as(80, 10, false));
+        let rows = text(&drawn(&p, false));
         assert_eq!(rows.len(), 2);
         assert!(rows[1].contains("write the docs"));
         assert_eq!(
@@ -281,16 +250,16 @@ mod tests {
     #[test]
     fn an_empty_list_and_an_unmatched_filter_say_so() {
         let mut p = ResumePicker::new(Vec::new(), now());
-        assert!(text(&p.body_as(80, 10, false))[1].contains("no other session"));
+        assert!(text(&drawn(&p, false))[1].contains("no other session"));
         assert_eq!(p.handle_key(key(KeyCode::Enter)), ResumeKey::None);
         let mut q = picker();
         q.handle_key(key(KeyCode::Char('z')));
-        assert!(text(&q.body_as(80, 10, false))[1].contains("no session matches \"z\""));
+        assert!(text(&drawn(&q, false))[1].contains("no session matches \"z\""));
     }
 
     #[test]
     fn the_selected_row_is_reversed() {
-        let lines = picker().body_as(80, 10, false);
+        let lines = drawn(&picker(), false);
         assert!(lines[1].style.add_modifier.contains(Modifier::REVERSED));
         assert!(!lines[2].style.add_modifier.contains(Modifier::REVERSED));
     }

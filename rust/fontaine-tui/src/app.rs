@@ -35,6 +35,7 @@ use crate::input::{
 use crate::keymap::Keymap;
 use crate::model_picker::{ModelPicker, PickerKey, PickerPurpose};
 use crate::notify::PromptKind;
+use crate::overlay_view::{OverlayView, OverlayWidget};
 use crate::overlays::Layer;
 use crate::question::QuestionPanel;
 use crate::resume_picker::{ResumeKey, ResumePicker};
@@ -1272,6 +1273,16 @@ impl App {
         self.recent_warnings.push_back(message.to_string());
     }
 
+    /// The view model of the picker `layer` names, when it is open.
+    pub(crate) fn list_overlay(&self, layer: Layer) -> Option<OverlayView> {
+        match layer {
+            Layer::Models => self.models.as_ref().map(OverlayWidget::view_model),
+            Layer::Resume => self.resume.as_ref().map(OverlayWidget::view_model),
+            Layer::Rewind => self.rewind.as_ref().map(OverlayWidget::view_model),
+            _ => None,
+        }
+    }
+
     /// The first prompt that waits for an answer, in [`App::layers`] order, with its id. It
     /// looks at pending state rather than the displayed overlay, so a prompt under a panel that
     /// outranks it still counts.
@@ -2371,6 +2382,9 @@ impl App {
     pub(crate) fn device_dialog(&self) -> Option<crate::remote::Dialog> {
         use crate::remote::Dialog;
         let (kind, id) = self.pending_prompt()?;
+        if let Some(what) = host_only_what(kind) {
+            return Some(Dialog::HostOnly { what: what.into() });
+        }
         Some(match kind {
             PromptKind::Approval => {
                 let approval = self.approval.as_ref()?;
@@ -2395,24 +2409,20 @@ impl App {
                     questions: panel.all_questions().to_vec(),
                 }
             }
-            PromptKind::Elicitation => Dialog::HostOnly {
-                what: "an MCP server's request for input".into(),
-            },
-            PromptKind::Pairing => Dialog::HostOnly {
-                what: "a device pairing".into(),
-            },
-            PromptKind::GuardianOff | PromptKind::AfkReview => Dialog::HostOnly {
-                what: "a confirmation".into(),
-            },
-            PromptKind::Unavailable => Dialog::HostOnly {
-                what: "the guardian is unavailable".into(),
-            },
-            PromptKind::UsagePause => Dialog::HostOnly {
-                what: "a spent usage window".into(),
-            },
-            _ => Dialog::HostOnly {
-                what: "a prompt".into(),
-            },
+            PromptKind::Elicitation
+            | PromptKind::Server
+            | PromptKind::GuardianOff
+            | PromptKind::Pairing
+            | PromptKind::Bug
+            | PromptKind::AfkReview
+            | PromptKind::Unavailable
+            | PromptKind::UsagePause
+            | PromptKind::Skills
+            | PromptKind::Plugin
+            | PromptKind::SetupReview
+            | PromptKind::SetupComposition => {
+                unreachable!("`host_only_what` names every kind a device cannot answer")
+            }
         })
     }
 
@@ -2658,12 +2668,66 @@ impl App {
     }
 }
 
+/// What a device is told the host is waiting on, for every prompt it cannot answer; `None` for
+/// the two it can, which `device_dialog` builds as their own dialogs. Exhaustive, so a new kind
+/// must be named here.
+fn host_only_what(kind: PromptKind) -> Option<&'static str> {
+    match kind {
+        PromptKind::Approval | PromptKind::Question => None,
+        PromptKind::Elicitation => Some("an MCP server's request for input"),
+        PromptKind::Server => Some("an MCP server decision"),
+        PromptKind::GuardianOff | PromptKind::AfkReview => Some("a confirmation"),
+        PromptKind::Pairing => Some("a device pairing"),
+        PromptKind::Bug => Some("a bug report confirmation"),
+        PromptKind::Unavailable => Some("the guardian is unavailable"),
+        PromptKind::UsagePause => Some("a spent usage window"),
+        PromptKind::Skills => Some("a skill trust decision"),
+        PromptKind::Plugin => Some("a plugin approval"),
+        PromptKind::SetupReview | PromptKind::SetupComposition => {
+            Some("the auto-mode setup review")
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::confirm_prompt::ConfirmPrompt;
     use crate::denials::UnavailablePrompt;
     use crate::usage_prompt::UsagePausePrompt;
+
+    #[test]
+    fn every_prompt_kind_a_device_cannot_answer_is_named() {
+        let kinds = [
+            PromptKind::Approval,
+            PromptKind::Question,
+            PromptKind::Elicitation,
+            PromptKind::Server,
+            PromptKind::GuardianOff,
+            PromptKind::Pairing,
+            PromptKind::Bug,
+            PromptKind::AfkReview,
+            PromptKind::Unavailable,
+            PromptKind::UsagePause,
+            PromptKind::Skills,
+            PromptKind::Plugin,
+            PromptKind::SetupReview,
+            PromptKind::SetupComposition,
+        ];
+        // Only Approval and Question are answerable on a device; every other kind
+        // must have a specific description.
+        for kind in kinds {
+            match kind {
+                PromptKind::Approval | PromptKind::Question => {
+                    assert_eq!(host_only_what(kind), None, "{kind:?}");
+                }
+                _ => {
+                    let what = host_only_what(kind).unwrap_or_else(|| panic!("{kind:?}"));
+                    assert!(!what.is_empty() && what != "a prompt", "{kind:?}: {what}");
+                }
+            }
+        }
+    }
 
     fn key(code: KeyCode, modifiers: KeyModifiers) -> Input {
         Input::Key(KeyEvent::new(code, modifiers))

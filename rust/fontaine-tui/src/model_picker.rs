@@ -5,12 +5,9 @@ use fontaine_sdk::core::config::AccountKind;
 use fontaine_sdk::core::models::{AccountListing, ModelRef};
 use fontaine_sdk::core::providers::RefusedModel;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind};
-use ratatui::style::{Modifier, Style};
-use ratatui::text::Line;
 
-use crate::picker::{self, ListCursor, MAX_ROWS};
-use crate::text::clip;
-use crate::theme::Theme;
+use crate::overlay_view::{ListRow, ListView, OverlayView, OverlayWidget};
+use crate::picker::{self, ListCursor};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PickerPurpose {
@@ -335,8 +332,12 @@ impl ModelPicker {
             .filter(|row| matches!(row, Row::Model { .. }))
             .count()
     }
+}
 
-    pub fn handle_key(&mut self, key: KeyEvent) -> PickerKey {
+impl OverlayWidget for ModelPicker {
+    type Key = PickerKey;
+
+    fn handle_key(&mut self, key: KeyEvent) -> PickerKey {
         if key.kind == KeyEventKind::Release {
             return PickerKey::None;
         }
@@ -369,130 +370,94 @@ impl ModelPicker {
         PickerKey::None
     }
 
-    /// `max_rows` bounds the rows under the header (headings included), so a short terminal
-    /// still shows the header and the selection.
-    pub fn body(&self, width: usize, max_rows: usize, theme: &Theme) -> Vec<Line<'static>> {
-        self.body_as(width, max_rows, theme, false)
-    }
-
-    /// `qualified` labels each model row with its full `account/model` reference: a linear
-    /// renderer has no group headings in view when a row is announced, and two accounts can
-    /// list the same model name.
-    pub fn body_as(
-        &self,
-        width: usize,
-        max_rows: usize,
-        theme: &Theme,
-        qualified: bool,
-    ) -> Vec<Line<'static>> {
-        let bold = Style::default().add_modifier(Modifier::BOLD);
-        let dim = Style::default().add_modifier(Modifier::DIM);
-        let fit = |text: String| -> String { clip(&text, width) };
-        let mut out = vec![Line::raw(fit(self.header.clone()))];
-        let rows = self.visible();
-        if rows.is_empty() && !self.shows_manage() {
-            out.push(Line::styled(
-                if self.query.is_empty() {
-                    "no models to choose from".to_string()
-                } else {
-                    fit(format!("no model matches \"{}\"", self.query))
-                },
-                dim,
-            ));
-            return out;
-        }
+    /// Each model row carries its full `account/model` reference as `plain`: a linear renderer
+    /// has no group headings in view when a row is announced, and two accounts can list the
+    /// same model name.
+    fn view_model(&self) -> OverlayView {
+        let item = |label: String, plain: Option<String>, current: bool, dim: bool| ListRow::Item {
+            label,
+            plain,
+            trailing: None,
+            marker: None,
+            current,
+            dim,
+        };
+        let mut rows = Vec::new();
         let mut seen = 0;
-        let mut lines: Vec<Line<'static>> = Vec::new();
-        let mut selected_row = 0;
-        let mut heading = None;
-        let mut selected_heading = None;
-        for (i, row) in rows.iter().enumerate() {
-            match row {
-                Row::Heading(name) => {
-                    heading = Some(i);
-                    lines.push(Line::styled(fit(name.clone()), bold.fg(theme.heading)));
-                }
-                Row::Failed(reason) => lines.push(Line::styled(fit(format!("  {reason}")), dim)),
+        let mut selected = None;
+        for row in self.visible() {
+            rows.push(match row {
+                Row::Heading(text) => ListRow::Heading { text },
+                Row::Failed(reason) => ListRow::Note {
+                    text: format!("  {reason}"),
+                    dim: true,
+                },
                 Row::Refused {
                     label,
                     reference,
                     reason,
-                } => {
-                    let name = if qualified { reference } else { label };
-                    lines.push(Line::styled(
-                        fit(format!("  {name} — unavailable: {reason}")),
-                        dim,
-                    ));
-                }
+                } => item(
+                    format!("{label} — unavailable: {reason}"),
+                    Some(format!("{reference} — unavailable: {reason}")),
+                    false,
+                    true,
+                ),
                 Row::Model {
                     label,
                     reference,
                     current,
                 } => {
-                    let chosen = seen == self.selected.get();
-                    let mark = if *current { " (current)" } else { "" };
-                    let style = if chosen {
-                        selected_row = i;
-                        selected_heading = heading;
-                        bold.add_modifier(Modifier::REVERSED)
-                    } else {
-                        Style::default()
-                    };
-                    let name = if qualified { reference } else { label };
-                    lines.push(Line::styled(fit(format!("  {name}{mark}")), style));
+                    if seen == self.selected.get() {
+                        selected = Some(rows.len());
+                    }
                     seen += 1;
+                    let mark = if current { " (current)" } else { "" };
+                    item(label, Some(format!("{reference}{mark}")), current, false)
                 }
-            }
+            });
         }
         if self.shows_manage() {
-            let chosen = seen == self.selected.get();
-            let style = if chosen {
-                selected_row = lines.len();
-                selected_heading = None;
-                bold.add_modifier(Modifier::REVERSED)
+            if seen == self.selected.get() {
+                selected = Some(rows.len());
+            }
+            rows.push(item(MANAGE_ROW.to_string(), None, false, true));
+        }
+        OverlayView::List(ListView {
+            header: self.header.clone(),
+            filter: Some(self.query.clone()),
+            rows,
+            selected,
+            empty: Some(if self.query.is_empty() {
+                "no models to choose from".to_string()
             } else {
-                dim
-            };
-            lines.push(Line::styled(fit(format!("  {MANAGE_ROW}")), style));
-        }
-        let window = max_rows.clamp(1, MAX_ROWS);
-        let mut start = picker::window_start(selected_row, lines.len(), window);
-        if lines.len() > window
-            && let Some(h) = selected_heading
-            && selected_row - h < window
-        {
-            start = start.min(h);
-        }
-        out.extend(lines.into_iter().skip(start).take(window));
-        out
-    }
-
-    /// The filter as a prompt and what is typed, for a renderer that echoes typing instead of
-    /// redrawing the footer.
-    pub fn field(&self) -> (&'static str, String) {
-        ("filter: ", self.query.clone())
-    }
-
-    pub fn footer(&self) -> Vec<Line<'static>> {
-        let dim = Style::default().add_modifier(Modifier::DIM);
-        vec![
-            Line::raw(format!("filter: {}▏", self.query)),
-            Line::styled(
-                if self.purpose == PickerPurpose::RoleEntry {
-                    "type to filter · ↑/↓ select · Enter add to the role · Esc back"
-                } else {
-                    "type to filter · ↑/↓ select · Enter switch · Esc cancel"
-                },
-                dim,
-            ),
-        ]
+                format!("no model matches \"{}\"", self.query)
+            }),
+            keys: if self.purpose == PickerPurpose::RoleEntry {
+                "type to filter · ↑/↓ select · Enter add to the role · Esc back"
+            } else {
+                "type to filter · ↑/↓ select · Enter switch · Esc cancel"
+            }
+            .to_string(),
+        })
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::overlay_view::render;
+    use crate::picker::MAX_ROWS;
+    use crate::theme::Theme;
     use ratatui::crossterm::event::KeyModifiers;
+    use ratatui::text::Line;
+
+    fn drawn(
+        picker: &ModelPicker,
+        max_rows: usize,
+        plain: bool,
+    ) -> (Vec<Line<'static>>, Vec<Line<'static>>) {
+        render(&picker.view_model(), 80, max_rows, &Theme::default(), plain)
+    }
 
     fn key(code: KeyCode) -> KeyEvent {
         KeyEvent::new(code, KeyModifiers::NONE)
@@ -538,8 +503,8 @@ mod tests {
     }
 
     fn text(picker: &ModelPicker) -> Vec<String> {
-        picker
-            .body(80, MAX_ROWS, &Theme::default())
+        drawn(picker, MAX_ROWS, false)
+            .0
             .iter()
             .map(|l| l.spans.iter().map(|s| s.content.as_ref()).collect())
             .collect()
@@ -791,7 +756,7 @@ mod tests {
         let models: Vec<String> = (0..60).map(|i| format!("m{i:02}")).collect();
         let group = Group::new("big".into(), kind("openai-compatible"), Ok(models), vec![]);
         let mut p = picker(&[], vec![group]);
-        let rows = p.body(80, MAX_ROWS, &Theme::default());
+        let rows = drawn(&p, MAX_ROWS, false).0;
         assert_eq!(rows.len(), 1 + MAX_ROWS);
         assert_eq!(text(&p)[1], "big");
         for _ in 0..40 {
@@ -829,8 +794,8 @@ mod tests {
         for _ in 0..30 {
             p.handle_key(key(KeyCode::Down));
         }
-        let rows: Vec<String> = p
-            .body(80, 3, &Theme::default())
+        let rows: Vec<String> = drawn(&p, 3, false)
+            .0
             .iter()
             .map(|l| l.spans.iter().map(|s| s.content.as_ref()).collect())
             .collect();
@@ -873,8 +838,8 @@ mod tests {
                 "  future — unavailable: no listed family"
             ]
         );
-        let qualified: Vec<String> = p
-            .body_as(80, MAX_ROWS, &Theme::default(), true)
+        let qualified: Vec<String> = drawn(&p, MAX_ROWS, true)
+            .0
             .iter()
             .map(|l| l.spans.iter().map(|s| s.content.as_ref()).collect())
             .collect();
@@ -926,7 +891,7 @@ mod tests {
     fn the_footer_shows_the_filter() {
         let mut p = picker(&[], two_accounts());
         type_text(&mut p, "ab");
-        let footer: String = p.footer()[0]
+        let footer: String = drawn(&p, MAX_ROWS, false).1[0]
             .spans
             .iter()
             .map(|s| s.content.as_ref())

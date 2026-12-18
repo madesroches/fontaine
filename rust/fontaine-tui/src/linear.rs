@@ -891,7 +891,14 @@ mod tests {
                 vec![],
             )],
         );
-        let rows = selected(&picker.body(80, 14, &theme));
+        let (body, _) = crate::overlay_view::render(
+            &crate::overlay_view::OverlayWidget::view_model(&picker),
+            80,
+            14,
+            &theme,
+            false,
+        );
+        let rows = selected(&body);
         assert_eq!(rows.len(), 1, "{rows:?}");
         assert!(rows[0].contains("llama3"), "{rows:?}");
 
