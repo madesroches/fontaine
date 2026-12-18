@@ -101,8 +101,13 @@ Transport changes:
   `RemoteEvent`, `Dialog` and `Entry` all absorb unknown kinds. An event of a known kind can
   still fail to decode (such as `set` without `at`), and that now fails the whole host frame.
   `link.rs` clears `progress.epoch` and `progress.last_seq` before returning `Lost` for an
-  undecodable host frame, as it does for the oversized stand-in. The reconnect then gets a fresh
-  snapshot instead of a replay of the same frame, and snapshot entries decode leniently.
+  undecodable host frame, as it does for the oversized stand-in. Android connects through
+  `Controller`, whose `run_session` seeds `progress` from the stored resume point and writes it
+  back only when `epoch` and `last_seq` are both `Some`. So `run_session` calls
+  `inner.resume.forget(&session)` (`ResumePoints::forget` exists) when the link ends with either
+  cleared; otherwise the stale entry makes the next handshake send `Auth::Resume` and the hub
+  replays the same frame. This also closes the same gap in the existing oversized path. The
+  reconnect then gets a fresh snapshot, and snapshot entries decode leniently.
 - The snapshot stays `state: String`, because the host already splits it into parts
   (`split_snapshot`) and the client reassembles them; each client parses the joined text with
   `Snapshot::parse`.
@@ -276,6 +281,8 @@ Each UI keeps its own local commands and rendering:
    patterns. Remove `uuid.workspace = true` from `rust/fontaine-tui/Cargo.toml`: its only use,
    the session tag in `client_ui.rs`, is replaced by `MessageIds`.
    `remote/store.rs` uses `fs::device_key_at` with `owner_only::write_atomic`.
+   In `fontaine-remote/src/controller.rs`, `run_session` forgets the session's resume point when
+   the link ends with `epoch` or `last_seq` cleared.
 5. **Android.** Delete `model.rs` and `error_chain.rs`. Update `app.rs`, `live.rs`, `select.rs`,
    `commands.rs`, `ui/*`, `android/*` and `store.rs` as described in Design §6, and adapt the
    tests and fixtures (`fixtures::event` decodes its JSON into a `RemoteEvent`).
@@ -286,7 +293,7 @@ Each UI keeps its own local commands and rendering:
 
 ## Files to Modify
 
-- `rust/fontaine-remote/src/{mirror.rs (new), device.rs (new), error_chain.rs (new), fs.rs (new), lib.rs, protocol.rs, client.rs, hub.rs, link.rs}`,
+- `rust/fontaine-remote/src/{mirror.rs (new), device.rs (new), error_chain.rs (new), fs.rs (new), lib.rs, protocol.rs, client.rs, controller.rs, hub.rs, link.rs}`,
   `rust/fontaine-remote/tests/loopback.rs`, `rust/fontaine-remote/Cargo.toml`
 - `rust/fontaine-tui/src/remote/{event.rs, client_ui.rs, mod.rs, store.rs}`, `src/ui/remote.rs`,
   `src/app.rs`, `src/approval.rs`, `src/commands.rs`, `tests/remote.rs`, `rust/fontaine-tui/Cargo.toml` (remove `uuid`)
@@ -304,14 +311,10 @@ Each UI keeps its own local commands and rendering:
   from the wire, so dropping `ordinal`, `diff` or `clipped` would break its rendering parity.
   Android ignores what it does not draw.
 - **Hand-written `Deserialize` for `Entry`/`ToolStatus`.** An externally tagged enum cannot absorb
-  an unknown variant that carries data with `#[serde(other)]`. Android's `Value` route already
-  works and is tested.
+  an unknown variant that carries data with `#[serde(other)]`.
 - **A `TranscriptSink` trait, rather than making the TUI keep a plain `Transcripts` beside its
   `Transcript`.** A second copy would double the memory and the places where the two could
   diverge. The TUI's transcript has follow-up bookkeeping that a plain vector cannot express.
-- **`device_key_at` takes the writer.** The TUI's SDK writer sets a Windows owner-only DACL and
-  follows links, while Android's Unix-only one does not. Making the TUI use the weaker one would
-  loosen key protection on Windows.
 
 ## Decisions
 
@@ -323,8 +326,9 @@ Each UI keeps its own local commands and rendering:
   host. Before, it failed the whole attach. Reason: the issue asks for one lenient model, and a
   typed `HostMsg::Event` that failed on an unknown kind would drop the connection for both clients.
 - AFK: An undecodable host frame clears the resume point, so the reconnect gets a snapshot instead
-  of replaying the frame forever; Android's per-event "update skipped" notice gives way to that
-  resync.
+  of replaying the frame forever (the controller's `run_session` also forgets the stored resume
+  point, which Android's `Controller` would otherwise resume from); Android's per-event
+  "update skipped" notice gives way to that resync.
 - AFK: The TUI keeps sending `deny` for an answer it cannot map (`AllowAlways`/`AllowUpdated`).
   Android keeps sending nothing for an un-offered choice. Only the "never send always allow" check
   and the label strings are shared, which is the conservative reading that changes neither
@@ -383,13 +387,17 @@ All unit tests run against constructed values, with no network.
   stable across reopen, owner-only on Unix, a wrong-length file is `InvalidData`, no `.tmp` left
   behind), and `chain`'s tests move with it.
 - **fontaine-remote transport:** the `link.rs` keepalive test and the hub tests use typed events.
-  A new `link.rs` unit test feeds a frame holding a malformed `set` event (no `at`) and checks
-  that the pump ends as `Lost` and leaves `progress.epoch` and `last_seq` as `None`.
+  A new `link.rs` unit test first delivers a valid event (so `progress.epoch` and `last_seq`
+  are `Some`), then a frame holding a malformed `set` event (no `at`), and checks that the pump
+  ends as `Lost` with both fields `None`. A companion check closes the stream (an ordinary I/O
+  loss) and asserts `progress` keeps both fields.
+  A new controller-level test checks that after a link ends with cleared progress, the stored
+  resume point for that session is gone, so the next hello is a resume without `epoch`/`last_seq`
+  (a unit test of the write-back branch is enough if simpler).
   A new hub test publishes a `RemoteEvent::Set` whose entry text exceeds
   `HOST_FRAME_CAP` and checks that the published frame decodes to `RemoteEvent::Oversized`.
   `tests/loopback.rs` keeps its sequence and replay checks with typed
-  events. It is the existing real-iroh loopback test and catches what a pure unit test cannot:
-  that a typed event survives the real framing, ring and resume path.
+  events.
 - **fontaine-tui:**
   - **Wire compatibility** (new; silent-failure class: an older peer would mis-decode). For one
     entry of every `transcript::Entry` variant, and every `ToolStatus`,
