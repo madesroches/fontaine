@@ -68,20 +68,22 @@ The `remind: bool` threads through `settle_retired`, `release_tasks_of`, `bounce
 `ReleaseOnDrop` (spawn.rs), `BoardUpdateTool` (`agents/tools.rs:186`).
 
 External callers: `core/agent/messaging.rs` (`kill_agent`, `kill_agent_no_remind`,
-`retire_all_idle`, `retire_all_idle_no_remind`, `resume_child`), `core/agent/afk.rs:125-127` (the
-runtime's `_no_remind` wrappers), `core/agent/rewind.rs:91`, `core/agent.rs:1256`, `:1289`,
+`retire_all_idle`, `retire_all_idle_no_remind`, `resume_child` at :161), `core/agent/afk.rs:125-127` (the
+runtime's `_no_remind` wrappers), `core/agent/rewind.rs:91`, `:111` (`retire_idle_agents`),
+`core/agent.rs:1256`, `:1289` (`settle_retired(.., true)`),
 `core/agent/goal.rs:448` (`remind_main`), `agents/tools.rs:352` (`remind_owners`),
 `core/agent/build.rs:310-400` (tool construction), and `fontaine-sdk/tests/seam.rs`
-(`resume_child`, `wake_idle`, `slot_freed`, `TreeKills`, `AgentTool`, `SendMessageTool`),
-`tests/core_choke_point.rs`.
+(`resume_child`, `wake_idle`, `slot_freed`, `kill_agent`, `retire`/`retire_all_idle`,
+`remind_main`, `TreeKills`, `AgentTool`, `SendMessageTool`, `BoardUpdateTool` at :1404),
+`tests/core_choke_point.rs:155-169` (tool constructions).
 
 ### Other allowances
 
-- `core/agent/models.rs:56` `announce_fall_through(state, approver, agent, subject, chain, from, to, class)`
+- `core/agent/models.rs:58` `announce_fall_through(state, approver, agent, subject, chain, from, to, class)`
   — called from `models.rs:341` (method wrapper, itself 7 args) and `core/agent/goal.rs:156`.
-- `core/child_runner.rs:1353` `switch_child(shared, list, order, tried, spent, from, class, notice)`
+- `core/child_runner.rs:1354` `switch_child(shared, list, order, tried, spent, from, class, notice)`
   — called from `fall_through_child` (:1274) and `fall_back_child` (:1327).
-- `core/statusline/mod.rs:293` `build_payload(..15 args..)` — called from
+- `core/statusline/mod.rs:294` `build_payload(..15 args..)` — called from
   `fontaine-tui/src/ui/mod.rs:433` (`build_statusline_payload`), `tests/activity.rs:780`, and three
   unit tests in `statusline/mod.rs`. `Payload::with_afk` / `with_activity` exist only because
   `build_payload` leaves those fields off.
@@ -100,7 +102,7 @@ pub struct AgentTreeBuilder { limits, next_agent, names: Vec<String>, warn: Opti
 pub struct SessionWiring {
     pub teams: Option<Arc<Teams>>,          // None = `[agents] teams = false`
     pub lifecycle: Arc<dyn LifecycleGate>,
-    pub runner: Weak<dyn ChildRunner>,
+    pub runner: Option<Weak<dyn ChildRunner>>,   // None = no runner (`Weak::new` needs `Sized`)
 }
 
 impl AgentTree {
@@ -133,7 +135,7 @@ Fields in `AgentTree`:
   fast path already treats as "unknown").
 - `session: OnceLock<SessionWiring>` — set at `build()` when the builder was given one (or the
   defaults when neither `session` nor `late_session_wiring` was called), left empty with
-  `late_session_wiring()`. `teams()`, `lifecycle()` and `runner()` read it with
+  `late_session_wiring()`. `teams()`, `lifecycle()` and `runner()` (which returns `None` when no runner was given) read it with
   `expect("the session wires the agent tree before it runs")`, so a forgotten wire fails loudly
   instead of silently running without teams or hooks. `wire_session` uses `OnceLock::set` and
   panics (`expect`) on a second call. `teams()` keeps returning `Option<Arc<Teams>>`, whose `None`
@@ -162,7 +164,7 @@ cell and pass it to both; tests that only need a fixed root mode pass `.root_mod
    `Arc<SubagentGate>` (in `HookStages`/`Gates`) instead of setting them.
 4. `subagent_support` takes the tool server, drops `wire_root_tree`, and returns the runner as now.
 5. `AgentRuntime::new` calls `tree.wire_session(SessionWiring { teams, lifecycle, runner:
-   Arc::downgrade(&runner_dyn) })` right after `subagent_support`, before `build_agent` and
+   Some(Arc::downgrade(&runner_dyn)) })` right after `subagent_support`, before `build_agent` and
    `rebuild_agents` — the first points that can read those collaborators. The implementer
    confirms nothing between `agent_tree` and that call reads `teams()`/`lifecycle()`/`runner()`
    (the late-wiring `expect` makes any such read a test failure, not a silent difference).
@@ -200,7 +202,7 @@ two adjacent bools stop being positional.
 `messaging.rs`, `rewind.rs`, `agent.rs` use. The runtime's public
 `kill_agent_no_remind`/`retire_idle_agents_no_remind` collapse into `kill_agent(id, Remind)` and
 `retire_idle_agents(why, Remind)`; callers in `afk.rs`, `rewind.rs`, the TUI
-(`ui/mod.rs:1091`, `ui/actions.rs`, `ui/remote.rs:1281`) and `tests/agent_resume.rs:484` are updated.
+(`ui/mod.rs:1091`, `ui/remote.rs:1281`; `ui/actions.rs:36` calls the TUI's own `kill_agent`, not the runtime's) and `tests/agent_resume.rs:484` are updated.
 
 **Revival arguments.** `resume_inner` builds one value that `revive_failed` and `killed_revival`
 consume:
@@ -239,8 +241,10 @@ struct Revival {
   otherwise duplicate become small constructors on the field types, so the TUI does not re-derive
   them: `ModelInfo::new(model: String)` (id and display name), `WorkspaceInfo::new(cwd, project_dir,
   added_dirs)`, `EffortInfo::from(Effort)` (or `Option<Effort>` mapped by the caller),
-  `ContextWindowInfo::from_usage(used, window) -> Option<Self>` (wraps `used_percentage`),
-  `CostInfo { total_cost_usd }` directly, and `account_usage` as `usage.iter().map(AccountUsage::json)`.
+  `ContextWindowInfo::from_usage(used: Option<u64>, window: Option<u32>) -> Option<Self>` (wraps
+  `used_percentage`), `CostInfo { total_cost_usd }` directly, and `account_usage` as
+  `usage.iter().map(AccountUsage::json).collect()`. The literal also sets `cwd` (a separate copy of
+  `workspace.current_dir`), `mode` (`mode.as_str().to_string()`) and `guardian: GuardianInfo { model, off }`.
   `Payload::with_afk` and `Payload::with_activity` are removed: the literal sets `afk` and
   `activity` directly. The unit tests in `statusline/mod.rs` and `tests/activity.rs` build their
   payload through one test helper each (a struct literal).
@@ -266,7 +270,13 @@ struct Revival {
    `root_mode_source`; `StateParams.mode: ModeCell`; drop the `set_root_mode` call. In
    `core/agent/setup.rs` and `core/agent.rs`: the production order above. Update every test
    construction site listed in Current State, `fontaine-tui/src/ui/test_support.rs` and
-   `fontaine-evals/src/none.rs`.
+   `fontaine-evals/src/none.rs`. Sites that mutate the tree after building it change shape:
+   `seam.rs:499` (root mode AcceptEdits→Auto mid-test) uses a shared mode cell (`ModeCell` or a
+   closure over its own cell) written mid-test; `rig_with`/`team_rig_with` (`seam.rs:265-285`,
+   `:1375-1399`), `tests/core_common/pipeline.rs` Options/Rig, `agent_pipeline.rs` `rig_for_spawns`
+   (:654) and the `tree()` helper in `tree.rs` tests (:735; callers at :1981-:2116) take root
+   tools, warn sink and optional teams/runner as parameters up front (`team_rig_with` passes them
+   into `rig_with`).
 4. Run the full check set from `rust/` (`cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`,
    `cargo test`, rustdoc) and confirm `rg 'too_many_arguments'` no longer lists `spawn.rs`,
    `models.rs`, `child_runner.rs` or `statusline/mod.rs`.
@@ -279,7 +289,7 @@ struct Revival {
 - Test construction sites: `core/{questions,permissions,steering,export}.rs`, `core/gate/usage.rs`,
   `rust/fontaine-sdk/tests/{seam,agent_pipeline,core_choke_point,agent_resume,activity,teams}.rs`,
   `tests/core_common/pipeline.rs`
-- `rust/fontaine-tui/src/ui/{mod,actions,remote,test_support}.rs`
+- `rust/fontaine-tui/src/ui/{mod,remote,test_support}.rs`
 - `rust/fontaine-evals/src/none.rs`
 
 ## Trade-offs
@@ -291,16 +301,9 @@ struct Revival {
   gates (where a missed upgrade silently skips a hook — worse than today). One `OnceLock`, set
   once, read with `expect`, removes the silent-difference failure mode the issue is about while
   keeping the cycle where it already is.
-- **`Option` root tools kept.** Making root tools mandatory would force every test tree to invent
-  a tool list; `None` is already a meaningful "unknown" that the fast path treats conservatively.
-  Production always sets it at build, so it can no longer be forgotten between steps.
-- **`set_pause_clock` and `set_root_model` kept.** The first is not in the issue and sits in
-  `Inner`; the second is a runtime update on model switch, not wiring.
 - **Free functions to methods vs. a context struct passed by reference.** Methods on a cloneable
   `Spawner` read the same as today's calls and let the tools hold one field; the tree and ledger
   stay public fields so callers that only need the tree keep using it directly.
-- **`build_payload` removed rather than given a params struct.** `Payload` already is that struct;
-  a params struct would duplicate it. The few derivations move to constructors on the field types.
 
 ## Documentation
 
@@ -322,9 +325,10 @@ This is a behavior-preserving refactor; the existing suites are the main guard: 
   `root_mode_source` changes `root_posture_now()` (replaces the `set_root_mode` coverage at
   `tree.rs:904`/`:920`).
 
-In `spawn.rs`/`seam.rs`: the existing AFK-stop tests cover `Remind::No` (they used the
-`_no_remind` variants via the runtime); confirm one test asserts no owner reminder is queued after
-`kill_agent(id, Remind::No)`, adding one if none does. `statusline`: the existing payload JSON
+New `seam.rs` test for `Remind::No`: teams on, no wake hold, a claimable task on an owner's board;
+call `kill_agent(id, Remind::No)` directly and assert no `Reminder` reaches the owner or the root,
+and contrast with `Remind::Yes`, which does produce one. (The only AFK-stop test,
+`tests/teams.rs:356`, never checks reminders.) `statusline`: the existing payload JSON
 tests keep their assertions on the serialized fields (model id/display name, workspace,
 context percentage, cost, effort), now built through the new constructors.
 
