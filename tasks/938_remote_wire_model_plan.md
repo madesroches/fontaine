@@ -1,0 +1,394 @@
+# Remote Wire Model in fontaine-remote Plan
+
+**GitHub Issue**: https://github.com/madesroches/fontaine/issues/938
+
+## Overview
+
+The device-side remote-control model is defined twice: the host's writer types in `fontaine-tui`
+and a hand-written lenient reader copy in `fontaine-android`, kept in step only by a cross-crate
+test. The client rules (how events change a local transcript, how a typed line is routed, message
+ids, the refusal for older hosts, never sending "always allow") are written twice as well. This
+plan moves the wire DTOs and those transport-level client rules into `fontaine-remote`, the
+core-free crate both already depend on. `HostMsg::Event` and `ClientEvent::Event` then carry a
+typed `RemoteEvent` instead of `serde_json::Value`. Android's copy of `chain` and its owner-only
+`write_atomic` and device-key helpers move there too. This is groundwork for #904, which adds
+form and panel view models to the same stream.
+
+## Current State
+
+- **Transport.** `fontaine-remote/src/protocol.rs:252` `HostMsg::Event { epoch, seq, event:
+  serde_json::Value }`, and `client.rs:146` `ClientEvent::Event` likewise. `hub.rs:270`
+  `Hub::publish(event: Value)` replaces an over-cap frame with `json!({"kind":"oversized"})`.
+  `link.rs:171` matches that sentinel with `event["kind"] == "oversized"`. Hub and loopback tests
+  publish arbitrary JSON (`json!({"n": i})`).
+- **Writer types** (`fontaine-tui/src/remote/event.rs`, all `pub(crate)`): `AgentSummary`,
+  `SkillSummary`, `Status` (with `Status::of(&App)`), `Dialog`, `RemoteEvent`, `Snapshot`, plus
+  `MirrorTracker` (the diff), `capped`/`FIELD_CAP`. The entries are the TUI's own
+  `transcript::Entry`/`ToolStatus`/`ToolOutput` (`transcript.rs:30-110`), which are serde
+  externally tagged. `Status.todos` is the SDK's `TodoItem`. `Dialog` uses the SDK's
+  `DiffPreview` (`core/preview.rs:28-53`) and `ask_user::Question` (both `deny_unknown_fields`).
+  `Notice` uses `core::notice::Severity`.
+- **Reader types** (`fontaine-android/src/model.rs`): a lenient copy. `Entry` is decoded through a
+  `Value` so an unknown kind becomes `Entry::Other(kind)`. `ToolStatus` has `Unknown`. `Dialog`
+  and `RemoteEvent` have `#[serde(other)] Unknown`. Every struct is `#[serde(default)]`. The
+  simplified `Entry` drops `id`, `ordinal`, `diff`, `clipped`, `exit_code`, keeps `output` as
+  `Option<String>`, `Notice.warning: bool`, and for streaming reasoning shows `live`.
+- **Contract test.** `event.rs` `the_android_mirror_decodes_what_the_host_publishes` serializes host
+  output and decodes it with `fontaine_android::model`. It also checks every cycle mode against
+  `fontaine_android::app::MODE_LABELS`. `fontaine-tui` dev-depends on `fontaine-android` for this,
+  and for `the_device_command_picker_is_exactly_what_the_host_offers`
+  (`fontaine_android::commands::DEVICE_COMMANDS`).
+- **TUI attach client** (`fontaine-tui/src/remote/client_ui.rs`): `apply_event`/`apply_snapshot`
+  (lines 70-136) route events to `Transcript::mirror_set/append/truncate` (`transcript.rs:794-860`)
+  by agent. `RemoteClientUi::message_id` (`c-<uuid8>-n`) and `line` (lines 398-458) route a line to
+  `Line`, `Slash` or `Prompt` on `lines`, with `OLD_HOST_SHELL` (line 37). `take_answer`
+  (lines 327-347) maps an answer to a label and turns `AllowAlways` into `deny`. The attach loop
+  (lines 637-648) fails the attach on an event or snapshot it cannot decode.
+- **Android** (`fontaine-android/src/app.rs`): `Mirror` (line 153, `impl` at 840) holds
+  `entries`/`entries_by_agent`, `apply` (1095-1135) does the same routing over plain `Vec<Entry>`,
+  `message_id` (`a-<hex8>-n`, 872), `send_prompt` (881-930) the same routing plus Android-only
+  checks (reconnecting, `MAX_MESSAGE_BYTES`, subagent view `MAIN_ONLY`), `OLD_HOST_SHELL` (26),
+  `MODE_LABELS`/`mode_label` (30-43), `ALWAYS` (62) used by `answer_approval` (990-1008) and the
+  dialog view (1256). An event that does not decode becomes a notice.
+- **Choice vocabulary.** The host's labels are `approval::Choice::label`
+  (`fontaine-tui/src/approval.rs:40-47`). The device side repeats `"allow session"`
+  (`client_ui.rs:265`) and `"always allow"` (Android).
+- **Helpers.** `fontaine-android/src/error_chain.rs` is a copy of `fontaine_sdk::error_chain::chain`.
+  `fontaine-android/src/store.rs:101-122` `write_atomic` (0600 on Unix, no Windows ACL) and
+  `device_key` (124-138). `fontaine-tui/src/remote/store.rs:58-75` `key_at` uses the SDK's
+  `owner_only::write_atomic` (Windows DACL, link-aware) and `ensure_dir`.
+- **Record.** `tasks/fontaine_harness_plan.md` describes `fontaine-remote` as "core-free, no file
+  I/O" (workspace layout, line 237), the dependency note at 257, and the 2026-11-18 (#710)
+  decision that the app keeps its own lenient mirror (line 502).
+
+## Design
+
+### 1. The wire model: `fontaine_remote::mirror`
+
+New module `fontaine-remote/src/mirror.rs` (re-exported at the crate root as needed) owns every
+type in the event stream and snapshot.
+
+- `Entry`, `ToolStatus`, `ToolOutput`, `Severity`: the full TUI shape, with the same variant and
+  field names, so the JSON is byte-identical to what hosts send today. `Entry` gains
+  `Other(String)`, a kind this build does not know. `ToolStatus` gains `Unknown`, and `Severity`
+  gains `#[serde(other)] Unknown`.
+  - `Serialize` is derived (externally tagged), exactly as the TUI's derive serializes now.
+  - `Deserialize` for `Entry` and `ToolStatus` is hand-written through `serde_json::Value`, as
+    Android does today. An unknown kind is `Other(kind)` and an unknown status is `Unknown`. Every
+    missing field takes its default (`""`, `false`, `0`, `None`).
+  - A helper `Entry::shown_reasoning(&self) -> Option<&str>` returns `live` while streaming and
+    `text` otherwise. This is the rule both renderers follow.
+- `DiffPreview`, `DiffLine` (with `old_no`/`new_no`), `DiffKind` (`#[serde(other)] Unknown`),
+  `Question` (`multiSelect` rename with the `multi_select` alias), `QuestionOption`, `TodoItem`, and
+  `TodoStatus` (`snake_case`, `#[serde(other)] Unknown`). These are lenient copies of the SDK
+  shapes: `#[serde(default)]`, with no `deny_unknown_fields`.
+- `AgentSummary`, `SkillSummary`, `Status`, `Dialog`, `RemoteEvent`, `Snapshot` move from
+  `event.rs`. `Status` is the TUI's superset (`effort`, `afk_stopped`, `guardian_off` included)
+  with `#[serde(default)]` on the struct. `Dialog` and `RemoteEvent` keep their tags
+  (`dialog`/`kind`, `snake_case`) and gain `#[serde(other)] Unknown`.
+- `RemoteEvent::Oversized` serializes as `{"kind":"oversized"}`, the hub's existing stand-in, so
+  the sentinel becomes a typed variant.
+- `Snapshot::parse(&str)` stays a convenience.
+
+Transport changes:
+
+- `HostMsg::Event { epoch, seq, event: RemoteEvent }`, and
+  `ClientEvent::Event { epoch, seq, event: RemoteEvent }`.
+- `Hub::publish(&self, event: &RemoteEvent)`. The over-cap fallback publishes
+  `RemoteEvent::Oversized`.
+- `link.rs` matches `HostMsg::Event { event: RemoteEvent::Oversized, .. }`.
+- Frame decoding cannot regress into dropping the connection on a newer host's event, because
+  `RemoteEvent`, `Dialog` and `Entry` all absorb unknown kinds. A frame that is still malformed
+  (such as `set` without `at`) stays "undecodable message", as any malformed frame is today.
+- The snapshot stays `state: String` on the wire and in `ClientEvent::Snapshot`. It must be split
+  into parts, and each client parses it with `Snapshot::parse`.
+
+### 2. The client mirror: shared event application
+
+Also in `mirror.rs`:
+
+```rust
+/// Where a device keeps the transcripts it mirrors. Positions are the host's.
+pub trait TranscriptSink {
+    fn set(&mut self, agent: Option<&str>, at: usize, entry: Entry);
+    fn append(&mut self, agent: Option<&str>, at: usize, text: &str, streaming: bool);
+    /// Whether anything was removed.
+    fn truncate(&mut self, agent: Option<&str>, len: usize) -> bool;
+    /// The host dropped this agent's transcript; a view on it returns to main.
+    fn agent_gone(&mut self, agent: &str);
+    /// Drops every agent transcript `keep` refuses (a snapshot replaced the state).
+    fn retain_agents(&mut self, keep: &dyn Fn(&str) -> bool);
+}
+
+pub enum Applied {
+    Transcript,
+    /// The main transcript was truncated to zero and entries were cut: the host cleared it.
+    Cleared,
+    Status(Box<Status>),
+    Dialog(Option<Dialog>),
+    /// `Unknown` (a newer host) or `Oversized` (never delivered; the link drops the connection).
+    Ignored,
+}
+
+pub fn apply_event(sink: &mut impl TranscriptSink, event: RemoteEvent) -> Applied;
+/// Replaces every transcript with the snapshot's; returns its status and dialog.
+pub fn apply_snapshot(sink: &mut impl TranscriptSink, snapshot: Snapshot)
+    -> (Option<Status>, Option<Dialog>);
+```
+
+`Transcripts { main: Vec<Entry>, agents: BTreeMap<String, Vec<Entry>> }` is the plain model, and
+it implements the sink:
+
+- `set` replaces at `at < len`, pushes at `at == len`, and ignores anything further.
+- `append` extends an `Assistant` (text) or a `Reasoning` (text and live).
+- `truncate` cuts and reports whether anything went.
+- An agent transcript starts empty the first time the host names it.
+
+Android uses `Transcripts` directly. The TUI implements `TranscriptSink` on an adapter over its
+`App`, built on the existing `mirror_set/append/truncate`. `agent_gone` also calls
+`app.view(None)` when that agent is on screen, and `retain_agents` covers the snapshot's agent
+pruning. `Applied::Cleared` is what sets `app.reprint` today.
+
+### 3. The client rules: `fontaine_remote::device`
+
+New module `fontaine-remote/src/device.rs`:
+
+- `ALLOW_ONCE`, `ALLOW_SESSION`, `ALWAYS_ALLOW`, `DENY`: the approval labels. The host's
+  `approval::Choice::label` and the host's device-answer check use them, so both sides name the
+  same strings.
+- `OLD_HOST_SHELL` is the refusal text.
+- `MODE_LABELS` and `mode_label(name)` hold the device labels for the host's settings names. A name
+  the table does not hold shows as itself. They move from Android.
+- `MessageIds::new(prefix)` produces `<prefix>-<hex8>-<n>`, with the tag from `fresh_key()`. The TUI
+  uses prefix `c` and Android uses `a`, as today. `MessageIds::next()`.
+- `HostCaps { lines: bool, modes: Vec<String> }` with `HostCaps::of(&Status)`, which records what
+  the host's last status says it accepts.
+- `route_line(text: &str, lines: bool, id: String) -> Result<ClientMsg, Refused>` takes a trimmed,
+  non-empty line:
+  - a `!` line to a host without `lines` is `Err(Refused::OldHostShell)`;
+  - a host with `lines` gets `Line`;
+  - otherwise a `/` line is `Slash` and anything else is `Prompt`.
+
+  `Refused::describe()` returns `OLD_HOST_SHELL`.
+- `approval_answer(id, choice, feedback, offered: &[String]) -> Option<ClientMsg>` returns `None`
+  for `ALWAYS_ALLOW` (any case) or a choice the dialog did not offer. Blank feedback becomes `None`.
+- `device_choices(choices) -> impl Iterator<Item = &str>` returns the offered labels without
+  `ALWAYS_ALLOW`.
+
+Each UI keeps its own local commands and rendering:
+
+- **TUI:** `/detach`, `/vim`, `/copy`, `HOST_SIDE`, the Shift+Tab `next_mode`, and the
+  question-answer rules.
+- **Android:** the size limit, `MAIN_ONLY` for a subagent view, and the reconnecting gate.
+
+### 4. Helpers
+
+- `fontaine_remote::error_chain::chain`, moved from Android with its tests. Android imports it.
+  The SDK keeps its own: `fontaine-remote` does not depend on the SDK, and the SDK does not depend
+  on `fontaine-remote`.
+- `fontaine_remote::fs`:
+  - `write_atomic_owner_only(path, bytes)`, Android's `write_atomic` unchanged.
+  - `device_key_at(path, write: impl FnOnce(&Path, &[u8]) -> io::Result<()>) -> io::Result<[u8; 32]>`:
+    it reads the key and creates a fresh one through `write` when none exists. A file of the wrong
+    length is `InvalidData`, never a new identity.
+  - Android passes `write_atomic_owner_only`. The TUI keeps the SDK's `owner_only::write_atomic`
+    (Windows DACL) and its own `ensure_dir`, and passes them as `write`. The rule moves; the
+    platform-specific write stays where it is stronger.
+  - The crate still does no file I/O of its own. These act only on a path a caller hands them.
+
+### 5. The TUI host and attach client
+
+- `remote/event.rs` keeps `MirrorTracker`, `Status::of` (it becomes a free function
+  `status_of(&App) -> Status`, because `Status` is now foreign), `summarize_agents`, and the
+  capping.
+- It gains `to_wire(&transcript::Entry) -> mirror::Entry` and the SDK-to-wire conversions for
+  `DiffPreview`, `Question` and `TodoItem`.
+- The tracker compares and stores wire entries, so it is unchanged apart from types. Its `Append`
+  check matches `mirror::Entry::Assistant`.
+- `capped` works on the wire entry.
+- `client_ui.rs` adds `from_wire(mirror::Entry) -> transcript::Entry` and wire-to-SDK conversions:
+  - `Other(kind)` becomes a warning `Notice` that names the kind, in the host's position, so later
+    positions still line up.
+  - `ToolStatus::Unknown` becomes `Interrupted`.
+  - `DiffKind::Unknown` becomes `Context`.
+  - `TodoStatus::Unknown` becomes `Pending`.
+  - `Dialog::Unknown` is treated like `HostOnly { what: "a prompt" }`.
+- It uses `apply_event`/`apply_snapshot`, `MessageIds`, `route_line` and `approval_answer`.
+  `AllowAlways` and `AllowUpdated` still fall back to sending `deny`, as today.
+- The attach loop stops failing on an event it cannot decode. That case can no longer reach it,
+  because `ClientEvent::Event` is typed. The snapshot path still fails the attach when
+  `Snapshot::parse` errors.
+- `ui/remote.rs:1013` publishes `&event`.
+- `remote/mod.rs` re-exports `AgentSummary` and `SkillSummary` from `fontaine_remote::mirror` for
+  `App`'s fields and `commands::skill_summaries`.
+
+### 6. Android
+
+- `model.rs` is deleted. Imports move to `fontaine_remote::mirror`, and `model.rs`'s
+  lenient-decoding tests move to `fontaine-remote`.
+- `Mirror`:
+  - holds `transcripts: Transcripts`, `status`, `dialog` and `ids: MessageIds`;
+  - `apply` becomes `apply_event` plus handling of `Applied::Status`/`Dialog`;
+  - snapshot handling uses `apply_snapshot`;
+  - `agent_gone`'s view reset happens through a small sink wrapper, or after `Applied`, whichever
+    reads simpler;
+  - `send_prompt` keeps its Android-only checks and then calls `route_line` (or builds
+    `AgentMessage` for a subagent view);
+  - `answer_approval` calls `approval_answer`, and the dialog view uses `device_choices`.
+- Renderers adapt to the full entry:
+  - `output.as_ref().map(|o| o.text.as_str())`;
+  - `severity == Severity::Warning` for `warning`;
+  - `shown_reasoning()` for reasoning;
+  - `TodoStatus` for the todo glyphs in `ui/overlays.rs`.
+- `error_chain.rs` is deleted; `fontaine_remote::error_chain::chain` replaces it. `store.rs` uses
+  `fontaine_remote::fs`.
+
+## Implementation Steps
+
+1. **fontaine-remote wire model.** Add `mirror.rs` with the DTOs, the lenient `Deserialize`s,
+   `Transcripts`, `TranscriptSink`, `apply_event`, `apply_snapshot` and `Applied`. Type
+   `HostMsg::Event`, `ClientEvent::Event` and `Hub::publish`, and add `RemoteEvent::Oversized`.
+   Update `link.rs`, `hub.rs` tests and `tests/loopback.rs` to publish real events (for example
+   `RemoteEvent::Truncate { len: n, agent: None }`). Move Android's `model.rs` tests here.
+2. **fontaine-remote rules and helpers.** Add `device.rs`, `error_chain.rs` and `fs.rs` with
+   tests. Add `tempfile` as a dev-dependency. Re-export from `lib.rs`.
+3. **TUI host.** In `remote/event.rs`, delete the moved types and add `to_wire`, `status_of` and
+   the SDK conversions. Update `MirrorTracker`, `capped`, `ui/remote.rs`, `app.rs`
+   (`device_dialog`, `agent_summaries`, `device_skills`, the device-answer check using
+   `device::ALWAYS_ALLOW`), `approval.rs` (`Choice::label` from the constants), `commands.rs` and
+   `remote/mod.rs`.
+4. **TUI attach client.** In `remote/client_ui.rs`, add `from_wire`, the `App` sink adapter, and
+   the shared `apply_*`, `MessageIds`, `route_line` and `approval_answer`. Drop the local
+   `OLD_HOST_SHELL`. Drop the `uuid` dependency if nothing else in `fontaine-tui` uses it.
+   `remote/store.rs` uses `fs::device_key_at` with `owner_only::write_atomic`.
+5. **Android.** Delete `model.rs` and `error_chain.rs`. Update `app.rs`, `live.rs`, `select.rs`,
+   `commands.rs`, `ui/*`, `android/*` and `store.rs` as described in Design §6, and adapt the
+   tests and fixtures (`fixtures::event` decodes its JSON into a `RemoteEvent`).
+6. **Tests across crates.** Replace `the_android_mirror_decodes_what_the_host_publishes` with the
+   wire-compat and coverage tests below. Keep the `fontaine-android` dev-dependency only for the
+   command-picker test.
+7. **Record and docs.** See Documentation.
+
+## Files to Modify
+
+- `rust/fontaine-remote/src/{mirror.rs (new), device.rs (new), error_chain.rs (new), fs.rs (new), lib.rs, protocol.rs, client.rs, hub.rs, link.rs}`,
+  `rust/fontaine-remote/tests/loopback.rs`, `rust/fontaine-remote/Cargo.toml`
+- `rust/fontaine-tui/src/remote/{event.rs, client_ui.rs, mod.rs, store.rs}`, `src/ui/remote.rs`,
+  `src/app.rs`, `src/approval.rs`, `src/commands.rs`, `rust/fontaine-tui/Cargo.toml` (maybe `uuid`)
+- `rust/fontaine-android/src/{model.rs (deleted), error_chain.rs (deleted), lib.rs, app.rs, live.rs, select.rs, commands.rs, store.rs, ui/*.rs, android/*.rs}`
+- `tasks/fontaine_harness_plan.md`, `docs/architecture.md` / `docs/android.md` / `docs/remote.md`
+  where they describe this
+
+## Trade-offs
+
+- **One lenient DTO with the full TUI shape, rather than the TUI's own `Entry` in
+  `fontaine-remote`.** The TUI's `Entry` and `ToolStatus` are rendering state that the transcript
+  mutates. `fontaine-remote` cannot hold them without carrying TUI concerns, and the TUI cannot
+  derive a lenient decoder on them without changing its session-persistence format. A DTO plus two
+  conversion functions keeps each side's type its own. The conversions are total and tested.
+- **The full shape, rather than Android's reduced one.** The TUI client rebuilds its transcript
+  from the wire, so dropping `ordinal`, `diff` or `clipped` would break its rendering parity.
+  Android ignores what it does not draw.
+- **Hand-written `Deserialize` for `Entry`/`ToolStatus`.** An externally tagged enum cannot absorb
+  an unknown variant that carries data with `#[serde(other)]`. Android's `Value` route already
+  works and is tested.
+- **A `TranscriptSink` trait, rather than making the TUI keep a plain `Transcripts` beside its
+  `Transcript`.** A second copy would double the memory and the places where the two could
+  diverge. The TUI's transcript has follow-up bookkeeping that a plain vector cannot express.
+- **`device_key_at` takes the writer.** The TUI's SDK writer sets a Windows owner-only DACL and
+  follows links, while Android's Unix-only one does not. Making the TUI use the weaker one would
+  loosen key protection on Windows.
+
+## Decisions
+
+- AFK: `fontaine-remote` keeps "no file I/O of its own". The new `fs` helpers act only on a path a
+  caller hands them, and the plan's workspace-layout line is amended to say so. Reason: the issue
+  asks for the helpers there, and this is the reading that keeps the crate's stated boundary.
+- AFK: The TUI attach client becomes lenient like Android. An unknown entry kind becomes a warning
+  notice at the host's position, an unknown event is ignored, and an unknown dialog waits on the
+  host. Before, it failed the whole attach. Reason: the issue asks for one lenient model, and a
+  typed `HostMsg::Event` that failed on an unknown kind would drop the connection for both clients.
+- AFK: The TUI keeps sending `deny` for an answer it cannot map (`AllowAlways`/`AllowUpdated`).
+  Android keeps sending nothing for an un-offered choice. Only the "never send always allow" check
+  and the label strings are shared, which is the conservative reading that changes neither
+  client's visible behavior.
+
+## Documentation
+
+- `tasks/fontaine_harness_plan.md`:
+  - Amend the workspace-layout lines for `fontaine-remote` (it owns the device wire model and
+    client rules, and does no file I/O of its own) and `fontaine-android` (no `model` module).
+  - Amend the dependency note: `fontaine-tui` dev-depends on `fontaine-android` only for the
+    command-picker test.
+  - Add a dated Decisions line, in the #710 subject's subsection, that supersedes the
+    2026-11-18 (#710) lenient-mirror line: "the wire DTOs live in `fontaine-remote::mirror`; both
+    clients use them."
+- `docs/architecture.md`: if it lists `fontaine-remote`'s responsibility or the crate graph, add
+  that it owns the device wire model.
+- `docs/android.md:215` stays true. `docs/remote.md`: one sentence in its limitations section that
+  an attached terminal shows an entry kind from a newer host as a notice instead of disconnecting.
+
+## Testing Strategy
+
+All unit tests run against constructed values, with no network.
+
+- **fontaine-remote `mirror`** (moved from Android `model.rs`, plus new):
+  - an unknown entry kind becomes `Other` while the rest decode;
+  - unknown events and dialogs become `Unknown`;
+  - an unknown tool status becomes `Unknown`, and an unknown diff or todo kind becomes `Unknown`;
+  - missing fields default (a tool without `call`, a status without `modes`, `skills`, `session`,
+    `lines` or `agents`, a snapshot without `agent_entries`);
+  - `{"kind":"oversized"}` round-trips as `Oversized`;
+  - `Transcripts` under `apply_event`:
+    - set in range, at the end, and past the end (ignored);
+    - append to assistant and to reasoning;
+    - `truncate` reports a cut, and a main truncate to zero that cut entries is `Cleared`, while
+      an agent's or an empty one is not;
+    - `agent_gone`;
+    - an agent transcript is created on first mention;
+  - `apply_snapshot` drops agents absent from the snapshot.
+- **fontaine-remote `device`:**
+  - `route_line`: a `!` line without `lines` is refused with `OLD_HOST_SHELL`; with `lines`,
+    every line is `Line`; without it, `/x` is `Slash` and text is `Prompt`;
+  - `approval_answer` refuses `always allow` in any case and un-offered choices, and blank feedback
+    becomes `None`;
+  - `device_choices` filters `always allow`;
+  - two `MessageIds` ids differ, and they carry their prefix;
+  - `mode_label` of an unknown name is the name itself.
+- **fontaine-remote `fs`/`error_chain`:** Android's existing store tests for the key move here (key
+  stable across reopen, owner-only on Unix, a wrong-length file is `InvalidData`, no `.tmp` left
+  behind), and `chain`'s tests move with it.
+- **fontaine-remote transport:** the `link.rs` keepalive test and the hub tests use typed events.
+  The hub test for an over-cap event checks that the published frame decodes to
+  `RemoteEvent::Oversized`. `tests/loopback.rs` keeps its sequence and replay checks with typed
+  events. It is the existing real-iroh loopback test and catches what a pure unit test cannot:
+  that a typed event survives the real framing, ring and resume path.
+- **fontaine-tui:**
+  - **Wire compatibility** (new; silent-failure class: an older peer would mis-decode). For one
+    entry of every `transcript::Entry` variant, and every `ToolStatus`,
+    `serde_json::to_value(&entry) == serde_json::to_value(to_wire(&entry))`. The same holds for a
+    `Dialog` carrying a `DiffPreview` and a `Question` against its SDK-typed serialization, and for
+    `TodoItem`. This replaces the cross-crate contract and pins byte compatibility with builds on
+    either side of this change.
+  - **Lossless round trip:** `from_wire(to_wire(e)) == e` for every variant.
+  - The existing `a_device_built_only_from_events_renders_the_host_transcript`, agent, snapshot,
+    clear and status tests keep running through the shared `apply_*`.
+  - The mode-label check moves to `fontaine_remote::device::mode_label`: every `cycle_modes()`
+    name has an entry in `MODE_LABELS`.
+  - `client_ui` tests: an `Other` entry lands as a notice at its position and a later `Set` still
+    addresses the right entry; an `Unknown` dialog shows the host-waiting line. The existing
+    line-routing and approval tests keep passing.
+  - `approval.rs`: `Choice::label` equals the `device` constants.
+- **fontaine-android:** the existing `app.rs`, `live.rs`, `select.rs` and `ui/tests.rs` tests,
+  adapted to the full entry shape. They are the coverage for Android's use of the shared rules
+  (`message_ids_differ`, old-host shell refusal, always-allow refusal, agent routing).
+- **Workspace gates:**
+  - from `rust/`: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`,
+    `cargo test`, `RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --workspace`;
+  - the Windows cross-check
+    `IMGUI_SYS_SKIP_CC=1 cargo clippy --all-targets --target x86_64-pc-windows-gnu -- -D warnings`,
+    because `fs.rs` has `cfg(unix)` code.
+
+## Open Questions
+
+None. The decisions above settle the choices that the issue leaves open.
