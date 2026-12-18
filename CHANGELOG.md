@@ -145,6 +145,15 @@ All notable changes are recorded here. The format follows
   confirmation, a skill trust decision, a plugin approval, the auto-mode setup review) instead of
   "a prompt". The `/model`, `/resume` and `/rewind` pickers share one overlay trait and a
   serialisable view model that the terminal draws from; their text is unchanged (#934).
+- **Breaking:** `AgentTree` is built with `AgentTree::builder(..)` (root mode, root tools, root
+  model and warn sink up front) and gets its teams, lifecycle gate and runner once through
+  `wire_session(SessionWiring)`; `AgentTree::new` and `set_teams`, `set_lifecycle`, `set_warn`,
+  `set_runner`, `set_root_mode` and `set_root_tools` are gone, and a tree read before it is wired
+  panics instead of running without teams or hooks. `StateParams.mode` is a shared `ModeCell`. The
+  `agents::spawn` free functions are methods on `Spawner { tree, ledger }`, the `_no_remind`
+  variants are a `Remind` argument (also on `AgentRuntime::kill_agent` and
+  `retire_idle_agents`), and the agent tools hold a `spawner`. `statusline::build_payload`,
+  `Payload::with_afk` and `Payload::with_activity` are removed: build `Payload` directly (#940).
 
 ### Fixed
 
