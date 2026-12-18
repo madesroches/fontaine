@@ -62,7 +62,7 @@ manifest inconsistencies the issue lists.
   on both OSes.
 - Does not mention the `sdk-compat` job or `.github/scripts/check-pinned-actions.sh` (run by the
   `changes` job, `ci.yml:30-31`).
-- CONTRIBUTING.md `## Build and test` (:14-30) and the master plan's workspace-layout `ci.yml` line
+- CONTRIBUTING.md `## Build and test` (`cargo test` at :19 and :28) and the master plan's workspace-layout `ci.yml` line
   (`tasks/fontaine_harness_plan.md:212-213`) carry the same `cargo test` drift.
 
 ### `check-pinned-actions.sh`
@@ -99,12 +99,6 @@ Scans only `.github/workflows/*.yml`; skips `./` (local) references. A composite
     android-sign.sh           apksigner sign + verify of one APK in place, from env secrets
 ```
 
-**Scripts vs composite actions.** Shell logic goes in `.github/scripts/` like `install-minisign.sh`
-and `release-sign.sh`, so it can also be run locally (CONTRIBUTING's release step) and keeps
-secrets in the calling step's `env`, where they are visible in review. Composite actions are used
-only where the shared unit is a sequence of steps including other actions (`rust-cache`,
-`taiki-e/install-action`).
-
 **`dist-version.sh [Cargo.toml]`** — `sed -n 's/^cargo-dist-version = "\([^"]*\)"[[:space:]]*$/\1/p'` (tolerates a CRLF checkout, as `check-examples-fresh.sh` does) over the
 optional manifest path, defaulting to `$(dirname "$0")/../../rust/Cargo.toml` (as
 `rust/fontaine-android/version-code.sh` takes a path); fails (non-zero, message on stderr) unless exactly one
@@ -123,8 +117,8 @@ reads `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS
 environment (error if the keystore or alias is empty), decodes the keystore to a `umask 077` temp
 file removed by `trap`, picks the newest build-tools, signs to `<apk-stem>.signed.apk` beside it
 with `--v4-signing-enabled false`, verifies, and moves it over `<apk>`. Each workflow's `sign` job
-calls it with its own path and keeps the secret `env` mapping on the step, so the environment
-boundary is unchanged.
+calls it with its own path and keeps the secret `env` mapping on the calling step (secrets stay in
+the calling step's `env`, visible in review), so the environment boundary is unchanged.
 
 **`setup-rust`** inputs (strings, as composite inputs are):
 - `free-disk` (default `"false"`): on Linux, the parallel `sudo rm -rf … &` / `wait` over
@@ -215,7 +209,8 @@ then "Locate the NDK" writing `ANDROID_NDK_HOME` to `$GITHUB_ENV`. Expects `setu
 - Master plan workspace layout: in the `ci.yml` line
   (`tasks/fontaine_harness_plan.md:213`), the one bare `cargo test` step between "Examples are fresh"
   and `cargo test --doc` becomes `cargo nextest run` (the other `cargo test …` mentions there stay); the `.github/scripts/` list gains `dist-version.sh`, `install-dist.sh`,
-  `android-sign.sh`; add `.github/actions/` (`setup-rust`, `setup-android`); the `dependabot.yml` layout line
+  `android-sign.sh`; add `.github/actions/` (`setup-rust`, `setup-android`); the `android.yml` line
+  (`tasks/fontaine_harness_plan.md:210`) gains "and a run of the APK signing script with a disposable keystore"; the `dependabot.yml` layout line
   (`tasks/fontaine_harness_plan.md:211`, "weekly grouped `github-actions` and `cargo` updates") is
   updated to say the `github-actions` entry also scans `.github/actions/*`.
 - `tasks/design/testing.md:117-118` says "under CI's workspace `cargo test`": same command-list fix
@@ -256,9 +251,6 @@ then "Locate the NDK" writing `ANDROID_NDK_HOME` to `$GITHUB_ENV`. Expects `setu
   a branch on the channel in most jobs, and `release.yml` must stay recognisably dist's generated
   file to be re-adaptable on a dist upgrade. Sharing the identical leaves (dist install, Android
   build setup, APK signing) removes the duplication that has drifted without that coupling.
-- **An empty or broad `[workspace.lints]`**: an empty table adds nothing; a broader set (e.g.
-  `unsafe_op_in_unsafe_fn`, pedantic groups) is a separate sweep. Lifting Android's one lint to the
-  workspace is the smallest change that makes the lint config uniform.
 
 ## Decisions
 - Cache in `sdk-compat` and `pg2.yml` is accepted at the cost of more Actions cache space (two more
@@ -268,6 +260,7 @@ then "Locate the NDK" writing `ANDROID_NDK_HOME` to `$GITHUB_ENV`. Expects `setu
   restored cache.
 - The six caret pre-1.0 crates are exact-pinned per the 2026-10-21 dependency policy (resolved from
   the recorded policy; `jiff`'s 1.x move stays a separate follow-up).
+- Shell logic goes in `.github/scripts/`; composite actions only where the shared unit includes other actions.
 - The Rust test receipts (`receipt.rs`, `update_cmd.rs`) stay literal: the issue does not list them
   and the reader never checks the provider version.
 
