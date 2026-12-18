@@ -50,6 +50,25 @@ pub fn build_with_scanner(
     project_executables: bool,
     scanner: fontaine_sdk::core::scanner_stage::ScannerStart,
 ) -> Built {
+    build_with_lookup(
+        world,
+        mode,
+        turns,
+        project_executables,
+        scanner,
+        Arc::new(|_| None),
+    )
+}
+
+/// `build_with_scanner`, with the environment the runtime looks variables up in.
+pub fn build_with_lookup(
+    world: &World,
+    mode: PermissionMode,
+    turns: Vec<Vec<MockStreamEvent>>,
+    project_executables: bool,
+    scanner: fontaine_sdk::core::scanner_stage::ScannerStart,
+    env: fontaine_sdk::core::agent::EnvLookup,
+) -> Built {
     let main = MockCompletionModel::from_stream_turns(turns);
     let handle = ModelHandle::new(
         ModelRef::parse("test/mock").unwrap(),
@@ -66,7 +85,7 @@ pub fn build_with_scanner(
         guardian_choice: GuardianChoice::MainFallback,
         notices: Vec::new(),
     };
-    let runtime = build_with_models(
+    let runtime = build_with_env(
         world,
         mode,
         models,
@@ -74,6 +93,9 @@ pub fn build_with_scanner(
         project_executables,
         scanner,
         None,
+        Arc::new(DenyAll),
+        false,
+        env,
     );
     Built { runtime, main }
 }

@@ -31,7 +31,7 @@ pub use client::{
 pub use controller::{
     Controller, ControllerEvent, ControllerStore, MemoryControllerStore, ResumePoints, SessionKey,
 };
-pub use dialer::{DIAL_ATTEMPT, DIAL_FIRST, DIAL_MAX, DialError};
+pub use dialer::{DIAL_ATTEMPT, DIAL_FIRST, DIAL_MAX, DialError, DialTiming};
 pub use hub::{Close, Hub, HubLimits, Registration, Waker};
 pub use inbox::{Clock, MintError, Pairing, SystemClock};
 pub use iroh::address_lookup::MemoryLookup;

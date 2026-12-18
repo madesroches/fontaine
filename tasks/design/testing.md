@@ -113,7 +113,11 @@ example of `fontaine-sdk` (`fontaine_claude_cli_double` is the same source built
 account's `claude_config_dir` and logs each launch (argv, environment, files, stdin frames) to
 `log.jsonl` there. Two environment knobs make hangs testable in milliseconds and change nothing about
 routing or billing: `FONTAINE_CLAUDE_READ_IDLE_MS` (the silence deadline) and
-`FONTAINE_CLAUDE_PROBE_MS` (the version, login and discovery bounds). The double is located
+`FONTAINE_CLAUDE_PROBE_MS` (the version, login and discovery bounds). A third, `FONTAINE_KILL_GRACE_MS`,
+read through the runtime's environment lookup when the agent tree is built, shortens how long a killed
+child is waited for (the settle bound follows at the production ratio) so a test that drives the real
+binary through a kill need not wait out the 30 s grace; it changes no permission or guardian decision.
+The double is located
 through `fontaine-testkit`'s `example_bin`, which builds the example on first use (a no-op
 under a workspace `cargo test`, which builds the examples, and under `cargo nextest run` for
 `fontaine-tui`, `fontaine` and `fontaine-sdk`, whose setup script prebuilds the examples). One setup script,

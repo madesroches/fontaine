@@ -80,7 +80,6 @@ use fontaine_sdk::core::permissions::{
 use fontaine_sdk::core::statusline::{StatuslineCommand, StatuslineProgram};
 use fontaine_sdk::core::usage_pause::PauseInfo;
 use fontaine_sdk::tools::ask_user::{Question, QuestionReply};
-use fontaine_sdk::tools::kills::KILL_SETTLE;
 use fontaine_sdk::tools::mcp::{ElicitReply, ElicitRequest, ElicitUrl};
 use futures::future::BoxFuture;
 use ratatui::backend::CrosstermBackend;
@@ -453,6 +452,8 @@ struct Ui<R> {
     remote: ui::RemoteState,
     /// Address lookup the remote endpoint resolves controllers through; tests only.
     remote_lookup: Option<fontaine_remote::MemoryLookup>,
+    /// How long the person at the host has to confirm a remote pairing.
+    remote_pairing_timeout: Duration,
     /// The identity of the remote line being run, so everything it records carries it.
     current_remote: Option<fontaine_sdk::core::ledger::RemoteSender>,
     /// One poller per role, main first: the two accounts can differ.
@@ -492,6 +493,7 @@ pub async fn drive(
         wake,
         remote,
         remote_lookup,
+        remote_pairing_timeout,
         render,
         clipboard,
         suspend,
@@ -611,6 +613,7 @@ pub async fn drive(
         wake,
         remote: ui::RemoteState::Off,
         remote_lookup,
+        remote_pairing_timeout,
         current_remote: None,
         quota_rx: [quota[0].subscribe(), quota[1].subscribe()],
         quota,
@@ -735,7 +738,7 @@ pub async fn drive(
         // Whatever is still running is stopped with the session, before the hooks hear of the
         // end, so the final activity snapshot shows an idle session.
         runtime.state.agents().kill_all();
-        runtime.state.agents().settled(KILL_SETTLE).await;
+        runtime.state.agents().settle_killed().await;
         runtime.jobs().terminate_all().await;
         runtime.lsp().shutdown_all().await;
         runtime
@@ -1018,6 +1021,7 @@ pub async fn run(
             wake: Some(wake),
             remote,
             remote_lookup: None,
+            remote_pairing_timeout: Duration::from_secs(60),
             answer_grace: confirm_prompt::ANSWER_GRACE,
             on_park: None,
         },

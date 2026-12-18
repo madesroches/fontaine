@@ -7,9 +7,12 @@ mod common;
 use std::time::Duration;
 
 use common::{Endpoint, Route, Sandbox, Turn, Wire, ledger};
-use fontaine_sdk::tools::kills::KILL_GRACE;
 use fontaine_testkit::{example_bin, guardian};
 use serde_json::{Value, json};
+
+/// The kill grace the two spent-cap tests run with; the run must end within it plus slack, not at
+/// the 60 s stream's end.
+const SHORT_KILL_GRACE: Duration = Duration::from_millis(2000);
 
 fn config(url: &str, extra: &str) -> String {
     format!(
@@ -515,6 +518,10 @@ async fn a_spent_headless_cap_kills_a_parent_that_is_joining_and_its_child() {
         free.url()
     ));
     s.set_env("PAID_KEY", "sk-test-not-a-real-key");
+    s.set_env(
+        "FONTAINE_KILL_GRACE_MS",
+        &SHORT_KILL_GRACE.as_millis().to_string(),
+    );
     let started = std::time::Instant::now();
     let out = s
         .run(&[
@@ -534,7 +541,7 @@ async fn a_spent_headless_cap_kills_a_parent_that_is_joining_and_its_child() {
     // window to settle at the next hook boundary, then dropped. The grandchild's stream
     // outlives the grace, so the run ends at the grace, not at the stream's 60 s end.
     assert!(
-        started.elapsed() < KILL_GRACE + Duration::from_secs(20),
+        started.elapsed() < SHORT_KILL_GRACE + Duration::from_secs(20),
         "it did not wait out the grandchild"
     );
     assert_eq!(out.code, Some(1), "{}", out.stderr);
@@ -1074,6 +1081,10 @@ async fn a_spent_budget_with_a_child_running_stops_the_run_and_kills_the_child()
     s.set_env("PAID_KEY", "sk-test-not-a-real-key");
     // One scripted reply costs $0.00045: the first call is under the cap, the second crosses it
     // with the child still running.
+    s.set_env(
+        "FONTAINE_KILL_GRACE_MS",
+        &SHORT_KILL_GRACE.as_millis().to_string(),
+    );
     let started = std::time::Instant::now();
     let out = s
         .run(&[
@@ -1092,7 +1103,7 @@ async fn a_spent_budget_with_a_child_running_stops_the_run_and_kills_the_child()
     // The kill lands while the child's stream is still flowing: it ends at the grace, not at
     // the stream's 60 s end (see the grandchild test above).
     assert!(
-        started.elapsed() < KILL_GRACE + Duration::from_secs(20),
+        started.elapsed() < SHORT_KILL_GRACE + Duration::from_secs(20),
         "it did not wait out the child"
     );
     assert_eq!(out.code, Some(1), "{}", out.stderr);

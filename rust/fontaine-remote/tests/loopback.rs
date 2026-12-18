@@ -8,10 +8,10 @@ use std::time::Duration;
 use fontaine_remote::{
     AttachError, AttachOptions, Bind, BindError, BindingId, BindingScope, BoxFuture, Client,
     ClientEvent, ClientMsg, Close, Controller, ControllerBinding, ControllerEvent, ControllerState,
-    ControllerStore, DIAL_ATTEMPT, DIAL_MAX, DeviceStore, DialError, Handled, HostBinding,
-    HostSession, Hub, HubLimits, MemoryClientStore, MemoryControllerStore, MemoryDeviceStore,
-    Reason, RelayMode, RemoteEvent, RemoteServer, ResumePoints, Sender, ServerConfig, SessionKey,
-    SystemClock, Target, Ticket, Waker, send_message,
+    ControllerStore, DeviceStore, DialError, DialTiming, Handled, HostBinding, HostSession, Hub,
+    HubLimits, MemoryClientStore, MemoryControllerStore, MemoryDeviceStore, Reason, RelayMode,
+    RemoteEvent, RemoteServer, ResumePoints, Sender, ServerConfig, SessionKey, SystemClock, Target,
+    Ticket, Waker, send_message,
 };
 use iroh::TransportAddr;
 use iroh::address_lookup::MemoryLookup;
@@ -114,6 +114,14 @@ impl Waker for NoWake {
     fn wake(&self) {}
 }
 
+/// A stale-address attempt still runs to its timeout, only a shorter one; a second is about ten
+/// times a loopback handshake.
+const SHORT_DIAL: DialTiming = DialTiming {
+    attempt: Duration::from_secs(1),
+    first: Duration::from_millis(100),
+    max: Duration::from_millis(500),
+};
+
 struct Host {
     server: RemoteServer,
     session: Arc<Session>,
@@ -127,6 +135,16 @@ async fn host_with(
     ca_tls: Option<CaTlsConfig>,
     timeout: Duration,
     lookup: Option<MemoryLookup>,
+) -> Host {
+    host_configured(relay, ca_tls, timeout, lookup, |_| {}).await
+}
+
+async fn host_configured(
+    relay: RelayMode,
+    ca_tls: Option<CaTlsConfig>,
+    timeout: Duration,
+    lookup: Option<MemoryLookup>,
+    tune: impl FnOnce(&mut ServerConfig),
 ) -> Host {
     let session = Arc::new(Session::default());
     let store = Arc::new(MemoryDeviceStore::default());
@@ -142,6 +160,7 @@ async fn host_with(
     config.pairing_timeout = timeout;
     let shared_lookup = lookup.clone().unwrap_or_default();
     config.address_lookup = lookup;
+    tune(&mut config);
     let server = RemoteServer::start(config).await.expect("start");
     Host {
         server,
@@ -158,11 +177,17 @@ async fn host() -> Host {
 
 /// A host whose endpoint can find a controller by node id, as the default relay lets it.
 async fn lookup_host() -> Host {
-    host_with(
+    lookup_host_with(DialTiming::default()).await
+}
+
+/// A lookup host that dials its controller on short timers.
+async fn lookup_host_with(dial: DialTiming) -> Host {
+    host_configured(
         RelayMode::Disabled,
         None,
         Duration::from_secs(60),
         Some(MemoryLookup::new()),
+        |config| config.dial = dial,
     )
     .await
 }
@@ -479,7 +504,14 @@ async fn a_connection_that_opens_no_stream_is_closed() {
     use iroh::Endpoint;
     use iroh::endpoint::presets;
 
-    let host = host().await;
+    let host = host_configured(
+        RelayMode::Disabled,
+        None,
+        Duration::from_secs(60),
+        None,
+        |config| config.stream_timeout = Duration::from_millis(500),
+    )
+    .await;
     let ticket = ticket(&host);
     let client = Endpoint::builder(presets::Minimal)
         .relay_mode(RelayMode::Disabled)
@@ -509,6 +541,7 @@ async fn shutdown_says_goodbye_and_a_later_attach_cannot_connect() {
         "late",
         AttachOptions {
             reconnect: false,
+            connect_limit: Duration::from_secs(2),
             ..options("a")
         },
         store,
@@ -915,7 +948,7 @@ async fn a_proof_replayed_with_another_nonce_fails() {
 
 #[tokio::test]
 async fn a_controller_that_comes_back_on_a_new_port_is_redialed_and_resumes_from_the_ring() {
-    let host = lookup_host().await;
+    let host = lookup_host_with(SHORT_DIAL).await;
     let store = Arc::new(MemoryControllerStore::default());
     let resume = ResumePoints::default();
     let mut first = controller_with(store.clone(), resume.clone()).await;
@@ -944,19 +977,22 @@ async fn a_controller_that_comes_back_on_a_new_port_is_redialed_and_resumes_from
     // The same key, a new endpoint: the app after a resume.
     let mut second = controller_with(store, resume).await;
     publish(&host, &second);
-    let seqs = tokio::time::timeout(DIAL_ATTEMPT + DIAL_MAX + Duration::from_secs(10), async {
-        let mut seqs = Vec::new();
-        while seqs.len() < 2 {
-            match next_event(&mut second).await {
-                ControllerEvent::Session(_, ClientEvent::Event { seq, .. }) => seqs.push(seq),
-                ControllerEvent::Session(_, ClientEvent::Snapshot { .. }) => {
-                    panic!("a snapshot where a replay was possible")
+    let seqs = tokio::time::timeout(
+        SHORT_DIAL.attempt + SHORT_DIAL.max + Duration::from_secs(10),
+        async {
+            let mut seqs = Vec::new();
+            while seqs.len() < 2 {
+                match next_event(&mut second).await {
+                    ControllerEvent::Session(_, ClientEvent::Event { seq, .. }) => seqs.push(seq),
+                    ControllerEvent::Session(_, ClientEvent::Snapshot { .. }) => {
+                        panic!("a snapshot where a replay was possible")
+                    }
+                    _ => {}
                 }
-                _ => {}
             }
-        }
-        seqs
-    })
+            seqs
+        },
+    )
     .await
     .expect("redialed in time");
     assert_eq!(seqs, vec![2, 3]);
@@ -965,7 +1001,7 @@ async fn a_controller_that_comes_back_on_a_new_port_is_redialed_and_resumes_from
 
 #[tokio::test]
 async fn an_oversized_stand_in_forgets_the_resume_point_so_the_redial_gets_a_snapshot() {
-    let host = lookup_host().await;
+    let host = lookup_host_with(SHORT_DIAL).await;
     let store = Arc::new(MemoryControllerStore::default());
     let resume = ResumePoints::default();
     let mut first = controller_with(store.clone(), resume.clone()).await;
@@ -993,18 +1029,21 @@ async fn an_oversized_stand_in_forgets_the_resume_point_so_the_redial_gets_a_sna
     });
     until_event(&mut second, session_down).await;
     // Without the forgotten resume point the redial would replay the stand-in forever.
-    tokio::time::timeout(DIAL_ATTEMPT + DIAL_MAX + Duration::from_secs(10), async {
-        loop {
-            if host.hub.snapshot_wanted() {
-                host.hub.provide_snapshot("{}");
+    tokio::time::timeout(
+        SHORT_DIAL.attempt + SHORT_DIAL.max + Duration::from_secs(10),
+        async {
+            loop {
+                if host.hub.snapshot_wanted() {
+                    host.hub.provide_snapshot("{}");
+                }
+                let event =
+                    tokio::time::timeout(Duration::from_millis(100), second.events.recv()).await;
+                if let Ok(Some(ControllerEvent::Session(_, ClientEvent::Snapshot { .. }))) = event {
+                    return;
+                }
             }
-            let event =
-                tokio::time::timeout(Duration::from_millis(100), second.events.recv()).await;
-            if let Ok(Some(ControllerEvent::Session(_, ClientEvent::Snapshot { .. }))) = event {
-                return;
-            }
-        }
-    })
+        },
+    )
     .await
     .expect("a snapshot after the redial");
     host.server.shutdown().await;

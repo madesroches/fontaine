@@ -29,10 +29,15 @@ struct Claude {
 
 impl Claude {
     fn new(scenario: Value) -> Claude {
+        Claude::with_config(scenario, "")
+    }
+
+    /// `new`, with `extra` appended to the user config.
+    fn with_config(scenario: Value, extra: &str) -> Claude {
         let mut s = Sandbox::new();
         let profile = Profile::new(s.work.parent().unwrap().join("claude-profile"));
         s.user_config(&format!(
-            "[accounts.claude]\nkind = \"claude-subscription\"\ncli_path = {}\nclaude_config_dir = {}\n\n[model]\nmodel = \"claude/sonnet\"\n",
+            "[accounts.claude]\nkind = \"claude-subscription\"\ncli_path = {}\nclaude_config_dir = {}\n\n[model]\nmodel = \"claude/sonnet\"\n{extra}",
             toml_path(&example_bin("fontaine", "fontaine_claude_cli_double")),
             toml_path(&profile.dir)
         ));
@@ -475,7 +480,11 @@ async fn a_plan_limit_is_not_retried_and_a_silent_process_is_retried_with_backof
     assert_eq!(claude.model_runs().len(), 1, "a limit earns no retry");
     assert!(!format!("{}{}", out.stdout, out.stderr).contains("RAW-LIMIT-TEXT"));
 
-    let mut claude = Claude::new(json!({"responses": [{"hang_before_output": true}]}));
+    // The backoff stays on but is milliseconds long, so the five attempts do not wait seconds.
+    let mut claude = Claude::with_config(
+        json!({"responses": [{"hang_before_output": true}]}),
+        "\n[retry]\nbase_delay_ms = 1\nmax_delay_secs = 1\n",
+    );
     claude.s.set_env("FONTAINE_CLAUDE_READ_IDLE_MS", "300");
     let out = claude.headless(&["hello"]).await;
     assert_eq!(out.code, Some(1), "{}", out.stderr);

@@ -17,7 +17,7 @@ use crate::guardian::WireIds;
 use crate::tools::error_chain::chain;
 use crate::tools::gate::{CallView, ROOT_AGENT};
 use crate::tools::jobs::{Jobs, WAKE_POLL, WaitWake};
-use crate::tools::kills::{KILL_GRACE, KillSwitches};
+use crate::tools::kills::KillSwitches;
 use crate::tools::lock::{lock, lock_recovering, read};
 use crate::tools::result_pipeline::{
     ResultPipeline, ResultStage, ToolOutcome, append_note, text_view,
@@ -1172,7 +1172,7 @@ async fn run_child(
                 // The kill hook settles the run at the next hook boundary, normally well inside
                 // the grace; only a wedged run (a hung stream, a stuck hook) outlives it and is
                 // dropped exactly as an instantaneous kill drops it today.
-                match tokio::time::timeout(KILL_GRACE, &mut run).await {
+                match tokio::time::timeout(tree.limits().kill_grace, &mut run).await {
                     Ok(outcome) => break Some(outcome),
                     Err(_) => break None,
                 }

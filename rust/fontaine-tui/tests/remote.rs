@@ -14,6 +14,7 @@ use fontaine_remote::{
     WireAnswer,
 };
 use fontaine_sdk::core::config::PermissionMode;
+use fontaine_tui::DriveOptions;
 use ratatui::crossterm::event::KeyCode;
 use serde_json::{Value, json};
 
@@ -300,7 +301,12 @@ async fn a_declined_pairing_stores_nothing_and_tells_the_device() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_device_that_left_before_the_answer_is_never_recorded_as_confirmed() {
     let w = World::new(Vec::new()).with_config(DIRECT_ONLY);
-    w.run(|ui| async move {
+    // Long enough that the dialog is always seen before it can expire.
+    let pairing = DriveOptions {
+        remote_pairing_timeout: Duration::from_secs(3),
+        ..DriveOptions::default()
+    };
+    w.run_with(pairing, |ui, _| async move {
         let ticket = enable(&ui).await;
         let client = Client::start(
             fontaine_remote::Target::Ticket(Box::new(ticket)),
@@ -309,7 +315,7 @@ async fn a_device_that_left_before_the_answer_is_never_recorded_as_confirmed() {
         );
         ui.wait_for_live_prompt("Pair this device?").await;
         client.stop();
-        // A vanished peer is noticed by the transport's idle timeout, or the 60 s pairing
+        // A vanished peer is noticed by the transport's idle timeout, or the 3 s pairing
         // timeout, whichever comes first; the dialog must then close without a key press.
         let closed = async {
             while ui.live().contains("Pair this device?") {

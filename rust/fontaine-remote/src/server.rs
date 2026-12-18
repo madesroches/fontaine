@@ -13,7 +13,7 @@ use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
 use crate::binding::{BindingId, HostBinding};
-use crate::dialer::{ControllerDialer, DialError};
+use crate::dialer::{ControllerDialer, DialError, DialTiming};
 use crate::hub::{Close, Hub, Next, Registration};
 use crate::inbox::{Clock, MintError, Pairing};
 use crate::paired::{DeviceStore, PairedDevice, fresh_key};
@@ -88,6 +88,10 @@ pub struct ServerConfig {
     pub address_lookup: Option<MemoryLookup>,
     /// How long the person at the host has to confirm a pairing.
     pub pairing_timeout: Duration,
+    /// How long a new connection has to open its first stream.
+    pub stream_timeout: Duration,
+    /// Timing of the dials out to a bound controller.
+    pub dial: DialTiming,
 }
 
 impl ServerConfig {
@@ -108,6 +112,8 @@ impl ServerConfig {
             ca_tls: None,
             address_lookup: None,
             pairing_timeout: Duration::from_secs(60),
+            stream_timeout: STREAM_TIMEOUT,
+            dial: DialTiming::default(),
         }
     }
 }
@@ -118,6 +124,8 @@ pub(crate) struct Shared {
     pub(crate) hub: Arc<Hub>,
     pairing: Pairing,
     pairing_timeout: Duration,
+    stream_timeout: Duration,
+    pub(crate) dial: DialTiming,
     pub(crate) clock: Arc<dyn Clock>,
     pub(crate) endpoint: Endpoint,
     /// Whether the endpoint can find a peer by node id alone, which a controller binding needs.
@@ -178,6 +186,8 @@ impl RemoteServer {
             hub: config.hub,
             pairing: Pairing::new(config.clock.clone()),
             pairing_timeout: config.pairing_timeout,
+            stream_timeout: config.stream_timeout,
+            dial: config.dial,
             clock: config.clock,
             endpoint: endpoint.clone(),
             lookup,
@@ -326,7 +336,7 @@ async fn connect(connection: &Connection, shared: &Arc<Shared>, from: &Sender) {
     // iroh keep-alives hold an idle connection open, so a peer that never opens a stream would
     // otherwise pin its connection slot for good.
     let Ok(Ok((mut send, mut recv))) =
-        tokio::time::timeout(STREAM_TIMEOUT, connection.accept_bi()).await
+        tokio::time::timeout(shared.stream_timeout, connection.accept_bi()).await
     else {
         return;
     };
