@@ -221,6 +221,9 @@ All notable changes are recorded here. The format follows
   `answer_grace` and an `on_park` hook, and tests wait for the idle loop's next pass instead. No test
   calls `set_var` any more, so the suites are sound under plain `cargo test`; `/bug` reads `PATH`
   through the session's environment lookup (#945).
+- Fix the flaky remote unknown-agent and device-clear TUI tests: they waited for a device's
+  `Accepted` ack before the effect it acknowledged, but the session loop can push the effect's notice
+  or event first, and the ack wait then swallowed it. They now wait for both in either order (#994).
 
 ## [0.2.0] - 2026-12-08
 
