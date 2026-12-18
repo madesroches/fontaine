@@ -104,6 +104,8 @@ async fn a_queued_rewind_suspends_replay_until_the_picker_closes() {
     let server_ref = &server;
     w.run(|ui| async move {
         open_queued_rewind(&ui).await;
+        // The /rewind picker is a modal served by `serve_modal`, which consumes the wake-up, so
+        // the idle loop never parks while it is open.
         tokio::time::sleep(std::time::Duration::from_millis(300)).await;
         let asked = bodies(server_ref).await;
         assert_eq!(

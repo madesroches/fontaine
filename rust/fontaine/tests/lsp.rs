@@ -12,7 +12,7 @@ fn with_server(s: &Sandbox) {
     let base = std::fs::read_to_string(&path).unwrap();
     write(
         &path,
-        &format!(
+        format!(
             "{base}\n[lsp.servers.fake]\ncommand = '{}'\nextension_to_language = {{ \".rs\" = \"rust\" }}\n",
             example_bin("fontaine", "fontaine_fake_lsp")
                 .to_string_lossy()

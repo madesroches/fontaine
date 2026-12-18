@@ -21,6 +21,7 @@ use fontaine_sdk::core::permissions::DenyAll;
 use fontaine_sdk::core::schedule::ManualClock;
 use fontaine_sdk::core::session::Session;
 use fontaine_testkit::example_bin;
+use fontaine_testkit::io::SharedBuf;
 use fontaine_tui::linear::Linear;
 use fontaine_tui::screen::Screen;
 use fontaine_tui::{DriveOptions, DriveOutcome, Input, drive};
@@ -97,6 +98,8 @@ pub struct World {
     scratch: bool,
     /// The main model's requests carry prompt-cache markers.
     prompt_caching: bool,
+    /// How long prompts ignore answer keys; zero unless the test asks for the real grace.
+    answer_grace: Duration,
     /// The conversation the session continues, seeded as its main log.
     continued: Option<rig_core::conversation::Conversation>,
 }
@@ -110,22 +113,8 @@ fn session_id(n: usize) -> String {
     format!("00000000-0000-4000-8000-{n:012}")
 }
 
-/// A verdict the scripted guardian answers with.
-pub fn verdict(decision: &str, rule: &str, confidence: f64) -> Value {
-    serde_json::json!({
-        "decision": decision,
-        "rule": rule,
-        "explanation": format!("{decision} because of {rule}"),
-        "confidence": confidence,
-    })
-}
-
-/// A `deny` that names a hard_deny match, which stays a refusal with a human present.
-pub fn hard_deny_verdict(rule: &str, confidence: f64) -> Value {
-    let mut v = verdict("deny", rule, confidence);
-    v["hard_deny"] = Value::Bool(true);
-    v
-}
+#[allow(unused_imports)]
+pub use fontaine_testkit::guardian::{hard_deny as hard_deny_verdict, verdict};
 
 impl World {
     pub fn new(turns: Vec<Vec<MockStreamEvent>>) -> World {
@@ -169,6 +158,7 @@ impl World {
             scratch: false,
             prompt_caching: false,
             continued: None,
+            answer_grace: Duration::ZERO,
         };
         world.mock = MockCompletionModel::from_stream_turns(turns(&world));
         world
@@ -525,11 +515,14 @@ impl World {
             sink.borrow_mut().push(text.to_string());
             Ok(())
         };
+        let parks: Rc<Cell<usize>> = Rc::default();
+        self.install_options(&mut options, &parks);
         let ui = Ui {
             keys,
             screen,
             live,
             copied,
+            parks,
         };
         options.render = Box::new(render);
         options.clipboard = Box::new(clipboard);
@@ -558,7 +551,7 @@ impl World {
 
     /// Like [`World::run`], with the linear screen-reader renderer writing to `bytes`. The
     /// script's `screen()` is everything written so far.
-    pub async fn run_linear<F, Fut>(&self, bytes: Rc<RefCell<Vec<u8>>>, script: F) -> DriveOutcome
+    pub async fn run_linear<F, Fut>(&self, bytes: SharedBuf, script: F) -> DriveOutcome
     where
         F: FnOnce(Ui) -> Fut,
         Fut: Future<Output = ()>,
@@ -566,17 +559,22 @@ impl World {
         self.runs.set(self.runs.get() + 1);
         let (keys, rx) = unbounded_channel();
         let screen = Rc::new(RefCell::new(String::new()));
-        let mut linear = Linear::new(SharedWriter(bytes.clone()));
+        let mut linear = Linear::new(bytes.clone());
         let shown = screen.clone();
         let render = move |app: &mut fontaine_tui::App| {
             linear.render(app).unwrap();
-            *shown.borrow_mut() = String::from_utf8_lossy(&bytes.borrow()).into_owned();
+            *shown.borrow_mut() = bytes.text();
         };
+        let parks: Rc<Cell<usize>> = Rc::default();
+        let mut options = fontaine_tui::DriveOptions::default();
+        self.install_options(&mut options, &parks);
+        options.render = Box::new(render);
         let ui = Ui {
             keys,
             screen,
             live: Rc::default(),
             copied: Rc::default(),
+            parks,
         };
         let (result, ()) = tokio::join!(
             drive(
@@ -587,14 +585,25 @@ impl World {
                     feed: self.feed.clone(),
                 },
                 rx,
-                fontaine_tui::DriveOptions {
-                    render: Box::new(render),
-                    ..fontaine_tui::DriveOptions::default()
-                }
+                options
             ),
             script(ui)
         );
         result.unwrap()
+    }
+
+    /// The answer grace and the idle-pass counter every run installs.
+    fn install_options(&self, options: &mut DriveOptions, parks: &Rc<Cell<usize>>) {
+        options.answer_grace = self.answer_grace;
+        let parks = parks.clone();
+        options.on_park = Some(Box::new(move || parks.set(parks.get() + 1)));
+    }
+
+    /// Keeps the real answer grace, for a test that exercises the grace itself. Prompts ignore
+    /// answer keys for it, so the test must wait it out.
+    pub fn with_answer_grace(mut self) -> World {
+        self.answer_grace = DriveOptions::default().answer_grace;
+        self
     }
 
     /// What the scripted guardian was asked, one entry per request.
@@ -616,20 +625,6 @@ impl World {
     }
 }
 
-/// A writer whose bytes the test can read while the interface owns it.
-pub struct SharedWriter(pub Rc<RefCell<Vec<u8>>>);
-
-impl std::io::Write for SharedWriter {
-    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        self.0.borrow_mut().extend_from_slice(buf);
-        Ok(buf.len())
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
 fn text_rows(buffer: &Buffer) -> Vec<String> {
     let width = usize::from(buffer.area.width);
     buffer
@@ -644,9 +639,32 @@ pub struct Ui {
     screen: Rc<RefCell<String>>,
     live: Rc<RefCell<String>>,
     copied: Rc<RefCell<Vec<String>>>,
+    /// How many times the idle loop has parked.
+    parks: Rc<Cell<usize>>,
 }
 
 impl Ui {
+    /// Returns once the idle loop has made a full pass that started after this call: anything a
+    /// pass would start on its own (a due task, a goal step, a notification turn) has run. Call
+    /// it only when no turn, approval, modal served by `serve_modal` or `/bug` dialog is open;
+    /// it would hang otherwise. `Resize` clears `refusal` and `attach_notice`, so assert on
+    /// those first.
+    pub async fn quiesce(&self) {
+        // The first park may belong to a pass already under way (or end a turn that consumed
+        // the `Resize`); the second `Resize` wakes a parked loop, so its park is a whole pass.
+        for _ in 0..2 {
+            let before = self.parks.get();
+            let _ = self.keys.send(Input::Resize);
+            for _ in 0..3000 {
+                if self.parks.get() > before {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+            assert!(self.parks.get() > before, "the idle loop never parked");
+        }
+    }
+
     pub fn press(&self, code: KeyCode) {
         self.press_with(code, KeyModifiers::NONE);
     }
@@ -708,10 +726,9 @@ impl Ui {
             .await;
     }
 
-    /// Waits for an approval prompt and for its answer keys to start counting.
+    /// Waits for an approval prompt. The answer grace is off in the test world.
     pub async fn wait_for_prompt(&self, text: &str) {
         self.wait_for(text).await;
-        tokio::time::sleep(Duration::from_millis(450)).await;
     }
 
     /// Like [`wait_for`], but only the live area (the current frame, not the scrollback), so a
@@ -729,10 +746,9 @@ impl Ui {
         );
     }
 
-    /// [`wait_for_live`] then the answer-key grace period.
+    /// [`wait_for_live`] for a prompt. The answer grace is off in the test world.
     pub async fn wait_for_live_prompt(&self, text: &str) {
         self.wait_for_live(text).await;
-        tokio::time::sleep(Duration::from_millis(450)).await;
     }
 
     /// Polls the live area until `done` holds, like [`Self::wait_until`] but without the
@@ -757,14 +773,11 @@ pub async fn verdict_endpoint(verdict: Value) -> wiremock::MockServer {
     use wiremock::{Mock, MockServer, ResponseTemplate};
     let server = MockServer::builder().start().await;
     Mock::given(any())
-        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-            "id": "c1", "object": "chat.completion", "created": 1, "model": "m",
-            "choices": [{"index": 0, "finish_reason": "tool_calls", "message": {
-                "role": "assistant", "content": null,
-                "tool_calls": [{"id": "g1", "type": "function",
-                                "function": {"name": "submit", "arguments": verdict.to_string()}}]}}],
-            "usage": {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15},
-        })))
+        .respond_with(ResponseTemplate::new(200).set_body_json({
+            let mut body = fontaine_testkit::openai::submit(&verdict);
+            body["usage"] = serde_json::json!({"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15});
+            body
+        }))
         .mount(&server)
         .await;
     server

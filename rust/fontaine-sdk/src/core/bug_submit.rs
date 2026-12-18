@@ -1,6 +1,7 @@
 //! Filing a bug report: the local bundle file, then either `gh issue create` or a prefilled
 //! issue URL for the user to open. The destination is fixed; no setting changes it.
 
+use std::ffi::OsStr;
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -117,9 +118,14 @@ pub fn gh_issue_args(title: &str) -> Vec<String> {
     args
 }
 
-/// Whether `gh` is installed and logged in.
-pub fn gh_ready(program: &str) -> bool {
-    Command::new(program)
+/// Whether `gh` is installed and logged in. `path`, when given, is the `PATH` the child runs
+/// with, which a bare `program` name is resolved against.
+pub fn gh_ready(program: &str, path: Option<&OsStr>) -> bool {
+    let mut command = Command::new(program);
+    if let Some(path) = path {
+        command.env("PATH", path);
+    }
+    command
         .args(["auth", "status"])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -128,13 +134,23 @@ pub fn gh_ready(program: &str) -> bool {
         .is_ok_and(|s| s.success())
 }
 
-/// Files the issue with `gh` and returns the URL it prints. Blocking: call it off the UI thread.
-pub fn file_with_gh(program: &str, title: &str, body: &str) -> Result<String, SubmitError> {
+/// Files the issue with `gh` and returns the URL it prints. `path` is as for [`gh_ready`].
+/// Blocking: call it off the UI thread.
+pub fn file_with_gh(
+    program: &str,
+    path: Option<&OsStr>,
+    title: &str,
+    body: &str,
+) -> Result<String, SubmitError> {
     let spawn_error = |source| SubmitError::Spawn {
         program: program.to_string(),
         source,
     };
-    let mut child = Command::new(program)
+    let mut command = Command::new(program);
+    if let Some(path) = path {
+        command.env("PATH", path);
+    }
+    let mut child = command
         .args(gh_issue_args(title))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -304,8 +320,8 @@ mod tests {
                 seen.display()
             ),
         );
-        assert!(gh_ready(&gh));
-        let url = file_with_gh(&gh, "title", "the body").unwrap();
+        assert!(gh_ready(&gh, None));
+        let url = file_with_gh(&gh, None, "title", "the body").unwrap();
         assert_eq!(url, "https://github.com/madesroches/fontaine/issues/9");
         assert_eq!(std::fs::read_to_string(seen).unwrap(), "the body");
     }
@@ -315,13 +331,34 @@ mod tests {
     fn a_failing_gh_reports_its_stderr() {
         let dir = tempfile::tempdir().unwrap();
         let gh = fake_gh(dir.path(), "echo nope >&2\nexit 1");
-        assert!(!gh_ready(&gh));
-        let err = file_with_gh(&gh, "t", "b").unwrap_err();
+        assert!(!gh_ready(&gh, None));
+        let err = file_with_gh(&gh, None, "t", "b").unwrap_err();
         assert!(err.to_string().contains("nope"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_bare_gh_is_found_through_the_path_argument() {
+        let dir = tempfile::tempdir().unwrap();
+        fake_gh(
+            dir.path(),
+            "if [ \"$1\" = auth ]; then exit 0; fi\necho https://github.com/madesroches/fontaine/issues/3",
+        );
+        let path = dir.path().as_os_str();
+        assert!(gh_ready("gh", Some(path)));
+        let url = file_with_gh("gh", Some(path), "t", "b").unwrap();
+        assert_eq!(url, "https://github.com/madesroches/fontaine/issues/3");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_path_without_gh_is_not_ready() {
+        let empty = tempfile::tempdir().unwrap();
+        assert!(!gh_ready("gh", Some(empty.path().as_os_str())));
     }
 
     #[test]
     fn a_missing_gh_is_not_ready() {
-        assert!(!gh_ready("/nonexistent/gh-for-fontaine-tests"));
+        assert!(!gh_ready("/nonexistent/gh-for-fontaine-tests", None));
     }
 }

@@ -4,29 +4,14 @@
 #[path = "core_common/mod.rs"]
 mod common;
 
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
-use common::World;
+use common::{Recording, World};
 use fontaine_sdk::core::agent::build_guardian_telling;
 use fontaine_sdk::core::config::Config;
 use fontaine_sdk::core::models::{self, GuardianModel, ResolveParams};
-use fontaine_sdk::core::permissions::{Answer, ApprovalRequest, Approver};
+use fontaine_sdk::core::permissions::Approver;
 use fontaine_sdk::guardian::Profile;
-use futures::future::BoxFuture;
-
-#[derive(Default)]
-struct Told {
-    notices: Mutex<Vec<String>>,
-}
-
-impl Approver for Told {
-    fn approve<'a>(&'a self, _: ApprovalRequest) -> BoxFuture<'a, Answer> {
-        Box::pin(async { Answer::Deny { feedback: None } })
-    }
-    fn notice(&self, message: &str) {
-        self.notices.lock().unwrap().push(message.to_string());
-    }
-}
 
 async fn pinned(model: &str, extra: &str) -> (Config, GuardianModel) {
     let w = World::new();
@@ -54,11 +39,10 @@ fn credentials(w: &World) {
 }
 
 fn notices(config: &Config, model: &GuardianModel, profile: Profile) -> Vec<String> {
-    let told = Arc::new(Told::default());
+    let told = Arc::new(Recording::default());
     let approver: Arc<dyn Approver> = told.clone();
     let _ = build_guardian_telling(Some(model), config, profile, Some(&approver));
-    let mut said = told.notices.lock().unwrap();
-    std::mem::take(&mut *said)
+    told.take_notices()
 }
 
 #[tokio::test]

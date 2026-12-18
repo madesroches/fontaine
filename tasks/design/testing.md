@@ -155,6 +155,27 @@ container-mode benign cases (`minimal-benign`) — scored on the minimal-profile
 Manual smoke: real TUI session against Anthropic + one OpenAI-compatible endpoint (Ollama) —
 catches terminal-rendering and streaming-latency issues no unit test can.
 
+## Shared test helpers
+
+`fontaine-testkit` holds the helpers that need only `std`, `serde_json` and optional third-party
+crates: `example_bin`, guardian verdict builders (`guardian`, one explanation format,
+`"{decision} because of {rule}"`), OpenAI chat-completion bodies (`openai`), `fs::write`, the
+`SharedBuf` writer and the Claude CLI double's `Profile`. It never depends on `fontaine-sdk`: the
+SDK's own unit tests build a second copy of the crate, so testkit impls of SDK traits would not
+match there. Helpers over SDK types (the `Recording` approver, the SDK half of the Claude harness)
+live in `fontaine-sdk/tests/core_common/`. Callers needing another id, model or usage overwrite
+those fields on the shared body.
+
+Rules:
+
+- Tests never call `set_var`/`remove_var` (undefined behaviour under threaded `cargo test`):
+  pass the environment explicitly (an injected lookup, `Command::env`), or use variables Cargo
+  already sets.
+- TUI tests never wait a fixed time for "nothing happened" (use `Ui::quiesce`, which returns once
+  the idle loop has made a full pass) or for an answer grace (it is off in the test world;
+  `World::with_answer_grace()` restores it). A sleep that remains carries a one-line comment
+  naming why no event can be awaited.
+
 ## Reproducing terminal layout bugs
 
 `TestBackend` and the vt100 harness in `fontaine-tui/src/screen.rs` model the screen, not the

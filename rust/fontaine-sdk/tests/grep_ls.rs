@@ -5,15 +5,10 @@ use std::path::Path;
 
 use common::Dirs;
 use fontaine_sdk::tools::builtins::{Confine, Grep, Ls, list_for, search_for};
+use fontaine_testkit::fs::write;
 use rig_core::tool::{FilesRead, Tool, ToolContext, ToolExecutionError};
 use rig_tools::FilesListed;
 use serde_json::{Value, json};
-
-fn write(root: &Path, name: &str, text: &str) {
-    let path = root.join(name);
-    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    std::fs::write(path, text).unwrap();
-}
 
 async fn grep_in(root: &Path, args: Value) -> Result<(String, ToolContext), ToolExecutionError> {
     let tool = Grep {
@@ -58,9 +53,12 @@ fn read_paths(context: &ToolContext) -> Vec<String> {
 fn fixture() -> (Dirs, std::path::PathBuf) {
     let d = Dirs::new();
     let root = d.dir("work");
-    write(&root, "a.rs", "one\nTwo\nthree\nfour\nfive\nsix\nseven\n");
-    write(&root, "b.py", "two\nTWO\nnothing\n");
-    write(&root, "sub/c.rs", "no\nmatch\n");
+    write(
+        &root.join("a.rs"),
+        "one\nTwo\nthree\nfour\nfive\nsix\nseven\n",
+    );
+    write(&root.join("b.py"), "two\nTWO\nnothing\n");
+    write(&root.join("sub/c.rs"), "no\nmatch\n");
     (d, root)
 }
 
@@ -196,7 +194,7 @@ async fn head_limit_is_clamped_and_zero_is_unlimited() {
     let d = Dirs::new();
     let root = d.dir("big");
     let text: String = (0..250).map(|n| format!("hit {n}\n")).collect();
-    write(&root, "big.txt", &text);
+    write(&root.join("big.txt"), &text);
     let capped = grep(
         &root,
         json!({"pattern": "hit", "output_mode": "content", "head_limit": 1000}),
@@ -232,7 +230,7 @@ async fn type_filters_and_combines_with_glob() {
 #[tokio::test]
 async fn hidden_files_need_the_flag() {
     let (_d, root) = fixture();
-    write(&root, ".github/ci.yml", "two\n");
+    write(&root.join(".github/ci.yml"), "two\n");
     assert_eq!(grep(&root, json!({"pattern": "two"})).await, "b.py");
     let hidden = grep(&root, json!({"pattern": "two", "hidden": true})).await;
     assert_eq!(hidden, native(".github/ci.yml\nb.py"));
@@ -351,7 +349,7 @@ fn ls_fixture() -> (Dirs, std::path::PathBuf) {
         "pkg/lib.rs",
         ".hidden/h.rs",
     ] {
-        write(&root, name, "x");
+        write(&root.join(name), "x");
     }
     (d, root)
 }

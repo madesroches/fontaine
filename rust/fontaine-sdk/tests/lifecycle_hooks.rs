@@ -11,13 +11,14 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
+use common::Recording;
 use common::pipeline::{Options, Rig};
 use fontaine_sdk::agents::spawn::LifecycleGate;
 use fontaine_sdk::agents::tasks::{QualityGate, Task, TaskStatus};
 use fontaine_sdk::core::config::PermissionMode::Manual;
 use fontaine_sdk::core::config::{HandlerKind, Hook, HookEvent, Origin, Slot};
 use fontaine_sdk::core::models::{GuardianModel, ModelHandle, ModelRef};
-use fontaine_sdk::core::permissions::{Answer, ApprovalRequest, Approver};
+use fontaine_sdk::core::permissions::Approver;
 use fontaine_sdk::core::user_hooks::{
     self, CompactGate, HookDeps, HookProcess, LifecycleHooks, PostHookStage, PromptGate,
     SubagentGate, TeamGate, UserHook,
@@ -26,7 +27,6 @@ use fontaine_sdk::tools::gate::{CallView, ROOT_AGENT};
 use fontaine_sdk::tools::result_pipeline::{ResultPipeline, StageKind};
 use fontaine_sdk::tools::risk::RiskClass;
 use fontaine_testkit::example_bin;
-use futures::future::BoxFuture;
 use rig_core::test_utils::{MockCompletionModel, MockTurn};
 use rig_core::tool::ToolOutput;
 use serde_json::{Value, json};
@@ -61,27 +61,7 @@ fn process() -> Arc<HookProcess> {
     })
 }
 
-/// Collects what hooks tell the human.
-#[derive(Default)]
-struct Warnings(Mutex<Vec<String>>);
-
-impl Warnings {
-    fn all(&self) -> Vec<String> {
-        self.0.lock().unwrap().clone()
-    }
-}
-
-impl Approver for Warnings {
-    fn approve<'a>(&'a self, _request: ApprovalRequest) -> BoxFuture<'a, Answer> {
-        Box::pin(async { Answer::Deny { feedback: None } })
-    }
-
-    fn warn(&self, message: &str) {
-        self.0.lock().unwrap().push(message.to_string());
-    }
-}
-
-fn deps(warnings: &Arc<Warnings>) -> HookDeps {
+fn deps(warnings: &Arc<Recording>) -> HookDeps {
     HookDeps {
         approver: warnings.clone(),
         ..HookDeps::new(process())
@@ -101,7 +81,7 @@ fn user_hook(event: HookEvent, hook: &Hook, deps: &HookDeps) -> UserHook {
 
 struct Fixture {
     rig: Rig,
-    warnings: Arc<Warnings>,
+    warnings: Arc<Recording>,
 }
 
 impl Fixture {
@@ -288,7 +268,7 @@ async fn a_stop_hook_that_always_blocks_is_let_go_after_eight_and_tool_calls_res
     assert_eq!(lifecycle.stop("a").await, None);
     let warned: Vec<_> = f
         .warnings
-        .all()
+        .warnings()
         .into_iter()
         .filter(|w| w.contains("8 times in a row"))
         .collect();
@@ -331,7 +311,7 @@ async fn a_failing_lifecycle_hook_warns_and_decides_nothing() {
     let f = Fixture::new();
     let lifecycle = f.lifecycle(vec![(HookEvent::Stop, hook(&["--exit", "3"]))]);
     assert_eq!(lifecycle.stop("done").await, None);
-    let warnings = f.warnings.all();
+    let warnings = f.warnings.warnings();
     assert_eq!(warnings.len(), 1, "{warnings:?}");
     assert!(warnings[0].contains("stop hook"), "{warnings:?}");
     assert!(warnings[0].contains("decides nothing"), "{warnings:?}");
@@ -349,12 +329,12 @@ async fn system_message_is_shown_except_on_the_events_that_discard_it() {
         (HookEvent::StopFailure, hook(&["--reply", &message])),
     ]);
     lifecycle.stop("done").await;
-    assert_eq!(f.warnings.all(), ["heads up"]);
+    assert_eq!(f.warnings.warnings(), ["heads up"]);
     lifecycle.session_end("other").await;
     lifecycle.pre_compact("auto", None).await;
     lifecycle.post_compact("auto", "s").await;
     lifecycle.stop_failure("unknown", "e", "", "").await;
-    assert_eq!(f.warnings.all(), ["heads up"], "the rest discard it");
+    assert_eq!(f.warnings.warnings(), ["heads up"], "the rest discard it");
 }
 
 // ---- compaction ----
@@ -641,7 +621,7 @@ fn http_hook(url: &str) -> Hook {
     }
 }
 
-fn http_deps(warnings: &Arc<Warnings>) -> HookDeps {
+fn http_deps(warnings: &Arc<Recording>) -> HookDeps {
     HookDeps {
         http: Some(reqwest::Client::new()),
         env: Arc::new(|name| match name {
@@ -731,10 +711,10 @@ async fn an_http_hook_that_fails_or_answers_oddly_decides_nothing() {
         );
         assert_eq!(lifecycle.stop("done").await, None);
         assert_eq!(
-            !f.warnings.all().is_empty(),
+            !f.warnings.warnings().is_empty(),
             warns,
             "{:?}",
-            f.warnings.all()
+            f.warnings.warnings()
         );
     }
 }
@@ -760,7 +740,7 @@ async fn an_http_pre_tool_use_deny_denies_the_call_and_a_500_decides_nothing() {
         .respond_with(ResponseTemplate::new(500))
         .mount(&failing)
         .await;
-    let warnings = Arc::new(Warnings::default());
+    let warnings = Arc::new(Recording::default());
     let deps = http_deps(&warnings);
 
     let mut options = Options::new(Manual);
@@ -806,7 +786,7 @@ fn verdict(ok: bool, reason: &str, impossible: bool) -> MockTurn {
 }
 
 fn prompt_deps(
-    warnings: &Arc<Warnings>,
+    warnings: &Arc<Recording>,
     mock: &MockCompletionModel,
     spent: Arc<Mutex<u64>>,
 ) -> HookDeps {
@@ -889,7 +869,7 @@ async fn a_prompt_hook_can_say_it_is_impossible_and_a_model_error_decides_nothin
     assert_eq!(lifecycle.stop("done").await, None);
     assert!(
         f.warnings
-            .all()
+            .warnings()
             .iter()
             .any(|w| w.contains("could not be reached"))
     );
@@ -1167,7 +1147,7 @@ async fn a_compaction_runs_its_hooks_and_a_session_start_for_compact() {
             &["--append", &start, "--reply", "reread the plan"]
         ),
     ));
-    let warnings = Arc::new(Warnings::default());
+    let warnings = Arc::new(Recording::default());
     let (runtime, main) = compacting_runtime(&world, warnings.clone(), true);
     let result = runtime
         .compact_with(CompactReason::Asked {
@@ -1207,7 +1187,7 @@ async fn a_blocking_pre_compact_hook_skips_the_compaction_with_a_warning() {
         "",
         &["--exit", "2", "--stderr", "not while I work"],
     ));
-    let warnings = Arc::new(Warnings::default());
+    let warnings = Arc::new(Recording::default());
     let (runtime, main) = compacting_runtime(&world, warnings.clone(), true);
     let result = runtime
         .compact_with(CompactReason::Asked {
@@ -1218,11 +1198,11 @@ async fn a_blocking_pre_compact_hook_skips_the_compaction_with_a_warning() {
     assert_eq!(main.request_count(), 0, "the model was never asked");
     assert!(
         warnings
-            .all()
+            .warnings()
             .iter()
             .any(|w| w.contains("not while I work")),
         "{:?}",
-        warnings.all()
+        warnings.warnings()
     );
 }
 
@@ -1233,7 +1213,7 @@ async fn a_threshold_check_that_compacts_nothing_fires_no_pre_compact_hook() {
     let world = common::World::new();
     world.user_file(&hook_toml("pre_compact", "", &["--append", &pre]));
     // Nothing to summarize: no model call, so no hook.
-    let (runtime, main) = compacting_runtime(&world, Arc::new(Warnings::default()), false);
+    let (runtime, main) = compacting_runtime(&world, Arc::new(Recording::default()), false);
     assert_eq!(runtime.compact_if_needed().await, CompactResult::Skipped);
     assert_eq!(main.request_count(), 0);
     assert!(recorded(&pre).is_empty());
@@ -1253,7 +1233,7 @@ async fn clear_ends_the_session_for_the_hooks_and_starts_it_again() {
             &["--append", &start, "--reply", "welcome back"]
         ),
     ));
-    let (runtime, _) = compacting_runtime(&world, Arc::new(Warnings::default()), true);
+    let (runtime, _) = compacting_runtime(&world, Arc::new(Recording::default()), true);
     runtime.state.queue_hook_context("stale".into());
     runtime.clear_conversation().await.unwrap();
     assert_eq!(recorded(&end)[0]["reason"], "clear");
@@ -1373,7 +1353,7 @@ async fn the_final_shutdown_fires_session_end_once_and_is_idempotent() {
     let ended = path_arg(&dir, "ended.jsonl");
     let world = common::World::new();
     world.user_file(&hook_toml("session_end", "", &["--append", &ended]));
-    let (runtime, _) = compacting_runtime(&world, Arc::new(Warnings::default()), false);
+    let (runtime, _) = compacting_runtime(&world, Arc::new(Recording::default()), false);
 
     runtime.begin_final_shutdown();
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
@@ -1394,7 +1374,7 @@ async fn a_slow_session_end_hook_is_cut_off_at_the_shared_deadline() {
         "timeout_secs = 30\n",
         &["--sleep", "20"],
     ));
-    let (runtime, _) = compacting_runtime(&world, Arc::new(Warnings::default()), false);
+    let (runtime, _) = compacting_runtime(&world, Arc::new(Recording::default()), false);
     let started = std::time::Instant::now();
     runtime
         .finish_final_shutdown(started + Duration::from_millis(600))

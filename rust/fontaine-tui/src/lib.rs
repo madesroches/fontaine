@@ -465,6 +465,8 @@ struct Ui<R> {
     quit_budget: Duration,
     /// Called once with the deadline when the final exit starts.
     on_quit: Option<Box<dyn FnMut(Instant)>>,
+    /// Called right before the idle loop parks.
+    on_park: Option<Box<dyn FnMut()>>,
     /// When the first quit request came. Latched: it never clears, and it decides every
     /// "does anything else start" question after it.
     quit_started: Option<Instant>,
@@ -493,6 +495,8 @@ pub async fn drive(
         render,
         clipboard,
         suspend,
+        answer_grace,
+        on_park,
     } = options;
     let (tx, prompts) = unbounded_channel();
     let feed_tx = tx.clone();
@@ -613,6 +617,7 @@ pub async fn drive(
         quota_warned: Default::default(),
         quit_budget: budget,
         on_quit,
+        on_park,
         quit_started: None,
         statusline: ui::StatusLineRunner::new(
             statusline_command,
@@ -621,6 +626,7 @@ pub async fn drive(
         ),
     };
     ui.app.theme = theme;
+    ui.app.answer_grace = answer_grace;
     // A link the browser refused reaches the person the way the approver's warnings do: the
     // transcript and the bug report's ring buffer.
     ui.app.set_warn_sink(Arc::new(move |message: &str| {
@@ -1012,6 +1018,8 @@ pub async fn run(
             wake: Some(wake),
             remote,
             remote_lookup: None,
+            answer_grace: confirm_prompt::ANSWER_GRACE,
+            on_park: None,
         },
     )
     .await;

@@ -12,6 +12,7 @@ use fontaine_sdk::core::config::PermissionMode::{self, AcceptEdits, DontAsk, Man
 use fontaine_sdk::core::models::CostBasis;
 use fontaine_sdk::core::permissions::Answer;
 use fontaine_sdk::core::turn::{Drive, Flow, TurnOutcome, TurnParams, drive, run_turn};
+use fontaine_testkit::guardian;
 use rig_core::ProviderResponseError;
 use rig_core::test_utils::{MockError, MockStreamEvent, TraceCapture, mock_final};
 use serde_json::{Value, json};
@@ -329,7 +330,7 @@ async fn slow_guardian(
 
 #[tokio::test]
 async fn each_fail_closed_reason_is_counted_once_under_its_name_with_its_audit_label() {
-    use common::pipeline::{allow_verdict, fake_guardian, verdict_json};
+    use common::pipeline::fake_guardian;
     use fontaine_sdk::core::config::PermissionMode::Auto;
     use rig_core::test_utils::{MockCompletionModel, MockTurn};
 
@@ -373,7 +374,7 @@ async fn each_fail_closed_reason_is_counted_once_under_its_name_with_its_audit_l
         (
             "low_confidence",
             "LowConfidence",
-            fake_guardian(verdict_json("allow", "allow", 0.4)).guardian,
+            fake_guardian(guardian::verdict("allow", "allow", 0.4)).guardian,
             "rm notes.txt",
         ),
     ];
@@ -384,7 +385,6 @@ async fn each_fail_closed_reason_is_counted_once_under_its_name_with_its_audit_l
         assert_eq!(record.fail_closed_reason.as_deref(), Some(*reason));
         assert_eq!(record.rule.as_deref(), Some(*label), "{reason}");
     }
-    let _ = allow_verdict;
 
     let events: Vec<_> = capture
         .events()

@@ -438,26 +438,6 @@ impl Fake {
     }
 }
 
-pub fn allow_verdict() -> Value {
-    verdict_json("allow", "allow", 0.95)
-}
-
-pub fn verdict_json(decision: &str, rule: &str, confidence: f64) -> Value {
-    serde_json::json!({
-        "decision": decision,
-        "rule": rule,
-        "explanation": format!("{decision}: {rule}"),
-        "confidence": confidence,
-    })
-}
-
-/// A `deny` that names a hard_deny match, which stays a refusal with a human present.
-pub fn hard_deny_json(rule: &str, confidence: f64) -> Value {
-    let mut verdict = verdict_json("deny", rule, confidence);
-    verdict["hard_deny"] = Value::Bool(true);
-    verdict
-}
-
 pub fn fake_guardian(verdict: Value) -> Fake {
     fake_guardian_turns(vec![verdict], Settings::default())
 }
@@ -496,20 +476,7 @@ pub async fn delayed_guardian(verdict: Value, delay: std::time::Duration) -> Del
     let url = format!("http://{}", listener.local_addr().unwrap());
     let asked = Arc::new(AtomicUsize::new(0));
     let completed = Arc::new(AtomicUsize::new(0));
-    let body = serde_json::json!({
-        "id": "chatcmpl-delayed",
-        "object": "chat.completion",
-        "created": 1,
-        "model": "delayed",
-        "choices": [{"index": 0, "finish_reason": "tool_calls", "message": {
-            "role": "assistant",
-            "content": null,
-            "tool_calls": [{"id": "call_1", "type": "function",
-                "function": {"name": "submit", "arguments": verdict.to_string()}}],
-        }}],
-        "usage": {"prompt_tokens": 100, "completion_tokens": 20, "total_tokens": 120},
-    })
-    .to_string();
+    let body = fontaine_testkit::openai::submit(&verdict).to_string();
     let (asked_by, completed_by) = (asked.clone(), completed.clone());
     tokio::spawn(async move {
         loop {

@@ -6,18 +6,16 @@
 #[path = "core_common/mod.rs"]
 mod common;
 
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
-use common::World;
 use common::runtime::build_with_approver;
+use common::{Recording, World};
 use fontaine_sdk::core::agent::AgentRuntime;
 use fontaine_sdk::core::config::PermissionMode;
 use fontaine_sdk::core::credentials;
 use fontaine_sdk::core::models::{self, CostBasis, ResolveParams, Switcher};
-use fontaine_sdk::core::permissions::{Answer, ApprovalRequest, Approver};
 use fontaine_sdk::core::turn::{Flow, TurnOutcome, TurnParams, run_turn};
-use futures::future::BoxFuture;
 use serde_json::{Value, json};
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate};
@@ -131,23 +129,10 @@ impl Respond for Messages {
     }
 }
 
-#[derive(Default)]
-struct Warnings(Mutex<Vec<String>>);
-
-impl Approver for Warnings {
-    fn approve<'a>(&'a self, _request: ApprovalRequest) -> BoxFuture<'a, Answer> {
-        Box::pin(async { Answer::Deny { feedback: None } })
-    }
-
-    fn warn(&self, message: &str) {
-        self.0.lock().unwrap().push(message.to_string());
-    }
-}
-
 struct Rig {
     runtime: AgentRuntime,
     messages: MockServer,
-    warnings: Arc<Warnings>,
+    warnings: Arc<Recording>,
     _mcp: MockServer,
     _world: World,
 }
@@ -186,7 +171,7 @@ async fn rig(reject: Option<&'static str>, mcp_extra: &str, model: &str) -> Rig 
     .await
     .unwrap();
     let switcher = Switcher::new(config, world.data.clone(), env, None);
-    let warnings = Arc::new(Warnings::default());
+    let warnings = Arc::new(Recording::default());
     let mut runtime = build_with_approver(
         &world,
         PermissionMode::Manual,
@@ -259,9 +244,7 @@ impl Rig {
 
     fn fallback_warnings(&self) -> usize {
         self.warnings
-            .0
-            .lock()
-            .unwrap()
+            .warnings()
             .iter()
             .filter(|w| w.contains("provider-side tool loading"))
             .count()

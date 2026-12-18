@@ -4,7 +4,7 @@
 #[path = "tools_common/mod.rs"]
 mod common;
 
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use common::{AllowAll, Dirs, call, env_with, registry, scope};
 use fontaine_sdk::tools::gate::CallView;
@@ -12,6 +12,7 @@ use fontaine_sdk::tools::guarded::Guard;
 use fontaine_sdk::tools::result_pipeline::{
     ResultPipeline, ResultStage, ScanRecord, ScanVerdict, StageKind, ToolOutcome,
 };
+use fontaine_testkit::io::SharedBuf;
 use futures::future::BoxFuture;
 use serde_json::json;
 
@@ -44,29 +45,9 @@ impl ResultStage for Reporting {
     }
 }
 
-#[derive(Clone, Default)]
-struct Captured(Arc<Mutex<Vec<u8>>>);
-
-impl std::io::Write for Captured {
-    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        self.0.lock().unwrap().extend_from_slice(buf);
-        Ok(buf.len())
-    }
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
-impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Captured {
-    type Writer = Captured;
-    fn make_writer(&'a self) -> Captured {
-        self.clone()
-    }
-}
-
 #[tokio::test]
 async fn each_call_emits_a_span_and_a_content_free_tool_result_event() {
-    let captured = Captured::default();
+    let captured = SharedBuf::default();
     let subscriber = tracing_subscriber::fmt()
         .with_writer(captured.clone())
         .with_ansi(false)
@@ -82,7 +63,7 @@ async fn each_call_emits_a_span_and_a_content_free_tool_result_event() {
         .await
         .unwrap();
 
-    let logged = String::from_utf8(captured.0.lock().unwrap().clone()).unwrap();
+    let logged = captured.text();
     assert!(logged.contains("fontaine.tool"), "{logged}");
     assert!(logged.contains("fontaine::telemetry"), "{logged}");
     for field in [
@@ -108,7 +89,7 @@ async fn each_call_emits_a_span_and_a_content_free_tool_result_event() {
 
 #[tokio::test]
 async fn a_scan_adds_its_verdict_and_latency_to_the_tool_result_event_and_nothing_else() {
-    let captured = Captured::default();
+    let captured = SharedBuf::default();
     let subscriber = tracing_subscriber::fmt()
         .with_writer(captured.clone())
         .with_ansi(false)
@@ -133,7 +114,7 @@ async fn a_scan_adds_its_verdict_and_latency_to_the_tool_result_event_and_nothin
         .await
         .unwrap();
 
-    let logged = String::from_utf8(captured.0.lock().unwrap().clone()).unwrap();
+    let logged = captured.text();
     assert!(logged.contains("scanner_verdict=\"flagged\""), "{logged}");
     assert!(logged.contains("scanner_latency_ms=7"), "{logged}");
     assert!(!logged.contains("CANARY"), "{logged}");

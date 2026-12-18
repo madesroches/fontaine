@@ -1,12 +1,13 @@
 #[path = "core_common/mod.rs"]
 mod common;
 
+use fontaine_testkit::guardian;
 #[cfg(unix)]
 use std::path::PathBuf;
 #[cfg(unix)]
 use std::sync::Arc;
 
-use common::pipeline::{Options, Rig, allow_verdict, allowed, denied_message, fake_guardian};
+use common::pipeline::{Options, Rig, allowed, denied_message, fake_guardian};
 use fontaine_sdk::core::audit::Decision;
 use fontaine_sdk::core::config::PermissionMode::{self, AcceptEdits, DontAsk, Manual};
 use fontaine_sdk::core::permissions::Answer;
@@ -310,7 +311,7 @@ async fn external_reads_follow_the_mode_matrix_and_never_take_a_fast_path() {
 
     // With a working guardian, auto allows it at the guardian tier.
     for mode in [fontaine_sdk::core::config::PermissionMode::Auto] {
-        let fake = common::pipeline::fake_guardian(common::pipeline::allow_verdict());
+        let fake = common::pipeline::fake_guardian(guardian::allow(0.95));
         let rig = Rig::with(Options::new(mode).guardian(fake.guardian.clone()));
         let got = first(&rig, "read", json!({"path": "../outside.txt"})).await;
         assert_eq!(got, (Allow, Guardian), "in {mode:?}");
@@ -351,7 +352,7 @@ async fn external_writes_follow_the_mode_matrix_and_never_take_a_fast_path() {
 
     // With a working guardian, auto judges it at the guardian tier, never a fast path:
     // an external path cannot be a tracked_edit or a scratch_write.
-    let fake = common::pipeline::fake_guardian(common::pipeline::allow_verdict());
+    let fake = common::pipeline::fake_guardian(guardian::allow(0.95));
     let rig = Rig::with(
         Options::new(fontaine_sdk::core::config::PermissionMode::Auto)
             .guardian(fake.guardian.clone()),
@@ -392,7 +393,7 @@ async fn external_writes_keep_the_floor_and_their_preapproved_tiers() {
     }
 
     // An ask rule forces the human even in auto, and denies in dontAsk.
-    let fake = common::pipeline::fake_guardian(common::pipeline::allow_verdict());
+    let fake = common::pipeline::fake_guardian(guardian::allow(0.95));
     let rig = Rig::with(
         Options::new(fontaine_sdk::core::config::PermissionMode::Auto)
             .guardian(fake.guardian.clone())
@@ -423,7 +424,7 @@ async fn external_writes_keep_the_floor_and_their_preapproved_tiers() {
 #[tokio::test]
 async fn malformed_external_write_arguments_are_an_argument_error_after_the_floor() {
     for mode in [Manual, AcceptEdits, DontAsk] {
-        let fake = common::pipeline::fake_guardian(common::pipeline::allow_verdict());
+        let fake = common::pipeline::fake_guardian(guardian::allow(0.95));
         let rig = Rig::with(Options::new(mode).guardian(fake.guardian.clone()));
         for args in [json!({"path": 3}), json!({}), json!("a.txt")] {
             let d = rig.check("write", args.clone()).await;
@@ -528,7 +529,7 @@ async fn symlinked_external_reads_keep_the_floor() {
     }
 
     // An ask rule forces the human even in auto.
-    let fake = common::pipeline::fake_guardian(common::pipeline::allow_verdict());
+    let fake = common::pipeline::fake_guardian(guardian::allow(0.95));
     let tmp = tempfile::tempdir().unwrap();
     let home = std::fs::canonicalize(tmp.path()).unwrap();
     std::fs::create_dir_all(home.join("outside")).unwrap();
@@ -580,7 +581,7 @@ async fn external_reads_keep_the_floor_and_their_preapproved_tiers() {
 #[tokio::test]
 async fn malformed_external_read_arguments_are_an_argument_error_after_the_floor() {
     for mode in MODES {
-        let fake = common::pipeline::fake_guardian(common::pipeline::allow_verdict());
+        let fake = common::pipeline::fake_guardian(guardian::allow(0.95));
         let rig = Rig::with(Options::new(mode).guardian(fake.guardian.clone()));
         for args in [json!({"path": 3}), json!({}), json!("a.txt")] {
             let d = rig.check("read", args.clone()).await;
@@ -1511,7 +1512,7 @@ async fn the_memory_tool_routes_by_mode_and_never_takes_a_fast_path() {
 
     // In `auto` the call reaches the guardian — never a fast-path tier, never the
     // containment deny (the tool is path-free, so its locate error denies nothing).
-    let fake = fake_guardian(allow_verdict());
+    let fake = fake_guardian(guardian::allow(0.95));
     let rig = Rig::with(
         Options::new(PermissionMode::Auto)
             .guardian(fake.guardian.clone())
@@ -1528,7 +1529,7 @@ async fn the_memory_tool_routes_by_mode_and_never_takes_a_fast_path() {
         "no fast-path tier"
     );
     // AFK routes exactly like `auto`.
-    let fake = fake_guardian(allow_verdict());
+    let fake = fake_guardian(guardian::allow(0.95));
     let rig = Rig::with(
         Options::new(PermissionMode::Afk)
             .guardian(fake.guardian.clone())
@@ -1568,7 +1569,7 @@ async fn memory_tool_allow_and_deny_rules_are_respected() {
     // A whole-tool allow rule does not approve the call: the memory store is protected
     // exactly like a raw write to it, so in `auto` the guardian still judges and in
     // `dontAsk` the protected-path denial stands.
-    let fake = fake_guardian(allow_verdict());
+    let fake = fake_guardian(guardian::allow(0.95));
     let rig = Rig::with(
         Options::new(PermissionMode::Auto)
             .guardian(fake.guardian.clone())
@@ -1591,7 +1592,7 @@ async fn memory_tool_allow_and_deny_rules_are_respected() {
     );
 
     // A whole-tool deny rule wins over the guardian in `auto`.
-    let fake = fake_guardian(allow_verdict());
+    let fake = fake_guardian(guardian::allow(0.95));
     let rig = Rig::with(
         Options::new(PermissionMode::Auto)
             .guardian(fake.guardian.clone())
@@ -1605,7 +1606,7 @@ async fn memory_tool_allow_and_deny_rules_are_respected() {
     assert_eq!(fake.calls(), 0, "the guardian is never asked");
 
     // An ask rule forces the human even in `auto`.
-    let fake = fake_guardian(allow_verdict());
+    let fake = fake_guardian(guardian::allow(0.95));
     let rig = Rig::with(
         Options::new(PermissionMode::Auto)
             .guardian(fake.guardian.clone())
@@ -1682,7 +1683,7 @@ async fn a_powershell_call_is_never_preclassified() {
             "{command}"
         );
     }
-    let fake = fake_guardian(allow_verdict());
+    let fake = fake_guardian(guardian::allow(0.95));
     let rig = Rig::with(Options::new(Manual).guardian(fake.guardian.clone()));
     assert_eq!(
         first(&rig, "shell", shell("ls")).await,

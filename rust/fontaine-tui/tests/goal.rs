@@ -130,7 +130,7 @@ async fn the_turn_cap_pauses_the_goal_and_a_message_resumes_the_evaluation() {
             "{screen}"
         );
         // Nothing more runs on its own.
-        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        ui.quiesce().await;
         assert!(!ui.screen().contains("pass 4"));
 
         ui.send("/goal");
@@ -202,7 +202,7 @@ async fn escape_during_a_goal_turn_pauses_the_goal() {
         ui.wait_for("Goal paused: it was interrupted").await;
         ui.idle().await;
         assert!(ui.screen().contains("◎ goal paused"));
-        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        ui.quiesce().await;
         assert!(!ui.screen().contains("goal: not met"));
     })
     .await;
@@ -265,7 +265,7 @@ async fn a_message_a_prompt_hook_blocks_does_not_resume_a_paused_goal() {
         ui.send("keep going");
         ui.wait_for("no prompts today").await;
         ui.idle().await;
-        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        ui.quiesce().await;
         let screen = ui.screen();
         assert!(screen.contains("◎ goal paused"), "{screen}");
         assert!(!screen.contains("pass 4"), "{screen}");

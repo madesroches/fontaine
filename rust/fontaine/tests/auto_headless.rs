@@ -5,16 +5,8 @@
 mod common;
 
 use common::{Endpoint, Sandbox, Turn, Wire};
+use fontaine_testkit::guardian::verdict;
 use serde_json::{Value, json};
-
-fn verdict(decision: &str, rule: &str, confidence: f64) -> Value {
-    json!({
-        "decision": decision,
-        "rule": rule,
-        "explanation": format!("{decision} because of {rule}"),
-        "confidence": confidence,
-    })
-}
 
 fn submit(v: Value) -> Turn {
     Turn::tool("g1", "submit", v)
@@ -102,6 +94,7 @@ async fn an_allow_verdict_runs_the_call_and_the_run_reports_the_guardian() {
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_guardian_allow_cannot_be_redirected_by_a_retargeted_symlink() {
+    use fontaine_testkit::openai;
     use wiremock::matchers::{method, path};
     use wiremock::{Mock, MockServer, Request, ResponseTemplate};
 
@@ -128,25 +121,13 @@ async fn a_guardian_allow_cannot_be_redirected_by_a_retargeted_symlink() {
     std::os::unix::fs::symlink(&outside, s.work.join("linked")).unwrap();
     let link = s.work.join("linked");
     let swapped_clone = swapped.clone();
-    let allow = verdict("allow", "allow", 0.95).to_string();
+    let allow = verdict("allow", "allow", 0.95);
     Mock::given(method("POST"))
         .and(path("/chat/completions"))
         .respond_with(move |_request: &Request| {
             std::fs::remove_file(&link).unwrap();
             std::os::unix::fs::symlink(&swapped_clone, &link).unwrap();
-            ResponseTemplate::new(200).set_body_json(json!({
-                "id": "chatcmpl-retarget",
-                "object": "chat.completion",
-                "created": 1,
-                "model": "scripted",
-                "choices": [{"index": 0, "finish_reason": "tool_calls", "message": {
-                    "role": "assistant",
-                    "content": null,
-                    "tool_calls": [{"id": "call_1", "type": "function",
-                        "function": {"name": "submit", "arguments": allow}}],
-                }}],
-                "usage": {"prompt_tokens": 100, "completion_tokens": 20, "total_tokens": 120},
-            }))
+            ResponseTemplate::new(200).set_body_json(openai::submit(&allow))
         })
         .mount(&judge)
         .await;

@@ -206,7 +206,7 @@ async fn a_server_the_repository_defines_does_not_start_when_the_user_declined_t
         ui.idle().await;
         // Nothing asked, nothing started.
         assert!(!ui.screen().contains("Start the MCP server"));
-        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        ui.quiesce().await;
     })
     .await;
     assert!(!marker(&w).exists());
@@ -288,7 +288,7 @@ async fn a_trusted_root_still_asks_before_each_new_project_server() {
         ui.wait_for_prompt("Start the MCP server `repo`?").await;
         ui.press(KeyCode::Char('y'));
         ui.idle().await;
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        ui.quiesce().await;
     })
     .await;
     assert!(marker(&w).exists(), "the approved server started");
@@ -303,7 +303,7 @@ async fn a_trusted_root_still_asks_before_each_new_project_server() {
     w.run(|ui| async move {
         ui.idle().await;
         assert!(!ui.screen().contains("Start the MCP server"));
-        tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+        ui.quiesce().await;
     })
     .await;
     assert!(marker(&w).exists());
@@ -335,7 +335,7 @@ async fn a_server_in_the_users_own_settings_starts_without_asking() {
     w.run(|ui| async move {
         ui.idle().await;
         assert!(!ui.screen().contains("Start the MCP server"));
-        tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+        ui.quiesce().await;
     })
     .await;
     assert!(marker(&w).exists());
@@ -403,7 +403,7 @@ async fn a_project_local_server_waits_for_workspace_trust_too() {
     w.run(|ui| async move {
         ui.idle().await;
         assert!(!ui.screen().contains("Start the MCP server"));
-        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        ui.quiesce().await;
     })
     .await;
     assert!(!marker(&w).exists());

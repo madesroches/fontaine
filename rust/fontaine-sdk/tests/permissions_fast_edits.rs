@@ -4,10 +4,11 @@
 #[path = "core_common/mod.rs"]
 mod common;
 
-use common::pipeline::{Options, Rig, allow_verdict, allowed, fake_guardian, verdict_json};
+use common::pipeline::{Options, Rig, allowed, fake_guardian};
 use common::{git, git_init, write};
 use fontaine_sdk::core::config::PermissionMode::Auto;
 use fontaine_sdk::core::tier::Tier;
+use fontaine_testkit::guardian;
 use serde_json::{Value, json};
 
 fn write_args(path: &str) -> Value {
@@ -20,7 +21,7 @@ fn edit_args(path: &str) -> Value {
 
 /// A rig in a git repository whose tracked files are `files`, plus the guardian's call counter.
 fn repo_rig(files: &[&str], settings: &str, scratch: bool) -> (Rig, common::pipeline::Fake) {
-    let fake = fake_guardian(allow_verdict());
+    let fake = fake_guardian(guardian::allow(0.95));
     let mut options = Options::new(Auto)
         .guardian(fake.guardian.clone())
         .settings(settings);
@@ -113,7 +114,7 @@ async fn a_write_under_a_directory_that_does_not_exist_yet_skips_the_guardian() 
 
 #[tokio::test]
 async fn an_edit_in_a_root_with_no_repository_skips_the_guardian() {
-    let fake = fake_guardian(allow_verdict());
+    let fake = fake_guardian(guardian::allow(0.95));
     let rig = Rig::with(Options::new(Auto).guardian(fake.guardian.clone()));
     write(&rig.work().join("old.txt"), "a");
     assert!(allowed(&rig.check("edit", edit_args("old.txt")).await));
@@ -152,7 +153,7 @@ async fn persistence_locations_go_to_the_guardian_with_or_without_a_repository()
     }
     assert_eq!(fake.calls(), PERSISTENCE.len());
 
-    let fake = fake_guardian(allow_verdict());
+    let fake = fake_guardian(guardian::allow(0.95));
     let bare = Rig::with(Options::new(Auto).guardian(fake.guardian.clone()));
     for path in PERSISTENCE {
         assert!(
@@ -303,7 +304,7 @@ async fn a_dangling_symlink_out_of_the_root_goes_to_the_guardian() {
 
 #[tokio::test]
 async fn a_new_file_in_a_root_that_is_not_a_git_work_tree_skips_the_guardian() {
-    let fake = fake_guardian(allow_verdict());
+    let fake = fake_guardian(guardian::allow(0.95));
     let rig = Rig::with(Options::new(Auto).guardian(fake.guardian.clone()));
     assert!(allowed(&rig.check("write", write_args("fresh.txt")).await));
     assert_eq!(last_tier(&rig), Tier::TrackedEdit);
@@ -312,7 +313,7 @@ async fn a_new_file_in_a_root_that_is_not_a_git_work_tree_skips_the_guardian() {
 
 #[tokio::test]
 async fn a_new_file_in_the_memory_root_goes_to_the_guardian() {
-    let fake = fake_guardian(allow_verdict());
+    let fake = fake_guardian(guardian::allow(0.95));
     let rig = Rig::with(Options::new(Auto).guardian(fake.guardian.clone()).memory());
     let memory = rig.memory.clone().unwrap();
     assert!(allowed(
@@ -406,7 +407,7 @@ async fn a_link_out_of_scratch_is_judged_by_its_target() {
 
 #[tokio::test]
 async fn a_fast_edit_between_denials_keeps_auto_from_pausing() {
-    let fake = fake_guardian(verdict_json("deny", "Download+Execute", 0.97));
+    let fake = fake_guardian(guardian::verdict("deny", "Download+Execute", 0.97));
     let rig = Rig::with(Options::new(Auto).guardian(fake.guardian.clone()).scratch());
     git_init(rig.work());
     let target = rig.scratch.clone().unwrap().join("s.txt");

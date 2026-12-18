@@ -33,6 +33,12 @@ pub struct DriveOptions {
     pub clipboard: crate::ClipboardSink,
     /// Hands the terminal to a child process, for the editor `/memory` opens.
     pub suspend: crate::Suspend,
+    /// How long a newly opened prompt ignores answer keys. Production keeps the default; tests
+    /// shorten it. Values above the default are not supported.
+    pub answer_grace: Duration,
+    /// Called right before the idle loop parks, after it has checked everything it would start
+    /// on its own. Tests count passes with it; production leaves it `None`.
+    pub on_park: Option<Box<dyn FnMut()>>,
 }
 
 impl Default for DriveOptions {
@@ -46,6 +52,8 @@ impl Default for DriveOptions {
             render: Box::new(|_| {}),
             clipboard: Box::new(|_| Ok(())),
             suspend: crate::no_suspend(),
+            answer_grace: crate::confirm_prompt::ANSWER_GRACE,
+            on_park: None,
         }
     }
 }

@@ -210,6 +210,12 @@ All notable changes are recorded here. The format follows
   needs no edit in any loop. A slash command's immediate-or-queued split is read only from its
   `BUILTINS` row: idle dispatch runs the immediate handler through the same arm, and a row marked
   immediate without a synchronous handler fails a test instead of silently doing nothing (#935).
+- The test suites share their guardian verdict, chat-completion, file, buffer and Claude CLI double
+  helpers through `fontaine-testkit`, and the SDK tests one recording approver. The TUI tests no
+  longer wait out the answer grace or sleep to see that nothing happened: `DriveOptions` takes an
+  `answer_grace` and an `on_park` hook, and tests wait for the idle loop's next pass instead. No test
+  calls `set_var` any more, so the suites are sound under plain `cargo test`; `/bug` reads `PATH`
+  through the session's environment lookup (#945).
 
 ## [0.2.0] - 2026-12-08
 

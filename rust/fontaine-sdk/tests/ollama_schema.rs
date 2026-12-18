@@ -6,18 +6,18 @@ mod common;
 
 use std::time::Duration;
 
-use common::World;
-use std::sync::{Arc, Mutex};
+use common::{Recording, World};
+use std::sync::Arc;
 
 use fontaine_sdk::core::agent::{build_guardian, build_guardian_telling};
 use fontaine_sdk::core::models::{self, GuardianModel, ResolveParams};
-use fontaine_sdk::core::permissions::{Answer, ApprovalRequest, Approver};
+use fontaine_sdk::core::permissions::Approver;
 use fontaine_sdk::core::scanner_stage::{Backend, llm_backend};
 use fontaine_sdk::guardian::{
     AdjudicationRequest, Decision, EnvironmentConfig, FailClosed, OutputMode, Profile, RuleConfig,
     Scan, SessionFacts, ToolCallSummary,
 };
-use futures::future::BoxFuture;
+use fontaine_testkit::guardian;
 use serde_json::{Value, json};
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate};
@@ -120,10 +120,6 @@ fn config_of(server: &MockServer) -> fontaine_sdk::core::config::Config {
     w.load().unwrap()
 }
 
-fn allow() -> Value {
-    json!({"decision": "allow", "rule": "allow", "explanation": "ordinary fetch", "confidence": 0.95})
-}
-
 async fn chat_bodies(server: &MockServer) -> Vec<Value> {
     server
         .received_requests()
@@ -137,7 +133,7 @@ async fn chat_bodies(server: &MockServer) -> Vec<Value> {
 
 #[tokio::test]
 async fn a_model_with_no_tool_support_gets_a_real_verdict_over_the_schema_path() {
-    let server = daemon(Some(json!(["completion", "vision"])), allow()).await;
+    let server = daemon(Some(json!(["completion", "vision"])), guardian::allow(0.95)).await;
     let model = guardian_model(&server).await;
     let guardian = build_guardian(Some(&model), &config_of(&server), Profile::Full);
     let result = guardian.adjudicate(&request()).await;
@@ -160,7 +156,7 @@ async fn a_model_with_no_tool_support_gets_a_real_verdict_over_the_schema_path()
 
 #[tokio::test]
 async fn a_tool_capable_model_stays_on_the_tool_path() {
-    let server = daemon(Some(json!(["completion", "tools"])), allow()).await;
+    let server = daemon(Some(json!(["completion", "tools"])), guardian::allow(0.95)).await;
     let model = guardian_model(&server).await;
     let guardian = build_guardian(Some(&model), &config_of(&server), Profile::Full);
     // The scripted daemon refuses tools, so the call is denied; the point is the first request.
@@ -177,7 +173,7 @@ async fn a_tool_capable_model_stays_on_the_tool_path() {
 
 #[tokio::test]
 async fn a_daemon_that_misreports_tool_support_denies_and_says_why() {
-    let server = daemon(Some(json!(["completion", "tools"])), allow()).await;
+    let server = daemon(Some(json!(["completion", "tools"])), guardian::allow(0.95)).await;
     let model = guardian_model(&server).await;
     let guardian = build_guardian(Some(&model), &config_of(&server), Profile::Full);
     let result = guardian.adjudicate(&request()).await;
@@ -192,7 +188,7 @@ async fn a_daemon_that_misreports_tool_support_denies_and_says_why() {
 
 #[tokio::test]
 async fn a_daemon_that_reports_no_capabilities_keeps_the_tool_path() {
-    let server = daemon(None, allow()).await;
+    let server = daemon(None, guardian::allow(0.95)).await;
     let model = guardian_model(&server).await;
     let guardian = build_guardian(Some(&model), &config_of(&server), Profile::Full);
     let result = guardian.adjudicate(&request()).await;
@@ -202,7 +198,7 @@ async fn a_daemon_that_reports_no_capabilities_keeps_the_tool_path() {
 
 #[tokio::test]
 async fn an_unreachable_probe_keeps_the_tool_path_and_is_asked_again() {
-    let server = daemon(Some(json!(["completion"])), allow()).await;
+    let server = daemon(Some(json!(["completion"])), guardian::allow(0.95)).await;
     // Replace the capability answer with a failure for the first call only.
     server.reset().await;
     Mock::given(method("POST"))
@@ -220,7 +216,9 @@ async fn an_unreachable_probe_keeps_the_tool_path_and_is_asked_again() {
         .await;
     Mock::given(method("POST"))
         .and(path("/api/chat"))
-        .respond_with(Daemon { answer: allow() })
+        .respond_with(Daemon {
+            answer: guardian::allow(0.95),
+        })
         .mount(&server)
         .await;
     let model = guardian_model(&server).await;
@@ -237,7 +235,7 @@ async fn an_unreachable_probe_keeps_the_tool_path_and_is_asked_again() {
 
 #[tokio::test]
 async fn a_model_that_cannot_generate_text_is_reported_as_unavailable() {
-    let server = daemon(Some(json!(["embedding"])), allow()).await;
+    let server = daemon(Some(json!(["embedding"])), guardian::allow(0.95)).await;
     let model = guardian_model(&server).await;
     let guardian = build_guardian(Some(&model), &config_of(&server), Profile::Full);
     let result = guardian.adjudicate(&request()).await;
@@ -288,29 +286,11 @@ async fn the_scanner_with_a_misreported_tool_support_fails_closed() {
     ));
 }
 
-#[derive(Default)]
-struct Told {
-    notices: Mutex<Vec<String>>,
-    warnings: Mutex<Vec<String>>,
-}
-
-impl Approver for Told {
-    fn approve<'a>(&'a self, _: ApprovalRequest) -> BoxFuture<'a, Answer> {
-        Box::pin(async { Answer::Deny { feedback: None } })
-    }
-    fn notice(&self, message: &str) {
-        self.notices.lock().unwrap().push(message.to_string());
-    }
-    fn warn(&self, message: &str) {
-        self.warnings.lock().unwrap().push(message.to_string());
-    }
-}
-
 #[tokio::test]
 async fn the_schema_path_is_announced_once_and_a_tool_model_is_not_announced() {
-    let server = daemon(Some(json!(["completion"])), allow()).await;
+    let server = daemon(Some(json!(["completion"])), guardian::allow(0.95)).await;
     let model = guardian_model(&server).await;
-    let told = Arc::new(Told::default());
+    let told = Arc::new(Recording::default());
     let approver: Arc<dyn Approver> = told.clone();
     let guardian = build_guardian_telling(
         Some(&model),
@@ -320,13 +300,13 @@ async fn the_schema_path_is_announced_once_and_a_tool_model_is_not_announced() {
     );
     let _ = guardian.resolve_mode().await;
     guardian.adjudicate(&request()).await;
-    let notices = told.notices.lock().unwrap().clone();
+    let notices = told.notices();
     assert_eq!(notices.len(), 1, "{notices:?}");
     assert!(notices[0].contains("local/gemma3:4b") && notices[0].contains("schema-constrained"));
 
-    let server = daemon(Some(json!(["completion", "tools"])), allow()).await;
+    let server = daemon(Some(json!(["completion", "tools"])), guardian::allow(0.95)).await;
     let model = guardian_model(&server).await;
-    let told = Arc::new(Told::default());
+    let told = Arc::new(Recording::default());
     let approver: Arc<dyn Approver> = told.clone();
     let guardian = build_guardian_telling(
         Some(&model),
@@ -335,15 +315,15 @@ async fn the_schema_path_is_announced_once_and_a_tool_model_is_not_announced() {
         Some(&approver),
     );
     let _ = guardian.resolve_mode().await;
-    assert!(told.notices.lock().unwrap().is_empty());
-    assert!(told.warnings.lock().unwrap().is_empty());
+    assert!(told.notices().is_empty());
+    assert!(told.warnings().is_empty());
 }
 
 #[tokio::test]
 async fn a_model_that_cannot_generate_text_is_warned_about_once() {
-    let server = daemon(Some(json!(["embedding"])), allow()).await;
+    let server = daemon(Some(json!(["embedding"])), guardian::allow(0.95)).await;
     let model = guardian_model(&server).await;
-    let told = Arc::new(Told::default());
+    let told = Arc::new(Recording::default());
     let approver: Arc<dyn Approver> = told.clone();
     let guardian = build_guardian_telling(
         Some(&model),
@@ -353,7 +333,7 @@ async fn a_model_that_cannot_generate_text_is_warned_about_once() {
     );
     let _ = guardian.resolve_mode().await;
     guardian.adjudicate(&request()).await;
-    let warnings = told.warnings.lock().unwrap().clone();
+    let warnings = told.warnings();
     assert_eq!(warnings.len(), 1, "{warnings:?}");
     assert!(warnings[0].contains("cannot generate text (capabilities: embedding)"));
 }

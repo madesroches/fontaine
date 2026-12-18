@@ -165,7 +165,8 @@ async fn entering_afk_with_an_approval_open_denies_it_and_opens_no_overlay() {
     w.run(|ui| async move {
         ui.idle().await;
         ui.send("run it");
-        ui.wait_for_prompt("python x.py").await;
+        // The tool row shows the command before the approval opens; wait for the prompt itself.
+        ui.wait_for_prompt("Allow shell?").await;
         // manual -> accept edits -> auto -> AFK
         for _ in 0..3 {
             ui.press(KeyCode::BackTab);
@@ -254,7 +255,7 @@ async fn a_stop_pauses_the_goal_and_starts_no_evaluation_or_turn() {
         ui.wait_for("Goal paused: the AFK temperature ceiling stopped the session")
             .await;
         idle_when_stopped(&ui).await;
-        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        ui.quiesce().await;
         assert!(!ui.screen().contains("Goal achieved"), "{}", ui.screen());
     })
     .await;
@@ -289,7 +290,7 @@ async fn a_blocked_session_announces_it_pauses_the_goal_and_starts_no_turn() {
         ui.wait_for("Goal paused: the denial breaker tripped while the user was away")
             .await;
         ui.idle().await;
-        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        ui.quiesce().await;
     })
     .await;
     assert_eq!(w.requests().len(), 4, "no goal turn followed the report");

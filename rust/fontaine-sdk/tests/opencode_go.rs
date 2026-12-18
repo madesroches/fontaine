@@ -4,9 +4,7 @@
 #[path = "core_common/mod.rs"]
 mod common;
 
-use std::ffi::OsString;
-
-use common::World;
+use common::{World, no_env};
 use fontaine_sdk::core::agent::build_guardian;
 use fontaine_sdk::core::config::AccountKind;
 use fontaine_sdk::core::credentials::{self, Credentials, OAuthTokens, StoredCredential};
@@ -19,16 +17,13 @@ use fontaine_sdk::guardian::{
     AdjudicationRequest, Decision, EnvironmentConfig, Profile, RuleConfig, Scan, SessionFacts,
     ToolCallSummary,
 };
+use fontaine_testkit::{guardian, openai};
 use rig_core::completion::CompletionRequest;
 use serde_json::json;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 const SESSION: &str = "11111111-2222-4333-8444-555555555555";
-
-fn no_env(_: &str) -> Option<OsString> {
-    None
-}
 
 fn signed_in_world(server: &MockServer) -> World {
     signed_in_world_with(server, "")
@@ -131,12 +126,11 @@ async fn chat_models_use_the_chat_route_with_a_bearer_token() {
     let server = gateway().await;
     Mock::given(method("POST"))
         .and(path("/openai/v1/chat/completions"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-            "id": "c1", "object": "chat.completion", "created": 1, "model": "kimi-k3",
-            "choices": [{"index": 0, "finish_reason": "stop",
-                         "message": {"role": "assistant", "content": "hi from chat"}}],
-            "usage": {"prompt_tokens": 1, "completion_tokens": 2, "total_tokens": 3, "cost": 0.4},
-        })))
+        .respond_with(ResponseTemplate::new(200).set_body_json(chat_body(
+            openai::text("hi from chat"),
+            "kimi-k3",
+            json!({"prompt_tokens": 1, "completion_tokens": 2, "total_tokens": 3, "cost": 0.4}),
+        )))
         .expect(1)
         .mount(&server)
         .await;
@@ -444,8 +438,16 @@ fn guardian_request() -> AdjudicationRequest {
     }
 }
 
-fn allow_verdict() -> serde_json::Value {
-    json!({"decision": "allow", "rule": "allow", "explanation": "ordinary", "confidence": 0.95})
+/// `body` as the gateway answers for `model`, with its own usage.
+fn chat_body(
+    mut body: serde_json::Value,
+    model: &str,
+    usage: serde_json::Value,
+) -> serde_json::Value {
+    body["id"] = json!("c1");
+    body["model"] = json!(model);
+    body["usage"] = usage;
+    body
 }
 
 /// The upstream's refusal of a forced tool call while thinking, unless the request turned
@@ -459,16 +461,11 @@ fn thinking_gate(arguments: serde_json::Value) -> impl Fn(&wiremock::Request) ->
                           "type": "invalid_request_error"},
             }));
         }
-        ResponseTemplate::new(200).set_body_json(json!({
-            "id": "c1", "object": "chat.completion", "created": 1, "model": "deepseek-v4.1-flash",
-            "choices": [{"index": 0, "finish_reason": "tool_calls", "message": {
-                "role": "assistant", "content": null,
-                "tool_calls": [{"id": "call_1", "type": "function",
-                                "function": {"name": "submit",
-                                             "arguments": arguments.to_string()}}],
-            }}],
-            "usage": {"prompt_tokens": 1, "completion_tokens": 2, "total_tokens": 3},
-        }))
+        ResponseTemplate::new(200).set_body_json(chat_body(
+            openai::submit(&arguments),
+            "deepseek-v4.1-flash",
+            json!({"prompt_tokens": 1, "completion_tokens": 2, "total_tokens": 3}),
+        ))
     }
 }
 
@@ -477,7 +474,7 @@ async fn a_thinking_chat_model_can_be_the_guardian() {
     let server = gateway().await;
     Mock::given(method("POST"))
         .and(path("/openai/v1/chat/completions"))
-        .respond_with(thinking_gate(allow_verdict()))
+        .respond_with(thinking_gate(guardian::allow(0.95)))
         .mount(&server)
         .await;
     let w = signed_in_world(&server);
@@ -519,10 +516,10 @@ async fn messages_guardian_body(model: &str) -> serde_json::Value {
             // rig unforces the output tool for a model that rejects a forced choice, and asks
             // for the JSON as text instead.
             "content": if model == "claude-opus-5-5" {
-                json!([{"type": "text", "text": allow_verdict().to_string()}])
+                json!([{"type": "text", "text": guardian::allow(0.95).to_string()}])
             } else {
                 json!([{"type": "tool_use", "id": "tu_1", "name": "submit",
-                        "input": allow_verdict()}])
+                        "input": guardian::allow(0.95)}])
             },
             "stop_reason": "end_turn",
             "usage": {"input_tokens": 3, "output_tokens": 4},
@@ -648,12 +645,11 @@ async fn a_chat_model_sends_no_cache_control_even_when_prompt_caching_is_on() {
     let server = gateway().await;
     Mock::given(method("POST"))
         .and(path("/openai/v1/chat/completions"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-            "id": "c1", "object": "chat.completion", "created": 1, "model": "kimi-k3",
-            "choices": [{"index": 0, "finish_reason": "stop",
-                         "message": {"role": "assistant", "content": "hi"}}],
-            "usage": {"prompt_tokens": 1, "completion_tokens": 2, "total_tokens": 3},
-        })))
+        .respond_with(ResponseTemplate::new(200).set_body_json(chat_body(
+            openai::text("hi"),
+            "kimi-k3",
+            json!({"prompt_tokens": 1, "completion_tokens": 2, "total_tokens": 3}),
+        )))
         .mount(&server)
         .await;
     let w = signed_in_world_with(&server, "prompt_caching = true\n");

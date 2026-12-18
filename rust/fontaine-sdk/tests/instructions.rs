@@ -4,12 +4,12 @@ mod common;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use common::{World, write};
+use common::{Recording, World, write};
 use fontaine_sdk::core::instructions::{
     self, InstructionFile, InstructionStage, Loaded, MemoryKind, Origin, Sources,
 };
 use fontaine_sdk::core::permission_rules::parse_rule;
-use fontaine_sdk::core::permissions::{Answer, ApprovalRequest, Approver};
+
 use fontaine_sdk::tools::gate::{CallView, ROOT_AGENT};
 use fontaine_sdk::tools::result_pipeline::{ResultPipeline, ResultStage, StageKind, ToolOutcome};
 use fontaine_sdk::tools::risk::RiskClass;
@@ -232,7 +232,7 @@ fn imports_resolve_relative_to_the_importer_absolute_and_from_home() {
     write(&w.work.join("abs.md"), "abs");
     write(
         &w.config.join("FONTAINE.md"),
-        &format!("user\n@~/mine.md\n@{}", w.work.join("abs.md").display()),
+        format!("user\n@~/mine.md\n@{}", w.work.join("abs.md").display()),
     );
     write(
         &w.work.join("CLAUDE.md"),
@@ -264,10 +264,7 @@ fn imports_stop_at_four_hops_and_cycles_load_each_file_once() {
         } else {
             format!("@{}.md", hop + 1)
         };
-        write(
-            &w.work.join(format!("{hop}.md")),
-            &format!("h{hop}\n{next}"),
-        );
+        write(&w.work.join(format!("{hop}.md")), format!("h{hop}\n{next}"));
     }
     let loaded = instructions::load(&sources(&w));
     let heads: Vec<String> = texts(&w, &loaded)
@@ -394,7 +391,7 @@ fn a_user_path_rule_matches_relative_to_the_primary_root_even_under_home() {
 #[test]
 fn a_large_launch_set_warns_with_the_largest_files() {
     let w = World::new();
-    write(&w.work.join("CLAUDE.md"), &"x".repeat(41_000));
+    write(&w.work.join("CLAUDE.md"), "x".repeat(41_000));
     write(&w.work.join("FONTAINE.md"), "small");
     let loaded = instructions::load(&sources(&w));
     assert!(warned(&loaded, "CLAUDE.md"));
@@ -528,18 +525,13 @@ fn memory_entries_mark_the_default_files_that_do_not_exist() {
     );
 }
 
-struct Quiet;
-impl Approver for Quiet {
-    fn approve<'a>(&'a self, _: ApprovalRequest) -> BoxFuture<'a, Answer> {
-        Box::pin(async { Answer::Deny { feedback: None } })
-    }
-    fn warn(&self, _: &str) {}
-}
-
 fn stage(w: &World, deny: &[&str]) -> (Arc<InstructionStage>, Loaded) {
     let sources = sources_with(w, None, &[], deny);
     let loaded = instructions::load(&sources);
-    let stage = Arc::new(InstructionStage::new(sources.clone(), Arc::new(Quiet)));
+    let stage = Arc::new(InstructionStage::new(
+        sources.clone(),
+        Arc::new(Recording::default()),
+    ));
     stage.reseed(sources, &loaded);
     (stage, loaded)
 }
@@ -685,7 +677,7 @@ async fn a_path_outside_the_primary_root_injects_nothing() {
     let extra = w.root.join("other");
     let sources = sources_with(&w, None, std::slice::from_ref(&extra), &[]);
     let loaded = instructions::load(&sources);
-    let stage = InstructionStage::new(sources.clone(), Arc::new(Quiet));
+    let stage = InstructionStage::new(sources.clone(), Arc::new(Recording::default()));
     stage.reseed(sources, &loaded);
     assert_eq!(
         call(&stage, ROOT_AGENT, "read", &extra.join("f.txt"), ok("x")).await,

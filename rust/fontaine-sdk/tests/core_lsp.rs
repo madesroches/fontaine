@@ -4,10 +4,8 @@
 #[path = "core_common/mod.rs"]
 mod common;
 
-use std::ffi::OsString;
-
 use common::runtime::build;
-use common::{World, write};
+use common::{World, no_env, write};
 use fontaine_sdk::core::config::PermissionMode::Manual;
 use fontaine_sdk::core::plugins::{self, PluginContext, build_plugin, checkout_dir};
 use lsp_types::{Diagnostic, DiagnosticSeverity, Position, Range, Url};
@@ -15,10 +13,6 @@ use rig_core::test_utils::MockStreamEvent;
 use serde_json::json;
 
 const SERVER: &str = "[lsp.servers.ra]\ncommand = \"no-such-server\"\nextension_to_language = { \".rs\" = \"rust\" }\n";
-
-fn no_env(_: &str) -> Option<OsString> {
-    None
-}
 
 fn context(project: &std::path::Path) -> PluginContext<'_> {
     PluginContext {
@@ -32,7 +26,7 @@ fn plugin_root(w: &World, name: &str, manifest_extra: &str) -> std::path::PathBu
     std::fs::create_dir_all(&root).unwrap();
     write(
         &root.join(".claude-plugin/plugin.json"),
-        &format!(r#"{{"name": "{name}"{manifest_extra}}}"#),
+        format!(r#"{{"name": "{name}"{manifest_extra}}}"#),
     );
     root
 }
@@ -160,7 +154,7 @@ fn the_manifest_key_takes_a_map_a_path_or_a_list_and_later_names_win() {
         "p",
         &format!(r#", "lspServers": {}"#, one("inline", ".b")),
     );
-    write(&root.join(".lsp.json"), &one("file", ".a"));
+    write(&root.join(".lsp.json"), one("file", ".a"));
     let build = build_plugin(&root, "p", &context(&w.work)).unwrap();
     assert_eq!(build.lsp_servers.len(), 1);
     assert_eq!(build.lsp_servers[0].1.command, "inline");
@@ -173,15 +167,15 @@ fn the_manifest_key_takes_a_map_a_path_or_a_list_and_later_names_win() {
 
     // A path, and a list of paths and a map: in order, the last of a name wins.
     let root = plugin_root(&w, "q", r#", "lspServers": ["a.json", "b.json"]"#);
-    write(&root.join("a.json"), &one("first", ".a"));
-    write(&root.join("b.json"), &one("second", ".a"));
+    write(&root.join("a.json"), one("first", ".a"));
+    write(&root.join("b.json"), one("second", ".a"));
     let build = build_plugin(&root, "q", &context(&w.work)).unwrap();
     assert_eq!(build.lsp_servers.len(), 1);
     assert_eq!(build.lsp_servers[0].1.command, "second");
     assert_eq!(build.lsp_servers[0].0, "plugin:q:srv");
 
     let root = plugin_root(&w, "r", r#", "lspServers": "../outside.json""#);
-    write(&root.join("../outside.json"), &one("x", ".a"));
+    write(&root.join("../outside.json"), one("x", ".a"));
     let error = build_plugin(&root, "r", &context(&w.work)).unwrap_err();
     assert!(error.to_string().contains("outside the plugin"), "{error}");
 }

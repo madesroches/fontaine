@@ -5,7 +5,7 @@ mod common;
 use std::time::{Duration, Instant};
 
 use common::{Endpoint, Route, Sandbox, Turn, Wire};
-use fontaine_testkit::example_bin;
+use fontaine_testkit::{example_bin, guardian};
 use opentelemetry_proto::tonic::collector::logs::v1::ExportLogsServiceRequest;
 use opentelemetry_proto::tonic::collector::metrics::v1::ExportMetricsServiceRequest;
 use opentelemetry_proto::tonic::collector::trace::v1::ExportTraceServiceRequest;
@@ -233,11 +233,7 @@ async fn a_run_exports_spans_metrics_and_the_api_request_event() {
 async fn guardian_metrics_and_spans_reach_the_collector_attributed_to_the_guardian() {
     let judge = Endpoint::start(
         Wire::Chat,
-        vec![Turn::tool(
-            "g1",
-            "submit",
-            json!({"decision": "allow", "rule": "allow", "explanation": "fine", "confidence": 0.9}),
-        )],
+        vec![Turn::tool("g1", "submit", guardian::allow(0.95))],
     )
     .await;
     let broken = Endpoint::start(Wire::Chat, vec![Turn::Fail(500)]).await;

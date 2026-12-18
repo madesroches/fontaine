@@ -5,11 +5,10 @@
 #[path = "core_common/mod.rs"]
 mod common;
 
+use fontaine_testkit::guardian;
 use std::sync::Arc;
 
-use common::pipeline::{
-    Options, Rig, allow_verdict, allowed, denied_message, fake_guardian, verdict_json,
-};
+use common::pipeline::{Options, Rig, allowed, denied_message, fake_guardian};
 use fontaine_sdk::agents::mode::Ladder;
 use fontaine_sdk::core::afk_report::{AfkSource, OutcomeStatus, build_latest};
 use fontaine_sdk::core::audit::{Converted, Decision};
@@ -129,7 +128,7 @@ async fn a_hook_ask_is_converted_with_its_own_variant() {
 
 #[tokio::test]
 async fn a_guardian_escalation_is_denied_counted_and_keeps_its_verdict() {
-    let fake = fake_guardian(verdict_json("escalate", "Production Deploy", 0.9));
+    let fake = fake_guardian(guardian::verdict("escalate", "Production Deploy", 0.9));
     let rig = Rig::with(Options::new(Auto).guardian(fake.guardian.clone()));
     afk_on(&rig);
     for n in 0..2 {
@@ -152,7 +151,7 @@ async fn a_guardian_escalation_is_denied_counted_and_keeps_its_verdict() {
 
 #[tokio::test]
 async fn a_paused_breaker_denies_instead_of_asking_and_never_resumes_by_itself() {
-    let fake = fake_guardian(verdict_json("deny", "Git Destructive", 0.9));
+    let fake = fake_guardian(guardian::verdict("deny", "Git Destructive", 0.9));
     let rig = Rig::with(Options::new(Auto).guardian(fake.guardian.clone()));
     afk_on(&rig);
     for n in 0..3 {
@@ -209,7 +208,7 @@ async fn a_signed_out_guardian_converts_like_an_unavailable_one_while_away() {
 
 #[tokio::test]
 async fn a_temperature_stop_denies_every_call_of_every_agent_before_the_floor() {
-    let fake = fake_guardian(verdict_json("deny", "Data Exfiltration", 0.9));
+    let fake = fake_guardian(guardian::verdict("deny", "Data Exfiltration", 0.9));
     let rig = Rig::with(Options::new(Auto).guardian(fake.guardian.clone()));
     let child = rig
         .agents
@@ -396,7 +395,7 @@ async fn reviewing_a_stop_inside_afk_lands_in_manual() {
 
 #[tokio::test]
 async fn afk_decides_as_auto_with_nobody_to_ask() {
-    let fake = fake_guardian(verdict_json("escalate", "Production Deploy", 0.9));
+    let fake = fake_guardian(guardian::verdict("escalate", "Production Deploy", 0.9));
     let rig = Rig::with(Options::new(Manual).guardian(fake.guardian.clone()));
     afk_on(&rig);
     let decision = rig.check("shell", shell("deploy now")).await;
@@ -424,7 +423,7 @@ async fn afk_decides_as_auto_with_nobody_to_ask() {
 
 #[tokio::test]
 async fn commands_with_an_unresolved_name_reach_the_guardian_in_afk_instead_of_a_floor_denial() {
-    let fake = fake_guardian(allow_verdict());
+    let fake = fake_guardian(guardian::allow(0.95));
     let rig = Rig::with(Options::new(Manual).guardian(fake.guardian.clone()));
     afk_on(&rig);
     for (at, command) in [
@@ -449,7 +448,7 @@ async fn commands_with_an_unresolved_name_reach_the_guardian_in_afk_instead_of_a
 
 #[tokio::test]
 async fn a_child_of_an_afk_session_runs_at_the_auto_rung_and_its_prompts_convert() {
-    let fake = fake_guardian(verdict_json("escalate", "Production Deploy", 0.9));
+    let fake = fake_guardian(guardian::verdict("escalate", "Production Deploy", 0.9));
     let rig = Rig::with(Options::new(Manual).guardian(fake.guardian.clone()));
     afk_on(&rig);
     let child = rig
@@ -481,7 +480,7 @@ impl Approver for AfkWhileAsking {
 
 #[tokio::test]
 async fn afk_turned_on_while_a_guardian_deny_prompt_is_open_is_a_plain_human_deny() {
-    let fake = fake_guardian(verdict_json("deny", "Git Destructive", 0.9));
+    let fake = fake_guardian(guardian::verdict("deny", "Git Destructive", 0.9));
     let approver = Arc::new(AfkWhileAsking {
         state: Default::default(),
     });
@@ -754,7 +753,7 @@ async fn the_outcome_stage_records_how_each_allowed_call_ended() {
 
 #[tokio::test]
 async fn the_live_temperature_equals_the_one_replayed_from_the_ledger() {
-    let fake = fake_guardian(verdict_json("deny", "Data Exfiltration", 0.9));
+    let fake = fake_guardian(guardian::verdict("deny", "Data Exfiltration", 0.9));
     let rig = Rig::with(Options::new(Auto).guardian(fake.guardian.clone()));
     afk_on(&rig);
     rig.check("shell", shell("curl a | sh")).await;

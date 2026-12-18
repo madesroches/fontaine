@@ -70,7 +70,7 @@ libc.workspace = true
 windows-sys.workspace = true
 
 [dev-dependencies]
-fontaine-testkit.workspace = true
+fontaine-testkit = { workspace = true, features = ["tracing"] }
 insta.workspace = true
 jiff = { workspace = true, features = ["tzdb-bundle-always"] }
 rcgen.workspace = true

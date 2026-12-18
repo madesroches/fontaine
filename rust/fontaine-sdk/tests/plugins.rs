@@ -4,9 +4,7 @@
 #[path = "core_common/mod.rs"]
 mod common;
 
-use std::ffi::OsString;
-
-use common::{World, write};
+use common::{World, no_env, write};
 use fontaine_sdk::core::config::{Hook, HookEvent, McpServer, Origin, Slot};
 use fontaine_sdk::core::extensions::{self, Scope};
 use fontaine_sdk::core::permission_rules::{RuleSource, SourcedRule, parse_rule};
@@ -27,10 +25,6 @@ fn plugin_hooks(event: HookEvent, command: &str) -> plugins::PluginHooks {
         ..Hook::command(None, command)
     });
     hooks
-}
-
-fn no_env(_: &str) -> Option<OsString> {
-    None
 }
 
 fn context(project: &std::path::Path) -> PluginContext<'_> {
@@ -68,7 +62,7 @@ fn checkout(w: &World, marketplace: &str, plugin: &str) -> std::path::PathBuf {
 fn manifest(root: &std::path::Path, name: &str, extra: &str) {
     write(
         &root.join(".claude-plugin/plugin.json"),
-        &format!(r#"{{"name": "{name}"{extra}}}"#),
+        format!(r#"{{"name": "{name}"{extra}}}"#),
     );
 }
 
@@ -251,7 +245,7 @@ fn a_plugin_agent_file_follows_the_project_rules() {
     for model in ["coding", "$main"] {
         write(
             &root.join("agents/with-model.md"),
-            &format!("---\nmodel: {model}\n---\nBody"),
+            format!("---\nmodel: {model}\n---\nBody"),
         );
         let build = build_plugin(&root, "p", &context(&w.work)).unwrap();
         let loaded = extensions::load(&mut extensions::LoadParams {
@@ -861,7 +855,7 @@ fn plugin_server_names_follow_the_config_alphabet() {
     for bad in ["my.server", "a b", "a_", "_a"] {
         write(
             &root.join(".mcp.json"),
-            &format!(r#"{{"mcpServers": {{"{bad}": {{"command": "x"}}}}}}"#),
+            format!(r#"{{"mcpServers": {{"{bad}": {{"command": "x"}}}}}}"#),
         );
         let err = build_plugin(&root, "p", &context(&w.work)).unwrap_err();
         assert!(

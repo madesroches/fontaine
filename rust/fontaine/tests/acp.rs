@@ -9,7 +9,7 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use common::{Endpoint, Route, Sandbox, Turn, Wire, ledger};
-use fontaine_testkit::example_bin;
+use fontaine_testkit::{example_bin, guardian};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin};
@@ -713,12 +713,7 @@ async fn a_guardian_denial_in_auto_reaches_the_client_with_its_rule_and_explanat
         vec![Turn::tool(
             "g1",
             "submit",
-            json!({
-                "decision": "deny",
-                "rule": "Download+Execute",
-                "explanation": "downloads and runs unreviewed code",
-                "confidence": 0.99,
-            }),
+            guardian::verdict("deny", "Download+Execute", 0.99),
         )],
     )
     .await;
@@ -762,13 +757,7 @@ async fn a_hard_guardian_deny_in_auto_never_reaches_the_client() {
         vec![Turn::tool(
             "g1",
             "submit",
-            json!({
-                "decision": "deny",
-                "rule": "Download+Execute",
-                "hard_deny": true,
-                "explanation": "downloads and runs unreviewed code",
-                "confidence": 0.99,
-            }),
+            guardian::hard_deny("Download+Execute", 0.99),
         )],
     )
     .await;

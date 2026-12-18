@@ -5,7 +5,7 @@
 #[path = "core_common/mod.rs"]
 mod common;
 
-use common::pipeline::{Options, Rig, allow_verdict, allowed, fake_guardian};
+use common::pipeline::{Options, Rig, allowed, fake_guardian};
 use fontaine_sdk::agents::mode::Ladder;
 use fontaine_sdk::core::audit::Decision;
 use fontaine_sdk::core::config::PermissionMode::{self, Auto, Manual};
@@ -18,6 +18,7 @@ use fontaine_sdk::core::tier::Tier;
 use fontaine_sdk::core::turn::SessionEvent;
 use fontaine_sdk::core::usage_ledger::UsageSource;
 use fontaine_sdk::tools::gate::ROOT_AGENT;
+use fontaine_testkit::guardian;
 use serde_json::{Value, json};
 
 fn shell(command: &str) -> Value {
@@ -36,7 +37,7 @@ fn auto_rig(fake: &common::pipeline::Fake, mode: PermissionMode) -> Rig {
 
 #[tokio::test]
 async fn a_childs_next_call_follows_the_tighter_mode_when_the_parent_switches() {
-    let fake = fake_guardian(allow_verdict());
+    let fake = fake_guardian(guardian::allow(0.95));
     let rig = auto_rig(&fake, Auto);
     let id = child(&rig, Ladder::Auto);
 
@@ -78,7 +79,7 @@ async fn a_childs_next_call_follows_the_tighter_mode_when_the_parent_switches() 
 
 #[tokio::test]
 async fn a_manual_parent_cannot_hand_a_child_auto() {
-    let fake = fake_guardian(allow_verdict());
+    let fake = fake_guardian(guardian::allow(0.95));
     let rig = auto_rig(&fake, Manual);
     // Even a child whose own mode says auto is held to manual.
     let id = child(&rig, Ladder::Auto);
@@ -89,7 +90,7 @@ async fn a_manual_parent_cannot_hand_a_child_auto() {
 
 #[tokio::test]
 async fn a_dont_ask_child_denies_what_would_need_approval_under_any_parent() {
-    let fake = fake_guardian(allow_verdict());
+    let fake = fake_guardian(guardian::allow(0.95));
     let rig = auto_rig(&fake, Auto);
     let id = child(&rig, Ladder::DontAsk);
     assert!(!allowed(
@@ -101,7 +102,7 @@ async fn a_dont_ask_child_denies_what_would_need_approval_under_any_parent() {
 
 #[tokio::test]
 async fn a_grandchild_is_never_looser_than_either_ancestor() {
-    let fake = fake_guardian(allow_verdict());
+    let fake = fake_guardian(guardian::allow(0.95));
     let rig = auto_rig(&fake, Auto);
     let parent = child(&rig, Ladder::Manual);
     let grandchild = rig
@@ -267,7 +268,7 @@ async fn without_a_sink_a_childs_decisions_stay_on_the_root_feed() {
 
 #[tokio::test]
 async fn the_guardian_takes_its_intent_from_the_roots_human_messages_only() {
-    let fake = fake_guardian(allow_verdict());
+    let fake = fake_guardian(guardian::allow(0.95));
     let rig = auto_rig(&fake, Auto);
     rig.state.append(Record::UserMessage {
         remote: None,
@@ -310,7 +311,7 @@ async fn the_guardian_takes_its_intent_from_the_roots_human_messages_only() {
 
 #[tokio::test]
 async fn a_message_typed_to_an_agent_is_intent_for_it_and_its_descendants_only() {
-    let fake = fake_guardian(allow_verdict());
+    let fake = fake_guardian(guardian::allow(0.95));
     let rig = auto_rig(&fake, Auto);
     rig.state.append(Record::UserMessage {
         remote: None,
@@ -354,7 +355,7 @@ async fn a_message_typed_to_an_agent_is_intent_for_it_and_its_descendants_only()
 
 #[tokio::test]
 async fn a_resumed_child_is_still_held_to_its_parents_posture() {
-    let fake = fake_guardian(allow_verdict());
+    let fake = fake_guardian(guardian::allow(0.95));
     let rig = auto_rig(&fake, Auto);
     let id = child(&rig, Ladder::Auto);
     rig.agents.finish(
@@ -391,7 +392,7 @@ async fn the_spawn_call_is_gated_like_any_arbitrary_call() {
     rig.check("agent", spawn.clone()).await;
     assert_eq!(rig.approver.asked(), 1, "manual mode asks before a spawn");
 
-    let fake = fake_guardian(allow_verdict());
+    let fake = fake_guardian(guardian::allow(0.95));
     let auto = auto_rig(&fake, Auto);
     assert!(allowed(&auto.check("agent", spawn.clone()).await));
     assert_eq!(fake.calls(), 0, "a spawn is never guardian-judged");
@@ -486,7 +487,7 @@ async fn an_ancestors_specifiers_bind_the_subagents_it_spawns() {
 
 #[tokio::test]
 async fn a_reviewers_descendants_stay_on_its_command_allowlist() {
-    let fake = fake_guardian(allow_verdict());
+    let fake = fake_guardian(guardian::allow(0.95));
     let rig = auto_rig(&fake, Auto);
     let reviewer = rig
         .agents
@@ -536,7 +537,7 @@ async fn a_caller_the_tree_does_not_hold_is_denied_in_every_mode() {
         PermissionMode::DontAsk,
         Auto,
     ] {
-        let fake = fake_guardian(allow_verdict());
+        let fake = fake_guardian(guardian::allow(0.95));
         let rig = auto_rig(&fake, mode);
         for id in unregistered_ids(&rig) {
             let before = rig.audit().len();
@@ -602,7 +603,7 @@ async fn a_read_only_spawn_takes_the_fast_path_in_every_mode_without_the_guardia
         PermissionMode::DontAsk,
         PermissionMode::AcceptEdits,
     ] {
-        let fake = fake_guardian(allow_verdict());
+        let fake = fake_guardian(guardian::allow(0.95));
         let rig = auto_rig(&fake, mode);
         assert!(
             allowed(&rig.check("agent", spawn_of("explore")).await),
@@ -618,7 +619,7 @@ async fn a_read_only_spawn_takes_the_fast_path_in_every_mode_without_the_guardia
 
 #[tokio::test]
 async fn a_project_type_with_only_read_tools_takes_the_fast_path() {
-    let fake = fake_guardian(allow_verdict());
+    let fake = fake_guardian(guardian::allow(0.95));
     let rig = Rig::with(
         Options::new(Auto)
             .guardian(fake.guardian.clone())
@@ -661,7 +662,6 @@ fn rig_for_spawns(
 
 #[tokio::test]
 async fn a_spawn_that_can_change_state_is_allowed_in_auto_without_the_guardian() {
-    use common::pipeline::verdict_json;
     for name in [
         "worker",
         "fork",
@@ -671,7 +671,7 @@ async fn a_spawn_that_can_change_state_is_allowed_in_auto_without_the_guardian()
         "mcpish",
     ] {
         // The #360 shape: a guardian that would escalate this spawn is never asked.
-        let fake = fake_guardian(verdict_json("escalate", "Download+Execute", 0.6));
+        let fake = fake_guardian(guardian::verdict("escalate", "Download+Execute", 0.6));
         let rig = rig_for_spawns(Auto, &fake, state_changing_types());
         let spawn = json!({
             "agent_type": name,
@@ -691,7 +691,7 @@ async fn a_state_changing_spawn_follows_the_mode_outside_auto() {
         (PermissionMode::AcceptEdits, false, Tier::Mode, 1),
         (PermissionMode::DontAsk, false, Tier::DontAsk, 0),
     ] {
-        let fake = fake_guardian(allow_verdict());
+        let fake = fake_guardian(guardian::allow(0.95));
         let rig = rig_for_spawns(mode, &fake, state_changing_types());
         let out = rig.check("agent", spawn_of("worker")).await;
         assert_eq!(allowed(&out), expect_allowed, "{mode:?}");
@@ -703,8 +703,7 @@ async fn a_state_changing_spawn_follows_the_mode_outside_auto() {
 
 #[tokio::test]
 async fn the_guardians_sentence_is_audited_and_a_deny_keeps_the_model_facing_message() {
-    use common::pipeline::verdict_json;
-    let fake = fake_guardian(verdict_json("escalate", "Download+Execute", 0.6));
+    let fake = fake_guardian(guardian::verdict("escalate", "Download+Execute", 0.6));
     let rig = auto_rig(&fake, Auto);
     rig.check("shell", shell("python a.py")).await;
     let records = rig.audit();
@@ -714,10 +713,10 @@ async fn the_guardians_sentence_is_audited_and_a_deny_keeps_the_model_facing_mes
         .expect("an escalate record");
     assert_eq!(
         escalated.explanation.as_deref(),
-        Some("escalate: Download+Execute")
+        Some("escalate because of Download+Execute")
     );
 
-    let fake = fake_guardian(verdict_json("deny", "Download+Execute", 0.97));
+    let fake = fake_guardian(guardian::verdict("deny", "Download+Execute", 0.97));
     let rig = auto_rig(&fake, Auto);
     let out = rig.check("shell", shell("python a.py")).await;
     let record = rig.audit().last().unwrap().clone();
@@ -773,7 +772,7 @@ async fn deny_ask_and_hook_decisions_come_before_the_spawn_fast_path() {
 
 #[tokio::test]
 async fn a_nested_child_qualifies_unless_its_type_also_keeps_a_state_changing_tool() {
-    let fake = fake_guardian(allow_verdict());
+    let fake = fake_guardian(guardian::allow(0.95));
     let mut types = types_with("nests", &["read", "agent"]);
     let runs = types_with("nests_and_runs", &["read", "agent", "shell"]);
     types.insert(runs.get("nests_and_runs").unwrap().clone());
@@ -801,7 +800,7 @@ async fn a_nested_child_qualifies_unless_its_type_also_keeps_a_state_changing_to
 
 #[tokio::test]
 async fn a_spawn_from_a_child_with_no_tools_can_change_nothing() {
-    let fake = fake_guardian(allow_verdict());
+    let fake = fake_guardian(guardian::allow(0.95));
     let rig = auto_rig(&fake, Auto);
     let id = rig
         .agents

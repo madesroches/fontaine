@@ -383,6 +383,7 @@ async fn a_device_that_drops_leaves_the_approval_pending_for_someone_else() {
         ui.send("make a note");
         ui.wait_for_prompt("Allow write?").await;
         client.stop();
+        // The approval is open and the host's reaction to a stopped client is a network event.
         tokio::time::sleep(Duration::from_millis(700)).await;
         assert!(ui.live().contains("Allow write?"), "{}", ui.live());
         assert!(!work.join("notes.txt").exists());
@@ -414,6 +415,7 @@ async fn a_device_prompt_while_a_dialog_is_open_is_queued_and_never_answers_it()
         ui.wait_for_prompt("Allow write?").await;
         client.send(prompt("m2", "y"));
         client.send(prompt("m3", "allow once"));
+        // The approval is open, so the idle loop never parks; the client messages have no ack.
         tokio::time::sleep(Duration::from_millis(700)).await;
         assert!(ui.live().contains("Allow write?"), "{}", ui.live());
         assert!(
@@ -465,7 +467,7 @@ async fn a_device_cannot_run_guardian_disable_and_the_refusal_is_audited() {
                 "{text}"
             );
         }
-        tokio::time::sleep(Duration::from_millis(300)).await;
+        ui.quiesce().await;
         // Nothing opened a confirmation and nothing was toggled.
         assert!(
             !ui.live().contains("Turn the guardian off"),
@@ -825,6 +827,7 @@ async fn a_device_cannot_pick_dont_ask_or_an_unknown_mode() {
         }
         // The current mode is a no-op with no notice.
         client.send(set_mode("c", "manual"));
+        // The wake-up comes from the network task; the no-op has no event to await.
         tokio::time::sleep(Duration::from_millis(300)).await;
         assert!(!ui.screen().contains("mode set to"), "{}", ui.screen());
         assert!(mode_line(&ui).contains("manual"), "{}", ui.screen());

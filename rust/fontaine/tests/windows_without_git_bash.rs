@@ -5,6 +5,7 @@
 mod common;
 
 use common::{Endpoint, Sandbox, Turn, Wire};
+use fontaine_testkit::guardian;
 use serde_json::{Value, json};
 
 /// A sandbox whose environment has no Git: `PATH` holds only the system directory, and the
@@ -66,16 +67,7 @@ async fn it_starts_without_git_for_windows_and_runs_powershell() {
     .await;
     let judge = Endpoint::start(
         Wire::Chat,
-        vec![Turn::tool(
-            "g1",
-            "submit",
-            json!({
-                "decision": "allow",
-                "rule": "allow",
-                "explanation": "allow because of allow",
-                "confidence": 0.95,
-            }),
-        )],
+        vec![Turn::tool("g1", "submit", guardian::allow(0.95))],
     )
     .await;
     let s = without_git(&accounts(&agent, &judge));

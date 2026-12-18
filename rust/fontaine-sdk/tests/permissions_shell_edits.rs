@@ -4,11 +4,12 @@
 #[path = "core_common/mod.rs"]
 mod common;
 
-use common::pipeline::{Options, Rig, allow_verdict, allowed, fake_guardian};
+use common::pipeline::{Options, Rig, allowed, fake_guardian};
 use common::{conflicted_rebase, git, git_init, write};
 use fontaine_sdk::core::config::PermissionMode::{self, Auto};
 use fontaine_sdk::core::permissions::{HookDecision, HookError, PreToolUseEvent, PreToolUseHook};
 use fontaine_sdk::core::tier::Tier;
+use fontaine_testkit::guardian;
 use serde_json::{Value, json};
 
 fn shell(command: &str) -> Value {
@@ -21,7 +22,7 @@ fn repo_rig_with(
     mode: PermissionMode,
     tune: impl FnOnce(&mut Options),
 ) -> (Rig, common::pipeline::Fake) {
-    let fake = fake_guardian(allow_verdict());
+    let fake = fake_guardian(guardian::allow(0.95));
     let mut options = Options::new(mode)
         .guardian(fake.guardian.clone())
         .settings(settings);
@@ -66,7 +67,7 @@ async fn judged(rig: &Rig, fake: &common::pipeline::Fake, command: &str) -> bool
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn the_conflict_resolution_of_a_rebase_skips_the_guardian() {
-    let fake = fake_guardian(allow_verdict());
+    let fake = fake_guardian(guardian::allow(0.95));
     let rig = Rig::with(Options::new(Auto).guardian(fake.guardian.clone()));
     git_init(rig.work());
     conflicted_rebase(rig.work());
@@ -145,7 +146,7 @@ async fn in_root_deletions_and_forced_git_steps_skip_the_guardian() {
 
 #[tokio::test]
 async fn an_edit_and_a_deletion_in_a_root_with_no_repository_skip_the_guardian() {
-    let fake = fake_guardian(allow_verdict());
+    let fake = fake_guardian(guardian::allow(0.95));
     let rig = Rig::with(Options::new(Auto).guardian(fake.guardian.clone()));
     write(&rig.work().join("a.txt"), "a\n");
     write(&rig.work().join("b.txt"), "a\n");
@@ -264,11 +265,7 @@ async fn a_deny_rule_wins_before_the_tier() {
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn a_shell_edit_resets_the_loop_breaker_like_a_tracked_edit() {
-    let fake = fake_guardian(common::pipeline::verdict_json(
-        "deny",
-        "Download+Execute",
-        0.97,
-    ));
+    let fake = fake_guardian(guardian::verdict("deny", "Download+Execute", 0.97));
     let rig = Rig::with(Options::new(Auto).guardian(fake.guardian.clone()));
     git_init(rig.work());
     write(&rig.work().join("a.txt"), "a\n");
@@ -358,7 +355,7 @@ async fn a_commit_or_continue_skips_the_guardian_only_without_an_installed_hook(
     write(&rig.work().join("a.txt"), "c\n");
     assert!(judged(&rig, &fake, "git add a.txt && git commit -m x").await);
 
-    let fake = fake_guardian(allow_verdict());
+    let fake = fake_guardian(guardian::allow(0.95));
     let rig = Rig::with(Options::new(Auto).guardian(fake.guardian.clone()));
     git_init(rig.work());
     conflicted_rebase(rig.work());

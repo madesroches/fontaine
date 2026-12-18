@@ -167,11 +167,44 @@ pub fn no_env(_: &str) -> Option<OsString> {
     None
 }
 
-pub fn write(path: &Path, text: &str) {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).unwrap();
+pub use fontaine_testkit::fs::write;
+
+/// Denies every prompt and records what the session told the user.
+#[derive(Default)]
+pub struct Recording {
+    notices: std::sync::Mutex<Vec<String>>,
+    warnings: std::sync::Mutex<Vec<String>>,
+}
+
+impl Recording {
+    pub fn notices(&self) -> Vec<String> {
+        self.notices.lock().unwrap().clone()
     }
-    std::fs::write(path, text).unwrap();
+
+    pub fn warnings(&self) -> Vec<String> {
+        self.warnings.lock().unwrap().clone()
+    }
+
+    pub fn take_notices(&self) -> Vec<String> {
+        std::mem::take(&mut *self.notices.lock().unwrap())
+    }
+}
+
+impl fontaine_sdk::core::permissions::Approver for Recording {
+    fn approve<'a>(
+        &'a self,
+        _request: fontaine_sdk::core::permissions::ApprovalRequest,
+    ) -> futures::future::BoxFuture<'a, fontaine_sdk::core::permissions::Answer> {
+        Box::pin(async { fontaine_sdk::core::permissions::Answer::Deny { feedback: None } })
+    }
+
+    fn notice(&self, message: &str) {
+        self.notices.lock().unwrap().push(message.to_string());
+    }
+
+    fn warn(&self, message: &str) {
+        self.warnings.lock().unwrap().push(message.to_string());
+    }
 }
 
 /// Writes an executable `#!/bin/sh` script and returns once it can be exec'd: a fork in another
@@ -183,7 +216,7 @@ pub fn write_executable(path: &Path, body: &str) {
     // The guard makes the probe side-effect free for scripts that log to a state file.
     write(
         path,
-        &format!("#!/bin/sh\n[ -z \"$FONTAINE_TEST_PROBE\" ] || exit 0\n{body}\n"),
+        format!("#!/bin/sh\n[ -z \"$FONTAINE_TEST_PROBE\" ] || exit 0\n{body}\n"),
     );
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
     for _ in 0..500 {

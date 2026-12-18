@@ -381,12 +381,14 @@ async fn compaction_runs_on_its_role_and_falls_through_when_the_summary_request_
     let ok = MockServer::start().await;
     Mock::given(method("POST"))
         .and(path("/chat/completions"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-            "id": "c1", "object": "chat.completion", "created": 1, "model": "o1",
-            "choices": [{"index": 0, "finish_reason": "stop",
-                         "message": {"role": "assistant", "content": "SUMMARY"}}],
-            "usage": {"prompt_tokens": 700, "completion_tokens": 30, "total_tokens": 730},
-        })))
+        .respond_with(ResponseTemplate::new(200).set_body_json({
+            let mut body = fontaine_testkit::openai::text("SUMMARY");
+            body["id"] = json!("c1");
+            body["model"] = json!("o1");
+            body["usage"] =
+                json!({"prompt_tokens": 700, "completion_tokens": 30, "total_tokens": 730});
+            body
+        }))
         .mount(&ok)
         .await;
     let w = World::new();
@@ -460,12 +462,11 @@ mod advisor {
     use crate::common::pipeline::Scripted;
 
     fn chat(model: &str, content: &str) -> ResponseTemplate {
-        ResponseTemplate::new(200).set_body_json(json!({
-            "id": "c1", "object": "chat.completion", "created": 1, "model": model,
-            "choices": [{"index": 0, "finish_reason": "stop",
-                         "message": {"role": "assistant", "content": content}}],
-            "usage": {"prompt_tokens": 700, "completion_tokens": 30, "total_tokens": 730},
-        }))
+        let mut body = fontaine_testkit::openai::text(content);
+        body["id"] = json!("c1");
+        body["model"] = json!(model);
+        body["usage"] = json!({"prompt_tokens": 700, "completion_tokens": 30, "total_tokens": 730});
+        ResponseTemplate::new(200).set_body_json(body)
     }
 
     /// An endpoint that lists `model` and answers every chat request with `reply`.

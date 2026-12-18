@@ -623,7 +623,7 @@ async fn the_cli_gets_a_rebuilt_environment() {
         assert_eq!(env["CLAUDE_CODE_MCP_ALLOWLIST_ENV"], "1");
         assert_eq!(
             env["CLAUDE_CONFIG_DIR"].as_str().unwrap(),
-            claude.dir.to_str().unwrap()
+            claude.profile.dir.to_str().unwrap()
         );
         assert!(env["CLAUDE_CODE_DISABLE_AUTO_MEMORY"] == "1");
         assert_eq!(env["ENABLE_CLAUDEAI_MCP_SERVERS"], "false");
@@ -1195,10 +1195,6 @@ async fn a_signed_thinking_block_and_a_tool_call_decode_with_their_names_restore
     assert!(!handle.catalog_billed());
 }
 
-fn verdict() -> Value {
-    json!({"decision": "allow", "rule": "allow", "explanation": "ordinary", "confidence": 0.95})
-}
-
 async fn guardian_on(
     claude: &Claude,
     alias: &str,
@@ -1224,7 +1220,9 @@ async fn guardian_on(
 #[tokio::test]
 async fn a_native_structured_verdict_is_decoded_and_its_parameters_reach_the_cli() {
     let claude = Claude::new();
-    claude.scenario(json!({"responses": [{"text": verdict().to_string()}]}));
+    claude.scenario(
+        json!({"responses": [{"text": fontaine_testkit::guardian::allow(0.95).to_string()}]}),
+    );
     let (result, extra) = guardian_on(&claude, "sonnet").await;
     assert_eq!(result.fail_closed, None, "{}", result.explanation);
     assert_eq!(result.decision, Decision::Allow);
@@ -1245,7 +1243,7 @@ async fn a_native_structured_verdict_is_decoded_and_its_parameters_reach_the_cli
 async fn a_forced_tool_verdict_is_decoded_through_the_aliased_tool() {
     let claude = Claude::new();
     claude.scenario(json!({"responses": [{
-        "tool_use": {"name": "$FIRST_TOOL", "id": "toolu_g", "input": verdict()},
+        "tool_use": {"name": "$FIRST_TOOL", "id": "toolu_g", "input": fontaine_testkit::guardian::allow(0.95)},
         "denial_echo": true,
     }]}));
     // A model whose catalog entry has no native output takes a forced tool call.
@@ -1850,7 +1848,7 @@ async fn the_external_check_reports_the_login_instruction() {
         login.env,
         [(
             std::ffi::OsString::from("CLAUDE_CONFIG_DIR"),
-            claude.dir.clone().into_os_string()
+            claude.profile.dir.clone().into_os_string()
         )]
     );
     assert!(

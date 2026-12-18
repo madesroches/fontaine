@@ -4,49 +4,18 @@
 mod common;
 
 use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
-use common::World;
+use common::{Recording, World};
 use fontaine_sdk::core::agent::AgentRuntime;
 use fontaine_sdk::core::config::PermissionMode::Manual;
 use fontaine_sdk::core::models::{GuardianChoice, Models};
-use fontaine_sdk::core::permissions::{Answer, ApprovalRequest, Approver};
+use fontaine_sdk::core::permissions::Approver;
 use fontaine_sdk::core::plugin_ops::{
     Fetch, GitMode, Workdir, commit_install, prepare_install, set_enabled, uninstall,
 };
 use fontaine_sdk::core::plugins::{MarketplaceEntry, Registry, marketplace_dir, write_registry};
-use futures::future::BoxFuture;
 use rig_core::test_utils::MockCompletionModel;
-
-#[derive(Default)]
-struct Capture {
-    notices: Mutex<Vec<String>>,
-    warnings: Mutex<Vec<String>>,
-}
-
-impl Approver for Capture {
-    fn approve<'a>(&'a self, _request: ApprovalRequest) -> BoxFuture<'a, Answer> {
-        Box::pin(async { Answer::Deny { feedback: None } })
-    }
-
-    fn notice(&self, message: &str) {
-        self.notices.lock().unwrap().push(message.to_string());
-    }
-
-    fn warn(&self, message: &str) {
-        self.warnings.lock().unwrap().push(message.to_string());
-    }
-}
-
-impl Capture {
-    fn notices(&self) -> Vec<String> {
-        self.notices.lock().unwrap().clone()
-    }
-
-    fn take_notices(&self) -> Vec<String> {
-        std::mem::take(&mut *self.notices.lock().unwrap())
-    }
-}
 
 fn runtime(w: &World, approver: Arc<dyn Approver>) -> AgentRuntime {
     let main = MockCompletionModel::from_stream_turns(Vec::<
@@ -126,7 +95,7 @@ fn skill_names(runtime: &AgentRuntime) -> Vec<String> {
 async fn a_plugin_loads_reloads_and_unloads_without_a_restart() {
     let w = World::new();
     marketplace(&w.config);
-    let approver = Arc::new(Capture::default());
+    let approver = Arc::new(Recording::default());
     let mut runtime = runtime(&w, approver.clone());
     assert!(!skill_names(&runtime).contains(&"review:review".to_string()));
 
@@ -212,7 +181,7 @@ async fn a_replaced_checkout_reloads_the_plugin_whatever_its_definitions_say() {
     let w = World::new();
     marketplace(&w.config);
     install(&w.config);
-    let mut runtime = runtime(&w, Arc::new(Capture::default()));
+    let mut runtime = runtime(&w, Arc::new(Recording::default()));
     // Loaded at startup by the same registry; the runtime above started with none, so the first
     // reload loads it, and the forced one after reloads it though nothing differs.
     runtime.reload_extensions(&[]).await;
@@ -227,7 +196,7 @@ async fn a_load_that_fails_keeps_the_current_set_running() {
     let w = World::new();
     marketplace(&w.config);
     install(&w.config);
-    let approver = Arc::new(Capture::default());
+    let approver = Arc::new(Recording::default());
     let mut runtime = runtime(&w, approver.clone());
     runtime.reload_extensions(&[]).await;
     assert!(skill_names(&runtime).contains(&"review:review".to_string()));
@@ -239,9 +208,7 @@ async fn a_load_that_fails_keeps_the_current_set_running() {
     assert!(skill_names(&runtime).contains(&"review:review".to_string()));
     assert!(
         approver
-            .warnings
-            .lock()
-            .unwrap()
+            .warnings()
             .iter()
             .any(|w| w.contains("the current set stays active"))
     );
@@ -252,7 +219,7 @@ async fn an_mcp_name_collision_on_reload_keeps_the_current_set_running() {
     let w = World::new();
     marketplace(&w.config);
     install(&w.config);
-    let approver = Arc::new(Capture::default());
+    let approver = Arc::new(Recording::default());
     let mut runtime = runtime(&w, approver.clone());
     runtime.reload_extensions(&[]).await;
     assert!(skill_names(&runtime).contains(&"review:review".to_string()));
@@ -272,13 +239,11 @@ async fn an_mcp_name_collision_on_reload_keeps_the_current_set_running() {
     assert!(report.failed, "{report:?}");
     assert!(
         approver
-            .warnings
-            .lock()
-            .unwrap()
+            .warnings()
             .iter()
             .any(|w| w.contains("collides") && w.contains("the current set stays active")),
         "{:?}",
-        approver.warnings.lock().unwrap()
+        approver.warnings()
     );
     assert!(skill_names(&runtime).contains(&"review:review".to_string()));
     assert!(runtime.config.mcp_servers.contains_key("plugin_review_srv"));
@@ -293,7 +258,7 @@ async fn servers_stopped_for_a_reload_that_fails_to_load_are_running_again() {
         r#"{"mcpServers": {"srv": {"command": "fontaine-no-such-binary"}}}"#,
     );
     install(&w.config);
-    let mut runtime = runtime(&w, Arc::new(Capture::default()));
+    let mut runtime = runtime(&w, Arc::new(Recording::default()));
     runtime.reload_extensions(&[]).await;
     assert_eq!(runtime.mcp_states().len(), 1);
 
@@ -321,7 +286,7 @@ async fn a_plugins_mcp_server_starts_and_stops_with_the_plugin() {
         r#"{"mcpServers": {"srv": {"command": "fontaine-no-such-binary"}}}"#,
     );
     install(&w.config);
-    let approver = Arc::new(Capture::default());
+    let approver = Arc::new(Recording::default());
     let mut runtime = runtime(&w, approver.clone());
     assert!(runtime.mcp_states().is_empty());
 
@@ -337,7 +302,7 @@ async fn a_plugins_mcp_server_starts_and_stops_with_the_plugin() {
         ),
         "{states:?}"
     );
-    assert!(!approver.warnings.lock().unwrap().is_empty());
+    assert!(!approver.warnings().is_empty());
 
     uninstall(&w.config, "review").unwrap();
     runtime.reload_extensions(&[]).await;
@@ -352,7 +317,7 @@ async fn a_plugins_mcp_server_starts_and_stops_with_the_plugin() {
 async fn an_edited_user_skill_is_noticed_once_and_applies_on_reload() {
     let w = World::new();
     common::write(&w.config.join("skills/mine/SKILL.md"), SKILL);
-    let approver = Arc::new(Capture::default());
+    let approver = Arc::new(Recording::default());
     let mut runtime = runtime(&w, approver.clone());
     assert_eq!(
         runtime.extensions().skill("mine").unwrap().description,
@@ -409,7 +374,7 @@ async fn an_edited_user_skill_is_noticed_once_and_applies_on_reload() {
 #[tokio::test]
 async fn a_changed_agent_type_alone_rebuilds_the_agent() {
     let w = World::new();
-    let mut runtime = runtime(&w, Arc::new(Capture::default()));
+    let mut runtime = runtime(&w, Arc::new(Recording::default()));
     let first = runtime.reload_extensions(&[]).await;
     assert!(!first.rebuilt);
     common::write(
@@ -434,10 +399,10 @@ async fn a_staged_revision_is_applied_and_its_server_restarted_on_reload() {
         r#"{"mcpServers": {"srv": {"command": "fontaine-no-such-binary"}}}"#,
     );
     install(&w.config);
-    let approver = Arc::new(Capture::default());
+    let approver = Arc::new(Recording::default());
     let mut runtime = runtime(&w, approver.clone());
     runtime.reload_extensions(&[]).await;
-    let warnings_before = approver.warnings.lock().unwrap().len();
+    let warnings_before = approver.warnings().len();
     approver.take_notices();
 
     let mut registry = fontaine_sdk::core::plugins::read_registry(&w.config).unwrap();
@@ -471,7 +436,7 @@ async fn a_staged_revision_is_applied_and_its_server_restarted_on_reload() {
     // The server was stopped for the swap and started again from the new revision.
     let states = runtime.mcp_states();
     assert_eq!(states.len(), 1, "{states:?}");
-    assert!(approver.warnings.lock().unwrap().len() > warnings_before);
+    assert!(approver.warnings().len() > warnings_before);
 }
 
 #[tokio::test]
@@ -479,7 +444,7 @@ async fn a_held_plugin_is_announced_once_across_reloads() {
     let w = World::new();
     marketplace(&w.config);
     install(&w.config);
-    let approver = Arc::new(Capture::default());
+    let approver = Arc::new(Recording::default());
     let mut runtime = runtime(&w, approver.clone());
     runtime.reload_extensions(&[]).await;
     approver.take_notices();

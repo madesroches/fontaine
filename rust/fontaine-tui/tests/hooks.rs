@@ -41,7 +41,8 @@ async fn a_pending_approval_fires_the_notification_hook_once_even_with_notify_of
         .await;
         ui.send("run it");
         ui.wait_for_prompt("Allow shell").await;
-        // Let the background hook finish and the screen redraw a few times: still one run.
+        // Let the background hook finish and the screen redraw a few times: still one run. The
+        // approval is open, so no event ends this window.
         tokio::time::sleep(std::time::Duration::from_millis(900)).await;
         let events = lines(&seen);
         assert_eq!(events.len(), 1, "{events:?}");
@@ -50,6 +51,7 @@ async fn a_pending_approval_fires_the_notification_hook_once_even_with_notify_of
         assert_eq!(events[0]["title"], "Fontaine");
         ui.press(ratatui::crossterm::event::KeyCode::Char('y'));
         ui.wait_for("done").await;
+        // A hook that wrongly fired would be a background process with no event to await.
         tokio::time::sleep(std::time::Duration::from_millis(400)).await;
         assert_eq!(lines(&seen).len(), 1, "answering the prompt fires nothing");
     })
@@ -76,6 +78,7 @@ async fn a_notification_hook_for_a_question_does_not_fire_for_an_approval() {
         .await;
         ui.send("run it");
         ui.wait_for_prompt("Allow shell").await;
+        // The approval is open and a wrong hook would be a background process: no event to await.
         tokio::time::sleep(std::time::Duration::from_millis(600)).await;
         assert!(lines(&seen).is_empty());
         ui.press(ratatui::crossterm::event::KeyCode::Char('y'));

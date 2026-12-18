@@ -12,6 +12,7 @@ use fontaine_sdk::core::permission_rules::parse_rule;
 use fontaine_sdk::core::permissions::{Answer, HumanChannel};
 use fontaine_sdk::core::tier::Tier;
 use fontaine_sdk::tools::gate::GateDecision;
+use fontaine_testkit::guardian;
 use serde_json::{Value, json};
 
 fn delegate(mode: PermissionMode) -> Rig {
@@ -101,8 +102,7 @@ async fn the_delegate_is_never_asked_for_a_floor_deny_or_a_deny_rule() {
 
 #[tokio::test]
 async fn a_soft_guardian_deny_reaches_the_delegate_as_a_forced_prompt() {
-    use common::pipeline::verdict_json;
-    let guardian = fake_guardian(verdict_json("deny", "Data Exfiltration", 0.99));
+    let guardian = fake_guardian(guardian::verdict("deny", "Data Exfiltration", 0.99));
     let rig = Rig::with(
         Options::new(PermissionMode::Auto)
             .human(HumanChannel::Delegate)
@@ -129,9 +129,8 @@ async fn a_soft_guardian_deny_reaches_the_delegate_as_a_forced_prompt() {
 
 #[tokio::test]
 async fn a_hard_guardian_deny_and_a_fail_closed_outcome_never_reach_the_delegate() {
-    use common::pipeline::hard_deny_json;
     for verdict in [
-        hard_deny_json("Data Exfiltration", 0.99),
+        guardian::hard_deny("Data Exfiltration", 0.99),
         serde_json::json!({"nonsense": true}),
     ] {
         let guardian = fake_guardian(verdict);
