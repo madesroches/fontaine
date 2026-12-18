@@ -230,6 +230,11 @@ All notable changes are recorded here. The format follows
 - Fix the flaky remote unknown-agent and device-clear TUI tests: they waited for a device's
   `Accepted` ack before the effect it acknowledged, but the session loop can push the effect's notice
   or event first, and the ack wait then swallowed it. They now wait for both in either order (#994).
+- Ten tests no longer wait out hard-coded production timeouts and now run in about 5s or less
+  instead of 10–36s. The agent tree's `Limits` carry the kill grace and settle bound, which the
+  `FONTAINE_KILL_GRACE_MS` test knob shortens. `fontaine-remote` takes `AttachOptions::connect_limit`,
+  `ServerConfig::stream_timeout` and `ServerConfig::dial` (`DialTiming`), and `DriveOptions` takes
+  `remote_pairing_timeout`. Production defaults are unchanged (#966).
 
 ## [0.2.0] - 2026-12-08
 
