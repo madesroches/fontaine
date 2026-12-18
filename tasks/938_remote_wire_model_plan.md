@@ -71,7 +71,7 @@ type in the event stream and snapshot.
 - `Entry`, `ToolStatus`, `ToolOutput`, `Severity`: the full TUI shape, with the same variant and
   field names, so the JSON is byte-identical to what hosts send today. `Entry` gains
   `Other(String)`, a kind this build does not know. `ToolStatus` gains `Unknown`, and `Severity`
-  gains `#[serde(other)] Unknown`.
+  is `#[serde(rename_all = "snake_case")]` like the SDK's and gains `#[serde(other)] Unknown`.
   - `Serialize` is derived (externally tagged), exactly as the TUI's derive serializes now.
   - `Deserialize` for `Entry` and `ToolStatus` is hand-written through `serde_json::Value`, as
     Android does today. An unknown kind is `Other(kind)` and an unknown status is `Unknown`. Every
@@ -139,8 +139,10 @@ pub fn apply_snapshot(sink: &mut impl TranscriptSink, snapshot: Snapshot)
 `Transcripts { main: Vec<Entry>, agents: BTreeMap<String, Vec<Entry>> }` is the plain model, and
 it implements the sink:
 
-- `set` replaces at `at < len`, pushes at `at == len`, and ignores anything further.
-- `append` extends an `Assistant` (text) or a `Reasoning` (text and live).
+- `set` replaces at `at < len`, pushes at `at == len`, and ignores anything further. The
+  past-the-end rule belongs to `Transcripts`; the TUI adapter keeps `mirror_set`'s own position
+  handling.
+- `append` extends an `Assistant` (text).
 - `truncate` cuts and reports whether anything went.
 - An agent transcript starts empty the first time the host names it.
 
@@ -161,8 +163,6 @@ New module `fontaine-remote/src/device.rs`:
   the table does not hold shows as itself. They move from Android.
 - `MessageIds::new(prefix)` produces `<prefix>-<hex8>-<n>`, with the tag from `fresh_key()`. The TUI
   uses prefix `c` and Android uses `a`, as today. `MessageIds::next()`.
-- `HostCaps { lines: bool, modes: Vec<String> }` with `HostCaps::of(&Status)`, which records what
-  the host's last status says it accepts.
 - `route_line(text: &str, lines: bool, id: String) -> Result<ClientMsg, Refused>` takes a trimmed,
   non-empty line:
   - a `!` line to a host without `lines` is `Err(Refused::OldHostShell)`;
@@ -210,6 +210,7 @@ Each UI keeps its own local commands and rendering:
   - `Other(kind)` becomes a warning `Notice` that names the kind, in the host's position, so later
     positions still line up.
   - `ToolStatus::Unknown` becomes `Interrupted`.
+  - `Severity::Unknown` becomes `Info`.
   - `DiffKind::Unknown` becomes `Context`.
   - `TodoStatus::Unknown` becomes `Pending`.
   - `Dialog::Unknown` is treated like `HostOnly { what: "a prompt" }`.
@@ -259,7 +260,8 @@ Each UI keeps its own local commands and rendering:
    `remote/mod.rs`.
 4. **TUI attach client.** In `remote/client_ui.rs`, add `from_wire`, the `App` sink adapter, and
    the shared `apply_*`, `MessageIds`, `route_line` and `approval_answer`. Drop the local
-   `OLD_HOST_SHELL`. Drop the `uuid` dependency if nothing else in `fontaine-tui` uses it.
+   `OLD_HOST_SHELL`. Update `rust/fontaine-tui/tests/remote.rs`: `dialog_of` and the truncate check
+   become `RemoteEvent::Dialog { dialog: Some(..) }` / `RemoteEvent::Truncate { len: 0, .. }` patterns. Drop the `uuid` dependency if nothing else in `fontaine-tui` uses it.
    `remote/store.rs` uses `fs::device_key_at` with `owner_only::write_atomic`.
 5. **Android.** Delete `model.rs` and `error_chain.rs`. Update `app.rs`, `live.rs`, `select.rs`,
    `commands.rs`, `ui/*`, `android/*` and `store.rs` as described in Design §6, and adapt the
@@ -274,7 +276,7 @@ Each UI keeps its own local commands and rendering:
 - `rust/fontaine-remote/src/{mirror.rs (new), device.rs (new), error_chain.rs (new), fs.rs (new), lib.rs, protocol.rs, client.rs, hub.rs, link.rs}`,
   `rust/fontaine-remote/tests/loopback.rs`, `rust/fontaine-remote/Cargo.toml`
 - `rust/fontaine-tui/src/remote/{event.rs, client_ui.rs, mod.rs, store.rs}`, `src/ui/remote.rs`,
-  `src/app.rs`, `src/approval.rs`, `src/commands.rs`, `rust/fontaine-tui/Cargo.toml` (maybe `uuid`)
+  `src/app.rs`, `src/approval.rs`, `src/commands.rs`, `tests/remote.rs`, `rust/fontaine-tui/Cargo.toml` (maybe `uuid`)
 - `rust/fontaine-android/src/{model.rs (deleted), error_chain.rs (deleted), lib.rs, app.rs, live.rs, select.rs, commands.rs, store.rs, ui/*.rs, android/*.rs}`
 - `tasks/fontaine_harness_plan.md`, `docs/architecture.md` / `docs/android.md` / `docs/remote.md`
   where they describe this
@@ -318,6 +320,9 @@ Each UI keeps its own local commands and rendering:
 - `tasks/fontaine_harness_plan.md`:
   - Amend the workspace-layout lines for `fontaine-remote` (it owns the device wire model and
     client rules, and does no file I/O of its own) and `fontaine-android` (no `model` module).
+  - `rust/fontaine-remote/src/lib.rs` crate doc (now "does all file I/O itself"): reword like the
+    workspace-layout line (no file I/O of its own; the `fs` helpers act only on a path the caller
+    hands them) and say the crate owns the device wire model and client rules.
   - Amend the dependency note: `fontaine-tui` dev-depends on `fontaine-android` only for the
     command-picker test.
   - Add a dated Decisions line, in the #710 subject's subsection, that supersedes the
@@ -336,12 +341,13 @@ All unit tests run against constructed values, with no network.
   - an unknown entry kind becomes `Other` while the rest decode;
   - unknown events and dialogs become `Unknown`;
   - an unknown tool status becomes `Unknown`, and an unknown diff or todo kind becomes `Unknown`;
+  - an unknown severity becomes `Unknown`;
   - missing fields default (a tool without `call`, a status without `modes`, `skills`, `session`,
     `lines` or `agents`, a snapshot without `agent_entries`);
   - `{"kind":"oversized"}` round-trips as `Oversized`;
   - `Transcripts` under `apply_event`:
     - set in range, at the end, and past the end (ignored);
-    - append to assistant and to reasoning;
+    - append to assistant;
     - `truncate` reports a cut, and a main truncate to zero that cut entries is `Cleared`, while
       an agent's or an empty one is not;
     - `agent_gone`;
@@ -366,13 +372,16 @@ All unit tests run against constructed values, with no network.
 - **fontaine-tui:**
   - **Wire compatibility** (new; silent-failure class: an older peer would mis-decode). For one
     entry of every `transcript::Entry` variant, and every `ToolStatus`,
-    `serde_json::to_value(&entry) == serde_json::to_value(to_wire(&entry))`. The same holds for a
-    `Dialog` carrying a `DiffPreview` and a `Question` against its SDK-typed serialization, and for
-    `TodoItem`. This replaces the cross-crate contract and pins byte compatibility with builds on
+    `serde_json::to_value(&entry) == serde_json::to_value(to_wire(&entry))`. The same holds per SDK
+    type: `to_value(&sdk_preview) == to_value(to_wire(&sdk_preview))` for a preview covering every
+    `DiffKind` and `old_no`/`new_no`, and likewise for `Question`/`QuestionOption` (including
+    `multiSelect`) and for `TodoItem` with every `TodoStatus`. This replaces the cross-crate contract and pins byte compatibility with builds on
     either side of this change.
   - **Lossless round trip:** `from_wire(to_wire(e)) == e` for every variant.
   - The existing `a_device_built_only_from_events_renders_the_host_transcript`, agent, snapshot,
     clear and status tests keep running through the shared `apply_*`.
+  - `rust/fontaine-tui/tests/remote.rs` matches `RemoteEvent::Dialog { dialog: Some(..) }` and
+    `RemoteEvent::Truncate { len: 0, .. }` instead of indexing the event as JSON.
   - The mode-label check moves to `fontaine_remote::device::mode_label`: every `cycle_modes()`
     name has an entry in `MODE_LABELS`.
   - `client_ui` tests: an `Other` entry lands as a notice at its position and a later `Set` still
