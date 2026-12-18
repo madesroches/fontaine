@@ -155,7 +155,9 @@ lock still covers the same data, so the poison policy stays as it was.
 ## Implementation Steps
 
 1. Create `rust/fontaine-sdk/src/core/gate/usage.rs`. Move `UsageWait`, `UsagePauseEnded` (and
-   impls) and `spend_of` into it, and add `UsageRecord` and `UsageAccounting` with the methods in
+   impls) and `spend_of` into it, along with its unit test
+   `spend_of_counts_the_tokens_of_a_call_with_no_price_as_unpriced` (from gate.rs's test module),
+   and add `UsageRecord` and `UsageAccounting` with the methods in
    the table. Declare `mod usage;` and the `pub use` in `gate.rs`; trim the imports that
    become unused.
 2. In `SessionState`: replace the four fields with `pub usage: UsageAccounting`, bound as `let usage = UsageAccounting::new(params.agents.clone());` before the struct literal in `new`. Delete the
@@ -166,7 +168,7 @@ lock still covers the same data, so the poison policy stays as it was.
    the `fontaine` bin, the TUI) to the new paths.
 4. Update the test callers (`fontaine-sdk/tests/*.rs`, `fontaine-tui/src/ui/tests.rs`). Only
    call paths change; assertions stay as they are.
-5. Add the unit tests below to `usage.rs`.
+5. Add the unit tests below to `usage.rs`, next to the moved `spend_of` test.
 6. Run `cargo fmt`, `cargo clippy --all-targets -- -D warnings`, `cargo test`,
    `RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --workspace`, and the Windows clippy check
    from `rust/`. Run `git diff --color-moved` and confirm `UsageWait`, `UsagePauseEnded` and
@@ -221,9 +223,9 @@ and must pass unchanged apart from call paths; `tests/agent_pipeline.rs` and `te
   and records naming `ROOT_AGENT`. Engage a pause on account `a`, sleep past
   `FIRST_PROBE_INTERVAL`, then `admit_for("a")` and `detach()` the token so the probe stays
   `Claimed` (dropping the token resets it). A record with `sent(false)` and one with `answered(false)`
-  each leave the pause in force and the probe claimed (a negative record never calls
+  each leave `pause().is_paused()` true (a negative record never calls
   `note_success`, so no re-claim is needed); then a sent, answered record for `a/m` ends the pause
-  as a success. In a separate engage-and-claim cycle on account `""`, a sent, answered record with
+  as a success, which proves the claim survived, since `note_success` only ends a pause whose probe is claimed. In a separate engage-and-claim cycle on account `""`, a sent, answered record with
   an empty `served.model` leaves that pause in force. See `tests/usage_pause_turn.rs:239-242` and
   `tests/agent_pipeline.rs:1801-1806`. This pins the folded success rule, the one place the refactor
   rewrites logic rather than moving it.
