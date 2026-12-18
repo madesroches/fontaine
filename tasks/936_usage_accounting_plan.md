@@ -19,27 +19,27 @@ pure refactor: no behaviour change. The issue stays open for the remaining extra
 
 In `gate.rs` (line numbers as of `main` at 5c7b519a):
 
-- Fields of `SessionState` (:414-475) for this concern: `usage_pause: UsagePause`,
-  `usage_wait: RwLock<UsageWait>`, `guardian_quota: RwLock<Option<Arc<dyn QuotaSource>>>`,
-  `usage: UsageLedger`. Initialized in `new` (:476-548).
-- Types already in `gate.rs` for this concern: `UsageWait` (:375), `UsagePauseEnded` (:387, with
-  `Display` and `Error`), and the free fn `spend_of` (:1974, also used by
+- Fields of `SessionState` (:414-475) for this concern: `usage_pause: UsagePause` (:428),
+  `usage_wait: RwLock<UsageWait>` (:429), `guardian_quota: RwLock<Option<Arc<dyn QuotaSource>>>`
+  (:431), `usage: UsageLedger` (:457). Initialized in `new` (:477-548).
+- Types already in `gate.rs` for this concern: `UsageWait` (:381), `UsagePauseEnded` (:392, with
+  `Display` and `Error`), and the free fn `spend_of` (:1887, also used by
   `tests/agent_pipeline.rs:443` as `fontaine_sdk::core::gate::spend_of`).
 - Methods:
-  - Pause and gates: `usage_pause` (:933), `wire_usage_pause` (:939, needs `self: &Arc<Self>` and
-    `agents.set_pause_clock`), `record_usage_event` (:950, appends ledger records and audit
-    entries), `set_guardian_quota` / `guardian_quota` (:1004-1010), `set_usage_wait` /
-    `usage_wait` (:1013-1019), `usage_deadline` (:1023, reads `afk_on`), `pause_for_usage`
-    (:1033, uses the approver via `offer_usage_choice`), `adapt_usage_pause_to_mode` (:1054,
-    called from `switch_mode`), `offer_usage_choice` (:1073), `usage_gate` (:1092),
-    `usage_gate_idle` (:1102), `usage_gate_for` (:1109), `ended` (:1121).
-  - Recording: `record_usage` (:1333), `record_usage_split` (:1347), `record_usage_answered`
-    (:1372, private; records in the ledger, debits the agent tree, notes a success on the pause
-    when `answered && !served.model.is_empty()`), `usage_ledger` (:1394),
-    `add_guardian_usage` (:1399), `add_guardian_adjudication` (:1418, passes
-    `answered = sent_request && answered`), `add_guardian_usage_answered` (:1440, `sent = true`),
-    `guardian_usage` (:1461), `add_goal_usage` (:1468, `ROOT_AGENT`, `sent = true`),
-    `goal_usage` (:1484), `subagent_usage` (:1489).
+  - Pause and gates: `usage_pause` (:976), `wire_usage_pause` (:982, needs `self: &Arc<Self>` and
+    `agents.set_pause_clock`), `record_usage_event` (:993, appends ledger records and audit
+    entries), `set_guardian_quota` / `guardian_quota` (:1050/:1054), `set_usage_wait` /
+    `usage_wait` (:1059/:1063), `usage_deadline` (:1069, reads `afk_on`), `pause_for_usage`
+    (:1079, uses the approver via `offer_usage_choice`), `adapt_usage_pause_to_mode` (:1101,
+    called from `switch_mode`), `offer_usage_choice` (:1119), `usage_gate` (:1138),
+    `usage_gate_idle` (:1148), `usage_gate_for` (:1155), `ended` (:1167).
+  - Recording: `record_usage` (:1333), `record_usage_split` (:1348), `record_usage_answered`
+    (:1373, private; records in the ledger, debits the agent tree, notes a success on the pause
+    when `answered && !served.model.is_empty()`), `usage_ledger` (:1395),
+    `add_guardian_usage` (:1400), `add_guardian_adjudication` (:1421, passes
+    `answered = sent_request && answered`), `add_guardian_usage_answered` (:1444, `sent = true`),
+    `guardian_usage` (:1465), `add_goal_usage` (:1472, `ROOT_AGENT`, `sent = true`),
+    `goal_usage` (:1486), `subagent_usage` (:1491).
 - Every wrapper reduces to one ledger entry with these inputs: `source`, `agent`, `usage`,
   `writes` (only `record_usage_split` passes `Some`), `sent`, `answered`, `served`, `basis`. In
   every path, the pause is told of a success only when the request was sent, the provider
@@ -78,7 +78,7 @@ pub struct UsageAccounting {
 }
 ```
 
-Built in `SessionState::new` from `params.agents.clone()`. `SessionState` holds it as
+`SessionState::new` builds it with `UsageAccounting::new(params.agents.clone())`. `SessionState` holds it as
 `pub usage: UsageAccounting` (the old private `usage: UsageLedger` field is replaced).
 
 Methods, each with the body of the `SessionState` method it replaces:
@@ -86,18 +86,18 @@ Methods, each with the body of the `SessionState` method it replaces:
 | New (`state.usage.…`) | Replaces (`state.…`) |
 |---|---|
 | `record(UsageRecord)` | `record_usage`, `record_usage_split`, `record_usage_answered`, `add_guardian_usage`, `add_guardian_adjudication`, `add_guardian_usage_answered`, `add_goal_usage` |
-| `ledger() -> &UsageLedger` | `usage_ledger()` |
-| `bucket(UsageSource) -> Bucket` | `guardian_usage()`, `goal_usage()`, `subagent_usage()` (`bucket(UsageSource::Guardian)` etc.) |
+| `pub(super) fn new(agents: Arc<AgentTree>) -> Self` | the four field initialisers in `SessionState::new` |
+| `ledger() -> &UsageLedger` | `usage_ledger()`; `guardian_usage()`, `goal_usage()`, `subagent_usage()` become `ledger().bucket(UsageSource::Guardian)` etc. |
 | `pause() -> &UsagePause` | `usage_pause()` |
 | `set_wait` / `wait` | `set_usage_wait` / `usage_wait` |
 | `set_guardian_quota` / `guardian_quota` | same names on `SessionState` |
 | `gate()`, `gate_idle()`, `gate_for(account)` | `usage_gate`, `usage_gate_idle`, `usage_gate_for` |
-| private `ended(PauseEnd)` | private `SessionState::ended` |
+| `pub(super) ended(PauseEnd)` | private `SessionState::ended` (`pause_for_usage` still calls it) |
 | `deadline(afk_on: bool)` (`pub(super)`) | private `usage_deadline` (AFK is passed in, so the struct does not reach back into the mode) |
 
 What stays on `SessionState`, because it crosses concerns (approver, mode, ledger records, the
 `Arc<Self>` observer): `wire_usage_pause`, `record_usage_event`, `pause_for_usage`,
-`adapt_usage_pause_to_mode`, `offer_usage_choice`. Their bodies change only to reach the pause,
+`adapt_usage_pause_to_mode`, `offer_usage_choice`. Except `record_usage_event`, whose body is unchanged, their bodies change only to reach the pause,
 wait and gates through `self.usage`.
 
 ### `UsageRecord`
@@ -158,8 +158,8 @@ lock still covers the same data, so the poison policy stays as it was.
    the table. Declare `mod usage;` and the `pub use` in `gate.rs`; trim the imports that
    become unused.
 2. In `SessionState`: replace the four fields with `pub usage: UsageAccounting`. Delete the
-   moved methods. Rewrite `wire_usage_pause`, `pause_for_usage`, `adapt_usage_pause_to_mode`,
-   `offer_usage_choice` and `record_usage_event` to reach the pause, wait and gates through
+   moved methods. Rewrite `wire_usage_pause`, `pause_for_usage`, `adapt_usage_pause_to_mode`
+   and `offer_usage_choice` to reach the pause, wait and gates through
    `self.usage`.
 3. Update every production caller listed in Current State (SDK `core/`, `run.rs`, `events.rs`,
    the `fontaine` bin, the TUI) to the new paths.
@@ -168,7 +168,8 @@ lock still covers the same data, so the poison policy stays as it was.
 5. Add the unit tests below to `usage.rs`.
 6. Run `cargo fmt`, `cargo clippy --all-targets -- -D warnings`, `cargo test`,
    `RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --workspace`, and the Windows clippy check
-   from `rust/`.
+   from `rust/`. Run `git diff --color-moved` and confirm `UsageWait`, `UsagePauseEnded` and
+   `spend_of` show as moved blocks, not edits.
 
 ## Files to Modify
 
@@ -194,21 +195,20 @@ is a compile error.)
   long-argument problem back. The tree is already shared by `Arc`.
 - **Cross-concern orchestration stays on `SessionState`**: `pause_for_usage` needs the approver
   and the mode, and `wire_usage_pause` needs `Arc<SessionState>` to append ledger records. Moving
-  them would mean `UsageAccounting` holding the approver and a back-reference to the session,
-  which re-couples the concerns the split is meant to separate.
-- **`bucket(source)` instead of `guardian_usage()` / `goal_usage()` / `subagent_usage()`**: three
-  one-line aliases of the same call add surface and nothing else.
+  them would re-couple the concerns the split separates.
 - **A `UsageRecord` value with setters** rather than several named constructors
-  (`UsageRecord::guardian(..)`, `::goal(..)`): the setters name each bool at the call site, and
-  a new source needs no new constructor.
+  (`UsageRecord::guardian(..)`, `::goal(..)`): a new source needs no new constructor.
 
 ## Decisions
 
+None.
+
 ## Documentation
 
-None. `core::gate` is not part of the documented crate-root surface, and `docs/` does not
-mention these methods. `CHANGELOG.md` gets an entry under the unreleased section (internal
-refactor).
+`core::gate` is not part of the documented crate-root surface, and `docs/` does not
+mention these methods. `CHANGELOG.md` gets a `### Changed` **Breaking:** entry under Unreleased naming #936, the
+removed `SessionState` methods (`core::gate` is pub) and their `state.usage.…` / `UsageRecord`
+replacements.
 
 ## Testing Strategy
 
@@ -218,9 +218,15 @@ and must pass unchanged apart from call paths. New unit tests in `usage.rs`, aga
 
 - `UsageRecord::new` defaults to `sent`, `answered`, no `writes`.
 - `record` adds to the source's bucket and to `by_model`, and debits the named agent.
-- With a pause engaged on account `a`: a record with `sent(false)`, one with `answered(false)`,
-  and one with an empty `served.model` each leave the pause in force; a sent, answered record
-  for `a/m` ends it as a success. This pins the folded success rule, the one place the refactor
+- `#[tokio::test(start_paused = true)]`, with the tree built by `AgentTree::new(Limits::default(), 1)`
+  and records debited to `ROOT_AGENT` (the only registered agent; a debit on an unregistered name
+  is a no-op), read back with `spend_of`. Engage a pause on account `a`, sleep past
+  `FIRST_PROBE_INTERVAL`, then `admit_for("a")` and `detach()` the token so the probe stays
+  `Claimed` (dropping the token resets it). A record with `sent(false)`, one with `answered(false)`,
+  and one with an empty `served.model` each leave the pause in force and the probe claimed (a
+  negative record never calls `note_success`, so no re-claim is needed); then a sent, answered
+  record for `a/m` ends the pause as a success. See `tests/usage_pause_turn.rs:239-242` and
+  `tests/agent_pipeline.rs:1801-1806`. This pins the folded success rule, the one place the refactor
   rewrites logic rather than moving it.
 
 No manual verification: there is no behaviour change, and everything is reachable from unit
