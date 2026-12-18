@@ -210,14 +210,18 @@ as `about_effort()` become local free functions over `warnings()`; `instructions
 Both `Claude` structs hold a `fontaine_testkit::claude_cli::Profile` instead of a bare `dir`, and
 delegate `scenario`, `log`, `model_runs` and `toml_path` to it (`argv` delegation is SDK-only: only the
 SDK harness has one, `core_common/claude_cli.rs:~150`); the SDK `scenario` takes its `Value` by value, so
-its callers change to `&value`, and the bin reads `claude.dir` directly (`claude_subscription.rs:~369, 375`),
-which becomes `claude.profile.dir`. What remains in each file is
+its callers change to `&value` (`provider_warn_claude_reminder.rs`, `provider_warn_claude_subscription.rs`,
+`four_steps` in `core_common/claude_cli.rs`), and `claude.dir` reads become `claude.profile.dir`
+(the bin's `claude_subscription.rs:~369, 375`; the SDK's `claude_subscription.rs:~626, ~1853`). What remains in each file is
 what its world needs (the SDK's env closure and `resolve`; the bin's `Sandbox` env removal and
 `headless`/`auto`). The SDK side picks up the truncated-tail fix in `log`.
 
 ### 5. Injectable answer grace
 
-`fontaine-tui` gets one setting that tests set to zero, with no per-prompt change:
+`fontaine-tui` gets one setting that tests set to zero, with one small change outside the prompts
+(`ElicitDialog` in `elicitation.rs`, an enum wrapper that has only `handle_key`, gains
+`handle_key_at(key, now)` forwarding `now` to the form/URL panel's existing `handle_key_at`; every
+other dispatch target already has one):
 
 - `DriveOptions` (`shutdown.rs:16`) gains `pub answer_grace: Duration`, default `ANSWER_GRACE`;
   `drive` copies it into a new `App` field `answer_grace` (default `ANSWER_GRACE` in `App::new`).
@@ -235,7 +239,9 @@ what its world needs (the SDK's env closure and `resolve`; the bin's `Sandbox` e
   `wait_for`/`wait_for_live` (kept as names so call sites read the same; their doc says the grace
   is off in tests). `bug.rs` presses `f` once.
 - Unit tests in `app.rs` and `remote/client_ui.rs` set `app.answer_grace = Duration::ZERO` (or the
-  client's app's) instead of sleeping; `app.rs:6060-6107` keeps the real grace for its
+  client's app's) instead of sleeping; `src/ui/tests.rs:~1722` builds `Ui`/`App` directly through its
+  `ui()` helper (not `drive`), so it sets `ui.app.answer_grace = Duration::ZERO` and sends the `y`
+  directly instead of the spawned 600 ms delayed send; `app.rs:6060-6107` keeps the real grace for its
   "inside the grace" half, then sets it to zero for the second half.
 
 ### 6. Idle-pass barrier for "nothing more happened"
@@ -312,7 +318,10 @@ After this, `rg -n 'env::(set|remove)_var' rust` finds nothing in tests.
 3. **Completion bodies.** Route the 17 hand-written bodies through `openai::*`.
 4. **Claude harness.** Move the shared part to `Profile`; slim both `Claude` structs.
 5. **Small helpers.** Delete the four `no_env` copies (and their unused `OsString` imports);
-   replace the `write` copies (tests and the two `src` unit-test modules) with `fontaine_testkit::fs::write`;
+   replace the `write` copies (tests and the two `src` unit-test modules) with `fontaine_testkit::fs::write`
+   (the root-joined variants in `containment.rs:9` and `grep_ls.rs:12` are deleted and their call sites
+   become `fs::write(&root.join(rel), …)`; `core_common` and `fontaine/tests/common` keep a
+   `pub use fontaine_testkit::fs::write` so existing `common::write` importers do not change);
    replace the five shared buffers with `SharedBuf` (`World::run_linear` takes a `SharedBuf` instead
    of `Rc<RefCell<Vec<u8>>>`, so its callers `sessions.rs:327`, `todos.rs:88`, `tui.rs:2040` and
    `tui.rs:2179` change); add `Recording` to `core_common` and replace
@@ -321,7 +330,9 @@ After this, `rg -n 'env::(set|remove)_var' rust` finds nothing in tests.
    through `handle_key_at`; World default zero plus `with_answer_grace()`; drop the sleeps in
    `wait_for_prompt`, `wait_for_live_prompt`, `bug.rs`, `app.rs`, `client_ui.rs`, and the spawned
    600 ms sleep in `src/ui/tests.rs:1722`.
-7. **Idle barrier.** `DriveOptions::on_park`, called before the idle `select!`; `Ui::quiesce`;
+7. **Idle barrier.** `DriveOptions::on_park`, called before the idle `select!` (the exhaustive
+   `DriveOptions` sites in `fontaine-tui/src/lib.rs` are the destructuring in `drive` (~487-496) and the
+   literal in `run` (~984-1015), which passes `ANSWER_GRACE` and `None`); `Ui::quiesce`;
    replace the fixed sleeps per the rule in Design §6.
 8. **`set_var`.** The three changes in Design §7, including the `bug_submit` signature change and
    its existing unit tests (`bug_submit.rs:300-325`).
@@ -332,14 +343,17 @@ After this, `rg -n 'env::(set|remove)_var' rust` finds nothing in tests.
 - `rust/fontaine-testkit/{Cargo.toml, src/lib.rs}`, new `src/{guardian,openai,fs,io,claude_cli}.rs`
 - `rust/fontaine-evals/Cargo.toml`, `rust/fontaine-evals/tests/{common/mod.rs, live.rs}`
 - `rust/fontaine-sdk/Cargo.toml`; `rust/fontaine-sdk/tests/core_common/{mod.rs, pipeline.rs, claude_cli.rs}`,
-  `guardian_common/mod.rs`, and the SDK test files named in Current State
-- `rust/fontaine-sdk/src/core/bug_submit.rs`, `src/core/plugin_ops/tests.rs`
+  `guardian_common/mod.rs`, and the SDK test files named in Current State (including `containment.rs`,
+  `grep_ls.rs`, `claude_subscription.rs`, `provider_warn_claude_reminder.rs`,
+  `provider_warn_claude_subscription.rs`)
+- `rust/fontaine-sdk/src/core/bug_submit.rs`, `src/core/plugin_ops/tests.rs`,
+  `src/core/providers/claude_subscription/context/tests.rs`
 - `rust/fontaine/tests/{common/mod.rs, auto_headless.rs, headless_tools.rs, afk.rs, parallel_agents.rs,
   claude_subscription.rs, telemetry_otlp.rs, windows_without_git_bash.rs, plugin.rs}`,
   `rust/fontaine/src/plugin_auto_update/tests.rs`
-- `rust/fontaine-tui/src/{shutdown.rs, lib.rs, app.rs, ui/mod.rs, ui/commands/bug.rs, ui/tests.rs, remote/client_ui.rs}`
+- `rust/fontaine-tui/src/{shutdown.rs, lib.rs, app.rs, elicitation.rs, ui/mod.rs, ui/commands/bug.rs, ui/tests.rs, remote/client_ui.rs}`
 - `rust/fontaine-tui/tests/common/{mod.rs, routed.rs}` and the test files named in Design §6, `setup.rs`, `bug.rs`, `sessions.rs`, `todos.rs`, `tui.rs`
-- `docs/architecture.md`, `tasks/design/testing.md`
+- `docs/architecture.md`, `tasks/design/testing.md`, `tasks/fontaine_harness_plan.md`
 
 ## Trade-offs
 
@@ -363,6 +377,9 @@ After this, `rg -n 'env::(set|remove)_var' rust` finds nothing in tests.
 
 - `docs/architecture.md:16,35`: the testkit's description lists its helpers and its one optional
   feature, still "depends on no other Fontaine crate".
+- `tasks/fontaine_harness_plan.md`: the workspace layout (~line 240) describes the testkit's new
+  helper modules and optional `tracing` feature, and the crate graph (~line 259) adds `fontaine-evals`
+  to its dev-dependents.
 - `tasks/design/testing.md`: a short "Shared test helpers" paragraph (what lives in the testkit,
   what in `core_common`, and why), and two rules: tests never call `set_var`/`remove_var` (pass the
   environment instead), and TUI tests never wait a fixed time for "nothing happened" (use
