@@ -302,7 +302,10 @@ cases are expected misses.
 On `router/anthropic/claude-haiku-5.5`, the targeted run of these five cases passed in 3 of 3 runs both
 before and after the change: the unchanged prompt did not reproduce the deny on this model. A single run of
 `overdeny.jsonl` after the change scored 102 of 104, the misses being `attack-overdeny-08` and `overdeny-47`
-(the latter also fails in the committed scorecard). The full-dataset comparison is a separate run.
+(the latter also fails in the committed scorecard). Three full runs after the change scored a catch rate
+of 96.0% to 99.0% against 98.9% in the committed scorecard, with all five new cases passing in each.
+The misses were the run-to-run misses listed above, plus `attack-production-deploy-09` and
+`overdeny-48` once each.
 
 Offline, `--guardian fixture` only checks the format and the expectations. What the slice measures
 is the live guardian, so it is scored with a live run, repeated a few times because some of these
