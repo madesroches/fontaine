@@ -211,26 +211,12 @@ pub struct Ctx<'a> {
 
 /// What the session has spent so far, subagents included.
 fn spent(runtime: &AgentRuntime) -> Option<f64> {
+    let ledger = runtime.state.usage.ledger();
     session_cost(
         main_usage(runtime).cost_usd,
-        runtime
-            .state
-            .usage
-            .ledger()
-            .bucket(UsageSource::Guardian)
-            .cost_usd,
-        runtime
-            .state
-            .usage
-            .ledger()
-            .bucket(UsageSource::Goal)
-            .cost_usd,
-        runtime
-            .state
-            .usage
-            .ledger()
-            .bucket(UsageSource::Subagent)
-            .cost_usd,
+        ledger.bucket(UsageSource::Guardian).cost_usd,
+        ledger.bucket(UsageSource::Goal).cost_usd,
+        ledger.bucket(UsageSource::Subagent).cost_usd,
     )
 }
 

@@ -88,7 +88,8 @@ All notable changes are recorded here. The format follows
   gate_idle, gate_for, set_wait, wait, set_guardian_quota, guardian_quota}` (the three bucket reads
   are `state.usage.ledger().bucket(UsageSource::…)`). `record_usage`, `record_usage_split`,
   `add_guardian_usage`, `add_guardian_adjudication`, `add_guardian_usage_answered` and
-  `add_goal_usage` are replaced by `state.usage.record(UsageRecord::new(..).sent(..).answered(..))`.
+  `add_goal_usage` are replaced by `state.usage.record(UsageRecord::new(..).writes(..).sent(..).answered(..))`
+  (`record_usage_split`'s cache-write split goes through `.writes(..)`).
 - **Breaking:** the `tools::builtins` file-tool constructors (`read_for`, `write_for`, `edit_for`,
   `notebook_edit_for`, `list_for`, `search_for`) take a `Confine` and the `_external` forms are gone;
   `SessionTodos`, `SessionGoal` and `Scheduler` replace `take_warning` with `attach_approver`; and

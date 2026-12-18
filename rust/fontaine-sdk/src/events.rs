@@ -360,11 +360,12 @@ pub struct Usage {
 
 impl Usage {
     pub fn of(runtime: &AgentRuntime) -> Usage {
+        let ledger = runtime.state.usage.ledger();
         Usage {
             main: main_usage(runtime),
-            guardian: runtime.state.usage.ledger().bucket(UsageSource::Guardian),
-            goal: runtime.state.usage.ledger().bucket(UsageSource::Goal),
-            subagents: runtime.state.usage.ledger().bucket(UsageSource::Subagent),
+            guardian: ledger.bucket(UsageSource::Guardian),
+            goal: ledger.bucket(UsageSource::Goal),
+            subagents: ledger.bucket(UsageSource::Subagent),
         }
     }
 }
