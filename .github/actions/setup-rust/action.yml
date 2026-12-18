@@ -1,0 +1,53 @@
+name: Set up Rust
+description: Disk cleanup, Windows Defender off, the shared Cargo environment, the pinned toolchain and the dependency cache. Run after checkout; later steps run in `rust/`.
+
+inputs:
+  free-disk:
+    description: On Linux, delete preinstalled toolchains to free disk. Never for a job that needs the Android SDK.
+    default: "false"
+  cache:
+    description: Restore and save (from main) the Cargo dependency cache. Off on Windows, where the restore run was no faster (25m31s vs 25m00s without it).
+    default: "true"
+
+runs:
+  using: composite
+  steps:
+    - name: Free disk space
+      if: inputs.free-disk == 'true' && runner.os == 'Linux'
+      shell: bash
+      run: |
+        for dir in /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL; do
+          sudo rm -rf "$dir" &
+        done
+        wait
+
+    # Defender scans every compiler output and every process the tests spawn; the runner is
+    # ephemeral.
+    - name: Disable Defender real-time scanning
+      if: runner.os == 'Windows'
+      shell: pwsh
+      run: Set-MpPreference -DisableRealtimeMonitoring $true
+
+    # Before the cache step, which keys on CARGO_* variables. Each of the ~140 integration-test
+    # binaries links the whole dependency tree; without debug info and incremental state the Linux
+    # runner's ~14 GB of free disk is enough for one test build.
+    - name: Cargo environment
+      shell: bash
+      run: |
+        {
+          echo "CARGO_TERM_COLOR=always"
+          echo "CARGO_INCREMENTAL=0"
+          echo "CARGO_PROFILE_DEV_DEBUG=0"
+        } >> "$GITHUB_ENV"
+
+    - name: Install the pinned toolchain
+      shell: bash
+      working-directory: rust
+      run: rustup toolchain install
+
+    - name: Cache dependencies
+      if: inputs.cache == 'true'
+      uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      with:
+        workspaces: rust
+        save-if: ${{ github.ref == 'refs/heads/main' }}

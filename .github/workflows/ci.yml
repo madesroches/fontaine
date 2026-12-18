@@ -5,13 +5,6 @@ on:
     branches: [main]
   pull_request:
 
-env:
-  CARGO_TERM_COLOR: always
-  # Each of the ~140 integration-test binaries links the whole dependency tree; without debug info
-  # and incremental state the Linux runner's ~14 GB of free disk is enough for one test build.
-  CARGO_INCREMENTAL: 0
-  CARGO_PROFILE_DEV_DEBUG: 0
-
 concurrency:
   group: ci-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -65,33 +58,13 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Free disk space
-        if: needs.changes.outputs.code == 'true' && runner.os == 'Linux'
-        working-directory: .
-        run: |
-          for dir in /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL; do
-            sudo rm -rf "$dir" &
-          done
-          wait
-
-      # Defender scans every compiler output and every process the tests spawn; the runner is
-      # ephemeral.
-      - name: Disable Defender real-time scanning
-        if: needs.changes.outputs.code == 'true' && runner.os == 'Windows'
-        shell: pwsh
-        run: Set-MpPreference -DisableRealtimeMonitoring $true
-
-      - name: Install the pinned toolchain
+      # The cache is off on Windows: the restore run was no faster there (25m31s vs 25m00s without it).
+      - name: Set up Rust
         if: needs.changes.outputs.code == 'true'
-        run: rustup toolchain install
-
-      # Off on Windows: the restore run was no faster there (25m31s vs 25m00s without it).
-      - name: Cache dependencies
-        if: needs.changes.outputs.code == 'true' && runner.os != 'Windows'
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        uses: ./.github/actions/setup-rust
         with:
-          workspaces: rust
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          free-disk: "true"
+          cache: ${{ runner.os != 'Windows' }}
 
       - name: Install cargo-deny and cargo-nextest
         if: needs.changes.outputs.code == 'true'
@@ -147,6 +120,7 @@ jobs:
         run: |
           set -euo pipefail
           scripts="$GITHUB_WORKSPACE/.github/scripts"
+          dist_version="$("$scripts/dist-version.sh")"
           "$scripts/install-minisign.sh"
           # GITHUB_PATH only applies to later steps; this step calls minisign itself.
           export PATH="${RUNNER_TEMP:-/tmp}/minisign-bin:$PATH"
@@ -406,10 +380,10 @@ jobs:
           # Parse-only check, as run on the signed dev installer before it is uploaded.
           ps_parse() { PS1_PATH="$1" pwsh -NoProfile -Command '$e = $null; $t = $null; [void][System.Management.Automation.Language.Parser]::ParseFile($env:PS1_PATH, [ref]$t, [ref]$e); if ($e.Count) { $e | ForEach-Object { $_.Message }; exit 1 }'; }
 
-          # The stock PowerShell installer text dist 0.32.0 writes, minus what is irrelevant here.
+          # The stock PowerShell installer text, captured from dist 0.32.0 (re-capture on a dist upgrade), minus what is irrelevant here.
           make_ps1_installer() { # make_ps1_installer <dir>
             mkdir -p "$1"
-            cat > "$1/fontaine-installer.ps1" <<'FIXTURE'
+            cat <<'FIXTURE' | sed "s/@DIST_VERSION@/$dist_version/" > "$1/fontaine-installer.ps1"
           <#
           .SYNOPSIS
 
@@ -443,7 +417,7 @@ jobs:
           }
 
           $receipt = @"
-          {"binaries":["CARGO_DIST_BINS"],"install_layout":"unspecified","provider":{"source":"cargo-dist","version":"0.32.0"},"source":{"app_name":"fontaine","name":"fontaine","owner":"madesroches","release_type":"github"},"version":"0.1.0"}
+          {"binaries":["CARGO_DIST_BINS"],"install_layout":"unspecified","provider":{"source":"cargo-dist","version":"@DIST_VERSION@"},"source":{"app_name":"fontaine","name":"fontaine","owner":"madesroches","release_type":"github"},"version":"0.1.0"}
           "@
 
           function Install-Binary($install_args) {
@@ -476,9 +450,9 @@ jobs:
           FIXTURE
           }
           add_apk() { head -c 4096 /dev/urandom > "$1/fontaine-android.apk"; }
-          make_installer() { # make_installer <dir>: the text dist 0.32.0 writes, minus what is irrelevant here
+          make_installer() { # make_installer <dir>: the text captured from dist 0.32.0 (re-capture on a dist upgrade), minus what is irrelevant here
             mkdir -p "$1"
-            sed 's/^          //' > "$1/fontaine-installer.sh" <<'FIXTURE'
+            sed -e 's/^          //' -e "s/@DIST_VERSION@/$dist_version/" > "$1/fontaine-installer.sh" <<'FIXTURE'
           #!/bin/sh
           APP_NAME="fontaine"
           APP_VERSION="0.1.0"
@@ -494,7 +468,7 @@ jobs:
               ARTIFACT_DOWNLOAD_URLS="https://github.com/madesroches/fontaine/releases/download/v0.1.0"
           fi
           read -r RECEIPT <<EORECEIPT
-          {"binaries":["CARGO_DIST_BINS"],"provider":{"source":"cargo-dist","version":"0.32.0"},"source":{"app_name":"fontaine"},"version":"0.1.0"}
+          {"binaries":["CARGO_DIST_BINS"],"provider":{"source":"cargo-dist","version":"@DIST_VERSION@"},"source":{"app_name":"fontaine"},"version":"0.1.0"}
           EORECEIPT
           usage() {
               cat <<EOF
@@ -587,13 +561,13 @@ jobs:
           ! grep -q 'download/v0.1.0' "$rw/fontaine-installer.sh"
           grep -qx 'APP_VERSION="0.1.0-dev.7+0123456"' "$rw/fontaine-installer.sh"
           grep -q ',"version":"0.1.0-dev.7+0123456"}$' "$rw/fontaine-installer.sh"
-          grep -q '"provider":{"source":"cargo-dist","version":"0.32.0"}' "$rw/fontaine-installer.sh"
+          grep -q "\"provider\":{\"source\":\"cargo-dist\",\"version\":\"$dist_version\"}" "$rw/fontaine-installer.sh"
           grep -qx 'The installer for fontaine 0.1.0-dev.7+0123456' "$rw/fontaine-installer.sh"
           [ "$(grep -c 'releases/download/dev-7\(")\)\{0,1\}$' "$rw/fontaine-installer.ps1")" -eq 4 ]
           ! grep -q 'download/v0.1.0' "$rw/fontaine-installer.ps1"
           grep -qxF "\$app_version = '0.1.0-dev.7+0123456'" "$rw/fontaine-installer.ps1"
           grep -q ',"version":"0.1.0-dev.7+0123456"}$' "$rw/fontaine-installer.ps1"
-          grep -q '"provider":{"source":"cargo-dist","version":"0.32.0"}' "$rw/fontaine-installer.ps1"
+          grep -q "\"provider\":{\"source\":\"cargo-dist\",\"version\":\"$dist_version\"}" "$rw/fontaine-installer.ps1"
           grep -qx 'The installer for fontaine 0.1.0-dev.7+0123456' "$rw/fontaine-installer.ps1"
           echo "ok: installers rewritten"
 
@@ -749,6 +723,18 @@ jobs:
           done
           echo "ok: APK version code derived and validated"
 
+          # The dist version is read from the manifest's one line; anything else fails loudly.
+          dv() { printf '%b' "$1" > "$work/dist.toml"; "$scripts/dist-version.sh" "$work/dist.toml"; }
+          [ "$(dv '[workspace.metadata.dist]\ncargo-dist-version = "1.2.3"\n')" = "1.2.3" ]
+          [ "$(dv '[workspace.metadata.dist]\r\ncargo-dist-version = "1.2.3"\r\n')" = "1.2.3" ]
+          if dv '[workspace.metadata.dist]\n' >/dev/null 2>&1; then
+            echo "::error::a missing cargo-dist-version was accepted"; exit 1
+          fi
+          if dv 'cargo-dist-version = "1.2.3"\ncargo-dist-version = "1.2.4"\n' >/dev/null 2>&1; then
+            echo "::error::a duplicated cargo-dist-version was accepted"; exit 1
+          fi
+          echo "ok: dist version read from the manifest"
+
           # Release notes: a body within GitHub's limit is kept whole; a longer one becomes a
           # changelog link plus dist's install section; a long body without one fails.
           notes() { "$scripts/release-notes.sh" "$work/$1.json" "$work/$1.out" v9.9.9 o/r; }
@@ -817,14 +803,11 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Free disk space
+      - name: Set up Rust
         if: needs.changes.outputs.code == 'true'
-        working-directory: .
-        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
-
-      - name: Install the pinned toolchain
-        if: needs.changes.outputs.code == 'true'
-        run: rustup toolchain install
+        uses: ./.github/actions/setup-rust
+        with:
+          free-disk: "true"
 
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         if: needs.changes.outputs.code == 'true'

@@ -3,7 +3,7 @@ version: 2
 # limit and are batched into one PR per ecosystem by the `security` groups.
 updates:
   - package-ecosystem: github-actions
-    directory: /
+    directories: ["/", "/.github/actions/*"]
     schedule:
       interval: weekly
     open-pull-requests-limit: 0

@@ -16,7 +16,10 @@ The checks CI runs:
 ```
 cargo fmt --check
 cargo clippy --all-targets -- -D warnings
-cargo test
+cargo test --no-run
+../.github/scripts/check-examples-fresh.sh
+cargo nextest run
+cargo test --doc
 RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --workspace
 cargo deny check
 cargo run -p fontaine-evals -- --dataset ../evals/dataset --guardian fixture
@@ -25,7 +28,8 @@ cargo run -p fontaine-evals -- --dataset ../evals/dataset --guardian none
 IMGUI_SYS_SKIP_CC=1 cargo clippy --all-targets --target x86_64-pc-windows-gnu -- -D warnings
 ```
 
-CI runs `cargo fmt --check`, clippy, `cargo test`, rustdoc with warnings denied, `cargo deny check` and the `--guardian none` eval
+CI runs `cargo fmt --check`, clippy, `cargo test --no-run`, the examples-fresh check, `cargo nextest run`
+(install `cargo-nextest`), `cargo test --doc`, rustdoc with warnings denied, `cargo deny check` and the `--guardian none` eval
 on Linux and Windows; the two `fixture` eval runs, the "Release signing" step (the real minisign CLI and the
 `.github/scripts/` signing scripts against disposable keys), plus clippy and rustdoc with
 `--features fontaine/pg2`, run on Linux only (Windows gets a `cargo check --features
@@ -35,8 +39,9 @@ steps. The last command above is a local check that the Windows code compiles. T
 live model APIs.
 
 Every action in `.github/workflows/` is pinned to a full commit SHA followed by a version comment
-(`uses: owner/repo@<sha> # v1.2.3`); `.github/scripts/check-pinned-actions.sh` checks this in CI and
-Dependabot bumps the pins weekly. A new third-party action must also be added to the Actions
+(`uses: owner/repo@<sha> # v1.2.3`); the composite actions under `.github/actions/` are checked too.
+`.github/scripts/check-pinned-actions.sh` checks this in CI, and Dependabot raises security updates for
+workflow and composite-action pins (version updates are off: `open-pull-requests-limit: 0`). A new third-party action must also be added to the Actions
 allowlist in the repository settings, which only a maintainer can change.
 
 ## Docs
@@ -97,9 +102,8 @@ behalf.
    the release turned out to need a different number.
 3. In the release commit, rename `## [Unreleased]` to `## [X.Y.Z] - YYYY-MM-DD` and add a fresh,
    empty `## [Unreleased]` above it.
-4. Install dist with the pinned installer the workflows use
-   (`curl --proto '=https' --tlsv1.2 -LsSf https://github.com/axodotdev/cargo-dist/releases/download/v0.32.0/cargo-dist-installer.sh | sh`),
-   the version matching `cargo-dist-version` in `rust/Cargo.toml`. From `rust/`, check the notes
+4. Install dist with `.github/scripts/install-dist.sh` (from the repo root), the installer the workflows
+   use, at the `cargo-dist-version` in `rust/Cargo.toml`. From `rust/`, check the notes
    with
    `cp ../CHANGELOG.md CHANGELOG.md && dist plan --tag vX.Y.Z --output-format=json | jq .announcement_changelog`
    (non-null), then remove the copy.
