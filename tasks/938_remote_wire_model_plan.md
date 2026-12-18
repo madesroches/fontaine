@@ -165,8 +165,12 @@ Android uses `Transcripts` directly. The TUI implements `TranscriptSink` on an a
 `App`, built on the existing `mirror_set/append/truncate`. `agent_gone` also calls
 `app.view(None)` when that agent is on screen, and `retain_agents` covers the snapshot's agent
 pruning, calling `app.view(None)` too when the agent on screen is dropped.
-`Applied::Cleared` is what sets `app.reprint` today, and `RemoteClientUi::snapshot` sets
-`app.reprint = true` after the shared `apply_snapshot`.
+`client_ui::apply_event(&mut App, RemoteEvent) -> Option<Option<Dialog>>` and
+`client_ui::apply_snapshot(&mut App, Snapshot) -> Option<Dialog>` stay as `pub(crate)` wrappers
+with today's signatures. Each runs the shared function through the adapter, then maps the result
+onto `App`: `Applied::Cleared` sets `app.reprint = true`, `Applied::Status` calls `apply_status`,
+and the dialog is returned. The snapshot wrapper sets `app.reprint = true` and applies the
+returned status. `RemoteClientUi` and the `event.rs`/`client_ui.rs` tests call these wrappers.
 
 ### 3. The client rules: `fontaine_remote::device`
 
@@ -204,7 +208,9 @@ Each UI keeps its own local commands and rendering:
   The SDK keeps its own: `fontaine-remote` does not depend on the SDK, and the SDK does not depend
   on `fontaine-remote`.
 - `fontaine_remote::fs`:
-  - `write_atomic_owner_only(path, bytes)`, Android's `write_atomic` unchanged.
+  - `write_atomic_owner_only(path, bytes)`, Android's `write_atomic` unchanged. It is owner-only
+    on Unix only (0600); a caller that needs a Windows ACL passes its own writer, as the TUI
+    does. Its doc comment must say so.
   - `device_key_at(path, write: impl FnOnce(&Path, &[u8]) -> io::Result<()>) -> io::Result<[u8; 32]>`:
     it reads the key and creates a fresh one through `write` only when the read fails with
     `NotFound`, as Android's store does today. A file of the wrong length is `InvalidData`, never
@@ -236,8 +242,8 @@ Each UI keeps its own local commands and rendering:
   `AllowAlways` and `AllowUpdated` still fall back to sending `deny`, as today.
   `offered` is the `choices` of `self.shown`'s `Dialog::Approval`, and a `None` from
   `approval_answer` reopens the dialog, as an unsent pick does today.
-- The sink adapter is `pub(crate)`, so the `event.rs` tests that drive `client_ui`'s apply
-  functions can use it.
+- The sink adapter stays private to `client_ui.rs`; the `event.rs` tests that drive the apply
+  functions keep calling the `client_ui` wrappers (see §2).
 - The attach loop stops failing on an event it cannot decode: `ClientEvent::Event` is typed, and
   an undecodable host frame ends the link as `Lost` (see §1). The snapshot path still fails the
   attach when `Snapshot::parse` errors.
@@ -283,8 +289,8 @@ Each UI keeps its own local commands and rendering:
    the SDK conversions. Update `MirrorTracker`, `capped`, `ui/remote.rs`, `app.rs`
    (`device_dialog`, `agent_summaries`, `device_skills`), `approval.rs` (`Choice::label` from the
    constants), `commands.rs` and `remote/mod.rs`.
-4. **TUI attach client.** In `remote/client_ui.rs`, add `from_wire`, the `App` sink adapter, and
-   the shared `apply_*`, `MessageIds`, `route_line` and `approval_answer`. Drop the local
+4. **TUI attach client.** In `remote/client_ui.rs`, add `from_wire`, the `App` sink adapter, the
+   `apply_*` wrappers over the shared functions, `MessageIds`, `route_line` and `approval_answer`. Drop the local
    `OLD_HOST_SHELL`. Update `rust/fontaine-tui/tests/remote.rs`: `dialog_of` and the truncate check
    become `RemoteEvent::Dialog { dialog: Some(..) }` / `RemoteEvent::Truncate { len: 0, .. }`
    patterns. Remove `uuid.workspace = true` from `rust/fontaine-tui/Cargo.toml`: its only use,
@@ -351,9 +357,9 @@ Each UI keeps its own local commands and rendering:
   - Annotate the 2026-12-06 (#274) Decisions line about the `undecodable snapshot` when an older
     build reads an `/expand` card (around line 1491) with "(No longer applies since 2026-12-17
     (#938): an unknown entry kind decodes as `Other`.)".
-- `rust/fontaine-remote/src/lib.rs` crate doc (now "does all file I/O itself"): reword like the
-  workspace-layout line (no file I/O of its own; the `fs` helpers act only on a path the caller
-  hands them) and say the crate owns the device wire model and client rules.
+- `rust/fontaine-remote/src/lib.rs` crate doc (says the host does all file I/O itself): reword like
+  the workspace-layout line (no file I/O of its own; the `fs` helpers act only on a path the
+  caller hands them) and say the crate owns the device wire model and client rules.
 - `CHANGELOG.md`, `[Unreleased]` → `### Changed`, citing #938: an attached terminal shows an
   unknown entry kind from a newer host as a notice instead of failing the attach, and the device
   wire model moved into `fontaine-remote`.
@@ -390,8 +396,8 @@ All unit tests run against constructed values, with no network.
   - `mode_label` of an unknown name is the name itself.
 - **fontaine-remote `fs`/`error_chain`:** Android's three device-key tests stay in
   `rust/fontaine-android/src/store.rs`, where they now run through `fs::device_key_at`. New
-  `fs.rs` tests call `device_key_at` and `write_atomic_owner_only` directly: stable across
-  reopen, 0600 on Unix, no `.tmp` left behind, and a wrong-length file is `InvalidData`.
+  `fs.rs` tests cover only what Android does not: `write` is not called when the file exists or
+  has the wrong length, and a read error other than `NotFound` is returned as is.
   `chain`'s tests move.
 - **fontaine-remote transport:** the `link.rs` keepalive test and the hub tests use typed events.
   A new `link.rs` unit test first delivers a valid event (so `progress.epoch` and `last_seq`
@@ -405,8 +411,9 @@ All unit tests run against constructed values, with no network.
   3. start a second controller on the same `ResumePoints`;
   4. publish a `RemoteEvent::Set` whose text exceeds `HOST_FRAME_CAP`, so the hub sends the
      `Oversized` stand-in, which ends the link with cleared progress;
-  5. assert that the redial delivers a `ClientEvent::Snapshot`. Without `forget` it would replay
-     the stand-in forever.
+  5. after the host's dialer redials, call `serve_snapshot(&host, ..)`, then assert the
+     controller receives a `ClientEvent::Snapshot`. Without `forget` it would replay the
+     stand-in forever.
   A new hub test publishes a `RemoteEvent::Set` whose entry text exceeds
   `HOST_FRAME_CAP` and checks that the published frame decodes to `RemoteEvent::Oversized`.
   `tests/loopback.rs` keeps its sequence and replay checks with typed
@@ -421,7 +428,8 @@ All unit tests run against constructed values, with no network.
     either side of this change.
   - **Lossless round trip:** `from_wire(to_wire(e)) == e` for every variant.
   - The existing `a_device_built_only_from_events_renders_the_host_transcript`, agent, snapshot,
-    clear and status tests keep running through the shared `apply_*`.
+    clear and status tests keep calling the `client_ui::apply_*` wrappers and asserting on
+    `app.reprint` and the applied status.
   - `rust/fontaine-tui/tests/remote.rs` matches `RemoteEvent::Dialog { dialog: Some(..) }` and
     `RemoteEvent::Truncate { len: 0, .. }` instead of indexing the event as JSON.
   - The mode-label check moves to `fontaine_remote::device::mode_label`: every `cycle_modes()`
