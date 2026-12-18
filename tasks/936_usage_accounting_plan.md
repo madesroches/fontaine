@@ -50,7 +50,7 @@ In `gate.rs` (line numbers as of `main` at 5c7b519a):
   `events.rs:328`, `fontaine/src/claude_compat/translate.rs:437`, `fontaine-tui/src/lib.rs:521`,
   `fontaine-tui/src/ui/{mod,turn}.rs`, `fontaine-tui/src/ui/commands/{reports,auto_mode_setup}.rs`;
   tests in `fontaine-sdk/tests/{agent_pipeline,usage_pause,usage_pause_turn,side_question,billing,
-  model_roles_runtime,account_session,goal,permissions_auto,permissions_screen}.rs` and
+  model_roles_runtime,goal,permissions_auto,permissions_screen}.rs` and
   `fontaine-tui/src/ui/tests.rs`.
 - `core::gate` is reachable as `fontaine_sdk::core::gate` but is not part of the documented
   crate-root surface (`lib.rs` re-exports neither `SessionState` nor the usage types).
@@ -78,7 +78,8 @@ pub struct UsageAccounting {
 }
 ```
 
-`SessionState::new` builds it with `UsageAccounting::new(params.agents.clone())`. `SessionState` holds it as
+`SessionState::new` binds `let usage = UsageAccounting::new(params.agents.clone());` before the struct
+literal (which moves `params.agents`). `SessionState` holds it as
 `pub usage: UsageAccounting` (the old private `usage: UsageLedger` field is replaced).
 
 Methods, each with the body of the `SessionState` method it replaces:
@@ -157,7 +158,7 @@ lock still covers the same data, so the poison policy stays as it was.
    impls) and `spend_of` into it, and add `UsageRecord` and `UsageAccounting` with the methods in
    the table. Declare `mod usage;` and the `pub use` in `gate.rs`; trim the imports that
    become unused.
-2. In `SessionState`: replace the four fields with `pub usage: UsageAccounting`. Delete the
+2. In `SessionState`: replace the four fields with `pub usage: UsageAccounting`, bound as `let usage = UsageAccounting::new(params.agents.clone());` before the struct literal in `new`. Delete the
    moved methods. Rewrite `wire_usage_pause`, `pause_for_usage`, `adapt_usage_pause_to_mode`
    and `offer_usage_choice` to reach the pause, wait and gates through
    `self.usage`.
@@ -180,7 +181,7 @@ lock still covers the same data, so the poison policy stays as it was.
 - `rust/fontaine/src/claude_compat/translate.rs`
 - `rust/fontaine-tui/src/lib.rs`, `src/ui/{mod,turn,tests}.rs`,
   `src/ui/commands/{reports,auto_mode_setup}.rs`
-- `rust/fontaine-sdk/tests/{agent_pipeline,usage_pause,usage_pause_turn,side_question,billing,model_roles_runtime,account_session,goal,permissions_auto,permissions_screen}.rs`
+- `rust/fontaine-sdk/tests/{agent_pipeline,usage_pause,usage_pause_turn,side_question,billing,model_roles_runtime,goal,permissions_auto,permissions_screen}.rs`
 
 (The implementer confirms the full list with `rg` for each removed method name; a missed caller
 is a compile error.)
@@ -213,19 +214,17 @@ replacements.
 ## Testing Strategy
 
 The existing gate, usage-pause, billing, goal, screen and side-question tests cover the behaviour
-and must pass unchanged apart from call paths. New unit tests in `usage.rs`, against a
+and must pass unchanged apart from call paths; `tests/agent_pipeline.rs` and `tests/model_roles_runtime.rs` pin `record`'s bookkeeping (source bucket, `by_model`, agent debit). New unit tests in `usage.rs`, against a
 `UsageAccounting` built over a fresh `AgentTree`:
 
-- `UsageRecord::new` defaults to `sent`, `answered`, no `writes`.
-- `record` adds to the source's bucket and to `by_model`, and debits the named agent.
 - `#[tokio::test(start_paused = true)]`, with the tree built by `AgentTree::new(Limits::default(), 1)`
-  and records debited to `ROOT_AGENT` (the only registered agent; a debit on an unregistered name
-  is a no-op), read back with `spend_of`. Engage a pause on account `a`, sleep past
+  and records naming `ROOT_AGENT`. Engage a pause on account `a`, sleep past
   `FIRST_PROBE_INTERVAL`, then `admit_for("a")` and `detach()` the token so the probe stays
-  `Claimed` (dropping the token resets it). A record with `sent(false)`, one with `answered(false)`,
-  and one with an empty `served.model` each leave the pause in force and the probe claimed (a
-  negative record never calls `note_success`, so no re-claim is needed); then a sent, answered
-  record for `a/m` ends the pause as a success. See `tests/usage_pause_turn.rs:239-242` and
+  `Claimed` (dropping the token resets it). A record with `sent(false)` and one with `answered(false)`
+  each leave the pause in force and the probe claimed (a negative record never calls
+  `note_success`, so no re-claim is needed); then a sent, answered record for `a/m` ends the pause
+  as a success. In a separate engage-and-claim cycle on account `""`, a sent, answered record with
+  an empty `served.model` leaves that pause in force. See `tests/usage_pause_turn.rs:239-242` and
   `tests/agent_pipeline.rs:1801-1806`. This pins the folded success rule, the one place the refactor
   rewrites logic rather than moving it.
 
