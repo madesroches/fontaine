@@ -80,6 +80,17 @@ The model can stop only the subagents it started, with `job_cancel`. Listing age
 agent stay controls for you, in the
 [agent list and the agents panel](tui.md#the-agent-list-and-the-agent-view).
 
+### A subagent's monitors
+
+A subagent whose type has `monitor` (the built-in `worker` does) can watch a log, a build or a CI
+run with [`monitor`](tools.md#monitor). Each monitor belongs to the subagent that started it: its
+lines and its end notice go to that subagent, not to its parent or the main conversation, and only
+that subagent can list, wait on or cancel it with `job_output` and `job_cancel`. A subagent's run does not
+end while one of its monitors runs: the monitor's lines start further turns, and the report
+is delivered once they have ended. Its monitors are stopped when its run ends, however it ends. A
+subagent runs at most 2 monitors at once, and subagents together at most 6 of the session's 8
+jobs. Its `shell` calls still stop at their timeout and cannot run in the background.
+
 ## Agent types
 
 Four types are built in:
@@ -88,11 +99,11 @@ Four types are built in:
 |---|---|---|
 | `explore` | `$main` | `ls`, `read`, `glob`, `grep`, `lsp`, `send_message`, `agent` |
 | `reviewer` | `$main` | the `explore` tools, plus `shell` limited to `git diff`, `git log`, `git show`, `git status`, `gh pr view`, `gh pr diff`, `gh pr checks`, `gh issue view`, `cargo clippy`, `cargo test` and `cargo fmt --check` |
-| `worker` | `$main` | `ls`, `read`, `glob`, `grep`, `lsp`, `edit`, `write`, `notebook_edit`, `memory`, `shell`, `skill`, `send_message`, `agent` |
+| `worker` | `$main` | `ls`, `read`, `glob`, `grep`, `lsp`, `edit`, `write`, `notebook_edit`, `memory`, `shell`, `monitor`, `skill`, `send_message`, `agent` |
 | `fork` | the session model | every tool the main conversation has, except `ask_user_question` and `advisor` |
 
 `explore`, `reviewer`, `worker` and `fork` can start subagents of their own below the [nesting
-limit](#limits-and-budgets), and get `job_output` and `job_cancel` with `agent` to wait for and stop them. What a
+limit](#limits-and-budgets), and get `job_output` and `job_cancel` with `agent` to wait for and stop them (a type that names `monitor` gets them too). What a
 child gets is cut to its parent's tools, so the children of an `explore` can only read and spawn,
 and a `reviewer`'s commands stay on its allowlist for every descendant. The type list tags each
 type by its declared tools, so a `worker` shows `shell, edit tools` even though one started by an
@@ -172,8 +183,8 @@ effort = "low"
 
 `tools` names built-in or `mcp__` tools; leave it out to give the type every tool its parent has.
 The toolset a subagent really gets is that list **cut down to what its parent has**: a type can
-never reach a tool its parent lacks. A type whose `tools` names `agent` also gets `job_output` and `job_cancel` (when its parent has them), which it
-needs to wait for and stop the subagents it starts; `disallowed` can still remove it. `agent` is
+never reach a tool its parent lacks. A type whose `tools` names `agent` or `monitor` also gets `job_output` and `job_cancel` (when its parent has them), which it
+needs to wait for and stop the subagents and monitors it starts; `disallowed` can still remove it. A bare `shell` entry in `disallowed` also removes `monitor`, since a monitor runs a shell command. `agent` is
 withheld from a subagent at the nesting limit.
 A subagent with `todo_write` keeps its own list, which is not shown in the UI and not saved with the session.
 

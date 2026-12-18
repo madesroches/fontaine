@@ -1148,6 +1148,7 @@ async fn a_running_agent_refuses_an_edit_but_a_shell_job_alone_does_not() {
         .jobs()
         .start(
             Start {
+                owner: fontaine_sdk::tools::gate::ROOT_AGENT.to_owned(),
                 command: "sleep 30".to_owned(),
                 background: true,
                 monitor: None,

@@ -48,6 +48,7 @@ fn start_job(runtime: &AgentRuntime, command: &str, background: bool) -> String 
         .jobs()
         .start(
             Start {
+                owner: fontaine_sdk::tools::gate::ROOT_AGENT.to_owned(),
                 command: command.to_owned(),
                 background,
                 monitor: None,
@@ -411,7 +412,7 @@ async fn every_way_a_job_ends_updates_the_snapshot() {
     reaches(&mut rx, "the job", |a| a.running_background_jobs == 1).await;
     runtime
         .jobs()
-        .cancel(&id)
+        .cancel(ROOT_AGENT, &id)
         .await
         .expect("the job is cancelled");
     let cancelled = reaches(&mut rx, "the cancel", |a| a.running_background_jobs == 0).await;

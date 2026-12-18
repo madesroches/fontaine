@@ -15,8 +15,8 @@ use serde_json::json;
 use super::cut::ShellSpill;
 use super::{
     AgentDelivery, AgentKilled, AgentKills, AgentState, AgentWaitError, AgentWaits, End, EndInfo,
-    JobError, JobInfo, JobOutput, Jobs, MAX_RUNNING, MonitorSpec, Read, Start, WaitWake, cut,
-    format_age,
+    JobError, JobInfo, JobOutput, Jobs, MAX_RUNNING, MAX_RUNNING_PER_SUBAGENT, MonitorSpec, Read,
+    Start, WaitWake, cut, format_age,
 };
 use crate::tools::builtins::ShellTool;
 use crate::tools::error_chain::chain;
@@ -34,17 +34,6 @@ fn caller(context: &ToolContext) -> String {
         .ok()
         .flatten()
         .map_or_else(|| ROOT_AGENT.to_string(), |id| id.0)
-}
-
-pub(crate) fn root_only(context: &ToolContext, what: &str) -> Result<(), ToolExecutionError> {
-    let agent = caller(context);
-    if agent == ROOT_AGENT {
-        Ok(())
-    } else {
-        Err(ToolExecutionError::refused(format!(
-            "{what} is only available to the main agent"
-        )))
-    }
 }
 
 pub(crate) fn job_error(error: &JobError) -> ToolExecutionError {
@@ -233,10 +222,15 @@ impl JobOutputTool {
         }
     }
 
-    async fn read_job(&self, id: &str, wait: Duration) -> Result<String, ToolExecutionError> {
+    async fn read_job(
+        &self,
+        caller: &str,
+        id: &str,
+        wait: Duration,
+    ) -> Result<String, ToolExecutionError> {
         match self
             .jobs
-            .output(id, wait)
+            .output(caller, id, wait)
             .await
             .map_err(|e| job_error(&e))?
         {
@@ -268,7 +262,8 @@ impl JobOutputTool {
         if is_subagent_ref(id) {
             self.wait_on_agent(caller, id, wait).await
         } else {
-            self.read_job(id, wait.unwrap_or(Duration::ZERO)).await
+            self.read_job(caller, id, wait.unwrap_or(Duration::ZERO))
+                .await
         }
     }
 
@@ -306,7 +301,7 @@ impl Tool for JobOutputTool {
             ("`Start-Sleep` in `powershell`", "")
         };
         format!(
-            "List the background jobs you started (no `id`, main agent only), or wait on one thing \
+            "List the background jobs you started (no `id`), or wait on one thing \
              you started by id. For a job: what it printed since you last read it and whether it \
              still runs; `wait_secs` waits for the job to end or `wait_secs` to elapse (default 0), \
              then returns what it printed; never poll with {poll}. {monitor}For a subagent \
@@ -321,7 +316,7 @@ impl Tool for JobOutputTool {
         json!({
             "type": "object",
             "properties": {
-                "id": { "type": "string", "description": "The job or subagent to wait on or read: a job id such as `job-3f2a`, or a subagent's id or name such as `agent-2` or `survey-tech-debt`; omit to list every job." },
+                "id": { "type": "string", "description": "The job or subagent to wait on or read: a job id such as `job-3f2a`, or a subagent's id or name such as `agent-2` or `survey-tech-debt`; omit to list your jobs." },
                 "wait_secs": { "type": "integer", "minimum": 0, "description": "Seconds to wait. A job: for it to end. A monitor: for a note or its end. Default 0 for both. A subagent: for it to end, default until it ends." },
             },
             "additionalProperties": false,
@@ -338,14 +333,8 @@ impl Tool for JobOutputTool {
         args: JobOutputArgs,
     ) -> Result<String, ToolExecutionError> {
         let caller = caller(context);
-        let is_agent = args.id.as_deref().is_some_and(is_subagent_ref);
-        if caller != ROOT_AGENT && !is_agent {
-            return Err(ToolExecutionError::refused(
-                "a subagent can use `job_output` only with the id or name of a subagent it started",
-            ));
-        }
         let Some(id) = args.id else {
-            return Ok(list(&self.jobs.snapshot()));
+            return Ok(list(&self.jobs.snapshot_of(&caller)));
         };
         let wait = args.wait_secs.map(Duration::from_secs);
         if wait == Some(Duration::ZERO) {
@@ -471,13 +460,13 @@ impl Tool for JobCancelTool {
         context: &mut ToolContext,
         args: JobCancelArgs,
     ) -> Result<String, ToolExecutionError> {
+        let caller = caller(context);
         if is_subagent_ref(&args.id) {
-            return self.stop_agent(&caller(context), &args.id);
+            return self.stop_agent(&caller, &args.id);
         }
-        root_only(context, "job_cancel")?;
         let read = self
             .jobs
-            .cancel(&args.id)
+            .cancel(&caller, &args.id)
             .await
             .map_err(|e| job_error(&e))?;
         Ok(render_read(&read, self.limit, self.spill.as_deref()))
@@ -541,13 +530,11 @@ impl Tool for MonitorTool {
         context: &mut ToolContext,
         args: MonitorArgs,
     ) -> Result<String, ToolExecutionError> {
-        root_only(context, "monitor")?;
+        let owner = caller(context);
         let Some(jobs) = self.shell.jobs.clone() else {
             return Err(ToolExecutionError::other("jobs are not available"));
         };
-        if !jobs.has_room() {
-            return Err(job_error(&JobError::TooMany));
-        }
+        jobs.has_room_for(&owner).map_err(|e| job_error(&e))?;
         let timeout = args
             .timeout_secs
             .map(|secs| Duration::from_secs(secs.clamp(1, MAX_MONITOR_SECS)));
@@ -557,6 +544,7 @@ impl Tool for MonitorTool {
         let id = jobs
             .start(
                 Start {
+                    owner: owner.clone(),
                     command: args.command,
                     background: true,
                     monitor: Some(MonitorSpec {
@@ -574,9 +562,14 @@ impl Tool for MonitorTool {
             ),
             None => "it ends when the command ends; it has no timeout".to_owned(),
         };
+        let cap = if owner == ROOT_AGENT {
+            MAX_RUNNING
+        } else {
+            MAX_RUNNING_PER_SUBAGENT
+        };
         Ok(format!(
             "[monitor started as {id}. Its lines arrive as notifications; {ends}. job_cancel \
-             stops it. At most {MAX_RUNNING} jobs run at once.]"
+             stops it. At most {cap} jobs run at once.]"
         ))
     }
 }

@@ -177,8 +177,7 @@ fn entry_covers(entry_tool: &str, tool: &str) -> bool {
         .is_some_and(|t| t.starts_with("__"))
 }
 
-// `monitor` is root-only, so a subagent never holds it and it does not count here.
-const SHELL_TOOLS: [&str; 2] = ["shell", "powershell"];
+const SHELL_TOOLS: [&str; 3] = ["shell", "powershell", "monitor"];
 
 fn edit_tools() -> Vec<&'static str> {
     use crate::tools::descriptor::{Destructive, find, names};
@@ -198,7 +197,11 @@ impl AgentType {
             .filter(|entry| !entry_has_specifier(entry))
             .map(String::as_str)
             .collect();
-        let removed = |tool: &str| bare.iter().any(|r| entry_covers(r, tool));
+        // A `shell` deny rule covers `monitor`, which runs a shell command too.
+        let removed = |tool: &str| {
+            bare.iter().any(|r| entry_covers(r, tool))
+                || (tool == "monitor" && bare.contains(&"shell"))
+        };
         let (no_shell, limited_shell, no_edit, inherits) = match &self.tools {
             Some(tools) => {
                 let live: Vec<&String> = tools
@@ -261,8 +264,9 @@ impl AgentType {
             if !posix_shell && tools.iter().any(|t| t == "shell") {
                 wanted.push("powershell");
             }
-            // A child that can start subagents needs the tools that wait for and stop them.
-            if wanted.contains(&"agent") {
+            // A child that can start subagents or monitors needs the tools that wait for and
+            // stop them.
+            if wanted.contains(&"agent") || wanted.contains(&"monitor") {
                 wanted.push("job_output");
                 wanted.push("job_cancel");
             }
@@ -275,7 +279,8 @@ impl AgentType {
             .map(|entry| entry.as_str())
             .flat_map(|entry| {
                 let also = (!posix_shell && entry == "shell").then_some("powershell");
-                std::iter::once(entry).chain(also)
+                let monitor = (entry == "shell").then_some("monitor");
+                std::iter::once(entry).chain(also).chain(monitor)
             })
             .collect();
         let mut out: Vec<String> = Vec::new();
@@ -397,6 +402,7 @@ impl AgentTypes {
                     "notebook_edit",
                     "memory",
                     "shell",
+                    "monitor",
                     "skill",
                     "send_message",
                     "agent",
@@ -939,6 +945,45 @@ mod tests {
     }
 
     #[test]
+    fn worker_holds_monitor_and_naming_it_grants_the_job_tools() {
+        let parent = names(&["read", "shell", "monitor", "job_output", "job_cancel"]);
+        let types = AgentTypes::builtin();
+        let worker = types.get("worker").unwrap();
+        assert!(
+            worker
+                .tools
+                .as_ref()
+                .unwrap()
+                .iter()
+                .any(|t| t == "monitor")
+        );
+        assert_eq!(worker.toolset(&parent), parent);
+        let mut ty = worker.clone();
+        ty.tools = Some(names(&["monitor"]));
+        assert_eq!(
+            ty.toolset(&parent),
+            names(&["monitor", "job_output", "job_cancel"])
+        );
+        ty.disallowed = names(&["job_cancel"]);
+        assert_eq!(ty.toolset(&parent), names(&["monitor", "job_output"]));
+    }
+
+    #[test]
+    fn a_bare_shell_deny_removes_monitor_but_powershell_and_specifiers_do_not() {
+        let parent = names(&["read", "shell", "monitor"]);
+        let mut ty = AgentTypes::builtin().get("worker").unwrap().clone();
+        ty.tools = None;
+        ty.disallowed = names(&["shell", "powershell"]);
+        assert_eq!(ty.toolset(&parent), names(&["read"]));
+        let windows = names(&["read", "powershell", "monitor"]);
+        assert_eq!(ty.toolset(&windows), names(&["read"]));
+        ty.disallowed = names(&["powershell"]);
+        assert_eq!(ty.toolset(&parent), parent);
+        ty.disallowed = names(&["shell(git *)"]);
+        assert_eq!(ty.toolset(&parent), parent);
+    }
+
+    #[test]
     fn entries_split_into_tool_and_specifier() {
         assert_eq!(entry_tool("shell(git *)"), "shell");
         assert_eq!(entry_tool("read"), "read");
@@ -978,6 +1023,7 @@ mod tests {
         );
         assert_eq!(tagged(None, &["shell"]), "your tools");
         assert_eq!(tagged(None, &["shell(git *)", "powershell"]), "your tools");
+        assert_eq!(tagged(None, &["monitor", "powershell"]), "your tools");
         assert_eq!(
             tagged(
                 None,
@@ -992,10 +1038,10 @@ mod tests {
     }
 
     #[test]
-    fn shell_or_powershell_counts_and_monitor_does_not() {
+    fn shell_powershell_and_monitor_count_as_a_shell() {
         assert_eq!(
             tagged(Some(&["read", "monitor"]), &[]),
-            "no shell, no edit tools"
+            "shell, no edit tools"
         );
         assert_eq!(
             tagged(Some(&["read", "powershell"]), &[]),
@@ -1003,6 +1049,10 @@ mod tests {
         );
         assert_eq!(
             tagged(Some(&["shell(git *)", "monitor"]), &[]),
+            "shell, no edit tools"
+        );
+        assert_eq!(
+            tagged(Some(&["shell(git *)", "monitor"]), &["monitor"]),
             "limited shell, no edit tools"
         );
         assert_eq!(

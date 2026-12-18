@@ -16,6 +16,7 @@ use crate::guardian::{
     Settings as GuardianSettings, SystemOneSettings,
 };
 use crate::tools::error_chain::chain;
+use crate::tools::gate::ROOT_AGENT;
 use crate::tools::jobs::{JobNote, JobSink};
 use crate::tools::kills::KillSwitches;
 use crate::tools::live::Live;
@@ -719,16 +720,21 @@ pub(super) fn gates(
     })
 }
 
-/// Queues a job's news in the main conversation's inbox, where the surface that runs turns
-/// finds it.
+/// Queues a job's news in the inbox of the agent that started it; for the main conversation,
+/// that is where the surface that runs turns finds it.
 struct TreeJobs {
     tree: Arc<AgentTree>,
 }
 
 impl JobSink for TreeJobs {
     fn post(&self, note: JobNote) {
-        self.tree
-            .post_to_root(&note.job, NotificationKind::Job, note.text);
+        if note.owner == ROOT_AGENT {
+            self.tree
+                .post_to_root(&note.job, NotificationKind::Job, note.text);
+        } else {
+            self.tree
+                .push(&note.owner, &note.job, NotificationKind::Job, note.text);
+        }
     }
 }
 
@@ -1201,6 +1207,7 @@ fn child_runner(
             results: results.clone(),
             store: retained.store.clone(),
             kills: kills.clone(),
+            jobs: retained.jobs.clone(),
             deferral: mcp.deferral.clone(),
             loaded: mcp.loaded.clone(),
         }),
@@ -1234,6 +1241,37 @@ pub(super) fn extension_runtimes(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_subagents_job_note_lands_in_its_inbox_and_not_the_roots() {
+        let tree = Arc::new(AgentTree::builder(crate::agents::tree::Limits::default(), 1).build());
+        let child = tree
+            .reserve(
+                ROOT_AGENT,
+                "worker",
+                "m",
+                vec![],
+                crate::agents::mode::Ladder::Manual,
+            )
+            .expect("a place for the child");
+        let sink = TreeJobs { tree: tree.clone() };
+        sink.post(JobNote {
+            job: "job-1".into(),
+            owner: child.clone(),
+            text: "line".into(),
+        });
+        assert!(!tree.has_notifications(ROOT_AGENT));
+        let queued = tree.take_notifications(&child);
+        assert_eq!(queued.len(), 1);
+        assert_eq!(queued[0].kind, NotificationKind::Job);
+        sink.post(JobNote {
+            job: "job-2".into(),
+            owner: ROOT_AGENT.into(),
+            text: "line".into(),
+        });
+        assert!(tree.has_notifications(ROOT_AGENT));
+        assert!(!tree.has_notifications(&child));
+    }
 
     #[test]
     fn unset_subagent_budgets_leave_the_child_uncapped() {

@@ -8,6 +8,11 @@ All notable changes are recorded here. The format follows
 
 ### Added
 
+- Subagents, and the built-in `worker`, can use `monitor`, with `job_output` and `job_cancel` on the
+  monitors they started. Every job belongs to the agent that started it: its notifications, the job
+  list and the job ids a caller can reach are that agent's, a subagent's run waits for its monitors,
+  and they stop when it ends. A subagent runs at most 2 jobs and subagents together at most 6 of the
+  8; `shell` `run_in_background` stays main-conversation only (#993).
 - The built-in `explore`, `reviewer` and `worker` subagents can start subagents of their own below
   the nesting limit, with `job_output` and `job_cancel`; what they start is cut to their own tools.
   `agent`, `job_output` and `job_cancel` on an otherwise read-only toolset keep the read-only spawn

@@ -16,7 +16,7 @@ use crate::agents::tree::{AgentTree, Notification, NotificationKind};
 use crate::guardian::WireIds;
 use crate::tools::error_chain::chain;
 use crate::tools::gate::{CallView, ROOT_AGENT};
-use crate::tools::jobs::{WAKE_POLL, WaitWake};
+use crate::tools::jobs::{Jobs, WAKE_POLL, WaitWake};
 use crate::tools::kills::{KILL_GRACE, KillSwitches};
 use crate::tools::lock::{lock, lock_recovering, read};
 use crate::tools::result_pipeline::{
@@ -344,6 +344,9 @@ pub struct ChildContext {
     /// The session's kill switches: each spawn registers its receiver so a killed child's
     /// in-flight calls end at the tool choke point.
     pub kills: Arc<KillSwitches>,
+    /// The session's jobs: a child's own are waited for when its run would end, and stopped
+    /// when it does.
+    pub jobs: Arc<Jobs>,
     /// The session's MCP tool definitions and what each agent has loaded of the deferred ones.
     pub deferral: crate::tools::mcp::Deferral,
     pub loaded: crate::tools::mcp::LoadedSets,
@@ -627,6 +630,7 @@ fn launch(shared: Arc<RunShared>, prompt: String, span: tracing::Span) {
     let task = tokio::spawn(
         async move {
             let report = run_child(&shared, prompt, kill).await;
+            shared.context.jobs.stop_owned(&shared.id).await;
             *lock(&shared.status, "child status") = report.status;
             shared
                 .reports
@@ -1066,7 +1070,7 @@ async fn join_wait(shared: &RunShared) -> Joined {
         if let Some(joined) = join_news(shared).await {
             return joined;
         }
-        if !tree.running_below(id) {
+        if !tree.running_below(id) && !shared.context.jobs.owns_running(id) {
             // A report is queued before its child is marked finished, so nothing is missed
             // between the check above and this one.
             return join_news(shared).await.unwrap_or(Joined::Done);

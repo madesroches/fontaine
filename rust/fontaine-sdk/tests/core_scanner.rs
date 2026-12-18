@@ -287,6 +287,7 @@ async fn clear_ends_running_jobs_and_drops_their_notes_without_being_refused() {
         .jobs()
         .start(
             fontaine_sdk::tools::jobs::Start {
+                owner: fontaine_sdk::tools::gate::ROOT_AGENT.to_owned(),
                 command: "sleep 30".to_owned(),
                 background: true,
                 monitor: None,
