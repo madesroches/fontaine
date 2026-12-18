@@ -154,6 +154,10 @@ all tests pass:
 - New shell-pre-classifier behavior must keep the soundness property: anything it cannot
   fully parse as one simple command falls through to the guardian (see the golden adversarial set
   in `tasks/design/testing.md`).
+- **Flaky tests are not tolerated.** A test that fails even once, under load or not, is a bug in
+  the test or the code. Never dismiss it as a load flake, rerun until green, or paper over it with
+  a longer timeout or a retry. Fix the root cause in the same change if you can; otherwise open a
+  GitHub issue with the failure output before moving on, and say so in the PR.
 
 ## Essential Commands
 
