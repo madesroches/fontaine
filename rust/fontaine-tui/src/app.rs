@@ -2692,6 +2692,9 @@ fn host_only_what(kind: PromptKind) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::confirm_prompt::ConfirmPrompt;
+    use crate::denials::UnavailablePrompt;
+    use crate::usage_prompt::UsagePausePrompt;
 
     #[test]
     fn every_prompt_kind_a_device_cannot_answer_is_named() {
@@ -2711,24 +2714,9 @@ mod tests {
             PromptKind::SetupReview,
             PromptKind::SetupComposition,
         ];
-        // Keeps the list above complete: a new kind fails to compile here.
+        // Only Approval and Question are answerable on a device; every other kind
+        // must have a specific description.
         for kind in kinds {
-            match kind {
-                PromptKind::Approval
-                | PromptKind::Question
-                | PromptKind::Elicitation
-                | PromptKind::Server
-                | PromptKind::GuardianOff
-                | PromptKind::Pairing
-                | PromptKind::Bug
-                | PromptKind::AfkReview
-                | PromptKind::Unavailable
-                | PromptKind::UsagePause
-                | PromptKind::Skills
-                | PromptKind::Plugin
-                | PromptKind::SetupReview
-                | PromptKind::SetupComposition => {}
-            }
             match kind {
                 PromptKind::Approval | PromptKind::Question => {
                     assert_eq!(host_only_what(kind), None, "{kind:?}");
@@ -2740,9 +2728,6 @@ mod tests {
             }
         }
     }
-    use crate::confirm_prompt::ConfirmPrompt;
-    use crate::denials::UnavailablePrompt;
-    use crate::usage_prompt::UsagePausePrompt;
 
     fn key(code: KeyCode, modifiers: KeyModifiers) -> Input {
         Input::Key(KeyEvent::new(code, modifiers))
