@@ -77,7 +77,8 @@ awkward). Its assertions (exit code ≠ 0, shutdown snapshot has `running_agents
 are unchanged: the exit path still waits for the settle and only then delivers the snapshot.
 
 A unit test in `setup.rs` pins the parsing: unset → constants; `"2000"` → 2s / 2333ms; `"0"`,
-`"abc"` → constants.
+`"abc"` → constants. The existing test `unset_subagent_budgets_leave_the_child_uncapped`
+(`setup.rs:1279`, `:1285`) also calls `agent_limits` and passes an empty lookup for the new env arg.
 
 ### 2. Remote: connect limit, stream timeout, dial timing
 
@@ -86,14 +87,13 @@ production default set by the constructor):
 
 - `AttachOptions::connect_limit: Duration` (default `CONNECT_LIMIT`, set in `AttachOptions::new`).
   `open_link` takes it as a parameter; `send_message`'s deadline (`client.rs:468`) uses
-  `options.connect_limit`. Literal constructions (`attach_cmd.rs:245`, `controller.rs:220`,
-  `client.rs:458`, and the test helpers in `fontaine-remote/tests/loopback.rs` and
-  `fontaine-tui/tests/remote.rs`) set it to `CONNECT_LIMIT` or use `..AttachOptions::new(..)`.
+  `options.connect_limit`. Existing literals already spread `AttachOptions::new`, so they need no change.
 - `ServerConfig::stream_timeout: Duration` (default `STREAM_TIMEOUT`), copied into `Shared` and used
   in `connect()` instead of the constant.
 - `ServerConfig::dial: DialTiming` with `attempt`, `first` and `max` (defaults `DIAL_ATTEMPT`,
   `DIAL_FIRST`, `DIAL_MAX`), copied into `Shared` and used by `handshake` and `dial_loop`. The
-  exported constants stay: `fontaine-android/src/app.rs` uses them.
+  exported constants stay: `fontaine-android/src/app.rs` uses them. `DialTiming` is public, so it is
+  added to the crate-root `pub use dialer::{…}` line in `fontaine-remote/src/lib.rs` beside them.
 
 Tests:
 - `shutdown_says_goodbye_and_a_later_attach_cannot_connect`: the late attach sets
@@ -147,8 +147,9 @@ stays at 300: lower risks a false idle timeout while the double starts under loa
 In `fontaine-evals/tests/screen.rs`, the loopback cases point at listeners the test binds on
 `127.0.0.1:0` and `[::1]:0` that accept and immediately drop each connection, instead of port `:1`.
 `localhost` and `LocalHost` use the v4 port; to avoid a refused `::1` attempt for `localhost` on
-Windows, the test also binds `[::1]` on the same port (retrying with a fresh port if that bind
-fails). Each run then fails at once with a closed connection; the test still asserts exit ≠ 2 (the
+Windows, the test also binds `[::1]` on the same port (retrying with a fresh port only on `AddrInUse`; any other `[::1]` bind error means IPv6 is
+unavailable, so the v6 listener is skipped and the existing `http://[::1]:1` URL is kept, which fails
+closed at once with no v6 stack). Each run then fails at once with a closed connection; the test still asserts exit ≠ 2 (the
 key check passed) and exit == 1 (fail closed). The reqwest client is unchanged.
 
 ## Implementation Steps
@@ -176,11 +177,11 @@ key check passed) and exit == 1 (fail closed). The reqwest client is unchanged.
   `rust/fontaine-sdk/src/run.rs`
 - `rust/fontaine-sdk/tests/activity.rs`, `rust/fontaine-sdk/tests/core_common/runtime.rs` (if a helper is needed)
 - `rust/fontaine/tests/parallel_agents.rs`, `rust/fontaine/tests/claude_subscription.rs`
-- `rust/fontaine-remote/src/client.rs`, `server.rs`, `dialer.rs`, `controller.rs`,
+- `rust/fontaine-remote/src/client.rs`, `server.rs`, `dialer.rs`, `lib.rs`,
   `rust/fontaine-remote/tests/loopback.rs`
-- `rust/fontaine/src/attach_cmd.rs`
 - `rust/fontaine-tui/src/shutdown.rs`, `rust/fontaine-tui/src/lib.rs`,
-  `rust/fontaine-tui/src/ui/remote.rs`, `rust/fontaine-tui/tests/remote.rs`,
+  `rust/fontaine-tui/src/ui/remote.rs`, `rust/fontaine-tui/src/ui/tests.rs` (its full `App` struct
+  literal at `:155` gains the new field), `rust/fontaine-tui/tests/remote.rs`,
   `rust/fontaine-tui/tests/goal.rs`
 - `rust/fontaine-evals/tests/screen.rs`
 - `tasks/design/testing.md`
@@ -211,8 +212,6 @@ key check passed) and exit == 1 (fail closed). The reqwest client is unchanged.
 - The ten tests above are the coverage; each keeps its assertions and is expected to run in a few
   seconds (Windows evals case confirmed only by the Windows CI job).
 - New unit test for `FONTAINE_KILL_GRACE_MS` parsing in `agent_limits`.
-- Unit test that `ServerConfig::new` and `AttachOptions::new` default the new fields to the
-  production constants, so a production default cannot drift silently.
 - Full `cargo nextest run`, clippy and fmt per AGENTS.md.
 
 ## Open Questions
