@@ -74,6 +74,30 @@ async fn until<T>(client: &mut Client, mut pick: impl FnMut(&ClientEvent) -> Opt
         .expect("a client event in time")
 }
 
+/// Waits for both events, in either order: an ack and an effect the session loop produces race
+/// for the device's queue.
+async fn until_both<A, B>(
+    client: &mut Client,
+    mut first: impl FnMut(&ClientEvent) -> Option<A>,
+    mut second: impl FnMut(&ClientEvent) -> Option<B>,
+) -> (A, B) {
+    let (mut a, mut b) = (None, None);
+    until(client, |e| {
+        if a.is_none() {
+            a = first(e);
+        }
+        if b.is_none() {
+            b = second(e);
+        }
+        (a.is_some() && b.is_some()).then_some(())
+    })
+    .await;
+    (
+        a.expect("the first event arrived"),
+        b.expect("the second event arrived"),
+    )
+}
+
 async fn failure(client: &mut Client) -> String {
     let wait = async {
         loop {
@@ -522,14 +546,17 @@ async fn a_message_or_stop_for_an_unknown_agent_is_refused_with_a_notice_and_aud
             agent: "no-such-agent".into(),
             text: "hello".into(),
         });
-        until(&mut client, |e| {
-            matches!(e, ClientEvent::Accepted { message_id } if message_id == "am1").then_some(())
-        })
-        .await;
-        let text = until(&mut client, |e| match e {
-            ClientEvent::Notice { text, .. } if text.contains("no agent") => Some(text.clone()),
-            _ => None,
-        })
+        let ((), text) = until_both(
+            &mut client,
+            |e| {
+                matches!(e, ClientEvent::Accepted { message_id } if message_id == "am1")
+                    .then_some(())
+            },
+            |e| match e {
+                ClientEvent::Notice { text, .. } if text.contains("no agent") => Some(text.clone()),
+                _ => None,
+            },
+        )
         .await;
         assert!(text.contains("no-such-agent"), "{text}");
         client.send(ClientMsg::StopAgent {
@@ -602,20 +629,23 @@ async fn a_device_clear_clears_the_host_and_keeps_the_device_attached() {
             message_id: "s1".into(),
             line: "/clear".into(),
         });
-        until(&mut client, |e| {
-            matches!(e, ClientEvent::Accepted { message_id } if message_id == "s1").then_some(())
-        })
+        until_both(
+            &mut client,
+            |e| {
+                matches!(e, ClientEvent::Accepted { message_id } if message_id == "s1")
+                    .then_some(())
+            },
+            |e| match e {
+                ClientEvent::Bye => panic!("the clear ended the endpoint"),
+                ClientEvent::Event {
+                    event: RemoteEvent::Truncate { len: 0, .. },
+                    ..
+                } => Some(()),
+                _ => None,
+            },
+        )
         .await;
         ui.wait_for("cleared the conversation").await;
-        until(&mut client, |e| match e {
-            ClientEvent::Bye => panic!("the clear ended the endpoint"),
-            ClientEvent::Event {
-                event: RemoteEvent::Truncate { len: 0, .. },
-                ..
-            } => Some(()),
-            _ => None,
-        })
-        .await;
         ui.idle().await;
         assert!(ui.screen().contains("remote: "), "{}", ui.screen());
         client.send(prompt("m2", "still here"));
