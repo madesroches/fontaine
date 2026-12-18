@@ -30,8 +30,13 @@ removes every `set_var` by passing the environment explicitly.
     wraps it (`deny_verdict`, `soft_deny_verdict`). Five assertions read this text:
     `agent_pipeline.rs:719`, `permissions_auto.rs:629, 835, 1760, 1780`.
   - Fixed allow with `"ordinary"`/`"fine"`: `fontaine-sdk/tests/opencode_go.rs:447`,
-    `fontaine-sdk/tests/claude_subscription.rs:1198`, `fontaine/tests/parallel_agents.rs:984`; inline
-    in `fontaine/tests/telemetry_otlp.rs:239`, `fontaine/tests/claude_subscription.rs:325`.
+    `fontaine-sdk/tests/claude_subscription.rs:1198`, `fontaine-sdk/tests/ollama_schema.rs:124`
+    ("ordinary fetch", 0.95), `fontaine/tests/parallel_agents.rs:984`; inline
+    in `fontaine/tests/telemetry_otlp.rs:239`, `fontaine/tests/claude_subscription.rs:325`,
+    `fontaine/tests/embed.rs:205` ("harmless", 0.95).
+  - Inline verdicts with their own text: `fontaine/tests/acp.rs:716` (deny, 0.99) and `:765` (the same
+    with `hard_deny`), which assert only on the rule `Download+Execute`; `fontaine/tests/parallel_agents.rs:1537`
+    (deny "Git Destructive", explanation "no", 0.95).
   - Explanation a parameter, fixed 0.95: `fontaine-evals/tests/common/mod.rs:13` (~46 uses).
   - `fontaine/tests/background_jobs.rs:148` is a goal-evaluator answer, not a verdict: out of scope.
 - **OpenAI chat-completion bodies.** `"object": "chat.completion"` is hand-written in 17 places:
@@ -42,7 +47,9 @@ removes every `set_var` by passing the environment explicitly.
   account_session.rs:39, databricks.rs:99, model_roles_runtime.rs:385,464, models.rs:328,365}`. All
   share `created: 1`, `index: 0`, `role: "assistant"`, `content: null` with tool calls, and the
   tool-call shape `{id, type: "function", function: {name, arguments: <JSON string>}}`; they vary
-  in id, model, finish reason, usage (one has none, two add `cost`).
+  in id, model, finish reason, usage (one has none, two add `cost`). Two of them
+  (`fontaine/tests/common/mod.rs:~274`, `routed.rs:~110`) send finish reason `"stop"` together with tool
+  calls; they build via `completion(message, "stop")`, not `tool_calls()`, so their wire output is unchanged.
 - **Scripted endpoints.** Four, with different semantics: sequential guardian replies with failure
   modes (`guardian_common`), a two-wire streaming driver with routing and serve hooks
   (`fontaine/tests/common`), content-matched rules with stalls (`fontaine-evals/tests/common`), and a
@@ -59,7 +66,8 @@ removes every `set_var` by passing the environment explicitly.
     `fontaine/src/plugin_auto_update/tests.rs:18`, `fontaine-sdk/src/core/plugin_ops/tests.rs:11`;
     root-joined variants in `fontaine-sdk/tests/containment.rs:9` and `grep_ls.rs:12`.
   - Shared-buffer `io::Write`: `fontaine-sdk/tests/mcp_telemetry.rs:15-33` and `telemetry.rs:47-65`
-    (`Captured`, `Arc<Mutex<Vec<u8>>>` + tracing `MakeWriter`), `fontaine-tui/tests/common/mod.rs:620`
+    and `fontaine-sdk/src/core/providers/claude_subscription/context/tests.rs:1120`
+    (`Captured`, `Arc<Mutex<Vec<u8>>>` + tracing `MakeWriter`; the SDK's dev-dependency enables `tracing`), `fontaine-tui/tests/common/mod.rs:620`
     (`SharedWriter`, `Rc<RefCell>`), `fontaine-tui/tests/setup.rs:226` (`Bytes`).
   - Test-only `Approver` impls that deny every prompt and record warnings and/or notices, all in
     SDK tests that already include `core_common`: `effort.rs:94`, `lifecycle_hooks.rs:74`,
@@ -190,7 +198,7 @@ impl Recording {
     pub fn warnings(&self) -> Vec<String>;
     pub fn take_notices(&self) -> Vec<String>;
 }
-impl Approver for Recording { approve → DenyAll; notice/warn → push }
+impl Approver for Recording { approve → Answer::Deny { feedback: None }; notice/warn → push }
 ```
 
 The twelve deny-and-record copies listed in Current State are replaced by it; per-file filters such
@@ -200,7 +208,10 @@ as `about_effort()` become local free functions over `warnings()`; `instructions
 ### 4. Claude harness
 
 Both `Claude` structs hold a `fontaine_testkit::claude_cli::Profile` instead of a bare `dir`, and
-delegate `scenario`, `log`, `model_runs` and `toml_path`/`argv` to it; what remains in each file is
+delegate `scenario`, `log`, `model_runs` and `toml_path` to it (`argv` delegation is SDK-only: only the
+SDK harness has one, `core_common/claude_cli.rs:~150`); the SDK `scenario` takes its `Value` by value, so
+its callers change to `&value`, and the bin reads `claude.dir` directly (`claude_subscription.rs:~369, 375`),
+which becomes `claude.profile.dir`. What remains in each file is
 what its world needs (the SDK's env closure and `resolve`; the bin's `Sandbox` env removal and
 `headless`/`auto`). The SDK side picks up the truncated-tail fix in `log`.
 
@@ -229,19 +240,21 @@ what its world needs (the SDK's env closure and `resolve`; the bin's `Sandbox` e
 
 ### 6. Idle-pass barrier for "nothing more happened"
 
-`DriveOptions` gains `pub on_park: Option<Box<dyn FnMut()>>`, called each time the idle loop is
-about to park in its `select!` (only when there is no buffered input), i.e. after it has checked
+`DriveOptions` gains `pub on_park: Option<Box<dyn FnMut()>>`, called right before the idle loop's
+`tokio::select!`, in the branch with no buffered input and after the `finish_statusline()` `continue`
+(`ui/mod.rs:~891-895`), so a pass that continues is not counted; i.e. after it has checked
 notifications, `scheduler.due()` and the goal step. Production leaves it `None`.
 
 The TUI test `Ui` counts parks in an `Rc<Cell<usize>>` and offers:
 
 ```rust
 /// Returns once the idle loop has made a full pass that started after this call: anything a
-/// pass would start on its own (a due task, a goal step, a notification turn) has started.
+/// pass would start on its own (a due task, a goal step, a notification turn) has run.
 pub async fn quiesce(&self)   // twice: read the count, send Input::Resize, poll until it grows
 ```
 
-Two round trips are needed because the first park may belong to a pass already under way (or end a
+`scheduled_turn`, `notification_turn` and `goal_step` await the whole turn before the idle loop continues,
+so "has run" is the guarantee. Two round trips are needed because the first park may belong to a pass already under way (or end a
 turn that consumed the `Resize`); the second `Resize` wakes a parked loop, so the second count
 increase is a whole pass after the first. `Input::Resize` redraws and also clears `refusal` and
 `attach_notice` (`App::handle_input`, `app.rs:1380-1386`), so a test asserting on those does so
@@ -249,17 +262,17 @@ before calling `quiesce()`.
 
 Every fixed sleep is then handled by this rule:
 - "nothing more happened" windows whose trigger is the idle loop (`schedule.rs` ×4 after
-  `clock.advance`, `goal.rs` ×3, `afk.rs` ×2, `rewind.rs:107`, `remote.rs:468`) → `ui.quiesce().await`. In `schedule.rs` this also replaces the 1 s
+  `clock.advance`, `goal.rs` ×3, `afk.rs` ×2, `remote.rs:468`) → `ui.quiesce().await`. In `schedule.rs` this also replaces the 1 s
   `IDLE_POLL` wait, since each pass calls `scheduler.due()` against the moved clock.
 - "let something start" waits → wait for the observable that shows it started (the running tool
   row, e.g. `• shell sleep 5`, or the compaction status) with `wait_for_live`.
-- Windows that wait on an external process or network endpoint the loop does not drive (an MCP
-  server that must not start in `agents.rs`, hook processes in `hooks.rs`, the remote client in
-  `remote.rs:386, 417, 828`, a restarted endpoint in `remote_binding.rs:431`), or that sit inside a
-  running turn, which the idle-pass hook cannot see (`accounts.rs:358` and `tui.rs:1562` assert a
-  held action has not happened while a notification turn runs) → `quiesce()` first where the idle
-  loop is the trigger; a commented sleep remains where no in-process event exists (those two, and
-  `remote.rs:828`, where the event is "the device sent nothing"), with a one-line comment naming why.
+- Windows with no in-process event, or inside a running turn, open approval or modal, where
+  `serve_while`/`serve_modal` consume the `Resize` so the idle loop never parks → a commented sleep
+  (one line naming why): `hooks.rs:45,53,79`, `remote.rs:386,417,828`, `remote_binding.rs:431`,
+  `accounts.rs:358`, `tui.rs:1562`, `rewind.rs:107` (the `/rewind` picker is a modal).
+- `agents.rs:209,406` and `agents.rs:291,306,338` → `quiesce()` (the MCP connect is awaited before the UI
+  loop runs, so the first park follows it; these check a marker file, which `wait_for_live` cannot observe).
+- `quiesce()` must only be called when no turn, approval or modal is open; it would hang otherwise.
 - Polls inside `wait_until*`, `quit.rs` and `tui.rs:1142` stay.
 
 ### 7. No `set_var`
@@ -269,12 +282,13 @@ Every fixed sleep is then handled by this rule:
   `set_var` (precondition, asserted first: `CARGO_MANIFEST_DIR` is set in the test process; Cargo
   and nextest set it).
 - **`user_hooks.rs`.** Split in two. (a) A pure check of `scrubbed_env`: pass a names list holding
-  `MICROMEGAS_TEST_INGESTION` and an OTLP-headers name, and assert they are in the scrub list along
+  `MICROMEGAS_TEST_INGESTION` and a per-signal OTLP-headers name such as `OTEL_EXPORTER_OTLP_TRACES_HEADERS` (not the base headers name
+  that `scrubbed_env` always adds, `core/tools.rs:37-44`), and assert they are in the scrub list along
   with the configured key names. (b) The hook-process check: the config names variables Cargo
   already set in the test process as its secrets (`[accounts.a] api_key_env = "CARGO_PKG_NAME"`,
   `[telemetry] api_key_env = "CARGO_PKG_VERSION"`, `[guardian] scanner_hf_token_env = "CARGO_MANIFEST_DIR"`),
-  and the hook reports them absent, while `CARGO_PKG_AUTHORS` (set at runtime by cargo test and
-  nextest, named by no config key) is reported present. The test asserts these preconditions with `std::env::var_os`
+  and the hook reports them absent, while `CARGO_PKG_VERSION_MAJOR` (set at runtime by cargo test and
+  nextest, non-empty, named by no config key) is reported present. The test asserts these preconditions with `std::env::var_os`
   (a read, not a write).
 - **`bug.rs`.** `bug_submit::gh_ready` and `file_with_gh` gain a `path: Option<&OsStr>` parameter
   set on the `Command` with `.env("PATH", …)` when given (std's `Command` resolves a bare program
@@ -284,21 +298,22 @@ Every fixed sleep is then handled by this rule:
   `gh` path); the "one test because it changes PATH" doc line goes, and the test splits into its
   three scenarios.
 
-After this, `rg 'set_var|remove_var' rust` finds nothing in tests.
+After this, `rg -n 'env::(set|remove)_var' rust` finds nothing in tests.
 
 ## Implementation Steps
 
 1. **Testkit modules.** Add `guardian.rs`, `openai.rs`, `fs.rs`, `io.rs`, `claude_cli.rs` with unit
    tests; the `tracing` feature; update the crate doc. Add the testkit dev-dependency to
    `fontaine-evals/Cargo.toml` and enable `features = ["tracing"]` in `fontaine-sdk`'s.
-2. **Verdicts.** Replace every builder in Current State with the testkit one; delete
+2. **Verdicts.** Replace every builder in Current State (including the inline ones in `ollama_schema.rs`,
+   `embed.rs`, `acp.rs`, `parallel_agents.rs`) with the testkit one; delete
    `pipeline.rs`'s three and the duplicates; update the five `"deny: "`/`"escalate: "` assertions;
    remove now-unused imports.
 3. **Completion bodies.** Route the 17 hand-written bodies through `openai::*`.
 4. **Claude harness.** Move the shared part to `Profile`; slim both `Claude` structs.
 5. **Small helpers.** Delete the four `no_env` copies (and their unused `OsString` imports);
    replace the `write` copies (tests and the two `src` unit-test modules) with `fontaine_testkit::fs::write`;
-   replace the four shared buffers with `SharedBuf` (`World::run_linear` takes a `SharedBuf` instead
+   replace the five shared buffers with `SharedBuf` (`World::run_linear` takes a `SharedBuf` instead
    of `Rc<RefCell<Vec<u8>>>`, so its callers `sessions.rs:327`, `todos.rs:88`, `tui.rs:2040` and
    `tui.rs:2179` change); add `Recording` to `core_common` and replace
    the twelve approver copies.
@@ -362,11 +377,11 @@ After this, `rg 'set_var|remove_var' rust` finds nothing in tests.
   default it ignores a key pressed at once (the existing grace tests keep covering the prompts).
 - The TUI barrier is exercised by the converted tests themselves; one test pins `quiesce`'s
   contract: after `clock.advance` past a scheduled task's time, `quiesce()` returns only after the
-  task's turn started (asserted without any sleep).
+  task's turn has run (asserted without any sleep).
 - `bug_submit` unit tests (`#[cfg(unix)]`, like the existing fake-`gh` tests; the existing tests with
   absolute program paths cover `path = None`): a fake `gh` in a temp dir found via the `path`
   argument by bare name `gh`, and a negative case where `path` points at an empty dir → not ready.
 - The converted `set_var` tests keep their assertions (scrubbed variables absent, kept one
   present, URL fallback vs `gh` filing).
 - The whole workspace's `cargo test`, clippy, fmt and doc steps from AGENTS.md; and
-  `rg -n 'set_var|remove_var' rust` empty.
+  `rg -n 'env::(set|remove)_var' rust` empty.
