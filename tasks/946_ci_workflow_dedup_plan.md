@@ -149,8 +149,7 @@ then "Locate the NDK" writing `ANDROID_NDK_HOME` to `$GITHUB_ENV`. Expects `setu
 ### Workflow changes
 - `.github/dependabot.yml`: the `github-actions` entry becomes `directories: ["/",
   "/.github/actions/*"]`, so pins inside composite actions stay in Dependabot's scan.
-- `ci.yml` `check`: drop workflow-level `CARGO_INCREMENTAL` / `CARGO_PROFILE_DEV_DEBUG` (keep
-  `CARGO_TERM_COLOR` only if other jobs need it; `setup-rust` sets it, so drop it too) and replace
+- `ci.yml` `check`: drop the workflow-level `env` block (`ci.yml:8-13`; `setup-rust` sets all three) and replace
   "Free disk space", "Disable Defender…", "Install the pinned toolchain" and "Cache dependencies"
   with one `uses: ./.github/actions/setup-rust` step (`if: needs.changes.outputs.code == 'true'`,
   `free-disk: "true"`, `cache: ${{ runner.os != 'Windows' }}`); the "Off on Windows" comment moves
@@ -166,8 +165,7 @@ then "Locate the NDK" writing `ANDROID_NDK_HOME` to `$GITHUB_ENV`. Expects `setu
   signature).
 - `dev.yml` / `release.yml`:
   - `plan`: "Install dist" → `run: ../.github/scripts/install-dist.sh` (keeps `shell: bash`).
-  - `build-android`: toolchain + cargo-ndk + NDK steps → `setup-rust` (`cache: "false"`: no cache
-    feeds a signed build) + `setup-android`.
+  - `build-android`: toolchain + cargo-ndk + NDK steps → `setup-rust` (`cache: "false"`) + `setup-android`.
   - `sign`: the "Sign the APK for Android" body → `.github/scripts/android-sign.sh
     dev-installer/fontaine-android.apk` / `.github/scripts/android-sign.sh
     artifacts/fontaine-android.apk`, `env` unchanged. Reconcile the two comments into the same
@@ -183,20 +181,17 @@ then "Locate the NDK" writing `ANDROID_NDK_HOME` to `$GITHUB_ENV`. Expects `setu
   expression there and pipe `make_ps1_installer`'s heredoc the same way); the two provider-version
   `grep`s use `$dist_version`. The comments "The stock … text dist 0.32.0 writes" keep naming the dist version the text
   was captured from, as "captured from dist 0.32.0; re-capture on a dist upgrade" (the anchors in
-  `windows-installer.sh` depend on the captured text). The step also gains three `dist-version.sh`
+  `windows-installer.sh` depend on the captured text). The step also gains four `dist-version.sh`
   fixture cases next to the existing `version-code.sh` fixture check: key present once prints it,
   key present once with a CRLF line ending prints it without the CR, key missing fails, key
   duplicated fails.
 - `check-pinned-actions.sh`: with no argument it scans `.github/workflows/*.y{a,}ml` and
-  `.github/actions/*/action.y{a,}ml`; with arguments, each is a directory scanned the same way as
-  today (keeps the one-directory form for ad-hoc use). Header comment updated.
+  `.github/actions/*/action.y{a,}ml`; with an argument, it scans that directory as today. Header comment updated.
 
 ### Manifest
-- **`prost` exact pin.** `prost` is pinned exactly as `"=0.14.6"` (the `Cargo.lock` version; it is
-  not a `fontaine-sdk` dependency). The five `fontaine-sdk` caret crates (`jiff`, `tokio-util`,
-  `futures`, `base64`, `libc`) stay as they are until the Open Question is answered. Reword the
-  rig-block comment "Pre-1.0 families are pinned exactly…" so it says the pre-1.0 crates below are
-  pinned exactly, without claiming it for every pre-1.0 crate. No `Cargo.lock` change.
+- **Exact pins.** The six caret pre-1.0 dependencies are pinned exactly at their `Cargo.lock`
+  versions: `jiff = "=0.2.46"` (features unchanged), `tokio-util = "=0.7.20"`, `futures = "=0.3.34"`,
+  `base64 = "=0.23.1"`, `prost = "=0.14.6"`, `libc = "=0.2.191"`. No `Cargo.lock` change.
 - **`repository.workspace = true`** in `fontaine-tui`, `fontaine-remote`, `fontaine-android`,
   `fontaine-evals`, `fontaine-testkit`.
 - **`[workspace.lints.clippy] undocumented_unsafe_blocks = "deny"`** in `rust/Cargo.toml`; every crate
@@ -236,7 +231,7 @@ then "Locate the NDK" writing `ANDROID_NDK_HOME` to `$GITHUB_ENV`. Expects `setu
 3. Rewire `ci.yml`, `pg2.yml`, `android.yml` (including the new signing-script step),
    `dev.yml`, `release.yml`, `update-e2e.yml` as in Design; change `.github/dependabot.yml`'s
    `github-actions` entry to `directories: ["/", "/.github/actions/*"]`.
-4. `rust/Cargo.toml`: dependency block and comments, `[workspace.lints]`; each crate's
+4. `rust/Cargo.toml`: the six exact pins, `[workspace.lints]`; each crate's
    `Cargo.toml`: `repository.workspace = true`, `[lints] workspace = true`.
 5. Add `// SAFETY:` comments until `cargo clippy --all-targets -- -D warnings` and the Windows
    cross clippy are clean.
@@ -272,6 +267,8 @@ then "Locate the NDK" writing `ANDROID_NDK_HOME` to `$GITHUB_ENV`. Expects `setu
   `android.yml` cache key changes once because `CARGO_PROFILE_DEV_DEBUG=0` is now set there.
 - No cache in the release and dev `build-android` jobs: a signed artifact is never built from a
   restored cache.
+- The six caret pre-1.0 crates are exact-pinned per the 2026-10-21 dependency policy (resolved from
+  the recorded policy; `jiff`'s 1.x move stays a separate follow-up).
 - The Rust test receipts (`receipt.rs`, `update_cmd.rs`) stay literal: the issue does not list them
   and the reader never checks the provider version.
 
@@ -306,6 +303,3 @@ These workflows do not run on a PR, so they are checked by hand after the PR is 
    APK verification. Only reachable from `main`.
 3. The next release tag exercises `release.yml`'s `build-android` and `sign`, which share every new
    piece with the dev run above.
-
-## Open Questions
-- Should `fontaine-sdk`'s pre-1.0 dependencies `jiff`, `tokio-util`, `futures`, `base64` and `libc` be exact-pinned per the 2026-10-21 policy, or the policy narrowed so they stay caret, and on what basis? The code cannot settle it: the issue allows either, and the manifest already exact-pins 27 (23 non-optional) other sdk pre-1.0 deps, so the "sdk is published" rationale is contradicted by the same manifest. Until answered, the Manifest section keeps them caret.
