@@ -26,8 +26,9 @@ form and panel view models to the same stream.
   `MirrorTracker` (the diff), `capped`/`FIELD_CAP`. The entries are the TUI's own
   `transcript::Entry`/`ToolStatus`/`ToolOutput` (`transcript.rs:30-110`), which are serde
   externally tagged. `Status.todos` is the SDK's `TodoItem`. `Dialog` uses the SDK's
-  `DiffPreview` (`core/preview.rs:28-53`) and `ask_user::Question` (both `deny_unknown_fields`).
-  `Notice` uses `core::notice::Severity`.
+  `DiffPreview` (`core/preview.rs:28-53`) and `ask_user::Question`. `Question`/`QuestionOption`
+  are `deny_unknown_fields`; the `DiffPreview` types have no field defaults and `DiffKind` has no
+  unknown variant. `Notice` uses `core::notice::Severity`.
 - **Reader types** (`fontaine-android/src/model.rs`): a lenient copy. `Entry` is decoded through a
   `Value` so an unknown kind becomes `Entry::Other(kind)`. `ToolStatus` has `Unknown`. `Dialog`
   and `RemoteEvent` have `#[serde(other)] Unknown`. Every struct is `#[serde(default)]`. The
@@ -112,8 +113,7 @@ Transport changes:
   back only when `epoch` and `last_seq` are both `Some`. So `run_session` calls
   `inner.resume.forget(&session)` (`ResumePoints::forget` exists) when the link ends with either
   cleared; otherwise the stale entry makes the next handshake send `Auth::Resume` and the hub
-  replays the same frame. This also closes the same gap in the existing oversized path. The
-  reconnect then gets a fresh snapshot, and snapshot entries decode leniently.
+  replays the same frame. This also closes the same gap in the existing oversized path.
 - The snapshot stays `state: String`, because the host already splits it into parts
   (`split_snapshot`) and the client reassembles them; each client parses the joined text with
   `Snapshot::parse`.
@@ -239,9 +239,8 @@ Each UI keeps its own local commands and rendering:
 - The sink adapter is `pub(crate)`, so the `event.rs` tests that drive `client_ui`'s apply
   functions can use it.
 - The attach loop stops failing on an event it cannot decode: `ClientEvent::Event` is typed, and
-  an undecodable host frame ends the link as `Lost` with the resume point cleared (see §1), so
-  it never reaches the loop. The snapshot path still fails the attach when `Snapshot::parse`
-  errors.
+  an undecodable host frame ends the link as `Lost` (see §1). The snapshot path still fails the
+  attach when `Snapshot::parse` errors.
 - `ui/remote.rs:1013` publishes each owned event.
 - `remote/mod.rs` re-exports `AgentSummary`, `SkillSummary` and `Dialog` from
   `fontaine_remote::mirror` for `App`'s fields, `commands::skill_summaries` and `app.rs`.
@@ -254,8 +253,8 @@ Each UI keeps its own local commands and rendering:
   - holds `transcripts: Transcripts`, `status`, `dialog` and `ids: MessageIds`;
   - `apply` becomes `apply_event` plus handling of `Applied::Status`/`Dialog`;
   - snapshot handling uses `apply_snapshot`;
-  - `agent_gone`'s view reset happens through a small sink wrapper, or after `Applied`, whichever
-    reads simpler;
+  - `Mirror::apply` takes the `AgentGone` agent's name before calling `apply_event` and clears
+    `viewing` afterwards when it matches;
   - `send_prompt` keeps its Android-only checks and then calls `route_line` (or builds
     `AgentMessage` for a subagent view);
   - `answer_approval` calls `approval_answer`, and the dialog view uses `device_choices`.
@@ -290,7 +289,8 @@ Each UI keeps its own local commands and rendering:
    become `RemoteEvent::Dialog { dialog: Some(..) }` / `RemoteEvent::Truncate { len: 0, .. }`
    patterns. Remove `uuid.workspace = true` from `rust/fontaine-tui/Cargo.toml`: its only use,
    the session tag in `client_ui.rs`, is replaced by `MessageIds`.
-   `remote/store.rs` uses `fs::device_key_at` with `owner_only::write_atomic`.
+   `remote/store.rs` uses `fs::device_key_at` with `owner_only::write_atomic`. `install` and
+   `take_answer` use `device::ALLOW_SESSION`/`ALLOW_ONCE`/`DENY` instead of string literals.
 5. **Android.** Delete `model.rs` and `error_chain.rs`. Update `app.rs`, `live.rs`, `select.rs`,
    `commands.rs`, `ui/*`, `android/*` and `store.rs` as described in Design §6, and adapt the
    tests and fixtures (`fixtures::event` decodes its JSON into a `RemoteEvent`).
@@ -310,11 +310,6 @@ Each UI keeps its own local commands and rendering:
 
 ## Trade-offs
 
-- **One lenient DTO with the full TUI shape, rather than the TUI's own `Entry` in
-  `fontaine-remote`.** The TUI's `Entry` and `ToolStatus` are rendering state that the transcript
-  mutates. `fontaine-remote` cannot hold them without carrying TUI concerns, and the TUI cannot
-  derive a lenient decoder on them. A DTO plus two conversion functions keeps each side's type
-  its own. The conversions are total and tested.
 - **The full shape, rather than Android's reduced one.** The TUI client rebuilds its transcript
   from the wire, so dropping `ordinal`, `diff` or `clipped` would break its rendering parity.
   Android ignores what it does not draw.
@@ -334,9 +329,8 @@ Each UI keeps its own local commands and rendering:
   host. Before, it failed the whole attach. Reason: the issue asks for one lenient model, and a
   typed `HostMsg::Event` that failed on an unknown kind would drop the connection for both clients.
 - AFK: An undecodable host frame clears the resume point, so the reconnect gets a snapshot instead
-  of replaying the frame forever (the controller's `run_session` also forgets the stored resume
-  point, which Android's `Controller` would otherwise resume from); Android's per-event
-  "update skipped" notice gives way to that resync.
+  of replaying the frame forever; Android's per-event "update skipped" notice gives way to that
+  resync.
 - AFK: The TUI keeps sending `deny` for an answer it cannot map (`AllowAlways`/`AllowUpdated`).
   Android keeps sending nothing for an un-offered choice. Only the "never send always allow" check
   and the label strings are shared, which is the conservative reading that changes neither
@@ -394,17 +388,25 @@ All unit tests run against constructed values, with no network.
   - `device_choices` filters `always allow`;
   - two `MessageIds` ids differ, and they carry their prefix;
   - `mode_label` of an unknown name is the name itself.
-- **fontaine-remote `fs`/`error_chain`:** Android's existing store tests for the key move here (key
-  stable across reopen, owner-only on Unix, a wrong-length file is `InvalidData`, no `.tmp` left
-  behind), and `chain`'s tests move with it.
+- **fontaine-remote `fs`/`error_chain`:** Android's three device-key tests stay in
+  `rust/fontaine-android/src/store.rs`, where they now run through `fs::device_key_at`. New
+  `fs.rs` tests call `device_key_at` and `write_atomic_owner_only` directly: stable across
+  reopen, 0600 on Unix, no `.tmp` left behind, and a wrong-length file is `InvalidData`.
+  `chain`'s tests move.
 - **fontaine-remote transport:** the `link.rs` keepalive test and the hub tests use typed events.
   A new `link.rs` unit test first delivers a valid event (so `progress.epoch` and `last_seq`
   are `Some`), then a frame holding a malformed `set` event (no `at`), and checks that the pump
   ends as `Lost` with both fields `None`. A companion check closes the stream (an ordinary I/O
   loss) and asserts `progress` keeps both fields.
-  A new controller-level test checks that after a link ends with cleared progress, the stored
-  resume point for that session is gone, so the next hello is a resume without `epoch`/`last_seq`
-  (a unit test of the write-back branch is enough if simpler).
+  A new loopback test in `rust/fontaine-remote/tests/loopback.rs`, modelled on
+  `a_controller_that_comes_back_on_a_new_port_is_redialed_and_resumes_from_the_ring`:
+  1. bind, then send a snapshot and publish event 1;
+  2. drop the first controller, so the shared `ResumePoints` stores `(epoch, 1)`;
+  3. start a second controller on the same `ResumePoints`;
+  4. publish a `RemoteEvent::Set` whose text exceeds `HOST_FRAME_CAP`, so the hub sends the
+     `Oversized` stand-in, which ends the link with cleared progress;
+  5. assert that the redial delivers a `ClientEvent::Snapshot`. Without `forget` it would replay
+     the stand-in forever.
   A new hub test publishes a `RemoteEvent::Set` whose entry text exceeds
   `HOST_FRAME_CAP` and checks that the published frame decodes to `RemoteEvent::Oversized`.
   `tests/loopback.rs` keeps its sequence and replay checks with typed
