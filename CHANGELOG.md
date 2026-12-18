@@ -178,6 +178,10 @@ All notable changes are recorded here. The format follows
 
 ### Fixed
 
+- Closing a permission dialog, question or elicitation, or shrinking the input box, no longer
+  leaves a run of empty rows between the transcript rows already in scrollback and the rows still
+  held in the live area: once rows have been written above it, the held rows continue them and
+  the freed rows become padding above the input box (#990).
 - The `/accounts` models editor works on a provider that lists hundreds of models: it windows the
   list around the selection with `↑ N more` / `↓ N more` markers, takes PgUp/PgDn/Home/End, filters
   as you type (`N of M` in the title), and Tab shows only the checked models; Ctrl-A adds a name.

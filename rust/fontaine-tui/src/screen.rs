@@ -470,9 +470,9 @@ impl<B: Backend + Anchor> Screen<B> {
     }
 
     fn draw_frame(&mut self, app: &mut App, all: bool) -> Result<(), B::Error> {
-        // Rows committed while a dialog covered the live area leave a gap above the input once it
-        // closes, so the transcript is written again. Set directly rather than through
-        // `App::view`, which would also unfocus the agent list.
+        // Rows committed under a tall one-off overlay leave the last messages out of sight above
+        // the screen once it closes, so the transcript is written again. Set directly rather
+        // than through `App::view`, which would also unfocus the agent list.
         let overlay_open = app.overlay_open();
         if mem::replace(&mut self.overlay_was_open, overlay_open)
             && !overlay_open
@@ -2418,6 +2418,126 @@ mod tests {
         app.approval = None;
         screen.render(&mut app).unwrap();
         assert!(!app.reprint);
+    }
+
+    /// Every row of `all` from the first containing `from` through the first containing `to`.
+    fn span<'a>(all: &'a [String], from: &str, to: &str) -> &'a [String] {
+        let start = all
+            .iter()
+            .position(|row| row.contains(from))
+            .unwrap_or_else(|| panic!("{from} is not shown:\n{}", all.join("\n")));
+        let end = all
+            .iter()
+            .rposition(|row| row.contains(to))
+            .unwrap_or_else(|| panic!("{to} is not shown:\n{}", all.join("\n")));
+        &all[start..=end]
+    }
+
+    fn assert_no_empty_row(rows: &[String], what: &str) {
+        assert!(
+            rows.iter().all(|row| !row.trim().is_empty()),
+            "{what}: an empty row sits inside the transcript:\n{}",
+            rows.join("\n")
+        );
+    }
+
+    fn everything_of(harness: &emulated::Harness) -> Vec<String> {
+        let mut all = harness.scrollback();
+        all.extend(harness.real());
+        all
+    }
+
+    fn issue_990_scenario(width: u16, height: u16) {
+        let mut harness = emulated::Harness::new(width, height);
+        let mut app = app();
+        for i in 0..60 {
+            app.transcript.notice(format!("note {i}"));
+            harness.render(&mut app, "filling");
+        }
+        app.set_running(true);
+        app.on_event(SessionEvent::ToolCall {
+            id: "a".into(),
+            tool: "shell".into(),
+            args: serde_json::json!({ "command": "make check" }),
+        });
+        harness.render(&mut app, "call");
+        app.on_event(SessionEvent::ToolResult {
+            id: "a".into(),
+            tool: "shell".into(),
+            success: true,
+            text: "building\nlinking\n[exit code 0]".into(),
+        });
+        harness.render(&mut app, "result");
+        let (tx, _rx) = oneshot::channel();
+        app.begin_approval(diff_request(20), tx);
+        harness.render(&mut app, "approval open");
+        app.approval = None;
+        harness.render(&mut app, "approval closed");
+        let all = everything_of(&harness);
+        assert_no_empty_row(
+            span(&all, "note 0", "[exit code 0]"),
+            "after the approval closed",
+        );
+        let scrolled = harness.scrollback().len();
+        app.on_event(SessionEvent::AssistantDelta("the reply".into()));
+        harness.render(&mut app, "reply");
+        app.on_event(SessionEvent::ToolCall {
+            id: "b".into(),
+            tool: "agent".into(),
+            args: serde_json::json!({ "prompt": "look around" }),
+        });
+        harness.render(&mut app, "agent call");
+        let all = everything_of(&harness);
+        let followed = span(&all, "note 0", "look around");
+        assert_no_empty_row(followed, "after the reply and the agent call");
+        assert!(
+            followed.iter().any(|row| row.contains("the reply")),
+            "{}",
+            all.join("\n")
+        );
+        assert_eq!(
+            harness.scrollback().len(),
+            scrolled,
+            "the padding was consumed, not scrolled"
+        );
+    }
+
+    #[test]
+    fn issue_990_closing_an_approval_leaves_no_gap_in_the_transcript() {
+        issue_990_scenario(80, 30);
+        issue_990_scenario(100, 40);
+    }
+
+    #[test]
+    fn issue_990_shrinking_the_input_box_leaves_no_gap() {
+        let mut harness = emulated::Harness::new(60, 20);
+        let mut app = app();
+        for i in 0..40 {
+            app.transcript.notice(format!("note {i}"));
+            harness.render(&mut app, "filling");
+        }
+        app.input.set_text("a\nb\nc\nd\ne");
+        harness.render_unchecked(&mut app);
+        app.input.set_text("");
+        harness.render(&mut app, "input cleared");
+        let all = everything_of(&harness);
+        assert_no_empty_row(span(&all, "note 0", "note 39"), "after the input shrank");
+    }
+
+    #[test]
+    fn issue_990_a_rewind_leaves_no_gap() {
+        let mut harness = emulated::Harness::new(60, 20);
+        let mut app = app();
+        for i in 0..40 {
+            app.transcript.notice(format!("note {i}"));
+            harness.render(&mut app, "filling");
+        }
+        assert!(!harness.scrollback().is_empty());
+        app.transcript.clear();
+        app.transcript.notice("after the rewind");
+        harness.render(&mut app, "after the rewind");
+        let all = everything_of(&harness);
+        assert_no_empty_row(span(&all, "note 0", "after the rewind"), "after the rewind");
     }
 
     #[test]
