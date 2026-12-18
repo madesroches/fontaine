@@ -22,7 +22,7 @@ reasoned from code.
 | `fontaine-remote::loopback shutdown_says_goodbye_and_a_later_attach_cannot_connect` | 23.1s | The late attach waits `CONNECT_LIMIT` (20s, `fontaine-remote/src/client.rs:30`, applied at `:272`) for a handshake to an endpoint that is gone. |
 | `fontaine-remote::loopback a_controller_that_comes_back_on_a_new_port_is_redialed_and_resumes_from_the_ring` | 12.2s | After the first controller drops, the dialer sleeps `DIAL_FIRST` (1s) and redials the stale address 12ms before the test publishes the new one; that attempt runs to `DIAL_ATTEMPT` (8s, `fontaine-remote/src/dialer.rs:21,146`), then a 2s backoff, then success. |
 | `fontaine-remote::loopback a_connection_that_opens_no_stream_is_closed` | 10.1s | `STREAM_TIMEOUT` (10s, `server.rs:35`) around `accept_bi` (`server.rs:327-332`). |
-| `fontaine-evals::screen a_key_is_sent_only_over_https_or_to_loopback` | 17.5s Windows, <1s Linux | The four loopback URLs point at port `:1`, where nothing listens. Windows retries a refused SYN for about 2s before reporting it; each run makes two requests (a warm-up plus the case, `fontaine-evals/src/screen.rs:209`), so about 2s × 2 requests × 4 runs ≈ 16s. (Reasoned from code; Windows cannot be run locally.) |
+| `fontaine-evals::screen a_key_is_sent_only_over_https_or_to_loopback` | 17.5s Windows, <1s Linux | The four loopback URLs point at port `:1`, where nothing listens. Windows retries a refused SYN for about 2s before reporting it; each run makes two requests (`warm_up` at `fontaine-evals/src/screen.rs:442`, called from `fontaine-evals/src/runner/score.rs:844-846` before the case is scored, plus the case), so about 2s × 2 requests × 4 runs ≈ 16s. (Reasoned from code; Windows cannot be run locally.) |
 | `fontaine-tui::goal an_empty_goal_is_the_status_and_a_too_long_one_is_refused` | 12.7s | Not a timeout: `ui.send` types `/goal ` plus 4,001 characters as about 4,007 separate key events, each redrawn on the 120×40 test screen. Measured: the refusal appears 13.3s after the keys are queued. |
 | `fontaine::claude_subscription a_plan_limit_is_not_retried_and_a_silent_process_is_retried_with_backoff` | 10.2s | The default retry policy (`core/retry.rs:23-31`, 500ms base, doubling, 4 retries) sleeps up to 7.5s between the five attempts of the silent-process half. |
 
@@ -52,10 +52,12 @@ pub struct Limits {
 
 - `child_runner.rs:1175` uses `tree.limits().kill_grace` (the runner already holds the tree as
   `tree`/`state.agents()`).
-- A new `AgentTree::settle_killed(&self)` (or the existing `settled` called with
-  `self.limits.kill_settle`) replaces the three `settled(KILL_SETTLE)` calls in `run.rs`
+- A new `AgentTree::settle_killed(&self)` in `agents/tree/lifecycle.rs` (it reads
+  `self.limits.kill_settle`; `lifecycle` is a child module of `tree`, so it sees the private field) replaces the three `settled(KILL_SETTLE)` calls in `run.rs`
   (`:1152`, `:1230`, `:1277`) and the one in `fontaine-tui/src/lib.rs:738`, so no caller passes the
-  constant any more.
+  constant any more. The now-unused imports are dropped: `KILL_GRACE` at
+  `fontaine-sdk/src/core/child_runner.rs:20` (the import shrinks to `KillSwitches`), `KILL_SETTLE` at
+  `fontaine-sdk/src/run.rs:39` and `KILL_SETTLE` at `fontaine-tui/src/lib.rs:83`.
 - `agent_limits` (`core/agent/setup.rs:431`) gains the session's `EnvLookup` and reads one test
   knob, `FONTAINE_KILL_GRACE_MS`, parsed exactly as `Timeouts::from_env` parses its knobs
   (positive integer milliseconds, anything else ignored). When set, `kill_grace` is that value and
@@ -67,7 +69,7 @@ pub struct Limits {
 
 The parallel-agents tests (which drive the real `fontaine -p` binary) set
 `FONTAINE_KILL_GRACE_MS=2000` on their sandbox and assert `elapsed < limits + 20s` against the
-short grace instead of `KILL_GRACE`, so they still prove "the run ends at the grace, not at the
+short grace instead of `KILL_GRACE` (whose import at `fontaine/tests/parallel_agents.rs:10` is dropped); one local `Duration::from_millis(2000)` constant feeds both the env value and the elapsed bound, so they still prove "the run ends at the grace, not at the
 stream's 60s end": with a 2s grace the bound is 22s, well under the 60s stream.
 
 The activity test builds its runtime with an env lookup that sets `FONTAINE_KILL_GRACE_MS` to a
@@ -119,8 +121,7 @@ value), carried through `drive` into the `App` next to `remote_lookup` and appli
 
 `a_device_that_left_before_the_answer_is_never_recorded_as_confirmed` runs with
 `remote_pairing_timeout` of 3s. Its own comment already accepts either the transport idle timeout
-or the pairing timeout, "whichever comes first"; the dialog then closes by the same
-`reply.is_closed()` branch (`ui/remote.rs:849-860`) and records `pairing_cancelled`. The value is
+or the pairing timeout, "whichever comes first". The value is
 3s rather than sub-second so `wait_for_live_prompt("Pair this device?")` always sees the dialog
 before it can expire. On the pairing timeout the server drops the confirm future, its `WakeOnDrop`
 guard (`fontaine-tui/src/remote/surface.rs:636-642`) wakes the loop, which sees `reply.is_closed()`
