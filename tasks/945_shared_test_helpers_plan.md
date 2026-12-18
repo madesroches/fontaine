@@ -22,7 +22,8 @@ removes every `set_var` by passing the environment explicitly.
   `hard_deny: true`), with three explanation formats:
   - `"{decision} because of {rule}"`, confidence a parameter: `fontaine-sdk/tests/guardian_common/mod.rs:45`
     (with `allow(c)`, `deny(rule)` = 0.97), `fontaine-tui/tests/common/mod.rs:114` (with
-    `hard_deny_verdict`), `fontaine/tests/auto_headless.rs:10`, `fontaine/tests/headless_tools.rs:113`;
+    `hard_deny_verdict`), `fontaine/tests/auto_headless.rs:10`, `fontaine/tests/headless_tools.rs:113`,
+    `fontaine/tests/windows_without_git_bash.rs:70` ("allow because of allow");
     `fontaine/tests/afk.rs:36` (fixed 0.95, wrapped in a `Turn`).
   - `"{decision}: {rule}"`: `fontaine-sdk/tests/core_common/pipeline.rs:425-443` (`allow_verdict`,
     `verdict_json`, `hard_deny_json`), ~160 call sites in SDK tests; `permissions_auto.rs:34/38`
@@ -30,12 +31,11 @@ removes every `set_var` by passing the environment explicitly.
     `agent_pipeline.rs:719`, `permissions_auto.rs:629, 835, 1760, 1780`.
   - Fixed allow with `"ordinary"`/`"fine"`: `fontaine-sdk/tests/opencode_go.rs:447`,
     `fontaine-sdk/tests/claude_subscription.rs:1198`, `fontaine/tests/parallel_agents.rs:984`; inline
-    in `fontaine/tests/telemetry_otlp.rs:239`, `fontaine/tests/claude_subscription.rs:325`,
-    `fontaine/tests/windows_without_git_bash.rs:70`.
+    in `fontaine/tests/telemetry_otlp.rs:239`, `fontaine/tests/claude_subscription.rs:325`.
   - Explanation a parameter, fixed 0.95: `fontaine-evals/tests/common/mod.rs:13` (~46 uses).
   - `fontaine/tests/background_jobs.rs:148` is a goal-evaluator answer, not a verdict: out of scope.
-- **OpenAI chat-completion bodies.** `"object": "chat.completion"` is hand-written in 18 places:
-  `guardian_common/mod.rs:62,73`, `fontaine/tests/common/mod.rs:271` (`chat_json`),
+- **OpenAI chat-completion bodies.** `"object": "chat.completion"` is hand-written in 17 places:
+  `guardian_common/mod.rs:65`, `fontaine/tests/common/mod.rs:271` (`chat_json`),
   `fontaine-evals/tests/common/mod.rs:66`, `fontaine-tui/tests/common/mod.rs:761`
   (`verdict_endpoint`), `fontaine-tui/tests/common/routed.rs:109`, `core_common/pipeline.rs:485`,
   `fontaine/tests/auto_headless.rs:139`, `fontaine-sdk/tests/{priced.rs:20, opencode_go.rs:135,463,652,
@@ -156,7 +156,9 @@ pub fn argv(entry: &Value) -> Vec<String>;
 Callers that need a different id, model or usage (`opencode_go.rs`, `databricks.rs`, `models.rs`,
 `priced.rs` cost, the streaming chunks) take the body from `completion`/`text`/`tool_calls` and
 overwrite those fields with `body["model"] = …` (a two-line adjustment), so the shape is written
-once. Streaming (`chat.completion.chunk`) and Responses-API bodies stay where they are: each has a
+once. The callers that overwrite fields include `routed.rs` (usage 1000/500, asserted by
+`agents.rs`), `model_roles_runtime.rs` (700/30, asserted), `fontaine/tests/common/mod.rs` `chat_json`
+(usage is a parameter) and the TUI `verdict_endpoint` (10/5). Streaming (`chat.completion.chunk`) and Responses-API bodies stay where they are: each has a
 single owner.
 
 `fontaine-testkit/Cargo.toml` adds `[features] tracing = ["dep:tracing-subscriber"]` with
@@ -170,7 +172,8 @@ All builders use `"{decision} because of {rule}"`. `core_common/pipeline.rs` dro
 (`allow_verdict()` → `allow(0.95)`, `verdict_json` → `verdict`, `hard_deny_json` → `hard_deny`),
 and the five assertions that read `"deny: Download+Execute"` / `"escalate: Download+Execute"` are
 updated to the `because of` text. The `"ordinary"`/`"fine"` fixed allows become `allow(0.95)` (no
-assertion reads them). The evals' `verdict(decision, rule, explanation)` becomes
+assertion reads them); `telemetry_otlp.rs:239` (0.9) and `fontaine/tests/claude_subscription.rs:325`
+(0.97) are unified to 0.95 too (nothing asserts them). The evals' `verdict(decision, rule, explanation)` becomes
 `explained(…, 0.95)`. Test-local wrappers that only add a `Turn`/`MockTurn` stay as one-line
 wrappers over the testkit builder.
 
@@ -181,9 +184,8 @@ wrappers over the testkit builder.
 ```rust
 /// Denies every prompt and records what the session told the user.
 #[derive(Default)]
-pub struct Recording { notices: Mutex<Vec<String>>, warnings: Mutex<Vec<String>>, quiet: bool }
+pub struct Recording { notices: Mutex<Vec<String>>, warnings: Mutex<Vec<String>> }
 impl Recording {
-    pub fn quiet() -> Recording;             // also records, but documents that nothing reaches stderr
     pub fn notices(&self) -> Vec<String>;
     pub fn warnings(&self) -> Vec<String>;
     pub fn take_notices(&self) -> Vec<String>;
@@ -192,7 +194,8 @@ impl Approver for Recording { approve → DenyAll; notice/warn → push }
 ```
 
 The twelve deny-and-record copies listed in Current State are replaced by it; per-file filters such
-as `about_effort()` become local free functions over `warnings()`. Bespoke approvers stay.
+as `about_effort()` become local free functions over `warnings()`; `instructions.rs`'s `Quiet` becomes
+`Recording::default()`. Bespoke approvers stay.
 
 ### 4. Claude harness
 
@@ -213,7 +216,9 @@ what its world needs (the SDK's env closure and `resolve`; the bin's `Sandbox` e
   every prompt with a time already past its grace; every `now` in the prompts is used only for that
   comparison, so nothing else moves. `answer_grace` above `ANSWER_GRACE` is not supported (the
   setting only shortens it); `key_now` documents that.
-- The TUI test `World` sets `answer_grace = Duration::ZERO` by default, with
+- The TUI test `World` sets `answer_grace = Duration::ZERO` by default, in both `World::run_with` and
+  `World::run_linear` (`tests/common/mod.rs:561`, which builds its own `DriveOptions`; one shared
+  options builder installs `answer_grace` and `on_park` for both), with
   `World::with_answer_grace()` restoring the real value for a test that exercises the grace
   itself. `wait_for_prompt`/`wait_for_live_prompt` lose their sleep and become plain
   `wait_for`/`wait_for_live` (kept as names so call sites read the same; their doc says the grace
@@ -238,35 +243,38 @@ pub async fn quiesce(&self)   // twice: read the count, send Input::Resize, poll
 
 Two round trips are needed because the first park may belong to a pass already under way (or end a
 turn that consumed the `Resize`); the second `Resize` wakes a parked loop, so the second count
-increase is a whole pass after the first. `Input::Resize` only redraws.
+increase is a whole pass after the first. `Input::Resize` redraws and also clears `refusal` and
+`attach_notice` (`App::handle_input`, `app.rs:1380-1386`), so a test asserting on those does so
+before calling `quiesce()`.
 
 Every fixed sleep is then handled by this rule:
 - "nothing more happened" windows whose trigger is the idle loop (`schedule.rs` ×4 after
-  `clock.advance`, `goal.rs` ×3, `afk.rs` ×2, `rewind.rs:107`, `accounts.rs:358`, `tui.rs:1562`,
-  `remote.rs:468, 828`) → `ui.quiesce().await`. In `schedule.rs` this also replaces the 1 s
+  `clock.advance`, `goal.rs` ×3, `afk.rs` ×2, `rewind.rs:107`, `remote.rs:468`) → `ui.quiesce().await`. In `schedule.rs` this also replaces the 1 s
   `IDLE_POLL` wait, since each pass calls `scheduler.due()` against the moved clock.
 - "let something start" waits → wait for the observable that shows it started (the running tool
   row, e.g. `• shell sleep 5`, or the compaction status) with `wait_for_live`.
 - Windows that wait on an external process or network endpoint the loop does not drive (an MCP
   server that must not start in `agents.rs`, hook processes in `hooks.rs`, the remote client in
-  `remote.rs:386, 417`, a restarted endpoint in `remote_binding.rs:431`) → `quiesce()` first; a
-  sleep remains only where no in-process event exists, with a one-line comment naming why.
+  `remote.rs:386, 417, 828`, a restarted endpoint in `remote_binding.rs:431`), or that sit inside a
+  running turn, which the idle-pass hook cannot see (`accounts.rs:358` and `tui.rs:1562` assert a
+  held action has not happened while a notification turn runs) → `quiesce()` first where the idle
+  loop is the trigger; a commented sleep remains where no in-process event exists (those two, and
+  `remote.rs:828`, where the event is "the device sent nothing"), with a one-line comment naming why.
 - Polls inside `wait_until*`, `quit.rs` and `tui.rs:1142` stay.
 
 ### 7. No `set_var`
 
-- **`websearch.rs`.** `launching()` takes a lookup; the scrub test passes one that returns the
-  secret for `FONTAINE_TEST_SECRET_TOKEN` and defers to `std::env::var_os` otherwise, and asserts
-  the child sees `PATH` but not the secret. To keep proving `env_clear`, it also asserts the child
-  lacks `CARGO_MANIFEST_DIR`, which Cargo and nextest set in every test process (the test asserts
-  that precondition first).
+- **`websearch.rs`.** `launching()` keeps the real `std::env::var_os` lookup. The scrub test
+  asserts the child sees `PATH` but not `CARGO_MANIFEST_DIR`, which proves `env_clear` without
+  `set_var` (precondition, asserted first: `CARGO_MANIFEST_DIR` is set in the test process; Cargo
+  and nextest set it).
 - **`user_hooks.rs`.** Split in two. (a) A pure check of `scrubbed_env`: pass a names list holding
   `MICROMEGAS_TEST_INGESTION` and an OTLP-headers name, and assert they are in the scrub list along
   with the configured key names. (b) The hook-process check: the config names variables Cargo
-  already set in the test process as its secrets (`api_key_env = "CARGO_PKG_NAME"`,
-  `[telemetry] api_key_env = "CARGO_PKG_VERSION"`, `scanner_hf_token_env = "CARGO_MANIFEST_DIR"`),
-  and the hook reports them absent, while `CARGO_CRATE_NAME` (set by both runners, named by no
-  config key) is reported present. The test asserts these preconditions with `std::env::var_os`
+  already set in the test process as its secrets (`[accounts.a] api_key_env = "CARGO_PKG_NAME"`,
+  `[telemetry] api_key_env = "CARGO_PKG_VERSION"`, `[guardian] scanner_hf_token_env = "CARGO_MANIFEST_DIR"`),
+  and the hook reports them absent, while `CARGO_PKG_AUTHORS` (set at runtime by cargo test and
+  nextest, named by no config key) is reported present. The test asserts these preconditions with `std::env::var_os`
   (a read, not a write).
 - **`bug.rs`.** `bug_submit::gh_ready` and `file_with_gh` gain a `path: Option<&OsStr>` parameter
   set on the `Command` with `.env("PATH", …)` when given (std's `Command` resolves a bare program
@@ -286,11 +294,13 @@ After this, `rg 'set_var|remove_var' rust` finds nothing in tests.
 2. **Verdicts.** Replace every builder in Current State with the testkit one; delete
    `pipeline.rs`'s three and the duplicates; update the five `"deny: "`/`"escalate: "` assertions;
    remove now-unused imports.
-3. **Completion bodies.** Route the 18 hand-written bodies through `openai::*`.
+3. **Completion bodies.** Route the 17 hand-written bodies through `openai::*`.
 4. **Claude harness.** Move the shared part to `Profile`; slim both `Claude` structs.
 5. **Small helpers.** Delete the four `no_env` copies (and their unused `OsString` imports);
    replace the `write` copies (tests and the two `src` unit-test modules) with `fontaine_testkit::fs::write`;
-   replace the four shared buffers with `SharedBuf`; add `Recording` to `core_common` and replace
+   replace the four shared buffers with `SharedBuf` (`World::run_linear` takes a `SharedBuf` instead
+   of `Rc<RefCell<Vec<u8>>>`, so its callers `sessions.rs:327`, `todos.rs:88`, `tui.rs:2040` and
+   `tui.rs:2179` change); add `Recording` to `core_common` and replace
    the twelve approver copies.
 6. **Answer grace.** `DriveOptions::answer_grace`, `App::answer_grace`, `App::key_now`, dispatch
    through `handle_key_at`; World default zero plus `with_answer_grace()`; drop the sleeps in
@@ -313,16 +323,11 @@ After this, `rg 'set_var|remove_var' rust` finds nothing in tests.
   claude_subscription.rs, telemetry_otlp.rs, windows_without_git_bash.rs, plugin.rs}`,
   `rust/fontaine/src/plugin_auto_update/tests.rs`
 - `rust/fontaine-tui/src/{shutdown.rs, lib.rs, app.rs, ui/mod.rs, ui/commands/bug.rs, ui/tests.rs, remote/client_ui.rs}`
-- `rust/fontaine-tui/tests/common/{mod.rs, routed.rs}` and the test files named in Design §6, `setup.rs`, `bug.rs`
+- `rust/fontaine-tui/tests/common/{mod.rs, routed.rs}` and the test files named in Design §6, `setup.rs`, `bug.rs`, `sessions.rs`, `todos.rs`, `tui.rs`
 - `docs/architecture.md`, `tasks/design/testing.md`
 
 ## Trade-offs
 
-- **Testkit depends on `fontaine-sdk` (feature-gated) vs SDK-typed helpers in `core_common`.** The
-  first would let `fontaine/tests/embed.rs` share the approver too, but costs an SDK build in every
-  testkit build and fails for SDK unit tests (two crate copies). All twelve approver copies are in
-  SDK integration tests that already include `core_common`, so that location removes them without
-  the cycle.
 - **Injectable grace vs per-prompt `settle()`.** The issue suggests `Approval::settle()` like
   `question.rs` has; a `#[cfg(test)]` method is invisible to integration tests, and the 450 ms wait
   is mostly in integration tests. One `App`-level setting, applied where keys are dispatched,
@@ -358,8 +363,9 @@ After this, `rg 'set_var|remove_var' rust` finds nothing in tests.
 - The TUI barrier is exercised by the converted tests themselves; one test pins `quiesce`'s
   contract: after `clock.advance` past a scheduled task's time, `quiesce()` returns only after the
   task's turn started (asserted without any sleep).
-- `bug_submit` unit tests: a fake `gh` in a temp dir found via the `path` argument while the
-  process `PATH` lacks it; `None` falls back to the process `PATH`.
+- `bug_submit` unit tests (`#[cfg(unix)]`, like the existing fake-`gh` tests; the existing tests with
+  absolute program paths cover `path = None`): a fake `gh` in a temp dir found via the `path`
+  argument by bare name `gh`, and a negative case where `path` points at an empty dir → not ready.
 - The converted `set_var` tests keep their assertions (scrubbed variables absent, kept one
   present, URL fallback vs `gh` filing).
 - The whole workspace's `cargo test`, clippy, fmt and doc steps from AGENTS.md; and
