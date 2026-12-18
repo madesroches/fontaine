@@ -692,9 +692,16 @@ fn draw_transcript(frame: &mut Frame, area: Rect, app: &App) {
         .live_lines_with(columns, &app.theme, &|entry| app.live_tail(entry, columns));
     let start = lines.len().saturating_sub(usize::from(area.height));
     let shown = lines[start..].to_vec();
-    // A short transcript sits on the row above the input; the empty rows are above it.
     let spare = usize::from(area.height).saturating_sub(shown.len()) as u16;
-    let area = Rect::new(area.x, area.y + spare, area.width, area.height - spare);
+    // Rows already written sit right above this area, so the held rows continue them and the
+    // rows a closed prompt freed fall below the transcript. With nothing written, a short
+    // transcript sits on the row above the input and the empty rows are above it.
+    let top = if app.shown().has_committed() {
+        0
+    } else {
+        spare
+    };
+    let area = Rect::new(area.x, area.y + top, area.width, area.height - spare);
     frame.render_widget(Paragraph::new(shown), area);
 }
 

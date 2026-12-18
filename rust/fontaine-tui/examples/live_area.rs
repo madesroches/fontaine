@@ -8,7 +8,9 @@
 //! user` commits user messages at the top of the screen and then reprints, as an agent switch
 //! does.
 //! `live_area pairing` opens the `/remote-control-session` ticket dialog and then a pairing prompt while
-//! notices commit under them, then dismisses both.
+//! notices commit under them, then dismisses both. `live_area approval` runs a shell call, opens
+//! an approval with a twenty-row diff preview, closes it, then adds a reply and an `agent` call:
+//! no empty row may appear between the notes, the shell card and what follows.
 
 use fontaine_sdk::core::config::PermissionMode;
 use fontaine_sdk::core::preview::{DiffKind, DiffLine, DiffPreview};
@@ -52,6 +54,14 @@ fn main() {
     }
     if std::env::args().nth(1).as_deref() == Some("pairing") {
         pairing(&mut app, &mut screen, &draw);
+        app.flush = true;
+        screen.commit_all(&mut app).expect("final commit");
+        disable_raw_mode().expect("restore the terminal");
+        println!("\nDONE");
+        return;
+    }
+    if std::env::args().nth(1).as_deref() == Some("approval") {
+        approval(&mut app, &mut screen, &draw);
         app.flush = true;
         screen.commit_all(&mut app).expect("final commit");
         disable_raw_mode().expect("restore the terminal");
@@ -229,6 +239,80 @@ where
         draw(app, screen);
     }
     app.dialogs.close(DialogKind::Pairing);
+    draw(app, screen);
+}
+
+/// A shell call with output, then an approval with a tall diff that commits the oldest rows
+/// while it is open. Closing it must leave the held rows directly under the committed ones.
+fn approval<S, D>(app: &mut App, screen: &mut S, draw: &D)
+where
+    D: Fn(&mut App, &mut S),
+{
+    use fontaine_sdk::core::permissions::{ApprovalRequest, Offers};
+    app.set_running(true);
+    app.on_event(SessionEvent::ToolCall {
+        id: "a".into(),
+        tool: "shell".into(),
+        args: serde_json::json!({ "command": "make check" }),
+    });
+    draw(app, screen);
+    app.on_event(SessionEvent::ToolResult {
+        id: "a".into(),
+        tool: "shell".into(),
+        success: true,
+        text: "building\nlinking\n[exit code 0]".into(),
+    });
+    draw(app, screen);
+    let mut lines = vec![DiffLine {
+        kind: DiffKind::Removed,
+        old_no: Some(1),
+        new_no: None,
+        text: "old".into(),
+    }];
+    lines.extend((1..=20).map(|n| DiffLine {
+        kind: DiffKind::Added,
+        old_no: None,
+        new_no: Some(n),
+        text: format!("new line {n}"),
+    }));
+    let (tx, _rx) = tokio::sync::oneshot::channel();
+    app.begin_approval(
+        ApprovalRequest {
+            tool: "edit".into(),
+            agent: "main".into(),
+            agent_name: String::new(),
+            tool_use_id: None,
+            args: serde_json::json!({ "path": "src/a.rs" }),
+            summary: "src/a.rs".into(),
+            tier: fontaine_sdk::core::tier::Tier::AskRule,
+            reason: "needs approval".into(),
+            offers: Offers::default(),
+            proposed_rule: None,
+            preview: Some(DiffPreview {
+                path: "src/a.rs".into(),
+                added: 20,
+                removed: 1,
+                lines,
+                hidden: 0,
+            }),
+        },
+        tx,
+    );
+    for _ in 0..10 {
+        draw(app, screen);
+    }
+    app.approval = None;
+    draw(app, screen);
+    std::thread::sleep(Duration::from_secs(1));
+    app.on_event(SessionEvent::AssistantDelta("the reply".into()));
+    draw(app, screen);
+    app.on_event(SessionEvent::ToolCall {
+        id: "b".into(),
+        tool: "agent".into(),
+        args: serde_json::json!({ "prompt": "look around" }),
+    });
+    draw(app, screen);
+    app.set_running(false);
     draw(app, screen);
 }
 

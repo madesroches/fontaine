@@ -14,10 +14,12 @@ scrollback and prints the transcript again at the new size. A live area down to 
 the input box, the status bar, any open prompt, the working spinner row while a turn runs and the
 part of the transcript that still fits above the input. A short transcript, typically just the
 startup warnings, sits on the rows directly above the input box with empty space above it. Once the
-transcript no longer fits, the oldest entries move into the terminal's normal scrollback, and
-leaving the UI writes whatever was still held back there too, so the conversation stays in the
-terminal. Scroll back with the terminal or with tmux copy mode, and select text with
-the mouse as in any shell program.
+transcript no longer fits, the oldest entries move into the terminal's normal scrollback and the
+live area continues directly after them; rows it no longer needs (after a prompt closes or the
+input box shrinks) stay empty between the transcript's last row and the input box until new output
+fills them. Leaving the UI writes whatever was still held back there too, so the conversation stays
+in the terminal. Scroll back with the terminal or with tmux copy mode, and select text with the
+mouse as in any shell program.
 Showing a [subagent's transcript](#the-agent-list-and-the-agent-view) erases the terminal's
 scrollback and writes that transcript in its place, and going back to the main conversation does
 the same, so whatever the terminal held from before the session started, and the

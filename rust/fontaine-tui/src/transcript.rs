@@ -115,6 +115,10 @@ pub struct Transcript {
     committed: usize,
     /// Chars of `entries[committed]`'s text already written, when it is a streaming reply.
     committed_chars: usize,
+    /// Whether rows were written above the live area since the last reprint. `clear` and
+    /// `mirror_cut` zero the commit cursor while those rows still sit there, so the cursor cannot
+    /// answer this.
+    wrote_above: bool,
     /// Calls seen this session; `/clear` does not reset it, so an ordinal never names two calls
     /// and a reused provider call id cannot reach a call from before the clear.
     calls: usize,
@@ -142,6 +146,7 @@ impl Default for Transcript {
             entries: Vec::new(),
             committed: 0,
             committed_chars: 0,
+            wrote_above: false,
             calls: 0,
             retired: Vec::new(),
             follow_ups: Vec::new(),
@@ -429,6 +434,13 @@ impl Transcript {
         self.retired.clear();
         self.committed = 0;
         self.committed_chars = 0;
+        self.wrote_above = false;
+    }
+
+    /// Whether rows were written above the live area since the last reprint, which then sit
+    /// directly above the rows still held.
+    pub fn has_committed(&self) -> bool {
+        self.wrote_above
     }
 
     pub fn notice(&mut self, text: impl Into<String>) {
@@ -1114,6 +1126,7 @@ impl Transcript {
         for (entry, skip) in std::mem::take(&mut self.retired) {
             entry_lines(&entry, width, skip, theme, self.glyphs, &mut out);
         }
+        self.wrote_above |= !out.is_empty();
         out
     }
 
@@ -1175,6 +1188,7 @@ impl Transcript {
             self.committed += 1;
             self.committed_chars = 0;
         }
+        self.wrote_above |= !out.is_empty();
         out
     }
 
@@ -1184,6 +1198,7 @@ impl Transcript {
         out.extend(self.live_lines(width, theme));
         self.committed = self.entries.len();
         self.committed_chars = 0;
+        self.wrote_above |= !out.is_empty();
         out
     }
 }
@@ -2891,6 +2906,38 @@ mod tests {
         call_with(&mut t, "a", "shell", serde_json::json!({"command": "go"}));
         result_with(&mut t, "a", "shell", true, "out");
         assert_eq!(text(&t.lines(40, &theme()))[1], "  | out");
+    }
+
+    #[test]
+    fn has_committed_follows_what_was_written_above_the_live_area() {
+        let mut t = Transcript::default();
+        assert!(!t.has_committed());
+        t.notice("one");
+        assert!(!t.has_committed());
+        assert_eq!(t.commit_within(40, &theme(), 1).len(), 1);
+        assert!(t.has_committed());
+        t.clear();
+        assert!(t.has_committed());
+        t.recommit();
+        assert!(!t.has_committed());
+
+        delta(&mut t, "abcdefghijklmnop");
+        assert_eq!(t.commit_within(8, &theme(), 1).len(), 1);
+        assert!(t.has_committed());
+        t.notice("later");
+        assert!(t.mirror_cut(1));
+        assert!(t.has_committed());
+        t.recommit();
+        assert!(!t.has_committed());
+
+        t.notice("held");
+        t.clear();
+        assert!(!t.has_committed());
+        assert!(!t.take_retired(40, &theme()).is_empty());
+        assert!(t.has_committed());
+        t.clear();
+        t.recommit();
+        assert!(!t.has_committed());
     }
 
     #[test]
