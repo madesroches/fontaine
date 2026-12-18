@@ -69,7 +69,9 @@ calls.
 - Cap: `MAX_RUNNING` (8) stays one session-wide cap that every agent's jobs count against. A new
   `MAX_RUNNING_PER_SUBAGENT = 2` caps the running jobs of any one non-root owner, so a fan-out of
   workers cannot take every slot from the main conversation. `has_room` becomes
-  `has_room_for(owner)`, checked again under the lock in `start`. A refusal past the per-agent
+  `has_room_for(owner) -> Result<(), JobError>`, which checks the per-subagent cap first
+  (`TooManyForAgent`) and then the session cap (`TooMany`); `start` runs the same check under
+  the lock. A refusal past the per-agent
   cap is `JobError::TooManyForAgent`, worded "you already run N monitors; stop one with
   job_cancel first".
 - `Jobs::owns_running(owner) -> bool` and `Jobs::stop_owned(owner)` (async). `stop_owned`
@@ -108,7 +110,11 @@ because they never enter the parent's inbox. `CoreWake::pending` is unchanged.
   monitor's lines as further turns, as it gets its subagents' reports. It still wakes on
   `tree.changed()`, which `push` notifies, or on its `WAKE_POLL` tick.
 - `launch` calls `shared.context.jobs.stop_owned(&shared.id).await` after `run_child` returns and
-  before it publishes the report. This covers a kill, a failure, a spent budget and the AFK stop.
+  before it publishes the report. This covers a kill, a failure and a spent budget. The AFK stop
+  (`handle_afk_stop`, `core/agent/afk.rs`) kills agents and then `kill_by_user`s every job in
+  `snapshot()`, which now includes subagents' monitors, so its own loop stops them and
+  `stop_owned` is the backstop. A killed subagent's monitors stop within `KILL_GRACE` plus
+  `terminate_all`'s stop bound after the kill.
   A `Done` end already has no running job, because `join_wait` waited them out. An idle kill and
   a retirement have no run and hence no running job. A final-exit `abort_all` aborts the task
   before this point, but `Jobs::force_stop_all` already stops every job.
@@ -116,6 +122,8 @@ because they never enter the parent's inbox. `CoreWake::pending` is unchanged.
 ### Toolsets (`agents/registry.rs`)
 
 - The built-in `worker` names `monitor` after `shell`.
+- `monitor` joins `SHELL_TOOLS` (`registry.rs:181`), so the `agent` listing tags a type that
+  names it as having a shell.
 - In `toolset`, a type that names `monitor` also gets `job_output` and `job_cancel`, as a type
   that names `agent` does. A type that disallows them still loses them.
 - `explore` and `reviewer` stay without `monitor`. `explore` has no command tool. A `reviewer`
@@ -152,8 +160,8 @@ because they never enter the parent's inbox. `CoreWake::pending` is unchanged.
 4. `core/child_runner.rs`: add `jobs` to `ChildContext`, extend `join_wait`, and call
    `stop_owned` in `launch`.
 5. `agents/registry.rs`: add `monitor` to `worker`, and grant `job_output` and `job_cancel` with
-   `monitor`. Fix the comment at line 180 ("`monitor` is root-only, so a subagent never holds
-   it").
+   `monitor`. Add `monitor` to `SHELL_TOOLS` and drop the comment at line 180 ("`monitor` is
+   root-only, so a subagent never holds it").
 6. `fontaine-tui`: add the owner name to `JobRow` and its panel line. Fix the `JobRow` doc
    (`agents_panel.rs:46`, "of the main agent").
 7. `agents/tree/inbox.rs:9`: fix the `NotificationKind::Job` doc ("of the main agent").
@@ -174,7 +182,7 @@ because they never enter the parent's inbox. `CoreWake::pending` is unchanged.
   `tests/goal.rs` (the `Start` / `JobInfo` literals gain `owner`)
 - `rust/fontaine-tui/src/agents_panel.rs`, `rust/fontaine-tui/src/ui/mod.rs`,
   `rust/fontaine-tui/src/ui/tests.rs` (`JobInfo` literals)
-- `docs/tools.md`, `docs/agents.md`, `docs/tui.md`
+- `docs/tools.md`, `docs/agents.md`, `docs/tui.md`, `CHANGELOG.md`
 - `tasks/fontaine_harness_plan.md` (Decisions)
 
 ## Trade-offs
@@ -182,12 +190,6 @@ because they never enter the parent's inbox. `CoreWake::pending` is unchanged.
 - **Per-owner registry vs one registry with an owner field.** One registry keeps the
   session-wide cap, the human panel, `/clear` termination and final-exit force-stop in one place.
   Separate registries per agent would need each of those to fan out. Owner field chosen.
-- **Stopping a subagent's monitors at its turn end vs keeping its run open.** Stopping them at the
-  first `Done` would make `monitor` useless to a worker. Its turn usually ends right after it
-  starts the watch, which is the point of the issue. Keeping the run open mirrors how a child
-  already waits for its own subagents, and means "no monitor outlives its owner" holds without
-  any monitor stopping early. The guarantee holds per run: a killed subagent's monitors stop when
-  its run settles, at most `KILL_GRACE` (30 s) plus the 2 s stop grace after the kill.
 
 ## Decisions
 
@@ -204,6 +206,8 @@ Lines to add to `tasks/fontaine_harness_plan.md`:
   shell call's timeout and cwd semantics.`
 - Tools: `2026-12-18: (#993) The 8-job cap stays session-wide and a subagent may run at most 2 jobs
   at once, so a fan-out of workers cannot take every slot from the main conversation.`
+- Agents: `2026-12-18: (#993) The built-in worker names monitor, as Claude Code's general-purpose
+  subagent holds Monitor, and a type that names monitor also gets job_output and job_cancel.`
 - TUI: `2026-12-18: (#993) The status bar's background-job count and the agents panel cover every
   agent's jobs, the panel naming a subagent owner; this supersedes the 2026-11-16 (#680) reason.`
 
@@ -220,8 +224,13 @@ Lines to add to `tasks/fontaine_harness_plan.md`:
   table: `worker` tools), and lines 95 and 175 (only a type naming `agent` gets `job_output` /
   `job_cancel`; naming `monitor` grants them too).
 - `docs/tui.md`: the agents panel names a subagent's job owner, and the status bar counts every
-  agent's jobs. Fix lines 127-128 (status bar covers main-conversation jobs only) and line 1635
-  (panel rows cover main-conversation jobs only).
+  agent's jobs. Fix lines 127-128 (status bar covers main-conversation jobs only), line 1635
+  (panel rows cover main-conversation jobs only), lines 1662-1663 (killing a job row tells the
+  job's owner, not "the main conversation") and lines 1669-1671 (only the main conversation's own
+  jobs start a main-conversation turn; a subagent's job ends or monitor lines go to that
+  subagent).
+- `CHANGELOG.md`: an `[Unreleased]` line saying subagents (and the built-in `worker`) can use
+  `monitor`, each job belonging to the agent that started it.
 
 ## Testing Strategy
 
@@ -247,7 +256,10 @@ Update `an_agent_id_reaches_the_agent_seam_from_a_subagent_and_other_ids_do_not`
 subagent's `{}` now lists its own jobs, and `job-0000` gets the unknown-job error.
 
 Registry unit tests: `worker` includes `monitor`, and naming `monitor` grants `job_output` /
-`job_cancel` unless they are disallowed.
+`job_cancel` unless they are disallowed. Update
+`shell_or_powershell_counts_and_monitor_does_not` (~995-1005; rename it): `["read", "monitor"]`
+now tags as having a shell, and its `["shell(git *)", "monitor"]` "limited shell" case changes
+to match, since `monitor` takes no specifiers.
 
 Core:
 - A `TreeJobs` test that a note for a subagent owner lands in that node's inbox and not the
