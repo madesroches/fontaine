@@ -68,7 +68,8 @@ row 26-29:  input box, status     row 26-29:  input box, status
 `draw_transcript` aligns the held rows:
 
 - **Top**, directly under the transcript area's top row, when the shown transcript has rows
-  written above the live area (anything committed since the last reprint or `/clear`). Those rows
+  written above the live area since the last reprint (anything committed, or retired by a
+  `/rewind` or a device-side cut and then written; `/clear` reprints, so it resets). Those rows
   sit immediately above the live area's top row (ratatui's `insert_before` writes there, or into
   scrollback when the live area fills the screen), so top alignment makes the transcript
   continuous. The unused rows of the transcript area fall between the transcript's last row and
@@ -78,11 +79,15 @@ row 26-29:  input box, status     row 26-29:  input box, status
 
 ### Interface
 
-- `Transcript::has_committed(&self) -> bool` in `rust/fontaine-tui/src/transcript.rs`:
-  `self.committed > 0 || self.committed_chars > 0`. `recommit` and `clear` already reset both
-  fields, so a reprint (agent switch, Ctrl-L, resize, closing a tall one-off overlay) and `/clear`
-  return to bottom alignment until something commits again. `committed_chars` covers a streaming
-  reply that is partly written while `committed` is still 0.
+- `Transcript::has_committed(&self) -> bool` in `rust/fontaine-tui/src/transcript.rs` returns a
+  new `wrote_above: bool` field. `take_retired`, `commit_within` and `commit_all` set it when they
+  return any line; only `recommit` resets it. So a reprint (agent switch, Ctrl-L, resize, closing
+  a tall one-off overlay, `/clear`) returns to bottom alignment until something is written again,
+  and a streaming reply that is partly written counts. `committed`/`committed_chars` are not
+  used: `clear` (as `/rewind` calls it, without a reprint) zeroes them and retires the held
+  entries, which `draw_frame` then writes right above the live area, and `mirror_cut` zeroes
+  `committed_chars` after a partly committed reply; both would report nothing written while rows
+  sit above the live area. `clear` and `mirror_cut` themselves do not change.
 - `draw_transcript` reads `app.shown().has_committed()` and computes `spare` (the blank rows) as
   today, putting them below the rows when anchored to the top and above them otherwise.
 
@@ -93,9 +98,12 @@ and gets the fix too; the linear renderer does not use `draw_transcript`.
 
 ## Implementation Steps
 
-1. `rust/fontaine-tui/src/transcript.rs`: add `Transcript::has_committed`, with a unit test that
-   it is false for a new transcript, true after `commit_within` releases a row (whole entry and
-   partial streaming reply), and false again after `recommit` and after `clear`.
+1. `rust/fontaine-tui/src/transcript.rs`: add the `wrote_above` field and
+   `Transcript::has_committed`, with a unit test that it is false for a new transcript, true
+   after `commit_within` releases a row (whole entry and partial streaming reply), still true
+   after `clear` and after `mirror_cut` of a partly committed reply, true after `take_retired`
+   returns the rows `clear` retired from a transcript that had committed nothing, and false
+   again after `recommit` (including `clear` then `recommit`, the `/clear` path).
 2. `rust/fontaine-tui/src/view.rs`: in `draw_transcript`, anchor the held rows at the top of the
    area when `app.shown().has_committed()`, at the bottom otherwise. Update its comment to say
    why (rows already written sit right above the area). In `screen.rs` `draw_frame` (~line 473),
@@ -118,6 +126,9 @@ and gets the fix too; the linear renderer does not use `draw_transcript`.
      rows absorb new rows without committing.
    - `issue_990_shrinking_the_input_box_leaves_no_gap`: a tall transcript, type a five-line
      input, render, clear the input, render; the committed rows and the held rows are contiguous.
+   - `issue_990_a_rewind_leaves_no_gap`: a tall transcript with rows committed and rows held,
+     `app.transcript.clear()` without a reprint (as `run_rewind` does), a notice, render; the
+     notice sits directly under the last retired row with no empty row between.
    - Keep `a_short_transcript_stays_above_the_input_and_nothing_is_committed` and
      `first_entries_sit_directly_above_the_input` passing unchanged (bottom alignment before any
      commit).
@@ -129,7 +140,7 @@ and gets the fix too; the linear renderer does not use `draw_transcript`.
 
 ## Files to Modify
 
-- `rust/fontaine-tui/src/transcript.rs`: `has_committed` and its test.
+- `rust/fontaine-tui/src/transcript.rs`: `wrote_above`, `has_committed` and its test.
 - `rust/fontaine-tui/src/view.rs`: `draw_transcript` alignment.
 - `rust/fontaine-tui/src/screen.rs`: regression tests and the reprint comment in `draw_frame`.
 - `rust/fontaine-tui/examples/live_area.rs`: `approval` mode.
@@ -156,6 +167,8 @@ and gets the fix too; the linear renderer does not use `draw_transcript`.
 
 ## Decisions
 
+- AFK: `has_committed` is a sticky flag set whenever rows are written above the live area and reset only by `recommit`, so `/rewind` and the device-side `mirror_cut` anchor to the top too, rather than accepting a bottom-aligned exception — it is a local change to `transcript.rs` that leaves no known gap.
+
 ## Documentation
 
 - `docs/tui.md`, the live-area paragraph near the top ("A short transcript, typically just the
@@ -170,9 +183,9 @@ and gets the fix too; the linear renderer does not use `draw_transcript`.
 
 ## Testing Strategy
 
-- Unit: `Transcript::has_committed` across commit, partial streaming commit, `recommit` and
-  `clear`.
-- vt100 harness (`screen.rs` `emulated`): the two `issue_990_*` regression tests above. The bug
+- Unit: `Transcript::has_committed` across commit, partial streaming commit, `clear`,
+  `take_retired`, `mirror_cut` and `recommit`.
+- vt100 harness (`screen.rs` `emulated`): the three `issue_990_*` regression tests above. The bug
   reproduces in this harness (14 empty rows at 80x30 before the fix), so it is pinned there; the
   harness also checks the emulator against ratatui's model on every frame and fails any erase
   from the top-left corner or any scroll-up.
