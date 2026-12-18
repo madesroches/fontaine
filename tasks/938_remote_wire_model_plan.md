@@ -107,8 +107,14 @@ Transport changes:
 - Frame decoding cannot regress into dropping the connection on a newer host's event, because
   `RemoteEvent`, `Dialog` and `Entry` all absorb unknown kinds. An event of a known kind can
   still fail to decode (such as `set` without `at`), and that now fails the whole host frame.
-  `link.rs` clears `progress.epoch` and `progress.last_seq` before returning `Lost` for an
-  undecodable host frame, as it does for the oversized stand-in. Android connects through
+  `next_frame` runs on the reader task, which cannot see `progress`, so it returns a distinct
+  `Frame::Undecodable(AttachError)` when the `HostMsg` JSON decode fails; I/O losses and bad
+  frames (`TooLarge`, `Timeout`) stay `Frame::Lost`. `spawn_reader` treats `Undecodable` as a
+  last frame, as it does `Lost`, and `pump_frames` clears `progress.epoch` and
+  `progress.last_seq` for that variant only, then returns `Ended::Lost`, as it does for the
+  oversized stand-in. `first_reply` in `client.rs` treats it like `Frame::Lost`. I/O losses and
+  bad frames keep progress: a replayed frame is never over the cap, because `Hub::publish` swaps
+  an over-cap frame for the stand-in, and a timeout is a stall. Android connects through
   `Controller`, whose `run_session` seeds `progress` from the stored resume point and writes it
   back only when `epoch` and `last_seq` are both `Some`. So `run_session` calls
   `inner.resume.forget(&session)` (`ResumePoints::forget` exists) when the link ends with either
@@ -184,13 +190,12 @@ New module `fontaine-remote/src/device.rs`:
   the table does not hold shows as itself. They move from Android.
 - `MessageIds::new(prefix)` produces `<prefix>-<hex8>-<n>`, with the tag from `fresh_key()`. The TUI
   uses prefix `c` and Android uses `a`, as today. `MessageIds::next()`.
-- `route_line(text: &str, lines: bool, id: String) -> Result<ClientMsg, Refused>` takes a trimmed,
+- `route_line(text: &str, lines: bool, id: String) -> Option<ClientMsg>` takes a trimmed,
   non-empty line:
-  - a `!` line to a host without `lines` is `Err(Refused::OldHostShell)`;
+  - a `!` line to a host without `lines` is `None`, the old-host shell refusal, which each caller
+    shows as `device::OLD_HOST_SHELL`;
   - a host with `lines` gets `Line`;
   - otherwise a `/` line is `Slash` and anything else is `Prompt`.
-
-  `Refused::describe()` returns `OLD_HOST_SHELL`.
 - `approval_answer(id, choice, feedback, offered: &[String]) -> Option<ClientMsg>` returns `None`
   for `ALWAYS_ALLOW` (any case) or a choice the dialog did not offer. Blank feedback becomes `None`.
 - `device_choices(choices) -> impl Iterator<Item = &str>` returns the offered labels without
@@ -279,8 +284,10 @@ Each UI keeps its own local commands and rendering:
    `HostMsg::Event`, `ClientEvent::Event` and `Hub::publish`, and add `RemoteEvent::Oversized`.
    Update `link.rs`, `hub.rs` tests and `tests/loopback.rs` to publish real events (for example
    `RemoteEvent::Truncate { len: n, agent: None }`). Move Android's `model.rs` tests here; the
-   moved todo assertion becomes `TodoStatus::InProgress`. In `link.rs`, clear `progress.epoch` and
-   `progress.last_seq` before returning `Lost` for an undecodable host frame. In
+   moved todo assertion becomes `TodoStatus::InProgress`. In `link.rs`, add `Frame::Undecodable` for a failed
+   `HostMsg` decode: `spawn_reader` ends on it, `pump_frames` clears `progress.epoch` and
+   `progress.last_seq` for it only and returns `Ended::Lost`. In `client.rs`, `first_reply`
+   treats it like `Frame::Lost`. In
    `fontaine-remote/src/controller.rs`, `run_session` forgets the session's resume point when
    the link ends with `epoch` or `last_seq` cleared.
 2. **fontaine-remote rules and helpers.** Add `device.rs`, `error_chain.rs` and `fs.rs` with
@@ -387,7 +394,7 @@ All unit tests run against constructed values, with no network.
     - an agent transcript is created on first mention;
   - `apply_snapshot` drops agents absent from the snapshot.
 - **fontaine-remote `device`:**
-  - `route_line`: a `!` line without `lines` is refused with `OLD_HOST_SHELL`; with `lines`,
+  - `route_line`: a `!` line without `lines` is `None` (the `OLD_HOST_SHELL` refusal); with `lines`,
     every line is `Line`; without it, `/x` is `Slash` and text is `Prompt`;
   - `approval_answer` refuses `always allow` in any case and un-offered choices, and blank feedback
     becomes `None`;
