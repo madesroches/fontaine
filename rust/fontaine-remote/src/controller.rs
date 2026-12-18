@@ -505,6 +505,10 @@ async fn run_session(
         sessions.remove(&session);
         if let (Some(epoch), Some(last_seq)) = (progress.epoch, progress.last_seq) {
             inner.resume.set(session, (epoch, last_seq));
+        } else {
+            // Progress cleared (an undecodable or oversized frame): the hub would replay the
+            // same frame, so the stale point must go in the same critical section.
+            inner.resume.forget(&session);
         }
     }
     // Only the host's own goodbye ends a session binding; a lost connection or this app's
@@ -516,11 +520,6 @@ async fn run_session(
         })
     {
         let _ = inner.events.send(ControllerEvent::StoreFailed(e));
-    }
-    // A link that ended with its progress cleared (an undecodable or oversized frame) must not
-    // resume from the stale point: the hub would replay the same frame.
-    if progress.epoch.is_none() || progress.last_seq.is_none() {
-        inner.resume.forget(&session);
     }
     let _: Ended = ended;
     let _ = inner.events.send(ControllerEvent::SessionDown(session));
