@@ -47,6 +47,20 @@ rows, a question or elicitation prompt. The approval is the tallest and most fre
 Main-agent and subagent prompts are drawn by the same code, so both show it, and the gap's height
 tracks the dialog's height.
 
+The reproduction above, before and after the fix:
+
+```
+before (bottom-aligned)           after (top-aligned)
+scrollback: … note 52             scrollback: … note 52
+row 0:      <blank>               row 0:      note 53
+…           <blank> x14           …           …
+row 14:     note 53               row 10:     [exit code 0]
+…                                 row 11:     <blank> x14
+row 24:     [exit code 0]         …
+row 25:     · Working…            row 25:     · Working…
+row 26-29:  input box, status     row 26-29:  input box, status
+```
+
 ## Design
 
 ### Anchor rule
@@ -77,25 +91,6 @@ as they are. `view::height` and `view::chrome` are unaffected, since alignment d
 many rows are needed. The remote client (`remote/client_ui.rs`) draws through the same `view::draw`
 and gets the fix too; the linear renderer does not use `draw_transcript`.
 
-### Why the padding is consumed without scrolling
-
-The padding is inside the live area. New entries extend the held rows downward into it; nothing
-is committed until `held + chrome` exceeds the screen again, which is exactly when the padding is
-gone. So padding never reaches scrollback, and held rows no longer shift up on every new line
-while padding exists.
-
-```
-before (bottom-aligned)           after (top-aligned)
-scrollback: … note 52             scrollback: … note 52
-row 0:      <blank>               row 0:      note 53
-…           <blank> x14           …           …
-row 14:     note 53               row 10:     [exit code 0]
-…                                 row 11:     <blank> x14
-row 24:     [exit code 0]         …
-row 25:     · Working…            row 25:     · Working…
-row 26-29:  input box, status     row 26-29:  input box, status
-```
-
 ## Implementation Steps
 
 1. `rust/fontaine-tui/src/transcript.rs`: add `Transcript::has_committed`, with a unit test that
@@ -103,15 +98,24 @@ row 26-29:  input box, status     row 26-29:  input box, status
    partial streaming reply), and false again after `recommit` and after `clear`.
 2. `rust/fontaine-tui/src/view.rs`: in `draw_transcript`, anchor the held rows at the top of the
    area when `app.shown().has_committed()`, at the bottom otherwise. Update its comment to say
-   why (rows already written sit right above the area).
+   why (rows already written sit right above the area). In `screen.rs` `draw_frame` (~line 473),
+   reword the reprint comment: the gap no longer appears, but rows committed under a tall
+   one-off overlay leave the last messages out of sight above the screen, so the transcript is
+   written again.
 3. `rust/fontaine-tui/src/screen.rs` tests:
    - `issue_990_closing_an_approval_leaves_no_gap_in_the_transcript` (vt100 harness, 80x30 and a
      second size such as 100x40): 60 notices, running turn, a shell call with output, an approval
      with a 20-row diff preview, close it. Assert that every row from `note 0` through the shell
      card's `[exit code 0]` row, across scrollback and the visible rows, is non-empty, and that
-     the frames pass `Harness::render`'s checks. Then add an assistant reply and an `agent` call
-     and assert they sit directly under the shell card with no empty row between, and that the
-     scrollback did not grow (the padding was consumed, not scrolled).
+     the frames pass `Harness::render`'s checks. Then add an assistant reply (no trailing
+     newline, which would render a blank row) and an `agent` call, with the turn still running
+     throughout, and assert they sit directly under the shell card with no empty row between,
+     and that the scrollback did not grow (the padding was consumed, not scrolled). The reply and
+     the `agent` card together must stay under the padding at each size (14 rows at 80x30, 19 at
+     100x40; the spinner is hidden while the prompt is open), or the scrollback assertion fails
+     for the wrong reason. The no-empty-row assertion from `note 0` to `[exit code 0]` is the one
+     that pins the bug: the follow-up assertions also pass before the fix, because bottom-aligned
+     rows absorb new rows without committing.
    - `issue_990_shrinking_the_input_box_leaves_no_gap`: a tall transcript, type a five-line
      input, render, clear the input, render; the committed rows and the held rows are contiguous.
    - Keep `a_short_transcript_stays_above_the_input_and_nothing_is_committed` and
@@ -127,7 +131,7 @@ row 26-29:  input box, status     row 26-29:  input box, status
 
 - `rust/fontaine-tui/src/transcript.rs`: `has_committed` and its test.
 - `rust/fontaine-tui/src/view.rs`: `draw_transcript` alignment.
-- `rust/fontaine-tui/src/screen.rs`: regression tests.
+- `rust/fontaine-tui/src/screen.rs`: regression tests and the reprint comment in `draw_frame`.
 - `rust/fontaine-tui/examples/live_area.rs`: `approval` mode.
 - `docs/tui.md`: live-area paragraph.
 - `tasks/design/testing.md`: mention `live_area approval` in "Reproducing terminal layout bugs".
@@ -147,7 +151,8 @@ row 26-29:  input box, status     row 26-29:  input box, status
   full screen. Rejected.
 - **Top alignment always**: would move a short startup transcript to the top of the screen, away
   from the input box, against the current documented look. Rejected in favour of aligning to the
-  top only once something has been committed.
+  top only once something has been committed. `tasks/completed/tui_fill_screen_plan.md` made
+  the same choice for the padded live area, rejecting bottom anchoring because it leaves a gap.
 
 ## Decisions
 
@@ -190,3 +195,5 @@ The vt100 harness cannot see how tmux treats erases, so check the reported termi
    `note 53`.
 
 ## Open Questions
+
+None.
