@@ -16,6 +16,7 @@ use tokio::time::Instant;
 
 use crate::binding::ControllerBinding;
 use crate::link::{Ended, Frame, Link, Progress, next_frame, pump};
+use crate::mirror::RemoteEvent;
 use crate::paired::ClientStore;
 use crate::protocol::{
     Auth, ClientMsg, HostMsg, Level, MAX_MESSAGE_BYTES, Reason, VERSION, sanitize_label,
@@ -130,6 +131,7 @@ pub(crate) fn connect_error(error: impl std::error::Error + Send + Sync + 'stati
 
 /// What the caller's loop sees.
 #[derive(Debug)]
+#[allow(clippy::large_enum_variant)] // moved once through a channel; boxing would change every pattern on the typed event
 pub enum ClientEvent {
     /// The host confirmed the pairing and this device is stored.
     Paired,
@@ -146,7 +148,7 @@ pub enum ClientEvent {
     Event {
         epoch: u64,
         seq: u64,
-        event: serde_json::Value,
+        event: RemoteEvent,
     },
     Notice {
         severity: Level,
@@ -426,7 +428,7 @@ async fn first_reply(
             }
             Frame::Host(HostMsg::Rejected { reason }) => Err(AttachError::Rejected(reason)),
             Frame::Host(other) => Err(AttachError::protocol(format!("{other:?}"))),
-            Frame::Lost(error) => Err(error),
+            Frame::Lost(error) | Frame::Undecodable(error) => Err(error),
         }
     };
     tokio::time::timeout(PAIRING_WINDOW, answer)

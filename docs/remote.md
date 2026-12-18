@@ -456,4 +456,5 @@ a line and exits 0.
   to: the device is refused with `too_large` (exit code 3). Starting a new session or `/clear`
   makes it attachable again.
 - The device paints from the host's events, so a surface the host adds without a mirror event does
-  not appear on a device until the mirror covers it.
+  not appear on a device until the mirror covers it. An attached terminal shows an entry kind from a
+  newer host as a notice instead of disconnecting.

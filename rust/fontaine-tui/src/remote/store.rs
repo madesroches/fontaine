@@ -5,7 +5,7 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
-use fontaine_remote::{ClientStore, HostBindings, StoredBinding, fresh_key};
+use fontaine_remote::{ClientStore, HostBindings, StoredBinding};
 use fontaine_sdk::core::{file_lock, owner_only};
 
 const DEVICE_KEY: &str = "attach_device.key";
@@ -60,19 +60,8 @@ fn key_at(path: &Path) -> io::Result<[u8; 32]> {
     if let Some(parent) = path.parent() {
         ensure_dir(parent)?;
     }
-    let read = |path: &Path| -> io::Result<[u8; 32]> {
-        let bytes = std::fs::read(path)?;
-        bytes
-            .try_into()
-            .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "the key file is not 32 bytes"))
-    };
-    // Written whole and renamed into place, so a reader or a crash never sees a partial key.
-    if path.exists() {
-        return read(path);
-    }
-    let key = fresh_key();
-    owner_only::write_atomic(path, &key)?;
-    Ok(key)
+    // The SDK's writer keeps the key owner-only on Windows too, which the crate's own cannot.
+    fontaine_remote::fs::device_key_at(path, owner_only::write_atomic)
 }
 
 fn read_text(path: &Path) -> io::Result<Option<String>> {

@@ -1,5 +1,5 @@
 //! The activity's error type: a message that keeps the EGL or camera status it came from as its
-//! `source()`, rendered once with `crate::error_chain::chain` where it is logged.
+//! `source()`, rendered once with `fontaine_remote::error_chain::chain` where it is logged.
 
 use std::error::Error as StdError;
 use std::fmt;

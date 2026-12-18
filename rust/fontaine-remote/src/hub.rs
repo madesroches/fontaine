@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use tokio::sync::Notify;
 
+use crate::mirror::RemoteEvent;
 use crate::protocol::{
     HOST_FRAME_CAP, HostMsg, Level, Reason, SNAPSHOT_PART_CAP, Sender, encode_frame, split_snapshot,
 };
@@ -267,7 +268,7 @@ impl Hub {
     /// Assigns the next sequence number, keeps the event in the ring and queues it to every
     /// device that is live. Called from the session's loop only, so the sequence and the
     /// snapshots the loop provides stay in step.
-    pub fn publish(&self, event: serde_json::Value) {
+    pub fn publish(&self, event: RemoteEvent) {
         let mut state = self.state();
         if state.closed {
             return;
@@ -284,7 +285,7 @@ impl Hub {
             frame = encode_frame(&HostMsg::Event {
                 epoch: self.epoch,
                 seq,
-                event: serde_json::json!({ "kind": "oversized" }),
+                event: RemoteEvent::Oversized,
             });
         }
         let frame = Arc::new(frame);
@@ -470,6 +471,34 @@ mod tests {
         }
     }
 
+    fn truncate(len: usize) -> RemoteEvent {
+        RemoteEvent::Truncate { len, agent: None }
+    }
+
+    fn set_text(text: String) -> RemoteEvent {
+        RemoteEvent::Set {
+            at: 0,
+            entry: crate::mirror::Entry::User(text),
+            agent: None,
+        }
+    }
+
+    #[test]
+    fn an_event_over_the_frame_cap_is_replaced_by_the_oversized_stand_in() {
+        let (hub, _) = hub(HubLimits::default());
+        let reg = hub
+            .register(&node("a"), "l", Some((hub.epoch(), 0)))
+            .unwrap();
+        hub.publish(set_text("x".repeat(HOST_FRAME_CAP)));
+        let Next::Frames(frames) = reg.queue.take() else {
+            panic!("frames");
+        };
+        let Ok(HostMsg::Event { seq: 1, event, .. }) = serde_json::from_slice(&frames[0]) else {
+            panic!("an event");
+        };
+        assert_eq!(event, RemoteEvent::Oversized);
+    }
+
     fn node(name: &str) -> Sender {
         name.to_string()
     }
@@ -478,14 +507,14 @@ mod tests {
     fn a_resume_inside_the_ring_replays_exactly_the_gap() {
         let (hub, _) = hub(HubLimits::default());
         for i in 0..5 {
-            hub.publish(serde_json::json!({ "n": i }));
+            hub.publish(truncate(i));
         }
         let reg = hub
             .register(&node("a"), "l", Some((hub.epoch(), 2)))
             .unwrap();
         assert_eq!(seqs(&reg.queue), vec![3, 4, 5]);
         assert!(!hub.snapshot_wanted());
-        hub.publish(serde_json::json!({ "n": 6 }));
+        hub.publish(truncate(6));
         assert_eq!(seqs(&reg.queue), vec![6]);
     }
 
@@ -496,7 +525,7 @@ mod tests {
             ..HubLimits::default()
         });
         for i in 0..10 {
-            hub.publish(serde_json::json!({ "n": i }));
+            hub.publish(truncate(i));
         }
         let reg = hub
             .register(&node("a"), "l", Some((hub.epoch(), 2)))
@@ -520,14 +549,14 @@ mod tests {
             }
             _ => panic!("a snapshot"),
         }
-        hub.publish(serde_json::json!({}));
+        hub.publish(truncate(0));
         assert_eq!(seqs(&reg.queue), vec![11]);
     }
 
     #[test]
     fn a_stale_or_absent_epoch_gets_a_snapshot_not_a_replay() {
         let (hub, _) = hub(HubLimits::default());
-        hub.publish(serde_json::json!({}));
+        hub.publish(truncate(0));
         let stale = hub
             .register(&node("a"), "l", Some((hub.epoch() ^ 1, 1)))
             .unwrap();
@@ -544,7 +573,7 @@ mod tests {
             ..HubLimits::default()
         });
         for _ in 0..20 {
-            hub.publish(serde_json::json!({ "pad": "x".repeat(100) }));
+            hub.publish(set_text("x".repeat(100)));
         }
         let state = hub.state();
         assert!(
@@ -565,7 +594,7 @@ mod tests {
             .register(&node("a"), "l", Some((hub.epoch(), 0)))
             .unwrap();
         for i in 0..10 {
-            hub.publish(serde_json::json!({ "n": i }));
+            hub.publish(truncate(i));
         }
         let Next::Frames(frames) = reg.queue.take() else {
             panic!("frames");
@@ -598,7 +627,7 @@ mod tests {
             ..HubLimits::default()
         });
         let reg = hub.register(&node("a"), "l", None).unwrap();
-        hub.publish(serde_json::json!({}));
+        hub.publish(truncate(0));
         let reg2 = hub
             .register(&node("b"), "l", Some((hub.epoch() ^ 1, 1)))
             .unwrap();
@@ -620,7 +649,7 @@ mod tests {
     fn a_snapshot_is_cut_to_small_parts_that_reassemble() {
         let (hub, _) = hub(HubLimits::default());
         let _reg = hub.register(&node("a"), "l", None).unwrap();
-        hub.publish(serde_json::json!({}));
+        hub.publish(truncate(0));
         let reg2 = hub
             .register(&node("b"), "l", Some((hub.epoch() ^ 1, 1)))
             .unwrap();
@@ -698,7 +727,7 @@ mod tests {
         let b = hub
             .register(&node("b"), "l", Some((hub.epoch(), 0)))
             .unwrap();
-        hub.publish(serde_json::json!({}));
+        hub.publish(truncate(0));
         assert_eq!(seqs(&a.queue), vec![1]);
         assert_eq!(seqs(&b.queue), vec![1]);
         assert!(hub.close_device("a", Close::Reject(Reason::Revoked)));

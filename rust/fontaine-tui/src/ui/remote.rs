@@ -1010,7 +1010,7 @@ impl<R: FnMut(&mut App)> Ui<R> {
             );
         }
         for event in running.mirror.diff(&self.app) {
-            hub.publish(serde_json::to_value(&event).expect("a remote event serializes"));
+            hub.publish(event);
         }
         if hub.snapshot_wanted() {
             let snapshot =

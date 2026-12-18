@@ -10,8 +10,8 @@ use fontaine_remote::{
     ClientEvent, ClientMsg, Close, Controller, ControllerBinding, ControllerEvent, ControllerState,
     ControllerStore, DIAL_ATTEMPT, DIAL_MAX, DeviceStore, DialError, Handled, HostBinding,
     HostSession, Hub, HubLimits, MemoryClientStore, MemoryControllerStore, MemoryDeviceStore,
-    Reason, RelayMode, RemoteServer, ResumePoints, Sender, ServerConfig, SessionKey, SystemClock,
-    Target, Ticket, Waker, send_message,
+    Reason, RelayMode, RemoteEvent, RemoteServer, ResumePoints, Sender, ServerConfig, SessionKey,
+    SystemClock, Target, Ticket, Waker, send_message,
 };
 use iroh::TransportAddr;
 use iroh::address_lookup::MemoryLookup;
@@ -336,7 +336,10 @@ async fn a_first_connection_gets_a_snapshot_then_events_in_order() {
         (host.hub.epoch(), 0, "{\"mirror\":0}")
     );
     for n in 1..=3 {
-        host.hub.publish(serde_json::json!({ "n": n }));
+        host.hub.publish(fontaine_remote::RemoteEvent::Truncate {
+            len: n as usize,
+            agent: None,
+        });
     }
     for want in 1..=3 {
         until(&mut client, |e| match e {
@@ -356,7 +359,10 @@ async fn a_dropped_connection_reconnects_with_resume_and_replays_only_the_gap() 
     let host = host().await;
     let (mut client, _store) = paired_client(&host, "a").await;
     serve_snapshot(&host, "{}").await;
-    host.hub.publish(serde_json::json!({ "n": 1 }));
+    host.hub.publish(fontaine_remote::RemoteEvent::Truncate {
+        len: 1,
+        agent: None,
+    });
     until(&mut client, |e| match e {
         ClientEvent::Event { seq: 1, .. } => Some(()),
         _ => None,
@@ -365,8 +371,14 @@ async fn a_dropped_connection_reconnects_with_resume_and_replays_only_the_gap() 
     // Cut the connection from the host's side while the session goes on publishing.
     let node = host.store.devices().unwrap().devices[0].node.clone();
     host.hub.close_device(&node, Close::Overflow);
-    host.hub.publish(serde_json::json!({ "n": 2 }));
-    host.hub.publish(serde_json::json!({ "n": 3 }));
+    host.hub.publish(fontaine_remote::RemoteEvent::Truncate {
+        len: 2,
+        agent: None,
+    });
+    host.hub.publish(fontaine_remote::RemoteEvent::Truncate {
+        len: 3,
+        agent: None,
+    });
     until(&mut client, |e| {
         matches!(e, ClientEvent::Reconnecting { .. }).then_some(())
     })
@@ -909,7 +921,10 @@ async fn a_controller_that_comes_back_on_a_new_port_is_redialed_and_resumes_from
     let mut first = controller_with(store.clone(), resume.clone()).await;
     bind(&host, &mut first).await;
     serve_snapshot(&host, "{}").await;
-    host.hub.publish(serde_json::json!({ "n": 1 }));
+    host.hub.publish(fontaine_remote::RemoteEvent::Truncate {
+        len: 1,
+        agent: None,
+    });
     until_event(&mut first, |e| match e {
         ControllerEvent::Session(_, ClientEvent::Event { seq: 1, .. }) => Some(()),
         _ => None,
@@ -917,8 +932,14 @@ async fn a_controller_that_comes_back_on_a_new_port_is_redialed_and_resumes_from
     .await;
     drop(first);
     tokio::time::sleep(Duration::from_secs(1)).await;
-    host.hub.publish(serde_json::json!({ "n": 2 }));
-    host.hub.publish(serde_json::json!({ "n": 3 }));
+    host.hub.publish(fontaine_remote::RemoteEvent::Truncate {
+        len: 2,
+        agent: None,
+    });
+    host.hub.publish(fontaine_remote::RemoteEvent::Truncate {
+        len: 3,
+        agent: None,
+    });
 
     // The same key, a new endpoint: the app after a resume.
     let mut second = controller_with(store, resume).await;
@@ -939,6 +960,53 @@ async fn a_controller_that_comes_back_on_a_new_port_is_redialed_and_resumes_from
     .await
     .expect("redialed in time");
     assert_eq!(seqs, vec![2, 3]);
+    host.server.shutdown().await;
+}
+
+#[tokio::test]
+async fn an_oversized_stand_in_forgets_the_resume_point_so_the_redial_gets_a_snapshot() {
+    let host = lookup_host().await;
+    let store = Arc::new(MemoryControllerStore::default());
+    let resume = ResumePoints::default();
+    let mut first = controller_with(store.clone(), resume.clone()).await;
+    bind(&host, &mut first).await;
+    serve_snapshot(&host, "{}").await;
+    host.hub.publish(RemoteEvent::Truncate {
+        len: 1,
+        agent: None,
+    });
+    until_event(&mut first, |e| match e {
+        ControllerEvent::Session(_, ClientEvent::Event { seq: 1, .. }) => Some(()),
+        _ => None,
+    })
+    .await;
+    drop(first);
+    tokio::time::sleep(Duration::from_secs(1)).await;
+
+    let mut second = controller_with(store, resume).await;
+    publish(&host, &second);
+    until_event(&mut second, session_up).await;
+    host.hub.publish(RemoteEvent::Set {
+        at: 0,
+        entry: fontaine_remote::mirror::Entry::User("x".repeat(fontaine_remote::HOST_FRAME_CAP)),
+        agent: None,
+    });
+    until_event(&mut second, session_down).await;
+    // Without the forgotten resume point the redial would replay the stand-in forever.
+    tokio::time::timeout(DIAL_ATTEMPT + DIAL_MAX + Duration::from_secs(10), async {
+        loop {
+            if host.hub.snapshot_wanted() {
+                host.hub.provide_snapshot("{}");
+            }
+            let event =
+                tokio::time::timeout(Duration::from_millis(100), second.events.recv()).await;
+            if let Ok(Some(ControllerEvent::Session(_, ClientEvent::Snapshot { .. }))) = event {
+                return;
+            }
+        }
+    })
+    .await
+    .expect("a snapshot after the redial");
     host.server.shutdown().await;
 }
 

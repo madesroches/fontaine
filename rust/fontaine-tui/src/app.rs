@@ -2396,7 +2396,11 @@ impl App {
                     summary: approval.request.summary.clone(),
                     reason: approval.request.reason.clone(),
                     choices: approval.device_choices(),
-                    preview: approval.request.preview.clone(),
+                    preview: approval
+                        .request
+                        .preview
+                        .as_ref()
+                        .map(crate::remote::preview_to_wire),
                     proposed_rule: approval.request.proposed_rule.clone(),
                 }
             }
@@ -2406,7 +2410,11 @@ impl App {
                     id,
                     agent: panel.agent.clone(),
                     index: panel.current_index(),
-                    questions: panel.all_questions().to_vec(),
+                    questions: panel
+                        .all_questions()
+                        .iter()
+                        .map(crate::remote::question_to_wire)
+                        .collect(),
                 }
             }
             PromptKind::Elicitation

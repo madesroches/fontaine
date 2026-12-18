@@ -16,8 +16,8 @@ use crate::app::{self, AgentHeader, DialogView, View};
 use crate::chrome::Chrome;
 use crate::commands::{self, device_entries, line};
 use crate::layout::{self, ChromeRects, Rect};
-use crate::model::{DiffKind, TodoItem};
 use crate::select::Block;
+use fontaine_remote::mirror::{DiffKind, TodoItem, TodoStatus};
 
 /// The drawer's agent dropdown: closed it shows the agent on screen, and a pick views that agent.
 /// A `!` marks an agent with a dialog waiting.
@@ -56,9 +56,9 @@ fn agent_header(ui: &Ui<'_>, header: &AgentHeader<'_>) {
 /// The host's todo list, read-only.
 fn todo_list(ui: &Ui<'_>, todos: &[TodoItem]) {
     for todo in todos {
-        let (mark, color) = match todo.status.as_str() {
-            "completed" => ("[x]", [0.5, 0.9, 0.5, 1.0]),
-            "in_progress" => ("[~]", [1.0, 0.85, 0.4, 1.0]),
+        let (mark, color) = match todo.status {
+            TodoStatus::Completed => ("[x]", [0.5, 0.9, 0.5, 1.0]),
+            TodoStatus::InProgress => ("[~]", [1.0, 0.85, 0.4, 1.0]),
             _ => ("[ ]", [0.7, 0.7, 0.7, 1.0]),
         };
         colored(ui, color, &format!("{mark} {}", todo.content));
@@ -498,7 +498,7 @@ fn session_tiles(ui: &Ui<'_>, view: &View<'_>, state: &mut UiState, taps: &mut V
     let done = view
         .todos
         .iter()
-        .filter(|t| t.status == "completed")
+        .filter(|t| t.status == TodoStatus::Completed)
         .count();
     let todos = format!("Todos {done}/{}##todos", view.todos.len());
     if styled_button(

@@ -5,7 +5,9 @@
 use std::collections::BTreeMap;
 use std::ops::RangeInclusive;
 
-use crate::model::{Entry, ToolStatus};
+#[cfg(test)]
+use fontaine_remote::mirror::ToolOutput;
+use fontaine_remote::mirror::{Entry, Severity, ToolStatus};
 
 /// Lines of a tool's output that are drawn, and so selectable and copied.
 const TOOL_OUTPUT_LINES: usize = 6;
@@ -138,11 +140,11 @@ pub fn blocks(
                 body.clone(),
             )),
             Entry::Notice {
-                warning, headline, ..
+                severity, headline, ..
             } => out.push(single(
                 vec![part(
                     headline.clone(),
-                    if *warning {
+                    if *severity == Severity::Warning {
                         ColorTag::Warning
                     } else {
                         ColorTag::Output
@@ -174,7 +176,7 @@ pub fn blocks(
                 if let ToolStatus::Failed(why) | ToolStatus::Denied(why) = status {
                     parts.push(part(why.clone(), ColorTag::Plain));
                 }
-                if let Some(body) = output {
+                if let Some(body) = output.as_ref().map(|o| o.text.as_str()) {
                     let shown: Vec<&str> = body.lines().take(TOOL_OUTPUT_LINES).collect();
                     if !shown.is_empty() {
                         parts.push(part(shown.join("\n"), ColorTag::Output));
@@ -186,7 +188,9 @@ pub fn blocks(
                 }
                 out.push(single(parts, copy));
             }
-            Entry::Shell { command, output } => {
+            Entry::Shell {
+                command, output, ..
+            } => {
                 let mut parts = vec![part(format!("$ {command}"), ColorTag::User)];
                 if !output.is_empty() {
                     parts.push(part(output.clone(), ColorTag::Output));
@@ -194,11 +198,12 @@ pub fn blocks(
                 let copy = joined(&parts);
                 out.push(single(parts, copy));
             }
-            Entry::Reasoning { text, .. } => {
+            Entry::Reasoning { .. } => {
                 if open_reasoning(at) {
+                    let text = entry.shown_reasoning().unwrap_or_default();
                     out.push(single(
-                        vec![part(text.clone(), ColorTag::Dim)],
-                        text.clone(),
+                        vec![part(text.to_string(), ColorTag::Dim)],
+                        text.to_string(),
                     ));
                 }
             }
@@ -357,7 +362,10 @@ mod tests {
             Entry::User("hi".into()),
             Entry::Reasoning {
                 text: "thinking".into(),
+                live: String::new(),
                 streaming: false,
+                clipped: false,
+                ended: true,
             },
         ];
         assert_eq!(blocks(&entries, none_open).len(), 1);
@@ -367,8 +375,11 @@ mod tests {
         assert_eq!(open[1].copy, "thinking");
 
         let streaming = [Entry::Reasoning {
-            text: "live".into(),
+            text: "raw".into(),
+            live: "live".into(),
             streaming: true,
+            clipped: false,
+            ended: false,
         }];
         assert!(blocks(&streaming, none_open).is_empty());
         assert_eq!(blocks(&streaming, |_| true)[0].copy, "live");
@@ -378,11 +389,14 @@ mod tests {
     fn a_tool_tail_is_drawn_dim_but_not_copied_and_shifts_no_block() {
         let entries = [
             Entry::Tool {
+                id: String::new(),
                 tool: "job_output".into(),
                 summary: "worker".into(),
                 call: "worker".into(),
                 status: ToolStatus::Pending,
+                ordinal: 0,
                 output: None,
+                diff: None,
             },
             Entry::User("next".into()),
         ];
@@ -401,11 +415,17 @@ mod tests {
     fn a_tool_block_holds_the_summary_the_reason_and_six_output_lines() {
         let output: Vec<String> = (1..=9).map(|i| format!("line {i}")).collect();
         let entries = [Entry::Tool {
+            id: String::new(),
             tool: "bash".into(),
             summary: "ls".into(),
             call: "ls".into(),
             status: ToolStatus::Failed("exit 1".into()),
-            output: Some(output.join("\n")),
+            ordinal: 0,
+            output: Some(ToolOutput {
+                text: output.join("\n"),
+                clipped: false,
+            }),
+            diff: None,
         }];
         let found = blocks(&entries, none_open);
         assert_eq!(found.len(), 1);
@@ -421,6 +441,7 @@ mod tests {
         let entries = [Entry::Shell {
             command: "ls".into(),
             output: "a\n[exit 0]".into(),
+            exit_code: Some(0),
         }];
         let found = blocks(&entries, none_open);
         assert_eq!(found.len(), 1);

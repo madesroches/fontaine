@@ -11,30 +11,35 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use fontaine_remote::device::{self, MessageIds};
+use fontaine_remote::mirror::{
+    self, Applied, Dialog, RemoteEvent, Severity, Snapshot, Status, TodoStatus, ToolStatus,
+    TranscriptSink,
+};
 use fontaine_remote::{
     AttachError, AttachOptions, Client, ClientEvent, ClientMsg, ClientStore, Level, Target,
-    WireAnswer,
 };
 use fontaine_sdk::core::config::{EditorMode, PermissionMode};
+use fontaine_sdk::core::notice::Severity as SdkSeverity;
 use fontaine_sdk::core::permissions::{Answer, ApprovalRequest, Offers};
+use fontaine_sdk::core::preview::{DiffKind, DiffLine, DiffPreview};
 use fontaine_sdk::core::tier::Tier;
-use fontaine_sdk::tools::ask_user::QuestionReply;
+use fontaine_sdk::tools::ask_user::{Question, QuestionOption, QuestionReply};
+use fontaine_sdk::tools::todo::{TodoItem, TodoStatus as SdkTodoStatus};
 use ratatui::backend::CrosstermBackend;
 use ratatui::crossterm::event::EnableBracketedPaste;
 use ratatui::crossterm::terminal::enable_raw_mode;
 use tokio::sync::{mpsc, oneshot};
 
-use super::event::{Dialog, RemoteEvent, Snapshot, Status};
 use crate::app::{Action, App, Input};
 use crate::commands::{Command, parse_command};
 use crate::screen::{Anchored, FrameWriter, Screen, Tty};
-use crate::transcript::Transcript;
+use crate::transcript::{self, Transcript};
 use crate::{
     LiveScreen, ReaderPause, TerminalGuard, hyperlink, linear, read_terminal, restore_terminal,
 };
 
 const HOST_SIDE: &str = "that runs at the host";
-const OLD_HOST_SHELL: &str = "this host is too old to run shell lines from a device";
 
 fn apply_status(app: &mut App, status: Status) {
     let mut session = app.session.clone();
@@ -49,11 +54,12 @@ fn apply_status(app: &mut App, status: Status) {
     if app.running != status.running {
         app.set_running(status.running);
     }
-    app.todos.set_items(status.todos);
+    app.todos
+        .set_items(status.todos.iter().map(todo_from_wire).collect());
     app.status.cwd = PathBuf::from(status.cwd);
     app.status.branch = status.branch;
     app.status.running_agents = status.running_agents;
-    // The host's list leads with a `main` row it adds in `Status::of`, which is not a tree agent.
+    // The host's list leads with a `main` row it adds in `status_of`, which is not a tree agent.
     app.agent_summaries = status
         .agents
         .into_iter()
@@ -67,74 +73,209 @@ fn apply_status(app: &mut App, status: Status) {
         .map(|(secs, waiting)| (Duration::from_secs(secs), waiting));
 }
 
+fn preview_from_wire(preview: mirror::DiffPreview) -> DiffPreview {
+    DiffPreview {
+        path: preview.path,
+        added: preview.added,
+        removed: preview.removed,
+        lines: preview
+            .lines
+            .into_iter()
+            .map(|line| DiffLine {
+                kind: match line.kind {
+                    mirror::DiffKind::Added => DiffKind::Added,
+                    mirror::DiffKind::Removed => DiffKind::Removed,
+                    mirror::DiffKind::Gap => DiffKind::Gap,
+                    mirror::DiffKind::Context | mirror::DiffKind::Unknown => DiffKind::Context,
+                },
+                old_no: line.old_no,
+                new_no: line.new_no,
+                text: line.text,
+            })
+            .collect(),
+        hidden: preview.hidden,
+    }
+}
+
+fn question_from_wire(question: mirror::Question) -> Question {
+    Question {
+        question: question.question,
+        header: question.header,
+        options: question
+            .options
+            .into_iter()
+            .map(|option| QuestionOption {
+                label: option.label,
+                description: option.description,
+            })
+            .collect(),
+        multi_select: question.multi_select,
+    }
+}
+
+fn todo_from_wire(item: &mirror::TodoItem) -> TodoItem {
+    TodoItem {
+        content: item.content.clone(),
+        status: match item.status {
+            TodoStatus::InProgress => SdkTodoStatus::InProgress,
+            TodoStatus::Completed => SdkTodoStatus::Completed,
+            TodoStatus::Pending | TodoStatus::Unknown => SdkTodoStatus::Pending,
+        },
+    }
+}
+
+/// The entry this terminal paints for what the host sent. A kind it does not know becomes a
+/// warning at the host's position, so every later position still lines up.
+pub(crate) fn from_wire(entry: mirror::Entry) -> transcript::Entry {
+    use transcript::Entry as Local;
+    match entry {
+        mirror::Entry::User(text) => Local::User(text),
+        mirror::Entry::Assistant { text, streaming } => Local::Assistant { text, streaming },
+        mirror::Entry::Tool {
+            id,
+            tool,
+            summary,
+            status,
+            ordinal,
+            call,
+            output,
+            diff,
+        } => Local::Tool {
+            id,
+            tool,
+            summary,
+            status: match status {
+                ToolStatus::Pending => transcript::ToolStatus::Pending,
+                ToolStatus::Done => transcript::ToolStatus::Done,
+                ToolStatus::Failed(why) => transcript::ToolStatus::Failed(why),
+                ToolStatus::Denied(why) => transcript::ToolStatus::Denied(why),
+                ToolStatus::Interrupted | ToolStatus::Unknown => {
+                    transcript::ToolStatus::Interrupted
+                }
+            },
+            ordinal,
+            call,
+            output: output.map(|o| transcript::ToolOutput {
+                text: o.text,
+                clipped: o.clipped,
+            }),
+            diff: diff.map(preview_from_wire),
+        },
+        mirror::Entry::Reasoning {
+            text,
+            live,
+            streaming,
+            clipped,
+            ended,
+        } => Local::Reasoning {
+            text,
+            live,
+            streaming,
+            clipped,
+            ended,
+        },
+        mirror::Entry::Notice {
+            severity,
+            headline,
+            hint,
+        } => Local::Notice {
+            severity: match severity {
+                Severity::Warning => SdkSeverity::Warning,
+                Severity::Info | Severity::Unknown => SdkSeverity::Info,
+            },
+            headline,
+            hint,
+        },
+        mirror::Entry::Attachment(name) => Local::Attachment(name),
+        mirror::Entry::Error(text) => Local::Error(text),
+        mirror::Entry::Shell {
+            command,
+            output,
+            exit_code,
+        } => Local::Shell {
+            command,
+            output,
+            exit_code,
+        },
+        mirror::Entry::Other(kind) => Local::Notice {
+            severity: SdkSeverity::Warning,
+            headline: format!("the host sent an entry this terminal cannot show ({kind})"),
+            hint: None,
+        },
+    }
+}
+
+/// The device's `App` as the shared mirror rules see it.
+struct AppSink<'a>(&'a mut App);
+
+impl AppSink<'_> {
+    /// The transcript an event is about: the main conversation, or a subagent's, started empty the
+    /// first time the host mentions it.
+    fn transcript(&mut self, agent: Option<&str>) -> &mut Transcript {
+        match agent {
+            Some(id) => &mut self.0.view_of(id.to_string()).transcript,
+            None => &mut self.0.transcript,
+        }
+    }
+
+    fn leave_dropped_view(&mut self) {
+        if self
+            .0
+            .viewing
+            .as_ref()
+            .is_some_and(|id| !self.0.agent_views.contains_key(id))
+        {
+            self.0.view(None);
+        }
+    }
+}
+
+impl TranscriptSink for AppSink<'_> {
+    fn set(&mut self, agent: Option<&str>, at: usize, entry: mirror::Entry) {
+        self.transcript(agent).mirror_set(at, from_wire(entry));
+    }
+
+    fn append(&mut self, agent: Option<&str>, at: usize, text: &str, streaming: bool) {
+        self.transcript(agent).mirror_append(at, text, streaming);
+    }
+
+    fn truncate(&mut self, agent: Option<&str>, len: usize) -> bool {
+        self.transcript(agent).mirror_truncate(len)
+    }
+
+    fn agent_gone(&mut self, agent: &str) {
+        self.0.agent_views.remove(agent);
+        self.leave_dropped_view();
+    }
+
+    fn retain_agents(&mut self, keep: &dyn Fn(&str) -> bool) {
+        self.0.agent_views.retain(|id, _| keep(id));
+        self.leave_dropped_view();
+    }
+}
+
 /// Applies one host event to the device's `App`. A dialog is returned for the caller to install,
 /// since it needs the device's own bookkeeping.
 pub(crate) fn apply_event(app: &mut App, event: RemoteEvent) -> Option<Option<Dialog>> {
-    match event {
-        RemoteEvent::Set { at, entry, agent } => transcript_of(app, agent).mirror_set(at, entry),
-        RemoteEvent::Append {
-            at,
-            text,
-            streaming,
-            agent,
-        } => transcript_of(app, agent).mirror_append(at, &text, streaming),
-        RemoteEvent::Truncate { len, agent } => {
-            let main = agent.is_none();
-            let cut = transcript_of(app, agent).mirror_truncate(len);
-            // A clear on the host; a rewind keeps a non-zero length and does not reprint.
-            if main && len == 0 && cut {
-                app.reprint = true;
-            }
-        }
-        RemoteEvent::AgentGone { agent } => {
-            app.agent_views.remove(&agent);
-            if app.viewing.as_deref() == Some(agent.as_str()) {
-                app.view(None);
-            }
-        }
-        RemoteEvent::Status { status } => apply_status(app, *status),
-        RemoteEvent::Dialog { dialog } => return Some(dialog),
+    match mirror::apply_event(&mut AppSink(app), event) {
+        // A clear on the host; a rewind keeps a non-zero length and does not reprint.
+        Applied::Cleared => app.reprint = true,
+        Applied::Status(status) => apply_status(app, *status),
+        Applied::Dialog(dialog) => return Some(dialog),
+        Applied::Transcript | Applied::Ignored => {}
     }
     None
 }
 
-/// The transcript an event is about: the main conversation, or a subagent's, started empty the
-/// first time the host mentions it.
-fn transcript_of(app: &mut App, agent: Option<String>) -> &mut Transcript {
-    match agent {
-        Some(id) => &mut app.view_of(id).transcript,
-        None => &mut app.transcript,
-    }
-}
-
 /// Replaces what the device shows with the host's whole state.
 pub(crate) fn apply_snapshot(app: &mut App, snapshot: Snapshot) -> Option<Dialog> {
-    app.transcript.mirror_truncate(0);
-    for (at, entry) in snapshot.entries.into_iter().enumerate() {
-        app.transcript.mirror_set(at, entry);
-    }
-    app.agent_views
-        .retain(|id, _| snapshot.agent_entries.contains_key(id));
-    if app
-        .viewing
-        .as_ref()
-        .is_some_and(|id| !app.agent_views.contains_key(id))
-    {
-        app.view(None);
-    }
-    for (id, entries) in snapshot.agent_entries {
-        let transcript = &mut app.view_of(id).transcript;
-        transcript.mirror_truncate(0);
-        for (at, entry) in entries.into_iter().enumerate() {
-            transcript.mirror_set(at, entry);
-        }
-    }
+    let (status, dialog) = mirror::apply_snapshot(&mut AppSink(app), snapshot);
     // What scrollback holds of the old state is stale: the screen is written again from the top.
     app.reprint = true;
-    if let Some(status) = snapshot.status {
+    if let Some(status) = status {
         apply_status(app, status);
     }
-    snapshot.dialog
+    dialog
 }
 
 /// The dialog the host showed, as the device has it open.
@@ -167,8 +308,7 @@ pub(crate) struct RemoteClientUi {
     shown: Option<Dialog>,
     /// Set while an answer sent to the host has not yet closed the dialog.
     answer_sent: bool,
-    next_id: u64,
-    session: String,
+    ids: MessageIds,
     /// The modes the host lets a device pick, from its last status; empty for an older host.
     modes: Vec<String>,
     /// Whether the host classifies a `Line`, from its last status; an older host would drop the
@@ -185,8 +325,7 @@ impl RemoteClientUi {
             waiting: None,
             shown: None,
             answer_sent: false,
-            next_id: 0,
-            session: uuid::Uuid::new_v4().to_string(),
+            ids: MessageIds::new("c"),
             modes: Vec::new(),
             lines: false,
         }
@@ -205,11 +344,6 @@ impl RemoteClientUi {
             next = (next + 1) % self.modes.len();
         }
         self.modes.get(next).cloned()
-    }
-
-    fn message_id(&mut self) -> String {
-        self.next_id += 1;
-        format!("c-{}-{}", &self.session[..8], self.next_id)
     }
 
     pub(crate) fn event(&mut self, event: RemoteEvent) {
@@ -262,11 +396,11 @@ impl RemoteClientUi {
                     tier: Tier::Human,
                     reason,
                     offers: Offers {
-                        session: choices.iter().any(|c| c == "allow session"),
+                        session: choices.iter().any(|c| c == device::ALLOW_SESSION),
                         always: false,
                     },
                     proposed_rule,
-                    preview,
+                    preview: preview.map(preview_from_wire),
                 };
                 let (reply, answer) = oneshot::channel();
                 self.app.begin_approval(request, reply);
@@ -278,7 +412,8 @@ impl RemoteClientUi {
                 index,
                 questions,
             }) => {
-                let Some(question) = questions.get(index).cloned() else {
+                let Some(question) = questions.into_iter().nth(index).map(question_from_wire)
+                else {
                     return;
                 };
                 let options = question.options.iter().map(|o| o.label.clone()).collect();
@@ -294,6 +429,9 @@ impl RemoteClientUi {
             }
             Some(Dialog::HostOnly { what }) => {
                 self.app.attach_notice = Some(format!("the host is waiting on {what}"));
+            }
+            Some(Dialog::Unknown) => {
+                self.app.attach_notice = Some("the host is waiting on a prompt".to_string());
             }
         }
     }
@@ -331,19 +469,17 @@ impl RemoteClientUi {
                 let id = *id;
                 self.waiting = None;
                 let (choice, feedback) = match picked {
-                    Answer::AllowOnce => ("allow once", None),
-                    Answer::AllowSession => ("allow session", None),
-                    Answer::Deny { feedback } => ("deny", feedback),
+                    Answer::AllowOnce => (device::ALLOW_ONCE, None),
+                    Answer::AllowSession => (device::ALLOW_SESSION, None),
+                    Answer::Deny { feedback } => (device::DENY, feedback),
                     // The device never offers these; deny rather than guess.
-                    Answer::AllowAlways | Answer::AllowUpdated { .. } => ("deny", None),
+                    Answer::AllowAlways | Answer::AllowUpdated { .. } => (device::DENY, None),
                 };
-                Some(ClientMsg::ApprovalAnswer {
-                    id,
-                    answer: WireAnswer {
-                        choice: choice.to_string(),
-                        feedback,
-                    },
-                })
+                let offered: &[String] = match &self.shown {
+                    Some(Dialog::Approval { choices, .. }) => choices,
+                    _ => &[],
+                };
+                device::approval_answer(id, choice, feedback, offered)
             }
             Waiting::Question {
                 id,
@@ -406,12 +542,9 @@ impl RemoteClientUi {
         if text.is_empty() {
             return Outcome::Nothing;
         }
-        let message_id = self.message_id();
+        let message_id = self.ids.next();
         if text.starts_with('!') {
-            if !self.lines {
-                return self.local(OLD_HOST_SHELL);
-            }
-            return Outcome::Send(ClientMsg::Line { message_id, text });
+            return self.route(text, message_id);
         }
         match parse_command(&text) {
             Some(Command::Other { name, .. }) if name == "detach" => Outcome::Detach,
@@ -451,13 +584,14 @@ impl RemoteClientUi {
             }
             Some(Command::Copy(argument)) => self.copy(&argument),
             Some(Command::Theme(_)) => self.local("the theme is set in this terminal's own config"),
-            Some(_) if self.lines => Outcome::Send(ClientMsg::Line { message_id, text }),
-            Some(_) => Outcome::Send(ClientMsg::Slash {
-                message_id,
-                line: text,
-            }),
-            None if self.lines => Outcome::Send(ClientMsg::Line { message_id, text }),
-            None => Outcome::Send(ClientMsg::Prompt { message_id, text }),
+            _ => self.route(text, message_id),
+        }
+    }
+
+    fn route(&mut self, text: String, message_id: String) -> Outcome {
+        match device::route_line(&text, self.lines, message_id) {
+            Some(message) => Outcome::Send(message),
+            None => self.local(device::OLD_HOST_SHELL),
         }
     }
 
@@ -490,7 +624,7 @@ impl RemoteClientUi {
             Action::Quit => Outcome::Detach,
             Action::CycleMode => match self.next_mode() {
                 Some(mode) => Outcome::Send(ClientMsg::SetMode {
-                    message_id: self.message_id(),
+                    message_id: self.ids.next(),
                     mode,
                 }),
                 None => self.local("the mode is changed at the host"),
@@ -640,12 +774,7 @@ pub async fn run_attached(params: AttachParams) -> Result<AttachEnd, String> {
                             Err(e) => break AttachEnd::Failed(AttachError::protocol_from("undecodable snapshot", e)),
                         }
                     }
-                    ClientEvent::Event { event, .. } => {
-                        match serde_json::from_value::<RemoteEvent>(event) {
-                            Ok(event) => ui.event(event),
-                            Err(e) => break AttachEnd::Failed(AttachError::protocol_from("undecodable event", e)),
-                        }
-                    }
+                    ClientEvent::Event { event, .. } => ui.event(event),
                     ClientEvent::Notice { severity, text } => {
                         if severity == Level::Warning {
                             ui.host_warned();
@@ -685,8 +814,11 @@ mod tests {
 
     use super::*;
     use crate::remote::MirrorTracker;
+    use crate::remote::event::status_of;
     use crate::theme::Theme;
-    use crate::transcript::Entry;
+    use crate::transcript::Entry as HostEntry;
+    use fontaine_remote::WireAnswer;
+    use fontaine_remote::mirror::Entry;
 
     fn app() -> App {
         App::new(PermissionMode::Manual, "m".into())
@@ -953,7 +1085,7 @@ mod tests {
 
     #[test]
     fn a_question_is_answered_one_sub_question_at_a_time_with_its_options() {
-        use fontaine_sdk::tools::ask_user::{Question, QuestionOption};
+        use fontaine_remote::mirror::{Question, QuestionOption};
         let option = |label: &str| QuestionOption {
             label: label.into(),
             description: "d".into(),
@@ -987,7 +1119,7 @@ mod tests {
 
     #[test]
     fn a_dialog_the_host_still_has_open_can_be_answered_again() {
-        use fontaine_sdk::tools::ask_user::{Question, QuestionOption};
+        use fontaine_remote::mirror::{Question, QuestionOption};
         let grace = crate::confirm_prompt::ANSWER_GRACE + Duration::from_millis(50);
         let mut ui = RemoteClientUi::new(app());
         ui.install(Some(approval_dialog(4, &["allow once", "deny"])));
@@ -1045,7 +1177,8 @@ mod tests {
 
     #[test]
     fn a_multi_select_answer_with_several_options_is_refused_with_a_notice() {
-        use fontaine_sdk::tools::ask_user::{Question, QuestionAnswer, QuestionOption};
+        use fontaine_remote::mirror::{Question, QuestionOption};
+        use fontaine_sdk::tools::ask_user::QuestionAnswer;
         let option = |label: &str| QuestionOption {
             label: label.into(),
             description: "d".into(),
@@ -1110,7 +1243,7 @@ mod tests {
 
     fn status_in(mode: &str, listed: bool, guardian_off: bool, afk_stopped: bool) -> RemoteEvent {
         let host = app();
-        let mut status = Status::of(&host);
+        let mut status = status_of(&host);
         status.mode = mode.into();
         status.guardian_off = guardian_off;
         status.afk_stopped = afk_stopped;
@@ -1186,7 +1319,7 @@ mod tests {
         }];
         let mut device = RemoteClientUi::new(app());
         device.event(RemoteEvent::Status {
-            status: Box::new(Status::of(&host)),
+            status: Box::new(status_of(&host)),
         });
         assert_eq!(device.app.agent_summaries.len(), 1);
         assert_eq!(device.app.agent_summaries[0].name, "worker");
@@ -1221,7 +1354,7 @@ mod tests {
         host.status.running_agents = 1;
         let mut device = RemoteClientUi::new(app());
         device.event(RemoteEvent::Status {
-            status: Box::new(Status::of(&host)),
+            status: Box::new(status_of(&host)),
         });
         crate::statusbar::render_default(&mut device.app);
         assert!(!device.app.agent_list.has_rows());
@@ -1283,7 +1416,7 @@ mod tests {
         let mut device = RemoteClientUi::new(app());
         device.event(RemoteEvent::Set {
             at: 0,
-            entry: host.transcript.entries[0].clone(),
+            entry: crate::remote::event::to_wire(&host.transcript.entries[0]),
             agent: None,
         });
         // A live area over budget writes the pending call into the device's scrollback.
@@ -1302,7 +1435,7 @@ mod tests {
         });
         device.event(RemoteEvent::Set {
             at: 0,
-            entry: host.transcript.entries[0].clone(),
+            entry: crate::remote::event::to_wire(&host.transcript.entries[0]),
             agent: None,
         });
         device.event(RemoteEvent::Set {
@@ -1324,6 +1457,60 @@ mod tests {
     }
 
     #[test]
+    fn an_entry_kind_the_host_added_lands_as_a_notice_at_its_position() {
+        let mut ui = RemoteClientUi::new(app());
+        ui.event(RemoteEvent::Set {
+            at: 0,
+            entry: Entry::Other("Hologram".into()),
+            agent: None,
+        });
+        ui.event(RemoteEvent::Set {
+            at: 1,
+            entry: Entry::User("a".into()),
+            agent: None,
+        });
+        ui.event(RemoteEvent::Set {
+            at: 1,
+            entry: Entry::User("b".into()),
+            agent: None,
+        });
+        assert!(matches!(
+            &ui.app.transcript.entries[0],
+            HostEntry::Notice { headline, .. } if headline.contains("Hologram")
+        ));
+        assert_eq!(ui.app.transcript.entries[1], HostEntry::User("b".into()));
+        assert_eq!(ui.app.transcript.entries.len(), 2);
+    }
+
+    #[test]
+    fn an_unknown_dialog_shows_the_host_waiting_line() {
+        let mut ui = RemoteClientUi::new(app());
+        ui.install(Some(Dialog::Unknown));
+        assert!(ui.app.approval.is_none() && ui.app.questions.is_empty());
+        assert!(
+            ui.app
+                .attach_notice
+                .as_deref()
+                .is_some_and(|n| n.contains("waiting"))
+        );
+        assert!(ui.answered().is_none());
+    }
+
+    #[test]
+    fn a_snapshot_that_drops_the_viewed_agent_returns_the_view_to_main() {
+        let mut ui = RemoteClientUi::new(app());
+        ui.snapshot(Snapshot {
+            agent_entries: [("a1".to_string(), vec![Entry::User("x".into())])].into(),
+            ..Snapshot::default()
+        });
+        ui.app.view(Some("a1".into()));
+        assert_eq!(ui.app.viewing.as_deref(), Some("a1"));
+        ui.snapshot(Snapshot::default());
+        assert!(ui.app.viewing.is_none());
+        assert!(ui.app.agent_views.is_empty());
+    }
+
+    #[test]
     fn a_snapshot_replaces_the_state_and_asks_for_a_full_redraw() {
         let mut ui = RemoteClientUi::new(app());
         ui.event(RemoteEvent::Set {
@@ -1338,7 +1525,10 @@ mod tests {
             status: None,
             dialog: None,
         });
-        assert_eq!(ui.app.transcript.entries, vec![Entry::User("fresh".into())]);
+        assert_eq!(
+            ui.app.transcript.entries,
+            vec![HostEntry::User("fresh".into())]
+        );
         assert!(ui.app.reprint);
     }
 }
