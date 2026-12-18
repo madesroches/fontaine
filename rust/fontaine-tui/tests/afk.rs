@@ -165,7 +165,8 @@ async fn entering_afk_with_an_approval_open_denies_it_and_opens_no_overlay() {
     w.run(|ui| async move {
         ui.idle().await;
         ui.send("run it");
-        ui.wait_for_prompt("python x.py").await;
+        // The tool row shows the command before the approval opens; wait for the prompt itself.
+        ui.wait_for_prompt("Allow shell?").await;
         // manual -> accept edits -> auto -> AFK
         for _ in 0..3 {
             ui.press(KeyCode::BackTab);
