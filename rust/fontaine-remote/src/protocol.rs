@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 use crate::binding::{BindingId, BindingScope};
+use crate::mirror::RemoteEvent;
 
 pub const ALPN: &[u8] = b"fontaine/attach/1";
 /// What a session speaks when it dials a controller it is bound to.
@@ -252,7 +253,7 @@ pub enum HostMsg {
     Event {
         epoch: u64,
         seq: u64,
-        event: serde_json::Value,
+        event: RemoteEvent,
     },
     Notice {
         severity: Level,

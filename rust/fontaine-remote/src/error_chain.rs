@@ -1,5 +1,5 @@
-//! A copy of the SDK's `chain`: this crate depends on `fontaine-remote` only, so it cannot import
-//! the original.
+//! The text of an error and its causes, for the one place an error reaches a person. The SDK keeps
+//! its own copy: this crate depends on neither it nor the core.
 
 use std::error::Error;
 

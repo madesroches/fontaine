@@ -8,39 +8,22 @@ use std::time::{Duration, Instant};
 use fontaine_remote::{
     AttachError, BindingId, BindingScope, ClientEvent, ClientMsg, ControllerBinding,
     ControllerEvent, DIAL_ATTEMPT, DIAL_MAX, Level, MAX_MESSAGE_BYTES, PAIRING_WINDOW, ROOT_AGENT,
-    Reason, SessionKey, StoredHost, Ticket, WireAnswer, fresh_key, friendly_names, short_node,
+    Reason, SessionKey, StoredHost, Ticket, friendly_names, short_node,
 };
 
 use crate::commands;
-use crate::error_chain::chain;
 use crate::layout;
 use crate::link;
 use crate::live;
-use crate::model::{
-    AgentSummary, Dialog, DiffPreview, Entry, Question, RemoteEvent, SkillSummary, Snapshot,
-    Status, TodoItem,
+use fontaine_remote::device::{self, MessageIds, device_choices, mode_label};
+use fontaine_remote::error_chain::chain;
+use fontaine_remote::mirror::{
+    self, AgentSummary, Applied, Dialog, DiffPreview, Entry, Question, RemoteEvent, SkillSummary,
+    Snapshot, Status, TodoItem, Transcripts,
 };
 
 /// What a subagent's view says to a slash line: commands run in the main conversation only.
 pub const MAIN_ONLY: &str = "switch to main to run commands";
-pub const OLD_HOST_SHELL: &str = "this host is too old to run shell lines from a device";
-
-/// How the mode control names each mode the host can list; a name not here shows as itself, so a
-/// host that adds a mode still works.
-pub const MODE_LABELS: &[(&str, &str)] = &[
-    ("manual", "manual"),
-    ("acceptEdits", "⏵⏵ accept edits"),
-    ("auto", "⏵⏵ auto"),
-    ("afk", "⏵⏵⏵ AFK"),
-];
-
-/// The label for a mode's settings name.
-pub fn mode_label(name: &str) -> &str {
-    MODE_LABELS
-        .iter()
-        .find(|(known, _)| *known == name)
-        .map_or(name, |(_, label)| label)
-}
 
 /// One mode a device may pick.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -57,9 +40,6 @@ pub struct ModeView<'a> {
     /// False for a host that lists no modes and while reconnecting.
     pub settable: bool,
 }
-
-/// The choice the host refuses from a device, so it is never offered.
-const ALWAYS: &str = "always allow";
 
 /// How long a session may take to dial in after the controller starts before home stops saying it
 /// is coming: a dial attempt in flight at resume can time out, back off and dial again, and the
@@ -151,9 +131,7 @@ pub struct App {
 
 /// What one session's host last said: its transcript, status and dialog.
 pub struct Mirror {
-    entries: Vec<Entry>,
-    /// Each subagent's transcript, by agent id.
-    entries_by_agent: BTreeMap<String, Vec<Entry>>,
+    transcripts: Transcripts,
     /// The agent on screen; `None` is the main conversation.
     viewing: Option<String>,
     status: Option<Status>,
@@ -163,8 +141,7 @@ pub struct Mirror {
     answer_sent: bool,
     reconnecting: Option<u64>,
     notice: Option<SessionNotice>,
-    session_tag: String,
-    next_id: u64,
+    ids: MessageIds,
 }
 
 impl Default for App {
@@ -839,18 +816,15 @@ impl App {
 
 impl Mirror {
     pub fn new() -> Mirror {
-        let key = fresh_key();
         Mirror {
-            entries: Vec::new(),
-            entries_by_agent: BTreeMap::new(),
+            transcripts: Transcripts::default(),
             viewing: None,
             status: None,
             dialog: None,
             answer_sent: false,
             reconnecting: None,
             notice: None,
-            session_tag: key[..4].iter().map(|b| format!("{b:02x}")).collect(),
-            next_id: 0,
+            ids: MessageIds::new("a"),
         }
     }
 
@@ -867,11 +841,6 @@ impl Mirror {
         if now.saturating_duration_since(since) >= NOTICE_TTL {
             self.notice = None;
         }
-    }
-
-    fn message_id(&mut self) -> String {
-        self.next_id += 1;
-        format!("a-{}-{}", self.session_tag, self.next_id)
     }
 
     /// A line for the host. A host that classifies lines gets everything as one `Line`; an older
@@ -895,35 +864,21 @@ impl Mirror {
             return None;
         }
         let lines = self.status.as_ref().is_some_and(|s| s.lines);
-        if text.starts_with('!') && !lines {
-            self.set_notice(OLD_HOST_SHELL.to_string());
-            return None;
-        }
-        self.notice = None;
-        let message_id = self.message_id();
+        let message_id = self.ids.next();
         if let Some(agent) = self.viewing.clone() {
+            self.notice = None;
             return Some(Action::Send(ClientMsg::AgentMessage {
                 message_id,
                 agent,
                 text: text.to_string(),
             }));
         }
-        Some(Action::Send(if lines {
-            ClientMsg::Line {
-                message_id,
-                text: text.to_string(),
-            }
-        } else if text.starts_with('/') {
-            ClientMsg::Slash {
-                message_id,
-                line: text.to_string(),
-            }
-        } else {
-            ClientMsg::Prompt {
-                message_id,
-                text: text.to_string(),
-            }
-        }))
+        let Some(message) = device::route_line(text, lines, message_id) else {
+            self.set_notice(device::OLD_HOST_SHELL.to_string());
+            return None;
+        };
+        self.notice = None;
+        Some(Action::Send(message))
     }
 
     /// Shows an agent's transcript, `None` for the main conversation. An agent the host never
@@ -937,7 +892,7 @@ impl Mirror {
     }
 
     fn knows_agent(&self, id: &str) -> bool {
-        self.entries_by_agent.contains_key(id)
+        self.transcripts.agents.contains_key(id)
             || self
                 .status
                 .as_ref()
@@ -976,7 +931,7 @@ impl Mirror {
             return None;
         }
         Some(Action::Send(ClientMsg::SetMode {
-            message_id: self.message_id(),
+            message_id: self.ids.next(),
             mode: name.to_string(),
         }))
     }
@@ -994,16 +949,7 @@ impl Mirror {
         let Some(Dialog::Approval { id, choices, .. }) = &self.dialog else {
             return None;
         };
-        if choice.eq_ignore_ascii_case(ALWAYS) || !choices.iter().any(|c| c == choice) {
-            return None;
-        }
-        let message = ClientMsg::ApprovalAnswer {
-            id: *id,
-            answer: WireAnswer {
-                choice: choice.to_string(),
-                feedback: feedback.filter(|f| !f.trim().is_empty()),
-            },
-        };
+        let message = device::approval_answer(*id, choice, feedback, choices)?;
         self.answer_sent = true;
         Some(Action::Send(message))
     }
@@ -1045,9 +991,8 @@ impl Mirror {
             ClientEvent::Connected => self.reconnecting = None,
             ClientEvent::Snapshot { state, .. } => match Snapshot::parse(&state) {
                 Ok(snapshot) => {
-                    self.entries = snapshot.entries;
-                    self.entries_by_agent = snapshot.agent_entries;
-                    self.status = snapshot.status;
+                    let (status, dialog) = mirror::apply_snapshot(&mut self.transcripts, snapshot);
+                    self.status = status;
                     if self
                         .viewing
                         .as_deref()
@@ -1055,18 +1000,13 @@ impl Mirror {
                     {
                         self.viewing = None;
                     }
-                    self.set_dialog(snapshot.dialog);
+                    self.set_dialog(dialog);
                 }
                 Err(_) => {
                     self.set_notice("the session state could not be read".to_string());
                 }
             },
-            ClientEvent::Event { event, .. } => match RemoteEvent::parse(event) {
-                Ok(event) => self.apply(event),
-                Err(_) => {
-                    self.set_notice("an update from the host was skipped".to_string());
-                }
-            },
+            ClientEvent::Event { event, .. } => self.apply(event),
             ClientEvent::Notice { severity, text } => {
                 // The host sends a warning when it refuses an answer, and its dialog stays up.
                 if severity == Level::Warning {
@@ -1093,49 +1033,17 @@ impl Mirror {
     }
 
     fn apply(&mut self, event: RemoteEvent) {
-        match event {
-            RemoteEvent::Set { at, entry, agent } => {
-                let entries = self.transcript_mut(agent);
-                if at < entries.len() {
-                    entries[at] = entry;
-                } else if at == entries.len() {
-                    entries.push(entry);
-                }
-            }
-            RemoteEvent::Append {
-                at,
-                text,
-                streaming,
-                agent,
-            } => {
-                if let Some(Entry::Assistant {
-                    text: held,
-                    streaming: live,
-                }) = self.transcript_mut(agent).get_mut(at)
-                {
-                    held.push_str(&text);
-                    *live = streaming;
-                }
-            }
-            RemoteEvent::Truncate { len, agent } => self.transcript_mut(agent).truncate(len),
-            RemoteEvent::AgentGone { agent } => {
-                self.entries_by_agent.remove(&agent);
-                if self.viewing.as_deref() == Some(agent.as_str()) {
-                    self.viewing = None;
-                }
-            }
-            RemoteEvent::Status { status } => self.status = Some(*status),
-            RemoteEvent::Dialog { dialog } => self.set_dialog(dialog),
-            RemoteEvent::Unknown => {}
+        let gone = match &event {
+            RemoteEvent::AgentGone { agent } => Some(agent.clone()),
+            _ => None,
+        };
+        match mirror::apply_event(&mut self.transcripts, event) {
+            Applied::Status(status) => self.status = Some(*status),
+            Applied::Dialog(dialog) => self.set_dialog(dialog),
+            Applied::Transcript | Applied::Cleared | Applied::Ignored => {}
         }
-    }
-
-    /// The entries an event is about: the main conversation's, or a subagent's, started empty the
-    /// first time the host mentions it.
-    fn transcript_mut(&mut self, agent: Option<String>) -> &mut Vec<Entry> {
-        match agent {
-            Some(id) => self.entries_by_agent.entry(id).or_default(),
-            None => &mut self.entries,
+        if gone.is_some() && self.viewing == gone {
+            self.viewing = None;
         }
     }
 
@@ -1250,11 +1158,7 @@ impl Mirror {
                 summary,
                 reason,
                 preview: preview.as_ref(),
-                choices: choices
-                    .iter()
-                    .map(String::as_str)
-                    .filter(|c| !c.eq_ignore_ascii_case(ALWAYS))
-                    .collect(),
+                choices: device_choices(choices).collect(),
                 answerable,
             },
             Dialog::Question {
@@ -1273,15 +1177,15 @@ impl Mirror {
             Dialog::Unknown => DialogView::HostWaiting("a prompt".to_string()),
         });
         let entries: &[Entry] = match &self.viewing {
-            Some(id) => self.entries_by_agent.get(id).map_or(&[], Vec::as_slice),
-            None => &self.entries,
+            Some(id) => self.transcripts.agents.get(id).map_or(&[], Vec::as_slice),
+            None => &self.transcripts.main,
         };
         let agents: &[AgentSummary] = self.status.as_ref().map_or(&[], |s| s.agents.as_slice());
         let tails = entries
             .iter()
             .enumerate()
             .filter_map(|(at, entry)| {
-                let waited = live::waited_agent(entry, &self.entries_by_agent, agents)?;
+                let waited = live::waited_agent(entry, &self.transcripts.agents, agents)?;
                 let rows = live::tail_rows(waited);
                 (!rows.is_empty()).then_some((at, rows))
             })
@@ -1357,7 +1261,7 @@ pub(crate) mod fixtures {
         ClientEvent::Event {
             epoch: 1,
             seq: 1,
-            event: value,
+            event: serde_json::from_value(value).expect("a fixture event decodes"),
         }
     }
 
@@ -2124,7 +2028,7 @@ mod tests {
     fn a_shell_line_to_an_older_host_is_refused_locally() {
         let mut app = paired();
         assert!(app.send_prompt("!ls").is_none());
-        assert_eq!(app.view().notice, Some(OLD_HOST_SHELL));
+        assert_eq!(app.view().notice, Some(device::OLD_HOST_SHELL));
     }
 
     #[test]

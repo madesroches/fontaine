@@ -1,14 +1,20 @@
 //! Remote control of a live session over iroh: a paired device attaches to the session's
 //! terminal UI from another machine. The crate knows nothing of the session; the host plugs in
-//! through [`HostSession`] and the two stores, and does all file I/O itself.
+//! through [`HostSession`] and the two stores. It owns the device wire model ([`mirror`]) and the
+//! rules every device client follows ([`device`]), and does no file I/O of its own: the [`fs`]
+//! helpers act only on a path the caller hands them.
 
 pub mod binding;
 pub mod client;
 pub mod controller;
+pub mod device;
 pub mod dialer;
+pub mod error_chain;
+pub mod fs;
 pub mod hub;
 pub mod inbox;
 mod link;
+pub mod mirror;
 pub mod paired;
 pub mod protocol;
 pub mod server;
@@ -30,6 +36,7 @@ pub use hub::{Close, Hub, HubLimits, Registration, Waker};
 pub use inbox::{Clock, MintError, Pairing, SystemClock};
 pub use iroh::address_lookup::MemoryLookup;
 pub use iroh::{EndpointAddr, PublicKey, RelayMap, RelayMode, SecretKey};
+pub use mirror::{Applied, RemoteEvent, Snapshot, TranscriptSink, Transcripts};
 pub use paired::{
     ClientStore, DeviceStore, MemoryClientStore, MemoryDeviceStore, PairedDevice, PairedDevices,
     SelectorError, StoredHost, fresh_key, friendly_names,

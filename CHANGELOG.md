@@ -58,6 +58,9 @@ All notable changes are recorded here. The format follows
 
 ### Changed
 
+- The device wire model and the client rules moved into `fontaine-remote`, shared by `fontaine attach`
+  and the Android app, and a typed event replaces the JSON value in the stream. An attached terminal
+  now shows an entry kind from a newer host as a notice instead of failing the attach (#938).
 - The guardian's history is scoped to the agent making the call. A subagent's intent stops at its
   spawn (or latest resume); what you type to the main conversation afterwards reaches it as a
   `later_user_messages` block that can stop its calls but never authorize one. The recent-action list

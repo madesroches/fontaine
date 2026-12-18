@@ -3,8 +3,8 @@
 
 use std::collections::BTreeMap;
 
-use crate::model::{AgentSummary, Entry, ToolStatus};
 use crate::select;
+use fontaine_remote::mirror::{AgentSummary, Entry, ToolStatus};
 
 /// Rows a streaming card shows, matching the terminal UI's.
 pub const LIVE_ROWS: usize = 5;
@@ -52,9 +52,9 @@ pub fn tail_rows(entries: &[Entry]) -> Vec<String> {
     for at in (0..entries.len()).rev() {
         // A closed reasoning entry has no block, but its live card is drawn as rows.
         if let Entry::Reasoning {
-            text,
-            streaming: true,
+            streaming: true, ..
         } = &entries[at]
+            && let Some(text) = entries[at].shown_reasoning()
         {
             rows.extend(text.lines().rev().map(str::to_string));
         }
@@ -86,16 +86,19 @@ pub fn last_rows(text: &str) -> Vec<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::Snapshot;
+    use fontaine_remote::mirror::Snapshot;
     use serde_json::json;
 
     fn job_output(call: &str, status: ToolStatus) -> Entry {
         Entry::Tool {
+            id: String::new(),
             tool: "job_output".into(),
             summary: call.into(),
             call: call.into(),
             status,
+            ordinal: 0,
             output: None,
+            diff: None,
         }
     }
 
@@ -133,11 +136,14 @@ mod tests {
         assert!(none(job_output("a1", ToolStatus::Done)));
         assert!(none(job_output("", ToolStatus::Pending)));
         assert!(none(Entry::Tool {
+            id: String::new(),
             tool: "bash".into(),
             summary: "a1".into(),
             call: "a1".into(),
             status: ToolStatus::Pending,
+            ordinal: 0,
             output: None,
+            diff: None,
         }));
         assert!(none(Entry::User("a1".into())));
     }
@@ -199,8 +205,11 @@ mod tests {
         let entries = [
             Entry::User("go".into()),
             Entry::Reasoning {
-                text: "x\ny".into(),
+                text: "raw".into(),
+                live: "x\ny".into(),
                 streaming: true,
+                clipped: false,
+                ended: false,
             },
         ];
         assert_eq!(

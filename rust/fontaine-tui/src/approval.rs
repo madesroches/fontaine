@@ -39,10 +39,10 @@ impl Choice {
 
     pub(crate) fn label(self) -> &'static str {
         match self {
-            Choice::Once => "allow once",
-            Choice::Session => "allow session",
-            Choice::Always => "always allow",
-            Choice::Deny => "deny",
+            Choice::Once => fontaine_remote::device::ALLOW_ONCE,
+            Choice::Session => fontaine_remote::device::ALLOW_SESSION,
+            Choice::Always => fontaine_remote::device::ALWAYS_ALLOW,
+            Choice::Deny => fontaine_remote::device::DENY,
         }
     }
 }
