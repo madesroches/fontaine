@@ -16,7 +16,9 @@ permissions:
 
 jobs:
   apk:
-    runs-on: ubuntu-latest
+    # The image and the missing cache match the release and dev `build-android` job, so a host
+    # binary that cannot run there fails on the PR.
+    runs-on: ubuntu-22.04
     defaults:
       run:
         working-directory: rust
@@ -28,6 +30,8 @@ jobs:
       # No free-disk: the cleanup would delete the Android SDK and NDK.
       - name: Set up Rust
         uses: ./.github/actions/setup-rust
+        with:
+          cache: "false"
 
       - name: Set up the Android build
         uses: ./.github/actions/setup-android

@@ -537,6 +537,7 @@ spot; add a subsection, in alphabetical order, when no existing one fits.
 - 2026-12-18 (#946): Repeated setup lives in `.github/actions/setup-rust` and `setup-android` (composite actions, since they bundle other actions) and shell logic in `.github/scripts/`; `dev.yml` and `release.yml` stay separate files sharing only these leaves, because their trigger, ref, tag, installer and signing-environment handling differ.
 - 2026-12-18 (#946): `sdk-compat` and `pg2.yml` now use `rust-cache` (more Actions cache space, saved from `main`); the release and dev `build-android` jobs use none, so a signed artifact is never built from a restored cache.
 - 2026-12-18 (#946): Amends the 2026-10-21 dependency pin policy's enforcement: the six caret-ranged pre-1.0 crates (`jiff`, `tokio-util`, `futures`, `base64`, `prost`, `libc`) are exact-pinned at their `Cargo.lock` versions; `[workspace.lints.clippy] undocumented_unsafe_blocks = "deny"` now covers every crate, and every `unsafe` block carries a `// SAFETY:` comment.
+- 2026-12-18 (#1000): cargo-ndk is built from source (`cargo install --locked` in `setup-android`), because install-action's binstall fallback fetches a binary needing glibc 2.39 and the `ubuntu-22.04` release runners have 2.35; `android.yml` runs on that same image, without a dependency cache.
 
 ### Config
 
