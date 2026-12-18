@@ -318,6 +318,7 @@ pub fn assert_current_user_only(path: &Path) {
     let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
     let mut dacl: *mut ACL = null_mut();
     let mut sd = null_mut();
+    // SAFETY: `wide` is NUL-terminated and the out-pointers are live locals.
     let status = unsafe {
         GetNamedSecurityInfoW(
             wide.as_ptr(),
@@ -332,6 +333,8 @@ pub fn assert_current_user_only(path: &Path) {
     };
     assert_eq!(status, 0, "GetNamedSecurityInfoW failed");
 
+    // SAFETY: `sd` and `dacl` were filled by the successful call above and stay valid until the
+    // LocalFree at the end; `info` is a plain-data struct for which all-zero is valid.
     unsafe {
         let mut control = 0u16;
         let mut revision = 0u32;

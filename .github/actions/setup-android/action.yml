@@ -1,0 +1,14 @@
+name: Set up the Android build
+description: Installs cargo-ndk, the one place its version is pinned, and points ANDROID_NDK_HOME at the newest preinstalled NDK. Run after setup-rust.
+
+runs:
+  using: composite
+  steps:
+    - name: Install cargo-ndk
+      uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
+      with:
+        tool: cargo-ndk@4.1.2
+
+    - name: Locate the NDK
+      shell: bash
+      run: echo "ANDROID_NDK_HOME=$(ls -d "$ANDROID_HOME"/ndk/* | sort -V | tail -n 1)" >> "$GITHUB_ENV"

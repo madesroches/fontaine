@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 publish.workspace = true
+repository.workspace = true
 
 [package.metadata.dist]
 dist = false
@@ -28,3 +29,6 @@ uuid.workspace = true
 [dev-dependencies]
 fontaine-testkit.workspace = true
 wiremock.workspace = true
+
+[lints]
+workspace = true

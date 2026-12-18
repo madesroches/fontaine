@@ -84,3 +84,6 @@ required-features = ["telemetry-micromegas"]
 [[test]]
 name = "telemetry_otlp"
 required-features = ["telemetry-otlp"]
+
+[lints]
+workspace = true

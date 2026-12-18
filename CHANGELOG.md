@@ -63,6 +63,12 @@ All notable changes are recorded here. The format follows
 
 ### Changed
 
+- The CI workflows share their repeated setup: the dist install, the Android build setup and the APK
+  signing step are scripts and composite actions under `.github/`, the dist version is read from
+  `rust/Cargo.toml`, `sdk-compat` and the nightly pg2 run use the dependency cache, and the Android
+  workflow runs the signing script with a disposable keystore. The six caret-ranged pre-1.0
+  dependencies are pinned exactly, every crate sets `repository.workspace`, and the
+  `undocumented_unsafe_blocks` lint now covers the whole workspace (#946).
 - The device wire model and the client rules moved into `fontaine-remote`, shared by `fontaine attach`
   and the Android app, and a typed event replaces the JSON value in the stream. An attached terminal
   now shows an entry kind from a newer host as a notice instead of failing the attach (#938).

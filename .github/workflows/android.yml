@@ -7,10 +7,6 @@ on:
   push:
     branches: [main]
 
-env:
-  CARGO_TERM_COLOR: always
-  CARGO_INCREMENTAL: 0
-
 concurrency:
   group: android-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -29,22 +25,12 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install the pinned toolchain
-        run: rustup toolchain install
+      # No free-disk: the cleanup would delete the Android SDK and NDK.
+      - name: Set up Rust
+        uses: ./.github/actions/setup-rust
 
-      - name: Cache dependencies
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          workspaces: rust
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-
-      - name: Install cargo-ndk
-        uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
-        with:
-          tool: cargo-ndk@4.1.2
-
-      - name: Locate the NDK
-        run: echo "ANDROID_NDK_HOME=$(ls -d "$ANDROID_HOME"/ndk/* | sort -V | tail -n 1)" >> "$GITHUB_ENV"
+      - name: Set up the Android build
+        uses: ./.github/actions/setup-android
 
       - name: Clippy
         run: cargo ndk -t arm64-v8a --platform 26 clippy -p fontaine-android --all-targets -- -D warnings
@@ -52,6 +38,21 @@ jobs:
       # Debug-signed so it installs for a manual check; never uploaded as a release asset.
       - name: Build the APK
         run: fontaine-android/build-apk.sh "$RUNNER_TEMP/fontaine-android-debug.apk" --debug-sign
+
+      # Runs the script the release and dev `sign` jobs depend on, with a disposable keystore, so a
+      # break in it shows on a PR. apksigner replaces the debug signature on the copy.
+      - name: Sign a copy with the release signing script
+        working-directory: .
+        run: |
+          set -euo pipefail
+          store_pass="$(openssl rand -hex 16)"
+          echo "::add-mask::$store_pass"
+          keystore="$RUNNER_TEMP/disposable.jks"
+          keytool -genkeypair -keystore "$keystore" -storepass "$store_pass" -keypass "$store_pass" \
+            -alias disposable -keyalg RSA -keysize 2048 -validity 1 -dname "CN=disposable" 2>/dev/null
+          cp "$RUNNER_TEMP/fontaine-android-debug.apk" "$RUNNER_TEMP/fontaine-android-resigned.apk"
+          ANDROID_KEYSTORE_BASE64="$(base64 -w0 "$keystore")" ANDROID_KEYSTORE_PASSWORD="$store_pass" ANDROID_KEY_ALIAS=disposable \
+            .github/scripts/android-sign.sh "$RUNNER_TEMP/fontaine-android-resigned.apk"
 
       - name: Upload the debug APK
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

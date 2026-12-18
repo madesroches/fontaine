@@ -5,13 +5,6 @@ on:
     - cron: "17 3 * * *"
   workflow_dispatch:
 
-env:
-  CARGO_TERM_COLOR: always
-  # Each integration-test binary links the whole dependency tree; without debug info and
-  # incremental state the runner's free disk is enough for one test build.
-  CARGO_INCREMENTAL: 0
-  CARGO_PROFILE_DEV_DEBUG: 0
-
 jobs:
   test:
     name: test (pg2)
@@ -23,12 +16,10 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Free disk space
-        working-directory: .
-        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
-
-      - name: Install the pinned toolchain
-        run: rustup toolchain install
+      - name: Set up Rust
+        uses: ./.github/actions/setup-rust
+        with:
+          free-disk: "true"
 
       - name: Test (pg2)
         run: cargo test --features fontaine/pg2

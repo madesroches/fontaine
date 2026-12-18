@@ -288,6 +288,9 @@ mod imp {
 
     /// The current user's SID in string form, from the process token.
     pub fn current_user_sid() -> io::Result<String> {
+        // SAFETY: every pointer handed to the Win32 calls is to a live local; the token handle is
+        // closed once on every path after it is opened, and the SID string from
+        // ConvertSidToStringSidW is NUL-terminated and freed once with LocalFree after it is copied.
         unsafe {
             let mut token: HANDLE = null_mut();
             if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
@@ -333,6 +336,7 @@ mod imp {
             .chain(Some(0))
             .collect();
         let mut sd: *mut c_void = null_mut();
+        // SAFETY: `sddl` is NUL-terminated and outlives the call; `sd` is a valid out-pointer.
         let ok = unsafe {
             ConvertStringSecurityDescriptorToSecurityDescriptorW(
                 sddl.as_ptr(),
@@ -359,13 +363,16 @@ mod imp {
         let sd = descriptor(false)?;
         // CREATE_NEW fails with ERROR_FILE_EXISTS, which std maps to `AlreadyExists`; the
         // descriptor in the creation attributes is then the file's whole DACL.
+        // SAFETY: `sd` came from `descriptor` and is freed only after this call.
         let result = unsafe { open_with(path, false, FILE_SHARE_READ, CREATE_NEW, sd) };
+        // SAFETY: `sd` was allocated by `descriptor` with LocalAlloc semantics and is freed once here.
         unsafe { LocalFree(sd) };
         result
     }
 
     pub fn clear_temporary(path: &Path) -> io::Result<()> {
         let wide_path = wide(path);
+        // SAFETY: `wide_path` is NUL-terminated and outlives the call.
         if unsafe { SetFileAttributesW(wide_path.as_ptr(), FILE_ATTRIBUTE_NORMAL) } == 0 {
             return Err(io::Error::last_os_error());
         }
@@ -374,7 +381,9 @@ mod imp {
 
     fn open_shared(path: &Path, append: bool, share: u32) -> io::Result<File> {
         let sd = descriptor(false)?;
+        // SAFETY: `sd` came from `descriptor` and is freed only after this call.
         let result = unsafe { open_with(path, append, share, OPEN_ALWAYS, sd) };
+        // SAFETY: `sd` was allocated by `descriptor` with LocalAlloc semantics and is freed once here.
         unsafe { LocalFree(sd) };
         result
     }
@@ -387,16 +396,21 @@ mod imp {
             lpSecurityDescriptor: sd,
             bInheritHandle: 0,
         };
+        // SAFETY: `wide_path` is NUL-terminated and `attributes` points at the live descriptor `sd`;
+        // both outlive the call.
         let created = unsafe { CreateDirectoryW(wide_path.as_ptr(), &attributes) };
         let result = if created == 0 {
             Err(io::Error::last_os_error())
         } else {
             Ok(())
         };
+        // SAFETY: `sd` was allocated by `descriptor` with LocalAlloc semantics and is freed once here.
         unsafe { LocalFree(sd) };
         result
     }
 
+    /// # Safety
+    /// `sd` must point at a valid security descriptor that stays alive for the call.
     unsafe fn open_with(
         path: &Path,
         append: bool,
@@ -410,6 +424,7 @@ mod imp {
             lpSecurityDescriptor: sd,
             bInheritHandle: 0,
         };
+        // SAFETY: `wide_path` is NUL-terminated and `attributes` points at the caller's valid `sd`.
         let handle = unsafe {
             CreateFileW(
                 wide_path.as_ptr(),
@@ -426,17 +441,22 @@ mod imp {
         }
         // OPEN_ALWAYS reports ERROR_ALREADY_EXISTS on success when the file was already there;
         // its DACL was not set by the creation attributes, so replace it.
+        // SAFETY: reads the calling thread's last-error value, set by the CreateFileW call above.
         let existed = unsafe { GetLastError() } == ERROR_ALREADY_EXISTS;
+        // SAFETY: `handle` is a valid, open file handle that nothing else owns; `File` takes it over.
         let mut file = unsafe { File::from_raw_handle(handle) };
         if existed {
             let mut present = 0;
             let mut defaulted = 0;
             let mut dacl = null_mut();
+            // SAFETY: `sd` is valid (caller contract) and the out-pointers are live locals.
             let ok =
                 unsafe { GetSecurityDescriptorDacl(sd, &mut present, &mut dacl, &mut defaulted) };
             if ok == 0 || present == 0 {
                 return Err(io::Error::last_os_error());
             }
+            // SAFETY: `wide_path` is NUL-terminated and outlives the call; `dacl` points into `sd`,
+            // which is still alive.
             let status = unsafe {
                 SetNamedSecurityInfoW(
                     wide_path.as_ptr().cast_mut(),
