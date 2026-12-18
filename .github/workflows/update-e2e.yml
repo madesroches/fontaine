@@ -38,6 +38,15 @@ jobs:
       FONTAINE_CONFIG_DIR: ${{ github.workspace }}/e2e/config
       FONTAINE_DATA_DIR: ${{ github.workspace }}/e2e/data
     steps:
+      # Only the manifest and the scripts, to read the dist version the receipt below names.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            rust/Cargo.toml
+            .github/scripts
+          sparse-checkout-cone-mode: false
+
       - name: Pick the previous dev build
         id: tags
         run: |
@@ -80,8 +89,9 @@ jobs:
           cp "$found" "e2e/home/.fontaine/bin/$bin"
           chmod +x "e2e/home/.fontaine/bin/$bin"
           mkdir -p "$receipt_dir"
-          jq -n --arg bin "$bin" --arg prefix "$prefix" --arg version "$version" \
-            '{binaries: [$bin], install_prefix: $prefix, provider: {source: "cargo-dist", version: "0.32.0"}, version: $version}' \
+          dist="$(.github/scripts/dist-version.sh)"
+          jq -n --arg bin "$bin" --arg prefix "$prefix" --arg version "$version" --arg dist "$dist" \
+            '{binaries: [$bin], install_prefix: $prefix, provider: {source: "cargo-dist", version: $dist}, version: $version}' \
             > "$receipt_dir/fontaine-receipt.json"
 
       - name: Update and check

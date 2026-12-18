@@ -91,19 +91,8 @@ jobs:
       - name: Stage the changelog for dist
         run: cp ../CHANGELOG.md CHANGELOG.md
       - name: Install dist
-        # we specify bash to get pipefail; it guards against the `curl` command
-        # failing. otherwise `sh` won't catch that `curl` returned non-0
         shell: bash
-        run: |
-          for attempt in 1 2 3; do
-            if curl --proto '=https' --tlsv1.2 --retry 3 --retry-all-errors -LsSf https://github.com/axodotdev/cargo-dist/releases/download/v0.32.0/cargo-dist-installer.sh | sh; then
-              exit 0
-            fi
-            if [ "$attempt" -lt 3 ]; then
-              sleep 5
-            fi
-          done
-          exit 1
+        run: ../.github/scripts/install-dist.sh
       - name: Cache dist
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -277,12 +266,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Install the pinned toolchain
-        run: rustup toolchain install
-      - name: Install cargo-ndk
-        run: cargo install cargo-ndk --version 4.1.2 --locked
-      - name: Locate the NDK
-        run: echo "ANDROID_NDK_HOME=$(ls -d "$ANDROID_HOME"/ndk/* | sort -V | tail -n 1)" >> "$GITHUB_ENV"
+      - name: Set up Rust
+        uses: ./.github/actions/setup-rust
+        with:
+          cache: "false"
+      - name: Set up the Android build
+        uses: ./.github/actions/setup-android
       - name: Build the APK
         run: |
           mkdir -p "$RUNNER_TEMP/apk"
@@ -332,20 +321,7 @@ jobs:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-        run: |
-          set -euo pipefail
-          [ -n "$ANDROID_KEYSTORE_BASE64" ] || { echo "::error::ANDROID_KEYSTORE_BASE64 is empty"; exit 1; }
-          keystore="$(umask 077 && mktemp)"
-          trap 'rm -f "$keystore"' EXIT
-          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$keystore"
-          tools="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)"
-          # No v4 .idsig sidecar: release-verify.sh rejects unrecognised files in the asset dir.
-          "$tools/apksigner" sign --ks "$keystore" --ks-key-alias "$ANDROID_KEY_ALIAS" \
-            --v4-signing-enabled false \
-            --ks-pass env:ANDROID_KEYSTORE_PASSWORD --out artifacts/fontaine-android.signed.apk \
-            artifacts/fontaine-android.apk
-          "$tools/apksigner" verify artifacts/fontaine-android.signed.apk
-          mv artifacts/fontaine-android.signed.apk artifacts/fontaine-android.apk
+        run: .github/scripts/android-sign.sh artifacts/fontaine-android.apk
       - name: Install minisign
         run: .github/scripts/install-minisign.sh
       - name: Sign and verify

@@ -163,13 +163,21 @@ all tests pass:
 
 From `rust/`:
 
-- `cargo fmt --check` / `cargo clippy --all-targets -- -D warnings` / `cargo test` /
+- `cargo fmt --check` / `cargo clippy --all-targets -- -D warnings` / `cargo test --no-run` /
+  `../.github/scripts/check-examples-fresh.sh` / `cargo nextest run` / `cargo test --doc` /
   `RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --workspace` / `cargo deny check` /
   `cargo run -p fontaine-evals -- --dataset ../evals/dataset --guardian fixture --sequences ../evals/sequences/afk.jsonl`
-  and the same with `--profile minimal` (without `--sequences`) — the core CI steps; the two
+  and the same with `--profile minimal` (without `--sequences`) and with `--guardian none` (without
+  `--sequences`) — the core CI steps; the two
   `fixture` evals, the "Release signing" step and the pg2 clippy/rustdoc run on Linux only (Windows runs `cargo check --features fontaine/pg2`; the pg2 tests run nightly in `pg2.yml`, not per PR), everything else on both
-  OSes. Later phases add steps (`--guardian none` eval run); `dist plan` runs once per PR in
-  `release.yml`'s `plan` job. The master plan's workspace layout lists the full `ci.yml` step set.
+  OSes. `dist plan` runs once per PR in `release.yml`'s `plan` job. The master plan's workspace layout
+  lists the full `ci.yml` step set. The shared CI setup (toolchain, Cargo env, cache, Android build)
+  lives in `.github/actions/`.
+- The Linux `sdk-compat` job: `npm ci` in `rust/fontaine/tests/sdk_compat/ts`, a hashed `pip install` in
+  `rust/fontaine/tests/sdk_compat/py`, then `FONTAINE_SDK_COMPAT=required cargo test -p fontaine --test
+  claude_sdk_compat`.
+- `.github/scripts/check-pinned-actions.sh` (from the repo root) — fails any `uses:` in the workflows or
+  `.github/actions/` not pinned to a full commit SHA (run by the `changes` job).
 - `.github/scripts/docs-site.sh <dir>` (from the repo root) — builds the docs site and checks its links (Linux; needs
   `mdbook` and `lychee`).
 - `IMGUI_SYS_SKIP_CC=1 cargo clippy --all-targets --target x86_64-pc-windows-gnu -- -D warnings` — local compile check
