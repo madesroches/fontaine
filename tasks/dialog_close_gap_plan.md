@@ -1,0 +1,192 @@
+# Dialog Close Gap Plan
+
+**GitHub Issue**: https://github.com/madesroches/fontaine/issues/990
+
+## Overview
+
+After a permission dialog closes, the TUI leaves a run of blank rows between the transcript rows
+that were written to scrollback while the dialog was open and the rows still held in the live
+area (issue #990). The gap is as tall as the rows the dialog freed. This plan anchors the held
+transcript directly under the rows already written above the live area, so the rows the live area
+no longer needs become padding between the transcript's last row and the input box, as the
+`screen.rs` module doc already says they should be.
+
+## Current State
+
+- `Screen::draw_frame` (`rust/fontaine-tui/src/screen.rs`, ~line 470) commits the held rows that
+  no longer fit (`Transcript::commit_within`, with `over = held + chrome - terminal_height`) and
+  sizes the live area to `max(content, free)`, so the live area always reaches the bottom row and
+  never shrinks while the screen is full.
+- `view::draw_transcript` (`rust/fontaine-tui/src/view.rs:688`) always **bottom-aligns** the held
+  rows in the transcript area: "A short transcript sits on the row above the input; the empty rows
+  are above it."
+- Opening an approval grows the chrome by the dialog's height, so the oldest held rows (often the
+  tool call that triggered the dialog) are committed: written just above the live area's top row,
+  into scrollback when the live area fills the screen. Once the dialog closes, the chrome shrinks,
+  the live area keeps its height, and the freed rows become padding. Bottom alignment puts that
+  padding **above** the held rows, so it sits right under the rows just written to scrollback.
+- One-off overlays (ticket dialog, pairing, agents panel, transcript view) already repaint the
+  whole transcript when they close after committing (`committed_under_overlay`, `app.reprint`),
+  which hides the gap for them. Per-call dialogs (approval, question, elicitation) are excluded
+  on purpose (`App::overlay_open`, `app.rs:1530`): a reprint purges scrollback, which would happen
+  on nearly every approval.
+- The gap is transient in the sense that later content fills the padding, but on screen and in a
+  tmux capture taken before that, it shows exactly as reported.
+
+Reproduced during design:
+- vt100 harness, 80x30: 60 notices, a shell call with output, an approval with a 20-row diff
+  preview, close it. Rows from `note 0` to the shell card hold 14 empty rows, between `note 52`
+  (committed under the dialog) and `note 53` (still held).
+- Real tmux (80x30, `live_area` driven the same way): the same 14-row gap between `note 52` and
+  `note 53` after the dialog closes.
+- 60x14: no gap, because the approval is capped to half the screen and the held rows refill it.
+
+The same mechanism applies to any chrome that shrinks while rows have been committed: a
+multi-line input box after sending, the task list or spinner row going away, the queued-messages
+rows, a question or elicitation prompt. The approval is the tallest and most frequent.
+Main-agent and subagent prompts are drawn by the same code, so both show it, and the gap's height
+tracks the dialog's height.
+
+## Design
+
+### Anchor rule
+
+`draw_transcript` aligns the held rows:
+
+- **Top**, directly under the transcript area's top row, when the shown transcript has rows
+  written above the live area (anything committed since the last reprint or `/clear`). Those rows
+  sit immediately above the live area's top row (ratatui's `insert_before` writes there, or into
+  scrollback when the live area fills the screen), so top alignment makes the transcript
+  continuous. The unused rows of the transcript area fall between the transcript's last row and
+  whatever is drawn below it (dialog, queue, task list, spinner, input box).
+- **Bottom**, as today, while nothing has been committed: a short transcript, such as the startup
+  warnings, stays directly above the input box with empty space above it.
+
+### Interface
+
+- `Transcript::has_committed(&self) -> bool` in `rust/fontaine-tui/src/transcript.rs`:
+  `self.committed > 0 || self.committed_chars > 0`. `recommit` and `clear` already reset both
+  fields, so a reprint (agent switch, Ctrl-L, resize, closing a tall one-off overlay) and `/clear`
+  return to bottom alignment until something commits again. `committed_chars` covers a streaming
+  reply that is partly written while `committed` is still 0.
+- `draw_transcript` reads `app.shown().has_committed()` and computes `spare` (the blank rows) as
+  today, putting them below the rows when anchored to the top and above them otherwise.
+
+Nothing else changes: the live area's height, the commit budget and the overlay reprint path stay
+as they are. `view::height` and `view::chrome` are unaffected, since alignment does not change how
+many rows are needed. The remote client (`remote/client_ui.rs`) draws through the same `view::draw`
+and gets the fix too; the linear renderer does not use `draw_transcript`.
+
+### Why the padding is consumed without scrolling
+
+The padding is inside the live area. New entries extend the held rows downward into it; nothing
+is committed until `held + chrome` exceeds the screen again, which is exactly when the padding is
+gone. So padding never reaches scrollback, and held rows no longer shift up on every new line
+while padding exists.
+
+```
+before (bottom-aligned)           after (top-aligned)
+scrollback: … note 52             scrollback: … note 52
+row 0:      <blank>               row 0:      note 53
+…           <blank> x14           …           …
+row 14:     note 53               row 10:     [exit code 0]
+…                                 row 11:     <blank> x14
+row 24:     [exit code 0]         …
+row 25:     · Working…            row 25:     · Working…
+row 26-29:  input box, status     row 26-29:  input box, status
+```
+
+## Implementation Steps
+
+1. `rust/fontaine-tui/src/transcript.rs`: add `Transcript::has_committed`, with a unit test that
+   it is false for a new transcript, true after `commit_within` releases a row (whole entry and
+   partial streaming reply), and false again after `recommit` and after `clear`.
+2. `rust/fontaine-tui/src/view.rs`: in `draw_transcript`, anchor the held rows at the top of the
+   area when `app.shown().has_committed()`, at the bottom otherwise. Update its comment to say
+   why (rows already written sit right above the area).
+3. `rust/fontaine-tui/src/screen.rs` tests:
+   - `issue_990_closing_an_approval_leaves_no_gap_in_the_transcript` (vt100 harness, 80x30 and a
+     second size such as 100x40): 60 notices, running turn, a shell call with output, an approval
+     with a 20-row diff preview, close it. Assert that every row from `note 0` through the shell
+     card's `[exit code 0]` row, across scrollback and the visible rows, is non-empty, and that
+     the frames pass `Harness::render`'s checks. Then add an assistant reply and an `agent` call
+     and assert they sit directly under the shell card with no empty row between, and that the
+     scrollback did not grow (the padding was consumed, not scrolled).
+   - `issue_990_shrinking_the_input_box_leaves_no_gap`: a tall transcript, type a five-line
+     input, render, clear the input, render; the committed rows and the held rows are contiguous.
+   - Keep `a_short_transcript_stays_above_the_input_and_nothing_is_committed` and
+     `first_entries_sit_directly_above_the_input` passing unchanged (bottom alignment before any
+     commit).
+4. `rust/fontaine-tui/examples/live_area.rs`: add an `approval` mode (sixty notes, a shell call
+   with output, an approval with a 20-row diff preview held for a few frames, closed, then a reply
+   and an `agent` call), and describe it in the file's doc comment, so the tmux check in
+   `tasks/design/testing.md` covers this case.
+5. Docs and changelog (see Documentation).
+
+## Files to Modify
+
+- `rust/fontaine-tui/src/transcript.rs`: `has_committed` and its test.
+- `rust/fontaine-tui/src/view.rs`: `draw_transcript` alignment.
+- `rust/fontaine-tui/src/screen.rs`: regression tests.
+- `rust/fontaine-tui/examples/live_area.rs`: `approval` mode.
+- `docs/tui.md`: live-area paragraph.
+- `tasks/design/testing.md`: mention `live_area approval` in "Reproducing terminal layout bugs".
+- `CHANGELOG.md`: fix entry.
+
+## Trade-offs
+
+- **Reprint after a per-call dialog commits rows** (extend `committed_under_overlay` to
+  approvals): fixes the gap but purges and rewrites scrollback after most approvals on a full
+  screen, which is why per-call dialogs were excluded. Rejected.
+- **Shrink the live area after the dialog closes** (move its top down by the padding): the rows
+  above it would have to move down too, and rows already in the terminal's scrollback cannot be
+  moved, so the gap would just move to the top of the screen and later scroll into history.
+  Rejected.
+- **Scroll the screen down by the padding** (`scroll_region_down` over the rows above the live
+  area): the same problem when the live area starts at the top row, which is the common case on a
+  full screen. Rejected.
+- **Top alignment always**: would move a short startup transcript to the top of the screen, away
+  from the input box, against the current documented look. Rejected in favour of aligning to the
+  top only once something has been committed.
+
+## Decisions
+
+## Documentation
+
+- `docs/tui.md`, the live-area paragraph near the top ("A short transcript, typically just the
+  startup warnings, sits on the rows directly above the input box with empty space above it."):
+  add that once the transcript has rows in scrollback, the live area continues directly after
+  them, and rows it no longer needs (after a prompt closes or the input box shrinks) stay empty
+  between the transcript's last row and the input box until new output fills them.
+- `tasks/design/testing.md`, "Reproducing terminal layout bugs": list `live_area approval` with
+  what a healthy capture looks like (no empty row between `note 59` and the shell card, or
+  between the notes).
+- `CHANGELOG.md`: a Fixed entry for #990.
+
+## Testing Strategy
+
+- Unit: `Transcript::has_committed` across commit, partial streaming commit, `recommit` and
+  `clear`.
+- vt100 harness (`screen.rs` `emulated`): the two `issue_990_*` regression tests above. The bug
+  reproduces in this harness (14 empty rows at 80x30 before the fix), so it is pinned there; the
+  harness also checks the emulator against ratatui's model on every frame and fails any erase
+  from the top-left corner or any scroll-up.
+- Existing `screen.rs` and `view.rs` tests stay green: they pin bottom alignment before any
+  commit, every line appearing once, and the live area ending on the bottom row.
+- Standard gates from `rust/`: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`,
+  `cargo test -p fontaine-tui`, and the workspace `cargo test`.
+
+## Manual Verification
+
+The vt100 harness cannot see how tmux treats erases, so check the reported terminal by hand once
+(per `tasks/design/testing.md`):
+
+1. `cargo build -p fontaine-tui --example live_area` (from `rust/`).
+2. `env -u TMUX tmux -L repro -f /dev/null new-session -d -s repro -x 80 -y 30
+   'target/debug/examples/live_area approval; sleep 30'`
+3. After `DONE`, `env -u TMUX tmux -L repro capture-pane -p -t repro -S - -E -`: every
+   `note N`, the shell card, the reply and the `agent` card appear once, in order, with no empty
+   row between them. Before the fix the capture shows 14 empty rows between `note 52` and
+   `note 53`.
+
+## Open Questions
