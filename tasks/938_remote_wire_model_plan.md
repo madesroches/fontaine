@@ -156,8 +156,8 @@ pruning. `Applied::Cleared` is what sets `app.reprint` today.
 New module `fontaine-remote/src/device.rs`:
 
 - `ALLOW_ONCE`, `ALLOW_SESSION`, `ALWAYS_ALLOW`, `DENY`: the approval labels. The host's
-  `approval::Choice::label` and the host's device-answer check use them, so both sides name the
-  same strings.
+  `approval::Choice::label` uses them, and so does the host's device-answer check, which matches
+  through `Choice::label`. Both sides name the same strings.
 - `OLD_HOST_SHELL` is the refusal text.
 - `MODE_LABELS` and `mode_label(name)` hold the device labels for the host's settings names. A name
   the table does not hold shows as itself. They move from Android.
@@ -189,8 +189,9 @@ Each UI keeps its own local commands and rendering:
 - `fontaine_remote::fs`:
   - `write_atomic_owner_only(path, bytes)`, Android's `write_atomic` unchanged.
   - `device_key_at(path, write: impl FnOnce(&Path, &[u8]) -> io::Result<()>) -> io::Result<[u8; 32]>`:
-    it reads the key and creates a fresh one through `write` when none exists. A file of the wrong
-    length is `InvalidData`, never a new identity.
+    it reads the key and creates a fresh one through `write` only when the read fails with
+    `NotFound`, as Android's store does today. A file of the wrong length is `InvalidData`, never
+    a new identity.
   - Android passes `write_atomic_owner_only`. The TUI keeps the SDK's `owner_only::write_atomic`
     (Windows DACL) and its own `ensure_dir`, and passes them as `write`. The rule moves; the
     platform-specific write stays where it is stronger.
@@ -220,8 +221,8 @@ Each UI keeps its own local commands and rendering:
   because `ClientEvent::Event` is typed. The snapshot path still fails the attach when
   `Snapshot::parse` errors.
 - `ui/remote.rs:1013` publishes `&event`.
-- `remote/mod.rs` re-exports `AgentSummary` and `SkillSummary` from `fontaine_remote::mirror` for
-  `App`'s fields and `commands::skill_summaries`.
+- `remote/mod.rs` re-exports `AgentSummary`, `SkillSummary` and `Dialog` from
+  `fontaine_remote::mirror` for `App`'s fields, `commands::skill_summaries` and `app.rs`.
 
 ### 6. Android
 
@@ -255,13 +256,14 @@ Each UI keeps its own local commands and rendering:
    tests. Add `tempfile` as a dev-dependency. Re-export from `lib.rs`.
 3. **TUI host.** In `remote/event.rs`, delete the moved types and add `to_wire`, `status_of` and
    the SDK conversions. Update `MirrorTracker`, `capped`, `ui/remote.rs`, `app.rs`
-   (`device_dialog`, `agent_summaries`, `device_skills`, the device-answer check using
-   `device::ALWAYS_ALLOW`), `approval.rs` (`Choice::label` from the constants), `commands.rs` and
-   `remote/mod.rs`.
+   (`device_dialog`, `agent_summaries`, `device_skills`), `approval.rs` (`Choice::label` from the
+   constants), `commands.rs` and `remote/mod.rs`.
 4. **TUI attach client.** In `remote/client_ui.rs`, add `from_wire`, the `App` sink adapter, and
    the shared `apply_*`, `MessageIds`, `route_line` and `approval_answer`. Drop the local
    `OLD_HOST_SHELL`. Update `rust/fontaine-tui/tests/remote.rs`: `dialog_of` and the truncate check
-   become `RemoteEvent::Dialog { dialog: Some(..) }` / `RemoteEvent::Truncate { len: 0, .. }` patterns. Drop the `uuid` dependency if nothing else in `fontaine-tui` uses it.
+   become `RemoteEvent::Dialog { dialog: Some(..) }` / `RemoteEvent::Truncate { len: 0, .. }`
+   patterns. Remove `uuid.workspace = true` from `rust/fontaine-tui/Cargo.toml`: its only use,
+   the session tag in `client_ui.rs`, is replaced by `MessageIds`.
    `remote/store.rs` uses `fs::device_key_at` with `owner_only::write_atomic`.
 5. **Android.** Delete `model.rs` and `error_chain.rs`. Update `app.rs`, `live.rs`, `select.rs`,
    `commands.rs`, `ui/*`, `android/*` and `store.rs` as described in Design §6, and adapt the
@@ -276,18 +278,17 @@ Each UI keeps its own local commands and rendering:
 - `rust/fontaine-remote/src/{mirror.rs (new), device.rs (new), error_chain.rs (new), fs.rs (new), lib.rs, protocol.rs, client.rs, hub.rs, link.rs}`,
   `rust/fontaine-remote/tests/loopback.rs`, `rust/fontaine-remote/Cargo.toml`
 - `rust/fontaine-tui/src/remote/{event.rs, client_ui.rs, mod.rs, store.rs}`, `src/ui/remote.rs`,
-  `src/app.rs`, `src/approval.rs`, `src/commands.rs`, `tests/remote.rs`, `rust/fontaine-tui/Cargo.toml` (maybe `uuid`)
+  `src/app.rs`, `src/approval.rs`, `src/commands.rs`, `tests/remote.rs`, `rust/fontaine-tui/Cargo.toml` (remove `uuid`)
 - `rust/fontaine-android/src/{model.rs (deleted), error_chain.rs (deleted), lib.rs, app.rs, live.rs, select.rs, commands.rs, store.rs, ui/*.rs, android/*.rs}`
-- `tasks/fontaine_harness_plan.md`, `docs/architecture.md` / `docs/android.md` / `docs/remote.md`
-  where they describe this
+- `tasks/fontaine_harness_plan.md`, `docs/remote.md` where it describes this, `CHANGELOG.md`
 
 ## Trade-offs
 
 - **One lenient DTO with the full TUI shape, rather than the TUI's own `Entry` in
   `fontaine-remote`.** The TUI's `Entry` and `ToolStatus` are rendering state that the transcript
   mutates. `fontaine-remote` cannot hold them without carrying TUI concerns, and the TUI cannot
-  derive a lenient decoder on them without changing its session-persistence format. A DTO plus two
-  conversion functions keeps each side's type its own. The conversions are total and tested.
+  derive a lenient decoder on them. A DTO plus two conversion functions keeps each side's type
+  its own. The conversions are total and tested.
 - **The full shape, rather than Android's reduced one.** The TUI client rebuilds its transcript
   from the wire, so dropping `ordinal`, `diff` or `clipped` would break its rendering parity.
   Android ignores what it does not draw.
@@ -320,16 +321,17 @@ Each UI keeps its own local commands and rendering:
 - `tasks/fontaine_harness_plan.md`:
   - Amend the workspace-layout lines for `fontaine-remote` (it owns the device wire model and
     client rules, and does no file I/O of its own) and `fontaine-android` (no `model` module).
-  - `rust/fontaine-remote/src/lib.rs` crate doc (now "does all file I/O itself"): reword like the
-    workspace-layout line (no file I/O of its own; the `fs` helpers act only on a path the caller
-    hands them) and say the crate owns the device wire model and client rules.
   - Amend the dependency note: `fontaine-tui` dev-depends on `fontaine-android` only for the
     command-picker test.
-  - Add a dated Decisions line, in the #710 subject's subsection, that supersedes the
-    2026-11-18 (#710) lenient-mirror line: "the wire DTOs live in `fontaine-remote::mirror`; both
-    clients use them."
-- `docs/architecture.md`: if it lists `fontaine-remote`'s responsibility or the crate graph, add
-  that it owns the device wire model.
+  - Add a dated Decisions line at the end of the `### TUI` subsection of `## Decisions`, where the
+    later remote wire decisions sit, that supersedes the 2026-11-18 (#710) lenient-mirror line:
+    "the wire DTOs live in `fontaine-remote::mirror`; both clients use them."
+- `rust/fontaine-remote/src/lib.rs` crate doc (now "does all file I/O itself"): reword like the
+  workspace-layout line (no file I/O of its own; the `fs` helpers act only on a path the caller
+  hands them) and say the crate owns the device wire model and client rules.
+- `CHANGELOG.md`, `[Unreleased]` → `### Changed`, citing #938: an attached terminal shows an
+  unknown entry kind from a newer host as a notice instead of failing the attach, and the device
+  wire model moved into `fontaine-remote`.
 - `docs/android.md:215` stays true. `docs/remote.md`: one sentence in its limitations section that
   an attached terminal shows an entry kind from a newer host as a notice instead of disconnecting.
 
@@ -365,8 +367,8 @@ All unit tests run against constructed values, with no network.
   stable across reopen, owner-only on Unix, a wrong-length file is `InvalidData`, no `.tmp` left
   behind), and `chain`'s tests move with it.
 - **fontaine-remote transport:** the `link.rs` keepalive test and the hub tests use typed events.
-  The hub test for an over-cap event checks that the published frame decodes to
-  `RemoteEvent::Oversized`. `tests/loopback.rs` keeps its sequence and replay checks with typed
+  A new hub test publishes a `RemoteEvent::Set` whose entry text exceeds
+  `HOST_FRAME_CAP` and checks that the published frame decodes to `RemoteEvent::Oversized`. `tests/loopback.rs` keeps its sequence and replay checks with typed
   events. It is the existing real-iroh loopback test and catches what a pure unit test cannot:
   that a typed event survives the real framing, ring and resume path.
 - **fontaine-tui:**
