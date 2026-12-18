@@ -22,7 +22,7 @@ reasoned from code.
 | `fontaine-remote::loopback shutdown_says_goodbye_and_a_later_attach_cannot_connect` | 23.1s | The late attach waits `CONNECT_LIMIT` (20s, `fontaine-remote/src/client.rs:30`, applied at `:272`) for a handshake to an endpoint that is gone. |
 | `fontaine-remote::loopback a_controller_that_comes_back_on_a_new_port_is_redialed_and_resumes_from_the_ring` | 12.2s | After the first controller drops, the dialer sleeps `DIAL_FIRST` (1s) and redials the stale address 12ms before the test publishes the new one; that attempt runs to `DIAL_ATTEMPT` (8s, `fontaine-remote/src/dialer.rs:21,146`), then a 2s backoff, then success. |
 | `fontaine-remote::loopback a_connection_that_opens_no_stream_is_closed` | 10.1s | `STREAM_TIMEOUT` (10s, `server.rs:35`) around `accept_bi` (`server.rs:327-332`). |
-| `fontaine-evals::screen a_key_is_sent_only_over_https_or_to_loopback` | 17.5s Windows, <1s Linux | The four loopback URLs point at port `:1`, where nothing listens. Windows retries a refused SYN for about 2s before reporting it; four runs give about the measured time. (Reasoned from code; Windows cannot be run locally.) |
+| `fontaine-evals::screen a_key_is_sent_only_over_https_or_to_loopback` | 17.5s Windows, <1s Linux | The four loopback URLs point at port `:1`, where nothing listens. Windows retries a refused SYN for about 2s before reporting it; each run makes two requests (a warm-up plus the case, `fontaine-evals/src/screen.rs:209`), so about 2s × 2 requests × 4 runs ≈ 16s. (Reasoned from code; Windows cannot be run locally.) |
 | `fontaine-tui::goal an_empty_goal_is_the_status_and_a_too_long_one_is_refused` | 12.7s | Not a timeout: `ui.send` types `/goal ` plus 4,001 characters as about 4,007 separate key events, each redrawn on the 120×40 test screen. Measured: the refusal appears 13.3s after the keys are queued. |
 | `fontaine::claude_subscription a_plan_limit_is_not_retried_and_a_silent_process_is_retried_with_backoff` | 10.2s | The default retry policy (`core/retry.rs:23-31`, 500ms base, doubling, 4 retries) sleeps up to 7.5s between the five attempts of the silent-process half. |
 
@@ -71,12 +71,12 @@ short grace instead of `KILL_GRACE`, so they still prove "the run ends at the gr
 stream's 60s end": with a 2s grace the bound is 22s, well under the 60s stream.
 
 The activity test builds its runtime with an env lookup that sets `FONTAINE_KILL_GRACE_MS` to a
-short value (e.g. 300ms) through the existing `build_with_env` family of helpers in
-`fontaine-sdk/tests/core_common/runtime.rs` (add a thin helper if the existing signatures are
-awkward). Its assertions (exit code ≠ 0, shutdown snapshot has `running_agents == 0` and `idle`)
+short value (e.g. 300ms) through a new small `build_with_scanner`-style helper in
+`fontaine-sdk/tests/core_common/runtime.rs` that takes an `EnvLookup` (`runtime(&world)` goes through
+`build_scheduling`, which hard-codes `Arc::new(|_| None)`, and `build_with_env` needs a full `Models`). Its assertions (exit code ≠ 0, shutdown snapshot has `running_agents == 0` and `idle`)
 are unchanged: the exit path still waits for the settle and only then delivers the snapshot.
 
-A unit test in `setup.rs` pins the parsing: unset → constants; `"2000"` → 2s / 2333ms; `"0"`,
+A unit test in `setup.rs` pins the parsing: unset → constants; `"2000"` → `Duration::from_secs(2)` / `Duration::from_secs(2) + Duration::from_secs(2) / 6`; `"0"`,
 `"abc"` → constants. The existing test `unset_subagent_budgets_leave_the_child_uncapped`
 (`setup.rs:1279`, `:1285`) also calls `agent_limits` and passes an empty lookup for the new env arg.
 
@@ -86,8 +86,9 @@ All in `fontaine-remote`, following the `pairing_timeout` precedent (public fiel
 production default set by the constructor):
 
 - `AttachOptions::connect_limit: Duration` (default `CONNECT_LIMIT`, set in `AttachOptions::new`).
-  `open_link` takes it as a parameter; `send_message`'s deadline (`client.rs:468`) uses
-  `options.connect_limit`. Existing literals already spread `AttachOptions::new`, so they need no change.
+  `open_link` takes it as a parameter; `send_message` copies `options.connect_limit` into a local
+  before `Client::start` (which moves `options` into `AttachOptions { reconnect: false, ..options }`)
+  and uses it in the deadline (`client.rs:468`). Existing literals already spread `AttachOptions::new`, so they need no change.
 - `ServerConfig::stream_timeout: Duration` (default `STREAM_TIMEOUT`), copied into `Shared` and used
   in `connect()` instead of the constant.
 - `ServerConfig::dial: DialTiming` with `attempt`, `first` and `max` (defaults `DIAL_ATTEMPT`,
@@ -121,10 +122,13 @@ value), carried through `drive` into the `App` next to `remote_lookup` and appli
 or the pairing timeout, "whichever comes first"; the dialog then closes by the same
 `reply.is_closed()` branch (`ui/remote.rs:849-860`) and records `pairing_cancelled`. The value is
 3s rather than sub-second so `wait_for_live_prompt("Pair this device?")` always sees the dialog
-before it can expire. The implementer confirms with a run that the audit rules asserted
-(`pairing_cancelled` present, `pairing_confirmed` and `device_paired` absent) hold on the timeout
-path; if the timeout path records a different rule, stop and report rather than change the
-assertion.
+before it can expire. On the pairing timeout the server drops the confirm future, its `WakeOnDrop`
+guard (`fontaine-tui/src/remote/surface.rs:636-642`) wakes the loop, which sees `reply.is_closed()`
+and records `pairing_cancelled` (`ui/remote.rs:849-860`); the server then rejects with
+`PairingTimeout`, which records `device_refused` (`surface.rs:822-828`). Nothing records
+`pairing_confirmed` or `device_paired`, so the three assertions (`tests/remote.rs:303-305`) hold. The
+test's comment mentioning "the 60 s pairing timeout" (`tests/remote.rs:288`) is updated to the new
+value.
 
 ### 4. TUI goal test: paste instead of typing
 
@@ -139,7 +143,7 @@ The silent-process half of the test writes a user-scope `[retry]` section
 (`base_delay_ms = 1`, `max_delay_secs = 1`) into the sandbox config, as
 `fontaine-sdk/tests/turn_recovery.rs` already does. The test's `Claude` helper
 (`fontaine/tests/claude_subscription.rs`) gains a way to append extra config. The five-attempt
-assertion is unchanged, and backoff is still applied (1, 2, 4, 8ms). `FONTAINE_CLAUDE_READ_IDLE_MS`
+assertion is unchanged, and backoff is still applied (at most 1, 2, 4, 8ms, with jitter). `FONTAINE_CLAUDE_READ_IDLE_MS`
 stays at 300: lower risks a false idle timeout while the double starts under load.
 
 ### 6. Evals screen test: loopback listeners that hang up
@@ -175,7 +179,7 @@ key check passed) and exit == 1 (fail closed). The reqwest client is unchanged.
 - `rust/fontaine-sdk/src/tools/kills.rs` (doc comments only)
 - `rust/fontaine-sdk/src/core/agent/setup.rs`, `rust/fontaine-sdk/src/core/child_runner.rs`,
   `rust/fontaine-sdk/src/run.rs`
-- `rust/fontaine-sdk/tests/activity.rs`, `rust/fontaine-sdk/tests/core_common/runtime.rs` (if a helper is needed)
+- `rust/fontaine-sdk/tests/activity.rs`, `rust/fontaine-sdk/tests/core_common/runtime.rs`
 - `rust/fontaine/tests/parallel_agents.rs`, `rust/fontaine/tests/claude_subscription.rs`
 - `rust/fontaine-remote/src/client.rs`, `server.rs`, `dialer.rs`, `lib.rs`,
   `rust/fontaine-remote/tests/loopback.rs`
