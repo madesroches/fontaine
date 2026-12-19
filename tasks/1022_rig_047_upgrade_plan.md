@@ -230,6 +230,14 @@ Fontaine keeps its own triggers and gate; rig-memory 0.47.2 supplies cut, reques
   fields, so `tools_choke_point.rs` construction of it is unchanged.
 - `scope.rs` uses `<dyn Workspace>::resolve` / `::place` on `Local` so `Scope::find` and the confined
   tools keep using one rule; update the module comment naming `fs::place`.
+- `core/permissions/targets.rs` `target_state` (~277–280): 0.47's `real_path` follows a dangling link, so
+  `resolved` is no longer the link itself and the `is_symlink` check on it stops firing. Before the
+  `resolved` checks, walk `scope.written(given)` (the as-given path joined to the primary root, folded
+  lexically, links not followed) and each of its ancestors strictly below the primary root; if any has
+  `symlink_metadata(..).is_symlink()` and `std::fs::metadata(..)` fails (dangling, or a link loop), return
+  `None` so the call goes to the guardian. Keep the existing `is_symlink` check on `resolved` (it still
+  catches a loop `real_path` stops at) and reword its comment to say so. The tracked_edit fast path stays
+  exactly as narrow as under 0.46: an in-root dangling link never takes it, wherever it points.
 - `clip` → `rig_tools::excerpt(line, None, n).kept()` at all six call sites (five files).
 - `search.rs`: inline `for_glob`'s "the glob names a hidden part" test; consume `Listed { files,
   failed }` (empty means both empty); match `Observation::Found` where `and_then` was used, treating
@@ -254,13 +262,17 @@ Fontaine keeps its own triggers and gate; rig-memory 0.47.2 supplies cut, reques
 
 1. `write` refuses to replace an existing file that was not read since the session started or
    changed since it was read (Claude Code parity). The refusal text says "since rig started"; leave
-   it (rig's text, model-facing only).
+   it (rig's text, model-facing only). The read record is per process: after `--resume`/`--continue`
+   a write to an existing file needs a fresh read in the resumed run (`Seen` is not seeded from the
+   logged reads).
 2. Compaction summaries use pi's section headings and prompts; Fontaine's evidence rules ride along
    as additional focus. Token estimates move from bytes/4 to UTF-16 chars/4, so `/context` numbers
    and the threshold point shift slightly; the 4-token per-message overhead is gone from the trigger count.
    `/context`'s prompt, instruction and tool rows still use rig's byte heuristic.
 3. A dangling symlink inside a root is judged by where it points: one leading outside every root is
-   treated as an external write (asked / guardian-judged), never as an in-root edit.
+   treated as an external write (asked / guardian-judged), never as an in-root edit. One whose target is
+   a missing path inside the primary root still goes to the guardian in `auto`, as today: it never takes
+   the `tracked_edit` fast path.
 4. `read` shows a CRLF/mixed line-ending note when the file is not LF.
 5. `/compact` keeps the newest message as 0.46 did and makes one model call.
 6. 0.46's input character budget and overflow halving are gone: a smaller separate summarizer that
@@ -287,8 +299,8 @@ Fontaine keeps its own triggers and gate; rig-memory 0.47.2 supplies cut, reques
 
 - `rust/Cargo.toml`, `rust/Cargo.lock`
 - `rust/fontaine-sdk/src/core/{transport.rs,session.rs,export.rs,context.rs,redact.rs}`
-- `rust/fontaine-sdk/src/core/permissions/targets.rs` (dangling-link comment/check :277–280: re-check
-  and update)
+- `rust/fontaine-sdk/src/core/permissions/targets.rs` (`target_state`: add the as-given-path dangling-link
+  walk before the `resolved` checks; reword the :277–280 comment as covering the link-loop case)
 - `rust/fontaine-sdk/src/core/providers/claude_subscription/{mod.rs,protocol.rs}`
 - `rust/fontaine-sdk/src/core/agent/goal.rs`
 - `rust/fontaine-sdk/src/tools/{builtins.rs,scope.rs,search.rs,notebook.rs,shell_tool.rs,jobs.rs,jobs/cut.rs,jobs/tools.rs,jobs/tests.rs,mcp/output.rs}`
@@ -296,7 +308,8 @@ Fontaine keeps its own triggers and gate; rig-memory 0.47.2 supplies cut, reques
 - `rust/fontaine-tui/src/ui/commands/context.rs`, `rust/fontaine-tui/src/transcript.rs` (+ tests)
 - Tests: `rust/fontaine-sdk/tests/{rewind,lifecycle_hooks,ledger,permissions_auto,tools_choke_point}.rs`,
   `rust/fontaine-sdk/tests/permissions_fast_edits.rs` (~294
-  `a_dangling_symlink_out_of_the_root_goes_to_the_guardian`: re-check), and the tests that overwrite an
+  `a_dangling_symlink_out_of_the_root_goes_to_the_guardian`: re-check; add the in-root dangling case
+  next to it), and the tests that overwrite an
   existing file without reading it first: `rust/fontaine-sdk/tests/scope.rs:951` (`outside/x.txt`
   precreated :916), `rust/fontaine/tests/auto_headless.rs:106`, `rust/fontaine/tests/headless_tools.rs:504`
   (`.bashrc` precreated :464), and any other the run finds. In `scope.rs` (~916–951) and
@@ -312,6 +325,8 @@ Fontaine keeps its own triggers and gate; rig-memory 0.47.2 supplies cut, reques
 
 - 2026-12-19: Evidence rules are passed as rig's additional-focus instructions rather than copying pi's prompt.
 - 2026-12-19: No input budget on the summary request: 0.47 sends `to_summarize` whole (Behavior change 6).
+- AFK: 2026-12-19: An in-root dangling symlink stays with the guardian (never `tracked_edit`): `target_state` checks the as-given path and its in-root ancestors with `symlink_metadata` before resolving, so a dependency bump does not widen a fast path.
+- AFK: 2026-12-19: `write`'s read-first `Seen` stays per runtime and is not seeded from logged reads on `--resume`/`--continue` (stricter; Claude Code parity unverified, recorded in the master plan's Tools Decisions).
 
 ## Documentation
 
@@ -322,7 +337,8 @@ Fontaine keeps its own triggers and gate; rig-memory 0.47.2 supplies cut, reques
   summarizing call"): make both mentions of the call plural (a split-turn compaction makes two).
 - `docs/tui.md` (~905) and the `core/context.rs` module doc: the messages row counts the way the compaction
   trigger does; the prompt, instruction and tool rows use rig's byte heuristic.
-- `docs/tools.md`: `write` refuses to replace a file not read first (or changed since); a dangling
+- `docs/tools.md`: `write` refuses to replace a file not read first (or changed since), and the read
+  record does not survive `--resume`/`--continue` (re-read before writing an existing file); a dangling
   link leaving a root is judged by where it points (external write: asked / guardian-judged); `read` shows a CRLF/mixed line-ending note.
 - `CHANGELOG.md` under Unreleased:
   - `**Breaking for SDK embedders:**` the SDK now builds on rig 0.47 — `fontaine_sdk::ToolExecutionError`
@@ -336,7 +352,11 @@ Fontaine keeps its own triggers and gate; rig-memory 0.47.2 supplies cut, reques
   rig-memory 0.47's pi pipeline with the evidence rules as additional focus and `/compact` keeping the newest message; the same line
   records that the PreCompact gate now runs after `prepare_compaction` returns a preparation,
   superseding the Extensibility subsection's (#29) line's `plan_summary` reference. MCP subsection: a dated line that the (#34) and (#613) rig limits still hold in
-  0.47.2.
+  0.47.2. Tools subsection: a dated line that `write`'s read-first record (`Seen`) is per runtime and
+  not seeded from logged reads on `--resume`/`--continue`, so a resumed run re-reads before writing an
+  existing file — Claude Code's behavior for resumed sessions is unverified (the stricter choice was
+  kept). Permissions subsection: a dated line that an in-root dangling symlink stays off the
+  `tracked_edit` fast path under 0.47's link-following `real_path`.
 
 ## Testing Strategy
 
@@ -381,19 +401,14 @@ Unit and integration (no live APIs):
   `powershell`, so a future rig text change cannot silently disable the substitution.
 - Containment: extend `permissions_fast_edits.rs:294` (or a `GuardedTool` test) asserting a dangling
   out-of-root write is routed as an external write and creates nothing when denied.
+- `permissions_fast_edits.rs`, next to :294: `an_in_root_dangling_symlink_goes_to_the_guardian` — a
+  link `dangling -> missing.txt` (target inside the primary root, absent) written in `auto` gets
+  `Tier::Guardian` with one guardian call, not `Tier::TrackedEdit`; plus a variant where the dangling
+  link is a parent directory (`dir_link -> missing_dir`, write `dir_link/x.txt`).
 - Shared `Seen`: a test (pattern near `notebook.rs:1401`) showing a read through Fontaine's notebook
   path lets a later `write` of that file succeed, and that an unread existing file's write is refused.
 - Existing suites: everything in the AGENTS.md CI command set, including the evals and cassettes.
 
 ## Open Questions
 
-- Should an in-root dangling symlink whose target is a missing path elsewhere inside the root take the
-  `tracked_edit` fast path (`targets.rs` ~191) now that 0.47's `real_path` resolves it, or stay with the
-  guardian as today (where it stops at `is_symlink`)? The code can't settle it: it is a trust-tier choice.
-  If it stays with the guardian: record it as a Behavior change and a master-plan Decisions line, reword the
-  `targets.rs:277` check as covering the link-loop case, and add a `permissions_fast_edits.rs` test next to :294.
-- Should the `write` read-first rule apply after `--resume`/`--continue`? `Seen` is rebuilt empty on every
-  runtime start (`AgentRuntime::new`, `agent.rs` ~428), so every write to an existing file is refused
-  until it is read again, and Claude Code parity is unverified for resumed sessions. Choose: observe
-  `claude -p --resume` and then either seed `Seen` from the logged `FilesRead` on resume, or record a dated
-  Decisions line and mention the resume behaviour in Behavior change 1 and `docs/tools.md`.
+None.
