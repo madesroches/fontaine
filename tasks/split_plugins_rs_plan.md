@@ -76,17 +76,20 @@ Placement notes:
 
 - `load_installed` goes with `build_plugin` in `manifest.rs`: it is the loop that calls
   `build_plugin` per registry entry and folds the builds into `PluginContributions`; the registry
-  module stays pure file I/O and naming.
-- `plugin_origin` and `warn_once` stay in the root because two submodules (and, for
-  `plugin_origin`, `config/`) use them.
-- `valid_plugin_name` is the registry's naming rule; `manifest.rs` imports it from
-  `super::registry` (it is already `pub`).
+  module stays pure file I/O and naming, and the dependency stays one-way (manifest → registry).
+- `plugin_origin` stays in the root because `components` and `config/` use it; `warn_once`
+  because `manifest` and `components` both use it.
+- `valid_plugin_name` is the registry's naming rule; `manifest.rs` and `catalog.rs` (`parse_catalog`
+  calls it at :1733, :1757) import it from `super::registry` (it is already `pub`).
 - `rewrite_mcp_reference` keeps `pub(crate)` and is re-exported from the root with
   `pub(crate) use self::components::rewrite_mcp_reference;` so `extensions.rs:18` is unchanged.
 - `pub(super)` widenings: `parse_mcp`, `parse_lsp`, `LspSources` (and its fields, built with a
-  struct literal in `build_plugin`), `parse_hooks`, `parse_permissions` (and `PluginRules`' fields,
-  read in `build_plugin`), `McpLoad`'s fields, `map_hook_matcher` (tests); `inside`/`strings_of`
-  stay private to `manifest.rs`; `tree_hash` stays private to `fingerprint.rs`.
+  struct literal in `build_plugin`), `parse_hooks`, `parse_permissions`, `PluginRules` (type and
+  fields, read in `build_plugin`), `McpLoad` (type and fields), `map_hook_matcher` (tests),
+  `registry_names_valid` (called by `load_installed`), `inside` (called by `parse_lsp`);
+  `strings_of` stays private to `manifest.rs`; `tree_hash` stays private to `fingerprint.rs`.
+  Private types returned from `pub(super)` fns would trip `private_interfaces`, hence the types
+  are widened too.
 
 ### `apply_plugins` moves into `config/merged.rs`
 
@@ -102,22 +105,23 @@ union it calls sits beside it. Two edits are forced by the move out of `plugins`
 - `plugin_origin()` is called as `crate::core::plugins::plugin_origin()`; it widens to
   `pub(crate)`. `crate::core::config::union_hooks` becomes the local `union_hooks`.
 
-`merged.rs` adds `use crate::core::plugins::{PluginContributions, PluginError, plugin_origin};`
-and `std::collections::BTreeSet`. `core::plugins` already imports from `core::config`; a
-module-level cycle within one crate is fine in Rust.
+`merged.rs` adds `use crate::core::plugins::{PluginContributions, PluginError, plugin_origin};`,
+`use super::USER_FILE;` and `std::collections::BTreeSet`.
 
 ### Tests
 
 The `#[cfg(test)] mod tests { ... }` block moves to `plugins/tests.rs`, declared as
 `#[cfg(test)] mod tests;` in the root. `use super::*;` then reaches the root and its `pub use`
 re-exports; the tests add `use` lines for the items that are not re-exported (`super::components::{map_hook_matcher, parse_permissions}`)
-and for root imports the tests relied on through `super::*` (e.g. `Path`, `Value`/`json!`,
-`expand_vars`). Only `use` lines are added; the test bodies stay byte-for-byte.
+and for root imports the tests relied on through `super::*`. The exact set is
+`use super::*; use super::components::{map_hook_matcher, parse_permissions};
+use crate::core::mcp_json::expand_vars; use crate::tools::error_chain::chain;`. Only `use` lines
+are added; the test bodies stay byte-for-byte.
 
 ## Implementation Steps
 
 1. Baseline from `rust/`: `cargo test -p fontaine-sdk --lib plugins` and
-   `cargo nextest run -p fontaine-sdk --test plugins --test plugin_reload --test core_lsp --test trusted_skills`
+   `cargo nextest run -p fontaine-sdk --test plugins --test plugin_reload --test core_lsp --test trusted_skills --test lifecycle_hooks --test docs`
    are green.
 2. Move the tests to `plugins/tests.rs`; fix only `use` lines; build the tests.
 3. Cut `catalog.rs`, `registry.rs`, `fingerprint.rs`, `components.rs`, `manifest.rs` verbatim, in
@@ -135,19 +139,6 @@ and for root imports the tests relied on through `super::*` (e.g. `Path`, `Value
 - `rust/fontaine-sdk/src/core/plugins/{registry,manifest,components,catalog,fingerprint,tests}.rs` (new)
 - `rust/fontaine-sdk/src/core/config/merged.rs` (gains `apply_plugins`)
 - `CHANGELOG.md`
-
-## Trade-offs
-
-- **Root file vs. `plugins/mod.rs`**: the repo's earlier splits keep `<name>.rs` as the root next
-  to `<name>/`; follow that.
-- **`load_installed` in `registry.rs` vs. `manifest.rs`**: it reads the registry, but its job is
-  building contributions from plugin checkouts, and putting it in `registry.rs` would make the
-  registry module depend on the builder. `manifest.rs` keeps the dependency one-way
-  (manifest → registry).
-- **`apply_plugins` in `merged.rs` vs. a new `config/plugins.rs`**: the issue asks for it next to
-  `union_hooks`; a 75-line method does not warrant its own file.
-- **`PluginError::in_plugin` vs. making `source` `pub(crate)`**: the constructor already builds
-  exactly this value; widening a constructor keeps the field encapsulated.
 
 ## Documentation
 
@@ -171,3 +162,6 @@ tests and the `fontaine`/`fontaine-tui` plugin tests. Run the AGENTS.md core set
 visibilities and the collision-error constructor.
 
 ## Decisions
+
+- 2026-12-18: `apply_plugins` goes in `config/merged.rs` beside `union_hooks` rather than a new `config/plugins.rs` (the issue asks for it; a 75-line method does not warrant a file).
+- 2026-12-18: the collision error uses `PluginError::in_plugin` widened to `pub(crate)` rather than making `source` `pub(crate)` (keeps the field encapsulated).
