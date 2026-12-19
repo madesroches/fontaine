@@ -400,7 +400,7 @@ impl Links {
         if self.cwd == cwd {
             return;
         }
-        let github = fontaine_sdk::core::ledger::git_origin(cwd)
+        let github = fontaine_sdk::core::git_remotes::git_origin(cwd)
             .and_then(|url| fontaine_sdk::core::project_env::discover::github_slug(&url))
             .and_then(|slug| {
                 slug.split_once('/')

@@ -16,7 +16,7 @@ use fontaine_sdk::core::project_env::discover::{self, SystemGh};
 use fontaine_sdk::core::project_env::sample;
 use fontaine_sdk::core::project_env::{self, ProjectEnvironment, ScanStatus, ScanStep};
 use fontaine_sdk::core::workspace::{self, RootSource};
-use fontaine_sdk::core::{audit, ledger, trust};
+use fontaine_sdk::core::{audit, git_remotes, trust};
 use fontaine_sdk::guardian::critique::{self, CritiqueError};
 use fontaine_sdk::guardian::rules::{DEFAULTS_MARKER, has_custom, lists};
 use fontaine_sdk::guardian::{EnvironmentConfig, List, Profile, RuleConfig};
@@ -711,7 +711,7 @@ fn setup_run(cli: &Cli, args: &SetupArgs, config: &Config, dirs: &Dirs, host: &H
             );
         let roots =
             workspace::resolve(root, &host.cwd, crate::home_dir(host).as_deref(), added).roots;
-        let remotes = ledger::git_remotes_of(&roots);
+        let remotes = git_remotes::git_remotes_of(&roots);
         let found = discover::discover(&SystemGh, root, &remotes, audit::now_rfc3339()).await;
         let step = scan_step(cli, args, (config, dirs, host), &found).await;
         let record = step.apply_to(found.record, &dirs.data, root);

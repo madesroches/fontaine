@@ -65,7 +65,7 @@ impl ScanFacts {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RemoteFacts {
-    /// The fetch URL as `ledger::git_remotes` returns it.
+    /// The fetch URL as `git_remotes::git_remotes` returns it.
     pub url: String,
     /// `owner/repo` for a github.com remote.
     pub slug: Option<String>,
