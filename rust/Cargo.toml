@@ -61,7 +61,7 @@ rig-memory = { version = "=0.46.0", features = ["fs"] }
 rig-tools = "=0.46.0"
 rig-rmcp = "=0.46.0"
 webpki-root-certs = "=1.0.12"
-rmcp = { version = "=3.14.0", default-features = false, features = ["auth", "client", "transport-child-process", "transport-streamable-http-client-reqwest"] }
+rmcp = { version = "=3.16.0", default-features = false, features = ["auth", "client", "transport-child-process", "transport-streamable-http-client-reqwest"] }
 rig-cassette = { version = "=0.46.0", features = ["http", "agent"] }
 # The Agent Client Protocol wire types only: the connection layer is Fontaine's own. The SDK crate is
 # a test-only client, and it pins this schema crate, so the two pins move together.
@@ -99,13 +99,13 @@ ignore = "=0.4.35"
 globset = "=0.4.22"
 regex = "=1.13.2"
 brush-parser = "=0.4.0"
-toml_edit = "=0.25.21"
+toml_edit = "=0.25.22"
 yaml-rust2 = "=0.13.2"
 sha2 = "=0.11.3"
 minisign-verify = "=0.3.2"
 tar = { version = "=0.4.47", default-features = false }
 lzma-rs = "=0.3.0"
-zip = { version = "=9.9.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+zip = { version = "=9.10.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 minisign = "=0.10.1"
 serde_jcs = "=0.2.0"
 async-lsp = { version = "=0.2.4", default-features = false, features = ["omni-trait", "tracing"] }
@@ -128,9 +128,9 @@ data-encoding = "=2.11.1"
 iroh = { version = "=1.7.0", default-features = false, features = ["tls-ring"] }
 libc = "=0.2.191"
 rqrr = { version = "=0.11.0", default-features = false }
-android-activity = { version = "=0.6.1", features = ["native-activity"] }
+android-activity = { version = "=0.6.2", features = ["native-activity"] }
 ndk = { version = "=0.9.0", default-features = false }
-jni = "=0.22.4"
+jni = "=0.22.5"
 dear-imgui-sys = { version = "=0.22.0", default-features = false }
 khronos-egl = { version = "=6.0.0", features = ["dynamic"] }
 ndk-sys = { version = "=0.6.0", features = ["media"] }
