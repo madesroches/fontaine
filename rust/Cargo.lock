@@ -4841,9 +4841,9 @@ checksum = "c2a86d3146ed3995b5913c414f6664344b9617457320782e64f0bb44afd49d74"
 
 [[package]]
 name = "micromegas-derive-transit"
-version = "0.33.0"
+version = "0.34.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "13d849463b042a5705ace9c92c98b6e5ca6245753c3ca22135720aade62c3355"
+checksum = "5e9c786cf9ebb0385ad6da2281d980ad521a68f9f4d11a83a1cfdae88dc74cd3"
 dependencies = [
  "quote",
  "syn 2.0.119",
@@ -4851,9 +4851,9 @@ dependencies = [
 
 [[package]]
 name = "micromegas-telemetry"
-version = "0.33.0"
+version = "0.34.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "34ecc2ad64cf86f66449a12263d39e48fc2fbf5951cd16864a68d259224ca34c"
+checksum = "03e08bf0be3c6c1a14a2f7f19b5003e4d90817c43c350d26cad63c0c81ca355b"
 dependencies = [
  "anyhow",
  "chrono",
@@ -4866,9 +4866,9 @@ dependencies = [
 
 [[package]]
 name = "micromegas-telemetry-sink"
-version = "0.33.0"
+version = "0.34.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ed270bb31a152d33e6bf03e66d492b52e6900abccbf4f8bcadf6af3e6c79983f"
+checksum = "120cb424d648164c375f3fde9f73f5465317271ac921192887cb35f1fbdb68bd"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -4881,7 +4881,6 @@ dependencies = [
  "micromegas-telemetry",
  "micromegas-tracing",
  "micromegas-transit",
- "raw-cpuid",
  "reqwest",
  "serde",
  "smallvec",
@@ -4898,9 +4897,9 @@ dependencies = [
 
 [[package]]
 name = "micromegas-tracing"
-version = "0.33.0"
+version = "0.34.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7fd8a6a75cce50c927de8de67462c64bb801d37b9038ab97e15ac7ded9d194c2"
+checksum = "05b911ddbb3b4906c60aaa259dde5ae8e61def2ebd663a8827c5c33b1f1b8586"
 dependencies = [
  "anyhow",
  "bumpalo",
@@ -4928,9 +4927,9 @@ dependencies = [
 
 [[package]]
 name = "micromegas-tracing-proc-macros"
-version = "0.33.0"
+version = "0.34.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4042ba807b833bbe8b857994ba18fcc3028bbe9143414ac6391ec101c9c7e569"
+checksum = "57107cec2c05a183c2fa9d8885cb54d4786ae321e34420d88bb9b3fe6d33946d"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -4939,9 +4938,9 @@ dependencies = [
 
 [[package]]
 name = "micromegas-transit"
-version = "0.33.0"
+version = "0.34.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3f14f84a1ced1b096f5c27358dc6852807c8b03d686750c76698304bc57f0191"
+checksum = "9300e27449a044b680f62da1fb16865e902cd548b7e4b5677f1e3430d8a66fe8"
 dependencies = [
  "anyhow",
  "bumpalo",

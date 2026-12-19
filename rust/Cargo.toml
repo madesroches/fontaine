@@ -67,9 +67,9 @@ rig-cassette = { version = "=0.46.0", features = ["http", "agent"] }
 # a test-only client, and it pins this schema crate, so the two pins move together.
 agent-client-protocol-schema = { version = "=1.25.0", default-features = false }
 agent-client-protocol = { version = "=5.9.0", features = ["process"] }
-micromegas-tracing = "=0.33.0"
-micromegas-telemetry-sink = "=0.33.0"
-micromegas-transit = "=0.33.0"
+micromegas-tracing = "=0.34.0"
+micromegas-telemetry-sink = "=0.34.0"
+micromegas-transit = "=0.34.0"
 opentelemetry = "=0.33.1"
 opentelemetry_sdk = "=0.33.1"
 opentelemetry-otlp = { version = "=0.33.1", default-features = false, features = [
