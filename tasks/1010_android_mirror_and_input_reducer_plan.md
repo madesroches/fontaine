@@ -94,8 +94,7 @@ Mirror` and the whole `impl Mirror` (including `view`, `chips`, `header`, `statu
 
 - The `View` types stay in `app.rs`: they are the app's view, built from both `App` and `Mirror`.
   `mirror.rs` imports them from `crate::app` (the two modules reference each other, which is fine
-  within a crate). `app.rs` keeps `pub use crate::mirror::MAIN_ONLY;` only if something outside
-  the moved tests still names `app::MAIN_ONLY`; today nothing does, so no re-export.
+  within a crate).
 - Methods `App` calls become `pub(crate)`: `send_prompt`, `view_agent`, `stop_agent`,
   `mode_choices`, `set_mode`, `answer_approval`, `answer_question`, `on_client_event`,
   `age_notice`, `view`. The tests staying in `app.rs` also call `can_answer` (via
@@ -141,8 +140,9 @@ Mirror` and the whole `impl Mirror` (including `view`, `chips`, `header`, `statu
   `the_agent_that_asks_is_badged_and_main_is_when_the_dialog_names_none`,
   `a_new_snapshot_drops_a_view_of_an_agent_the_host_no_longer_has`,
   `a_snapshot_keeps_a_view_of_an_agent_listed_without_a_transcript`,
-  `status_chips_and_queued_lines_reach_the_view`, and the three `agent_combo_label` tests with
-  their `chip` helper stay in `app.rs` (the function lives there).
+  `status_chips_and_queued_lines_reach_the_view`.
+  The three `agent_combo_label` tests and their `chip` helper stay in `app.rs`, where the
+  function lives.
   Tests that stay in `app.rs` because they exercise `App`'s list, naming, clock or screens: the
   pairing/link/screen tests, `session_up_and_down…`, `a_new_session_of_a_binding…`,
   `events_go_to_the_right_mirror…`, `forgetting…`, `a_session_binding…`, the background/resume
@@ -216,7 +216,9 @@ Each `Tap` arm of `Input::tap` reproduces `handle_tap` exactly, with the platfor
 by effects in the same order (e.g. `Back` → chrome via `chrome_after`, `app.back_home()`, then
 `[RefreshBindings, Perform(action)]`; `SubmitField` on Session/Scan → clear field + note
 wholesale, `HideKeyboard` always on Session/Scan, followed by `Perform(action)` only for `Some(action)`, chrome `sent()`). A
-`Perform` is emitted only for `Some(action)`. `paste` holds the per-screen rule and re-checks the
+`Perform` is emitted only for `Some(action)`. The one exception to "exactly": `tap(PasteField)`
+emits `ReadClipboard` only on `Screen::Session` and `Screen::Scan` and returns no effects
+elsewhere. `paste` holds the per-screen rule and re-checks the
 screen so `paste` is safe to call on its own. `copy_failed` sets the
 `"cannot copy to the clipboard"` notice. `after_events` holds the post-loop order of `input`:
 Back's chrome close (with `HideKeyboard` when it was `Composing`), then `Home` as `tap(Tap::Back)`,
@@ -300,8 +302,12 @@ Commit 2 — input reducer:
   result.
 - **Borrowed `Input<'a>` vs. moving `field`/`ime` into an owned struct**: borrowing changes no
   ownership in `Activity` and leaves `chrome` inside `UiState` where the renderer reads it.
-- **One PR vs. two**: one PR with two commits; each half is small and reviewing them together
-  shows the crate's final shape.
+
+## Decisions
+
+- 2026-12-19: `Input::tap(Tap::PasteField)` emits `ReadClipboard` only on `Screen::Session` and
+  `Screen::Scan` (today `handle_tap` reads the clipboard on any screen); users cannot see the
+  difference because the paste control is drawn only on field screens.
 
 ## Documentation
 
