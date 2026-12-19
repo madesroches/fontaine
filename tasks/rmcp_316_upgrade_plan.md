@@ -73,19 +73,20 @@ The other 3.15/3.16 auth changes do not affect Fontaine's wiring:
 ## Migration / user impact
 
 A credentials entry written by rmcp ≤ 3.14 for a server whose AS metadata had **no** `issuer`
-(the legacy `/authorize`/`/token` fallback, or `allow_missing_issuer`) was saved with
+(the legacy `/authorize`/`/token` fallback) was saved with
 `issuer: None`. On 3.16 that entry is cleared at the next connect, and the server fails with the
 existing `authentication required; run fontaine mcp login <name>` hint. One re-login fixes it.
 Entries from servers whose metadata names an issuer carry it already and are unaffected.
 
-Second case, servers that publish no protected-resource metadata: every HTTP connect calls
-`initialize_from_store`, and in 3.16 `fetch_authorization_metadata` returns `Ok(None)` on any
-non-200 answer, such as a transient 503. Discovery then falls back to the legacy endpoints
+Second case, any HTTP server whose protected-resource or authorization-server metadata answers
+with a non-200 status on a connect: every HTTP connect calls `initialize_from_store`, which
+resolves metadata with `ResourceProbe::LastResort`, and in 3.16 a non-200 answer, such as a
+transient 503, is logged and skipped, giving `Ok(None)`. Discovery then falls back to the legacy endpoints
 (issuer `None`, token endpoint `<origin>/token`), `recorded_for` against a stored issuer gives
 `Some(false)`, and `FileCredentialStore::clear` drops the credentials. 3.14 compared issuers only
 when both were `Some`, so the login survived. A valid login can thus be deleted by a transient
-metadata failure and needs a re-login. With protected-resource metadata, an unreachable
-authorization server is an error, not a clear.
+metadata failure and needs a re-login. A transport error (connection refused, DNS, timeout)
+fails the connect instead and clears nothing.
 
 ## Implementation Steps
 
@@ -102,8 +103,9 @@ authorization server is an error, not a clear.
    `servers.rs` unit tests). Then run the CI gate set from AGENTS.md.
 6. `docs/mcp.md` "Authentication": add one sentence saying a stored token is used only for the
    authorization server it was issued by.
-7. `CHANGELOG.md`: note the rmcp bump, the one-time re-login, and that for servers without
-   protected-resource metadata a transient authorization-server metadata failure can clear a stored login.
+7. `CHANGELOG.md`: note the rmcp bump, the one-time re-login, and that for any HTTP server whose
+   protected-resource or authorization-server metadata answers with a non-200 status on a connect (a transport
+   error fails the connect instead), a transient failure can clear a stored login.
 8. `tasks/fontaine_harness_plan.md` `## Decisions`: add a dated line at the end of the `### MCP`
    subsection. It records that the issue's "tests unchanged" condition was
    met with unchanged assertions and issuer-bearing fixtures.
@@ -142,4 +144,4 @@ authorization server is an error, not a clear.
 
 ## Open Questions
 
-- Should Fontaine accept that a transient authorization-server metadata failure deletes a valid login for servers without protected-resource metadata (recorded as an accepted risk), or should this bump add a mitigation (a credential-store wrapper refusing `clear()` after a legacy-endpoint fallback, opting into `set_allow_missing_issuer`, or an upstream report, which conflicts with the "No upstream report" Decision)? The code can't settle it: it is a policy choice between availability and rmcp's issuer check, and each option adds surface the plan lacks.
+- Should Fontaine accept that a transient authorization-server metadata failure deletes a valid login for any HTTP server whose protected-resource or authorization-server metadata answers with a non-200 status on a connect (a transport error fails the connect instead; recorded as an accepted risk), or should this bump add a mitigation (a credential-store wrapper refusing `clear()` after a legacy-endpoint fallback, or an upstream report, which conflicts with the "No upstream report" Decision)? rmcp reports the clear only through `tracing::warn!`, so the user sees just the generic `fontaine mcp login <name>` hint. The code can't settle it: it is a policy choice between availability and rmcp's issuer check, and each option adds surface the plan lacks.
