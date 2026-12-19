@@ -145,6 +145,21 @@ maintainer wants it), caret floors.
   covers only the breaking table plus the semver releases published since.
 - 2026-12-18 AFK: `lsp-types` and `agent-client-protocol-schema` 1.26 are not bumped; their latest
   dependents (`async-lsp 0.2.4`, `agent-client-protocol 5.9.0`) pin the current versions.
+- 2026-12-18 Implementation: the Windows cross-clippy cannot run locally (no mingw gcc for
+  `aws-lc-sys`), so the windows-sys 0.101 code (`owner_only.rs`, `procgroup.rs`, the `core_common`
+  test helper) was type-checked in a scratch crate on `x86_64-pc-windows-gnu`; the `windows-latest`
+  CI job remains the gate.
+- 2026-12-18 Implementation: jiff 1.x also makes `Timestamp` to `SystemTime` fallible, so the kimi
+  reset time and the Retry-After date drop an out-of-range value instead of panicking.
+- 2026-12-18 Reverted: the rig family stays at =0.46.0. rig 0.47.2 reshapes `HttpClientExt` (no
+  generic body types; `transport.rs`), replaces `CompactionPolicy`/`Summarizer`/`CompactReason`
+  with a new compaction API (`session.rs`, `context.rs`, `export.rs`) and removes `rig_tools::clip`
+  and the `workspace` field and `fs::{place, resolve}` (`tools/*`), about 120 compile errors that
+  amount to redesigning those modules rather than following renames. Not committed.
+- 2026-12-18 Reverted: `rmcp` stays at =3.14.0 (the other four semver releases land). rmcp 3.16.0 turns
+  `fontaine-sdk/tests/mcp_oauth.rs` `a_stored_token_is_sent_on_the_protocol_requests` and
+  `an_expired_token_is_refreshed_before_it_is_sent` red (the protocol requests no longer carry the
+  bearer token); both pass on 3.14.0, and a changed MCP auth path is not a cosmetic difference.
 
 ## Documentation
 No `docs/` page names these versions. `CHANGELOG.md`, plus `tasks/design/research-findings.md` (~lines 251 and 258) updated to
