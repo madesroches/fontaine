@@ -214,6 +214,10 @@ All notable changes are recorded here. The format follows
   tests, and the activity's tap and key handling becomes a portable `input` reducer that returns
   its keyboard, clipboard, camera and controller work as effects, so the paste, submit, copy, pinch
   start and Back decisions are tested on every OS. Nothing the user sees changes (#1010).
+- The unit tests of `fontaine-tui`'s `app`, `transcript`, `screen` and `commands` and of
+  `fontaine-sdk`'s `agents/tree`, `core/agent/mcp_supervisor`, `core/schedule` and `core/gate` move
+  out of inline `mod tests` blocks into `<module>/tests.rs` files. No test changes and every test
+  keeps its path (#1011).
 
 ### Fixed
 
