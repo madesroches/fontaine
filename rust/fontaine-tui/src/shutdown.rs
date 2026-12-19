@@ -27,6 +27,9 @@ pub struct DriveOptions {
     /// Address lookup for the remote endpoint to find a controller by node id, for tests that run
     /// no relay. Production leaves it `None`.
     pub remote_lookup: Option<fontaine_remote::MemoryLookup>,
+    /// How long the person at the host has to confirm a remote pairing. Production keeps the
+    /// default; tests shorten it.
+    pub remote_pairing_timeout: Duration,
     /// Called with the interface state after every change; see [`drive`](crate::drive).
     pub render: Box<dyn FnMut(&mut crate::App)>,
     /// Where `/copy` sends text.
@@ -49,6 +52,7 @@ impl Default for DriveOptions {
             wake: None,
             remote: false,
             remote_lookup: None,
+            remote_pairing_timeout: fontaine_remote::PAIRING_TIMEOUT,
             render: Box::new(|_| {}),
             clipboard: Box::new(|_| Ok(())),
             suspend: crate::no_suspend(),

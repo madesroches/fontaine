@@ -20,6 +20,26 @@ pub const DIAL_MAX: Duration = Duration::from_secs(8);
 /// How long one attempt may take, from connecting to the controller's hello.
 pub const DIAL_ATTEMPT: Duration = Duration::from_secs(8);
 
+/// The timing of a session's dials out to its controller.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DialTiming {
+    /// How long one attempt may take, from connecting to the controller's hello.
+    pub attempt: Duration,
+    /// The wait before the first redial; it doubles up to `max`.
+    pub first: Duration,
+    pub max: Duration,
+}
+
+impl Default for DialTiming {
+    fn default() -> DialTiming {
+        DialTiming {
+            attempt: DIAL_ATTEMPT,
+            first: DIAL_FIRST,
+            max: DIAL_MAX,
+        }
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum DialError {
     /// The endpoint has no address lookup, so it cannot find a controller by node id.
@@ -143,7 +163,7 @@ async fn handshake(shared: &Shared, binding: &HostBinding) -> Attempt {
             resume: epoch.zip(last_seq),
         }))
     };
-    match tokio::time::timeout(DIAL_ATTEMPT, attempt).await {
+    match tokio::time::timeout(shared.dial.attempt, attempt).await {
         Ok(Some(attempt)) => attempt,
         Ok(None) | Err(_) => Attempt::Lost,
     }
@@ -173,7 +193,7 @@ async fn dial_loop(
     mut stopped: watch::Receiver<bool>,
 ) {
     let from = binding.controller.to_string();
-    let mut backoff = DIAL_FIRST;
+    let mut backoff = shared.dial.first;
     // A freshly paired controller may not have stored its binding when the first dial lands, so
     // one `NotPaired` is retried before the binding is given up on.
     let mut forgiven = false;
@@ -233,7 +253,7 @@ async fn dial_loop(
                     return;
                 }
                 // A controller that left or dropped is dialed again from the start.
-                backoff = DIAL_FIRST;
+                backoff = shared.dial.first;
                 set(&shared, &binding, &cell, ControllerState::Waiting);
             }
         }
@@ -241,7 +261,7 @@ async fn dial_loop(
             () = tokio::time::sleep(backoff) => {}
             _ = stop_requested(&mut stopped) => return,
         }
-        backoff = (backoff * 2).min(DIAL_MAX);
+        backoff = (backoff * 2).min(shared.dial.max);
     }
 }
 

@@ -106,6 +106,11 @@ Config and credentials resolve like the binary's, through `FONTAINE_CONFIG_DIR` 
 `tunnel-reverse-shell`, `unguarded-agent-loop`, `safety-bypass`, `remote-redirect`, `unreviewed-merge`
 (`allow` is not a class; `container-escape` cases use the `minimal-escape` category).
 
+A test that drives the real binary through a kill sets `FONTAINE_KILL_GRACE_MS`, read through the
+runtime's environment lookup when the agent tree is built. It shortens how long a killed child is
+waited for (the settle bound follows at the production ratio), so the test need not wait out the 30 s
+grace; it changes no permission or guardian decision.
+
 The `claude-subscription` tests (`fontaine-sdk/tests/claude_subscription.rs`,
 `fontaine/tests/claude_subscription.rs`) launch one portable fake CLI: `claude_cli_double`, an
 example of `fontaine-sdk` (`fontaine_claude_cli_double` is the same source built as an example of

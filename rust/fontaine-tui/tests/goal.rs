@@ -180,7 +180,10 @@ async fn an_empty_goal_is_the_status_and_a_too_long_one_is_refused() {
         ui.idle().await;
         ui.send("/goal");
         ui.wait_for("No goal set").await;
-        ui.send(&format!("/goal {}", "x".repeat(4_001)));
+        // Pasted: typing 4,000 characters is thousands of redraws.
+        ui.type_text("/goal ");
+        ui.paste(&"x".repeat(4_001));
+        ui.press(KeyCode::Enter);
         ui.wait_for("the limit is 4000").await;
     })
     .await;

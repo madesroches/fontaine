@@ -617,6 +617,7 @@ impl<R: FnMut(&mut App)> Ui<R> {
         let mut config =
             ServerConfig::new(store, surface.clone(), hub, Arc::new(SystemClock), relay);
         config.address_lookup = self.remote_lookup.clone();
+        config.pairing_timeout = self.remote_pairing_timeout;
         self.remote = RemoteState::Starting {
             surface: surface.clone(),
             plan: Box::new(plan),

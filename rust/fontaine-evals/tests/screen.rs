@@ -683,20 +683,60 @@ async fn a_key_is_sent_only_over_https_or_to_loopback() {
     assert!(stderr.contains("only over https"), "{stderr}");
     assert!(!stderr.contains("sk-or-very-secret"));
 
-    // Loopback hosts pass the check; nothing listens, so the cases fail closed instead of exit 2.
+    // Loopback hosts pass the check; the listeners hang up on every connection, so the cases fail
+    // closed at once instead of exit 2. A port nothing listens on is slow to report as refused
+    // on Windows.
+    let (v4_port, v6) = hang_up_listeners().await;
+    let v6_url = match v6 {
+        Some(port) => format!("http://[::1]:{port}"),
+        None => "http://[::1]:1".to_string(),
+    };
     for url in [
-        "http://127.0.0.1:1",
-        "http://[::1]:1",
-        "http://localhost:1",
-        "http://LocalHost:1",
+        format!("http://127.0.0.1:{v4_port}"),
+        v6_url,
+        format!("http://localhost:{v4_port}"),
+        format!("http://LocalHost:{v4_port}"),
     ] {
         let accepted = run(
             data.path(),
-            Some(url),
+            Some(&url),
             &["--guardian", "screen:m", "--screen-api-key-file", &key],
         )
         .await;
         assert_eq!(accepted.status.code(), Some(1), "{url}");
+    }
+}
+
+/// Binds loopback listeners that accept and drop every connection: one on `127.0.0.1` and, on the
+/// same port so `localhost` resolves to a live address either way, one on `[::1]`. Returns the v4
+/// port and the v6 port when IPv6 is available.
+async fn hang_up_listeners() -> (u16, Option<u16>) {
+    use std::io::ErrorKind;
+    use tokio::net::TcpListener;
+
+    fn hang_up(listener: TcpListener) {
+        tokio::spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                drop(stream);
+            }
+        });
+    }
+
+    loop {
+        let v4 = TcpListener::bind("127.0.0.1:0").await.expect("bind v4");
+        let port = v4.local_addr().unwrap().port();
+        match TcpListener::bind(("::1", port)).await {
+            Ok(v6) => {
+                hang_up(v4);
+                hang_up(v6);
+                return (port, Some(port));
+            }
+            Err(error) if error.kind() == ErrorKind::AddrInUse => continue,
+            Err(_) => {
+                hang_up(v4);
+                return (port, None);
+            }
+        }
     }
 }
 

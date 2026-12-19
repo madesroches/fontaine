@@ -31,7 +31,7 @@ pub use client::{
 pub use controller::{
     Controller, ControllerEvent, ControllerStore, MemoryControllerStore, ResumePoints, SessionKey,
 };
-pub use dialer::{DIAL_ATTEMPT, DIAL_FIRST, DIAL_MAX, DialError};
+pub use dialer::{DIAL_ATTEMPT, DIAL_FIRST, DIAL_MAX, DialError, DialTiming};
 pub use hub::{Close, Hub, HubLimits, Registration, Waker};
 pub use inbox::{Clock, MintError, Pairing, SystemClock};
 pub use iroh::address_lookup::MemoryLookup;
@@ -46,6 +46,6 @@ pub use protocol::{
     MAX_FEEDBACK_BYTES, MAX_MESSAGE_BYTES, MAX_TTL, ROOT_AGENT, Reason, Sender, SessionIdentity,
     SnapshotAssembler, WireAnswer, sanitize_label, short_node,
 };
-pub use server::{RemoteServer, ServerConfig, ServerError};
+pub use server::{PAIRING_TIMEOUT, RemoteServer, ServerConfig, ServerError};
 pub use session::{Bind, BindError, BoxFuture, ControllerState, Handled, HostSession, Revoked};
 pub use ticket::{LINK_PREFIX, PREFIX, Ticket, TicketError};

@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 
 use crate::tools::gate::ROOT_AGENT;
 use crate::tools::jobs::{AgentDelivery, AgentState, AgentWaitError, AgentWaits};
+use crate::tools::kills::{KILL_GRACE, KILL_SETTLE};
 use crate::tools::lock::{lock, lock_recovering};
 use futures::future::BoxFuture;
 use tokio::sync::Notify;
@@ -49,6 +50,10 @@ pub struct Limits {
     pub subagent: Budget,
     /// A ceiling on what the whole tree may spend, when set.
     pub session: Budget,
+    /// How long a killed child's run is graced to settle before it is dropped.
+    pub kill_grace: Duration,
+    /// How long the exit path waits after `kill_all` for killed children to settle.
+    pub kill_settle: Duration,
 }
 
 impl Default for Limits {
@@ -58,6 +63,8 @@ impl Default for Limits {
             max_depth: 3,
             subagent: Budget::default(),
             session: Budget::default(),
+            kill_grace: KILL_GRACE,
+            kill_settle: KILL_SETTLE,
         }
     }
 }

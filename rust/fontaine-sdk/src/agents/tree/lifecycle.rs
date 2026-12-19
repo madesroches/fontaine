@@ -891,6 +891,11 @@ impl AgentTree {
         }
     }
 
+    /// [`settled`](Self::settled) bounded by the session's `kill_settle`.
+    pub async fn settle_killed(&self) {
+        self.settled(self.limits.kill_settle).await;
+    }
+
     /// Decides how a handle-less revival's end is recorded (see [`RevivalEnd`]), under the
     /// same lock that knows the node's status, so a kill or a clear landing while the runner
     /// rebuilt the conversation cannot be read as "still revivable" or "gone without a kill".

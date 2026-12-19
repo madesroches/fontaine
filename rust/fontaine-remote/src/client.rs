@@ -48,6 +48,8 @@ pub struct AttachOptions {
     pub reconnect: bool,
     /// Ask to be bound as the session's controller instead of attaching as a terminal.
     pub controller: bool,
+    /// How long one connection attempt may take, from dialing to the hello being sent.
+    pub connect_limit: Duration,
 }
 
 impl AttachOptions {
@@ -58,6 +60,7 @@ impl AttachOptions {
             ca_tls: None,
             reconnect: true,
             controller: false,
+            connect_limit: CONNECT_LIMIT,
         }
     }
 }
@@ -255,6 +258,7 @@ async fn open_link(
     endpoint: &Endpoint,
     addr: EndpointAddr,
     hello: &ClientMsg,
+    connect_limit: Duration,
 ) -> Result<Link, AttachError> {
     let opened = async {
         let connection = endpoint
@@ -269,7 +273,7 @@ async fn open_link(
             connection,
         })
     };
-    tokio::time::timeout(CONNECT_LIMIT, opened)
+    tokio::time::timeout(connect_limit, opened)
         .await
         .map_err(|_| AttachError::Timeout)?
 }
@@ -330,7 +334,7 @@ async fn attach_with(
             auth,
         };
         let pairing = pair_secret.is_some();
-        let outcome = match open_link(endpoint, addr.clone(), &hello).await {
+        let outcome = match open_link(endpoint, addr.clone(), &hello, options.connect_limit).await {
             Err(error) => Ended::Lost(error),
             Ok(mut link) => match first_reply(&mut link, pairing, options.controller).await {
                 Err(error) => Ended::Over(Err(error)),
@@ -453,6 +457,7 @@ pub async fn send_message(
         return Err(AttachError::Rejected(Reason::TooLarge));
     }
     let message_id = format!("msg-{}", uuid::Uuid::new_v4());
+    let connect_limit = options.connect_limit;
     let mut client = Client::start(
         target,
         AttachOptions {
@@ -465,7 +470,7 @@ pub async fn send_message(
         message_id: message_id.clone(),
         text: text.to_string(),
     });
-    let deadline = Instant::now() + MESSAGE_WAIT + PAIRING_WINDOW + CONNECT_LIMIT;
+    let deadline = Instant::now() + MESSAGE_WAIT + PAIRING_WINDOW + connect_limit;
     loop {
         let event = tokio::time::timeout_at(deadline, client.events.recv())
             .await

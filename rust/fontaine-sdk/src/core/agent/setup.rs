@@ -428,9 +428,24 @@ fn check_type_roles(agent: &AgentType, roles: &Roles) -> Result<(), RuntimeError
     }
 }
 
-pub(super) fn agent_limits(config: &Config) -> Limits {
+/// The session's tree limits. `FONTAINE_KILL_GRACE_MS` is a test knob (positive integer
+/// milliseconds, anything else ignored) that shortens how long a killed child is waited for; the
+/// settle bound keeps the production ratio to the grace so it still covers it.
+pub(super) fn agent_limits(config: &Config, env: crate::core::config::EnvLookup<'_>) -> Limits {
     use crate::agents::budget::Budget;
+    let mut kill = Limits::default();
+    if let Some(grace) = env("FONTAINE_KILL_GRACE_MS")
+        .and_then(|v| v.into_string().ok())
+        .and_then(|v| v.parse::<u64>().ok())
+        .filter(|ms| *ms > 0)
+        .map(std::time::Duration::from_millis)
+    {
+        kill.kill_grace = grace;
+        kill.kill_settle = grace + grace / 6;
+    }
     Limits {
+        kill_grace: kill.kill_grace,
+        kill_settle: kill.kill_settle,
         max_parallel: config.agents.max_parallel,
         subagent: Budget {
             tokens: config.agents.subagent_token_budget,
@@ -459,7 +474,7 @@ pub(super) fn agent_tree(setup: &AgentSetup) -> TreeParts {
     // The tree reports through the approver the surface gave, not the session's wrapper of it,
     // which holds the tree.
     let approver = setup.approver.clone();
-    let tree = AgentTree::builder(agent_limits(&setup.config), view.next_agent)
+    let tree = AgentTree::builder(agent_limits(&setup.config, &*setup.env), view.next_agent)
         .seed_names(view.agents.iter().map(|agent| agent.name.clone()))
         .warn(move |message| approver.warn(message))
         .root_mode(root_mode_source(&mode))
@@ -1276,14 +1291,40 @@ mod tests {
     #[test]
     fn unset_subagent_budgets_leave_the_child_uncapped() {
         let mut config = Config::defaults(PathBuf::from("."));
-        let limits = agent_limits(&config);
+        let limits = agent_limits(&config, &|_| None);
         assert_eq!(limits.subagent.tokens, None);
         assert_eq!(limits.subagent.cost_usd, None);
 
         config.agents.subagent_token_budget = Some(50_000);
         config.agents.subagent_cost_budget_usd = Some(0.5);
-        let limits = agent_limits(&config);
+        let limits = agent_limits(&config, &|_| None);
         assert_eq!(limits.subagent.tokens, Some(50_000));
         assert_eq!(limits.subagent.cost_usd, Some(0.5));
+    }
+
+    #[test]
+    fn the_kill_grace_knob_scales_the_settle_bound_and_ignores_bad_values() {
+        use std::time::Duration;
+        let config = Config::defaults(PathBuf::from("."));
+        let with = |value: &'static str| {
+            agent_limits(&config, &move |name| {
+                (name == "FONTAINE_KILL_GRACE_MS").then(|| value.into())
+            })
+        };
+        let unset = agent_limits(&config, &|_| None);
+        assert_eq!(unset.kill_grace, crate::tools::kills::KILL_GRACE);
+        assert_eq!(unset.kill_settle, crate::tools::kills::KILL_SETTLE);
+
+        let set = with("2000");
+        assert_eq!(set.kill_grace, Duration::from_secs(2));
+        assert_eq!(
+            set.kill_settle,
+            Duration::from_secs(2) + Duration::from_secs(2) / 6
+        );
+        for bad in ["0", "abc"] {
+            let limits = with(bad);
+            assert_eq!(limits.kill_grace, unset.kill_grace);
+            assert_eq!(limits.kill_settle, unset.kill_settle);
+        }
     }
 }

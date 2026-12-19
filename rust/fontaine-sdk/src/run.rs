@@ -36,7 +36,6 @@ use crate::events::{
     GoalReport, Outcome, Subtype, Usage, main_usage, result_event, session_cost,
     usage_limit_object, write_stdout_line,
 };
-use crate::tools::kills::KILL_SETTLE;
 
 pub use crate::events::SCHEMA_VERSION;
 
@@ -1149,7 +1148,7 @@ pub async fn run_session<I: InputSource + Sync>(
                 // The same stop as every other exit, so the final snapshot shows no agent
                 // running.
                 runtime.state.agents().kill_all();
-                runtime.state.agents().settled(KILL_SETTLE).await;
+                runtime.state.agents().settle_killed().await;
                 runtime.jobs().terminate_all().await;
                 runtime.lsp().shutdown_all().await;
                 return input.failure_code();
@@ -1227,7 +1226,7 @@ pub async fn run_session<I: InputSource + Sync>(
         // A long-lived session keeps reading after a failed turn: kill_all latches shutdown.
         if failed && !input.long_lived() {
             runtime.state.agents().kill_all();
-            runtime.state.agents().settled(KILL_SETTLE).await;
+            runtime.state.agents().settle_killed().await;
             runtime.jobs().terminate_all().await;
             runtime.lsp().shutdown_all().await;
         }
@@ -1274,7 +1273,7 @@ pub async fn run_session<I: InputSource + Sync>(
         sink.notice(&e.to_string());
     }
     runtime.state.agents().kill_all();
-    runtime.state.agents().settled(KILL_SETTLE).await;
+    runtime.state.agents().settle_killed().await;
     // Jobs still running when the run ends are not waited for; they end with it.
     runtime.jobs().terminate_all().await;
     runtime.lsp().shutdown_all().await;

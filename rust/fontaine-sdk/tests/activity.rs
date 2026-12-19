@@ -11,7 +11,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use common::World;
-use common::runtime::build;
+use common::runtime::{build, build_with_lookup};
 use fontaine_sdk::agents::mode::Ladder;
 use fontaine_sdk::agents::runner::{ChildReport, ChildStatus};
 use fontaine_sdk::agents::tree::NotificationKind;
@@ -841,7 +841,18 @@ async fn a_headless_input_error_exit_delivers_a_final_snapshot_without_running_a
     let world = World::new();
     let path = log.to_string_lossy().into_owned();
     world.user_file(&hook_toml("activity_changed", "", &["--append", &path]));
-    let mut runtime = runtime(&world);
+    // The reserved agent is never settled, so the exit path waits out the whole settle bound.
+    let mut runtime = build_with_lookup(
+        &world,
+        Manual,
+        Vec::new(),
+        false,
+        Default::default(),
+        std::sync::Arc::new(|name| {
+            (name == "FONTAINE_KILL_GRACE_MS").then(|| std::ffi::OsString::from("300"))
+        }),
+    )
+    .runtime;
     runtime
         .state
         .agents()
