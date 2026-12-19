@@ -7,8 +7,7 @@
 Bump `rmcp` from `=3.14.0` to `=3.16.0`, the latest 3.x on crates.io. The issue reports two
 `mcp_oauth.rs` tests failing on 3.16 because the stored bearer token is no longer sent. The cause
 is a deliberate rmcp security change, not a regression. Fontaine's
-OAuth wiring needs no code change. The test fixtures must record the authorization server the
-way every real login does.
+OAuth wiring needs no code change.
 
 ## Root Cause
 
@@ -55,16 +54,15 @@ The other 3.15/3.16 auth changes do not affect Fontaine's wiring:
 
 1. **Dependency.** Change `rust/Cargo.toml` to `rmcp = { version = "=3.16.0", ... }` (features
    unchanged), then run `cargo update -p rmcp --precise 3.16.0`. `rmcp-macros` is already locked at 3.16.0.
-2. **Test fixtures.** Record an issuer in the stored credentials of the two tests, as a real login
-   does. The assertions do not change: the token is still required on a protocol request, the
+2. **Test fixtures.** Record an issuer in the stored credentials of the two tests. The assertions do not change: the token is still required on a protocol request, the
    renewed token is sent, and the stale one never is.
-   - `stored_credentials(token)` takes the issuer as a second parameter. The first test passes
-     `format!("{}/token", server.uri())`, because the server publishes no AS metadata and the
+   - `stored_credentials(token)` takes `issuer: Option<&str>` as a second parameter. The first test passes
+     `Some(&format!("{}/token", server.uri()))`, because the server publishes no AS metadata and the
      legacy fallback's recorded server is its token endpoint.
    - The refresh test's inline JSON gains `"issuer": server.uri()`, matching its mounted
      `/.well-known/oauth-authorization-server` document.
 3. **New regression test** in `mcp_oauth.rs`: `a_stored_token_without_a_recorded_issuer_is_not_sent`.
-   It stores credentials with no issuer, mounts a `POST /mcp` mock `.with_priority(1)` matching
+   It stores credentials with `stored_credentials(token, None)`, mounts a `POST /mcp` mock `.with_priority(1)` matching
    `header("authorization", "Bearer test-token")` that responds with `JsonRpc`, plus a
    default-priority `POST /mcp` mock that responds 401 with the `www-authenticate` challenge. It asserts that no request
    carried `Bearer test-token`, and that the connect fails with the `fontaine mcp login remote`
@@ -85,22 +83,21 @@ Entries from servers whose metadata names an issuer carry it already and are una
 
 1. `rust/Cargo.toml`: bump the `rmcp` pin to `=3.16.0`. Then run `cargo update -p rmcp --precise 3.16.0`
    (updates `rust/Cargo.lock`).
-2. `rust/fontaine-sdk/tests/mcp_oauth.rs`: add the issuer parameter to `stored_credentials`,
-   update its caller, and add `"issuer"` to the refresh test's JSON.
+2. `rust/fontaine-sdk/tests/mcp_oauth.rs`: add the `issuer: Option<&str>` parameter to `stored_credentials`,
+   update its callers, and add `"issuer"` to the refresh test's JSON.
 3. `rust/fontaine-sdk/tests/mcp_oauth.rs`: add the issuer-less regression test.
-4. `cargo build` the workspace, then run the MCP-related suites: `cargo nextest run -p fontaine-sdk
-   --test mcp_oauth`, plus the other MCP tests (`mcp_*` in `fontaine-sdk/tests`, `fontaine/tests/mcp_cmd.rs`,
-   `servers.rs` unit tests). Then run the CI gate set from AGENTS.md.
-5. `rust/fontaine/tests/mcp_cmd.rs`: in `login_runs_the_oauth_flow_and_logout_clears_the_entry`,
+4. `rust/fontaine/tests/mcp_cmd.rs`: in `login_runs_the_oauth_flow_and_logout_clears_the_entry`,
    assert that the stored credentials JSON's `issuer` equals the issuer `mount_auth_server`
    publishes (the wiremock server uri).
+5. `cargo build` the workspace, then run the MCP-related suites: `cargo nextest run -p fontaine-sdk
+   --test mcp_oauth`, plus the other MCP tests (`mcp_*` in `fontaine-sdk/tests`, `fontaine/tests/mcp_cmd.rs`,
+   `servers.rs` unit tests). Then run the CI gate set from AGENTS.md.
 6. `docs/mcp.md` "Authentication": add one sentence saying a stored token is used only for the
    authorization server it was issued by.
 7. `CHANGELOG.md`: note the rmcp bump and the one-time re-login.
 8. `tasks/fontaine_harness_plan.md` `## Decisions`: add a dated line at the end of the `### MCP`
    subsection. It records that the issue's "tests unchanged" condition was
-   met with unchanged assertions and issuer-bearing fixtures, because rmcp 3.16 deliberately
-   discards issuer-less tokens.
+   met with unchanged assertions and issuer-bearing fixtures.
 
 ## Files to Modify
 
@@ -111,24 +108,12 @@ Entries from servers whose metadata names an issuer carry it already and are una
 - `CHANGELOG.md`
 - `tasks/fontaine_harness_plan.md`
 
-## Trade-offs
-
-- **Fixture change vs "tests unchanged".** The issue asks for the tests to pass unchanged so that
-  a real auth-path change is not hidden by loosened tests. The fixtures stored credentials that no
-  real rmcp login produces (no issuer). Adding the issuer keeps every assertion and tests the
-  shape `fontaine mcp login` actually writes. The new regression test covers the dropped case
-  explicitly. Keeping the fixtures literally unchanged would mean overriding rmcp's issuer check,
-  which is the option below.
-- **Backfill `issuer` in `FileCredentialStore::load`** (stamp the current issuer on entries with
-  none). Rejected: it would defeat rmcp's check that a token goes only to the server that minted
-  it, which is a security property. The cost of not doing it is one re-login for a rare class of
-  servers.
-- **Report upstream.** Rejected: the behavior is documented and intended (#1677;
-  `StoredCredentials::new` docs say credentials without an issuer are discarded).
-- **`set_expected_issuer`.** Not adopted. Fontaine has no out-of-band knowledge of which AS
-  protects a server; discovery plus the URL binding already scope the token.
-
 ## Decisions
+
+- 2026-12-19: Fixtures gain an issuer; the assertions are unchanged, and the regression test covers the issuer-less case.
+- 2026-12-19: No issuer backfill in `FileCredentialStore::load`: it would defeat rmcp's check that a token goes only to the server that minted it.
+- 2026-12-19: No upstream report: rmcp #1677 is intended behavior.
+- 2026-12-19: `set_expected_issuer` is not adopted: Fontaine has no out-of-band knowledge of which authorization server protects a server.
 
 ## Documentation
 
