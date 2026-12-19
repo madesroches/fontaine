@@ -118,11 +118,8 @@ test module.
 4. In `builtins.rs`, delete the moved code, add the `pub use` re-exports, reword the module doc,
    and prune imports the move left unused. Delete the now-empty test module.
 5. Switch `jobs/tools.rs:21` to `crate::tools::shell_tool::ShellTool`.
-6. Update `CONTRIBUTING.md` ("Adding a tool"): a built-in is constructed and registered in
-   `builtins.rs`, its module may live in its own file (as `shell_tool.rs` and
-   `mcp/resources.rs` do).
-7. Add the `CHANGELOG.md` line (Documentation).
-8. Run the checks in Testing Strategy. Confirm the pass count matches step 1 and that
+6. Add the `CHANGELOG.md` line (Documentation).
+7. Run the checks in Testing Strategy. Confirm the pass count matches step 1 and that
    `git diff -M --color-moved=dimmed-zebra` shows only moved blocks, `use` lines, the visibility
    marker and the doc comments named above.
 
@@ -133,7 +130,7 @@ test module.
 - `rust/fontaine-sdk/src/tools/mcp/resources.rs` (new)
 - `rust/fontaine-sdk/src/tools.rs`, `rust/fontaine-sdk/src/tools/mcp.rs` (module lines)
 - `rust/fontaine-sdk/src/tools/jobs/tools.rs` (one import)
-- `CONTRIBUTING.md`, `CHANGELOG.md`
+- `CHANGELOG.md`
 
 ## Trade-offs
 
@@ -141,9 +138,6 @@ test module.
   item, but `tools::builtins::*` has been treated as public surface (the changelog records a
   breaking change to it), and the issue promises no behaviour change. Re-exports keep every path;
   the canonical home is the new module.
-- **`ShellSettings` and the constructors stay or move.** They are the command tools' config and
-  constructors and pull in imports nothing else in `builtins.rs` needs, so they move. `Confine`
-  and the file-tool constructors stay with the file-tool wrappers.
 - **`shell_tool.rs` vs. a `shell/` directory with a separate `powershell` file.** `powershell.rs`
   already exists (argv encoding), and the two tools share `launch_in`, `run_job`,
   `render_foreground`, `with_background`, `quiet_for` and `DEFAULT_TIMEOUT`; splitting them would
@@ -156,7 +150,6 @@ test module.
 - `CHANGELOG.md`: a `### Changed` line under `[Unreleased]`, saying `ShellTool`/`PowerShellTool`
   and their settings moved to `tools::shell_tool` and the MCP resource tools to
   `tools::mcp::resources`, with the `tools::builtins` paths kept as re-exports (#1006).
-- `CONTRIBUTING.md`: the "Adding a tool" line (step 6).
 - No `docs/` page describes the internal layout of the module.
 
 ## Testing Strategy
