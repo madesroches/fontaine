@@ -251,7 +251,7 @@ fn scrollbar_top(ui: &Ui<'_>) -> f32 {
     ui.window_pos().y + ui.window_height() - ui.style().scrollbar_size()
 }
 
-/// Whether the press at `at` is on a scroll bar the transcript draws: the right one by its x, the
+/// Whether the press at `at` is on a scroll bar of the current window: the right one by its x, the
 /// bottom one by its y, each only while it exists.
 pub(super) fn on_scroll_bar(ui: &Ui<'_>, at: Vec2) -> bool {
     let (max_x, max_y) = (ui.scroll_max_x(), ui.scroll_max_y());

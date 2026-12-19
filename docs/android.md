@@ -127,10 +127,11 @@ the rest sit in a drawer you pull down.
   down from the top**; that is the only way to open it. Touch the pill again, the handle at the
   drawer's foot or the dimmed transcript, or press Back, to close it.
 - The **drawer** spans the full width and is as tall as its contents, up to 85% of the screen; when
-  its contents are taller than that, drag to scroll them (the pill stays put). It holds the session's full friendly name,
-  model and branch with the chips for the goal, running agents, scheduled work and background shells and
-  monitors; the **mode** dropdown; the **agent** dropdown; **Todos**, **Commands** and
-  **Leave** tiles; the **Wrap lines** switch; and the messages queued behind the running turn.
+  its contents are taller than that, drag to scroll them (the pill stays put). It holds the
+  session's full friendly name, model and branch with the chips for the goal, running agents,
+  scheduled work and background shells and monitors; the **mode** dropdown; the **agent**
+  dropdown; **Todos**, **Commands** and **Leave** tiles; the **Wrap lines** switch; and the
+  messages queued behind the running turn.
 - The **mode** dropdown's closed box shows the current mode in its color, and its list has the
   modes the host offers, in Shift+Tab order. Picking one asks the host, which applies it as
   Shift+Tab does, so the same refusals hold; the drawer stays open, and the box moves when the host

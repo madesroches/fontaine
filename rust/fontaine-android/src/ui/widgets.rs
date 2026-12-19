@@ -222,10 +222,17 @@ pub(super) fn combo<'ui>(
         ui.combo(&id, preview)
     };
     // The popup is opened inside the call, so a press that became a drag, which scrolls the
-    // drawer, closes the list instead of picking from it.
+    // drawer, closes the list instead of picking from it. A drag that began inside the list is
+    // its scroll bar's, which a long list needs.
     if open.is_some() && ui.is_mouse_drag_past_threshold(0) {
-        ui.close_current_popup();
-        return None;
+        let from = ui.io().mouse_clicked_pos(0);
+        let (at, size) = (ui.window_pos(), v2(ui.window_width(), ui.window_height()));
+        let began_inside =
+            from.x >= at.x && from.x < at.x + size.x && from.y >= at.y && from.y < at.y + size.y;
+        if !began_inside {
+            ui.close_current_popup();
+            return None;
+        }
     }
     // An open combo's popup Begin overwrites the last-item data, so only a closed one has its own
     // rect to record.

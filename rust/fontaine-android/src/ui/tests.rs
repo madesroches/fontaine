@@ -1079,6 +1079,35 @@ fn a_drag_that_starts_on_a_command_row_does_not_insert_it() {
     assert_eq!(state.chrome, Chrome::Drawer);
 }
 
+#[test]
+fn a_drag_inside_a_long_agent_list_keeps_it_open() {
+    let mut app = paired();
+    let agents: Vec<_> = (0..12)
+        .map(|i| match i {
+            0 => json!({ "id": null, "name": "main", "status": "idle" }),
+            _ => json!({ "id": format!("a{i}"), "name": format!("n{i}"), "status": "done" }),
+        })
+        .collect();
+    app.on_client_event(crate::app::fixtures::snapshot(json!({
+        "entries": [],
+        "status": { "mode": "manual", "model": "m", "running": false, "agents": agents },
+        "dialog": null,
+    })));
+    let view = app.view();
+    let mut h = Harness::new();
+    let mut state = UiState::default();
+    h.open_drawer(&view, &mut state);
+    assert!(h.tap(&view, &mut state, "agent-combo").is_empty());
+    let row = rect_of("agent-1");
+    let (x, y) = (row.x + row.w * 0.5, row.y + row.h * 0.5);
+    h.frame(&view, &mut state, Input::Move(x, y));
+    h.frame(&view, &mut state, Input::Down(x, y));
+    for i in 1..=6 {
+        h.frame(&view, &mut state, Input::Move(x, y - 8.0 * i as f32));
+    }
+    assert!(drawn("agent-1"), "the drag closed the list");
+}
+
 fn wide_session(chars: usize) -> App {
     let mut app = paired();
     app.on_client_event(crate::app::fixtures::snapshot(
