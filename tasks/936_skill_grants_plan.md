@@ -136,10 +136,6 @@ panicked, and this refactor does not change policy.
   skill group has no such ties: apart from the approver used by the two warnings, it touches only
   its own fields. That makes it the cleanest next step, and it separates decision-feeding grants
   from the rest of `SessionState`, which is the poison-policy concern the issue raises.
-- **Warnings stay on `SessionState`** rather than `SkillGrants` holding an `Arc<dyn Approver>`.
-  This matches #986's rule that code needing the approver stays on the session.
-- **`end_turn` stays a `SessionState` delegate.** Moving it would make callers name the skill
-  struct for what is a session-wide event.
 - **`#[derive(Default)]`** rather than a `new()`: there are no inputs to take.
 
 ## Decisions
