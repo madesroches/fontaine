@@ -234,6 +234,10 @@ No Rust file outside `accounts_screen/` changes.
 
 ## Decisions
 
+- Implementation: the sign-in and probing body methods take only the arguments they use (`sign_in_body(width, theme)`, `probing_body(width)`), not the uniform `(width, max_rows, theme)` signature, to avoid unused-parameter warnings.
+- Implementation: `is_text` is dropped; `text_field.rs` calls `typed_char` directly, since `is_text` was only a one-line alias used by the handlers that now go through `edit_text`.
+- Implementation: the `Kind` body arm moved into `add_body` with the `Name` and `BaseUrl` arms, and `identity_other` stays private in `edit.rs` because only `edit.rs` calls it.
+
 ## Documentation
 
 A `### Changed` line in `CHANGELOG.md` for #1008. No user-facing behavior changes, and `docs/architecture.md:32` names the module
