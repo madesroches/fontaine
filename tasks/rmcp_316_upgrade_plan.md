@@ -78,15 +78,17 @@ A credentials entry written by rmcp ≤ 3.14 for a server whose AS metadata had 
 existing `authentication required; run fontaine mcp login <name>` hint. One re-login fixes it.
 Entries from servers whose metadata names an issuer carry it already and are unaffected.
 
-Second case, any HTTP server whose protected-resource or authorization-server metadata answers
-with a non-200 status on a connect: every HTTP connect calls `initialize_from_store`, which
-resolves metadata with `ResourceProbe::LastResort`, and in 3.16 a non-200 answer, such as a
-transient 503, is logged and skipped, giving `Ok(None)`. Discovery then falls back to the legacy endpoints
-(issuer `None`, token endpoint `<origin>/token`), `recorded_for` against a stored issuer gives
-`Some(false)`, and `FileCredentialStore::clear` drops the credentials. 3.14 compared issuers only
-when both were `Some`, so the login survived. A valid login can thus be deleted by a transient
-metadata failure and needs a re-login. A transport error (connection refused, DNS, timeout)
-fails the connect instead and clears nothing.
+Second case, an HTTP server whose metadata endpoints all answer with a non-error non-200 status
+(404, 403, a 401 with no pointer) or an unusable body: every protected-resource well-known URL, the
+resource probe, and the base URL's authorization-server/OIDC well-known URLs. Every HTTP connect
+calls `initialize_from_store`, which resolves metadata with `ResourceProbe::LastResort`; when
+discovery finds nothing it falls back to the legacy endpoints (issuer `None`, token endpoint
+`<origin>/token`), `recorded_for` against a stored issuer gives `Some(false)`, and
+`FileCredentialStore::clear` drops the credentials. 3.14 compared issuers only when both were
+`Some`, so the login survived. That is a persistent misconfiguration or removed metadata, and
+needs a re-login. A 5xx, 408, 425 or 429 answer (`DiscoveryRequestFailed`), an unavailable
+authorization server named by the resource (`AuthorizationServersUnavailable`) and a transport
+error (connection refused, DNS, timeout) fail the connect and clear nothing.
 
 ## Implementation Steps
 
@@ -103,9 +105,9 @@ fails the connect instead and clears nothing.
    `servers.rs` unit tests). Then run the CI gate set from AGENTS.md.
 6. `docs/mcp.md` "Authentication": add one sentence saying a stored token is used only for the
    authorization server it was issued by.
-7. `CHANGELOG.md`: note the rmcp bump, the one-time re-login, and that for any HTTP server whose
-   protected-resource or authorization-server metadata answers with a non-200 status on a connect (a transport
-   error fails the connect instead), a transient failure can clear a stored login.
+7. `CHANGELOG.md`: note the rmcp bump, the one-time re-login, and that for an HTTP server whose
+   metadata endpoints all answer 404/403 or similar, the stored login is cleared (5xx and transport
+   errors fail the connect and clear nothing).
 8. `tasks/fontaine_harness_plan.md` `## Decisions`: add a dated line at the end of the `### MCP`
    subsection. It records that the issue's "tests unchanged" condition was
    met with unchanged assertions and issuer-bearing fixtures.
@@ -136,12 +138,11 @@ fails the connect instead and clears nothing.
 - The two existing `mcp_oauth` tests, with issuer-bearing fixtures, pin that a stored token is
   sent and that an expired token is refreshed before it is sent.
 - The new regression test pins that an issuer-less stored token is never sent and that the login
-  hint is surfaced. It uses wiremock: the behavior lives in rmcp's real `AuthClient` and store
-  path, which only an end-to-end connect against an HTTP double exercises.
+  hint is surfaced.
 - `fontaine/tests/mcp_cmd.rs` pins that a real 3.16 login records an `issuer` equal to the one the
   auth server publishes, which is what `initialize_from_store` later checks.
 - The full CI gate set (fmt, clippy, nextest, doc, deny).
 
 ## Open Questions
 
-- Should Fontaine accept that a transient authorization-server metadata failure deletes a valid login for any HTTP server whose protected-resource or authorization-server metadata answers with a non-200 status on a connect (a transport error fails the connect instead; recorded as an accepted risk), or should this bump add a mitigation (a credential-store wrapper refusing `clear()` after a legacy-endpoint fallback, or an upstream report, which conflicts with the "No upstream report" Decision)? rmcp reports the clear only through `tracing::warn!`, so the user sees just the generic `fontaine mcp login <name>` hint. The code can't settle it: it is a policy choice between availability and rmcp's issuer check, and each option adds surface the plan lacks.
+- Should Fontaine accept that a valid login is deleted for a server whose metadata endpoints all answer 404/403 or similar (misconfigured deploy, WAF, removed metadata; 5xx and transport errors fail the connect instead; recorded as an accepted risk), or should this bump add a mitigation (a credential-store wrapper refusing `clear()` after a legacy-endpoint fallback, or an upstream report, which conflicts with the "No upstream report" Decision)? rmcp reports the clear only through `tracing::warn!`, so the user sees just the generic `fontaine mcp login <name>` hint. The code can't settle it: it is a policy choice between availability and rmcp's issuer check, and each option adds surface the plan lacks.
