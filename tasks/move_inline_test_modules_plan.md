@@ -25,9 +25,9 @@ Files and where their test modules start (from `rust/`):
 | `fontaine-sdk/src/core/schedule.rs` | 1,881 | `mod tests` at :1085 | no |
 | `fontaine-sdk/src/core/gate.rs` | 1,847 | `mod tests` at :1689 | yes (`usage.rs`) |
 
-In every file the test module is the last item, running to end of file. None of the test bodies
+In every file the test module(s) run to end of file. None of the test bodies
 use `include_str!`, `file!()`, `#[path]` or snapshot macros, so their location on disk does not
-matter to them. Every module opens with `use super::*;`, which resolves the same whether the module
+matter to them. Every module contains `use super::*;`, which resolves the same whether the module
 body is inline or in `tests.rs`.
 
 Precedent: `fontaine-sdk/src/core/checkpoint.rs` + `checkpoint/tests.rs`,
@@ -95,6 +95,7 @@ Per the issue, each crate is its own unit; do them as one commit per crate.
    Windows clippy check (`IMGUI_SYS_SKIP_CC=1 cargo clippy --all-targets --target
    x86_64-pc-windows-gnu -- -D warnings`) since some tests are `cfg`-gated per platform.
 6. Check the move is content-preserving, before running `cargo fmt`: run
+   `git add -N <new tests.rs files>` (intent-to-add, so the untracked files show in the diff), then
    `git diff --color-moved=dimmed-zebra --color-moved-ws=allow-indentation-change`; only moved
    lines, the `mod tests;` stubs and the removed `mod tests {`/`}` wrapper lines may show as
    non-moved.
@@ -102,10 +103,9 @@ Per the issue, each crate is its own unit; do them as one commit per crate.
 A mechanical way to do each move that guarantees byte-preservation (implementer's choice):
 take lines from the line after `mod tests {` to the line before the final `}`, strip one leading
 4-space indent from non-empty lines, write to `tests.rs`; then truncate the source after the
-`#[cfg(test)]` line and append `mod tests;`. Raw strings spanning lines would be altered by
-de-indentation; verify none of the moved ranges contain a multi-line string literal whose inner
-lines start with spaces that matter (`cargo nextest` catches any that do, since assertions would
-change), and leave such lines un-dedented if found.
+`#[cfg(test)]` line and append `mod tests;`. Apply it per module in `commands.rs` (`tests`
+:1214–1948, `device_tests` :1950–EOF); in `screen.rs` the cut starts at the `rows` doc comment
+(:641), with `rows` copied to the top of `screen/tests.rs`.
 
 ## Files to Modify
 
@@ -119,6 +119,7 @@ change), and leave such lines un-dedented if found.
   `rust/fontaine-sdk/src/core/agent/mcp_supervisor/tests.rs`
 - `rust/fontaine-sdk/src/core/schedule.rs`, new `rust/fontaine-sdk/src/core/schedule/tests.rs`
 - `rust/fontaine-sdk/src/core/gate.rs`, new `rust/fontaine-sdk/src/core/gate/tests.rs`
+- `CHANGELOG.md`
 - `tasks/design/testing.md:186` — "the vt100 harness in `fontaine-tui/src/screen.rs`" becomes
   `fontaine-tui/src/screen/tests.rs`.
 
@@ -130,7 +131,7 @@ change), and leave such lines un-dedented if found.
 ## Documentation
 
 No product docs change. `tasks/design/testing.md:186` gets the path update listed above. A
-`CHANGELOG.md` line under the unreleased internal/changed notes, matching the earlier split entries.
+`CHANGELOG.md` line under `### Changed` in `## [Unreleased]`, matching the earlier split entries.
 
 ## Testing Strategy
 
