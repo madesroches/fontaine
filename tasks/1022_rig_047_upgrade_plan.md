@@ -26,7 +26,7 @@ behind it; at least `fontaine/src/telemetry/content.rs:92` (`redact::json_text`)
 | `core/providers/claude_subscription/{mod,protocol}.rs` | 2 | `Error::Instance`; `rig_core::redact::json_text` removed |
 | `core/session.rs`, `core/export.rs`, `core/context.rs` | 8 | `CompactionPolicy`, `Summarizer`, `CompactReason`, `COMPACTED`, `TokenCounter` removed; `apply_summary` signature; `ToolServerError` removed |
 | `tools/builtins.rs`, `tools/search.rs`, `tools/notebook.rs`, `tools/scope.rs` | 56 | `Read`/`Write`/`Edit`/`List`/`Search` fields `workspace`/`base`/`confine` → `root: Root`; `fs::{place,resolve}`, `ReadArgs::shown`, `Listing::for_glob` removed; `Workspace::files` returns `Listed`; `read_files` returns `Observation`; `write_if` takes `Option<&ContentHash>` |
-| `tools/jobs{,/cut,/tools,/tests}.rs`, `tools/mcp/output.rs`, `tools/shell_tool.rs` | 9 | `rig_tools::clip` removed; `OutputLine` holds `Vec<u8>`, `text()` → `Cow<str>`; `process::Spawn` gains `grace` |
+| `tools/jobs{,/cut,/tools,/tests}.rs`, `tools/mcp/output.rs`, `tools/shell_tool.rs`, `tools/search.rs` (clip) | 9 | `rig_tools::clip` removed; `OutputLine` holds `Vec<u8>`, `text()` → `Cow<str>`; `process::Spawn` gains `grace` |
 
 Registry sources of both versions are under `~/.cargo/registry/src/index.crates.io-*/rig-*-0.4{6.0,7.2}`;
 line references below are into those trees.
@@ -116,8 +116,7 @@ no side record: the summary entry by `summary_author()` *is* the record.
   `shape_matched()`; shape-matching code and recorded headers are identical across versions. A
   top-level body-field change in rig's OpenRouter wire would still break replay.
 - `rig-rmcp 0.47.2` requires `rmcp ^3.9`; the workspace pin `=3.14.0` satisfies it.
-- `cache_wire::AUTOMATIC_UPSTREAMS` is unchanged in 0.47.2.
-- Master plan Decisions citing rig 0.46 limits: (#34) `RequestPatch::active_tools` still only
+- Master plan Decisions citing rig 0.46 limits (MCP subsection): (#34) `RequestPatch::active_tools` still only
   filters in 0.47.2 (rig-agent `run/patch.rs:23`, `agent/builder.rs:234`); (#613) rig-rmcp's
   `begin_refresh`/`fetch_tools`/`commit_initial` are still `pub(crate)` (handler.rs:134–179). Neither
   limit is lifted.
@@ -134,7 +133,8 @@ no side record: the summary entry by `summary_author()` *is* the record.
 - `http_client::Error::Instance` was split into `Transient(BoxError)` (retried) and
   `Permanent(BoxError)` (not). `name_cause` preserves the variant it got:
   `Transient(e) => Transient(Box::new(WithCauses(scrub(e))))`, same for `Permanent`; other variants
-  pass through. Update the L24–25 comment ("the variant stays `Instance`") to say the retry class is
+  pass through. rig-reqwest 0.47.2 itself now classifies builder/redirect errors and non-retryable
+  statuses as `Permanent` (lib.rs ~243–248), so rig no longer retries those. Update the L24–25 comment ("the variant stays `Instance`") to say the retry class is
   kept.
 - `CausedClient` / `Decorated` implement the 0.47 signatures (`send(Request<Bytes>) -> …
   Response<LazyBody>`, `send_multipart(Request<MultipartForm>)`, `send_streaming(Request<Bytes>)`);
@@ -153,6 +153,8 @@ Cow<str>`, calling 0.47's public `rig_core::redact::text` for each string litera
 byte-preserving, but per-string redaction now follows 0.47's `redact::text` (whose rules changed), so some redacted strings may differ; exact-match tests hit by those rules are updated (re-serializing through `redact::json` would reorder keys and break exact-match
 tests and evidence lines). Keep its doctests as unit tests. Header comment credits rig-core (MIT)
 for the origin. Callers: `claude_subscription/protocol.rs:903`, `fontaine/src/telemetry/content.rs:92`.
+Update the `core/redact.rs` module doc (lines 1–3, "scrubs text for bug reports") to cover the telemetry and
+provider-evidence callers too.
 
 ### 4. Compaction
 
@@ -172,10 +174,18 @@ Fontaine keeps its own triggers and gate; rig-memory 0.47.2 supplies cut, reques
      `prepare_compaction(&conv, keep, false)`; `Overflow` → `prepare_compaction(&conv, keep, true)`,
      where `keep = KEEP_RECENT_TOKENS.min(input_limit / 4).min(summary_cap)`
      (0.46's `CompactionPolicy::keep`). `None` → `Skipped`.
-  2. PreCompact gate runs as today; its focus and the `Asked` focus join the instructions.
-  3. `instructions = EVIDENCE_RULES` (+ `UPDATE_RULE` when `prep.previous` holds a summary) + focus.
-     The rules' wording is adjusted to pi's headings ("Critical Context") and to being "additional
-     focus" text rather than a prompt suffix. `append_to_instruction` goes.
+  2. PreCompact gate runs as today; its focus and the `Asked` focus join the instructions (step 3).
+  3. rig's `with_focus` emits ONE `\n\nAdditional focus: {instructions.trim()}`, so `instructions` is
+     built in this order: the `Asked` focus (if any), then, if the hook returned focus,
+     `\n\nAdditional focus: ` + hook focus, then the evidence rules (`EVIDENCE_RULES`, + `UPDATE_RULE` when
+     `prep.previous` holds a summary) as a trailing block. The user's focus thus follows rig's own
+     prefix directly and a hook focus keeps its own prefix, so the assertions on
+     `Additional focus: <focus>` in `fontaine-sdk/tests/lifecycle_hooks.rs` (~1170) and
+     `fontaine-tui/tests/tui.rs` (~1768) keep holding unchanged, as does `docs/hooks.md` (~333). The rules are
+     reworded heading-neutrally (labelled sub-lists "at the end of the summary", no heading names, e.g.
+     no "Critical context" or "the six headings") so one text fits both `summary_request` and
+     `turn_prefix_request`, whose templates have different headings, and to being "additional focus"
+     text rather than a prompt suffix. `append_to_instruction` goes.
   4. Requests: `Asked` makes ONE `summary_request` over `to_summarize` followed by `turn_prefix`
      (concatenated) whenever that concatenation is non-empty, with no `turn_prefix_request` and no
      `merge_split_turn`, so `/compact` stays one model call. `Threshold`/`Overflow`: `summary_request(&prep.to_summarize,
@@ -217,13 +227,16 @@ Fontaine keeps its own triggers and gate; rig-memory 0.47.2 supplies cut, reques
   failed }` (empty means both empty); match `Observation::Found` where `and_then` was used, treating
   every other variant as not read (today's behavior).
 - `notebook.rs`: `write_if(.., Some(&hash))`; replace `args.shown(text)` with `args.show(text)` plus a
-  small local `lines_shown(&args, text) -> LinesShown` (first = `args.offset.unwrap_or(1).max(1)`; total = `text.lines().count()`; if the
-  output of `args.show(text)` contains the "read on with offset N" note (it stops early at the 50 KB
-  `MAX_BYTES` cap), count = `N - first`, else count = `total.saturating_sub(first - 1)` — not derived by
-  stripping trailing `[`-prefixed lines, since notebook renders have their own `[cell N …]` /
+  small local `lines_shown(&args, text) -> LinesShown` (first = `args.offset.unwrap_or(1).max(1)`; total = `text.lines().count()`; rig's
+  `show` appends a "read on with offset N" note whenever it stops early (`limit`, `MAX_LINES` or the 50 KB
+  cap; read.rs ~381–399). Parse only that trailing note: the last line(s) of the `show` output of exact form
+  `[{k} more lines; read on with offset {n}` with `k == total - (n - 1)`; if it parses, count = `n - first`, else
+  count = `total.saturating_sub(first - 1)`. Cell text containing "read on with offset" therefore never
+  matches, and nothing is derived by stripping trailing `[`-prefixed lines, since notebook renders have their own `[cell N …]` /
   `[output: …]` lines; matching facts.rs:121's fields); update the
-  PowerShell substitutions to 0.47.1's `read` text ("`rg -n` in `shell` to locate lines", "Prefer
-  `read` over `cat`, `head`, or `sed`").
+  PowerShell substitutions to 0.47.1's `read` text ("`rg -n` in `shell` to locate lines" → "`grep` to
+  locate lines"; "Prefer `read` over `cat`, `head`, or `sed`" → "Prefer `read` over `Get-Content` in
+  `powershell`").
 - `shell_tool.rs`: `Spawn { grace: None, .. }`. `jobs*`: `OutputLine` byte payloads
   (`.into_bytes()` in tests; production code too: `jobs.rs:333` `&piece.text()` and `jobs.rs:1436`
   `OutputLine::Err` bytes; `line.bytes().len()` for lengths).
@@ -240,11 +253,13 @@ Fontaine keeps its own triggers and gate; rig-memory 0.47.2 supplies cut, reques
    treated as an external write (asked / guardian-judged), never as an in-root edit.
 4. `read` shows a CRLF/mixed line-ending note when the file is not LF.
 5. `/compact` keeps the newest message as 0.46 did and makes one model call.
+6. 0.46's input character budget and overflow halving are gone: a smaller separate summarizer that
+   cannot take `to_summarize` whole fails the compaction.
 
 ## Implementation Steps
 
 1. Bump the seven pins in `rust/Cargo.toml`; `cargo update -p` as needed; confirm `rmcp` resolves.
-2. Transport (§2) and `read_idle_error`; get `transport.rs` tests green.
+2. Transport (§2) and `read_idle_error`; make `transport.rs` compile (its tests run in step 8).
 3. `core/redact.rs` (§3); wire both callers.
 4. `context.rs` (`TokenCounter`, `ToolServerError`).
 5. Compaction (§4): `CompactReason`, `compact_via`, `set_autocompact_window`, `replace_conversation`,
@@ -252,10 +267,11 @@ Fontaine keeps its own triggers and gate; rig-memory 0.47.2 supplies cut, reques
 6. rig-tools (§5): builtins, scope, search, notebook, jobs, mcp/output, shell_tool.
 7. `cargo check --workspace --all-targets`, then fix the `fontaine` / `fontaine-tui` errors that
    surface (telemetry content, TUI transcript/commands).
-8. Tests: update and add (see Testing Strategy); run the full CI command set from AGENTS.md.
-9. `cargo test -p fontaine --test cassettes`. If replay fails on a wire-shape change, stop: re-recording
-   needs live keys (human step) — report it as blocked rather than weakening the test.
-10. Docs, CHANGELOG, master-plan Decisions lines.
+8. Tests: update and add (see Testing Strategy); run the full CI command set from AGENTS.md (its
+   `cargo nextest run` includes `fontaine/tests/cassettes.rs`). If cassette replay fails on a wire-shape
+   change, stop: re-recording needs live keys (human step) — report it as blocked rather than weakening
+   the test.
+9. Docs, CHANGELOG, master-plan Decisions lines.
 
 ## Files to Modify
 
@@ -270,20 +286,18 @@ Fontaine keeps its own triggers and gate; rig-memory 0.47.2 supplies cut, reques
 - `rust/fontaine-tui/src/ui/commands/context.rs`, `rust/fontaine-tui/src/transcript.rs` (+ tests)
 - Tests: `rust/fontaine-sdk/tests/{rewind,lifecycle_hooks,ledger,permissions_auto,tools_choke_point}.rs`,
   `rust/fontaine-sdk/tests/permissions_fast_edits.rs` (~294
-  `a_dangling_symlink_out_of_the_root_goes_to_the_guardian`: re-check) and any test overwriting a file without reading it first
-- `docs/tools.md` (write rule), `CHANGELOG.md`, `tasks/fontaine_harness_plan.md`
+  `a_dangling_symlink_out_of_the_root_goes_to_the_guardian`: re-check), and the tests that overwrite an
+  existing file without reading it first: `rust/fontaine-sdk/tests/scope.rs:951` (`outside/x.txt`
+  precreated :916), `rust/fontaine/tests/auto_headless.rs:106`, `rust/fontaine/tests/headless_tools.rs:504`
+  (`.bashrc` precreated :463) — each reads the file before writing — and any other the run finds
+- `docs/tools.md` (write rule), `tasks/design/permissions.md` (~49, `rig_tools::fs::place`),
+  `CHANGELOG.md`, `tasks/fontaine_harness_plan.md`
 
 ## Trade-offs
 
-- **Vendor `json_text` vs re-serialize through `redact::json`:** vendoring keeps the JSON
-  framing byte-preserving (evidence lines, telemetry content; per-string redaction follows 0.47's
-  `redact::text`, so a few redacted strings may differ); re-serializing is shorter but
-  reorders keys and changes every redacted line.
 - **Evidence rules as `instructions` vs rebuilding pi's prompt ourselves:** passing them as focus uses
   rig's public API and needs no copied prompt text; rebuilding would let us keep the old heading names
   but duplicates ~100 lines of MIT prompt that would drift from rig.
-- **`Asked` keeps the newest message (`find_cut_point`) vs pi's keep-20k on `/compact`:**
-  the former keeps 0.46's `/compact` semantics (docs/tui.md: "keeping only the newest reply as it is").
 - **No input budget on the summary request:** 0.46 cut the conversation to a character budget; 0.47
   sends `to_summarize` whole. Fontaine compacts at 50–75 % of the window, so `to_summarize` fits the
   main model; a smaller separate summarizer that overflows fails the compaction as today. 0.46 also halved the
@@ -294,6 +308,7 @@ Fontaine keeps its own triggers and gate; rig-memory 0.47.2 supplies cut, reques
 
 ## Documentation
 
+- `tasks/design/permissions.md` (~49): `rig_tools::fs::place` → `<dyn Workspace>::place` / `Root::place`.
 - `docs/tools.md`: `write` refuses to replace a file not read first (or changed since); a dangling
   link leaving a root is judged by where it points (external write: asked / guardian-judged); `read` shows a CRLF/mixed line-ending note.
 - `CHANGELOG.md` under Unreleased:
@@ -302,11 +317,12 @@ Fontaine keeps its own triggers and gate; rig-memory 0.47.2 supplies cut, reques
     embedders depending on rig-core directly must move to 0.47; `core::session::CompactReason` is
     Fontaine's own type, no longer `rig_memory::CompactReason`.
   - Changed: the `write` read-first rule, compaction summary format, dangling-symlink routing (external write),
-    `read` CRLF/mixed line-ending note.
+    `read` CRLF/mixed line-ending note, token estimates (bytes/4 → UTF-16 chars/4; `/context` numbers and
+    the threshold point move slightly).
 - Master plan `## Decisions`, Sessions subsection: a dated line recording that compaction runs on
   rig-memory 0.47's pi pipeline with the evidence rules as additional focus and `/compact` keeping the newest message; the same line
   records that the PreCompact gate now runs after `prepare_compaction` returns a preparation,
-  superseding the (#29) line's `plan_summary` reference. Providers subsection: a dated line that the (#34) and (#613) rig limits still hold in
+  superseding the Extensibility subsection's (#29) line's `plan_summary` reference. MCP subsection: a dated line that the (#34) and (#613) rig limits still hold in
   0.47.2.
 
 ## Testing Strategy
@@ -317,7 +333,9 @@ Unit and integration (no live APIs):
   `Transient` and `Permanent` as `Permanent` (retry class is load-bearing and silent), and one that the
   URL is still scrubbed.
 - `core/redact.rs`: the 0.46 doctest cases as unit tests (secret in an escaped string redacted,
-  borrowed when nothing to redact, keys untouched, unterminated string left as is).
+  borrowed when nothing to redact, keys untouched, unterminated string left as is), plus the 0.46
+  unit-test case where a `\u0041`-escaped letter is decoded before the secret search (rig-core 0.46.0
+  `redact/tests.rs` ~157–183).
 - `session.rs`: replace the prompt test with one asserting the built summary request contains the
   evidence rules and, with a previous summary, the update rule; `Asked` keeps only the newest message
   (conversation after compaction = one summary entry + the newest message kept) with exactly one
@@ -337,7 +355,8 @@ Unit and integration (no live APIs):
   `export.rs` ~827–829 (a plain `summary_author()` entry at index 0 reads as Note): a leading entry by
   `summary_author()` is now a compaction summary.
 - `notebook.rs`: a render over 50 KB reports `LinesShown.count` equal to the lines actually shown; add
-  a case whose render ends in an `[output: …]` line.
+  a case whose render ends in an `[output: …]` line, one cut by `limit`, and one whose cell source
+  contains "read on with offset 7" (not mistaken for rig's note).
 - `notebook.rs`: a test (all OSes) that the non-POSIX `read` description has no "`shell`" and names
   `powershell`, so a future rig text change cannot silently disable the substitution.
 - Containment: extend `permissions_fast_edits.rs:294` (or a `GuardedTool` test) asserting a dangling
