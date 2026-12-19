@@ -15,6 +15,7 @@ use crate::app::fixtures::{approval, paired, with_agents, with_modes};
 use crate::app::{Screen, View};
 use crate::chrome::Chrome;
 use crate::field::Field;
+use crate::input::chrome_after;
 use crate::layout::{self, Insets, Rect};
 use crate::select::BlockSelection;
 use crate::zoom;
@@ -110,7 +111,7 @@ impl Harness {
             taps
         };
         for tap in &taps {
-            mirror(tap, state);
+            state.chrome = chrome_after(state.chrome, tap);
         }
         taps
     }
@@ -156,18 +157,6 @@ impl Drop for Harness {
         // SAFETY: undoes `new`, on the same thread, under the same guard.
         unsafe { sys::igDestroyContext(self.context) };
     }
-}
-
-/// What `Activity::handle_tap` does to the chrome.
-fn mirror(tap: &Tap, state: &mut UiState) {
-    state.chrome = match tap {
-        Tap::ToggleDrawer => state.chrome.pill_tap(),
-        Tap::CloseChrome | Tap::ViewAgent(_) => state.chrome.dismiss_drawer(),
-        Tap::InsertCommand(_) | Tap::Compose => state.chrome.compose(),
-        Tap::SubmitField => state.chrome.sent(),
-        Tap::Back => state.chrome.left_session(),
-        _ => state.chrome,
-    };
 }
 
 fn rect_of(id: &str) -> Rect {

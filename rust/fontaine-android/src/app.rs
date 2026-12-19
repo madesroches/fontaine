@@ -61,6 +61,7 @@ pub enum Screen {
 }
 
 /// What the activity must do for the app.
+#[derive(Debug, PartialEq)]
 pub enum Action {
     /// Pair with the host in the ticket as its controller.
     Pair(Box<Ticket>),

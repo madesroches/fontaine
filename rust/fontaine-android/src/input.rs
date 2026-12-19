@@ -1,0 +1,281 @@
+//! The decisions behind a tap or a frame's key events, kept apart from the activity so host tests
+//! cover them. The reducer changes the app, the field and the chrome itself and returns the work
+//! that needs the platform, the keyboard, the clipboard, the camera and the controller, as
+//! `Effect`s for the activity to carry out.
+
+use fontaine_remote::{BindingId, SessionKey};
+
+use crate::app::{Action, App, Screen};
+use crate::back::BackAction;
+use crate::chrome::Chrome;
+use crate::field::Field;
+use crate::ime::ImeSync;
+use crate::keys::{self, Key};
+use crate::layout::Rect;
+
+/// What the person did this frame.
+#[derive(Debug, PartialEq)]
+pub enum Tap {
+    /// Put the cursor at this byte offset of the field and open the keyboard.
+    MoveCursor(usize),
+    /// Select from the first offset to the second, which is the moving end.
+    SelectRange(usize, usize),
+    Cut,
+    Copy,
+    /// Put this text, the selected transcript blocks, on the system clipboard.
+    CopyBlocks(String),
+    SelectAll,
+    SubmitField,
+    PasteField,
+    GrantCamera,
+    /// Open the scan view from home.
+    OpenScan,
+    ConfirmPairing,
+    DeclinePairing,
+    /// Open this live session.
+    OpenSession(SessionKey),
+    /// Delete this binding.
+    ForgetBinding(BindingId),
+    Interrupt,
+    /// Show this agent's transcript; `None` is the main conversation.
+    ViewAgent(Option<String>),
+    /// Stop the agent on screen.
+    StopAgent,
+    /// Put this line in the prompt field and open the composer.
+    InsertCommand(String),
+    /// Ask the host for this permission mode, by its settings name.
+    SetMode(String),
+    /// The status pill was touched: open the drawer, or close it.
+    ToggleDrawer,
+    /// The drawer's Wrap lines button: switch the transcript between wrapped and sideways-scrolling
+    /// lines.
+    ToggleWrap,
+    /// The drawer's handle or the dimmed transcript was touched.
+    CloseChrome,
+    /// The message button: open the composer.
+    Compose,
+    Approval(String),
+    Question(usize),
+    Back,
+}
+
+/// What the activity must do for the reducer: work that needs the platform.
+#[derive(Debug, PartialEq)]
+pub enum Effect {
+    ShowKeyboard,
+    HideKeyboard,
+    /// Read the clipboard and hand its text to `Input::paste`.
+    ReadClipboard,
+    /// Put `text` on the clipboard, then call `Input::copied(then)` on success or
+    /// `Input::copy_failed()` on failure.
+    WriteClipboard {
+        text: String,
+        then: AfterCopy,
+    },
+    /// Ask for the camera permission.
+    RequestCamera,
+    ClearBlockSelection,
+    ToggleWrap,
+    RefreshBindings,
+    Perform(Action),
+}
+
+/// What a successful clipboard write goes on to do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AfterCopy {
+    Nothing,
+    /// Remove the field's selection.
+    Cut,
+    ClearBlockSelection,
+}
+
+/// The state the decisions read and change, borrowed from the activity for one call.
+pub struct Input<'a> {
+    pub app: &'a mut App,
+    pub field: &'a mut Field,
+    pub ime: &'a mut ImeSync,
+    pub chrome: &'a mut Chrome,
+}
+
+/// The chrome a tap leaves, before the screen checks `Input::tap` adds (a submit off the
+/// session and scan screens changes nothing).
+pub fn chrome_after(chrome: Chrome, tap: &Tap) -> Chrome {
+    match tap {
+        Tap::ToggleDrawer => chrome.pill_tap(),
+        Tap::CloseChrome | Tap::ViewAgent(_) => chrome.dismiss_drawer(),
+        Tap::InsertCommand(_) | Tap::Compose => chrome.compose(),
+        Tap::SubmitField => chrome.sent(),
+        Tap::Back => chrome.left_session(),
+        _ => chrome,
+    }
+}
+
+/// Whether a touch at `point` may start a pinch: on the session screen, with the drawer closed
+/// and inside the transcript as drawn last frame (edges included).
+pub fn pinch_may_start(
+    screen: &Screen,
+    chrome: Chrome,
+    transcript: Option<Rect>,
+    point: (f32, f32),
+) -> bool {
+    *screen == Screen::Session
+        && chrome != Chrome::Drawer
+        && transcript.is_some_and(|r| {
+            point.0 >= r.x && point.0 <= r.right() && point.1 >= r.y && point.1 <= r.bottom()
+        })
+}
+
+fn perform(effects: &mut Vec<Effect>, action: Option<Action>) {
+    effects.extend(action.map(Effect::Perform));
+}
+
+fn write(text: String, then: AfterCopy) -> Vec<Effect> {
+    if text.is_empty() {
+        Vec::new()
+    } else {
+        vec![Effect::WriteClipboard { text, then }]
+    }
+}
+
+impl Input<'_> {
+    pub fn tap(&mut self, tap: Tap) -> Vec<Effect> {
+        let mut effects = Vec::new();
+        match tap {
+            Tap::MoveCursor(idx) => {
+                self.field.move_to(idx);
+                effects.push(Effect::ShowKeyboard);
+            }
+            Tap::SelectRange(anchor, cursor) => self.field.select(anchor, cursor),
+            Tap::SelectAll => self.field.select_all(),
+            Tap::Copy => return write(self.field.selected().to_string(), AfterCopy::Nothing),
+            Tap::CopyBlocks(text) => return write(text, AfterCopy::ClearBlockSelection),
+            Tap::Cut => return write(self.field.selected().to_string(), AfterCopy::Cut),
+            Tap::PasteField => {
+                if matches!(self.app.screen(), Screen::Session | Screen::Scan) {
+                    effects.push(Effect::ReadClipboard);
+                }
+            }
+            Tap::SubmitField => {
+                let text = self.field.as_str().to_string();
+                let action = match self.app.screen() {
+                    Screen::Session => self.app.send_prompt(&text),
+                    Screen::Scan => {
+                        self.app.submit_link(&text);
+                        None
+                    }
+                    _ => return effects,
+                };
+                self.field.clear();
+                self.ime.note_wholesale();
+                effects.push(Effect::HideKeyboard);
+                *self.chrome = chrome_after(*self.chrome, &Tap::SubmitField);
+                perform(&mut effects, action);
+            }
+            Tap::GrantCamera => effects.push(Effect::RequestCamera),
+            Tap::ConfirmPairing => perform(&mut effects, self.app.confirm_pairing()),
+            Tap::OpenScan => self.app.open_scan(),
+            Tap::DeclinePairing => self.app.decline_pairing(),
+            Tap::OpenSession(key) => self.app.open_session(key),
+            Tap::ForgetBinding(id) => effects.push(Effect::Perform(self.app.forget(id))),
+            Tap::Interrupt => perform(&mut effects, self.app.interrupt()),
+            Tap::ViewAgent(agent) => {
+                self.app.view_agent(agent.as_deref());
+                *self.chrome = chrome_after(*self.chrome, &Tap::ViewAgent(agent));
+            }
+            Tap::StopAgent => perform(&mut effects, self.app.stop_agent()),
+            Tap::InsertCommand(line) => {
+                self.field.replace_all(&line);
+                self.ime.note_wholesale();
+                *self.chrome = chrome_after(*self.chrome, &Tap::Compose);
+                effects.push(Effect::ShowKeyboard);
+            }
+            Tap::SetMode(name) => perform(&mut effects, self.app.set_mode(&name)),
+            Tap::ToggleDrawer => {
+                let was = *self.chrome;
+                *self.chrome = chrome_after(was, &Tap::ToggleDrawer);
+                // The draft stays in the field; only the keyboard goes.
+                if was == Chrome::Composing {
+                    effects.push(Effect::HideKeyboard);
+                }
+            }
+            Tap::ToggleWrap => effects.push(Effect::ToggleWrap),
+            Tap::CloseChrome => *self.chrome = chrome_after(*self.chrome, &Tap::CloseChrome),
+            Tap::Compose => {
+                *self.chrome = chrome_after(*self.chrome, &Tap::Compose);
+                effects.push(Effect::ShowKeyboard);
+            }
+            Tap::Approval(choice) => perform(&mut effects, self.app.answer_approval(&choice, None)),
+            Tap::Question(option) => perform(&mut effects, self.app.answer_question(option)),
+            Tap::Back => {
+                *self.chrome = chrome_after(*self.chrome, &Tap::Back);
+                let action = self.app.back_home();
+                effects.push(Effect::RefreshBindings);
+                perform(&mut effects, action);
+            }
+        }
+        effects
+    }
+
+    /// The clipboard's text, for the screen that has a field to take it.
+    pub fn paste(&mut self, text: &str) {
+        match self.app.screen() {
+            Screen::Session => self.field.insert(text),
+            Screen::Scan => self.field.replace_all(text.trim()),
+            _ => return,
+        }
+        self.ime.note_wholesale();
+    }
+
+    /// The clipboard write of `then` succeeded.
+    pub fn copied(&mut self, then: AfterCopy) -> Vec<Effect> {
+        match then {
+            AfterCopy::Nothing => Vec::new(),
+            AfterCopy::Cut => {
+                self.field.cut();
+                self.ime.note_wholesale();
+                Vec::new()
+            }
+            AfterCopy::ClearBlockSelection => vec![Effect::ClearBlockSelection],
+        }
+    }
+
+    pub fn copy_failed(&mut self) {
+        self.app
+            .set_notice("cannot copy to the clipboard".to_string());
+    }
+
+    /// After the frame's events: the Back a key-down routed (`None` when none came), the keys
+    /// pressed, and whether the IME asked to submit, in that order.
+    pub fn after_events(
+        &mut self,
+        back: Option<BackAction>,
+        keys: &[Key],
+        ime_submit: bool,
+    ) -> Vec<Effect> {
+        let mut effects = Vec::new();
+        match back {
+            Some(BackAction::CloseChrome) => {
+                let was = *self.chrome;
+                *self.chrome = was.back();
+                if was == Chrome::Composing {
+                    effects.push(Effect::HideKeyboard);
+                }
+            }
+            Some(BackAction::Home) => effects.extend(self.tap(Tap::Back)),
+            Some(BackAction::System) | None => {}
+        }
+        let mut submitted = ime_submit;
+        for &key in keys {
+            if keys::apply(self.field, key) {
+                submitted = true;
+            }
+        }
+        if submitted && !self.field.is_empty() {
+            effects.extend(self.tap(Tap::SubmitField));
+        }
+        effects
+    }
+}
+
+#[cfg(test)]
+mod tests;

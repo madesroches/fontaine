@@ -10,6 +10,7 @@ pub mod chrome;
 pub mod commands;
 pub mod field;
 pub mod ime;
+pub mod input;
 pub mod keys;
 pub mod layout;
 pub mod link;

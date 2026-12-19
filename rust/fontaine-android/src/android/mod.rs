@@ -20,11 +20,12 @@ use khronos_egl as egl;
 use sha2::{Digest, Sha256};
 
 use crate::app::{Action, App, Screen};
-use crate::back::{self, BackAction, BackKey};
+use crate::back::{self, BackKey};
 use crate::chrome::Chrome;
 use crate::field::Field;
 use crate::ime::ImeSync;
-use crate::keys::{self, Key};
+use crate::input::{self, Effect, Input};
+use crate::keys::Key;
 use crate::layout::{self, Insets};
 use crate::link::is_pair_link;
 use crate::scan::decode_luma;
@@ -651,30 +652,53 @@ impl Activity {
         self.app.pause();
     }
 
-    /// Puts the selection on the clipboard; false, with a notice, when it could not be written or
-    /// nothing is selected.
-    fn write_clipboard(&mut self) -> bool {
-        let selected = self.field.selected().to_string();
-        self.write_clipboard_text(&selected)
+    fn input_mut(&mut self) -> Input<'_> {
+        Input {
+            app: &mut self.app,
+            field: &mut self.field,
+            ime: &mut self.ime,
+            chrome: &mut self.ui_state.chrome,
+        }
     }
 
-    /// Puts `text` on the clipboard; false, with a notice, when it is empty or could not be
-    /// written.
-    fn write_clipboard_text(&mut self, text: &str) -> bool {
-        if text.is_empty() {
-            return false;
+    fn run(&mut self, effects: Vec<Effect>) {
+        for effect in effects {
+            self.effect(effect);
         }
-        if jni_bridge::set_clipboard_text(&self.android, text).is_some() {
-            return true;
-        }
-        self.app
-            .set_notice("cannot copy to the clipboard".to_string());
-        false
     }
 
-    fn clear_field(&mut self) {
-        self.field.clear();
-        self.ime.note_wholesale();
+    fn effect(&mut self, effect: Effect) {
+        match effect {
+            Effect::ShowKeyboard => ime_bridge::show(&self.android),
+            Effect::HideKeyboard => ime_bridge::hide(&self.android),
+            Effect::ReadClipboard => {
+                if let Some(text) = jni_bridge::clipboard_text(&self.android) {
+                    self.input_mut().paste(&text);
+                }
+            }
+            Effect::WriteClipboard { text, then } => {
+                if jni_bridge::set_clipboard_text(&self.android, &text).is_some() {
+                    let effects = self.input_mut().copied(then);
+                    self.run(effects);
+                } else {
+                    self.input_mut().copy_failed();
+                }
+            }
+            Effect::RequestCamera => {
+                jni_bridge::request_camera(&self.android);
+                self.camera_denied = false;
+                self.permission_stale = true;
+            }
+            Effect::ClearBlockSelection => self.ui_state.clear_block_selection(),
+            Effect::ToggleWrap => {
+                self.wrap = !self.wrap;
+                if let Err(e) = self.store.set_wrap(self.wrap) {
+                    self.report("cannot save the line wrap setting", &e);
+                }
+            }
+            Effect::RefreshBindings => self.refresh_bindings(),
+            Effect::Perform(action) => self.perform(Some(action)),
+        }
     }
 
     fn perform(&mut self, action: Option<Action>) {
@@ -739,128 +763,8 @@ impl Activity {
     }
 
     fn handle_tap(&mut self, tap: Tap) {
-        match tap {
-            Tap::MoveCursor(idx) => {
-                self.field.move_to(idx);
-                ime_bridge::show(&self.android);
-            }
-            Tap::SelectRange(anchor, cursor) => self.field.select(anchor, cursor),
-            Tap::SelectAll => self.field.select_all(),
-            Tap::Copy => {
-                self.write_clipboard();
-            }
-            Tap::CopyBlocks(text) => {
-                if self.write_clipboard_text(&text) {
-                    self.ui_state.clear_block_selection();
-                }
-            }
-            Tap::Cut => {
-                if self.write_clipboard() {
-                    self.field.cut();
-                    self.ime.note_wholesale();
-                }
-            }
-            Tap::PasteField => {
-                if let Some(text) = jni_bridge::clipboard_text(&self.android) {
-                    let screen = self.app.screen().clone();
-                    match screen {
-                        Screen::Session => self.field.insert(&text),
-                        Screen::Scan => self.field.replace_all(text.trim()),
-                        _ => return,
-                    }
-                    self.ime.note_wholesale();
-                }
-            }
-            Tap::SubmitField => {
-                let text = self.field.as_str().to_string();
-                let screen = self.app.screen().clone();
-                let action = match screen {
-                    Screen::Session => self.app.send_prompt(&text),
-                    Screen::Scan => {
-                        self.app.submit_link(&text);
-                        None
-                    }
-                    _ => return,
-                };
-                self.clear_field();
-                ime_bridge::hide(&self.android);
-                self.ui_state.chrome = self.ui_state.chrome.sent();
-                self.perform(action);
-            }
-            Tap::GrantCamera => {
-                jni_bridge::request_camera(&self.android);
-                self.camera_denied = false;
-                self.permission_stale = true;
-            }
-            Tap::ConfirmPairing => {
-                let action = self.app.confirm_pairing();
-                self.perform(action);
-            }
-            Tap::OpenScan => self.app.open_scan(),
-            Tap::DeclinePairing => self.app.decline_pairing(),
-            Tap::OpenSession(key) => self.app.open_session(key),
-            Tap::ForgetBinding(id) => {
-                let action = self.app.forget(id);
-                self.perform(Some(action));
-            }
-            Tap::Interrupt => {
-                let action = self.app.interrupt();
-                self.perform(action);
-            }
-            Tap::ViewAgent(agent) => {
-                self.app.view_agent(agent.as_deref());
-                self.ui_state.chrome = self.ui_state.chrome.dismiss_drawer();
-            }
-            Tap::StopAgent => {
-                let action = self.app.stop_agent();
-                self.perform(action);
-            }
-            Tap::InsertCommand(line) => {
-                self.field.replace_all(&line);
-                self.ime.note_wholesale();
-                self.ui_state.chrome = self.ui_state.chrome.compose();
-                ime_bridge::show(&self.android);
-            }
-            Tap::SetMode(name) => {
-                let action = self.app.set_mode(&name);
-                self.perform(action);
-            }
-            Tap::ToggleDrawer => {
-                let was = self.ui_state.chrome;
-                self.ui_state.chrome = was.pill_tap();
-                // The draft stays in the field; only the keyboard goes.
-                if was == Chrome::Composing {
-                    ime_bridge::hide(&self.android);
-                }
-            }
-            Tap::ToggleWrap => {
-                self.wrap = !self.wrap;
-                if let Err(e) = self.store.set_wrap(self.wrap) {
-                    self.report("cannot save the line wrap setting", &e);
-                }
-            }
-            Tap::CloseChrome => {
-                self.ui_state.chrome = self.ui_state.chrome.dismiss_drawer();
-            }
-            Tap::Compose => {
-                self.ui_state.chrome = self.ui_state.chrome.compose();
-                ime_bridge::show(&self.android);
-            }
-            Tap::Approval(choice) => {
-                let action = self.app.answer_approval(&choice, None);
-                self.perform(action);
-            }
-            Tap::Question(option) => {
-                let action = self.app.answer_question(option);
-                self.perform(action);
-            }
-            Tap::Back => {
-                self.ui_state.chrome = self.ui_state.chrome.left_session();
-                let action = self.app.back_home();
-                self.refresh_bindings();
-                self.perform(action);
-            }
-        }
+        let effects = self.input_mut().tap(tap);
+        self.run(effects);
     }
 
     fn scan(&mut self) {
@@ -934,21 +838,14 @@ impl Activity {
         let Ok(mut events) = self.android.input_events_iter() else {
             return;
         };
-        let mut submitted = ime_submit;
         let mut pressed: Vec<Key> = Vec::new();
         // The system Back (key, button or edge swipe) closes the drawer or the composer, then
         // leaves any screen but home for home; on home it is left to the system, which sends the
         // app to the background.
         let back_route = back::route(self.app.screen(), self.ui_state.chrome);
-        let mut back = false;
-        let mut leave = false;
+        let mut back = None;
         let imgui = self.surface.as_ref().map(|s| &s.imgui);
         let mut pinch_ended = false;
-        // Whether a pinch may begin: the session screen, the drawer closed and the first finger
-        // inside the transcript as drawn last frame. Tested per event, so two fingers landing in
-        // one batch, before ImGui has seen the first press, still count.
-        let in_session =
-            *self.app.screen() == Screen::Session && self.ui_state.chrome != Chrome::Drawer;
         while events.next(|event| match event {
             InputEvent::MotionEvent(motion) => {
                 if let Some(imgui) = imgui
@@ -974,10 +871,14 @@ impl Activity {
                         .map(|p| (p.pointer_id(), (p.x(), p.y())))
                         .collect();
                     let acting = motion.pointer_at_index(motion.pointer_index()).pointer_id();
-                    let may_start = in_session
-                        && self.ui_state.transcript_rect().is_some_and(|r| {
-                            x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h
-                        });
+                    // Tested per event, so two fingers landing in one batch, before ImGui has
+                    // seen the first press, still count.
+                    let may_start = input::pinch_may_start(
+                        self.app.screen(),
+                        self.ui_state.chrome,
+                        self.ui_state.transcript_rect(),
+                        (x, y),
+                    );
                     let route = self.router.route(
                         action,
                         acting,
@@ -1014,11 +915,7 @@ impl Activity {
                     let taken = match key.action() {
                         KeyAction::Down if key.repeat_count() > 0 => self.back_key.repeat(),
                         KeyAction::Down => {
-                            match back_route {
-                                BackAction::CloseChrome => back = true,
-                                BackAction::Home => leave = true,
-                                BackAction::System => {}
-                            }
+                            back = Some(back_route);
                             self.back_key.down(back_route)
                         }
                         KeyAction::Up => self.back_key.up(),
@@ -1055,24 +952,8 @@ impl Activity {
         if pinch_ended {
             self.save_text_scale();
         }
-        if back {
-            let was = self.ui_state.chrome;
-            self.ui_state.chrome = was.back();
-            if was == Chrome::Composing {
-                ime_bridge::hide(&self.android);
-            }
-        }
-        if leave {
-            self.handle_tap(Tap::Back);
-        }
-        for key in pressed {
-            if keys::apply(&mut self.field, key) {
-                submitted = true;
-            }
-        }
-        if submitted && !self.field.is_empty() {
-            self.handle_tap(Tap::SubmitField);
-        }
+        let effects = self.input_mut().after_events(back, &pressed, ime_submit);
+        self.run(effects);
     }
 
     /// Mirrors a field change the keyboard has not seen (tap, key, paste, submit) into Java.
