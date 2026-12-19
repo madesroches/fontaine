@@ -20,7 +20,7 @@ Host side (correct, kept as is):
   `commands::skill_menu(runtime.slash_skills())` at startup; `ui/commands/plugin.rs:79`
   (`refresh_menu_with`) re-sets it on every menu refresh (plugin install/reload, skill watcher).
 - `remote/event.rs:290` `status_of` copies `device_skills` into `Status.skills`;
-  `MirrorTracker::diff` (`event.rs:402`) publishes a `RemoteEvent::Status` whenever the status
+  `MirrorTracker::diff` (`event.rs:383`) publishes a `RemoteEvent::Status` whenever the status
   differs from the last one sent, so a later skill change is re-sent; `MirrorTracker::snapshot`
   carries the last status for a device that attaches late. `ui/remote.rs:1013` runs the diff
   every loop iteration.
@@ -69,10 +69,6 @@ The activation rules stay unchanged (whole text is `/` + non-blank chars, cursor
 Update the `suggestions` doc comment and the `docs/android.md` sentence ("While the field holds
 only `/` and a name prefix…"), which become "a name or part of one".
 
-The device uses the host's exact/prefix/contains rule on names (no aliases, which the device
-lacks). The device keeps built-ins first, then skills, because the issue asks for that order; the
-host sorts its whole `/` menu together by name. No separate "segment after `:`" rule is added.
-
 ### 2. The drawer scrolls by touch
 
 Give the drawer vertical drag scrolling so every row of an open Commands list (and anything
@@ -81,14 +77,26 @@ else past the cap, such as a long queued list) can be reached:
 - Add `drawer_scroll: DragScroll` (from `crate::scroll`) to `ui/state.rs` `UiState`.
 - In `drawer` (`overlays.rs`), inside the popup and after `drawer_body`, feed the pointer to
   `drawer_scroll` while the press started inside the drawer window (press/drag/release/step,
-  `hit_edge` at the ends), and apply the returned delta with `set_scroll_y`. Follow the
+  `hit_edge` at the ends), and apply the returned delta with `set_scroll_y`. The transcript's
+  `free` / no-active-item gate (`session.rs` `drag_scroll`) is not copied: the drawer owns a press
+  that lands inside the drawer window (hover test with `HOVER_CHILD_WINDOWS |
+  HOVER_ALLOW_WHEN_BLOCKED_BY_ACTIVE_ITEM`, as `pressed_outside_current_window` uses), since every
+  drawer row is a button. Follow the
   transcript's `drag_scroll` pattern in `ui/session.rs` for the slop. Tap guard: every drawer
   button (via one shared drawer-button wrapper in `overlays.rs`) skips its action when
   `ui.is_mouse_drag_past_threshold(0)`, as `reasoning_toggle` does; a press that stopped a drawer
   fling is swallowed through a drawer-owned flag in `UiState`, not the transcript's `swallow_tap`.
-  Covered buttons: `cmd-` rows, Todos/Commands/Leave tiles, the wrap toggle, the `^` handle, and
-  the mode/agent combo openers.
-- Closing the drawer resets `drawer_scroll` and the window's scroll, so it reopens at the top.
+  Covered buttons: `cmd-` rows, Todos/Commands/Leave tiles, the wrap toggle, the `^` handle, the
+  pill's `##pill` invisible button, and the dropdown `selectable` rows (mode list, agent list: a
+  drag starting on an open dropdown row scrolls the drawer and must not push `Tap::SetMode` /
+  `Tap::ViewAgent`).
+- The mode/agent combo openers (`combo` in `ui/widgets.rs`) cannot use the post-hoc check, because
+  `igBeginCombo` opens the popup inside the call. The drag check happens before the call: while
+  the press is a drag past the threshold the combo is not activated (skip the click, or call
+  `close_current_popup` inside the returned token).
+- On the frame the drawer opens (the `wanted && !was_open` branch in `drawer`), reset
+  `drawer_scroll` and call `ui.set_next_window_scroll(v2(-1.0, 0.0))` before `popup_modal`, so
+  it reopens at the top whichever way it was closed.
 
 The layout cap itself (`DRAWER_MAX_SHARE`) is unchanged.
 
@@ -107,9 +115,9 @@ Add a test in `fontaine-tui/src/remote/event.rs` tests that:
    `RemoteEvent::Status` whose skills match the new set: the case where skills change after a
    device attached.
 
-The device-side reducer gets a matching test in `fontaine-android/src/mirror/tests.rs`: a
-snapshot with one skill, then a `ClientEvent::Event` carrying a `Status` with a different skill
-set, and `view().skills` / `view().suggestions` follow the latest one.
+The existing `skills_from_a_status_reach_the_view_and_the_suggestions` test in
+`fontaine-android/src/mirror/tests.rs` gains one `Status` event with a different skill set after
+the snapshot, and asserts `view().skills` / `view().suggestions` follow the latest one.
 
 ## Implementation Steps
 
@@ -122,9 +130,12 @@ set, and `view().skills` / `view().suggestions` follow the latest one.
      `every_command_row_including_skills_is_reachable_in_the_drawer`: with 15 or more skills
      on the harness display, open the drawer and the Commands tile, first assert the last `cmd-`
      row's top is below the drawer window's bottom edge (clipped before scrolling), drive the
-     gesture with the existing `drag(h, view, state, from, to, steps)` helper, then assert the row
-     lies inside the drawer's visible rect (not merely the display) and a tap on it yields
-     `Tap::InsertCommand`. Add a case showing a drag that starts on a command row does not insert
+     gesture with the existing `drag(h, view, state, from, to, steps)` helper, let the fling settle
+     (idle frames, as the "Past the fling" precedent in `ui/tests.rs` does) and re-read the row
+     rect, then assert the row lies inside the drawer's visible rect (not merely the display) and
+     a tap on it yields `Tap::InsertCommand`. The drawer rect comes from
+     `layout::chrome_rects(..).drawer_max` or a `cfg(test)`-recorded drawer window rect; the area
+     under the pill at the drawer's top counts as not visible. Add a case showing a drag that starts on a command row does not insert
      it.
    - The fontaine-tui and mirror tests from Design §3.
 2. **Fix `suggestions`** in `fontaine-android/src/commands.rs` (Design §1).
@@ -157,6 +168,10 @@ set, and `view().skills` / `view().suggestions` follow the latest one.
   asks for skills after the built-ins.
 
 ## Decisions
+
+- Device completion matches names only, with no aliases (the device lacks them).
+- Built-ins first, then skills, as the issue asks (the host sorts its whole `/` menu together by name).
+- No special rule for the segment after `:`; the host's exact/prefix/contains rule on the whole name applies.
 
 ## Documentation
 
