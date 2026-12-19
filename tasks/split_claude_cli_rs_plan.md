@@ -16,22 +16,22 @@ Line numbers are of `cli.rs` today.
 
 - Imports (:7-31).
 - `Cli` side, staying: `MIN_VERSION`, the env tables, `inherited_env_names`, `Timeouts`
-  (:33-246), `WORKDIR_NAME`, `INSTRUCTION_ENTRIES`, `login_command`, `Cli`, `LaunchOptions`,
-  `impl Cli` (:261-755), `PROBE_OUTPUT_CAP`, `ProbeOutput`, `Status` (:757-773), `protocol`
-  (:775-777), `parse_version`, `reported_version` (:798-814), `base_settings`, `fixed_args`
-  (:922-990), `limit_error` (:1252-1261).
-- Listing side: `ModelRow` (:248-259), `initialize_id`, `initialize_request` (:779-789),
-  `CliContext`, `Listing`, `cli_context`, `model_rows`, `capabilities` (:816-904), and the
-  `CliChild::list_models` method (:1104-1167), which reads lines until the `initialize` answer
+  (:33-242), `WORKDIR_NAME`, `INSTRUCTION_ENTRIES`, `login_command`, `Cli`, `LaunchOptions`,
+  `impl Cli` (:257-757), `PROBE_OUTPUT_CAP`, `ProbeOutput`, `Status` (:759-774), `protocol`
+  (:776-778), `parse_version`, `reported_version` (:800-815), `base_settings`, `fixed_args`
+  (:923-993), `limit_error` (:1252-1261).
+- Listing side: `ModelRow` (:244-255), `initialize_id`, `initialize_request` (:780-790),
+  `CliContext`, `Listing`, `cli_context`, `model_rows`, `capabilities` (:817-903), and the
+  `CliChild::list_models` method (:1095-1163), which reads lines until the `initialize` answer
   and parses it.
-- Child side: `ChildFiles` + `ChildFiles::empty` (:906-920), `Scratch` + `Drop` (:992-1031),
-  `scratch_error` (:791-797), `STDERR_CAP`, `drain_stderr` (:1033-1051), the
-  `LineReader`/`ReadFail` re-export (:1053), `CliChild` struct, `STOP_GRACE`, the rest of
-  `impl CliChild` and its `Drop`, `kill_tree`, `detached_kill` (:1055-1250).
+- Child side: `ChildFiles` + `ChildFiles::empty` (:905-921), `Scratch` + `Drop` (:995-1031),
+  `scratch_error` (:792-798), `STDERR_CAP`, `drain_stderr` (:1033-1049), the
+  `LineReader`/`ReadFail` re-export (:1051), `CliChild` struct, `STOP_GRACE`, the rest of
+  `impl CliChild` and its `Drop`, `kill_tree`, `detached_kill` (:1053-1250).
 - `Cli` reaches into `CliChild`'s private fields twice: `launch_inner` builds the struct
-  (:672-711, spawn, take pipes, start the stderr drain), and `probe` reads
-  `child.stdout.inner` with a cap and waits on `child.child` (:715-755).
-- Tests `mod tests { use super::*; … }` (:1263-1552).
+  (:678-708, spawn, take pipes, start the stderr drain), and `probe` reads
+  `child.stdout.inner` with a cap and waits on `child.child` (:710-756).
+- Tests `#[cfg(test)] mod tests { use super::*; … }` (:1263-1552).
 
 Callers inside `claude_subscription` (no caller outside it, and none outside the SDK):
 
@@ -58,8 +58,8 @@ Bodies move verbatim. Each file gets a one-line `//!` module doc; `cli.rs`'s mod
 the child process guard that kills its whole tree", which now describes `child.rs`.
 
 `list_models` lives in `listing.rs` as a second `impl CliChild` block: it is the `initialize`
-answer handling the issue names, and it uses only `CliChild`'s public methods (`next_line`, and
-`transport::next`), so it needs no private field.
+answer handling the issue names, and it calls the public `next_line` and the `pub(super)` free
+functions `transport::next` and `transport::rejected`, none of which touch a private field.
 
 `fixed_args` and `base_settings` stay in `cli.rs`: they describe the CLI invocation, not the
 process, and the issue does not list them. `ChildFiles::empty` calls `super::cli::base_settings`.
@@ -79,7 +79,7 @@ by `listing.rs` (one definition, no copy).
   `command.spawn()` (take pid and pipes, start the stderr drain, build the struct). `launch_inner`
   keeps `refuse_instruction_files`, the command, `Stdio` setup and `spawn().map_err(start_error)`,
   then calls `CliChild::new(child, scratch)`.
-- `CliChild::read_to_end(&mut self, cap: u64) -> (Vec<u8>, std::io::Result<ExitStatus>)` — the
+- `pub(super) async fn CliChild::read_to_end(&mut self, cap: u64) -> (Vec<u8>, std::io::Result<ExitStatus>)` — the
   `run` future of `probe` (read stdout up to `cap`, ignoring a read error, then wait on the
   child). `probe` keeps the `timeout`, the `stop` calls and `ProbeOutput`, and passes
   `PROBE_OUTPUT_CAP`, which stays in `cli.rs`.
@@ -99,6 +99,8 @@ Both are `pub(super)`.
 
 ### Caller updates
 
+- `cli.rs`: `use super::child::{ChildFiles, CliChild, Scratch, scratch_error};`,
+  `use super::listing::{ModelRow, initialize_id, initialize_request};`.
 - `mod.rs`: add `mod child;` and `pub mod listing;` in alphabetical position; `cli::ModelRow` →
   `listing::ModelRow` (:597, :639-640).
 - `transport.rs`: `use super::child::{ChildFiles, CliChild, Scratch, scratch_error};`,
@@ -136,10 +138,12 @@ The test modules stay inline (each well under the size the earlier splits moved 
 3. Create `listing.rs` with the listing side and `impl CliChild { list_models }`; add
    `pub mod listing;`.
 4. Move each test with its code.
-5. Update the callers listed above; drop imports left unused in `cli.rs` (e.g. `Deserialize` stays
-   for `Status`; `AsyncWriteExt`, `ChildStdin`, `ChildStdout`, `Mutex`, `lock_recovering`,
-   `procgroup`, `owner_only`, `Event`, `Reader`, `next`, `rejected`, `Capabilities`, `Failure`,
-   `Child` (tokio::process), `AsyncReadExt` go).
+5. Update the callers listed above, including the new `cli.rs` imports from `child` and
+   `listing`; drop imports left unused in `cli.rs`. These stay: `Deserialize` (for `Status`),
+   `Value`/`json` (`base_settings`), `claude_error`, `Arc`, `Stdio`. These go: `AsyncWriteExt`,
+   `ChildStdin`, `ChildStdout`, `Mutex`, `lock_recovering`, `procgroup`, `owner_only`, `Event`,
+   `Reader`, `next`, `rejected`, `Capabilities`, `Failure`, `Child` (tokio::process),
+   `AsyncReadExt`.
 6. `cargo check --all-targets` from `rust/`, then the checks in Testing Strategy; add the
    `CHANGELOG.md` line.
 
