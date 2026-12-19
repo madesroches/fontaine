@@ -186,7 +186,7 @@ impl Input<'_> {
             Tap::InsertCommand(line) => {
                 self.field.replace_all(&line);
                 self.ime.note_wholesale();
-                *self.chrome = chrome_after(*self.chrome, &Tap::Compose);
+                *self.chrome = chrome_after(*self.chrome, &Tap::InsertCommand(line));
                 effects.push(Effect::ShowKeyboard);
             }
             Tap::SetMode(name) => perform(&mut effects, self.app.set_mode(&name)),
