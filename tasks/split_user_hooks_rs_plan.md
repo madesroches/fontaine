@@ -9,7 +9,7 @@ the permission-hook adapters and four event-family gates, and each gate carries 
 the same builder (`plugins` + `with_plugins` + `bare` + `is_empty`). Split the file into
 submodules along those seams, give the four gates one shared hook-set type, build
 `LifecycleHooks` before it is wrapped in its `Arc`, and move the inline tests to their own file.
-Pure refactor: no behaviour change.
+No behaviour change, but removing the public `LifecycleHooks::{bare, with_plugins, with_guardian}` in favour of a builder is a breaking change for SDK embedders.
 
 ## Current State
 
@@ -17,26 +17,26 @@ Line numbers are of `user_hooks.rs` today.
 
 - Module doc, imports, `TARGET`, the public consts `DEFAULT_TIMEOUT_SECS`, `PROJECT_DIR_VAR`,
   `CONTEXT_CAP_CHARS`, `STOP_CONTINUATION_CAP`, and the private `PROMPT_HOOK_PREAMBLE` (:1-70).
-- Transport: `HookProcess` + `HookOutput` + `HookProcess::run` (:72-140); `GuardianSlot`,
-  `UsageSink`, `HookDeps` (:142-179); `exit_text`, `interpolate` (:280-322); `HttpSpec`,
+- Transport: `HookProcess` + `HookOutput` + `HookProcess::run` (:78-146); `GuardianSlot`,
+  `UsageSink`, `HookDeps` (:149-179); `exit_text`, `interpolate` (:302-322); `HttpSpec`,
   `PromptSpec`, `PromptVerdict`, `HookTransport`, `CallbackHook` (+ `Debug`), `Handler` and its
-  `answer`/`object` (:324-449); `HttpSpec::post` (:451-492); `JUDGE_DEADLINE_MARGIN`,
-  `PromptSpec::ask` (:494-578).
-- Answer parsing: `Answer` and its impl (:181-260), `cap_context`, `hook_note` (:262-278),
-  `discards_system_message` (:580-592).
-- `UserHook` (:594-795): construction (`new`, `callback`), `wait_for_model`, `id`, `matcher`,
+  `answer`/`object` (:349-449); `HttpSpec::post` (:471-512); `JUDGE_DEADLINE_MARGIN`,
+  `PromptSpec::ask` (:514-594).
+- Answer parsing: `Answer` and its impl (:187-282), `cap_context`, `hook_note` (:285-300),
+  `discards_system_message` (:596).
+- `UserHook` (:610-795): construction (`new`, `callback`), `wait_for_model`, `id`, `matcher`,
   `label`, `answer`, `answer_within`, `matches_value`, `block_text`, `run_told`.
-- Event wire helpers: `Wire`, `base_event`, `base_fields` (:797-842) used by the adapters and
-  `PostHookStage`; `session_event` (:844-870) used by `SubagentGate` and `LifecycleHooks`.
+- Event wire helpers: `Wire`, `base_event`, `base_fields` (:796-839) used by the adapters and
+  `PostHookStage`; `session_event` (:841) used by `SubagentGate` and `LifecycleHooks`.
 - Permission-hook adapters: `impl PreToolUseHook / PermissionDeniedHook / ElicitationHook for
-  UserHook` (:872-1092).
-- Gates: `PostHookStage` + `impl ResultStage` (:1094-1252); `TeamEvent`, `TeamGate` + `impl
-  QualityGate` (:1254-1377); `Streak` (:1379-1398); `SubagentGate` + `impl LifecycleGate`
-  (:1400-1554); `PromptGate`, `CompactGate` (:1556-1573); `LifecycleHooks` / `LifecycleInner`
-  (:1575-1938).
-- Construction from config: `HookConfigError` (:1940-1961), `layered` (:1963-1975),
-  `PluginLayer`, `LivePlugins`, `HookLayer` (:1977-2000), `BuiltHooks` (:2002-2088), `build`,
-  `build_layer` (:2090-2152). Tests from :2154 (the issue's :2116 predates a recent change).
+  UserHook` (:867-1092).
+- Gates: `PostHookStage` + `impl ResultStage` (:1099-1252); `TeamEvent`, `TeamGate` + `impl
+  QualityGate` (:1253-1377); `Streak` (:1396-1413); `SubagentGate` + `impl LifecycleGate`
+  (:1415-1554); `PromptGate`, `CompactGate` (:1564-1581); `LifecycleHooks` / `LifecycleInner`
+  (:1583-1914).
+- Construction from config: `HookConfigError` (:1916-1936), `layered` (:1938-1950),
+  `PluginLayer`, `LivePlugins`, `HookLayer` (:1952-1976), `BuiltHooks` (:1978-2054), `build`,
+  `build_layer` (:2055-2114). Tests from :2116.
 
 The four gates' builder copies, and how they disagree:
 
@@ -54,15 +54,17 @@ installed")`. They are called in `core/agent/setup.rs:950-957` and in
 
 Outside users reach these items as `crate::core::user_hooks::X` (setup.rs, reload.rs, agent.rs,
 permissions, activity, run.rs, session.rs, the `fontaine` bin's `claude_compat`, the SDK
-integration tests) and through `fontaine_sdk::hooks` (`CallbackHook`, `HookTransport`) in
-`lib.rs:38`. `core.rs:97` declares `pub mod user_hooks;`.
+integration tests) and through `fontaine_sdk::config` (`CallbackHook`, `HookTransport`; `lib.rs:38`), also
+re-exported at the crate root (`lib.rs:41`). `core.rs:97` declares `pub mod user_hooks;`.
 
 ## Design
 
 `user_hooks.rs` stays the module root (no `mod.rs`, as in the `permissions` split) and re-exports
 each submodule's public items with `pub use`, so every existing `core::user_hooks::X` path is
 unchanged. Child modules see the root's private items and each other's `pub(super)` items, so
-the moves only widen private items to `pub(super)`. Nothing becomes `pub` that was not already.
+the moves only widen private items to `pub(super)`. No moved item becomes `pub` that was not
+already. The one new public item is `LifecycleBuilder` (below), which makes the change to
+`LifecycleHooks` breaking for SDK embedders, though behaviour is unchanged.
 
 | File | Contents |
 |---|---|
@@ -75,7 +77,8 @@ the moves only widen private items to `pub(super)`. Nothing becomes `pub` that w
 
 `UserHook` stays in the root because transport, answer, adapters and gates all use it.
 `Wire` and `base_event` are `pub(super)` in `adapters.rs`, since `PostHookStage` builds its event
-with them.
+with them; `Wire`'s fields become `pub(super)` too (`PostHookStage` builds it with a struct
+literal). `adapters.rs` also needs `Answer::specific` and `Handler` widened to `pub(super)`.
 
 ### One shared hook-set type
 
@@ -91,20 +94,21 @@ pub(super) struct HookSet {
 }
 
 impl HookSet {
-    fn with_plugins(&mut self, plugins: LivePlugins);
-    fn set_bare(&mut self, bare: bool);
-    fn bare(&self) -> bool;
+    pub(super) fn with_plugins(&mut self, plugins: LivePlugins);
+    pub(super) fn set_bare(&mut self, bare: bool);
+    pub(super) fn bare(&self) -> bool;
     /// The frozen hooks followed by the plugins' hooks for the same event.
-    fn layered(&self, frozen: &[UserHook], pick: impl Fn(&PluginLayer) -> &Vec<UserHook>) -> Vec<UserHook>;
+    pub(super) fn layered(&self, frozen: &[UserHook], pick: impl Fn(&PluginLayer) -> &[UserHook]) -> Vec<UserHook>;
     /// Whether nothing can ever run: no plugin layer (a reload may fill one later) and every
     /// frozen list empty.
-    fn is_empty(&self, frozen: &[&[UserHook]]) -> bool;
+    pub(super) fn is_empty(&self, frozen: &[&[UserHook]]) -> bool;
 }
 ```
 
-The free `layered` function becomes `HookSet::layered`, with the same body. Each gate replaces
-its `plugins` and `bare` fields with one `hooks: HookSet` field (`LifecycleInner` keeps the
-name `set` so it does not shadow its `hooks` map). Its public builder methods keep their
+The free `layered` function becomes `HookSet::layered`, with the same body; `pick` returns a
+slice, so existing picks like `|l| &l.post` coerce. Each gate replaces its `plugins` and `bare`
+fields with one `set: HookSet` field (named `set` in every gate so it does not collide with
+`PostHookStage`'s `hooks: Vec<UserHook>` or `LifecycleInner`'s `hooks` map). Its public builder methods keep their
 signatures and become one-line forwards to the `HookSet`, so call sites in `setup.rs` and the
 integration tests do not change:
 
@@ -116,13 +120,9 @@ integration tests do not change:
   would invite a reader to wire it. `TeamGate` keeps a `HookSet` anyway (its `bare` stays
   `false`), so all four gates share the same layering code.
 - `LifecycleHooks` uses `HookSet` inside `LifecycleInner`. `hooks_of(event)` keeps its own
-  body: the frozen hooks are a `BTreeMap` keyed by event, so it looks up the map and calls
-  `HookSet::layered(frozen, |l| l.lifecycle.get(&event)...)`. That closure needs a `&Vec`. If it
-  borrows awkwardly from `Option<&Vec>`, `hooks_of` keeps its current inline extension, reading
-  the plugins through a `HookSet::plugins()` accessor. `has(event)` is unchanged.
-
-A trait with provided methods was rejected: callers would have to import it to call
-`.with_plugins()`, which changes the public call shape (see Trade-offs).
+  body: the frozen hooks are a `BTreeMap` keyed by event, so it becomes
+  `self.inner.set.layered(self.inner.hooks.get(&event).map(Vec::as_slice).unwrap_or(&[]), |l| l.lifecycle.get(&event).map(Vec::as_slice).unwrap_or(&[]))`.
+  `has(event)` is unchanged.
 
 ### `LifecycleHooks` built before the `Arc`
 
@@ -145,7 +145,8 @@ impl LifecycleBuilder {
 }
 ```
 
-`LifecycleHooks::{bare, with_plugins, with_guardian}` are removed (each needed `get_mut`). The
+`LifecycleHooks::{bare, with_plugins, with_guardian}` are removed (each needed `get_mut`); this
+is a breaking change for SDK embedders, and the CHANGELOG line says so. The
 doc comments move to the builder methods unchanged. Call sites that change:
 
 - `core/agent/setup.rs:950-957`: `LifecycleHooks::builder(..).with_plugins(..).with_guardian(..).bare(..).build()`.
@@ -205,8 +206,6 @@ super::answer::discards_system_message;`, `use super::gates::Streak;`, and so on
 - **Builder for `LifecycleHooks` vs. a constructor taking every option**: a `new(hooks, state,
   approver, plugins, guardian, bare)` would change all nine `new` call sites (seven in tests).
   The builder changes only the three sites that set options, and keeps `new` for the rest.
-- **`TeamGate` without `bare()` vs. a no-op `bare()`**: a no-op method suggests that wiring it
-  matters. A doc comment records why it is absent, as the issue allows.
 - **Tests in `user_hooks/tests.rs`**: the issue asks for it. `use super::*` plus explicit `use`
   lines keeps the bodies unchanged.
 
@@ -214,7 +213,9 @@ super::answer::discards_system_message;`, `use super::gates::Streak;`, and so on
 
 `docs/architecture.md:29` names `user_hooks` as a module of `core`. The module path is unchanged,
 so no edit is needed unless the page lists submodules (it does not today). Add a `### Changed`
-line under `[Unreleased]` in `CHANGELOG.md`, as the earlier file splits did, citing #1003.
+line under `[Unreleased]` in `CHANGELOG.md`, as the earlier file splits did, citing #1003. It is
+marked `**Breaking:**` and names the removed `LifecycleHooks::{bare, with_plugins,
+with_guardian}` and their replacements `LifecycleHooks::builder` / `LifecycleBuilder`.
 
 ## Testing Strategy
 
@@ -227,8 +228,7 @@ These must pass with no assertion edited. Run the AGENTS.md core set from `rust/
 --check`, `cargo clippy --all-targets -- -D warnings`, `IMGUI_SYS_SKIP_CC=1 cargo clippy
 --all-targets --target x86_64-pc-windows-gnu -- -D warnings` (`HookProcess::run` has a
 `#[cfg(unix)]` line), `cargo nextest run`, `cargo test --doc`, and `RUSTDOCFLAGS="-D warnings"
-cargo doc --no-deps --workspace`. Also run the architecture test that keeps `guardian`, `tools`
-and `agents` free of `core` imports. `git diff --color-moved=dimmed-zebra` confirms the moved
+cargo doc --no-deps --workspace`. `git diff --color-moved=dimmed-zebra` confirms the moved
 code is verbatim apart from visibility, the `HookSet` fields and the builder.
 
 New unit tests in `tests.rs` for the new shared logic, since it is reachable with constructed
