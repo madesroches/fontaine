@@ -134,7 +134,7 @@ no side record: the summary entry by `summary_author()` *is* the record.
   `Permanent(BoxError)` (not). `name_cause` preserves the variant it got:
   `Transient(e) => Transient(Box::new(WithCauses(scrub(e))))`, same for `Permanent`; other variants
   pass through. rig-reqwest 0.47.2 itself now classifies builder/redirect errors and non-retryable
-  statuses as `Permanent` (lib.rs ~243–248), so rig no longer retries those. Update the L24–25 comment ("the variant stays `Instance`") to say the retry class is
+  statuses as `Permanent` (lib.rs ~243–248), so rig no longer retries those. Update the L26–27 comment ("the variant stays `Instance`") to say the retry class is
   kept.
 - `CausedClient` / `Decorated` implement the 0.47 signatures (`send(Request<Bytes>) -> …
   Response<LazyBody>`, `send_multipart(Request<MultipartForm>)`, `send_streaming(Request<Bytes>)`);
@@ -176,8 +176,10 @@ Fontaine keeps its own triggers and gate; rig-memory 0.47.2 supplies cut, reques
      (0.46's `CompactionPolicy::keep`). `None` → `Skipped`.
   2. PreCompact gate runs as today; its focus and the `Asked` focus join the instructions (step 3).
   3. rig's `with_focus` emits ONE `\n\nAdditional focus: {instructions.trim()}`, so `instructions` is
-     built in this order: the `Asked` focus (if any), then, if the hook returned focus,
-     `\n\nAdditional focus: ` + hook focus, then the evidence rules (`EVIDENCE_RULES`, + `UPDATE_RULE` when
+     built in this order: the `Asked` focus (if any), then the hook focus (prefixed with
+     `\n\nAdditional focus: ` only when `instructions` already holds a non-empty `Asked` focus; otherwise
+     `instructions` starts with the bare hook text, since `Threshold`/`Overflow` pass no focus but the hook
+     still runs), then the evidence rules (`EVIDENCE_RULES`, + `UPDATE_RULE` when
      `prep.previous` holds a summary) as a trailing block. The user's focus thus follows rig's own
      prefix directly and a hook focus keeps its own prefix, so the assertions on
      `Additional focus: <focus>` in `fontaine-sdk/tests/lifecycle_hooks.rs` (~1170) and
@@ -196,9 +198,8 @@ Fontaine keeps its own triggers and gate; rig-memory 0.47.2 supplies cut, reques
      is clamped to it: `request.max_tokens = Some(request.max_tokens.map_or(cap, |m| m.min(cap)))`
      (0.47 asks for the full output limit, and a cap enforced only through `max_tokens` would make
      the model hit the limit and `summary_text` reject it as truncated). With a separate summarizer,
-     clear only `cache_key` and `cache_points`; leave `options.cache` as rig set it (0.47's
-     `summarization_request` deliberately sets `Some(CacheRetention::None)` on default-caching
-     models, and a plain `None` would be refilled with defaults). An `UnsupportedOption` error warns and fails like a plan error did.
+     send the request as rig builds it; do not reset `options.cache` (`summarization_request` builds a
+     fresh request with no cache points or cache key). An `UnsupportedOption` error warns and fails like a plan error did.
   5. Calls run sequentially through `summarizer.call`; fall-through and failure handling as today.
      Usage of both calls is summed for `CompactResult`.
   6. Text: `summary_text(&resp, "summarization")` / `"turn prefix summarization"`; combine with
@@ -211,7 +212,9 @@ Fontaine keeps its own triggers and gate; rig-memory 0.47.2 supplies cut, reques
 - **`export::compaction_summaries`** returns the ids of the leading `summarized_prefix(conv)` entries
   (all by `summary_author()`); this also labels 0.46-era summaries.
 - **`context.rs`**: drop the `TokenCounter` import; `ToolServerError` → `ProviderError` in the
-  `Tools` variant.
+  `Tools` variant. Its prompt, instruction and tool rows keep using rig's `HeuristicTokenCounter` (bytes/4
+  + 4 tokens per message); only the messages row uses `estimate_tokens`. Update the module doc (lines 1–2)
+  accordingly.
 - `window_trigger`, `autocompact_at`, `over_threshold` are unchanged; `before`/`after` use 0.47's
   `estimate_tokens` (values shift; see Behavior changes).
 
@@ -248,7 +251,8 @@ Fontaine keeps its own triggers and gate; rig-memory 0.47.2 supplies cut, reques
    it (rig's text, model-facing only).
 2. Compaction summaries use pi's section headings and prompts; Fontaine's evidence rules ride along
    as additional focus. Token estimates move from bytes/4 to UTF-16 chars/4, so `/context` numbers
-   and the threshold point shift slightly.
+   and the threshold point shift slightly; the 4-token per-message overhead is gone from the trigger count.
+   `/context`'s prompt, instruction and tool rows still use rig's byte heuristic.
 3. A dangling symlink inside a root is judged by where it points: one leading outside every root is
    treated as an external write (asked / guardian-judged), never as an in-root edit.
 4. `read` shows a CRLF/mixed line-ending note when the file is not LF.
@@ -277,7 +281,7 @@ Fontaine keeps its own triggers and gate; rig-memory 0.47.2 supplies cut, reques
 
 - `rust/Cargo.toml`, `rust/Cargo.lock`
 - `rust/fontaine-sdk/src/core/{transport.rs,session.rs,export.rs,context.rs,redact.rs}`
-- `rust/fontaine-sdk/src/core/permissions/targets.rs` (dangling-link comment/check ~276–280: re-check
+- `rust/fontaine-sdk/src/core/permissions/targets.rs` (dangling-link comment/check :277–280: re-check
   and update)
 - `rust/fontaine-sdk/src/core/providers/claude_subscription/{mod.rs,protocol.rs}`
 - `rust/fontaine-sdk/src/core/agent/goal.rs`
@@ -289,26 +293,20 @@ Fontaine keeps its own triggers and gate; rig-memory 0.47.2 supplies cut, reques
   `a_dangling_symlink_out_of_the_root_goes_to_the_guardian`: re-check), and the tests that overwrite an
   existing file without reading it first: `rust/fontaine-sdk/tests/scope.rs:951` (`outside/x.txt`
   precreated :916), `rust/fontaine/tests/auto_headless.rs:106`, `rust/fontaine/tests/headless_tools.rs:504`
-  (`.bashrc` precreated :463) — each reads the file before writing — and any other the run finds
+  (`.bashrc` precreated :464) — each reads the file before writing — and any other the run finds
 - `docs/tools.md` (write rule), `tasks/design/permissions.md` (~49, `rig_tools::fs::place`),
-  `CHANGELOG.md`, `tasks/fontaine_harness_plan.md`
-
-## Trade-offs
-
-- **Evidence rules as `instructions` vs rebuilding pi's prompt ourselves:** passing them as focus uses
-  rig's public API and needs no copied prompt text; rebuilding would let us keep the old heading names
-  but duplicates ~100 lines of MIT prompt that would drift from rig.
-- **No input budget on the summary request:** 0.46 cut the conversation to a character budget; 0.47
-  sends `to_summarize` whole. Fontaine compacts at 50–75 % of the window, so `to_summarize` fits the
-  main model; a smaller separate summarizer that overflows fails the compaction as today. 0.46 also halved the
-  input read after an overflow; 0.47 does not. Re-adding
-  `fit_to_model` would require building the request by hand.
+  `docs/tui.md` (~905), `CHANGELOG.md`, `tasks/fontaine_harness_plan.md`
 
 ## Decisions
+
+- 2026-12-19: Evidence rules are passed as rig's additional-focus instructions rather than copying pi's prompt.
+- 2026-12-19: No input budget on the summary request: 0.47 sends `to_summarize` whole (Behavior change 6).
 
 ## Documentation
 
 - `tasks/design/permissions.md` (~49): `rig_tools::fs::place` → `<dyn Workspace>::place` / `Root::place`.
+- `docs/tui.md` (~905) and the `core/context.rs` module doc: the messages row counts the way the compaction
+  trigger does; the prompt, instruction and tool rows use rig's byte heuristic.
 - `docs/tools.md`: `write` refuses to replace a file not read first (or changed since); a dangling
   link leaving a root is judged by where it points (external write: asked / guardian-judged); `read` shows a CRLF/mixed line-ending note.
 - `CHANGELOG.md` under Unreleased:
@@ -317,7 +315,7 @@ Fontaine keeps its own triggers and gate; rig-memory 0.47.2 supplies cut, reques
     embedders depending on rig-core directly must move to 0.47; `core::session::CompactReason` is
     Fontaine's own type, no longer `rig_memory::CompactReason`.
   - Changed: the `write` read-first rule, compaction summary format, dangling-symlink routing (external write),
-    `read` CRLF/mixed line-ending note, token estimates (bytes/4 → UTF-16 chars/4; `/context` numbers and
+    `read` CRLF/mixed line-ending note, token estimates (bytes/4 → UTF-16 chars/4, the 4-token per-message overhead gone from the trigger count; `/context` numbers and
     the threshold point move slightly).
 - Master plan `## Decisions`, Sessions subsection: a dated line recording that compaction runs on
   rig-memory 0.47's pi pipeline with the evidence rules as additional focus and `/compact` keeping the newest message; the same line
@@ -342,6 +340,8 @@ Unit and integration (no live APIs):
   model call (`request_count()==1`, as `tests/ledger.rs` asserts); `Threshold` keeps a tail; a split
   turn under `Threshold` makes two model calls and sums usage (mock model with two turns); the
   `summary_cap` caps `max_tokens`; a 32k model with no `autocompact_window` keeps at most `input_limit / 4`.
+- A `Threshold` compaction whose PreCompact hook returns focus produces a request containing
+  `Additional focus: <hook>` exactly once.
 - A 0.46-era session fixture: a conversation log carrying a `rig.compaction` aside and an old-framed
   summary entry loads, `compaction_summaries` labels it, and a further compaction succeeds — this is
   the on-disk compatibility path users hit on upgrade, and its failure would be silent data loss.
