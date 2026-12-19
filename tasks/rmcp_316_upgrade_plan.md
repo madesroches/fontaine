@@ -7,7 +7,7 @@
 Bump `rmcp` from `=3.14.0` to `=3.16.0`, the latest 3.x on crates.io. The issue reports two
 `mcp_oauth.rs` tests failing on 3.16 because the stored bearer token is no longer sent. The cause
 is a deliberate rmcp security change, not a regression. Fontaine's
-OAuth wiring needs no code change.
+OAuth wiring needs no code change, but the bump has user-visible effects (see Migration / user impact).
 
 ## Root Cause
 
@@ -62,9 +62,8 @@ The other 3.15/3.16 auth changes do not affect Fontaine's wiring:
    - The refresh test's inline JSON gains `"issuer": server.uri()`, matching its mounted
      `/.well-known/oauth-authorization-server` document.
 3. **New regression test** in `mcp_oauth.rs`: `a_stored_token_without_a_recorded_issuer_is_not_sent`.
-   It stores credentials with `stored_credentials(token, None)`, mounts a `POST /mcp` mock `.with_priority(1)` matching
-   `header("authorization", "Bearer test-token")` that responds with `JsonRpc`, plus a
-   default-priority `POST /mcp` mock that responds 401 with the `www-authenticate` challenge. It asserts that no request
+   It stores credentials with `stored_credentials(token, None)` and mounts only a
+   `POST /mcp` mock that responds 401 with the `www-authenticate` challenge. It asserts that no request
    carried `Bearer test-token`, and that the connect fails with the `fontaine mcp login remote`
    hint. This pins the 3.16 security behavior Fontaine now relies on. The connect outcome is
    taken from the 401 path that `no_token_turns_the_401_challenge_into_the_login_hint` already
@@ -78,6 +77,15 @@ A credentials entry written by rmcp ≤ 3.14 for a server whose AS metadata had 
 `issuer: None`. On 3.16 that entry is cleared at the next connect, and the server fails with the
 existing `authentication required; run fontaine mcp login <name>` hint. One re-login fixes it.
 Entries from servers whose metadata names an issuer carry it already and are unaffected.
+
+Second case, servers that publish no protected-resource metadata: every HTTP connect calls
+`initialize_from_store`, and in 3.16 `fetch_authorization_metadata` returns `Ok(None)` on any
+non-200 answer, such as a transient 503. Discovery then falls back to the legacy endpoints
+(issuer `None`, token endpoint `<origin>/token`), `recorded_for` against a stored issuer gives
+`Some(false)`, and `FileCredentialStore::clear` drops the credentials. 3.14 compared issuers only
+when both were `Some`, so the login survived. A valid login can thus be deleted by a transient
+metadata failure and needs a re-login. With protected-resource metadata, an unreachable
+authorization server is an error, not a clear.
 
 ## Implementation Steps
 
@@ -94,7 +102,8 @@ Entries from servers whose metadata names an issuer carry it already and are una
    `servers.rs` unit tests). Then run the CI gate set from AGENTS.md.
 6. `docs/mcp.md` "Authentication": add one sentence saying a stored token is used only for the
    authorization server it was issued by.
-7. `CHANGELOG.md`: note the rmcp bump and the one-time re-login.
+7. `CHANGELOG.md`: note the rmcp bump, the one-time re-login, and that for servers without
+   protected-resource metadata a transient authorization-server metadata failure can clear a stored login.
 8. `tasks/fontaine_harness_plan.md` `## Decisions`: add a dated line at the end of the `### MCP`
    subsection. It records that the issue's "tests unchanged" condition was
    met with unchanged assertions and issuer-bearing fixtures.
@@ -133,4 +142,4 @@ Entries from servers whose metadata names an issuer carry it already and are una
 
 ## Open Questions
 
-None.
+- Should Fontaine accept that a transient authorization-server metadata failure deletes a valid login for servers without protected-resource metadata (recorded as an accepted risk), or should this bump add a mitigation (a credential-store wrapper refusing `clear()` after a legacy-endpoint fallback, opting into `set_allow_missing_issuer`, or an upstream report, which conflicts with the "No upstream report" Decision)? The code can't settle it: it is a policy choice between availability and rmcp's issuer check, and each option adds surface the plan lacks.
