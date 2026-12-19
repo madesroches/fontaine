@@ -75,9 +75,17 @@ Give the drawer vertical drag scrolling so every row of an open Commands list (a
 else past the cap, such as a long queued list) can be reached:
 
 - Add `drawer_scroll: DragScroll` (from `crate::scroll`) to `ui/state.rs` `UiState`.
-- In `drawer` (`overlays.rs`), inside the popup and after `drawer_body`, feed the pointer to
-  `drawer_scroll` while the press started inside the drawer window (press/drag/release/step,
-  `hit_edge` at the ends), and apply the returned delta with `set_scroll_y`. The transcript's
+- The pill stays pinned where the finger touched; only what follows it scrolls. In `drawer_body`,
+  after the pill and its `set_cursor_pos` below `rects.pill.bottom()`, everything else (facts
+  through the `^` handle) is drawn in a child region opened with the existing
+  `Ui::child(name, size, child_flags, window_flags)` wrapper (`ui/imgui.rs`), e.g.
+  `ui.child("drawer-scroll", v2(0.0, 0.0), flag::CHILD_AUTO_RESIZE_Y, 0)` preceded by
+  `set_next_window_size_constraints` capping its height at the room left between
+  `rects.pill.bottom()` and the drawer's cap, so the fitted drawer still shrinks to short
+  contents. Rows scroll inside that child and so never pass under the pill.
+- Inside that child, after its contents, feed the pointer to `drawer_scroll` while the press
+  started inside the child (press/drag/release/step, `hit_edge` at the ends), and apply the
+  returned delta to the child with `set_scroll_y`. The transcript's
   `free` / no-active-item gate (`session.rs` `drag_scroll`) is not copied: the drawer owns a press
   that lands inside the drawer window (hover test with `HOVER_CHILD_WINDOWS |
   HOVER_ALLOW_WHEN_BLOCKED_BY_ACTIVE_ITEM`, as `pressed_outside_current_window` uses), since every
@@ -95,8 +103,8 @@ else past the cap, such as a long queued list) can be reached:
   the press is a drag past the threshold (`ui.is_mouse_drag_past_threshold(0)`), call
   `close_current_popup` on the returned combo token.
 - On the frame the drawer opens (the `wanted && !was_open` branch in `drawer`), reset
-  `drawer_scroll` and call `ui.set_next_window_scroll(v2(-1.0, 0.0))` before `popup_modal`, so
-  it reopens at the top whichever way it was closed.
+  `drawer_scroll` and call `ui.set_next_window_scroll(v2(-1.0, 0.0))` before the scrolling
+  child's `ui.child`, so it reopens at the top whichever way it was closed.
 
 The layout cap itself (`DRAWER_MAX_SHARE`) is unchanged.
 
@@ -129,9 +137,9 @@ Add a test in `fontaine-tui/src/remote/event.rs` tests that:
      gesture with the existing `drag(h, view, state, from, to, steps)` helper, let the fling settle
      (idle frames, as the "Past the fling" precedent in `ui/tests.rs` does) and re-read the row
      rect, then assert the row lies inside the drawer's visible rect (not merely the display) and
-     a tap on it yields `Tap::InsertCommand`. The drawer rect comes from
-     `layout::chrome_rects(..).drawer_max` or a `cfg(test)`-recorded drawer window rect; the area
-     under the pill at the drawer's top counts as not visible. Add a case showing a drag that starts on a command row does not insert
+     a tap on it yields `Tap::InsertCommand`. The visible rect is the scrolling child's rect,
+     recorded under `cfg(test)`: it starts at or below `rects.pill.bottom()`, so the pinned
+     pill's area never counts as visible. Add a case showing a drag that starts on a command row does not insert
      it.
    - Rename the existing harness test `a_host_skill_is_suggested_by_its_name_prefix` (`ui/tests.rs`)
      to `a_host_skill_is_suggested_by_its_name`, since matching is no longer prefix-only.
@@ -167,6 +175,7 @@ Add a test in `fontaine-tui/src/remote/event.rs` tests that:
 - Device completion matches names only, with no aliases (the device lacks them).
 - Built-ins first, then skills, as the issue asks (the host sorts its whole `/` menu together by name).
 - No special rule for the segment after `:`; the host's exact/prefix/contains rule on the whole name applies.
+- AFK: Once the drawer scrolls, the pill stays pinned and only the content below `rects.pill.bottom()` scrolls, in a child region, because that keeps today's documented behaviour of the pill staying where the finger touched.
 
 ## Documentation
 
@@ -184,12 +193,3 @@ On a phone with a current app build, attach to a host with the `dev-skills` plug
 and see `/dev-skills:review` above the field; open the drawer → Commands, drag up and tap a skill
 row. This isn't automated because it needs a device and the live iroh link. The unit and harness
 tests cover the logic and layout.
-
-## Open Questions
-
-- Which pill behaviour to adopt once the drawer scrolls? The pill is drawn at a fixed screen
-  position (`set_cursor_screen_pos` + `invisible_button("##pill")`) and its button takes the hover,
-  so a tap on a row sliding under it yields `Tap::ToggleDrawer`. Either keep it pinned and scroll
-  only the content below `rects.pill.bottom()` (a scrolling child region fed by `drawer_scroll`),
-  or let the pill scroll away with the content. The reachability test's visible-rect definition
-  must match the choice.
