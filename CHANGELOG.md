@@ -188,6 +188,10 @@ All notable changes are recorded here. The format follows
   takes and returns a `jiff::ZonedDateTime` (was `jiff::Zoned`), and `core::project_env::expire`
   and `setup_notice` take jiff 1.x's `jiff::Timestamp`. The SDK does not re-export jiff, so
   embedders must move to jiff 1.x.
+- `fontaine-sdk`'s `core/plugins.rs` is split by responsibility into `plugins/{registry,manifest,
+  components,catalog,fingerprint,tests}.rs`, and `Config::apply_plugins` moves into
+  `core/config/merged.rs` beside `union_hooks`. Every `core::plugins::X` path and
+  `Config::apply_plugins` are unchanged (#1004).
 
 ### Fixed
 
