@@ -131,7 +131,7 @@ rqrr = { version = "=0.11.0", default-features = false }
 android-activity = { version = "=0.6.2", features = ["native-activity"] }
 ndk = { version = "=0.9.0", default-features = false }
 jni = "=0.22.5"
-dear-imgui-sys = { version = "=0.22.0", default-features = false }
+dear-imgui-sys = { version = "=0.24.0", default-features = false }
 khronos-egl = { version = "=6.0.0", features = ["dynamic"] }
 ndk-sys = { version = "=0.6.0", features = ["media"] }
 android_logger = "=0.15.1"

@@ -1557,9 +1557,9 @@ checksum = "092966b41edc516079bdf31ec78a2e0588d1d0c08f78b91d8307215928642b2b"
 
 [[package]]
 name = "dear-imgui-build-support"
-version = "0.22.0"
+version = "0.24.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5d2683d46e026a93eceeb815ca0f5709b21e089bd99029adc2e52eb1029c5ecb"
+checksum = "86202dbff5945401e238264635f8ae0373187ff75661d35b5d0fd40447a30cef"
 dependencies = [
  "cc",
  "serde",
@@ -1568,9 +1568,9 @@ dependencies = [
 
 [[package]]
 name = "dear-imgui-sys"
-version = "0.22.0"
+version = "0.24.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7b82f66d6c4165fb1e40888e48765d7175ecf96b7c411d351304c8fa8ca6f365"
+checksum = "fda7e6f15ea848ee5f3faa66e031735aa1824f4c37ee768384251080a83b4ebd"
 dependencies = [
  "cc",
  "dear-imgui-build-support",
