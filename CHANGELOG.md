@@ -196,6 +196,9 @@ All notable changes are recorded here. The format follows
   `core::file_index`, and the git-remote readers (`git_remotes`, `git_origin`, `git_remotes_of`,
   `git_remote_names_of`) to `core::git_remotes`; `core::ledger` does not re-export them, and the
   ledger's tests move to `core/ledger/tests.rs` (#1005).
+- `fontaine-sdk`'s `tools/builtins.rs` keeps the registry and the file-tool wrappers: `ShellTool`,
+  `PowerShellTool` and their settings and constructors move to `tools::shell_tool`, and the MCP
+  resource tools to `tools::mcp::resources`. Every `tools::builtins::X` path is unchanged (#1006).
 
 ### Fixed
 

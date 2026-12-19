@@ -12,6 +12,7 @@ pub mod listings;
 mod meta;
 pub mod output;
 pub mod register;
+pub mod resources;
 pub mod servers;
 
 pub use deferral::{DeferMode, Deferral, LoadedSets, TOOL_SEARCH, search};

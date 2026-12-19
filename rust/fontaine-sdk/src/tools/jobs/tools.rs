@@ -18,9 +18,9 @@ use super::{
     JobError, JobInfo, JobOutput, Jobs, MAX_RUNNING, MAX_RUNNING_PER_SUBAGENT, MonitorSpec, Read,
     Start, WaitWake, cut, format_age,
 };
-use crate::tools::builtins::ShellTool;
 use crate::tools::error_chain::chain;
 use crate::tools::gate::{AgentId, ROOT_AGENT};
+use crate::tools::shell_tool::ShellTool;
 
 /// How often a parked wait looks for news that should end it.
 pub const WAKE_POLL: Duration = Duration::from_millis(250);
