@@ -94,13 +94,8 @@ Both are `pub(super)`.
   stay `pub(crate)`.
 - Item visibility is otherwise unchanged. The `LineReader`/`ReadFail` re-export is dropped:
   `child.rs` imports `LineReader` and `ReadFail` from `crate::core::line_reader` privately, and
-  `transport.rs` imports `ReadFail` from there directly.
-
-### No re-exports from `cli`
-
-As in the `ledger` split (#1005), `cli` does not re-export the moved items; every caller switches
-to `child::…` / `listing::…`. The moved public items are under `core::providers::…`, not the
-documented crate-root surface; the CHANGELOG line names the new path for embedders.
+  `listing.rs` (which matches on `ReadFail` in `list_models`) and `transport.rs` import `ReadFail`
+  from there directly.
 
 ### Caller updates
 
@@ -122,9 +117,12 @@ Each test moves verbatim, with only its `use` lines adjusted:
   `a_listing_without_models_is_a_protocol_error`, `the_email_is_in_no_listing_error_text`,
   `listing_with` and its three `#[tokio::test]`s, and
   `the_context_is_read_and_missing_or_malformed_fields_give_none`. Besides `use super::*;` they
-  need `serde_json::json`, `Capabilities`, and for `listing_with`: `Cli`, `Timeouts`, `Scratch`,
-  `Warn`, `claude_error`, `ClaudeError`, `ErrorKind`, `PathBuf`, `Arc`, `Duration`.
-- `child.rs` `mod tests`: `a_scratch_that_cannot_be_removed_warns_with_the_error_chain`.
+  need nothing beyond what `use super::*` brings in (`json`, `Capabilities`, `ClaudeError`,
+  `ErrorKind`, `Duration`), except that `listing_with` is `#[cfg(unix)]`, so `Cli`, `Timeouts`,
+  `Scratch`, `Warn`, `claude_error`, `PathBuf`, `Arc` are imported under `#[cfg(unix)]`.
+- `child.rs` `mod tests`: `a_scratch_that_cannot_be_removed_warns_with_the_error_chain`; the test
+  is `#[cfg(unix)]`, so `child.rs` declares `#[cfg(all(test, unix))] mod tests` (as `tools/jobs.rs`
+  does).
 - `cli.rs` keeps the version, environment and timeout tests and `cli_over`.
 
 The test modules stay inline (each well under the size the earlier splits moved to `tests.rs`).
@@ -140,7 +138,8 @@ The test modules stay inline (each well under the size the earlier splits moved 
 4. Move each test with its code.
 5. Update the callers listed above; drop imports left unused in `cli.rs` (e.g. `Deserialize` stays
    for `Status`; `AsyncWriteExt`, `ChildStdin`, `ChildStdout`, `Mutex`, `lock_recovering`,
-   `procgroup`, `owner_only`, `Event`, `Reader`, `next`, `rejected`, `Capabilities` go).
+   `procgroup`, `owner_only`, `Event`, `Reader`, `next`, `rejected`, `Capabilities`, `Failure`,
+   `Child` (tokio::process), `AsyncReadExt` go).
 6. `cargo check --all-targets` from `rust/`, then the checks in Testing Strategy; add the
    `CHANGELOG.md` line.
 
@@ -155,12 +154,8 @@ The test modules stay inline (each well under the size the earlier splits moved 
 
 ## Trade-offs
 
-- `list_models` in `listing.rs` rather than `child.rs`: it is the `initialize` handling the issue
-  assigns to `listing.rs`; a second `impl` block costs nothing and needs no private access.
 - Two narrow `CliChild` functions rather than `pub(super)` fields: keeps the guard's invariants
   (scratch outlives the process, drain aborted on drop) inside the module that owns them.
-- `fixed_args`/`base_settings` left in `cli.rs`: the issue does not list them and they are about
-  the invocation; moving them would widen the diff without a stated reason.
 
 ## Decisions
 
