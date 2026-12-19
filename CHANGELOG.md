@@ -207,6 +207,9 @@ All notable changes are recorded here. The format follows
   six handlers repeated is one `TextField` with a `FieldEvent`-returning key handler, and the
   screen is split into `add`, `edit`, `models`, `sign_in` and `list` files with its tests in
   `tests.rs`. Nothing the user sees changes, and the module's public items are unchanged (#1008).
+- `fontaine`'s `run` is split into `dispatch_subcommand`, `resolve_trust` and `session_loop`, and
+  the repeated print-warnings-then-exit sequence is one `fail` helper. Exit codes and messages are
+  unchanged (#1009).
 
 ### Fixed
 
