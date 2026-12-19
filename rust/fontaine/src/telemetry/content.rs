@@ -89,7 +89,7 @@ impl ContentPolicy {
     }
 
     fn scrub(&self, value: &str) -> String {
-        let redacted = redact::text(&redact::json_text(value)).into_owned();
+        let redacted = redact::text(&fontaine_sdk::core::redact::json_text(value)).into_owned();
         truncate(redacted, self.max_bytes)
     }
 }

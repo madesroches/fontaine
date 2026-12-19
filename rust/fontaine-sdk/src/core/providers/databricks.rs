@@ -155,8 +155,8 @@ impl Provider for Databricks {
             .with_base_url(format!("{origin}/ai-gateway/anthropic"));
         messages_config.dialect.quirks.auth = Auth::OptionalBearer;
 
-        // rig's Gemini wire appends `?key=<api_key>` to every URI and has no static bearer
-        // mode, so the credential rides as a fixed header and the parameter is stripped.
+        // rig's Gemini wire sends its key as `x-goog-api-key` and has no static bearer mode, so
+        // the credential rides as a fixed header and the wire's own key is stripped.
         let mut bearer = HeaderValue::from_str(&format!("Bearer {key}")).map_err(|_| {
             ctx.error(RuntimeError::new(
                 "the token cannot be sent as an HTTP header",

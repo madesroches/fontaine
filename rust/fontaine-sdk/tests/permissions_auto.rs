@@ -1086,10 +1086,11 @@ async fn a_human_retry_does_not_pass_the_floor() {
 #[tokio::test]
 async fn the_request_is_built_from_the_ledger_and_never_from_a_compaction_summary() {
     use fontaine_sdk::core::session::CONVERSATION_LOG;
+    use fontaine_sdk::core::session::CompactReason;
     use rig_core::catalog::{Catalog, ModelSpec};
     use rig_core::completion::Message;
     use rig_core::test_utils::{MockCompletionModel, MockTurn};
-    use rig_memory::{CompactReason, load, save};
+    use rig_memory::{load, save};
 
     let fake = fake_guardian(guardian::allow(0.95));
     let rig = auto_rig(&fake, "");

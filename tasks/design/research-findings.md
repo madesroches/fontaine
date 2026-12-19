@@ -229,7 +229,7 @@ From the official docs (code.claude.com/docs/en/permission-modes and /auto-mode-
     parsing guardian `Verdict`s), tool registry with ordered registrations.
   - `rig-memory`: context windows, **compaction**, saving/resuming and time-travel
     (`as_of`/restore).
-  - `rig-tools`: ready coding tools (read, write, edit, search, list, shell, delete, move) any rig agent can use; file tools take `confine: bool`, `shell` has `confine` (default false), `max_timeout` and an output `cut`, and `fs::place(base, confine, path)` resolves paths with symlink and `..` canonicalization.
+  - `rig-tools`: ready coding tools (read, write, edit, search, list, shell, delete, move) any rig agent can use; file tools hold a `Root { workspace, base, confine }` (`shell` has `confine` (default false), `max_timeout` and an output `cut`), and `Root::place` / `<dyn Workspace>::place(base, confine, path)` resolve paths with symlink and `..` canonicalization (`fs::place` and the per-tool `confine` field are gone).
   - `rig-rmcp`: MCP integration for rig agents (native), bridging rmcp into the rig tool registry. `McpClientHandler::new(config, sink)` registers raw `DynamicTool`s into whatever sink it is given, again on every list-changed refresh, so Fontaine supplies a wrapping sink (Phase 5); it enables only rmcp's `client` feature, so transports need a direct, pinned `rmcp` dependency.
   - `rig-cassette`: effect recording/replay and checkpoints — deterministic integration tests of
     full agent runs without live APIs.

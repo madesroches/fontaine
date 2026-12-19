@@ -1,12 +1,24 @@
 //! Workspace containment, decided by code and never by pattern matching on arguments. A path is
-//! in scope when rig's own confinement rule (`fs::place` with `confine`) accepts it for some
+//! in scope when rig's own confinement rule (`<dyn Workspace>::place` with `confine`) accepts it for some
 //! root, so Fontaine's check and the confined tool instances can never disagree.
 
 use std::fmt;
 use std::path::{Path, PathBuf};
 
-use rig_tools::fs::{place, resolve};
+use rig_tools::workspace::{Local, Workspace};
 use serde_json::{Map, Value};
+
+fn resolve(base: Option<&Path>, path: &str) -> PathBuf {
+    (&Local as &dyn Workspace).resolve(base, path)
+}
+
+fn place(
+    base: Option<&Path>,
+    confine: bool,
+    path: &str,
+) -> Result<PathBuf, rig_core::tool::ToolExecutionError> {
+    (&Local as &dyn Workspace).place(base, confine, path)
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ScopeError {

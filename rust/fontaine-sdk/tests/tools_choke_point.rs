@@ -193,14 +193,35 @@ fn file_tools_are_confined_to_their_root() {
     let d = Dirs::new();
     let root = d.dir("work");
     let seen = Seen::default();
-    assert!(builtins::read_for(&root, &seen, builtins::Confine::Root).confine);
-    assert!(builtins::edit_for(&root, &seen, builtins::Confine::Root).confine);
-    assert!(builtins::write_for(&root, &seen, builtins::Confine::Root).confine);
+    assert!(
+        builtins::read_for(&root, &seen, builtins::Confine::Root)
+            .root
+            .confine
+    );
+    assert!(
+        builtins::edit_for(&root, &seen, builtins::Confine::Root)
+            .root
+            .confine
+    );
+    assert!(
+        builtins::write_for(&root, &seen, builtins::Confine::Root)
+            .root
+            .confine
+    );
     assert!(builtins::notebook_edit_for(&root, &seen, builtins::Confine::Root).confine);
-    assert!(builtins::list_for(&root, builtins::Confine::Root).confine);
-    assert!(builtins::search_for(&root, builtins::Confine::Root).confine);
+    assert!(
+        builtins::list_for(&root, builtins::Confine::Root)
+            .root
+            .confine
+    );
+    assert!(
+        builtins::search_for(&root, builtins::Confine::Root)
+            .root
+            .confine
+    );
     assert_eq!(
         builtins::read_for(&root, &seen, builtins::Confine::Root)
+            .root
             .base
             .as_deref(),
         Some(root.as_path())
@@ -215,17 +236,25 @@ fn the_external_read_fallbacks_are_unconfined_but_based_at_the_primary_root() {
     // The fallback an approved out-of-root read executes on: unconfined, because the gate
     // already adjudicated the resolved target, and read-only like the instances it backs.
     let read = builtins::read_for(&root, &seen, builtins::Confine::External);
-    assert!(!read.confine);
-    assert_eq!(read.base.as_deref(), Some(root.as_path()));
+    assert!(!read.root.confine);
+    assert_eq!(read.root.base.as_deref(), Some(root.as_path()));
     let list = builtins::list_for(&root, builtins::Confine::External);
-    assert!(!list.confine);
-    assert_eq!(list.base.as_deref(), Some(root.as_path()));
+    assert!(!list.root.confine);
+    assert_eq!(list.root.base.as_deref(), Some(root.as_path()));
     let search = builtins::search_for(&root, builtins::Confine::External);
-    assert!(!search.confine);
-    assert_eq!(search.base.as_deref(), Some(root.as_path()));
+    assert!(!search.root.confine);
+    assert_eq!(search.root.base.as_deref(), Some(root.as_path()));
     // The in-root write factories stay confined; their unconfined fallbacks are separate.
-    assert!(builtins::write_for(&root, &seen, builtins::Confine::Root).confine);
-    assert!(builtins::edit_for(&root, &seen, builtins::Confine::Root).confine);
+    assert!(
+        builtins::write_for(&root, &seen, builtins::Confine::Root)
+            .root
+            .confine
+    );
+    assert!(
+        builtins::edit_for(&root, &seen, builtins::Confine::Root)
+            .root
+            .confine
+    );
     assert!(builtins::notebook_edit_for(&root, &seen, builtins::Confine::Root).confine);
 }
 
@@ -238,11 +267,11 @@ fn the_external_write_fallbacks_are_unconfined_but_based_at_the_primary_root() {
     // gate already adjudicated the resolved target, and sharing the registry's `Seen` so
     // read-before-edit tracking holds.
     let write = builtins::write_for(&root, &seen, builtins::Confine::External);
-    assert!(!write.confine);
-    assert_eq!(write.base.as_deref(), Some(root.as_path()));
+    assert!(!write.root.confine);
+    assert_eq!(write.root.base.as_deref(), Some(root.as_path()));
     let edit = builtins::edit_for(&root, &seen, builtins::Confine::External);
-    assert!(!edit.confine);
-    assert_eq!(edit.base.as_deref(), Some(root.as_path()));
+    assert!(!edit.root.confine);
+    assert_eq!(edit.root.base.as_deref(), Some(root.as_path()));
     let notebook = builtins::notebook_edit_for(&root, &seen, builtins::Confine::External);
     assert!(!notebook.confine);
     assert_eq!(notebook.base.as_deref(), Some(root.as_path()));

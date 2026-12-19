@@ -12,8 +12,8 @@ use base64::engine::general_purpose::STANDARD;
 use rig_core::completion::ToolAnnotations;
 use rig_core::message::{ImageMediaType, ToolResultContent};
 use rig_core::tool::{
-    FileRead, FilesChanged, FilesRead, Scope, Tool, ToolContext, ToolExecutionError, ToolOutput,
-    Touches, content_hash,
+    FileRead, FilesChanged, FilesRead, LinesShown, Scope, Tool, ToolContext, ToolExecutionError,
+    ToolOutput, Touches, content_hash,
 };
 use rig_tools::fs::{file_change, io_error};
 use rig_tools::workspace::{Local, Workspace};
@@ -555,7 +555,7 @@ fn edit(
         Notebook::parse(&text).map_err(|e| invalid(format!("{}: {e}", args.path)))?;
     let edited = notebook.apply(args).map_err(invalid)?;
     let written = notebook.serialize();
-    match workspace.write_if(&resolved, written.as_bytes(), &hash) {
+    match workspace.write_if(&resolved, written.as_bytes(), Some(&hash)) {
         Ok(None) => {}
         Ok(Some(_)) => {
             return Err(invalid(format!(
@@ -645,7 +645,7 @@ impl ReadView {
                 MAX_IMAGE_BYTES / (1024 * 1024),
             )));
         }
-        let workspace = self.read.workspace.clone();
+        let workspace = self.read.root.workspace.clone();
         let seen = self.read.seen.clone();
         let probe = path.to_path_buf();
         let shown_for_read = shown.clone();
@@ -697,11 +697,8 @@ impl ReadView {
         context: &mut ToolContext,
         args: ReadArgs,
     ) -> Result<ToolOutput, ToolExecutionError> {
-        let path =
-            self.read
-                .workspace
-                .place(self.read.base.as_deref(), self.read.confine, &args.path)?;
-        let workspace = self.read.workspace.clone();
+        let path = self.read.root.place(&args.path)?;
+        let workspace = self.read.root.workspace.clone();
         let seen = self.read.seen.clone();
         let parsed = blocking(move || {
             let raw = workspace.read_text(&path)?;
@@ -710,7 +707,9 @@ impl ReadView {
             };
             // The raw text is what an edit starts from, not the rendering.
             seen.saw_whole(&path, &raw);
-            let (output, lines) = args.shown(&notebook.render());
+            let render = notebook.render();
+            let output = args.show(&render);
+            let lines = lines_shown(&args, &render, &output);
             let read = FileRead::new(path.to_string_lossy(), content_hash(raw.as_bytes()))
                 .with_lines(lines);
             Ok(Ok((output, read)))
@@ -739,11 +738,14 @@ impl Tool for ReadView {
         let base = if self.posix_shell {
             base
         } else {
-            base.replace("`rg -n` in `shell` to find a line", "`grep` to find a line")
-                .replace(
-                    "not `cat`, `head` or `sed` in `shell`",
-                    "not `Get-Content` in `powershell`",
-                )
+            base.replace(
+                "`rg -n` in `shell` to locate lines",
+                "`grep` to locate lines",
+            )
+            .replace(
+                "Prefer `read` over `cat`, `head`, or `sed`",
+                "Prefer `read` over `Get-Content` in `powershell`",
+            )
         };
         format!(
             "{base} An image (PNG, JPEG, GIF, WebP) is returned to the model as an image when the \
@@ -778,11 +780,8 @@ impl Tool for ReadView {
         }
         // Resolved before any I/O, exactly as rig's `Read` resolves, so a confined path
         // outside the root is refused with the same error text.
-        let path =
-            self.read
-                .workspace
-                .place(self.read.base.as_deref(), self.read.confine, &args.path)?;
-        let workspace = self.read.workspace.clone();
+        let path = self.read.root.place(&args.path)?;
+        let workspace = self.read.root.workspace.clone();
         let probe = path.clone();
         let (sniffed, size) = blocking(move || {
             let contents = workspace
@@ -799,6 +798,34 @@ impl Tool for ReadView {
     }
 }
 
+/// The lines of `text` that `shown`, rig's `show` of it for `args`, put in front of the model.
+/// rig no longer says, so it is read off the note `show` appends when it stops early: only the
+/// trailing note lines are looked at, and only a note whose count agrees with the file's
+/// length counts, so cell text that mentions the phrase is not taken for it.
+fn lines_shown(args: &ReadArgs, text: &str, shown: &str) -> LinesShown {
+    let first = args.offset.unwrap_or(1).max(1);
+    let total = text.lines().count();
+    let remaining = total.saturating_sub(first - 1);
+    let count = shown
+        .lines()
+        .rev()
+        .take(4)
+        .find_map(|line| {
+            let note = line.strip_prefix('[')?;
+            let (more, rest) = note.split_once(" more lines; read on with offset ")?;
+            let more: usize = more.parse().ok()?;
+            let digits = rest.split(|c: char| !c.is_ascii_digit()).next()?;
+            let next: usize = digits.parse().ok()?;
+            (next > first && more == total.checked_sub(next - 1)?).then_some(next - first)
+        })
+        .unwrap_or(remaining);
+    LinesShown {
+        first,
+        count,
+        total,
+    }
+}
+
 /// Appended to rig's descriptions so a model reaching for `edit` or `write` on a notebook is
 /// pointed at the cell-level tool.
 pub const NOTEBOOK_STEER: &str =
@@ -807,6 +834,40 @@ pub const NOTEBOOK_STEER: &str =
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lines_shown_reads_the_note_rig_appends_when_it_stops_early() {
+        let text: String = (1..=10).map(|n| format!("line {n}\n")).collect();
+        let args = ReadArgs::new("a.ipynb").lines(1, 4);
+        let shown = args.show(&text);
+        let got = lines_shown(&args, &text, &shown);
+        assert_eq!((got.first, got.count, got.total), (1, 4, 10));
+
+        let whole = ReadArgs::new("a.ipynb");
+        let shown = whole.show(&text);
+        let got = lines_shown(&whole, &text, &shown);
+        assert_eq!((got.first, got.count, got.total), (1, 10, 10));
+    }
+
+    #[test]
+    fn lines_shown_is_not_fooled_by_cell_text_or_a_trailing_render_line() {
+        let text = "[cell 0 code]\nsee [7 more lines; read on with offset 7]\n[output: 3]\n";
+        let args = ReadArgs::new("a.ipynb");
+        let shown = args.show(text);
+        let got = lines_shown(&args, text, &shown);
+        assert_eq!((got.first, got.count, got.total), (1, 3, 3));
+    }
+
+    #[test]
+    fn the_powershell_description_names_no_shell_tool() {
+        let tool = ReadView {
+            read: Read::default(),
+            posix_shell: false,
+        };
+        let text = tool.description();
+        assert!(!text.contains("`shell`"), "{text}");
+        assert!(text.contains("`powershell`"), "{text}");
+    }
 
     fn nb(minor: u64) -> String {
         format!(

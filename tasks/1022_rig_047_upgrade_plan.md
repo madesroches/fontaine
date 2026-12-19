@@ -327,6 +327,10 @@ Fontaine keeps its own triggers and gate; rig-memory 0.47.2 supplies cut, reques
 - 2026-12-19: No input budget on the summary request: 0.47 sends `to_summarize` whole (Behavior change 6).
 - AFK: 2026-12-19: An in-root dangling symlink stays with the guardian (never `tracked_edit`): `target_state` checks the as-given path and its in-root ancestors with `symlink_metadata` before resolving, so a dependency bump does not widen a fast path.
 - AFK: 2026-12-19: `write`'s read-first `Seen` stays per runtime and is not seeded from logged reads on `--resume`/`--continue` (stricter; Claude Code parity unverified, recorded in the master plan's Tools Decisions).
+- Implementation: 2026-12-19: rig 0.47 sends the Gemini key in `x-goog-api-key` instead of `?key=`, so `Decoration::strip_key_param` also removes that header (the Databricks bearer must be the only credential) and `models.rs` matches the header.
+- Implementation: 2026-12-19: rig 0.47 reports an answer that misses the output schema as `PromptError::OutputSchemaMismatch`, so the guardian, evasion review, goal evaluator and the structured retry treat it as an unparseable answer (with the rejection note), not an unreachable model.
+- Implementation: 2026-12-19: when the main model is the summarizer and its catalog entry refuses `none` cache retention (always-on caching), the summary request drops `options.cache`, since rig's summary request asks for it explicitly.
+- Implementation: 2026-12-19: rig-tools 0.47 no longer lists the output-limit line among `split_status` statuses, so that assertion was dropped from the `cut` test; `runaway_line` is unchanged.
 
 ## Documentation
 

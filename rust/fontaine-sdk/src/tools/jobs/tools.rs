@@ -8,7 +8,7 @@ use std::time::Duration;
 use rig_core::completion::ToolAnnotations;
 use rig_core::tool::{Tool, ToolContext, ToolExecutionError};
 use rig_tools::process::STOP_GRACE;
-use rig_tools::{OutputLimit, clip};
+use rig_tools::{OutputLimit, excerpt};
 use serde::Deserialize;
 use serde_json::json;
 
@@ -159,10 +159,12 @@ fn list(jobs: &[JobInfo]) -> String {
             job.id,
             job.state,
             format_age(job.age),
-            clip(
+            excerpt(
                 job.command.lines().next().unwrap_or_default(),
+                None,
                 LISTED_COMMAND
-            ),
+            )
+            .kept(),
         ));
     }
     text.truncate(text.trim_end().len());

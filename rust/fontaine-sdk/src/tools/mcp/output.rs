@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use rig_core::message::ToolResultContent;
 use rig_core::tool::ToolOutput;
 pub use rig_tools::Spill;
-use rig_tools::clip;
+use rig_tools::excerpt;
 
 use crate::tools::result_pipeline::{ToolOutcome, text_view};
 
@@ -95,7 +95,7 @@ fn cut_middle(text: &str, head: usize, tail_len: usize) -> String {
     let removed = total - head - tail_len;
     format!(
         "{}\n[… {removed} chars cut …]\n{}",
-        clip(text, head),
+        excerpt(text, None, head).kept(),
         tail(text, tail_len)
     )
 }

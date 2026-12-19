@@ -1,7 +1,6 @@
 //! A session's two stores, plus its task list, schedule and goal files. rig-memory holds the model context, which compaction
 //! may rewrite; the ledger beside it is append-only. Both live in `<data dir>/sessions/<session id>/`.
 
-use std::borrow::Cow;
 use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -10,13 +9,14 @@ use std::sync::{Arc, OnceLock};
 use crate::tools::error_chain::chain;
 use rig_core::DynModel;
 use rig_core::catalog::ModelSpec;
-use rig_core::completion::Usage;
+use rig_core::completion::{CompletionRequest, Usage};
 use rig_core::conversation::Author;
 use rig_core::operation::Completion;
-pub use rig_memory::CompactReason;
 use rig_memory::{
-    CompactionPolicy, DirStore, Summarizer, apply_summary, estimate_tokens, load_async, save_async,
-    summary_state,
+    CompactionPreparation, DirStore, SummaryState, apply_summary, clamp_max_tokens,
+    estimate_tokens, find_cut_point, load_async, merge_split_turn, no_history, prepare_compaction,
+    prepare_compaction_at, request_tokens, save_async, summarized_prefix, summary_request,
+    summary_text, turn_prefix_request,
 };
 
 use crate::core::audit::AuditLog;
@@ -98,6 +98,20 @@ impl SessionError {
     }
 }
 
+/// Why a conversation is compacted.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CompactReason {
+    /// The user asked, with what to focus on, if anything.
+    Asked {
+        /// What the summary should keep above all; may be empty.
+        focus: String,
+    },
+    /// The conversation passed the model's trigger or the configured window.
+    Threshold,
+    /// The model refused the request as too long.
+    Overflow,
+}
+
 /// What a compaction did.
 #[derive(Clone, Debug, PartialEq)]
 pub enum CompactResult {
@@ -134,22 +148,6 @@ pub enum SummaryGate {
 /// session knows nothing of what it does.
 pub type PreSummary<'a> =
     &'a (dyn Fn() -> futures::future::BoxFuture<'static, SummaryGate> + Send + Sync);
-
-/// Appends `extra` to the instruction a summary request ends with.
-fn append_to_instruction(request: &mut rig_core::completion::CompletionRequest, extra: &str) {
-    use rig_core::message::{Message, UserContent};
-    let Some(last) = request.chat_history.last_mut() else {
-        return;
-    };
-    let mut message = (**last).clone();
-    if let Message::User { content } = &mut message {
-        match content.last_mut() {
-            Some(UserContent::Text(text)) => text.text.push_str(extra),
-            _ => content.push(UserContent::text(extra)),
-        }
-    }
-    *last = Arc::new(message);
-}
 
 impl CompactResult {
     /// The summarizer call's usage, when it answered.
@@ -220,7 +218,8 @@ pub struct Session {
     goal: Arc<SessionGoal>,
     store: DirStore,
     checkpoints: Arc<CheckpointStore>,
-    policy: CompactionPolicy,
+    /// The most tokens a summary may take: `SUMMARY_TOKENS`, or a quarter of the configured window.
+    summary_cap: u64,
     autocompact_window: Option<u64>,
     context_reset: Arc<OnceLock<ContextReset>>,
 }
@@ -266,7 +265,7 @@ impl Session {
             dir,
             store,
             checkpoints: Arc::new(checkpoints),
-            policy: compaction_policy(),
+            summary_cap: SUMMARY_TOKENS,
             autocompact_window: None,
             context_reset: Arc::default(),
         })
@@ -306,7 +305,7 @@ impl Session {
             dir,
             store,
             checkpoints: Arc::new(checkpoints),
-            policy: compaction_policy(),
+            summary_cap: SUMMARY_TOKENS,
             autocompact_window: None,
             context_reset: Arc::default(),
         })
@@ -495,16 +494,9 @@ impl Session {
     /// at a quarter of it, so a compaction leaves the conversation under it.
     pub fn set_autocompact_window(&mut self, window: Option<u64>) {
         self.autocompact_window = window;
-        let mut policy = compaction_policy();
-        if let Some(window) = window {
-            let quarter = window / 4;
-            policy.keep_recent = policy
-                .keep_recent
-                .min(usize::try_from(quarter).unwrap_or(usize::MAX));
-            let limits = &mut policy.summarizer.limits;
-            limits.summary_tokens = limits.summary_tokens.min(quarter.max(1));
-        }
-        self.policy = policy;
+        self.summary_cap = window.map_or(SUMMARY_TOKENS, |window| {
+            SUMMARY_TOKENS.min((window / 4).max(1))
+        });
     }
 
     /// Whether a conversation of `tokens` has passed the model's trigger or the configured window.
@@ -646,22 +638,33 @@ impl Session {
                 return failed(None);
             }
         };
-        let policy = fitted_policy(&self.policy, spec.context_window);
         let before = estimate_tokens(conversation.messages());
         if reason == CompactReason::Threshold && !self.over_threshold(before, spec) {
             return CompactResult::Skipped;
         }
-        let state = summary_state(&conversation);
-        let mut plan = match policy.plan_summary(&conversation, &state, &reason, spec) {
-            Ok(Some(plan)) => plan,
-            Ok(None) => return CompactResult::Skipped,
-            Err(e) => {
-                warn(&format!(
-                    "the model cannot be asked to summarize: {}",
-                    chain(&e)
-                ));
-                return failed(None);
+        let keep = spec
+            .input_limit()
+            .map_or(KEEP_RECENT_TOKENS, |limit| {
+                KEEP_RECENT_TOKENS.min(u64::from(limit) / 4)
+            })
+            .min(self.summary_cap);
+        let prepared = match &reason {
+            CompactReason::Asked { .. } => {
+                // The newest message stays: the nearest allowed cut at or after it.
+                let messages = conversation.messages();
+                let range = (summarized_prefix(&conversation), messages.len());
+                let first_kept = find_cut_point(messages, range, 1, false);
+                prepare_compaction_at(&conversation, first_kept)
             }
+            CompactReason::Threshold => prepare_compaction(&conversation, keep, false),
+            CompactReason::Overflow => prepare_compaction(&conversation, keep, true),
+        };
+        let Some(prep) = prepared else {
+            return CompactResult::Skipped;
+        };
+        let mut instructions = match &reason {
+            CompactReason::Asked { focus } => focus.trim().to_string(),
+            _ => String::new(),
         };
         if let Some(pre) = pre {
             match pre().await {
@@ -670,49 +673,93 @@ impl Session {
                     return CompactResult::Skipped;
                 }
                 SummaryGate::Proceed { focus: Some(extra) } => {
-                    append_to_instruction(
-                        &mut plan.request,
-                        &format!("\n\nAdditional focus: {extra}"),
-                    );
+                    // rig prefixes the whole instructions with one "Additional focus" label.
+                    if !instructions.is_empty() {
+                        instructions.push_str("\n\nAdditional focus: ");
+                    }
+                    instructions.push_str(&extra);
                 }
                 SummaryGate::Proceed { focus: None } => {}
             }
         }
-        let mut request = plan.request.clone();
-        let summarizer = match summarizer {
-            Some(summarizer) => {
-                request.options.cache = None;
-                request.options.cache_key = None;
-                request.cache_points.clear();
-                summarizer
-            }
-            None => main,
-        };
-        let response = match summarizer.call(request).await {
-            Ok(response) => response,
-            Err(e) if crate::core::turn::provider_falls_through(&e) => {
-                return CompactResult::Failed {
-                    usage: None,
-                    falls_through: true,
-                };
-            }
+        instructions.push_str(&evidence_rules(&prep, self.summary_cap));
+        let requests = match summary_requests(&reason, &prep, &instructions, spec) {
+            Ok(requests) => requests,
             Err(e) => {
-                warn(&format!("the summarizing call failed: {}", chain(&e)));
+                warn(&format!(
+                    "the model cannot be asked to summarize: {}",
+                    chain(&e)
+                ));
                 return failed(None);
             }
         };
-        let usage = response.usage;
-        let mut state = plan.state;
-        state.summary = match Summarizer::summary_text(&response) {
-            Ok(text) => text,
-            Err(e) => {
-                warn(&format!("the summary cannot be used: {}", chain(&e)));
-                return failed(Some(usage));
+        if requests.is_empty() {
+            return CompactResult::Skipped;
+        }
+        let separate = summarizer.is_some();
+        let summarizer = summarizer.unwrap_or(main);
+        let mut usage: Option<Usage> = None;
+        let mut texts = Vec::new();
+        for (label, mut request) in requests {
+            fit_output(&mut request, spec, self.summary_cap);
+            if separate {
+                // The hints name the main model's prefix, which another provider may refuse.
+                request.options.cache = None;
+                request.options.cache_key = None;
+                request.cache_points.clear();
+            } else if spec
+                .caching
+                .refusal(&rig_core::completion::CacheRetention::None)
+                .is_some()
+            {
+                // rig asks for no cache writes, which a model that always caches refuses.
+                request.options.cache = None;
             }
+            let response = match summarizer.call(request).await {
+                Ok(response) => response,
+                Err(e) if crate::core::turn::provider_falls_through(&e) => {
+                    return CompactResult::Failed {
+                        usage,
+                        falls_through: true,
+                    };
+                }
+                Err(e) => {
+                    warn(&format!("the summarizing call failed: {}", chain(&e)));
+                    return failed(usage);
+                }
+            };
+            usage = Some(match usage {
+                Some(sum) => sum + response.usage,
+                None => response.usage,
+            });
+            match summary_text(&response, label) {
+                Ok(text) => texts.push(text),
+                Err(e) => {
+                    warn(&format!("the summary cannot be used: {}", chain(&e)));
+                    return failed(usage);
+                }
+            }
+        }
+        let summary =
+            if prep.turn_prefix.is_empty() || matches!(reason, CompactReason::Asked { .. }) {
+                texts.remove(0)
+            } else {
+                let prefix = texts.pop().unwrap_or_default();
+                let history = if prep.to_summarize.is_empty() {
+                    no_history(prep.previous.as_ref())
+                } else {
+                    texts.remove(0)
+                };
+                merge_split_turn(&history, &prefix)
+            };
+        let state = SummaryState {
+            summary,
+            read_files: prep.files.read_files,
+            modified_files: prep.files.modified_files,
         };
-        if apply_summary(&mut conversation, plan.keep_from, &state).is_none() {
+        if apply_summary(&mut conversation, &prep.replaces, &state).is_none() {
             warn("the summary could not be applied");
-            return failed(Some(usage));
+            return failed(usage);
         }
         let after = estimate_tokens(conversation.messages());
         if let Err(e) = save_async(&self.store, CONVERSATION_LOG, &mut conversation).await {
@@ -720,11 +767,11 @@ impl Session {
                 "the compacted conversation could not be saved: {}",
                 chain(&e)
             ));
-            return failed(Some(usage));
+            return failed(usage);
         }
         self.context_was_reset();
         CompactResult::Compacted {
-            usage: Some(usage),
+            usage,
             before,
             after,
             summary: state.summary,
@@ -752,25 +799,15 @@ impl Session {
         let mut conversation = load_async(&self.store, CONVERSATION_LOG)
             .await
             .map_err(fail("read"))?;
-        // The compaction records of the restored past stay with its summary entry, or the next
-        // compaction would build on an empty state and replace the summary.
-        let (entries, compactions) = match until {
-            None => (Vec::new(), Vec::new()),
+        // The restored past's summary entries carry their own state, so no asides come back.
+        let entries = match until {
+            None => Vec::new(),
             Some(n) => {
                 let past = rig_memory::as_of(&self.store, CONVERSATION_LOG, n)
                     .map_err(fail("read as it was"))?;
-                let entries = (0..past.messages().len())
+                (0..past.messages().len())
                     .filter_map(|at| past.entry(at))
-                    .collect();
-                let compactions = past
-                    .asides()
-                    .filter(|(_, aside)| {
-                        aside.kind == rig_memory::COMPACTED
-                            && aside.author == rig_memory::summary_author()
-                    })
-                    .map(|(_, aside)| aside.clone())
-                    .collect();
-                (entries, compactions)
+                    .collect()
             }
         };
         let asides: Vec<_> = conversation.asides().map(|(id, _)| id).collect();
@@ -778,9 +815,6 @@ impl Session {
             conversation.remove_aside(id);
         }
         conversation.set_entries(entries, Author::plugin(by));
-        for aside in compactions {
-            conversation.add_aside(aside);
-        }
         save_async(&self.store, CONVERSATION_LOG, &mut conversation)
             .await
             .map_err(fail("saved"))?;
@@ -1140,9 +1174,15 @@ pub fn resolve(data_dir: &Path, root: &Path, text: &str) -> Result<String, Resol
     }
 }
 
-const EVIDENCE_RULES: &str = "\n\nKeep observed evidence apart from unsupported claims. \
-The labels below are allowed in addition to the format above: place them inside \
-\"Critical context\" as fixed labelled sub-lists, keeping the six headings as they are.\n\
+/// The most tokens a summary may take.
+const SUMMARY_TOKENS: u64 = 32_000;
+
+/// About how much of the newest conversation a threshold compaction keeps as it is.
+const KEEP_RECENT_TOKENS: u64 = 20_000;
+
+const EVIDENCE_RULES: &str = "Keep observed evidence apart from unsupported claims. \
+The labels below are allowed in addition to the format above: put them at the end of the \
+summary as fixed labelled sub-lists, leaving the rest of the format as it is.\n\
 - Record exact commands and touched paths with their concrete outcomes.\n\
 - Unknowns: list unknowns and unsupported assumptions here, separately from decisions.\n\
 - Unverified or stale: list claims nothing in the conversation verified, and checks made \
@@ -1155,13 +1195,72 @@ ranges as unknown.\n\
 const UPDATE_RULE: &str = "\n- do not upgrade an unverified claim in the previous summary to a fact, and mark \
 a check stale when a later edit touched what it covered.";
 
-/// The only constructor of the compaction policy, so a rebuild never drops the evidence rules.
-fn compaction_policy() -> CompactionPolicy {
-    let mut policy = CompactionPolicy::default();
-    let prompts = &mut policy.summarizer.prompts;
-    prompts.format = Cow::Owned(format!("{}{EVIDENCE_RULES}", prompts.format));
-    prompts.update = Cow::Owned(format!("{}{UPDATE_RULE}", prompts.update));
-    policy
+/// The block that ends a summary request's instructions: the evidence rules, the update rule
+/// when there is a summary to update, and the size the summary should stay under.
+fn evidence_rules(prep: &CompactionPreparation, cap: u64) -> String {
+    let update = prep
+        .previous
+        .as_ref()
+        .is_some_and(|previous| previous.previous_summary().is_some());
+    format!(
+        "\n\n{EVIDENCE_RULES}{}\n\nKeep the summary under {cap} tokens.",
+        if update { UPDATE_RULE } else { "" }
+    )
+}
+
+/// The requests a compaction makes, each with the label its reply is checked under. `Asked`
+/// makes one over everything it summarizes; otherwise the history and a split turn's earlier
+/// part are summarized apart.
+fn summary_requests(
+    reason: &CompactReason,
+    prep: &CompactionPreparation,
+    instructions: &str,
+    spec: &ModelSpec,
+) -> Result<Vec<(&'static str, CompletionRequest)>, rig_core::completion::UnsupportedOption> {
+    let previous = (prep.previous.as_ref(), instructions);
+    if matches!(reason, CompactReason::Asked { .. }) {
+        let all: Vec<_> = prep
+            .to_summarize
+            .iter()
+            .chain(&prep.turn_prefix)
+            .cloned()
+            .collect();
+        if all.is_empty() {
+            return Ok(Vec::new());
+        }
+        return Ok(vec![(
+            "summarization",
+            summary_request(&all, previous, spec, None)?,
+        )]);
+    }
+    let mut requests = Vec::new();
+    if !prep.to_summarize.is_empty() {
+        requests.push((
+            "summarization",
+            summary_request(&prep.to_summarize, previous, spec, None)?,
+        ));
+    }
+    if !prep.turn_prefix.is_empty() {
+        requests.push((
+            "turn prefix summarization",
+            turn_prefix_request(&prep.turn_prefix, instructions, spec, None)?,
+        ));
+    }
+    Ok(requests)
+}
+
+/// Caps the reply at `cap` tokens. With no output limit known, the window decides when it is
+/// known; with neither, nothing is set, as a cap enforced only through `max_tokens` would make
+/// the model hit the limit and the summary be refused as cut off.
+fn fit_output(request: &mut CompletionRequest, spec: &ModelSpec, cap: u64) {
+    request.max_tokens = match request.max_tokens {
+        Some(most) => Some(most.min(cap)),
+        None if spec.context_window.is_some() => {
+            let input = request_tokens((None, None), &request.chat_history, None);
+            Some(clamp_max_tokens(spec, input, cap))
+        }
+        None => None,
+    };
 }
 
 /// Context windows from this size up compact at half the input limit; smaller ones at three quarters.
@@ -1169,7 +1268,7 @@ const LARGE_WINDOW: u32 = 1_000_000;
 
 /// Below this input limit, half the limit could be under what a compaction leaves behind
 /// (kept tail 20,000 + summary 32,000), so it would compact again at once.
-const MIN_HALF_LIMIT: u32 = 2 * (20_000 + 32_000);
+const MIN_HALF_LIMIT: u32 = 2 * (KEEP_RECENT_TOKENS as u32 + SUMMARY_TOKENS as u32);
 
 /// The share of `spec`'s input limit at which a threshold compaction runs, in percent, and the
 /// token count it gives. `None` when the limit is not known. The size test uses the context
@@ -1183,22 +1282,6 @@ fn window_trigger(spec: &ModelSpec) -> Option<(u8, u64)> {
         75
     };
     Some((percent, u64::from(limit) * u64::from(percent) / 100))
-}
-
-/// Sizes the summarizer's request for a small window. The default reserve and summary size leave
-/// it no room there: it would be sent nothing. Below twice their sum each is capped at a quarter
-/// of the window, so the summarizer gets at least half.
-fn fitted_policy(policy: &CompactionPolicy, window: Option<u32>) -> CompactionPolicy {
-    let mut fitted = policy.clone();
-    let Some(window) = window else {
-        return fitted;
-    };
-    let limits = &mut fitted.summarizer.limits;
-    if u64::from(window) < 2 * (limits.reserve + limits.summary_tokens) {
-        limits.reserve = limits.reserve.min(u64::from(window / 4));
-        limits.summary_tokens = limits.summary_tokens.min(u64::from(window / 4));
-    }
-    fitted
 }
 
 #[cfg(test)]
@@ -1216,40 +1299,59 @@ mod tests {
     }
 
     #[test]
-    fn a_small_window_leaves_the_summarizer_a_budget() {
-        let policy = fitted_policy(&CompactionPolicy::default(), Some(16_384));
-        let limits = &policy.summarizer.limits;
-        assert!(16_384 - limits.reserve - limits.summary_tokens > 0);
+    fn the_evidence_rules_ride_along_and_the_update_rule_needs_a_summary_to_update() {
+        let mut prep = CompactionPreparation {
+            replaces: Vec::new(),
+            to_summarize: Vec::new(),
+            turn_prefix: Vec::new(),
+            previous: None,
+            files: Default::default(),
+        };
+        let first = evidence_rules(&prep, 1234);
+        for label in ["Unverified or stale", "Unknowns", "Output state"] {
+            assert!(first.contains(label), "{label}");
+        }
+        assert!(first.contains("Never copy credentials"));
+        assert!(first.contains("Keep the summary under 1234 tokens."));
+        assert!(!first.contains("do not upgrade an unverified claim"));
+        assert!(!first.contains("Critical context") && !first.contains("six headings"));
+        prep.previous = Some(SummaryState {
+            summary: "earlier".to_string(),
+            ..SummaryState::default()
+        });
+        assert!(evidence_rules(&prep, 1234).contains("do not upgrade an unverified claim"));
     }
 
     #[test]
-    fn the_compaction_prompts_carry_the_evidence_rules_and_keep_the_structured_format() {
-        let defaults = CompactionPolicy::default().summarizer.prompts;
-        let prompts = compaction_policy().summarizer.prompts;
-        assert!(prompts.format.starts_with(defaults.format.as_ref()));
-        for heading in [
-            "## Goal",
-            "## Constraints and preferences",
-            "## Progress",
-            "## Key decisions",
-            "## Next steps",
-            "## Critical context",
-        ] {
-            assert!(prompts.format.contains(heading), "{heading}");
-        }
-        for label in ["Unverified or stale", "Unknowns", "Output state"] {
-            assert!(prompts.format.contains(label), "{label}");
-        }
-        assert!(prompts.format.contains("Never copy credentials"));
-        assert!(prompts.update.starts_with(defaults.update.as_ref()));
-        assert!(
-            prompts
-                .update
-                .contains("do not upgrade an unverified claim")
-        );
-        assert_eq!(prompts.system, defaults.system);
-        assert_eq!(prompts.in_place, defaults.in_place);
-        assert_eq!(prompts.notes, defaults.notes);
+    fn the_summary_cap_follows_the_configured_window() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut session = Session::create(dir.path(), "cap").unwrap();
+        assert_eq!(session.summary_cap, SUMMARY_TOKENS);
+        session.set_autocompact_window(Some(40_000));
+        assert_eq!(session.summary_cap, 10_000);
+        session.set_autocompact_window(Some(1_000_000));
+        assert_eq!(session.summary_cap, SUMMARY_TOKENS);
+        session.set_autocompact_window(None);
+        assert_eq!(session.summary_cap, SUMMARY_TOKENS);
+    }
+
+    #[test]
+    fn the_reply_is_capped_by_the_limit_then_the_window_then_left_alone() {
+        let mut request = CompletionRequest::new(rig_core::message::Message::user("hi"));
+        let mut spec = spec(100_000);
+        spec.max_output_tokens = None;
+        fit_output(&mut request, &spec, 500);
+        assert_eq!(request.max_tokens, Some(500));
+
+        let mut request =
+            CompletionRequest::new(rig_core::message::Message::user("hi")).max_tokens(100_000);
+        fit_output(&mut request, &spec, 500);
+        assert_eq!(request.max_tokens, Some(500));
+
+        let mut request = CompletionRequest::new(rig_core::message::Message::user("hi"));
+        spec.context_window = None;
+        fit_output(&mut request, &spec, 500);
+        assert_eq!(request.max_tokens, None);
     }
 
     fn trigger(window: Option<u32>, input: Option<u32>) -> Option<(u8, u64)> {
@@ -1275,12 +1377,5 @@ mod tests {
         assert_eq!(trigger(Some(1_000_000), Some(150_000)), Some((50, 75_000)));
         assert_eq!(trigger(Some(1_050_000), Some(922_000)), Some((50, 461_000)));
         assert_eq!(trigger(Some(1_000_000), Some(100_000)), Some((75, 75_000)));
-    }
-
-    #[test]
-    fn large_window_keeps_default_limits() {
-        let policy = CompactionPolicy::default();
-        assert_eq!(fitted_policy(&policy, Some(200_000)), policy);
-        assert_eq!(fitted_policy(&policy, None), policy);
     }
 }

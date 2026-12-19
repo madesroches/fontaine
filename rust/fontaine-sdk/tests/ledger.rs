@@ -6,6 +6,7 @@ use fontaine_sdk::core::file_index::{FILE_INDEX_CAP, FileIndex};
 use fontaine_sdk::core::ledger::{Ledger, Record};
 use fontaine_sdk::core::models::CostBasis;
 use fontaine_sdk::core::permissions::DenyAll;
+use fontaine_sdk::core::session::CompactReason;
 use fontaine_sdk::core::session::{CONVERSATION_LOG, CompactResult, Session, SessionError};
 use rig_core::DynModel;
 use rig_core::catalog::{Catalog, ModelSpec};
@@ -16,7 +17,7 @@ use rig_core::operation::Completion;
 use rig_core::test_utils::{MockCompletionModel, MockScript, MockTurn};
 use rig_core::wire::Wire;
 use rig_core::{Model, ProviderError};
-use rig_memory::{CompactReason, load, save, summary_state};
+use rig_memory::{load, save, summary_state};
 
 const SESSION_ID: &str = "00000000-0000-4000-8000-0000000000aa";
 
@@ -136,7 +137,10 @@ async fn a_threshold_compaction_between_runs_leaves_the_context_compacted_and_sa
     let (session, _) = session_with_history(&w, 8);
     let (mock, dynamic) = model(
         Some(small_window_spec(1_000)),
-        vec![MockTurn::text("THRESHOLD-SUMMARY")],
+        vec![
+            MockTurn::text("THRESHOLD-SUMMARY"),
+            MockTurn::text("THRESHOLD-TURN-PREFIX"),
+        ],
     );
     let before = saved_texts(&session).len();
     let result = session
@@ -151,7 +155,8 @@ async fn a_threshold_compaction_between_runs_leaves_the_context_compacted_and_sa
         panic!("{result:?}");
     };
     assert!(now < was);
-    assert_eq!(mock.request_count(), 1);
+    // The cut splits the last turn, so its earlier part is summarized in a second call.
+    assert_eq!(mock.request_count(), 2);
     let after = saved_texts(&session);
     assert!(after.len() < before);
     assert!(after.iter().any(|m| m.contains("THRESHOLD-SUMMARY")));

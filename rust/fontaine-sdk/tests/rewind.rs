@@ -409,10 +409,10 @@ fn saved_pairs(session: &Session, from: usize, to: usize) {
 
 #[tokio::test]
 async fn rewinding_across_a_compaction_restores_the_original_messages() {
+    use fontaine_sdk::core::session::CompactReason;
     use rig_core::DynModel;
     use rig_core::operation::Completion;
     use rig_core::test_utils::{MockCompletionModel, MockTurn};
-    use rig_memory::CompactReason;
 
     let w = World::new();
     let session = Session::create(&w.data, SESSION).unwrap();
@@ -467,10 +467,11 @@ async fn rewinding_across_a_compaction_restores_the_original_messages() {
 
 #[tokio::test]
 async fn rewinding_to_a_turn_after_a_compaction_keeps_its_summary_state() {
+    use fontaine_sdk::core::session::CompactReason;
     use rig_core::DynModel;
     use rig_core::operation::Completion;
     use rig_core::test_utils::{MockCompletionModel, MockTurn};
-    use rig_memory::{CompactReason, summary_state, undo_summary};
+    use rig_memory::{summarized_in_log, summary_state};
 
     let w = World::new();
     let session = Session::create(&w.data, SESSION).unwrap();
@@ -503,16 +504,19 @@ async fn rewinding_to_a_turn_after_a_compaction_keeps_its_summary_state() {
         .unwrap();
     session.rewind_conversation(plan.conv_n).await.unwrap();
 
-    let mut restored = load(&session.store(), CONVERSATION_LOG).unwrap();
+    let restored = load(&session.store(), CONVERSATION_LOG).unwrap();
     assert_eq!(summary_state(&restored), state);
-    undo_summary(
-        &mut restored,
-        &session.store(),
-        CONVERSATION_LOG,
-        rig_core::conversation::Author::plugin("test"),
-    )
-    .expect("the compaction before the rewind point can be undone");
-    assert!(!format!("{:?}", restored.messages()).contains("SUMMARY-OF-THE-OLD-PART"));
+    // The summary entry still records what it replaced.
+    let replaced = summarized_in_log(&session.store(), CONVERSATION_LOG).unwrap();
+    let summary = restored
+        .entries()
+        .next()
+        .expect("the restored conversation starts with the summary")
+        .id;
+    let taken = replaced
+        .get(&summary)
+        .expect("the compaction before the rewind point is still recorded");
+    assert!(!taken.is_empty());
 }
 
 #[tokio::test]

@@ -499,6 +499,8 @@ async fn a_protected_external_write_prompts_in_manual_and_is_guardian_judged_in_
     let agent = Endpoint::start(
         Wire::Chat,
         vec![
+            // `write` replaces an existing file only after it was read.
+            Turn::tool("r1", "read", json!({"path": bashrc.to_str().unwrap()})),
             Turn::tool(
                 "c1",
                 "write",
@@ -510,7 +512,10 @@ async fn a_protected_external_write_prompts_in_manual_and_is_guardian_judged_in_
     .await;
     let judge = Endpoint::start(
         Wire::Chat,
-        vec![Turn::tool("g1", "submit", verdict("allow", "allow", 0.95))],
+        vec![
+            Turn::tool("g0", "submit", verdict("allow", "allow", 0.95)),
+            Turn::tool("g1", "submit", verdict("allow", "allow", 0.95)),
+        ],
     )
     .await;
     let mut s = auto_sandbox(&agent, &judge);
@@ -528,7 +533,7 @@ async fn a_protected_external_write_prompts_in_manual_and_is_guardian_judged_in_
     assert_eq!(out.code, Some(0), "{}", out.stderr);
     let lines = out.lines();
     let results = tool_results(&lines);
-    assert_eq!(results[0]["success"], json!(true), "{}", results[0]);
+    assert_eq!(results[1]["success"], json!(true), "{}", results[1]);
     assert_eq!(
         std::fs::read_to_string(&bashrc).unwrap(),
         "export EDITED=2\n"
@@ -537,8 +542,8 @@ async fn a_protected_external_write_prompts_in_manual_and_is_guardian_judged_in_
         .iter()
         .filter(|l| l["type"] == "gate_decision")
         .collect();
-    assert_eq!(decisions[0]["tier"], "guardian");
-    assert_eq!(decisions[0]["decision"], "allow");
+    assert_eq!(decisions[1]["tier"], "guardian");
+    assert_eq!(decisions[1]["decision"], "allow");
 }
 
 /// A sandbox with a sibling directory `extra` holding `shared.txt`, for tests that script the

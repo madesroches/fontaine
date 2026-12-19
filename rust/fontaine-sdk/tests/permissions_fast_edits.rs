@@ -302,6 +302,23 @@ async fn a_dangling_symlink_out_of_the_root_goes_to_the_guardian() {
     assert_eq!(fake.calls(), 1);
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn an_in_root_dangling_symlink_goes_to_the_guardian() {
+    use std::os::unix::fs::symlink;
+    let (rig, fake) = repo_rig(&["tracked.txt"], "", false);
+    let work = rig.work().to_path_buf();
+    symlink(work.join("missing.txt"), work.join("dangling")).unwrap();
+    rig.check("write", write_args("dangling")).await;
+    assert_eq!(last_tier(&rig), Tier::Guardian);
+    assert_eq!(fake.calls(), 1);
+
+    symlink(work.join("missing_dir"), work.join("dir_link")).unwrap();
+    rig.check("write", write_args("dir_link/x.txt")).await;
+    assert_eq!(last_tier(&rig), Tier::Guardian);
+    assert_eq!(fake.calls(), 2);
+}
+
 #[tokio::test]
 async fn a_new_file_in_a_root_that_is_not_a_git_work_tree_skips_the_guardian() {
     let fake = fake_guardian(guardian::allow(0.95));

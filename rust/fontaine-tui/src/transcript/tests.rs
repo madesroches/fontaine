@@ -1885,7 +1885,8 @@ mod replay {
             summary: "SECRET-SUMMARY-TEXT".to_string(),
             ..SummaryState::default()
         };
-        apply_summary(&mut c, None, &state).expect("a summary applies");
+        let replaces = c.messages().to_vec();
+        apply_summary(&mut c, &replaces, &state).expect("a summary applies");
         c.push(Message::user("next"));
         let t = replayed(&c, &[]);
         assert_eq!(
@@ -2039,7 +2040,8 @@ mod replay {
             summary: "s".to_string(),
             ..SummaryState::default()
         };
-        apply_summary(&mut c, None, &state).expect("a summary applies");
+        let replaces = c.messages().to_vec();
+        apply_summary(&mut c, &replaces, &state).expect("a summary applies");
         c.push(Message::user("p1"));
         let t = replayed(&c, &[]);
         assert_eq!(headlines(&t).len(), 1);

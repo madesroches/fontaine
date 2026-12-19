@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 
 use futures::future::BoxFuture;
 use rig_core::tool::ContextValue;
-use rig_tools::clip;
+use rig_tools::excerpt;
 use rig_tools::process::{Group, OutputLine, Process, STOP_GRACE};
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
@@ -330,7 +330,7 @@ impl Buffer {
             OutputLine::Err(_) => 1,
         };
         let line = self.held.get_mut(held)?;
-        line.push_str(piece.text());
+        line.push_str(&piece.text());
         if line.ends_with('\n') || line.len() >= cut::MAX_HELD {
             let line = std::mem::take(line);
             return self.line(&line, keep);
@@ -718,7 +718,7 @@ fn fit_lines<'a>(lines: impl DoubleEndedIterator<Item = &'a str>) -> (String, us
     let mut bytes = 0;
     let mut dropped = 0;
     for line in lines.rev() {
-        let line = clip(line.trim_end_matches('\n'), NOTICE_LINE);
+        let line = excerpt(line.trim_end_matches('\n'), None, NOTICE_LINE).kept();
         if dropped == 0 && (bytes + line.len() < NOTE_BYTES || kept.is_empty()) {
             bytes += line.len() + 1;
             kept.push(line);
@@ -1433,7 +1433,7 @@ fn run(shared: &Shared, id: &str, mut process: Process, control: &Control, monit
             if !drain(shared, id, &process, &mut written, DRAIN_BOUND) {
                 shared.append(
                     id,
-                    &OutputLine::Err("[some output lines may be missing]\n".to_owned()),
+                    &OutputLine::Err(b"[some output lines may be missing]\n".to_vec()),
                 );
             }
         }

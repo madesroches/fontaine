@@ -1061,10 +1061,10 @@ fn an_allowed_env_var_the_shell_scrub_removes_is_a_startup_error() {
 // ---- the runtime: compaction and /clear ----
 
 use fontaine_sdk::core::models::{GuardianChoice, Models};
+use fontaine_sdk::core::session::CompactReason;
 use fontaine_sdk::core::session::CompactResult;
 use rig_core::catalog::Catalog;
 use rig_core::completion::Message;
-use rig_memory::CompactReason;
 
 fn compacting_runtime(
     world: &common::World,

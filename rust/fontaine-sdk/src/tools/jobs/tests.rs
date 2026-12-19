@@ -851,7 +851,10 @@ fn a_notice_is_cut_to_its_byte_budget_keeping_the_newest_lines() {
 fn a_monitors_batch_moves_the_read_cursor_past_what_it_sent() {
     let (shared, _) = bare_monitor(0, 0, None);
     for n in 0..3 {
-        shared.append("job-test", &OutputLine::Out(format!("line {n}\n")));
+        shared.append(
+            "job-test",
+            &OutputLine::Out(format!("line {n}\n").into_bytes()),
+        );
     }
     shared.monitor_tick("job-test");
     let inner = shared.inner.lock().unwrap();

@@ -104,7 +104,7 @@ call that started it, and its own interactions, model calls and tool calls nest 
 hook adds a `fontaine.hook` span (`hook_event`, `hook_type`: `command`, `http` or `prompt`, and `success`) under the span of the call it ran for; the lifecycle events' hooks have no call, so their spans have no `fontaine.permission` parent,
 and a call to an MCP tool a `fontaine.mcp.call` span (`mcp.server`, `mcp.tool`). A
 compaction, automatic or asked for with `/compact`, adds a `fontaine.compaction` span
-(`compaction.reason`: `threshold` or `asked`) around the summarizer call, and each scan by the
+(`compaction.reason`: `threshold` or `asked`) around the summarizing calls (a compaction that splits a turn makes two), and each scan by the
 `llm` tool-result scanner a `fontaine.scanner` span (`scanner`) around the scanner's model call.
 Each [goal](tui.md#goals) evaluation adds a `fontaine.goal_evaluation` span (`verdict`, `input_tokens`
 and `output_tokens`; never the condition or the reason) around the evaluator's model call.

@@ -283,9 +283,10 @@ where
         attempt += 1;
         tracing::warn!(attempt, error = %error, "the structured answer failed; retrying");
         message = match (&error, options.rejection) {
-            (StructuredOutputError::Deserialization { output, .. }, Some(note)) => {
-                retry_message(&user_message, &note(output))
-            }
+            (error, Some(note)) => match rejected_answer(error) {
+                Some(output) => retry_message(&user_message, &note(output)),
+                None => user_message.clone(),
+            },
             _ => user_message.clone(),
         };
     }
@@ -464,6 +465,18 @@ pub(crate) fn lacks_tool_support(error: &PromptError) -> bool {
                     .is_some_and(|response| response.body.contains(REFUSAL))
         }
         _ => false,
+    }
+}
+
+/// The model's answer when it was refused for not matching the schema or the type: an answer
+/// that arrived and cannot be used, as opposed to a call that failed.
+pub(crate) fn rejected_answer(error: &StructuredOutputError) -> Option<&str> {
+    match error {
+        StructuredOutputError::Deserialization { output, .. }
+        | StructuredOutputError::Prompt(PromptError::OutputSchemaMismatch { output, .. }) => {
+            Some(output)
+        }
+        _ => None,
     }
 }
 
