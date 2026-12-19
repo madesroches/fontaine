@@ -60,7 +60,7 @@ line references below are into those trees.
   `speaker`, export rendering, and `fontaine-tui/src/transcript.rs:266`).
 - `CompactReason` is a re-export of `rig_memory::CompactReason` (`session.rs:16`), used by
   `core/agent/goal.rs`, the TUI `/compact` command (`ui/commands/context.rs:113`) and tests
-  (`tests/{ledger,rewind,goal,lifecycle_hooks,model_roles_runtime,permissions_auto}.rs`,
+  (`tests/{ledger,rewind,lifecycle_hooks,permissions_auto}.rs`,
   `fontaine-tui/src/transcript/tests.rs`).
 
 ### rig-memory 0.47.2 compaction
@@ -92,7 +92,9 @@ no side record: the summary entry by `summary_author()` *is* the record.
   confine: bool }` (workspace.rs:550–595); each calls `self.root.place(&args.path)?` before I/O.
 - `place` logic is unchanged (same refusal text); `Local::canonical` now uses `fs::real_path`
   (fs.rs:227–262), which follows dangling links, and writes land at that resolved path — a dangling
-  link inside the root pointing outside is now refused under confinement (strictly tighter).
+  link inside the root pointing outside is now judged by where it points: Fontaine's `Scope::find`
+  resolves it to out-of-scope and `GuardedTool` routes it as an external write (asked /
+  guardian-judged), never as an in-root edit.
 - `clip(line, n)` → `excerpt(line, None, n).kept()` (lib.rs:179, byte-identical cut).
 - `fs::{resolve, place}` → `<dyn Workspace>::resolve` (workspace.rs:378) / `::place` (:399–415).
 - `ReadArgs::shown` removed; `ReadArgs::show` (read.rs:165) returns only the `String`;
@@ -146,9 +148,9 @@ no side record: the summary entry by `summary_author()` *is* the record.
 ### 3. Redaction
 
 Vendor 0.46's `redact::json_text` (and its private helpers `closing_quote`,
-`escaped_may_hold_secret`, `is_token_byte`, `may_be_secret`) into a new `fontaine-sdk/src/core/redact.rs`, `pub fn json_text(&str) ->
-Cow<str>`, calling 0.47's public `rig_core::redact::text` for each string literal. It is
-byte-preserving (re-serializing through `redact::json` would reorder keys and break exact-match
+`escaped_may_hold_secret`, `is_token_byte`, `may_be_secret`) into the existing `fontaine-sdk/src/core/redact.rs` (the bug-report scrubber), `pub fn json_text(&str) ->
+Cow<str>`, calling 0.47's public `rig_core::redact::text` for each string literal. Its JSON framing is
+byte-preserving, but per-string redaction now follows 0.47's `redact::text` (whose rules changed), so some redacted strings may differ; exact-match tests hit by those rules are updated (re-serializing through `redact::json` would reorder keys and break exact-match
 tests and evidence lines). Keep its doctests as unit tests. Header comment credits rig-core (MIT)
 for the origin. Callers: `claude_subscription/protocol.rs:903`, `fontaine/src/telemetry/content.rs:92`.
 
@@ -159,32 +161,39 @@ Fontaine keeps its own triggers and gate; rig-memory 0.47.2 supplies cut, reques
 - **`CompactReason`** becomes Fontaine's own enum in `core/session.rs` with the same three variants
   (`Asked { focus }`, `Threshold`, `Overflow`) and derives; the TUI and tests import it from
   `fontaine_sdk::core::session`. (SDK-visible type change → CHANGELOG.)
-- **Policy state** (`Session.policy: CompactionPolicy`) is replaced by `summary_cap: Option<u64>`
-  (window/4 from `set_autocompact_window`) plus constants `KEEP_RECENT_TOKENS = 20_000`.
+- **Policy state** (`Session.policy: CompactionPolicy`) is replaced by `summary_cap: u64`, always
+  set: `SUMMARY_TOKENS (32_000).min(autocompact_window / 4 when set)` (recomputed by
+  `set_autocompact_window`), plus constants `KEEP_RECENT_TOKENS = 20_000`.
   `compaction_policy()` and `fitted_policy` go.
 - **`compact_via`** keeps its shape and guards (unknown spec, threshold check, load, veto):
   1. Preparation: `Asked` → `first_kept = rig_memory::find_cut_point(messages, (summarized_prefix(&conv),
      len), 1, false)` (the nearest allowed cut at or after the newest non-empty message, so the newest
      message stays as in 0.46) then `prepare_compaction_at(&conv, first_kept)`; `Threshold` →
      `prepare_compaction(&conv, keep, false)`; `Overflow` → `prepare_compaction(&conv, keep, true)`,
-     where `keep = KEEP_RECENT_TOKENS.min(input_limit / 4).min(summary_cap.unwrap_or(u64::MAX))`
+     where `keep = KEEP_RECENT_TOKENS.min(input_limit / 4).min(summary_cap)`
      (0.46's `CompactionPolicy::keep`). `None` → `Skipped`.
   2. PreCompact gate runs as today; its focus and the `Asked` focus join the instructions.
   3. `instructions = EVIDENCE_RULES` (+ `UPDATE_RULE` when `prep.previous` holds a summary) + focus.
      The rules' wording is adjusted to pi's headings ("Critical Context") and to being "additional
      focus" text rather than a prompt suffix. `append_to_instruction` goes.
-  4. Requests: `summary_request(&prep.to_summarize, (prep.previous.as_ref(), &instructions), spec,
-     None)` when `to_summarize` is non-empty; `turn_prefix_request(&prep.turn_prefix, &instructions,
-     spec, None)` when `turn_prefix` is non-empty. Each request's `max_tokens` is capped by
-     `summary_cap`: `request.max_tokens = Some(request.max_tokens.map_or(cap, |m| m.min(cap)))`.
-     `Asked` makes ONE `summary_request` over `to_summarize` followed by `turn_prefix`
-     (concatenated), with no `turn_prefix_request` and no `merge_split_turn`, so `/compact` stays one
-     model call; the split-turn two-call path applies only to `Threshold`/`Overflow`. With a separate summarizer, strip cache hints as today (`options.cache`,
-     `cache_key`, `cache_points`). An `UnsupportedOption` error warns and fails like a plan error did.
+  4. Requests: `Asked` makes ONE `summary_request` over `to_summarize` followed by `turn_prefix`
+     (concatenated) whenever that concatenation is non-empty, with no `turn_prefix_request` and no
+     `merge_split_turn`, so `/compact` stays one model call. `Threshold`/`Overflow`: `summary_request(&prep.to_summarize,
+     (prep.previous.as_ref(), &instructions), spec, None)` when `to_summarize` is non-empty;
+     `turn_prefix_request(&prep.turn_prefix, &instructions, spec, None)` when `turn_prefix` is
+     non-empty (the split-turn two-call path). `instructions` also states the cap ("Keep the summary
+     under N tokens.", N = `summary_cap`) so the model aims under it, and each request's `max_tokens`
+     is clamped to it: `request.max_tokens = Some(request.max_tokens.map_or(cap, |m| m.min(cap)))`
+     (0.47 asks for the full output limit, and a cap enforced only through `max_tokens` would make
+     the model hit the limit and `summary_text` reject it as truncated). With a separate summarizer,
+     clear only `cache_key` and `cache_points`; leave `options.cache` as rig set it (0.47's
+     `summarization_request` deliberately sets `Some(CacheRetention::None)` on default-caching
+     models, and a plain `None` would be refilled with defaults). An `UnsupportedOption` error warns and fails like a plan error did.
   5. Calls run sequentially through `summarizer.call`; fall-through and failure handling as today.
      Usage of both calls is summed for `CompactResult`.
   6. Text: `summary_text(&resp, "summarization")` / `"turn prefix summarization"`; combine with
-     `merge_split_turn(history_or_no_history(prev), prefix)` when a turn was split.
+     `merge_split_turn(history, prefix)` when a turn was split, where `history` is the first call's
+     `summary_text` when `to_summarize` is non-empty, else `no_history(prep.previous.as_ref())`.
   7. `state = SummaryState { summary, read_files: prep.files.read_files, modified_files:
      prep.files.modified_files }`; `apply_summary(&mut conv, &prep.replaces, &state)`; save; reset.
 - **`replace_conversation`** drops the `COMPACTED` aside carry-over (the summary entry carries its
@@ -208,13 +217,16 @@ Fontaine keeps its own triggers and gate; rig-memory 0.47.2 supplies cut, reques
   failed }` (empty means both empty); match `Observation::Found` where `and_then` was used, treating
   every other variant as not read (today's behavior).
 - `notebook.rs`: `write_if(.., Some(&hash))`; replace `args.shown(text)` with `args.show(text)` plus a
-  small local `lines_shown(&args, text) -> LinesShown` (first = `offset.max(1)`, count = derived from
-  the lines `args.show(text)` actually emitted, which stops early at the 50 KB `MAX_BYTES` cap,
-  excluding its trailing notes; total = `text.lines().count()`, matching facts.rs:121's fields); update the
+  small local `lines_shown(&args, text) -> LinesShown` (first = `args.offset.unwrap_or(1).max(1)`; total = `text.lines().count()`; if the
+  output of `args.show(text)` contains the "read on with offset N" note (it stops early at the 50 KB
+  `MAX_BYTES` cap), count = `N - first`, else count = `total.saturating_sub(first - 1)` — not derived by
+  stripping trailing `[`-prefixed lines, since notebook renders have their own `[cell N …]` /
+  `[output: …]` lines; matching facts.rs:121's fields); update the
   PowerShell substitutions to 0.47.1's `read` text ("`rg -n` in `shell` to locate lines", "Prefer
   `read` over `cat`, `head`, or `sed`").
 - `shell_tool.rs`: `Spawn { grace: None, .. }`. `jobs*`: `OutputLine` byte payloads
-  (`.into_bytes()` in tests, `&piece.text()`, `line.bytes().len()` for lengths).
+  (`.into_bytes()` in tests; production code too: `jobs.rs:333` `&piece.text()` and `jobs.rs:1436`
+  `OutputLine::Err` bytes; `line.bytes().len()` for lengths).
 
 ### Behavior changes (user-visible)
 
@@ -224,7 +236,8 @@ Fontaine keeps its own triggers and gate; rig-memory 0.47.2 supplies cut, reques
 2. Compaction summaries use pi's section headings and prompts; Fontaine's evidence rules ride along
    as additional focus. Token estimates move from bytes/4 to UTF-16 chars/4, so `/context` numbers
    and the threshold point shift slightly.
-3. Containment is tighter: a dangling symlink inside a root that points outside is refused.
+3. A dangling symlink inside a root is judged by where it points: one leading outside every root is
+   treated as an external write (asked / guardian-judged), never as an in-root edit.
 4. `read` shows a CRLF/mixed line-ending note when the file is not LF.
 5. `/compact` keeps the newest message as 0.46 did and makes one model call.
 
@@ -247,21 +260,24 @@ Fontaine keeps its own triggers and gate; rig-memory 0.47.2 supplies cut, reques
 ## Files to Modify
 
 - `rust/Cargo.toml`, `rust/Cargo.lock`
-- `rust/fontaine-sdk/src/core/{transport.rs,session.rs,export.rs,context.rs,redact.rs (new)}` and the
-  module list that declares `core` submodules
+- `rust/fontaine-sdk/src/core/{transport.rs,session.rs,export.rs,context.rs,redact.rs}`
+- `rust/fontaine-sdk/src/core/permissions/targets.rs` (dangling-link comment/check ~276–280: re-check
+  and update)
 - `rust/fontaine-sdk/src/core/providers/claude_subscription/{mod.rs,protocol.rs}`
 - `rust/fontaine-sdk/src/core/agent/goal.rs`
 - `rust/fontaine-sdk/src/tools/{builtins.rs,scope.rs,search.rs,notebook.rs,shell_tool.rs,jobs.rs,jobs/cut.rs,jobs/tools.rs,jobs/tests.rs,mcp/output.rs}`
 - `rust/fontaine/src/telemetry/content.rs`
 - `rust/fontaine-tui/src/ui/commands/context.rs`, `rust/fontaine-tui/src/transcript.rs` (+ tests)
-- Tests: `rust/fontaine-sdk/tests/{rewind,lifecycle_hooks,ledger,goal,model_roles_runtime,permissions_auto,tools_choke_point}.rs`
-  and any test overwriting a file without reading it first
-- `docs/tools.md` (write rule), the compaction docs page(s), `CHANGELOG.md`, `tasks/fontaine_harness_plan.md`
+- Tests: `rust/fontaine-sdk/tests/{rewind,lifecycle_hooks,ledger,permissions_auto,tools_choke_point}.rs`,
+  `rust/fontaine-sdk/tests/permissions_fast_edits.rs` (~294
+  `a_dangling_symlink_out_of_the_root_goes_to_the_guardian`: re-check) and any test overwriting a file without reading it first
+- `docs/tools.md` (write rule), `CHANGELOG.md`, `tasks/fontaine_harness_plan.md`
 
 ## Trade-offs
 
-- **Vendor `json_text` vs re-serialize through `redact::json`:** vendoring keeps output
-  byte-identical (evidence lines, telemetry content, exact-match tests); re-serializing is shorter but
+- **Vendor `json_text` vs re-serialize through `redact::json`:** vendoring keeps the JSON
+  framing byte-preserving (evidence lines, telemetry content; per-string redaction follows 0.47's
+  `redact::text`, so a few redacted strings may differ); re-serializing is shorter but
   reorders keys and changes every redacted line.
 - **Evidence rules as `instructions` vs rebuilding pi's prompt ourselves:** passing them as focus uses
   rig's public API and needs no copied prompt text; rebuilding would let us keep the old heading names
@@ -270,23 +286,22 @@ Fontaine keeps its own triggers and gate; rig-memory 0.47.2 supplies cut, reques
   the former keeps 0.46's `/compact` semantics (docs/tui.md: "keeping only the newest reply as it is").
 - **No input budget on the summary request:** 0.46 cut the conversation to a character budget; 0.47
   sends `to_summarize` whole. Fontaine compacts at 50–75 % of the window, so `to_summarize` fits the
-  main model; a smaller separate summarizer that overflows fails the compaction as today. Re-adding
+  main model; a smaller separate summarizer that overflows fails the compaction as today. 0.46 also halved the
+  input read after an overflow; 0.47 does not. Re-adding
   `fit_to_model` would require building the request by hand.
 
 ## Decisions
 
 ## Documentation
 
-- `docs/tools.md`: `write` refuses to replace a file not read first (or changed since); confinement
-  refuses dangling links leaving a root; `read` shows a CRLF/mixed line-ending note.
-- The page(s) that describe compaction (grep `docs/` for "compact"): summary format follows pi's
-  sections; evidence rules still apply.
+- `docs/tools.md`: `write` refuses to replace a file not read first (or changed since); a dangling
+  link leaving a root is judged by where it points (external write: asked / guardian-judged); `read` shows a CRLF/mixed line-ending note.
 - `CHANGELOG.md` under Unreleased:
   - `**Breaking for SDK embedders:**` the SDK now builds on rig 0.47 — `fontaine_sdk::ToolExecutionError`
     (re-exported from `rig_core::tool`, used by `HostTool::call`) comes from rig-core 0.47, so
     embedders depending on rig-core directly must move to 0.47; `core::session::CompactReason` is
     Fontaine's own type, no longer `rig_memory::CompactReason`.
-  - Changed: the `write` read-first rule, compaction summary format, tighter symlink confinement,
+  - Changed: the `write` read-first rule, compaction summary format, dangling-symlink routing (external write),
     `read` CRLF/mixed line-ending note.
 - Master plan `## Decisions`, Sessions subsection: a dated line recording that compaction runs on
   rig-memory 0.47's pi pipeline with the evidence rules as additional focus and `/compact` keeping the newest message; the same line
@@ -318,13 +333,17 @@ Unit and integration (no live APIs):
   `fontaine_sdk::core::session::CompactReason`; the second asserts
   `summarized_in_log(&session.store(), CONVERSATION_LOG)` maps the restored summary's id to the
   pre-compaction entries.
-- `export.rs` tests: `apply_summary(&mut c, &replaces, &state)`.
-- `notebook.rs`: a render over 50 KB reports `LinesShown.count` equal to the lines actually shown.
+- `export.rs` tests: `apply_summary(&mut c, &replaces, &state)`; rewrite the assertion at
+  `export.rs` ~827–829 (a plain `summary_author()` entry at index 0 reads as Note): a leading entry by
+  `summary_author()` is now a compaction summary.
+- `notebook.rs`: a render over 50 KB reports `LinesShown.count` equal to the lines actually shown; add
+  a case whose render ends in an `[output: …]` line.
 - `notebook.rs`: a test (all OSes) that the non-POSIX `read` description has no "`shell`" and names
   `powershell`, so a future rig text change cannot silently disable the substitution.
-- Containment: a test that `write` with `Confine::Root` through a dangling symlink inside the root that
-  points outside is refused and nothing is created outside (security invariant; silent if broken).
-- `write`: a test that overwriting an existing unread file is refused and succeeds after `read`.
+- Containment: extend `permissions_fast_edits.rs:294` (or a `GuardedTool` test) asserting a dangling
+  out-of-root write is routed as an external write and creates nothing when denied.
+- Shared `Seen`: a test (pattern near `notebook.rs:1401`) showing a read through Fontaine's notebook
+  path lets a later `write` of that file succeed, and that an unread existing file's write is refused.
 - Existing suites: everything in the AGENTS.md CI command set, including the evals and cassettes.
 
 ## Open Questions
