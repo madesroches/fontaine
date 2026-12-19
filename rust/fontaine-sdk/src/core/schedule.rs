@@ -15,7 +15,7 @@ use crate::tools::schedule::{
 };
 pub use crate::tools::schedule::{MAX_JOBS, MAX_PROMPT_CHARS, ScheduleError};
 use jiff::tz::{AmbiguousOffset, TimeZone};
-use jiff::{SignedDuration, Timestamp, Zoned, civil};
+use jiff::{SignedDuration, Timestamp, ZonedDateTime, civil};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -72,10 +72,10 @@ impl Clock for ManualClock {
     }
 }
 
-fn local(ms: i64) -> Zoned {
+fn local(ms: i64) -> ZonedDateTime {
     Timestamp::from_millisecond(ms)
         .expect("a representable instant")
-        .to_zoned(TimeZone::system())
+        .to_zoned_datetime(TimeZone::system())
 }
 
 /// Whether `ms` is an instant jiff can show as a local time; a saved file can hold anything.
@@ -91,7 +91,7 @@ pub fn local_time(ms: i64) -> String {
 fn local_time_in(ms: i64, zone: TimeZone) -> String {
     Timestamp::from_millisecond(ms)
         .expect("a representable instant")
-        .to_zoned(zone)
+        .to_zoned_datetime(zone)
         .strftime("%Y-%m-%d %H:%M")
         .to_string()
 }
@@ -250,7 +250,7 @@ impl Cron {
     /// The next matching minute after `after`, in `after`'s zone. A local time the zone skips
     /// (a clock change forward) is passed over; one it repeats fires on the first occurrence.
     /// An expression that matches nothing within 5 years is an error.
-    pub fn next_after(&self, after: &Zoned) -> Result<Zoned, ScheduleError> {
+    pub fn next_after(&self, after: &ZonedDateTime) -> Result<ZonedDateTime, ScheduleError> {
         let never = |_| ScheduleError::NeverFires;
         let zone = after.time_zone();
         let wall = after.datetime();
@@ -264,7 +264,7 @@ impl Cron {
             .map_err(never)?;
         loop {
             t = self.first_match(t, last_year)?;
-            let ambiguous = zone.to_ambiguous_zoned(t);
+            let ambiguous = zone.to_ambiguous_zoned_datetime(t);
             let found = match ambiguous.offset() {
                 AmbiguousOffset::Unambiguous { .. } => {
                     ambiguous.compatible().ok().filter(|at| at > after)
@@ -1093,18 +1093,18 @@ mod tests {
         recorder.messages()
     }
 
-    fn at(y: i16, mo: i8, d: i8, h: i8, mi: i8) -> Zoned {
+    fn at(y: i16, mo: i8, d: i8, h: i8, mi: i8) -> ZonedDateTime {
         civil::date(y, mo, d)
             .at(h, mi, 0, 0)
-            .to_zoned(TimeZone::UTC)
+            .to_zoned_datetime(TimeZone::UTC)
             .unwrap()
     }
 
-    fn next(expr: &str, after: &Zoned) -> Result<Zoned, ScheduleError> {
+    fn next(expr: &str, after: &ZonedDateTime) -> Result<ZonedDateTime, ScheduleError> {
         Cron::parse(expr)?.next_after(after)
     }
 
-    fn assert_next(expr: &str, after: &Zoned, expected: Zoned) {
+    fn assert_next(expr: &str, after: &ZonedDateTime, expected: ZonedDateTime) {
         assert_eq!(next(expr, after).unwrap(), expected, "{expr} after {after}");
     }
 
@@ -1149,7 +1149,7 @@ mod tests {
         assert_next("5 10 * * *", &exact, at(2026, 1, 2, 10, 5));
         let mid_minute = civil::date(2026, 1, 1)
             .at(10, 4, 30, 0)
-            .to_zoned(TimeZone::UTC)
+            .to_zoned_datetime(TimeZone::UTC)
             .unwrap();
         assert_next("5 10 * * *", &mid_minute, exact);
     }
@@ -1240,7 +1240,7 @@ mod tests {
         ));
     }
 
-    fn paris(dt: civil::DateTime) -> Zoned {
+    fn paris(dt: civil::DateTime) -> ZonedDateTime {
         dt.in_tz("Europe/Paris").unwrap()
     }
 
@@ -1278,7 +1278,7 @@ mod tests {
         let after = "2026-10-25T01:10:00Z"
             .parse::<Timestamp>()
             .unwrap()
-            .to_zoned(TimeZone::get("Europe/Paris").unwrap());
+            .to_zoned_datetime(TimeZone::get("Europe/Paris").unwrap());
         assert_eq!(after.offset().seconds(), 3600);
         let fired = Cron::parse("30 2 * * *")
             .unwrap()

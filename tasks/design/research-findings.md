@@ -248,14 +248,14 @@ From the official docs (code.claude.com/docs/en/permission-modes and /auto-mode-
 - **Observability:**
   - `tracing =0.1.44` / `tracing-subscriber =0.3.23` (env-filter, fmt).
   - micromegas backend: `micromegas-tracing` (`tokio` feature, for
-    `TracingRuntimeExt`) + `micromegas-telemetry-sink`, pinned to the exact crates.io `=0.33.0`.
+    `TracingRuntimeExt`) + `micromegas-telemetry-sink`, pinned to the exact crates.io `=0.34.0`.
   - OTLP backend: `opentelemetry =0.33.1`, `opentelemetry_sdk =0.33.1`,
     `opentelemetry-otlp =0.33.1` (`default-features = false`, `http-proto`, `reqwest-blocking-client`;
     shares rig's reqwest 0.13), `tracing-opentelemetry =0.34.0` and
     `opentelemetry-appender-tracing =0.33.1`.
   - Both backends are compiled in by default, behind the bin crate's features
     `telemetry-micromegas` and `telemetry-otlp`; pinned exactly, like rig, because they are pre-1.0.
-  - Caveats: the micromegas pin is the crates.io 0.33.0 release. It has the builder knob for
+  - Caveats: the micromegas pin is the crates.io 0.34.0 release. It has the builder knob for
     span/thread streams (`with_cpu_tracing_enabled`, which replaced the
     `MICROMEGAS_ENABLE_CPU_TRACING` environment variable), reqwest 0.13 and `tracing` span capture
     with parentage in `TracingCaptureLayer`, whose field hook (`span_field_hook`) Fontaine sets to

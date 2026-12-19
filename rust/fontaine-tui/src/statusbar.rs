@@ -15,7 +15,7 @@ use fontaine_sdk::core::statusline::{
     DEFAULT_SCRIPT, Role, StatuslineProgram, StatuslineSnapshot, StatuslineState, StyledText,
     Values, used_percentage,
 };
-use jiff::{Timestamp, Zoned, tz::TimeZone};
+use jiff::{Timestamp, ZonedDateTime, tz::TimeZone};
 use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
@@ -164,7 +164,7 @@ fn percent(ratio: f64) -> u32 {
 /// When `reset` falls, as read on `now`'s calendar: the clock time today, `tomorrow`, the
 /// weekday within the week, the date beyond. Seven days out is today's weekday again, so it gets
 /// the date rather than a weekday that reads as this week.
-fn reset_label(reset: &Zoned, now: &Zoned) -> String {
+fn reset_label(reset: &ZonedDateTime, now: &ZonedDateTime) -> String {
     let days = now
         .date()
         .until(reset.date())
@@ -181,7 +181,7 @@ fn reset_label(reset: &Zoned, now: &Zoned) -> String {
 /// past the warning level. The reset is left out when the provider gives none or it has passed.
 /// The guardian's segment carries a `guardian ` prefix and shows only once a window is running
 /// hot. `None` when there is nothing to show: no data, or no window.
-fn quota_segment(usage: &AccountUsage, now: &Zoned) -> Option<(String, bool)> {
+fn quota_segment(usage: &AccountUsage, now: &ZonedDateTime) -> Option<(String, bool)> {
     let quota = usage.quota.as_ref()?;
     if quota.windows.is_empty() {
         return None;
@@ -202,7 +202,7 @@ fn quota_segment(usage: &AccountUsage, now: &Zoned) -> Option<(String, bool)> {
         let reset = window
             .reset_at
             .and_then(|at| Timestamp::try_from(at).ok())
-            .map(|at| at.to_zoned(now.time_zone().clone()))
+            .map(|at| at.to_zoned_datetime(now.time_zone().clone()))
             .filter(|reset| reset > now);
         if let Some(reset) = reset {
             text.push_str(&format!(" ({})", reset_label(&reset, now)));
@@ -324,7 +324,7 @@ pub(crate) fn hint(app: &App, command_line: Option<&str>, scripted: bool) -> Opt
 fn quota_runs(app: &App, role: UsageRole) -> Vec<StyledText> {
     let as_of = Timestamp::try_from(app.usage_as_of)
         .expect("the system clock is within jiff's range")
-        .to_zoned(TimeZone::system());
+        .to_zoned_datetime(TimeZone::system());
     let mut runs = Vec::new();
     for usage in app.usage.iter().filter(|usage| usage.role == role) {
         let Some((text, warn)) = quota_segment(usage, &as_of) else {
@@ -836,12 +836,12 @@ mod tests {
     }
 
     /// Friday 2026-11-06 10:00 UTC.
-    fn friday() -> Zoned {
+    fn friday() -> ZonedDateTime {
         at("2026-11-06T10:00:00+00:00")
     }
 
     // Parsed with the offset as its own zone, because a `Timestamp` would drop it.
-    fn at(rfc3339: &str) -> Zoned {
+    fn at(rfc3339: &str) -> ZonedDateTime {
         let offset = &rfc3339[rfc3339.len() - 6..];
         format!("{rfc3339}[{offset}]")
             .parse()
@@ -852,7 +852,7 @@ mod tests {
         QuotaWindow {
             label: label.into(),
             used_ratio,
-            reset_at: reset.map(|r| SystemTime::from(at(r).timestamp())),
+            reset_at: reset.map(|r| SystemTime::try_from(at(r).timestamp()).unwrap()),
         }
     }
 

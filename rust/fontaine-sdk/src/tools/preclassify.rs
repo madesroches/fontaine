@@ -183,13 +183,14 @@ impl Walk<'_> {
                     }
                 }
             }
-            Command::ExtendedTest(_, _) => self.out.unanalyzed = true,
         }
     }
 
     fn compound(&mut self, compound: &CompoundCommand) {
         match compound {
-            CompoundCommand::Arithmetic(_) => self.out.unanalyzed = true,
+            CompoundCommand::Arithmetic(_) | CompoundCommand::ExtendedTest(_) => {
+                self.out.unanalyzed = true;
+            }
             CompoundCommand::ArithmeticForClause(c) => {
                 self.out.unanalyzed = true;
                 self.list(&c.body.list);
