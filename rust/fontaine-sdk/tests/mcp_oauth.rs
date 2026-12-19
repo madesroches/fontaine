@@ -58,12 +58,17 @@ impl StateStore for MemStore {
     }
 }
 
-fn stored_credentials(token: &str) -> StoredCredentials {
-    serde_json::from_value(json!({
+/// rmcp only keeps a stored token whose recorded issuer matches the server's, so a fixture
+/// without one models a login that predates the check.
+fn stored_credentials(token: &str, issuer: Option<&str>) -> StoredCredentials {
+    let mut credentials = json!({
         "client_id": "test-client",
         "token_response": {"access_token": token, "token_type": "Bearer"},
-    }))
-    .expect("a stored-credentials JSON")
+    });
+    if let Some(issuer) = issuer {
+        credentials["issuer"] = json!(issuer);
+    }
+    serde_json::from_value(credentials).expect("a stored-credentials JSON")
 }
 
 fn http_spec(url: &str, store: &MemStore) -> ServerSpec {
@@ -132,7 +137,11 @@ async fn a_stored_token_is_sent_on_the_protocol_requests() {
         .await;
 
     let store = MemStore::default();
-    *store.0.lock().unwrap() = Some(stored_credentials("test-token"));
+    // The server publishes no AS metadata, so the legacy fallback records its token endpoint.
+    *store.0.lock().unwrap() = Some(stored_credentials(
+        "test-token",
+        Some(&format!("{}/token", server.uri())),
+    ));
     let spec = http_spec(&format!("{}/mcp", server.uri()), &store);
     let handle = tool_server();
     let connected = connect(
@@ -195,6 +204,51 @@ async fn no_token_turns_the_401_challenge_into_the_login_hint() {
         "{}",
         error.message
     );
+}
+
+#[tokio::test]
+async fn a_stored_token_without_a_recorded_issuer_is_not_sent() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/mcp"))
+        .respond_with(ResponseTemplate::new(401).insert_header(
+            "www-authenticate",
+            format!(
+                "Bearer resource_metadata=\"{}/.well-known/oauth-protected-resource\"",
+                server.uri()
+            ),
+        ))
+        .mount(&server)
+        .await;
+
+    let store = MemStore::default();
+    *store.0.lock().unwrap() = Some(stored_credentials("test-token", None));
+    let spec = http_spec(&format!("{}/mcp", server.uri()), &store);
+    let error = match connect(
+        &spec,
+        tool_server(),
+        &options(Gate::new(true)),
+        &Default::default(),
+        &|_| None,
+    )
+    .await
+    {
+        Ok(_) => panic!("the unconfirmed token must not authenticate"),
+        Err(error) => error,
+    };
+    assert!(
+        error.message.contains("fontaine mcp login remote"),
+        "{}",
+        error.message
+    );
+    let seen = server.received_requests().await.unwrap();
+    let sent = seen.iter().any(|request| {
+        request
+            .headers
+            .get("authorization")
+            .is_some_and(|value| value.to_str().unwrap_or_default() == "Bearer test-token")
+    });
+    assert!(!sent, "the token without an issuer was never sent");
 }
 
 #[tokio::test]
@@ -283,6 +337,7 @@ async fn an_expired_token_is_refreshed_before_it_is_sent() {
     *store.0.lock().unwrap() = Some(
         serde_json::from_value(json!({
             "client_id": "test-client",
+            "issuer": server.uri(),
             "token_response": {
                 "access_token": "stale-token",
                 "token_type": "Bearer",

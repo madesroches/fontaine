@@ -228,6 +228,12 @@ All notable changes are recorded here. The format follows
 
 ### Fixed
 
+- `rmcp` is upgraded to 3.16.0, which uses a stored OAuth token only for the authorization server
+  it was issued by. A login saved by an older build for a server whose metadata named no issuer is
+  cleared at the next connect, and the server fails with the `fontaine mcp login <name>` hint: sign
+  in once more. For an HTTP server whose metadata endpoints all answer 404/403 or similar, a login
+  recorded for an issuer is cleared too; a 5xx or transport error fails the connect and clears
+  nothing (#1023).
 - Closing a permission dialog, question or elicitation, or shrinking the input box, no longer
   leaves a run of empty rows between the transcript rows already in scrollback and the rows still
   held in the live area: once rows have been written above it, the held rows continue them and

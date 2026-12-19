@@ -498,6 +498,13 @@ async fn login_runs_the_oauth_flow_and_logout_clears_the_entry() {
     assert!(creds.contains("[mcp.github]"), "{creds}");
     assert!(creds.contains("wiremock-client"), "{creds}");
     assert!(creds.contains(&mcp_url), "{creds}");
+    // rmcp keeps a stored token only for the issuer it was recorded with.
+    let parsed: toml::Value = toml::from_str(&creds).unwrap();
+    let stored = parsed["mcp"]["github"]["credentials"]
+        .as_str()
+        .expect("the credentials are a JSON string");
+    let stored: serde_json::Value = serde_json::from_str(stored).unwrap();
+    assert_eq!(stored["issuer"], server.uri(), "{stored}");
 
     let out = s.run(&["mcp", "logout", "github"]).await;
     assert_eq!(out.code, Some(0), "{}\n{}", out.stdout, out.stderr);

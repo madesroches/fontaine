@@ -356,7 +356,8 @@ how the server's tools are judged.
    The entry also records the URL the token was issued for: a declaration whose `url` differs
    from the stored one never receives the token, and fails with a message naming
    `fontaine mcp login <name>` — so a project reusing a user-scope server's name cannot ride on
-   its login.
+   its login. A stored token is likewise used only for the authorization server that issued it;
+   if that server cannot be confirmed, the token is discarded and you sign in again.
 
 While a token is valid it is sent as `Authorization: Bearer` and refreshed as it expires; a
 refresh and a concurrent `fontaine mcp login` coordinate through the credentials lock, so they

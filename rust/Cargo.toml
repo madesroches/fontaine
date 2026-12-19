@@ -61,7 +61,7 @@ rig-memory = { version = "=0.47.2", features = ["fs"] }
 rig-tools = "=0.47.2"
 rig-rmcp = "=0.47.2"
 webpki-root-certs = "=1.0.12"
-rmcp = { version = "=3.14.0", default-features = false, features = ["auth", "client", "transport-child-process", "transport-streamable-http-client-reqwest"] }
+rmcp = { version = "=3.16.0", default-features = false, features = ["auth", "client", "transport-child-process", "transport-streamable-http-client-reqwest"] }
 rig-cassette = { version = "=0.47.2", features = ["http", "agent"] }
 # The Agent Client Protocol wire types only: the connection layer is Fontaine's own. The SDK crate is
 # a test-only client, and it pins this schema crate, so the two pins move together.
