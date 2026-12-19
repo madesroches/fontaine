@@ -203,6 +203,10 @@ All notable changes are recorded here. The format follows
   to a private `child` module and the `initialize` listing to `claude_subscription::listing`.
   **Breaking for SDK embedders** who imported `ModelRow`, `CliContext`, `Listing`, `cli_context` or
   `model_rows` from `claude_subscription::cli` (#1007).
+- `fontaine-tui`'s `accounts_screen.rs` becomes `accounts_screen/`: the text-field key handling that
+  six handlers repeated is one `TextField` with a `FieldEvent`-returning key handler, and the
+  screen is split into `add`, `edit`, `models`, `sign_in` and `list` files with its tests in
+  `tests.rs`. Nothing the user sees changes, and the module's public items are unchanged (#1008).
 
 ### Fixed
 
