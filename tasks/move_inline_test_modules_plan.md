@@ -84,16 +84,20 @@ Per the issue, each crate is its own unit; do them as one commit per crate.
    `cargo nextest list -p fontaine-tui -p fontaine-sdk --lib --message-format oneline > <scratch>/before.txt`.
 2. **fontaine-tui** (one commit): move the test modules of `app.rs`, `transcript.rs`,
    `screen.rs` (plus `rows`), and `commands.rs` (`tests` and `device_tests`) as described above.
+   Run the content-preservation check (step 6), then `cargo fmt`, before committing the crate.
 3. **fontaine-sdk** (one commit): move the test modules of `agents/tree.rs`,
-   `core/agent/mcp_supervisor.rs`, `core/schedule.rs`, `core/gate.rs`.
+   `core/agent/mcp_supervisor.rs`, `core/schedule.rs`, `core/gate.rs`. Run the content-preservation
+   check (step 6), then `cargo fmt`, before committing the crate.
 4. Re-run the list into `after.txt` and `diff` it against `before.txt`: it must be empty.
-5. `cargo fmt` (de-indentation must leave rustfmt with nothing to change), `cargo clippy
+5. `cargo fmt --check` (rustfmt may reflow a few lines that now fit in 100 columns; that is
+   expected, not a sign of a non-mechanical move), `cargo clippy
    --all-targets -- -D warnings`, `cargo nextest run -p fontaine-tui -p fontaine-sdk`, and the
    Windows clippy check (`IMGUI_SYS_SKIP_CC=1 cargo clippy --all-targets --target
    x86_64-pc-windows-gnu -- -D warnings`) since some tests are `cfg`-gated per platform.
-6. Check the move is content-preserving: for each file, the removed lines (de-indented) equal the
-   added `tests.rs` lines, e.g. `git diff --stat` shows matching counts, and
-   `git diff -M --color-moved=dimmed-zebra` shows only moved lines plus the `mod tests;` stubs.
+6. Check the move is content-preserving, before running `cargo fmt`: run
+   `git diff --color-moved=dimmed-zebra --color-moved-ws=allow-indentation-change`; only moved
+   lines, the `mod tests;` stubs and the removed `mod tests {`/`}` wrapper lines may show as
+   non-moved.
 
 A mechanical way to do each move that guarantees byte-preservation (implementer's choice):
 take lines from the line after `mod tests {` to the line before the final `}`, strip one leading
@@ -117,15 +121,6 @@ change), and leave such lines un-dedented if found.
 - `rust/fontaine-sdk/src/core/gate.rs`, new `rust/fontaine-sdk/src/core/gate/tests.rs`
 - `tasks/design/testing.md:186` — "the vt100 harness in `fontaine-tui/src/screen.rs`" becomes
   `fontaine-tui/src/screen/tests.rs`.
-
-## Trade-offs
-
-- **`device_tests` as its own file vs. folded into `commands/tests.rs`.** Folding it in as a
-  nested module would change its path to `commands::tests::device_tests`; a sibling file keeps the
-  test list identical, which is the check that proves the move is mechanical.
-- **Nested `ghost`/`replay`/`emulated` stay inline.** Moving them to `tests/ghost.rs` etc. would
-  shrink `tests.rs` further, but the issue asks only to move the test modules out of the
-  production files.
 
 ## Decisions
 
