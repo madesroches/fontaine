@@ -18,13 +18,13 @@ small and both touch only this crate.
 
 ### `app.rs`
 
-- `App` (`app.rs:109`) owns the screen, bindings, sessions (`Live`, `:88`, each with a
+- `App` (`app.rs:107`) owns the screen, bindings, sessions (`Live`, `:87`, each with a
   `mirror: Mirror`), the idle mirror, pairing state, notices and the clock.
 - `Mirror` (`app.rs:133`, `impl` at `:817`) is one session's Android-side state on top of
   `fontaine_remote::mirror::Transcripts`: `viewing`, `status`, `dialog`, `answer_sent`,
   `reconnecting`, `notice: Option<SessionNotice>`, `ids: MessageIds`. Its helpers are
-  `SessionNotice` (`:102`), `NOTICE_TTL` (`:53`), `MAIN_ONLY` (`:26`), `rank` and `age` (just after
-  the `impl`). `Mirror::view` (`:1103`) builds the `View` the renderer reads.
+  `SessionNotice` (`:100`), `NOTICE_TTL` (`:53`), `MAIN_ONLY` (`:26`), `rank` and `age` (just after
+  the `impl`). `Mirror::view` (`:1130`) builds the `View` the renderer reads.
 - `App` reaches into `Mirror`'s private fields directly: `live.mirror.reconnecting = Some(0)` in
   `pause` and on `SessionDown`, `reconnecting = None` and `answer_sent = false` in `session_up`,
   and `s.mirror.status` in `session_names` and `groups` (`SessionState::Connecting` while it is
@@ -34,7 +34,7 @@ small and both touch only this crate.
 - The `View` types (`View`, `DialogView`, `AgentChip`, `AgentHeader`, `ModeView`, `ModeChoice`,
   `HomeGroup`, `SessionRow`, `SessionState`, `IdleState`, `row_label`, `agent_combo_label`) are
   public in `app.rs` and used by `ui`.
-- `#[cfg(test)] pub(crate) mod fixtures` (`app.rs:1252`) builds paired `App`s and is used by
+- `#[cfg(test)] pub(crate) mod fixtures` (`app.rs:1249`) builds paired `App`s and is used by
   `app.rs`'s tests and `ui/tests.rs` (`crate::app::fixtures::…`). The inline `mod tests`
   (`app.rs:1349`–`:2660`) mixes App navigation tests with Mirror behaviour tests.
 
@@ -98,7 +98,10 @@ Mirror` and the whole `impl Mirror` (including `view`, `chips`, `header`, `statu
   the moved tests still names `app::MAIN_ONLY`; today nothing does, so no re-export.
 - Methods `App` calls become `pub(crate)`: `send_prompt`, `view_agent`, `stop_agent`,
   `mode_choices`, `set_mode`, `answer_approval`, `answer_question`, `on_client_event`,
-  `age_notice`, `view`.
+  `age_notice`, `view`. The tests staying in `app.rs` also call `can_answer` (via
+  `app.mirror().can_answer()`), so it becomes `pub(crate)` too.
+- `NOTICE_TTL` becomes `pub(crate)` in `mirror.rs`; `app.rs`'s tests module imports it for the
+  notice-aging tests that stay.
 - `App`'s direct field writes become three small `pub(crate)` methods on `Mirror`, so its fields
   stay private to `mirror.rs`:
   - `link_down(&mut self)` — `reconnecting = Some(0)` (used by `pause` and `SessionDown`);
@@ -119,7 +122,7 @@ Mirror` and the whole `impl Mirror` (including `view`, `chips`, `header`, `statu
   `a_disconnect_mid_approval_sends_no_answer_and_the_snapshot_reopens_it`,
   `a_question_is_answered_with_one_option_and_a_multi_select_is_left_to_the_host`,
   `a_host_only_dialog_says_the_host_is_waiting`, `a_slash_line_is_a_slash_and_other_text_a_prompt`,
-  `with_lines`, `a_host_that_classifies_lines_gets_every_line_as_a_line`,
+  `a_host_that_classifies_lines_gets_every_line_as_a_line`,
   `a_shell_line_to_an_older_host_is_refused_locally`, `message_ids_differ`,
   `a_rejected_prompt_and_host_notices_reach_the_view`,
   `a_host_warning_after_an_answer_reopens_the_dialog`,
@@ -146,7 +149,7 @@ Mirror` and the whole `impl Mirror` (including `view`, `chips`, `header`, `statu
   tests, `a_down_session_refuses_input_until_it_is_back`, the naming tests with
   `identity_status`, the notice-aging tests with `info` (they drive `App::tick`), the group/row
   tests, `events_before_the_session_starts_are_ignored`, and `status_event`'s users. A helper
-  moves with its users; one used on both sides goes into `fixtures`.
+  moves with its users (`with_lines` moves with the tests above that use it); one used on both sides goes into `fixtures`.
   Test bodies are moved verbatim; only `use` lines change.
 
 ### Half 2 — `src/input.rs`, the portable reducer
@@ -206,16 +209,15 @@ pub fn pinch_may_start(screen: &Screen, chrome: Chrome, transcript: Option<Rect>
     point: (f32, f32)) -> bool;
 ```
 
-`Action` needs `#[derive(Debug, PartialEq)]` for `Effect`'s derives; `ClientMsg`, `Ticket` and
-`BindingId` must support them, else `Effect` derives `Debug` only and tests match with
-`matches!`. Decide by what compiles; no wire type changes for it.
+Add `#[derive(Debug, PartialEq)]` to `Action`; its payloads (`ClientMsg`, `Ticket`, `BindingId`)
+already derive both.
 
 Each `Tap` arm of `Input::tap` reproduces `handle_tap` exactly, with the platform calls replaced
 by effects in the same order (e.g. `Back` → chrome via `chrome_after`, `app.back_home()`, then
 `[RefreshBindings, Perform(action)]`; `SubmitField` on Session/Scan → clear field + note
-wholesale, `[HideKeyboard, Perform(..)]` only when there is an action, chrome `sent()`). A
+wholesale, `HideKeyboard` always on Session/Scan, followed by `Perform(action)` only for `Some(action)`, chrome `sent()`). A
 `Perform` is emitted only for `Some(action)`. `paste` holds the per-screen rule and re-checks the
-screen (it may have changed between the effect and the read). `copy_failed` sets the
+screen so `paste` is safe to call on its own. `copy_failed` sets the
 `"cannot copy to the clipboard"` notice. `after_events` holds the post-loop order of `input`:
 Back's chrome close (with `HideKeyboard` when it was `Composing`), then `Home` as `tap(Tap::Back)`,
 then `keys::apply` for each key, then a submit through `tap(Tap::SubmitField)` when anything asked
@@ -269,7 +271,9 @@ Commit 2 — input reducer:
    this size; use `src/input/tests.rs` if they exceed ~300 lines). Add `pub mod input;`.
 6. Re-export `Tap` from `ui/state.rs`; replace `ui/tests.rs`'s `fn mirror` with `chrome_after`.
 7. Rewrite `handle_tap` and the decision parts of `input` in `android/mod.rs` as above.
-8. Checks: as step 4, plus the Android compile check (see Testing Strategy).
+8. Checks: as step 4, plus the Android compile check, `cargo ndk -t arm64-v8a --platform 26
+   clippy -p fontaine-android --all-targets -- -D warnings` (CI's line; if no Android toolchain is
+   available locally, the PR's CI Android job is the check).
 9. Update the workspace-layout line for `fontaine-android` in `tasks/fontaine_harness_plan.md`
    (`:238`) to list the portable `mirror` and `input` modules.
 
@@ -310,10 +314,10 @@ line for `fontaine-android` gains the new portable modules.
   after (`cargo nextest run -p fontaine-android`).
 - **Half 2**, unit tests in `input.rs` on host, one per decision:
   - paste: Session inserts at the cursor; Scan replaces with the trimmed text; Home/Confirm/
-    Pairing/Error yield no `ReadClipboard` and leave the field; `paste` after the screen changed
-    to a non-field screen does nothing;
+    Pairing/Error yield no `ReadClipboard` and leave the field; `paste` on a non-field screen
+    does nothing;
   - submit: Session with text → `Perform(Send(..))`, field cleared, chrome `Reading`,
-    `HideKeyboard`; Scan with a ticket link → screen `Confirm`, no `Perform`; other screens → no
+    `HideKeyboard`; Scan with a ticket link → screen `Confirm`, effects exactly `[HideKeyboard]`; other screens → no
     effects, field and chrome unchanged; an empty field via keys/IME does not submit;
   - copy/cut/copy-blocks: empty selection → no effect; non-empty → `WriteClipboard` with the
     right `then`; `copied(Cut)` removes the selection; `copied(ClearBlockSelection)` →
@@ -329,10 +333,9 @@ line for `fontaine-android` gains the new portable modules.
     session screen.
   Tests build state with `app::fixtures` (`paired()`, `ticket()`).
 - The existing `ui/tests.rs` ImGui tests keep passing with `chrome_after` in place of the copy.
-- **Android compile**: `android/mod.rs` is not built on host. Build it with the crate's Android
-  target the CI uses (`cargo ndk`/`build-apk.sh` path, or at least
-  `cargo clippy -p fontaine-android --target aarch64-linux-android -- -D warnings` when the target
-  and NDK are installed). If no Android toolchain is available locally, the PR's CI Android job
+- **Android compile**: `android/mod.rs` is not built on host. Build it with CI's line
+  (`.github/workflows/android.yml:40`) when the target and NDK are installed:
+  `cargo ndk -t arm64-v8a --platform 26 clippy -p fontaine-android --all-targets -- -D warnings`. If no Android toolchain is available locally, the PR's CI Android job
   is the check, and the PR says so.
 
 ## Manual Verification
