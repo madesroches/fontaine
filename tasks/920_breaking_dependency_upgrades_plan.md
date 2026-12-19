@@ -71,9 +71,9 @@ difference. A group is reverted (and recorded in `## Decisions` with the reason)
 - **serde_jcs 1.0.** Lands only if `jcs` output is byte-identical: the `digest.rs` tests
   `floats_and_large_integers_separate_the_rules`, `astral_and_high_bmp_keys_sort_differently` and
   `the_rules_agree_on_ordinary_values` are the byte pin and must pass unchanged. Add the missing
-  cases to `the_rules_agree_on_ordinary_values` (fractional floats such as 0.1, 1e-7, escapes of
-  `"`, `\`, tab, `\u001f` and U+2028) and `1e21` to `floats_and_large_integers_separate_the_rules`,
-  committed on serde_jcs 0.2 **before** the bump.
+  cases to `the_rules_agree_on_ordinary_values` (fractional floats such as 0.1, exponent-form
+  numbers 1e21 and 1e-7, escapes of `"`, `\`, tab, `\u001f` and U+2028), committed on serde_jcs
+  0.2 **before** the bump.
 - **brush-parser 0.5.** The golden adversarial set and both parser users' tests must pass
   unchanged; any input that used to fall through to the guardian must still fall through.
 - **jiff 1.x.** Preserve the `tzdb-*` feature set's meaning (system tz with bundled fallback;
@@ -81,7 +81,7 @@ difference. A group is reverted (and recorded in `## Decisions` with the reason)
   shown in snapshots must not change.
 - **htmd 0.8.** `html_becomes_markdown` in `fontaine-sdk/tests/webfetch.rs` must pass unchanged
   (assertions not loosened).
-- **windows-sys 0.101.** Verified with the Windows cross-clippy only; same behavior, new paths.
+- **windows-sys 0.101.** Verified by the Windows cross-clippy locally and by the `check` job's `windows-latest` run in CI; same behavior, new paths.
 - **dear-imgui-sys 0.24.** Lands if the host-tested ImGui layer and the Android build in CI
   pass; no on-device check in this run.
 - **lsp-types, agent-client-protocol-schema 1.26.** Not bumped: blocked by `async-lsp` and
@@ -112,13 +112,16 @@ maintainer wants it), caret floors.
    --no-run`, `../.github/scripts/check-examples-fresh.sh`, `cargo nextest run`, `cargo test
    --doc`, rustdoc with `-D warnings`, `cargo deny check`, the three evals (two `--guardian fixture`, one `--guardian none`), the pg2
    clippy/rustdoc, and the Windows cross-clippy. The local set cannot compile the Android-only
-   layer or run the SDK compat suite: the PR's `Android` (`.github/workflows/android.yml`, cargo
-   ndk clippy + APK) and `sdk-compat` CI jobs gate the jni/android-activity/dear-imgui-sys and
-   rig/rmcp commits respectively; a red run there means reverting that group's commit.
+   layer, run the SDK compat suite or run the tests on Windows: the PR's `Android`
+   (`.github/workflows/android.yml`, cargo ndk clippy + APK) and `sdk-compat` CI jobs gate the
+   jni/android-activity/dear-imgui-sys and rig/rmcp commits respectively, and the `check` job's
+   `windows-latest` run gates every group; a red run there means reverting that group's commit.
 9. Apply the accept/revert rule to each group; record every revert in `## Decisions`. Attribute a
    full-gate failure by bisecting the per-group commits (`git bisect` or checking out each group
    commit in order) and apply the rule to the first group commit that turns it red — never fix
-   forward by accepting a changed snapshot or loosening an assertion.
+   forward by accepting a changed snapshot or loosening an assertion. A Windows-only failure is
+   attributed by checking that CI job's results on the group commits in order (e.g. pushing the
+   group commits stepwise).
 10. `CHANGELOG.md` `[Unreleased]` > `Changed`: one line naming the landed runtime bumps "(#920)".
    If the rig group lands, also add a `**Breaking for SDK embedders:**` line: `fontaine_sdk::ToolExecutionError`
    now comes from rig-core 0.47, so embedders depending on rig-core directly must move to 0.47 or
@@ -155,7 +158,7 @@ statusbar tests and snapshots), gix (unit tests in `trust.rs`, `git.rs`, `git_fa
 (headless contract tests), minisign (update tests), qrcode (TUI QR and Android scan tests),
 windows-sys (Windows cross-clippy), dear-imgui-sys (host-tested ImGui layer, Android CI build).
 serde_jcs: the three existing `digest.rs` pin tests pass unchanged, with the extended cases in
-`the_rules_agree_on_ordinary_values` and `floats_and_large_integers_separate_the_rules` (1e21), because a serde_jcs change would silently
+`the_rules_agree_on_ordinary_values`, because a serde_jcs change would silently
 invalidate stored audit and MCP approval digests — the kind of failure no other test sees.
 `cargo deny check` covers the licenses and advisories of the new graph.
 
