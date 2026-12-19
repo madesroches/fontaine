@@ -101,7 +101,7 @@ no side record: the summary entry by `summary_author()` *is* the record.
   `rig_core::tool::facts::LinesShown` (facts.rs:121) must be computed by the caller.
 - `Write` now refuses to replace an existing file not read (or changed) since it was seen
   (write.rs:104–175, message "has not been read by you since rig started" / "changed since you last
-  read or wrote it"). This matches Claude Code's Write, which also requires a prior Read.
+  read or wrote it").
 - `read` description rewritten in 0.47.1 (read.rs:195–203): the PowerShell-fallback substitutions in
   `notebook.rs:742–745` no longer match and would silently do nothing.
 - `read` output gains a CRLF/mixed line-ending note when the file is not LF (read.rs:407–413).
@@ -150,8 +150,7 @@ no side record: the summary entry by `summary_author()` *is* the record.
 Vendor 0.46's `redact::json_text` (and its private helpers `closing_quote`,
 `escaped_may_hold_secret`, `is_token_byte`, `may_be_secret`) into the existing `fontaine-sdk/src/core/redact.rs` (the bug-report scrubber), `pub fn json_text(&str) ->
 Cow<str>`, calling 0.47's public `rig_core::redact::text` for each string literal. Its JSON framing is
-byte-preserving, but per-string redaction now follows 0.47's `redact::text` (whose rules changed), so some redacted strings may differ; exact-match tests hit by those rules are updated (re-serializing through `redact::json` would reorder keys and break exact-match
-tests and evidence lines). Keep its doctests as unit tests. Header comment credits rig-core (MIT)
+byte-preserving, but per-string redaction now follows 0.47's `redact::text` (whose rules changed), so some redacted strings may differ; exact-match tests hit by those rules are updated (re-serializing is not byte-preserving). Keep its doctests as unit tests. Header comment credits rig-core (MIT)
 for the origin. Callers: `claude_subscription/protocol.rs:903`, `fontaine/src/telemetry/content.rs:92`.
 Update the `core/redact.rs` module doc (lines 1–3, "scrubs text for bug reports") to cover the telemetry and
 provider-evidence callers too.
@@ -190,8 +189,9 @@ Fontaine keeps its own triggers and gate; rig-memory 0.47.2 supplies cut, reques
      non-empty (the split-turn two-call path). `instructions` also states the cap ("Keep the summary
      under N tokens.", N = `summary_cap`) so the model aims under it, and each request's `max_tokens`
      is clamped to it: `request.max_tokens = request.max_tokens.map(|m| m.min(cap))`; when that is None and
-     `spec.context_window` is known, `Some(rig_memory::clamp_max_tokens(spec, input, cap))` where `input` is the
-     request's estimated tokens (`rig_memory::request_tokens` over its preamble and messages); when neither the
+     `spec.context_window` is known, `Some(rig_memory::clamp_max_tokens(spec, input, cap))` where `input` is
+     `rig_memory::request_tokens((None, None), &request.chat_history, None)` (in 0.47 the preamble is a
+     `Message::System` inside `chat_history`; `CompletionRequest` has no preamble field); when neither the
      output limit nor the window is known, `max_tokens` stays unset, as in 0.46
      (0.47 asks for the full output limit, and a cap enforced only through `max_tokens` would make
      the model hit the limit and `summary_text` reject it as truncated). With a separate summarizer,
@@ -223,7 +223,11 @@ Fontaine keeps its own triggers and gate; rig-memory 0.47.2 supplies cut, reques
 
 - `builtins.rs` `*_for` constructors build `root: Root { workspace: Arc::new(Local), base:
   Some(base), confine: confine.confined() }` (keep the existing `seen` sharing). `search.rs` and
-  `notebook.rs` call `x.root.place(..)` and `x.root.workspace` where they used the three fields.
+  `notebook.rs` call `x.root.place(..)` and `x.root.workspace` where they used the three fields; the
+  ls/grep footprints (`builtins.rs` ~76-77 and ~276-277, feeding `search::footprint`) read
+  `self.list.root` / `self.search.root` instead of `self.list.workspace` / `self.list.base`. Fontaine's
+  own `NotebookEdit` (`notebook.rs` ~445-459) is its own struct and keeps its `workspace`/`base`/`confine`
+  fields, so `tools_choke_point.rs` construction of it is unchanged.
 - `scope.rs` uses `<dyn Workspace>::resolve` / `::place` on `Local` so `Scope::find` and the confined
   tools keep using one rule; update the module comment naming `fs::place`.
 - `clip` → `rig_tools::excerpt(line, None, n).kept()` at all six call sites (five files).
@@ -314,8 +318,8 @@ Fontaine keeps its own triggers and gate; rig-memory 0.47.2 supplies cut, reques
 - `tasks/design/permissions.md` (~49): `rig_tools::fs::place` → `<dyn Workspace>::place` / `Root::place`.
 - `tasks/design/research-findings.md` (~232): rig-tools file tools hold a `Root { workspace, base, confine }`, and
   `Root::place` / `<dyn Workspace>::place` resolve paths (`fs::place` and the per-tool `confine` field are gone).
-- `docs/telemetry.md` (~106-107, "around the summarizer call") and `docs/headless.md` (~170, "compacted by a
-  summarizing call"): make the call plural (a split-turn compaction makes two).
+- `docs/telemetry.md` (~106-107, "around the summarizer call") and `docs/headless.md` (~170–173, "compacted by a
+  summarizing call"): make both mentions of the call plural (a split-turn compaction makes two).
 - `docs/tui.md` (~905) and the `core/context.rs` module doc: the messages row counts the way the compaction
   trigger does; the prompt, instruction and tool rows use rig's byte heuristic.
 - `docs/tools.md`: `write` refuses to replace a file not read first (or changed since); a dangling
@@ -383,4 +387,13 @@ Unit and integration (no live APIs):
 
 ## Open Questions
 
-None.
+- Should an in-root dangling symlink whose target is a missing path elsewhere inside the root take the
+  `tracked_edit` fast path (`targets.rs` ~191) now that 0.47's `real_path` resolves it, or stay with the
+  guardian as today (where it stops at `is_symlink`)? The code can't settle it: it is a trust-tier choice.
+  If it stays with the guardian: record it as a Behavior change and a master-plan Decisions line, reword the
+  `targets.rs:277` check as covering the link-loop case, and add a `permissions_fast_edits.rs` test next to :294.
+- Should the `write` read-first rule apply after `--resume`/`--continue`? `Seen` is rebuilt empty on every
+  runtime start (`AgentRuntime::new`, `agent.rs` ~428), so every write to an existing file is refused
+  until it is read again, and Claude Code parity is unverified for resumed sessions. Choose: observe
+  `claude -p --resume` and then either seed `Seen` from the logged `FilesRead` on resume, or record a dated
+  Decisions line and mention the resume behaviour in Behavior change 1 and `docs/tools.md`.
