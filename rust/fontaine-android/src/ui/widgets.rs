@@ -216,23 +216,18 @@ pub(super) fn combo<'ui>(
     // The `##` hides the id: the box shows only the preview, not a label beside it.
     let id = format!("##{id}");
     ui.set_next_item_width(avail_width(ui));
+    let was_open = ui.is_combo_open(&id);
     // The text color is for the preview only, so the list items keep the default one.
     let open = {
         let _color = color.map(|color| ui.style_color(Col::Text, color));
         ui.combo(&id, preview)
     };
     // The popup is opened inside the call, so a press that became a drag, which scrolls the
-    // drawer, closes the list instead of picking from it. A drag that began inside the list is
-    // its scroll bar's, which a long list needs.
-    if open.is_some() && ui.is_mouse_drag_past_threshold(0) {
-        let from = ui.io().mouse_clicked_pos(0);
-        let (at, size) = (ui.window_pos(), v2(ui.window_width(), ui.window_height()));
-        let began_inside =
-            from.x >= at.x && from.x < at.x + size.x && from.y >= at.y && from.y < at.y + size.y;
-        if !began_inside {
-            ui.close_current_popup();
-            return None;
-        }
+    // drawer, closes the list instead of picking from it. A list already open when the press
+    // began is being dragged by its own scroll bar, which a long list needs.
+    if open.is_some() && !was_open && ui.is_mouse_drag_past_threshold(0) {
+        ui.close_current_popup();
+        return None;
     }
     // An open combo's popup Begin overwrites the last-item data, so only a closed one has its own
     // rect to record.

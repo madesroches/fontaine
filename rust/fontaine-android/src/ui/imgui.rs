@@ -578,6 +578,19 @@ impl Ui<'_> {
         open.then(|| ComboToken { _ui: PhantomData })
     }
 
+    /// Whether the list of the combo labelled `label`, about to be submitted in the current ID
+    /// scope, is open: ImGui keys it by the label's ID hashed with a fixed name.
+    pub(super) fn is_combo_open(&self, label: &str) -> bool {
+        let label = cstr(label);
+        let popup = c"##ComboPopup";
+        // SAFETY: `&self` proves a frame is open; both strings are NUL-terminated, and a data
+        // size of 0 hashes up to the terminator.
+        unsafe {
+            let id = sys::igGetID_Str(label.as_ptr());
+            sys::igIsPopupOpen_ID(sys::igImHashStr(popup.as_ptr(), 0, id), 0)
+        }
+    }
+
     pub(super) fn is_popup_open(&self, name: &str) -> bool {
         let name = cstr(name);
         // SAFETY: `&self` proves a frame is open; `name` is NUL-terminated.

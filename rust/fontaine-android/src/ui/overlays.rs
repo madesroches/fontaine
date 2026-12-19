@@ -394,9 +394,7 @@ fn drawer(
         return;
     };
     #[cfg(test)]
-    {
-        super::widgets::record_window_rect(ui, "drawer-window");
-    }
+    super::widgets::record_window_rect(ui, "drawer-window");
     if wanted {
         drawer_body(ui, view, frame, state, rects, opening, taps);
         // A press outside the drawer, on the dimmed transcript, closes it.

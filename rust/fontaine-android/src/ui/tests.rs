@@ -1100,12 +1100,60 @@ fn a_drag_inside_a_long_agent_list_keeps_it_open() {
     assert!(h.tap(&view, &mut state, "agent-combo").is_empty());
     let row = rect_of("agent-1");
     let (x, y) = (row.x + row.w * 0.5, row.y + row.h * 0.5);
-    h.frame(&view, &mut state, Input::Move(x, y));
-    h.frame(&view, &mut state, Input::Down(x, y));
+    let mut taps = h.frame(&view, &mut state, Input::Move(x, y));
+    taps.extend(h.frame(&view, &mut state, Input::Down(x, y)));
     for i in 1..=6 {
-        h.frame(&view, &mut state, Input::Move(x, y - 8.0 * i as f32));
+        taps.extend(h.frame(&view, &mut state, Input::Move(x, y - 8.0 * i as f32)));
     }
     assert!(drawn("agent-1"), "the drag closed the list");
+    taps.extend(h.frame(&view, &mut state, Input::Up(x, y - 48.0)));
+    taps.extend(h.frame(&view, &mut state, Input::None));
+    assert!(taps.is_empty(), "{taps:?}");
+}
+
+#[test]
+fn a_drag_from_the_closed_mode_box_scrolls_the_drawer_and_leaves_the_list_shut() {
+    let skills: Vec<_> = (0..15)
+        .map(|i| json!({ "name": format!("skill-{i:02}"), "hint": "" }))
+        .collect();
+    let mut app = paired();
+    app.on_client_event(crate::app::fixtures::snapshot(json!({
+        "status": { "mode": "manual", "model": "m", "skills": skills,
+            "modes": ["manual", "acceptEdits", "auto", "afk"] },
+    })));
+    let view = app.view();
+    let mut h = Harness::new();
+    let mut state = UiState::default();
+    open_commands(&mut h, &view, &mut state);
+    let box_ = rect_of("mode-combo");
+    let (x, y) = (box_.x + box_.w * 0.5, box_.y + box_.h * 0.5);
+    let taps = drag(&mut h, &view, &mut state, (x, y), (x, y - 20.0), 8);
+    assert!(taps.is_empty(), "{taps:?}");
+    for _ in 0..3 {
+        h.idle(&view, &mut state);
+    }
+    assert!(!drawn("mode-auto"), "the drag opened the list");
+    assert!(
+        rect_of("mode-combo").y < box_.y,
+        "the drawer did not scroll"
+    );
+}
+
+#[test]
+fn a_press_during_a_fling_does_not_insert_a_command() {
+    let app = app_with_skills(15);
+    let view = app.view();
+    let mut h = Harness::new();
+    let mut state = UiState::default();
+    open_commands(&mut h, &view, &mut state);
+    let from = rect_of("cmd-cost");
+    let (x, y) = (from.x + from.w * 0.5, from.y + from.h * 0.5);
+    let taps = drag(&mut h, &view, &mut state, (x, y), (x, y - 100.0), 6);
+    assert!(taps.is_empty(), "{taps:?}");
+    // The fling is still running: this press stops it.
+    let taps = h.press(&view, &mut state, x, y);
+    assert!(taps.is_empty(), "{taps:?}");
+    assert_eq!(state.chrome, Chrome::Drawer);
 }
 
 fn wide_session(chars: usize) -> App {
