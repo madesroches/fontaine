@@ -31,8 +31,8 @@ matter to them. Every module contains `use super::*;`, which resolves the same w
 body is inline or in `tests.rs`.
 
 Precedent: `fontaine-sdk/src/core/checkpoint.rs` + `checkpoint/tests.rs`,
-`core/project_env.rs` + `project_env/tests.rs`, `core/plugin_ops.rs` + `plugin_ops/tests.rs`,
-`fontaine-tui/src/ui/mod.rs` + `ui/tests.rs` — the non-`mod.rs` layout (`foo.rs` next to `foo/`).
+`core/project_env.rs` + `project_env/tests.rs`, `core/plugin_ops.rs` + `plugin_ops/tests.rs` — the
+non-`mod.rs` layout (`foo.rs` next to `foo/`).
 
 `screen.rs:642` `rows` is a `#[cfg(test)]` free function used only by the `tests` module (and its
 nested `emulated` module through `use super::*`); no other file calls `screen::rows`.
@@ -97,15 +97,16 @@ Per the issue, each crate is its own unit; do them as one commit per crate.
 6. Check the move is content-preserving, before running `cargo fmt`: run
    `git add -N <new tests.rs files>` (intent-to-add, so the untracked files show in the diff), then
    `git diff --color-moved=dimmed-zebra --color-moved-ws=allow-indentation-change`; only moved
-   lines, the `mod tests;` stubs and the removed `mod tests {`/`}` wrapper lines may show as
-   non-moved.
+   lines, the `mod tests;`/`mod device_tests;` stubs, the removed `mod tests {`/`mod device_tests {`/`}`
+   wrapper lines, and the dropped `#[cfg(test)]` on `screen.rs`'s `rows` may show as non-moved.
 
 A mechanical way to do each move that guarantees byte-preservation (implementer's choice):
 take lines from the line after `mod tests {` to the line before the final `}`, strip one leading
 4-space indent from non-empty lines, write to `tests.rs`; then truncate the source after the
-`#[cfg(test)]` line and append `mod tests;`. Apply it per module in `commands.rs` (`tests`
-:1214–1948, `device_tests` :1950–EOF); in `screen.rs` the cut starts at the `rows` doc comment
-(:641), with `rows` copied to the top of `screen/tests.rs`.
+`#[cfg(test)]` line and append `mod tests;`. Move a file's test modules bottom-up (last one first) so each truncation removes only the module
+being moved: in `commands.rs`, `device_tests` (:1950–EOF) first, then `tests` (:1214–1948). In
+`screen.rs`, `rows` is copied to the top of `screen/tests.rs`, the file is truncated before the
+`rows` doc comment (:641), and both `#[cfg(test)]` and `mod tests;` are appended.
 
 ## Files to Modify
 
