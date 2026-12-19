@@ -24,7 +24,6 @@ pub use self::load::{
     CliRules, EnvLookup, LayerDiagnosis, LayerOutcome, LoadParams, PROJECT_DIR, PROJECT_FILE,
     PROJECT_LOCAL_FILE, USER_FILE, check_roles, check_statusline, diagnose, load,
 };
-pub(crate) use self::merged::union_hooks;
 pub use self::merged::{
     Afk, Agents, AutoMode, Checkpoints, Context, DEFAULT_CHECKPOINT_FILE_BYTES,
     DEFAULT_CHECKPOINT_SESSION_BYTES, DEFAULT_GOAL_MAX_TURNS, DEFAULT_MAX_USAGE_WAIT_SECS,

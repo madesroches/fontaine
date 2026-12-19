@@ -8,12 +8,13 @@ use super::settings::{
     RetrySection, Scanner, Settings, StatuslineSection, TelemetryBackend, TelemetrySection,
     ThemeName, ToolSearch, TuiSection, WebsearchBackend, WebsearchSection,
 };
-use super::{Column, Config, MainSource, Origin, PermissionMode, Slot};
+use super::{Column, Config, MainSource, Origin, PermissionMode, Slot, USER_FILE};
 use crate::core::permission_rules::RuleSource;
 use crate::core::permission_rules::SourcedRule;
 use crate::core::permission_rules::parse_rule;
+use crate::core::plugins::{PluginContributions, PluginError, plugin_origin};
 use crate::tools::tls::NetworkSettings;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1083,6 +1084,80 @@ pub(crate) fn union_hooks(target: &mut Vec<Hook>, items: Option<&[Hook]>, origin
                 ..item.clone()
             }),
         }
+    }
+}
+
+impl Config {
+    /// Merges plugin hooks, servers and deny/ask rules into the resolved configuration. Plugin
+    /// entries only tighten: hooks carry `user_trust: false` so their `allow`/`retry` never
+    /// counts, and servers start without the workspace-trust gate (install approved them). A
+    /// composed server name that collides with a configured non-plugin server is an error naming
+    /// the plugin. Re-applying replaces the previous plugin contributions, so the
+    /// session-switch path, which reuses the already-resolved config, converges to the current
+    /// registry rather than accumulating removed or changed plugins.
+    pub fn apply_plugins(&mut self, plugins: &PluginContributions) -> Result<(), PluginError> {
+        // Strip the previous application first: the session-switch path reuses the resolved
+        // config, so a plugin removed, disabled or changed since the last application must not
+        // leave its old hooks, servers or rules behind. A hook the plugin only lent its
+        // attribution to (an identical hook of another scope) survives; its attribution is
+        // cleared and the re-application below re-derives it.
+        self.hooks
+            .retain(|_, hook| hook.origin.slot != Slot::Plugin);
+        self.hooks.for_each_mut(|hook| hook.plugin = None);
+        let plugin_servers: BTreeSet<&str> = self
+            .mcp_origins
+            .iter()
+            .filter(|(_, origin)| origin.slot == Slot::Plugin)
+            .map(|(name, _)| name.as_str())
+            .collect();
+        self.mcp_servers
+            .retain(|name, _| !plugin_servers.contains(name.as_str()));
+        self.mcp_origins
+            .retain(|_, origin| origin.slot != Slot::Plugin);
+        self.plugin_lsp_servers = plugins.lsp_servers.clone();
+        self.permissions
+            .deny
+            .retain(|entry| entry.source != RuleSource::Plugin);
+        self.permissions
+            .ask
+            .retain(|entry| entry.source != RuleSource::Plugin);
+        self.plugin_hard_deny = plugins.hard_deny.clone();
+        self.plugin_soft_deny = plugins.soft_deny.clone();
+
+        for name in plugins.servers.keys() {
+            if self.mcp_servers.contains_key(name) {
+                let plugin = plugins
+                    .dirs
+                    .iter()
+                    .find(|dir| name.starts_with(&format!("plugin_{}_", dir.name)))
+                    .map(|dir| dir.name.as_str())
+                    .unwrap_or(name);
+                return Err(PluginError::in_plugin(
+                    plugin,
+                    PathBuf::from(USER_FILE),
+                    format!("its MCP server `{name}` collides with a configured non-plugin server"),
+                ));
+            }
+        }
+        let origin = plugin_origin();
+        for (event, hooks) in plugins.hooks.iter() {
+            union_hooks(self.hooks.list_mut(event), Some(hooks), origin);
+        }
+        for (name, server) in &plugins.servers {
+            self.mcp_servers.insert(name.clone(), server.clone());
+            self.mcp_origins.insert(name.clone(), origin);
+        }
+        for entry in &plugins.deny {
+            if !self.permissions.deny.contains(entry) {
+                self.permissions.deny.push(entry.clone());
+            }
+        }
+        for entry in &plugins.ask {
+            if !self.permissions.ask.contains(entry) {
+                self.permissions.ask.push(entry.clone());
+            }
+        }
+        Ok(())
     }
 }
 

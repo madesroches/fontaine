@@ -168,3 +168,4 @@ trip `unused_imports`).
 
 - 2026-12-18: `apply_plugins` goes in `config/merged.rs` beside `union_hooks` rather than a new `config/plugins.rs` (the issue asks for it; a 75-line method does not warrant a file).
 - 2026-12-18: the collision error uses `PluginError::in_plugin` widened to `pub(crate)` rather than making `source` `pub(crate)` (keeps the field encapsulated).
+- Implementation: removed the now-unused `pub(crate) use self::merged::union_hooks;` re-export from `config.rs` (its only outside user was `apply_plugins`, now in `merged.rs`; kept it would trip `unused_imports`).
