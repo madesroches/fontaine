@@ -1,0 +1,320 @@
+# Upgrade the rig crate family to 0.47 Plan
+
+**GitHub Issue**: https://github.com/madesroches/fontaine/issues/1022
+
+## Overview
+
+Move the seven pinned rig crates (`rig-core`, `rig-agent`, `rig-reqwest`, `rig-memory`, `rig-tools`,
+`rig-rmcp`, `rig-cassette`) from `=0.46.0` to `=0.47.2` together, and adapt the three areas whose
+APIs were reshaped: the HTTP transport (`HttpClientExt`), compaction (rig-memory's policy object
+replaced by a pi-ported pipeline), and the rig-tools file tools (`base`/`confine`/`workspace` folded
+into `Root`, `clip` and `fs::{place, resolve}` removed). The #920 attempt was reverted on these
+~120 errors; this plan maps each one to its 0.47.2 replacement while keeping Fontaine's behavior
+(retry classes, compaction triggers and evidence rules, workspace containment) unchanged except
+where noted under Behavior changes.
+
+## Current State
+
+A trial bump (`sed` the seven pins, `cargo check --workspace --all-targets`) fails only in
+`fontaine-sdk` (88 lib / 110 lib-test errors), so `fontaine` and `fontaine-tui` errors are hidden
+behind it; at least `fontaine/src/telemetry/content.rs:92` (`redact::json_text`) and the TUI's
+`CompactReason` import also break. Errors by file:
+
+| File | Count | Cause |
+|---|---|---|
+| `core/transport.rs` | 44 | `HttpClientExt` methods lost type params; `LazyBody<T>` → `LazyBody`; `http_client::Error::Instance` gone |
+| `core/providers/claude_subscription/{mod,protocol}.rs` | 2 | `Error::Instance`; `rig_core::redact::json_text` removed |
+| `core/session.rs`, `core/export.rs`, `core/context.rs` | 8 | `CompactionPolicy`, `Summarizer`, `CompactReason`, `COMPACTED`, `TokenCounter` removed; `apply_summary` signature; `ToolServerError` removed |
+| `tools/builtins.rs`, `tools/search.rs`, `tools/notebook.rs`, `tools/scope.rs` | 56 | `Read`/`Write`/`Edit`/`List`/`Search` fields `workspace`/`base`/`confine` → `root: Root`; `fs::{place,resolve}`, `ReadArgs::shown`, `Listing::for_glob` removed; `Workspace::files` returns `Listed`; `read_files` returns `Observation`; `write_if` takes `Option<&ContentHash>` |
+| `tools/jobs{,/cut,/tools,/tests}.rs`, `tools/mcp/output.rs`, `tools/shell_tool.rs` | 9 | `rig_tools::clip` removed; `OutputLine` holds `Vec<u8>`, `text()` → `Cow<str>`; `process::Spawn` gains `grace` |
+
+Registry sources of both versions are under `~/.cargo/registry/src/index.crates.io-*/rig-*-0.4{6.0,7.2}`;
+line references below are into those trees.
+
+### Transport today (`fontaine-sdk/src/core/transport.rs`)
+
+- `CausedClient` (L58–104) wraps reqwest so rig's `ProviderError::Http` (no `source()`) carries the
+  cause chain: `name_cause` (L43–55) rewrites `Error::Instance`, stripping the URL
+  (`reqwest::Error::without_url`, an API key can be in it) and wrapping in `WithCauses`. Applied to
+  send errors, lazy bodies (`named_body`, L115–120) and streaming chunks (`name_chunk`, L110–113).
+- `Decorated` (L159–302) sets user agent, extra headers, strips `?key=`, injects OAuth/static
+  tokens; `token_header` (L182–190) and the token fetch failure (L231) build `Error::Instance`.
+- Test doubles `Fake` (L339) and `Capture` (L473) implement the trait; tests match
+  `Error::Instance` at L328, L393, L445, L721.
+- `claude_subscription/mod.rs:290–293` `read_idle_error` builds `Error::Instance(Box::new(ReadIdle))`.
+
+### Compaction today (`fontaine-sdk/src/core/session.rs`)
+
+- `compaction_policy()` (≈L1159) appends `EVIDENCE_RULES` / `UPDATE_RULE` (≈L1143–1156) to rig's
+  `format` / `update` prompts; `set_autocompact_window` (≈L496) caps `keep_recent` and
+  `summary_tokens` at a quarter of the configured window; `fitted_policy` (≈L1191) shrinks
+  `reserve`/`summary_tokens` on small windows; `window_trigger` (≈L1172) is Fontaine's own
+  50%/75% trigger.
+- `compact_via` (≈L616): `estimate_tokens` → `summary_state` → `policy.plan_summary` → PreCompact
+  gate `pre()` (veto, or focus appended with `append_to_instruction`, L139) → optional summarizer
+  model with cache hints stripped → `Summarizer::summary_text` → `apply_summary(plan.keep_from)` →
+  `save_async` → `context_was_reset`.
+- `replace_conversation` (≈L752) carries the restored past's `rig_memory::COMPACTED` asides through
+  a rewind, and removes all asides.
+- `export.rs:296` `compaction_summaries` finds summary entries through `COMPACTED` asides (used by
+  `speaker`, export rendering, and `fontaine-tui/src/transcript.rs:266`).
+- `CompactReason` is a re-export of `rig_memory::CompactReason` (`session.rs:16`), used by
+  `core/agent/goal.rs`, the TUI `/compact` command (`ui/commands/context.rs:113`) and tests
+  (`tests/{ledger,rewind,goal,lifecycle_hooks,model_roles_runtime,permissions_auto}.rs`,
+  `fontaine-tui/src/transcript/tests.rs`).
+
+### rig-memory 0.47.2 compaction
+
+`compaction.rs` + `compaction/pi.rs` (MIT, ported from badlogic/pi-mono). No policy object, no
+editable prompts (private consts; the template headings become `## Constraints & Preferences`, etc.),
+no side record: the summary entry by `summary_author()` *is* the record.
+
+- `prepare_compaction(conv, keep_recent_tokens, overflowed)` (pi.rs:323) /
+  `prepare_compaction_at(conv, first_kept)` (pi.rs:341) → `CompactionPreparation { replaces,
+  to_summarize, turn_prefix, previous, files }` (pi.rs:292).
+- `summary_request(msgs, (previous, instructions), spec, reasoning)` (pi.rs:751),
+  `turn_prefix_request` (pi.rs:782), `merge_split_turn` (pi.rs:806), `no_history` (pi.rs:798),
+  `summary_text(&resp, label) -> Result<String, SummaryFailure>` (pi.rs:835). `instructions` is
+  appended as `\n\nAdditional focus: …` (`with_focus`).
+- `apply_summary(conv, replaces: &[Arc<Message>], &state)` (compaction.rs:197), `Arc::ptr_eq`
+  checked; `summary_state` (:219), `summarized_prefix` (:169), `already_compacted` (:179),
+  `summarized_in_log` (:237). `undo_summary`, `COMPACTED`, `Compacted`, `CompactReason` are gone.
+- `estimate_tokens` is now pi's chars/4 (UTF-16 units) with 1200-token images (pi.rs:149).
+- `TokenCounter` trait removed; `HeuristicTokenCounter::count`/`count_tool` are inherent.
+- **On-disk compatibility:** `FORMAT = "rig-session/4"` in both versions; 0.46 `rig.compaction`
+  asides load as opaque asides. An old summary entry is still found by author; its text does not
+  match 0.47's `OPENS` frame, so `SummaryState::read` takes the whole text as the summary with empty
+  file lists. Resume and further compaction work, slightly degraded; nothing fails.
+
+### rig-tools 0.47.2
+
+- Every file tool holds `pub root: Root { workspace: Arc<dyn Workspace>, base: Option<PathBuf>,
+  confine: bool }` (workspace.rs:550–595); each calls `self.root.place(&args.path)?` before I/O.
+- `place` logic is unchanged (same refusal text); `Local::canonical` now uses `fs::real_path`
+  (fs.rs:227–262), which follows dangling links, and writes land at that resolved path — a dangling
+  link inside the root pointing outside is now refused under confinement (strictly tighter).
+- `clip(line, n)` → `excerpt(line, None, n).kept()` (lib.rs:179, byte-identical cut).
+- `fs::{resolve, place}` → `<dyn Workspace>::resolve` (workspace.rs:378) / `::place` (:399–415).
+- `ReadArgs::shown` removed; `ReadArgs::show` (read.rs:165) returns only the `String`;
+  `rig_core::tool::facts::LinesShown` (facts.rs:121) must be computed by the caller.
+- `Write` now refuses to replace an existing file not read (or changed) since it was seen
+  (write.rs:104–175, message "has not been read by you since rig started" / "changed since you last
+  read or wrote it"). This matches Claude Code's Write, which also requires a prior Read.
+- `read` description rewritten in 0.47.1 (read.rs:195–203): the PowerShell-fallback substitutions in
+  `notebook.rs:742–745` no longer match and would silently do nothing.
+
+### Other
+
+- `ToolServerError` removed; `ToolServerHandle::tool_defs` returns
+  `Result<_, rig_core::error::ProviderError>` (rig-agent server.rs:474–477) — `context.rs:88`.
+- `redact::json_text` (0.46 redact.rs:194, byte-preserving) removed; 0.47 has `redact::json(&mut
+  Value)` and `redact::text`.
+- Cassettes (`fontaine/tests/cassettes.rs`) use `ProviderCassette::start` as a proxy with
+  `shape_matched()`; shape-matching code and recorded headers are identical across versions. A
+  top-level body-field change in rig's OpenRouter wire would still break replay.
+- `rig-rmcp 0.47.2` requires `rmcp ^3.9`; the workspace pin `=3.14.0` satisfies it.
+- `cache_wire::AUTOMATIC_UPSTREAMS` is unchanged in 0.47.2.
+- Master plan Decisions citing rig 0.46 limits: (#34) `RequestPatch::active_tools` still only
+  filters in 0.47.2 (rig-agent `run/patch.rs:23`, `agent/builder.rs:234`); (#613) rig-rmcp's
+  `begin_refresh`/`fetch_tools`/`commit_initial` are still `pub(crate)` (handler.rs:134–179). Neither
+  limit is lifted.
+
+## Design
+
+### 1. Dependencies
+
+`rust/Cargo.toml`: the seven `=0.46.0` pins → `=0.47.2`. `rmcp` stays `=3.14.0`. Run
+`cargo deny check` for any new transitive license/advisory.
+
+### 2. Transport
+
+- `http_client::Error::Instance` was split into `Transient(BoxError)` (retried) and
+  `Permanent(BoxError)` (not). `name_cause` preserves the variant it got:
+  `Transient(e) => Transient(Box::new(WithCauses(scrub(e))))`, same for `Permanent`; other variants
+  pass through. Update the L24–25 comment ("the variant stays `Instance`") to say the retry class is
+  kept.
+- `CausedClient` / `Decorated` implement the 0.47 signatures (`send(Request<Bytes>) -> …
+  Response<LazyBody>`, `send_multipart(Request<MultipartForm>)`, `send_streaming(Request<Bytes>)`);
+  drop the `req.map(Into::into)` conversions; `named_body` takes/returns `Response<LazyBody>`.
+- Retry classes keep 0.46 behavior: every former `Instance` becomes `Transient` (token fetch failure,
+  `read_idle_error`), except `token_header` — an invalid header value is deterministic, so it is
+  `Permanent` (it was retried pointlessly before).
+- `Fake` / `Capture` test doubles move to the new trait; matches on `Instance` become
+  `Transient`/`Permanent`; drop `::<Bytes, Bytes>` turbofishes.
+
+### 3. Redaction
+
+Vendor 0.46's `redact::json_text` (and its private helpers `closing_quote`,
+`escaped_may_hold_secret`) into a new `fontaine-sdk/src/core/redact.rs`, `pub fn json_text(&str) ->
+Cow<str>`, calling 0.47's public `rig_core::redact::text` for each string literal. It is
+byte-preserving (re-serializing through `redact::json` would reorder keys and break exact-match
+tests and evidence lines). Keep its doctests as unit tests. Header comment credits rig-core (MIT)
+for the origin. Callers: `claude_subscription/protocol.rs:903`, `fontaine/src/telemetry/content.rs:92`.
+
+### 4. Compaction
+
+Fontaine keeps its own triggers and gate; rig-memory 0.47.2 supplies cut, request and apply.
+
+- **`CompactReason`** becomes Fontaine's own enum in `core/session.rs` with the same three variants
+  (`Asked { focus }`, `Threshold`, `Overflow`) and derives; the TUI and tests import it from
+  `fontaine_sdk::core::session`. (SDK-visible type change → CHANGELOG.)
+- **Policy state** (`Session.policy: CompactionPolicy`) is replaced by `summary_cap: Option<u64>`
+  (window/4 from `set_autocompact_window`) plus constants `KEEP_RECENT_TOKENS = 20_000`.
+  `compaction_policy()` and `fitted_policy` go.
+- **`compact_via`** keeps its shape and guards (unknown spec, threshold check, load, veto):
+  1. Preparation: `Asked` → `prepare_compaction_at(&conv, conv.messages().len())` unless
+     `already_compacted` (summarize everything, as 0.46's `keep_asked = 0` did); `Threshold` →
+     `prepare_compaction(&conv, keep, false)`; `Overflow` → `prepare_compaction(&conv, keep, true)`,
+     where `keep = KEEP_RECENT_TOKENS.min(summary_cap)`. `None` → `Skipped`.
+  2. PreCompact gate runs as today; its focus and the `Asked` focus join the instructions.
+  3. `instructions = EVIDENCE_RULES` (+ `UPDATE_RULE` when `prep.previous` holds a summary) + focus.
+     The rules' wording is adjusted to pi's headings ("Critical Context") and to being "additional
+     focus" text rather than a prompt suffix. `append_to_instruction` goes.
+  4. Requests: `summary_request(&prep.to_summarize, (prep.previous.as_ref(), &instructions), spec,
+     None)` when `to_summarize` is non-empty; `turn_prefix_request(&prep.turn_prefix, &instructions,
+     spec, None)` when `turn_prefix` is non-empty. Each request's `max_tokens` is capped by the
+     small-window rule (`min(window/4)` below `2 × (16_384 + 32_000)`, as `fitted_policy` did) and by
+     `summary_cap`. With a separate summarizer, strip cache hints as today (`options.cache`,
+     `cache_key`, `cache_points`). An `UnsupportedOption` error warns and fails like a plan error did.
+  5. Calls run sequentially through `summarizer.call`; fall-through and failure handling as today.
+     Usage of both calls is summed for `CompactResult`.
+  6. Text: `summary_text(&resp, "summarization")` / `"turn prefix summarization"`; combine with
+     `merge_split_turn(history_or_no_history(prev), prefix)` when a turn was split.
+  7. `state = SummaryState { summary, read_files: prep.files.read_files, modified_files:
+     prep.files.modified_files }`; `apply_summary(&mut conv, &prep.replaces, &state)`; save; reset.
+- **`replace_conversation`** drops the `COMPACTED` aside carry-over (the summary entry carries its
+  state); it still removes all asides on `/clear` and rewind.
+- **`export::compaction_summaries`** returns the ids of the leading `summarized_prefix(conv)` entries
+  (all by `summary_author()`); this also labels 0.46-era summaries.
+- **`context.rs`**: drop the `TokenCounter` import; `ToolServerError` → `ProviderError` in the
+  `Tools` variant.
+- `window_trigger`, `autocompact_at`, `over_threshold` are unchanged; `before`/`after` use 0.47's
+  `estimate_tokens` (values shift; see Behavior changes).
+
+### 5. rig-tools
+
+- `builtins.rs` `*_for` constructors build `root: Root { workspace: Arc::new(Local), base:
+  Some(base), confine: confine.confined() }` (keep the existing `seen` sharing). `search.rs` and
+  `notebook.rs` call `x.root.place(..)` and `x.root.workspace` where they used the three fields.
+- `scope.rs` uses `<dyn Workspace>::resolve` / `::place` on `Local` so `Scope::find` and the confined
+  tools keep using one rule; update the module comment naming `fs::place`.
+- `clip` → `rig_tools::excerpt(line, None, n).kept()` at all five sites.
+- `search.rs`: inline `for_glob`'s "the glob names a hidden part" test; consume `Listed { files,
+  failed }` (empty means both empty); match `Observation::Found` where `and_then` was used, treating
+  every other variant as not read (today's behavior).
+- `notebook.rs`: `write_if(.., Some(&hash))`; replace `args.shown(text)` with `args.show(text)` plus a
+  small local `lines_shown(&args, text) -> LinesShown` (first = `offset.max(1)`, count = lines
+  actually shown, total = `text.lines().count()`, matching facts.rs:121's fields); update the
+  PowerShell substitutions to 0.47.1's `read` text ("`rg -n` in `shell` to locate lines", "Prefer
+  `read` over `cat`, `head`, or `sed`").
+- `shell_tool.rs`: `Spawn { grace: None, .. }`. `jobs*`: `OutputLine` byte payloads
+  (`.into_bytes()` in tests, `&piece.text()`, `line.bytes().len()` for lengths).
+
+### Behavior changes (user-visible)
+
+1. `write` refuses to replace an existing file that was not read since the session started or
+   changed since it was read (Claude Code parity). The refusal text says "since rig started"; leave
+   it (rig's text, model-facing only).
+2. Compaction summaries use pi's section headings and prompts; Fontaine's evidence rules ride along
+   as additional focus. Token estimates move from bytes/4 to UTF-16 chars/4, so `/context` numbers
+   and the threshold point shift slightly.
+3. Containment is tighter: a dangling symlink inside a root that points outside is refused.
+4. `read` shows a CRLF/mixed line-ending note when the file is not LF.
+
+## Implementation Steps
+
+1. Bump the seven pins in `rust/Cargo.toml`; `cargo update -p` as needed; confirm `rmcp` resolves.
+2. Transport (§2) and `read_idle_error`; get `transport.rs` tests green.
+3. `core/redact.rs` (§3); wire both callers.
+4. `context.rs` (`TokenCounter`, `ToolServerError`).
+5. Compaction (§4): `CompactReason`, `compact_via`, `set_autocompact_window`, `replace_conversation`,
+   `export.rs`; update `goal.rs`, the TUI command and tests' imports.
+6. rig-tools (§5): builtins, scope, search, notebook, jobs, mcp/output, shell_tool.
+7. `cargo check --workspace --all-targets`, then fix the `fontaine` / `fontaine-tui` errors that
+   surface (telemetry content, TUI transcript/commands).
+8. Tests: update and add (see Testing Strategy); run the full CI command set from AGENTS.md.
+9. `cargo test -p fontaine --test cassettes`. If replay fails on a wire-shape change, stop: re-recording
+   needs live keys (human step) — report it as blocked rather than weakening the test.
+10. Re-run `rig_refuses_a_long_retention_on_exactly_the_copied_upstreams`.
+11. Docs, CHANGELOG, master-plan Decisions lines.
+
+## Files to Modify
+
+- `rust/Cargo.toml`, `rust/Cargo.lock`
+- `rust/fontaine-sdk/src/core/{transport.rs,session.rs,export.rs,context.rs,redact.rs (new)}` and the
+  module list that declares `core` submodules
+- `rust/fontaine-sdk/src/core/providers/claude_subscription/{mod.rs,protocol.rs}`
+- `rust/fontaine-sdk/src/core/agent/goal.rs`
+- `rust/fontaine-sdk/src/tools/{builtins.rs,scope.rs,search.rs,notebook.rs,shell_tool.rs,jobs.rs,jobs/cut.rs,jobs/tools.rs,jobs/tests.rs,mcp/output.rs}`
+- `rust/fontaine/src/telemetry/content.rs`
+- `rust/fontaine-tui/src/ui/commands/context.rs`, `rust/fontaine-tui/src/transcript.rs` (+ tests)
+- Tests: `rust/fontaine-sdk/tests/{rewind,lifecycle_hooks,ledger,goal,model_roles_runtime,permissions_auto,tools_choke_point}.rs`
+  and any test overwriting a file without reading it first
+- `docs/tools.md` (write rule), the compaction docs page(s), `CHANGELOG.md`, `tasks/fontaine_harness_plan.md`
+
+## Trade-offs
+
+- **Vendor `json_text` vs re-serialize through `redact::json`:** vendoring keeps output
+  byte-identical (evidence lines, telemetry content, exact-match tests); re-serializing is shorter but
+  reorders keys and changes every redacted line.
+- **Evidence rules as `instructions` vs rebuilding pi's prompt ourselves:** passing them as focus uses
+  rig's public API and needs no copied prompt text; rebuilding would let us keep the old heading names
+  but duplicates ~100 lines of MIT prompt that would drift from rig.
+- **`Asked` summarizes everything (`prepare_compaction_at(len)`) vs pi's keep-20k on `/compact`:**
+  the former keeps Fontaine's and Claude Code's `/compact` semantics.
+- **No input budget on the summary request:** 0.46 cut the conversation to a character budget; 0.47
+  sends `to_summarize` whole. Fontaine compacts at 50–75 % of the window, so `to_summarize` fits the
+  main model; a smaller separate summarizer that overflows fails the compaction as today. Re-adding
+  `fit_to_model` would require building the request by hand.
+
+## Decisions
+
+## Documentation
+
+- `docs/tools.md`: `write` refuses to replace a file not read first (or changed since); confinement
+  refuses dangling links leaving a root.
+- The page(s) that describe compaction (grep `docs/` for "compact"): summary format follows pi's
+  sections; evidence rules still apply.
+- `CHANGELOG.md` under Unreleased:
+  - `**Breaking for SDK embedders:**` the SDK now builds on rig 0.47 — `fontaine_sdk::ToolExecutionError`
+    (re-exported from `rig_core::tool`, used by `HostTool::call`) comes from rig-core 0.47, so
+    embedders depending on rig-core directly must move to 0.47; `core::session::CompactReason` is
+    Fontaine's own type, no longer `rig_memory::CompactReason`.
+  - Changed: the `write` read-first rule, compaction summary format, tighter symlink confinement.
+- Master plan `## Decisions`, Sessions subsection: a dated line recording that compaction runs on
+  rig-memory 0.47's pi pipeline with the evidence rules as additional focus and `/compact` summarizing
+  everything. Providers subsection: a dated line that the (#34) and (#613) rig limits still hold in
+  0.47.2.
+
+## Testing Strategy
+
+Unit and integration (no live APIs):
+
+- `transport.rs`: existing tests ported; add one asserting `name_cause` keeps `Transient` as
+  `Transient` and `Permanent` as `Permanent` (retry class is load-bearing and silent), and one that the
+  URL is still scrubbed.
+- `core/redact.rs`: the 0.46 doctest cases as unit tests (secret in an escaped string redacted,
+  borrowed when nothing to redact, keys untouched, unterminated string left as is).
+- `session.rs`: replace the prompt test with one asserting the built summary request contains the
+  evidence rules and, with a previous summary, the update rule; `Asked` summarizes every message
+  (conversation after compaction = one summary entry + nothing kept from before the call); `Threshold`
+  keeps a tail; a split turn makes two model calls and sums usage (mock model with two turns); the
+  `summary_cap` caps `max_tokens`.
+- A 0.46-era session fixture: a conversation log carrying a `rig.compaction` aside and an old-framed
+  summary entry loads, `compaction_summaries` labels it, and a further compaction succeeds — this is
+  the on-disk compatibility path users hit on upgrade, and its failure would be silent data loss.
+- `tests/rewind.rs`: replace the `undo_summary` assertion with `summarized_in_log` showing the
+  compaction before the rewind point still records what it replaced; summary state survives rewind.
+- `export.rs` tests: `apply_summary(&mut c, &replaces, &state)`.
+- `notebook.rs`: a test (all OSes) that the non-POSIX `read` description has no "`shell`" and names
+  `powershell`, so a future rig text change cannot silently disable the substitution.
+- Containment: a test that `write` with `Confine::Root` through a dangling symlink inside the root that
+  points outside is refused and nothing is created outside (security invariant; silent if broken).
+- `write`: a test that overwriting an existing unread file is refused and succeeds after `read`.
+- Existing suites: everything in the AGENTS.md CI command set, including the evals, cassettes and
+  `rig_refuses_a_long_retention_on_exactly_the_copied_upstreams`.
+
+## Open Questions
+
+- None blocking. If cassette replay fails after the bump, the cassettes need re-recording with live
+  keys (`RIG_PROVIDER_TEST_MODE=record`), which is a human step.
