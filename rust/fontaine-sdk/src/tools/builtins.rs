@@ -288,6 +288,7 @@ impl Tool for Grep {
     }
 }
 
+/// Whether a file tool refuses paths outside its base. `External` backs the unconfined fallback
 /// for a target the gate has already adjudicated, so nothing there re-checks containment.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Confine {
