@@ -218,8 +218,11 @@ mod registry;
 #[cfg(test)]
 mod tests;
 
-pub use self::catalog::*;
+pub use self::catalog::{Catalog, CatalogPlugin, CatalogSource, parse_catalog};
 pub(crate) use self::components::rewrite_mcp_reference;
-pub use self::fingerprint::*;
-pub use self::manifest::*;
-pub use self::registry::*;
+pub use self::fingerprint::{approval_fingerprint, content_hash, skill_commands};
+pub use self::manifest::{build_plugin, load_installed};
+pub use self::registry::{
+    InstalledPlugin, MarketplaceEntry, Registry, checkout_dir, marketplace_dir, read_registry,
+    registry_path, short_pin, staged_dir, valid_plugin_name, validate_plugins_toml, write_registry,
+};
