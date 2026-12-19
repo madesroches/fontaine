@@ -92,8 +92,8 @@ else past the cap, such as a long queued list) can be reached:
   `Tap::ViewAgent`).
 - The mode/agent combo openers (`combo` in `ui/widgets.rs`) cannot use the post-hoc check, because
   `igBeginCombo` opens the popup inside the call. The drag check happens before the call: while
-  the press is a drag past the threshold the combo is not activated (skip the click, or call
-  `close_current_popup` inside the returned token).
+  the press is a drag past the threshold (`ui.is_mouse_drag_past_threshold(0)`), call
+  `close_current_popup` on the returned combo token.
 - On the frame the drawer opens (the `wanted && !was_open` branch in `drawer`), reset
   `drawer_scroll` and call `ui.set_next_window_scroll(v2(-1.0, 0.0))` before `popup_modal`, so
   it reopens at the top whichever way it was closed.
@@ -133,6 +133,8 @@ Add a test in `fontaine-tui/src/remote/event.rs` tests that:
      `layout::chrome_rects(..).drawer_max` or a `cfg(test)`-recorded drawer window rect; the area
      under the pill at the drawer's top counts as not visible. Add a case showing a drag that starts on a command row does not insert
      it.
+   - Rename the existing harness test `a_host_skill_is_suggested_by_its_name_prefix` (`ui/tests.rs`)
+     to `a_host_skill_is_suggested_by_its_name`, since matching is no longer prefix-only.
    - The fontaine-tui test from Design §3.
 2. **Fix `suggestions`** in `fontaine-android/src/commands.rs` (Design §1).
 3. **Drawer drag scrolling** in `ui/state.rs`, `ui/overlays.rs` (Design §2).
@@ -184,3 +186,10 @@ row. This isn't automated because it needs a device and the live iroh link. The 
 tests cover the logic and layout.
 
 ## Open Questions
+
+- Which pill behaviour to adopt once the drawer scrolls? The pill is drawn at a fixed screen
+  position (`set_cursor_screen_pos` + `invisible_button("##pill")`) and its button takes the hover,
+  so a tap on a row sliding under it yields `Tap::ToggleDrawer`. Either keep it pinned and scroll
+  only the content below `rects.pill.bottom()` (a scrolling child region fed by `drawer_scroll`),
+  or let the pill scroll away with the content. The reachability test's visible-rect definition
+  must match the choice.
