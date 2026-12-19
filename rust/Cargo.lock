@@ -2311,7 +2311,7 @@ dependencies = [
  "url",
  "uuid",
  "webpki-root-certs",
- "windows-sys 0.61.2",
+ "windows-sys 0.101.0",
  "wiremock",
  "yaml-rust2",
 ]
