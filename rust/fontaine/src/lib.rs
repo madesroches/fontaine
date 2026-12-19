@@ -26,6 +26,7 @@ mod build_version;
 pub const VERSION: &str = env!("FONTAINE_VERSION");
 
 use std::ffi::OsString;
+use std::ops::ControlFlow;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -304,6 +305,16 @@ fn print_warnings(warnings: &[Notice]) {
     }
 }
 
+/// Prints the startup warnings that will reach no conversation, then the error that ends the
+/// run, and returns the code the run exits with.
+fn fail(warnings: &[&[Notice]], message: impl std::fmt::Display, code: u8) -> u8 {
+    for list in warnings {
+        print_warnings(list);
+    }
+    eprintln!("fontaine: {message}");
+    code
+}
+
 /// Whether screen-reader mode is on, from the flag, the environment and the settings, and the
 /// warning for an environment value that was ignored. The confirmation is printed here, before
 /// the terminal changes mode.
@@ -336,24 +347,35 @@ fn screen_reader_mode(
     (source, warnings)
 }
 
-pub fn run(args: impl IntoIterator<Item = OsString>, mut host: Host) -> ExitCode {
-    let args: Vec<OsString> = args.into_iter().collect();
+/// What the command line asks for, once it is not a subcommand that already ran.
+struct Launch {
+    cli: Cli,
+    sdk: Option<claude_compat::cli::Options>,
+    sink: Option<DebugSink>,
+    config: Config,
+    dirs: Dirs,
+}
+
+/// Parses the command line and runs any subcommand it names. `Break` carries the exit code of a
+/// run that is over; `Continue` carries what a session starts from.
+fn dispatch_subcommand(args: Vec<OsString>, host: &mut Host) -> ControlFlow<ExitCode, Launch> {
     // The Claude CLI adapter starts this executable as its inert tool inventory; the mode is
     // hidden and takes no part in the command line.
     if let Some(manifest) =
         fontaine_sdk::core::providers::claude_subscription::inventory::from_args(args.clone())
     {
-        return match fontaine_sdk::core::providers::claude_subscription::inventory::serve(&manifest)
-        {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(e) => {
-                eprintln!(
-                    "fontaine: the tool inventory failed: {}",
-                    fontaine_sdk::tools::error_chain::chain(&e)
-                );
-                ExitCode::from(1)
-            }
-        };
+        return ControlFlow::Break(
+            match fontaine_sdk::core::providers::claude_subscription::inventory::serve(&manifest) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(e) => {
+                    eprintln!(
+                        "fontaine: the tool inventory failed: {}",
+                        fontaine_sdk::tools::error_chain::chain(&e)
+                    );
+                    ExitCode::from(1)
+                }
+            },
+        );
     }
     // Claude Agent SDK mode: the shape every SDK launches its executable with. It runs the same
     // session on Fontaine's own flags, so the command line is translated and checked here, before
@@ -368,7 +390,7 @@ pub fn run(args: impl IntoIterator<Item = OsString>, mut host: Host) -> ExitCode
             }
             Err(refusal) => {
                 eprintln!("fontaine: {refusal}");
-                return ExitCode::from(EXIT_CONFIG);
+                return ControlFlow::Break(ExitCode::from(EXIT_CONFIG));
             }
         }
     } else {
@@ -380,74 +402,74 @@ pub fn run(args: impl IntoIterator<Item = OsString>, mut host: Host) -> ExitCode
             // clap exits 0 for --help/--version and 2 for usage errors.
             let code = if e.use_stderr() { EXIT_CONFIG } else { 0 };
             let _ = e.print();
-            return ExitCode::from(code);
+            return ControlFlow::Break(ExitCode::from(code));
         }
     };
     // The detached helper of a Windows update is told everything it needs on its command line.
     if let Some(cli::Command::UpdateHelper(args)) = &cli.command {
-        return update::helper::main(&update::helper::HelperArgs {
+        return ControlFlow::Break(update::helper::main(&update::helper::HelperArgs {
             target: args.target.clone(),
             receipt: args.receipt.clone(),
             data: args.data.clone(),
-        });
+        }));
     }
     // Attaching needs no config, session or credentials: the ticket or a paired host is
     // everything.
     if let Some(cli::Command::Attach(args)) = &cli.command {
-        return attach_cmd::run(args, &host);
+        return ControlFlow::Break(attach_cmd::run(args, host));
     }
     if let Some(cli::Command::Remote(args)) = &cli.command {
-        return attach_cmd::run_remote(args, &host);
+        return ControlFlow::Break(attach_cmd::run_remote(args, host));
     }
     if let Err(code) = check_session_flags(&cli) {
-        return code;
+        return ControlFlow::Break(code);
     }
     if cli.command.is_none()
         && let Err(code) = check_context_flags(&cli)
     {
-        return code;
+        return ControlFlow::Break(code);
     }
-    if let Err(code) = apply_cd(&cli, &mut host) {
-        return ExitCode::from(code);
+    if let Err(code) = apply_cd(&cli, host) {
+        return ControlFlow::Break(ExitCode::from(code));
     }
     if let Some(cli::Command::Acp(_)) = &cli.command
         && let Some(flag) = cli.first_run_flag()
     {
-        return usage(format!(
+        return ControlFlow::Break(usage(format!(
             "`{flag}` does not apply to `fontaine acp`: the model, effort and mode come from the settings and from the client's session options"
-        ));
+        )));
     }
 
     // Plugin and marketplace changes run outside any session and need no permission pipeline:
     // the user typed them.
     if let Some(cli::Command::Plugin(args)) = &cli.command {
-        return plugin::run(args, &host);
+        return ControlFlow::Break(plugin::run(args, host));
     }
 
     let sink = match DebugSink::open(cli.debug_file.as_deref(), (host.env)(telemetry::LOG_VAR)) {
         Ok(sink) => sink,
         Err(e) => {
             eprintln!("fontaine: {e}");
-            return ExitCode::from(EXIT_CONFIG);
+            return ControlFlow::Break(ExitCode::from(EXIT_CONFIG));
         }
     };
 
     // `mcp` edits files that may be the very ones that fail to load, so it loads the settings
     // itself, where a command needs them.
     if let Some(cli::Command::Mcp(args)) = &cli.command {
-        return mcp_cmd::run(&cli, args, &host, sink.as_ref());
+        return ControlFlow::Break(mcp_cmd::run(&cli, args, host, sink.as_ref()));
     }
 
     // Doctor loads the settings itself, so that a failure to load is part of what it reports.
     if let Some(cli::Command::Doctor(args)) = &cli.command {
-        return doctor_cmd::run(&cli, args, &host, sink.as_ref());
+        return ControlFlow::Break(doctor_cmd::run(&cli, args, host, sink.as_ref()));
     }
 
-    let (mut config, dirs) = match load_config(&cli, &host, sink.as_ref()) {
+    let (mut config, dirs) = match load_config(&cli, host, sink.as_ref()) {
         Ok(loaded) => loaded,
         Err(e) => {
             eprintln!("fontaine: {}", fontaine_sdk::tools::error_chain::chain(&e));
-            return ExitCode::from(e.exit_code());
+            return ControlFlow::Break(ExitCode::from(e.exit_code()));
         }
     };
 
@@ -455,17 +477,106 @@ pub fn run(args: impl IntoIterator<Item = OsString>, mut host: Host) -> ExitCode
         claude_compat::apply_to_config(&mut config, sdk);
     }
     if let Some(cli::Command::Acp(_)) = &cli.command {
-        return run_acp(&cli, &config, dirs, &host, sink.as_ref());
+        return ControlFlow::Break(run_acp(&cli, &config, dirs, host, sink.as_ref()));
     }
     if let Some(cli::Command::AutoMode(args)) = &cli.command {
-        return auto_mode::run(&cli, args, &config, &dirs, &host);
+        return ControlFlow::Break(auto_mode::run(&cli, args, &config, &dirs, host));
     }
     if let Some(cli::Command::Update(args)) = &cli.command {
-        return update::run(args, &config, &dirs, &host);
+        return ControlFlow::Break(update::run(args, &config, &dirs, host));
     }
     if let Some(cli::Command::Models(args)) = &cli.command {
-        return models_cmd::run(&cli, args, &config, &dirs, &host);
+        return ControlFlow::Break(models_cmd::run(&cli, args, &config, &dirs, host));
     }
+    ControlFlow::Continue(Launch {
+        cli,
+        sdk,
+        sink,
+        config,
+        dirs,
+    })
+}
+
+/// Whether the repository's executables may start in this session: decided by
+/// `[headless] require_trust` for a headless run, by the trust prompt for an interactive one.
+/// Trusting reloads the settings, since an untracked `settings.local.toml` now loads.
+fn resolve_trust(
+    cli: &Cli,
+    host: &Host,
+    sink: Option<&DebugSink>,
+    config: &mut Config,
+    dirs: &Dirs,
+    screen_reader: Option<accessibility::Source>,
+    ax_warnings: &[Notice],
+) -> Result<bool, ExitCode> {
+    // The interactive UI asks before anything the repository defines may run. A headless run
+    // loads it without asking, as Claude Code's `-p` does, unless `[headless] require_trust` is
+    // set and the workspace is untrusted.
+    let mut project_executables = true;
+    if cli.print {
+        let (allowed, line) = assemble::headless_project_executables(config, &dirs.data);
+        project_executables = allowed;
+        if let Some(line) = line {
+            eprintln!("fontaine: {line}");
+        }
+    }
+    if !cli.print && !trust::is_trusted(&dirs.data, &config.workspace) {
+        match fontaine_tui::trust_prompt::ask(
+            &config.workspace,
+            &trust_summary(config),
+            Theme::preset(config.tui.theme),
+            screen_reader,
+        ) {
+            Ok(fontaine_tui::trust_prompt::Choice::Trust) => {
+                if let Err(e) = trust::record(&dirs.data, &config.workspace) {
+                    return Err(ExitCode::from(fail(
+                        &[ax_warnings],
+                        format!(
+                            "could not save the trust decision: {}",
+                            fontaine_sdk::tools::error_chain::chain(&e)
+                        ),
+                        1,
+                    )));
+                }
+                // An untracked settings.local.toml now loads with the user's trust.
+                match load_config(cli, host, sink) {
+                    Ok((reloaded, _)) => *config = reloaded,
+                    Err(e) => {
+                        return Err(ExitCode::from(fail(
+                            &[ax_warnings],
+                            fontaine_sdk::tools::error_chain::chain(&e),
+                            e.exit_code(),
+                        )));
+                    }
+                }
+            }
+            Ok(fontaine_tui::trust_prompt::Choice::DontTrust) => project_executables = false,
+            Err(e) => {
+                return Err(ExitCode::from(fail(
+                    &[ax_warnings],
+                    format!(
+                        "cannot show the trust prompt: {}",
+                        fontaine_sdk::tools::error_chain::chain(&e)
+                    ),
+                    1,
+                )));
+            }
+        }
+    }
+    Ok(project_executables)
+}
+
+pub fn run(args: impl IntoIterator<Item = OsString>, mut host: Host) -> ExitCode {
+    let Launch {
+        cli,
+        sdk,
+        sink,
+        mut config,
+        dirs,
+    } = match dispatch_subcommand(args.into_iter().collect(), &mut host) {
+        ControlFlow::Break(code) => return code,
+        ControlFlow::Continue(launch) => launch,
+    };
 
     if let Err(code) = check_mode_flags(&cli) {
         return code;
@@ -482,54 +593,18 @@ pub fn run(args: impl IntoIterator<Item = OsString>, mut host: Host) -> ExitCode
     } else {
         screen_reader_mode(&cli, &config, &host)
     };
-    // The interactive UI asks before anything the repository defines may run. A headless run
-    // loads it without asking, as Claude Code's `-p` does, unless `[headless] require_trust` is
-    // set and the workspace is untrusted.
-    let mut project_executables = true;
-    if cli.print {
-        let (allowed, line) = assemble::headless_project_executables(&config, &dirs.data);
-        project_executables = allowed;
-        if let Some(line) = line {
-            eprintln!("fontaine: {line}");
-        }
-    }
-    if !cli.print && !trust::is_trusted(&dirs.data, &config.workspace) {
-        match fontaine_tui::trust_prompt::ask(
-            &config.workspace,
-            &trust_summary(&config),
-            Theme::preset(config.tui.theme),
-            screen_reader,
-        ) {
-            Ok(fontaine_tui::trust_prompt::Choice::Trust) => {
-                if let Err(e) = trust::record(&dirs.data, &config.workspace) {
-                    print_warnings(&ax_warnings);
-                    eprintln!(
-                        "fontaine: could not save the trust decision: {}",
-                        fontaine_sdk::tools::error_chain::chain(&e)
-                    );
-                    return ExitCode::from(1);
-                }
-                // An untracked settings.local.toml now loads with the user's trust.
-                match load_config(&cli, &host, sink.as_ref()) {
-                    Ok((reloaded, _)) => config = reloaded,
-                    Err(e) => {
-                        print_warnings(&ax_warnings);
-                        eprintln!("fontaine: {}", fontaine_sdk::tools::error_chain::chain(&e));
-                        return ExitCode::from(e.exit_code());
-                    }
-                }
-            }
-            Ok(fontaine_tui::trust_prompt::Choice::DontTrust) => project_executables = false,
-            Err(e) => {
-                print_warnings(&ax_warnings);
-                eprintln!(
-                    "fontaine: cannot show the trust prompt: {}",
-                    fontaine_sdk::tools::error_chain::chain(&e)
-                );
-                return ExitCode::from(1);
-            }
-        }
-    }
+    let project_executables = match resolve_trust(
+        &cli,
+        &host,
+        sink.as_ref(),
+        &mut config,
+        &dirs,
+        screen_reader,
+        &ax_warnings,
+    ) {
+        Ok(project_executables) => project_executables,
+        Err(code) => return code,
+    };
     let headless = if cli.print {
         match prepare_headless(&cli) {
             Ok(options) => Some(options),
@@ -538,7 +613,7 @@ pub fn run(args: impl IntoIterator<Item = OsString>, mut host: Host) -> ExitCode
     } else {
         None
     };
-    let (mut prep, mut scratch) = match prepare_session(
+    let (mut prep, scratch) = match prepare_session(
         &cli,
         &mut config,
         &host,
@@ -583,9 +658,62 @@ pub fn run(args: impl IntoIterator<Item = OsString>, mut host: Host) -> ExitCode
         git_sha: env!("FONTAINE_GIT_SHA"),
         target: env!("FONTAINE_BUILD_TARGET"),
     });
-    let mut cli = cli;
-    let mut headless = headless;
-    let mut ax_warnings = ax_warnings;
+    session_loop(
+        SessionStart {
+            cli,
+            headless,
+            prep,
+            scratch,
+            config,
+            sdk,
+            mode,
+            project_executables,
+            screen_reader,
+            ax_warnings,
+            plugin_feed,
+        },
+        export,
+        &dirs,
+        &host,
+        sink.as_ref(),
+    )
+}
+
+/// Everything the session loop carries from startup into each session of a `/resume` chain.
+struct SessionStart {
+    cli: Cli,
+    headless: Option<headless::Options>,
+    prep: SessionPrep,
+    scratch: Option<Scratch>,
+    config: Config,
+    sdk: Option<claude_compat::cli::Options>,
+    mode: PermissionMode,
+    project_executables: bool,
+    screen_reader: Option<accessibility::Source>,
+    ax_warnings: Vec<Notice>,
+    plugin_feed: fontaine_tui::NoticeFeed,
+}
+
+fn session_loop(
+    start: SessionStart,
+    export: telemetry::Telemetry,
+    dirs: &Dirs,
+    host: &Host,
+    sink: Option<&DebugSink>,
+) -> ExitCode {
+    let SessionStart {
+        mut cli,
+        mut headless,
+        mut prep,
+        mut scratch,
+        mut config,
+        mut sdk,
+        mode,
+        project_executables,
+        screen_reader,
+        mut ax_warnings,
+        plugin_feed,
+    } = start;
     // Declared outside the runtime's scope and the loop: the watchdog of a final quit must
     // outlive the session span, the scratch directory and the runtime's drop, and only
     // disarms once the telemetry has finished.
@@ -604,15 +732,15 @@ pub fn run(args: impl IntoIterator<Item = OsString>, mut host: Host) -> ExitCode
             let outcome = runtime.block_on(async {
                 match headless.take() {
                     Some(options) => Outcome::Done(
-                        run_headless(&cli, options, prep, &config, &dirs, &host, sdk.take()).await,
+                        run_headless(&cli, options, prep, &config, dirs, host, sdk.take()).await,
                     ),
                     None => {
                         run_interactive(
                             &cli,
                             prep,
                             &config,
-                            &dirs,
-                            &host,
+                            dirs,
+                            host,
                             screen_reader,
                             fontaine_tui::Notices {
                                 startup: std::mem::take(&mut ax_warnings),
@@ -637,7 +765,7 @@ pub fn run(args: impl IntoIterator<Item = OsString>, mut host: Host) -> ExitCode
                     }
                     // `/theme` and `/config` save the theme to the settings file; the config in
                     // hand predates them.
-                    if let Ok((fresh, _)) = load_config(&cli, &host, sink.as_ref()) {
+                    if let Ok((fresh, _)) = load_config(&cli, host, sink) {
                         config.tui.theme = fresh.tui.theme;
                     }
                     target
@@ -655,8 +783,8 @@ pub fn run(args: impl IntoIterator<Item = OsString>, mut host: Host) -> ExitCode
             (prep, scratch) = match prepare_session(
                 &cli,
                 &mut config,
-                &host,
-                &dirs,
+                host,
+                dirs,
                 mode,
                 project_executables,
                 target.record_resume,
@@ -668,15 +796,14 @@ pub fn run(args: impl IntoIterator<Item = OsString>, mut host: Host) -> ExitCode
                 }
             };
         },
-        Err(e) => {
-            print_warnings(&ax_warnings);
-            print_warnings(&prep.warnings);
-            eprintln!(
-                "fontaine: cannot start the async runtime: {}",
+        Err(e) => fail(
+            &[&ax_warnings, &prep.warnings],
+            format!(
+                "cannot start the async runtime: {}",
                 fontaine_sdk::tools::error_chain::chain(&e)
-            );
-            1
-        }
+            ),
+            1,
+        ),
     };
     // The runtime is gone by now; a final quit's telemetry spends what is left of its budget.
     export.finish(
@@ -1084,9 +1211,11 @@ async fn run_interactive(
             match fontaine_tui::setup::run(params).await {
                 Ok(Some((models, config))) => (models, Some(config)),
                 Ok(None) => {
-                    bail(&prep);
-                    eprintln!("fontaine: {error}");
-                    return Outcome::Done(error.exit_code());
+                    return Outcome::Done(fail(
+                        &[&ax_warnings, &prep.warnings],
+                        &error,
+                        error.exit_code(),
+                    ));
                 }
                 Err(e) => {
                     bail(&prep);
@@ -1100,9 +1229,11 @@ async fn run_interactive(
             }
         }
         Err(error) => {
-            bail(&prep);
-            eprintln!("fontaine: {error}");
-            return Outcome::Done(error.exit_code());
+            return Outcome::Done(fail(
+                &[&ax_warnings, &prep.warnings],
+                &error,
+                error.exit_code(),
+            ));
         }
     };
     let effective = added.as_ref().unwrap_or(config);
@@ -1145,15 +1276,11 @@ async fn run_interactive(
                 Outcome::Switch(target, added.map(Box::new))
             }
         },
-        Err(error) => {
-            print_warnings(&pending.0);
-            print_warnings(&pending.1);
-            eprintln!(
-                "fontaine: {}",
-                fontaine_sdk::tools::error_chain::chain(&error)
-            );
-            Outcome::Done(1)
-        }
+        Err(error) => Outcome::Done(fail(
+            &[&pending.0, &pending.1],
+            fontaine_sdk::tools::error_chain::chain(&error),
+            1,
+        )),
     }
 }
 
