@@ -183,7 +183,7 @@ Rules:
 
 ## Reproducing terminal layout bugs
 
-`TestBackend` and the vt100 harness in `fontaine-tui/src/screen.rs` model the screen, not the
+`TestBackend` and the vt100 harness in `fontaine-tui/src/screen/tests.rs` model the screen, not the
 terminal. Bugs in how the live area interacts with scrollback (rows duplicated into history,
 a box overwritten, stale cells) depend on what the terminal does with the bytes, and tmux differs
 from the model: erasing the display from the top-left corner moves everything visible into its
