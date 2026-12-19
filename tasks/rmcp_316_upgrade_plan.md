@@ -6,7 +6,7 @@
 
 Bump `rmcp` from `=3.14.0` to `=3.16.0`, the latest 3.x on crates.io. The issue reports two
 `mcp_oauth.rs` tests failing on 3.16 because the stored bearer token is no longer sent. The cause
-is a deliberate rmcp security change, not a regression, so nothing is reported upstream. Fontaine's
+is a deliberate rmcp security change, not a regression. Fontaine's
 OAuth wiring needs no code change. The test fixtures must record the authorization server the
 way every real login does.
 
@@ -28,9 +28,7 @@ Both failing tests build `StoredCredentials` from JSON with no `issuer` field:
 `stored_credentials()` in `rust/fontaine-sdk/tests/mcp_oauth.rs:61` and the inline JSON in
 `an_expired_token_is_refreshed_before_it_is_sent`. So rmcp clears the store before the first
 request, and no `Authorization` header goes out. This was verified locally: with `rmcp =3.16.0`
-and only an `issuer` added to the two fixtures, all four `mcp_oauth` tests pass. The fixture
-issuers were `<server>/token` for the first test (no AS metadata mounted, so the legacy fallback
-names the token endpoint) and `server.uri()` for the second (matching its mounted metadata).
+and only an `issuer` added to the two fixtures, all four `mcp_oauth` tests pass.
 
 The other 3.15/3.16 auth changes do not affect Fontaine's wiring:
 
@@ -56,8 +54,7 @@ The other 3.15/3.16 auth changes do not affect Fontaine's wiring:
 ## Design
 
 1. **Dependency.** Change `rust/Cargo.toml` to `rmcp = { version = "=3.16.0", ... }` (features
-   unchanged), then run `cargo update -p rmcp --precise 3.16.0`. The `rmcp-macros` lock entry
-   follows.
+   unchanged), then run `cargo update -p rmcp --precise 3.16.0`. `rmcp-macros` is already locked at 3.16.0.
 2. **Test fixtures.** Record an issuer in the stored credentials of the two tests, as a real login
    does. The assertions do not change: the token is still required on a protocol request, the
    renewed token is sent, and the stale one never is.
@@ -67,15 +64,14 @@ The other 3.15/3.16 auth changes do not affect Fontaine's wiring:
    - The refresh test's inline JSON gains `"issuer": server.uri()`, matching its mounted
      `/.well-known/oauth-authorization-server` document.
 3. **New regression test** in `mcp_oauth.rs`: `a_stored_token_without_a_recorded_issuer_is_not_sent`.
-   It stores credentials with no issuer, mounts the `JsonRpc` double, and also mounts a 401 with a
-   `www-authenticate` challenge for requests without the bearer. It asserts that no request
+   It stores credentials with no issuer, mounts a `POST /mcp` mock `.with_priority(1)` matching
+   `header("authorization", "Bearer test-token")` that responds with `JsonRpc`, plus a
+   default-priority `POST /mcp` mock that responds 401 with the `www-authenticate` challenge. It asserts that no request
    carried `Bearer test-token`, and that the connect fails with the `fontaine mcp login remote`
    hint. This pins the 3.16 security behavior Fontaine now relies on. The connect outcome is
    taken from the 401 path that `no_token_turns_the_401_challenge_into_the_login_hint` already
-   covers. If the double makes the 401-only-without-bearer routing awkward, the requirement is
-   only that the token never reaches the server.
-4. **No production code change.** Backfilling `issuer` in `FileCredentialStore::load` was
-   considered and rejected; see Trade-offs.
+   covers.
+4. **No production code change.**
 
 ## Migration / user impact
 
@@ -95,12 +91,14 @@ Entries from servers whose metadata names an issuer carry it already and are una
 4. `cargo build` the workspace, then run the MCP-related suites: `cargo nextest run -p fontaine-sdk
    --test mcp_oauth`, plus the other MCP tests (`mcp_*` in `fontaine-sdk/tests`, `fontaine/tests/mcp_cmd.rs`,
    `servers.rs` unit tests). Then run the CI gate set from AGENTS.md.
-5. `docs/mcp.md` "Authentication": add one sentence saying a stored token is used only for the
-   authorization server it was issued by. Add a second sentence saying a login made before this
-   version against a server without an `issuer` must be redone.
-6. `CHANGELOG.md`: note the rmcp bump and the one-time re-login.
-7. `tasks/fontaine_harness_plan.md` `## Decisions`: add a dated line in the MCP subsection,
-   after the last rmcp-related line. It records that the issue's "tests unchanged" condition was
+5. `rust/fontaine/tests/mcp_cmd.rs`: in `login_runs_the_oauth_flow_and_logout_clears_the_entry`,
+   assert that the stored credentials JSON's `issuer` equals the issuer `mount_auth_server`
+   publishes (the wiremock server uri).
+6. `docs/mcp.md` "Authentication": add one sentence saying a stored token is used only for the
+   authorization server it was issued by.
+7. `CHANGELOG.md`: note the rmcp bump and the one-time re-login.
+8. `tasks/fontaine_harness_plan.md` `## Decisions`: add a dated line at the end of the `### MCP`
+   subsection. It records that the issue's "tests unchanged" condition was
    met with unchanged assertions and issuer-bearing fixtures, because rmcp 3.16 deliberately
    discards issuer-less tokens.
 
@@ -108,6 +106,7 @@ Entries from servers whose metadata names an issuer carry it already and are una
 
 - `rust/Cargo.toml`, `rust/Cargo.lock`
 - `rust/fontaine-sdk/tests/mcp_oauth.rs`
+- `rust/fontaine/tests/mcp_cmd.rs`
 - `docs/mcp.md`
 - `CHANGELOG.md`
 - `tasks/fontaine_harness_plan.md`
@@ -133,7 +132,7 @@ Entries from servers whose metadata names an issuer carry it already and are una
 
 ## Documentation
 
-- `docs/mcp.md`, Authentication section (step 5).
+- `docs/mcp.md`, Authentication section (step 6).
 - `CHANGELOG.md`.
 
 ## Testing Strategy
@@ -143,8 +142,8 @@ Entries from servers whose metadata names an issuer carry it already and are una
 - The new regression test pins that an issuer-less stored token is never sent and that the login
   hint is surfaced. It uses wiremock: the behavior lives in rmcp's real `AuthClient` and store
   path, which only an end-to-end connect against an HTTP double exercises.
-- `fontaine/tests/mcp_cmd.rs` covers the login flow writing credentials that a later connect accepts
-  under 3.16.
+- `fontaine/tests/mcp_cmd.rs` pins that a real 3.16 login records an `issuer` equal to the one the
+  auth server publishes, which is what `initialize_from_store` later checks.
 - The full CI gate set (fmt, clippy, nextest, doc, deny).
 
 ## Open Questions
