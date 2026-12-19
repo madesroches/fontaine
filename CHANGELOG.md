@@ -63,6 +63,8 @@ All notable changes are recorded here. The format follows
 
 ### Changed
 
+- `ShellTool`, `PowerShellTool` and their settings moved to `tools::shell_tool`, and the MCP resource
+  tools to `tools::mcp::resources`; the `tools::builtins` paths stay as re-exports (#1006).
 - The CI workflows share their repeated setup: the dist install, the Android build setup and the APK
   signing step are scripts and composite actions under `.github/`, the dist version is read from
   `rust/Cargo.toml`, `sdk-compat` and the nightly pg2 run use the dependency cache, and the Android
