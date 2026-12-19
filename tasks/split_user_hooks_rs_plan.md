@@ -73,7 +73,7 @@ already. The one new public item is `LifecycleBuilder` (below), which makes the 
 | `user_hooks/answer.rs` | `Answer` and its impl, `cap_context`, `hook_note`, `discards_system_message` |
 | `user_hooks/adapters.rs` | `Wire`, `base_event`, `base_fields`, the three permission-hook trait impls for `UserHook` |
 | `user_hooks/gates.rs` | `HookSet` (below), `layered`, `session_event`, `PostHookStage`, `TeamEvent`, `TeamGate`, `Streak`, `SubagentGate`, `PromptGate`, `CompactGate`, `LifecycleHooks`, `LifecycleBuilder` |
-| `user_hooks/tests.rs` | the current inline test module, bodies unchanged |
+| `user_hooks/tests.rs` | the current inline test module (moved bodies unchanged), plus the new `HookSet` tests |
 
 `UserHook` stays in the root because transport, answer, adapters and gates all use it.
 `Wire` and `base_event` are `pub(super)` in `adapters.rs`, since `PostHookStage` builds its event
@@ -165,16 +165,17 @@ The `#[cfg(test)] mod tests { use super::*; ... }` block moves to `user_hooks/te
 as `#[cfg(test)] mod tests;` in the root. `super::*` then reaches the root and its `pub use`
 re-exports. The tests also reach moved private items (`Answer::from_object`,
 `Answer::require_json`, `Answer::context`, `Answer::context_or_plain`,
-`discards_system_message`, `Streak` and its `count`/`admit`, `UserHook::answer_within`). Those
+`discards_system_message`, `Streak` and its `count`/`admit`). Those
 become `pub(super)`. The test file adds `use` lines for the submodules (`use
 super::answer::discards_system_message;`, `use super::gates::Streak;`, and so on), and also
 `use` lines for the root imports the tests relied on (`OsString`, `json`, `BoxFuture`,
-`CommandShell`, `HookError`, ...). Only `use` lines are added; test bodies stay byte-for-byte.
+`CommandShell`, `HookError`, ...). In the moved tests only `use` lines are added; their bodies stay byte-for-byte.
 
 ## Implementation Steps
 
 1. Baseline: from `rust/`, `cargo test -p fontaine-sdk --lib user_hooks` and
-   `cargo nextest run -p fontaine-sdk --test user_hooks --test lifecycle_hooks` are green.
+   `cargo nextest run -p fontaine-sdk --test user_hooks --test lifecycle_hooks` and
+   `cargo nextest run -p fontaine --test headless_bare` are green.
 2. Move the tests to `user_hooks/tests.rs`. Fix only the `use` lines, then build the tests.
 3. Move transport items to `transport.rs`, answer items to `answer.rs`, the adapters (with
    `Wire`/`base_event`/`base_fields`) to `adapters.rs`, and the gates (with `session_event`,
@@ -182,7 +183,8 @@ super::answer::discards_system_message;`, `use super::gates::Streak;`, and so on
    (`pub(super)` only), adding the root `pub use` lines. Compile after each file.
 4. Introduce `HookSet` in `gates.rs`, and convert `PostHookStage`, `TeamGate`, `SubagentGate`
    and `LifecycleInner` to it. Fold `layered` into `HookSet::layered` and update its callers.
-   Add the "why no `bare()`" doc comment on `TeamGate`.
+   Add the "why no `bare()`" doc comment on `TeamGate`. Write the `HookSet::is_empty` /
+   `HookSet::layered` unit tests in `tests.rs`.
 5. Add `LifecycleBuilder` and remove the `Arc::get_mut` methods. Update `setup.rs` and the
    `tests/lifecycle_hooks.rs` fixture and call sites.
 6. Run the checks in Testing Strategy. Confirm `rg 'Arc::get_mut' rust/fontaine-sdk/src/core/user_hooks*`
@@ -206,8 +208,6 @@ super::answer::discards_system_message;`, `use super::gates::Streak;`, and so on
 - **Builder for `LifecycleHooks` vs. a constructor taking every option**: a `new(hooks, state,
   approver, plugins, guardian, bare)` would change all nine `new` call sites (seven in tests).
   The builder changes only the three sites that set options, and keeps `new` for the rest.
-- **Tests in `user_hooks/tests.rs`**: the issue asks for it. `use super::*` plus explicit `use`
-  lines keeps the bodies unchanged.
 
 ## Documentation
 
@@ -222,8 +222,9 @@ with_guardian}` and their replacements `LifecycleHooks::builder` / `LifecycleBui
 Pure refactor, covered by the existing suite. The inline unit tests (now in `tests.rs`) keep
 their bodies, and `tests/user_hooks.rs`, `tests/lifecycle_hooks.rs`, `tests/elicitation_hooks.rs`,
 `tests/permissions_delegate.rs`, `tests/project_origins.rs` and `tests/afk.rs` exercise every gate
-end to end against real command and `wiremock` HTTP hooks. That includes the bare paths for
-`PostHookStage`, `SubagentGate` and `LifecycleHooks`, and the plugin-layer reload for each gate.
+end to end against real command and `wiremock` HTTP hooks. That includes the bare path for
+`LifecycleHooks` (`lifecycle_hooks.rs`) and the plugin-layer reload for each gate; the bare paths
+of `PostHookStage` and `SubagentGate` are covered by `rust/fontaine/tests/headless_bare.rs`.
 These must pass with no assertion edited. Run the AGENTS.md core set from `rust/`: `cargo fmt
 --check`, `cargo clippy --all-targets -- -D warnings`, `IMGUI_SYS_SKIP_CC=1 cargo clippy
 --all-targets --target x86_64-pc-windows-gnu -- -D warnings` (`HookProcess::run` has a
