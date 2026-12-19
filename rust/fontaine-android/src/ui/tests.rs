@@ -562,7 +562,7 @@ fn no_suggestion_is_drawn_in_a_subagent_view() {
 }
 
 #[test]
-fn a_host_skill_is_suggested_by_its_name_prefix() {
+fn a_host_skill_is_suggested_by_its_name() {
     let mut app = paired();
     app.on_client_event(crate::app::fixtures::snapshot(json!({
         "status": { "skills": [{ "name": "review", "hint": "[pr]" }] },
@@ -575,6 +575,23 @@ fn a_host_skill_is_suggested_by_its_name_prefix() {
     assert_eq!(
         h.tap(&view, &mut state, "sug-review"),
         [Tap::InsertCommand("/review ".into())]
+    );
+}
+
+#[test]
+fn a_namespaced_host_skill_is_suggested_by_part_of_its_name() {
+    let mut app = paired();
+    app.on_client_event(crate::app::fixtures::snapshot(json!({
+        "status": { "skills": [{ "name": "dev-skills:review", "hint": "[pr]" }] },
+    })));
+    let view = app.view();
+    let mut h = Harness::new();
+    h.field.insert("/rev");
+    let mut state = composing();
+    settle(&mut h, &view, &mut state);
+    assert_eq!(
+        h.tap(&view, &mut state, "sug-dev-skills:review"),
+        [Tap::InsertCommand("/dev-skills:review ".into())]
     );
 }
 
@@ -995,6 +1012,71 @@ fn drag(
     taps.extend(h.frame(view, state, Input::Up(to.0, to.1)));
     taps.extend(h.frame(view, state, Input::None));
     taps
+}
+
+fn app_with_skills(count: usize) -> App {
+    let skills: Vec<_> = (0..count)
+        .map(|i| json!({ "name": format!("skill-{i:02}"), "hint": "" }))
+        .collect();
+    let mut app = paired();
+    app.on_client_event(crate::app::fixtures::snapshot(json!({
+        "status": { "skills": skills },
+    })));
+    app
+}
+
+fn open_commands(h: &mut Harness, view: &View<'_>, state: &mut UiState) {
+    h.open_drawer(view, state);
+    assert!(h.tap(view, state, "commands").is_empty());
+    settle(h, view, state);
+}
+
+#[test]
+fn every_command_row_including_skills_is_reachable_in_the_drawer() {
+    let app = app_with_skills(15);
+    let view = app.view();
+    let mut h = Harness::new();
+    let mut state = UiState::default();
+    open_commands(&mut h, &view, &mut state);
+    let last = "cmd-skill-14";
+    let window = rect_of("drawer-window");
+    assert!(
+        rect_of(last).y >= window.bottom(),
+        "clipped before scrolling: {:?} in {window:?}",
+        rect_of(last)
+    );
+    let from = rect_of("cmd-cost");
+    let (x, y) = (from.x + from.w * 0.5, from.y + from.h * 0.5);
+    let taps = drag(&mut h, &view, &mut state, (x, y), (x, y - 400.0), 10);
+    assert!(taps.is_empty(), "{taps:?}");
+    // Past the fling.
+    for _ in 0..120 {
+        h.idle(&view, &mut state);
+    }
+    let visible = rect_of("drawer-scroll");
+    let row = rect_of(last);
+    assert!(
+        row.y >= visible.y && row.bottom() <= visible.bottom(),
+        "{row:?} not inside {visible:?}"
+    );
+    assert_eq!(
+        h.tap(&view, &mut state, last),
+        [Tap::InsertCommand("/skill-14".into())]
+    );
+}
+
+#[test]
+fn a_drag_that_starts_on_a_command_row_does_not_insert_it() {
+    let app = app_with_skills(15);
+    let view = app.view();
+    let mut h = Harness::new();
+    let mut state = UiState::default();
+    open_commands(&mut h, &view, &mut state);
+    let row = rect_of("cmd-cost");
+    let (x, y) = (row.x + row.w * 0.5, row.y + row.h * 0.5);
+    let taps = drag(&mut h, &view, &mut state, (x, y), (x, y - 30.0), 6);
+    assert!(taps.is_empty(), "{taps:?}");
+    assert_eq!(state.chrome, Chrome::Drawer);
 }
 
 fn wide_session(chars: usize) -> App {

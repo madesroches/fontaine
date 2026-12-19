@@ -1,27 +1,28 @@
 //! What floats over the transcript on the session screen: the status pill, the floating buttons,
 //! the composer, the docked dialog and the drawer.
 
-use super::imgui::{Col, Ui, VarFloat, VarVec2, v2};
+use super::imgui::{Col, Ui, VarFloat, VarVec2, flag, v2};
 use super::screen::{chrome_of, field_frame, safe_area};
-use super::session::selection_bar;
+use super::session::{on_scroll_bar, selection_bar};
 use super::state::{Frame, Tap, UiState};
 #[cfg(test)]
 use super::widgets::record_item_rect;
 use super::widgets::{
     ACCENT, DIM, FITTED_FLAGS, NEUTRAL, OVERLAY_FLAGS, avail_width, caption, colored, colored_line,
-    combo, gap, half_line, place, place_fitted, secondary_button, secondary_button_sized,
-    selectable, styled_button, styled_button_sized, wrapped,
+    combo, gap, half_line, place, place_fitted, secondary_button, selectable, styled_button,
+    styled_button_sized, wrapped,
 };
 use crate::app::{self, AgentHeader, DialogView, View};
 use crate::chrome::Chrome;
 use crate::commands::{self, device_entries, line};
 use crate::layout::{self, ChromeRects, Rect};
+use crate::scroll::DragScroll;
 use crate::select::Block;
 use fontaine_remote::mirror::{DiffKind, TodoItem, TodoStatus};
 
 /// The drawer's agent dropdown: closed it shows the agent on screen, and a pick views that agent.
 /// A `!` marks an agent with a dialog waiting.
-fn agent_combo(ui: &Ui<'_>, view: &View<'_>, taps: &mut Vec<Tap>) {
+fn agent_combo(ui: &Ui<'_>, view: &View<'_>, live: bool, taps: &mut Vec<Tap>) {
     let agents = &view.agents;
     if agents.is_empty() {
         return;
@@ -35,7 +36,7 @@ fn agent_combo(ui: &Ui<'_>, view: &View<'_>, taps: &mut Vec<Tap>) {
                 "{}##agent-{i}",
                 layout::agent_combo_preview(chip.name, chip.status, chip.waiting)
             );
-            if selectable(ui, &label, chip.selected) && !chip.selected {
+            if selectable(ui, &label, chip.selected) && live && !chip.selected {
                 taps.push(Tap::ViewAgent(chip.id.map(str::to_string)));
             }
         }
@@ -66,9 +67,15 @@ fn todo_list(ui: &Ui<'_>, todos: &[TodoItem]) {
 }
 
 /// The commands the host runs for a device; a tap puts one in the prompt field.
-fn command_list(ui: &Ui<'_>, view: &View<'_>, open: &mut bool, taps: &mut Vec<Tap>) {
+fn command_list(ui: &Ui<'_>, view: &View<'_>, live: bool, open: &mut bool, taps: &mut Vec<Tap>) {
     for entry in device_entries(view.skills) {
-        if styled_button(ui, &entry_label(&entry, "cmd"), avail_width(ui), &NEUTRAL) {
+        if drawer_button(
+            ui,
+            live,
+            &entry_label(&entry, "cmd"),
+            avail_width(ui),
+            &NEUTRAL,
+        ) {
             taps.push(Tap::InsertCommand(line(&entry)));
             *open = false;
         }
@@ -127,7 +134,7 @@ pub(super) fn overlays(
     } else {
         state.composer_h = 0.0;
     }
-    drawer(ui, view, frame.wrap, state, &rects, safe, taps);
+    drawer(ui, view, frame, state, &rects, safe, taps);
 }
 
 /// The pill's text: the mode, the agent on screen and how many agents wait on a dialog; the
@@ -151,7 +158,7 @@ fn pill_body(ui: &Ui<'_>, view: &View<'_>, size: (f32, f32), taps: &mut Vec<Tap>
     let pressed = ui.invisible_button("##pill", v2(size.0, size.1));
     #[cfg(test)]
     record_item_rect(ui, "pill");
-    if pressed {
+    if pressed && !ui.is_mouse_drag_past_threshold(0) {
         taps.push(Tap::ToggleDrawer);
     }
     let (line, pad) = (ui.text_line_height(), size.1 * 0.5);
@@ -360,7 +367,7 @@ fn composer(
 fn drawer(
     ui: &Ui<'_>,
     view: &View<'_>,
-    wrap: bool,
+    frame: &Frame<'_>,
     state: &mut UiState,
     rects: &ChromeRects,
     safe: Rect,
@@ -371,8 +378,11 @@ fn drawer(
     if !wanted && !was_open {
         return;
     }
-    if wanted && !was_open {
+    let opening = wanted && !was_open;
+    if opening {
         ui.open_popup("drawer");
+        state.drawer_scroll = DragScroll::default();
+        state.drawer_swallow = false;
     }
     place_fitted(ui, (safe.x, safe.y), (0.0, 0.0), safe.w, rects.drawer_max.h);
     let popup = {
@@ -383,8 +393,12 @@ fn drawer(
     let Some(_popup) = popup else {
         return;
     };
+    #[cfg(test)]
+    {
+        super::widgets::record_window_rect(ui, "drawer-window");
+    }
     if wanted {
-        drawer_body(ui, view, wrap, state, rects, safe, taps);
+        drawer_body(ui, view, frame, state, rects, opening, taps);
         // A press outside the drawer, on the dimmed transcript, closes it.
         if pressed_outside_current_window(ui) {
             taps.push(Tap::CloseChrome);
@@ -410,19 +424,47 @@ fn pressed_outside_current_window(ui: &Ui<'_>) -> bool {
 fn drawer_body(
     ui: &Ui<'_>,
     view: &View<'_>,
-    wrap: bool,
+    frame: &Frame<'_>,
     state: &mut UiState,
     rects: &ChromeRects,
-    safe: Rect,
+    opening: bool,
     taps: &mut Vec<Tap>,
 ) {
     // The pill sits where it does on the transcript, over the drawer's top; the cursor is put
     // back below it after the pill's button.
     ui.set_cursor_screen_pos(v2(rects.pill.x, rects.pill.y));
     pill_body(ui, view, (rects.pill.w, rects.pill.h), taps);
-    let below = rects.pill.bottom() - safe.y;
+    let below = rects.pill.bottom() - rects.drawer_max.y;
     ui.set_cursor_pos(v2(ui.cursor_start_pos().x, below));
     gap(ui, half_line(ui));
+    // The pill stays where the finger touched; what follows it scrolls inside a child capped at
+    // the room the drawer has left, so the fitted drawer still shrinks to short contents.
+    let (_, pad_y) = ui.style().window_padding();
+    let room = (rects.drawer_max.h - ui.cursor_pos_y() - pad_y).max(0.0);
+    ui.set_next_window_size_constraints(v2(0.0, 0.0), v2(f32::MAX, room));
+    if opening {
+        ui.set_next_window_scroll(v2(-1.0, 0.0));
+    }
+    let child = ui.child("drawer-scroll", v2(0.0, 0.0), flag::CHILD_AUTO_RESIZE_Y, 0);
+    if child.visible() {
+        // A drag scrolls, so a release that ends one or stopped a fling is not a tap.
+        let live = !ui.is_mouse_drag_past_threshold(0) && !state.drawer_swallow;
+        drawer_contents(ui, view, frame.wrap, state, live, taps);
+        #[cfg(test)]
+        super::widgets::record_window_rect(ui, "drawer-scroll");
+        drag_scroll_drawer(ui, state, frame.scale);
+    }
+    drop(child);
+}
+
+fn drawer_contents(
+    ui: &Ui<'_>,
+    view: &View<'_>,
+    wrap: bool,
+    state: &mut UiState,
+    live: bool,
+    taps: &mut Vec<Tap>,
+) {
     let mut facts = vec![view.host.clone()];
     if !view.model.is_empty() {
         facts.push(view.model.to_string());
@@ -437,15 +479,15 @@ fn drawer_body(
     if let Some(header) = &view.header {
         agent_header(ui, header);
     }
-    mode_combo(ui, view, taps);
-    agent_combo(ui, view, taps);
-    session_tiles(ui, view, state, taps);
+    mode_combo(ui, view, live, taps);
+    agent_combo(ui, view, live, taps);
+    session_tiles(ui, view, state, live, taps);
     let (label, colors) = if wrap {
         ("Wrap lines: on##wrap-on", &ACCENT)
     } else {
         ("Wrap lines: off##wrap-off", &NEUTRAL)
     };
-    if styled_button(ui, label, avail_width(ui), colors) {
+    if drawer_button(ui, live, label, avail_width(ui), colors) {
         taps.push(Tap::ToggleWrap);
     }
     if !view.queued.is_empty() {
@@ -454,14 +496,63 @@ fn drawer_body(
             wrapped(ui, &format!("- {line}"));
         }
     }
-    if secondary_button(ui, "^##drawer-handle") {
+    if drawer_button(ui, live, "^##drawer-handle", avail_width(ui), &NEUTRAL) {
         taps.push(Tap::CloseChrome);
+    }
+}
+
+/// A button of the drawer: pressed only when `live`, since a press that became a drag scrolls the
+/// drawer instead.
+fn drawer_button(ui: &Ui<'_>, live: bool, label: &str, width: f32, colors: &[[f32; 4]; 3]) -> bool {
+    styled_button(ui, label, width, colors) && live
+}
+
+/// Scrolls the drawer's child, which must be the current window with its rows submitted, by a
+/// finger drag and the fling after it. A press anywhere in the drawer below the pill belongs to
+/// the drag, since every row is a button.
+fn drag_scroll_drawer(ui: &Ui<'_>, state: &mut UiState, scale: f32) {
+    let now = ui.time() as f32;
+    let released = ui.is_mouse_released(0);
+    let mouse = ui.mouse_pos();
+    let scroll = &mut state.drawer_scroll;
+    let mut delta = 0.0;
+    if ui.is_mouse_clicked(0) {
+        let hovered = ui.is_window_hovered(
+            flag::HOVER_CHILD_WINDOWS | flag::HOVER_ALLOW_WHEN_BLOCKED_BY_ACTIVE_ITEM,
+        );
+        if hovered && !on_scroll_bar(ui, mouse) {
+            state.drawer_swallow = scroll.press(mouse.y, now);
+        } else {
+            scroll.abandon_press();
+            scroll.cancel();
+        }
+    }
+    if ui.is_mouse_down(0) {
+        delta = scroll.drag(mouse.y, now, ui.io().mouse_drag_threshold());
+    } else {
+        if released {
+            scroll.release(now, scale);
+        }
+        if scroll.is_flinging() {
+            let at = ui.scroll_y();
+            let towards_top = scroll.velocity() < 0.0;
+            if (towards_top && at <= 0.0) || (!towards_top && at >= ui.scroll_max_y()) {
+                scroll.hit_edge();
+            }
+        }
+        delta += scroll.step(ui.io().delta_time(), scale);
+        if !released {
+            state.drawer_swallow = false;
+        }
+    }
+    if delta != 0.0 {
+        ui.set_scroll_y(ui.scroll_y() + delta);
     }
 }
 
 /// The mode dropdown, its list in cycle order. A pick asks the host and leaves the drawer open;
 /// the closed box moves when the host confirms.
-fn mode_combo(ui: &Ui<'_>, view: &View<'_>, taps: &mut Vec<Tap>) {
+fn mode_combo(ui: &Ui<'_>, view: &View<'_>, live: bool, taps: &mut Vec<Tap>) {
     let Some(mode) = &view.mode else {
         return;
     };
@@ -484,7 +575,7 @@ fn mode_combo(ui: &Ui<'_>, view: &View<'_>, taps: &mut Vec<Tap>) {
                 let _color = ui.style_color(Col::Text, mode_color(&choice.name));
                 selectable(ui, &label, choice.current)
             };
-            if picked && !choice.current {
+            if picked && live && !choice.current {
                 taps.push(Tap::SetMode(choice.name.clone()));
             }
         }
@@ -492,7 +583,13 @@ fn mode_combo(ui: &Ui<'_>, view: &View<'_>, taps: &mut Vec<Tap>) {
 }
 
 /// The Todos, Commands and Leave tiles, with the todo or command list opened under them.
-fn session_tiles(ui: &Ui<'_>, view: &View<'_>, state: &mut UiState, taps: &mut Vec<Tap>) {
+fn session_tiles(
+    ui: &Ui<'_>,
+    view: &View<'_>,
+    state: &mut UiState,
+    live: bool,
+    taps: &mut Vec<Tap>,
+) {
     let (spacing_x, _) = ui.style().item_spacing();
     let width = (avail_width(ui) - 2.0 * spacing_x) / 3.0;
     let done = view
@@ -501,8 +598,9 @@ fn session_tiles(ui: &Ui<'_>, view: &View<'_>, state: &mut UiState, taps: &mut V
         .filter(|t| t.status == TodoStatus::Completed)
         .count();
     let todos = format!("Todos {done}/{}##todos", view.todos.len());
-    if styled_button(
+    if drawer_button(
         ui,
+        live,
         &todos,
         width,
         if state.todos_open { &ACCENT } else { &NEUTRAL },
@@ -511,8 +609,9 @@ fn session_tiles(ui: &Ui<'_>, view: &View<'_>, state: &mut UiState, taps: &mut V
     }
     ui.same_line(0.0, -1.0);
     let disabled = ui.disabled(!view.commands_allowed);
-    if styled_button(
+    if drawer_button(
         ui,
+        live,
         "Commands##commands",
         width,
         if state.commands_open {
@@ -525,7 +624,7 @@ fn session_tiles(ui: &Ui<'_>, view: &View<'_>, state: &mut UiState, taps: &mut V
     }
     drop(disabled);
     ui.same_line(0.0, -1.0);
-    if secondary_button_sized(ui, "Leave##leave-session", avail_width(ui)) {
+    if drawer_button(ui, live, "Leave##leave-session", avail_width(ui), &NEUTRAL) {
         taps.push(Tap::Back);
     }
     if state.todos_open {
@@ -533,7 +632,7 @@ fn session_tiles(ui: &Ui<'_>, view: &View<'_>, state: &mut UiState, taps: &mut V
     }
     if view.commands_allowed {
         if state.commands_open {
-            command_list(ui, view, &mut state.commands_open, taps);
+            command_list(ui, view, live, &mut state.commands_open, taps);
         }
     } else {
         state.commands_open = false;

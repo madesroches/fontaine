@@ -603,6 +603,65 @@ mod tests {
         assert_eq!(client.transcript.entries.len(), 2);
     }
 
+    fn skill(name: &str, hint: &str) -> SkillSummary {
+        SkillSummary {
+            name: name.into(),
+            hint: hint.into(),
+        }
+    }
+
+    /// The skills the device would see in the one status event of `events`, through the wire.
+    fn skills_on_the_wire(events: &[RemoteEvent]) -> Option<Vec<SkillSummary>> {
+        let mut statuses = events.iter().filter_map(|event| {
+            let wire = serde_json::to_string(event).expect("an event serializes");
+            match serde_json::from_str::<RemoteEvent>(&wire).expect("an event parses") {
+                RemoteEvent::Status { status } => Some(status.skills),
+                _ => None,
+            }
+        });
+        let first = statuses.next();
+        assert!(statuses.next().is_none(), "more than one status event");
+        first
+    }
+
+    #[test]
+    fn host_skills_reach_the_device_completion_and_command_list_and_follow_changes() {
+        use fontaine_android::commands::{DEVICE_COMMANDS, device_entries, line, suggestions};
+        let mut host = host();
+        let mut tracker = MirrorTracker::new(false);
+        host.device_skills = vec![skill("dev-skills:review", "[pr]"), skill("ship", "")];
+        let skills =
+            skills_on_the_wire(&tracker.diff(&host)).expect("the first diff sends a status");
+        assert_eq!(skills, host.device_skills);
+
+        let entries = device_entries(&skills);
+        let names: Vec<&str> = entries.iter().map(|e| e.name).collect();
+        assert_eq!(names.len(), DEVICE_COMMANDS.len() + 2);
+        assert_eq!(
+            names[DEVICE_COMMANDS.len()..],
+            ["dev-skills:review", "ship"]
+        );
+        let found = suggestions("/rev", 4, &entries);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].name, "dev-skills:review");
+        assert_eq!(found[0].hint, "[pr]");
+        assert_eq!(line(&found[0]), "/dev-skills:review ");
+
+        // Nothing changed: no status is re-sent.
+        assert_eq!(skills_on_the_wire(&tracker.diff(&host)), None);
+
+        // The host's skills change after the device attached: one status carries the new set.
+        host.device_skills = vec![skill("ship", ""), skill("dev-skills:triage", "")];
+        let skills = skills_on_the_wire(&tracker.diff(&host)).expect("a changed set is re-sent");
+        assert_eq!(skills, host.device_skills);
+        let entries = device_entries(&skills);
+        assert!(suggestions("/rev", 4, &entries).is_empty());
+        assert_eq!(
+            suggestions("/tri", 4, &entries)[0].name,
+            "dev-skills:triage"
+        );
+    }
+
     fn every_entry() -> Vec<transcript::Entry> {
         use transcript::{Entry as E, ToolOutput, ToolStatus as S};
         let preview = sdk_preview();

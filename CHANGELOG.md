@@ -234,6 +234,10 @@ All notable changes are recorded here. The format follows
 
 ### Fixed
 
+- The Android app's `/` completion now finds a plugin skill such as `dev-skills:review` from part
+  of its name (`/rev`), ranking exact, prefix, then contains matches like the host's menu. The
+  drawer scrolls by dragging when its contents are taller than its cap, so the skills at the end of
+  its Commands list can be reached (#1026).
 - Closing a permission dialog, question or elicitation, or shrinking the input box, no longer
   leaves a run of empty rows between the transcript rows already in scrollback and the rows still
   held in the live area: once rows have been written above it, the held rows continue them and

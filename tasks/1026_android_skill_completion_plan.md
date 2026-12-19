@@ -172,6 +172,7 @@ Add a test in `fontaine-tui/src/remote/event.rs` tests that:
 
 ## Decisions
 
+- Implementation: the drawer's tap guard is one `live` flag (no drag past the threshold, no swallowed fling press) passed to a shared `drawer_button` and the dropdown pick sites, and `combo` closes its popup and returns `None` while a drag is past the threshold, rather than a per-button check.
 - Device completion matches names only, with no aliases (the device lacks them).
 - Built-ins first, then skills, as the issue asks (the host sorts its whole `/` menu together by name).
 - No special rule for the segment after `:`; the host's exact/prefix/contains rule on the whole name applies.

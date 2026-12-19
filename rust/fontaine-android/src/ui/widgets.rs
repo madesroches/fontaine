@@ -59,17 +59,35 @@ pub(super) fn item_key(label: &str) -> &str {
 #[cfg(test)]
 pub(super) fn record_item_rect(ui: &Ui<'_>, key: &str) {
     let (min, max) = (ui.item_rect_min(), ui.item_rect_max());
-    ITEM_RECTS.with(|rects| {
-        rects.borrow_mut().push((
-            key.to_string(),
-            Rect {
-                x: min.x,
-                y: min.y,
-                w: max.x - min.x,
-                h: max.y - min.y,
-            },
-        ));
-    });
+    record_rect(
+        key,
+        Rect {
+            x: min.x,
+            y: min.y,
+            w: max.x - min.x,
+            h: max.y - min.y,
+        },
+    );
+}
+
+/// Records the rect of the current window, such as a scrolling child, under `key`.
+#[cfg(test)]
+pub(super) fn record_window_rect(ui: &Ui<'_>, key: &str) {
+    let pos = ui.window_pos();
+    record_rect(
+        key,
+        Rect {
+            x: pos.x,
+            y: pos.y,
+            w: ui.window_width(),
+            h: ui.window_height(),
+        },
+    );
+}
+
+#[cfg(test)]
+fn record_rect(key: &str, rect: Rect) {
+    ITEM_RECTS.with(|rects| rects.borrow_mut().push((key.to_string(), rect)));
 }
 
 /// One line as it comes: not wrapped at the window edge unless the caller pushed a wrap
@@ -203,6 +221,12 @@ pub(super) fn combo<'ui>(
         let _color = color.map(|color| ui.style_color(Col::Text, color));
         ui.combo(&id, preview)
     };
+    // The popup is opened inside the call, so a press that became a drag, which scrolls the
+    // drawer, closes the list instead of picking from it.
+    if open.is_some() && ui.is_mouse_drag_past_threshold(0) {
+        ui.close_current_popup();
+        return None;
+    }
     // An open combo's popup Begin overwrites the last-item data, so only a closed one has its own
     // rect to record.
     #[cfg(test)]

@@ -253,7 +253,7 @@ fn scrollbar_top(ui: &Ui<'_>) -> f32 {
 
 /// Whether the press at `at` is on a scroll bar the transcript draws: the right one by its x, the
 /// bottom one by its y, each only while it exists.
-fn on_scroll_bar(ui: &Ui<'_>, at: Vec2) -> bool {
+pub(super) fn on_scroll_bar(ui: &Ui<'_>, at: Vec2) -> bool {
     let (max_x, max_y) = (ui.scroll_max_x(), ui.scroll_max_y());
     (max_y > 0.0 && at.x >= scrollbar_left(ui)) || (max_x > 0.0 && at.y >= scrollbar_top(ui))
 }

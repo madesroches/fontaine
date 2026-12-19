@@ -126,9 +126,9 @@ the rest sit in a drawer you pull down.
   a short line under it for a few seconds, then goes away. **Touch the pill to pull the drawer
   down from the top**; that is the only way to open it. Touch the pill again, the handle at the
   drawer's foot or the dimmed transcript, or press Back, to close it.
-- The **drawer** spans the full width and is as tall as its contents, up to 85% of the screen, with
-  its own scroll beyond that. It holds the session's full friendly name, model and
-  branch with the chips for the goal, running agents, scheduled work and background shells and
+- The **drawer** spans the full width and is as tall as its contents, up to 85% of the screen; when
+  its contents are taller than that, drag to scroll them (the pill stays put). It holds the session's full friendly name,
+  model and branch with the chips for the goal, running agents, scheduled work and background shells and
   monitors; the **mode** dropdown; the **agent** dropdown; **Todos**, **Commands** and
   **Leave** tiles; the **Wrap lines** switch; and the messages queued behind the running turn.
 - The **mode** dropdown's closed box shows the current mode in its color, and its list has the
@@ -157,7 +157,7 @@ the rest sit in a drawer you pull down.
   host runs as you (marked with the phone's name in the host's transcript, and refused while AFK is
   on), and anything else is a message. A host too old to classify lines gets the text as a prompt or a
   slash line, and the app refuses a `!` line for it. A message is at most 8 KiB.
-  While the field holds only `/` and a name prefix, the matching commands and skills list above it
+  While the field holds only `/` and a name or part of one, the matching commands and skills list above it
   (up to six, fewer on a short screen); a tap fills the line, and the list closes once the line
   holds a space. There is no list while a subagent is on screen.
   Closing the keyboard or pressing Back closes the composer and keeps the draft; touching the
