@@ -210,6 +210,10 @@ All notable changes are recorded here. The format follows
 - `fontaine`'s `run` is split into `dispatch_subcommand`, `resolve_trust` and `session_loop`, and
   the repeated print-warnings-then-exit sequence is one `fail` helper. Exit codes and messages are
   unchanged (#1009).
+- The Android app's per-session `Mirror` moves from `app.rs` to its own `mirror` module with its
+  tests, and the activity's tap and key handling becomes a portable `input` reducer that returns
+  its keyboard, clipboard, camera and controller work as effects, so the paste, submit, copy, pinch
+  start and Back decisions are tested on every OS. Nothing the user sees changes (#1010).
 
 ### Fixed
 
