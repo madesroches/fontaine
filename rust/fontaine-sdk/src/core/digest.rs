@@ -85,6 +85,11 @@ mod tests {
             "9007199254740992",
             "[]",
             r#"{"hooks":{"PreToolUse":[{"matcher":"m"}]}}"#,
+            "0.1",
+            "[0.5,-2.25,1.5e300]",
+            "1e21",
+            "1e-7",
+            r#""q\" b\\ t\t u\u001f s\u2028 e\u007f""#,
         ] {
             let (jcs, plugin) = both(text);
             assert_eq!(jcs, plugin, "{text}");
