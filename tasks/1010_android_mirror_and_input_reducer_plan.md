@@ -51,7 +51,7 @@ portable decisions:
   the field (`note_wholesale`), hides the keyboard, sets `chrome.sent()` and performs the action.
 - **Copy / Cut / CopyBlocks**: write the field selection or the block text to the clipboard; an
   empty text writes nothing; a failed write sets the notice `"cannot copy to the clipboard"`; Cut
-  removes the selection only after a successful write; CopyBlocks clears the block selection only
+  removes the selection and calls `note_wholesale` only after a successful write; CopyBlocks clears the block selection only
   after one.
 - **Chrome and keyboard**: `MoveCursor` shows the keyboard; `InsertCommand` replaces the field,
   opens the composer and shows the keyboard; `Compose` likewise without touching the field;
