@@ -199,6 +199,10 @@ All notable changes are recorded here. The format follows
 - `fontaine-sdk`'s `tools/builtins.rs` keeps the registry and the file-tool wrappers: `ShellTool`,
   `PowerShellTool` and their settings and constructors move to `tools::shell_tool`, and the MCP
   resource tools to `tools::mcp::resources`. Every `tools::builtins::X` path is unchanged (#1006).
+- `fontaine-sdk`'s `claude_subscription/cli.rs` is split: the temp files and the process guard move
+  to a private `child` module and the `initialize` listing to `claude_subscription::listing`.
+  **Breaking for SDK embedders** who imported `ModelRow`, `CliContext`, `Listing`, `cli_context` or
+  `model_rows` from `claude_subscription::cli` (#1007).
 
 ### Fixed
 
