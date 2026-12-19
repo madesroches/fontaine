@@ -11,9 +11,7 @@ use crate::agents::mode::Ladder;
 use crate::agents::registry::AgentTypes;
 use crate::agents::tree::AgentTree;
 use crate::guardian::composition::Composition;
-use crate::guardian::{
-    EnvironmentConfig, Guardian, InvokedSkill, LoopBreaker, RuleConfig, Settings,
-};
+use crate::guardian::{EnvironmentConfig, Guardian, LoopBreaker, RuleConfig, Settings};
 use crate::tools::gate::ROOT_AGENT;
 use crate::tools::live::Live;
 use crate::tools::lock::{lock, lock_recovering, read, write};
@@ -378,13 +376,8 @@ impl Sink {
     }
 }
 
-/// A trusted skill active for an agent: its name and the wildcard shell rules it declares.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct TrustedSkillNote {
-    pub name: String,
-    pub declared: Vec<String>,
-}
-
+mod skills;
+pub use skills::{SkillGrants, TrustedSkillNote};
 mod usage;
 pub use usage::{UsageAccounting, UsagePauseEnded, UsageRecord, UsageWait, spend_of};
 
@@ -428,11 +421,7 @@ pub struct SessionState {
     denied: Mutex<Vec<DeniedCall>>,
     retries: Mutex<Vec<RetryApproval>>,
     pub usage: UsageAccounting,
-    skill_grants: Mutex<HashMap<String, Vec<SourcedRule>>>,
-    skill_notes: Mutex<HashMap<String, Vec<TrustedSkillNote>>>,
-    invoked_skill: Mutex<HashMap<String, InvokedSkill>>,
-    /// Skills the human was told lend nothing, so a session says it once per skill.
-    skill_warned: Mutex<HashSet<String>>,
+    pub skills: SkillGrants,
     child_restrictions: Mutex<HashMap<String, ChildRestrictions>>,
     current_calls: Mutex<HashMap<String, String>>,
     /// How many tool calls each agent has made, which resets a hook's continuation streak: an
@@ -497,10 +486,7 @@ impl SessionState {
             denied: Mutex::default(),
             retries: Mutex::default(),
             usage,
-            skill_grants: Mutex::default(),
-            skill_notes: Mutex::default(),
-            invoked_skill: Mutex::default(),
-            skill_warned: Mutex::default(),
+            skills: SkillGrants::default(),
             child_restrictions: Mutex::default(),
             current_calls: Mutex::new(HashMap::new()),
             tool_calls: Mutex::new(HashMap::new()),
@@ -1221,59 +1207,10 @@ impl SessionState {
             .map(|at| retries.remove(at).source)
     }
 
-    /// Lets `agent` use the rules a skill carries until the end of the user turn. The invoking
-    /// agent only: a subagent it spawns holds none of them.
-    pub fn grant_skill_rules(&self, agent: &str, rules: Vec<Rule>) {
-        let mut grants = lock(&self.skill_grants, "skill grants");
-        let held = grants.entry(agent.to_string()).or_default();
-        for rule in rules {
-            let rule = SourcedRule::new(rule, RuleSource::Skill);
-            if !held.contains(&rule) {
-                held.push(rule);
-            }
-        }
-    }
-
-    pub fn skill_grants(&self, agent: &str) -> Vec<SourcedRule> {
-        lock(&self.skill_grants, "skill grants")
-            .get(agent)
-            .cloned()
-            .unwrap_or_default()
-    }
-
-    /// Tells the guardian, for `agent` until the turn ends, that a skill the user trusted is
-    /// active and declares wildcard shell rules. Context only: it allows nothing.
-    pub fn note_trusted_skill(&self, agent: &str, note: TrustedSkillNote) {
-        let mut notes = lock(&self.skill_notes, "skill notes");
-        let held = notes.entry(agent.to_string()).or_default();
-        if !held.contains(&note) {
-            held.push(note);
-        }
-    }
-
-    pub fn trusted_skill_notes(&self, agent: &str) -> Vec<TrustedSkillNote> {
-        lock(&self.skill_notes, "skill notes")
-            .get(agent)
-            .cloned()
-            .unwrap_or_default()
-    }
-
-    /// Records the skill the user ran for `agent` until the turn ends; a later one in the same
-    /// turn replaces it. The guardian reads it as the user's own instruction.
-    pub fn note_invoked_skill(&self, agent: &str, skill: InvokedSkill) {
-        lock(&self.invoked_skill, "invoked skill").insert(agent.to_string(), skill);
-    }
-
-    pub fn invoked_skill(&self, agent: &str) -> Option<InvokedSkill> {
-        lock(&self.invoked_skill, "invoked skill")
-            .get(agent)
-            .cloned()
-    }
-
     /// Tells the human, once per skill, that `skill` declares `allowed-tools` the session does not
     /// honour because the user has not trusted this version of it.
     pub fn warn_skill_not_trusted(&self, skill: &str, stale: bool) {
-        if !lock(&self.skill_warned, "skill warning").insert(skill.to_string()) {
+        if !self.skills.first_warning(skill.to_string()) {
             return;
         }
         let why = if stale {
@@ -1291,7 +1228,7 @@ impl SessionState {
     /// `${CLAUDE_*}` variable is not lent, and why.
     pub fn warn_skill_entry_refused(&self, skill: &str, entry: &str, reason: &str) {
         let key = format!("{skill}\u{0}{entry}");
-        if !lock(&self.skill_warned, "skill warning").insert(key) {
+        if !self.skills.first_warning(key) {
             return;
         }
         self.approver
@@ -1300,9 +1237,7 @@ impl SessionState {
 
     /// A user turn ended: the rules skills lent for it end too.
     pub fn end_turn(&self) {
-        lock(&self.skill_grants, "skill grants").clear();
-        lock(&self.skill_notes, "skill notes").clear();
-        lock(&self.invoked_skill, "invoked skill").clear();
+        self.skills.end_turn();
     }
 
     pub fn set_child_restrictions(&self, agent: &str, restrictions: ChildRestrictions) {

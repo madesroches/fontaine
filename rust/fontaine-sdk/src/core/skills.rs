@@ -400,7 +400,7 @@ impl SkillRuntime {
                     declared_rules.clone()
                 };
                 if !rules.is_empty() {
-                    self.state.grant_skill_rules(agent, rules);
+                    self.state.skills.grant(agent, rules);
                 }
             }
             Scope::Plugin if trusted => {
@@ -410,7 +410,7 @@ impl SkillRuntime {
                     .cloned()
                     .collect::<Vec<_>>();
                 if !specific.is_empty() {
-                    self.state.grant_skill_rules(agent, specific);
+                    self.state.skills.grant(agent, specific);
                 }
             }
             Scope::Plugin => {
@@ -432,7 +432,7 @@ impl SkillRuntime {
                 })
                 .collect();
             if !declared.is_empty() {
-                self.state.note_trusted_skill(
+                self.state.skills.note_trusted(
                     agent,
                     TrustedSkillNote {
                         name: skill.name.clone(),
@@ -497,7 +497,7 @@ impl SkillRuntime {
         // A user-scope skill's trust state can be Stale, so `trusted` alone would wrongly exclude
         // it. The `!` commands are still unrun here, so their output never reaches the block.
         if !by_model && (skill.scope == Scope::User || (skill.scope == Scope::Plugin && trusted)) {
-            self.state.note_invoked_skill(
+            self.state.skills.note_invoked(
                 agent,
                 InvokedSkill {
                     name: skill.name.clone(),
