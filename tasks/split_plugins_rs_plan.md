@@ -102,8 +102,8 @@ union it calls sits beside it. Two edits are forced by the move out of `plugins`
   `PluginError::in_plugin(plugin, PathBuf::from(USER_FILE), format!(..))`, which builds the same
   value (`in_plugin` sets `plugin: Some(plugin.to_string())` and `source: None`). `in_plugin`
   widens to `pub(crate)`; the other three constructors stay private.
-- `plugin_origin()` is called as `crate::core::plugins::plugin_origin()`; it widens to
-  `pub(crate)`. `crate::core::config::union_hooks` becomes the local `union_hooks`.
+- `plugin_origin` widens to `pub(crate)` and is imported; the bare `plugin_origin()` call stays
+  unchanged. `crate::core::config::union_hooks` becomes the local `union_hooks`.
 
 `merged.rs` adds `use crate::core::plugins::{PluginContributions, PluginError, plugin_origin};`,
 `use super::USER_FILE;` and `std::collections::BTreeSet`.
@@ -159,7 +159,10 @@ tests and the `fontaine`/`fontaine-tui` plugin tests. Run the AGENTS.md core set
 `RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --workspace` (intra-doc links such as
 ``[`content_hash`]`` and ``[`PluginBuild`]`` must still resolve from their new modules).
 `git diff --color-moved=dimmed-zebra` confirms the moved code is verbatim apart from `use` lines,
-visibilities and the collision-error constructor.
+visibilities, intra-doc link paths and the collision-error constructor. The one link path that
+changes is `approval_fingerprint`'s ``[`PluginBuild`]``, which becomes
+``[`PluginBuild`](super::PluginBuild)`` in `fingerprint.rs` (importing it only for the link would
+trip `unused_imports`).
 
 ## Decisions
 
