@@ -16,7 +16,7 @@ All of these are in `rust/fontaine-tui/src/accounts_screen.rs`:
 
 - The types: `Secret` (:32), `AccountsKey` (:57), `Outcome` (:194), `Confirm` (:234), `TextKind` /
   `TextEdit` (:253–268), `MapTyping` / `MapEdit` (:270–285), `ModelItem` / `ModelsEdit` (:287–342),
-  `Screen` (:344, 15 variants), `Focus` (:400) and `AccountsScreen` (:405).
+  `Screen` (:344, 14 variants), `Focus` (:400) and `AccountsScreen` (:405).
 - The free helpers: `stored_key_summary`, `log_out_summary`, `sign_in_failure` (pub, :432–456),
   `identity_other`, `is_text`, `age`, `window` (:459–523), `map_body` (:525) and `models_body`
   (:591).
@@ -75,7 +75,7 @@ pub(super) enum FieldEvent {
 }
 
 /// One line of typed text and the problem shown under it.
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub(super) struct TextField {
     pub(super) input: String,
     pub(super) error: Option<String>,
@@ -107,7 +107,7 @@ The handlers keep their own ordering. Each one either handles a key before calli
 the map editor), or matches on the returned event:
 
 - `name_key`, `base_url_key`, `secret_key`, `rename_key`, `edit_key`: `Cancel` → `back_to_list`;
-  `Submit` → the existing Enter body, unchanged; `Edited`/`Ignored` → `AccountsKey::None`. Today
+  `Submit` → the existing Enter body, unchanged apart from the `field.input`/`field.error` paths; `Edited`/`Ignored` → `AccountsKey::None`. Today
   these check Esc before destructuring the screen; `Cancel` keeps that result.
 - `edit_key` passes `|c| !matches!(edit.kind, TextKind::Int { .. }) || c.is_ascii_digit()`
   (the `kind` is `Copy`, so copy it out before the call); the others pass `|_| true`.
@@ -132,7 +132,7 @@ struct TextEdit { account, key, kind, field: TextField, first }
 ```
 
 Every reader moves from `input`/`error` to `field.input`/`field.error`: `handle_paste`, `fail`,
-the `body_as` arms, `field` and `footer`. `secret_key` keeps
+the `body_as` arms, `field`, `footer`, `edit_error` and `submit_edit`. `secret_key` keeps
 `Secret::new(std::mem::take(&mut field.input))`.
 
 `handle_paste` keeps its exact per-screen behavior. `Key`, `Name`, `BaseUrl` and `Rename` call
@@ -150,29 +150,24 @@ the arm extraction described below.
 
 | File | Contents |
 |---|---|
-| `mod.rs` | module doc; `mod` declarations; `Secret`, `AccountsKey` (+ its `PartialEq`/`Eq`), `Outcome`, `Confirm`, `Screen`, `Focus`, `AccountsScreen`; the pub helpers `stored_key_summary`, `log_out_summary`, `sign_in_failure`; shared private helpers `identity_other`, `is_text`, `age`, `window`, `WIDE_MIN`, `LIST_COLUMNS`; `new`, `row`, `selected_account`, `selected_detail`, `show_account`, `start_log_out`, `unknown`, `read_only`, `enter_fields`, `account_action`, `back_to_list`, `request`, `handle_key`, `list_key`, `confirm_key`, `handle_paste`, `finish`, `wanted_detail`, `fail`, `body`, `body_as` (now a dispatch to the per-flow body methods; the `List`, `Confirm` and `Message` arms stay inline), `field`, `footer`; `#[cfg(test)] mod tests;` |
-| `text_field.rs` | `TextField`, `FieldEvent`, `edit_text`, and their unit tests |
-| `list.rs` | the list and detail rendering: `wide_body`, `short_list`, `detail_body`, `list_body` |
+| `mod.rs` | module doc; `mod` declarations; `Secret`, `AccountsKey` (+ its `PartialEq`/`Eq`), `Outcome`, `Confirm`, `Screen`, `Focus`, `AccountsScreen`; the pub helpers `stored_key_summary`, `log_out_summary`, `sign_in_failure`; shared private helpers `window` (tests use it too), `WIDE_MIN`, `LIST_COLUMNS`; `new`, `row`, `selected_account`, `selected_detail`, `show_account`, `start_log_out`, `unknown`, `read_only`, `enter_fields`, `account_action`, `back_to_list`, `request`, `handle_key`, `list_key`, `confirm_key`, `handle_paste`, `finish`, `wanted_detail`, `fail`, `body`, `body_as` (now a dispatch to the per-flow body methods; the `List`, `Confirm`, `Message`, `Map` and `Models` arms stay inline; the last two call `edit::map_body` and `models::models_body`, made `pub(super)`), `field`, `footer`; `#[cfg(test)] mod tests;` |
+| `text_field.rs` | `TextField`, `FieldEvent`, `edit_text`, `is_text`, and their unit tests |
+| `list.rs` | the list and detail rendering: `age`, `wide_body`, `short_list`, `detail_body`, `list_body` |
 | `add.rs` | the add flow: `start_add`, `kind_key`, `name_problem`, `name_key`, `base_url_key`, and the `Kind`/`Name`/`BaseUrl` body arms as `add_body` |
-| `edit.rs` | field editing: `TextKind`, `TextEdit`, `MapTyping`, `MapEdit`; `fields_key`, `focused_field`, `reset_field`, `edit_field`, `edit_key`, `scalar_of`, `edit_error`, `submit_edit`, `map_key`, `rename_key`, `map_body`, and the `Edit`/`Rename` body arms as `edit_body`/`rename_body` |
+| `edit.rs` | field editing: `TextKind`, `TextEdit`, `MapTyping`, `MapEdit` (all fields `pub(super)`: a test builds `Screen::Map(MapEdit { … })` and reads `edit.selected`); `identity_other`, `fields_key`, `focused_field`, `reset_field`, `edit_field`, `edit_key`, `scalar_of`, `edit_error`, `submit_edit`, `map_key`, `rename_key`, `map_body`, and the `Edit`/`Rename` body arms as `edit_body`/`rename_body` |
 | `models.rs` | `ModelItem`, `ModelsEdit` (+ impl), `open_models`, `models_key`, `listed`, `models_body`, the `Probing` body arm as `probing_body` |
 | `sign_in.rs` | `login`, `key_is_optional`, `cancel_sign_in`, `secret_key`, `offer_login_key`, and the `Key`/`Waiting`/`OfferLogin` body arms as `sign_in_body` |
-| `tests.rs` | the existing `mod tests` body, verbatim apart from the `TextField` field-path updates and imports |
-
-Rename sits in `edit.rs`: it edits an existing account. `name_problem` is shared by add and
-rename and lives in `add.rs`, which owns name checking. `fields_key`/`reset_field` are the entry
-points of editing, so they go to `edit.rs`. `list_key`, `account_action` and `confirm_key` are
-dispatch over several flows, so they stay in `mod.rs`.
+| `tests.rs` | the existing `mod tests` body, verbatim apart from imports |
 
 Body extraction: each moved `body_as` arm becomes a method on `AccountsScreen` with signature
 `fn <flow>_body(&self, width: usize, max_rows: usize, theme: &Theme) -> Vec<Line<'static>>`.
 When the method covers several screens, it matches `&self.screen` and returns an empty `Vec` for
-screens it does not own. A screen that sets `self.page` (`Kind`, `Map`, `Models`) still sets it
-inside the moved code. The styles (`bold`, `dim`, `warn`) and the `line` closure are rebuilt in
+screens it does not own. Only `Kind` sets `self.page` inside moved code; `Map` and `Models` keep setting it in
+their inline arms. The styles (`bold`, `dim`, `warn`) and the `line` closure are rebuilt in
 each method; that is three lines, cheaper than a shared struct. The match arm bodies are not
 otherwise changed.
 
-Visibility follows the `ui` split. Fields and types in `mod.rs` are visible to the child modules
+Visibility is the narrowest that compiles. Fields and types in `mod.rs` are visible to the child modules
 without change. A method or free fn defined in a child file and called from another file
 (including `tests.rs`) becomes `pub(super)`; anything used only in its own file stays private.
 The tests call private methods such as `selected_account`; any that move to a child file and are
@@ -197,7 +192,7 @@ Each file carries only the `use` lines it needs (clippy `-D warnings` rejects un
    `base_url_key`, `secret_key` and the models `adding` branch to match on `FieldEvent`. Update
    `handle_paste`, `fail`, `body_as`, `field`, `footer`, `login`, `account_action` (the
    `Rename` constructor), `kind_key`, `name_key`, `edit_field` and `submit_edit` (the
-   `TextEdit`/`Screen` constructors), and the tests' field paths. Run
+   `TextEdit`/`Screen` constructors). Run
    `cargo nextest run -p fontaine-tui` while the code is still in one file.
 3. **Move the tests.** Move the `mod tests` body to `accounts_screen/tests.rs`, leaving
    `#[cfg(test)] mod tests;` in `mod.rs`.
@@ -213,8 +208,9 @@ Each file carries only the `use` lines it needs (clippy `-D warnings` rejects un
 
 - `rust/fontaine-tui/src/accounts_screen.rs` → `rust/fontaine-tui/src/accounts_screen/mod.rs`
 - New: `rust/fontaine-tui/src/accounts_screen/{text_field,list,add,edit,models,sign_in,tests}.rs`
+- `CHANGELOG.md`: a `### Changed` line for #1008
 
-No file outside `accounts_screen/` changes.
+No Rust file outside `accounts_screen/` changes.
 
 ## Trade-offs
 
@@ -240,12 +236,12 @@ No file outside `accounts_screen/` changes.
 
 ## Documentation
 
-None. No user-facing behavior changes, and `docs/architecture.md:32` names the module
+A `### Changed` line in `CHANGELOG.md` for #1008. No user-facing behavior changes, and `docs/architecture.md:32` names the module
 `accounts_screen`, which stays the module's name.
 
 ## Testing Strategy
 
-- The existing ~90 `accounts_screen` tests move unchanged apart from field paths. They pin every
+- The existing 58 `accounts_screen` tests move unchanged apart from imports. They pin every
   handler's behavior (validation, Esc, paste, the add/rename/edit/models/sign-in flows, AltGr input
   at `an_altgr_character_reaches_a_text_field`), so a green run shows no behavior change.
 - New unit tests in `text_field.rs` for the extracted core, one per event:
