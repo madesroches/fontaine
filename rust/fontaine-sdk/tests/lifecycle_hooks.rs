@@ -20,8 +20,8 @@ use fontaine_sdk::core::config::{HandlerKind, Hook, HookEvent, Origin, Slot};
 use fontaine_sdk::core::models::{GuardianModel, ModelHandle, ModelRef};
 use fontaine_sdk::core::permissions::Approver;
 use fontaine_sdk::core::user_hooks::{
-    self, CompactGate, HookDeps, HookProcess, LifecycleHooks, PostHookStage, PromptGate,
-    SubagentGate, TeamGate, UserHook,
+    self, CompactGate, HookDeps, HookProcess, LifecycleBuilder, LifecycleHooks, PostHookStage,
+    PromptGate, SubagentGate, TeamGate, UserHook,
 };
 use fontaine_sdk::tools::gate::{CallView, ROOT_AGENT};
 use fontaine_sdk::tools::result_pipeline::{ResultPipeline, StageKind};
@@ -93,6 +93,10 @@ impl Fixture {
     }
 
     fn lifecycle(&self, hooks: Vec<(HookEvent, Hook)>) -> LifecycleHooks {
+        self.lifecycle_builder(hooks).build()
+    }
+
+    fn lifecycle_builder(&self, hooks: Vec<(HookEvent, Hook)>) -> LifecycleBuilder {
         let deps = deps(&self.warnings);
         let mut map: BTreeMap<HookEvent, Vec<UserHook>> = BTreeMap::new();
         for (event, hook) in hooks {
@@ -100,7 +104,7 @@ impl Fixture {
                 .or_default()
                 .push(user_hook(event, &hook, &deps));
         }
-        LifecycleHooks::new(map, self.rig.state.clone(), self.warnings.clone())
+        LifecycleHooks::builder(map, self.rig.state.clone(), self.warnings.clone())
     }
 
     fn user_messages(&self) -> usize {
@@ -378,21 +382,23 @@ async fn pre_compact_blocks_or_adds_focus_and_post_compact_gets_the_summary() {
 async fn a_bare_pre_compact_drops_plain_output_but_a_block_still_blocks() {
     let f = Fixture::new();
     let focus = f
-        .lifecycle(vec![(
+        .lifecycle_builder(vec![(
             HookEvent::PreCompact,
             hook(&["--reply", "keep the API names"]),
         )])
-        .bare(true);
+        .bare(true)
+        .build();
     assert_eq!(
         focus.pre_compact("auto", None).await,
         CompactGate::Proceed { focus: None }
     );
     let blocking = f
-        .lifecycle(vec![(
+        .lifecycle_builder(vec![(
             HookEvent::PreCompact,
             hook(&["--exit", "2", "--stderr", "not while I work"]),
         )])
-        .bare(true);
+        .bare(true)
+        .build();
     assert_eq!(
         blocking.pre_compact("auto", None).await,
         CompactGate::Blocked("not while I work".into())
@@ -1306,7 +1312,10 @@ async fn plugin_lifecycle_hooks_run_until_the_layer_is_emptied() {
     let f = Fixture::new();
     let deps = deps(&f.warnings);
     let live = live_layer(HookEvent::SessionEnd, &hook(&["--append", &seen]), &deps);
-    let lifecycle = f.lifecycle(Vec::new()).with_plugins(live.clone());
+    let lifecycle = f
+        .lifecycle_builder(Vec::new())
+        .with_plugins(live.clone())
+        .build();
     assert!(lifecycle.has(HookEvent::SessionEnd));
     lifecycle.session_end("exit").await;
     assert_eq!(recorded(&seen).len(), 1);

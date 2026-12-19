@@ -947,14 +947,15 @@ pub(super) fn permission_pipeline(
         pipeline,
         post: hooks.post,
         post_failure: hooks.post_failure,
-        lifecycle: LifecycleHooks::new(
+        lifecycle: LifecycleHooks::builder(
             std::mem::take(&mut hooks.lifecycle),
             state.clone(),
             setup.approver.clone(),
         )
         .with_plugins(plugins.clone())
         .with_guardian(guardian.clone())
-        .bare(setup.bare),
+        .bare(setup.bare)
+        .build(),
         plugins,
         elicitation: std::mem::take(&mut hooks.elicitation),
         teams,

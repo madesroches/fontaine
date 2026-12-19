@@ -175,6 +175,11 @@ All notable changes are recorded here. The format follows
   variants are a `Remind` argument (also on `AgentRuntime::kill_agent` and
   `retire_idle_agents`), and the agent tools hold a `spawner`. `statusline::build_payload`,
   `Payload::with_afk` and `Payload::with_activity` are removed: build `Payload` directly (#940).
+- `fontaine-sdk`'s `core/user_hooks.rs` is split by responsibility into `user_hooks/{transport,answer,
+  adapters,gates,tests}.rs`, and its four gates share one hook-set type for the plugin layer and the
+  bare option. Every `core::user_hooks::X` path is unchanged. **Breaking:** `LifecycleHooks::{bare,
+  with_plugins, with_guardian}` are removed; build with `LifecycleHooks::builder(..)` and the
+  `LifecycleBuilder` methods of the same names, then `.build()` (#1003).
 
 ### Fixed
 
