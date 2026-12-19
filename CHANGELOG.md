@@ -184,6 +184,10 @@ All notable changes are recorded here. The format follows
   serde_jcs 1.0 (`digest::jcs` output unchanged), micromegas 0.34, windows-sys 0.101,
   dear-imgui-sys 0.24, qrcode 0.15, and the test-only minisign 0.11 and jsonschema 0.66, plus
   zip 9.10; the rig family stays on 0.46 (#920).
+- **Breaking for SDK embedders:** with the jiff 1.x bump (#920), `core::schedule::Cron::next_after`
+  takes and returns a `jiff::ZonedDateTime` (was `jiff::Zoned`), and `core::project_env::expire`
+  and `setup_notice` take jiff 1.x's `jiff::Timestamp`. The SDK does not re-export jiff, so
+  embedders must move to jiff 1.x.
 
 ### Fixed
 
