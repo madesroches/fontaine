@@ -1,12 +1,24 @@
 //! Workspace containment, decided by code and never by pattern matching on arguments. A path is
-//! in scope when rig's own confinement rule (`fs::place` with `confine`) accepts it for some
+//! in scope when rig's own confinement rule (`<dyn Workspace>::place` with `confine`) accepts it for some
 //! root, so Fontaine's check and the confined tool instances can never disagree.
 
 use std::fmt;
 use std::path::{Path, PathBuf};
 
-use rig_tools::fs::{place, resolve};
+use rig_tools::workspace::{Local, Workspace};
 use serde_json::{Map, Value};
+
+fn resolve(base: Option<&Path>, path: &str) -> PathBuf {
+    (&Local as &dyn Workspace).resolve(base, path)
+}
+
+fn place(
+    base: Option<&Path>,
+    confine: bool,
+    path: &str,
+) -> Result<PathBuf, rig_core::tool::ToolExecutionError> {
+    (&Local as &dyn Workspace).place(base, confine, path)
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ScopeError {
@@ -157,6 +169,13 @@ impl Scope {
     pub fn written(&self, path: &str) -> PathBuf {
         let translated = translate(path, cfg!(windows)).unwrap_or_else(|| path.to_string());
         fold(&self.primary().join(translated))
+    }
+
+    /// `path` joined the way the file tools join it (`~` read as the home directory) and folded
+    /// lexically, before any symlink is followed.
+    pub fn joined(&self, path: &str) -> PathBuf {
+        let translated = translate(path, cfg!(windows)).unwrap_or_else(|| path.to_string());
+        fold(&(&Local as &dyn Workspace).join(self.primary(), translated.as_ref()))
     }
 
     /// The root that holds `path`, and the path resolved the way the file tools open it.

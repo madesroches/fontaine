@@ -20,7 +20,7 @@ use crate::tools::gate::ROOT_AGENT;
 use crate::tools::lock::lock;
 use crate::tools::risk::RiskClass;
 use rig_agent::agent::{AgentHook, HookContext, OutcomeAction, OutcomeEvent};
-use rig_agent::completion::StructuredOutputError;
+use rig_agent::completion::{PromptError, StructuredOutputError};
 use rig_agent::extractor::ExtractorBuilder;
 use rig_core::DynModel;
 use rig_core::completion::Usage;
@@ -1382,8 +1382,13 @@ where
     let extraction = tokio::time::timeout(timeout, extractor.extract(Message::user(request))).await;
     let answer = match extraction {
         Err(_) => Err(JudgeFailure::Timeout(timeout)),
-        Ok(Err(error @ StructuredOutputError::Prompt(_))) => Err(JudgeFailure::Unreachable(error)),
-        Ok(Err(error)) => Err(JudgeFailure::Unusable(error)),
+        Ok(Err(error)) => match error {
+            StructuredOutputError::Prompt(PromptError::OutputSchemaMismatch { .. }) => {
+                Err(JudgeFailure::Unusable(error))
+            }
+            StructuredOutputError::Prompt(_) => Err(JudgeFailure::Unreachable(error)),
+            error => Err(JudgeFailure::Unusable(error)),
+        },
         Ok(Ok(response)) => Ok(response.output),
     };
     let mut usage = *spent.lock().expect("the usage tally lock is not poisoned");

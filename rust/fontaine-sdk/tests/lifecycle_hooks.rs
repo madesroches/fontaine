@@ -1061,10 +1061,10 @@ fn an_allowed_env_var_the_shell_scrub_removes_is_a_startup_error() {
 // ---- the runtime: compaction and /clear ----
 
 use fontaine_sdk::core::models::{GuardianChoice, Models};
+use fontaine_sdk::core::session::CompactReason;
 use fontaine_sdk::core::session::CompactResult;
 use rig_core::catalog::Catalog;
 use rig_core::completion::Message;
-use rig_memory::CompactReason;
 
 fn compacting_runtime(
     world: &common::World,
@@ -1391,4 +1391,31 @@ async fn a_slow_session_end_hook_is_cut_off_at_the_shared_deadline() {
     let took = started.elapsed();
     assert!(took >= Duration::from_millis(500), "{took:?}");
     assert!(took < Duration::from_secs(4), "{took:?}");
+}
+
+#[tokio::test]
+async fn a_threshold_compactions_hook_focus_reaches_every_request_exactly_once() {
+    let world = common::World::new();
+    world.user_file(&hook_toml(
+        "pre_compact",
+        "",
+        &["--reply", "keep the API names"],
+    ));
+    let warnings = Arc::new(Recording::default());
+    let (runtime, main) = compacting_runtime(&world, warnings, true);
+    let result = runtime.compact_with(CompactReason::Threshold).await;
+    assert!(
+        matches!(result, CompactResult::Compacted { .. }),
+        "{result:?}"
+    );
+    let requests = main.requests();
+    assert!(!requests.is_empty());
+    for request in requests {
+        let sent = serde_json::to_string(&request).unwrap();
+        assert_eq!(
+            sent.matches("Additional focus: keep the API names").count(),
+            1,
+            "{sent}"
+        );
+    }
 }

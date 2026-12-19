@@ -15,10 +15,10 @@ use rig_core::tool::{
     content_hash,
 };
 use rig_tools::fs::io_error;
-use rig_tools::workspace::{Listing, Stat, Workspace};
+use rig_tools::workspace::{Listing, Observation, Stat, Workspace};
 use rig_tools::{
     FilesListed, List, MAX_BYTES, MAX_FILE_BYTES, MAX_FILES, MAX_LINES, MAX_MATCHES, Search,
-    blocking, clip,
+    blocking, excerpt,
 };
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -95,11 +95,14 @@ impl GrepArgs {
 }
 
 fn listing(hidden: bool, glob: Option<&str>) -> Listing {
-    match hidden {
+    let names_hidden = glob.is_some_and(|glob| {
+        glob.split(['/', '\\'])
+            .any(|part| part.starts_with('.') && part != "." && part != "..")
+    });
+    match hidden || names_hidden {
         true => Listing::Hidden,
         false => Listing::Visible,
     }
-    .for_glob(glob)
 }
 
 /// Arguments of `ls`.
@@ -160,15 +163,14 @@ pub async fn run_grep(
         ));
     }
     let path = args.path.as_deref().unwrap_or(".");
-    search
-        .workspace
-        .place(search.base.as_deref(), search.confine, path)?;
+    search.root.place(path)?;
     let base = search
+        .root
         .base
         .clone()
         .filter(|_| Path::new(path).is_relative());
     let root = match &base {
-        Some(base) => search.workspace.join(base, Path::new(path)),
+        Some(base) => search.root.workspace.join(base, Path::new(path)),
         None => PathBuf::from(path),
     };
     let cap = match mode {
@@ -187,7 +189,7 @@ pub async fn run_grep(
         file_type: args.file_type,
         glob: args.glob,
     };
-    let workspace = search.workspace.clone();
+    let workspace = search.root.workspace.clone();
     let found = blocking(move || scan(&*workspace, &root, base.as_deref(), &params)).await?;
     if !found.read.is_empty() {
         context.insert_result(FilesRead(found.read))?;
@@ -230,7 +232,9 @@ fn listed(
             ErrorKind::NotFound => missing(),
             _ => io_error(&shown, error),
         })?;
+    let (files, failed) = (files.files, files.failed);
     if files.is_empty()
+        && failed.is_empty()
         && workspace
             .stat(root)
             .map_err(|error| io_error(&shown, error))?
@@ -307,7 +311,10 @@ fn scan(
                 chunk.iter().zip(bytes)
             });
             for (file, bytes) in chunks {
-                let Some(text) = bytes.and_then(|bytes| String::from_utf8(bytes).ok()) else {
+                let Observation::Found(bytes) = bytes else {
+                    continue;
+                };
+                let Ok(text) = String::from_utf8(bytes) else {
                     continue;
                 };
                 let lines: Vec<&str> = text.lines().collect();
@@ -417,7 +424,7 @@ pub fn render_content(
                     } else {
                         '-'
                     };
-                    let text = clip(lines[index], MAX_LINE);
+                    let text = excerpt(lines[index], None, MAX_LINE).kept();
                     match numbers {
                         true => format!("{path}{mark}{}{mark} {text}", index + 1),
                         false => format!("{path}{mark} {text}"),
@@ -434,13 +441,9 @@ pub async fn run_ls(
     context: &mut ToolContext,
     args: LsArgs,
 ) -> Result<String, ToolExecutionError> {
-    let root = list.workspace.place(
-        list.base.as_deref(),
-        list.confine,
-        args.path.as_deref().unwrap_or("."),
-    )?;
+    let root = list.root.place(args.path.as_deref().unwrap_or("."))?;
     let ignored = Ignored::new(args.ignore.as_deref().unwrap_or_default())?;
-    let workspace = list.workspace.clone();
+    let workspace = list.root.workspace.clone();
     let (text, listed, cut) =
         blocking(move || list_files(&*workspace, &root, &args, &ignored)).await?;
     context.insert_result(listed)?;

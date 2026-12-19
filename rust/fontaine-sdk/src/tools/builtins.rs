@@ -7,6 +7,7 @@ use std::sync::Arc;
 use rig_core::completion::ToolAnnotations;
 use rig_core::tool::{DynamicTool, Tool, ToolContext, ToolExecutionError, args_schema};
 pub use rig_tools::Seen;
+use rig_tools::workspace::{Local, Root};
 use rig_tools::{Edit, List, MAX_FILES, MAX_MATCHES, OutputLimit, Read, Search, SearchArgs, Write};
 use serde::Deserialize;
 use serde_json::json;
@@ -73,8 +74,8 @@ impl Tool for Ls {
 
     fn footprint(&self, args: &LsArgs) -> rig_core::tool::Touches {
         footprint(
-            &self.list.workspace,
-            self.list.base.as_deref(),
+            &self.list.root.workspace,
+            self.list.root.base.as_deref(),
             args.path.as_deref(),
         )
     }
@@ -273,8 +274,8 @@ impl Tool for Grep {
 
     fn footprint(&self, args: &GrepArgs) -> rig_core::tool::Touches {
         footprint(
-            &self.search.workspace,
-            self.search.base.as_deref(),
+            &self.search.root.workspace,
+            self.search.root.base.as_deref(),
             args.path.as_deref(),
         )
     }
@@ -302,30 +303,32 @@ impl Confine {
     }
 }
 
-pub fn read_for(base: &Path, seen: &Seen, confine: Confine) -> Read {
-    Read {
+fn root_for(base: &Path, confine: Confine) -> Root {
+    Root {
+        workspace: Arc::new(Local),
         base: Some(base.to_path_buf()),
         confine: confine.confined(),
+    }
+}
+
+pub fn read_for(base: &Path, seen: &Seen, confine: Confine) -> Read {
+    Read {
+        root: root_for(base, confine),
         seen: seen.clone(),
-        ..Read::default()
     }
 }
 
 pub fn write_for(base: &Path, seen: &Seen, confine: Confine) -> Write {
     Write {
-        base: Some(base.to_path_buf()),
-        confine: confine.confined(),
+        root: root_for(base, confine),
         seen: seen.clone(),
-        ..Write::default()
     }
 }
 
 pub fn edit_for(base: &Path, seen: &Seen, confine: Confine) -> Edit {
     Edit {
-        base: Some(base.to_path_buf()),
-        confine: confine.confined(),
+        root: root_for(base, confine),
         seen: seen.clone(),
-        ..Edit::default()
     }
 }
 
@@ -340,17 +343,13 @@ pub fn notebook_edit_for(base: &Path, seen: &Seen, confine: Confine) -> Notebook
 
 pub fn list_for(base: &Path, confine: Confine) -> List {
     List {
-        base: Some(base.to_path_buf()),
-        confine: confine.confined(),
-        ..List::default()
+        root: root_for(base, confine),
     }
 }
 
 pub fn search_for(base: &Path, confine: Confine) -> Search {
     Search {
-        base: Some(base.to_path_buf()),
-        confine: confine.confined(),
-        ..Search::default()
+        root: root_for(base, confine),
     }
 }
 

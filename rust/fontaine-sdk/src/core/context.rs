@@ -1,11 +1,12 @@
-//! What fills the model's context window, as the heuristic token counter rig-memory's compaction
-//! threshold uses estimates it.
+//! What fills the model's context window. The messages row counts the way the compaction trigger
+//! does; the prompt, instruction and tool rows use rig's byte heuristic (bytes/4 plus a small
+//! per-message overhead).
 
 use std::fmt;
 use std::path::PathBuf;
 
 use rig_core::completion::{Message, ToolDefinition};
-use rig_memory::{HeuristicTokenCounter, TokenCounter};
+use rig_memory::HeuristicTokenCounter;
 
 /// The prefix of the tools an MCP server provides.
 const MCP_PREFIX: &str = "mcp__";
@@ -85,7 +86,7 @@ pub fn tool_tokens(defs: &[ToolDefinition]) -> (Named, Named) {
 #[derive(Debug)]
 pub enum ContextError {
     Conversation(rig_memory::SessionError),
-    Tools(Box<rig_agent::tool::server::ToolServerError>),
+    Tools(Box<rig_core::error::ProviderError>),
 }
 
 impl fmt::Display for ContextError {

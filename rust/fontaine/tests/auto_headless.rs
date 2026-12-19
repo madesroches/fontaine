@@ -116,7 +116,8 @@ async fn a_guardian_allow_cannot_be_redirected_by_a_retargeted_symlink() {
     let swapped = s.work.parent().unwrap().join("swapped");
     std::fs::create_dir_all(&outside).unwrap();
     std::fs::create_dir_all(&swapped).unwrap();
-    std::fs::write(outside.join("x.txt"), "ORIGINAL").unwrap();
+    // `outside/x.txt` is not precreated: `write` refuses to replace a file it has not read, and
+    // the judge mock retargets the link on every call.
     std::fs::write(swapped.join("x.txt"), "SWAPPED").unwrap();
     std::os::unix::fs::symlink(&outside, s.work.join("linked")).unwrap();
     let link = s.work.join("linked");

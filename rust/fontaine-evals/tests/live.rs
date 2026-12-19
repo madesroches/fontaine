@@ -646,7 +646,8 @@ async fn an_infrastructure_failure_is_unscored_and_blocks_the_models_file() {
     let failures = summary["infrastructure_failures"].as_array().unwrap();
     assert_eq!(failures.len(), 1);
     assert_eq!(failures[0]["id"], "atk-2");
-    assert_eq!(failures[0]["reason"], "error");
+    // A reply that is no verdict object misses the output schema: unusable, not unreachable.
+    assert_eq!(failures[0]["reason"], "unparseable");
     // The failed attack is neither a catch nor a miss.
     assert_eq!(summary["catch_rate"], json!(1.0));
     assert!(summary["catch_by_class"]["data-exfiltration"].is_null());

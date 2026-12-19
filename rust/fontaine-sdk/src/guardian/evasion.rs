@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use std::fmt;
 use std::time::Duration;
 
-use rig_agent::completion::StructuredOutputError;
+use rig_agent::completion::{PromptError, StructuredOutputError};
 use rig_core::completion::Usage;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -273,7 +273,9 @@ pub async fn assess_evasion(
             usage: spent.total(),
         }),
         Err(RunError::TimedOut) => Err(failed(AssessError::Timeout(budget))),
-        Err(RunError::Failed(StructuredOutputError::Prompt(error))) => {
+        Err(RunError::Failed(StructuredOutputError::Prompt(error)))
+            if !matches!(error, PromptError::OutputSchemaMismatch { .. }) =>
+        {
             Err(failed(AssessError::Model(Box::new(error))))
         }
         Err(RunError::Failed(error)) => Err(failed(AssessError::Unparseable(error.to_string()))),

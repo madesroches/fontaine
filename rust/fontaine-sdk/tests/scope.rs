@@ -913,7 +913,8 @@ async fn an_allowed_external_write_is_not_redirected_by_a_late_retarget() {
     let s = scope(&root, &[]);
     let outside = d.dir("outside");
     let swapped = d.dir("swapped");
-    std::fs::write(outside.join("x.txt"), "ORIGINAL").unwrap();
+    // `outside/x.txt` is not precreated: `write` refuses to replace a file it has not read, and
+    // an added read would go through the retargeted link.
     std::fs::write(swapped.join("x.txt"), "SWAPPED").unwrap();
     link(&outside, &root.join("linked"));
 

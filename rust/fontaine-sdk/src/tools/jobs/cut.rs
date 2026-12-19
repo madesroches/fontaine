@@ -1,7 +1,8 @@
 //! Cutting a job's output to fit a tool result, and the status lines that end it. rig keeps its
 //! own cutter and status texts private, so these reproduce them: the same first lines, error and
 //! failure lines from between, and last lines, and the same wording, so a command that ends in
-//! time reads as it did before jobs existed. `split_status` keeps recognising the lines.
+//! time reads as it did before jobs existed. `split_status` keeps recognising the status lines,
+//! except the output-limit line, which rig-tools no longer lists among them.
 
 use std::borrow::Cow;
 use std::io::{self, Write};
@@ -12,7 +13,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use rig_core::redact;
 use rig_core::tool::{ExitStatus, KeptEnd, OutputCut};
 use rig_tools::process::STOP_GRACE;
-use rig_tools::{OutputLimit, Spill, clip};
+use rig_tools::{OutputLimit, Spill, excerpt};
 
 use crate::tools::error_chain::chain;
 
@@ -276,7 +277,12 @@ pub fn cut(
             picked.push((at, starts));
         }
     }
-    let size = |at: usize| clip(lines[at].1.trim_end_matches('\n'), MAX_PICKED).len() + 1;
+    let size = |at: usize| {
+        excerpt(lines[at].1.trim_end_matches('\n'), None, MAX_PICKED)
+            .kept()
+            .len()
+            + 1
+    };
     let all: Vec<usize> = picked.iter().map(|(at, _)| *at).collect();
     let fits =
         all.len() <= pick_lines && all.iter().map(|at| size(*at)).sum::<usize>() <= pick_bytes;
@@ -334,7 +340,7 @@ pub fn cut(
             ));
         }
         if keep.contains(&at) {
-            text.push_str(clip(line.trim_end_matches('\n'), MAX_PICKED));
+            text.push_str(excerpt(line.trim_end_matches('\n'), None, MAX_PICKED).kept());
             text.push('\n');
         } else {
             text.push_str(line);
@@ -682,8 +688,8 @@ mod tests {
         let (line, _) = quiet_line(60, "it got SIGTERM and ended", true);
         assert!(line.contains("It printed nothing"));
         assert!(rig_tools::split_status(&line).1.is_some());
-        let (line, status) = runaway_line(64, "it was killed");
+        // rig no longer lists the output-limit line among the statuses it splits off.
+        let (_, status) = runaway_line(64, "it was killed");
         assert_eq!(status, ExitStatus::Killed);
-        assert!(rig_tools::split_status(&line).1.is_some());
     }
 }

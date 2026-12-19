@@ -14,7 +14,7 @@ use crate::agents::spawn;
 use crate::agents::tree::{AgentRow, AgentTree};
 use rig_core::conversation::{AuthorKind, Conversation, EntryRef, MessageId};
 use rig_core::message::{AssistantContent, Message, ToolResultContent, UserContent};
-use rig_memory::{COMPACTED, load_async, summary_author};
+use rig_memory::{load_async, summarized_prefix, summary_author};
 use serde_json::Value;
 
 use crate::core::adjudication::action_summary;
@@ -292,12 +292,13 @@ pub enum Speaker {
     Note(String),
 }
 
-/// The ids of the entries that are compaction summaries.
+/// The ids of the entries that are compaction summaries: the leading entries by the summary
+/// author, which also labels an earlier version's summaries.
 pub fn compaction_summaries(conversation: &Conversation) -> Vec<MessageId> {
     conversation
-        .asides()
-        .filter(|(_, aside)| aside.kind == COMPACTED)
-        .filter_map(|(_, aside)| aside.after)
+        .entries()
+        .take(summarized_prefix(conversation))
+        .map(|entry| entry.id)
         .collect()
 }
 
@@ -773,7 +774,8 @@ mod tests {
             summary: "They listed files.".to_string(),
             ..SummaryState::default()
         };
-        apply_summary(&mut conversation, None, &state).expect("a summary applies");
+        let replaces = conversation.messages().to_vec();
+        apply_summary(&mut conversation, &replaces, &state).expect("a summary applies");
         let text = render(&conversation, "abc", None);
         assert!(text.contains("## Compaction summary"), "{text}");
         assert!(text.contains("They listed files."), "{text}");
@@ -810,7 +812,8 @@ mod tests {
             summary: "They listed files.".to_string(),
             ..SummaryState::default()
         };
-        apply_summary(&mut conversation, None, &state).expect("a summary applies");
+        let replaces = conversation.messages().to_vec();
+        apply_summary(&mut conversation, &replaces, &state).expect("a summary applies");
         assert_eq!(entry_speaker(&conversation), Speaker::CompactionSummary);
 
         let mut agent = Conversation::default();
@@ -825,8 +828,9 @@ mod tests {
 
         let mut plugin = Conversation::default();
         plugin.push(Entry::new(Message::user("hi")).by(summary_author()));
-        // A plugin entry the compaction aside does not point at is a note, not a summary.
-        assert!(matches!(entry_speaker(&plugin), Speaker::Note(_)));
+        // A leading entry by the summary author is a summary, which also labels an earlier
+        // version's.
+        assert_eq!(entry_speaker(&plugin), Speaker::CompactionSummary);
     }
 
     #[test]

@@ -239,6 +239,7 @@ impl AgentRuntime {
                 .warn(&format!("compaction skipped: {ended}"));
             return CompactResult::Failed {
                 usage: None,
+                calls: 0,
                 falls_through: false,
             };
         }
@@ -297,6 +298,17 @@ impl AgentRuntime {
                 cost,
             ));
         }
+        // The summed usage stands for the first call; each further call is a request of its own.
+        let none = rig_core::completion::Usage::new();
+        for _ in 1..result.calls() {
+            self.state.usage.record(UsageRecord::new(
+                UsageSource::Compaction,
+                ROOT_AGENT,
+                &none,
+                served,
+                cost,
+            ));
+        }
     }
 
     /// The compaction on the `compaction` role's list: the active entry, then the others while
@@ -349,6 +361,7 @@ impl AgentRuntime {
                 |_| true,
                 |_, _| CompactResult::Failed {
                     usage: None,
+                    calls: 0,
                     falls_through: true,
                 },
             )

@@ -900,7 +900,7 @@ impl Reader {
     fn keep_recent(&mut self, line: &[u8]) {
         let text = String::from_utf8_lossy(line);
         // Redacted whole, before the cut, so a credential straddling the cut is still caught.
-        let redacted = rig_core::redact::text(&rig_core::redact::json_text(&text)).into_owned();
+        let redacted = rig_core::redact::text(&crate::core::redact::json_text(&text)).into_owned();
         if self.recent.len() == RECENT_EVENTS {
             self.recent.pop_front();
         }

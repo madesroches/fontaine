@@ -5,7 +5,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use rig_agent::completion::StructuredOutputError;
+use rig_agent::completion::{PromptError, StructuredOutputError};
 use rig_core::DynModel;
 use rig_core::completion::Usage;
 use rig_core::operation::Completion;
@@ -354,7 +354,9 @@ impl Guardian {
                 spent.total(),
                 None,
             )),
-            Err(RunError::Failed(StructuredOutputError::Prompt(error))) => {
+            Err(RunError::Failed(StructuredOutputError::Prompt(error)))
+                if !matches!(error, PromptError::OutputSchemaMismatch { .. }) =>
+            {
                 tracing::warn!(error = %error, "the guardian model call failed");
                 let reachability = classify_prompt_error(&error);
                 let explanation = if lacks_tool_support(&error) {

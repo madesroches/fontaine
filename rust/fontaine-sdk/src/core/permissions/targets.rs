@@ -273,8 +273,19 @@ impl PermissionPipeline {
         {
             return None;
         }
-        // Resolution canonicalizes every link that has a target, so a link still standing here
-        // is dangling and a write through it creates the target wherever it points.
+        // Resolution follows even a dangling link, so `resolved` is no longer the link itself:
+        // the path as written and its ancestors below the root are checked for a link whose
+        // target is missing (or loops), which a write would create wherever it points.
+        let joined = scope.joined(given);
+        for link in joined.ancestors().take_while(|path| *path != primary) {
+            if std::fs::symlink_metadata(link).is_ok_and(|meta| meta.is_symlink())
+                && std::fs::metadata(link).is_err()
+            {
+                return None;
+            }
+        }
+        // A link still standing on the resolved path is one `real_path` stopped at, such as a
+        // loop.
         if std::fs::symlink_metadata(resolved).is_ok_and(|meta| meta.is_symlink()) {
             return None;
         }

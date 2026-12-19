@@ -634,8 +634,9 @@ mod tests {
         assert!(by_name("kept.txt").git_tracked && !by_name("kept.txt").absent);
         assert!(!by_name("loose.txt").git_tracked && !by_name("loose.txt").absent);
         assert!(by_name("missing.txt").absent && !by_name("missing.txt").git_tracked);
+        // A link is judged by where it points, which is `nowhere`, absent.
         #[cfg(unix)]
-        assert!(!by_name("dangling").absent);
+        assert!(by_name("nowhere").absent);
     }
 
     #[test]

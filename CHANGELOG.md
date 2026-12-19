@@ -6,6 +6,8 @@ All notable changes are recorded here. The format follows
 
 ## [Unreleased]
 
+**Breaking for SDK embedders:** the SDK now builds on rig 0.47. `fontaine_sdk::ToolExecutionError` (re-exported from `rig_core::tool`, used by `HostTool::call`) comes from rig-core 0.47, so embedders depending on rig-core directly must move to 0.47, and `core::session::CompactReason` is Fontaine's own type, no longer `rig_memory::CompactReason` (#1022).
+
 ### Added
 
 - Subagents, and the built-in `worker`, can use `monitor`, with `job_output` and `job_cancel` on the
@@ -63,6 +65,7 @@ All notable changes are recorded here. The format follows
 
 ### Changed
 
+- The rig crates move to 0.47.2 (#1022). `write` refuses to replace an existing file that was not read since the run started or changed since it was read (the read record does not survive `--resume`/`--continue`). Compaction summaries follow rig's pi-style sections, with Fontaine's evidence rules as additional focus; `/compact` still keeps the newest message and makes one model call, while a threshold compaction that splits a turn makes two. A dangling symlink leaving a root is judged as an external write. `read` notes CRLF or mixed line endings. Token estimates count UTF-16 characters / 4 instead of bytes / 4, without the 4-token per-message overhead in the trigger count, so `/context` numbers and the threshold point move slightly.
 - The CI workflows share their repeated setup: the dist install, the Android build setup and the APK
   signing step are scripts and composite actions under `.github/`, the dist version is read from
   `rust/Cargo.toml`, `sdk-compat` and the nightly pg2 run use the dependency cache, and the Android

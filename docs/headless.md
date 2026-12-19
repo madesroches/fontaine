@@ -167,10 +167,10 @@ the last answer.
 
 Each run is a session, named by a UUID: the one given with `--session-id`, or a fresh one. Its
 files live in `<data dir>/sessions/<session id>/`, created readable by the current user only. The
-conversation, the task list (`todos.json`) and the [goal](#goals) (`goal.json`) are kept there between turns, and the conversation is compacted by a summarizing call when it
+conversation, the task list (`todos.json`) and the [goal](#goals) (`goal.json`) are kept there between turns, and the conversation is compacted by summarizing calls (a split turn takes two) when it
 passes a share of the model's input limit (see [`[context]`](configuration.md#context) for the numbers), or earlier when
 [`[context] autocompact_window`](configuration.md#context) is set (only for a model the catalog
-lists, a derived or mapped model counting as listed, and, without that setting, only when its input limit is known; the summarizing call counts
+lists, a derived or mapped model counting as listed, and, without that setting, only when its input limit is known; the summarizing calls count
 toward the spend and the model-call count). A compaction that cannot finish leaves the
 conversation as it was, prints a warning on stderr and does not stop the run.
 

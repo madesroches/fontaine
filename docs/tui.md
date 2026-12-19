@@ -903,7 +903,7 @@ model's context window and its maximum input; `/context` names which rule applie
 skill index, the tool definitions (MCP tools apart), the messages and what is free of the window,
 with the point where compaction runs on its own. `/context all` also lists each instruction file (imported files and rules included)
 and tool, largest first. The numbers are estimates from a character-based counter, not the
-provider's tokenizer, and they count the same way the compaction trigger does. When the model is
+provider's tokenizer. The messages row counts the way the compaction trigger does; the prompt, instruction and tool rows use rig's byte heuristic. When the model is
 not in the catalog (a derived or mapped model counts as listed) there is no `free` row and it never compacts automatically; a catalogued model
 whose window is not known has no `free` row either; one whose input limit is not known (neither a
 window nor a maximum input) compacts automatically only when `autocompact_window` is set. When the total is over the window it says so.

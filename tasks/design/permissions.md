@@ -46,7 +46,7 @@ Part of the Fontaine design; the master plan `tasks/fontaine_harness_plan.md` ho
               ReadOnly + Destructive::Never tools (plus the coordination tools `send_message` and `board_update`, and `agent`, `job_output` and `job_cancel`); an MCP tool, a missing
               descriptor row or a parent toolset that was never set never qualifies (a known, empty set can change nothing and does), and the child's own calls are
               gated one by one
-              (scope check enforced by Fontaine's wrapper/scope validator — `rig_tools::fs::place`
+              (scope check enforced by Fontaine's wrapper/scope validator — `<dyn Workspace>::place` / `Root::place`
                against each canonicalized workspace root; inside any root counts — first-party only;
                MCP-declared readOnlyHint does not qualify — such tools register as Arbitrary;
                the `skill` tool qualifies: its only argument is a skill name resolved against the

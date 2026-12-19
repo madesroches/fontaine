@@ -23,8 +23,8 @@ use crate::core::runtime_error::RuntimeError;
 
 type Cause = Box<dyn StdError + Send + Sync + 'static>;
 
-/// A transport error whose message carries its own causes. The variant stays `Instance`, so
-/// rig's retry classification is unchanged.
+/// A transport error whose message carries its own causes. The retry class (`Transient` or
+/// `Permanent`) is kept, so rig's retry classification is unchanged.
 #[derive(Debug)]
 struct WithCauses(Cause);
 
@@ -42,14 +42,16 @@ impl StdError for WithCauses {
 
 /// Request URLs are dropped because some providers put the API key in the query string.
 fn name_cause(error: Error) -> Error {
+    fn named(inner: Cause) -> Cause {
+        let inner: Cause = match inner.downcast::<reqwest::Error>() {
+            Ok(e) => Box::new(e.without_url()),
+            Err(other) => other,
+        };
+        Box::new(WithCauses(inner))
+    }
     match error {
-        Error::Instance(inner) => {
-            let inner: Cause = match inner.downcast::<reqwest::Error>() {
-                Ok(e) => Box::new(e.without_url()),
-                Err(other) => other,
-            };
-            Error::Instance(Box::new(WithCauses(inner)))
-        }
+        Error::Transient(inner) => Error::Transient(named(inner)),
+        Error::Permanent(inner) => Error::Permanent(named(inner)),
         other => other,
     }
 }
@@ -65,37 +67,27 @@ impl<C> CausedClient<C> {
 }
 
 impl<C: HttpClientExt> HttpClientExt for CausedClient<C> {
-    fn send<T, U>(
+    fn send(
         &self,
-        req: Request<T>,
-    ) -> impl Future<Output = Result<Response<LazyBody<U>>>> + Send + 'static
-    where
-        T: Into<Bytes> + Send,
-        U: From<Bytes> + Send + 'static,
-    {
-        let sent = self.0.send::<T, U>(req);
+        req: Request<Bytes>,
+    ) -> impl Future<Output = Result<Response<LazyBody>>> + Send + 'static {
+        let sent = self.0.send(req);
         async move { sent.await.map(named_body).map_err(name_cause) }
     }
 
-    fn send_multipart<U>(
+    fn send_multipart(
         &self,
         req: Request<MultipartForm>,
-    ) -> impl Future<Output = Result<Response<LazyBody<U>>>> + Send + 'static
-    where
-        U: From<Bytes> + Send + 'static,
-    {
-        let sent = self.0.send_multipart::<U>(req);
+    ) -> impl Future<Output = Result<Response<LazyBody>>> + Send + 'static {
+        let sent = self.0.send_multipart(req);
         async move { sent.await.map(named_body).map_err(name_cause) }
     }
 
-    fn send_streaming<T>(
+    fn send_streaming(
         &self,
-        req: Request<T>,
-    ) -> impl Future<Output = Result<StreamingResponse>> + Send
-    where
-        T: Into<Bytes> + Send,
-    {
-        let sent = self.0.send_streaming::<T>(req);
+        req: Request<Bytes>,
+    ) -> impl Future<Output = Result<StreamingResponse>> + Send {
+        let sent = self.0.send_streaming(req);
         async move {
             let response = sent.await.map_err(name_cause)?;
             // A reset mid-stream fails in a chunk, not in the send.
@@ -112,9 +104,9 @@ fn name_chunk(chunk: Result<Bytes>) -> Result<Bytes> {
     chunk.map_err(name_cause)
 }
 
-fn named_body<U: Send + 'static>(response: Response<LazyBody<U>>) -> Response<LazyBody<U>> {
+fn named_body(response: Response<LazyBody>) -> Response<LazyBody> {
     response.map(|body| {
-        let body: LazyBody<U> = Box::pin(async move { body.await.map_err(name_cause) });
+        let body: LazyBody = Box::pin(async move { body.await.map_err(name_cause) });
         body
     })
 }
@@ -157,8 +149,9 @@ pub struct Decoration {
     pub user_agent: Option<&'static str>,
     pub headers: Vec<(HeaderName, HeaderValue)>,
     pub auth: Option<(Arc<TokenSource>, AuthPlacement)>,
-    /// Drops a `key=` query parameter from every request, whether or not `auth` is set: for a
-    /// client whose credential travels in `headers` but whose rig wire still appends `?key=`.
+    /// Drops a `key=` query parameter and the `x-goog-api-key` header from every request,
+    /// whether or not `auth` is set: for a client whose credential travels in `headers` but
+    /// whose rig wire still sends its own key.
     pub strip_key_param: bool,
 }
 
@@ -181,8 +174,9 @@ impl<C> Decorated<C> {
 
 #[allow(clippy::result_large_err)]
 fn token_header(value: &str) -> Result<HeaderValue> {
+    // Deterministic, so retrying cannot help.
     let mut header = HeaderValue::from_str(value).map_err(|_| {
-        Error::Instance(Box::<dyn StdError + Send + Sync>::from(
+        Error::Permanent(Box::<dyn StdError + Send + Sync>::from(
             "the access token cannot be sent as an HTTP header",
         ))
     })?;
@@ -223,12 +217,14 @@ async fn decorate<B>(decoration: &Decoration, mut req: Request<B>) -> Result<Req
     }
     if decoration.strip_key_param {
         *req.uri_mut() = without_key_param(req.uri())?;
+        // rig's Gemini wire puts its placeholder key in this header.
+        req.headers_mut().remove("x-goog-api-key");
     }
     if let Some((source, placement)) = &decoration.auth {
         let token = source
             .token()
             .await
-            .map_err(|e| Error::Instance(Box::new(WithCauses(Box::new(e)))))?;
+            .map_err(|e| Error::Transient(Box::new(WithCauses(Box::new(e)))))?;
         let headers = req.headers_mut();
         match placement {
             AuthPlacement::Bearer => {
@@ -252,48 +248,36 @@ async fn decorate<B>(decoration: &Decoration, mut req: Request<B>) -> Result<Req
 }
 
 impl<C: HttpClientExt + Clone + 'static> HttpClientExt for Decorated<C> {
-    fn send<T, U>(
+    fn send(
         &self,
-        req: Request<T>,
-    ) -> impl Future<Output = Result<Response<LazyBody<U>>>> + Send + 'static
-    where
-        T: Into<Bytes> + Send,
-        U: From<Bytes> + Send + 'static,
-    {
-        let req = req.map(Into::<Bytes>::into);
+        req: Request<Bytes>,
+    ) -> impl Future<Output = Result<Response<LazyBody>>> + Send + 'static {
         let (inner, decoration) = (self.inner.clone(), self.decoration.clone());
         async move {
             let req = decorate(&decoration, req).await?;
-            inner.send::<Bytes, U>(req).await
+            inner.send(req).await
         }
     }
 
-    fn send_multipart<U>(
+    fn send_multipart(
         &self,
         req: Request<MultipartForm>,
-    ) -> impl Future<Output = Result<Response<LazyBody<U>>>> + Send + 'static
-    where
-        U: From<Bytes> + Send + 'static,
-    {
+    ) -> impl Future<Output = Result<Response<LazyBody>>> + Send + 'static {
         let (inner, decoration) = (self.inner.clone(), self.decoration.clone());
         async move {
             let req = decorate(&decoration, req).await?;
-            inner.send_multipart::<U>(req).await
+            inner.send_multipart(req).await
         }
     }
 
-    fn send_streaming<T>(
+    fn send_streaming(
         &self,
-        req: Request<T>,
-    ) -> impl Future<Output = Result<StreamingResponse>> + Send
-    where
-        T: Into<Bytes> + Send,
-    {
-        let req = req.map(Into::<Bytes>::into);
+        req: Request<Bytes>,
+    ) -> impl Future<Output = Result<StreamingResponse>> + Send {
         let (inner, decoration) = (self.inner.clone(), self.decoration.clone());
         async move {
             let req = decorate(&decoration, req).await?;
-            inner.send_streaming::<Bytes>(req).await
+            inner.send_streaming(req).await
         }
     }
 }
@@ -325,7 +309,7 @@ mod tests {
     }
 
     fn instance() -> Error {
-        Error::Instance(Box::new(Outer(Root)))
+        Error::Transient(Box::new(Outer(Root)))
     }
 
     enum Fails {
@@ -337,34 +321,24 @@ mod tests {
 
     #[allow(clippy::manual_async_fn)]
     impl HttpClientExt for Fake {
-        fn send<T, U>(
+        fn send(
             &self,
-            _req: Request<T>,
-        ) -> impl Future<Output = Result<Response<LazyBody<U>>>> + Send + 'static
-        where
-            T: Into<Bytes> + Send,
-            U: From<Bytes> + Send + 'static,
-        {
+            _req: Request<Bytes>,
+        ) -> impl Future<Output = Result<Response<LazyBody>>> + Send + 'static {
             async { Err(instance()) }
         }
 
-        fn send_multipart<U>(
+        fn send_multipart(
             &self,
             _req: Request<MultipartForm>,
-        ) -> impl Future<Output = Result<Response<LazyBody<U>>>> + Send + 'static
-        where
-            U: From<Bytes> + Send + 'static,
-        {
+        ) -> impl Future<Output = Result<Response<LazyBody>>> + Send + 'static {
             async { Err(instance()) }
         }
 
-        fn send_streaming<T>(
+        fn send_streaming(
             &self,
-            _req: Request<T>,
-        ) -> impl Future<Output = Result<StreamingResponse>> + Send
-        where
-            T: Into<Bytes> + Send,
-        {
+            _req: Request<Bytes>,
+        ) -> impl Future<Output = Result<StreamingResponse>> + Send {
             let fails_in_send = matches!(self.0, Fails::Send);
             async move {
                 if fails_in_send {
@@ -390,13 +364,24 @@ mod tests {
             named(&error),
             "Http client error: error sending request: Connection refused (os error 111)"
         );
-        let Error::Instance(inner) = &error else {
-            panic!("the variant must stay Instance");
+        let Error::Transient(inner) = &error else {
+            panic!("the variant must stay Transient");
         };
         assert_eq!(
             inner.source().map(ToString::to_string).as_deref(),
             Some("Connection refused (os error 111)")
         );
+    }
+
+    #[test]
+    fn the_retry_class_is_kept() {
+        assert!(matches!(
+            name_cause(Error::Transient(Box::new(Outer(Root)))),
+            Error::Transient(_)
+        ));
+        let permanent = name_cause(Error::Permanent(Box::new(Outer(Root))));
+        assert!(matches!(permanent, Error::Permanent(_)), "{permanent}");
+        assert!(named(&permanent).contains("Connection refused"));
     }
 
     #[test]
@@ -408,7 +393,7 @@ mod tests {
     async fn a_send_failure_names_its_cause() {
         let client = CausedClient::new(Fake(Fails::Send));
         let req = Request::new(Bytes::new());
-        let Err(error) = client.send::<Bytes, Bytes>(req).await else {
+        let Err(error) = client.send(req).await else {
             panic!("expected a failure");
         };
         assert!(named(&error).contains("Connection refused"), "{error}");
@@ -442,7 +427,7 @@ mod tests {
             .await
             .expect_err("refused");
         assert!(error.to_string().contains("SECRETKEY"));
-        let rewritten = name_cause(Error::Instance(Box::new(error)));
+        let rewritten = name_cause(Error::Transient(Box::new(error)));
         let text = named(&rewritten);
         assert!(
             !text.contains("SECRETKEY") && !text.contains("127.0.0.1:1/v1"),
@@ -471,41 +456,31 @@ mod decoration_tests {
 
     #[allow(clippy::manual_async_fn)]
     impl HttpClientExt for Capture {
-        fn send<T, U>(
+        fn send(
             &self,
-            req: Request<T>,
-        ) -> impl Future<Output = Result<Response<LazyBody<U>>>> + Send + 'static
-        where
-            T: Into<Bytes> + Send,
-            U: From<Bytes> + Send + 'static,
-        {
+            req: Request<Bytes>,
+        ) -> impl Future<Output = Result<Response<LazyBody>>> + Send + 'static {
             self.0
                 .lock()
                 .unwrap()
                 .push((req.uri().clone(), req.headers().clone()));
             async {
-                let body: LazyBody<U> = Box::pin(async { Ok(U::from(Bytes::new())) });
+                let body: LazyBody = Box::pin(async { Ok(Bytes::new()) });
                 Ok(Response::new(body))
             }
         }
 
-        fn send_multipart<U>(
+        fn send_multipart(
             &self,
             _req: Request<MultipartForm>,
-        ) -> impl Future<Output = Result<Response<LazyBody<U>>>> + Send + 'static
-        where
-            U: From<Bytes> + Send + 'static,
-        {
+        ) -> impl Future<Output = Result<Response<LazyBody>>> + Send + 'static {
             async { Err(Error::StreamEnded) }
         }
 
-        fn send_streaming<T>(
+        fn send_streaming(
             &self,
-            req: Request<T>,
-        ) -> impl Future<Output = Result<StreamingResponse>> + Send
-        where
-            T: Into<Bytes> + Send,
-        {
+            req: Request<Bytes>,
+        ) -> impl Future<Output = Result<StreamingResponse>> + Send {
             self.0
                 .lock()
                 .unwrap()
@@ -562,7 +537,7 @@ mod decoration_tests {
                 HeaderValue::from_str(value).unwrap(),
             );
         }
-        client.send::<Bytes, Bytes>(req).await.unwrap();
+        client.send(req).await.unwrap();
     }
 
     #[tokio::test]
@@ -715,10 +690,10 @@ mod decoration_tests {
         let req = Request::post("http://gateway.test/x")
             .body(Bytes::new())
             .unwrap();
-        let Err(error) = client.send::<Bytes, Bytes>(req).await else {
+        let Err(error) = client.send(req).await else {
             panic!("expected a failure");
         };
-        assert!(matches!(error, Error::Instance(_)));
+        assert!(matches!(error, Error::Transient(_)));
         assert!(error.to_string().contains("/login go"), "{error}");
         assert!(
             seen.lock().unwrap().is_empty(),

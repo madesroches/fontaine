@@ -233,6 +233,7 @@ fn launch_in(
     let how = Spawn {
         stdin: None,
         merge_stderr: false,
+        grace: None,
     };
     shell
         .workspace

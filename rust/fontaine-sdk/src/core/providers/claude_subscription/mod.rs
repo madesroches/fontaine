@@ -288,7 +288,7 @@ impl std::fmt::Display for ReadIdle {
 impl std::error::Error for ReadIdle {}
 
 pub(crate) fn read_idle_error(idle: std::time::Duration) -> ProviderError {
-    ProviderError::Http(Arc::new(rig_core::http_client::Error::Instance(Box::new(
+    ProviderError::Http(Arc::new(rig_core::http_client::Error::Transient(Box::new(
         ReadIdle(idle),
     ))))
 }

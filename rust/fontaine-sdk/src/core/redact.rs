@@ -1,6 +1,7 @@
 //! Scrubs secrets from text that leaves the machine (a bug report) or lands in a file the user
 //! shares (a draft). Known secret values are replaced first, then a token-shape pass catches
-//! keys Fontaine was never told about. Nothing here feeds a permission decision.
+//! keys Fontaine was never told about. [`json_text`] also serves the opt-in telemetry content
+//! and the provider-evidence lines. Nothing here feeds a permission decision.
 
 const REDACTED: &str = "[redacted]";
 /// Shorter values are skipped: replacing them would shred ordinary words.
@@ -212,9 +213,190 @@ fn scrub_pem(text: &str) -> String {
     out
 }
 
+// `json_text` and its helpers come from rig-core 0.46 (MIT), where 0.47 dropped them; string
+// literals are redacted by rig's `redact::text`.
+
+/// `json`, serialized JSON such as a JSON line, with every string in it redacted by rig's
+/// `redact::text`. Object keys are left as they are. Borrowed when nothing needs redacting, and
+/// only a string with an escape in it is decoded to be searched. A string never closed is left
+/// as it is.
+pub fn json_text(json: &str) -> std::borrow::Cow<'_, str> {
+    use std::borrow::Cow;
+    let mut out: Option<String> = None;
+    // How much of `json` is in `out`.
+    let mut copied = 0;
+    let mut at = 0;
+    while let Some(open) = json.get(at..).and_then(|rest| rest.find('"')) {
+        let open = at + open;
+        let Some((close, escaped)) = closing_quote(json, open + 1) else {
+            break;
+        };
+        at = close + 1;
+        let is_key = json
+            .get(at..)
+            .is_some_and(|rest| rest.trim_start().starts_with(':'));
+        let Some(inner) = json.get(open + 1..close).filter(|_| !is_key) else {
+            continue;
+        };
+        // The literal, quotes included, redacted; `None` when it holds no secret.
+        let redacted = if escaped {
+            if !escaped_may_hold_secret(inner.as_bytes()) {
+                continue;
+            }
+            serde_json::from_str::<String>(json.get(open..=close).unwrap_or_default())
+                .ok()
+                .and_then(|decoded| match rig_core::redact::text(&decoded) {
+                    Cow::Owned(redacted) => serde_json::to_string(&redacted).ok(),
+                    Cow::Borrowed(_) => None,
+                })
+        } else {
+            // No escape: the literal is its text, and the replacement needs none.
+            match rig_core::redact::text(inner) {
+                Cow::Owned(redacted) => Some(format!("\"{redacted}\"")),
+                Cow::Borrowed(_) => None,
+            }
+        };
+        if let Some(redacted) = redacted {
+            let out = out.get_or_insert_with(|| String::with_capacity(json.len()));
+            out.push_str(json.get(copied..open).unwrap_or_default());
+            out.push_str(&redacted);
+            copied = close + 1;
+        }
+    }
+    match out {
+        Some(mut out) => {
+            out.push_str(json.get(copied..).unwrap_or_default());
+            Cow::Owned(out)
+        }
+        None => Cow::Borrowed(json),
+    }
+}
+
+/// Where the JSON string whose text starts at `from` in `json` closes, and whether it has an
+/// escape; `None` when it never closes.
+fn closing_quote(json: &str, from: usize) -> Option<(usize, bool)> {
+    let bytes = json.as_bytes().get(from..)?;
+    let mut escaped = false;
+    let mut at = 0;
+    loop {
+        let next = bytes
+            .get(at..)?
+            .iter()
+            .position(|&b| b == b'"' || b == b'\\')?;
+        at += next;
+        if bytes.get(at) == Some(&b'"') {
+            return Some((from + at, escaped));
+        }
+        escaped = true;
+        at += 2;
+    }
+}
+
+/// Whether the text of a JSON string, `raw` as written with its escapes, may hold a secret,
+/// without decoding it: an escape decodes to a character no token holds (a control character, a
+/// quote, `\\`, `/`), so the decoded text's tokens are the runs between escapes, and none that
+/// fails [`may_be_secret`] starts one. A `\u` escape of any other character may, as may a string
+/// cut off mid-escape.
+fn escaped_may_hold_secret(raw: &[u8]) -> bool {
+    let mut at = 0;
+    while let Some(&byte) = raw.get(at) {
+        if byte == b'\\' {
+            if raw.get(at + 1) != Some(&b'u') {
+                at += 2;
+                continue;
+            }
+            let code = raw
+                .get(at + 2..at + 6)
+                .and_then(|hex| std::str::from_utf8(hex).ok())
+                .and_then(|hex| u32::from_str_radix(hex, 16).ok());
+            if code.is_none_or(|code| code >= 0x20) {
+                return true;
+            }
+            at += 6;
+            continue;
+        }
+        if !is_token_byte(byte) {
+            at += 1;
+            continue;
+        }
+        let rest = raw.get(at..).unwrap_or_default();
+        let len = rest
+            .iter()
+            .position(|&byte| !is_token_byte(byte))
+            .unwrap_or(rest.len());
+        if may_be_secret(rest.get(..len).unwrap_or_default()) {
+            return true;
+        }
+        at += len;
+    }
+    false
+}
+
+/// Whether a secret may start at `token`, a run of token characters: it starts as a key's
+/// prefix, a private key's header or a JSON Web Token does, or it is upper case and ends as a
+/// secret name does. A cheap test before the full one.
+fn may_be_secret(token: &[u8]) -> bool {
+    let first = token.first().copied().unwrap_or_default();
+    let second = token.get(1).copied().unwrap_or_default();
+    let shaped = matches!(
+        (first, second),
+        (b's' | b'r', b'k')
+            | (b'A', b'I' | b'K' | b'S')
+            | (b'g', b'h' | b'i' | b'l')
+            | (b'x', b'o')
+            | (b'h', b'f')
+            | (b'e', b'y')
+            | (b'-', b'-')
+    );
+    let named =
+        first.is_ascii_uppercase() && matches!(token.last(), Some(b'T' | b'N' | b'D' | b'Y'));
+    shaped || named
+}
+
+fn is_token_byte(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-')
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn json_text_redacts_a_secret_in_an_escaped_string() {
+        let secret = format!("sk-{}", "a".repeat(40));
+        let line = format!(r#"{{"text":"env\nOPENAI_API_KEY={secret}"}}"#);
+        let redacted = json_text(&line);
+        assert!(!redacted.contains(&secret), "{redacted}");
+        // rig's `redact::text` marks with its own uppercase marker, not this module's constant.
+        assert!(redacted.contains("[REDACTED]"), "{redacted}");
+        assert!(redacted.starts_with(r#"{"text":"env\n"#), "{redacted}");
+        let parsed: serde_json::Value = serde_json::from_str(&redacted).unwrap();
+        assert!(parsed["text"].as_str().unwrap().starts_with("env\n"));
+    }
+
+    #[test]
+    fn json_text_borrows_what_it_does_not_change_and_leaves_keys() {
+        assert!(matches!(
+            json_text(r#"{"a":"line\none","b":[1,"two"]}"#),
+            std::borrow::Cow::Borrowed(_)
+        ));
+        let key = r#"{"OPENAI_API_KEY=sk-abcdefghijklmnopqrstuvwxyz1234567890":"stays"}"#;
+        assert_eq!(json_text(key), key);
+    }
+
+    #[test]
+    fn json_text_decodes_an_escaped_letter_before_the_search() {
+        let escaped = r#"{"a":"id \u0041KIA0123456789ABCDEF\n"}"#;
+        let redacted = json_text(escaped);
+        assert!(!redacted.contains("KIA0123456789ABCDEF"), "{redacted}");
+        assert!(!redacted.contains("u0041"), "{redacted}");
+    }
+
+    #[test]
+    fn json_text_leaves_an_unterminated_string_as_it_is() {
+        let unclosed = r#"{"a":"AKIA0123456789ABCDEF"#;
+        assert_eq!(json_text(unclosed), unclosed);
+    }
 
     fn redactor(values: &[&str]) -> Redactor {
         Redactor::new(values.iter().map(|v| Secret::new(*v)))

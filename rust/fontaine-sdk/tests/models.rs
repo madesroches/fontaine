@@ -179,11 +179,11 @@ async fn openai_uses_the_responses_wire_and_a_bearer_key() {
 }
 
 #[tokio::test]
-async fn gemini_uses_generate_content_with_the_key_in_the_query() {
+async fn gemini_uses_generate_content_with_the_key_in_a_header() {
     let server = MockServer::start().await;
     Mock::given(method("POST"))
         .and(path("/v1beta/models/gemini-2.5-flash:generateContent"))
-        .and(wiremock::matchers::query_param("key", "gem-key"))
+        .and(header("x-goog-api-key", "gem-key"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
             "candidates": [{"content": {"role": "model", "parts": [{"text": "hi from gemini"}]},
                             "finishReason": "STOP"}],
