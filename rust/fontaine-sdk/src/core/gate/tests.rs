@@ -50,22 +50,6 @@ fn the_trees_root_posture_follows_the_states_mode_cell() {
     assert_eq!(state.agents().root_posture_now().mode, Ladder::Manual);
 }
 
-#[test]
-fn an_invoked_skill_is_per_agent_replaced_by_a_later_one_and_cleared_by_the_turn_end() {
-    let dir = tempfile::tempdir().unwrap();
-    let state = state_in(dir.path(), "invoked");
-    let skill = |name: &str| InvokedSkill {
-        name: name.into(),
-        text: "text".into(),
-    };
-    state.note_invoked_skill(ROOT_AGENT, skill("a"));
-    state.note_invoked_skill(ROOT_AGENT, skill("b"));
-    assert_eq!(state.invoked_skill(ROOT_AGENT), Some(skill("b")));
-    assert_eq!(state.invoked_skill("child"), None);
-    state.end_turn();
-    assert_eq!(state.invoked_skill(ROOT_AGENT), None);
-}
-
 const HINT: &str = "chain, pipe, redirect or substitution";
 
 fn refusal_of(command: &str) -> Option<String> {

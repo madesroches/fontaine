@@ -710,7 +710,7 @@ async fn a_skills_allowed_tools_last_to_the_end_of_the_turn_for_the_invoking_age
     // An interrupted turn drops its future; the loan ends all the same.
     s.runtime.load("tester", "", ROOT_AGENT).await.unwrap();
     drop(fontaine_sdk::core::turn::EndTurnOnDrop(&rig.state));
-    assert!(rig.state.skill_grants(ROOT_AGENT).is_empty());
+    assert!(rig.state.skills.grants(ROOT_AGENT).is_empty());
 
     // By the `skill` tool, the invoking agent gets it too.
     s.runtime.load("tester", "", ROOT_AGENT).await.unwrap();
@@ -749,7 +749,7 @@ async fn a_lent_grant_does_not_get_a_child_past_its_restriction() {
         },
     );
     s.runtime.load("tester", "", &child).await.unwrap();
-    assert!(!rig.state.skill_grants(&child).is_empty());
+    assert!(!rig.state.skills.grants(&child).is_empty());
     let decision = rig
         .check_as(&child, "shell", json!({"command": "cargo test"}))
         .await;
@@ -853,7 +853,7 @@ async fn variables_expand_in_text_and_commands_and_the_output_starts_with_the_ba
         dir = dir.display(),
     );
     assert_eq!(text, expected);
-    let noted = s.rig.state.invoked_skill(ROOT_AGENT).unwrap();
+    let noted = s.rig.state.skills.invoked(ROOT_AGENT).unwrap();
     assert!(noted.text.contains(&project), "{}", noted.text);
     assert!(!noted.text.contains("Base directory"), "{}", noted.text);
 }
@@ -924,7 +924,7 @@ async fn a_skill_directory_with_whitespace_lends_no_variable_rule_and_warns() {
         .expand("spaced", "", ROOT_AGENT, false)
         .await
         .unwrap();
-    assert!(s.rig.state.skill_grants(ROOT_AGENT).is_empty());
+    assert!(s.rig.state.skills.grants(ROOT_AGENT).is_empty());
     assert_eq!(s.rig.approver.warnings.lock().unwrap().len(), 1);
 }
 
@@ -944,7 +944,7 @@ async fn a_variable_in_a_path_rule_lends_nothing_and_warns_once() {
             .await
             .unwrap();
     }
-    assert!(s.rig.state.skill_grants(ROOT_AGENT).is_empty());
+    assert!(s.rig.state.skills.grants(ROOT_AGENT).is_empty());
     assert_eq!(s.rig.approver.warnings.lock().unwrap().len(), 1);
     let file = s.rig.world.config.join("skills/reader/data.txt");
     assert!(!allowed(&s.rig.check("read", json!({"path": file})).await));

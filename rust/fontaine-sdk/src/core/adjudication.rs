@@ -478,14 +478,15 @@ pub fn build(
     );
     // Keyed by the caller, so a subagent of the invoking agent carries none.
     session_facts.active_skills = state
-        .trusted_skill_notes(caller)
+        .skills
+        .trusted_notes(caller)
         .into_iter()
         .map(|note| ActiveSkill {
             name: note.name,
             declared: note.declared,
         })
         .collect();
-    session_facts.invoked_skill = state.invoked_skill(caller);
+    session_facts.invoked_skill = state.skills.invoked(caller);
     session_facts.agent_task = agent_task(&view, caller);
     let prior_denials = denial_records(view.lineage_denials(caller, &chain).into_iter());
     let screen_history = ScreenHistory {
