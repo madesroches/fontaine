@@ -1,7 +1,5 @@
 use std::collections::HashSet;
 
-use fontaine_remote::{BindingId, SessionKey};
-
 use crate::chrome::Chrome;
 use crate::field::Field;
 use crate::layout::{Insets, Rect};
@@ -9,51 +7,7 @@ use crate::scroll::Pan;
 use crate::select::BlockSelection;
 use crate::swipe::SwipeBack;
 
-/// What the person did this frame.
-#[derive(Debug, PartialEq)]
-pub enum Tap {
-    /// Put the cursor at this byte offset of the field and open the keyboard.
-    MoveCursor(usize),
-    /// Select from the first offset to the second, which is the moving end.
-    SelectRange(usize, usize),
-    Cut,
-    Copy,
-    /// Put this text, the selected transcript blocks, on the system clipboard.
-    CopyBlocks(String),
-    SelectAll,
-    SubmitField,
-    PasteField,
-    GrantCamera,
-    /// Open the scan view from home.
-    OpenScan,
-    ConfirmPairing,
-    DeclinePairing,
-    /// Open this live session.
-    OpenSession(SessionKey),
-    /// Delete this binding.
-    ForgetBinding(BindingId),
-    Interrupt,
-    /// Show this agent's transcript; `None` is the main conversation.
-    ViewAgent(Option<String>),
-    /// Stop the agent on screen.
-    StopAgent,
-    /// Put this line in the prompt field and open the composer.
-    InsertCommand(String),
-    /// Ask the host for this permission mode, by its settings name.
-    SetMode(String),
-    /// The status pill was touched: open the drawer, or close it.
-    ToggleDrawer,
-    /// The drawer's Wrap lines button: switch the transcript between wrapped and sideways-scrolling
-    /// lines.
-    ToggleWrap,
-    /// The drawer's handle or the dimmed transcript was touched.
-    CloseChrome,
-    /// The message button: open the composer.
-    Compose,
-    Approval(String),
-    Question(usize),
-    Back,
-}
+pub use crate::input::Tap;
 
 /// Per-frame state that outlives a frame and is not the app's.
 #[derive(Default)]

@@ -5,25 +5,18 @@
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
+use fontaine_remote::error_chain::chain;
+use fontaine_remote::mirror::{DiffPreview, Entry, Question, SkillSummary, TodoItem};
 use fontaine_remote::{
     AttachError, BindingId, BindingScope, ClientEvent, ClientMsg, ControllerBinding,
-    ControllerEvent, DIAL_ATTEMPT, DIAL_MAX, Level, MAX_MESSAGE_BYTES, PAIRING_WINDOW, ROOT_AGENT,
-    Reason, SessionKey, StoredHost, Ticket, friendly_names, short_node,
+    ControllerEvent, DIAL_ATTEMPT, DIAL_MAX, PAIRING_WINDOW, Reason, SessionKey, StoredHost,
+    Ticket, friendly_names, short_node,
 };
 
 use crate::commands;
 use crate::layout;
 use crate::link;
-use crate::live;
-use fontaine_remote::device::{self, MessageIds, device_choices, mode_label};
-use fontaine_remote::error_chain::chain;
-use fontaine_remote::mirror::{
-    self, AgentSummary, Applied, Dialog, DiffPreview, Entry, Question, RemoteEvent, SkillSummary,
-    Snapshot, Status, TodoItem, Transcripts,
-};
-
-/// What a subagent's view says to a slash line: commands run in the main conversation only.
-pub const MAIN_ONLY: &str = "switch to main to run commands";
+use crate::mirror::Mirror;
 
 /// One mode a device may pick.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -48,10 +41,6 @@ pub const IDLE_CUTOFF: Duration = DIAL_ATTEMPT
     .saturating_add(DIAL_MAX)
     .saturating_add(Duration::from_secs(10));
 
-/// How long a session notice stays up; an untappable box over the transcript would otherwise
-/// linger until the next prompt.
-const NOTICE_TTL: Duration = Duration::from_secs(6);
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Screen {
     /// The bindings with their sessions.
@@ -72,6 +61,7 @@ pub enum Screen {
 }
 
 /// What the activity must do for the app.
+#[derive(Debug, PartialEq)]
 pub enum Action {
     /// Pair with the host in the ticket as its controller.
     Pair(Box<Ticket>),
@@ -95,12 +85,6 @@ struct Live {
     /// When it went down, as of the last tick; `None` while up or before the first tick.
     down_since: Option<Instant>,
     mirror: Mirror,
-}
-
-struct SessionNotice {
-    text: String,
-    /// The first tick after it was set; `None` until then, since the mirror has no clock.
-    since: Option<Instant>,
 }
 
 /// The screens' state: which screen, the bindings this app holds and the sessions that dialed in.
@@ -129,30 +113,9 @@ pub struct App {
     last_tick: Option<Instant>,
 }
 
-/// What one session's host last said: its transcript, status and dialog.
-pub struct Mirror {
-    transcripts: Transcripts,
-    /// The agent on screen; `None` is the main conversation.
-    viewing: Option<String>,
-    status: Option<Status>,
-    dialog: Option<Dialog>,
-    /// Set once an answer went out, so a second tap cannot answer the same dialog twice; the
-    /// host's next dialog event clears it.
-    answer_sent: bool,
-    reconnecting: Option<u64>,
-    notice: Option<SessionNotice>,
-    ids: MessageIds,
-}
-
 impl Default for App {
     fn default() -> App {
         App::new()
-    }
-}
-
-impl Default for Mirror {
-    fn default() -> Mirror {
-        Mirror::new()
     }
 }
 
@@ -460,7 +423,7 @@ impl App {
             live.down = true;
             live.down_since = self.last_tick;
             // No SessionDown arrives for a dropped controller; input stays refused until SessionUp.
-            live.mirror.reconnecting = Some(0);
+            live.mirror.link_down();
         }
         self.listening_since = None;
         self.selected = None;
@@ -522,7 +485,7 @@ impl App {
                 if let Some(live) = self.sessions.iter_mut().find(|s| s.key == key) {
                     live.down = true;
                     live.down_since = self.last_tick;
-                    live.mirror.reconnecting = Some(0);
+                    live.mirror.link_down();
                 }
             }
             ControllerEvent::Pairing(event) => self.pairing_event(event),
@@ -573,9 +536,7 @@ impl App {
             Some(live) => {
                 live.down = false;
                 live.down_since = None;
-                live.mirror.reconnecting = None;
-                // The hub replays only the gap, so an answer sent into the dead link is lost.
-                live.mirror.answer_sent = false;
+                live.mirror.link_up();
             }
             None => self.sessions.push(Live {
                 key,
@@ -715,7 +676,7 @@ impl App {
             .map(|s| StoredHost {
                 node: s.key.0.to_string(),
                 label: format!("{} · {}", s.host_label, s.project),
-                session: s.mirror.status.as_ref().and_then(|st| st.session.clone()),
+                session: s.mirror.status().and_then(|st| st.session.clone()),
             })
             .collect();
         friendly_names(&hosts)
@@ -787,7 +748,7 @@ impl App {
                         name: name.clone(),
                         state: if s.down {
                             SessionState::Reconnecting
-                        } else if s.mirror.status.is_none() {
+                        } else if s.mirror.status().is_none() {
                             SessionState::Connecting
                         } else {
                             SessionState::Live
@@ -811,428 +772,6 @@ impl App {
                 }
             })
             .collect()
-    }
-}
-
-impl Mirror {
-    pub fn new() -> Mirror {
-        Mirror {
-            transcripts: Transcripts::default(),
-            viewing: None,
-            status: None,
-            dialog: None,
-            answer_sent: false,
-            reconnecting: None,
-            notice: None,
-            ids: MessageIds::new("a"),
-        }
-    }
-
-    /// A new notice restarts its time, even with the same text.
-    fn set_notice(&mut self, text: String) {
-        self.notice = Some(SessionNotice { text, since: None });
-    }
-
-    fn age_notice(&mut self, now: Instant) {
-        let Some(notice) = &mut self.notice else {
-            return;
-        };
-        let since = *notice.since.get_or_insert(now);
-        if now.saturating_duration_since(since) >= NOTICE_TTL {
-            self.notice = None;
-        }
-    }
-
-    /// A line for the host. A host that classifies lines gets everything as one `Line`; an older
-    /// one gets a slash line as `Slash` and the rest as `Prompt`, and a `!` line is refused here
-    /// because it would reach that host as plain text for the model. While a subagent is on
-    /// screen the text goes to that agent, and a `/` or `!` line is refused here.
-    fn send_prompt(&mut self, text: &str) -> Option<Action> {
-        let text = text.trim();
-        if text.is_empty() || self.reconnecting.is_some() {
-            return None;
-        }
-        if text.len() > MAX_MESSAGE_BYTES {
-            self.set_notice(format!(
-                "that message is over the {} KiB limit",
-                MAX_MESSAGE_BYTES / 1024
-            ));
-            return None;
-        }
-        if self.viewing.is_some() && text.starts_with(['/', '!']) {
-            self.set_notice(MAIN_ONLY.to_string());
-            return None;
-        }
-        let lines = self.status.as_ref().is_some_and(|s| s.lines);
-        let message_id = self.ids.next();
-        if let Some(agent) = self.viewing.clone() {
-            self.notice = None;
-            return Some(Action::Send(ClientMsg::AgentMessage {
-                message_id,
-                agent,
-                text: text.to_string(),
-            }));
-        }
-        let Some(message) = device::route_line(text, lines, message_id) else {
-            self.set_notice(device::OLD_HOST_SHELL.to_string());
-            return None;
-        };
-        self.notice = None;
-        Some(Action::Send(message))
-    }
-
-    /// Shows an agent's transcript, `None` for the main conversation. An agent the host never
-    /// mentioned is ignored.
-    fn view_agent(&mut self, target: Option<&str>) {
-        match target {
-            None => self.viewing = None,
-            Some(id) if self.knows_agent(id) => self.viewing = Some(id.to_string()),
-            Some(_) => {}
-        }
-    }
-
-    fn knows_agent(&self, id: &str) -> bool {
-        self.transcripts.agents.contains_key(id)
-            || self
-                .status
-                .as_ref()
-                .is_some_and(|s| s.agents.iter().any(|a| a.id.as_deref() == Some(id)))
-    }
-
-    /// Stops the agent on screen. Main is stopped with `interrupt`.
-    fn stop_agent(&mut self) -> Option<Action> {
-        let agent = self.viewing.clone()?;
-        Some(Action::Send(ClientMsg::StopAgent { agent }))
-    }
-
-    /// The modes the host lets this device pick, in cycle order, the current one marked.
-    fn mode_choices(&self) -> Vec<ModeChoice> {
-        let Some(status) = &self.status else {
-            return Vec::new();
-        };
-        status
-            .modes
-            .iter()
-            .map(|name| ModeChoice {
-                name: name.clone(),
-                label: mode_label(name).to_string(),
-                current: *name == status.mode,
-            })
-            .collect()
-    }
-
-    /// Asks the host for a mode. Nothing changes here: the control follows the host's status.
-    fn set_mode(&mut self, name: &str) -> Option<Action> {
-        if self.reconnecting.is_some() {
-            return None;
-        }
-        let status = self.status.as_ref()?;
-        if status.mode == name || !status.modes.iter().any(|mode| mode == name) {
-            return None;
-        }
-        Some(Action::Send(ClientMsg::SetMode {
-            message_id: self.ids.next(),
-            mode: name.to_string(),
-        }))
-    }
-
-    fn can_answer(&self) -> bool {
-        self.reconnecting.is_none() && !self.answer_sent
-    }
-
-    /// Answers the approval with one of the offered choices. "Always allow" is never sent, and a
-    /// choice the host did not offer is ignored.
-    fn answer_approval(&mut self, choice: &str, feedback: Option<String>) -> Option<Action> {
-        if !self.can_answer() {
-            return None;
-        }
-        let Some(Dialog::Approval { id, choices, .. }) = &self.dialog else {
-            return None;
-        };
-        let message = device::approval_answer(*id, choice, feedback, choices)?;
-        self.answer_sent = true;
-        Some(Action::Send(message))
-    }
-
-    /// Answers the question showing now with its option number `option`, one option per question.
-    fn answer_question(&mut self, option: usize) -> Option<Action> {
-        if !self.can_answer() {
-            return None;
-        }
-        let Some(Dialog::Question {
-            id,
-            index,
-            questions,
-            ..
-        }) = &self.dialog
-        else {
-            return None;
-        };
-        let question = questions.get(*index)?;
-        if question.multi_select {
-            return None;
-        }
-        let reply = question.options.get(option)?.label.clone();
-        let message = ClientMsg::QuestionReply {
-            id: *id,
-            index: *index,
-            options: question.options.iter().map(|o| o.label.clone()).collect(),
-            reply,
-        };
-        self.answer_sent = true;
-        Some(Action::Send(message))
-    }
-
-    /// Feeds one event of this session to its mirror.
-    fn on_client_event(&mut self, event: ClientEvent) {
-        match event {
-            // Pairing's own events never reach a session's mirror.
-            ClientEvent::Paired | ClientEvent::Bound(_) => {}
-            ClientEvent::Connected => self.reconnecting = None,
-            ClientEvent::Snapshot { state, .. } => match Snapshot::parse(&state) {
-                Ok(snapshot) => {
-                    let (status, dialog) = mirror::apply_snapshot(&mut self.transcripts, snapshot);
-                    self.status = status;
-                    if self
-                        .viewing
-                        .as_deref()
-                        .is_some_and(|id| !self.knows_agent(id))
-                    {
-                        self.viewing = None;
-                    }
-                    self.set_dialog(dialog);
-                }
-                Err(_) => {
-                    self.set_notice("the session state could not be read".to_string());
-                }
-            },
-            ClientEvent::Event { event, .. } => self.apply(event),
-            ClientEvent::Notice { severity, text } => {
-                // The host sends a warning when it refuses an answer, and its dialog stays up.
-                if severity == Level::Warning {
-                    self.answer_sent = false;
-                }
-                self.set_notice(match severity {
-                    Level::Info => text,
-                    Level::Warning => format!("host: {text}"),
-                });
-            }
-            ClientEvent::Accepted { .. } => {}
-            ClientEvent::PromptRejected { reason, .. } => {
-                self.set_notice(reason.describe().to_string());
-            }
-            ClientEvent::Reconnecting { after_ms } => self.reconnecting = Some(after_ms),
-            // The session's own end is handled where the list is kept.
-            ClientEvent::Bye | ClientEvent::Failed(_) => {}
-        }
-    }
-
-    fn set_dialog(&mut self, dialog: Option<Dialog>) {
-        self.answer_sent = false;
-        self.dialog = dialog;
-    }
-
-    fn apply(&mut self, event: RemoteEvent) {
-        let gone = match &event {
-            RemoteEvent::AgentGone { agent } => Some(agent.clone()),
-            _ => None,
-        };
-        match mirror::apply_event(&mut self.transcripts, event) {
-            Applied::Status(status) => self.status = Some(*status),
-            Applied::Dialog(dialog) => self.set_dialog(dialog),
-            Applied::Transcript | Applied::Cleared | Applied::Ignored => {}
-        }
-        if gone.is_some() && self.viewing == gone {
-            self.viewing = None;
-        }
-    }
-
-    /// The dropdown's entries: main first, then agents that run or wait, then those that failed, then
-    /// the rest, each group in the host's order.
-    fn chips(&self) -> Vec<AgentChip<'_>> {
-        let Some(status) = &self.status else {
-            return Vec::new();
-        };
-        if !layout::agents_bar_visible(status.agents.len()) {
-            return Vec::new();
-        }
-        let waiting_agent = self.dialog.as_ref().and_then(|dialog| match dialog {
-            Dialog::Approval { agent, .. } | Dialog::Question { agent, .. } => {
-                Some(if agent.is_empty() || agent == ROOT_AGENT {
-                    None
-                } else {
-                    Some(agent.as_str())
-                })
-            }
-            _ => None,
-        });
-        let mut rows: Vec<&AgentSummary> = status.agents.iter().collect();
-        rows.sort_by_key(|a| rank(a));
-        rows.into_iter()
-            .map(|a| AgentChip {
-                id: a.id.as_deref(),
-                name: &a.name,
-                status: &a.status,
-                selected: a.id == self.viewing,
-                waiting: waiting_agent == Some(a.id.as_deref()),
-            })
-            .collect()
-    }
-
-    fn header(&self) -> Option<AgentHeader<'_>> {
-        let id = self.viewing.as_deref()?;
-        let listed = self
-            .status
-            .as_ref()
-            .and_then(|s| s.agents.iter().find(|a| a.id.as_deref() == Some(id)));
-        Some(match listed {
-            Some(a) => AgentHeader {
-                name: &a.name,
-                status: &a.status,
-                model: &a.model,
-                spend: &a.spend,
-            },
-            None => AgentHeader {
-                name: id,
-                status: "not listed",
-                model: "",
-                spend: "",
-            },
-        })
-    }
-
-    fn status_chips(&self) -> Vec<String> {
-        let Some(s) = &self.status else {
-            return Vec::new();
-        };
-        let mut chips = Vec::new();
-        if let Some((secs, waiting)) = s.goal {
-            chips.push(if waiting {
-                "goal: waiting for you".to_string()
-            } else {
-                format!("goal: {}", age(secs))
-            });
-        }
-        let count = |n: usize, one: &str, many: &str| {
-            (n > 0).then(|| format!("{n} {}", if n == 1 { one } else { many }))
-        };
-        chips.extend(count(s.running_agents, "agent running", "agents running"));
-        chips.extend(count(s.scheduled, "scheduled", "scheduled"));
-        chips.extend(count(
-            s.background_shells,
-            "background shell",
-            "background shells",
-        ));
-        chips.extend(count(s.background_monitors, "monitor", "monitors"));
-        chips
-    }
-
-    fn view<'a>(
-        &'a self,
-        screen: &'a Screen,
-        host: String,
-        app_notice: Option<&'a str>,
-        groups: Vec<HomeGroup>,
-    ) -> View<'a> {
-        let mode = self.status.as_ref().map(|s| ModeView {
-            label: mode_label(&s.mode),
-            name: &s.mode,
-            settable: !s.modes.is_empty() && self.reconnecting.is_none(),
-        });
-        let answerable = self.can_answer();
-        let dialog = self.dialog.as_ref().map(|dialog| match dialog {
-            Dialog::Approval {
-                tool,
-                agent_name,
-                summary,
-                reason,
-                choices,
-                preview,
-                ..
-            } => DialogView::Approval {
-                title: if agent_name.is_empty() {
-                    format!("Allow {tool}?")
-                } else {
-                    format!("{agent_name}: allow {tool}?")
-                },
-                summary,
-                reason,
-                preview: preview.as_ref(),
-                choices: device_choices(choices).collect(),
-                answerable,
-            },
-            Dialog::Question {
-                index, questions, ..
-            } => match questions.get(*index) {
-                Some(question) => DialogView::Question {
-                    question,
-                    answerable: answerable && !question.multi_select,
-                    host_only_note: question
-                        .multi_select
-                        .then_some("answer this multi-select question at the host"),
-                },
-                None => DialogView::HostWaiting("a question".to_string()),
-            },
-            Dialog::HostOnly { what } => DialogView::HostWaiting(what.clone()),
-            Dialog::Unknown => DialogView::HostWaiting("a prompt".to_string()),
-        });
-        let entries: &[Entry] = match &self.viewing {
-            Some(id) => self.transcripts.agents.get(id).map_or(&[], Vec::as_slice),
-            None => &self.transcripts.main,
-        };
-        let agents: &[AgentSummary] = self.status.as_ref().map_or(&[], |s| s.agents.as_slice());
-        let tails = entries
-            .iter()
-            .enumerate()
-            .filter_map(|(at, entry)| {
-                let waited = live::waited_agent(entry, &self.transcripts.agents, agents)?;
-                let rows = live::tail_rows(waited);
-                (!rows.is_empty()).then_some((at, rows))
-            })
-            .collect();
-        View {
-            screen,
-            entries,
-            tails,
-            viewed: self.viewing.as_deref(),
-            agents: self.chips(),
-            header: self.header(),
-            todos: self.status.as_ref().map_or(&[], |s| s.todos.as_slice()),
-            queued: self.status.as_ref().map_or(&[], |s| s.queued.as_slice()),
-            chips: self.status_chips(),
-            commands_allowed: self.viewing.is_none(),
-            skills: self.status.as_ref().map_or(&[], |s| s.skills.as_slice()),
-            host,
-            model: self.status.as_ref().map_or("", |s| s.model.as_str()),
-            branch: self.status.as_ref().and_then(|s| s.branch.as_deref()),
-            mode,
-            mode_choices: self.mode_choices(),
-            running: self.status.as_ref().is_some_and(|s| s.running),
-            dialog,
-            reconnecting_in_ms: self.reconnecting,
-            notice: app_notice.or(self.notice.as_ref().map(|n| n.text.as_str())),
-            groups,
-        }
-    }
-}
-
-/// Where a status sorts in the agent dropdown: running first, then failed, then the rest.
-fn rank(agent: &AgentSummary) -> u8 {
-    if agent.id.is_none() {
-        return 0;
-    }
-    match agent.status.as_str() {
-        "running" | "waiting-on-permission" => 1,
-        "failed" | "killed" | "budget-exhausted" => 2,
-        _ => 3,
-    }
-}
-
-fn age(secs: u64) -> String {
-    match secs {
-        0..=59 => format!("{secs}s"),
-        60..=3599 => format!("{}m", secs / 60),
-        _ => format!("{}h", secs / 3600),
     }
 }
 
@@ -1352,6 +891,8 @@ mod tests {
 
     use super::fixtures::*;
     use super::*;
+    use crate::mirror::NOTICE_TTL;
+    use fontaine_remote::Level;
 
     fn chip<'a>(name: &'a str, selected: bool, waiting: bool) -> AgentChip<'a> {
         AgentChip {
@@ -1708,97 +1249,6 @@ mod tests {
     }
 
     #[test]
-    fn the_transcript_follows_the_snapshot_and_its_events() {
-        let mut app = paired();
-        app.on_client_event(snapshot(json!({
-            "entries": [{ "User": "hi" }, { "Assistant": { "text": "he", "streaming": true } }],
-            "status": { "mode": "manual", "model": "m", "running": true, "branch": "main" },
-            "dialog": null,
-        })));
-        app.on_client_event(event(
-            json!({ "kind": "append", "at": 1, "text": "llo", "streaming": false }),
-        ));
-        app.on_client_event(event(
-            json!({ "kind": "set", "at": 2, "entry": { "Error": "bad" } }),
-        ));
-        app.on_client_event(event(
-            json!({ "kind": "set", "at": 9, "entry": { "Error": "gap" } }),
-        ));
-        let view = app.view();
-        assert_eq!(view.entries.len(), 3);
-        assert!(
-            matches!(&view.entries[1], Entry::Assistant { text, streaming: false } if text == "hello")
-        );
-        assert_eq!(view.model, "m");
-        assert_eq!(view.branch, Some("main"));
-        assert_eq!(view.mode.as_ref().map(|m| m.label), Some("manual"));
-        assert!(view.running);
-        app.on_client_event(event(json!({ "kind": "truncate", "len": 1 })));
-        assert_eq!(app.view().entries.len(), 1);
-    }
-
-    const CYCLE: &[&str] = &["manual", "acceptEdits", "auto", "afk"];
-
-    #[test]
-    fn mode_choices_keep_cycle_order_and_mark_the_current_mode() {
-        let mut app = paired();
-        assert!(app.mode_choices().is_empty());
-        with_modes(&mut app, "auto", CYCLE);
-        let choices = app.mode_choices();
-        let names: Vec<&str> = choices.iter().map(|c| c.name.as_str()).collect();
-        assert_eq!(names, CYCLE);
-        assert_eq!(
-            choices
-                .iter()
-                .filter(|c| c.current)
-                .map(|c| &*c.name)
-                .collect::<Vec<_>>(),
-            ["auto"]
-        );
-        assert_eq!(choices[1].label, "⏵⏵ accept edits");
-        assert_eq!(mode_label("someNewMode"), "someNewMode");
-    }
-
-    #[test]
-    fn set_mode_sends_only_a_listed_different_mode_on_a_connected_session() {
-        let mut app = paired();
-        assert!(app.set_mode("auto").is_none(), "no status yet");
-        with_modes(&mut app, "manual", CYCLE);
-        let Some(Action::Send(ClientMsg::SetMode { message_id, mode })) = app.set_mode("auto")
-        else {
-            panic!("a SetMode");
-        };
-        assert_eq!(mode, "auto");
-        assert!(!message_id.is_empty());
-        assert!(app.set_mode("manual").is_none(), "the current mode");
-        assert!(app.set_mode("dontAsk").is_none(), "an unlisted mode");
-        // No optimistic update: the control moves when the host says so.
-        assert_eq!(app.view().mode.unwrap().name, "manual");
-        with_modes(&mut app, "auto", CYCLE);
-        assert_eq!(app.view().mode.unwrap().name, "auto");
-    }
-
-    #[test]
-    fn an_older_host_shows_the_mode_and_never_receives_a_set_mode() {
-        let mut app = paired();
-        with_modes(&mut app, "manual", &[]);
-        assert!(app.set_mode("auto").is_none());
-        let mode = app.view().mode.expect("the mode is shown");
-        assert!(!mode.settable);
-        assert_eq!(mode.label, "manual");
-    }
-
-    #[test]
-    fn the_mode_is_not_settable_while_reconnecting() {
-        let mut app = paired();
-        with_modes(&mut app, "manual", CYCLE);
-        assert!(app.view().mode.unwrap().settable);
-        app.on_client_event(ClientEvent::Reconnecting { after_ms: 2000 });
-        assert!(!app.view().mode.unwrap().settable);
-        assert!(app.set_mode("auto").is_none());
-    }
-
-    #[test]
     fn a_down_session_refuses_input_until_it_is_back() {
         let mut app = paired();
         app.on_client_event(snapshot(json!({
@@ -1878,168 +1328,6 @@ mod tests {
         assert_eq!(names, ["box · proj · one", "box · proj · two"]);
         let labels: Vec<&str> = view.session_rows().map(|s| s.label.as_str()).collect();
         assert_eq!(labels, ["one", "two"]);
-    }
-
-    #[test]
-    fn an_approval_never_offers_always_allow_and_refuses_it() {
-        let mut app = paired();
-        app.on_client_event(event(json!({
-            "kind": "dialog",
-            "dialog": approval(&["allow once", "allow session", "always allow", "deny"]),
-        })));
-        let Some(DialogView::Approval { choices, .. }) = app.view().dialog else {
-            panic!("an approval");
-        };
-        assert_eq!(choices, ["allow once", "allow session", "deny"]);
-        assert!(app.answer_approval("always allow", None).is_none());
-        assert!(app.answer_approval("ALWAYS ALLOW", None).is_none());
-        assert!(app.answer_approval("allow forever", None).is_none());
-        let Some(Action::Send(ClientMsg::ApprovalAnswer { id, answer })) =
-            app.answer_approval("deny", Some("no".into()))
-        else {
-            panic!("an answer");
-        };
-        assert_eq!(
-            (id, answer.choice.as_str(), answer.feedback.as_deref()),
-            (7, "deny", Some("no"))
-        );
-        assert!(
-            app.answer_approval("allow once", None).is_none(),
-            "answers once"
-        );
-    }
-
-    #[test]
-    fn a_disconnect_mid_approval_sends_no_answer_and_the_snapshot_reopens_it() {
-        let mut app = paired();
-        app.on_client_event(event(json!({
-            "kind": "dialog", "dialog": approval(&["allow once", "deny"]),
-        })));
-        app.on_client_event(ClientEvent::Reconnecting { after_ms: 500 });
-        assert_eq!(app.view().reconnecting_in_ms, Some(500));
-        assert!(app.answer_approval("allow once", None).is_none());
-        let Some(DialogView::Approval { answerable, .. }) = app.view().dialog else {
-            panic!("the dialog stays visible");
-        };
-        assert!(!answerable);
-        app.on_client_event(ClientEvent::Connected);
-        app.on_client_event(snapshot(json!({
-            "entries": [], "status": null, "dialog": approval(&["allow once", "deny"]),
-        })));
-        assert!(app.view().reconnecting_in_ms.is_none());
-        assert!(matches!(
-            app.answer_approval("allow once", None),
-            Some(Action::Send(ClientMsg::ApprovalAnswer { .. }))
-        ));
-    }
-
-    #[test]
-    fn a_question_is_answered_with_one_option_and_a_multi_select_is_left_to_the_host() {
-        let mut app = paired();
-        let question = |multi: bool| {
-            json!({ "dialog": "question", "id": 3, "agent": "", "index": 0, "questions": [{
-                "question": "which?", "header": "h", "multiSelect": multi,
-                "options": [{ "label": "a", "description": "" }, { "label": "b", "description": "" }],
-            }]})
-        };
-        app.on_client_event(event(json!({ "kind": "dialog", "dialog": question(true) })));
-        assert!(app.answer_question(0).is_none());
-        let Some(DialogView::Question { host_only_note, .. }) = app.view().dialog else {
-            panic!("a question");
-        };
-        assert!(host_only_note.is_some());
-        app.on_client_event(event(
-            json!({ "kind": "dialog", "dialog": question(false) }),
-        ));
-        assert!(app.answer_question(5).is_none());
-        let Some(Action::Send(ClientMsg::QuestionReply {
-            id,
-            index,
-            options,
-            reply,
-        })) = app.answer_question(1)
-        else {
-            panic!("a reply");
-        };
-        assert_eq!(
-            (id, index, options, reply.as_str()),
-            (3, 0, vec!["a".to_string(), "b".to_string()], "b")
-        );
-    }
-
-    #[test]
-    fn a_host_only_dialog_says_the_host_is_waiting() {
-        let mut app = paired();
-        app.on_client_event(event(json!({
-            "kind": "dialog", "dialog": { "dialog": "host_only", "what": "a device pairing" },
-        })));
-        assert!(
-            matches!(app.view().dialog, Some(DialogView::HostWaiting(w)) if w == "a device pairing")
-        );
-        assert!(app.answer_approval("deny", None).is_none());
-    }
-
-    #[test]
-    fn a_slash_line_is_a_slash_and_other_text_a_prompt() {
-        let mut app = paired();
-        assert!(matches!(
-            app.send_prompt("  hello "),
-            Some(Action::Send(ClientMsg::Prompt { text, .. })) if text == "hello"
-        ));
-        assert!(matches!(
-            app.send_prompt("/cost"),
-            Some(Action::Send(ClientMsg::Slash { line, .. })) if line == "/cost"
-        ));
-        assert!(app.send_prompt("   ").is_none());
-        assert!(
-            app.send_prompt(&"x".repeat(MAX_MESSAGE_BYTES + 1))
-                .is_none()
-        );
-        assert!(app.view().notice.expect("a notice").contains("limit"));
-        assert!(matches!(
-            app.interrupt(),
-            Some(Action::Send(ClientMsg::Interrupt))
-        ));
-    }
-
-    fn with_lines(app: &mut App) {
-        app.on_client_event(event(json!({
-            "kind": "status",
-            "status": { "mode": "manual", "model": "m", "lines": true },
-        })));
-    }
-
-    #[test]
-    fn a_host_that_classifies_lines_gets_every_line_as_a_line() {
-        let mut app = paired();
-        with_lines(&mut app);
-        for (typed, sent) in [("  hello ", "hello"), ("/cost", "/cost"), ("!ls", "!ls")] {
-            assert!(
-                matches!(
-                    app.send_prompt(typed),
-                    Some(Action::Send(ClientMsg::Line { text, .. })) if text == sent
-                ),
-                "{typed}"
-            );
-        }
-    }
-
-    #[test]
-    fn a_shell_line_to_an_older_host_is_refused_locally() {
-        let mut app = paired();
-        assert!(app.send_prompt("!ls").is_none());
-        assert_eq!(app.view().notice, Some(device::OLD_HOST_SHELL));
-    }
-
-    #[test]
-    fn message_ids_differ() {
-        let mut app = paired();
-        let id = |a: Option<Action>| match a {
-            Some(Action::Send(ClientMsg::Prompt { message_id, .. })) => message_id,
-            _ => panic!("a prompt"),
-        };
-        let first = id(app.send_prompt("a"));
-        assert_ne!(first, id(app.send_prompt("b")));
     }
 
     fn info(text: &str) -> ClientEvent {
@@ -2152,292 +1440,11 @@ mod tests {
     }
 
     #[test]
-    fn a_rejected_prompt_and_host_notices_reach_the_view() {
-        let mut app = paired();
-        app.on_client_event(ClientEvent::PromptRejected {
-            message_id: "x".into(),
-            reason: Reason::InboxFull,
-        });
-        assert_eq!(app.view().notice, Some(Reason::InboxFull.describe()));
-        app.on_client_event(ClientEvent::Notice {
-            severity: Level::Warning,
-            text: "careful".into(),
-        });
-        assert_eq!(app.view().notice, Some("host: careful"));
-    }
-
-    #[test]
-    fn a_host_warning_after_an_answer_reopens_the_dialog() {
-        let mut app = paired();
-        app.on_client_event(event(json!({
-            "kind": "dialog", "dialog": approval(&["allow once", "deny"]),
-        })));
-        assert!(app.answer_approval("allow once", None).is_some());
-        assert!(app.answer_approval("allow once", None).is_none());
-        app.on_client_event(ClientEvent::Notice {
-            severity: Level::Warning,
-            text: "busy".into(),
-        });
-        assert!(app.answer_approval("allow once", None).is_some());
-    }
-
-    #[test]
-    fn reconnecting_clears_when_the_link_is_back() {
-        let mut app = paired();
-        app.on_client_event(ClientEvent::Reconnecting { after_ms: 1000 });
-        assert_eq!(app.view().reconnecting_in_ms, Some(1000));
-        app.on_client_event(ClientEvent::Connected);
-        assert!(app.view().reconnecting_in_ms.is_none());
-        assert_eq!(*app.screen(), Screen::Session);
-    }
-
-    #[test]
     fn a_session_that_is_not_listed_cannot_be_opened() {
         let mut app = App::new();
         app.open_session(session_key(4));
         assert_eq!(*app.screen(), Screen::Home);
         assert!(app.selected().is_none());
-    }
-
-    #[test]
-    fn the_bar_lists_main_then_running_then_failed_then_the_rest() {
-        let app = with_agents();
-        let names: Vec<&str> = app.view().agents.iter().map(|c| c.name).collect();
-        assert_eq!(names, ["main", "two", "three", "one"]);
-        assert!(app.view().agents[0].selected);
-    }
-
-    #[test]
-    fn the_bar_is_hidden_while_only_main_exists_or_the_host_is_old() {
-        let mut app = paired();
-        assert!(app.view().agents.is_empty());
-        app.on_client_event(snapshot(json!({
-            "status": { "agents": [{ "id": null, "name": "main", "status": "idle" }] },
-        })));
-        assert!(app.view().agents.is_empty());
-    }
-
-    #[test]
-    fn suggestions_list_on_main_and_are_empty_in_a_subagent_view() {
-        let mut app = with_agents();
-        let view = app.view();
-        let names: Vec<&str> = view.suggestions("/co", 3).iter().map(|e| e.name).collect();
-        assert_eq!(names, ["compact", "context", "cost"]);
-        app.view_agent(Some("a1"));
-        assert!(app.view().suggestions("/co", 3).is_empty());
-    }
-
-    #[test]
-    fn skills_from_a_status_reach_the_view_and_the_suggestions() {
-        let mut app = paired();
-        assert!(app.view().skills.is_empty());
-        app.on_client_event(snapshot(json!({
-            "status": { "skills": [{ "name": "review", "hint": "[pr]" }] },
-        })));
-        let view = app.view();
-        assert_eq!(view.skills.len(), 1);
-        let found = view.suggestions("/rev", 4);
-        assert_eq!(found.len(), 1);
-        assert_eq!((found[0].name, found[0].hint), ("review", "[pr]"));
-    }
-
-    #[test]
-    fn viewing_a_subagent_shows_its_transcript_and_sends_to_it() {
-        let mut app = with_agents();
-        assert_eq!(app.view().entries.len(), 1);
-        app.view_agent(Some("a1"));
-        assert_eq!(app.view().entries, [Entry::User("to a1".into())]);
-        assert!(app.view().header.is_some());
-        assert!(!app.view().commands_allowed);
-        let Some(Action::Send(ClientMsg::AgentMessage { agent, text, .. })) =
-            app.send_prompt("keep going")
-        else {
-            panic!("an agent message");
-        };
-        assert_eq!((agent.as_str(), text.as_str()), ("a1", "keep going"));
-        // A line that is not a command is still a message to the agent.
-        assert!(matches!(
-            app.send_prompt("what is /tmp?"),
-            Some(Action::Send(ClientMsg::AgentMessage { .. }))
-        ));
-        app.view_agent(None);
-        assert!(matches!(
-            app.send_prompt("hello"),
-            Some(Action::Send(ClientMsg::Prompt { .. }))
-        ));
-        assert!(app.view().header.is_none());
-    }
-
-    #[test]
-    fn a_slash_line_in_a_subagent_view_is_refused_locally() {
-        let mut app = with_agents();
-        app.view_agent(Some("a1"));
-        assert!(app.send_prompt("/cost").is_none());
-        assert_eq!(app.view().notice, Some(MAIN_ONLY));
-    }
-
-    #[test]
-    fn a_shell_line_in_a_subagent_view_is_refused_locally() {
-        let mut app = with_agents();
-        with_lines(&mut app);
-        app.view_agent(Some("a1"));
-        assert!(app.send_prompt("!ls").is_none());
-        assert_eq!(app.view().notice, Some(MAIN_ONLY));
-    }
-
-    #[test]
-    fn stop_names_the_viewed_subagent_and_main_has_none() {
-        let mut app = with_agents();
-        assert!(app.stop_agent().is_none());
-        app.view_agent(Some("a2"));
-        assert!(matches!(
-            app.stop_agent(),
-            Some(Action::Send(ClientMsg::StopAgent { agent })) if agent == "a2"
-        ));
-    }
-
-    #[test]
-    fn an_unknown_agent_cannot_be_viewed() {
-        let mut app = with_agents();
-        app.view_agent(Some("nope"));
-        assert!(app.view().header.is_none());
-    }
-
-    #[test]
-    fn agent_tagged_events_build_that_transcript_and_agent_gone_returns_to_main() {
-        let mut app = with_agents();
-        app.on_client_event(event(
-            json!({ "kind": "set", "at": 1, "entry": { "Assistant": { "text": "he", "streaming": true } }, "agent": "a1" }),
-        ));
-        app.on_client_event(event(
-            json!({ "kind": "append", "at": 1, "text": "llo", "streaming": false, "agent": "a1" }),
-        ));
-        app.view_agent(Some("a1"));
-        assert!(matches!(
-            &app.view().entries[1],
-            Entry::Assistant { text, .. } if text == "hello"
-        ));
-        app.on_client_event(event(
-            json!({ "kind": "truncate", "len": 1, "agent": "a1" }),
-        ));
-        assert_eq!(app.view().entries.len(), 1);
-        // The main transcript was never touched.
-        app.view_agent(None);
-        assert_eq!(app.view().entries, [Entry::User("main line".into())]);
-        app.view_agent(Some("a1"));
-        app.on_client_event(event(json!({ "kind": "agent_gone", "agent": "a1" })));
-        assert!(app.view().header.is_none());
-        assert_eq!(app.view().entries, [Entry::User("main line".into())]);
-    }
-
-    #[test]
-    fn a_pending_job_output_tails_the_subagent_it_waits_on() {
-        let mut app = paired();
-        app.on_client_event(snapshot(json!({
-            "entries": [
-                { "Tool": { "tool": "job_output", "summary": "one", "call": "one",
-                    "status": "Pending", "output": null } },
-            ],
-            "agent_entries": { "a1": [{ "User": "to a1" }] },
-            "status": { "mode": "manual", "agents": [
-                { "id": null, "name": "main" },
-                { "id": "a1", "name": "one", "status": "running" },
-            ]},
-            "dialog": null,
-        })));
-        assert_eq!(app.view().tails[&0], ["  : > to a1"]);
-        app.on_client_event(event(
-            json!({ "kind": "set", "at": 1, "entry": { "Error": "boom" }, "agent": "a1" }),
-        ));
-        assert_eq!(app.view().tails[&0], ["  : > to a1", "  : ! boom"]);
-        app.on_client_event(event(json!({ "kind": "agent_gone", "agent": "a1" })));
-        assert!(app.view().tails.is_empty());
-    }
-
-    #[test]
-    fn a_viewed_agent_that_left_the_list_stays_viewable() {
-        let mut app = with_agents();
-        app.view_agent(Some("a1"));
-        app.on_client_event(event(json!({ "kind": "status", "status": {
-            "agents": [
-                { "id": null, "name": "main", "status": "idle" },
-                { "id": "a2", "name": "two", "status": "running" },
-            ] } })));
-        assert_eq!(app.view().header.expect("a header").status, "not listed");
-        assert_eq!(app.view().entries, [Entry::User("to a1".into())]);
-        assert!(matches!(
-            app.send_prompt("again"),
-            Some(Action::Send(ClientMsg::AgentMessage { .. }))
-        ));
-    }
-
-    #[test]
-    fn the_agent_that_asks_is_badged_and_main_is_when_the_dialog_names_none() {
-        let mut app = with_agents();
-        let ask = |agent: &str| {
-            json!({ "kind": "dialog", "dialog": { "dialog": "approval", "id": 1, "tool": "bash",
-                "agent": agent, "agent_name": "two", "summary": "", "reason": "",
-                "choices": ["deny"], "preview": null } })
-        };
-        app.on_client_event(event(ask("a2")));
-        let waiting: Vec<&str> = app
-            .view()
-            .agents
-            .iter()
-            .filter(|c| c.waiting)
-            .map(|c| c.name)
-            .collect();
-        assert_eq!(waiting, ["two"]);
-        app.on_client_event(event(ask("")));
-        let waiting: Vec<&str> = app
-            .view()
-            .agents
-            .iter()
-            .filter(|c| c.waiting)
-            .map(|c| c.name)
-            .collect();
-        assert_eq!(waiting, ["main"]);
-    }
-
-    #[test]
-    fn a_new_snapshot_drops_a_view_of_an_agent_the_host_no_longer_has() {
-        let mut app = with_agents();
-        app.view_agent(Some("a1"));
-        app.on_client_event(snapshot(json!({ "entries": [], "agent_entries": {} })));
-        assert!(app.view().header.is_none());
-    }
-
-    #[test]
-    fn a_snapshot_keeps_a_view_of_an_agent_listed_without_a_transcript() {
-        let mut app = with_agents();
-        app.view_agent(Some("a3"));
-        app.on_client_event(snapshot(json!({
-            "entries": [], "agent_entries": {},
-            "status": { "agents": [{ "id": "a3", "name": "three", "status": "running" }] },
-        })));
-        assert!(app.view().header.is_some());
-    }
-
-    #[test]
-    fn status_chips_and_queued_lines_reach_the_view() {
-        let mut app = paired();
-        app.on_client_event(snapshot(json!({
-            "status": { "goal": [125, false], "running_agents": 2, "scheduled": 1,
-                "background_shells": 1, "background_monitors": 0, "queued": ["next"],
-                "todos": [{ "content": "t", "status": "pending" }] },
-        })));
-        let view = app.view();
-        assert_eq!(
-            view.chips,
-            [
-                "goal: 2m",
-                "2 agents running",
-                "1 scheduled",
-                "1 background shell"
-            ]
-        );
-        assert_eq!(view.queued, ["next"]);
-        assert_eq!(view.todos.len(), 1);
     }
 
     #[test]
