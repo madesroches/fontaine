@@ -192,6 +192,10 @@ All notable changes are recorded here. The format follows
   components,catalog,fingerprint,tests}.rs`, and `Config::apply_plugins` moves into
   `core/config/merged.rs` beside `union_hooks`. Every `core::plugins::X` path and
   `Config::apply_plugins` are unchanged (#1004).
+- **Breaking for SDK embedders:** `FileIndex` and `FILE_INDEX_CAP` move from `core::ledger` to
+  `core::file_index`, and the git-remote readers (`git_remotes`, `git_origin`, `git_remotes_of`,
+  `git_remote_names_of`) to `core::git_remotes`; `core::ledger` does not re-export them, and the
+  ledger's tests move to `core/ledger/tests.rs` (#1005).
 
 ### Fixed
 

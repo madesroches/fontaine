@@ -2,7 +2,8 @@
 mod common;
 
 use common::{Recording, World};
-use fontaine_sdk::core::ledger::{FILE_INDEX_CAP, FileIndex, Ledger, Record};
+use fontaine_sdk::core::file_index::{FILE_INDEX_CAP, FileIndex};
+use fontaine_sdk::core::ledger::{Ledger, Record};
 use fontaine_sdk::core::models::CostBasis;
 use fontaine_sdk::core::permissions::DenyAll;
 use fontaine_sdk::core::session::{CONVERSATION_LOG, CompactResult, Session, SessionError};
@@ -478,9 +479,11 @@ fn git_remotes_are_read_from_the_repository_config_without_credentials() {
             "https://user:token@example.com/org/repo.git",
         ],
     );
-    let remotes = fontaine_sdk::core::ledger::git_remotes(&w.work);
+    let remotes = fontaine_sdk::core::git_remotes::git_remotes(&w.work);
     assert_eq!(remotes, ["https://example.com/org/repo.git"]);
-    assert!(fontaine_sdk::core::ledger::git_remotes(&w.root.join("not-a-repo-dir")).is_empty());
+    assert!(
+        fontaine_sdk::core::git_remotes::git_remotes(&w.root.join("not-a-repo-dir")).is_empty()
+    );
 }
 
 #[test]

@@ -158,7 +158,7 @@ pub async fn discover(
 /// first github.com remote. The list is sorted by URL, so position says nothing about which
 /// remote is the project's own.
 fn primary_remote<'a>(primary_root: &Path, git_remotes: &'a [String]) -> Option<&'a str> {
-    let origin = crate::core::ledger::git_origin(primary_root);
+    let origin = crate::core::git_remotes::git_origin(primary_root);
     origin
         .as_deref()
         .and_then(|origin| git_remotes.iter().find(|url| *url == origin))
