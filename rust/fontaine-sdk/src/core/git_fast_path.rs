@@ -713,7 +713,7 @@ mod tests {
             gix::bstr::BStr::new("a.txt".as_bytes()),
         );
         index.sort_entries();
-        index.write(Default::default()).unwrap();
+        index.write(Default::default(), Default::default()).unwrap();
 
         let out = run_ls_files(&repo).unwrap();
         assert!(out.contains("a.txt"));
