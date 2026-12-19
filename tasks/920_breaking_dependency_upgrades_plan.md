@@ -1,0 +1,152 @@
+# Breaking Workspace Dependency Upgrades Plan
+
+**GitHub Issue**: https://github.com/madesroches/fontaine/issues/920
+
+## Overview
+Second half of #920. The semver-compatible table shipped in #924 (plan:
+`tasks/completed/920_dependency_upgrades_plan.md`) and the caret-crate lockfile refresh in #962.
+This plan takes the issue's **breaking** table: each crate is bumped to its latest release,
+the code it breaks is adapted, and any crate whose bump cannot be finished cleanly in this PR is
+reverted to its current pin and left for a follow-up. It also picks up the semver-compatible
+releases that appeared since #924 (rmcp 3.16, zip 9.10, toml_edit 0.25.22, jni 0.22.5,
+android-activity 0.6.2). The PR says "Part of #920" unless every row of the breaking table lands.
+
+## Current State
+`rust/Cargo.toml` `[workspace.dependencies]` exact-pins every pre-1.0 crate (master plan
+Decisions, 2026-10-21 policy, enforcement amended 2026-12-18 #946). `cargo update --dry-run
+--verbose` (from `rust/`, 2026-12-18) reports these pins behind crates.io:
+
+| Crate | Pin | Latest | Users |
+|---|---|---|---|
+| rig-core / -agent / -reqwest / -memory / -tools / -rmcp / -cassette | =0.46.0 | 0.47.2 | ~190 files across `fontaine-sdk`, `fontaine`, `fontaine-evals` |
+| micromegas-tracing / -telemetry-sink / -transit | =0.33.0 | 0.34.0 | `fontaine/src/telemetry/{micromegas,mod}.rs`, `fontaine/tests/telemetry_micromegas.rs` |
+| jiff | =0.2.46 | 1.1.1 | ~11 files in `fontaine-sdk`, `fontaine-tui/src/statusbar.rs` |
+| gix | =0.90.0 | 0.91.0 | `fontaine-sdk/src/core/trust.rs` |
+| windows-sys | =0.61.2 | 0.101.0 | `fontaine-sdk` `cfg(windows)` code (job objects, ACLs) |
+| jsonschema | =0.59.0 | 0.66.1 | `fontaine` tests only (`*_headless.rs`, `afk.rs`) |
+| htmd | =0.6.1 | 0.8.0 | `fontaine-sdk/src/tools/webfetch.rs:195` |
+| brush-parser | =0.4.0 | 0.5.0 | `fontaine-sdk/src/tools/{preclassify,shell_edit}.rs` |
+| minisign | =0.10.1 | 0.11.0 | `fontaine` tests only (`release_signature.rs` test module, `tests/update_{auto,cmd}.rs`) |
+| serde_jcs | =0.2.0 | 1.0.0 | `fontaine-sdk/src/core/digest.rs:21` (`jcs`, frozen output) |
+| lsp-types | =0.95.1 | 0.97.0 | `fontaine-sdk/src/tools/lsp/*` |
+| qrcode | =0.14.1 | 0.15.0 | `fontaine-tui/src/qr.rs`, `fontaine-android/src/scan.rs` (tests) |
+| dear-imgui-sys | =0.22.0 | 0.24.0 | `fontaine-android` (Android + host-tested ImGui layer) |
+
+Coupling, checked against crates.io dependency metadata (2026-12-18):
+- `rig-rmcp 0.47.2` requires `rig-core ^0.47.2` and `rmcp ^3.9`; `rig-cassette 0.47.2` requires
+  `rig-core ^0.47.2`. The seven rig crates move as one.
+- `micromegas-telemetry-sink 0.34.0` requires `micromegas-{tracing,transit} ^0.34.0`; the three
+  move as one.
+- `async-lsp 0.2.4` (latest) requires `lsp-types ^0.95.0`, and Fontaine passes `lsp_types` values
+  through `async-lsp`'s typed requests. **lsp-types cannot move until async-lsp does.**
+- `agent-client-protocol 5.9.0` (latest) pins `agent-client-protocol-schema =1.25.0`, so the
+  schema's 1.26.0 is not reachable either.
+- `cache_wire::AUTOMATIC_UPSTREAMS` (`fontaine-sdk/src/core/providers/cache_wire.rs:18`) copies a
+  private rig list; `rig_refuses_a_long_retention_on_exactly_the_copied_upstreams` fails when rig's
+  list drifts (issue comment, #943).
+- `digest::jcs` output is stored (audit `args_digest`, MCP server approval digests) and is frozen:
+  a changed byte invalidates records on disk.
+- brush-parser backs the shell pre-classifier, whose soundness property is pinned by the golden
+  adversarial set in `rust/fontaine-sdk/tests/preclassify.rs` (`tasks/design/testing.md`).
+
+## Design
+One crate group per commit, in the order of the Implementation Steps, so a group that has to be
+reverted drops out as one commit and the rest of the PR stands. Every pin stays exact; feature
+lists stay unchanged unless the new release renamed a feature (then map it 1:1 and say so in the
+commit).
+
+**Accept/revert rule.** A group lands if, after adapting call sites, the full CI gate set
+passes with no test assertion loosened and no snapshot changed beyond a reviewed cosmetic
+difference. A group is reverted (and recorded in `## Decisions` with the reason) when any of:
+- it needs a human step this run cannot take (live cassette re-recording, an Android device);
+- it changes behavior a test pins and the change is not cosmetic;
+- the adaptation would redesign a Fontaine module rather than follow a renamed or reshaped API.
+
+**Per-group constraints.**
+- **rig family.** Bump all seven together. Replay cassettes must still pass without re-recording;
+  if the 0.47 wire format breaks replay, revert the group (re-recording is a human step). Re-check
+  `AUTOMATIC_UPSTREAMS` against rig 0.47's list and update the copy if the drift test says so.
+  Plan Decisions lines that cite rig-agent 0.46 / rig-rmcp 0.46 API limits (e.g. #34, #613) stay
+  as dated history; if 0.47 lifts one of those limits, note it in the PR body, do not act on it.
+- **serde_jcs 1.0.** Lands only if `jcs` output is byte-identical: add a unit test in
+  `digest.rs` pinning `jcs` bytes for a value covering key ordering, Unicode escapes, floats,
+  negative zero and large integers, written **before** the bump and passing on both versions.
+- **brush-parser 0.5.** The golden adversarial set and both parser users' tests must pass
+  unchanged; any input that used to fall through to the guardian must still fall through.
+- **jiff 1.x.** Preserve the `tzdb-*` feature set's meaning (system tz with bundled fallback;
+  `tzdb-bundle-always` in the SDK's dev-dependency line). Timestamp formats written to disk or
+  shown in snapshots must not change.
+- **htmd 0.8.** Webfetch snapshots may change only cosmetically, reviewed.
+- **windows-sys 0.101.** Verified with the Windows cross-clippy only; same behavior, new paths.
+- **dear-imgui-sys 0.24.** Lands if the host-tested ImGui layer and the Android build in CI
+  pass; no on-device check in this run.
+- **lsp-types, agent-client-protocol-schema 1.26.** Not bumped: blocked by `async-lsp` and
+  `agent-client-protocol` pins (see Current State).
+
+Out of scope: `tokenizers` 1.0 (pg2 scanner; not in the issue — open a follow-up issue only if the
+maintainer wants it), caret floors.
+
+## Implementation Steps
+1. **Semver drift.** `rmcp =3.16.0`, `zip =9.10.0`, `toml_edit =0.25.22`, `jni =0.22.5`,
+   `android-activity =0.6.2`; `cargo update -p` each.
+2. **Frozen-digest pin test.** Add the `jcs` byte-pinning unit test to
+   `fontaine-sdk/src/core/digest.rs`; commit it on the current serde_jcs.
+3. **Small leaf bumps**, one commit each, adapting call sites: `serde_jcs =1.0.0`,
+   `minisign =0.11.0` (test call sites), `jsonschema =0.66.1` (test validators), `qrcode =0.15.0`,
+   `htmd =0.8.0`, `gix =0.91.0` (`trust.rs`), `windows-sys =0.101.0` (plus
+   `IMGUI_SYS_SKIP_CC=1 cargo clippy --all-targets --target x86_64-pc-windows-gnu -- -D warnings`),
+   `dear-imgui-sys =0.24.0`.
+4. **brush-parser =0.5.0**: adapt `preclassify.rs` and `shell_edit.rs`; run
+   `cargo nextest run -p fontaine-sdk --test preclassify` and the shell-edit tests.
+5. **jiff =1.1.1**: adapt the ~12 users.
+6. **micromegas =0.34.0** (three crates): adapt `telemetry/micromegas.rs`, `telemetry/mod.rs`,
+   `tests/telemetry_micromegas.rs`.
+7. **rig family =0.47.2** (seven crates): adapt the SDK, `fontaine`, `fontaine-evals`; run
+   `cargo test -p fontaine --test cassettes` in replay mode; re-check `AUTOMATIC_UPSTREAMS`.
+8. Apply the accept/revert rule to each group; record every revert in `## Decisions`.
+9. Full gate set from `rust/` (AGENTS.md "Essential Commands"): fmt, clippy, `cargo test
+   --no-run`, `../.github/scripts/check-examples-fresh.sh`, `cargo nextest run`, `cargo test
+   --doc`, rustdoc with `-D warnings`, `cargo deny check`, the three fixture evals, the pg2
+   clippy/rustdoc, and the Windows cross-clippy.
+10. `CHANGELOG.md` `[Unreleased]` > `Changed`: one line naming the landed runtime bumps "(#920)".
+11. Master plan: if rig 0.47 changes the toolchain floor, update the `rust-toolchain.toml` comment
+    in the workspace layout; otherwise no change.
+
+## Files to Modify
+- `rust/Cargo.toml`, `rust/Cargo.lock`, `CHANGELOG.md`
+- `rust/fontaine-sdk/src/core/digest.rs` (new pin test; serde_jcs)
+- Call sites per group listed in Current State's table
+- `rust/fontaine-sdk/src/core/providers/cache_wire.rs` (only if rig's list moved)
+- `rust/deny.toml` only to remove now-unused entries; never to loosen license or advisory policy
+
+## Trade-offs
+- **One PR with per-group commits vs. one PR per group.** The issue suggests separate PRs. One PR
+  with one commit per group keeps review in one place and lets a failing group drop out as one
+  revert; the cost is a larger diff. Groups that need human steps are deferred either way.
+- **Revert vs. pushing through.** Reverting a group that needs redesign keeps this PR mechanical;
+  such a group gets its own plan later.
+
+## Decisions
+- 2026-12-18 AFK: The semver-compatible half of #920 already shipped (#924, #962); this plan
+  covers only the breaking table plus the semver releases published since.
+- 2026-12-18 AFK: `lsp-types` and `agent-client-protocol-schema` 1.26 are not bumped; their latest
+  dependents (`async-lsp 0.2.4`, `agent-client-protocol 5.9.0`) pin the current versions.
+
+## Documentation
+No `docs/` page names these versions. `CHANGELOG.md` only, plus the master plan's toolchain
+comment if rig moves the floor.
+
+## Testing Strategy
+The existing suite is the verification for each group: rig (cassette replay, provider wiremock
+tests, agent loop tests), micromegas (`telemetry_micromegas.rs`), jiff (schedule, usage-limit,
+statusbar tests and snapshots), gix (trust tests), brush-parser (golden adversarial set in
+`fontaine-sdk/tests/preclassify.rs`, shell-edit tests), htmd (webfetch snapshots), jsonschema
+(headless contract tests), minisign (update tests), qrcode (TUI QR and Android scan tests),
+windows-sys (Windows cross-clippy), dear-imgui-sys (host-tested ImGui layer, Android CI build).
+One new unit test: the `jcs` byte pin in `digest.rs`, because a serde_jcs change would silently
+invalidate stored audit and MCP approval digests — the kind of failure no other test sees.
+`cargo deny check` covers the licenses and advisories of the new graph.
+
+## Manual Verification
+None in this run. A landed dear-imgui-sys bump is worth a later on-device smoke of the Android
+app (open, scan a ticket, attach), since the CI build cannot draw on a real GL surface.
