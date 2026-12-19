@@ -73,8 +73,7 @@ fn dispatch_subcommand(args: Vec<OsString>, host: &mut Host) -> ControlFlow<Exit
 ```
 
 The body is section 1 above, moved verbatim, with each `return X` becoming
-`return ControlFlow::Break(X)`. `host` is `&mut` because of `apply_cd`. `std::ops::ControlFlow` is
-the standard type for this shape; a private `enum` would duplicate it.
+`return ControlFlow::Break(X)`. `host` is `&mut` because of `apply_cd`.
 
 ### `resolve_trust`
 
@@ -93,7 +92,7 @@ fn resolve_trust(
 ) -> Result<bool, ExitCode>
 ```
 
-Section 3, moved verbatim. Its three failure exits use `fail` (below). The `Ok` value is
+Section 3, moved verbatim (`sink.as_ref()` in the `load_config` call becomes `sink`). Its three failure exits use `fail` (below). The `Ok` value is
 `project_executables`.
 
 ### `session_loop`
@@ -111,7 +110,7 @@ struct SessionStart {
     project_executables: bool,
     screen_reader: Option<accessibility::Source>,
     ax_warnings: Vec<Notice>,
-    plugin_feed: /* the type `fontaine_tui::notice_feed()` returns as its second value */,
+    plugin_feed: fontaine_tui::NoticeFeed,
 }
 
 fn session_loop(
@@ -123,7 +122,7 @@ fn session_loop(
 ) -> ExitCode
 ```
 
-Section 5, moved verbatim: from `let mut watchdog` through `ExitCode::from(code)`. The fields are
+Section 5, moved verbatim (`sink.as_ref()` becomes `sink`): from `let mut watchdog` through `ExitCode::from(code)`. The fields are
 destructured into `let mut` locals at the top, so the loop body stays as it is. The runtime-error
 branch uses `fail`. Its early `return ExitCode::from(code)` after `export.finish` (:648-651) stays
 as it is, since it prints nothing.
@@ -144,8 +143,7 @@ pub fn run(args: impl IntoIterator<Item = OsString>, mut host: Host) -> ExitCode
 }
 ```
 
-Sections 2 and 4 stay in `run`. They are straight-line setup with no shared theme, and moving them
-would only add another parameter struct. `run` comes to roughly 100 lines.
+`run` comes to roughly 100 lines.
 
 ### Warn-and-exit helper
 
@@ -198,7 +196,8 @@ prefixed messages (`"could not save the trust decision: {}"`). The `fontaine: ` 
 
 - **`ControlFlow` vs `Result<Launch, ExitCode>`** for `dispatch_subcommand`: a subcommand that
   succeeds also "stops early", so `Err` would mislabel a successful `fontaine mcp list`.
-  `ControlFlow` names it right.
+  `ControlFlow` names it right, and is the standard type for this shape (a private enum would
+  duplicate it).
 - **A parameter struct for `session_loop`** rather than eleven arguments: clippy's
   `too_many_arguments` would fire, and the struct documents what crosses a `/resume`.
 - **Not splitting `run` further** (preconditions, setup): the issue names three functions, and the
