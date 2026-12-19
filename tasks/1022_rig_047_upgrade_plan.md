@@ -178,16 +178,10 @@ Fontaine keeps its own triggers and gate; rig-memory 0.47.2 supplies cut, reques
   3. rig's `with_focus` emits ONE `\n\nAdditional focus: {instructions.trim()}`, so `instructions` is
      built in this order: the `Asked` focus (if any), then the hook focus (prefixed with
      `\n\nAdditional focus: ` only when `instructions` already holds a non-empty `Asked` focus; otherwise
-     `instructions` starts with the bare hook text, since `Threshold`/`Overflow` pass no focus but the hook
-     still runs), then the evidence rules (`EVIDENCE_RULES`, + `UPDATE_RULE` when
-     `prep.previous` holds a summary) as a trailing block. The user's focus thus follows rig's own
-     prefix directly and a hook focus keeps its own prefix, so the assertions on
-     `Additional focus: <focus>` in `fontaine-sdk/tests/lifecycle_hooks.rs` (~1170) and
-     `fontaine-tui/tests/tui.rs` (~1768) keep holding unchanged, as does `docs/hooks.md` (~333). The rules are
+     `instructions` starts with the bare hook text), then the evidence rules (`EVIDENCE_RULES`, + `UPDATE_RULE` when
+     `prep.previous` holds a summary) as a trailing block. The rules are
      reworded heading-neutrally (labelled sub-lists "at the end of the summary", no heading names, e.g.
-     no "Critical context" or "the six headings") so one text fits both `summary_request` and
-     `turn_prefix_request`, whose templates have different headings, and to being "additional focus"
-     text rather than a prompt suffix. `append_to_instruction` goes.
+     no "Critical context" or "the six headings"). `append_to_instruction` goes.
   4. Requests: `Asked` makes ONE `summary_request` over `to_summarize` followed by `turn_prefix`
      (concatenated) whenever that concatenation is non-empty, with no `turn_prefix_request` and no
      `merge_split_turn`, so `/compact` stays one model call. `Threshold`/`Overflow`: `summary_request(&prep.to_summarize,
@@ -198,8 +192,10 @@ Fontaine keeps its own triggers and gate; rig-memory 0.47.2 supplies cut, reques
      is clamped to it: `request.max_tokens = Some(request.max_tokens.map_or(cap, |m| m.min(cap)))`
      (0.47 asks for the full output limit, and a cap enforced only through `max_tokens` would make
      the model hit the limit and `summary_text` reject it as truncated). With a separate summarizer,
-     send the request as rig builds it; do not reset `options.cache` (`summarization_request` builds a
-     fresh request with no cache points or cache key). An `UnsupportedOption` error warns and fails like a plan error did.
+     clear `request.options.cache`, `options.cache_key` and `cache_points` before calling it, as today
+     (session.rs ~683-689): `summarization_request` builds options from the main model's spec, and a
+     different provider can refuse its explicit no-cache option. With the main model as summarizer, send
+     the request as rig builds it. An `UnsupportedOption` error warns and fails like a plan error did.
   5. Calls run sequentially through `summarizer.call`; fall-through and failure handling as today.
      Usage of both calls is summed for `CompactResult`.
   6. Text: `summary_text(&resp, "summarization")` / `"turn prefix summarization"`; combine with
@@ -232,8 +228,9 @@ Fontaine keeps its own triggers and gate; rig-memory 0.47.2 supplies cut, reques
 - `notebook.rs`: `write_if(.., Some(&hash))`; replace `args.shown(text)` with `args.show(text)` plus a
   small local `lines_shown(&args, text) -> LinesShown` (first = `args.offset.unwrap_or(1).max(1)`; total = `text.lines().count()`; rig's
   `show` appends a "read on with offset N" note whenever it stops early (`limit`, `MAX_LINES` or the 50 KB
-  cap; read.rs ~381–399). Parse only that trailing note: the last line(s) of the `show` output of exact form
-  `[{k} more lines; read on with offset {n}` with `k == total - (n - 1)`; if it parses, count = `n - first`, else
+  cap; read.rs ~381–399). Parse only that trailing note: the note may end with ", as this read reached its 50 KB"
+  before "]" and may be followed by other trailing notes (CRLF/mixed endings, etc.), so look among the trailing
+  note lines of the `show` output for the prefix `[{k} more lines; read on with offset {n}` with `k == total - (n - 1)`; if it parses, count = `n - first`, else
   count = `total.saturating_sub(first - 1)`. Cell text containing "read on with offset" therefore never
   matches, and nothing is derived by stripping trailing `[`-prefixed lines, since notebook renders have their own `[cell N …]` /
   `[output: …]` lines; matching facts.rs:121's fields); update the
@@ -293,7 +290,11 @@ Fontaine keeps its own triggers and gate; rig-memory 0.47.2 supplies cut, reques
   `a_dangling_symlink_out_of_the_root_goes_to_the_guardian`: re-check), and the tests that overwrite an
   existing file without reading it first: `rust/fontaine-sdk/tests/scope.rs:951` (`outside/x.txt`
   precreated :916), `rust/fontaine/tests/auto_headless.rs:106`, `rust/fontaine/tests/headless_tools.rs:504`
-  (`.bashrc` precreated :464) — each reads the file before writing — and any other the run finds
+  (`.bashrc` precreated :464), and any other the run finds. In `scope.rs` (~916–951) and
+  `auto_headless.rs` (~106–130), stop precreating `outside/x.txt` and assert the write created it while
+  `swapped/x.txt` is unchanged (the `ResolveThenRetarget` gate / judge mock retargets the link per
+  call, so an added read would panic or swap the link). In `headless_tools.rs` (~464–504), add a read
+  first, script a second judge verdict for it, and shift the `decisions[]` assertions.
 - `docs/tools.md` (write rule), `tasks/design/permissions.md` (~49, `rig_tools::fs::place`),
   `docs/tui.md` (~905), `CHANGELOG.md`, `tasks/fontaine_harness_plan.md`
 
@@ -339,9 +340,12 @@ Unit and integration (no live APIs):
   (conversation after compaction = one summary entry + the newest message kept) with exactly one
   model call (`request_count()==1`, as `tests/ledger.rs` asserts); `Threshold` keeps a tail; a split
   turn under `Threshold` makes two model calls and sums usage (mock model with two turns); the
-  `summary_cap` caps `max_tokens`; a 32k model with no `autocompact_window` keeps at most `input_limit / 4`.
+  `summary_cap` caps `max_tokens`; a 32k model with no `autocompact_window` keeps at most `input_limit / 4`. The unit tests
+  `a_small_window_leaves_the_summarizer_a_budget` (~1218) and `large_window_keeps_default_limits` (~1280)
+  are deleted with `fitted_policy`.
 - A `Threshold` compaction whose PreCompact hook returns focus produces a request containing
-  `Additional focus: <hook>` exactly once.
+  `Additional focus: <hook>` exactly once. The `Additional focus: <focus>` assertions in `fontaine-sdk/tests/lifecycle_hooks.rs`
+  (~1170) and `fontaine-tui/tests/tui.rs` (~1768) stay unchanged.
 - A 0.46-era session fixture: a conversation log carrying a `rig.compaction` aside and an old-framed
   summary entry loads, `compaction_summaries` labels it, and a further compaction succeeds — this is
   the on-disk compatibility path users hit on upgrade, and its failure would be silent data loss.
