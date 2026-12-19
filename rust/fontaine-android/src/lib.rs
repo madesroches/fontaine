@@ -14,6 +14,7 @@ pub mod keys;
 pub mod layout;
 pub mod link;
 pub mod live;
+pub mod mirror;
 pub mod scan;
 pub mod scroll;
 pub mod select;
