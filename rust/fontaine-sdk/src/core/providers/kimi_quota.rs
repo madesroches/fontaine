@@ -103,7 +103,7 @@ pub fn parse_usages(body: &str) -> Result<Quota, RuntimeError> {
                 .get("reset_time")
                 .and_then(Value::as_str)
                 .and_then(|s| s.parse::<jiff::Timestamp>().ok())
-                .map(SystemTime::from);
+                .and_then(|t| SystemTime::try_from(t).ok());
             Some(QuotaWindow {
                 label: (*label).to_string(),
                 used_ratio,
