@@ -5,8 +5,8 @@
 ## Overview
 
 The Android app should offer the host's user-invocable skills after `/` (prefix completion above
-the prompt field) and in the drawer's **Commands** list, after the built-ins, the way the host
-terminal's `/` menu does. On a real phone neither shows them. The code path host → wire → device
+the prompt field) and in the drawer's **Commands** list, after the built-ins, matching names the
+way the host terminal's `/` menu does. On a real phone neither shows them. The code path host → wire → device
 is wired end to end and each piece has a unit test, so the defects are in how the device matches
 and draws what it receives, not in whether it receives it. This plan fixes both, and adds the
 end-to-end test the issue asks for (host → wire → device, including skills that change after a
@@ -69,8 +69,9 @@ The activation rules stay unchanged (whole text is `/` + non-blank chars, cursor
 Update the `suggestions` doc comment and the `docs/android.md` sentence ("While the field holds
 only `/` and a name prefix…"), which become "a name or part of one".
 
-Exact/prefix/contains on the whole name is the host's rule, so the device and host offer the same
-rows for the same text. No separate "segment after `:`" rule is added.
+The device uses the host's exact/prefix/contains rule on names (no aliases, which the device
+lacks). The device keeps built-ins first, then skills, because the issue asks for that order; the
+host sorts its whole `/` menu together by name. No separate "segment after `:`" rule is added.
 
 ### 2. The drawer scrolls by touch
 
@@ -81,11 +82,12 @@ else past the cap, such as a long queued list) can be reached:
 - In `drawer` (`overlays.rs`), inside the popup and after `drawer_body`, feed the pointer to
   `drawer_scroll` while the press started inside the drawer window (press/drag/release/step,
   `hit_edge` at the ends), and apply the returned delta with `set_scroll_y`. Follow the
-  transcript's `drag_scroll` pattern in `ui/session.rs` for the slop and for the tap guard: a
-  press that turned into a drag (or stopped a fling) must not activate the button under the
-  finger on release. Reuse the session code's mechanism (`swallow_tap` / `abandon_press`) rather
-  than inventing a new one. If the y-only part of `drag_scroll` can be factored into a helper
-  that both call, do that instead of copying it.
+  transcript's `drag_scroll` pattern in `ui/session.rs` for the slop. Tap guard: every drawer
+  button (via one shared drawer-button wrapper in `overlays.rs`) skips its action when
+  `ui.is_mouse_drag_past_threshold(0)`, as `reasoning_toggle` does; a press that stopped a drawer
+  fling is swallowed through a drawer-owned flag in `UiState`, not the transcript's `swallow_tap`.
+  Covered buttons: `cmd-` rows, Todos/Commands/Leave tiles, the wrap toggle, the `^` handle, and
+  the mode/agent combo openers.
 - Closing the drawer resets `drawer_scroll` and the window's scroll, so it reopens at the top.
 
 The layout cap itself (`DRAWER_MAX_SHARE`) is unchanged.
@@ -97,8 +99,7 @@ Add a test in `fontaine-tui/src/remote/event.rs` tests that:
 
 1. builds a host `App` with `device_skills` = `[dev-skills:review "[pr]", ship ""]`;
 2. runs `MirrorTracker::diff`, serializes the events to JSON and back as the wire does
-   (as `a_device_built_only_from_events_renders_the_host_transcript` does), and also takes a
-   `tracker.snapshot()` through `serde_json` and `Snapshot::parse`;
+   (as `a_device_built_only_from_events_renders_the_host_transcript` does);
 3. from the decoded `Status.skills`, checks `fontaine_android::commands::device_entries` lists
    both after the built-ins and `suggestions("/rev", 4, ..)` yields `dev-skills:review` with its
    hint, and `line()` gives `/dev-skills:review `;
@@ -118,17 +119,20 @@ set, and `view().skills` / `view().suggestions` follow the latest one.
      `my:cost`), and `nothing_is_offered_off_a_bare_slash_prefix` still holds.
    - `ui/tests.rs`: `a_namespaced_host_skill_is_suggested_by_part_of_its_name` (tap `sug-dev-skills:review`
      inserts `/dev-skills:review `);
-     `every_command_row_including_skills_is_reachable_in_the_drawer`: with ~6 skills on the
-     harness display, open the drawer and the Commands tile, drag the drawer up, and assert the
-     last skill's `cmd-…` row ends up inside the display and a tap on it yields
+     `every_command_row_including_skills_is_reachable_in_the_drawer`: with 15 or more skills
+     on the harness display, open the drawer and the Commands tile, first assert the last `cmd-`
+     row's top is below the drawer window's bottom edge (clipped before scrolling), drive the
+     gesture with the existing `drag(h, view, state, from, to, steps)` helper, then assert the row
+     lies inside the drawer's visible rect (not merely the display) and a tap on it yields
      `Tap::InsertCommand`. Add a case showing a drag that starts on a command row does not insert
      it.
    - The fontaine-tui and mirror tests from Design §3.
 2. **Fix `suggestions`** in `fontaine-android/src/commands.rs` (Design §1).
-3. **Drawer drag scrolling** in `ui/state.rs`, `ui/overlays.rs` (and a shared helper with
-   `ui/session.rs` if factored) (Design §2).
-4. **Docs:** `docs/android.md` — completion matches a name or part of one; the drawer scrolls by
-   dragging when its contents are taller than the screen. `CHANGELOG.md` entry under the
+3. **Drawer drag scrolling** in `ui/state.rs`, `ui/overlays.rs` (Design §2).
+4. **Docs:** `docs/android.md` — completion matches a name or part of one; edit the existing sentence in
+   `docs/android.md` (~line 129–130, drawer reaches up to 85% "with its own scroll beyond that") to
+   say the drawer scrolls by dragging when its contents are taller than its cap (no new
+   sentence). `CHANGELOG.md` entry under the
    unreleased section.
 5. Run, from `rust/`: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`,
    `cargo nextest run -p fontaine-android -p fontaine-tui -p fontaine-remote`.
@@ -138,7 +142,6 @@ set, and `view().skills` / `view().suggestions` follow the latest one.
 - `rust/fontaine-android/src/commands.rs`
 - `rust/fontaine-android/src/ui/overlays.rs`
 - `rust/fontaine-android/src/ui/state.rs`
-- `rust/fontaine-android/src/ui/session.rs` (only if the drag helper is shared)
 - `rust/fontaine-android/src/ui/tests.rs`
 - `rust/fontaine-android/src/mirror/tests.rs`
 - `rust/fontaine-tui/src/remote/event.rs` (tests)
@@ -146,15 +149,12 @@ set, and `view().skills` / `view().suggestions` follow the latest one.
 
 ## Trade-offs
 
-- **Contains matching vs. matching the segment after `:`**: the segment rule finds
-  `dev-skills:review` for `/rev` but not for `/skills:rev` or `/view`, which the host menu finds.
-  Copying the host's exact/prefix/contains rule keeps the two surfaces identical.
 - **Scrolling the drawer vs. a separate scrollable child for the command list**: a child list
   inside the drawer needs its own height budget and its own drag state, and still leaves other
   overflow (queued lines) unreachable. Scrolling the drawer fixes every overflow with one drag
   state.
 - **Listing skills before built-ins** would make them visible without scrolling, but the issue
-  asks for skills after the built-ins and the host lists them by name.
+  asks for skills after the built-ins.
 
 ## Decisions
 
