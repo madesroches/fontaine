@@ -102,6 +102,7 @@ no side record: the summary entry by `summary_author()` *is* the record.
   read or wrote it"). This matches Claude Code's Write, which also requires a prior Read.
 - `read` description rewritten in 0.47.1 (read.rs:195–203): the PowerShell-fallback substitutions in
   `notebook.rs:742–745` no longer match and would silently do nothing.
+- `read` output gains a CRLF/mixed line-ending note when the file is not LF (read.rs:407–413).
 
 ### Other
 
@@ -145,7 +146,7 @@ no side record: the summary entry by `summary_author()` *is* the record.
 ### 3. Redaction
 
 Vendor 0.46's `redact::json_text` (and its private helpers `closing_quote`,
-`escaped_may_hold_secret`) into a new `fontaine-sdk/src/core/redact.rs`, `pub fn json_text(&str) ->
+`escaped_may_hold_secret`, `is_token_byte`, `may_be_secret`) into a new `fontaine-sdk/src/core/redact.rs`, `pub fn json_text(&str) ->
 Cow<str>`, calling 0.47's public `rig_core::redact::text` for each string literal. It is
 byte-preserving (re-serializing through `redact::json` would reorder keys and break exact-match
 tests and evidence lines). Keep its doctests as unit tests. Header comment credits rig-core (MIT)
@@ -162,19 +163,23 @@ Fontaine keeps its own triggers and gate; rig-memory 0.47.2 supplies cut, reques
   (window/4 from `set_autocompact_window`) plus constants `KEEP_RECENT_TOKENS = 20_000`.
   `compaction_policy()` and `fitted_policy` go.
 - **`compact_via`** keeps its shape and guards (unknown spec, threshold check, load, veto):
-  1. Preparation: `Asked` → `prepare_compaction_at(&conv, conv.messages().len())` unless
-     `already_compacted` (summarize everything, as 0.46's `keep_asked = 0` did); `Threshold` →
+  1. Preparation: `Asked` → `first_kept = rig_memory::find_cut_point(messages, (summarized_prefix(&conv),
+     len), 1, false)` (the nearest allowed cut at or after the newest non-empty message, so the newest
+     message stays as in 0.46) then `prepare_compaction_at(&conv, first_kept)`; `Threshold` →
      `prepare_compaction(&conv, keep, false)`; `Overflow` → `prepare_compaction(&conv, keep, true)`,
-     where `keep = KEEP_RECENT_TOKENS.min(summary_cap)`. `None` → `Skipped`.
+     where `keep = KEEP_RECENT_TOKENS.min(input_limit / 4).min(summary_cap.unwrap_or(u64::MAX))`
+     (0.46's `CompactionPolicy::keep`). `None` → `Skipped`.
   2. PreCompact gate runs as today; its focus and the `Asked` focus join the instructions.
   3. `instructions = EVIDENCE_RULES` (+ `UPDATE_RULE` when `prep.previous` holds a summary) + focus.
      The rules' wording is adjusted to pi's headings ("Critical Context") and to being "additional
      focus" text rather than a prompt suffix. `append_to_instruction` goes.
   4. Requests: `summary_request(&prep.to_summarize, (prep.previous.as_ref(), &instructions), spec,
      None)` when `to_summarize` is non-empty; `turn_prefix_request(&prep.turn_prefix, &instructions,
-     spec, None)` when `turn_prefix` is non-empty. Each request's `max_tokens` is capped by the
-     small-window rule (`min(window/4)` below `2 × (16_384 + 32_000)`, as `fitted_policy` did) and by
-     `summary_cap`. With a separate summarizer, strip cache hints as today (`options.cache`,
+     spec, None)` when `turn_prefix` is non-empty. Each request's `max_tokens` is capped by
+     `summary_cap`: `request.max_tokens = Some(request.max_tokens.map_or(cap, |m| m.min(cap)))`.
+     `Asked` makes ONE `summary_request` over `to_summarize` followed by `turn_prefix`
+     (concatenated), with no `turn_prefix_request` and no `merge_split_turn`, so `/compact` stays one
+     model call; the split-turn two-call path applies only to `Threshold`/`Overflow`. With a separate summarizer, strip cache hints as today (`options.cache`,
      `cache_key`, `cache_points`). An `UnsupportedOption` error warns and fails like a plan error did.
   5. Calls run sequentially through `summarizer.call`; fall-through and failure handling as today.
      Usage of both calls is summed for `CompactResult`.
@@ -198,13 +203,14 @@ Fontaine keeps its own triggers and gate; rig-memory 0.47.2 supplies cut, reques
   `notebook.rs` call `x.root.place(..)` and `x.root.workspace` where they used the three fields.
 - `scope.rs` uses `<dyn Workspace>::resolve` / `::place` on `Local` so `Scope::find` and the confined
   tools keep using one rule; update the module comment naming `fs::place`.
-- `clip` → `rig_tools::excerpt(line, None, n).kept()` at all five sites.
+- `clip` → `rig_tools::excerpt(line, None, n).kept()` at all six call sites (five files).
 - `search.rs`: inline `for_glob`'s "the glob names a hidden part" test; consume `Listed { files,
   failed }` (empty means both empty); match `Observation::Found` where `and_then` was used, treating
   every other variant as not read (today's behavior).
 - `notebook.rs`: `write_if(.., Some(&hash))`; replace `args.shown(text)` with `args.show(text)` plus a
-  small local `lines_shown(&args, text) -> LinesShown` (first = `offset.max(1)`, count = lines
-  actually shown, total = `text.lines().count()`, matching facts.rs:121's fields); update the
+  small local `lines_shown(&args, text) -> LinesShown` (first = `offset.max(1)`, count = derived from
+  the lines `args.show(text)` actually emitted, which stops early at the 50 KB `MAX_BYTES` cap,
+  excluding its trailing notes; total = `text.lines().count()`, matching facts.rs:121's fields); update the
   PowerShell substitutions to 0.47.1's `read` text ("`rg -n` in `shell` to locate lines", "Prefer
   `read` over `cat`, `head`, or `sed`").
 - `shell_tool.rs`: `Spawn { grace: None, .. }`. `jobs*`: `OutputLine` byte payloads
@@ -220,6 +226,7 @@ Fontaine keeps its own triggers and gate; rig-memory 0.47.2 supplies cut, reques
    and the threshold point shift slightly.
 3. Containment is tighter: a dangling symlink inside a root that points outside is refused.
 4. `read` shows a CRLF/mixed line-ending note when the file is not LF.
+5. `/compact` keeps the newest message as 0.46 did and makes one model call.
 
 ## Implementation Steps
 
@@ -235,8 +242,7 @@ Fontaine keeps its own triggers and gate; rig-memory 0.47.2 supplies cut, reques
 8. Tests: update and add (see Testing Strategy); run the full CI command set from AGENTS.md.
 9. `cargo test -p fontaine --test cassettes`. If replay fails on a wire-shape change, stop: re-recording
    needs live keys (human step) — report it as blocked rather than weakening the test.
-10. Re-run `rig_refuses_a_long_retention_on_exactly_the_copied_upstreams`.
-11. Docs, CHANGELOG, master-plan Decisions lines.
+10. Docs, CHANGELOG, master-plan Decisions lines.
 
 ## Files to Modify
 
@@ -260,8 +266,8 @@ Fontaine keeps its own triggers and gate; rig-memory 0.47.2 supplies cut, reques
 - **Evidence rules as `instructions` vs rebuilding pi's prompt ourselves:** passing them as focus uses
   rig's public API and needs no copied prompt text; rebuilding would let us keep the old heading names
   but duplicates ~100 lines of MIT prompt that would drift from rig.
-- **`Asked` summarizes everything (`prepare_compaction_at(len)`) vs pi's keep-20k on `/compact`:**
-  the former keeps Fontaine's and Claude Code's `/compact` semantics.
+- **`Asked` keeps the newest message (`find_cut_point`) vs pi's keep-20k on `/compact`:**
+  the former keeps 0.46's `/compact` semantics (docs/tui.md: "keeping only the newest reply as it is").
 - **No input budget on the summary request:** 0.46 cut the conversation to a character budget; 0.47
   sends `to_summarize` whole. Fontaine compacts at 50–75 % of the window, so `to_summarize` fits the
   main model; a smaller separate summarizer that overflows fails the compaction as today. Re-adding
@@ -272,7 +278,7 @@ Fontaine keeps its own triggers and gate; rig-memory 0.47.2 supplies cut, reques
 ## Documentation
 
 - `docs/tools.md`: `write` refuses to replace a file not read first (or changed since); confinement
-  refuses dangling links leaving a root.
+  refuses dangling links leaving a root; `read` shows a CRLF/mixed line-ending note.
 - The page(s) that describe compaction (grep `docs/` for "compact"): summary format follows pi's
   sections; evidence rules still apply.
 - `CHANGELOG.md` under Unreleased:
@@ -280,10 +286,12 @@ Fontaine keeps its own triggers and gate; rig-memory 0.47.2 supplies cut, reques
     (re-exported from `rig_core::tool`, used by `HostTool::call`) comes from rig-core 0.47, so
     embedders depending on rig-core directly must move to 0.47; `core::session::CompactReason` is
     Fontaine's own type, no longer `rig_memory::CompactReason`.
-  - Changed: the `write` read-first rule, compaction summary format, tighter symlink confinement.
+  - Changed: the `write` read-first rule, compaction summary format, tighter symlink confinement,
+    `read` CRLF/mixed line-ending note.
 - Master plan `## Decisions`, Sessions subsection: a dated line recording that compaction runs on
-  rig-memory 0.47's pi pipeline with the evidence rules as additional focus and `/compact` summarizing
-  everything. Providers subsection: a dated line that the (#34) and (#613) rig limits still hold in
+  rig-memory 0.47's pi pipeline with the evidence rules as additional focus and `/compact` keeping the newest message; the same line
+  records that the PreCompact gate now runs after `prepare_compaction` returns a preparation,
+  superseding the (#29) line's `plan_summary` reference. Providers subsection: a dated line that the (#34) and (#613) rig limits still hold in
   0.47.2.
 
 ## Testing Strategy
@@ -296,25 +304,29 @@ Unit and integration (no live APIs):
 - `core/redact.rs`: the 0.46 doctest cases as unit tests (secret in an escaped string redacted,
   borrowed when nothing to redact, keys untouched, unterminated string left as is).
 - `session.rs`: replace the prompt test with one asserting the built summary request contains the
-  evidence rules and, with a previous summary, the update rule; `Asked` summarizes every message
-  (conversation after compaction = one summary entry + nothing kept from before the call); `Threshold`
-  keeps a tail; a split turn makes two model calls and sums usage (mock model with two turns); the
-  `summary_cap` caps `max_tokens`.
+  evidence rules and, with a previous summary, the update rule; `Asked` keeps only the newest message
+  (conversation after compaction = one summary entry + the newest message kept) with exactly one
+  model call (`request_count()==1`, as `tests/ledger.rs` asserts); `Threshold` keeps a tail; a split
+  turn under `Threshold` makes two model calls and sums usage (mock model with two turns); the
+  `summary_cap` caps `max_tokens`; a 32k model with no `autocompact_window` keeps at most `input_limit / 4`.
 - A 0.46-era session fixture: a conversation log carrying a `rig.compaction` aside and an old-framed
   summary entry loads, `compaction_summaries` labels it, and a further compaction succeeds — this is
   the on-disk compatibility path users hit on upgrade, and its failure would be silent data loss.
 - `tests/rewind.rs`: replace the `undo_summary` assertion with `summarized_in_log` showing the
   compaction before the rewind point still records what it replaced; summary state survives rewind.
+  Both rewind tests (rewind.rs:415 and :473) switch from `rig_memory::CompactReason` to
+  `fontaine_sdk::core::session::CompactReason`; the second asserts
+  `summarized_in_log(&session.store(), CONVERSATION_LOG)` maps the restored summary's id to the
+  pre-compaction entries.
 - `export.rs` tests: `apply_summary(&mut c, &replaces, &state)`.
+- `notebook.rs`: a render over 50 KB reports `LinesShown.count` equal to the lines actually shown.
 - `notebook.rs`: a test (all OSes) that the non-POSIX `read` description has no "`shell`" and names
   `powershell`, so a future rig text change cannot silently disable the substitution.
 - Containment: a test that `write` with `Confine::Root` through a dangling symlink inside the root that
   points outside is refused and nothing is created outside (security invariant; silent if broken).
 - `write`: a test that overwriting an existing unread file is refused and succeeds after `read`.
-- Existing suites: everything in the AGENTS.md CI command set, including the evals, cassettes and
-  `rig_refuses_a_long_retention_on_exactly_the_copied_upstreams`.
+- Existing suites: everything in the AGENTS.md CI command set, including the evals and cassettes.
 
 ## Open Questions
 
-- None blocking. If cassette replay fails after the bump, the cassettes need re-recording with live
-  keys (`RIG_PROVIDER_TEST_MODE=record`), which is a human step.
+None.
