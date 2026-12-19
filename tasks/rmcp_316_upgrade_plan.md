@@ -83,7 +83,7 @@ Second case, an HTTP server whose metadata endpoints all answer with a non-error
 resource probe, and the base URL's authorization-server/OIDC well-known URLs. Every HTTP connect
 calls `initialize_from_store`, which resolves metadata with `ResourceProbe::LastResort`; when
 discovery finds nothing it falls back to the legacy endpoints (issuer `None`, token endpoint
-`<origin>/token`), `recorded_for` against a stored issuer gives `Some(false)`, and
+`<origin>/token`), `recorded_for` against a login recorded for an issuer gives `Some(false)`, and
 `FileCredentialStore::clear` drops the credentials. 3.14 compared issuers only when both were
 `Some`, so the login survived. That is a persistent misconfiguration or removed metadata, and
 needs a re-login. A 5xx, 408, 425 or 429 answer (`DiscoveryRequestFailed`), an unavailable
@@ -98,16 +98,18 @@ error (connection refused, DNS, timeout) fail the connect and clear nothing.
    update its callers, and add `"issuer"` to the refresh test's JSON.
 3. `rust/fontaine-sdk/tests/mcp_oauth.rs`: add the issuer-less regression test.
 4. `rust/fontaine/tests/mcp_cmd.rs`: in `login_runs_the_oauth_flow_and_logout_clears_the_entry`,
-   assert that the stored credentials JSON's `issuer` equals the issuer `mount_auth_server`
-   publishes (the wiremock server uri).
+   parse `credentials.toml` (not a text `contains`: the raw file already holds the mcp URL, and the
+   credentials JSON is an escaped TOML string), read the `[mcp.github]` `credentials` string as
+   `StoredCredentials` JSON (or a `serde_json::Value`), and assert `issuer == server.uri()`, the
+   issuer `mount_auth_server` publishes.
 5. `cargo build` the workspace, then run the MCP-related suites: `cargo nextest run -p fontaine-sdk
    --test mcp_oauth`, plus the other MCP tests (`mcp_*` in `fontaine-sdk/tests`, `fontaine/tests/mcp_cmd.rs`,
    `servers.rs` unit tests). Then run the CI gate set from AGENTS.md.
 6. `docs/mcp.md` "Authentication": add one sentence saying a stored token is used only for the
    authorization server it was issued by.
 7. `CHANGELOG.md`: note the rmcp bump, the one-time re-login, and that for an HTTP server whose
-   metadata endpoints all answer 404/403 or similar, the stored login is cleared (5xx and transport
-   errors fail the connect and clear nothing).
+   metadata endpoints all answer 404/403 or similar, a login recorded for an issuer is cleared (5xx
+   and transport errors fail the connect and clear nothing).
 8. `tasks/fontaine_harness_plan.md` `## Decisions`: add a dated line at the end of the `### MCP`
    subsection. It records that the issue's "tests unchanged" condition was
    met with unchanged assertions and issuer-bearing fixtures.
@@ -127,6 +129,7 @@ error (connection refused, DNS, timeout) fail the connect and clear nothing.
 - 2026-12-19: No issuer backfill in `FileCredentialStore::load`: it would defeat rmcp's check that a token goes only to the server that minted it.
 - 2026-12-19: No upstream report: rmcp #1677 is intended behavior.
 - 2026-12-19: `set_expected_issuer` is not adopted: Fontaine has no out-of-band knowledge of which authorization server protects a server.
+- 2026-12-19: Accepted risk: a login recorded for an issuer is cleared when every metadata endpoint answers 404/403 or similar; 5xx and transport errors fail the connect without clearing. A credential-store wrapper refusing `clear()` is not added: rmcp's `get_access_token` loads the token from the store with no issuer check, so it would send the unconfirmed token as Bearer.
 
 ## Documentation
 
@@ -145,4 +148,4 @@ error (connection refused, DNS, timeout) fail the connect and clear nothing.
 
 ## Open Questions
 
-- Should Fontaine accept that a valid login is deleted for a server whose metadata endpoints all answer 404/403 or similar (misconfigured deploy, WAF, removed metadata; 5xx and transport errors fail the connect instead; recorded as an accepted risk), or should this bump add a mitigation (a credential-store wrapper refusing `clear()` after a legacy-endpoint fallback, or an upstream report, which conflicts with the "No upstream report" Decision)? rmcp reports the clear only through `tracing::warn!`, so the user sees just the generic `fontaine mcp login <name>` hint. The code can't settle it: it is a policy choice between availability and rmcp's issuer check, and each option adds surface the plan lacks.
+None.
