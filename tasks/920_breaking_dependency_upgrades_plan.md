@@ -21,9 +21,9 @@ Decisions, 2026-10-21 policy, enforcement amended 2026-12-18 #946). `cargo updat
 | rig-core / -agent / -reqwest / -memory / -tools / -rmcp / -cassette | =0.46.0 | 0.47.2 | ~190 files across `fontaine-sdk`, `fontaine`, `fontaine-evals` |
 | micromegas-tracing / -telemetry-sink / -transit | =0.33.0 | 0.34.0 | `fontaine/src/telemetry/{micromegas,mod}.rs`, `fontaine/tests/telemetry_micromegas.rs` |
 | jiff | =0.2.46 | 1.1.1 | ~11 files in `fontaine-sdk`, `fontaine-tui/src/statusbar.rs` |
-| gix | =0.90.0 | 0.91.0 | `fontaine-sdk/src/core/trust.rs` |
+| gix | =0.90.0 | 0.91.0 | `fontaine-sdk/src/core/{trust,git,git_fast_path,git_head,ledger}.rs`, `fontaine-sdk/src/core/project_env/{sample,tests}.rs` |
 | windows-sys | =0.61.2 | 0.101.0 | `fontaine-sdk` `cfg(windows)` code (job objects, ACLs) |
-| jsonschema | =0.59.0 | 0.66.1 | `fontaine` tests only (`*_headless.rs`, `afk.rs`) |
+| jsonschema | =0.59.0 | 0.66.1 | `fontaine` tests only (`*_headless.rs`, `headless_contract.rs`, `afk.rs`) |
 | htmd | =0.6.1 | 0.8.0 | `fontaine-sdk/src/tools/webfetch.rs:195` |
 | brush-parser | =0.4.0 | 0.5.0 | `fontaine-sdk/src/tools/{preclassify,shell_edit}.rs` |
 | minisign | =0.10.1 | 0.11.0 | `fontaine` tests only (`release_signature.rs` test module, `tests/update_{auto,cmd}.rs`) |
@@ -68,15 +68,19 @@ difference. A group is reverted (and recorded in `## Decisions` with the reason)
   `AUTOMATIC_UPSTREAMS` against rig 0.47's list and update the copy if the drift test says so.
   Plan Decisions lines that cite rig-agent 0.46 / rig-rmcp 0.46 API limits (e.g. #34, #613) stay
   as dated history; if 0.47 lifts one of those limits, note it in the PR body, do not act on it.
-- **serde_jcs 1.0.** Lands only if `jcs` output is byte-identical: add a unit test in
-  `digest.rs` pinning `jcs` bytes for a value covering key ordering, Unicode escapes, floats,
-  negative zero and large integers, written **before** the bump and passing on both versions.
+- **serde_jcs 1.0.** Lands only if `jcs` output is byte-identical: the `digest.rs` tests
+  `floats_and_large_integers_separate_the_rules`, `astral_and_high_bmp_keys_sort_differently` and
+  `the_rules_agree_on_ordinary_values` are the byte pin and must pass unchanged. Add the missing
+  cases (fractional floats such as 0.1, exponent-form numbers 1e21 and 1e-7, escapes of `"`, `\`,
+  tab, `\u001f` and U+2028) to `floats_and_large_integers_separate_the_rules`, committed on
+  serde_jcs 0.2 **before** the bump.
 - **brush-parser 0.5.** The golden adversarial set and both parser users' tests must pass
   unchanged; any input that used to fall through to the guardian must still fall through.
 - **jiff 1.x.** Preserve the `tzdb-*` feature set's meaning (system tz with bundled fallback;
   `tzdb-bundle-always` in the SDK's dev-dependency line). Timestamp formats written to disk or
   shown in snapshots must not change.
-- **htmd 0.8.** Webfetch snapshots may change only cosmetically, reviewed.
+- **htmd 0.8.** `html_becomes_markdown` in `fontaine-sdk/tests/webfetch.rs` must pass unchanged
+  (assertions not loosened).
 - **windows-sys 0.101.** Verified with the Windows cross-clippy only; same behavior, new paths.
 - **dear-imgui-sys 0.24.** Lands if the host-tested ImGui layer and the Android build in CI
   pass; no on-device check in this run.
@@ -88,33 +92,33 @@ maintainer wants it), caret floors.
 
 ## Implementation Steps
 1. **Semver drift.** `rmcp =3.16.0`, `zip =9.10.0`, `toml_edit =0.25.22`, `jni =0.22.5`,
-   `android-activity =0.6.2`; `cargo update -p` each.
-2. **Frozen-digest pin test.** Add the `jcs` byte-pinning unit test to
-   `fontaine-sdk/src/core/digest.rs`; commit it on the current serde_jcs.
-3. **Small leaf bumps**, one commit each, adapting call sites: `serde_jcs =1.0.0`,
+   `android-activity =0.6.2`; `cargo update -p` each (`cargo update -p jni@0.22.4` for jni: Cargo.lock also holds jni 0.21.1).
+2. **Small leaf bumps**, one commit each, adapting call sites: `serde_jcs =1.0.0`,
    `minisign =0.11.0` (test call sites), `jsonschema =0.66.1` (test validators), `qrcode =0.15.0`,
-   `htmd =0.8.0`, `gix =0.91.0` (`trust.rs`), `windows-sys =0.101.0` (plus
+   `htmd =0.8.0`, `gix =0.91.0` (`trust.rs`, `git.rs`, `git_fast_path.rs`, `git_head.rs`, `ledger.rs`,
+   `project_env/{sample,tests}.rs`), `windows-sys =0.101.0` (plus
    `IMGUI_SYS_SKIP_CC=1 cargo clippy --all-targets --target x86_64-pc-windows-gnu -- -D warnings`),
    `dear-imgui-sys =0.24.0`.
-4. **brush-parser =0.5.0**: adapt `preclassify.rs` and `shell_edit.rs`; run
+3. **brush-parser =0.5.0**: adapt `preclassify.rs` and `shell_edit.rs`; run
    `cargo nextest run -p fontaine-sdk --test preclassify` and the shell-edit tests.
-5. **jiff =1.1.1**: adapt the ~12 users.
-6. **micromegas =0.34.0** (three crates): adapt `telemetry/micromegas.rs`, `telemetry/mod.rs`,
+4. **jiff =1.1.1**: adapt the 11 users.
+5. **micromegas =0.34.0** (three crates): adapt `telemetry/micromegas.rs`, `telemetry/mod.rs`,
    `tests/telemetry_micromegas.rs`.
-7. **rig family =0.47.2** (seven crates): adapt the SDK, `fontaine`, `fontaine-evals`; run
+6. **rig family =0.47.2** (seven crates): adapt the SDK, `fontaine`, `fontaine-evals`; run
    `cargo test -p fontaine --test cassettes` in replay mode; re-check `AUTOMATIC_UPSTREAMS`.
-8. Apply the accept/revert rule to each group; record every revert in `## Decisions`.
-9. Full gate set from `rust/` (AGENTS.md "Essential Commands"): fmt, clippy, `cargo test
+7. Apply the accept/revert rule to each group; record every revert in `## Decisions`.
+8. Full gate set from `rust/` (AGENTS.md "Essential Commands"): fmt, clippy, `cargo test
    --no-run`, `../.github/scripts/check-examples-fresh.sh`, `cargo nextest run`, `cargo test
    --doc`, rustdoc with `-D warnings`, `cargo deny check`, the three fixture evals, the pg2
    clippy/rustdoc, and the Windows cross-clippy.
-10. `CHANGELOG.md` `[Unreleased]` > `Changed`: one line naming the landed runtime bumps "(#920)".
-11. Master plan: if rig 0.47 changes the toolchain floor, update the `rust-toolchain.toml` comment
-    in the workspace layout; otherwise no change.
+9. `CHANGELOG.md` `[Unreleased]` > `Changed`: one line naming the landed runtime bumps "(#920)".
+   If the rig group lands, also add a `**Breaking for SDK embedders:**` line: `fontaine_sdk::ToolExecutionError`
+   now comes from rig-core 0.47, so embedders depending on rig-core directly must move to 0.47 or
+   use the re-export.
 
 ## Files to Modify
 - `rust/Cargo.toml`, `rust/Cargo.lock`, `CHANGELOG.md`
-- `rust/fontaine-sdk/src/core/digest.rs` (new pin test; serde_jcs)
+- `rust/fontaine-sdk/src/core/digest.rs` (extended pin cases; serde_jcs call site if its API changed)
 - Call sites per group listed in Current State's table
 - `rust/fontaine-sdk/src/core/providers/cache_wire.rs` (only if rig's list moved)
 - `rust/deny.toml` only to remove now-unused entries; never to loosen license or advisory policy
@@ -133,17 +137,17 @@ maintainer wants it), caret floors.
   dependents (`async-lsp 0.2.4`, `agent-client-protocol 5.9.0`) pin the current versions.
 
 ## Documentation
-No `docs/` page names these versions. `CHANGELOG.md` only, plus the master plan's toolchain
-comment if rig moves the floor.
+No `docs/` page names these versions. `CHANGELOG.md` only.
 
 ## Testing Strategy
 The existing suite is the verification for each group: rig (cassette replay, provider wiremock
 tests, agent loop tests), micromegas (`telemetry_micromegas.rs`), jiff (schedule, usage-limit,
-statusbar tests and snapshots), gix (trust tests), brush-parser (golden adversarial set in
-`fontaine-sdk/tests/preclassify.rs`, shell-edit tests), htmd (webfetch snapshots), jsonschema
+statusbar tests and snapshots), gix (unit tests in `trust.rs`, `git.rs`, `git_fast_path.rs`, `git_head.rs`, `ledger.rs`, `project_env/`, plus `fontaine-sdk/tests/{permissions_fast_edits,permissions_shell_edits,permissions,ledger,project_environment}.rs`), brush-parser (golden adversarial set in
+`fontaine-sdk/tests/preclassify.rs`, shell-edit tests), htmd (`html_becomes_markdown`, unchanged), jsonschema
 (headless contract tests), minisign (update tests), qrcode (TUI QR and Android scan tests),
 windows-sys (Windows cross-clippy), dear-imgui-sys (host-tested ImGui layer, Android CI build).
-One new unit test: the `jcs` byte pin in `digest.rs`, because a serde_jcs change would silently
+serde_jcs: the three existing `digest.rs` pin tests pass unchanged, with the extended cases in
+`floats_and_large_integers_separate_the_rules`, because a serde_jcs change would silently
 invalidate stored audit and MCP approval digests — the kind of failure no other test sees.
 `cargo deny check` covers the licenses and advisories of the new graph.
 
