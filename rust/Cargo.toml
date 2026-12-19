@@ -106,7 +106,7 @@ minisign-verify = "=0.3.2"
 tar = { version = "=0.4.47", default-features = false }
 lzma-rs = "=0.3.0"
 zip = { version = "=9.10.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
-minisign = "=0.10.1"
+minisign = "=0.11.0"
 serde_jcs = "=1.0.0"
 async-lsp = { version = "=0.2.4", default-features = false, features = ["omni-trait", "tracing"] }
 lsp-types = "=0.95.1"
