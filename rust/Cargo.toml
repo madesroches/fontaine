@@ -82,7 +82,7 @@ opentelemetry-otlp = { version = "=0.33.1", default-features = false, features =
 opentelemetry-appender-tracing = "=0.33.1"
 opentelemetry-proto = { version = "=0.33.1", default-features = false, features = ["gen-tonic-messages", "trace", "metrics", "logs"] }
 tracing-opentelemetry = "=0.34.0"
-jsonschema = "=0.59.0"
+jsonschema = "=0.66.1"
 wiremock = "=0.6.5"
 rune = { version = "=0.14.2", default-features = false, features = ["std", "emit"] }
 vt100 = "=0.18.1"
