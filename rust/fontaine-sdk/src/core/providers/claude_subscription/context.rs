@@ -19,7 +19,7 @@ use crate::tools::error_chain::chain;
 use crate::tools::lock::{lock, lock_recovering};
 use serde_json::{Value, json};
 
-use super::cli::CliContext;
+use super::listing::CliContext;
 use super::protocol::Frame;
 use super::reminder::Reminder;
 use crate::core::file_lock;

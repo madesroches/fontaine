@@ -20,17 +20,17 @@ use rig_core::wire::{Body, Encoded, WireFrame};
 use serde_json::json;
 
 use super::capture::Handle as CaptureHandle;
-use super::cli::{
-    ChildFiles, Cli, CliChild, ModelRow, ReadFail, Scratch, fixed_args, initialize_id,
-    initialize_request, scratch_error,
-};
+use super::child::{ChildFiles, CliChild, Scratch, scratch_error};
+use super::cli::{Cli, fixed_args};
 use super::context::{self, Sent, Verdicts};
 use super::inventory::INVENTORY_FLAG;
+use super::listing::{ModelRow, initialize_id, initialize_request};
 use super::protocol::{
     Event, Expect, Failure, Frame, Reader, SessionSeed, Translated, exit_failure, translate,
 };
 use super::usage::Usage;
 use super::{ClaudeError, ErrorKind, USAGE_SETTINGS_URL, claude_error, read_idle_error};
+use crate::core::line_reader::ReadFail;
 use crate::core::providers::warn::Warn;
 
 /// How the inert inventory is started: this executable in its hidden mode, unless a test

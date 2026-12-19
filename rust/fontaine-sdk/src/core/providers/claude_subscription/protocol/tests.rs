@@ -1411,8 +1411,8 @@ fn the_marker_does_not_change_the_session_id() {
 
 #[test]
 fn applying_the_cache_layout_does_not_change_the_session_id() {
-    use crate::core::providers::claude_subscription::cli::CliContext;
     use crate::core::providers::claude_subscription::context::{Layout, apply};
+    use crate::core::providers::claude_subscription::listing::CliContext;
 
     let t = translated(request(json!({"messages": [
         {"role": "user", "content": "start"},

@@ -34,9 +34,11 @@ use crate::tools::lock::{read, write};
 use usage::Usage;
 
 pub mod capture;
+mod child;
 pub mod cli;
 mod context;
 pub mod inventory;
+pub mod listing;
 pub mod protocol;
 mod reminder;
 pub mod transport;
@@ -594,7 +596,7 @@ impl AccountClient for Connected {
 }
 
 /// The facts for a discovered row, or why the row is refused.
-fn entry_of(row: &cli::ModelRow) -> Entry {
+fn entry_of(row: &listing::ModelRow) -> Entry {
     if row.credits {
         return Entry::Refused(format!(
             "the Claude CLI marks model `{}` as drawing from paid usage credits, which this \
@@ -636,8 +638,8 @@ mod tests {
     use super::*;
     use crate::core::providers::derived_facts::Capabilities;
 
-    fn row(id: &str, canonical: &str, credits: bool) -> cli::ModelRow {
-        cli::ModelRow {
+    fn row(id: &str, canonical: &str, credits: bool) -> listing::ModelRow {
+        listing::ModelRow {
             id: id.to_string(),
             canonical: canonical.to_string(),
             credits,

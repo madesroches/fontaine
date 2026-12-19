@@ -1,5 +1,5 @@
 //! The Claude CLI as a program: finding it, checking its version and login, launching it with a
-//! rebuilt environment, and the child process guard that kills its whole tree.
+//! rebuilt environment.
 //!
 //! Every launch uses a fixed argument vector and no shell, starts from an empty environment and
 //! keeps the CLI's output out of logs and errors.
@@ -7,28 +7,23 @@
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use serde::Deserialize;
 use serde_json::{Value, json};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::process::{Child, ChildStdin, ChildStdout, Command};
+use tokio::process::Command;
 use tokio::sync::OnceCell;
 
 use super::capture::Capture;
+use super::child::{ChildFiles, CliChild, Scratch, scratch_error};
 use super::context::Verdicts;
-use super::protocol::{Event, Failure, Reader};
+use super::listing::{ModelRow, initialize_id, initialize_request};
 use super::reminder::Reminders;
-use super::transport::{next, rejected};
 use super::{ClaudeError, ErrorKind, LimitForm, USAGE_SETTINGS_URL, claude_error};
 use crate::core::models::SharedEnv;
-use crate::core::owner_only;
 use crate::core::providers::ExternalLogin;
-use crate::core::providers::derived_facts::Capabilities;
 use crate::core::providers::warn::Warn;
-use crate::procgroup;
-use crate::tools::lock::lock_recovering;
 
 /// The oldest CLI accepted. This is a minimum only: newer versions are accepted unqualified (no
 /// version is live-qualified yet), and a protocol shape the adapter does not know still fails
@@ -239,19 +234,6 @@ impl Timeouts {
         timeouts.probe = timeouts.probe.min(timeouts.discovery);
         timeouts
     }
-}
-
-/// One model the CLI's `initialize` answer lists.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ModelRow {
-    /// The id a user selects (`sonnet`).
-    pub id: String,
-    /// The id both rig and the CLI receive (`claude-sonnet-5-5`).
-    pub canonical: String,
-    /// Whether the row says the model draws from paid usage credits.
-    pub credits: bool,
-    /// What the row says about the model's reasoning controls.
-    pub capabilities: Capabilities,
 }
 
 /// The directory, inside Fontaine's data directory, every CLI process runs in.
@@ -689,22 +671,8 @@ impl Cli {
             .stdin(if stdin { Stdio::piped() } else { Stdio::null() })
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        let mut child = command.spawn().map_err(|e| self.start_error(e))?;
-        let pid = child.id();
-        let stdout = child.stdout.take().expect("stdout was piped");
-        let stderr = child.stderr.take().expect("stderr was piped");
-        let stdin = child.stdin.take();
-        let tail = Arc::new(Mutex::new(Vec::new()));
-        let drain = tokio::spawn(drain_stderr(stderr, tail.clone()));
-        Ok(CliChild {
-            child: Some(child),
-            pid,
-            stdin,
-            stdout: LineReader::new(stdout),
-            stderr: tail,
-            drain: Some(drain),
-            _scratch: scratch,
-        })
+        let child = command.spawn().map_err(|e| self.start_error(e))?;
+        Ok(CliChild::new(child, scratch))
     }
 
     /// Runs a short probe to completion and returns its output. Its output is kept off every
@@ -719,21 +687,7 @@ impl Cli {
         let version = args.first() == Some(&"--version");
         let argv: Vec<OsString> = args.iter().map(OsString::from).collect();
         let mut child = self.launch(scratch, argv, false)?;
-        let run = async {
-            let mut stdout = Vec::new();
-            (&mut child.stdout.inner)
-                .take(PROBE_OUTPUT_CAP)
-                .read_to_end(&mut stdout)
-                .await
-                .ok();
-            let status = child
-                .child
-                .as_mut()
-                .expect("the child lives until stopped")
-                .wait()
-                .await;
-            (stdout, status)
-        };
+        let run = child.read_to_end(PROBE_OUTPUT_CAP);
         match tokio::time::timeout(deadline, run).await {
             Ok((stdout, status)) => {
                 child.stop().await;
@@ -773,30 +727,6 @@ struct Status {
     subscription_type: Option<String>,
 }
 
-fn protocol(message: &str) -> ClaudeError {
-    ClaudeError::new(ErrorKind::Protocol, message)
-}
-
-pub(crate) fn initialize_id() -> String {
-    format!("fontaine-{}", uuid::Uuid::new_v4())
-}
-
-pub(crate) fn initialize_request(request_id: &str) -> Value {
-    json!({
-        "type": "control_request",
-        "request_id": request_id,
-        "request": { "subtype": "initialize" },
-    })
-}
-
-pub(crate) fn scratch_error(error: std::io::Error) -> ClaudeError {
-    ClaudeError::new(
-        ErrorKind::Cli,
-        "could not prepare a private working directory for the Claude CLI",
-    )
-    .with_source(error)
-}
-
 /// A bare `major.minor.patch` version, as three numbers.
 pub fn parse_version(text: &str) -> Option<(u32, u32, u32)> {
     let mut parts = text.split('.');
@@ -813,113 +743,6 @@ pub fn parse_version(text: &str) -> Option<(u32, u32, u32)> {
 fn reported_version(stdout: &str) -> Option<(u32, u32, u32)> {
     parse_version(stdout.split_whitespace().next()?)
 }
-
-/// What an `initialize` answer says about the account and the CLI. Missing or malformed fields
-/// are `None`, never an error: they only select a cache layout.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct CliContext {
-    pub email: Option<String>,
-    pub version: Option<(u32, u32, u32)>,
-}
-
-/// The rows of an `initialize` answer with the context it carried.
-#[derive(Debug)]
-pub struct Listing {
-    pub rows: Vec<ModelRow>,
-    pub context: CliContext,
-}
-
-pub fn cli_context(response: &Value) -> CliContext {
-    CliContext {
-        email: response
-            .get("account")
-            .and_then(|account| account.get("email"))
-            .and_then(Value::as_str)
-            .filter(|email| !email.is_empty())
-            .map(str::to_string),
-        version: response
-            .get("claude_code_version")
-            .and_then(Value::as_str)
-            .and_then(parse_version),
-    }
-}
-
-/// The rows of an `initialize` answer. A credit marker that is anything but `false` counts as a
-/// credit-billed model, so an unfamiliar marker fails closed.
-pub fn model_rows(response: &Value) -> Result<Vec<ModelRow>, ClaudeError> {
-    let models = response
-        .get("models")
-        .and_then(Value::as_array)
-        .ok_or_else(|| protocol("the Claude CLI's model listing has no models"))?;
-    let mut rows = Vec::new();
-    for model in models {
-        let id = model
-            .get("value")
-            .and_then(Value::as_str)
-            .filter(|id| !id.is_empty())
-            .ok_or_else(|| protocol("a model in the Claude CLI's listing has no id"))?;
-        let canonical = ["resolvedModel", "resolved_model"]
-            .iter()
-            .find_map(|key| model.get(*key).and_then(Value::as_str))
-            .filter(|c| !c.is_empty())
-            .unwrap_or(id);
-        let credits = [
-            "usesUsageCredits",
-            "usageCredits",
-            "usage_credits",
-            "billedToCredits",
-        ]
-        .iter()
-        .filter_map(|key| model.get(*key))
-        .any(|marker| !matches!(marker, Value::Null | Value::Bool(false)));
-        rows.push(ModelRow {
-            id: id.to_string(),
-            canonical: canonical.to_string(),
-            credits,
-            capabilities: capabilities(model),
-        });
-    }
-    Ok(rows)
-}
-
-/// The capability flags of one row; a field of the wrong type reads as absent, because the flags
-/// are only an overlay on a listed sibling's facts.
-fn capabilities(model: &Value) -> Capabilities {
-    Capabilities {
-        effort_levels: model
-            .get("supportedEffortLevels")
-            .and_then(Value::as_array)
-            .map(|levels| {
-                levels
-                    .iter()
-                    .filter_map(|level| level.as_str().map(str::to_string))
-                    .collect()
-            }),
-        adaptive_thinking: model
-            .get("supportsAdaptiveThinking")
-            .and_then(Value::as_bool),
-        thinking_off: model.get("supportsThinkingOff").and_then(Value::as_bool),
-    }
-}
-
-/// The model's settings, prompt and tool manifest, written inside the scratch directory.
-pub(crate) struct ChildFiles {
-    pub settings: PathBuf,
-    pub mcp_config: PathBuf,
-    pub system_prompt: PathBuf,
-}
-
-impl ChildFiles {
-    /// The files of a process that only lists models: no tools, an empty prompt.
-    pub(super) fn empty(scratch: &Scratch) -> std::io::Result<Self> {
-        Ok(ChildFiles {
-            settings: scratch.write("settings.json", &serde_json::to_vec(&base_settings())?)?,
-            mcp_config: scratch.write("mcp.json", br#"{"mcpServers":{}}"#)?,
-            system_prompt: scratch.write("system.txt", b"")?,
-        })
-    }
-}
-
 /// Private settings that switch off the CLI's own memory, compaction, hooks and updates.
 pub(crate) fn base_settings() -> Value {
     json!({
@@ -992,263 +815,6 @@ pub(crate) fn fixed_args(
     args
 }
 
-/// An owner-only temporary directory, removed when dropped.
-pub(crate) struct Scratch {
-    pub path: PathBuf,
-    warn: Warn,
-}
-
-impl Scratch {
-    pub fn new(warn: Warn) -> std::io::Result<Self> {
-        let dir = tempfile::Builder::new()
-            .prefix("fontaine-claude-")
-            .tempdir()?;
-        Ok(Scratch {
-            path: dir.keep(),
-            warn,
-        })
-    }
-
-    /// Writes `name` into the directory, readable only by the current user.
-    pub fn write(&self, name: &str, bytes: &[u8]) -> std::io::Result<PathBuf> {
-        use std::io::Write;
-        let path = self.path.join(name);
-        owner_only::create_new(&path)?.write_all(bytes)?;
-        Ok(path)
-    }
-}
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        if let Err(e) = owner_only::remove_dir_all_retrying(&self.path) {
-            self.warn.emit(&format!(
-                "could not remove the Claude CLI's temporary directory {}: {}",
-                self.path.display(),
-                crate::tools::error_chain::chain(&e)
-            ));
-        }
-    }
-}
-
-const STDERR_CAP: usize = 64 * 1024;
-
-async fn drain_stderr(mut stderr: tokio::process::ChildStderr, tail: Arc<Mutex<Vec<u8>>>) {
-    let mut chunk = [0u8; 4096];
-    loop {
-        match stderr.read(&mut chunk).await {
-            Ok(0) | Err(_) => return,
-            Ok(n) => {
-                // The pipe is always drained so the child never blocks; only a prefix is kept.
-                // Advisory text used only to classify a failure.
-                let mut kept = lock_recovering(&tail);
-                let room = STDERR_CAP.saturating_sub(kept.len());
-                kept.extend_from_slice(&chunk[..n.min(room)]);
-            }
-        }
-    }
-}
-
-pub(crate) use crate::core::line_reader::{LineReader, ReadFail};
-
-/// A running CLI process, its pipes and its working directory. Dropping it, whether by
-/// cancellation, a timeout, a failure or normal completion, kills the whole process tree and
-/// removes the directory.
-pub(crate) struct CliChild {
-    child: Option<Child>,
-    pid: Option<u32>,
-    stdin: Option<ChildStdin>,
-    stdout: LineReader<ChildStdout>,
-    stderr: Arc<Mutex<Vec<u8>>>,
-    drain: Option<tokio::task::JoinHandle<()>>,
-    // Dropped after the process is signalled, so the directory outlives the CLI's use of it.
-    _scratch: Scratch,
-}
-
-const STOP_GRACE: Duration = Duration::from_millis(500);
-
-impl CliChild {
-    /// Writes one JSON line to the CLI's stdin.
-    pub async fn write_line(&mut self, value: &Value, idle: Duration) -> Result<(), ClaudeError> {
-        let Some(stdin) = self.stdin.as_mut() else {
-            return Err(protocol("the Claude CLI's input was already closed"));
-        };
-        let mut bytes = serde_json::to_vec(value).expect("a JSON value serializes");
-        bytes.push(b'\n');
-        let write = async {
-            stdin.write_all(&bytes).await?;
-            stdin.flush().await
-        };
-        match tokio::time::timeout(idle, write).await {
-            Ok(Ok(())) => Ok(()),
-            Ok(Err(_)) => Err(protocol("the Claude CLI stopped reading its input")),
-            Err(_) => Err(ClaudeError::new(
-                ErrorKind::SetupTimeout,
-                "the Claude CLI did not accept its input in time",
-            )),
-        }
-    }
-
-    pub fn close_stdin(&mut self) {
-        self.stdin = None;
-    }
-
-    /// Reads until the `initialize` answer to the already-written `request_id` and returns its
-    /// model rows. Without a `reader` (a process that only lists) other lines are skipped; with
-    /// one (a request's own process) every other line goes through the reader and any event
-    /// but nothing is a protocol error, since no frame has asked for one yet.
-    pub async fn list_models(
-        &mut self,
-        request_id: &str,
-        idle: Duration,
-        mut reader: Option<&mut Reader>,
-    ) -> Result<Listing, Failure> {
-        let fail = |message: &str| -> Failure { protocol(message).boxed() };
-        loop {
-            let line = match reader.as_deref() {
-                Some(reader) => next(self, reader, idle).await?,
-                None => match self.next_line(idle).await {
-                    Ok(Some(line)) => line,
-                    Ok(None) => {
-                        return Err(fail("the Claude CLI ended before it listed its models"));
-                    }
-                    Err(ReadFail::Idle) => {
-                        return Err(ClaudeError::new(
-                            ErrorKind::SetupTimeout,
-                            "the Claude CLI did not list its models in time",
-                        )
-                        .boxed());
-                    }
-                    Err(ReadFail::TooLong | ReadFail::Io) => {
-                        return Err(fail("the Claude CLI's model listing was unreadable"));
-                    }
-                },
-            };
-            let value: Option<Value> = serde_json::from_slice(&line).ok();
-            let answer = value.as_ref().and_then(|value| {
-                let response = value.get("response")?;
-                (value.get("type").and_then(Value::as_str) == Some("control_response")
-                    && response.get("request_id").and_then(Value::as_str) == Some(request_id))
-                .then_some(response)
-            });
-            let Some(response) = answer else {
-                match reader.as_deref_mut() {
-                    Some(reader) => {
-                        let event = reader
-                            .accept(&line)
-                            .inspect_err(|e| rejected(&line, reader, e))?;
-                        if !matches!(event, Event::Nothing) {
-                            return Err(fail(
-                                "the Claude CLI answered before it listed its models",
-                            ));
-                        }
-                    }
-                    None if value.is_none() => {
-                        return Err(fail("the Claude CLI's model listing was not JSON"));
-                    }
-                    None => {}
-                }
-                continue;
-            };
-            if response.get("subtype").and_then(Value::as_str) != Some("success") {
-                return Err(fail("the Claude CLI refused to list its models"));
-            }
-            let answer = response.get("response").unwrap_or(&Value::Null);
-            return model_rows(answer)
-                .map(|rows| Listing {
-                    rows,
-                    context: cli_context(answer),
-                })
-                .map_err(ClaudeError::boxed);
-        }
-    }
-
-    /// The next stdout line; `None` at the end of the stream. `idle` bounds the wait.
-    pub async fn next_line(&mut self, idle: Duration) -> Result<Option<Vec<u8>>, ReadFail> {
-        self.stdout.next_line(idle).await
-    }
-
-    /// The exit status when the process has already ended.
-    pub async fn exit_status(&mut self) -> Option<std::process::ExitStatus> {
-        let child = self.child.as_mut()?;
-        tokio::time::timeout(Duration::from_secs(2), child.wait())
-            .await
-            .ok()?
-            .ok()
-    }
-
-    /// Waits briefly for the stderr drain to reach EOF so the tail is complete; a grandchild
-    /// that holds the pipe open must not stall the failure.
-    pub async fn settle_stderr(&mut self) {
-        let Some(mut drain) = self.drain.take() else {
-            return;
-        };
-        if tokio::time::timeout(Duration::from_millis(500), &mut drain)
-            .await
-            .is_err()
-        {
-            drain.abort();
-        }
-    }
-
-    /// What the CLI said on stderr, for classifying a failure. Never shown or logged.
-    pub fn stderr_text(&self) -> String {
-        // Advisory text used only to classify a failure.
-        let kept = lock_recovering(&self.stderr);
-        String::from_utf8_lossy(&kept).into_owned()
-    }
-
-    /// Kills the process tree and waits for it.
-    pub async fn stop(&mut self) {
-        self.stdin = None;
-        let Some(mut child) = self.child.take() else {
-            return;
-        };
-        kill_tree(&mut child, self.pid, true).await;
-        if let Some(drain) = self.drain.take() {
-            drain.abort();
-        }
-    }
-}
-
-impl Drop for CliChild {
-    fn drop(&mut self) {
-        if let Some(drain) = self.drain.take() {
-            drain.abort();
-        }
-        let Some(child) = self.child.take() else {
-            return;
-        };
-        detached_kill(child, self.pid);
-    }
-}
-
-#[cfg(unix)]
-async fn kill_tree(child: &mut Child, pid: Option<u32>, wait: bool) {
-    if wait {
-        procgroup::stop(child, pid, STOP_GRACE).await;
-    } else {
-        procgroup::terminate(pid);
-    }
-}
-
-#[cfg(unix)]
-fn detached_kill(child: Child, pid: Option<u32>) {
-    procgroup::terminate(pid);
-    procgroup::detached_settle(child, pid, STOP_GRACE);
-}
-
-#[cfg(windows)]
-async fn kill_tree(child: &mut Child, pid: Option<u32>, _wait: bool) {
-    procgroup::force_kill(child, pid);
-    let _ = child.wait().await;
-}
-
-#[cfg(windows)]
-fn detached_kill(mut child: Child, pid: Option<u32>) {
-    procgroup::force_kill(&mut child, pid);
-    procgroup::detached_settle(child, pid, STOP_GRACE);
-}
-
 /// The usage-credit text shown whenever a plan limit or billing failure is reported.
 pub(crate) fn limit_error(form: LimitForm, reset_at: Option<SystemTime>) -> ClaudeError {
     ClaudeError::new(
@@ -1282,150 +848,6 @@ mod tests {
         assert_eq!(parse_version("2.1.3.4"), None);
         assert_eq!(parse_version(""), None);
         assert!((2, 1, 317) < MIN_VERSION && (2, 1, 318) >= MIN_VERSION);
-    }
-
-    #[test]
-    fn credit_markers_fail_closed() {
-        let rows = model_rows(&json!({"models": [
-            {"value": "sonnet", "resolvedModel": "claude-sonnet-5-5"},
-            {"value": "opus", "resolvedModel": "claude-opus-5", "usesUsageCredits": false},
-            {"value": "fast", "resolvedModel": "claude-opus-5-fast", "usesUsageCredits": true},
-            {"value": "odd", "usageCredits": "yes"},
-        ]}))
-        .unwrap();
-        let credits: Vec<bool> = rows.iter().map(|r| r.credits).collect();
-        assert_eq!(credits, [false, false, true, true]);
-        assert_eq!(rows[3].canonical, "odd");
-    }
-
-    #[test]
-    fn capability_flags_are_read_and_wrong_types_read_as_absent() {
-        let rows = model_rows(&json!({"models": [
-            {"value": "a", "supportedEffortLevels": ["low", 3, "max"],
-             "supportsAdaptiveThinking": true, "supportsThinkingOff": false},
-            {"value": "b"},
-            {"value": "c", "supportedEffortLevels": "high",
-             "supportsAdaptiveThinking": "yes", "supportsThinkingOff": 1},
-        ]}))
-        .unwrap();
-        assert_eq!(
-            rows[0].capabilities,
-            Capabilities {
-                effort_levels: Some(vec!["low".into(), "max".into()]),
-                adaptive_thinking: Some(true),
-                thinking_off: Some(false),
-            }
-        );
-        assert_eq!(rows[1].capabilities, Capabilities::default());
-        assert_eq!(rows[2].capabilities, Capabilities::default());
-    }
-
-    #[test]
-    fn a_listing_without_models_is_a_protocol_error() {
-        assert!(model_rows(&json!({})).is_err());
-        assert!(model_rows(&json!({"models": [{"nothing": 1}]})).is_err());
-    }
-
-    #[test]
-    fn the_email_is_in_no_listing_error_text() {
-        let email = "someone@private.example";
-        for answer in [
-            json!({"account": {"email": email}}),
-            json!({"account": {"email": email}, "models": [{"nothing": 1}]}),
-            json!({"account": {"email": email}, "models": "none"}),
-        ] {
-            let error = model_rows(&answer).unwrap_err();
-            assert!(!error.to_string().contains(email), "{error}");
-            assert!(!format!("{error:?}").contains(email), "{error:?}");
-        }
-    }
-
-    #[cfg(unix)]
-    async fn listing_with(script: &str) -> Result<Listing, ClaudeError> {
-        let data = tempfile::tempdir().unwrap();
-        let cli = Cli::new(
-            Some(PathBuf::from("/bin/sh")),
-            None,
-            data.path(),
-            Arc::new(|_| None),
-            Timeouts::default(),
-            Warn::process(),
-        );
-        std::fs::create_dir(cli.workdir()).unwrap();
-        let scratch = Scratch::new(Warn::process()).unwrap();
-        let mut child = cli
-            .launch(scratch, vec!["-c".into(), script.into()], true)
-            .unwrap();
-        child
-            .list_models("req", Duration::from_secs(5), None)
-            .await
-            .map_err(|failure| claude_error(&failure).cloned().unwrap())
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn a_refused_listing_is_a_protocol_error() {
-        let error = listing_with(
-            r#"echo '{"type":"control_response","response":{"request_id":"req","subtype":"error"}}'"#,
-        )
-        .await
-        .unwrap_err();
-        assert_eq!(error.kind, ErrorKind::Protocol);
-        assert_eq!(
-            error.to_string(),
-            "the Claude CLI refused to list its models"
-        );
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn an_end_before_the_answer_is_a_protocol_error() {
-        let error = listing_with(
-            r#"echo '{"type":"system"}'; echo '{"type":"control_response","response":{"request_id":"other","subtype":"success"}}'"#,
-        )
-        .await
-        .unwrap_err();
-        assert_eq!(error.kind, ErrorKind::Protocol);
-        assert_eq!(
-            error.to_string(),
-            "the Claude CLI ended before it listed its models"
-        );
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn the_answer_to_the_request_is_read_past_other_lines() {
-        let listing = listing_with(
-            r#"echo '{"type":"system"}'; echo '{"type":"control_response","response":{"request_id":"req","subtype":"success","response":{"models":[{"value":"sonnet","resolvedModel":"claude-sonnet-5-5"}],"account":{"email":"a@b.c"},"claude_code_version":"2.1.319"}}}'"#,
-        )
-        .await
-        .unwrap();
-        assert_eq!(listing.rows.len(), 1);
-        assert_eq!(listing.rows[0].id, "sonnet");
-        assert_eq!(listing.context.email.as_deref(), Some("a@b.c"));
-        assert_eq!(listing.context.version, Some((2, 1, 319)));
-    }
-
-    #[test]
-    fn the_context_is_read_and_missing_or_malformed_fields_give_none() {
-        let context = cli_context(&json!({
-            "account": {"email": "a@b.c"},
-            "claude_code_version": "2.1.319",
-        }));
-        assert_eq!(context.email.as_deref(), Some("a@b.c"));
-        assert_eq!(context.version, Some((2, 1, 319)));
-
-        for account in [json!({}), json!({"email": ""}), json!({"email": 7})] {
-            assert_eq!(cli_context(&json!({"account": account})).email, None);
-        }
-        assert_eq!(cli_context(&json!({})).email, None);
-        for version in [json!(null), json!(7), json!("2.1"), json!("x.y.z")] {
-            assert_eq!(
-                cli_context(&json!({"claude_code_version": version})).version,
-                None
-            );
-        }
-        assert_eq!(cli_context(&json!({})).version, None);
     }
 
     fn cli_over(env: SharedEnv) -> Cli {
@@ -1517,36 +939,5 @@ mod tests {
         let long =
             |name: &str| (name == "FONTAINE_CLAUDE_PROBE_MS").then(|| OsString::from("60000"));
         assert_eq!(Timeouts::from_env(&long).probe, Duration::from_secs(10));
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn a_scratch_that_cannot_be_removed_warns_with_the_error_chain() {
-        use std::os::unix::fs::PermissionsExt;
-        let seen = Arc::new(Mutex::new(Vec::<String>::new()));
-        let sink = seen.clone();
-        let scratch =
-            Scratch::new(Warn::to(move |m| sink.lock().unwrap().push(m.to_owned()))).unwrap();
-        let path = scratch.path.clone();
-        std::fs::create_dir(path.join("inner")).unwrap();
-        std::fs::write(path.join("inner").join("f"), b"x").unwrap();
-        std::fs::set_permissions(path.join("inner"), std::fs::Permissions::from_mode(0o555))
-            .unwrap();
-        // Permission bits do not bind root, so the removal cannot fail there.
-        let bound = std::fs::write(path.join("inner").join("probe"), b"x").is_err();
-        drop(scratch);
-        std::fs::set_permissions(path.join("inner"), std::fs::Permissions::from_mode(0o755))
-            .unwrap();
-        let _ = std::fs::remove_dir_all(&path);
-        if !bound {
-            return;
-        }
-        let seen = seen.lock().unwrap();
-        assert_eq!(seen.len(), 1, "{seen:?}");
-        assert!(seen[0].contains("temporary directory"), "{seen:?}");
-        assert!(
-            seen[0].contains("denied") || seen[0].contains("ermission"),
-            "{seen:?}"
-        );
     }
 }

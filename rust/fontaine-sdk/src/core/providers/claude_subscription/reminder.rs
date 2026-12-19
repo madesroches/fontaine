@@ -20,7 +20,8 @@ use tokio::sync::oneshot;
 use tokio::task::JoinSet;
 use tokio::time::Instant;
 
-use super::cli::{ChildFiles, Cli, Scratch, fixed_args};
+use super::child::{ChildFiles, Scratch};
+use super::cli::{Cli, fixed_args};
 use crate::core::digest::sha256_hex;
 use crate::tools::lock::lock;
 
