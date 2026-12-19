@@ -61,7 +61,7 @@ pub(super) fn edit_text(
             input.pop();
             FieldEvent::Edited
         }
-        _ => match is_text(key) {
+        _ => match typed_char(key) {
             Some(c) if accept(c) => {
                 input.push(c);
                 FieldEvent::Edited
@@ -69,10 +69,6 @@ pub(super) fn edit_text(
             _ => FieldEvent::Ignored,
         },
     }
-}
-
-fn is_text(key: &KeyEvent) -> Option<char> {
-    typed_char(key)
 }
 
 #[cfg(test)]

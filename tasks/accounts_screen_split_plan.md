@@ -151,7 +151,7 @@ the arm extraction described below.
 | File | Contents |
 |---|---|
 | `mod.rs` | module doc; `mod` declarations; `Secret`, `AccountsKey` (+ its `PartialEq`/`Eq`), `Outcome`, `Confirm`, `Screen`, `Focus`, `AccountsScreen`; the pub helpers `stored_key_summary`, `log_out_summary`, `sign_in_failure`; shared private helpers `window` (tests use it too), `WIDE_MIN`, `LIST_COLUMNS`; `new`, `row`, `selected_account`, `selected_detail`, `show_account`, `start_log_out`, `unknown`, `read_only`, `enter_fields`, `account_action`, `back_to_list`, `request`, `handle_key`, `list_key`, `confirm_key`, `handle_paste`, `finish`, `wanted_detail`, `fail`, `body`, `body_as` (now a dispatch to the per-flow body methods; the `List`, `Confirm`, `Message`, `Map` and `Models` arms stay inline; the last two call `edit::map_body` and `models::models_body`, made `pub(super)`), `field`, `footer`; `#[cfg(test)] mod tests;` |
-| `text_field.rs` | `TextField`, `FieldEvent`, `edit_text`, `is_text`, and their unit tests |
+| `text_field.rs` | `TextField`, `FieldEvent`, `edit_text`, and their unit tests |
 | `list.rs` | the list and detail rendering: `age`, `wide_body`, `short_list`, `detail_body`, `list_body` |
 | `add.rs` | the add flow: `start_add`, `kind_key`, `name_problem`, `name_key`, `base_url_key`, and the `Kind`/`Name`/`BaseUrl` body arms as `add_body` |
 | `edit.rs` | field editing: `TextKind`, `TextEdit`, `MapTyping`, `MapEdit` (all fields `pub(super)`: a test builds `Screen::Map(MapEdit { … })` and reads `edit.selected`); `identity_other`, `fields_key`, `focused_field`, `reset_field`, `edit_field`, `edit_key`, `scalar_of`, `edit_error`, `submit_edit`, `map_key`, `rename_key`, `map_body`, and the `Edit`/`Rename` body arms as `edit_body`/`rename_body` |
