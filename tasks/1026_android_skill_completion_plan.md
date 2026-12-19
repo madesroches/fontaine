@@ -1,0 +1,178 @@
+# Android Host Skills in Completion and the Command List Plan
+
+**GitHub Issue**: https://github.com/madesroches/fontaine/issues/1026
+
+## Overview
+
+The Android app should offer the host's user-invocable skills after `/` (prefix completion above
+the prompt field) and in the drawer's **Commands** list, after the built-ins, the way the host
+terminal's `/` menu does. On a real phone neither shows them. The code path host → wire → device
+is wired end to end and each piece has a unit test, so the defects are in how the device matches
+and draws what it receives, not in whether it receives it. This plan fixes both, and adds the
+end-to-end test the issue asks for (host → wire → device, including skills that change after a
+device attached).
+
+## Current State
+
+Host side (correct, kept as is):
+
+- `rust/fontaine-tui/src/lib.rs:693` sets `App::device_skills` from
+  `commands::skill_menu(runtime.slash_skills())` at startup; `ui/commands/plugin.rs:79`
+  (`refresh_menu_with`) re-sets it on every menu refresh (plugin install/reload, skill watcher).
+- `remote/event.rs:290` `status_of` copies `device_skills` into `Status.skills`;
+  `MirrorTracker::diff` (`event.rs:402`) publishes a `RemoteEvent::Status` whenever the status
+  differs from the last one sent, so a later skill change is re-sent; `MirrorTracker::snapshot`
+  carries the last status for a device that attaches late. `ui/remote.rs:1013` runs the diff
+  every loop iteration.
+
+Wire: `fontaine-remote/src/mirror.rs:310` `Status { skills: Vec<SkillSummary>, .. }`,
+`#[serde(default)]`.
+
+Device side:
+
+- `fontaine-android/src/mirror.rs:296` / `:249` store the status from an event or snapshot;
+  `:459` exposes `status.skills` as `View::skills`.
+- `fontaine-android/src/commands.rs:108` `device_entries(skills)` = built-ins in picker order,
+  then skills sorted by name.
+- `commands.rs:149` `suggestions(text, cursor, entries)` keeps entries whose name **starts with**
+  the query (exact match first).
+- `ui/overlays.rs:69` `command_list` draws every entry as a full-width button inside the drawer
+  (`drawer_body` → `session_tiles`, `overlays.rs:496`). The drawer is a popup with
+  `FITTED_FLAGS` (`ALWAYS_AUTO_RESIZE`) capped at `DRAWER_MAX_SHARE` = 85 % of the safe height
+  (`layout.rs:172`, `overlays.rs:377`); the drawer has no touch scrolling (only the transcript
+  has drag scrolling, `ui/session.rs:265`).
+
+### Root causes
+
+1. **Completion: namespaced skill names never prefix-match.** Plugin skills are named
+   `plugin:skill` (`fontaine-sdk/src/core/extensions.rs:900` `namespaced`), e.g.
+   `dev-skills:review`. The host's `/` menu (`fontaine-tui/src/commands.rs:866` `match_menu`)
+   matches exact, then prefix, then **contains**, so `/rev` finds `dev-skills:review` at the
+   host. The device's `suggestions` is prefix-only, so `/rev` finds nothing. The existing tests
+   use a bare `review` skill, which is why they pass.
+2. **Command list: the skill rows are below the drawer's bottom edge.** The list holds 20
+   built-ins before any skill. Together with the pill, facts, mode and agent dropdowns, tiles and
+   the wrap toggle, the drawer reaches its 85 % cap on a phone, and the rows past the cap, the
+   skills, are clipped. ImGui gives the window a thin scroll bar but no touch drag, so the user
+   cannot reach them.
+
+A stale app build on the phone (the third hypothesis in the issue) can't be fixed in code. The two
+defects above reproduce on the current code, so the fix does not depend on it.
+
+## Design
+
+### 1. Device completion matches like the host menu
+
+Change `fontaine-android/src/commands.rs` `suggestions` to rank like `match_menu`:
+case-insensitive **exact**, then **prefix**, then **contains**, each group in `entries` order.
+The activation rules stay unchanged (whole text is `/` + non-blank chars, cursor after the `/`).
+Update the `suggestions` doc comment and the `docs/android.md` sentence ("While the field holds
+only `/` and a name prefix…"), which become "a name or part of one".
+
+Exact/prefix/contains on the whole name is the host's rule, so the device and host offer the same
+rows for the same text. No separate "segment after `:`" rule is added.
+
+### 2. The drawer scrolls by touch
+
+Give the drawer vertical drag scrolling so every row of an open Commands list (and anything
+else past the cap, such as a long queued list) can be reached:
+
+- Add `drawer_scroll: DragScroll` (from `crate::scroll`) to `ui/state.rs` `UiState`.
+- In `drawer` (`overlays.rs`), inside the popup and after `drawer_body`, feed the pointer to
+  `drawer_scroll` while the press started inside the drawer window (press/drag/release/step,
+  `hit_edge` at the ends), and apply the returned delta with `set_scroll_y`. Follow the
+  transcript's `drag_scroll` pattern in `ui/session.rs` for the slop and for the tap guard: a
+  press that turned into a drag (or stopped a fling) must not activate the button under the
+  finger on release. Reuse the session code's mechanism (`swallow_tap` / `abandon_press`) rather
+  than inventing a new one. If the y-only part of `drag_scroll` can be factored into a helper
+  that both call, do that instead of copying it.
+- Closing the drawer resets `drawer_scroll` and the window's scroll, so it reopens at the top.
+
+The layout cap itself (`DRAWER_MAX_SHARE`) is unchanged.
+
+### 3. End-to-end coverage host → wire → device
+
+`fontaine-tui` already depends on `fontaine-android` (dev/test use in `remote/event.rs:1067`).
+Add a test in `fontaine-tui/src/remote/event.rs` tests that:
+
+1. builds a host `App` with `device_skills` = `[dev-skills:review "[pr]", ship ""]`;
+2. runs `MirrorTracker::diff`, serializes the events to JSON and back as the wire does
+   (as `a_device_built_only_from_events_renders_the_host_transcript` does), and also takes a
+   `tracker.snapshot()` through `serde_json` and `Snapshot::parse`;
+3. from the decoded `Status.skills`, checks `fontaine_android::commands::device_entries` lists
+   both after the built-ins and `suggestions("/rev", 4, ..)` yields `dev-skills:review` with its
+   hint, and `line()` gives `/dev-skills:review `;
+4. changes `device_skills` (adds one, removes one) and checks the next `diff` carries exactly one
+   `RemoteEvent::Status` whose skills match the new set: the case where skills change after a
+   device attached.
+
+The device-side reducer gets a matching test in `fontaine-android/src/mirror/tests.rs`: a
+snapshot with one skill, then a `ClientEvent::Event` carrying a `Status` with a different skill
+set, and `view().skills` / `view().suggestions` follow the latest one.
+
+## Implementation Steps
+
+1. **Tests first (red):**
+   - `commands.rs` tests: a skill `dev-skills:review` is suggested for `/rev`, `/review`,
+     `/dev`; ranking puts exact before prefix before contains (`/cost` with `cost`, `costly`,
+     `my:cost`), and `nothing_is_offered_off_a_bare_slash_prefix` still holds.
+   - `ui/tests.rs`: `a_namespaced_host_skill_is_suggested_by_part_of_its_name` (tap `sug-dev-skills:review`
+     inserts `/dev-skills:review `);
+     `every_command_row_including_skills_is_reachable_in_the_drawer`: with ~6 skills on the
+     harness display, open the drawer and the Commands tile, drag the drawer up, and assert the
+     last skill's `cmd-…` row ends up inside the display and a tap on it yields
+     `Tap::InsertCommand`. Add a case showing a drag that starts on a command row does not insert
+     it.
+   - The fontaine-tui and mirror tests from Design §3.
+2. **Fix `suggestions`** in `fontaine-android/src/commands.rs` (Design §1).
+3. **Drawer drag scrolling** in `ui/state.rs`, `ui/overlays.rs` (and a shared helper with
+   `ui/session.rs` if factored) (Design §2).
+4. **Docs:** `docs/android.md` — completion matches a name or part of one; the drawer scrolls by
+   dragging when its contents are taller than the screen. `CHANGELOG.md` entry under the
+   unreleased section.
+5. Run, from `rust/`: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`,
+   `cargo nextest run -p fontaine-android -p fontaine-tui -p fontaine-remote`.
+
+## Files to Modify
+
+- `rust/fontaine-android/src/commands.rs`
+- `rust/fontaine-android/src/ui/overlays.rs`
+- `rust/fontaine-android/src/ui/state.rs`
+- `rust/fontaine-android/src/ui/session.rs` (only if the drag helper is shared)
+- `rust/fontaine-android/src/ui/tests.rs`
+- `rust/fontaine-android/src/mirror/tests.rs`
+- `rust/fontaine-tui/src/remote/event.rs` (tests)
+- `docs/android.md`, `CHANGELOG.md`
+
+## Trade-offs
+
+- **Contains matching vs. matching the segment after `:`**: the segment rule finds
+  `dev-skills:review` for `/rev` but not for `/skills:rev` or `/view`, which the host menu finds.
+  Copying the host's exact/prefix/contains rule keeps the two surfaces identical.
+- **Scrolling the drawer vs. a separate scrollable child for the command list**: a child list
+  inside the drawer needs its own height budget and its own drag state, and still leaves other
+  overflow (queued lines) unreachable. Scrolling the drawer fixes every overflow with one drag
+  state.
+- **Listing skills before built-ins** would make them visible without scrolling, but the issue
+  asks for skills after the built-ins and the host lists them by name.
+
+## Decisions
+
+## Documentation
+
+`docs/android.md` (composer completion paragraph and drawer description), `CHANGELOG.md`.
+
+## Testing Strategy
+
+All unit-level (the Android crate's portable part and the ImGui harness in `ui/tests.rs` run on
+every OS), per Design §3 and Implementation step 1. The namespaced-name case and the clipped
+drawer are each pinned by a test that fails before the fix.
+
+## Manual Verification
+
+On a phone with a current app build, attach to a host with the `dev-skills` plugin: type `/rev`
+and see `/dev-skills:review` above the field; open the drawer → Commands, drag up and tap a skill
+row. This isn't automated because it needs a device and the live iroh link. The unit and harness
+tests cover the logic and layout.
+
+## Open Questions
