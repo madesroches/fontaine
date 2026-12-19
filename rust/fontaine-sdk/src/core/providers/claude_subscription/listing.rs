@@ -1,5 +1,7 @@
 //! The `initialize` answer: the model rows and context it carries, and reading it off a child.
 
+use std::time::Duration;
+
 use serde_json::{Value, json};
 
 use super::child::{CliChild, protocol};
@@ -9,7 +11,6 @@ use super::transport::{next, rejected};
 use super::{ClaudeError, ErrorKind};
 use crate::core::line_reader::ReadFail;
 use crate::core::providers::derived_facts::Capabilities;
-use std::time::Duration;
 
 /// One model the CLI's `initialize` answer lists.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -206,11 +207,11 @@ mod tests {
     use std::sync::Arc;
 
     #[cfg(unix)]
-    use super::super::child::Scratch;
+    use crate::core::providers::claude_subscription::child::Scratch;
     #[cfg(unix)]
-    use super::super::claude_error;
+    use crate::core::providers::claude_subscription::claude_error;
     #[cfg(unix)]
-    use super::super::cli::{Cli, Timeouts};
+    use crate::core::providers::claude_subscription::cli::{Cli, Timeouts};
     #[cfg(unix)]
     use crate::core::providers::warn::Warn;
 

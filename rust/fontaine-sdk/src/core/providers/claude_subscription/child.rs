@@ -267,6 +267,7 @@ fn detached_kill(mut child: Child, pid: Option<u32>) {
     procgroup::force_kill(&mut child, pid);
     procgroup::detached_settle(child, pid, STOP_GRACE);
 }
+
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
