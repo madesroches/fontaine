@@ -159,7 +159,7 @@ async fn an_untrusted_or_stale_plugin_skill_lends_nothing_and_warns_once() {
             .await
             .unwrap();
     }
-    assert!(s.rig.state.skill_grants(ROOT_AGENT).is_empty());
+    assert!(s.rig.state.skills.grants(ROOT_AGENT).is_empty());
     let told = s.warnings.warnings();
     assert_eq!(told.len(), 1, "{told:?}");
     assert!(
@@ -187,7 +187,7 @@ async fn an_untrusted_or_stale_plugin_skill_lends_nothing_and_warns_once() {
         .expand(PLUGIN_SKILL, "", ROOT_AGENT, false)
         .await
         .unwrap();
-    assert!(s.rig.state.skill_grants(ROOT_AGENT).is_empty());
+    assert!(s.rig.state.skills.grants(ROOT_AGENT).is_empty());
     assert!(s.warnings.warnings()[0].contains("changed since you trusted it"));
 }
 
@@ -211,10 +211,10 @@ async fn wildcard_rules_are_context_for_the_guardian_never_an_allow() {
             .unwrap();
 
         assert!(
-            s.rig.state.skill_grants(ROOT_AGENT).is_empty(),
+            s.rig.state.skills.grants(ROOT_AGENT).is_empty(),
             "{mode:?} {tools}"
         );
-        let notes = s.rig.state.trusted_skill_notes(ROOT_AGENT);
+        let notes = s.rig.state.skills.trusted_notes(ROOT_AGENT);
         assert_eq!(notes.len(), 1, "{mode:?} {tools}");
         assert_eq!(notes[0].name, PLUGIN_SKILL);
         if tools == "Bash" {
@@ -239,7 +239,7 @@ async fn wildcard_rules_are_context_for_the_guardian_never_an_allow() {
         }
 
         s.rig.state.end_turn();
-        assert!(s.rig.state.trusted_skill_notes(ROOT_AGENT).is_empty());
+        assert!(s.rig.state.skills.trusted_notes(ROOT_AGENT).is_empty());
     }
 }
 
@@ -318,8 +318,8 @@ async fn a_user_skill_keeps_lending_every_rule_and_a_trusted_one_adds_the_note()
         .expand("mine", "", ROOT_AGENT, false)
         .await
         .unwrap();
-    assert_eq!(s.rig.state.skill_grants(ROOT_AGENT).len(), 2);
-    assert!(s.rig.state.trusted_skill_notes(ROOT_AGENT).is_empty());
+    assert_eq!(s.rig.state.skills.grants(ROOT_AGENT).len(), 2);
+    assert!(s.rig.state.skills.trusted_notes(ROOT_AGENT).is_empty());
 
     // Trusted: all rules, plus the note for the wildcard one.
     let s = setup(Manual, "");
@@ -329,8 +329,8 @@ async fn a_user_skill_keeps_lending_every_rule_and_a_trusted_one_adds_the_note()
         .expand("mine", "", ROOT_AGENT, false)
         .await
         .unwrap();
-    assert_eq!(s.rig.state.skill_grants(ROOT_AGENT).len(), 2);
-    let notes = s.rig.state.trusted_skill_notes(ROOT_AGENT);
+    assert_eq!(s.rig.state.skills.grants(ROOT_AGENT).len(), 2);
+    let notes = s.rig.state.skills.trusted_notes(ROOT_AGENT);
     assert_eq!(notes.len(), 1);
     assert_eq!(notes[0].declared, ["git *"]);
 
@@ -347,8 +347,8 @@ async fn a_user_skill_keeps_lending_every_rule_and_a_trusted_one_adds_the_note()
         .expand("mine", "", ROOT_AGENT, false)
         .await
         .unwrap();
-    assert_eq!(s.rig.state.skill_grants(ROOT_AGENT).len(), 2);
-    assert!(s.rig.state.trusted_skill_notes(ROOT_AGENT).is_empty());
+    assert_eq!(s.rig.state.skills.grants(ROOT_AGENT).len(), 2);
+    assert!(s.rig.state.skills.trusted_notes(ROOT_AGENT).is_empty());
 }
 
 #[test]
@@ -415,7 +415,7 @@ fn stub_shell(rt: &SkillRuntime, state: &Arc<fontaine_sdk::core::gate::SessionSt
                 record
                     .lock()
                     .unwrap()
-                    .push((command, state.invoked_skill(ROOT_AGENT)));
+                    .push((command, state.skills.invoked(ROOT_AGENT)));
                 Ok(ToolOutput::text(SENTINEL))
             })
         },
@@ -503,7 +503,7 @@ async fn only_a_user_skill_or_a_currently_trusted_plugin_skill_counts() {
         .expand(PLUGIN_SKILL, "", ROOT_AGENT, false)
         .await
         .unwrap();
-    assert!(untrusted.rig.state.invoked_skill(ROOT_AGENT).is_none());
+    assert!(untrusted.rig.state.skills.invoked(ROOT_AGENT).is_none());
 
     let stale = setup(Manual, "");
     install_plugin_skill(&stale.rig, &text);
@@ -513,7 +513,7 @@ async fn only_a_user_skill_or_a_currently_trusted_plugin_skill_counts() {
         .expand(PLUGIN_SKILL, "", ROOT_AGENT, false)
         .await
         .unwrap();
-    assert!(stale.rig.state.invoked_skill(ROOT_AGENT).is_none());
+    assert!(stale.rig.state.skills.invoked(ROOT_AGENT).is_none());
 
     let project = setup(Manual, "");
     write(
@@ -529,7 +529,7 @@ async fn only_a_user_skill_or_a_currently_trusted_plugin_skill_counts() {
         .expand("proj", "", ROOT_AGENT, false)
         .await
         .unwrap();
-    assert!(project.rig.state.invoked_skill(ROOT_AGENT).is_none());
+    assert!(project.rig.state.skills.invoked(ROOT_AGENT).is_none());
 
     // Trust is not needed for a skill in the user's own directory, stale or not.
     let user = setup(Manual, "");
@@ -539,7 +539,7 @@ async fn only_a_user_skill_or_a_currently_trusted_plugin_skill_counts() {
         .await
         .unwrap();
     assert_eq!(
-        user.rig.state.invoked_skill(ROOT_AGENT).map(|s| s.name),
+        user.rig.state.skills.invoked(ROOT_AGENT).map(|s| s.name),
         Some("mine".to_string())
     );
 
@@ -550,7 +550,7 @@ async fn only_a_user_skill_or_a_currently_trusted_plugin_skill_counts() {
         .expand("mine", "", ROOT_AGENT, false)
         .await
         .unwrap();
-    assert!(stale_user.rig.state.invoked_skill(ROOT_AGENT).is_some());
+    assert!(stale_user.rig.state.skills.invoked(ROOT_AGENT).is_some());
 }
 
 #[tokio::test]
@@ -651,12 +651,12 @@ async fn a_trusted_plugin_skill_lends_its_substituted_specific_rule_and_notes_th
         .await
         .unwrap();
     let dir = file.parent().unwrap().display().to_string();
-    let grants = s.rig.state.skill_grants(ROOT_AGENT);
+    let grants = s.rig.state.skills.grants(ROOT_AGENT);
     assert_eq!(grants.len(), 1, "{grants:?}");
     assert!(allowed(
         &s.rig.check("shell", shell(&format!("echo {dir}"))).await
     ));
-    let notes = s.rig.state.trusted_skill_notes(ROOT_AGENT);
+    let notes = s.rig.state.skills.trusted_notes(ROOT_AGENT);
     assert_eq!(notes.len(), 1);
     assert!(notes[0].declared[0].starts_with("ls /"), "{notes:?}");
 }
@@ -677,7 +677,7 @@ async fn an_unresolvable_variable_is_refused_with_exactly_one_warning() {
                 .await
                 .unwrap();
         }
-        assert!(s.rig.state.skill_grants(ROOT_AGENT).is_empty(), "{entry}");
+        assert!(s.rig.state.skills.grants(ROOT_AGENT).is_empty(), "{entry}");
         assert_eq!(s.warnings.warnings().len(), 1, "{entry}");
     }
 
@@ -690,6 +690,6 @@ async fn an_unresolvable_variable_is_refused_with_exactly_one_warning() {
     for _ in 0..2 {
         rt.expand("mine", "", ROOT_AGENT, false).await.unwrap();
     }
-    assert!(s.rig.state.skill_grants(ROOT_AGENT).is_empty());
+    assert!(s.rig.state.skills.grants(ROOT_AGENT).is_empty());
     assert_eq!(s.warnings.warnings().len(), 1);
 }

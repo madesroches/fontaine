@@ -1093,7 +1093,7 @@ async fn an_afk_stopped_expansion_does_not_leave_its_skill_text_for_the_next_tur
     use fontaine_sdk::guardian::InvokedSkill;
     let (mut runtime, tmp) = runtime();
     let mut ui = ui(unbounded_channel().1);
-    runtime.state.note_invoked_skill(
+    runtime.state.skills.note_invoked(
         ROOT_AGENT,
         InvokedSkill {
             name: "ship".into(),
@@ -1108,7 +1108,7 @@ async fn an_afk_stopped_expansion_does_not_leave_its_skill_text_for_the_next_tur
     let _ = ui
         .converse(&mut runtime, tmp.path(), pending, MessageOrigin::Other)
         .await;
-    assert!(runtime.state.invoked_skill(ROOT_AGENT).is_none());
+    assert!(runtime.state.skills.invoked(ROOT_AGENT).is_none());
 }
 
 fn remote_shell(command: &str) -> Submission {

@@ -484,7 +484,7 @@ impl PermissionPipeline {
                 } else {
                     // Every secret operand needs an allow of its own: one rule matching a plain
                     // operand must not vouch for the secret next to it.
-                    let grants = self.state.skill_grants(call.agent);
+                    let grants = self.state.skills.grants(call.agent);
                     let allows = rules.allow.iter().chain(grants.iter());
                     let mut restored = None;
                     for (_, calls) in &secrets {
@@ -516,7 +516,7 @@ impl PermissionPipeline {
         let suspended = |rule: &SourcedRule| {
             mode == PermissionMode::Auto && is_broad_code_execution(&rule.rule)
         };
-        let skill_grants = self.state.skill_grants(ev.call.agent);
+        let skill_grants = self.state.skills.grants(ev.call.agent);
         if let Some(rule) = ev
             .rules
             .allow
