@@ -38,7 +38,7 @@ Callers:
 - `core/agent.rs:44` — `use crate::core::ledger::{FILE_INDEX_CAP, FileIndex, Record, git_remote_names_of, git_remotes_of};`
 - `core/project_env/discover.rs:161` — `crate::core::ledger::git_origin`
 - `core/project_env.rs:68` — doc comment ``ledger::git_remotes``
-- `fontaine/src/auto_mode.rs:714` — `ledger::git_remotes_of` (`ledger` imported at :19 and used elsewhere)
+- `fontaine/src/auto_mode.rs:714` — `ledger::git_remotes_of` (`ledger` imported at :19 in `use fontaine_sdk::core::{audit, ledger, trust};` and used only here)
 - `fontaine-tui/src/hyperlink.rs:403` — `fontaine_sdk::core::ledger::git_origin`
 - `fontaine-sdk/tests/ledger.rs:5` imports `FILE_INDEX_CAP, FileIndex`; :481/:483 call
   `fontaine_sdk::core::ledger::git_remotes`.
@@ -80,17 +80,16 @@ the documented crate-root surface; the CHANGELOG line names the new paths for em
   `use crate::core::ledger::Record;`.
 - `project_env/discover.rs:161` → `crate::core::git_remotes::git_origin`.
 - `project_env.rs:68` doc → ``git_remotes::git_remotes``.
-- `auto_mode.rs:714` → `git_remotes::git_remotes_of` (add `git_remotes` to the `fontaine_sdk::core`
-  import; keep `ledger` if still used).
+- `auto_mode.rs:714` → `git_remotes::git_remotes_of` (replace `ledger` with `git_remotes` in the
+  `fontaine_sdk::core::{audit, ledger, trust}` import).
 - `hyperlink.rs:403` → `fontaine_sdk::core::git_remotes::git_origin`.
 - `tests/ledger.rs` → import `FILE_INDEX_CAP, FileIndex` from `fontaine_sdk::core::file_index`
   and call `fontaine_sdk::core::git_remotes::git_remotes`.
 
 ### Tests
 
-`ledger/tests.rs` starts with `use super::*;` as today. The remaining ledger tests reach helper
-items through `super::*` only; if any of them used `Path`/`PathBuf` or another import that the
-root no longer carries, add an explicit `use` line — only `use` lines change, no test body.
+`ledger/tests.rs` and `git_remotes.rs`'s test module need only `use super::*;`: the ledger root
+keeps every import the remaining tests use, and the five moved git-remote tests need nothing else.
 
 The five git-remote tests move into `git_remotes.rs`'s inline `mod tests { use super::*; … }`
 (they call the private `without_credentials`, so they stay unit tests). The `FileIndex` and
@@ -123,15 +122,10 @@ The five git-remote tests move into `git_remotes.rs`'s inline `mod tests { use s
 - `rust/fontaine-sdk/tests/ledger.rs`
 - `CHANGELOG.md`
 
-## Trade-offs
-
-- Keeping `pub use` re-exports in `ledger` would make the move invisible to embedders but leave
-  the ledger as the apparent home of unrelated code, which is what the issue removes; rejected.
-- Moving the `FileIndex`/`git_remotes` integration tests into new `tests/file_index.rs` /
-  `tests/git_remotes.rs` binaries would add two test binaries (link time) and duplicate the
-  `World` setup for three short tests; they stay in `tests/ledger.rs`.
-
 ## Decisions
+
+- 2026-12-19: no `pub use` re-exports from `core::ledger` (it would leave the ledger the apparent home of unrelated code; `core::` paths are not the stable crate-root surface).
+- 2026-12-19: the `FileIndex`/`git_remotes` integration tests stay in `tests/ledger.rs` with updated paths rather than new test binaries (the issue says to move tests; two extra binaries cost link time and duplicate `World` for four short tests).
 
 ## Documentation
 
@@ -148,6 +142,5 @@ Pure move, covered by the existing suite with no assertion edited: the moved uni
 from `rust/`: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`,
 `IMGUI_SYS_SKIP_CC=1 cargo clippy --all-targets --target x86_64-pc-windows-gnu -- -D warnings`,
 `cargo nextest run`, `cargo test --doc`, and
-`RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --workspace` (the `git_origin` doc names
-`git_remotes`, and `project_env.rs`'s doc link must resolve). `git diff --color-moved=dimmed-zebra`
+`RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --workspace`. `git diff --color-moved=dimmed-zebra`
 confirms the moved code is verbatim apart from `use` lines and module docs.
