@@ -108,14 +108,17 @@ maintainer wants it), caret floors.
    `tests/telemetry_micromegas.rs`.
 7. **rig family =0.47.2** (seven crates): adapt the SDK, `fontaine`, `fontaine-tui`; run
    `cargo test -p fontaine --test cassettes` in replay mode; re-check `AUTOMATIC_UPSTREAMS`.
-8. Apply the accept/revert rule to each group; record every revert in `## Decisions`.
-9. Full gate set from `rust/` (AGENTS.md "Essential Commands"): fmt, clippy, `cargo test
+8. Full gate set from `rust/` (AGENTS.md "Essential Commands"): fmt, clippy, `cargo test
    --no-run`, `../.github/scripts/check-examples-fresh.sh`, `cargo nextest run`, `cargo test
-   --doc`, rustdoc with `-D warnings`, `cargo deny check`, the three fixture evals, the pg2
+   --doc`, rustdoc with `-D warnings`, `cargo deny check`, the three evals (two `--guardian fixture`, one `--guardian none`), the pg2
    clippy/rustdoc, and the Windows cross-clippy. The local set cannot compile the Android-only
    layer or run the SDK compat suite: the PR's `Android` (`.github/workflows/android.yml`, cargo
    ndk clippy + APK) and `sdk-compat` CI jobs gate the jni/android-activity/dear-imgui-sys and
    rig/rmcp commits respectively; a red run there means reverting that group's commit.
+9. Apply the accept/revert rule to each group; record every revert in `## Decisions`. Attribute a
+   full-gate failure by bisecting the per-group commits (`git bisect` or checking out each group
+   commit in order) and apply the rule to the first group commit that turns it red — never fix
+   forward by accepting a changed snapshot or loosening an assertion.
 10. `CHANGELOG.md` `[Unreleased]` > `Changed`: one line naming the landed runtime bumps "(#920)".
    If the rig group lands, also add a `**Breaking for SDK embedders:**` line: `fontaine_sdk::ToolExecutionError`
    now comes from rig-core 0.47, so embedders depending on rig-core directly must move to 0.47 or
@@ -133,8 +136,6 @@ maintainer wants it), caret floors.
 - **One PR with per-group commits vs. one PR per group.** The issue suggests separate PRs. One PR
   with one commit per group keeps review in one place and lets a failing group drop out as one
   revert; the cost is a larger diff. Groups that need human steps are deferred either way.
-- **Revert vs. pushing through.** Reverting a group that needs redesign keeps this PR mechanical;
-  such a group gets its own plan later.
 
 ## Decisions
 - 2026-12-18 AFK: The semver-compatible half of #920 already shipped (#924, #962); this plan
