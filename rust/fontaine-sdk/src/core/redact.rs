@@ -363,12 +363,12 @@ mod tests {
 
     #[test]
     fn json_text_redacts_a_secret_in_an_escaped_string() {
-        let line = r#"{"text":"env\nOPENAI_API_KEY=sk-proj-abcdefghijklmnop1234"}"#;
-        let redacted = json_text(line);
-        assert!(
-            !redacted.contains("sk-proj-abcdefghijklmnop1234"),
-            "{redacted}"
-        );
+        let secret = format!("sk-{}", "a".repeat(40));
+        let line = format!(r#"{{"text":"env\nOPENAI_API_KEY={secret}"}}"#);
+        let redacted = json_text(&line);
+        assert!(!redacted.contains(&secret), "{redacted}");
+        // rig's `redact::text` marks with its own uppercase marker, not this module's constant.
+        assert!(redacted.contains("[REDACTED]"), "{redacted}");
         assert!(redacted.starts_with(r#"{"text":"env\n"#), "{redacted}");
         let parsed: serde_json::Value = serde_json::from_str(&redacted).unwrap();
         assert!(parsed["text"].as_str().unwrap().starts_with("env\n"));

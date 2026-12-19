@@ -1,7 +1,8 @@
 //! Cutting a job's output to fit a tool result, and the status lines that end it. rig keeps its
 //! own cutter and status texts private, so these reproduce them: the same first lines, error and
 //! failure lines from between, and last lines, and the same wording, so a command that ends in
-//! time reads as it did before jobs existed. `split_status` keeps recognising the lines.
+//! time reads as it did before jobs existed. `split_status` keeps recognising the status lines,
+//! except the output-limit line, which rig-tools no longer lists among them.
 
 use std::borrow::Cow;
 use std::io::{self, Write};

@@ -321,6 +321,23 @@ async fn an_in_root_dangling_symlink_goes_to_the_guardian() {
 
 #[cfg(unix)]
 #[tokio::test]
+async fn a_dangling_symlink_named_through_an_alias_of_the_root_goes_to_the_guardian() {
+    use std::os::unix::fs::symlink;
+    let (rig, fake) = repo_rig(&["tracked.txt"], "", false);
+    let work = rig.work().to_path_buf();
+    let aliases = tempfile::tempdir().unwrap();
+    let alias = aliases.path().join("alias");
+    symlink(&work, &alias).unwrap();
+    symlink(work.join("missing.txt"), work.join("dangling")).unwrap();
+    let through_alias = alias.join("dangling");
+    rig.check("write", write_args(through_alias.to_str().unwrap()))
+        .await;
+    assert_eq!(last_tier(&rig), Tier::Guardian);
+    assert_eq!(fake.calls(), 1);
+}
+
+#[cfg(unix)]
+#[tokio::test]
 async fn a_denied_write_through_a_dangling_link_out_of_the_root_creates_nothing() {
     use std::os::unix::fs::symlink;
     let fake = fake_guardian(guardian::deny("Test Rule"));

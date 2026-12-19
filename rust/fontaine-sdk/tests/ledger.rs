@@ -249,6 +249,7 @@ async fn a_failed_summarizer_call_leaves_the_context_unchanged_and_does_not_fail
             .await,
         CompactResult::Failed {
             usage: None,
+            calls: 0,
             falls_through: false
         }
     );
@@ -648,6 +649,7 @@ async fn asking_an_unlisted_model_to_summarize_warns_and_fails() {
         result,
         CompactResult::Failed {
             usage: None,
+            calls: 0,
             falls_through: false
         }
     );
@@ -738,6 +740,7 @@ async fn a_summarizer_that_ran_out_of_quota_fails_for_the_caller_to_move_on_with
         result,
         CompactResult::Failed {
             usage: None,
+            calls: 0,
             falls_through: true
         }
     );
@@ -802,6 +805,7 @@ async fn a_summarizer_failure_warns_with_its_whole_cause_chain() {
         result,
         CompactResult::Failed {
             usage: None,
+            calls: 0,
             falls_through: false
         }
     );
@@ -1418,10 +1422,17 @@ async fn a_threshold_compaction_keeps_a_tail_and_sums_a_split_turns_two_calls() 
     let result = session
         .compact_if_needed(&dynamic, CostBasis::Billed, &DenyAll)
         .await;
-    let CompactResult::Compacted { usage, summary, .. } = result else {
+    let CompactResult::Compacted {
+        usage,
+        calls,
+        summary,
+        ..
+    } = result
+    else {
         panic!("{result:?}");
     };
     assert_eq!(mock.request_count(), 2);
+    assert_eq!(calls, 2, "a split turn counts both summarizing calls");
     assert_eq!(usage.unwrap().input_tokens, Some(17));
     assert!(summary.contains("HISTORY-SUMMARY") && summary.contains("PREFIX-SUMMARY"));
     let after = load(&session.store(), CONVERSATION_LOG).unwrap();

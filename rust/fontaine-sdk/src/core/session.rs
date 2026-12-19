@@ -123,11 +123,15 @@ pub enum CompactResult {
     /// answers by trying its next entry, so the warning is left to whoever gives up.
     Failed {
         usage: Option<Usage>,
+        /// How many summarizing calls answered, which `usage` sums.
+        calls: u32,
         falls_through: bool,
     },
     /// The summary is saved. `before` and `after` are `estimate_tokens` of the conversation.
     Compacted {
         usage: Option<Usage>,
+        /// How many summarizing calls answered, which `usage` sums: two for a split turn.
+        calls: u32,
         before: u64,
         after: u64,
         /// The summary text that was saved.
@@ -150,13 +154,21 @@ pub type PreSummary<'a> =
     &'a (dyn Fn() -> futures::future::BoxFuture<'static, SummaryGate> + Send + Sync);
 
 impl CompactResult {
-    /// The summarizer call's usage, when it answered.
+    /// The summed usage of the summarizing calls that answered.
     pub fn usage(&self) -> Option<&Usage> {
         match self {
             CompactResult::Skipped => None,
             CompactResult::Failed { usage, .. } | CompactResult::Compacted { usage, .. } => {
                 usage.as_ref()
             }
+        }
+    }
+
+    /// How many summarizing calls answered.
+    pub fn calls(&self) -> u32 {
+        match self {
+            CompactResult::Skipped => 0,
+            CompactResult::Failed { calls, .. } | CompactResult::Compacted { calls, .. } => *calls,
         }
     }
 
@@ -614,14 +626,15 @@ impl Session {
     ) -> CompactResult {
         let model = main;
         let warn = |message: &str| warn(approver, message);
-        let failed = |usage| CompactResult::Failed {
+        let failed = |usage, calls| CompactResult::Failed {
             usage,
+            calls,
             falls_through: false,
         };
         let Some(spec) = model.spec() else {
             if matches!(reason, CompactReason::Asked { .. }) {
                 warn("the model's catalog entry is unknown, so it cannot be asked to summarize");
-                return failed(None);
+                return failed(None, 0);
             }
             return CompactResult::Skipped;
         };
@@ -635,7 +648,7 @@ impl Session {
                     "the conversation could not be read: {}",
                     chain(&e)
                 ));
-                return failed(None);
+                return failed(None, 0);
             }
         };
         let before = estimate_tokens(conversation.messages());
@@ -690,7 +703,7 @@ impl Session {
                     "the model cannot be asked to summarize: {}",
                     chain(&e)
                 ));
-                return failed(None);
+                return failed(None, 0);
             }
         };
         if requests.is_empty() {
@@ -699,6 +712,7 @@ impl Session {
         let separate = summarizer.is_some();
         let summarizer = summarizer.unwrap_or(main);
         let mut usage: Option<Usage> = None;
+        let mut calls = 0;
         let mut texts = Vec::new();
         for (label, mut request) in requests {
             fit_output(&mut request, spec, self.summary_cap);
@@ -720,23 +734,25 @@ impl Session {
                 Err(e) if crate::core::turn::provider_falls_through(&e) => {
                     return CompactResult::Failed {
                         usage,
+                        calls,
                         falls_through: true,
                     };
                 }
                 Err(e) => {
                     warn(&format!("the summarizing call failed: {}", chain(&e)));
-                    return failed(usage);
+                    return failed(usage, calls);
                 }
             };
             usage = Some(match usage {
                 Some(sum) => sum + response.usage,
                 None => response.usage,
             });
+            calls += 1;
             match summary_text(&response, label) {
                 Ok(text) => texts.push(text),
                 Err(e) => {
                     warn(&format!("the summary cannot be used: {}", chain(&e)));
-                    return failed(usage);
+                    return failed(usage, calls);
                 }
             }
         }
@@ -759,7 +775,7 @@ impl Session {
         };
         if apply_summary(&mut conversation, &prep.replaces, &state).is_none() {
             warn("the summary could not be applied");
-            return failed(usage);
+            return failed(usage, calls);
         }
         let after = estimate_tokens(conversation.messages());
         if let Err(e) = save_async(&self.store, CONVERSATION_LOG, &mut conversation).await {
@@ -767,11 +783,12 @@ impl Session {
                 "the compacted conversation could not be saved: {}",
                 chain(&e)
             ));
-            return failed(usage);
+            return failed(usage, calls);
         }
         self.context_was_reset();
         CompactResult::Compacted {
             usage,
+            calls,
             before,
             after,
             summary: state.summary,

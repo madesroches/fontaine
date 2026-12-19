@@ -171,6 +171,13 @@ impl Scope {
         fold(&self.primary().join(translated))
     }
 
+    /// `path` joined the way the file tools join it (`~` read as the home directory) and folded
+    /// lexically, before any symlink is followed.
+    pub fn joined(&self, path: &str) -> PathBuf {
+        let translated = translate(path, cfg!(windows)).unwrap_or_else(|| path.to_string());
+        fold(&(&Local as &dyn Workspace).join(self.primary(), translated.as_ref()))
+    }
+
     /// The root that holds `path`, and the path resolved the way the file tools open it.
     pub fn find(&self, path: &str) -> Result<(usize, PathBuf), ScopeError> {
         let out = || ScopeError::OutOfScope(path.to_string());
