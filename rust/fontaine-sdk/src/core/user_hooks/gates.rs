@@ -23,7 +23,7 @@ use crate::core::permissions::{Approver, HookError};
 
 /// What every gate keeps besides its frozen hook lists: the plugin layer a reload swaps, and
 /// whether hook-added context is kept from the model.
-#[derive(Clone, Default)]
+#[derive(Default)]
 pub(super) struct HookSet {
     plugins: Option<LivePlugins>,
     bare: bool,
