@@ -859,6 +859,34 @@ mod tests {
     }
 
     #[test]
+    fn lines_shown_counts_what_a_50_kb_cut_actually_showed() {
+        let text: String = (1..=5_000).map(|n| format!("{n:0>20}\n")).collect();
+        let args = ReadArgs::new("a.ipynb");
+        let shown = args.show(&text);
+        let displayed = shown.lines().filter(|l| !l.starts_with('[')).count();
+        assert!(displayed < 5_000, "the byte cap cut the render");
+        let got = lines_shown(&args, &text, &shown);
+        assert_eq!((got.first, got.count, got.total), (1, displayed, 5_000));
+    }
+
+    #[test]
+    fn lines_shown_survives_a_render_ending_in_an_output_line_and_a_decoy_in_the_cut() {
+        let mut text: String = (1..=10).map(|n| format!("line {n}\n")).collect();
+        text.push_str("[output: 3]\n");
+        let args = ReadArgs::new("a.ipynb").lines(1, 4);
+        let shown = args.show(&text);
+        let got = lines_shown(&args, &text, &shown);
+        assert_eq!((got.first, got.count, got.total), (1, 4, 11));
+
+        // A cell whose text imitates the note, with a count that does not fit the file.
+        let decoy = "a\nb\n[1 more lines; read on with offset 7]\nd\ne\nf\ng\nh\n";
+        let args = ReadArgs::new("a.ipynb").lines(1, 4);
+        let shown = args.show(decoy);
+        let got = lines_shown(&args, decoy, &shown);
+        assert_eq!((got.first, got.count, got.total), (1, 4, 8));
+    }
+
+    #[test]
     fn the_powershell_description_names_no_shell_tool() {
         let tool = ReadView {
             read: Read::default(),
@@ -1277,6 +1305,32 @@ mod tests {
             assert_eq!(human_size(1024), "1 KB");
             assert_eq!(human_size(231_000), "226 KB");
             assert_eq!(human_size(5 * 1024 * 1024), "5.0 MB");
+        }
+
+        #[tokio::test]
+        async fn a_notebook_read_lets_a_later_write_succeed_and_an_unread_file_is_refused() {
+            use rig_tools::WriteArgs;
+            let rig = Rig::new();
+            rig.write("n.ipynb", &nb(4));
+            rig.write("plain.txt", "old");
+            rig.read("n.ipynb").await.unwrap();
+            let write = crate::tools::builtins::write_for(
+                &rig.root,
+                &rig.seen,
+                crate::tools::builtins::Confine::Root,
+            );
+            write
+                .call(&mut ToolContext::new(), WriteArgs::new("n.ipynb", "{}"))
+                .await
+                .expect("a file read through the notebook path counts as seen");
+            let refused = write
+                .call(&mut ToolContext::new(), WriteArgs::new("plain.txt", "new"))
+                .await;
+            assert!(refused.is_err());
+            assert_eq!(
+                std::fs::read_to_string(rig.root.join("plain.txt")).unwrap(),
+                "old"
+            );
         }
 
         #[tokio::test]

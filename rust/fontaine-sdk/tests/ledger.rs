@@ -1359,3 +1359,169 @@ fn a_ledger_without_the_start_record_says_nothing_about_when_an_operation_began(
         .unwrap();
     assert_eq!(ledger.view().git_operation_at_start, Some(None));
 }
+
+fn usage_of(input: u64) -> Usage {
+    Usage::new().input_tokens(input).output_tokens(1)
+}
+
+#[tokio::test]
+async fn an_asked_compaction_keeps_only_the_newest_message_in_one_capped_call() {
+    let w = World::new();
+    let (mut session, _) = session_with_history(&w, 6);
+    session.set_autocompact_window(Some(2_000));
+    let (mock, dynamic) = model(
+        Some(small_window_spec(100_000)),
+        vec![MockTurn::text("ASKED-SUMMARY")],
+    );
+    let before = load(&session.store(), CONVERSATION_LOG).unwrap();
+    let newest = format!("{:?}", before.messages().last().unwrap());
+    let result = session
+        .compact(
+            &dynamic,
+            CompactReason::Asked {
+                focus: String::new(),
+            },
+            &DenyAll,
+        )
+        .await;
+    assert!(
+        matches!(result, CompactResult::Compacted { .. }),
+        "{result:?}"
+    );
+    assert_eq!(mock.request_count(), 1);
+    let after = load(&session.store(), CONVERSATION_LOG).unwrap();
+    assert_eq!(
+        after.messages().len(),
+        2,
+        "one summary entry and the newest message"
+    );
+    assert!(format!("{:?}", after.messages()[0]).contains("ASKED-SUMMARY"));
+    assert_eq!(format!("{:?}", after.messages()[1]), newest);
+    // The summary cap (a quarter of the 2,000-token window) caps the reply.
+    let most = mock.requests()[0].max_tokens.expect("a capped reply");
+    assert!(most <= 500, "{most}");
+}
+
+#[tokio::test]
+async fn a_threshold_compaction_keeps_a_tail_and_sums_a_split_turns_two_calls() {
+    let w = World::new();
+    let (session, _) = session_with_history(&w, 8);
+    let (mock, dynamic) = model(
+        Some(small_window_spec(1_000)),
+        vec![
+            MockTurn::text("HISTORY-SUMMARY").with_usage(usage_of(10)),
+            MockTurn::text("PREFIX-SUMMARY").with_usage(usage_of(7)),
+        ],
+    );
+    let before = load(&session.store(), CONVERSATION_LOG).unwrap();
+    let last = format!("{:?}", before.messages().last().unwrap());
+    let result = session
+        .compact_if_needed(&dynamic, CostBasis::Billed, &DenyAll)
+        .await;
+    let CompactResult::Compacted { usage, summary, .. } = result else {
+        panic!("{result:?}");
+    };
+    assert_eq!(mock.request_count(), 2);
+    assert_eq!(usage.unwrap().input_tokens, Some(17));
+    assert!(summary.contains("HISTORY-SUMMARY") && summary.contains("PREFIX-SUMMARY"));
+    let after = load(&session.store(), CONVERSATION_LOG).unwrap();
+    assert!(
+        after.messages().len() >= 2,
+        "a tail stays after the summary"
+    );
+    assert_eq!(format!("{:?}", after.messages().last().unwrap()), last);
+}
+
+#[tokio::test]
+async fn a_failing_second_call_of_a_split_turn_reports_the_first_calls_usage() {
+    let w = World::new();
+    let (session, _) = session_with_history(&w, 8);
+    let (mock, dynamic) = model(
+        Some(small_window_spec(1_000)),
+        vec![
+            MockTurn::text("HISTORY-SUMMARY").with_usage(usage_of(10)),
+            MockTurn::error("boom"),
+        ],
+    );
+    let before = saved_texts(&session);
+    let result = session
+        .compact_if_needed(&dynamic, CostBasis::Billed, &DenyAll)
+        .await;
+    assert_eq!(mock.request_count(), 2);
+    let CompactResult::Failed { usage, .. } = result else {
+        panic!("{result:?}");
+    };
+    assert_eq!(
+        usage.expect("the first call's usage").input_tokens,
+        Some(10)
+    );
+    assert_eq!(saved_texts(&session), before);
+}
+
+#[tokio::test]
+async fn a_32k_model_with_no_window_setting_keeps_at_most_a_quarter_of_its_input_limit() {
+    let w = World::new();
+    let (session, _) = session_with_history(&w, 60);
+    let (_, dynamic) = model(
+        Some(small_window_spec(32_000)),
+        vec![MockTurn::text("SUMMARY-A"), MockTurn::text("SUMMARY-B")],
+    );
+    let result = session
+        .compact_if_needed(&dynamic, CostBasis::Billed, &DenyAll)
+        .await;
+    assert!(
+        matches!(result, CompactResult::Compacted { .. }),
+        "{result:?}"
+    );
+    let after = load(&session.store(), CONVERSATION_LOG).unwrap();
+    let kept = rig_memory::estimate_tokens(&after.messages()[1..]);
+    // A quarter of 32,000, and at most one message over where the walk back stopped.
+    assert!(kept <= 8_000 + 700, "{kept}");
+    assert!(kept > 0);
+}
+
+#[tokio::test]
+async fn a_0_46_era_session_loads_is_labelled_and_compacts_again() {
+    use fontaine_sdk::core::export::compaction_summaries;
+    use rig_core::conversation::{Aside, Entry};
+    let w = World::new();
+    let session = Session::create(&w.data, SESSION_ID).unwrap();
+    let mut conversation = load(&session.store(), CONVERSATION_LOG).unwrap();
+    // An old summary: no 0.47 frame around its text, and a 0.46 compaction aside beside it.
+    let old = conversation
+        .push(Entry::new(Message::user("OLD-ERA-SUMMARY")).by(rig_memory::summary_author()));
+    conversation.add_aside(Aside::new(
+        "rig.compaction",
+        rig_memory::summary_author(),
+        serde_json::json!({"summary": "OLD-ERA-SUMMARY"}),
+    ));
+    for i in 0..8 {
+        conversation.extend([
+            Message::user(format!("question {i}: {}", "lorem ipsum ".repeat(100))),
+            Message::assistant(format!("answer {i}: {}", "dolor sit ".repeat(100))),
+        ]);
+    }
+    save(&session.store(), CONVERSATION_LOG, &mut conversation).unwrap();
+
+    let loaded = load(&session.store(), CONVERSATION_LOG).unwrap();
+    assert_eq!(compaction_summaries(&loaded), vec![old]);
+    assert_eq!(summary_state(&loaded).summary, "OLD-ERA-SUMMARY");
+
+    let (mock, dynamic) = model(
+        Some(small_window_spec(1_000)),
+        vec![MockTurn::text("NEW-SUMMARY"), MockTurn::text("NEW-PREFIX")],
+    );
+    let result = session
+        .compact_if_needed(&dynamic, CostBasis::Billed, &DenyAll)
+        .await;
+    assert!(
+        matches!(result, CompactResult::Compacted { .. }),
+        "{result:?}"
+    );
+    let sent = format!("{:?}", mock.requests()[0]);
+    assert!(
+        sent.contains("OLD-ERA-SUMMARY"),
+        "the update builds on the old summary"
+    );
+    assert!(saved_texts(&session)[0].contains("NEW-SUMMARY"));
+}

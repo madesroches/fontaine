@@ -1392,3 +1392,30 @@ async fn a_slow_session_end_hook_is_cut_off_at_the_shared_deadline() {
     assert!(took >= Duration::from_millis(500), "{took:?}");
     assert!(took < Duration::from_secs(4), "{took:?}");
 }
+
+#[tokio::test]
+async fn a_threshold_compactions_hook_focus_reaches_every_request_exactly_once() {
+    let world = common::World::new();
+    world.user_file(&hook_toml(
+        "pre_compact",
+        "",
+        &["--reply", "keep the API names"],
+    ));
+    let warnings = Arc::new(Recording::default());
+    let (runtime, main) = compacting_runtime(&world, warnings, true);
+    let result = runtime.compact_with(CompactReason::Threshold).await;
+    assert!(
+        matches!(result, CompactResult::Compacted { .. }),
+        "{result:?}"
+    );
+    let requests = main.requests();
+    assert!(!requests.is_empty());
+    for request in requests {
+        let sent = serde_json::to_string(&request).unwrap();
+        assert_eq!(
+            sent.matches("Additional focus: keep the API names").count(),
+            1,
+            "{sent}"
+        );
+    }
+}

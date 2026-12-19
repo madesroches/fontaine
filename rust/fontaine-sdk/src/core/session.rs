@@ -1349,6 +1349,12 @@ mod tests {
         assert_eq!(request.max_tokens, Some(500));
 
         let mut request = CompletionRequest::new(rig_core::message::Message::user("hi"));
+        spec.context_window = Some(10_000);
+        fit_output(&mut request, &spec, 20_000);
+        let fitted = request.max_tokens.expect("fitted to the window");
+        assert!(fitted > 0 && fitted < 10_000, "{fitted}");
+
+        let mut request = CompletionRequest::new(rig_core::message::Message::user("hi"));
         spec.context_window = None;
         fit_output(&mut request, &spec, 500);
         assert_eq!(request.max_tokens, None);

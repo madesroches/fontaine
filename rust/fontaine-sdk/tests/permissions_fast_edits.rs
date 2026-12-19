@@ -319,6 +319,27 @@ async fn an_in_root_dangling_symlink_goes_to_the_guardian() {
     assert_eq!(fake.calls(), 2);
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn a_denied_write_through_a_dangling_link_out_of_the_root_creates_nothing() {
+    use std::os::unix::fs::symlink;
+    let fake = fake_guardian(guardian::deny("Test Rule"));
+    let rig = Rig::with(Options::new(Auto).guardian(fake.guardian.clone()));
+    git_init(rig.work());
+    let outside = tempfile::tempdir().unwrap();
+    let target = outside.path().join("missing.txt");
+    symlink(&target, rig.work().join("dangling")).unwrap();
+    let decision = rig.check("write", write_args("dangling")).await;
+    assert!(!allowed(&decision));
+    assert_eq!(last_tier(&rig), Tier::Guardian);
+    // A denial is retried, so the exact count is not the point: it was judged.
+    assert!(
+        fake.calls() >= 1,
+        "judged as an external write, not a fast edit"
+    );
+    assert!(!target.exists());
+}
+
 #[tokio::test]
 async fn a_new_file_in_a_root_that_is_not_a_git_work_tree_skips_the_guardian() {
     let fake = fake_guardian(guardian::allow(0.95));
