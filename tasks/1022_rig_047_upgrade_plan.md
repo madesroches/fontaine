@@ -172,7 +172,7 @@ Fontaine keeps its own triggers and gate; rig-memory 0.47.2 supplies cut, reques
      len), 1, false)` (the nearest allowed cut at or after the newest non-empty message, so the newest
      message stays as in 0.46) then `prepare_compaction_at(&conv, first_kept)`; `Threshold` →
      `prepare_compaction(&conv, keep, false)`; `Overflow` → `prepare_compaction(&conv, keep, true)`,
-     where `keep = KEEP_RECENT_TOKENS.min(input_limit / 4).min(summary_cap)`
+     where `keep = spec.input_limit().map_or(KEEP_RECENT_TOKENS, |l| KEEP_RECENT_TOKENS.min(u64::from(l) / 4)).min(summary_cap)`
      (0.46's `CompactionPolicy::keep`). `None` → `Skipped`.
   2. PreCompact gate runs as today; its focus and the `Asked` focus join the instructions (step 3).
   3. rig's `with_focus` emits ONE `\n\nAdditional focus: {instructions.trim()}`, so `instructions` is
@@ -189,7 +189,10 @@ Fontaine keeps its own triggers and gate; rig-memory 0.47.2 supplies cut, reques
      `turn_prefix_request(&prep.turn_prefix, &instructions, spec, None)` when `turn_prefix` is
      non-empty (the split-turn two-call path). `instructions` also states the cap ("Keep the summary
      under N tokens.", N = `summary_cap`) so the model aims under it, and each request's `max_tokens`
-     is clamped to it: `request.max_tokens = Some(request.max_tokens.map_or(cap, |m| m.min(cap)))`
+     is clamped to it: `request.max_tokens = request.max_tokens.map(|m| m.min(cap))`; when that is None and
+     `spec.context_window` is known, `Some(rig_memory::clamp_max_tokens(spec, input, cap))` where `input` is the
+     request's estimated tokens (`rig_memory::request_tokens` over its preamble and messages); when neither the
+     output limit nor the window is known, `max_tokens` stays unset, as in 0.46
      (0.47 asks for the full output limit, and a cap enforced only through `max_tokens` would make
      the model hit the limit and `summary_text` reject it as truncated). With a separate summarizer,
      clear `request.options.cache`, `options.cache_key` and `cache_points` before calling it, as today
@@ -197,7 +200,9 @@ Fontaine keeps its own triggers and gate; rig-memory 0.47.2 supplies cut, reques
      different provider can refuse its explicit no-cache option. With the main model as summarizer, send
      the request as rig builds it. An `UnsupportedOption` error warns and fails like a plan error did.
   5. Calls run sequentially through `summarizer.call`; fall-through and failure handling as today.
-     Usage of both calls is summed for `CompactResult`.
+     Usage of both calls is summed for `CompactResult`. On the split-turn path, once a call has answered,
+     every later `CompactResult::Failed` (including `falls_through: true`) carries the usage summed so far;
+     `usage: None` is only for the call's own error before anything answered.
   6. Text: `summary_text(&resp, "summarization")` / `"turn prefix summarization"`; combine with
      `merge_split_turn(history, prefix)` when a turn was split, where `history` is the first call's
      `summary_text` when `to_summarize` is non-empty, else `no_history(prep.previous.as_ref())`.
@@ -296,7 +301,8 @@ Fontaine keeps its own triggers and gate; rig-memory 0.47.2 supplies cut, reques
   call, so an added read would panic or swap the link). In `headless_tools.rs` (~464–504), add a read
   first, script a second judge verdict for it, and shift the `decisions[]` assertions.
 - `docs/tools.md` (write rule), `tasks/design/permissions.md` (~49, `rig_tools::fs::place`),
-  `docs/tui.md` (~905), `CHANGELOG.md`, `tasks/fontaine_harness_plan.md`
+  `tasks/design/research-findings.md` (~232), `docs/tui.md` (~905), `docs/telemetry.md` (~106),
+  `docs/headless.md` (~170), `CHANGELOG.md`, `tasks/fontaine_harness_plan.md`
 
 ## Decisions
 
@@ -306,6 +312,10 @@ Fontaine keeps its own triggers and gate; rig-memory 0.47.2 supplies cut, reques
 ## Documentation
 
 - `tasks/design/permissions.md` (~49): `rig_tools::fs::place` → `<dyn Workspace>::place` / `Root::place`.
+- `tasks/design/research-findings.md` (~232): rig-tools file tools hold a `Root { workspace, base, confine }`, and
+  `Root::place` / `<dyn Workspace>::place` resolve paths (`fs::place` and the per-tool `confine` field are gone).
+- `docs/telemetry.md` (~106-107, "around the summarizer call") and `docs/headless.md` (~170, "compacted by a
+  summarizing call"): make the call plural (a split-turn compaction makes two).
 - `docs/tui.md` (~905) and the `core/context.rs` module doc: the messages row counts the way the compaction
   trigger does; the prompt, instruction and tool rows use rig's byte heuristic.
 - `docs/tools.md`: `write` refuses to replace a file not read first (or changed since); a dangling
@@ -340,7 +350,9 @@ Unit and integration (no live APIs):
   (conversation after compaction = one summary entry + the newest message kept) with exactly one
   model call (`request_count()==1`, as `tests/ledger.rs` asserts); `Threshold` keeps a tail; a split
   turn under `Threshold` makes two model calls and sums usage (mock model with two turns); the
-  `summary_cap` caps `max_tokens`; a 32k model with no `autocompact_window` keeps at most `input_limit / 4`. The unit tests
+  `summary_cap` caps `max_tokens`; a spec with a window but no `max_output_tokens` gets a `max_tokens` fitted
+  to the window, and a spec with neither gets none; a two-turn mock where the second turn errors asserts
+  `Failed { usage: Some(_) }` with the first call's usage; a 32k model with no `autocompact_window` keeps at most `input_limit / 4`. The unit tests
   `a_small_window_leaves_the_summarizer_a_budget` (~1218) and `large_window_keeps_default_limits` (~1280)
   are deleted with `fitted_policy`.
 - A `Threshold` compaction whose PreCompact hook returns focus produces a request containing
