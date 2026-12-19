@@ -94,7 +94,7 @@ candle-core = { version = "=0.11.1", default-features = false }
 candle-nn = { version = "=0.11.1", default-features = false }
 candle-transformers = { version = "=0.11.1", default-features = false }
 tokenizers = { version = "=0.23.2", default-features = false, features = ["fancy-regex"] }
-htmd = "=0.6.1"
+htmd = "=0.8.0"
 ignore = "=0.4.35"
 globset = "=0.4.22"
 regex = "=1.13.2"
