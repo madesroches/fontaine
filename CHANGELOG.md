@@ -66,6 +66,12 @@ All notable changes are recorded here. The format follows
 ### Changed
 
 - The rig crates move to 0.47.2 (#1022). `write` refuses to replace an existing file that was not read since the run started or changed since it was read (the read record does not survive `--resume`/`--continue`). Compaction summaries follow rig's pi-style sections, with Fontaine's evidence rules as additional focus; `/compact` still keeps the newest message and makes one model call, while a threshold compaction that splits a turn makes two. A dangling symlink leaving a root is judged as an external write. `read` notes CRLF or mixed line endings. Token estimates count UTF-16 characters / 4 instead of bytes / 4, without the 4-token per-message overhead in the trigger count, so `/context` numbers and the threshold point move slightly.
+- `rmcp` is upgraded to 3.16.0, which uses a stored OAuth token only for the authorization server
+  it was issued by. A login saved by an older build for a server whose metadata named no issuer is
+  cleared at the next connect, and the server fails with the `fontaine mcp login <name>` hint: sign
+  in once more. For an HTTP server whose metadata endpoints all answer 404/403 or similar, a login
+  recorded for an issuer is cleared too; a 5xx or transport error fails the connect and clears
+  nothing (#1023).
 - The CI workflows share their repeated setup: the dist install, the Android build setup and the APK
   signing step are scripts and composite actions under `.github/`, the dist version is read from
   `rust/Cargo.toml`, `sdk-compat` and the nightly pg2 run use the dependency cache, and the Android
