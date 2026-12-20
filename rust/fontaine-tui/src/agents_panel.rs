@@ -10,13 +10,9 @@ use fontaine_sdk::agents::runner::ChildStatus;
 use fontaine_sdk::tools::display::compact_count;
 use fontaine_sdk::tools::jobs::format_age;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
-use ratatui::style::{Modifier, Style};
-use ratatui::text::Line;
 
-use crate::agent_list::wrapped_dimming_id;
-use crate::input::wrap;
+use crate::overlay_view::{OverlayView, OverlayWidget, PanelLine, PanelText, PanelView};
 use crate::picker::ListCursor;
-use crate::theme::Theme;
 
 /// One row, as the driver reads it from the agent tree.
 #[derive(Clone, Debug, PartialEq)]
@@ -241,8 +237,12 @@ impl AgentsPanel {
     pub fn selected_id(&self) -> Option<String> {
         self.rows.get(self.selected.get()).map(|r| r.id.clone())
     }
+}
 
-    pub fn handle_key(&mut self, key: KeyEvent) -> PanelKey {
+impl OverlayWidget for AgentsPanel {
+    type Key = PanelKey;
+
+    fn handle_key(&mut self, key: KeyEvent) -> PanelKey {
         if key.kind == KeyEventKind::Release {
             return PanelKey::None;
         }
@@ -276,36 +276,29 @@ impl AgentsPanel {
         PanelKey::None
     }
 
-    pub fn body(&self, width: usize, theme: &Theme) -> Vec<Line<'static>> {
-        let bold = Style::default().add_modifier(Modifier::BOLD);
-        let dim = Style::default().add_modifier(Modifier::DIM);
-        if self.len() == 0 && self.board.is_empty() {
-            return vec![Line::styled(
-                "No subagents or background jobs have been started.",
-                dim,
-            )];
-        }
+    fn view_model(&self) -> OverlayView {
+        let text = |text: String, dim: bool| PanelText { text, dim };
         let mut out = Vec::new();
+        let mut selected = None;
         if !self.rows.is_empty() {
-            out.push(Line::styled("Subagents", bold.fg(theme.heading)));
+            out.push(PanelLine::Heading {
+                text: "Subagents".into(),
+            });
         }
         for (i, row) in self.rows.iter().enumerate() {
-            let marker = if i == self.selected.get() { ">" } else { " " };
+            if i == self.selected.get() {
+                selected = Some(out.len());
+            }
             let indent = "  ".repeat(row.depth.saturating_sub(1));
             let head = format!(
-                "{marker} {indent}{} ({}) {} {} {}",
+                "{indent}{} ({}) {} {} {}",
                 row.name,
                 row.id,
                 row.agent_type,
                 row.model,
                 row_label(row.status, row.idle)
             );
-            let style = if i == self.selected.get() {
-                bold.add_modifier(Modifier::REVERSED)
-            } else {
-                Style::default()
-            };
-            out.extend(wrapped_dimming_id(&head, &row.id, width, style));
+            let mut details = Vec::new();
             let spend = spend_text(&SpendView {
                 tokens: row.tokens,
                 token_budget: row.token_budget,
@@ -319,52 +312,49 @@ impl AgentsPanel {
             } else {
                 spend
             };
-            for piece in wrap(&format!("    {spend}"), width) {
-                out.push(Line::styled(piece, dim));
-            }
+            details.push(text(format!("    {spend}"), true));
             if let Some(why) = &row.stopped_because {
-                for piece in wrap(&format!("    stopped: {why}"), width) {
-                    out.push(Line::styled(piece, dim));
-                }
+                details.push(text(format!("    stopped: {why}"), true));
             }
+            out.push(PanelLine::Entry {
+                head,
+                dim_tag: Some(format!("({})", row.id)),
+                details,
+            });
         }
         if !self.jobs.is_empty() {
-            out.push(Line::styled("Background jobs", bold.fg(theme.heading)));
+            out.push(PanelLine::Heading {
+                text: "Background jobs".into(),
+            });
         }
         for (i, job) in self.jobs.iter().enumerate() {
-            let selected = self.rows.len() + i == self.selected.get();
-            let marker = if selected { ">" } else { " " };
+            if self.rows.len() + i == self.selected.get() {
+                selected = Some(out.len());
+            }
             let kind = if job.monitor { "monitor " } else { "" };
             let owner = job
                 .owner_name
                 .as_ref()
                 .map_or_else(String::new, |name| format!(" ({name})"));
             let head = format!(
-                "{marker} {}{owner} {kind}{} {}",
+                "{}{owner} {kind}{} {}",
                 job.id,
                 job.state,
                 format_age(job.age)
             );
-            let style = if selected {
-                bold.add_modifier(Modifier::REVERSED)
-            } else {
-                Style::default()
-            };
-            for piece in wrap(&head, width) {
-                out.push(Line::styled(piece, style));
-            }
             let command = job.command.lines().next().unwrap_or_default();
-            for piece in wrap(&format!("    {command}"), width) {
-                out.push(Line::styled(piece, dim));
-            }
+            out.push(PanelLine::Entry {
+                head,
+                dim_tag: None,
+                details: vec![text(format!("    {command}"), true)],
+            });
         }
         let mut shown: Option<&str> = None;
         for task in &self.board {
             if shown != Some(task.board.as_str()) {
-                out.push(Line::styled(
-                    format!("Board of {}", task.board),
-                    bold.fg(theme.heading),
-                ));
+                out.push(PanelLine::Heading {
+                    text: format!("Board of {}", task.board),
+                });
                 shown = Some(task.board.as_str());
             }
             let title: String = task
@@ -372,36 +362,39 @@ impl AgentsPanel {
                 .chars()
                 .map(|c| if c.is_control() { ' ' } else { c })
                 .collect();
-            for piece in wrap(&format!("  {} {} {title}", task.id, task.status), width) {
-                out.push(Line::raw(piece));
-            }
+            out.push(PanelLine::Text(text(
+                format!("  {} {} {title}", task.id, task.status),
+                false,
+            )));
             let owner = task.owner.as_deref().unwrap_or("nobody");
             let blocked = if task.blocked_by.is_empty() {
                 String::new()
             } else {
                 format!(" · blocked by {}", task.blocked_by.join(", "))
             };
-            for piece in wrap(&format!("    owner: {owner}{blocked}"), width) {
-                out.push(Line::styled(piece, dim));
-            }
+            out.push(PanelLine::Text(text(
+                format!("    owner: {owner}{blocked}"),
+                true,
+            )));
         }
-        out
-    }
-
-    pub fn footer(&self) -> Vec<Line<'static>> {
-        let dim = Style::default().add_modifier(Modifier::DIM);
-        let hint = if self.len() == 0 {
+        let keys = if self.len() == 0 {
             "Esc closes"
         } else {
             "up/down select · Enter views an agent · x kills · Esc closes"
         };
-        vec![Line::styled(hint, dim)]
+        OverlayView::Panel(PanelView {
+            rows: out,
+            selected,
+            empty: Some("No subagents or background jobs have been started.".into()),
+            keys: keys.into(),
+        })
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::theme::Theme;
 
     fn row(id: &str, status: ChildStatus) -> PanelRow {
         PanelRow {
@@ -423,6 +416,10 @@ mod tests {
         }
     }
 
+    fn body_of(panel: &AgentsPanel, width: usize) -> Vec<ratatui::text::Line<'static>> {
+        crate::overlay_view::render(&panel.view_model(), width, 20, &Theme::default(), false).0
+    }
+
     fn key(code: KeyCode) -> KeyEvent {
         KeyEvent::new(code, KeyModifiers::NONE)
     }
@@ -431,8 +428,7 @@ mod tests {
     fn a_row_shows_status_and_spend_against_budget() {
         let mut panel = AgentsPanel::new();
         panel.set_rows(vec![row("agent-1", ChildStatus::Killed)]);
-        let text: String = panel
-            .body(80, &Theme::default())
+        let text: String = body_of(&panel, 80)
             .iter()
             .map(|l| l.to_string())
             .collect::<Vec<_>>()
@@ -566,8 +562,7 @@ mod tests {
         uncapped.token_budget = None;
         uncapped.cost_budget = None;
         panel.set_rows(vec![uncapped]);
-        let text: String = panel
-            .body(80, &Theme::default())
+        let text: String = body_of(&panel, 80)
             .iter()
             .map(|l| l.to_string())
             .collect::<Vec<_>>()
@@ -628,8 +623,7 @@ mod tests {
         let mut panel = AgentsPanel::new();
         panel.set_rows(vec![row("agent-1", ChildStatus::Running)]);
         panel.set_jobs(vec![job("job-3f2a", true), job("job-9c01", false)]);
-        let text: String = panel
-            .body(80, &Theme::default())
+        let text: String = body_of(&panel, 80)
             .iter()
             .map(|l| l.to_string())
             .collect::<Vec<_>>()
@@ -660,8 +654,7 @@ mod tests {
         let mut owned = job("job-3f2a", true);
         owned.owner_name = Some("fixer".into());
         panel.set_jobs(vec![owned]);
-        let text: String = panel
-            .body(80, &Theme::default())
+        let text: String = body_of(&panel, 80)
             .iter()
             .map(|l| l.to_string())
             .collect::<Vec<_>>()
@@ -684,6 +677,162 @@ mod tests {
         assert_eq!(writing_text(12_345), "writing 12.3k chars");
     }
 
+    fn task(board: &str, id: &str, title: &str, owner: Option<&str>) -> BoardRow {
+        BoardRow {
+            board: board.into(),
+            id: id.into(),
+            title: title.into(),
+            status: "open".into(),
+            owner: owner.map(str::to_string),
+            blocked_by: if id == "t2" {
+                vec!["t1".into()]
+            } else {
+                vec![]
+            },
+        }
+    }
+
+    fn boards() -> Vec<BoardRow> {
+        vec![
+            task("lead", "t1", "write the\x1b[31m printer", Some("fixer")),
+            task("lead", "t2", "ship it", None),
+            task("fixer", "t1", "review", Some("lead")),
+        ]
+    }
+
+    fn fixture(select: usize) -> AgentsPanel {
+        let mut panel = AgentsPanel::new();
+        let mut nested = row("agent-3", ChildStatus::Running);
+        nested.depth = 2;
+        nested.writing = 4200;
+        nested.stopped_because = Some("its token budget is spent".into());
+        let mut owned = job("job-3f2a", true);
+        owned.owner_name = Some("fixer".into());
+        panel.set_rows(vec![row("agent-1", ChildStatus::Done), nested]);
+        panel.set_jobs(vec![owned]);
+        panel.set_board(boards());
+        panel.selected = ListCursor::at(select);
+        panel
+    }
+
+    fn drawn(panel: &AgentsPanel, width: usize) -> Vec<String> {
+        crate::overlay_view::drawn(&panel.view_model(), width)
+    }
+
+    #[test]
+    fn the_panel_with_a_job_selected_is_drawn_exactly() {
+        assert_eq!(drawn(&fixture(2), 100), job_selected());
+    }
+
+    #[test]
+    fn the_panel_with_the_nested_agent_selected_is_drawn_exactly() {
+        assert_eq!(drawn(&fixture(1), 100), nested_selected());
+    }
+
+    #[test]
+    fn a_wrapped_nested_head_splits_the_id_tag_exactly() {
+        let mut panel = fixture(1);
+        panel.set_board(Vec::new());
+        panel.set_jobs(Vec::new());
+        assert_eq!(drawn(&panel, 20), narrow());
+    }
+
+    #[test]
+    fn an_empty_panel_is_drawn_exactly() {
+        assert_eq!(drawn(&AgentsPanel::new(), 80), EMPTY);
+    }
+
+    #[test]
+    fn a_boards_only_panel_is_drawn_exactly() {
+        let mut panel = AgentsPanel::new();
+        panel.set_board(boards());
+        assert_eq!(drawn(&panel, 80), boards_only());
+    }
+
+    const KEYS: &str = "[D] «up/down select · Enter views an agent · x kills · Esc closes»-";
+
+    const BOARDS: [&str; 8] = [
+        "[BH] «Board of lead»-",
+        "[-] «  t1 open write the [31m printer»-",
+        "[D] «    owner: fixer»-",
+        "[-] «  t2 open ship it»-",
+        "[D] «    owner: nobody · blocked by t1»-",
+        "[BH] «Board of fixer»-",
+        "[-] «  t1 open review»-",
+        "[D] «    owner: lead»-",
+    ];
+
+    fn expected(parts: &[&[&str]]) -> Vec<String> {
+        parts
+            .iter()
+            .flat_map(|p| p.iter())
+            .map(|s| s.to_string())
+            .collect()
+    }
+
+    fn job_selected() -> Vec<String> {
+        expected(&[
+            &[
+                "[BH] «Subagents»-",
+                "[-] «  agent-1 »- «(agent-1)»D « worker m/x done»-",
+                "[D] «    1.2k / 200k tok · $0.0042 / $2.00»-",
+                "[-] «    agent-3 »- «(agent-3)»D « worker m/x running»-",
+                "[D] «    1.2k / 200k tok · $0.0042 / $2.00 · writing 4.2k chars»-",
+                "[D] «    stopped: its token budget is spent»-",
+                "[BH] «Background jobs»-",
+                "[BR] «> job-3f2a (fixer) running 4m12s»-",
+                "[D] «    npm start»-",
+            ],
+            &BOARDS,
+            &[KEYS],
+        ])
+    }
+
+    fn nested_selected() -> Vec<String> {
+        expected(&[
+            &[
+                "[BH] «Subagents»-",
+                "[-] «  agent-1 »- «(agent-1)»D « worker m/x done»-",
+                "[D] «    1.2k / 200k tok · $0.0042 / $2.00»-",
+                "[BR] «>   agent-3 »- «(agent-3)»D « worker m/x running»-",
+                "[D] «    1.2k / 200k tok · $0.0042 / $2.00 · writing 4.2k chars»-",
+                "[D] «    stopped: its token budget is spent»-",
+                "[BH] «Background jobs»-",
+                "[-] «  job-3f2a (fixer) running 4m12s»-",
+                "[D] «    npm start»-",
+            ],
+            &BOARDS,
+            &[KEYS],
+        ])
+    }
+
+    fn narrow() -> Vec<String> {
+        expected(&[&[
+            "[BH] «Subagents»-",
+            "[-] «  agent-1 »- «(agent-1)»D « »-",
+            "[-] «»- «»D «worker m/x done»-",
+            "[D] «    1.2k / 200k tok »-",
+            "[D] «· $0.0042 / $2.00»-",
+            "[BR] «>   agent-3 »- «(agent-3»D «»-",
+            "[BR] «»- «)»D « worker m/x running»-",
+            "[D] «    1.2k / 200k tok »-",
+            "[D] «· $0.0042 / $2.00 · »-",
+            "[D] «writing 4.2k chars»-",
+            "[D] «    stopped: its tok»-",
+            "[D] «en budget is spent»-",
+            KEYS,
+        ]])
+    }
+
+    const EMPTY: [&str; 2] = [
+        "[D] «No subagents or background jobs have been started.»-",
+        "[D] «Esc closes»-",
+    ];
+
+    fn boards_only() -> Vec<String> {
+        expected(&[&BOARDS, &["[D] «Esc closes»-"]])
+    }
+
     #[test]
     fn a_running_row_shows_writing_on_the_spend_line_and_a_done_row_does_not() {
         let mut panel = AgentsPanel::new();
@@ -692,8 +841,7 @@ mod tests {
         let mut done = row("agent-2", ChildStatus::Done);
         done.writing = 4200;
         panel.set_rows(vec![running, done]);
-        let text: Vec<String> = panel
-            .body(120, &Theme::default())
+        let text: Vec<String> = body_of(&panel, 120)
             .iter()
             .map(|l| l.spans.iter().map(|s| s.content.as_ref()).collect())
             .collect();

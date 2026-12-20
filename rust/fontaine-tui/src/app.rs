@@ -1276,12 +1276,14 @@ impl App {
         self.recent_warnings.push_back(message.to_string());
     }
 
-    /// The view model of the picker `layer` names, when it is open.
-    pub(crate) fn list_overlay(&self, layer: Layer) -> Option<OverlayView> {
+    /// The view model of the overlay `layer` names, when it is open.
+    pub(crate) fn overlay_view(&self, layer: Layer) -> Option<OverlayView> {
         match layer {
             Layer::Models => self.models.as_ref().map(OverlayWidget::view_model),
             Layer::Resume => self.resume.as_ref().map(OverlayWidget::view_model),
             Layer::Rewind => self.rewind.as_ref().map(OverlayWidget::view_model),
+            Layer::Denied => self.denied.as_ref().map(OverlayWidget::view_model),
+            Layer::Agents => self.agents.as_ref().map(OverlayWidget::view_model),
             _ => None,
         }
     }
@@ -1599,7 +1601,7 @@ impl App {
                 let Some(list) = &mut self.denied else {
                     unreachable!("the denied list is the top layer, so it is open")
                 };
-                return match list.handle_key(key) {
+                return match OverlayWidget::handle_key(list, key) {
                     DeniedKey::None => Action::None,
                     DeniedKey::Close => {
                         self.denied = None;
@@ -1815,7 +1817,7 @@ impl App {
                 let Some(panel) = &mut self.agents else {
                     unreachable!("agents is the top layer, so it is open")
                 };
-                return match panel.handle_key(key) {
+                return match OverlayWidget::handle_key(panel, key) {
                     PanelKey::None => Action::None,
                     PanelKey::Close => {
                         self.agents = None;

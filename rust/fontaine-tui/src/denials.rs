@@ -14,6 +14,7 @@ use tokio::sync::oneshot;
 
 use crate::confirm_prompt::ANSWER_GRACE;
 use crate::input::wrap;
+use crate::overlay_view::{OverlayView, OverlayWidget, PanelLine, PanelText, PanelView};
 use crate::picker::{ListCursor, Pick};
 use crate::theme::Theme;
 
@@ -47,8 +48,12 @@ impl DeniedList {
             entry.retried = true;
         }
     }
+}
 
-    pub fn handle_key(&mut self, key: KeyEvent) -> DeniedKey {
+impl OverlayWidget for DeniedList {
+    type Key = DeniedKey;
+
+    fn handle_key(&mut self, key: KeyEvent) -> DeniedKey {
         if key.kind == KeyEventKind::Release {
             return DeniedKey::None;
         }
@@ -69,53 +74,49 @@ impl DeniedList {
         DeniedKey::None
     }
 
-    pub fn body(&self, width: usize, theme: &Theme) -> Vec<Line<'static>> {
-        let bold = Style::default().add_modifier(Modifier::BOLD);
-        let dim = Style::default().add_modifier(Modifier::DIM);
-        if self.entries.is_empty() {
-            return vec![Line::styled(
-                "The guardian has denied nothing this session.",
-                dim,
-            )];
+    fn view_model(&self) -> OverlayView {
+        let mut rows = Vec::new();
+        let mut selected = None;
+        if !self.entries.is_empty() {
+            rows.push(PanelLine::Heading {
+                text: "Calls the guardian denied".into(),
+            });
         }
-        let mut out = vec![Line::styled(
-            "Calls the guardian denied",
-            bold.fg(theme.heading),
-        )];
         for (i, entry) in self.entries.iter().enumerate() {
-            let marker = if i == self.selected.get() { ">" } else { " " };
+            if i == self.selected.get() {
+                selected = Some(rows.len());
+            }
             let state = if entry.retried {
                 " (approved once)"
             } else {
                 ""
             };
-            let head = format!("{marker} {}. {} [{}]{state}", i + 1, entry.tool, entry.rule);
-            let style = if i == self.selected.get() {
-                bold.add_modifier(Modifier::REVERSED)
-            } else {
-                Style::default()
-            };
-            for piece in wrap(&head, width) {
-                out.push(Line::styled(piece, style));
-            }
-            for piece in wrap(&format!("    {}", entry.summary), width) {
-                out.push(Line::raw(piece));
-            }
-            for piece in wrap(&format!("    {}", entry.explanation), width) {
-                out.push(Line::styled(piece, dim));
-            }
+            rows.push(PanelLine::Entry {
+                head: format!("{}. {} [{}]{state}", i + 1, entry.tool, entry.rule),
+                dim_tag: None,
+                details: vec![
+                    PanelText {
+                        text: format!("    {}", entry.summary),
+                        dim: false,
+                    },
+                    PanelText {
+                        text: format!("    {}", entry.explanation),
+                        dim: true,
+                    },
+                ],
+            });
         }
-        out
-    }
-
-    pub fn footer(&self) -> Vec<Line<'static>> {
-        let dim = Style::default().add_modifier(Modifier::DIM);
-        let hint = if self.entries.is_empty() {
+        let keys = if self.entries.is_empty() {
             "Esc closes"
         } else {
             "up/down select · r approves it once so the agent may retry · Esc closes"
         };
-        vec![Line::styled(hint, dim)]
+        OverlayView::Panel(PanelView {
+            rows,
+            selected,
+            empty: Some("The guardian has denied nothing this session.".into()),
+            keys: keys.into(),
+        })
     }
 }
 
@@ -332,10 +333,78 @@ mod tests {
         assert_eq!(list.handle_key(key('r')), DeniedKey::None);
         assert_eq!(list.handle_key(key('q')), DeniedKey::Close);
         let empty = DeniedList::new(vec![]);
-        assert!(
-            empty.body(40, &Theme::default())[0]
-                .to_string()
-                .contains("nothing")
-        );
+        assert!(drawn(&empty, 40)[0].contains("nothing"));
+    }
+
+    const EXACT: [&str; 8] = [
+        "[BH] «Calls the guardian denied»-",
+        "[-] «  1. shell [Git Destructive] (approved once)»-",
+        "[-] «    git push --force call 0»-",
+        "[D] «    it rewrites shared history»-",
+        "[BR] «> 2. shell [Git Destructive]»-",
+        "[-] «    git push --force call 1»-",
+        "[D] «    it rewrites shared history»-",
+        "[D] «up/down select · r approves it once so the agent may retry · Esc closes»-",
+    ];
+    const EXACT_EMPTY: [&str; 2] = [
+        "[D] «The guardian has denied nothing this session.»-",
+        "[D] «Esc closes»-",
+    ];
+    const EXACT_NARROW: [&str; 21] = [
+        "[BH] «Calls the guardian denied»-",
+        "[-] «  1. shell [»-",
+        "[-] «Git Destruct»-",
+        "[-] «ive] (approv»-",
+        "[-] «ed once)»-",
+        "[-] «    git push»-",
+        "[-] « --force cal»-",
+        "[-] «l 0»-",
+        "[D] «    it rewri»-",
+        "[D] «tes shared h»-",
+        "[D] «istory»-",
+        "[BR] «> 2. shell [»-",
+        "[BR] «Git Destruct»-",
+        "[BR] «ive]»-",
+        "[-] «    git push»-",
+        "[-] « --force cal»-",
+        "[-] «l 1»-",
+        "[D] «    it rewri»-",
+        "[D] «tes shared h»-",
+        "[D] «istory»-",
+        "[D] «up/down select · r approves it once so the agent may retry · Esc closes»-",
+    ];
+
+    fn fixture() -> DeniedList {
+        let call = |n: usize, retried: bool| DeniedCall {
+            tool: "shell".into(),
+            agent: "root".into(),
+            tool_use_id: None,
+            args: serde_json::json!({}),
+            args_digest: format!("d{n}"),
+            summary: format!("git push --force call {n}"),
+            rule: "Git Destructive".into(),
+            explanation: "it rewrites shared history".into(),
+            retried,
+        };
+        DeniedList::new(vec![call(0, true), call(1, false)])
+    }
+
+    fn drawn(list: &DeniedList, width: usize) -> Vec<String> {
+        crate::overlay_view::drawn(&list.view_model(), width)
+    }
+
+    #[test]
+    fn the_denied_list_is_drawn_exactly() {
+        assert_eq!(drawn(&fixture(), 80), EXACT);
+    }
+
+    #[test]
+    fn the_empty_denied_list_is_drawn_exactly() {
+        assert_eq!(drawn(&DeniedList::new(vec![]), 80), EXACT_EMPTY);
+    }
+
+    #[test]
+    fn a_wrapped_denied_head_is_drawn_exactly() {
+        assert_eq!(drawn(&fixture(), 12), EXACT_NARROW);
     }
 }
