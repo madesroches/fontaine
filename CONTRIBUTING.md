@@ -90,38 +90,39 @@ it has entries.
 
 ## Releasing
 
-Cutting a release is the maintainer's job, and pushing the tag is never done on someone else's
-behalf.
+Cutting a release is the maintainer's job. The maintainer starts a release by merging the release
+PR, and the release App creates the tag; nobody tags on someone else's behalf.
 
-1. Every release-readiness item in the release's tracking issue except cutting the tag itself is
+1. Every release-readiness item in the release's tracking issue except merging the release PR is
    ticked. For 0.1.0 that is #80, mirrored in the master plan's `## Remaining work`.
    The latest nightly `pg2` workflow run on `main` is also green (check it by hand; `release.yml`
    does not enforce it, and a pg2 failure does not block the dev channel).
-2. Check that `[workspace.package] version` in `rust/Cargo.toml` is `X.Y.Z`. `main` is bumped to
-   the next version right after each release, so dev builds already carry it; bump it here only if
-   the release turned out to need a different number.
-3. In the release commit, rename `## [Unreleased]` to `## [X.Y.Z] - YYYY-MM-DD` and add a fresh,
-   empty `## [Unreleased]` above it.
-4. Install dist with `.github/scripts/install-dist.sh` (from the repo root), the installer the workflows
-   use, at the `cargo-dist-version` in `rust/Cargo.toml`. From `rust/`, check the notes
-   with
-   `cp ../CHANGELOG.md CHANGELOG.md && dist plan --tag vX.Y.Z --output-format=json | jq .announcement_changelog`
-   (non-null), then remove the copy.
-5. Merge to `main`, then tag `vX.Y.Z` on the resulting merge commit on `main` and push the tag.
-   The workflow rejects a tag whose commit is not on `main`. It builds the archives, then pauses
-   the `sign` job for your approval.
-6. Approve the `release-signing` deployment in the run. `sign` signs every archive, `host` creates
-   a draft release and uploads its `latest.json` pointer (what `fontaine update` reads), `verify-draft`
-   downloads the draft and verifies it, including that the pointer names the tag and the release's
-   files, and `publish` makes it public. If anything fails the draft stays a draft and nothing is public; delete the draft and
-   the tag before retrying.
-7. Once the GitHub release is public, publish the SDK from the tagged commit with your own crates.io
-   token: `git checkout vX.Y.Z`, then from `rust/` run `cargo publish -p fontaine-sdk --dry-run`
-   and `cargo publish -p fontaine-sdk`. It is the only published crate; every other crate keeps
-   the workspace's `publish = false`. A crates.io version cannot be replaced, only yanked, so a
-   fix needs a new release.
-8. Open a PR that bumps `[workspace.package] version` on `main` to the next version (the next minor
-   by default) and refreshes `Cargo.lock` with `cargo update --workspace`.
+2. From the repo root, run `.github/scripts/release-prepare.sh X.Y.Z`. It sets
+   `[workspace.package] version` in `rust/Cargo.toml` (refreshing `Cargo.lock`), renames
+   `## [Unreleased]` to `## [X.Y.Z] - YYYY-MM-DD` with a fresh empty one above it, and updates the
+   `fontaine-sdk` requirement in `docs/embedding.md`. It refuses a version not above the latest `v*`
+   tag. It only edits files.
+3. Open the PR (title `Release X.Y.Z`). A PR whose workspace version has a dated changelog section
+   the base lacks is a release PR: the Release workflow's `plan` job runs `dist plan --tag vX.Y.Z`
+   and checks the notes, that every archive carries `LICENSE`, `README.md` and `CHANGELOG.md`, and
+   that the tag is new; `package-crate` verify-builds `fontaine-sdk` (on every PR). Both are
+   required checks, so a red release PR cannot be merged.
+4. Merge it. `Release tag` tags the merge commit; `Release` then builds, signs (no approval
+   prompt), creates a draft release and uploads its `latest.json` pointer (what `fontaine update`
+   reads), downloads the draft and verifies it, makes it public, and publishes `fontaine-sdk` to
+   crates.io through trusted publishing. `fontaine-sdk` is the only published crate; every other
+   crate keeps the workspace's `publish = false`. `main` keeps the released version until the next
+   release; dev builds report it with a `-dev.<n>` suffix.
+5. Failure recovery. Nothing is deleted automatically.
+   - A transient failure (network, runner): re-run the failed jobs of the `Release` run;
+     `publish-crate` skips a version crates.io already has.
+   - A failure before `publish` that needs a code or changelog fix: merge the fix PR (its required
+     checks verify it like any PR), delete the draft release and the `vX.Y.Z` tag (the admin role
+     bypasses the ruleset), then run the `Release tag` workflow with `workflow_dispatch`, which tags
+     the current `main`.
+   - No tag after the release merge (the tag run failed): run `Release tag` with `workflow_dispatch`.
+   - After `publish` the release is public, and a crates.io version cannot be replaced, only
+     yanked, so a fix needs a new version.
 
 ### After the release
 
@@ -141,23 +142,53 @@ tagged releases and `dev` for the latest CI-passing build of `main`. The public 
 under `rust/fontaine/keys/` and compiled into the verifier module Fontaine's update path will use
 (Fontaine does not update itself yet); how users verify is in
 [docs/verifying-releases.md](docs/verifying-releases.md). The private keys live only in two GitHub
-Environments, which are configured in GitHub, not in the repository:
+Environments, which are configured in GitHub, not in the repository, and a third, `release-tagging`, holds the
+tagging App's key:
 
 | Environment | Secrets | Deployment rule | Reviewers |
 |---|---|---|---|
-| `release-signing` | `MINISIGN_SECRET_KEY`, `MINISIGN_PASSWORD` (release key); `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS` (release Android keystore) | tags matching `v*` only | maintainer, required |
+| `release-signing` | `MINISIGN_SECRET_KEY`, `MINISIGN_PASSWORD` (release key); `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS` (release Android keystore) | tags matching `v*` only | none |
 | `dev-signing` | same names (dev key); the same three `ANDROID_*` names (dev Android keystore, a separate key from the release one) | branch `main` only | none |
+| `release-tagging` | `RELEASE_APP_ID`, `RELEASE_APP_PRIVATE_KEY` (the release App) | branch `main` only | none |
 
-Only the `sign` jobs name an environment, and the deployment rules refuse runs from any other ref,
+Only the `sign` jobs read the signing keys; `publish-crate` also names `release-signing`, for the crates.io trusted publisher, and compiles nothing; `release-tag.yml`'s `tag` job names `release-tagging`. The deployment rules refuse runs from any other ref,
 pull requests included.
 
 **Tag ruleset.** `.github/rulesets/release-tags.json` is a GitHub ruleset that blocks creating,
-moving and deleting `v*` tags for everyone except repository admins, so the maintainer can still
-tag and delete a failed release's tag. It is a repository setting, inert until the maintainer
-applies it once:
+moving and deleting `v*` tags for everyone except its bypass actors: the repository admin role, so the
+maintainer can delete a failed release's tag, and the release App, which `Release tag` uses to create
+tags (it can create, update and delete `v*` tags, and the workflow only creates). The file does not
+name the App, whose id is only known once it exists. It is a repository setting, inert until the
+maintainer applies it once, with the App added as an `Integration` bypass actor:
 
 ```sh
-gh api repos/madesroches/fontaine/rulesets --input .github/rulesets/release-tags.json
+APP_ID=<the App's id>
+jq --argjson app "$APP_ID" '.bypass_actors += [{actor_id: $app, actor_type: "Integration", bypass_mode: "always"}]' \
+  .github/rulesets/release-tags.json \
+  | gh api repos/madesroches/fontaine/rulesets --input -
+```
+
+To update the applied ruleset, take its id from `gh api repos/madesroches/fontaine/rulesets` and use
+the same `jq` with `gh api -X PUT repos/madesroches/fontaine/rulesets/<id> --input -`.
+
+**Release automation setup** (once, by the maintainer). Create a GitHub App with the Contents
+read/write permission, installed on this repository only. Create the `release-tagging` environment
+(deployment branch `main`, no reviewers) and put the App's id and private key in it as
+`RELEASE_APP_ID` and `RELEASE_APP_PRIVATE_KEY`. Add the App to the ruleset as above. Remove the
+required reviewer from `release-signing`. On crates.io, add a trusted publisher to `fontaine-sdk`
+(repository `madesroches/fontaine`, workflow `release.yml`, environment `release-signing`). Add
+`package-crate` to `main`'s required checks:
+
+```sh
+gh api -X PATCH repos/madesroches/fontaine/branches/main/protection/required_status_checks --input - <<'JSON'
+{"strict":true,"checks":[
+  {"context":"ubuntu-latest","app_id":15368},
+  {"context":"windows-latest","app_id":15368},
+  {"context":"apk","app_id":15368},
+  {"context":"plan","app_id":15368},
+  {"context":"package-crate","app_id":15368}
+]}
+JSON
 ```
 
 Until the keys are bootstrapped, the four files under `rust/fontaine/keys/` hold a placeholder

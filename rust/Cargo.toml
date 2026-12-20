@@ -137,8 +137,9 @@ ndk-sys = { version = "=0.6.0", features = ["media"] }
 android_logger = "=0.15.1"
 log = "=0.4.35"
 
-# Release builds: pushing a `vX.Y.Z` tag runs `.github/workflows/release.yml`, which builds the
-# `fontaine` binary and attaches it to a GitHub Release. Not published to crates.io.
+# Release builds: merging a release PR tags the merge commit `vX.Y.Z`, which runs
+# `.github/workflows/release.yml`: it builds the `fontaine` binary, attaches it to a GitHub Release
+# and publishes `fontaine-sdk` to crates.io.
 [workspace.metadata.dist]
 cargo-dist-version = "0.32.0"
 ci = "github"

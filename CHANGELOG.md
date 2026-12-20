@@ -244,6 +244,11 @@ All notable changes are recorded here. The format follows
 - The MCP server, pairing, guardian-off, AFK review, skill trust, plugin and auto-mode setup
   review confirmations move onto the shared overlay trait, with a serialisable prompt view model
   the terminal draws from; their text and styling are unchanged (#934).
+- Build and release: a release is one PR. `.github/scripts/release-prepare.sh X.Y.Z` prepares it,
+  the Release workflow's `plan` job and a new `package-crate` job check it before merge, merging it
+  tags the merge commit (`release-tag.yml`, through a GitHub App), `release-signing` no longer
+  waits for an approval, and `release.yml` publishes `fontaine-sdk` to crates.io through trusted
+  publishing. `main` is no longer bumped after a release (#913).
 
 ### Fixed
 

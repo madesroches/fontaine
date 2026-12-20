@@ -1,0 +1,74 @@
+# Tags the merge commit of a release PR, which starts release.yml. A release is a push to `main`
+# that introduced a dated `## [X.Y.Z]` changelog section for the workspace version (see
+# .github/scripts/release-version.sh); every other push exits in `detect` without minting a token.
+#
+# The tag is created by a GitHub App, not GITHUB_TOKEN: a tag created with GITHUB_TOKEN does not
+# trigger release.yml, and the `release-tags` ruleset admits only that App (and repository admins)
+# to create `v*` tags. The App's key lives only in the `release-tagging` environment, which admits
+# branch `main` alone. `workflow_dispatch` re-tags the current `main` when the tag run failed or a
+# failed release's tag was deleted.
+name: Release tag
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  detect:
+    runs-on: ubuntu-22.04
+    outputs:
+      version: ${{ steps.detect.outputs.version }}
+      tag: ${{ steps.detect.outputs.tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 0
+      - id: detect
+        shell: bash
+        env:
+          EVENT: ${{ github.event_name }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          args=()
+          if [ "$EVENT" = push ]; then
+            git worktree add "$RUNNER_TEMP/before" "$BEFORE"
+            args=(--base-root "$RUNNER_TEMP/before")
+          fi
+          rc=0
+          version=$(.github/scripts/release-version.sh "${args[@]}") || rc=$?
+          case "$rc" in
+            0) ;;
+            1) echo "not a release push"; echo "tag=false" >> "$GITHUB_OUTPUT"; exit 0 ;;
+            *) echo "::error::release-version.sh failed ($rc)"; exit "$rc" ;;
+          esac
+          if git ls-remote --tags origin "refs/tags/v$version" | grep -q .; then
+            echo "v$version already exists"
+            echo "tag=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "tag=true" >> "$GITHUB_OUTPUT"
+
+  tag:
+    needs: detect
+    if: ${{ needs.detect.outputs.tag == 'true' }}
+    runs-on: ubuntu-22.04
+    environment: release-tagging
+    steps:
+      - id: app
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          app-id: ${{ secrets.RELEASE_APP_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+      # The API creates a lightweight tag and nothing else; it fails if the tag exists.
+      - name: Create the tag
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          VERSION: ${{ needs.detect.outputs.version }}
+        run: gh api "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/v$VERSION" -f sha="$GITHUB_SHA"

@@ -35,8 +35,8 @@ that is never sufficient alone.
 
 semver 0.x, git tags `vX.Y.Z`. GitHub Releases carry prebuilt binaries for Linux and Windows
 built by cargo-dist (exact-pinned version; workflow `.github/workflows/release.yml`, set up in Phase 4,
-the first phase that produces a release); on Linux (Linux x86_64) dist's `shell` installer, `fontaine-installer.sh`, is attached to tagged releases (signed with the release key, sha256-verified, receipt for the updater), and on Windows x86_64 dist's `powershell` installer, `fontaine-installer.ps1`, is attached too (patched in CI with a sha256 check of the archive, which dist's script lacks, then signed with the release key); the dev channel has rewritten, signed copies of both at the stable `dev` release (see below); `cargo install --git https://github.com/madesroches/fontaine fontaine` also works; v1 does not publish to crates.io. The
-maintainer cuts releases — tagging and pushing the tag are human steps, never the agent's.
+the first phase that produces a release); on Linux (Linux x86_64) dist's `shell` installer, `fontaine-installer.sh`, is attached to tagged releases (signed with the release key, sha256-verified, receipt for the updater), and on Windows x86_64 dist's `powershell` installer, `fontaine-installer.ps1`, is attached too (patched in CI with a sha256 check of the archive, which dist's script lacks, then signed with the release key); the dev channel has rewritten, signed copies of both at the stable `dev` release (see below); `cargo install --git https://github.com/madesroches/fontaine fontaine` also works. `fontaine-sdk` alone is published to crates.io, automatically, by the `publish-crate` job of `release.yml` through trusted publishing once the GitHub release is public. The
+maintainer starts a release by merging a release PR (version and dated changelog heading, prepared by `.github/scripts/release-prepare.sh`); `.github/workflows/release-tag.yml` then tags the merge commit with a GitHub App token, which runs `release.yml`. The release PR's `plan` and `package-crate` checks validate the notes, the archives and the crate before merge.
 `CHANGELOG.md` follows Keep a Changelog: entries accumulate under `## [Unreleased]`, which moves under
 the version heading at release. The README install section lists the installers (the dev installers until the first tagged release), the manual archive and `cargo install --git`.
 
@@ -48,8 +48,8 @@ Every archive is signed. Fontaine owns one minisign key per channel: `release` (
 and `dev` (the latest CI-passing build of `main`, published by `.github/workflows/dev.yml` as the
 prerelease `dev-<run_number>` once the repository variable `FONTAINE_DEV_CHANNEL` is `enabled`; the long-lived prerelease `dev` holds the installers, the Android APK and their signatures, plus the unsigned `latest-dev.json` pointer, see below).
 The public keys are in `rust/fontaine/keys/` and compiled into the verifier module Fontaine's update path will use (no self-update yet); the private keys exist
-only as secrets of the `release-signing` (tags, required reviewer) and `dev-signing` (`main`)
-GitHub Environments, which only the `sign` jobs name; each also holds that channel's Android keystore, a separate one per channel. The signed trusted comment binds channel,
+only as secrets of the `release-signing` (tags, no reviewer) and `dev-signing` (`main`)
+GitHub Environments, which only the `sign` jobs name (`release-signing` is also named by `publish-crate`, which compiles nothing, and `release-tagging` holds the tagging App's key); each also holds that channel's Android keystore, a separate one per channel. The signed trusted comment binds channel,
 asset name, version and commit. Publication is draft, verify, publish: `sign` signs after the
 build jobs, `host` creates a draft release and uploads the unsigned `latest.json` pointer (tag and the
 file names it just uploaded; the release channel of `fontaine update` reads it through

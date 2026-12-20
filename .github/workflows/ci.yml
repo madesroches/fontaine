@@ -735,6 +735,111 @@ jobs:
           fi
           echo "ok: dist version read from the manifest"
 
+          # The release rule: the workspace version has a dated changelog section.
+          mk_tree() { # mk_tree <dir> <workspace version|-> <changelog body>
+            mkdir -p "$1/rust/crate"
+            {
+              echo '[workspace]'
+              echo 'members = ["crate"]'
+              echo '[workspace.package]'
+              [ "$2" = "-" ] || echo "version = \"$2\""
+              echo '[workspace.dependencies]'
+              echo 'dep = { version = "7.7.7" }'
+            } > "$1/rust/Cargo.toml"
+            printf '[package]\nname = "crate"\nversion = "7.7.7"\n' > "$1/rust/crate/Cargo.toml"
+            printf '# Changelog\n\n%b' "$3" > "$1/CHANGELOG.md"
+          }
+          rv() { "$scripts/release-version.sh" "$@"; }
+          rv_code() { local rc=0; rv "$@" >/dev/null 2>&1 || rc=$?; echo "$rc"; }
+          rel='## [Unreleased]\n\n## [1.2.3] - 2026-01-02\n\n- x\n'
+          unrel='## [Unreleased]\n\n- x\n'
+          mk_tree "$work/rv-rel" 1.2.3 "$rel"
+          [ "$(rv --repo-root "$work/rv-rel")" = "1.2.3" ]
+          mk_tree "$work/rv-none" 1.2.3 '## [Unreleased]\n\n## [1.2.2] - 2026-01-01\n'
+          mk_tree "$work/rv-unrel" 1.2.3 "$unrel"
+          mk_tree "$work/rv-tbd" 1.2.3 '## [Unreleased]\n\n## [1.2.3] - TBD\n'
+          mk_tree "$work/rv-crate" 7.7.7 "$unrel"
+          for t in none unrel tbd crate; do
+            [ "$(rv_code --repo-root "$work/rv-$t")" = 1 ] || { echo "::error::release-version.sh case '$t' did not exit 1"; exit 1; }
+          done
+          mk_tree "$work/rv-nover" - "$rel"
+          mk_tree "$work/rv-twover" 1.2.3 "$rel"
+          sed -i 's/^\[workspace.dependencies\]/version = "1.2.4"\n[workspace.dependencies]/' "$work/rv-twover/rust/Cargo.toml"
+          mk_tree "$work/rv-badver" 1.2 "$rel"
+          for t in nover twover badver; do
+            [ "$(rv_code --repo-root "$work/rv-$t")" = 2 ] || { echo "::error::release-version.sh case '$t' did not exit 2"; exit 1; }
+          done
+          # The base is evaluated by the head's script.
+          [ "$(rv --repo-root "$work/rv-rel" --base-root "$work/rv-unrel")" = "1.2.3" ]
+          [ "$(rv_code --repo-root "$work/rv-rel" --base-root "$work/rv-rel")" = 1 ]
+          [ "$(rv_code --repo-root "$work/rv-unrel" --base-root "$work/rv-unrel")" = 1 ]
+          [ "$(rv_code --repo-root "$work/rv-unrel" --base-root "$work/rv-rel")" = 1 ]
+          [ "$(rv --repo-root "$work/rv-rel" --base-root "$work/rv-badver")" = "1.2.3" ]
+          [ "$(rv_code --repo-root "$work/rv-badver" --base-root "$work/rv-unrel")" = 2 ]
+          echo "ok: release version rule"
+
+          # release-prepare.sh, with cargo stubbed to record its calls.
+          prep="$work/prep"
+          stub="$work/stub-bin"
+          mkdir -p "$stub"
+          printf '#!/bin/sh\necho "$@" >> "$CARGO_LOG"\n' > "$stub/cargo"
+          chmod +x "$stub/cargo"
+          gitci() { git -c user.name=ci -c user.email=ci@example.invalid "$@"; }
+          mk_prep() { # mk_prep <dir> <version> <changelog body> [embedding text]
+            rm -rf "$1"
+            mk_tree "$1" "$2" "$3"
+            mkdir -p "$1/docs"
+            printf '# Embedding\n\n%b\n' "${4:-fontaine-sdk = \"0.2\"}" > "$1/docs/embedding.md"
+            git -C "$1" init -q
+            git -C "$1" add -A
+            gitci -C "$1" commit -q -m init
+            gitci -C "$1" tag -a -m v v0.2.0
+          }
+          prepare() { # prepare <dir> <args...>
+            local d="$1"
+            shift
+            (cd "$d" && CARGO_LOG="$work/cargo.log" PATH="$stub:$PATH" "$scripts/release-prepare.sh" "$@")
+          }
+          prepare_fails() {
+            if prepare "$@" >/dev/null 2>&1; then
+              echo "::error::release-prepare.sh passed: $*"; exit 1
+            fi
+          }
+          : > "$work/cargo.log"
+          mk_prep "$prep" 0.2.0 "$unrel"
+          prepare "$prep" 0.3.0 2026-12-20 >/dev/null
+          grep -qx '## \[0.3.0\] - 2026-12-20' "$prep/CHANGELOG.md"
+          [ "$(grep -c '^## \[Unreleased\]' "$prep/CHANGELOG.md")" -eq 1 ]
+          [ "$(grep -n '^## \[Unreleased\]' "$prep/CHANGELOG.md" | cut -d: -f1)" -lt "$(grep -n '^## \[0.3.0\]' "$prep/CHANGELOG.md" | cut -d: -f1)" ]
+          grep -qx -- '- x' "$prep/CHANGELOG.md"
+          grep -qx 'version = "0.3.0"' "$prep/rust/Cargo.toml"
+          grep -qx 'dep = { version = "7.7.7" }' "$prep/rust/Cargo.toml"
+          grep -qx 'fontaine-sdk = "0.3"' "$prep/docs/embedding.md"
+          [ "$(cat "$work/cargo.log")" = "update --workspace" ]
+          [ "$(rv --repo-root "$prep")" = "0.3.0" ]
+          # An unchanged version does not touch the lockfile.
+          mk_prep "$prep" 0.3.0 "$unrel"
+          : > "$work/cargo.log"
+          prepare "$prep" 0.3.0 2026-12-20 >/dev/null
+          [ ! -s "$work/cargo.log" ]
+          mk_prep "$prep" 0.2.0 "$unrel"
+          prepare_fails "$prep" 0.2.0
+          prepare_fails "$prep" 0.1.9
+          prepare_fails "$prep" 0.3
+          prepare_fails "$prep" v0.3.0
+          mk_prep "$prep" 0.2.0 '## [Unreleased]\n\n## [0.3.0] - 2026-12-01\n'
+          prepare_fails "$prep" 0.3.0
+          mk_prep "$prep" 0.2.0 '## [Unreleased]\n\n## [0.2.0] - 2026-12-01\n'
+          prepare_fails "$prep" 0.3.0
+          mk_prep "$prep" 0.2.0 '## [0.2.0] - 2026-12-01\n'
+          prepare_fails "$prep" 0.3.0
+          mk_prep "$prep" 0.2.0 "$unrel" 'no requirement here'
+          prepare_fails "$prep" 0.3.0
+          mk_prep "$prep" 0.2.0 "$unrel" 'fontaine-sdk = "0.2"\nfontaine-sdk = "0.2"'
+          prepare_fails "$prep" 0.3.0
+          [ ! -s "$work/cargo.log" ]
+          echo "ok: release prepare"
+
           # Release notes: a body within GitHub's limit is kept whole; a longer one becomes a
           # changelog link plus dist's install section; a long body without one fails.
           notes() { "$scripts/release-notes.sh" "$work/$1.json" "$work/$1.out" v9.9.9 o/r; }
