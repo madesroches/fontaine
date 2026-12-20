@@ -468,12 +468,6 @@ fn layer_overlay(
                 ..Overlay::new("remote", prompt.body(width, rows, linear, theme), footer)
             }
         }
-        Layer::Denied => {
-            let Some(list) = &app.denied else {
-                unreachable!("the denied list is the top layer, so it is open")
-            };
-            Overlay::new("denied", list.body(width, theme), list.footer())
-        }
         Layer::Dialog(kind) => {
             let Some(dialog) = app.dialogs.get(kind) else {
                 unreachable!("a dialog is the top layer, so it is open")
@@ -498,10 +492,10 @@ fn layer_overlay(
             };
             Overlay::new(kind.title(), body, footer).with_instance(dialog.id())
         }
-        Layer::Models | Layer::Resume | Layer::Rewind => {
+        Layer::Models | Layer::Resume | Layer::Rewind | Layer::Denied | Layer::Agents => {
             let view = app
-                .list_overlay(layer)
-                .expect("a picker is the top layer, so it is open");
+                .overlay_view(layer)
+                .expect("an overlay with a view model is the top layer, so it is open");
             let title = match (layer, &app.models) {
                 (Layer::Models, Some(picker)) => match picker.purpose() {
                     PickerPurpose::Main => "model",
@@ -509,6 +503,8 @@ fn layer_overlay(
                     PickerPurpose::RoleEntry => "role entry",
                 },
                 (Layer::Resume, _) => "resume",
+                (Layer::Denied, _) => "denied",
+                (Layer::Agents, _) => "agents",
                 _ => "rewind",
             };
             let rows = body_rows(app, width, height, view.footer_rows());
@@ -554,12 +550,6 @@ fn layer_overlay(
                 field: screen.field(),
                 ..Overlay::new("roles", screen.body_as(width, rows, theme, linear), footer)
             }
-        }
-        Layer::Agents => {
-            let Some(panel) = &app.agents else {
-                unreachable!("agents is the top layer, so it is open")
-            };
-            Overlay::new("agents", panel.body(width, theme), panel.footer())
         }
         Layer::Approval => {
             let Some(approval) = &app.approval else {

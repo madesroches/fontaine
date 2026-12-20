@@ -6,6 +6,8 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::Line;
 use serde::{Deserialize, Serialize};
 
+use crate::agent_list::wrapped_dimming_id;
+use crate::input::wrap;
 use crate::picker::{MAX_ROWS, window_start};
 use crate::text::clip;
 use crate::theme::Theme;
@@ -24,6 +26,7 @@ pub(crate) trait OverlayWidget {
 pub(crate) enum OverlayView {
     List(ListView),
     Confirm(ConfirmView),
+    Panel(PanelView),
 }
 
 impl OverlayView {
@@ -32,7 +35,7 @@ impl OverlayView {
     pub(crate) fn field(&self) -> Option<(&'static str, String)> {
         match self {
             OverlayView::List(list) => list.filter.clone().map(|filter| ("filter: ", filter)),
-            OverlayView::Confirm(_) => None,
+            OverlayView::Confirm(_) | OverlayView::Panel(_) => None,
         }
     }
 
@@ -40,7 +43,7 @@ impl OverlayView {
     pub(crate) fn footer_rows(&self) -> usize {
         match self {
             OverlayView::List(list) => 1 + usize::from(list.filter.is_some()),
-            OverlayView::Confirm(_) => 1,
+            OverlayView::Confirm(_) | OverlayView::Panel(_) => 1,
         }
     }
 }
@@ -101,6 +104,42 @@ pub(crate) struct ConfirmView {
     pub keys: String,
 }
 
+/// A read-only panel: sections of wrapped entries, some selectable, not windowed.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) struct PanelView {
+    pub rows: Vec<PanelLine>,
+    /// Index into `rows` of the selected entry; always an `Entry` when set.
+    pub selected: Option<usize>,
+    /// Drawn dim, alone, when `rows` is empty.
+    pub empty: Option<String>,
+    /// Key help, one line.
+    pub keys: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "line", rename_all = "snake_case")]
+pub(crate) enum PanelLine {
+    Heading {
+        text: String,
+    },
+    /// A selectable entry: a head line, then its detail lines.
+    Entry {
+        /// The head without its selection marker; the renderer prefixes `"> "` or `"  "`.
+        head: String,
+        /// A substring of `head` drawn dim inside the row style (an agent's `(id)`).
+        dim_tag: Option<String>,
+        details: Vec<PanelText>,
+    },
+    /// A line that is not selectable (a board task).
+    Text(PanelText),
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) struct PanelText {
+    pub text: String,
+    pub dim: bool,
+}
+
 fn dim() -> Style {
     Style::default().add_modifier(Modifier::DIM)
 }
@@ -122,7 +161,70 @@ pub(crate) fn render(
     match view {
         OverlayView::List(list) => render_list(list, width, max_rows, theme, plain),
         OverlayView::Confirm(confirm) => render_confirm(confirm, width, max_rows),
+        OverlayView::Panel(panel) => render_panel(panel, width, theme),
     }
+}
+
+fn text_lines(text: &PanelText, width: usize, out: &mut Vec<Line<'static>>) {
+    for piece in wrap(&text.text, width) {
+        out.push(if text.dim {
+            Line::styled(piece, dim())
+        } else {
+            Line::raw(piece)
+        });
+    }
+}
+
+// Panels are not windowed: `draw_overlay` shows the tail of an over-long body.
+fn render_panel(
+    panel: &PanelView,
+    width: usize,
+    theme: &Theme,
+) -> (Vec<Line<'static>>, Vec<Line<'static>>) {
+    let footer = vec![Line::styled(panel.keys.clone(), dim())];
+    if panel.rows.is_empty() {
+        let body = panel
+            .empty
+            .iter()
+            .map(|empty| Line::styled(empty.clone(), dim()))
+            .collect();
+        return (body, footer);
+    }
+    let heading = Style::default()
+        .add_modifier(Modifier::BOLD)
+        .fg(theme.heading);
+    let mut body = Vec::new();
+    for (i, row) in panel.rows.iter().enumerate() {
+        match row {
+            PanelLine::Heading { text } => body.push(Line::styled(text.clone(), heading)),
+            PanelLine::Entry {
+                head,
+                dim_tag,
+                details,
+            } => {
+                let chosen = panel.selected == Some(i);
+                let (marker, style) = if chosen {
+                    (">", selected_style())
+                } else {
+                    (" ", Style::default())
+                };
+                let head = format!("{marker} {head}");
+                match dim_tag {
+                    Some(tag) => body.extend(wrapped_dimming_id(&head, tag, width, style)),
+                    None => body.extend(
+                        wrap(&head, width)
+                            .into_iter()
+                            .map(|p| Line::styled(p, style)),
+                    ),
+                }
+                for detail in details {
+                    text_lines(detail, width, &mut body);
+                }
+            }
+            PanelLine::Text(text) => text_lines(text, width, &mut body),
+        }
+    }
+    (body, footer)
 }
 
 fn item_line(row: &ListRow, chosen: bool, width: usize, plain: bool) -> Line<'static> {
@@ -264,6 +366,47 @@ fn render_confirm(
         head.push(Line::styled(clip(&format!("  {option}"), width), style));
     }
     (head, vec![Line::styled(confirm.keys.clone(), dim())])
+}
+
+/// Every line's style and every span's content and style, for tests that pin a drawing exactly:
+/// `B` bold, `D` dim, `R` reversed, `H` the heading colour, `-` no style at all.
+#[cfg(test)]
+pub(crate) fn dump(lines: &[Line<'_>], theme: &Theme) -> Vec<String> {
+    fn style(style: Style, theme: &Theme) -> String {
+        let mut out = String::new();
+        for (modifier, letter) in [
+            (Modifier::BOLD, 'B'),
+            (Modifier::DIM, 'D'),
+            (Modifier::REVERSED, 'R'),
+        ] {
+            if style.add_modifier.contains(modifier) {
+                out.push(letter);
+            }
+        }
+        match style.fg {
+            Some(fg) if fg == theme.heading => out.push('H'),
+            Some(fg) => out.push_str(&format!("{fg:?}")),
+            None => {}
+        }
+        if style.bg.is_some() || !style.sub_modifier.is_empty() {
+            out.push('!');
+        }
+        if out.is_empty() {
+            out.push('-');
+        }
+        out
+    }
+    lines
+        .iter()
+        .map(|line| {
+            let spans: Vec<String> = line
+                .spans
+                .iter()
+                .map(|s| format!("«{}»{}", s.content, style(s.style, theme)))
+                .collect();
+            format!("[{}] {}", style(line.style, theme), spans.join(" "))
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -430,6 +573,114 @@ mod tests {
             text(&body),
             ["rewind to: p", "  opt 0", "  opt 1", "  opt 2", "  opt 3"]
         );
+    }
+
+    fn entry(head: &str, dim_tag: Option<&str>, details: Vec<PanelText>) -> PanelLine {
+        PanelLine::Entry {
+            head: head.into(),
+            dim_tag: dim_tag.map(str::to_string),
+            details,
+        }
+    }
+
+    fn detail(text: &str, dim: bool) -> PanelText {
+        PanelText {
+            text: text.into(),
+            dim,
+        }
+    }
+
+    fn panel(rows: Vec<PanelLine>, selected: Option<usize>) -> PanelView {
+        PanelView {
+            rows,
+            selected,
+            empty: Some("nothing".into()),
+            keys: "keys".into(),
+        }
+    }
+
+    fn draw_panel(view: PanelView, width: usize) -> (Vec<Line<'static>>, Vec<Line<'static>>) {
+        render(&OverlayView::Panel(view), width, 1, &Theme::default(), true)
+    }
+
+    #[test]
+    fn an_empty_panel_shows_only_its_dim_text() {
+        let (body, footer) = draw_panel(panel(Vec::new(), None), 80);
+        assert_eq!(text(&body), ["nothing"]);
+        assert!(body[0].style.add_modifier.contains(Modifier::DIM));
+        assert_eq!(text(&footer), ["keys"]);
+    }
+
+    #[test]
+    fn a_panel_marks_the_selection_and_dims_the_tag_and_details() {
+        let rows = vec![
+            PanelLine::Heading { text: "H".into() },
+            entry("a (id-1) x", Some("(id-1)"), vec![detail("  more", true)]),
+            entry("b", None, vec![detail("  raw", false)]),
+            PanelLine::Text(detail("  task", false)),
+        ];
+        let theme = Theme::default();
+        let (body, _) = draw_panel(panel(rows, Some(1)), 80);
+        assert_eq!(
+            text(&body),
+            ["H", "> a (id-1) x", "  more", "  b", "  raw", "  task"]
+        );
+        assert_eq!(body[0].style.fg, Some(theme.heading));
+        assert!(body[0].style.add_modifier.contains(Modifier::BOLD));
+        assert!(body[1].style.add_modifier.contains(Modifier::REVERSED));
+        let tag: Vec<_> = body[1]
+            .spans
+            .iter()
+            .filter(|s| s.style.add_modifier.contains(Modifier::DIM))
+            .map(|s| s.content.as_ref())
+            .collect();
+        assert_eq!(tag, ["(id-1)"]);
+        assert!(body[2].style.add_modifier.contains(Modifier::DIM));
+        assert_eq!(body[3].style, Style::default());
+        assert_eq!(body[4].style, Style::default());
+    }
+
+    #[test]
+    fn panel_details_wrap_and_the_panel_ignores_the_row_budget() {
+        let rows = vec![entry("a", None, vec![detail("  abcdefghij", true)])];
+        let (body, _) = draw_panel(panel(rows, None), 6);
+        assert_eq!(text(&body), ["  a", "  abcd", "efghij"]);
+    }
+
+    #[test]
+    fn a_wrapped_marked_head_dims_both_halves_of_its_tag() {
+        let rows = vec![entry("ab (id-1)", Some("(id-1)"), Vec::new())];
+        let (body, _) = draw_panel(panel(rows, Some(0)), 8);
+        assert_eq!(text(&body), ["> ab (id", "-1)"]);
+        let dimmed: String = body
+            .iter()
+            .flat_map(|l| &l.spans)
+            .filter(|s| s.style.add_modifier.contains(Modifier::DIM))
+            .map(|s| s.content.as_ref())
+            .collect();
+        assert_eq!(dimmed, "(id-1)");
+        assert!(
+            body.iter()
+                .all(|l| l.style.add_modifier.contains(Modifier::REVERSED))
+        );
+    }
+
+    #[test]
+    fn a_panel_round_trips_through_json() {
+        let view = OverlayView::Panel(panel(
+            vec![
+                PanelLine::Heading { text: "h".into() },
+                entry("a (i)", Some("(i)"), vec![detail("d", true)]),
+                PanelLine::Text(detail("t", false)),
+            ],
+            Some(1),
+        ));
+        let json = serde_json::to_string(&view).unwrap();
+        assert!(json.contains("\"view\":\"panel\""), "{json}");
+        assert!(json.contains("\"line\":\"entry\""), "{json}");
+        assert_eq!(serde_json::from_str::<OverlayView>(&json).unwrap(), view);
+        assert_eq!(view.footer_rows(), 1);
+        assert_eq!(view.field(), None);
     }
 
     #[test]

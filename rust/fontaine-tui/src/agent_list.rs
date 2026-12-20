@@ -152,15 +152,14 @@ pub(crate) fn line_dimming_id(text: String, id: &str, style: Style) -> Line<'sta
     .style(style)
 }
 
-/// `head` wrapped to `width` as lines, with the `(id)` tag dimmed even where a cut falls inside it.
+/// `head` wrapped to `width` as lines, with `tag` dimmed even where a cut falls inside it.
 pub(crate) fn wrapped_dimming_id(
     head: &str,
-    id: &str,
+    tag: &str,
     width: usize,
     style: Style,
 ) -> Vec<Line<'static>> {
-    let tag = format!("({id})");
-    let range = head.find(&tag).map(|at| {
+    let range = head.find(tag).map(|at| {
         let start = head[..at].chars().count();
         start..start + tag.chars().count()
     });
@@ -1083,7 +1082,7 @@ mod tests {
 
     #[test]
     fn a_wrap_inside_the_id_tag_dims_both_halves() {
-        let lines = wrapped_dimming_id("ab (agent-3) cd", "agent-3", 6, Style::default());
+        let lines = wrapped_dimming_id("ab (agent-3) cd", "(agent-3)", 6, Style::default());
         let dimmed: String = lines
             .iter()
             .flat_map(|l| &l.spans)
