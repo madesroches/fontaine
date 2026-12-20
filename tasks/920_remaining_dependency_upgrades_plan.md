@@ -120,8 +120,8 @@ does, adapt it in the same step.
 
 ## Implementation Steps
 1. **Pins.** In `rust/Cargo.toml`: `lsp-types = "=0.97.0"`, `jsonschema = "=0.67.0"`,
-   `htmd = "=0.8.1"`, `libc = "=0.2.192"`. Then `cargo update -p lsp-types@0.95.1 --precise
-   0.97.0` (or `cargo update -p lsp-types`) and `cargo update -p jsonschema -p htmd -p libc`.
+   `htmd = "=0.8.1"`, `libc = "=0.2.192"`. Then `cargo update -p lsp-types` and
+   `cargo update -p jsonschema -p htmd -p libc`.
    Confirm that `cargo tree -i lsp-types@0.95.1` shows only `async-lsp`.
 2. **`uri.rs`.** Add `fontaine-sdk/src/tools/lsp/uri.rs` with `to_wire` and `from_wire`, and
    declare it in `lsp/mod.rs`. Add its unit tests (see Testing Strategy).
@@ -201,4 +201,4 @@ changelog entry is added by the PR step.
   - `html_becomes_markdown` (`fontaine-sdk/tests/webfetch.rs`) checks htmd 0.8.1.
 
 ## Open Questions
-None.
+- Should the plan handle server-sent URIs containing `[`, `]`, `|`, `^` or a backtick (e.g. `file:///app/[id]/page.tsx`)? With lsp-types 0.97 their `Uri` Deserialize fails inside async-lsp's serde step before `from_wire` runs, so a publishDiagnostics ends the connection and a typed response fails the whole request. Apply the proposed fix: either (a) receive server messages through lenient Fontaine-local types (or a percent-encoding rewrite below the typed Router/response), or (b) keep lsp-types at 0.95 until async-lsp moves, plus a fake_lsp integration test with a literal-bracket path?
