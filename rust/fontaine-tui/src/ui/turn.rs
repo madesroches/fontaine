@@ -762,7 +762,7 @@ impl<R: FnMut(&mut App)> Ui<R> {
     /// Callers check before recording the line or setting a goal, so the ledger never holds
     /// intent for a turn that did not run. Returns whether it refused.
     pub(crate) fn refuse_if_stopped(&mut self, runtime: &AgentRuntime, raw: &str) -> bool {
-        if runtime.state.afk().stopped.is_none() {
+        if runtime.state.afk.snapshot().stopped.is_none() {
             return false;
         }
         self.refuse_stopped(runtime, raw);
@@ -849,7 +849,7 @@ impl<R: FnMut(&mut App)> Ui<R> {
                 return Break(());
             }
             self.review_afk_exits(runtime).await;
-            if runtime.state.afk().stopped.is_some()
+            if runtime.state.afk.snapshot().stopped.is_some()
                 && matches!(
                     submission,
                     Submission::Message(_)
@@ -1008,7 +1008,7 @@ impl<R: FnMut(&mut App)> Ui<R> {
                     if let Some(from) = self.current_remote.clone() {
                         // An attached device is not human presence while AFK is on, and a stopped
                         // session waits for the host's review.
-                        let why = if runtime.state.afk().stopped.is_some() {
+                        let why = if runtime.state.afk.snapshot().stopped.is_some() {
                             Some("the session was stopped by the AFK temperature ceiling")
                         } else if runtime.state.afk_on() {
                             Some("an attached device is not human presence while AFK is on")
@@ -1579,7 +1579,9 @@ impl<R: FnMut(&mut App)> Ui<R> {
             }
             TurnEnd::Interrupted => Some(Unsettled::User),
             TurnEnd::Stopped => Some(Unsettled::AfkStop),
-            TurnEnd::Finished(TurnOutcome::Failed(_)) if runtime.state.afk().stopped.is_some() => {
+            TurnEnd::Finished(TurnOutcome::Failed(_))
+                if runtime.state.afk.snapshot().stopped.is_some() =>
+            {
                 Some(Unsettled::AfkStop)
             }
             TurnEnd::Finished(_) | TurnEnd::InputClosed => None,
@@ -1607,7 +1609,7 @@ impl<R: FnMut(&mut App)> Ui<R> {
         }
         // A stop that lands inside the poll that also finishes the turn is still a stop.
         let end = match end {
-            TurnEnd::Finished(_) if runtime.state.afk().stopped.is_some() => {
+            TurnEnd::Finished(_) if runtime.state.afk.snapshot().stopped.is_some() => {
                 // The signal fired in the same poll; it is handled here, not again by the idle
                 // loop.
                 self.afk_stops.borrow_and_update();

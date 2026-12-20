@@ -94,7 +94,7 @@ impl<R: FnMut(&mut App)> Ui<R> {
     /// `/afk review`: shows the report and, after a confirmation, lets a stopped session run
     /// again, in `manual` if it was in AFK mode. Nothing but the stop is cleared.
     async fn afk_review(&mut self, runtime: &mut AgentRuntime) -> ControlFlow<()> {
-        if runtime.state.afk().stopped.is_none() {
+        if runtime.state.afk.snapshot().stopped.is_none() {
             self.app
                 .transcript
                 .notice("no AFK stop is waiting for a review");

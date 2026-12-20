@@ -1252,7 +1252,7 @@ async fn run_child(
     let partial = lock_recovering(&last_text).clone();
     // A temperature stop ends every agent's run at its next dispatch, which can come before the
     // surface's stop handler kills the tree; the stop is the kill either way.
-    let killed = *kill.borrow() || state.afk().stopped.is_some();
+    let killed = *kill.borrow() || state.afk.snapshot().stopped.is_some();
     child_report(&tree, id, outcome, partial, killed)
 }
 
