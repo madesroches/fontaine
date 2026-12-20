@@ -141,6 +141,7 @@ impl<'de, T: DeserializeOwned> Deserialize<'de> for Lenient<T> {
 mod tests {
     use std::path::Path;
 
+    #[cfg(unix)]
     use lsp_types::{GotoDefinitionResponse, PublishDiagnosticsParams};
     use serde_json::json;
 
