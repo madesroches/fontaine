@@ -744,7 +744,8 @@ jobs:
               echo '[workspace.package]'
               [ "$2" = "-" ] || echo "version = \"$2\""
               echo '[workspace.dependencies]'
-              echo 'dep = { version = "7.7.7" }'
+              echo '[workspace.dependencies.dep]'
+              echo 'version = "7.7.7"'
             } > "$1/rust/Cargo.toml"
             printf '[package]\nname = "crate"\nversion = "7.7.7"\n' > "$1/rust/crate/Cargo.toml"
             printf '# Changelog\n\n%b' "$3" > "$1/CHANGELOG.md"
@@ -758,7 +759,7 @@ jobs:
           mk_tree "$work/rv-none" 1.2.3 '## [Unreleased]\n\n## [1.2.2] - 2026-01-01\n'
           mk_tree "$work/rv-unrel" 1.2.3 "$unrel"
           mk_tree "$work/rv-tbd" 1.2.3 '## [Unreleased]\n\n## [1.2.3] - TBD\n'
-          mk_tree "$work/rv-crate" 7.7.7 "$unrel"
+          mk_tree "$work/rv-crate" 1.2.3 '## [Unreleased]\n\n## [7.7.7] - 2026-01-02\n'
           for t in none unrel tbd crate; do
             [ "$(rv_code --repo-root "$work/rv-$t")" = 1 ] || { echo "::error::release-version.sh case '$t' did not exit 1"; exit 1; }
           done
@@ -813,7 +814,7 @@ jobs:
           [ "$(grep -n '^## \[Unreleased\]' "$prep/CHANGELOG.md" | cut -d: -f1)" -lt "$(grep -n '^## \[0.3.0\]' "$prep/CHANGELOG.md" | cut -d: -f1)" ]
           grep -qx -- '- x' "$prep/CHANGELOG.md"
           grep -qx 'version = "0.3.0"' "$prep/rust/Cargo.toml"
-          grep -qx 'dep = { version = "7.7.7" }' "$prep/rust/Cargo.toml"
+          grep -qx 'version = "7.7.7"' "$prep/rust/Cargo.toml"
           grep -qx 'fontaine-sdk = "0.3"' "$prep/docs/embedding.md"
           [ "$(cat "$work/cargo.log")" = "update --workspace" ]
           [ "$(rv --repo-root "$prep")" = "0.3.0" ]

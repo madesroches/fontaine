@@ -47,7 +47,8 @@ jobs:
             1) echo "not a release push"; echo "tag=false" >> "$GITHUB_OUTPUT"; exit 0 ;;
             *) echo "::error::release-version.sh failed ($rc)"; exit "$rc" ;;
           esac
-          if git ls-remote --tags origin "refs/tags/v$version" | grep -q .; then
+          existing="$(git ls-remote --tags origin "refs/tags/v$version")"
+          if [ -n "$existing" ]; then
             echo "v$version already exists"
             echo "tag=false" >> "$GITHUB_OUTPUT"
             exit 0

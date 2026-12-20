@@ -131,7 +131,8 @@ jobs:
           RELEASE_VERSION: ${{ steps.release-pr.outputs.release-version }}
         run: |
           if [ -n "$RELEASE_VERSION" ]; then
-            if git ls-remote --tags origin "refs/tags/v$RELEASE_VERSION" | grep -q .; then
+            existing="$(git ls-remote --tags origin "refs/tags/v$RELEASE_VERSION")"
+            if [ -n "$existing" ]; then
               echo "::error::tag v$RELEASE_VERSION already exists"
               exit 1
             fi
