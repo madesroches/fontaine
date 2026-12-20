@@ -122,9 +122,7 @@ public `Block` enum stays as the constructors' input.
 2. `overlay_view.rs`:
    - Add `PromptView` and `PromptBlock`, the `Prompt` arm of `render`, `field` and
      `footer_rows`.
-   - Add unit tests for `render_prompt`: heading style, bold and plain pieces, wrapping at a
-     narrow width, the cut and the pointer line, no pointer line when nothing is hidden, and
-     `max_rows` ignored.
+   - Add a unit test for `render_prompt` that `max_rows` is ignored.
    - Add a serde round trip of a `Prompt` that checks `"view":"prompt"`.
 3. `confirm_prompt.rs`: `impl OverlayWidget`, `view_model()`, and delete `body`/`footer`. Move
    the existing tests and the step-1 fidelity tests onto
@@ -153,27 +151,20 @@ public `Block` enum stays as the constructors' input.
 - `rust/fontaine-tui/src/view.rs` (the `Dialog` arm)
 - `CHANGELOG.md`
 
-## Trade-offs
-
-- **A new `Prompt` variant rather than reusing `Panel` or `Confirm`.** `PanelView` has no row
-  budget and no bold text. `ConfirmView` is rewind's option menu and is clipped rather than
-  wrapped. Bending either one to fit would add fields only this widget uses, which is the
-  reason #1029 gave `Panel` its own variant.
-- **`ConfirmPrompt` only, not the other dialogs.** Bug, usage pause, unavailable guardian,
-  composition and ticket each have their own state (scrolling, a model list, a QR grid) and
-  their own view shape. One shared type covering seven prompt kinds is the largest coherent
-  slice that adds a single view variant.
-
 ## Decisions
 
 - 2026-12-20: Step 1 of #934, the exhaustive device projection, is already met by
   `host_only_what`, so this PR does not touch it.
 - 2026-12-20: This PR moves the seven `ConfirmPrompt` dialogs only. The other dialogs, question,
-  config, accounts, roles and elicitation follow later, so #934 stays open ("Part of #934").
+  config, accounts, roles and elicitation follow later, so #934 stays open ("Part of #934"). It is the largest coherent slice that adds a
+  single view variant.
+- 2026-12-20: `Prompt` is its own variant: `PanelView` has no row budget or bold text, and
+  `ConfirmView` clips instead of wrapping.
 - 2026-12-20: Devices keep receiving `HostOnly` for these kinds. Sending them the `PromptView`
   and accepting an answer is #904's work.
 - 2026-12-20: As in #1029, the trait's `kind`, `id`, `handle_paste` and `field` are not added;
-  a y/n confirmation takes no paste and no typed field.
+  a y/n confirmation takes no paste; its id is already served by `Dialog::id()`, and `field`
+  lives on `OverlayView`.
 - 2026-12-20: `handle_key_at` stays inherent beside the trait's `handle_key`. The app routes
   keys with its pinned clock, and the trait method uses the wall clock.
 
@@ -186,7 +177,7 @@ text and styling are unchanged (#934)." There is no user-visible change and no `
 
 ## Testing Strategy
 
-- Unit, in `overlay_view.rs`: the `render_prompt` cases and the serde round trip from step 2.
+- Unit, in `overlay_view.rs`: the `max_rows`-ignored case and the serde round trip from step 2.
 - Unit, the fidelity guard from step 1. These exact `dump` tests are written against today's
   `body()`/`footer()` and must pass unchanged through `render(view_model())`. They are what
   proves there is no visible change.
