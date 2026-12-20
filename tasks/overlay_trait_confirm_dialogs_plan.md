@@ -115,10 +115,8 @@ public `Block` enum stays as the constructors' input.
    line's and span's text and style. The fixtures:
    - a prompt with `Text`, an empty `Text` and a `Bold` block at width 80;
    - the same prompt at width 6, so the blocks wrap;
-   - a `with_max_rows(2)` prompt whose blocks wrap to more than 2 pieces at the test width, so
-     the dim pointer line shows;
-   - a single exact `dump` fixture of `skill_trust_prompt::new_many`, the only constructor that
-     combines `Block::Bold` with `with_max_rows`.
+   - a `with_max_rows(2)` prompt whose blocks, including a `Bold` block, wrap to more than 2
+     pieces at the test width, so the dim pointer line shows.
 2. `overlay_view.rs`:
    - Add `PromptView` and `PromptBlock`, the `Prompt` arm of `render`, `field` and
      `footer_rows`.
