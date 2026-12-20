@@ -66,7 +66,7 @@ pub struct AfkControl {
 }
 ```
 
-`AfkControl::new(restored_stop: Option<AfkStop>)` builds what `SessionState::new` builds today.
+`pub(super) fn new(restored_stop: Option<AfkStop>) -> Self` builds what `SessionState::new` builds today.
 `SessionState` replaces the four fields with `pub afk: AfkControl`.
 
 Public methods (replacing `SessionState` methods):
@@ -106,8 +106,8 @@ no poison.
    add `AfkControl` with the methods above.
 2. In `gate.rs`: add `mod afk;` and the `pub use`; replace the four fields and their
    initialisers with `afk: AfkControl::new(restored_stop)`; delete the four moved methods;
-   rewrite the staying methods to use the helpers. Trim imports that become unused (`watch`,
-   `AfkStop`, possibly `AtomicBool`/`Ordering` — `setup_warned` and others still use them).
+   rewrite the staying methods to use the helpers. Trim the `watch` import, which becomes unused;
+   `AfkStop` stays for `afk_stop`, and `AtomicBool`/`Ordering` stay for `setup_warned` and others.
 3. Update callers: `state.afk()` → `state.afk.snapshot()`, `afk_ceiling()` →
    `afk.ceiling()`, `set_afk_ceiling` → `afk.set_ceiling`, `afk_stop_signal()` →
    `afk.stop_signal()`, in the files listed under Current State. Leave `afk_on`,
@@ -137,7 +137,6 @@ no poison.
   ordering across two types. Handing the guard out `pub(super)` keeps the ordering in one place.
 - **`snapshot()` rather than `state()`**: `state.afk.state()` reads poorly, and the method
   returns a clone.
-- **`afk_on` stays**: it reads the mode cell, which `AfkControl` does not own.
 
 ## Decisions
 
