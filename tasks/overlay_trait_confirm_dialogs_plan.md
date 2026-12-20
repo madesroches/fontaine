@@ -12,15 +12,10 @@ guardian-off, AFK review, skill trust, plugin and auto-mode setup review dialogs
 are seven of the `PromptKind`s that #904 has to mirror to devices. They get a fourth view
 variant, `OverlayView::Prompt`, and the terminal draws them from it. There is no user-visible
 change. Devices still receive `Dialog::HostOnly` for these kinds, because mirroring them is
-#904's work. The question, config, accounts, roles, ticket, bug, usage-pause, unavailable-guardian,
-composition and elicitation widgets move in later PRs, so #934 stays open after this one.
+#904's work.
 
 ## Current State
 
-- **Step 1 of #934 is already done.** `App::device_dialog` (`app.rs` ~2398) calls
-  `host_only_what(kind)` (`app.rs` ~2699). That is an exhaustive `match` with one arm per
-  `PromptKind` and no wildcard. Its trailing `unreachable!` arm also lists every host-only kind.
-  A new `PromptKind` therefore fails to compile until someone decides how devices see it.
 - `overlay_view.rs`:
   - `OverlayWidget { type Key; handle_key; view_model }`.
   - `OverlayView::{List, Confirm, Panel}`. `Confirm` is the rewind menu.
@@ -106,10 +101,11 @@ public `Block` enum stays as the constructors' input.
   the open dialog in that slot is one of the seven `ConfirmPrompt` variants, and `None`
   otherwise. Name the seven variants explicitly in a `match` on `Dialog`, with no wildcard,
   so that a dialog added later must choose an arm.
-- In `view.rs`, the `Dialog` arm's seven `ConfirmPrompt` variants draw through
-  `overlay_view::render(&p.view_model(), width, rows, theme, linear)`. `rows` comes from
-  `body_rows(app, width, height, 1)`; `render_prompt` ignores it. The arm keeps
-  `kind.title()` and `with_instance`. The other dialogs are unchanged.
+- In `view.rs`, at the top of the `Layer::Dialog(kind)` arm (after the ticket arm), when
+  `app.overlay_view(layer)` is `Some(view)`, it is rendered with
+  `body_rows(app, width, height, view.footer_rows())`. The arm keeps `kind.title()` and
+  `with_instance(dialog.id())`. In the remaining per-dialog match, the seven `ConfirmPrompt`
+  variants become an `unreachable!` arm. The other dialogs are unchanged.
 - The `app.rs` key routing is unchanged, since `handle_key_at` stays inherent.
 
 ## Implementation Steps
@@ -121,9 +117,8 @@ public `Block` enum stays as the constructors' input.
    - the same prompt at width 6, so the blocks wrap;
    - a `with_max_rows(2)` prompt whose blocks wrap to more than 2 pieces at the test width, so
      the dim pointer line shows;
-   - each real constructor rendered at width 80 and compared in full: `server_prompt::new`,
-     `guardian_prompt::{new, pairing, afk_review}`, `plugin_prompt::new` with a 30-line
-     summary, which hits the cut, and `setup_prompt::new`.
+   - a single exact `dump` fixture of `skill_trust_prompt::new_many`, the only constructor that
+     combines `Block::Bold` with `with_max_rows`.
 2. `overlay_view.rs`:
    - Add `PromptView` and `PromptBlock`, the `Prompt` arm of `render`, `field` and
      `footer_rows`.
@@ -136,9 +131,10 @@ public `Block` enum stays as the constructors' input.
    `overlay_view::render(&p.view_model(), …)`, with the expected output unchanged. Update the
    test callers in `plugin_prompt.rs`, `setup_prompt.rs` and `skill_trust_prompt.rs` the same
    way.
-4. `app.rs`: add the `Layer::Dialog` arm of `overlay_view`. Add an `app/tests.rs` test: for
-   each of the seven confirmation kinds opened in an app, `overlay_view(Layer::Dialog(kind))`
-   is a `Prompt` whose heading is the dialog's, and it is `None` for `Unavailable`.
+4. `app.rs`: add the `Layer::Dialog` arm of `overlay_view`. Add an `app/tests.rs` test: open each of the seven confirmation kinds with a distinct heading (such as the kind's name,
+   not the `all_dialogs_but_ticket` helper), and assert `overlay_view(Layer::Dialog(kind))` is a
+   `Prompt` with that heading. Assert `None` for Ticket, Unavailable, UsagePause, Bug and
+   SetupComposition.
 5. `view.rs`: route the seven variants through `render` as in Design §4.
 
    Steps 2–5 land in one commit. Step 2's new types are unused until step 3, which makes
@@ -155,6 +151,7 @@ public `Block` enum stays as the constructors' input.
   only)
 - `rust/fontaine-tui/src/app.rs` (`overlay_view`), `rust/fontaine-tui/src/app/tests.rs`
 - `rust/fontaine-tui/src/view.rs` (the `Dialog` arm)
+- `CHANGELOG.md`
 
 ## Trade-offs
 
@@ -182,7 +179,10 @@ public `Block` enum stays as the constructors' input.
 
 ## Documentation
 
-None. This is an internal refactor with no user-visible change.
+`CHANGELOG.md` `[Unreleased]` → `### Changed` → `#### TUI`: "The MCP server, pairing,
+guardian-off, AFK review, skill trust, plugin and auto-mode setup review confirmations move onto
+the shared overlay trait, with a serialisable prompt view model the terminal draws from; their
+text and styling are unchanged (#934)." There is no user-visible change and no `docs/` page.
 
 ## Testing Strategy
 
