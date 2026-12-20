@@ -95,9 +95,7 @@ release-prepare.sh X.Y.Z [YYYY-MM-DD]     (run from the repo root; date defaults
 4. Runs `release-version.sh` and checks it prints `X.Y.Z` (the edit satisfies the predicate).
 
 It does not commit, push or open the PR: those stay the agent's or the maintainer's normal PR
-flow, and CONTRIBUTING lists them. This is the "script that prepares the PR" from the issue; a
-dedicated skill is not added, because "release X.Y.Z" sent to an agent now resolves to
-CONTRIBUTING's three steps.
+flow, and CONTRIBUTING lists them.
 
 ### Pre-merge validation: `release.yml` `plan` job on a PR
 
@@ -120,6 +118,10 @@ New PR-only steps in `plan`, after `Stage the changelog for dist`:
    check runs on both (it is cheap and also guards a real release).
 
 `publishing` stays false on a PR, so nothing is built, signed or published.
+
+On a release PR the `plan` job (or a small extra PR-only job with the toolchain via
+`./.github/actions/setup-rust`) also runs `cargo package -p fontaine-sdk --locked`, so a packaging
+break surfaces before merge rather than in `publish-crate`.
 
 ### Tagging on merge: `.github/workflows/release-tag.yml` (new)
 
@@ -198,12 +200,6 @@ deletion).
   would let any unrelated merge to `main` tag the unfixed commit.
 - **After `publish`**: the release is public; as today, a fix needs a new version.
 
-### Dev build versions
-
-Kept as is: between releases a dev build reports the last released version
-(`0.3.0-dev.<n>+<sha>` until 0.4.0). The updater, receipt channel detection and the dev APK code
-use only `-dev.<n>`, so nothing else changes. See Decisions.
-
 ## Implementation Steps
 
 1. **`release-version.sh`** — write `.github/scripts/release-version.sh` per Design.
@@ -220,13 +216,17 @@ use only `-dev.<n>`, so nothing else changes. See Decisions.
    archive-contents checks, the widened changelog check; the `publish-crate` job; update the header
    comment (the hand-adapted list) for both. Also rewrite the `sign` job comment (lines ~285-287,
    "The only job in the workflow that names an environment, so the signing secrets are in scope
-   here and nowhere else") and the header line ~23 ("the only job that sees the signing key") to
+   here and nowhere else"), the header line ~23 ("the only job that sees the signing key") and
+   the header lines 27-28 ("a keystore only `sign` can read") to
    name the jobs and environments that exist after the change (`sign`; `publish-crate` per the
-   Design section).
+   Design section). Add the PR-time `cargo package -p fontaine-sdk --locked` check. Pin
+   `rust-lang/crates-io-auth-action` v1.0.6 to `3268eb413133e2960fa4ae0e963ca76380c54cd9` and run
+   `.github/scripts/check-pinned-actions.sh`. Rewrite the `rust/Cargo.toml` comment at lines
+   140-141 ("pushing a `vX.Y.Z` tag runs release.yml ... Not published to crates.io") to say the
+   tag is created by merging a release PR and that `fontaine-sdk` is published to crates.io.
 5. **`release-tag.yml`** — new workflow per Design, every action SHA-pinned
    (`actions/checkout` at the SHA the other workflows use, `actions/create-github-app-token` v3.5.0
    `acaece7d8da19e4b5d04e168913c70a76932682e`); a header comment saying what it does and why the App.
-   `rust-lang/crates-io-auth-action` v1.0.6 is `3268eb413133e2960fa4ae0e963ca76380c54cd9`.
    Run `.github/scripts/check-pinned-actions.sh`.
 6. **`release-tags.json`** — unchanged in the file (the App is created by the maintainer during
    setup, so its ID is not known in the repo); CONTRIBUTING gives the `jq` that adds the App as an `Integration` bypass actor
@@ -262,8 +262,10 @@ use only `-dev.<n>`, so nothing else changes. See Decisions.
    - Master plan `### Build and release` (end of the subsection): dated lines for the single-PR
      flow (supersedes the 2026-10-21 "maintainer cuts releases" tagging part and step 8's bump
      rule), the dropped reviewer (narrows the 2026-11-05 line), trusted publishing, the dev-version
-     decision, and the no-automatic-deletion recovery. The workspace-layout list of workflows gains
-     `release-tag.yml` and the two scripts.
+     decision, and the no-automatic-deletion recovery; when `publish-crate` shares
+     `release-signing`, the trusted-publishing line also narrows the 2026-11-18 (#710) line
+     (~507). The workspace-layout list of workflows gains `release-tag.yml` and the two scripts,
+     and its `release.yml` entry (~line 209) mentions the `publish-crate` crates.io publish.
 9. **`CHANGELOG.md`** `## [Unreleased]`: a `Build and release` entry (#913).
 
 ## Files to Modify
@@ -273,6 +275,7 @@ use only `-dev.<n>`, so nothing else changes. See Decisions.
 - `.github/workflows/release-tag.yml` (new)
 - `.github/workflows/release.yml`
 - `.github/workflows/ci.yml` (fixture tests)
+- `rust/Cargo.toml` (release comment only)
 - `CONTRIBUTING.md`
 - `tasks/design/platforms.md`
 - `tasks/fontaine_harness_plan.md`
@@ -305,6 +308,7 @@ use only `-dev.<n>`, so nothing else changes. See Decisions.
 - **Unit-level (CI fixture tests, step 3)**: every branch of `release-version.sh` and
   `release-prepare.sh` above. These are the logic the workflows dispatch on.
 - **`check-pinned-actions.sh`** covers the new `uses:` lines.
+- **`cargo package -p fontaine-sdk --locked`** on a release PR catches a packaging break before merge.
 - **`actionlint`**, if installed locally, on the two workflows (not a CI gate today).
 - **This PR's own `Release` run** exercises the new detection step on a non-release PR (base and
   head both have `## [Unreleased]` only for 0.3.0 → not a release PR → plain `dist plan`).
@@ -326,3 +330,6 @@ and a real tag push, none of which CI or an agent may do:
    `main` runs `Release tag` and exits as already released.
 
 ## Open Questions
+
+- Tagging on merge: with the `release-tag` concurrency group and the "predicate holds and tag absent" trigger, the tag can land on a later commit than the release merge (a newer pending run replaces an older pending one; without the group, parallel runs race). Apply the proposed fix? On `push`, tag only when this push introduced the release (`release-version.sh` on `github.event.before` does not print the same version); keep tagging `$GITHUB_SHA` on `workflow_dispatch`; drop the concurrency group (POST git/refs is create-only, a duplicate returns 422); add a Failure-recovery bullet "no tag after a release merge → run `workflow_dispatch`"; amend the tagger-trigger Decisions line.
+- Publishing the SDK: `publish-crate` runs `cargo publish` (a verify build running third-party build scripts) inside `release-signing`, putting the minisign and Android keystore secrets in scope for that job. Apply the proposed fix? Give `publish-crate` its own secret-less environment (e.g. `crates-publish`) with the same `v*`-tag deployment rule and point the crates.io trusted publisher at it; otherwise record in Decisions that the signing environment is shared on purpose.
