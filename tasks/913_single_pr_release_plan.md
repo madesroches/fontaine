@@ -127,7 +127,7 @@ New PR-only steps in `plan`, after `Stage the changelog for dist`:
 
    The existing tag-mode `Require a changelog section for the tag` step is reused for the
    null-changelog check, with its `if` widened to "tag push or release PR"; its message names
-   `v<release-version>` (passed through `env`, not `github.ref_name`, which is `<n>/merge` on a PR)
+   the tag, passed through `env` as `github.ref_name` on a tag push and `v<release-version>` on a release PR (`release-version` is empty on a tag push; `github.ref_name` is `<n>/merge` on a PR)
    and says to add `## [X.Y.Z] - YYYY-MM-DD` to `CHANGELOG.md`, which fits both a PR and a tag push. The archive-contents
    check runs on both (it is cheap and also guards a real release).
 
@@ -147,25 +147,19 @@ on: push: branches: [main]     (+ workflow_dispatch, for a retry; see Failure re
 permissions: contents: read
 job detect (ubuntu-22.04, no environment; outputs version and whether to tag):
   checkout main at github.sha, fetch-depth 0, persist-credentials false
-  release-version.sh exit 1 (not a release) → exit 0 of the job; exit 2 fails the job
+  capture with `rc=0; version=$(release-version.sh …) || rc=$?`: exit 1 (not a release) → exit 0 of the job
+    (no tag); exit 2 fails the job; a failed `git worktree add` of $BEFORE fails the job
   on push (BEFORE=github.event.before, via env): version=$(release-version.sh --base-root <worktree of $BEFORE>)
     so it tags only when this push introduced the release; on workflow_dispatch, no --base-root
   if git ls-remote --tags origin refs/tags/v$version → already released, exit 0
 job tag (needs: detect, if: detect says tag; environment: release-tagging):
   token: actions/create-github-app-token (SHA-pinned), app-id/private-key from the environment
+    (the key lives only in `release-tagging`, whose rule admits branch `main` only; the App is a
+    ruleset bypass actor that can create, update and delete `v*` tags, and this job only creates)
   create the tag with the API, not git push:
      gh api repos/$REPO/git/refs -f ref=refs/tags/v$version -f sha=$GITHUB_SHA   (GH_TOKEN = app token)
 ```
 
-- **Why an App token**: a tag created with the default `GITHUB_TOKEN` does not trigger
-  `release.yml`, and the ruleset blocks it anyway. A GitHub App installation token triggers
-  workflows, and the App is added to the `release-tags` ruleset as a bypass actor
-  (`actor_type: Integration`), so the ruleset still limits `v*` creation, update and deletion to the
-  admin and that App. As a bypass actor the App can create, update and delete `v*` tags; that is
-  guarded by its key being environment-scoped to `main` and by the workflow only ever creating.
-- **Why an environment**: the App's private key lives only in the new `release-tagging`
-  environment, whose deployment rule admits branch `main` only, mirroring `dev-signing`. A workflow
-  on another branch or a PR cannot read it.
 - **Lightweight tag on `github.sha`**: the pushed commit is on `main` by construction, so
   `release.yml`'s on-`main` check holds unchanged. dist still rejects a version mismatch.
 - A push to `main` that is not a release costs one short `detect` job that exits 0; the
@@ -290,8 +284,8 @@ deletion).
      maintainer running `cargo publish -p fontaine-sdk` from the tagged commit) and the 2026-11-14
      (#15) `### Embedding` line (~601, "Publication is out of scope").
    - Master plan `### Build and release` (end of the subsection): dated lines for the single-PR
-     flow (supersedes the 2026-10-21 "maintainer cuts releases" tagging part and step 8's bump
-     rule), the dropped reviewer (narrows the 2026-11-05 line), trusted publishing, the dev-version
+     flow (supersedes the 2026-10-21 "maintainer cuts releases" tagging part; it also replaces
+     CONTRIBUTING's rule to bump `main` after the release, which is not a Decisions line), the dropped reviewer (narrows the 2026-11-05 line), trusted publishing, the dev-version
      decision, and the no-automatic-deletion recovery; the trusted-publishing line also
      narrows the 2026-11-18 (#710) line (~507), since `publish-crate` shares `release-signing`
      (compiling nothing there). The workspace-layout list of workflows gains `release-tag.yml` and the two scripts,
@@ -317,7 +311,8 @@ deletion).
 - 2026-12-20: Release preparation is a script plus CONTRIBUTING steps, not a skill; reason: the repo ships no project skills and a script is testable in CI.
 - 2026-12-20: The tagger on `push` tags only when the push introduced the release (the predicate holds on the head and `github.event.before` does not print the same version) and the tag is absent; `workflow_dispatch` tags `$GITHUB_SHA` when the predicate holds and the tag is absent; no concurrency group (`POST git/refs` is create-only); reason: a bare "predicate holds and tag absent" trigger can tag a later commit than the release merge, and the dispatch covers a re-tag after a deleted tag.
 - 2026-12-20: `publish-crate` keeps `release-signing` and publishes with `--no-verify`; the verify build moves to the secret-less PR `package-crate` job, so the signing environment runs no third-party code; accepted residual risk: the PR head is verified, not the merge commit.
-- 2026-12-20: Tag with a GitHub App token, not `GITHUB_TOKEN` + `workflow_dispatch` of `release.yml`; reason: `GITHUB_TOKEN` would need ruleset bypass for every workflow, and the release would depend on a second trigger path.
+- 2026-12-20: Tag with a GitHub App token, not `GITHUB_TOKEN` + `workflow_dispatch` of `release.yml`; reason: a `GITHUB_TOKEN`-created tag does not trigger `release.yml`, `GITHUB_TOKEN` would need ruleset bypass for every workflow, and the release would depend on a second trigger path.
+- 2026-12-20: `release-prepare.sh` only edits files; the `dist plan` check runs in the PR's `plan` job, and committing, pushing and opening the PR stay in the normal PR flow; reason: issue #913 has the script run the check and open the PR, but CI already runs the check on every release PR.
 - 2026-12-20: The release-transition check lives in `release-version.sh --base-root DIR` (base evaluated by the head's script), called by both `release.yml` `plan` and `release-tag.yml` `detect`; reason: one tested implementation instead of inline prose in two workflows.
 - 2026-12-20: `release-prepare.sh` also rewrites the `fontaine-sdk` version requirement in `docs/embedding.md`; reason: the doc pins `"0.2"` and nothing else would update it per release.
 
@@ -354,3 +349,8 @@ and a real tag push, none of which CI or an agent may do:
 3. Merge. `Release tag` creates `v0.3.0` on the merge commit; `Release` runs through
    `publish-crate` with no approval prompt; crates.io lists `fontaine-sdk` 0.3.0; the next push to
    `main` runs `Release tag` and exits without tagging (not a release push).
+
+## Open Questions
+
+- Apply the proposed fix so a red release PR cannot be merged, tagged and published (crates.io versions are permanent)? No ruleset or branch protection makes the `Release` workflow's `plan` and `package-crate` checks required on `main`. Proposal: add a branch ruleset requiring both to the one-time setup (file or `gh api` command); alternative: `detect` refuses to tag unless the merged PR's checks passed.
+- Apply the proposed fix for the unverified publish after "fix before anything is public" recovery? The fix PR's base already has `## [X.Y.Z]`, so it is not a release PR and `package-crate` never runs, yet `publish-crate` uses `--no-verify` after the dispatch re-tag. Proposal: the recovery runs `cargo package -p fontaine-sdk --locked` on the fix before dispatching, or `package-crate` runs whenever the head predicate holds and the tag is absent; otherwise record the gap as accepted risk in Decisions.
