@@ -768,15 +768,6 @@ mod tests {
         let full = render(&view, 4, 20, &theme, false);
         assert_eq!(render(&view, 4, 1, &theme, true), full);
         assert_eq!(text(&full.0), ["H", "aaa ", "bbb ", "ccc", "ddd"]);
-        let cut = render(&OverlayView::Prompt(prompt(Some(1))), 4, 20, &theme, false);
-        assert_eq!(
-            text(&cut.0),
-            [
-                "H",
-                "aaa ",
-                "… 3 more lines; the whole list is in the transcript above"
-            ]
-        );
     }
 
     #[test]

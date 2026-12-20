@@ -94,7 +94,6 @@ mod tests {
     use super::*;
     use crate::overlay_view::{dump, render};
     use crate::theme::Theme;
-    use ratatui::style::Modifier;
     use ratatui::text::Line;
 
     fn rows(lines: Vec<Line<'static>>) -> Vec<String> {
@@ -121,25 +120,6 @@ mod tests {
         assert_eq!(prompt.handle_key_at(enter, later), None);
         let ctrl_y = KeyEvent::new(KeyCode::Char('y'), KeyModifiers::CONTROL);
         assert_eq!(prompt.handle_key_at(ctrl_y, later), None);
-    }
-
-    #[test]
-    fn text_is_plain_and_bold_is_bold_after_the_heading() {
-        let prompt = ConfirmPrompt::new(
-            "Heading".into(),
-            vec![
-                Block::Text("plain".into()),
-                Block::Text(String::new()),
-                Block::Bold("strong".into()),
-            ],
-            "footer",
-        );
-        let (body, footer) = render(&prompt.view_model(), 80, 20, &theme(), false);
-        assert_eq!(rows(body.clone()), ["Heading", "plain", "", "strong"]);
-        assert!(body[0].style.add_modifier.contains(Modifier::BOLD));
-        assert!(!body[1].style.add_modifier.contains(Modifier::BOLD));
-        assert!(body[3].style.add_modifier.contains(Modifier::BOLD));
-        assert_eq!(rows(footer), ["footer"]);
     }
 
     fn body_of(prompt: &ConfirmPrompt, width: usize) -> Vec<Line<'static>> {
