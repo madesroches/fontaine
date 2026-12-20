@@ -19,7 +19,6 @@ use crate::tools::preclassify::analyze;
 use crate::tools::scope::Scope;
 use rig_core::completion::UnsupportedOption;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
-use tokio::sync::watch;
 
 use crate::core::afk_report::{AfkSource, AfkStop};
 use crate::core::audit::{AuditLog, Decision, DecisionRecord, args_digest};
@@ -42,15 +41,6 @@ const TARGET: &str = "fontaine::telemetry";
 /// Why a call from an agent the session's tree no longer holds is refused.
 pub const UNREGISTERED_AGENT: &str = "the calling agent is no longer registered";
 
-/// AFK mode as the pipeline reads it.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct AfkState {
-    /// The stretch that is running: `Some` exactly while the session's mode is `afk`.
-    pub stretch: Option<AfkStretch>,
-    /// The temperature stop no review has cleared yet.
-    pub stopped: Option<AfkStop>,
-}
-
 /// What `SessionState::set_mode` did.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ModeChanged {
@@ -59,13 +49,6 @@ pub struct ModeChanged {
     /// The ledger position of the `Afk` record that started the AFK stretch this change ended;
     /// the surface reviews that stretch.
     pub closed_stretch: Option<u64>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct AfkStretch {
-    /// The ledger position of the record that started the stretch.
-    pub started_seq: u64,
-    pub source: AfkSource,
 }
 
 /// Why AFK mode and the guardian escape hatch cannot both be on, or why AFK cannot start.
@@ -376,6 +359,8 @@ impl Sink {
     }
 }
 
+mod afk;
+pub use afk::{AfkControl, AfkState, AfkStretch};
 mod skills;
 pub use skills::{SkillGrants, TrustedSkillNote};
 mod usage;
@@ -395,12 +380,7 @@ pub struct SessionState {
     inner: RwLock<Inner>,
     mode: ModeCell,
     guardian_off: RwLock<bool>,
-    afk: RwLock<AfkState>,
-    afk_ceiling: RwLock<f64>,
-    /// The blocked outcome was already announced for the breaker pause now in force.
-    afk_block_announced: AtomicBool,
-    /// Counts temperature stops, so a surface that holds a receiver sees each one exactly once.
-    afk_stops: watch::Sender<u64>,
+    pub afk: AfkControl,
     setup_warned: AtomicBool,
     effort: RwLock<Option<Effort>>,
     /// Every model and level the human was told were incompatible, so a session says it once per
@@ -455,13 +435,7 @@ impl SessionState {
             memory_root: params.memory_root,
             mode,
             guardian_off: RwLock::new(false),
-            afk: RwLock::new(AfkState {
-                stretch: None,
-                stopped: restored_stop,
-            }),
-            afk_ceiling: RwLock::new(crate::guardian::temperature::DEFAULT_CEILING),
-            afk_block_announced: AtomicBool::new(false),
-            afk_stops: watch::channel(0).0,
+            afk: AfkControl::new(restored_stop),
             setup_warned: AtomicBool::new(false),
             effort: RwLock::new(params.effort),
             effort_warned: Mutex::new(HashSet::new()),
@@ -562,7 +536,7 @@ impl SessionState {
         source: AfkSource,
         remote: Option<RemoteSender>,
     ) -> Result<ModeChanged, AfkRefusal> {
-        self.switch_mode(write(&self.afk, "afk"), to, source, remote)
+        self.switch_mode(self.afk.write_state(), to, source, remote)
     }
 
     /// `set_mode` for a caller that already holds the AFK lock, so a stop and the mode it ends
@@ -703,7 +677,7 @@ impl SessionState {
     /// while AFK mode is on or stopped: it would turn off the very denials AFK relies on.
     pub fn set_guardian_off(&self, off: bool) -> Result<(), AfkRefusal> {
         // The AFK lock is taken first here and in `set_mode`, so the two cannot interleave.
-        let afk = read(&self.afk, "afk");
+        let afk = self.afk.read_state();
         if off {
             if afk.stopped.is_some() {
                 return Err(AfkRefusal::Stopped);
@@ -746,30 +720,16 @@ impl SessionState {
         );
     }
 
-    /// The AFK state now.
-    pub fn afk(&self) -> AfkState {
-        read(&self.afk, "afk").clone()
-    }
-
     /// Whether AFK mode is on: nobody can be asked.
     pub fn afk_on(&self) -> bool {
         self.mode() == PermissionMode::Afk
-    }
-
-    /// The temperature at which an AFK stretch stops.
-    pub fn afk_ceiling(&self) -> f64 {
-        *read(&self.afk_ceiling, "afk ceiling")
-    }
-
-    pub fn set_afk_ceiling(&self, ceiling: f64) {
-        *write(&self.afk_ceiling, "afk ceiling") = ceiling;
     }
 
     /// Stops the session: every call from every agent is denied until a review. Does only what
     /// can run inside the turn it ends: the stop state, its records and the signal. The surface's
     /// stop handler kills the agents and jobs. Returns false when a stop already stands.
     pub fn afk_stop(&self, value: f64, ceiling: f64, contributing: Vec<u64>) -> bool {
-        let mut afk = write(&self.afk, "afk");
+        let mut afk = self.afk.write_state();
         if afk.stopped.is_some() {
             return false;
         }
@@ -800,7 +760,7 @@ impl SessionState {
             ),
             Decision::Deny,
         );
-        self.afk_stops.send_modify(|stops| *stops += 1);
+        self.afk.signal_stop();
         self.activity.poke();
         true
     }
@@ -809,7 +769,7 @@ impl SessionState {
     /// (the human who just reviewed is present). Evidence is kept, and the denial breaker is
     /// untouched. Returns false when no stop stands.
     pub fn afk_review(&self) -> bool {
-        let mut afk = write(&self.afk, "afk");
+        let mut afk = self.afk.write_state();
         let Some(stop) = afk.stopped.take() else {
             return false;
         };
@@ -834,28 +794,18 @@ impl SessionState {
     /// True once for each time the denial breaker blocks an AFK session, so a surface announces
     /// the outcome exactly once however often it asks.
     pub fn announce_blocked(&self) -> bool {
-        if self.unattended_blocked() == Some(Blocked::BreakerPaused) {
-            !self.afk_block_announced.swap(true, Ordering::Relaxed)
-        } else {
-            self.afk_block_announced.store(false, Ordering::Relaxed);
-            false
-        }
+        self.afk
+            .claim_block_announcement(self.unattended_blocked() == Some(Blocked::BreakerPaused))
     }
 
     /// Whether `announce_blocked` would return true, without claiming the announcement.
     pub fn block_unannounced(&self) -> bool {
-        self.unattended_blocked() == Some(Blocked::BreakerPaused)
-            && !self.afk_block_announced.load(Ordering::Relaxed)
-    }
-
-    /// A receiver that sees each temperature stop as a change of its value.
-    pub fn afk_stop_signal(&self) -> watch::Receiver<u64> {
-        self.afk_stops.subscribe()
+        self.unattended_blocked() == Some(Blocked::BreakerPaused) && !self.afk.block_announced()
     }
 
     /// Why a turn nobody typed (a notification, a scheduled prompt, a goal step) may not start.
     pub fn unattended_blocked(&self) -> Option<Blocked> {
-        let afk = read(&self.afk, "afk");
+        let afk = self.afk.read_state();
         if afk.stopped.is_some() {
             Some(Blocked::Stopped)
         } else if afk.stretch.is_some() && self.auto_paused() {
@@ -1333,7 +1283,7 @@ impl SessionState {
         if !self.afk_on() {
             return;
         }
-        let ceiling = self.afk_ceiling();
+        let ceiling = self.afk.ceiling();
         let reached = {
             let ledger = self.ledger.view();
             let temperature = ledger.afk().temperature();

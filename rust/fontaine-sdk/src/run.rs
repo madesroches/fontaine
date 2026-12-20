@@ -407,7 +407,7 @@ async fn run_attempt(
     };
     let ids = runtime.models.main.wire_ids();
     let (model, provider) = (ids.model, ids.provider);
-    let mut stops = runtime.state.afk_stop_signal();
+    let mut stops = runtime.state.afk.stop_signal();
     let modalities = main_modalities(runtime);
     // The run's durable record: a stop that drops the run, or a kill before the first
     // model call, leaves the prompt for the fold that keeps the turn.
@@ -473,7 +473,7 @@ async fn run_attempt(
     // A stop cuts the turn short: the run is dropped when the signal wins the poll, and when
     // the run wins it the stop has denied its next dispatch as a Cancelled error the recovery
     // hook kept. An answer that landed in the same poll settled and is kept as it is.
-    let stopped = runtime.state.afk().stopped.is_some();
+    let stopped = runtime.state.afk.snapshot().stopped.is_some();
     if turn.is_none() || (stopped && matches!(turn, Some(TurnOutcome::Failed(_)))) {
         runtime
             .keep_unsettled_turn(Unsettled::AfkStop, Some(fallback))
@@ -594,12 +594,12 @@ async fn wait_for_news(
 ) -> News {
     let waits_on_jobs = goal && runtime.config.goal.checkin_minutes > 0;
     let tree = runtime.state.agents().clone();
-    let mut stops = runtime.state.afk_stop_signal();
+    let mut stops = runtime.state.afk.stop_signal();
     loop {
         let changed = tree.changed().notified();
         tokio::pin!(changed);
         changed.as_mut().enable();
-        if runtime.state.afk().stopped.is_some() {
+        if runtime.state.afk.snapshot().stopped.is_some() {
             return News::Stopped;
         }
         // Blocked: no notification turn starts. The children's reports are dropped with the
@@ -864,7 +864,7 @@ async fn handle_message_scoped(
         InputFormat::Text => MessageOrigin::Prompt,
         InputFormat::StreamJson => MessageOrigin::Other,
     };
-    if runtime.state.afk().stopped.is_some() {
+    if runtime.state.afk.snapshot().stopped.is_some() {
         // A stopped session denies every call; no model request is made on its behalf.
         return Handled {
             outcome: afk::stopped_outcome(std::time::Instant::now(), Vec::new()),
@@ -1049,7 +1049,7 @@ async fn handle_message_scoped(
 /// The report of the AFK stretch, while AFK is on or a stop stands, built from the ledger alone.
 /// The paid evasion review runs once, when the run ends.
 fn afk_report(runtime: &AgentRuntime) -> Option<AfkReport> {
-    let stopped = runtime.state.afk().stopped.is_some();
+    let stopped = runtime.state.afk.snapshot().stopped.is_some();
     if !runtime.state.afk_on() && !stopped {
         return None;
     }
@@ -1076,7 +1076,7 @@ fn ended(mut report: AfkReport) -> AfkReport {
 /// stopped or blocked was reviewed when it ended, and one that is over needs no review.
 async fn final_afk_report(runtime: &AgentRuntime) -> Option<AfkReport> {
     if !runtime.state.afk_on()
-        || runtime.state.afk().stopped.is_some()
+        || runtime.state.afk.snapshot().stopped.is_some()
         || runtime.unattended_blocked().is_some()
     {
         return None;

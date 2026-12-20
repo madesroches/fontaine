@@ -326,7 +326,7 @@ impl PermissionPipeline {
         };
         // A temperature stop denies every call of every agent, before the escape hatch and the
         // floor. It can only deny.
-        if self.state.afk().stopped.is_some() {
+        if self.state.afk.snapshot().stopped.is_some() {
             let cx = CallCtx {
                 call,
                 digest: args_digest(call.args),

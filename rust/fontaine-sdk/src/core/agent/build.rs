@@ -68,7 +68,7 @@ impl AgentHook for CurrentCall {
     async fn on_dispatch(&self, _ctx: &HookContext, event: DispatchEvent<'_>) -> DispatchAction {
         // A temperature stop ends every agent's run here, before the next model request or tool
         // call leaves, rather than at the next await the surface happens to poll.
-        if self.state.afk().stopped.is_some() {
+        if self.state.afk.snapshot().stopped.is_some() {
             return DispatchAction::Deny(ErrorReport::new(
                 ErrorKind::Cancelled,
                 AFK_STOPPED_MESSAGE,

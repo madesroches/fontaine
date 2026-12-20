@@ -581,7 +581,7 @@ pub async fn drive(
     runtime.state.activity().require_scopes();
     let mut ui = Ui {
         hook_notifier: notify::Notifier::new(fontaine_sdk::core::config::NotifyMethod::Off),
-        afk_stops: runtime.state.afk_stop_signal(),
+        afk_stops: runtime.state.afk.stop_signal(),
         activity: runtime.activity(),
         app: App::new(mode, model),
         input,
@@ -704,7 +704,7 @@ pub async fn drive(
     } else {
         ui.announce_signed_out_guardian(&runtime);
     }
-    if runtime.state.afk().stopped.is_some() {
+    if runtime.state.afk.snapshot().stopped.is_some() {
         ui.app.transcript.notice(
             "this session was stopped by the AFK temperature ceiling and no tool call will run until you review it: /afk report shows why, /afk review lets it continue",
         );

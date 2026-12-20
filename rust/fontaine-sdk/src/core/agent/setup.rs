@@ -629,7 +629,7 @@ fn configure_state(setup: &mut AgentSetup, state: &Arc<SessionState>) {
 /// Sets the AFK ceiling and, for a session asked to start in AFK, enters AFK mode before the agent is built, so its
 /// prompt already carries the AFK guidance.
 fn start_afk(setup: &AgentSetup, state: &SessionState) {
-    state.set_afk_ceiling(setup.config.afk.ceiling());
+    state.afk.set_ceiling(setup.config.afk.ceiling());
     if setup.afk
         && let Err(why) = state.set_mode(
             crate::core::config::PermissionMode::Afk,
