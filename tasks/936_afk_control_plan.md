@@ -140,7 +140,7 @@ no poison.
 
 ## Decisions
 
-None.
+Implementation: none; the plan matched the code.
 
 ## Documentation
 

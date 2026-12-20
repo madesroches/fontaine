@@ -23,7 +23,7 @@ impl<R: FnMut(&mut crate::App)> Ui<R> {
                 .notice("the guardian is already off for this session");
             return ControlFlow::Continue(());
         }
-        let afk = runtime.state.afk();
+        let afk = runtime.state.afk.snapshot();
         if afk.stopped.is_some() || afk.stretch.is_some() {
             let message = if afk.stopped.is_some() {
                 fontaine_sdk::core::gate::AfkRefusal::Stopped.to_string()

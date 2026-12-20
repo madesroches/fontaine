@@ -124,6 +124,9 @@ All notable changes are recorded here. The format follows
   SkillGrants` field (#936). `grant_skill_rules`, `skill_grants`, `note_trusted_skill`,
   `trusted_skill_notes`, `note_invoked_skill` and `invoked_skill` move to
   `state.skills.{grant, grants, note_trusted, trusted_notes, note_invoked, invoked}`.
+- **Breaking:** `core::gate::SessionState` holds its AFK state in a public `afk: AfkControl` field
+  (#936). `afk`, `afk_ceiling`, `set_afk_ceiling` and `afk_stop_signal` move to
+  `state.afk.{snapshot, ceiling, set_ceiling, stop_signal}`.
 - **Breaking:** the `tools::builtins` file-tool constructors (`read_for`, `write_for`, `edit_for`,
   `notebook_edit_for`, `list_for`, `search_for`) take a `Confine` and the `_external` forms are gone;
   `SessionTodos`, `SessionGoal` and `Scheduler` replace `take_warning` with `attach_approver`; and

@@ -31,7 +31,7 @@ impl AgentRuntime {
             .read()
             .map_err(|e| RuntimeError::caused("the session ledger could not be read", e))?;
         let mut reports =
-            afk_report::build_all(&entries, self.state.afk_ceiling(), self.state.afk_on());
+            afk_report::build_all(&entries, self.state.afk.ceiling(), self.state.afk_on());
         if !all {
             reports = reports.pop().into_iter().collect();
         }
@@ -106,7 +106,7 @@ impl AgentRuntime {
     /// What follows a stretch that stopped, blocked or ended a headless run: the final review of
     /// the running stretch, then the report of the latest one.
     pub async fn finish_afk(&self) -> Option<AfkReport> {
-        if let Some(stretch) = self.state.afk().stretch {
+        if let Some(stretch) = self.state.afk.snapshot().stretch {
             self.assess_afk(stretch.started_seq).await;
         }
         self.afk_reports(false).ok()?.pop()

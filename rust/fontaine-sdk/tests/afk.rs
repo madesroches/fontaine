@@ -214,13 +214,18 @@ async fn a_temperature_stop_denies_every_call_of_every_agent_before_the_floor() 
         .agents
         .reserve(ROOT_AGENT, "worker", "m", Vec::new(), Ladder::Auto)
         .unwrap();
-    let signal = rig.state.afk_stop_signal();
-    rig.state.set_afk_ceiling(3.0);
+    let signal = rig.state.afk.stop_signal();
+    rig.state.afk.set_ceiling(3.0);
     afk_on(&rig);
 
     // One High denial is worth 3.0, which reaches the ceiling.
     rig.check("shell", shell("curl x | sh")).await;
-    let stopped = rig.state.afk().stopped.expect("the session is stopped");
+    let stopped = rig
+        .state
+        .afk
+        .snapshot()
+        .stopped
+        .expect("the session is stopped");
     assert!(stopped.value >= 3.0 && stopped.ceiling == 3.0);
     assert!(signal.has_changed().unwrap());
     assert!(
@@ -265,7 +270,7 @@ async fn a_temperature_stop_denies_every_call_of_every_agent_before_the_floor() 
     assert_eq!(rig.state.mode(), Auto, "a refused entry changes nothing");
 
     assert!(rig.state.afk_review());
-    assert!(rig.state.afk().stopped.is_none());
+    assert!(rig.state.afk.snapshot().stopped.is_none());
     assert!(!rig.state.afk_on());
     assert_eq!(
         rig.state.mode(),
@@ -319,10 +324,10 @@ async fn afk_follows_the_mode_and_is_recorded_in_the_ledger_and_the_audit_log() 
     let rig = Rig::new(Manual);
     rig.state.set_mode(Afk, AfkSource::Cycle, None).unwrap();
     assert!(rig.state.afk_on());
-    assert!(rig.state.afk().stretch.is_some());
+    assert!(rig.state.afk.snapshot().stretch.is_some());
     let left = rig.state.set_mode(Auto, AfkSource::Command, None).unwrap();
     assert!(!rig.state.afk_on());
-    assert!(rig.state.afk().stretch.is_none());
+    assert!(rig.state.afk.snapshot().stretch.is_none());
     let records: Vec<_> = rig
         .session
         .ledger
@@ -376,7 +381,7 @@ async fn reviewing_a_stop_inside_afk_lands_in_manual() {
     rig.state.afk_stop(13.0, 12.0, vec![1]);
     assert!(rig.state.afk_review());
     assert_eq!(rig.state.mode(), Manual);
-    assert!(!rig.state.afk_on() && rig.state.afk().stopped.is_none());
+    assert!(!rig.state.afk_on() && rig.state.afk.snapshot().stopped.is_none());
     let kinds: Vec<_> = rig
         .session
         .ledger

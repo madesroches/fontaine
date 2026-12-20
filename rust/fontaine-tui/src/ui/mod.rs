@@ -195,7 +195,7 @@ impl<R: FnMut(&mut App)> Ui<R> {
             mode: runtime.state.mode(),
             guardian_off: runtime.state.guardian_off(),
             afk: runtime.state.afk_on(),
-            afk_stopped: runtime.state.afk().stopped.is_some(),
+            afk_stopped: runtime.state.afk.snapshot().stopped.is_some(),
             model: runtime.models.main.reference.to_string(),
             effort: runtime.state.effort(),
             model_accepts_images: runtime
