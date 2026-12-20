@@ -43,7 +43,6 @@ change. Devices still receive `Dialog::HostOnly` for these kinds, because mirror
 - Direct callers of `body`/`footer` on a `ConfirmPrompt` are tests only:
   - `confirm_prompt.rs` tests (:143-218)
   - `plugin_prompt.rs` test helper `text` (:61)
-  - `setup_prompt.rs` test (:239)
   - `skill_trust_prompt.rs` test (:259)
 
 ## Design
@@ -125,7 +124,7 @@ public `Block` enum stays as the constructors' input.
 3. `confirm_prompt.rs`: `impl OverlayWidget`, `view_model()`, and delete `body`/`footer`. Move
    the existing tests and the step-1 fidelity tests onto
    `overlay_view::render(&p.view_model(), …)`, with the expected output unchanged. Update the
-   test callers in `plugin_prompt.rs`, `setup_prompt.rs` and `skill_trust_prompt.rs` the same
+   test callers in `plugin_prompt.rs` and `skill_trust_prompt.rs` the same
    way.
 4. `app.rs`: add the `Layer::Dialog` arm of `overlay_view`. Add an `app/tests.rs` test: open each of the seven confirmation kinds with a distinct heading (such as the kind's name,
    not the `all_dialogs_but_ticket` helper), and assert `overlay_view(Layer::Dialog(kind))` is a
@@ -143,7 +142,7 @@ public `Block` enum stays as the constructors' input.
 
 - `rust/fontaine-tui/src/overlay_view.rs`
 - `rust/fontaine-tui/src/confirm_prompt.rs`
-- `rust/fontaine-tui/src/plugin_prompt.rs`, `setup_prompt.rs`, `skill_trust_prompt.rs` (tests
+- `rust/fontaine-tui/src/plugin_prompt.rs`, `skill_trust_prompt.rs` (tests
   only)
 - `rust/fontaine-tui/src/app.rs` (`overlay_view`), `rust/fontaine-tui/src/app/tests.rs`
 - `rust/fontaine-tui/src/view.rs` (the `Dialog` arm)
