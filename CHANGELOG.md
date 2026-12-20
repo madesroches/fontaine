@@ -233,6 +233,11 @@ All notable changes are recorded here. The format follows
   keeps its path (#1011).
 - The `/denied` and `/agents` panels move onto the shared overlay trait, with a serialisable panel
   view model that the terminal draws from; their text and styling are unchanged (#934).
+- Dependencies move to lsp-types 0.97, jsonschema 0.67 (test-only), htmd 0.8.1 and libc 0.2.192.
+  async-lsp still needs lsp-types 0.95, so a URI a language server sends that RFC 3986 rejects,
+  such as `file:///app/[id]/page.tsx`, is percent-encoded before decoding and keeps working.
+  **Breaking for SDK embedders:** the `lsp_types` values in `tools::lsp` (`Diagnostic`, `Position`)
+  are lsp-types 0.97's (#920).
 
 ### Fixed
 
