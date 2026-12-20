@@ -231,6 +231,8 @@ All notable changes are recorded here. The format follows
   `fontaine-sdk`'s `agents/tree`, `core/agent/mcp_supervisor`, `core/schedule` and `core/gate` move
   out of inline `mod tests` blocks into `<module>/tests.rs` files. No test changes and every test
   keeps its path (#1011).
+- The `/denied` and `/agents` panels move onto the shared overlay trait, with a serialisable panel
+  view model that the terminal draws from; their text and styling are unchanged (#934).
 
 ### Fixed
 
