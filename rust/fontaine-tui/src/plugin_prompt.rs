@@ -54,15 +54,22 @@ pub fn new(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::overlay_view::OverlayWidget;
     use crate::theme::Theme;
 
     fn text(prompt: &ConfirmPrompt) -> String {
-        prompt
-            .body(100, &Theme::preset(Default::default()))
-            .iter()
-            .map(|line| line.to_string())
-            .collect::<Vec<_>>()
-            .join("\n")
+        crate::overlay_view::render(
+            &prompt.view_model(),
+            100,
+            20,
+            &Theme::preset(Default::default()),
+            false,
+        )
+        .0
+        .iter()
+        .map(|line| line.to_string())
+        .collect::<Vec<_>>()
+        .join("\n")
     }
 
     #[test]

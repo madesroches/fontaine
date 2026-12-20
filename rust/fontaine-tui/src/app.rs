@@ -1284,6 +1284,20 @@ impl App {
             Layer::Rewind => self.rewind.as_ref().map(OverlayWidget::view_model),
             Layer::Denied => self.denied.as_ref().map(OverlayWidget::view_model),
             Layer::Agents => self.agents.as_ref().map(OverlayWidget::view_model),
+            Layer::Dialog(kind) => match self.dialogs.get(kind)? {
+                Dialog::Server(p)
+                | Dialog::Pairing(p)
+                | Dialog::GuardianOff(p)
+                | Dialog::AfkReview(p)
+                | Dialog::SkillTrust(p)
+                | Dialog::Plugin(p)
+                | Dialog::SetupReview(p) => Some(p.view_model()),
+                Dialog::Ticket(_)
+                | Dialog::Unavailable(_)
+                | Dialog::UsagePause(_)
+                | Dialog::Bug(_)
+                | Dialog::SetupComposition(_) => None,
+            },
             _ => None,
         }
     }
