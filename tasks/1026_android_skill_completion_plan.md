@@ -99,9 +99,12 @@ else past the cap, such as a long queued list) can be reached:
   drag starting on an open dropdown row scrolls the drawer and must not push `Tap::SetMode` /
   `Tap::ViewAgent`).
 - The mode/agent combo openers (`combo` in `ui/widgets.rs`) cannot use the post-hoc check, because
-  `igBeginCombo` opens the popup inside the call. The drag check happens before the call: while
-  the press is a drag past the threshold (`ui.is_mouse_drag_past_threshold(0)`), call
-  `close_current_popup` on the returned combo token.
+  `igBeginCombo` opens the popup inside the call. A list that was closed
+  is not opened while `live` is false (a drag past the threshold, or a press that stopped a
+  fling): `combo` takes `live` and calls `close_current_popup` on the returned token. A list that
+  is already open stays open, so its own scroll bar can be dragged, and the drawer's press
+  ownership excludes the popup hierarchy (`NoPopupHierarchy`), so a press on the list is not the
+  drawer's. The rows are submitted with `NoAutoClosePopups` and close the list only on a live pick.
 - On the frame the drawer opens (the `wanted && !was_open` branch in `drawer`), reset
   `drawer_scroll` and call `ui.set_next_window_scroll(v2(-1.0, 0.0))` before the scrolling
   child's `ui.child`, so it reopens at the top whichever way it was closed.
@@ -172,7 +175,7 @@ Add a test in `fontaine-tui/src/remote/event.rs` tests that:
 
 ## Decisions
 
-- Implementation: the drawer's tap guard is one `live` flag (no drag past the threshold, no swallowed fling press) passed to a shared `drawer_button` and the dropdown pick sites, and `combo` closes its popup and returns `None` while a drag is past the threshold, rather than a per-button check.
+- Implementation: the drawer's tap guard is one `live` flag (no drag past the threshold, no swallowed fling press) passed to a shared `drawer_button` and the dropdown pick sites, and `combo` takes `live` too: a closed list is not opened while it is false, an already open list stays open (its scroll bar is dragged), the drawer's press ownership excludes the popup hierarchy, and the dropdown rows use `NoAutoClosePopups` and close the list only on a live pick, rather than a per-button check.
 - Device completion matches names only, with no aliases (the device lacks them).
 - Built-ins first, then skills, as the issue asks (the host sorts its whole `/` menu together by name).
 - No special rule for the segment after `:`; the host's exact/prefix/contains rule on the whole name applies.

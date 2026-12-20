@@ -245,9 +245,13 @@ pub(super) fn combo<'ui>(
     open
 }
 
-/// One row of a dropdown's list; true when picked.
-pub(super) fn selectable(ui: &Ui<'_>, label: &str, selected: bool) -> bool {
+/// One row of a dropdown's list; true when picked. The list closes on a pick only while `live`,
+/// so a drag that returns to its starting row and lifts there picks nothing and leaves it open.
+pub(super) fn selectable(ui: &Ui<'_>, label: &str, selected: bool, live: bool) -> bool {
     let picked = ui.selectable(label, selected);
+    if picked && live {
+        ui.close_current_popup();
+    }
     #[cfg(test)]
     record_item_rect(ui, item_key(label));
     picked

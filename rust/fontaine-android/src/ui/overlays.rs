@@ -36,7 +36,7 @@ fn agent_combo(ui: &Ui<'_>, view: &View<'_>, live: bool, taps: &mut Vec<Tap>) {
                 "{}##agent-{i}",
                 layout::agent_combo_preview(chip.name, chip.status, chip.waiting)
             );
-            if selectable(ui, &label, chip.selected) && live && !chip.selected {
+            if selectable(ui, &label, chip.selected, live) && live && !chip.selected {
                 taps.push(Tap::ViewAgent(chip.id.map(str::to_string)));
             }
         }
@@ -575,7 +575,7 @@ fn mode_combo(ui: &Ui<'_>, view: &View<'_>, live: bool, taps: &mut Vec<Tap>) {
             let label = format!("{}##mode-{}", plain(&choice.label), choice.name);
             let picked = {
                 let _color = ui.style_color(Col::Text, mode_color(&choice.name));
-                selectable(ui, &label, choice.current)
+                selectable(ui, &label, choice.current, live)
             };
             if picked && live && !choice.current {
                 taps.push(Tap::SetMode(choice.name.clone()));

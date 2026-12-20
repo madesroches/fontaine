@@ -1014,10 +1014,44 @@ fn drag(
     taps
 }
 
-fn app_with_skills(count: usize) -> App {
-    let skills: Vec<_> = (0..count)
+fn skills_json(count: usize) -> Vec<serde_json::Value> {
+    (0..count)
         .map(|i| json!({ "name": format!("skill-{i:02}"), "hint": "" }))
-        .collect();
+        .collect()
+}
+
+fn agents_json(count: usize) -> Vec<serde_json::Value> {
+    (0..count)
+        .map(|i| match i {
+            0 => json!({ "id": null, "name": "main", "status": "idle" }),
+            _ => json!({ "id": format!("a{i}"), "name": format!("n{i}"), "status": "done" }),
+        })
+        .collect()
+}
+
+/// A paired app with 15 skills and the four modes, for the drawer's mode dropdown.
+fn app_with_modes_and_skills() -> App {
+    let mut app = paired();
+    app.on_client_event(crate::app::fixtures::snapshot(json!({
+        "status": { "mode": "manual", "model": "m", "skills": skills_json(15),
+            "modes": ["manual", "acceptEdits", "auto", "afk"] },
+    })));
+    app
+}
+
+fn app_with_agents(count: usize) -> App {
+    let mut app = paired();
+    app.on_client_event(crate::app::fixtures::snapshot(json!({
+        "entries": [],
+        "status": { "mode": "manual", "model": "m", "running": false,
+            "agents": agents_json(count) },
+        "dialog": null,
+    })));
+    app
+}
+
+fn app_with_skills(count: usize) -> App {
+    let skills = skills_json(count);
     let mut app = paired();
     app.on_client_event(crate::app::fixtures::snapshot(json!({
         "status": { "skills": skills },
@@ -1081,18 +1115,7 @@ fn a_drag_that_starts_on_a_command_row_does_not_insert_it() {
 
 #[test]
 fn a_drag_inside_a_long_agent_list_keeps_it_open() {
-    let mut app = paired();
-    let agents: Vec<_> = (0..12)
-        .map(|i| match i {
-            0 => json!({ "id": null, "name": "main", "status": "idle" }),
-            _ => json!({ "id": format!("a{i}"), "name": format!("n{i}"), "status": "done" }),
-        })
-        .collect();
-    app.on_client_event(crate::app::fixtures::snapshot(json!({
-        "entries": [],
-        "status": { "mode": "manual", "model": "m", "running": false, "agents": agents },
-        "dialog": null,
-    })));
+    let app = app_with_agents(12);
     let view = app.view();
     let mut h = Harness::new();
     let mut state = UiState::default();
@@ -1106,27 +1129,22 @@ fn a_drag_inside_a_long_agent_list_keeps_it_open() {
         taps.extend(h.frame(&view, &mut state, Input::Move(x, y - 8.0 * i as f32)));
     }
     assert!(drawn("agent-1"), "the drag closed the list");
-    taps.extend(h.frame(&view, &mut state, Input::Up(x, y - 48.0)));
+    // Back to the starting row, so the release lands where the press began.
+    taps.extend(h.frame(&view, &mut state, Input::Move(x, y)));
+    taps.extend(h.frame(&view, &mut state, Input::Up(x, y)));
     taps.extend(h.frame(&view, &mut state, Input::None));
+    taps.extend(h.frame(&view, &mut state, Input::None));
+    assert!(drawn("agent-1"), "the release closed the list");
     assert!(taps.is_empty(), "{taps:?}");
 }
 
 #[test]
 fn a_drag_on_an_open_lists_scroll_bar_does_not_scroll_the_drawer() {
-    let skills: Vec<_> = (0..15)
-        .map(|i| json!({ "name": format!("skill-{i:02}"), "hint": "" }))
-        .collect();
-    let agents: Vec<_> = (0..12)
-        .map(|i| match i {
-            0 => json!({ "id": null, "name": "main", "status": "idle" }),
-            _ => json!({ "id": format!("a{i}"), "name": format!("n{i}"), "status": "done" }),
-        })
-        .collect();
     let mut app = paired();
     app.on_client_event(crate::app::fixtures::snapshot(json!({
         "entries": [],
         "status": { "mode": "manual", "model": "m", "running": false,
-            "skills": skills, "agents": agents },
+            "skills": skills_json(15), "agents": agents_json(12) },
         "dialog": null,
     })));
     let view = app.view();
@@ -1145,14 +1163,7 @@ fn a_drag_on_an_open_lists_scroll_bar_does_not_scroll_the_drawer() {
 
 #[test]
 fn a_press_that_stops_a_fling_does_not_open_a_closed_combo() {
-    let skills: Vec<_> = (0..15)
-        .map(|i| json!({ "name": format!("skill-{i:02}"), "hint": "" }))
-        .collect();
-    let mut app = paired();
-    app.on_client_event(crate::app::fixtures::snapshot(json!({
-        "status": { "mode": "manual", "model": "m", "skills": skills,
-            "modes": ["manual", "acceptEdits", "auto", "afk"] },
-    })));
+    let app = app_with_modes_and_skills();
     let view = app.view();
     let mut h = Harness::new();
     let mut state = UiState::default();
@@ -1176,14 +1187,7 @@ fn a_press_that_stops_a_fling_does_not_open_a_closed_combo() {
 
 #[test]
 fn a_drag_from_the_closed_mode_box_scrolls_the_drawer_and_leaves_the_list_shut() {
-    let skills: Vec<_> = (0..15)
-        .map(|i| json!({ "name": format!("skill-{i:02}"), "hint": "" }))
-        .collect();
-    let mut app = paired();
-    app.on_client_event(crate::app::fixtures::snapshot(json!({
-        "status": { "mode": "manual", "model": "m", "skills": skills,
-            "modes": ["manual", "acceptEdits", "auto", "afk"] },
-    })));
+    let app = app_with_modes_and_skills();
     let view = app.view();
     let mut h = Harness::new();
     let mut state = UiState::default();
