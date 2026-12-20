@@ -106,8 +106,8 @@ spaces in `text`.
   the impl (`Key = DeniedKey` / `PanelKey`). `view_model()` builds the `PanelView`. Their
   `body`/`footer` methods are deleted.
 - `wrapped_dimming_id(head, id, …)` currently formats `({id})` itself. Change its parameter to
-  the tag (`tag: &str`, matched verbatim), and update its callers in `agent_list.rs` to pass
-  `&format!("({id})")`. The panel then passes `dim_tag` through unchanged. This is a rename of
+  the tag (`tag: &str`, matched verbatim). Its only other caller, the `agent_list.rs` test
+  `a_wrap_inside_the_id_tag_dims_both_halves`, now passes `"(agent-3)"`. The panel then passes `dim_tag` through unchanged. This is a rename of
   what the argument means, not a behaviour change.
 
 ### 4. App and view
@@ -122,17 +122,18 @@ spaces in `text`.
 
 1. **Fidelity guard first.** In `denials.rs` and `agents_panel.rs` tests, add one exact-output
    test per panel, written against the current `body()`/`footer()`. Each compares every line's
-   text and its span styles (modifiers and fg). The fixtures:
+   text and its own `style`, and each span's content and style (modifiers and fg). The fixtures:
    - denied: two entries, one retried, with the second selected; and the empty list.
    - agents: a nested agent with a stopped reason and `writing`, a job with an owner, and a
-     two-board section; the selection on a job.
+     two-board section; the selection on a job; a fully empty panel; and a boards-only panel
+     (boards shown with the "Esc closes" footer).
 
    Commit nothing yet; the tests are retargeted in step 4.
 2. `overlay_view.rs`: add `PanelView`, `PanelLine` and `PanelText`, the `Panel` arm of
    `render`, `field` and `footer_rows`, unit tests for `render_panel` (empty text, heading style,
    selected marker and reversed style, dim tag span, detail wrapping at a narrow width) and a
    serde round trip of a `Panel`.
-3. `agent_list.rs`: `wrapped_dimming_id` takes the tag verbatim; update its callers.
+3. `agent_list.rs`: `wrapped_dimming_id` takes the tag verbatim; update its test caller.
 4. `denials.rs`, `agents_panel.rs`: `impl OverlayWidget`, `view_model()`, delete
    `body`/`footer`. Move the existing tests and the step-1 fidelity tests onto
    `render(&w.view_model(), …)` and `OverlayWidget::handle_key`, with the expected output
@@ -180,7 +181,7 @@ None. This is an internal refactor with no user-visible change.
 ## Testing Strategy
 
 - Unit, in `overlay_view.rs`: the `render_panel` cases and the serde round trip from step 2.
-- Unit, the fidelity guard: the exact text-and-style tests of step 1 are written against today's
+- Unit, the fidelity guard: the exact text, line-style and span-style tests of step 1 are written against today's
   `body()` and must pass unchanged through `render(view_model())`. They are what proves no
   visible change.
 - The existing key tests in `denials.rs` and `agents_panel.rs`, and the layer-order, paste and
