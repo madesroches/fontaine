@@ -390,12 +390,7 @@ mod tests {
     }
 
     fn drawn(list: &DeniedList, width: usize) -> Vec<String> {
-        let theme = Theme::default();
-        let (body, footer) =
-            crate::overlay_view::render(&list.view_model(), width, 20, &theme, false);
-        let mut out = crate::overlay_view::dump(&body, &theme);
-        out.extend(crate::overlay_view::dump(&footer, &theme));
-        out
+        crate::overlay_view::drawn(&list.view_model(), width)
     }
 
     #[test]

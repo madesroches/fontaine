@@ -368,6 +368,16 @@ fn render_confirm(
     (head, vec![Line::styled(confirm.keys.clone(), dim())])
 }
 
+/// The view drawn at `width` with the default theme, body then footer, as `dump` lines.
+#[cfg(test)]
+pub(crate) fn drawn(view: &OverlayView, width: usize) -> Vec<String> {
+    let theme = Theme::default();
+    let (body, footer) = render(view, width, 20, &theme, false);
+    let mut out = dump(&body, &theme);
+    out.extend(dump(&footer, &theme));
+    out
+}
+
 /// Every line's style and every span's content and style, for tests that pin a drawing exactly:
 /// `B` bold, `D` dim, `R` reversed, `H` the heading colour, `-` no style at all.
 #[cfg(test)]

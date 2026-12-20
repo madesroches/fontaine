@@ -716,22 +716,17 @@ mod tests {
     }
 
     fn drawn(panel: &AgentsPanel, width: usize) -> Vec<String> {
-        let theme = Theme::default();
-        let (body, footer) =
-            crate::overlay_view::render(&panel.view_model(), width, 20, &theme, false);
-        let mut out = crate::overlay_view::dump(&body, &theme);
-        out.extend(crate::overlay_view::dump(&footer, &theme));
-        out
+        crate::overlay_view::drawn(&panel.view_model(), width)
     }
 
     #[test]
     fn the_panel_with_a_job_selected_is_drawn_exactly() {
-        assert_eq!(drawn(&fixture(2), 100), JOB_SELECTED());
+        assert_eq!(drawn(&fixture(2), 100), job_selected());
     }
 
     #[test]
     fn the_panel_with_the_nested_agent_selected_is_drawn_exactly() {
-        assert_eq!(drawn(&fixture(1), 100), NESTED_SELECTED());
+        assert_eq!(drawn(&fixture(1), 100), nested_selected());
     }
 
     #[test]
@@ -739,7 +734,7 @@ mod tests {
         let mut panel = fixture(1);
         panel.set_board(Vec::new());
         panel.set_jobs(Vec::new());
-        assert_eq!(drawn(&panel, 20), NARROW());
+        assert_eq!(drawn(&panel, 20), narrow());
     }
 
     #[test]
@@ -751,7 +746,7 @@ mod tests {
     fn a_boards_only_panel_is_drawn_exactly() {
         let mut panel = AgentsPanel::new();
         panel.set_board(boards());
-        assert_eq!(drawn(&panel, 80), BOARDS_ONLY());
+        assert_eq!(drawn(&panel, 80), boards_only());
     }
 
     const KEYS: &str = "[D] «up/down select · Enter views an agent · x kills · Esc closes»-";
@@ -775,7 +770,7 @@ mod tests {
             .collect()
     }
 
-    const JOB_SELECTED: fn() -> Vec<String> = || {
+    fn job_selected() -> Vec<String> {
         expected(&[
             &[
                 "[BH] «Subagents»-",
@@ -791,9 +786,9 @@ mod tests {
             &BOARDS,
             &[KEYS],
         ])
-    };
+    }
 
-    const NESTED_SELECTED: fn() -> Vec<String> = || {
+    fn nested_selected() -> Vec<String> {
         expected(&[
             &[
                 "[BH] «Subagents»-",
@@ -809,9 +804,9 @@ mod tests {
             &BOARDS,
             &[KEYS],
         ])
-    };
+    }
 
-    const NARROW: fn() -> Vec<String> = || {
+    fn narrow() -> Vec<String> {
         expected(&[&[
             "[BH] «Subagents»-",
             "[-] «  agent-1 »- «(agent-1)»D « »-",
@@ -827,14 +822,16 @@ mod tests {
             "[D] «en budget is spent»-",
             KEYS,
         ]])
-    };
+    }
 
     const EMPTY: [&str; 2] = [
         "[D] «No subagents or background jobs have been started.»-",
         "[D] «Esc closes»-",
     ];
 
-    const BOARDS_ONLY: fn() -> Vec<String> = || expected(&[&BOARDS, &["[D] «Esc closes»-"]]);
+    fn boards_only() -> Vec<String> {
+        expected(&[&BOARDS, &["[D] «Esc closes»-"]])
+    }
 
     #[test]
     fn a_running_row_shows_writing_on_the_spend_line_and_a_done_row_does_not() {
