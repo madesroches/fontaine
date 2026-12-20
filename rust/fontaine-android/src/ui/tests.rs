@@ -1112,6 +1112,69 @@ fn a_drag_inside_a_long_agent_list_keeps_it_open() {
 }
 
 #[test]
+fn a_drag_on_an_open_lists_scroll_bar_does_not_scroll_the_drawer() {
+    let skills: Vec<_> = (0..15)
+        .map(|i| json!({ "name": format!("skill-{i:02}"), "hint": "" }))
+        .collect();
+    let agents: Vec<_> = (0..12)
+        .map(|i| match i {
+            0 => json!({ "id": null, "name": "main", "status": "idle" }),
+            _ => json!({ "id": format!("a{i}"), "name": format!("n{i}"), "status": "done" }),
+        })
+        .collect();
+    let mut app = paired();
+    app.on_client_event(crate::app::fixtures::snapshot(json!({
+        "entries": [],
+        "status": { "mode": "manual", "model": "m", "running": false,
+            "skills": skills, "agents": agents },
+        "dialog": null,
+    })));
+    let view = app.view();
+    let mut h = Harness::new();
+    let mut state = UiState::default();
+    open_commands(&mut h, &view, &mut state);
+    assert!(h.tap(&view, &mut state, "agent-combo").is_empty());
+    let list = rect_of("##agent-combo-list");
+    let before = rect_of("cmd-cost");
+    let (x, y) = (list.x + list.w - 3.0, list.y + list.h * 0.5);
+    let taps = drag(&mut h, &view, &mut state, (x, y), (x, y - 40.0), 8);
+    assert!(taps.is_empty(), "{taps:?}");
+    assert!(drawn("agent-1"), "the drag closed the list");
+    assert_eq!(rect_of("cmd-cost").y, before.y, "the drawer scrolled");
+}
+
+#[test]
+fn a_press_that_stops_a_fling_does_not_open_a_closed_combo() {
+    let skills: Vec<_> = (0..15)
+        .map(|i| json!({ "name": format!("skill-{i:02}"), "hint": "" }))
+        .collect();
+    let mut app = paired();
+    app.on_client_event(crate::app::fixtures::snapshot(json!({
+        "status": { "mode": "manual", "model": "m", "skills": skills,
+            "modes": ["manual", "acceptEdits", "auto", "afk"] },
+    })));
+    let view = app.view();
+    let mut h = Harness::new();
+    let mut state = UiState::default();
+    open_commands(&mut h, &view, &mut state);
+    let from = rect_of("cmd-cost");
+    let (x, y) = (from.x + from.w * 0.5, from.y + from.h * 0.5);
+    drag(&mut h, &view, &mut state, (x, y), (x, y - 30.0), 6);
+    let box_ = rect_of("mode-combo");
+    h.press(
+        &view,
+        &mut state,
+        box_.x + box_.w * 0.5,
+        box_.y + box_.h * 0.5,
+    );
+    h.idle(&view, &mut state);
+    assert!(
+        !drawn("mode-auto"),
+        "the press that stopped the fling opened the list"
+    );
+}
+
+#[test]
 fn a_drag_from_the_closed_mode_box_scrolls_the_drawer_and_leaves_the_list_shut() {
     let skills: Vec<_> = (0..15)
         .map(|i| json!({ "name": format!("skill-{i:02}"), "hint": "" }))

@@ -206,12 +206,14 @@ pub(super) fn right_tag(ui: &Ui<'_>, body: &str) {
 }
 
 /// A full-width dropdown whose closed box shows `preview`, in `color` when given. Returns the
-/// token while the list is open: the caller draws its items and drops the token.
+/// token while the list is open: the caller draws its items and drops the token. A list that
+/// was closed is not opened while `live` is false.
 pub(super) fn combo<'ui>(
     ui: &'ui Ui<'_>,
     id: &str,
     preview: &str,
     color: Option<[f32; 4]>,
+    live: bool,
 ) -> Option<ComboToken<'ui>> {
     // The `##` hides the id: the box shows only the preview, not a label beside it.
     let id = format!("##{id}");
@@ -223,11 +225,16 @@ pub(super) fn combo<'ui>(
         ui.combo(&id, preview)
     };
     // The popup is opened inside the call, so a press that became a drag, which scrolls the
-    // drawer, closes the list instead of picking from it. A list already open when the press
-    // began is being dragged by its own scroll bar, which a long list needs.
-    if open.is_some() && !was_open && ui.is_mouse_drag_past_threshold(0) {
+    // drawer, or one that stopped a fling, closes the list instead of picking from it. A list
+    // already open when the press began is being dragged by its own scroll bar, which a long list
+    // needs.
+    if open.is_some() && !was_open && !live {
         ui.close_current_popup();
         return None;
+    }
+    #[cfg(test)]
+    if open.is_some() {
+        record_window_rect(ui, &format!("{id}-list"));
     }
     // An open combo's popup Begin overwrites the last-item data, so only a closed one has its own
     // rect to record.

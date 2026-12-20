@@ -30,7 +30,7 @@ fn agent_combo(ui: &Ui<'_>, view: &View<'_>, live: bool, taps: &mut Vec<Tap>) {
     caption(ui, "agents");
     let fallback = view.header.as_ref().map_or("main", |h| h.name);
     let preview = app::agent_combo_label(agents, fallback);
-    if let Some(_list) = combo(ui, "agent-combo", &preview, None) {
+    if let Some(_list) = combo(ui, "agent-combo", &preview, None, live) {
         for (i, chip) in agents.iter().enumerate() {
             let label = format!(
                 "{}##agent-{i}",
@@ -515,8 +515,11 @@ fn drag_scroll_drawer(ui: &Ui<'_>, state: &mut UiState, scale: f32) {
     let scroll = &mut state.drawer_scroll;
     let mut delta = 0.0;
     if ui.is_mouse_clicked(0) {
+        // Without NoPopupHierarchy an open combo list, a popup of the drawer's, counts as hovered.
         let hovered = ui.is_window_hovered(
-            flag::HOVER_CHILD_WINDOWS | flag::HOVER_ALLOW_WHEN_BLOCKED_BY_ACTIVE_ITEM,
+            flag::HOVER_CHILD_WINDOWS
+                | flag::HOVER_ALLOW_WHEN_BLOCKED_BY_ACTIVE_ITEM
+                | flag::HOVER_NO_POPUP_HIERARCHY,
         );
         if hovered && !on_scroll_bar(ui, mouse) {
             state.drawer_swallow = scroll.press(mouse.y, now);
@@ -566,6 +569,7 @@ fn mode_combo(ui: &Ui<'_>, view: &View<'_>, live: bool, taps: &mut Vec<Tap>) {
         "mode-combo",
         &plain(mode.label),
         Some(mode_color(mode.name)),
+        live,
     ) {
         for choice in &view.mode_choices {
             let label = format!("{}##mode-{}", plain(&choice.label), choice.name);

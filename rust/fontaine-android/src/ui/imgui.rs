@@ -82,6 +82,7 @@ pub(super) mod flag {
     pub const CHILD_FRAME_STYLE: i32 = sys::ImGuiChildFlags_FrameStyle;
 
     pub const HOVER_CHILD_WINDOWS: i32 = sys::ImGuiHoveredFlags_ChildWindows;
+    pub const HOVER_NO_POPUP_HIERARCHY: i32 = sys::ImGuiHoveredFlags_NoPopupHierarchy;
     pub const HOVER_ALLOW_WHEN_BLOCKED_BY_ACTIVE_ITEM: i32 =
         sys::ImGuiHoveredFlags_AllowWhenBlockedByActiveItem;
 }
