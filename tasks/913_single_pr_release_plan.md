@@ -70,12 +70,19 @@ never a release PR.
 The predicate, in one script, read with `sed` like `dist-version.sh` (no toolchain needed):
 
 ```
-release-version.sh [--repo-root DIR]
-  prints X.Y.Z when CHANGELOG.md has "## [X.Y.Z] - YYYY-MM-DD" for the workspace version; exit 0
-  exits 1 (prints nothing) when the version has no section
-  exits 2 on a malformed manifest (no or several workspace version lines, not X.Y.Z)
+release-version.sh [--repo-root DIR] [--base-root DIR]
+  without --base-root: prints X.Y.Z when CHANGELOG.md has "## [X.Y.Z] - YYYY-MM-DD" for the
+    workspace version; exit 0
+  with --base-root: also requires the base not to print the same version; exit 0 and prints X.Y.Z
+    only when the head is a release and the base is not (any non-zero exit on the base counts as
+    "does not")
+  exits 1 (prints nothing) when the head is not a release (no section) or the base prints the same version
+  exits 2 on a malformed head manifest (no or several workspace version lines, not X.Y.Z)
   --repo-root defaults to $(dirname "$0")/../.. (the repo root of the script's own checkout)
 ```
+
+The base side is evaluated by the same (head's) script, run on the base worktree, because the base may
+predate it.
 
 It reads the `version = "..."` line inside `[workspace.package]` only (not a crate's or a
 dependency's), and matches the heading exactly, date included, so a placeholder date
@@ -95,7 +102,9 @@ release-prepare.sh X.Y.Z [YYYY-MM-DD]     (run from the repo root; date defaults
    changed, runs `cargo update --workspace` from `rust/` to refresh `Cargo.lock`.
 3. Renames `## [Unreleased]` to `## [X.Y.Z] - YYYY-MM-DD` and inserts a fresh empty
    `## [Unreleased]` above it.
-4. Runs `release-version.sh` and checks it prints `X.Y.Z` (the edit satisfies the predicate).
+4. Rewrites the `fontaine-sdk = "X.Y"` requirement in `docs/embedding.md` (line 31) to the new
+   major.minor (`"0.Y"` for 0.x), failing unless the line is found exactly once.
+5. Runs `release-version.sh` and checks it prints `X.Y.Z` (the edit satisfies the predicate).
 
 It does not commit, push or open the PR: those stay the agent's or the maintainer's normal PR
 flow, and CONTRIBUTING lists them.
@@ -104,12 +113,10 @@ flow, and CONTRIBUTING lists them.
 
 New PR-only steps in `plan`, after `Stage the changelog for dist`:
 
-1. `Detect a release PR`: run `release-version.sh` on the head checkout; on exit 0, run it again on
-   the base, always the head checkout's script with `--repo-root <worktree>` (the base may predate
-   the script), where any non-zero exit counts as "does not print the same version"; exit 2 on the
-   head fails the job (`git worktree add` of `"origin/$BASE_REF"` into `$RUNNER_TEMP`, with `env: BASE_REF: ${{ github.base_ref }}`, since the
-   checkout has `fetch-depth: 0` and no persisted credentials). Release PR = head prints `X.Y.Z` and
-   the base does not print the same version. Outputs `release-version`.
+1. `Detect a release PR`: `release-version.sh --base-root <base worktree>` (`git worktree add` of
+   `"origin/$BASE_REF"` into `$RUNNER_TEMP`, with `env: BASE_REF: ${{ github.base_ref }}`, since the
+   checkout has `fetch-depth: 0` and no persisted credentials). Exit 0 = release PR; exit 1 = not;
+   exit 2 fails the job. Outputs `release-version`.
 2. When it is a release PR, the `id: plan` step runs `dist plan --tag=vX.Y.Z` instead of plain
    `dist plan`, and three checks fail the job:
    - `git ls-remote --tags origin refs/tags/vX.Y.Z` (anonymous, public repo) finds the tag
@@ -140,11 +147,9 @@ on: push: branches: [main]     (+ workflow_dispatch, for a retry; see Failure re
 permissions: contents: read
 job detect (ubuntu-22.04, no environment; outputs version and whether to tag):
   checkout main at github.sha, fetch-depth 0, persist-credentials false
-  version=$(release-version.sh) || exit 0 on 1 (not a release), fail on 2
-  on push (BEFORE=github.event.before, via env): tag only when this push introduced the release:
-    the head checkout's release-version.sh --repo-root <worktree of $BEFORE> does not print the same
-    version (the base may predate the script; any non-zero exit there counts as "does not"; exit 2
-    on the head fails the job)
+  release-version.sh exit 1 (not a release) → exit 0 of the job; exit 2 fails the job
+  on push (BEFORE=github.event.before, via env): version=$(release-version.sh --base-root <worktree of $BEFORE>)
+    so it tags only when this push introduced the release; on workflow_dispatch, no --base-root
   if git ls-remote --tags origin refs/tags/v$version → already released, exit 0
 job tag (needs: detect, if: detect says tag; environment: release-tagging):
   token: actions/create-github-app-token (SHA-pinned), app-id/private-key from the environment
@@ -224,11 +229,15 @@ deletion).
 3. **Fixture tests** in `ci.yml`'s `Release signing` step (the step keeps its name): a temp repo with a `rust/Cargo.toml` and `CHANGELOG.md`:
    - `release-version.sh`: prints the version for a dated section; exit 1 for no section, for an
      `[Unreleased]`-only changelog, for a `TBD` date, and when only a *crate*'s `version` matches;
-     exit 2 for a missing or duplicated workspace version.
+     exit 2 for a missing or duplicated workspace version. With `--base-root`: head released + base
+     `[Unreleased]`-only → prints the version; same section on both → exit 1; head not released →
+     exit 1; malformed base → prints the version; malformed head → exit 2.
    - `release-prepare.sh` (with `cargo` stubbed on `PATH` to record its call): renames the heading
      and inserts the new `## [Unreleased]`; sets the version; calls `cargo update --workspace` only
      when the version changed; refuses a version not above the latest `v*` tag (fixture repo with a
-     tag), an existing section, an empty `## [Unreleased]`, and a non-semver argument.
+     tag), an existing section, an empty `## [Unreleased]`, and a non-semver argument; rewrites
+     the `fontaine-sdk` requirement in a fixture `docs/embedding.md` and fails when that line is
+     missing or appears twice.
 4. **`release.yml`** — the PR detection step, the `dist plan --tag` switch, the tag-exists and
    archive-contents checks, the widened changelog check; the `publish-crate` job; update the header
    comment (the hand-adapted list) for both. Also rewrite the `sign` job comment (lines ~285-287,
@@ -309,18 +318,21 @@ deletion).
 - 2026-12-20: The tagger on `push` tags only when the push introduced the release (the predicate holds on the head and `github.event.before` does not print the same version) and the tag is absent; `workflow_dispatch` tags `$GITHUB_SHA` when the predicate holds and the tag is absent; no concurrency group (`POST git/refs` is create-only); reason: a bare "predicate holds and tag absent" trigger can tag a later commit than the release merge, and the dispatch covers a re-tag after a deleted tag.
 - 2026-12-20: `publish-crate` keeps `release-signing` and publishes with `--no-verify`; the verify build moves to the secret-less PR `package-crate` job, so the signing environment runs no third-party code; accepted residual risk: the PR head is verified, not the merge commit.
 - 2026-12-20: Tag with a GitHub App token, not `GITHUB_TOKEN` + `workflow_dispatch` of `release.yml`; reason: `GITHUB_TOKEN` would need ruleset bypass for every workflow, and the release would depend on a second trigger path.
+- 2026-12-20: The release-transition check lives in `release-version.sh --base-root DIR` (base evaluated by the head's script), called by both `release.yml` `plan` and `release-tag.yml` `detect`; reason: one tested implementation instead of inline prose in two workflows.
+- 2026-12-20: `release-prepare.sh` also rewrites the `fontaine-sdk` version requirement in `docs/embedding.md`; reason: the doc pins `"0.2"` and nothing else would update it per release.
 
 ## Documentation
 
 - `CONTRIBUTING.md` `## Releasing` and `### Signing keys and environments` (rewritten as above).
 - `tasks/design/platforms.md` `## Releases`.
 - `docs/` has no release-procedure page; `docs/verifying-releases.md` describes signatures and is
-  unaffected (the signing chain is unchanged). `docs/embedding.md` is unaffected.
+  unaffected (the signing chain is unchanged). `docs/embedding.md` pins `fontaine-sdk = "0.2"`;
+  `release-prepare.sh` rewrites it at release time.
 
 ## Testing Strategy
 
-- **Unit-level (CI fixture tests, step 3)**: every branch of `release-version.sh` and
-  `release-prepare.sh` above. These are the logic the workflows dispatch on.
+- **Unit-level (CI fixture tests, step 3)**: every branch of `release-version.sh` (including the
+  `--base-root` transition cases both workflows call) and `release-prepare.sh` above. These are the logic the workflows dispatch on.
 - **`check-pinned-actions.sh`** covers the new `uses:` lines.
 - **`cargo package -p fontaine-sdk --locked`** on a release PR is the verify build; it catches a packaging break before merge.
 - **`actionlint`**, if installed locally, on the two workflows (not a CI gate today).
@@ -342,7 +354,3 @@ and a real tag push, none of which CI or an agent may do:
 3. Merge. `Release tag` creates `v0.3.0` on the merge commit; `Release` runs through
    `publish-crate` with no approval prompt; crates.io lists `fontaine-sdk` 0.3.0; the next push to
    `main` runs `Release tag` and exits without tagging (not a release push).
-
-## Open Questions
-
-- Apply the proposed fix for the release-transition check? It (head prints X.Y.Z; base/`before` worktree does not print the same version, non-zero on base counting as "does not"; exit 2 on head fails) is written inline twice (`release.yml` `plan` step and `release-tag.yml` `detect`) and has no fixture test. Proposed: move it into one script (e.g. `release-version.sh --base-root DIR` or a new `release-transition.sh HEAD_ROOT BASE_ROOT`) that both workflows call, with step-3 fixture cases (head released + base Unreleased-only → transition; same section both sides → none; head not released → none; malformed base → transition; malformed head → exit 2) and Testing Strategy updated.
