@@ -112,8 +112,8 @@ New PR-only steps in `plan`, after `Stage the changelog for dist`:
    - `git ls-remote --tags origin refs/tags/vX.Y.Z` (anonymous, public repo) finds the tag
      → "tag vX.Y.Z already exists".
    - `announcement_changelog` is null → the existing message.
-   - Any `executable-zip` artifact's `assets` lacks `LICENSE`, `README.md` or `CHANGELOG.md`
-     (the `jq` query from the 902 plan's Testing Strategy).
+   - Any `executable-zip` artifact's `assets` lacks `LICENSE`, `README.md` or `CHANGELOG.md`:
+     `jq -e '[.artifacts[] | select(.kind=="executable-zip") | (.assets | map(.name)) as $n | (["LICENSE","README.md","CHANGELOG.md"] - $n | length == 0)] | (length > 0 and all)'` must succeed.
 
    The existing tag-mode `Require a changelog section for the tag` step is reused for the
    null-changelog check, with its `if` widened to "tag push or release PR". The archive-contents
@@ -127,10 +127,11 @@ New PR-only steps in `plan`, after `Stage the changelog for dist`:
 on: push: branches: [main]     (+ workflow_dispatch, for a retry; see Failure recovery)
 concurrency: release-tag, cancel-in-progress: false
 permissions: contents: read
-job tag (ubuntu-22.04, environment: release-tagging):
+job detect (ubuntu-22.04, no environment; outputs version and whether to tag):
   checkout main at github.sha, fetch-depth 0, persist-credentials false
   version=$(release-version.sh) || exit 0 on 1 (not a release), fail on 2
   if git ls-remote --tags origin refs/tags/v$version → already released, exit 0
+job tag (needs: detect, if: detect says tag; environment: release-tagging):
   token: actions/create-github-app-token (SHA-pinned), app-id/private-key from the environment
   create the tag with the API, not git push:
      gh api repos/$REPO/git/refs -f ref=refs/tags/v$version -f sha=$GITHUB_SHA   (GH_TOKEN = app token)
@@ -139,13 +140,16 @@ job tag (ubuntu-22.04, environment: release-tagging):
 - **Why an App token**: a tag created with the default `GITHUB_TOKEN` does not trigger
   `release.yml`, and the ruleset blocks it anyway. A GitHub App installation token triggers
   workflows, and the App is added to the `release-tags` ruleset as a bypass actor
-  (`actor_type: Integration`), so the ruleset still limits `v*` creation to the admin and that App.
+  (`actor_type: Integration`), so the ruleset still limits `v*` creation, update and deletion to the
+  admin and that App. As a bypass actor the App can create, update and delete `v*` tags; that is
+  guarded by its key being environment-scoped to `main` and by the workflow only ever creating.
 - **Why an environment**: the App's private key lives only in the new `release-tagging`
   environment, whose deployment rule admits branch `main` only, mirroring `dev-signing`. A workflow
   on another branch or a PR cannot read it.
 - **Lightweight tag on `github.sha`**: the pushed commit is on `main` by construction, so
   `release.yml`'s on-`main` check holds unchanged. dist still rejects a version mismatch.
-- A push to `main` that is not a release costs one short job that exits 0 before minting a token.
+- A push to `main` that is not a release costs one short `detect` job that exits 0; the
+  environment-bound `tag` job does not run and no token is minted.
 
 ### No manual signing approval
 
@@ -165,7 +169,8 @@ publish-crate:
     checkout at the tag (persist-credentials false)
     ./.github/actions/setup-rust  (cache "false")
     skip if crates.io already has fontaine-sdk at the version
-       (curl https://crates.io/api/v1/crates/fontaine-sdk/<version> → 200)
+       (curl -A <identifying UA> https://crates.io/api/v1/crates/fontaine-sdk/<version>:
+       200 = present, 404 = absent, any other status fails the job)
     rust-lang/crates-io-auth-action (SHA-pinned, v1.0.6) id: auth
     cargo publish -p fontaine-sdk --locked     (CARGO_REGISTRY_TOKEN = steps.auth.outputs.token)
 ```
@@ -182,15 +187,15 @@ publish-crate:
 ### Failure recovery
 
 The workflow does not delete anything itself (conservative: no automated tag or release
-deletion, and the ruleset forbids the App from deleting tags anyway).
+deletion).
 
 - **Transient failure** (network, runner): re-run the failed jobs of the `Release` run. Signing,
   hosting and publishing are already re-runnable today; `publish-crate` is made so by its skip.
 - **Needs a code or changelog fix before anything is public** (failure before `publish`): the
-  maintainer deletes the draft release and the `vX.Y.Z` tag (admin bypass), then merges the fix
-  PR. Its push to `main` satisfies the predicate with no tag, so `release-tag.yml` re-tags the new
-  merge commit. `workflow_dispatch` on `release-tag.yml` re-tags the current `main` without a new
-  commit.
+  maintainer, in this order: merges the fix PR while the tag still exists (the tagger no-ops);
+  then deletes the draft release and the `vX.Y.Z` tag (admin bypass); then runs
+  `workflow_dispatch` on `release-tag.yml`, which tags the current `main`. Deleting the tag first
+  would let any unrelated merge to `main` tag the unfixed commit.
 - **After `publish`**: the release is public; as today, a fix needs a new version.
 
 ### Dev build versions
@@ -203,9 +208,7 @@ use only `-dev.<n>`, so nothing else changes. See Decisions.
 
 1. **`release-version.sh`** — write `.github/scripts/release-version.sh` per Design.
 2. **`release-prepare.sh`** — write `.github/scripts/release-prepare.sh` per Design.
-3. **Fixture tests** in `ci.yml`'s `Release signing` step (rename it `Release scripts` only if the
-   step list in the master plan's workspace layout is updated the same way; otherwise keep the
-   name): a temp repo with a `rust/Cargo.toml` and `CHANGELOG.md`:
+3. **Fixture tests** in `ci.yml`'s `Release signing` step (the step keeps its name): a temp repo with a `rust/Cargo.toml` and `CHANGELOG.md`:
    - `release-version.sh`: prints the version for a dated section; exit 1 for no section, for an
      `[Unreleased]`-only changelog, for a `TBD` date, and when only a *crate*'s `version` matches;
      exit 2 for a missing or duplicated workspace version.
@@ -215,16 +218,25 @@ use only `-dev.<n>`, so nothing else changes. See Decisions.
      tag), an existing section, an empty `## [Unreleased]`, and a non-semver argument.
 4. **`release.yml`** — the PR detection step, the `dist plan --tag` switch, the tag-exists and
    archive-contents checks, the widened changelog check; the `publish-crate` job; update the header
-   comment (the hand-adapted list) for both.
+   comment (the hand-adapted list) for both. Also rewrite the `sign` job comment (lines ~285-287,
+   "The only job in the workflow that names an environment, so the signing secrets are in scope
+   here and nowhere else") and the header line ~23 ("the only job that sees the signing key") to
+   name the jobs and environments that exist after the change (`sign`; `publish-crate` per the
+   Design section).
 5. **`release-tag.yml`** — new workflow per Design, every action SHA-pinned
    (`actions/checkout` at the SHA the other workflows use, `actions/create-github-app-token` v3.5.0
    `acaece7d8da19e4b5d04e168913c70a76932682e`); a header comment saying what it does and why the App.
    `rust-lang/crates-io-auth-action` v1.0.6 is `3268eb413133e2960fa4ae0e963ca76380c54cd9`.
    Run `.github/scripts/check-pinned-actions.sh`.
-6. **`release-tags.json`** — unchanged in the file (the App id is per-installation, not
-   known in the repo); CONTRIBUTING gives the `jq` that adds the App as an `Integration` bypass actor
+6. **`release-tags.json`** — unchanged in the file (the App is created by the maintainer during
+   setup, so its ID is not known in the repo); CONTRIBUTING gives the `jq` that adds the App as an `Integration` bypass actor
    when applying it, and the `gh api -X PUT .../rulesets/<id>` to update the applied one.
-7. **`CONTRIBUTING.md` `## Releasing`** — rewrite as the single-PR flow:
+7. **`CONTRIBUTING.md` `## Releasing`** — rewrite as the single-PR flow (also rewrite lines
+   ~139-144 "The private keys live only in two GitHub Environments" and ~151-152 "Only the `sign`
+   jobs name an environment" to name the jobs/environments that exist after the change, per the
+   Design section; and rewrite the `**Tag ruleset.**` paragraph (~154-160): it names the App as a
+   bypass actor able to create, update and delete `v*` tags, not "everyone except repository
+   admins", and its plain apply command becomes the jq-augmented one / the PUT update from step 6):
    1. Readiness (tracking issue ticked, latest nightly `pg2` green) — unchanged.
    2. From the repo root, `.github/scripts/release-prepare.sh X.Y.Z`.
    3. Open the PR (title `Release X.Y.Z`). The Release workflow's `plan` job checks the notes, the
@@ -242,7 +254,11 @@ use only `-dev.<n>`, so nothing else changes. See Decisions.
 8. **Design docs and Decisions**
    - `tasks/design/platforms.md` `## Releases`: "tagging and pushing the tag are human steps" →
      the maintainer starts a release by merging a release PR, which tags it; "required reviewer"
-     removed; note the crates.io publish of `fontaine-sdk`.
+     removed; line ~51-52 "which only the `sign` jobs name" rewritten to name the jobs that exist
+     after the change; line 38 "v1 does not publish to crates.io" replaced by a sentence on the
+     automated `fontaine-sdk` publish.
+   - Master plan: the trusted-publishing Decisions line supersedes the 2026-11-30 line (~529,
+     maintainer running `cargo publish -p fontaine-sdk` from the tagged commit).
    - Master plan `### Build and release` (end of the subsection): dated lines for the single-PR
      flow (supersedes the 2026-10-21 "maintainer cuts releases" tagging part and step 8's bump
      rule), the dropped reviewer (narrows the 2026-11-05 line), trusted publishing, the dev-version
@@ -264,21 +280,18 @@ use only `-dev.<n>`, so nothing else changes. See Decisions.
 
 ## Trade-offs
 
-- **Trigger on "section exists and tag absent", not "version changed in the push"**: a diff-based
-  trigger misses the 0.3.0 transition (`main` already says 0.3.0) and a re-tag after a deleted
-  failed tag; the state-based one handles both and is idempotent.
 - **GitHub App vs. `GITHUB_TOKEN` + `workflow_dispatch` of `release.yml`**: dispatching on the tag
   ref would avoid an App, but the `GITHUB_TOKEN` would still need ruleset bypass (granting it to
   every workflow in the repo), and the release would depend on a second trigger path. The App,
   scoped by an environment to `main`, keeps the single tag-push trigger and the issue's shape.
 - **Tag via the REST API vs. `git push`**: no credential is persisted into the checkout, and the
   call is one line.
-- **Script plus CONTRIBUTING vs. a skill**: the repo ships no project skills; a script is testable
-  in CI and usable by humans and any agent.
-- **`publish-crate` after `publish`**: publishing the crate first would let a crate exist for a
-  release that failed verification.
 
 ## Decisions
+
+- 2026-12-20: Dev builds keep reporting the last released version between releases (`0.3.0-dev.<n>+<sha>`); reason: the updater, receipt channel and APK code key on `-dev.<n>` only.
+- 2026-12-20: Release preparation is a script plus CONTRIBUTING steps, not a skill; reason: the repo ships no project skills and a script is testable in CI.
+- 2026-12-20: The tagger triggers on "changelog section exists and tag absent", not "version changed in the push"; reason: a diff trigger misses the 0.3.0 transition and a re-tag after a deleted tag.
 
 ## Documentation
 
