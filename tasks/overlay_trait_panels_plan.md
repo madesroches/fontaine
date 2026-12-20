@@ -34,8 +34,8 @@ dialogs, question, elicitation) move in later PRs, so #934 stays open after this
     {status}"`, drawn by `agent_list::wrapped_dimming_id` so the `({id})` tag is dim inside the
     row style. Under it come dim, wrapped spend and `stopped:` lines.
   - **Background jobs** (heading). Selectable rows, with a dim command line under each.
-  - **`Board of {name}`** headings, one per board. Their task rows are not selectable: a raw line
-    and a dim `owner:` line.
+  - **`Board of {name}`** headings, one per board. Their task rows are not selectable: a line
+    showing the title with its control characters replaced by spaces, and a dim `owner:` line.
 
   The selection runs through the agents and then the jobs.
 - `app.rs` key arms: `Layer::Denied` (:1598) and `Layer::Agents` (:1814) call the inherent
@@ -105,6 +105,9 @@ spaces in `text`.
 - `DeniedList` and `AgentsPanel` implement `OverlayWidget`. Their inherent `handle_key` moves into
   the impl (`Key = DeniedKey` / `PanelKey`). `view_model()` builds the `PanelView`. Their
   `body`/`footer` methods are deleted.
+- `AgentsPanel::view_model()` replaces control characters in a board task title with spaces
+  before building the `Text` line, as `body` does today, so no escape sequence reaches the view
+  model.
 - `wrapped_dimming_id(head, id, …)` currently formats `({id})` itself. Change its parameter to
   the tag (`tag: &str`, matched verbatim). Its only other caller, the `agent_list.rs` test
   `a_wrap_inside_the_id_tag_dims_both_halves`, now passes `"(agent-3)"`. The panel then passes `dim_tag` through unchanged. This is a rename of
@@ -128,12 +131,16 @@ spaces in `text`.
      two-board section; the selection on a job, and a second selection state on the same
      fixture with the nested agent selected (its `dim_tag` row's line style and span styles);
      a fully empty panel; and a boards-only panel
-     (boards shown with the "Esc closes" footer).
+     (boards shown with the "Esc closes" footer). One board fixture has a task title with an
+     escape sequence (`"write the\x1b[31m printer"`); the test asserts its exact sanitised text.
+   - the selected-denied and selected-nested-agent fixtures are also rendered at a narrow width
+     where the head wraps, with the agent's `(id)` tag split across the cut.
 
    Commit nothing yet; the tests are retargeted in step 4.
 2. `overlay_view.rs`: add `PanelView`, `PanelLine` and `PanelText`, the `Panel` arm of
    `render`, `field` and `footer_rows`, unit tests for `render_panel` (empty text, heading style,
-   selected marker and reversed style, dim tag span, detail wrapping at a narrow width) and a
+   selected marker and reversed style, dim tag span, detail wrapping at a narrow width, a wrapped
+   marked head with a `dim_tag`) and a
    serde round trip of a `Panel`.
 3. `agent_list.rs`: `wrapped_dimming_id` takes the tag verbatim; update its test caller.
 4. `denials.rs`, `agents_panel.rs`: `impl OverlayWidget`, `view_model()`, delete
@@ -141,9 +148,11 @@ spaces in `text`.
    `render(&w.view_model(), …)` and `OverlayWidget::handle_key`, with the expected output
    unchanged.
 5. `app.rs`: `list_overlay` → `overlay_view` with the two new arms; the `Denied`/`Agents` key arms
-   go through the trait. `app/tests.rs` and `notify.rs` callers compile unchanged (they only
+   go through the trait. The `overlay_view` doc comment becomes "the overlay `layer` names".
+   `app/tests.rs` and `notify.rs` callers compile unchanged (they only
    construct the widgets); fix any that call the deleted methods.
-6. `view.rs`: fold the two layers into the shared arm.
+6. `view.rs`: fold the two layers into the shared arm; its `.expect` message becomes "an overlay
+   with a view model is the top layer, so it is open".
 
    Steps 2–6 land in one commit: step 2's new types are unused until step 4 (clippy
    `-D warnings` fails on them alone), and deleting `body`/`footer` in step 4 breaks `view.rs`
