@@ -82,7 +82,7 @@ opentelemetry-otlp = { version = "=0.33.1", default-features = false, features =
 opentelemetry-appender-tracing = "=0.33.1"
 opentelemetry-proto = { version = "=0.33.1", default-features = false, features = ["gen-tonic-messages", "trace", "metrics", "logs"] }
 tracing-opentelemetry = "=0.34.0"
-jsonschema = "=0.66.1"
+jsonschema = "=0.67.0"
 wiremock = "=0.6.5"
 rune = { version = "=0.14.2", default-features = false, features = ["std", "emit"] }
 vt100 = "=0.18.1"
@@ -94,7 +94,7 @@ candle-core = { version = "=0.11.1", default-features = false }
 candle-nn = { version = "=0.11.1", default-features = false }
 candle-transformers = { version = "=0.11.1", default-features = false }
 tokenizers = { version = "=0.23.2", default-features = false, features = ["fancy-regex"] }
-htmd = "=0.8.0"
+htmd = "=0.8.1"
 ignore = "=0.4.35"
 globset = "=0.4.22"
 regex = "=1.13.2"
@@ -109,7 +109,7 @@ zip = { version = "=9.10.0", default-features = false, features = ["deflate-flat
 minisign = "=0.11.0"
 serde_jcs = "=1.0.0"
 async-lsp = { version = "=0.2.4", default-features = false, features = ["omni-trait", "tracing"] }
-lsp-types = "=0.95.1"
+lsp-types = "=0.97.0"
 tokio-util = { version = "=0.7.20", features = ["compat"] }
 pulldown-cmark = { version = "=0.13.6", default-features = false }
 ratatui = { version = "=0.30.2", features = ["scrolling-regions", "unstable-backend-writer"] }
@@ -126,7 +126,7 @@ tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread", "io-std",
 uuid = { version = "1.28.0", features = ["v4"] }
 data-encoding = "=2.11.1"
 iroh = { version = "=1.7.0", default-features = false, features = ["tls-ring"] }
-libc = "=0.2.191"
+libc = "=0.2.192"
 rqrr = { version = "=0.11.0", default-features = false }
 android-activity = { version = "=0.6.2", features = ["native-activity"] }
 ndk = { version = "=0.9.0", default-features = false }

@@ -6,6 +6,7 @@ pub mod client;
 pub mod diagnostics;
 pub mod manager;
 pub mod tool;
+mod uri;
 
 pub use client::Encoding;
 pub use diagnostics::{DiagnosticStore, DiagnosticsStage};

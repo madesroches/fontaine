@@ -213,6 +213,8 @@ does, adapt it in the same step.
 
 ## Decisions
 - 2026-12-20 AFK: Server-sent URIs that RFC 3986 rejects (`file:///app/[id]/page.tsx`) are kept working under lsp-types 0.97 by having `Wire<T>` declare `Lenient<…>` `Params`/`Result`, whose Deserialize percent-encodes only invalid string values under lsp-types' `Uri`-typed keys (never inside `data`) before decoding, rather than keeping lsp-types at 0.95 — the issue asks for the upgrade, and async-lsp decodes these messages before `from_wire` could see them, so without this they would end the connection or fail the request.
+- Implementation: 2026-12-20: `Lenient` only keeps an encoded string when it parses as a `Uri` *with a scheme*, because fluent_uri accepts a scheme-less relative reference, which would let `no scheme [here]` through instead of failing as the plan requires.
+- Implementation: 2026-12-20: `Locator::place` takes the wire `Uri` (falling back to the raw string as the label when `from_wire` is `None`) and `place_url` takes the internal `Url`, because `nested_symbols` already holds a `Url` for the prepared file.
 
 ## Documentation
 None. No user-facing behavior changes, and `docs/` does not name lsp-types or async-lsp. The

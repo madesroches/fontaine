@@ -8,9 +8,10 @@ use common::runtime::build;
 use common::{World, no_env, write};
 use fontaine_sdk::core::config::PermissionMode::Manual;
 use fontaine_sdk::core::plugins::{self, PluginContext, build_plugin, checkout_dir};
-use lsp_types::{Diagnostic, DiagnosticSeverity, Position, Range, Url};
+use lsp_types::{Diagnostic, DiagnosticSeverity, Position, Range};
 use rig_core::test_utils::MockStreamEvent;
 use serde_json::json;
+use url::Url;
 
 const SERVER: &str = "[lsp.servers.ra]\ncommand = \"no-such-server\"\nextension_to_language = { \".rs\" = \"rust\" }\n";
 
