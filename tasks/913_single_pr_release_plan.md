@@ -134,10 +134,24 @@ New PR-only steps in `plan`, after `Stage the changelog for dist`:
 `publishing` stays false on a PR, so nothing is built, signed or published.
 
 `release-version` is an output of the `plan` job. A separate PR-only job `package-crate`
-(`needs: plan`, `if: needs.plan.outputs.release-version != ''`, toolchain via
-`./.github/actions/setup-rust` with cache "false") runs `cargo package -p fontaine-sdk --locked`: the verify build of the crate
-(it compiles it, build scripts included, with no secrets in scope), so a packaging break surfaces before merge and
-`publish-crate` can publish with `--no-verify`.
+(no `needs`, `if: ${{ github.event.pull_request }}` so it runs on every PR and is skipped only on a
+tag push, toolchain via `./.github/actions/setup-rust` with cache "false") runs
+`cargo package -p fontaine-sdk --locked`: the verify build of the crate (it compiles it, build
+scripts included, with no secrets in scope), so a packaging break surfaces before merge and
+`publish-crate` can publish with `--no-verify`. It runs on every PR, not only release PRs, so every
+commit that reaches `main` through a PR was verified, a failure-recovery fix PR (not a release PR)
+included.
+
+### Required checks on `main`
+
+`main`'s existing branch protection already requires `ubuntu-latest`, `windows-latest` (CI's
+`${{ matrix.os }}` jobs), `apk` (Android) and `plan` (this workflow; `dev.yml`'s `plan` never runs
+on a PR), with `strict` (branch up to date). The one-time setup adds the `package-crate` check run
+(GitHub Actions, app id 15368) to that list, so a release PR whose `plan` or `package-crate` is red
+cannot be merged and therefore is never tagged. No workflow logic changes for this. A required check
+skipped by `if:` counts as passing, which is why `package-crate` has no release-only condition on a
+PR and `plan` none at all. `enforce_admins` stays off as today: only the maintainer can override a
+red check, and the maintainer is the release gate.
 
 ### Tagging on merge: `.github/workflows/release-tag.yml` (new)
 
@@ -210,7 +224,8 @@ deletion).
 - **Transient failure** (network, runner): re-run the failed jobs of the `Release` run. Signing,
   hosting and publishing are already re-runnable today; `publish-crate` is made so by its skip.
 - **Needs a code or changelog fix before anything is public** (failure before `publish`): the
-  maintainer, in this order: merges the fix PR; then deletes the draft release and the `vX.Y.Z` tag
+  maintainer, in this order: merges the fix PR (its required `plan` and `package-crate` checks
+  verify it like any PR); then deletes the draft release and the `vX.Y.Z` tag
   (admin bypass); then runs `workflow_dispatch` on `release-tag.yml`, which tags the current `main`.
 - **No tag after a release merge** (the tag run failed): run `workflow_dispatch` on
   `release-tag.yml`.
@@ -239,7 +254,7 @@ deletion).
    here and nowhere else"), the header line ~23 ("the only job that sees the signing key") and
    the header lines 27-28 ("a keystore only `sign` can read") to
    name the jobs and environments that exist after the change (`sign`; `publish-crate` per the
-   Design section). Add the `release-version` output on `plan` and the PR-only `package-crate` job (`cargo package -p fontaine-sdk --locked`, the verify step). Pin
+   Design section). Add the `release-version` output on `plan` and the PR-only `package-crate` job (`cargo package -p fontaine-sdk --locked`, the verify step; every PR, no `needs`, no release condition). Pin
    `rust-lang/crates-io-auth-action` v1.0.6 to `3268eb413133e2960fa4ae0e963ca76380c54cd9` and run
    `.github/scripts/check-pinned-actions.sh`. Rewrite the `rust/Cargo.toml` comment at lines
    140-141 ("pushing a `vX.Y.Z` tag runs release.yml ... Not published to crates.io") to say the
@@ -260,7 +275,8 @@ deletion).
    1. Readiness (tracking issue ticked, latest nightly `pg2` green) — unchanged.
    2. From the repo root, `.github/scripts/release-prepare.sh X.Y.Z`.
    3. Open the PR (title `Release X.Y.Z`). The Release workflow's `plan` job checks the notes, the
-      archives and that the tag is new.
+      archives and that the tag is new, and `package-crate` verifies the crate; both are required
+      checks, so a red release PR cannot be merged.
    4. Merge it. `Release tag` tags the merge commit; `Release` builds, signs, hosts, verifies,
       publishes the GitHub release and publishes `fontaine-sdk` to crates.io.
    5. Failure recovery, per Design.
@@ -270,7 +286,10 @@ deletion).
    crates.io trusted-publisher setup; a one-time **Release automation setup** paragraph: create the
    App (permission: Contents read/write, installed on this repo only), put its id and key in
    `release-tagging`, add it to the ruleset, remove the `release-signing` reviewer, configure the
-   trusted publisher on crates.io. Drop the "bump `main` right after each release" sentence. Rewrite the `## Releasing` intro at
+   trusted publisher on crates.io, and add `package-crate` to `main`'s required checks with
+   `gh api -X PATCH repos/madesroches/fontaine/branches/main/protection/required_status_checks --input -`
+   fed `{"strict":true,"checks":[…]}` listing `ubuntu-latest`, `windows-latest`, `apk`, `plan` and
+   `package-crate`, each with `"app_id":15368`. Drop the "bump `main` right after each release" sentence. Rewrite the `## Releasing` intro at
    lines 93-94 ("pushing the tag is never done on someone else's behalf") to say the maintainer
    starts a release by merging the release PR and the release App creates the tag, and step 1's
    "except cutting the tag itself" (line 96) becomes "except merging the release PR".
@@ -315,6 +334,8 @@ deletion).
 - 2026-12-20: `release-prepare.sh` only edits files; the `dist plan` check runs in the PR's `plan` job, and committing, pushing and opening the PR stay in the normal PR flow; reason: issue #913 has the script run the check and open the PR, but CI already runs the check on every release PR.
 - 2026-12-20: The release-transition check lives in `release-version.sh --base-root DIR` (base evaluated by the head's script), called by both `release.yml` `plan` and `release-tag.yml` `detect`; reason: one tested implementation instead of inline prose in two workflows.
 - 2026-12-20: `release-prepare.sh` also rewrites the `fontaine-sdk` version requirement in `docs/embedding.md`; reason: the doc pins `"0.2"` and nothing else would update it per release.
+- 2026-12-20: AFK: A red release PR cannot be merged because the one-time setup adds `package-crate` to `main`'s existing branch-protection required checks (which already require `plan`, strict), not because `detect` inspects the merged PR's checks; reason: a GitHub setting enforces it with no new workflow code.
+- 2026-12-20: AFK: `package-crate` runs on every PR (not only release PRs), so a failure-recovery fix PR is verified before the dispatch re-tag and `--no-verify` publish; reason: a required, never-skipped CI check closes the gap without a hand `cargo package` step or a tag-absent condition.
 
 ## Documentation
 
@@ -329,7 +350,7 @@ deletion).
 - **Unit-level (CI fixture tests, step 3)**: every branch of `release-version.sh` (including the
   `--base-root` transition cases both workflows call) and `release-prepare.sh` above. These are the logic the workflows dispatch on.
 - **`check-pinned-actions.sh`** covers the new `uses:` lines.
-- **`cargo package -p fontaine-sdk --locked`** on a release PR is the verify build; it catches a packaging break before merge.
+- **`cargo package -p fontaine-sdk --locked`** on every PR is the verify build; it catches a packaging break before merge. This PR's own run of it is the first proof it passes on a non-release PR.
 - **`actionlint`**, if installed locally, on the two workflows (not a CI gate today).
 - **This PR's own `Release` run** exercises the new detection step on a non-release PR (base and
   head both have `## [Unreleased]` only for 0.3.0 → not a release PR → plain `dist plan`).
@@ -343,14 +364,10 @@ Needs repository settings, an App and crates.io configuration that only the main
 and a real tag push, none of which CI or an agent may do:
 
 1. Do the one-time setup from CONTRIBUTING (App, `release-tagging` environment, ruleset bypass,
-   remove the `release-signing` reviewer, crates.io trusted publisher).
+   remove the `release-signing` reviewer, crates.io trusted publisher, `package-crate` required on
+   `main`; `gh api repos/madesroches/fontaine/branches/main/protection` lists it).
 2. Cut 0.3.0 with the new flow: `release-prepare.sh 0.3.0`, open the PR; its `Release` run's `plan`
    job runs `dist plan --tag=v0.3.0` and passes.
 3. Merge. `Release tag` creates `v0.3.0` on the merge commit; `Release` runs through
    `publish-crate` with no approval prompt; crates.io lists `fontaine-sdk` 0.3.0; the next push to
    `main` runs `Release tag` and exits without tagging (not a release push).
-
-## Open Questions
-
-- Apply the proposed fix so a red release PR cannot be merged, tagged and published (crates.io versions are permanent)? No ruleset or branch protection makes the `Release` workflow's `plan` and `package-crate` checks required on `main`. Proposal: add a branch ruleset requiring both to the one-time setup (file or `gh api` command); alternative: `detect` refuses to tag unless the merged PR's checks passed.
-- Apply the proposed fix for the unverified publish after "fix before anything is public" recovery? The fix PR's base already has `## [X.Y.Z]`, so it is not a release PR and `package-crate` never runs, yet `publish-crate` uses `--no-verify` after the dispatch re-tag. Proposal: the recovery runs `cargo package -p fontaine-sdk --locked` on the fix before dispatching, or `package-crate` runs whenever the head predicate holds and the tag is absent; otherwise record the gap as accepted risk in Decisions.
