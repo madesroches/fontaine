@@ -17,15 +17,17 @@ use lsp_types::{
     CallHierarchyPrepareParams, DocumentSymbol, DocumentSymbolParams, DocumentSymbolResponse,
     GotoDefinitionParams, GotoDefinitionResponse, HoverContents, HoverParams, Location,
     MarkedString, OneOf, PartialResultParams, Position, ReferenceContext, ReferenceParams,
-    SymbolInformation, SymbolKind, TextDocumentIdentifier, TextDocumentPositionParams, Url,
+    SymbolInformation, SymbolKind, TextDocumentIdentifier, TextDocumentPositionParams,
     WorkDoneProgressParams, WorkspaceSymbolParams, WorkspaceSymbolResponse,
 };
 use rig_core::tool::{Tool, ToolContext, ToolExecutionError};
 use serde::Deserialize;
 use serde_json::json;
+use url::Url;
 
 use super::client::{Encoding, RequestError, from_lsp_position, line_text, to_lsp_position};
 use super::manager::{LspServers, LspWorkspace, Prepared};
+use super::uri::{from_wire, to_wire};
 use crate::tools::scope::Scope;
 
 /// Locations one answer names before it says how many more there are.
@@ -107,8 +109,19 @@ impl Locator {
         }
     }
 
+    /// `place` for a URI the server sent; one the WHATWG parser rejects is shown as sent.
+    fn place(&mut self, uri: &lsp_types::Uri, position: Position) -> String {
+        match from_wire(uri) {
+            Some(url) => self.place_url(&url, position),
+            None => {
+                let (line, column) = from_lsp_position(self.encoding, None, position);
+                format!("{}:{line}:{column}", uri.as_str())
+            }
+        }
+    }
+
     /// `path:line:col`, 1-based, in characters as an editor shows them.
-    fn place(&mut self, uri: &Url, position: Position) -> String {
+    fn place_url(&mut self, uri: &Url, position: Position) -> String {
         let path = uri.to_file_path().ok();
         let label = path.as_deref().map_or_else(
             || uri.to_string(),
@@ -253,7 +266,7 @@ fn nested_symbols(
             "  ".repeat(depth),
             symbol.name,
             kind_name(symbol.kind),
-            locator.place(uri, symbol.selection_range.start)
+            locator.place_url(uri, symbol.selection_range.start)
         ));
         if let Some(children) = &symbol.children {
             nested_symbols(locator, uri, children, depth + 1, out);
@@ -335,7 +348,7 @@ impl LspTool {
     fn at(prepared: &Prepared, position: Position) -> TextDocumentPositionParams {
         TextDocumentPositionParams {
             text_document: TextDocumentIdentifier {
-                uri: prepared.uri.clone(),
+                uri: to_wire(&prepared.uri),
             },
             position,
         }
@@ -407,7 +420,7 @@ impl LspTool {
                 prepared,
                 DocumentSymbolParams {
                     text_document: TextDocumentIdentifier {
-                        uri: prepared.uri.clone(),
+                        uri: to_wire(&prepared.uri),
                     },
                     work_done_progress_params: WorkDoneProgressParams::default(),
                     partial_result_params: PartialResultParams::default(),

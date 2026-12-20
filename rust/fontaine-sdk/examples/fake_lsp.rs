@@ -13,6 +13,8 @@
 //! - `FAKE_LSP_EMPTY=1`: answer every query with nothing.
 //! - `FAKE_LSP_LOG=<path>`: append one line per received message, `method uri` (the process id
 //!   for `initialize`).
+//! - `FAKE_LSP_LITERAL_URIS=1`: send `[` and `]` literally in every URI, as servers built on the
+//!   `url` crate do, instead of echoing the client's `%5B`/`%5D`.
 //! - `hover` answers with the names of the environment variables the server was started with.
 
 use std::collections::BTreeMap;
@@ -86,6 +88,15 @@ fn log(message: &Value) {
     }
 }
 
+/// The URI as the server sends it back.
+fn outgoing(uri: &str) -> String {
+    if flag("FAKE_LSP_LITERAL_URIS") {
+        uri.replace("%5B", "[").replace("%5D", "]")
+    } else {
+        uri.to_string()
+    }
+}
+
 fn range(line: u32, from: u32, to: u32) -> Value {
     json!({"start": {"line": line, "character": from}, "end": {"line": line, "character": to}})
 }
@@ -122,6 +133,7 @@ fn answer(method: &str, params: &Value, root: &str) -> Value {
         .as_str()
         .or_else(|| params["item"]["uri"].as_str())
         .unwrap_or("file:///none");
+    let uri = &outgoing(uri);
     match method {
         "textDocument/definition" => json!({"uri": uri, "range": range(5, 4, 10)}),
         "textDocument/implementation" => json!([{"uri": uri, "range": range(8, 0, 4)}]),
@@ -168,7 +180,7 @@ fn publish_later(out: &Out, uri: String, version: Option<i64>, text: String) {
         if let Some(delay) = delay.filter(|d| *d > 0) {
             std::thread::sleep(std::time::Duration::from_millis(delay));
         }
-        let mut params = json!({"uri": uri, "diagnostics": diagnostics_of(&text)});
+        let mut params = json!({"uri": outgoing(&uri), "diagnostics": diagnostics_of(&text)});
         if let (Some(version), false) = (version, unversioned) {
             params["version"] = json!(version);
         }

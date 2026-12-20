@@ -15,14 +15,16 @@ use lsp_types::notification::{
 use lsp_types::{
     DidChangeTextDocumentParams, DidCloseTextDocumentParams, DidOpenTextDocumentParams,
     DidSaveTextDocumentParams, TextDocumentContentChangeEvent, TextDocumentIdentifier,
-    TextDocumentItem, Url, VersionedTextDocumentIdentifier,
+    TextDocumentItem, VersionedTextDocumentIdentifier,
 };
 use rig_core::tool::ToolExecutionError;
 use serde_json::Value;
 use tokio::sync::Mutex;
+use url::Url;
 
 use super::client::{Client, Encoding, StartConfig, StartFailure};
 use super::diagnostics::{self, Diag, DiagnosticStore};
+use super::uri::to_wire;
 use crate::tools::child_env::server_env;
 use crate::tools::error_chain::chain;
 use crate::tools::lock::lock_recovering;
@@ -363,7 +365,7 @@ impl LspServers {
         let sent = if send_open {
             client.notify::<DidOpenTextDocument>(DidOpenTextDocumentParams {
                 text_document: TextDocumentItem {
-                    uri: uri.clone(),
+                    uri: to_wire(uri),
                     language_id: language.to_string(),
                     version,
                     text: text.to_string(),
@@ -372,7 +374,7 @@ impl LspServers {
         } else {
             client.notify::<DidChangeTextDocument>(DidChangeTextDocumentParams {
                 text_document: VersionedTextDocumentIdentifier {
-                    uri: uri.clone(),
+                    uri: to_wire(uri),
                     version,
                 },
                 content_changes: vec![TextDocumentContentChangeEvent {
@@ -384,7 +386,7 @@ impl LspServers {
         };
         if sent.is_ok() {
             let _ = client.notify::<DidSaveTextDocument>(DidSaveTextDocumentParams {
-                text_document: TextDocumentIdentifier { uri: uri.clone() },
+                text_document: TextDocumentIdentifier { uri: to_wire(uri) },
                 text: None,
             });
         }
@@ -401,7 +403,7 @@ impl LspServers {
             .collect();
         for uri in gone {
             let _ = client.notify::<DidCloseTextDocument>(DidCloseTextDocumentParams {
-                text_document: TextDocumentIdentifier { uri: uri.clone() },
+                text_document: TextDocumentIdentifier { uri: to_wire(&uri) },
             });
             state.docs.remove(&uri);
             self.store.forget(&uri);

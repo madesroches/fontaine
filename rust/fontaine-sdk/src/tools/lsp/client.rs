@@ -2,6 +2,7 @@
 //! shutdown sequence. The framing and request ids are `async-lsp`'s.
 
 use std::ffi::OsString;
+use std::marker::PhantomData;
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 use std::process::{ExitStatus, Stdio};
@@ -23,15 +24,17 @@ use lsp_types::{
     ClientCapabilities, ClientInfo, DidChangeConfigurationParams, DidChangeWorkspaceFoldersParams,
     GeneralClientCapabilities, InitializeParams, InitializedParams, Position, PositionEncodingKind,
     PublishDiagnosticsClientCapabilities, TextDocumentClientCapabilities,
-    TextDocumentSyncClientCapabilities, Url, WindowClientCapabilities, WorkspaceClientCapabilities,
+    TextDocumentSyncClientCapabilities, WindowClientCapabilities, WorkspaceClientCapabilities,
     WorkspaceFolder, WorkspaceFoldersChangeEvent,
 };
 use serde_json::Value;
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Child;
 use tokio_util::compat::{TokioAsyncReadCompatExt, TokioAsyncWriteCompatExt};
+use url::Url;
 
 use super::diagnostics::DiagnosticStore;
+use super::uri::{Lenient, from_wire, to_wire};
 use crate::procgroup;
 use crate::tools::error_chain::chain;
 use crate::tools::lock::lock_recovering;
@@ -197,6 +200,24 @@ impl From<async_lsp::Error> for RequestError {
     }
 }
 
+/// An lsp-types request or notification as async-lsp's older lsp-types sees it. async-lsp 0.2
+/// needs lsp-types 0.95 for its trait bounds; Fontaine uses 0.97 for every type, and
+/// [`Lenient`] repairs the URIs a server sends before the newer, stricter `Uri` decodes them.
+struct Wire<T>(PhantomData<fn() -> T>);
+
+impl<R: lsp_types::request::Request> async_lsp::lsp_types::request::Request for Wire<R> {
+    type Params = Lenient<R::Params>;
+    type Result = Lenient<R::Result>;
+    const METHOD: &'static str = R::METHOD;
+}
+
+impl<N: lsp_types::notification::Notification> async_lsp::lsp_types::notification::Notification
+    for Wire<N>
+{
+    type Params = Lenient<N::Params>;
+    const METHOD: &'static str = N::METHOD;
+}
+
 /// The server's child process. Dropping it stops the process group without blocking.
 struct ServerProcess {
     child: Mutex<Option<Child>>,
@@ -246,7 +267,7 @@ pub struct Client {
 }
 
 fn workspace_folder(path: &Path) -> Option<WorkspaceFolder> {
-    let uri = Url::from_directory_path(path).ok()?;
+    let uri = to_wire(&Url::from_directory_path(path).ok()?);
     let name = path
         .file_name()
         .map_or_else(|| "workspace".into(), |n| n.to_string_lossy().into_owned());
@@ -267,19 +288,25 @@ fn section_of(settings: &Value, section: Option<&str>) -> Value {
 fn router(state: ClientState) -> Router<ClientState> {
     let mut router = Router::new(state);
     router
-        .notification::<PublishDiagnostics>(|state, params| {
-            state.store.publish(
-                &state.server,
-                params.uri,
-                params.version,
-                params.diagnostics,
-            );
+        .notification::<Wire<PublishDiagnostics>>(|state, Lenient(params)| {
+            match from_wire(&params.uri) {
+                Some(uri) => {
+                    state
+                        .store
+                        .publish(&state.server, uri, params.version, params.diagnostics)
+                }
+                None => tracing::debug!(
+                    server = %state.server,
+                    "lsp diagnostics for an unparsable uri dropped: {}",
+                    params.uri.as_str()
+                ),
+            }
             ControlFlow::Continue(())
         })
         // Log, progress and status notifications carry nothing the tool reports, and the
         // default for an unknown one ends the connection.
         .unhandled_notification(|_, _| ControlFlow::Continue(()))
-        .request::<WorkspaceConfiguration, _>(|state, params| {
+        .request::<Wire<WorkspaceConfiguration>, _>(|state, Lenient(params)| {
             let answer = params
                 .items
                 .iter()
@@ -288,16 +315,22 @@ fn router(state: ClientState) -> Router<ClientState> {
                     None => Value::Null,
                 })
                 .collect::<Vec<_>>();
-            std::future::ready(Ok::<_, ResponseError>(answer))
+            std::future::ready(Ok::<_, ResponseError>(Lenient(answer)))
         })
-        .request::<RegisterCapability, _>(|_, _| std::future::ready(Ok::<_, ResponseError>(())))
-        .request::<UnregisterCapability, _>(|_, _| std::future::ready(Ok::<_, ResponseError>(())))
-        .request::<WorkDoneProgressCreate, _>(|_, _| std::future::ready(Ok::<_, ResponseError>(())))
-        .request::<lsp_types::request::WorkspaceFoldersRequest, _>(|state, ()| {
-            std::future::ready(Ok::<_, ResponseError>(Some(
+        .request::<Wire<RegisterCapability>, _>(|_, _| {
+            std::future::ready(Ok::<_, ResponseError>(Lenient(())))
+        })
+        .request::<Wire<UnregisterCapability>, _>(|_, _| {
+            std::future::ready(Ok::<_, ResponseError>(Lenient(())))
+        })
+        .request::<Wire<WorkDoneProgressCreate>, _>(|_, _| {
+            std::future::ready(Ok::<_, ResponseError>(Lenient(())))
+        })
+        .request::<Wire<lsp_types::request::WorkspaceFoldersRequest>, _>(|state, _| {
+            std::future::ready(Ok::<_, ResponseError>(Lenient(Some(
                 // Advisory: a poisoned list still describes the roots well enough to answer.
                 lock_recovering(&state.folders).clone(),
-            )))
+            ))))
         });
     router
 }
@@ -506,7 +539,11 @@ impl Client {
             }),
             ..Default::default()
         };
-        let result = self.socket.request::<Initialize>(params).await?;
+        let result = self
+            .socket
+            .request::<Wire<Initialize>>(Lenient(params))
+            .await?
+            .0;
         self.encoding = match result.capabilities.position_encoding.as_ref() {
             Some(kind) if *kind == PositionEncodingKind::UTF32 => Encoding::Utf32,
             Some(kind) if *kind == PositionEncodingKind::UTF8 => Encoding::Utf8,
@@ -518,12 +555,14 @@ impl Client {
             .and_then(|w| w.workspace_folders)
             .and_then(|f| f.supported)
             .unwrap_or(false);
-        self.socket.notify::<Initialized>(InitializedParams {})?;
+        self.socket
+            .notify::<Wire<Initialized>>(Lenient(InitializedParams {}))?;
         if let Some(settings) = &config.settings {
-            self.socket
-                .notify::<DidChangeConfiguration>(DidChangeConfigurationParams {
+            self.socket.notify::<Wire<DidChangeConfiguration>>(Lenient(
+                DidChangeConfigurationParams {
                     settings: settings.clone(),
-                })?;
+                },
+            ))?;
         }
         Ok(())
     }
@@ -567,14 +606,17 @@ impl Client {
     where
         R::Params: Send,
     {
-        match tokio::time::timeout(self.request_timeout, self.socket.request::<R>(params)).await {
-            Ok(result) => result.map_err(RequestError::from),
+        let call = self.socket.request::<Wire<R>>(Lenient(params));
+        match tokio::time::timeout(self.request_timeout, call).await {
+            Ok(result) => result.map(|answer| answer.0).map_err(RequestError::from),
             Err(_) => Err(RequestError::Timeout(self.request_timeout)),
         }
     }
 
     pub fn notify<N: Notification>(&self, params: N::Params) -> Result<(), RequestError> {
-        self.socket.notify::<N>(params).map_err(RequestError::from)
+        self.socket
+            .notify::<Wire<N>>(Lenient(params))
+            .map_err(RequestError::from)
     }
 
     pub fn folders_added(&self, root: &Path) {
@@ -601,9 +643,12 @@ impl Client {
     /// leave before killing it.
     pub async fn shutdown(&self) {
         let started = Instant::now();
-        let _ =
-            tokio::time::timeout(self.shutdown_timeout, self.socket.request::<Shutdown>(())).await;
-        let _ = self.socket.notify::<Exit>(());
+        let _ = tokio::time::timeout(
+            self.shutdown_timeout,
+            self.socket.request::<Wire<Shutdown>>(Lenient(())),
+        )
+        .await;
+        let _ = self.socket.notify::<Wire<Exit>>(Lenient(()));
         let grace = self.shutdown_timeout.saturating_sub(started.elapsed());
         if let Some(mut child) = self.process.take() {
             procgroup::settle(&mut child, self.process.pid, grace).await;

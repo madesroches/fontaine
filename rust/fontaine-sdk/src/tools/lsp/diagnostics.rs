@@ -10,8 +10,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use futures::future::BoxFuture;
-use lsp_types::{Diagnostic, DiagnosticSeverity, NumberOrString, Url};
+use lsp_types::{Diagnostic, DiagnosticSeverity, NumberOrString};
 use tokio::sync::Notify;
+use url::Url;
 
 use super::client::{Encoding, from_lsp_position, line_text};
 use super::manager::{EditKind, LspServers, LspWorkspace};
