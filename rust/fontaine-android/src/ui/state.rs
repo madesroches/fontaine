@@ -3,7 +3,7 @@ use std::collections::HashSet;
 use crate::chrome::Chrome;
 use crate::field::Field;
 use crate::layout::{Insets, Rect};
-use crate::scroll::Pan;
+use crate::scroll::{DragScroll, Pan};
 use crate::select::BlockSelection;
 use crate::swipe::SwipeBack;
 
@@ -26,6 +26,10 @@ pub struct UiState {
     pub(super) open_reasoning: HashSet<(String, usize)>,
     /// Touch-drag scrolling and fling of the transcript, on both axes.
     pub(super) transcript_scroll: Pan,
+    /// Touch-drag scrolling and fling of the drawer's contents below the pill.
+    pub(super) drawer_scroll: DragScroll,
+    /// The touch in progress stopped a drawer fling, so it must not also press a drawer button.
+    pub(super) drawer_swallow: bool,
     /// The leftward swipe on the transcript that leaves the session.
     pub(super) swipe_back: SwipeBack,
     /// The touch in progress stopped a fling, so it must not also toggle a reasoning row.
