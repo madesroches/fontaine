@@ -74,6 +74,7 @@ release-version.sh [--repo-root DIR]
   prints X.Y.Z when CHANGELOG.md has "## [X.Y.Z] - YYYY-MM-DD" for the workspace version; exit 0
   exits 1 (prints nothing) when the version has no section
   exits 2 on a malformed manifest (no or several workspace version lines, not X.Y.Z)
+  --repo-root defaults to $(dirname "$0")/../.. (the repo root of the script's own checkout)
 ```
 
 It reads the `version = "..."` line inside `[workspace.package]` only (not a crate's or a
@@ -301,19 +302,13 @@ deletion).
 - `tasks/fontaine_harness_plan.md`
 - `CHANGELOG.md`
 
-## Trade-offs
-
-- **GitHub App vs. `GITHUB_TOKEN` + `workflow_dispatch` of `release.yml`**: dispatching on the tag
-  ref would avoid an App, but the `GITHUB_TOKEN` would still need ruleset bypass (granting it to
-  every workflow in the repo), and the release would depend on a second trigger path. The App,
-  scoped by an environment to `main`, keeps the single tag-push trigger and the issue's shape.
-
 ## Decisions
 
 - 2026-12-20: Dev builds keep reporting the last released version between releases (`0.3.0-dev.<n>+<sha>`); reason: the updater, receipt channel and APK code key on `-dev.<n>` only.
 - 2026-12-20: Release preparation is a script plus CONTRIBUTING steps, not a skill; reason: the repo ships no project skills and a script is testable in CI.
 - 2026-12-20: The tagger on `push` tags only when the push introduced the release (the predicate holds on the head and `github.event.before` does not print the same version) and the tag is absent; `workflow_dispatch` tags `$GITHUB_SHA` when the predicate holds and the tag is absent; no concurrency group (`POST git/refs` is create-only); reason: a bare "predicate holds and tag absent" trigger can tag a later commit than the release merge, and the dispatch covers a re-tag after a deleted tag.
 - 2026-12-20: `publish-crate` keeps `release-signing` and publishes with `--no-verify`; the verify build moves to the secret-less PR `package-crate` job, so the signing environment runs no third-party code; accepted residual risk: the PR head is verified, not the merge commit.
+- 2026-12-20: Tag with a GitHub App token, not `GITHUB_TOKEN` + `workflow_dispatch` of `release.yml`; reason: `GITHUB_TOKEN` would need ruleset bypass for every workflow, and the release would depend on a second trigger path.
 
 ## Documentation
 
@@ -347,3 +342,7 @@ and a real tag push, none of which CI or an agent may do:
 3. Merge. `Release tag` creates `v0.3.0` on the merge commit; `Release` runs through
    `publish-crate` with no approval prompt; crates.io lists `fontaine-sdk` 0.3.0; the next push to
    `main` runs `Release tag` and exits without tagging (not a release push).
+
+## Open Questions
+
+- Apply the proposed fix for the release-transition check? It (head prints X.Y.Z; base/`before` worktree does not print the same version, non-zero on base counting as "does not"; exit 2 on head fails) is written inline twice (`release.yml` `plan` step and `release-tag.yml` `detect`) and has no fixture test. Proposed: move it into one script (e.g. `release-version.sh --base-root DIR` or a new `release-transition.sh HEAD_ROOT BASE_ROOT`) that both workflows call, with step-3 fixture cases (head released + base Unreleased-only → transition; same section both sides → none; head not released → none; malformed base → transition; malformed head → exit 2) and Testing Strategy updated.
