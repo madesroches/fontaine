@@ -21,7 +21,7 @@ crates.io trusted publishing. Nobody approves a deployment and nobody bumps `mai
   - Triggers on `pull_request` and on `v*` tag pushes. On a PR, `plan` runs `dist plan` with no
     tag, so the PR run checks neither the changelog section nor the archive contents.
   - On a tag, `plan` checks the tagged commit is on `origin/main` (lines 80-88) and that
-    `announcement_changelog` is non-null (lines 120-125); dist itself rejects a tag that does not
+    `announcement_changelog` is non-null (lines 112-117); dist itself rejects a tag that does not
     match the workspace version.
   - `sign` names `environment: release-signing`, which today has a **required reviewer** (checked
     with `gh api repos/madesroches/fontaine/environments`) and a `v*`-tag deployment rule.
@@ -55,9 +55,11 @@ One predicate, shared by the PR check and the tagger, defines a release:
   not (the base's changelog lacks `## [X.Y.Z]`). Comparing with the base rather than "the version
   changed" keeps the transition simple: `main` already says 0.3.0, so the 0.3.0 release PR changes
   only the changelog.
-- **On `main`**, a push releases when the predicate holds and tag `vX.Y.Z` does not exist. After a
-  release, the predicate keeps holding but the tag exists, so later pushes are no-ops until the next
-  release PR.
+- **On `main`**, a push releases when it introduced the release: the predicate holds on the head and
+  the push's previous head (`github.event.before`) does not print the same version, and tag `vX.Y.Z`
+  does not exist. After a release, the predicate keeps holding on both sides, so later pushes are
+  no-ops until the next release PR. A manual `workflow_dispatch` tags `$GITHUB_SHA` when the
+  predicate holds and the tag is absent.
 
 `main` keeps the last released version between releases (`0.3.0` until 0.4.0 is cut). The
 `## [Unreleased]` heading stays at the top; a plain PR never adds a versioned section, so it is
@@ -102,7 +104,7 @@ flow, and CONTRIBUTING lists them.
 New PR-only steps in `plan`, after `Stage the changelog for dist`:
 
 1. `Detect a release PR`: run `release-version.sh` on the head checkout; on exit 0, run it again on
-   the base (`git worktree add` of `origin/${{ github.base_ref }}` into `$RUNNER_TEMP`, since the
+   the base (`git worktree add` of `"origin/$BASE_REF"` into `$RUNNER_TEMP`, with `env: BASE_REF: ${{ github.base_ref }}`, since the
    checkout has `fetch-depth: 0` and no persisted credentials). Release PR = head prints `X.Y.Z` and
    the base does not print the same version. Outputs `release-version`.
 2. When it is a release PR, the `id: plan` step runs `dist plan --tag=vX.Y.Z` instead of plain
@@ -114,24 +116,29 @@ New PR-only steps in `plan`, after `Stage the changelog for dist`:
      `jq -e '[.artifacts[] | select(.kind=="executable-zip") | (.assets | map(.name)) as $n | (["LICENSE","README.md","CHANGELOG.md"] - $n | length == 0)] | (length > 0 and all)'` must succeed.
 
    The existing tag-mode `Require a changelog section for the tag` step is reused for the
-   null-changelog check, with its `if` widened to "tag push or release PR". The archive-contents
+   null-changelog check, with its `if` widened to "tag push or release PR"; its message names
+   `v<release-version>` (passed through `env`, not `github.ref_name`, which is `<n>/merge` on a PR)
+   and says to add `## [X.Y.Z] - YYYY-MM-DD` to `CHANGELOG.md`, which fits both a PR and a tag push. The archive-contents
    check runs on both (it is cheap and also guards a real release).
 
 `publishing` stays false on a PR, so nothing is built, signed or published.
 
-On a release PR the `plan` job (or a small extra PR-only job with the toolchain via
-`./.github/actions/setup-rust`) also runs `cargo package -p fontaine-sdk --locked`, so a packaging
-break surfaces before merge rather than in `publish-crate`.
+`release-version` is an output of the `plan` job. A separate PR-only job `package-crate`
+(`needs: plan`, `if: needs.plan.outputs.release-version != ''`, toolchain via
+`./.github/actions/setup-rust` with cache "false") runs `cargo package -p fontaine-sdk --locked`, so
+a packaging break surfaces before merge rather than in `publish-crate`.
 
 ### Tagging on merge: `.github/workflows/release-tag.yml` (new)
 
 ```
+name: Release tag
 on: push: branches: [main]     (+ workflow_dispatch, for a retry; see Failure recovery)
-concurrency: release-tag, cancel-in-progress: false
 permissions: contents: read
 job detect (ubuntu-22.04, no environment; outputs version and whether to tag):
   checkout main at github.sha, fetch-depth 0, persist-credentials false
   version=$(release-version.sh) || exit 0 on 1 (not a release), fail on 2
+  on push (BEFORE=github.event.before, via env): tag only when this push introduced the release:
+    release-version.sh --repo-root <worktree of $BEFORE> does not print the same version
   if git ls-remote --tags origin refs/tags/v$version → already released, exit 0
 job tag (needs: detect, if: detect says tag; environment: release-tagging):
   token: actions/create-github-app-token (SHA-pinned), app-id/private-key from the environment
@@ -150,6 +157,8 @@ job tag (needs: detect, if: detect says tag; environment: release-tagging):
   on another branch or a PR cannot read it.
 - **Lightweight tag on `github.sha`**: the pushed commit is on `main` by construction, so
   `release.yml`'s on-`main` check holds unchanged. dist still rejects a version mismatch.
+- No concurrency group: `POST git/refs` is create-only, so a duplicate run gets 422 and never moves
+  the ref, and the introduced-by-this-push test ties each run to its own commit.
 - A push to `main` that is not a release costs one short `detect` job that exits 0; the
   environment-bound `tag` job does not run and no token is minted.
 
@@ -194,10 +203,10 @@ deletion).
 - **Transient failure** (network, runner): re-run the failed jobs of the `Release` run. Signing,
   hosting and publishing are already re-runnable today; `publish-crate` is made so by its skip.
 - **Needs a code or changelog fix before anything is public** (failure before `publish`): the
-  maintainer, in this order: merges the fix PR while the tag still exists (the tagger no-ops);
-  then deletes the draft release and the `vX.Y.Z` tag (admin bypass); then runs
-  `workflow_dispatch` on `release-tag.yml`, which tags the current `main`. Deleting the tag first
-  would let any unrelated merge to `main` tag the unfixed commit.
+  maintainer, in this order: merges the fix PR; then deletes the draft release and the `vX.Y.Z` tag
+  (admin bypass); then runs `workflow_dispatch` on `release-tag.yml`, which tags the current `main`.
+- **No tag after a release merge** (the tag run failed): run `workflow_dispatch` on
+  `release-tag.yml`.
 - **After `publish`**: the release is public; as today, a fix needs a new version.
 
 ## Implementation Steps
@@ -219,7 +228,7 @@ deletion).
    here and nowhere else"), the header line ~23 ("the only job that sees the signing key") and
    the header lines 27-28 ("a keystore only `sign` can read") to
    name the jobs and environments that exist after the change (`sign`; `publish-crate` per the
-   Design section). Add the PR-time `cargo package -p fontaine-sdk --locked` check. Pin
+   Design section). Add the `release-version` output on `plan` and the PR-only `package-crate` job (`cargo package -p fontaine-sdk --locked`). Pin
    `rust-lang/crates-io-auth-action` v1.0.6 to `3268eb413133e2960fa4ae0e963ca76380c54cd9` and run
    `.github/scripts/check-pinned-actions.sh`. Rewrite the `rust/Cargo.toml` comment at lines
    140-141 ("pushing a `vX.Y.Z` tag runs release.yml ... Not published to crates.io") to say the
@@ -287,14 +296,12 @@ deletion).
   ref would avoid an App, but the `GITHUB_TOKEN` would still need ruleset bypass (granting it to
   every workflow in the repo), and the release would depend on a second trigger path. The App,
   scoped by an environment to `main`, keeps the single tag-push trigger and the issue's shape.
-- **Tag via the REST API vs. `git push`**: no credential is persisted into the checkout, and the
-  call is one line.
 
 ## Decisions
 
 - 2026-12-20: Dev builds keep reporting the last released version between releases (`0.3.0-dev.<n>+<sha>`); reason: the updater, receipt channel and APK code key on `-dev.<n>` only.
 - 2026-12-20: Release preparation is a script plus CONTRIBUTING steps, not a skill; reason: the repo ships no project skills and a script is testable in CI.
-- 2026-12-20: The tagger triggers on "changelog section exists and tag absent", not "version changed in the push"; reason: a diff trigger misses the 0.3.0 transition and a re-tag after a deleted tag.
+- 2026-12-20: The tagger on `push` tags only when the push introduced the release (the predicate holds on the head and `github.event.before` does not print the same version) and the tag is absent; `workflow_dispatch` tags `$GITHUB_SHA` when the predicate holds and the tag is absent; no concurrency group; reason: a bare "predicate holds and tag absent" trigger can tag a later commit than the release merge, and the dispatch covers a re-tag after a deleted tag.
 
 ## Documentation
 
@@ -331,5 +338,4 @@ and a real tag push, none of which CI or an agent may do:
 
 ## Open Questions
 
-- Tagging on merge: with the `release-tag` concurrency group and the "predicate holds and tag absent" trigger, the tag can land on a later commit than the release merge (a newer pending run replaces an older pending one; without the group, parallel runs race). Apply the proposed fix? On `push`, tag only when this push introduced the release (`release-version.sh` on `github.event.before` does not print the same version); keep tagging `$GITHUB_SHA` on `workflow_dispatch`; drop the concurrency group (POST git/refs is create-only, a duplicate returns 422); add a Failure-recovery bullet "no tag after a release merge → run `workflow_dispatch`"; amend the tagger-trigger Decisions line.
 - Publishing the SDK: `publish-crate` runs `cargo publish` (a verify build running third-party build scripts) inside `release-signing`, putting the minisign and Android keystore secrets in scope for that job. Apply the proposed fix? Give `publish-crate` its own secret-less environment (e.g. `crates-publish`) with the same `v*`-tag deployment rule and point the crates.io trusted publisher at it; otherwise record in Decisions that the signing environment is shared on purpose.
