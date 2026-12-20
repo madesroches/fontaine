@@ -125,7 +125,9 @@ spaces in `text`.
    text and its own `style`, and each span's content and style (modifiers and fg). The fixtures:
    - denied: two entries, one retried, with the second selected; and the empty list.
    - agents: a nested agent with a stopped reason and `writing`, a job with an owner, and a
-     two-board section; the selection on a job; a fully empty panel; and a boards-only panel
+     two-board section; the selection on a job, and a second selection state on the same
+     fixture with the nested agent selected (its `dim_tag` row's line style and span styles);
+     a fully empty panel; and a boards-only panel
      (boards shown with the "Esc closes" footer).
 
    Commit nothing yet; the tests are retargeted in step 4.
@@ -143,7 +145,9 @@ spaces in `text`.
    construct the widgets); fix any that call the deleted methods.
 6. `view.rs`: fold the two layers into the shared arm.
 
-   Steps 3–6 land in one commit: deleting `body`/`footer` in step 4 breaks `view.rs` until step 6.
+   Steps 2–6 land in one commit: step 2's new types are unused until step 4 (clippy
+   `-D warnings` fails on them alone), and deleting `body`/`footer` in step 4 breaks `view.rs`
+   until step 6.
 7. Checks from `rust/`: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`,
    `cargo nextest run -p fontaine-tui`.
 
@@ -155,15 +159,6 @@ spaces in `text`.
 - `rust/fontaine-tui/src/app.rs` (`overlay_view`, two key arms)
 - `rust/fontaine-tui/src/view.rs` (shared arm)
 
-## Trade-offs
-
-- **A new `Panel` variant vs. reusing `ListView`.** `ListRow::Item` is one clipped line, and the
-  list renderer windows by row. Panel entries wrap over several lines, carry detail lines and a
-  dim id span, and are drawn unwindowed. Bending `ListView` to fit would add panel-only fields to
-  every list, which #985's Decisions already ruled against for rewind.
-- **The renderer adds the selection marker.** It is not baked into `head`, so a device renderer
-  can show the selection its own way instead of parsing `"> "` out of text.
-
 ## Decisions
 
 - 2026-12-19: This PR moves `/denied` and `/agents` only; config, accounts, roles, the confirm
@@ -173,6 +168,9 @@ spaces in `text`.
   land with the first prompt or form that needs them, so no unused trait method ships.
 - 2026-12-19: Panels stay unwindowed and ignore `plain`, as today; windowing them is a behaviour
   change outside this refactor.
+- 2026-12-19: Panels get their own `Panel` variant rather than panel-only `ListView` fields.
+- 2026-12-19: The renderer adds the selection marker, so `head` carries none and a device
+  renderer can show selection its own way.
 
 ## Documentation
 
