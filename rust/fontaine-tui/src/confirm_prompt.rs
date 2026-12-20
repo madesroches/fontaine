@@ -4,11 +4,8 @@
 use std::time::{Duration, Instant};
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
-use ratatui::style::{Modifier, Style};
-use ratatui::text::Line;
 
-use crate::input::wrap;
-use crate::theme::Theme;
+use crate::overlay_view::{OverlayView, OverlayWidget, PromptBlock, PromptView};
 
 /// Keys typed ahead must not answer a prompt that appears under them.
 pub(crate) const ANSWER_GRACE: Duration = Duration::from_millis(400);
@@ -46,11 +43,6 @@ impl ConfirmPrompt {
         self
     }
 
-    /// `Some(true)` is a yes, `Some(false)` a no.
-    pub fn handle_key(&mut self, key: KeyEvent) -> Option<bool> {
-        self.handle_key_at(key, Instant::now())
-    }
-
     pub fn handle_key_at(&mut self, key: KeyEvent, now: Instant) -> Option<bool> {
         if key.kind != KeyEventKind::Press
             || now.saturating_duration_since(self.opened) < ANSWER_GRACE
@@ -64,44 +56,46 @@ impl ConfirmPrompt {
             _ => None,
         }
     }
+}
 
-    pub fn body(&self, width: usize, theme: &Theme) -> Vec<Line<'static>> {
-        let bold = Style::default().add_modifier(Modifier::BOLD);
-        let mut out = vec![Line::styled(self.heading.clone(), bold.fg(theme.heading))];
-        let mut shown = 0;
-        let mut hidden = 0;
-        for block in &self.blocks {
-            let (text, style) = match block {
-                Block::Text(text) => (text, Style::default()),
-                Block::Bold(text) => (text, bold),
-            };
-            for piece in wrap(text, width) {
-                if self.max_rows.is_none_or(|max| shown < max) {
-                    out.push(Line::styled(piece, style));
-                    shown += 1;
-                } else {
-                    hidden += 1;
-                }
-            }
-        }
-        if hidden > 0 {
-            out.push(Line::styled(
-                format!("… {hidden} more lines; the whole list is in the transcript above"),
-                Style::default().add_modifier(Modifier::DIM),
-            ));
-        }
-        out
+impl OverlayWidget for ConfirmPrompt {
+    /// `Some(true)` is a yes, `Some(false)` a no.
+    type Key = Option<bool>;
+
+    fn handle_key(&mut self, key: KeyEvent) -> Option<bool> {
+        self.handle_key_at(key, Instant::now())
     }
 
-    pub fn footer(&self) -> Vec<Line<'static>> {
-        let dim = Style::default().add_modifier(Modifier::DIM);
-        vec![Line::styled(self.footer, dim)]
+    fn view_model(&self) -> OverlayView {
+        OverlayView::Prompt(PromptView {
+            heading: self.heading.clone(),
+            blocks: self
+                .blocks
+                .iter()
+                .map(|block| match block {
+                    Block::Text(text) => PromptBlock {
+                        text: text.clone(),
+                        bold: false,
+                    },
+                    Block::Bold(text) => PromptBlock {
+                        text: text.clone(),
+                        bold: true,
+                    },
+                })
+                .collect(),
+            shown_rows: self.max_rows,
+            keys: self.footer.to_string(),
+        })
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::overlay_view::{dump, render};
+    use crate::theme::Theme;
+    use ratatui::style::Modifier;
+    use ratatui::text::Line;
 
     fn rows(lines: Vec<Line<'static>>) -> Vec<String> {
         lines.iter().map(|l| l.to_string()).collect()
@@ -140,12 +134,85 @@ mod tests {
             ],
             "footer",
         );
-        let body = prompt.body(80, &theme());
+        let (body, footer) = render(&prompt.view_model(), 80, 20, &theme(), false);
         assert_eq!(rows(body.clone()), ["Heading", "plain", "", "strong"]);
         assert!(body[0].style.add_modifier.contains(Modifier::BOLD));
         assert!(!body[1].style.add_modifier.contains(Modifier::BOLD));
         assert!(body[3].style.add_modifier.contains(Modifier::BOLD));
-        assert_eq!(rows(prompt.footer()), ["footer"]);
+        assert_eq!(rows(footer), ["footer"]);
+    }
+
+    fn body_of(prompt: &ConfirmPrompt, width: usize) -> Vec<Line<'static>> {
+        render(&prompt.view_model(), width, 20, &theme(), false).0
+    }
+
+    fn footer_of(prompt: &ConfirmPrompt) -> Vec<Line<'static>> {
+        render(&prompt.view_model(), 80, 20, &theme(), false).1
+    }
+
+    fn mixed() -> ConfirmPrompt {
+        ConfirmPrompt::new(
+            "Heading".into(),
+            vec![
+                Block::Text("plain words".into()),
+                Block::Text(String::new()),
+                Block::Bold("strong words".into()),
+            ],
+            "footer",
+        )
+    }
+
+    fn drawn_exactly(prompt: &ConfirmPrompt, width: usize) -> Vec<String> {
+        let t = theme();
+        let (body, footer) = render(&prompt.view_model(), width, 20, &t, false);
+        let mut out = dump(&body, &t);
+        out.extend(dump(&footer, &t));
+        out
+    }
+
+    #[test]
+    fn a_prompt_is_drawn_exactly() {
+        assert_eq!(
+            drawn_exactly(&mixed(), 80),
+            [
+                "[BH] «Heading»-",
+                "[-] «plain words»-",
+                "[-] ",
+                "[B] «strong words»-",
+                "[D] «footer»-"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_narrow_prompt_wraps_its_blocks() {
+        assert_eq!(
+            drawn_exactly(&mixed(), 6),
+            [
+                "[BH] «Heading»-",
+                "[-] «plain »-",
+                "[-] «words»-",
+                "[-] ",
+                "[B] «strong»-",
+                "[B] « words»-",
+                "[D] «footer»-"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_row_budget_cuts_wrapped_pieces_and_counts_the_rest() {
+        let p = mixed().with_max_rows(2);
+        assert_eq!(
+            drawn_exactly(&p, 6),
+            [
+                "[BH] «Heading»-",
+                "[-] «plain »-",
+                "[-] «words»-",
+                "[D] «… 3 more lines; the whole list is in the transcript above»-",
+                "[D] «footer»-"
+            ]
+        );
     }
 
     #[test]
@@ -155,7 +222,7 @@ mod tests {
             .collect::<Vec<_>>()
             .join("\n");
         let prompt = crate::setup_prompt::new(review, 40);
-        let body = prompt.body(80, &theme());
+        let body = body_of(&prompt, 80);
         let cut = 40 - crate::setup_prompt::BODY_ROWS;
         assert_eq!(body.len(), 1 + crate::setup_prompt::BODY_ROWS + 1);
         assert!(
@@ -168,29 +235,31 @@ mod tests {
 
     #[test]
     fn the_constructors_say_their_own_words() {
-        let t = theme();
         let server = crate::server_prompt::new("gh", "gh-mcp stdio");
-        let body = rows(server.body(300, &t));
+        let body = rows(body_of(&server, 300));
         assert_eq!(body[0], "Start the MCP server `gh`?");
         assert!(body[1].starts_with("This repository defines it."));
         assert_eq!(body[2], "gh-mcp stdio");
         assert_eq!(
-            rows(server.footer()),
+            rows(footer_of(&server)),
             ["y starts it and remembers the answer for this definition · n leaves it off"]
         );
 
         let guardian = crate::guardian_prompt::new();
-        let body = rows(guardian.body(300, &t));
+        let body = rows(body_of(&guardian, 300));
         assert_eq!(body[0], "Turn the guardian off for this session?");
         assert!(body[1].ends_with("This is a development escape hatch."));
-        assert_eq!(rows(guardian.footer()), ["y turns it off · n leaves it on"]);
+        assert_eq!(
+            rows(footer_of(&guardian)),
+            ["y turns it off · n leaves it on"]
+        );
 
         let setup = crate::setup_prompt::new("a\nb".into(), 2);
         assert_eq!(
-            rows(setup.body(80, &t)),
+            rows(body_of(&setup, 80)),
             ["Save these 2 proposals from the repository scan?", "a", "b"]
         );
-        assert_eq!(rows(setup.footer()), ["y saves them · n discards them"]);
+        assert_eq!(rows(footer_of(&setup)), ["y saves them · n discards them"]);
 
         let skill = fontaine_sdk::core::extensions::Skill {
             name: "p:pr".into(),
@@ -212,9 +281,12 @@ mod tests {
             None,
             crate::skill_trust_prompt::SkillTrustFooter::Command,
         );
-        let body = rows(trust.body(300, &t));
+        let body = rows(body_of(&trust, 300));
         assert_eq!(body[0], "Honour the allowed-tools of p:pr?");
         assert_eq!(body[4], "");
-        assert_eq!(rows(trust.footer()), ["y trusts it · n leaves it as it is"]);
+        assert_eq!(
+            rows(footer_of(&trust)),
+            ["y trusts it · n leaves it as it is"]
+        );
     }
 }

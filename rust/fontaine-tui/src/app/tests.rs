@@ -3494,6 +3494,59 @@ fn all_dialogs_but_ticket(app: &mut App) {
     }
 }
 
+#[test]
+fn the_seven_confirmations_have_a_prompt_view_and_the_other_dialogs_none() {
+    let mut open = app();
+    let confirm = |name: &str| ConfirmPrompt::new(name.into(), Vec::new(), "");
+    let confirmations = [
+        (DialogKind::Server, Dialog::Server(confirm("Server"))),
+        (DialogKind::Pairing, Dialog::Pairing(confirm("Pairing"))),
+        (
+            DialogKind::GuardianOff,
+            Dialog::GuardianOff(confirm("GuardianOff")),
+        ),
+        (
+            DialogKind::AfkReview,
+            Dialog::AfkReview(confirm("AfkReview")),
+        ),
+        (
+            DialogKind::SkillTrust,
+            Dialog::SkillTrust(confirm("SkillTrust")),
+        ),
+        (DialogKind::Plugin, Dialog::Plugin(confirm("Plugin"))),
+        (
+            DialogKind::SetupReview,
+            Dialog::SetupReview(confirm("SetupReview")),
+        ),
+    ];
+    for (kind, dialog) in confirmations {
+        open.dialogs.begin(dialog);
+        let Some(crate::overlay_view::OverlayView::Prompt(view)) =
+            open.overlay_view(Layer::Dialog(kind))
+        else {
+            panic!("{kind:?} has no prompt view");
+        };
+        assert_eq!(view.heading, format!("{kind:?}"));
+    }
+    let mut rest = app();
+    all_dialogs_but_ticket(&mut rest);
+    rest.dialogs
+        .begin(Dialog::Ticket(crate::ticket_prompt::TicketPrompt::new(
+            "t".into(),
+            "q".into(),
+            "1m".into(),
+        )));
+    for kind in [
+        DialogKind::Ticket,
+        DialogKind::Unavailable,
+        DialogKind::UsagePause,
+        DialogKind::Bug,
+        DialogKind::SetupComposition,
+    ] {
+        assert_eq!(rest.overlay_view(Layer::Dialog(kind)), None, "{kind:?}");
+    }
+}
+
 fn model_picker() -> ModelPicker {
     ModelPicker::new(
         PickerPurpose::Main,

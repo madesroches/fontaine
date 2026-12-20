@@ -256,7 +256,13 @@ mod tests {
         assert_eq!(lines.matches(TRUST_INTENT_NOTE).count(), 1, "{lines}");
         assert_eq!(lines.matches("next session start").count(), 1, "{lines}");
         let prompt = new_many(&pairs, SkillTrustFooter::Command);
-        let body = prompt.body(80, &crate::theme::Theme::default());
+        let (body, _) = crate::overlay_view::render(
+            &crate::overlay_view::OverlayWidget::view_model(&prompt),
+            80,
+            20,
+            &crate::theme::Theme::default(),
+            false,
+        );
         assert_eq!(
             body[0].to_string(),
             "Honour the allowed-tools of these 2 skills?"

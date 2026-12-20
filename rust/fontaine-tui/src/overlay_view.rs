@@ -27,6 +27,7 @@ pub(crate) enum OverlayView {
     List(ListView),
     Confirm(ConfirmView),
     Panel(PanelView),
+    Prompt(PromptView),
 }
 
 impl OverlayView {
@@ -35,7 +36,7 @@ impl OverlayView {
     pub(crate) fn field(&self) -> Option<(&'static str, String)> {
         match self {
             OverlayView::List(list) => list.filter.clone().map(|filter| ("filter: ", filter)),
-            OverlayView::Confirm(_) | OverlayView::Panel(_) => None,
+            OverlayView::Confirm(_) | OverlayView::Panel(_) | OverlayView::Prompt(_) => None,
         }
     }
 
@@ -43,7 +44,7 @@ impl OverlayView {
     pub(crate) fn footer_rows(&self) -> usize {
         match self {
             OverlayView::List(list) => 1 + usize::from(list.filter.is_some()),
-            OverlayView::Confirm(_) | OverlayView::Panel(_) => 1,
+            OverlayView::Confirm(_) | OverlayView::Panel(_) | OverlayView::Prompt(_) => 1,
         }
     }
 }
@@ -116,6 +117,24 @@ pub(crate) struct PanelView {
     pub keys: String,
 }
 
+/// A question answered by a key: a heading over wrapped text, cut after a row budget.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) struct PromptView {
+    pub heading: String,
+    /// Unwrapped: wrapping depends on the renderer's width.
+    pub blocks: Vec<PromptBlock>,
+    /// Wrapped rows of `blocks` shown before the rest is counted into a pointer line.
+    pub shown_rows: Option<usize>,
+    /// Key help, one line.
+    pub keys: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) struct PromptBlock {
+    pub text: String,
+    pub bold: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "line", rename_all = "snake_case")]
 pub(crate) enum PanelLine {
@@ -162,7 +181,38 @@ pub(crate) fn render(
         OverlayView::List(list) => render_list(list, width, max_rows, theme, plain),
         OverlayView::Confirm(confirm) => render_confirm(confirm, width, max_rows),
         OverlayView::Panel(panel) => render_panel(panel, width, theme),
+        OverlayView::Prompt(prompt) => render_prompt(prompt, width, theme),
     }
+}
+
+// Not windowed by `max_rows`: the prompt's own row budget decides what is cut.
+fn render_prompt(
+    prompt: &PromptView,
+    width: usize,
+    theme: &Theme,
+) -> (Vec<Line<'static>>, Vec<Line<'static>>) {
+    let bold = Style::default().add_modifier(Modifier::BOLD);
+    let mut body = vec![Line::styled(prompt.heading.clone(), bold.fg(theme.heading))];
+    let mut shown = 0;
+    let mut hidden = 0;
+    for block in &prompt.blocks {
+        let style = if block.bold { bold } else { Style::default() };
+        for piece in wrap(&block.text, width) {
+            if prompt.shown_rows.is_none_or(|max| shown < max) {
+                body.push(Line::styled(piece, style));
+                shown += 1;
+            } else {
+                hidden += 1;
+            }
+        }
+    }
+    if hidden > 0 {
+        body.push(Line::styled(
+            format!("… {hidden} more lines; the whole list is in the transcript above"),
+            dim(),
+        ));
+    }
+    (body, vec![Line::styled(prompt.keys.clone(), dim())])
 }
 
 fn text_lines(text: &PanelText, width: usize, out: &mut Vec<Line<'static>>) {
@@ -688,6 +738,52 @@ mod tests {
         let json = serde_json::to_string(&view).unwrap();
         assert!(json.contains("\"view\":\"panel\""), "{json}");
         assert!(json.contains("\"line\":\"entry\""), "{json}");
+        assert_eq!(serde_json::from_str::<OverlayView>(&json).unwrap(), view);
+        assert_eq!(view.footer_rows(), 1);
+        assert_eq!(view.field(), None);
+    }
+
+    fn prompt(shown_rows: Option<usize>) -> PromptView {
+        PromptView {
+            heading: "H".into(),
+            blocks: vec![
+                PromptBlock {
+                    text: "aaa bbb ccc".into(),
+                    bold: false,
+                },
+                PromptBlock {
+                    text: "ddd".into(),
+                    bold: true,
+                },
+            ],
+            shown_rows,
+            keys: "keys".into(),
+        }
+    }
+
+    #[test]
+    fn a_prompt_ignores_the_row_budget_of_the_window_and_the_plain_flag() {
+        let view = OverlayView::Prompt(prompt(None));
+        let theme = Theme::default();
+        let full = render(&view, 4, 20, &theme, false);
+        assert_eq!(render(&view, 4, 1, &theme, true), full);
+        assert_eq!(text(&full.0), ["H", "aaa ", "bbb ", "ccc", "ddd"]);
+        let cut = render(&OverlayView::Prompt(prompt(Some(1))), 4, 20, &theme, false);
+        assert_eq!(
+            text(&cut.0),
+            [
+                "H",
+                "aaa ",
+                "… 3 more lines; the whole list is in the transcript above"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_prompt_round_trips_through_json() {
+        let view = OverlayView::Prompt(prompt(Some(2)));
+        let json = serde_json::to_string(&view).unwrap();
+        assert!(json.contains("\"view\":\"prompt\""), "{json}");
         assert_eq!(serde_json::from_str::<OverlayView>(&json).unwrap(), view);
         assert_eq!(view.footer_rows(), 1);
         assert_eq!(view.field(), None);

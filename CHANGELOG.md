@@ -241,6 +241,9 @@ All notable changes are recorded here. The format follows
   such as `file:///app/[id]/page.tsx`, is percent-encoded before decoding and keeps working.
   **Breaking for SDK embedders:** the `lsp_types` values in `tools::lsp` (`Diagnostic`, `Position`)
   are lsp-types 0.97's (#920).
+- The MCP server, pairing, guardian-off, AFK review, skill trust, plugin and auto-mode setup
+  review confirmations move onto the shared overlay trait, with a serialisable prompt view model
+  the terminal draws from; their text and styling are unchanged (#934).
 
 ### Fixed
 

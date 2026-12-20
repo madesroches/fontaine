@@ -472,19 +472,26 @@ fn layer_overlay(
             let Some(dialog) = app.dialogs.get(kind) else {
                 unreachable!("a dialog is the top layer, so it is open")
             };
+            if let Some(view) = app.overlay_view(layer) {
+                let rows = body_rows(app, width, terminal_height, view.footer_rows());
+                let (body, footer) = crate::overlay_view::render(&view, width, rows, theme, linear);
+                return Overlay::new(kind.title(), body, footer).with_instance(dialog.id());
+            }
             let (body, footer) = match dialog {
                 Dialog::Unavailable(p) => (p.body(width, theme), p.footer()),
                 Dialog::UsagePause(p) => {
                     let status = app.session.usage_pause_text.as_deref().unwrap_or_default();
                     (p.body(width, theme, status), p.footer())
                 }
-                Dialog::Server(p)
-                | Dialog::Pairing(p)
-                | Dialog::GuardianOff(p)
-                | Dialog::AfkReview(p)
-                | Dialog::SkillTrust(p)
-                | Dialog::Plugin(p)
-                | Dialog::SetupReview(p) => (p.body(width, theme), p.footer()),
+                Dialog::Server(_)
+                | Dialog::Pairing(_)
+                | Dialog::GuardianOff(_)
+                | Dialog::AfkReview(_)
+                | Dialog::SkillTrust(_)
+                | Dialog::Plugin(_)
+                | Dialog::SetupReview(_) => {
+                    unreachable!("a confirmation is drawn from its view model above")
+                }
                 Dialog::Bug(p) => (p.body(width, theme), p.footer()),
                 Dialog::SetupComposition(p) => (p.body(width, theme), p.footer()),
                 // Drawn by the arm above.
