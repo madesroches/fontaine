@@ -70,20 +70,51 @@ for its trait bounds and the `Exit`/`Shutdown` helpers Fontaine does not call. F
 struct Wire<T>(PhantomData<T>);
 
 impl<R: lsp_types::request::Request> async_lsp::lsp_types::request::Request for Wire<R> {
-    type Params = R::Params;
-    type Result = R::Result;
+    type Params = Lenient<R::Params>;
+    type Result = Lenient<R::Result>;
     const METHOD: &'static str = R::METHOD;
 }
 impl<N: lsp_types::notification::Notification>
-    async_lsp::lsp_types::notification::Notification for Wire<N> { /* Params, METHOD */ }
+    async_lsp::lsp_types::notification::Notification for Wire<N> {
+    type Params = Lenient<N::Params>;
+    const METHOD: &'static str = N::METHOD;
+}
 ```
 
 Implementing a foreign trait for the local `Wire<T>` satisfies the orphan rule. The serde
-bounds of the two traits are the same, so `Params`/`Result` carry over as they are. Every
-typed call in `client.rs` changes from `::<X>` to `::<Wire<X>>`: the router registrations and
-`handshake`, `request`, `notify` and `shutdown`. `Client::request`/`Client::notify` keep their
+bounds of the two traits are the same (`DeserializeOwned + Serialize + Send + Sync + 'static`),
+and `Lenient<T>` meets them whenever `T` does. Every typed call in `client.rs` changes from
+`::<X>` to `::<Wire<X>>`: the router registrations and `handshake`, `request`, `notify` and
+`shutdown`. Each one wraps the value it sends in `Lenient` and unwraps the one it receives with
+`.0`. That includes the `Result` a router handler returns to the server. `Client::request`/`Client::notify` keep their
 public generics over the **0.97** traits, so `tool.rs` and `manager.rs` do not change at their
 call sites.
+
+**Lenient receive.** lsp-types 0.97's `Uri` deserializes through `fluent_uri`, which follows
+RFC 3986 and rejects `[`, `]`, `|`, `^`, `` ` ``, `\`, a space and other characters that
+`url`-based servers leave unencoded in paths (`file:///app/[id]/page.tsx`). async-lsp
+deserializes a message before Fontaine sees it: `Router::notification` runs
+`serde_json::from_value::<N::Params>` and returns `Break(Err)` on failure, which ends the
+connection, and `ServerSocket::request` decodes `R::Result` the same way, failing the whole
+request. So the repair has to happen inside that serde step. `Lenient<T>` (in `uri.rs`) does it:
+
+- `Serialize` is transparent (`self.0.serialize`).
+- `Deserialize` reads a `serde_json::Value` and walks it. For a string value under a URI-typed
+  key, it leaves the string alone if it already parses as a `lsp_types::Uri`. Otherwise it
+  runs the string through `to_wire`'s encoder: every byte outside RFC 3986's set, plus a `%`
+  not followed by two hex digits, becomes `%XX`. Then it deserializes `T` from the result. The keys are every
+  camelCase field that lsp-types 0.97 types as `Uri`: `uri`, `targetUri`, `scopeUri`, `href`,
+  `target`, `document`, `rootUri`, `oldUri`, `newUri`, `resource` and `projectRoot`. The walk
+  never descends into `data`, which is an opaque value the server gets back unchanged, for
+  example in `CallHierarchyItem.data`. It never touches other strings either, such as hover or
+  diagnostic text. The `Uri`-keyed maps (`WorkspaceEdit.changes`, `relatedDocuments`) are not
+  rewritten, because Fontaine never requests the operations that return them.
+- A string that still fails after encoding (for example one with no scheme) fails
+  deserialization as it does today with `url::Url`.
+
+This keeps the 0.95 behavior, where `url::Url` accepted these URIs, for every message Fontaine
+receives. `from_wire` then sees the encoded form (`%5Bid%5D`) and normalizes it to the
+`Url::from_file_path` key, as described below.
 
 ### `url::Url` stays the internal type; `Uri` exists only on the wire
 Keeping `url::Url` inside Fontaine keeps every key, comparison and path conversion exactly as it
@@ -103,11 +134,11 @@ works today. A new module `fontaine-sdk/src/tools/lsp/uri.rs` converts at the bo
   rebuilds the URI with `Url::from_file_path`. That puts `%5Bid%5D`, which the server echoes
   back, and the literal `[id]` that `Url::from_file_path` produces under one store key, so the
   diagnostics a server publishes for such a file are not missed. `None` when the string does not
-  parse as a `Url`.
+  parse as a `Url`. That is rare once `Lenient` has run: it takes an RFC 3986 URI that the WHATWG
+  parser rejects, such as one with an invalid host.
 - What a `None` means at each caller: `Locator` shows the raw `uri.as_str()` as the label, which
   is today's fallback for a URI that is not a path. `PublishDiagnostics` drops the set and logs at
-  `debug`, which is better than today: a URI that `url::Url` cannot deserialize currently fails
-  the notification and ends the connection.
+  `debug`.
 - `DiagnosticStore::publish` keeps taking a `Url`. The router handler converts the URI first.
   `fontaine-sdk/tests/core_lsp.rs` imports `url::Url` in place of `lsp_types::Url`. An
   integration test can already use the package's normal dependencies, so `Cargo.toml` needs no
@@ -123,9 +154,11 @@ does, adapt it in the same step.
    `htmd = "=0.8.1"`, `libc = "=0.2.192"`. Then `cargo update -p lsp-types` and
    `cargo update -p jsonschema -p htmd -p libc`.
    Confirm that `cargo tree -i lsp-types@0.95.1` shows only `async-lsp`.
-2. **`uri.rs`.** Add `fontaine-sdk/src/tools/lsp/uri.rs` with `to_wire` and `from_wire`, and
-   declare it in `lsp/mod.rs`. Add its unit tests (see Testing Strategy).
-3. **`client.rs`.** Add `Wire<T>` and route every typed async-lsp call through it. Keep
+2. **`uri.rs`.** Add `fontaine-sdk/src/tools/lsp/uri.rs` with `to_wire`, `from_wire` and
+   `Lenient<T>`, which share one percent-encoder. Declare it in `lsp/mod.rs`. Add its unit tests
+   (see Testing Strategy).
+3. **`client.rs`.** Add `Wire<T>` with `Lenient` associated types, and route every typed
+   async-lsp call through it, wrapping what is sent and unwrapping what is received. Keep
    `Client::request`/`notify` generic over lsp-types 0.97's traits. `workspace_folder` builds
    `WorkspaceFolder { uri: to_wire(&url), .. }`. `handshake`'s `root_uri` comes from the folders'
    wire URIs. The `PublishDiagnostics` handler calls `from_wire` and passes a `Url` to
@@ -137,6 +170,10 @@ does, adapt it in the same step.
    0.95 → 0.97 changes, and record each non-mechanical change as an `Implementation:` line in
    Decisions.
 5. **`tests/core_lsp.rs`.** Import `url::Url`.
+   **`examples/fake_lsp.rs`, `tests/tools_lsp.rs`.** Add a `FAKE_LSP_LITERAL_URIS=1` mode in
+   which the fake decodes `%5B`/`%5D` back to literal `[`/`]` in every URI it sends
+   (publishDiagnostics, locations and call-hierarchy items), as `url`-based servers do. Add the
+   literal-bracket integration tests (see Testing Strategy).
 6. **AUTOMATIC_UPSTREAMS.** Run `cargo nextest run -p fontaine-sdk
    rig_refuses_a_long_retention_on_exactly_the_copied_upstreams`. It should pass unchanged
    (the lists match). If it fails, update the copy to match rig.
@@ -160,6 +197,7 @@ does, adapt it in the same step.
 - `rust/fontaine-sdk/src/tools/lsp/{mod,client,diagnostics,manager,tool}.rs`
 - `rust/fontaine-sdk/src/tools/lsp/uri.rs` (new)
 - `rust/fontaine-sdk/tests/core_lsp.rs`
+- `rust/fontaine-sdk/examples/fake_lsp.rs`, `rust/fontaine-sdk/tests/tools_lsp.rs`
 
 ## Trade-offs
 - **Wait for async-lsp, versus an adapter.** #1013 waited. async-lsp has not released since
@@ -174,6 +212,7 @@ does, adapt it in the same step.
   scanner whose tests do not run per PR. It deserves its own reviewed change.
 
 ## Decisions
+- 2026-12-20 AFK: Server-sent URIs that RFC 3986 rejects (`file:///app/[id]/page.tsx`) are kept working under lsp-types 0.97 by having `Wire<T>` declare `Lenient<…>` `Params`/`Result`, whose Deserialize percent-encodes only invalid string values under lsp-types' `Uri`-typed keys (never inside `data`) before decoding, rather than keeping lsp-types at 0.95 — the issue asks for the upgrade, and async-lsp decodes these messages before `from_wire` could see them, so without this they would end the connection or fail the request.
 
 ## Documentation
 None. No user-facing behavior changes, and `docs/` does not name lsp-types or async-lsp. The
@@ -189,6 +228,17 @@ changelog entry is added by the PR step.
     described in Design.
   - A non-`file` URI (`untitled:foo`, `https://…`) passes through as a `Url`.
   - On `cfg(windows)`: a drive-letter path round-trips.
+  - `Lenient<PublishDiagnosticsParams>` and `Lenient<GotoDefinitionResponse>` (both a
+    `Location` and a `LocationLink` with `targetUri`) deserialize a literal
+    `file:///app/[id]/page.tsx`, and `from_wire` maps the result to the `Url::from_file_path`
+    key. A `[`/`|` in diagnostic message text, in a `CallHierarchyItem.data` string and in an
+    already-valid `%5B` URI comes through byte for byte. A string with no scheme still fails to
+    deserialize. `Lenient` serializes exactly like `T`.
+- **Literal-bracket integration tests** in `tools_lsp.rs`, with `FAKE_LSP_LITERAL_URIS=1` and a
+  fixture file `app/[id]/page.tsx`:
+  - Editing the file surfaces the published diagnostics for that path through the
+    diagnostics stage. A later request on the same server succeeds, so the connection survived.
+  - `definition` on the file answers with `app/[id]/page.tsx:<line>:<col>` and not an error.
 - **Existing coverage:**
   - `fontaine-sdk/tests/tools_lsp.rs` drives the real `examples/fake_lsp.rs` child process. It
     exercises the handshake, `publishDiagnostics`, definition/references locations and shutdown
@@ -201,4 +251,4 @@ changelog entry is added by the PR step.
   - `html_becomes_markdown` (`fontaine-sdk/tests/webfetch.rs`) checks htmd 0.8.1.
 
 ## Open Questions
-- Should the plan handle server-sent URIs containing `[`, `]`, `|`, `^` or a backtick (e.g. `file:///app/[id]/page.tsx`)? With lsp-types 0.97 their `Uri` Deserialize fails inside async-lsp's serde step before `from_wire` runs, so a publishDiagnostics ends the connection and a typed response fails the whole request. Apply the proposed fix: either (a) receive server messages through lenient Fontaine-local types (or a percent-encoding rewrite below the typed Router/response), or (b) keep lsp-types at 0.95 until async-lsp moves, plus a fake_lsp integration test with a literal-bracket path?
+None.
