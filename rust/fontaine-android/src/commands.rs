@@ -138,8 +138,9 @@ pub fn line(entry: &Entry<'_>) -> String {
 
 /// The entries the field could be completing: only while the whole text is `/` followed by
 /// non-blank chars and the cursor sits after the `/`. The query is the whole text after the `/`,
-/// wherever the cursor is. Case-insensitive prefix match, exact match first, otherwise in
-/// `entries` order. Empty otherwise.
+/// wherever the cursor is. Case-insensitive like the host's `/` menu: exact matches first, then
+/// prefix matches, then names that merely contain the query (a plugin skill is `plugin:skill`),
+/// each group in `entries` order. Empty otherwise.
 pub fn suggestions<'a>(text: &str, cursor: usize, entries: &[Entry<'a>]) -> Vec<Entry<'a>> {
     let Some(query) = text.strip_prefix('/') else {
         return Vec::new();
@@ -148,11 +149,19 @@ pub fn suggestions<'a>(text: &str, cursor: usize, entries: &[Entry<'a>]) -> Vec<
         return Vec::new();
     }
     let query = query.to_lowercase();
-    let (mut exact, rest): (Vec<_>, Vec<_>) = entries
-        .iter()
-        .filter(|e| e.name.to_lowercase().starts_with(&query))
-        .partition(|e| e.name.to_lowercase() == query);
-    exact.extend(rest);
+    let (mut exact, mut prefix, mut contains) = (Vec::new(), Vec::new(), Vec::new());
+    for entry in entries {
+        let name = entry.name.to_lowercase();
+        if name == query {
+            exact.push(*entry);
+        } else if name.starts_with(&query) {
+            prefix.push(*entry);
+        } else if name.contains(&query) {
+            contains.push(*entry);
+        }
+    }
+    exact.extend(prefix);
+    exact.extend(contains);
     exact
 }
 
@@ -255,6 +264,28 @@ mod tests {
         assert_eq!(
             names(&suggestions("/cost", 5, &entries)),
             ["cost", "costly"]
+        );
+    }
+
+    #[test]
+    fn a_namespaced_skill_is_found_by_prefix_or_by_part_of_its_name() {
+        let skills = [skill("dev-skills:review", "[pr]")];
+        let entries = device_entries(&skills);
+        for query in ["/rev", "/review", "/dev", "/dev-skills:review"] {
+            let found = suggestions(query, query.len(), &entries);
+            assert_eq!(names(&found), ["dev-skills:review"], "{query}");
+        }
+        let found = suggestions("/rev", 4, &entries);
+        assert_eq!(line(&found[0]), "/dev-skills:review ");
+    }
+
+    #[test]
+    fn exact_comes_before_prefix_before_contains() {
+        let skills = [skill("my:cost", ""), skill("costly", "")];
+        let entries = device_entries(&skills);
+        assert_eq!(
+            names(&suggestions("/cost", 5, &entries)),
+            ["cost", "costly", "my:cost"]
         );
     }
 

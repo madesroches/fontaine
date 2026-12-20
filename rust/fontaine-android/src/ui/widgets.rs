@@ -59,17 +59,35 @@ pub(super) fn item_key(label: &str) -> &str {
 #[cfg(test)]
 pub(super) fn record_item_rect(ui: &Ui<'_>, key: &str) {
     let (min, max) = (ui.item_rect_min(), ui.item_rect_max());
-    ITEM_RECTS.with(|rects| {
-        rects.borrow_mut().push((
-            key.to_string(),
-            Rect {
-                x: min.x,
-                y: min.y,
-                w: max.x - min.x,
-                h: max.y - min.y,
-            },
-        ));
-    });
+    record_rect(
+        key,
+        Rect {
+            x: min.x,
+            y: min.y,
+            w: max.x - min.x,
+            h: max.y - min.y,
+        },
+    );
+}
+
+/// Records the rect of the current window, such as a scrolling child, under `key`.
+#[cfg(test)]
+pub(super) fn record_window_rect(ui: &Ui<'_>, key: &str) {
+    let pos = ui.window_pos();
+    record_rect(
+        key,
+        Rect {
+            x: pos.x,
+            y: pos.y,
+            w: ui.window_width(),
+            h: ui.window_height(),
+        },
+    );
+}
+
+#[cfg(test)]
+fn record_rect(key: &str, rect: Rect) {
+    ITEM_RECTS.with(|rects| rects.borrow_mut().push((key.to_string(), rect)));
 }
 
 /// One line as it comes: not wrapped at the window edge unless the caller pushed a wrap
@@ -188,21 +206,36 @@ pub(super) fn right_tag(ui: &Ui<'_>, body: &str) {
 }
 
 /// A full-width dropdown whose closed box shows `preview`, in `color` when given. Returns the
-/// token while the list is open: the caller draws its items and drops the token.
+/// token while the list is open: the caller draws its items and drops the token. A list that
+/// was closed is not opened while `live` is false.
 pub(super) fn combo<'ui>(
     ui: &'ui Ui<'_>,
     id: &str,
     preview: &str,
     color: Option<[f32; 4]>,
+    live: bool,
 ) -> Option<ComboToken<'ui>> {
     // The `##` hides the id: the box shows only the preview, not a label beside it.
     let id = format!("##{id}");
     ui.set_next_item_width(avail_width(ui));
+    let was_open = ui.is_combo_open(&id);
     // The text color is for the preview only, so the list items keep the default one.
     let open = {
         let _color = color.map(|color| ui.style_color(Col::Text, color));
         ui.combo(&id, preview)
     };
+    // The popup is opened inside the call, so a press that became a drag, which scrolls the
+    // drawer, or one that stopped a fling, closes the list instead of picking from it. A list
+    // already open when the press began is being dragged by its own scroll bar, which a long list
+    // needs.
+    if open.is_some() && !was_open && !live {
+        ui.close_current_popup();
+        return None;
+    }
+    #[cfg(test)]
+    if open.is_some() {
+        record_window_rect(ui, &format!("{id}-list"));
+    }
     // An open combo's popup Begin overwrites the last-item data, so only a closed one has its own
     // rect to record.
     #[cfg(test)]
@@ -212,9 +245,13 @@ pub(super) fn combo<'ui>(
     open
 }
 
-/// One row of a dropdown's list; true when picked.
-pub(super) fn selectable(ui: &Ui<'_>, label: &str, selected: bool) -> bool {
+/// One row of a dropdown's list; true when picked. The list closes on a pick only while `live`,
+/// so a drag that returns to its starting row and lifts there picks nothing and leaves it open.
+pub(super) fn selectable(ui: &Ui<'_>, label: &str, selected: bool, live: bool) -> bool {
     let picked = ui.selectable(label, selected);
+    if picked && live {
+        ui.close_current_popup();
+    }
     #[cfg(test)]
     record_item_rect(ui, item_key(label));
     picked
