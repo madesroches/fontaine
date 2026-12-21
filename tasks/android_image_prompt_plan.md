@@ -16,7 +16,7 @@ message as a prompt with image attachments, exactly as a TUI message with pasted
 - `ClientMsg::Prompt { message_id, text }` (:179) is text only. `MAX_MESSAGE_BYTES` = 8 KiB (:19),
   `CLIENT_FRAME_CAP` = 64 KiB (:63): the host reads every device frame against that cap
   (`server.rs:578`), and an over-cap frame or an unknown variant closes the connection
-  (`Wire::Bad` → `Close::Reject`, `server.rs:680`). `FRAME_TIMEOUT` (10 s) bounds each frame body.
+  (`Wire::Bad` → `Close::Reject`, `server.rs:702`). `FRAME_TIMEOUT` (10 s) bounds each frame body.
 - Device messages are prechecked (`server.rs::precheck`, :594) and handed to
   `HostSession::client_message` (`session.rs:62`), which returns `Handled`; `tell` turns
   `Handled::Rejected` into `HostMsg::PromptRejected { message_id, reason }`.
@@ -136,10 +136,8 @@ fn image_prompt(&self, from: &Sender, label: &str, message_id: String, text: Str
 }
 ```
 
-A link drop mid-upload loses the upload (it is per connection, while the controller's input channel
-survives the reconnect): leftover parts reach the new connection mid-image and get one `Malformed`
-reply, which the device shows as its rejection notice; the images were already cleared, so they
-must be re-picked.
+Parts on a dropped or paused connection are discarded with no reply: the upload dies with that
+connection's `run`, and leftover parts never reach a new connection.
 
 Memory: one connection buffers at most `MAX_IMAGES × MAX_IMAGE_BYTES` (20 MiB); the host writes
 images to disk before queueing, so queued messages hold paths only.
@@ -201,7 +199,8 @@ flattens alpha onto white, encodes JPEG quality 85 (dropping quality to stay und
 `MAX_IMAGE_BYTES`), builds an RGBA thumbnail with a 160 px long edge, then calls
 `static native void nativeImagePicked(String label, byte[] jpeg, int w, int h, byte[] rgba)`, or
 `nativeImageFailed(String why)` for an image it cannot read. The label is the display name from
-the content resolver, falling back to `image-<n>.jpg`. Both natives join the `llvm-nm` export list
+the content resolver, falling back to `image-<n>.jpg`. If the launch itself throws (no activity
+handles the intent), `pickImages` reports it through `nativeImageFailed`. Both natives join the `llvm-nm` export list
 in `build-apk.sh`.
 
 **Bridge (`android/image_bridge.rs`).** Like `ime_bridge`: `Effect::PickImages` calls
@@ -216,7 +215,10 @@ pending queue; the activity drains it each frame into `Input::images_picked` / a
   `MAX_IMAGES` cap — extras are dropped with a notice; remove by id; take all).
 - `Tap::PickImages` → `Effect::PickImages { max: MAX_IMAGES - count }`; `Tap::RemoveImage(id)`.
 - Submit (button and keyboard): allowed with an empty field when images are attached.
-- `Mirror::send_prompt(text, images)` and `App::send_prompt` keep returning `Option<Action>`, which
+- `Input` gains `images: &'a mut ComposerImages`, borrowed like `field` (owned by the Activity, and by
+  the test `Rig` in `input/tests.rs`). `FrameParams` (`android/mod.rs`) carries the images for `Frame.images`.
+- `Mirror::send_prompt` and `App::send_prompt` take `&mut ComposerImages` and clear it only when they
+  return `Action::SendAll`. They keep returning `Option<Action>`, which
   is `Action::SendAll(Vec<ClientMsg>)` for an image message (a new `perform` arm in
   `android/mod.rs`); the empty-text early return applies only when there are no images. With images: refused with a notice
   when the host lacks `status.images` ("the host's fontaine cannot receive images"), when a subagent
@@ -239,8 +241,8 @@ the surface (re-uploaded from the retained RGBA after `InitWindow`), before `gl`
 so a "picker open" flag, an `App` field read by `App::pause`, exempts the pause from that reset
 (like the camera-permission exemption for the scan/confirm screens). An `App` method sets it when
 `Activity::effect` runs `Effect::PickImages` (`android/mod.rs:670`); it is cleared on the picker
-result or resume. `ComposerImages` lives in the Activity next to `field`, not in `App` or `Input`
-(a struct of borrows rebuilt each call), so text and images are still there and the link
+result or resume, and when the launch fails: a failed JNI call in `Effect::PickImages` clears it, and
+a launch failure reported through `nativeImageFailed` clears it and shows the notice. `ComposerImages` lives in the Activity next to `field`, not in `App`, so text and images are still there and the link
 reconnects on resume.
 
 ## Implementation Steps
@@ -266,8 +268,7 @@ reconnects on resume.
 - `rust/fontaine-remote/src/{protocol.rs,mirror.rs,device.rs,server.rs,session.rs}`,
   `rust/fontaine-remote/tests/loopback.rs`
 - `rust/fontaine-sdk/src/core/steering.rs`
-- `rust/fontaine-tui/src/remote/{surface.rs,event.rs,client_ui.rs}`, `src/ui/{mod.rs,turn.rs,remote.rs}`,
-  `src/app.rs` (where `RemoteSurface` is built / `Queued` matched)
+- `rust/fontaine-tui/src/remote/{surface.rs,event.rs,client_ui.rs}`, `src/ui/{mod.rs,turn.rs}`
 - `rust/fontaine-android/src/{composer_images.rs (new),input.rs,app.rs,mirror.rs,lib.rs}`,
   `src/ui/{overlays.rs,state.rs,tests.rs}`, `src/input/tests.rs`, `src/mirror/tests.rs`
 - `rust/fontaine-android/src/android/{mod.rs,jni_bridge.rs,image_bridge.rs (new)}`
@@ -362,13 +363,6 @@ The Java picker, decode and GL texture upload run only on a device (no Android e
 
 ## Open Questions
 
-- Link drop or activity pause mid-upload: apply the proposed fix? The "link drop mid-upload"
-  paragraph in Host assembly is wrong: each connection has its own input channel
-  (`controller.rs:461-468`, removed on connection loss at :505), queued frames die with the old link
-  (`link.rs:136-141`), `Controller::send` silently drops anything sent with no live session
-  (`controller.rs:268-281`), and an activity Pause stops the controller (`android/mod.rs:650-651`),
-  closing the endpoint after `DROP_GRACE` = 300 ms (`controller.rs:34`, :331). Because the images are
-  cleared at send time, a reconnect or pause mid-upload loses them with no reply. Proposed: say parts
-  on a dropped/paused connection are discarded with no reply, and keep the images in the composer
-  until `Accepted` or `PromptRejected` arrives for that `message_id`. The code cannot settle this:
-  it changes the composer's clearing semantics.
+- Link drop or activity pause mid-upload: should the composer keep its images until `Accepted` or
+  `PromptRejected` arrives for that `message_id` (and what then when no reply comes), or clear them
+  at send? It changes the composer's clearing semantics.
