@@ -61,6 +61,23 @@ pub trait HostSession: Send + Sync {
     /// block: it runs on the connection's task and the loop applies the effect.
     fn client_message(&self, from: &Sender, label: &str, message: ClientMsg) -> Handled;
 
+    /// A message with images from a device. Each image is the bytes as uploaded, unchecked. The
+    /// default is for a host that does not advertise `Status::images`.
+    fn image_prompt(
+        &self,
+        from: &Sender,
+        label: &str,
+        message_id: String,
+        text: String,
+        images: Vec<Vec<u8>>,
+    ) -> Handled {
+        let _ = (from, label, text, images);
+        Handled::Rejected {
+            message_id,
+            reason: Reason::Malformed,
+        }
+    }
+
     /// A device presented a valid pairing secret. Resolves to whether the person at the host
     /// terminal confirmed it. Dropping the future is how a client disconnect, or the timeout,
     /// closes the host's dialog.

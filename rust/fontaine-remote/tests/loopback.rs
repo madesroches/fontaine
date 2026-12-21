@@ -17,12 +17,16 @@ use iroh::TransportAddr;
 use iroh::address_lookup::MemoryLookup;
 use iroh::tls::CaTlsConfig;
 
+/// A device's image message as the session received it: id, text, images.
+type ImagePrompt = (String, String, Vec<Vec<u8>>);
+
 #[derive(Default)]
 struct Session {
     confirm: Mutex<Option<bool>>,
     /// Never answers, as a person who walked away.
     hang: Mutex<bool>,
     messages: Mutex<Vec<(Sender, ClientMsg)>>,
+    image_prompts: Mutex<Vec<ImagePrompt>>,
     refused: Mutex<Vec<Reason>>,
     paired: Mutex<Vec<(Sender, String)>>,
     warnings: Mutex<Vec<String>>,
@@ -51,6 +55,21 @@ impl HostSession for Session {
         };
         self.messages.lock().unwrap().push((from.clone(), message));
         reply
+    }
+
+    fn image_prompt(
+        &self,
+        _from: &Sender,
+        _label: &str,
+        message_id: String,
+        text: String,
+        images: Vec<Vec<u8>>,
+    ) -> Handled {
+        self.image_prompts
+            .lock()
+            .unwrap()
+            .push((message_id.clone(), text, images));
+        Handled::Accepted { message_id }
     }
 
     fn confirm_pairing(&self, _node: &Sender, _label: &str, controller: bool) -> BoxFuture<bool> {
@@ -259,6 +278,152 @@ async fn a_ticket_pairs_after_confirmation_and_the_device_stays_attached() {
     .await;
     client.stop();
     host.server.shutdown().await;
+}
+
+fn part(id: &str, image: u8, offset: u32, total: u32, data: &str) -> ClientMsg {
+    ClientMsg::ImagePart {
+        message_id: id.into(),
+        image,
+        offset,
+        total,
+        data: data.into(),
+    }
+}
+
+fn image_prompt_msg(id: &str, images: u8) -> ClientMsg {
+    ClientMsg::ImagePrompt {
+        message_id: id.into(),
+        text: "look".into(),
+        images,
+    }
+}
+
+async fn rejected_with(client: &mut Client, id: &str) -> Reason {
+    until(client, |e| match e {
+        ClientEvent::PromptRejected { message_id, reason } if message_id == id => Some(*reason),
+        _ => None,
+    })
+    .await
+}
+
+async fn accepted(client: &mut Client, id: &str) {
+    until(client, |e| match e {
+        ClientEvent::Accepted { message_id } => (message_id == id).then_some(()),
+        _ => None,
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn an_image_upload_reaches_the_session_with_the_exact_bytes() {
+    let host = host().await;
+    let (mut client, _store) = paired_client(&host, "phone").await;
+    let big: Vec<u8> = (0..70 * 1024).map(|i| (i % 253) as u8).collect();
+    let small = vec![7u8, 8, 9];
+    for frame in
+        fontaine_remote::device::image_prompt("m1".into(), "look", &[big.clone(), small.clone()])
+    {
+        client.send(frame);
+    }
+    accepted(&mut client, "m1").await;
+    let got = host.session.image_prompts.lock().unwrap().clone();
+    assert_eq!(
+        got,
+        [("m1".to_string(), "look".to_string(), vec![big, small])]
+    );
+    client.stop();
+    host.server.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_bad_image_upload_is_told_once_and_the_connection_stays_open() {
+    use data_encoding::BASE64;
+    let host = host().await;
+    let (mut client, _store) = paired_client(&host, "phone").await;
+    let one = BASE64.encode(&[1u8]);
+    let cases = [
+        (part("a", 0, 3, 4, &one), Reason::Malformed),
+        (part("b", 1, 0, 1, &one), Reason::Malformed),
+        (
+            part(
+                "c",
+                0,
+                0,
+                u32::try_from(fontaine_remote::MAX_IMAGE_BYTES + 1).unwrap(),
+                &one,
+            ),
+            Reason::TooLarge,
+        ),
+        (
+            part(
+                "d",
+                0,
+                0,
+                100_000,
+                &BASE64.encode(&vec![0u8; fontaine_remote::IMAGE_CHUNK_BYTES + 1]),
+            ),
+            Reason::TooLarge,
+        ),
+        (part("e", 0, 0, 1, "@@@@"), Reason::Malformed),
+    ];
+    for (msg, reason) in cases {
+        let ClientMsg::ImagePart { message_id, .. } = &msg else {
+            unreachable!()
+        };
+        let id = message_id.clone();
+        client.send(msg);
+        // The prompt after a failed upload gets no second reply.
+        client.send(image_prompt_msg(&id, 1));
+        assert_eq!(rejected_with(&mut client, &id).await, reason, "{id}");
+    }
+    // An ImagePrompt with nothing uploaded, a wrong count, and too many.
+    client.send(image_prompt_msg("f", 1));
+    assert_eq!(rejected_with(&mut client, "f").await, Reason::Malformed);
+    client.send(part("g", 0, 0, 2, &one));
+    client.send(image_prompt_msg("g", 1));
+    assert_eq!(rejected_with(&mut client, "g").await, Reason::Malformed);
+    client.send(image_prompt_msg("h", 5));
+    assert_eq!(rejected_with(&mut client, "h").await, Reason::Malformed);
+    // A new message id replaces the open upload, and the connection still works.
+    client.send(part("i", 0, 0, 1, &one));
+    client.send(image_prompt_msg("i", 1));
+    accepted(&mut client, "i").await;
+    assert_eq!(host.session.image_prompts.lock().unwrap().len(), 1);
+    client.stop();
+    host.server.shutdown().await;
+}
+
+#[test]
+fn the_default_image_prompt_rejects() {
+    struct Session2;
+    impl HostSession for Session2 {
+        fn client_message(&self, _: &Sender, _: &str, _: ClientMsg) -> Handled {
+            Handled::Silent
+        }
+        fn confirm_pairing(&self, _: &Sender, _: &str, _: bool) -> BoxFuture<bool> {
+            Box::pin(async { true })
+        }
+        fn bind(&self, _: &iroh::PublicKey, _: &str) -> Result<Bind, BindError> {
+            unreachable!()
+        }
+        fn bound(&self, _: &Bind) -> Result<(), BindError> {
+            Ok(())
+        }
+        fn controller_state(&self, _: &HostBinding, _: ControllerState) {}
+        fn paired(&self, _: &Sender, _: &str) {}
+        fn attached(&self, _: &Sender, _: &str) {}
+        fn detached(&self, _: &Sender) {}
+        fn refused(&self, _: Reason, _: &Sender) {}
+        fn warn(&self, _: &str, _: &(dyn std::error::Error + 'static)) {}
+    }
+    let handled = Session2.image_prompt(&"n".to_string(), "l", "m".into(), String::new(), vec![]);
+    assert_eq!(
+        handled,
+        Handled::Rejected {
+            message_id: "m".into(),
+            reason: Reason::Malformed
+        }
+    );
 }
 
 #[tokio::test]

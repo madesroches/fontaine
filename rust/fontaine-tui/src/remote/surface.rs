@@ -16,8 +16,9 @@ use fontaine_sdk::core::agent::AgentRuntime;
 use fontaine_sdk::core::audit::Decision;
 use fontaine_sdk::core::gate::SessionState;
 use fontaine_sdk::core::ledger::RemoteSender;
-use fontaine_sdk::core::steering::{Queued, Steering};
+use fontaine_sdk::core::steering::{Queued, QueuedFile, Steering};
 use fontaine_sdk::tools::lock::{lock, lock_recovering};
+use rig_core::message::{ImageMediaType, MimeType as _};
 use tokio::sync::mpsc::WeakUnboundedSender;
 use tokio::sync::oneshot;
 
@@ -158,6 +159,13 @@ pub(crate) struct RemoteSurface {
     /// Controllers whose binding was dropped: their dialer lingers in the hub for a moment and
     /// must not count as a terminal meanwhile.
     dropped_controllers: Mutex<HashSet<String>>,
+}
+
+/// Removes files a queued message will never send; one already gone is no concern.
+fn remove_files(files: &[QueuedFile]) {
+    for file in files {
+        let _ = std::fs::remove_file(&file.path);
+    }
 }
 
 impl RemoteSurface {
@@ -438,10 +446,24 @@ impl RemoteSurface {
         what: &str,
     ) -> Handled {
         let size = entry.raw().len();
+        self.queue_sized(from, message_id, entry, size, rule, what)
+    }
+
+    /// Queues `entry`; `size` is what the audit line reports, text and files together.
+    fn queue_sized(
+        &self,
+        from: &Sender,
+        message_id: String,
+        entry: Queued,
+        size: usize,
+        rule: &str,
+        what: &str,
+    ) -> Handled {
         let by = RemoteSender {
             node: from.clone(),
             message_id: message_id.clone(),
         };
+        let entry_for_cleanup = entry.clone();
         match self.steering.queue_remote(by, entry) {
             Ok(_) => {
                 self.audit(
@@ -452,10 +474,15 @@ impl RemoteSurface {
                 self.wake();
                 Handled::Accepted { message_id }
             }
-            Err(_) => Handled::Rejected {
-                message_id,
-                reason: Reason::InboxFull,
-            },
+            Err(_) => {
+                if let Queued::Attached { files, .. } = &entry_for_cleanup {
+                    remove_files(files);
+                }
+                Handled::Rejected {
+                    message_id,
+                    reason: Reason::InboxFull,
+                }
+            }
         }
     }
 
@@ -615,8 +642,88 @@ impl HostSession for RemoteSurface {
                 self.wake();
                 Handled::Silent
             }
+            // The server loop assembles these and calls `image_prompt`.
+            ClientMsg::ImagePart { .. } | ClientMsg::ImagePrompt { .. } => Handled::Rejected {
+                message_id: String::new(),
+                reason: Reason::Malformed,
+            },
             ClientMsg::Hello { .. } | ClientMsg::Ping | ClientMsg::Bye => Handled::Silent,
         }
+    }
+
+    fn image_prompt(
+        &self,
+        from: &Sender,
+        _label: &str,
+        message_id: String,
+        text: String,
+        images: Vec<Vec<u8>>,
+    ) -> Handled {
+        if self.is_closed() {
+            return Handled::Notice {
+                severity: Level::Warning,
+                text: "remote control was turned off".to_string(),
+            };
+        }
+        let Some(scratch) = self.state.scratch.as_ref() else {
+            return Handled::Notice {
+                severity: Level::Warning,
+                text: "this session has no scratch directory for images".to_string(),
+            };
+        };
+        let mut kinds = Vec::with_capacity(images.len());
+        for image in &images {
+            match ImageMediaType::sniff(image) {
+                Some(kind) => kinds.push(kind),
+                None => {
+                    return Handled::Rejected {
+                        message_id,
+                        reason: Reason::Malformed,
+                    };
+                }
+            }
+        }
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|elapsed| elapsed.as_millis())
+            .unwrap_or_default();
+        let mut files: Vec<QueuedFile> = Vec::with_capacity(images.len());
+        for (n, (image, kind)) in images.iter().zip(&kinds).enumerate() {
+            let name = format!("remote-{stamp}-{n}.{}", kind.extension());
+            let path = scratch.join(&name);
+            let written =
+                std::fs::create_dir_all(scratch).and_then(|()| std::fs::write(&path, image));
+            if let Err(e) = written {
+                remove_files(&files);
+                return Handled::Notice {
+                    severity: Level::Warning,
+                    text: format!(
+                        "could not save {name} in the session's scratch directory: {}",
+                        fontaine_sdk::tools::error_chain::chain(&e)
+                    ),
+                };
+            }
+            files.push(QueuedFile {
+                label: name,
+                path,
+                mime: kind.to_mime_type().to_string(),
+                size: image.len() as u64,
+            });
+        }
+        let size = text.len() + images.iter().map(Vec::len).sum::<usize>();
+        let what = format!(
+            "message with {} image{}",
+            images.len(),
+            if images.len() == 1 { "" } else { "s" }
+        );
+        self.queue_sized(
+            from,
+            message_id,
+            Queued::Attached { text, files },
+            size,
+            "message_accepted",
+            &what,
+        )
     }
 
     fn confirm_pairing(&self, node: &Sender, label: &str, controller: bool) -> BoxFuture<bool> {
@@ -860,6 +967,128 @@ mod tests {
             ),
             steering,
         )
+    }
+
+    const PNG: &[u8] = b"\x89PNG\r\n\x1a\n-rest";
+    const JPEG: &[u8] = b"\xff\xd8\xff\xe0-rest";
+
+    fn surface_with_scratch(scratch: Option<std::path::PathBuf>) -> (RemoteSurface, Steering) {
+        let steering = Steering::default();
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let hub = Hub::new(HubLimits::default(), Arc::new(InputWaker(tx.downgrade())));
+        let dir = tempfile::tempdir().expect("a directory").keep();
+        (
+            RemoteSurface::new(
+                steering.clone(),
+                crate::ui::test_support::session_state_with_scratch(dir, scratch),
+                tx.downgrade(),
+                hub,
+                Arc::new(MemoryDeviceStore::default()),
+                BindingContext::unbound(),
+            ),
+            steering,
+        )
+    }
+
+    fn files_in(dir: &std::path::Path) -> usize {
+        std::fs::read_dir(dir).map_or(0, |entries| entries.count())
+    }
+
+    #[test]
+    fn an_image_message_is_saved_in_scratch_and_queued_with_its_types() {
+        let scratch = tempfile::tempdir().expect("a directory");
+        let (surface, steering) = surface_with_scratch(Some(scratch.path().to_path_buf()));
+        let handled = surface.image_prompt(
+            &"node".to_string(),
+            "phone",
+            "m1".into(),
+            "look".into(),
+            vec![PNG.to_vec(), JPEG.to_vec()],
+        );
+        assert_eq!(
+            handled,
+            Handled::Accepted {
+                message_id: "m1".into()
+            }
+        );
+        let queued = steering.retract();
+        let Queued::Attached { text, files } = &queued[0].entry else {
+            panic!("an attached entry");
+        };
+        assert_eq!(text, "look");
+        assert_eq!(files[0].mime, "image/png");
+        assert_eq!(files[1].mime, "image/jpeg");
+        assert_eq!(std::fs::read(&files[0].path).unwrap(), PNG);
+        assert!(files[1].path.starts_with(scratch.path()));
+        assert!(files[1].label.ends_with(".jpg"), "{}", files[1].label);
+    }
+
+    #[test]
+    fn an_unknown_image_format_is_rejected_and_writes_nothing() {
+        let scratch = tempfile::tempdir().expect("a directory");
+        let (surface, steering) = surface_with_scratch(Some(scratch.path().to_path_buf()));
+        let handled = surface.image_prompt(
+            &"node".to_string(),
+            "phone",
+            "m1".into(),
+            String::new(),
+            vec![PNG.to_vec(), b"not an image".to_vec()],
+        );
+        assert_eq!(
+            handled,
+            Handled::Rejected {
+                message_id: "m1".into(),
+                reason: Reason::Malformed
+            }
+        );
+        assert_eq!(files_in(scratch.path()), 0);
+        assert_eq!(steering.queued_len(), 0);
+    }
+
+    #[test]
+    fn a_session_without_scratch_says_so() {
+        let (surface, _steering) = surface_with_scratch(None);
+        let handled = surface.image_prompt(
+            &"node".to_string(),
+            "phone",
+            "m1".into(),
+            String::new(),
+            vec![PNG.to_vec()],
+        );
+        assert!(matches!(
+            handled,
+            Handled::Notice { text, .. } if text.contains("no scratch directory")
+        ));
+    }
+
+    #[test]
+    fn a_full_inbox_removes_the_files_it_wrote() {
+        let scratch = tempfile::tempdir().expect("a directory");
+        let (surface, steering) = surface_with_scratch(Some(scratch.path().to_path_buf()));
+        for n in 0..fontaine_sdk::core::steering::MAX_REMOTE_QUEUED {
+            let by = RemoteSender {
+                node: "other".into(),
+                message_id: n.to_string(),
+            };
+            steering
+                .queue_remote(by, Queued::Message("x".into()))
+                .unwrap();
+        }
+        let handled = surface.image_prompt(
+            &"node".to_string(),
+            "phone",
+            "m1".into(),
+            String::new(),
+            vec![PNG.to_vec()],
+        );
+        assert_eq!(
+            handled,
+            Handled::Rejected {
+                message_id: "m1".into(),
+                reason: Reason::InboxFull
+            }
+        );
+        assert_eq!(files_in(scratch.path()), 0);
     }
 
     #[test]

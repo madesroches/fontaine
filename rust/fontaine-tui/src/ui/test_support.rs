@@ -20,6 +20,14 @@ pub(crate) fn session_state() -> Arc<SessionState> {
 
 /// The state with its audit log under `dir`, for a test that reads the log back.
 pub(crate) fn session_state_in(dir: std::path::PathBuf) -> Arc<SessionState> {
+    session_state_with_scratch(dir, None)
+}
+
+/// The state with `scratch` as the session's scratch directory.
+pub(crate) fn session_state_with_scratch(
+    dir: std::path::PathBuf,
+    scratch: Option<std::path::PathBuf>,
+) -> Arc<SessionState> {
     let mode = mode_cell(PermissionMode::Manual);
     let agents = Arc::new(
         AgentTree::builder(Limits::default(), 1)
@@ -43,7 +51,7 @@ pub(crate) fn session_state_in(dir: std::path::PathBuf) -> Arc<SessionState> {
         approver: Arc::new(DenyAll),
         home: None,
         protected_dirs: Vec::new(),
-        scratch: None,
+        scratch,
         memory_root: None,
         guardian: no_guardian(),
         auto: AutoContext::default(),

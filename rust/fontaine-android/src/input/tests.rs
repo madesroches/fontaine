@@ -1,13 +1,16 @@
 use fontaine_remote::{AttachError, ClientEvent, ClientMsg, ControllerEvent};
 
 use super::*;
-use crate::app::fixtures::{paired, ticket};
+use crate::app::fixtures::{event, paired, ticket};
+use crate::composer_images::Thumb;
+use serde_json::json;
 
 struct Rig {
     app: App,
     field: Field,
     ime: ImeSync,
     chrome: Chrome,
+    images: ComposerImages,
 }
 
 impl Rig {
@@ -17,6 +20,7 @@ impl Rig {
             field: Field::default(),
             ime: ImeSync::default(),
             chrome: Chrome::Reading,
+            images: ComposerImages::default(),
         }
     }
 
@@ -36,6 +40,7 @@ impl Rig {
             field: &mut self.field,
             ime: &mut self.ime,
             chrome: &mut self.chrome,
+            images: &mut self.images,
         }
     }
 
@@ -377,4 +382,105 @@ fn chrome_after_follows_the_taps() {
     );
     assert_eq!(chrome_after(Chrome::Drawer, &Tap::Back), Chrome::Reading);
     assert_eq!(chrome_after(Chrome::Drawer, &Tap::Copy), Chrome::Drawer);
+}
+
+fn picked(rig: &mut Rig, label: &str) -> u64 {
+    rig.images
+        .add(
+            label.into(),
+            vec![1, 2, 3],
+            Thumb {
+                w: 1,
+                h: 1,
+                rgba: vec![0; 4],
+            },
+        )
+        .1
+        .expect("room for the image")
+}
+
+fn with_images_host(rig: &mut Rig) {
+    rig.app.on_client_event(event(json!({
+        "kind": "status",
+        "status": { "mode": "manual", "model": "m", "lines": true, "images": true },
+    })));
+}
+
+#[test]
+fn picking_asks_for_what_room_is_left_and_only_from_a_host_with_images() {
+    let mut rig = Rig::session();
+    assert!(rig.tap(Tap::PickImages).is_empty());
+    with_images_host(&mut rig);
+    assert_eq!(
+        rig.tap(Tap::PickImages),
+        [Effect::PickImages {
+            max: fontaine_remote::MAX_IMAGES
+        }]
+    );
+    picked(&mut rig, "a");
+    assert_eq!(
+        rig.tap(Tap::PickImages),
+        [Effect::PickImages {
+            max: fontaine_remote::MAX_IMAGES - 1
+        }]
+    );
+    for n in 1..fontaine_remote::MAX_IMAGES {
+        picked(&mut rig, &n.to_string());
+    }
+    assert!(rig.tap(Tap::PickImages).is_empty());
+}
+
+#[test]
+fn an_image_is_removed_by_its_id() {
+    let mut rig = Rig::session();
+    let a = picked(&mut rig, "a");
+    let b = picked(&mut rig, "b");
+    rig.tap(Tap::RemoveImage(a));
+    assert_eq!(rig.images.items().len(), 1);
+    assert_eq!(rig.images.items()[0].id, b);
+}
+
+#[test]
+fn submitting_with_images_and_no_text_sends_and_without_images_does_not() {
+    let mut rig = Rig::session();
+    with_images_host(&mut rig);
+    assert!(rig.input().after_events(None, &[], true).is_empty());
+    picked(&mut rig, "a");
+    let effects = rig.input().after_events(None, &[], true);
+    assert!(
+        effects.iter().any(|e| matches!(
+            e,
+            Effect::Perform(crate::app::Action::SendAll(frames)) if frames.len() == 2
+        )),
+        "{effects:?}"
+    );
+    assert!(rig.images.is_sending());
+}
+
+#[test]
+fn a_refused_image_message_keeps_its_text_and_images() {
+    let mut rig = Rig::session();
+    picked(&mut rig, "a");
+    rig.field.replace_all("look");
+    // The host does not take images.
+    let effects = rig.tap(Tap::SubmitField);
+    assert!(effects.is_empty(), "{effects:?}");
+    assert_eq!(rig.field.as_str(), "look");
+    assert_eq!(rig.images.len(), 1);
+}
+
+#[test]
+fn delivered_images_clear_and_kept_ones_unlock_and_return_the_text() {
+    let mut rig = Rig::session();
+    with_images_host(&mut rig);
+    picked(&mut rig, "a");
+    rig.field.replace_all("look");
+    rig.tap(Tap::SubmitField);
+    assert!(rig.field.is_empty() && rig.images.is_sending());
+    rig.input().settle_images(ImageOutcome::Kept);
+    assert_eq!(rig.field.as_str(), "look");
+    assert!(!rig.images.is_sending() && rig.images.len() == 1);
+    rig.tap(Tap::SubmitField);
+    rig.input().settle_images(ImageOutcome::Delivered);
+    assert!(rig.images.is_empty() && !rig.images.is_sending());
 }

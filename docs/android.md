@@ -202,7 +202,22 @@ the rest sit in a drawer you pull down.
 - While the connection is down the app shows that it is reconnecting and resumes without a new
   pairing. A dropped connection never answers a dialog.
 
-The app sends the same messages as `fontaine attach`, so the host's floor, guardian, device command
+### Attaching images
+
+When the host supports it, the message field has an attach button on its left. It opens the
+phone's picker (up to 4 images at once, 4 in a message); no storage permission is needed. Each
+picked image shows as a thumbnail above the field with an × to remove it. Send with the Send button
+or the keyboard, with or without text. Images go with a plain message, not a command: a line that
+starts with `/` or `!`, and a subagent's view, are refused with a notice and keep the images.
+
+The app resizes each image to at most 1568 px on its long edge and sends it as JPEG, so a large
+photo is small on the wire. While the images are on their way they are dimmed and cannot be changed.
+They leave the field only when the host accepts the message; if the host refuses it or the link
+drops first, they stay, the text returns to the field, and a notice says to check the transcript
+before sending again. The host shows the message as `[remote <phone>] …` followed by
+`[image attached: …]`. An older host without image support shows no attach button.
+
+The app sends the same messages as `fontaine attach`, plus messages with images, so the host's floor, guardian, device command
 list and attribution by node id apply unchanged, and the ledger records the phone's node id.
 
 ## Limits

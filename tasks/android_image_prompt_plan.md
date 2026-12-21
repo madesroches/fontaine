@@ -386,3 +386,5 @@ The Java picker, decode and GL texture upload run only on a device (no Android e
   unlocks them (the link cases with a "may not have reached the host" notice), with no timer — so a dropped upload
   never silently loses what the person picked, and only the link events the app already receives
   are reused.
+- Implementation: 2026-12-20: the upload rules live in a private `fontaine-remote/src/upload.rs` used by `server.rs::run`, so they are unit-testable without a connection; behavior is as designed.
+- Implementation: 2026-12-20: `View.images_allowed` (capability and main conversation) drives the attach button and chips; a refused image send keeps the field text with the images, and `Mirror::ended` lets `App` report `Kept` when a session ends without a reply.

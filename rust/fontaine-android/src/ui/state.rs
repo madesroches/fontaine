@@ -133,6 +133,15 @@ pub struct PreviewView {
     pub uv: [(f32, f32); 4],
 }
 
+/// One image chip of the composer: its id and the GL texture of its thumbnail.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ThumbView {
+    pub id: u64,
+    pub texture: u32,
+    /// The images are on their way to the host: the chip is drawn dimmed and cannot be removed.
+    pub locked: bool,
+}
+
 /// Everything `draw` needs besides the view.
 pub struct Frame<'a> {
     pub display: (f32, f32),
@@ -142,6 +151,8 @@ pub struct Frame<'a> {
     pub scale: f32,
     /// The text typed so far, with its cursor and selection.
     pub field: &'a Field,
+    /// The images attached to the message being written, in order.
+    pub images: &'a [ThumbView],
     /// Whether the scan screen can show the camera.
     pub camera_ready: bool,
     pub camera_denied: bool,

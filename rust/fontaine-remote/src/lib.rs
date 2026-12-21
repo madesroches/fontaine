@@ -20,6 +20,7 @@ pub mod protocol;
 pub mod server;
 pub mod session;
 pub mod ticket;
+mod upload;
 
 pub use binding::{
     BindingId, BindingScope, ControllerBinding, ControllerBindings, HostBinding, HostBindings,
@@ -42,9 +43,9 @@ pub use paired::{
     SelectorError, StoredHost, fresh_key, friendly_names,
 };
 pub use protocol::{
-    ALPN, Auth, CONTROL_ALPN, ClientMsg, ControlMsg, HOST_FRAME_CAP, HostMsg, Level,
-    MAX_FEEDBACK_BYTES, MAX_MESSAGE_BYTES, MAX_TTL, ROOT_AGENT, Reason, Sender, SessionIdentity,
-    SnapshotAssembler, WireAnswer, sanitize_label, short_node,
+    ALPN, Auth, CONTROL_ALPN, ClientMsg, ControlMsg, HOST_FRAME_CAP, HostMsg, IMAGE_CHUNK_BYTES,
+    Level, MAX_FEEDBACK_BYTES, MAX_IMAGE_BYTES, MAX_IMAGES, MAX_MESSAGE_BYTES, MAX_TTL, ROOT_AGENT,
+    Reason, Sender, SessionIdentity, SnapshotAssembler, WireAnswer, sanitize_label, short_node,
 };
 pub use server::{PAIRING_TIMEOUT, RemoteServer, ServerConfig, ServerError};
 pub use session::{Bind, BindError, BoxFuture, ControllerState, Handled, HostSession, Revoked};

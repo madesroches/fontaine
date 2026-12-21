@@ -334,6 +334,7 @@ pub(crate) fn status_of(app: &App) -> Status {
         skills: app.device_skills.clone(),
         session: Some(app.status.session_identity.clone()),
         lines: true,
+        images: true,
     }
 }
 
@@ -1105,6 +1106,12 @@ mod tests {
                 .agents
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn the_status_publishes_images() {
+        let host = host();
+        assert!(status_of(&host).images);
     }
 
     #[test]

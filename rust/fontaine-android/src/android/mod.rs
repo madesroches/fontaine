@@ -5,6 +5,7 @@
 
 mod camera;
 mod error;
+mod image_bridge;
 mod ime_bridge;
 mod jni_bridge;
 
@@ -22,6 +23,7 @@ use sha2::{Digest, Sha256};
 use crate::app::{Action, App, Screen};
 use crate::back::{self, BackKey};
 use crate::chrome::Chrome;
+use crate::composer_images::{Added, ComposerImages};
 use crate::field::Field;
 use crate::ime::ImeSync;
 use crate::input::{self, Effect, Input};
@@ -30,7 +32,7 @@ use crate::layout::{self, Insets};
 use crate::link::is_pair_link;
 use crate::scan::decode_luma;
 use crate::store::DirStore;
-use crate::ui::{self, PreviewView, Tap, UiState};
+use crate::ui::{self, PreviewView, Tap, ThumbView, UiState};
 use crate::zoom::{self, Route, TouchAction, TouchRouter};
 use camera::{Camera, Luma};
 use error::{Context, Error};
@@ -51,6 +53,8 @@ type EglInstance = egl::DynamicInstance<egl::EGL1_4>;
 const GL_TEXTURE_2D: u32 = 0x0DE1;
 const GL_UNSIGNED_BYTE: u32 = 0x1401;
 const GL_RED: u32 = 0x1903;
+const GL_RGBA: u32 = 0x1908;
+const GL_RGBA8: i32 = 0x8058;
 const GL_R8: i32 = 0x8229;
 const GL_ONE: i32 = 1;
 const GL_LINEAR: i32 = 0x2601;
@@ -404,11 +408,106 @@ impl Drop for Preview {
     }
 }
 
+/// The composer's thumbnails as GL textures, by image id: made from the RGBA the picker returned
+/// the first time an id is drawn and deleted when its image leaves the composer.
+struct Thumbs {
+    procs: Procs,
+    textures: Vec<(u64, u32)>,
+}
+
+impl Thumbs {
+    fn new(procs: Procs) -> Thumbs {
+        Thumbs {
+            procs,
+            textures: Vec::new(),
+        }
+    }
+
+    /// Makes the textures for new images and drops those of images that are gone. Needs the GL
+    /// context current.
+    fn sync(&mut self, images: &ComposerImages) {
+        let p = self.procs;
+        self.textures.retain(|(id, texture)| {
+            let keep = images.items().iter().any(|image| image.id == *id);
+            if !keep {
+                // SAFETY: the GLES context is current and `texture` is a name this made.
+                unsafe { (p.delete_textures)(1, texture) };
+            }
+            keep
+        });
+        for image in images.items() {
+            if self.textures.iter().any(|(id, _)| *id == image.id) {
+                continue;
+            }
+            let (Ok(w), Ok(h)) = (i32::try_from(image.thumb.w), i32::try_from(image.thumb.h))
+            else {
+                continue;
+            };
+            if image.thumb.rgba.len() != (image.thumb.w as usize) * (image.thumb.h as usize) * 4 {
+                continue;
+            }
+            let mut texture = 0;
+            // SAFETY: the GLES context is current on this thread, and `rgba` holds exactly
+            // w * h * 4 bytes, which is what a GL_RGBA8 upload at alignment 1 reads.
+            unsafe {
+                (p.pixel_storei)(GL_UNPACK_ALIGNMENT, 1);
+                (p.gen_textures)(1, &mut texture);
+                (p.bind_texture)(GL_TEXTURE_2D, texture);
+                (p.tex_parameteri)(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+                (p.tex_parameteri)(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+                (p.tex_parameteri)(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+                (p.tex_parameteri)(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+                (p.tex_image_2d)(
+                    GL_TEXTURE_2D,
+                    0,
+                    GL_RGBA8,
+                    w,
+                    h,
+                    0,
+                    GL_RGBA,
+                    GL_UNSIGNED_BYTE,
+                    image.thumb.rgba.as_ptr().cast::<c_void>(),
+                );
+            }
+            self.textures.push((image.id, texture));
+        }
+    }
+
+    fn views(&self, images: &ComposerImages) -> Vec<ThumbView> {
+        images
+            .items()
+            .iter()
+            .filter_map(|image| {
+                self.textures
+                    .iter()
+                    .find(|(id, _)| *id == image.id)
+                    .map(|(_, texture)| ThumbView {
+                        id: image.id,
+                        texture: *texture,
+                        locked: images.is_sending(),
+                    })
+            })
+            .collect()
+    }
+}
+
+impl Drop for Thumbs {
+    fn drop(&mut self) {
+        for (_, texture) in self.textures.drain(..) {
+            // SAFETY: the GLES context is still current (`thumbs` drops before `gl`), and
+            // `texture` is a name this made.
+            unsafe { (self.procs.delete_textures)(1, &texture) };
+        }
+    }
+}
+
 // `imgui` first: fields drop in declaration order and its backends need the GL context current.
-// `preview` before `gl` so its texture is deleted while the context is still current.
+// `preview` and `thumbs` before `gl` so their textures are deleted while the context is still
+// current.
 struct Surface {
     imgui: Imgui,
     preview: Preview,
+    thumbs: Thumbs,
     gl: Gl,
 }
 
@@ -416,6 +515,7 @@ struct Surface {
 /// platform reported about the window.
 struct FrameParams<'a> {
     field: &'a Field,
+    images: &'a [ThumbView],
     camera_ready: bool,
     camera_denied: bool,
     preview: Option<PreviewView>,
@@ -457,6 +557,7 @@ fn render(surface: &Surface, app: &App, state: &mut UiState, params: &FrameParam
             margin: layout::margin(params.scale),
             scale: params.scale,
             field: params.field,
+            images: params.images,
             camera_ready: params.camera_ready,
             camera_denied: params.camera_denied,
             preview: params.preview,
@@ -500,6 +601,8 @@ struct Activity {
     last_scan: Instant,
     /// What has been typed into the paste or prompt field, with its cursor and selection.
     field: Field,
+    /// The images attached to the message being written.
+    images: ComposerImages,
     /// What the keyboard's mirror of `field` holds, so a change is pushed to Java and never echoed.
     ime: ImeSync,
     camera_denied: bool,
@@ -658,6 +761,7 @@ impl Activity {
             field: &mut self.field,
             ime: &mut self.ime,
             chrome: &mut self.ui_state.chrome,
+            images: &mut self.images,
         }
     }
 
@@ -697,6 +801,14 @@ impl Activity {
                 }
             }
             Effect::RefreshBindings => self.refresh_bindings(),
+            Effect::PickImages { max } => {
+                self.app.picker_opened();
+                if !image_bridge::pick(&self.android, max) {
+                    self.app.picker_closed();
+                    self.app
+                        .set_notice("the image picker could not be opened".to_string());
+                }
+            }
             Effect::Perform(action) => self.perform(Some(action)),
         }
     }
@@ -718,6 +830,13 @@ impl Activity {
             Some(Action::Send(message)) => {
                 if let (Some(controller), Some(session)) = (&self.controller, self.app.selected()) {
                     controller.send(session, message);
+                }
+            }
+            Some(Action::SendAll(messages)) => {
+                if let (Some(controller), Some(session)) = (&self.controller, self.app.selected()) {
+                    for message in messages {
+                        controller.send(session, message);
+                    }
                 }
             }
             Some(Action::CancelPairing) => {
@@ -971,18 +1090,56 @@ impl Activity {
         }
     }
 
+    /// Takes what the picker returned since the last frame into the composer.
+    fn drain_images(&mut self) {
+        for event in image_bridge::take() {
+            match event {
+                image_bridge::Event::Picked { label, jpeg, thumb } => {
+                    match self.images.add(label, jpeg, thumb).0 {
+                        Added::Yes => {}
+                        Added::Full => self.app.set_notice(format!(
+                            "only {} images fit in a message; the rest were left out",
+                            fontaine_remote::MAX_IMAGES
+                        )),
+                        Added::Locked => self
+                            .app
+                            .set_notice("wait for the host to take the images first".to_string()),
+                    }
+                }
+                image_bridge::Event::Failed(why) => {
+                    self.app.picker_closed();
+                    if !why.is_empty() {
+                        self.app.set_notice(why);
+                    }
+                }
+            }
+        }
+        while let Some(outcome) = self.app.take_image_outcome() {
+            self.input_mut().settle_images(outcome);
+        }
+    }
+
     fn frame(&mut self) {
         self.input();
         self.push_ime();
         self.drain_controller();
+        self.drain_images();
         self.app
             .tick(Instant::now(), self.ui_state.chrome != Chrome::Drawer);
         self.scan();
         self.refresh_insets();
         self.track_keyboard();
         let preview = self.upload_preview();
+        let thumbs = match &mut self.surface {
+            Some(surface) => {
+                surface.thumbs.sync(&self.images);
+                surface.thumbs.views(&self.images)
+            }
+            None => Vec::new(),
+        };
         let params = FrameParams {
             field: &self.field,
+            images: &thumbs,
             camera_ready: self.camera.is_some(),
             camera_denied: self.camera_denied,
             preview,
@@ -1014,7 +1171,13 @@ impl Activity {
         match built {
             Ok((gl, imgui)) => {
                 let preview = Preview::new(gl.procs);
-                self.surface = Some(Surface { imgui, preview, gl });
+                let thumbs = Thumbs::new(gl.procs);
+                self.surface = Some(Surface {
+                    imgui,
+                    preview,
+                    thumbs,
+                    gl,
+                });
             }
             Err(e) => log::error!("the screen could not start: {}", chain(&e)),
         }
@@ -1031,6 +1194,7 @@ fn android_main(app: AndroidApp) {
     // The pending slot is process-global and outlives an activity instance; a leftover report
     // must not be applied by this instance's fresh sync.
     let _ = ime_bridge::take();
+    let _ = image_bridge::take();
     let Some(files) = app.internal_data_path() else {
         log::error!("the app has no private files directory");
         return;
@@ -1074,6 +1238,7 @@ fn android_main(app: AndroidApp) {
         latest_undecoded: false,
         last_scan: Instant::now(),
         field: Field::default(),
+        images: ComposerImages::default(),
         ime: ImeSync::default(),
         camera_denied: false,
         camera_granted: false,

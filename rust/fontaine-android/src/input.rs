@@ -8,10 +8,12 @@ use fontaine_remote::{BindingId, SessionKey};
 use crate::app::{Action, App, Screen};
 use crate::back::BackAction;
 use crate::chrome::Chrome;
+use crate::composer_images::{ComposerImages, ImageOutcome};
 use crate::field::Field;
 use crate::ime::ImeSync;
 use crate::keys::{self, Key};
 use crate::layout::Rect;
+use fontaine_remote::MAX_IMAGES;
 
 /// What the person did this frame.
 #[derive(Debug, PartialEq)]
@@ -26,6 +28,10 @@ pub enum Tap {
     CopyBlocks(String),
     SelectAll,
     SubmitField,
+    /// Open the image picker.
+    PickImages,
+    /// Take this image off the message.
+    RemoveImage(u64),
     PasteField,
     GrantCamera,
     /// Open the scan view from home.
@@ -74,6 +80,10 @@ pub enum Effect {
     },
     /// Ask for the camera permission.
     RequestCamera,
+    /// Open the platform's image picker for at most `max` images.
+    PickImages {
+        max: usize,
+    },
     ClearBlockSelection,
     ToggleWrap,
     RefreshBindings,
@@ -95,6 +105,7 @@ pub struct Input<'a> {
     pub field: &'a mut Field,
     pub ime: &'a mut ImeSync,
     pub chrome: &'a mut Chrome,
+    pub images: &'a mut ComposerImages,
 }
 
 /// The chrome a tap leaves, before the screen checks `Input::tap` adds (a submit off the
@@ -158,18 +169,33 @@ impl Input<'_> {
             Tap::SubmitField => {
                 let text = self.field.as_str().to_string();
                 let action = match self.app.screen() {
-                    Screen::Session => self.app.send_prompt(&text),
+                    Screen::Session => self.app.send_prompt(&text, self.images),
                     Screen::Scan => {
                         self.app.submit_link(&text);
                         None
                     }
                     _ => return effects,
                 };
+                // A refused image message keeps its text with its images.
+                if action.is_none() && !self.images.is_empty() {
+                    return effects;
+                }
                 self.field.clear();
                 self.ime.note_wholesale();
                 effects.push(Effect::HideKeyboard);
                 *self.chrome = chrome_after(*self.chrome, &Tap::SubmitField);
                 perform(&mut effects, action);
+            }
+            Tap::PickImages => {
+                if self.app.images_allowed() && !self.images.is_sending() && !self.images.is_full()
+                {
+                    effects.push(Effect::PickImages {
+                        max: MAX_IMAGES - self.images.len(),
+                    });
+                }
+            }
+            Tap::RemoveImage(id) => {
+                self.images.remove(id);
             }
             Tap::GrantCamera => effects.push(Effect::RequestCamera),
             Tap::ConfirmPairing => perform(&mut effects, self.app.confirm_pairing()),
@@ -214,6 +240,21 @@ impl Input<'_> {
             }
         }
         effects
+    }
+
+    /// What became of an image message: delivered images are spent; kept ones unlock and bring
+    /// their text back to an empty field.
+    pub fn settle_images(&mut self, outcome: ImageOutcome) {
+        match outcome {
+            ImageOutcome::Delivered => self.images.clear(),
+            ImageOutcome::Kept => {
+                let text = self.images.take_unsent_text();
+                if let Some(text) = text.filter(|_| self.field.is_empty()) {
+                    self.field.replace_all(&text);
+                    self.ime.note_wholesale();
+                }
+            }
+        }
     }
 
     /// The clipboard's text, for the screen that has a field to take it.
@@ -270,7 +311,7 @@ impl Input<'_> {
                 submitted = true;
             }
         }
-        if submitted && !self.field.is_empty() {
+        if submitted && (!self.field.is_empty() || !self.images.is_empty()) {
             effects.extend(self.tap(Tap::SubmitField));
         }
         effects

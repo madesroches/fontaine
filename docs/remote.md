@@ -174,7 +174,8 @@ stop with a notice, and the file is not deleted automatically: remove it with
 
 The [Android app](android.md) is a controller: sessions it is bound to dial it while it is open, and
 it sends the same prompts, slash
-lines, approval and question answers, interrupts and mode changes as `fontaine attach`, subject to the same device command list, and is
+lines, approval and question answers, interrupts and mode changes as `fontaine attach`, and also
+messages with images (see [Images from a device](#images-from-a-device)), subject to the same device command list, and is
 attributed by its node id. It scans the code, pairs through the host confirmation and from then on
 the session reaches the app through its binding, with no new ticket. The app lists each bound
 project with its sessions and their state on its home screen. The status the host mirrors also carries the names and argument
@@ -311,8 +312,8 @@ decision about trust:
 
 Also host-side: the `/agents` panel jobs and the board (agents are covered by the agent list; killing a
 background job stays at the host), multi-select questions, elicitations, trust prompts, the usage pause
-and pairing (answered at the host), and image paste, `@` file mentions and editor handoff (no host
-file or image path from a device).
+and pairing (answered at the host), and clipboard image paste, `@` file mentions and editor handoff (no host
+file path from a device; the Android app can send picked images as described below).
 
 The device that answered an approval or question is recorded: its node id is in the ledger
 (`Approval`, `Denial` and the dialog's user message carry `remote`, with the dialog id as
@@ -361,7 +362,27 @@ echo "check the build" | fontaine attach <ticket> --message -
 This attaches, sends one prompt, waits until the host has queued it, prints `accepted msg-…` and
 exits. `--message` waits long enough for a pairing confirmation before it waits for the
 acknowledgement. `accepted` means **queued**: not read by the model, not run and not finished. The
-queue holds at most 16 remote messages of at most 8 KiB each.
+queue holds at most 16 remote messages of at most 8 KiB of text each; images are saved on disk, so
+a queued image message holds only paths.
+
+## Images from a device
+
+A host whose status says `images` takes messages with images from a device. The Android app uses
+this; `fontaine attach` does not. A device sends each image as `image_part` messages of at most
+32 KiB of raw bytes (base64 in the frame, so each stays under the 64 KiB device frame cap), in order,
+then an `image_prompt` with the text and the number of images. A message carries at most 4 images
+of at most 5 MiB each; the text may be empty and is never read as a command. A device sends these
+only when the host's status says `images`, because an older host closes the connection on a message
+it does not know.
+
+The host checks every part (order, offsets, sizes, base64) and replies `prompt_rejected` once for
+the first failure, with `malformed` or `too_large`. Each image must be a PNG, JPEG, GIF or WebP; the
+host saves it as `remote-<millis>-<n>.<ext>` in the session's scratch directory, which is removed
+when the session ends, and queues the message. It runs when the turn ends, like a terminal message
+with pasted images: the transcript shows `[remote <device>] <text>` and
+`[image attached: … · <size>]`, and a model without image support gets the core's text note. The
+queue list shows such a message as its text plus `[N images]`. A session with no scratch directory
+answers with a notice instead.
 
 `fontaine send` and `/remote-inbox` are removed; this replaces them, and a `fontaine-send1…` ticket
 fails to parse with an error saying so.
@@ -451,7 +472,7 @@ a line and exits 0.
 
 - Real network behavior (NAT traversal, relay fallback, address-lookup rediscovery) is verified by
   hand on two machines, not in the automated tests, which use loopback and a local relay.
-- Typed answers to a question's "Other" row, attachments and clipboard images are host-side.
+- Typed answers to a question's "Other" row, attachments and clipboard images are host-side; only the Android app's picked images reach the host from a device.
 - A session whose transcript is too large to send as one snapshot (over 32 MiB) cannot be attached
   to: the device is refused with `too_large` (exit code 3). Starting a new session or `/clear`
   makes it attachable again.
