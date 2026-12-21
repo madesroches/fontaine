@@ -334,7 +334,7 @@ pub(crate) fn status_of(app: &App) -> Status {
         skills: app.device_skills.clone(),
         session: Some(app.status.session_identity.clone()),
         lines: true,
-        images: true,
+        images: app.device_images,
     }
 }
 
@@ -1109,8 +1109,10 @@ mod tests {
     }
 
     #[test]
-    fn the_status_publishes_images() {
-        let host = host();
+    fn the_status_publishes_images_only_with_a_scratch_directory() {
+        let mut host = host();
+        assert!(!status_of(&host).images);
+        host.device_images = true;
         assert!(status_of(&host).images);
     }
 

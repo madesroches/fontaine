@@ -542,6 +542,45 @@ fn unsent_images_survive_a_pause_only_for_their_own_session() {
     assert!(rig.images.is_empty());
 }
 
+/// A pause, then a new pairing whose session comes up on screen without a tap.
+fn pair_another_session(rig: &mut Rig) {
+    rig.app.pause();
+    rig.app.submit_link(&ticket().qr_payload());
+    rig.app.confirm_pairing();
+    rig.app.on_controller_event(up(10, 2));
+    assert_eq!(rig.app.selected(), Some(session_key(10)));
+}
+
+#[test]
+fn a_pairing_that_puts_up_another_session_drops_unsent_images() {
+    let mut rig = Rig::session();
+    with_images_host(&mut rig);
+    picked(&mut rig, "a");
+    rig.images.set_owner(Some(session_key(9)));
+    pair_another_session(&mut rig);
+    rig.input().after_events(None, &[], false);
+    assert!(rig.images.is_empty());
+    assert_eq!(rig.images.owner(), None);
+}
+
+#[test]
+fn a_pairing_that_puts_up_another_session_abandons_images_in_flight() {
+    let mut rig = Rig::session();
+    with_images_host(&mut rig);
+    picked(&mut rig, "a");
+    rig.images.set_owner(Some(session_key(9)));
+    rig.field.replace_all("look");
+    rig.tap(Tap::SubmitField);
+    assert!(rig.images.is_sending());
+    pair_another_session(&mut rig);
+    rig.input().after_events(None, &[], false);
+    assert!(rig.images.is_abandoned());
+    rig.input()
+        .settle_images(session_key(9), ImageOutcome::Kept);
+    assert!(rig.images.is_empty() && !rig.images.is_sending());
+    assert!(rig.field.is_empty());
+}
+
 #[test]
 fn images_in_flight_never_unlock_into_another_session() {
     let mut rig = Rig::session();

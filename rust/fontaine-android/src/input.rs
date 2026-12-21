@@ -149,7 +149,25 @@ fn write(text: String, then: AfterCopy) -> Vec<Effect> {
 }
 
 impl Input<'_> {
+    /// Images never move to another session, however that one came on screen (a pairing puts
+    /// its session up without a tap): ones attached elsewhere are dropped, or when on their way
+    /// dropped as the host answers.
+    fn drop_foreign_images(&mut self) {
+        let (Some(owner), Some(selected)) = (self.images.owner(), self.app.selected()) else {
+            return;
+        };
+        if owner == selected {
+            return;
+        }
+        if self.images.is_sending() {
+            self.images.set_abandoned(true);
+        } else {
+            self.images.clear();
+        }
+    }
+
     pub fn tap(&mut self, tap: Tap) -> Vec<Effect> {
+        self.drop_foreign_images();
         let mut effects = Vec::new();
         match tap {
             Tap::MoveCursor(idx) => {
@@ -183,7 +201,7 @@ impl Input<'_> {
                 {
                     return effects;
                 }
-                if self.images.is_sending() {
+                if self.images.is_sending() && self.images.owner().is_none() {
                     self.images.set_owner(self.app.selected());
                 }
                 self.field.clear();
@@ -293,7 +311,8 @@ impl Input<'_> {
             ImageOutcome::Delivered => self.images.clear(),
             ImageOutcome::Kept => {
                 let text = self.images.take_unsent_text();
-                if self.images.is_abandoned() {
+                let elsewhere = self.app.selected().is_some_and(|s| s != session);
+                if self.images.is_abandoned() || elsewhere {
                     self.images.clear();
                     return;
                 }
@@ -346,6 +365,7 @@ impl Input<'_> {
         keys: &[Key],
         ime_submit: bool,
     ) -> Vec<Effect> {
+        self.drop_foreign_images();
         let mut effects = Vec::new();
         match back {
             Some(BackAction::CloseChrome) => {
