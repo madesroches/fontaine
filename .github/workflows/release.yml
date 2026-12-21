@@ -19,12 +19,17 @@
 # also copy the root `CHANGELOG.md` into `rust/`, where dist looks for release notes, and `plan`
 # fails a tag with no changelog section. `plan` retries the whole dist install (the installer
 # script and the archive it fetches), since one transient error from GitHub Releases would
-# otherwise turn a PR red. The signing chain is also hand-written: after the build jobs, `sign`
-# (environment `release-signing`, the only job that sees the signing key) patches a sha256 check into
+# otherwise turn a PR red. On a PR, `plan` also detects a release PR (the workspace version has a dated
+# changelog section the base lacks, see release-version.sh) and then runs `dist plan --tag` and checks
+# the notes, the archive contents and that the tag is new; `package-crate` verify-builds the SDK crate.
+# `.github/workflows/release-tag.yml` tags the merge commit of a release PR. The signing chain is also
+# hand-written: after the build jobs, `sign` (environment `release-signing`, the only job that sees
+# the signing key; `publish-crate` shares the environment but compiles nothing) patches a sha256 check into
 # the PowerShell installer, which dist's stock script lacks, then signs every archive and both
 # installers, `host` creates a draft release, `verify-draft` re-downloads and verifies it, and only then does
 # `publish` make it public. `contents: write` is granted per job, to `host`, `verify-draft` and
-# `publish` only. The Android APK is built unsigned by `build-android`, joins the `artifacts-*` set,
+# `publish` only. After `publish`, `publish-crate` publishes `fontaine-sdk` to crates.io through trusted
+# publishing. The Android APK is built unsigned by `build-android`, joins the `artifacts-*` set,
 # and gets its Android signature (a keystore only `sign` can read) and its minisign signature in
 # `sign`. `host` also uploads the unsigned `latest.json` pointer that `fontaine update` reads, and
 # `verify-draft` requires it. See docs/verifying-releases.md.
@@ -67,6 +72,7 @@ jobs:
       publishing: ${{ !github.event.pull_request }}
       sign-version: ${{ steps.sign-meta.outputs.version }}
       sign-commit: ${{ steps.sign-meta.outputs.commit }}
+      release-version: ${{ steps.release-pr.outputs.release-version }}
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
     steps:
@@ -90,6 +96,23 @@ jobs:
       # the repository root.
       - name: Stage the changelog for dist
         run: cp ../CHANGELOG.md CHANGELOG.md
+      # Exit 1 is "not a release PR"; exit 2 (a malformed manifest) and a failed worktree fail the job.
+      - name: Detect a release PR
+        id: release-pr
+        if: ${{ github.event.pull_request }}
+        shell: bash
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          git worktree add "$RUNNER_TEMP/base" "origin/$BASE_REF"
+          rc=0
+          version=$(../.github/scripts/release-version.sh --repo-root .. --base-root "$RUNNER_TEMP/base") || rc=$?
+          case "$rc" in
+            0) echo "release PR for $version" ;;
+            1) version=""; echo "not a release PR" ;;
+            *) echo "::error::release-version.sh failed ($rc)"; exit "$rc" ;;
+          esac
+          echo "release-version=$version" >> "$GITHUB_OUTPUT"
       - name: Install dist
         shell: bash
         run: ../.github/scripts/install-dist.sh
@@ -104,16 +127,35 @@ jobs:
       # (PRs run on the *source* but secrets are usually on the *target* -- that's *good*
       # but also really annoying to build CI around when it needs secrets to work right.)
       - id: plan
+        env:
+          RELEASE_VERSION: ${{ steps.release-pr.outputs.release-version }}
         run: |
-          dist ${{ (!github.event.pull_request && format('host --steps=create --tag={0}', github.ref_name)) || 'plan' }} --output-format=json > plan-dist-manifest.json
+          if [ -n "$RELEASE_VERSION" ]; then
+            existing="$(git ls-remote --tags origin "refs/tags/v$RELEASE_VERSION")"
+            if [ -n "$existing" ]; then
+              echo "::error::tag v$RELEASE_VERSION already exists"
+              exit 1
+            fi
+            dist plan --tag "v$RELEASE_VERSION" --output-format=json > plan-dist-manifest.json
+          else
+            dist ${{ (!github.event.pull_request && format('host --steps=create --tag={0}', github.ref_name)) || 'plan' }} --output-format=json > plan-dist-manifest.json
+          fi
           echo "dist ran successfully"
           cat plan-dist-manifest.json
           echo "manifest=$(jq -c "." plan-dist-manifest.json)" >> "$GITHUB_OUTPUT"
       - name: Require a changelog section for the tag
-        if: ${{ !github.event.pull_request }}
+        if: ${{ !github.event.pull_request || steps.release-pr.outputs.release-version != '' }}
+        env:
+          RELEASE_TAG: ${{ github.event.pull_request && format('v{0}', steps.release-pr.outputs.release-version) || github.ref_name }}
         run: |
           if ! jq -e '.announcement_changelog != null' plan-dist-manifest.json > /dev/null; then
-            echo "::error::CHANGELOG.md has no section for ${{ github.ref_name }}; add '## [X.Y.Z] - YYYY-MM-DD' before tagging"
+            echo "::error::CHANGELOG.md has no section for $RELEASE_TAG; add '## [X.Y.Z] - YYYY-MM-DD' to CHANGELOG.md"
+            exit 1
+          fi
+      - name: Require LICENSE, README.md and CHANGELOG.md in every archive
+        run: |
+          if ! jq -e '[.artifacts[] | select(.kind=="executable-zip") | (.assets | map(.name)) as $n | (["LICENSE","README.md","CHANGELOG.md"] - $n | length == 0)] | (length > 0 and all)' plan-dist-manifest.json > /dev/null; then
+            echo "::error::an archive lacks LICENSE, README.md or CHANGELOG.md"
             exit 1
           fi
       # The values `sign` and `verify-draft` bind into every signature; dist already requires the
@@ -282,9 +324,10 @@ jobs:
           name: artifacts-build-android
           path: ${{ runner.temp }}/apk/fontaine-android.apk
 
-  # Signs every archive, both installers and the APK (Android signature, then minisign). The only job in
-  # the workflow that names an environment, so the signing secrets are in scope here and nowhere else;
-  # apksigner is the one build tool it runs, and it runs no code from the artifacts it downloads.
+  # Signs every archive, both installers and the APK (Android signature, then minisign). With
+  # `publish-crate`, one of the two jobs that name an environment, and the only one that reads the
+  # signing secrets: they are in scope here and nowhere else. apksigner is the one build tool it runs,
+  # and it runs no code from the artifacts it downloads.
   sign:
     needs:
       - plan
@@ -498,6 +541,62 @@ jobs:
     steps:
       - name: Publish the draft
         run: gh release edit "${{ needs.plan.outputs.tag }}" --repo "$GITHUB_REPOSITORY" --draft=false
+
+  # Publishes the SDK once the GitHub release is public, since a crates.io version can never be
+  # replaced. `--no-verify`: nothing is compiled here, where the minted token is in scope; the
+  # `package-crate` job verify-builds the crate on the PR, with no secrets.
+  publish-crate:
+    needs:
+      - plan
+      - publish
+    runs-on: "ubuntu-22.04"
+    environment: release-signing
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Rust
+        uses: ./.github/actions/setup-rust
+        with:
+          cache: "false"
+      # Makes a re-run of a failed run idempotent.
+      - name: Skip if crates.io has this version
+        id: present
+        env:
+          VERSION: ${{ needs.plan.outputs.sign-version }}
+        run: |
+          status=$(curl -s -o /dev/null -w '%{http_code}' -A 'fontaine-release (https://github.com/madesroches/fontaine)' "https://crates.io/api/v1/crates/fontaine-sdk/$VERSION")
+          case "$status" in
+            200) echo "fontaine-sdk $VERSION is already on crates.io"; echo "present=true" >> "$GITHUB_OUTPUT" ;;
+            404) echo "present=false" >> "$GITHUB_OUTPUT" ;;
+            *) echo "::error::crates.io answered $status"; exit 1 ;;
+          esac
+      - uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
+        id: auth
+        if: ${{ steps.present.outputs.present == 'false' }}
+      - name: Publish fontaine-sdk
+        if: ${{ steps.present.outputs.present == 'false' }}
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
+        run: cargo publish -p fontaine-sdk --locked --no-verify
+
+  # Verify-builds the SDK crate on every PR, with no secrets in scope, so `publish-crate` can skip the
+  # build. Required on `main`, so every commit that reaches it through a PR was verified.
+  package-crate:
+    if: ${{ github.event.pull_request }}
+    runs-on: "ubuntu-22.04"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Rust
+        uses: ./.github/actions/setup-rust
+        with:
+          cache: "false"
+      - run: cargo package -p fontaine-sdk --locked
 
   announce:
     needs:
