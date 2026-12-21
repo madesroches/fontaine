@@ -1,7 +1,7 @@
 //! The images attached to the message being written: what the picker returned, kept until the host
 //! says it has the message. Portable and host-tested; the platform only decodes and uploads.
 
-use fontaine_remote::MAX_IMAGES;
+use fontaine_remote::{MAX_IMAGES, SessionKey};
 
 /// A small RGBA preview of an image, for the chip in the composer.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -45,6 +45,14 @@ pub struct ComposerImages {
     next_id: u64,
     /// The text of the message whose images are on their way; while set, nothing changes.
     sending: Option<String>,
+    /// The session the message was sent in; the images never move to another one.
+    owner: Option<SessionKey>,
+    /// The person left `owner` while the images were on their way: they are dropped when the
+    /// host answers.
+    abandoned: bool,
+    /// The text of a message that came back while its session was off screen, for when the
+    /// person returns to it.
+    parked: Option<String>,
 }
 
 impl ComposerImages {
@@ -105,6 +113,34 @@ impl ComposerImages {
     pub fn clear(&mut self) {
         self.items.clear();
         self.sending = None;
+        self.owner = None;
+        self.abandoned = false;
+        self.parked = None;
+    }
+
+    pub fn owner(&self) -> Option<SessionKey> {
+        self.owner
+    }
+
+    pub fn set_owner(&mut self, session: Option<SessionKey>) {
+        self.owner = session;
+    }
+
+    /// Whether the person has left the owning session while the images are on their way.
+    pub fn set_abandoned(&mut self, abandoned: bool) {
+        self.abandoned = abandoned;
+    }
+
+    pub fn is_abandoned(&self) -> bool {
+        self.abandoned
+    }
+
+    pub fn park_text(&mut self, text: String) {
+        self.parked = Some(text);
+    }
+
+    pub fn take_parked_text(&mut self) -> Option<String> {
+        self.parked.take()
     }
 
     /// The images leave with `text`; they are locked until the host answers.

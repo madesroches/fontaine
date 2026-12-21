@@ -210,7 +210,9 @@ picked image shows as a thumbnail above the field with an × to remove it. Send 
 or the keyboard, with or without text. Images go with a plain message, not a command: a line that
 starts with `/` or `!` is refused with a notice and keeps the images. In a subagent's view, or on a host
 without image support, a message goes as text alone and the images stay attached. Leaving a session
-drops the images attached in it.
+drops the images attached in it, and images are never moved to another session. Pausing the app
+does not drop them: after the app returns, opening the same session shows them again with their
+text.
 
 The app resizes each image to at most 1568 px on its long edge and sends it as JPEG, so a large
 photo is small on the wire. While the images are on their way they are dimmed and cannot be changed.

@@ -630,7 +630,10 @@ fn accepted_for_the_message_delivers_and_another_id_does_nothing() {
     });
     assert_eq!(app.take_image_outcome(), None);
     app.on_client_event(ClientEvent::Accepted { message_id: id });
-    assert_eq!(app.take_image_outcome(), Some(ImageOutcome::Delivered));
+    assert_eq!(
+        app.take_image_outcome(),
+        Some((session_key(9), ImageOutcome::Delivered))
+    );
     assert_eq!(app.take_image_outcome(), None);
 }
 
@@ -649,7 +652,10 @@ fn a_rejection_keeps_the_images_and_other_ids_change_nothing() {
         message_id: id,
         reason: Reason::InboxFull,
     });
-    assert_eq!(app.take_image_outcome(), Some(ImageOutcome::Kept));
+    assert_eq!(
+        app.take_image_outcome(),
+        Some((session_key(9), ImageOutcome::Kept))
+    );
     assert!(app.view().notice.is_some());
 }
 
@@ -669,7 +675,11 @@ fn a_link_that_ends_without_a_reply_keeps_the_images_and_says_so() {
             }
             _ => app.on_client_event(ClientEvent::Bye),
         }
-        assert_eq!(app.take_image_outcome(), Some(ImageOutcome::Kept), "{end}");
+        assert_eq!(
+            app.take_image_outcome(),
+            Some((session_key(9), ImageOutcome::Kept)),
+            "{end}"
+        );
         if !["bye", "down"].contains(&end) {
             assert_eq!(app.view().notice, Some(IMAGES_MAYBE_LOST), "{end}");
         }

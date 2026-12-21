@@ -382,7 +382,7 @@ when the session ends, and queues the message. It runs when the turn ends, like 
 with pasted images: the transcript shows `[remote <device>] <text>` and
 `[image attached: … · <size>]`, and a model without image support gets the core's text note. The
 queue list shows such a message as its text plus `[N images]`. A session with no scratch directory
-answers with a notice instead.
+rejects the message with `prompt_rejected` and shows a warning at the host.
 
 `fontaine send` and `/remote-inbox` are removed; this replaces them, and a `fontaine-send1…` ticket
 fails to parse with an error saying so.

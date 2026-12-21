@@ -1,7 +1,7 @@
 use fontaine_remote::{AttachError, ClientEvent, ClientMsg, ControllerEvent};
 
 use super::*;
-use crate::app::fixtures::{event, paired, ticket};
+use crate::app::fixtures::{event, paired, session_key, ticket, up};
 use crate::composer_images::Thumb;
 use serde_json::json;
 
@@ -485,10 +485,46 @@ fn delivered_images_clear_and_kept_ones_unlock_and_return_the_text() {
     rig.field.replace_all("look");
     rig.tap(Tap::SubmitField);
     assert!(rig.field.is_empty() && rig.images.is_sending());
-    rig.input().settle_images(ImageOutcome::Kept);
+    rig.input()
+        .settle_images(session_key(9), ImageOutcome::Kept);
     assert_eq!(rig.field.as_str(), "look");
     assert!(!rig.images.is_sending() && rig.images.len() == 1);
     rig.tap(Tap::SubmitField);
-    rig.input().settle_images(ImageOutcome::Delivered);
+    rig.input()
+        .settle_images(session_key(9), ImageOutcome::Delivered);
     assert!(rig.images.is_empty() && !rig.images.is_sending());
+}
+
+#[test]
+fn a_pause_while_images_are_on_their_way_keeps_them_and_the_text_for_the_return() {
+    let mut rig = Rig::session();
+    with_images_host(&mut rig);
+    picked(&mut rig, "a");
+    rig.field.replace_all("look");
+    rig.tap(Tap::SubmitField);
+    rig.app.pause();
+    let (session, outcome) = rig.app.take_image_outcome().expect("link down settles");
+    rig.input().settle_images(session, outcome);
+    assert_eq!(rig.images.len(), 1);
+    assert!(!rig.images.is_sending());
+    assert!(rig.field.is_empty());
+    rig.tap(Tap::OpenSession(session_key(9)));
+    assert_eq!(rig.field.as_str(), "look");
+    assert_eq!(rig.images.len(), 1);
+}
+
+#[test]
+fn images_in_flight_never_unlock_into_another_session() {
+    let mut rig = Rig::session();
+    rig.app.on_controller_event(up(10, 1));
+    with_images_host(&mut rig);
+    picked(&mut rig, "a");
+    rig.field.replace_all("look");
+    rig.tap(Tap::SubmitField);
+    rig.tap(Tap::Back);
+    rig.tap(Tap::OpenSession(session_key(10)));
+    rig.input()
+        .settle_images(session_key(9), ImageOutcome::Kept);
+    assert!(rig.images.is_empty() && !rig.images.is_sending());
+    assert!(rig.field.is_empty());
 }

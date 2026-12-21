@@ -1114,8 +1114,8 @@ impl Activity {
                 }
             }
         }
-        while let Some(outcome) = self.app.take_image_outcome() {
-            self.input_mut().settle_images(outcome);
+        while let Some((session, outcome)) = self.app.take_image_outcome() {
+            self.input_mut().settle_images(session, outcome);
         }
     }
 

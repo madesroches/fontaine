@@ -117,7 +117,7 @@ pub struct App {
     /// The image picker is open over the app: its pause must not leave the session.
     picker_open: bool,
     /// How an image message ended in a session that is gone.
-    ended_outcome: Option<ImageOutcome>,
+    ended_outcome: Option<(SessionKey, ImageOutcome)>,
 }
 
 impl Default for App {
@@ -471,16 +471,15 @@ impl App {
         self.picker_open = false;
     }
 
-    /// How an image message ended since the last call: delivered, or kept by the person.
-    pub fn take_image_outcome(&mut self) -> Option<ImageOutcome> {
-        if let Some(outcome) = self.ended_outcome.take() {
-            return Some(outcome);
+    /// How an image message ended since the last call, with the session it was sent in:
+    /// delivered, or kept by the person.
+    pub fn take_image_outcome(&mut self) -> Option<(SessionKey, ImageOutcome)> {
+        if let Some(ended) = self.ended_outcome.take() {
+            return Some(ended);
         }
         self.sessions
             .iter_mut()
-            .map(|live| &mut live.mirror)
-            .chain(std::iter::once(&mut self.idle))
-            .find_map(Mirror::take_image_outcome)
+            .find_map(|live| Some((live.key, live.mirror.take_image_outcome()?)))
     }
 
     /// Whether the session on screen takes images from this device.
@@ -650,7 +649,7 @@ impl App {
     fn end_sessions(&mut self, gone: impl Fn(&Live) -> bool) {
         for live in self.sessions.iter_mut().filter(|s| gone(s)) {
             if let Some(outcome) = live.mirror.ended() {
-                self.ended_outcome = Some(outcome);
+                self.ended_outcome = Some((live.key, outcome));
                 // The mirror is dropped below, and with it its own notice.
                 self.notice = Some(IMAGES_MAYBE_LOST.to_string());
             }

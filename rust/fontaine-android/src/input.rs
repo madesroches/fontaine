@@ -183,6 +183,9 @@ impl Input<'_> {
                 {
                     return effects;
                 }
+                if self.images.is_sending() {
+                    self.images.set_owner(self.app.selected());
+                }
                 self.field.clear();
                 self.ime.note_wholesale();
                 effects.push(Effect::HideKeyboard);
@@ -206,7 +209,18 @@ impl Input<'_> {
             Tap::DeclinePairing => self.app.decline_pairing(),
             Tap::OpenSession(key) => {
                 // Images belong to the session they were attached in; ones on their way settle later.
-                if !self.images.is_sending() {
+                if self.images.owner() == Some(key) {
+                    self.images.set_abandoned(false);
+                    if !self.images.is_sending()
+                        && let Some(text) = self.images.take_parked_text()
+                        && self.field.is_empty()
+                    {
+                        self.field.replace_all(&text);
+                        self.ime.note_wholesale();
+                    }
+                } else if self.images.is_sending() {
+                    self.images.set_abandoned(true);
+                } else {
                     self.images.clear();
                 }
                 self.app.open_session(key);
@@ -243,8 +257,12 @@ impl Input<'_> {
             Tap::Question(option) => perform(&mut effects, self.app.answer_question(option)),
             Tap::Back => {
                 *self.chrome = chrome_after(*self.chrome, &Tap::Back);
-                if *self.app.screen() == Screen::Session && !self.images.is_sending() {
-                    self.images.clear();
+                if *self.app.screen() == Screen::Session {
+                    if self.images.is_sending() {
+                        self.images.set_abandoned(true);
+                    } else {
+                        self.images.clear();
+                    }
                 }
                 let action = self.app.back_home();
                 effects.push(Effect::RefreshBindings);
@@ -254,21 +272,29 @@ impl Input<'_> {
         effects
     }
 
-    /// What became of an image message: delivered images are spent; kept ones unlock and bring
-    /// their text back to an empty field.
-    pub fn settle_images(&mut self, outcome: ImageOutcome) {
+    /// What became of the image message sent in `session`: delivered images are spent; kept ones
+    /// unlock, and their text goes back to an empty field when that session is on screen, or
+    /// waits for the person's return to it.
+    pub fn settle_images(&mut self, session: SessionKey, outcome: ImageOutcome) {
+        if self.images.owner() != Some(session) {
+            return;
+        }
         match outcome {
             ImageOutcome::Delivered => self.images.clear(),
             ImageOutcome::Kept => {
                 let text = self.images.take_unsent_text();
-                // The person left that session while the images were on their way.
-                if *self.app.screen() != Screen::Session {
+                if self.images.is_abandoned() {
                     self.images.clear();
                     return;
                 }
-                if let Some(text) = text.filter(|_| self.field.is_empty()) {
-                    self.field.replace_all(&text);
-                    self.ime.note_wholesale();
+                let Some(text) = text else { return };
+                if *self.app.screen() == Screen::Session && self.app.selected() == Some(session) {
+                    if self.field.is_empty() {
+                        self.field.replace_all(&text);
+                        self.ime.note_wholesale();
+                    }
+                } else {
+                    self.images.park_text(text);
                 }
             }
         }
