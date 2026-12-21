@@ -14,9 +14,10 @@ use fontaine_remote::{
 };
 
 use crate::commands;
+use crate::composer_images::{ComposerImages, ImageOutcome};
 use crate::layout;
 use crate::link;
-use crate::mirror::Mirror;
+use crate::mirror::{IMAGES_MAYBE_LOST, Mirror};
 
 /// One mode a device may pick.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -67,6 +68,8 @@ pub enum Action {
     Pair(Box<Ticket>),
     /// Send to the session on screen.
     Send(ClientMsg),
+    /// Send these to the session on screen, in order.
+    SendAll(Vec<ClientMsg>),
     /// Give up on a pairing in progress.
     CancelPairing,
     /// Delete the binding from the store.
@@ -111,6 +114,10 @@ pub struct App {
     listening_since: Option<Instant>,
     /// The time of the last `tick`, so `view` stays pure.
     last_tick: Option<Instant>,
+    /// The image picker is open over the app: its pause must not leave the session.
+    picker_open: bool,
+    /// How an image message ended in a session that is gone.
+    ended_outcome: Option<(SessionKey, ImageOutcome)>,
 }
 
 impl Default for App {
@@ -263,6 +270,9 @@ pub struct View<'a> {
     pub dialog: Option<DialogView<'a>>,
     /// Milliseconds until the next reconnect attempt, while the link is down.
     pub reconnecting_in_ms: Option<u64>,
+    /// The host takes images and the main conversation is on screen: the composer offers the
+    /// attach button.
+    pub images_allowed: bool,
     pub notice: Option<&'a str>,
     /// One group per binding, for home.
     pub groups: Vec<HomeGroup>,
@@ -305,6 +315,8 @@ impl App {
             link_origin: Screen::Home,
             listening_since: None,
             last_tick: None,
+            picker_open: false,
+            ended_outcome: None,
         }
     }
 
@@ -397,7 +409,7 @@ impl App {
             .filter(|s| s.binding == id)
             .map(|s| s.key)
             .collect();
-        self.sessions.retain(|s| s.binding != id);
+        self.end_sessions(|s| s.binding == id);
         if self.selected.is_some_and(|key| gone.contains(&key)) {
             self.selected = None;
             self.screen = Screen::Home;
@@ -426,8 +438,13 @@ impl App {
             live.mirror.link_down();
         }
         self.listening_since = None;
-        self.selected = None;
         self.awaiting = None;
+        // Like the camera permission dialog, the image picker pauses the activity and must return
+        // to the session it left.
+        if self.picker_open && self.screen == Screen::Session {
+            return;
+        }
+        self.selected = None;
         // The scan view and the confirmation stay: the camera permission dialog pauses the
         // activity and must return to them.
         if matches!(
@@ -441,6 +458,33 @@ impl App {
     /// The controller started: its sessions dial in from now.
     pub fn resume(&mut self, now: Instant) {
         self.listening_since = Some(now);
+        self.picker_open = false;
+    }
+
+    /// The image picker was launched.
+    pub fn picker_opened(&mut self) {
+        self.picker_open = true;
+    }
+
+    /// The picker returned, or could not be launched.
+    pub fn picker_closed(&mut self) {
+        self.picker_open = false;
+    }
+
+    /// How an image message ended since the last call, with the session it was sent in:
+    /// delivered, or kept by the person.
+    pub fn take_image_outcome(&mut self) -> Option<(SessionKey, ImageOutcome)> {
+        if let Some(ended) = self.ended_outcome.take() {
+            return Some(ended);
+        }
+        self.sessions
+            .iter_mut()
+            .find_map(|live| Some((live.key, live.mirror.take_image_outcome()?)))
+    }
+
+    /// Whether the session on screen takes images from this device.
+    pub fn images_allowed(&self) -> bool {
+        self.screen == Screen::Session && self.mirror().images_allowed()
     }
 
     /// The sessions replaced since the last call, whose resume points the activity forgets.
@@ -527,7 +571,7 @@ impl App {
             .filter(|s| s.binding == binding && s.down && s.key != key)
             .map(|s| s.key)
             .collect();
-        self.sessions.retain(|s| !stale.contains(&s.key));
+        self.end_sessions(|s| stale.contains(&s.key));
         if self.sessions.len() != before && self.selected.is_some_and(|k| stale.contains(&k)) {
             self.selected = None;
         }
@@ -594,11 +638,23 @@ impl App {
 
     /// A session that ended: it leaves the list, and if it was on screen the person is told why.
     fn session_over(&mut self, key: SessionKey, why: &str) {
-        self.sessions.retain(|s| s.key != key);
+        self.end_sessions(|s| s.key == key);
         if self.selected == Some(key) {
             self.selected = None;
             self.screen = Screen::Error(why.to_string());
         }
+    }
+
+    /// Drops the sessions `gone` picks; an image message they never answered is kept.
+    fn end_sessions(&mut self, gone: impl Fn(&Live) -> bool) {
+        for live in self.sessions.iter_mut().filter(|s| gone(s)) {
+            if let Some(outcome) = live.mirror.ended() {
+                self.ended_outcome = Some((live.key, outcome));
+                // The mirror is dropped below, and with it its own notice.
+                self.notice = Some(IMAGES_MAYBE_LOST.to_string());
+            }
+        }
+        self.sessions.retain(|s| !gone(s));
     }
 
     fn mirror(&self) -> &Mirror {
@@ -618,11 +674,11 @@ impl App {
     }
 
     /// A prompt, or a slash line when it starts with `/`; see `Mirror::send_prompt`.
-    pub fn send_prompt(&mut self, text: &str) -> Option<Action> {
+    pub fn send_prompt(&mut self, text: &str, images: &mut ComposerImages) -> Option<Action> {
         if self.screen != Screen::Session {
             return None;
         }
-        self.mirror_mut().send_prompt(text)
+        self.mirror_mut().send_prompt(text, images)
     }
 
     pub fn view_agent(&mut self, target: Option<&str>) {
@@ -1091,7 +1147,10 @@ mod tests {
             SessionState::Reconnecting
         );
         app.open_session(session_key(9));
-        assert!(app.send_prompt("hi").is_none());
+        assert!(
+            app.send_prompt("hi", &mut ComposerImages::default())
+                .is_none()
+        );
         assert!(!app.mirror().can_answer());
         app.on_controller_event(up(9, 1));
         assert!(app.mirror().can_answer());
@@ -1258,7 +1317,10 @@ mod tests {
         app.on_controller_event(ControllerEvent::SessionDown(session_key(9)));
         assert!(app.view().reconnecting_in_ms.is_some());
         assert!(app.answer_approval("Allow", None).is_none());
-        assert!(app.send_prompt("hi").is_none());
+        assert!(
+            app.send_prompt("hi", &mut ComposerImages::default())
+                .is_none()
+        );
         assert!(!app.mirror().can_answer());
         app.on_controller_event(up(9, 1));
         assert!(app.view().reconnecting_in_ms.is_none());
@@ -1452,7 +1514,10 @@ mod tests {
         let mut app = App::new();
         app.on_client_event(snapshot(json!({ "entries": [{ "User": "x" }] })));
         assert!(app.view().entries.is_empty());
-        assert!(app.send_prompt("hi").is_none());
+        assert!(
+            app.send_prompt("hi", &mut ComposerImages::default())
+                .is_none()
+        );
         assert!(app.interrupt().is_none());
     }
 
@@ -1476,6 +1541,21 @@ mod tests {
         let mut app = paired();
         assert!(app.back_home().is_none());
         assert_eq!(*app.screen(), Screen::Home);
+    }
+
+    #[test]
+    fn a_pause_with_the_picker_open_keeps_the_session_on_screen() {
+        let mut app = paired();
+        let key = app.selected().expect("a session");
+        app.picker_opened();
+        app.pause();
+        assert_eq!(*app.screen(), Screen::Session);
+        assert_eq!(app.selected(), Some(key));
+        app.resume(Instant::now());
+        app.pause();
+        assert_eq!(*app.screen(), Screen::Home);
+        assert_eq!(app.selected(), None);
+        app.picker_closed();
     }
 
     #[test]

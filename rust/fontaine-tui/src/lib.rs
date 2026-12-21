@@ -692,6 +692,7 @@ pub async fn drive(
     }
     let (skill_rows, hidden_skills) = commands::skill_menu(runtime.slash_skills());
     ui.app.device_skills = commands::skill_summaries(&skill_rows);
+    ui.app.device_images = runtime.state.scratch.is_some();
     ui.app.slash.menu.extend(skill_rows);
     for name in hidden_skills {
         ui.app.transcript.notice(format!(

@@ -7,6 +7,7 @@ use fontaine_remote::device::{self, mode_label};
 use fontaine_remote::mirror::Entry;
 
 use super::*;
+use crate::composer_images::{ComposerImages, ImageOutcome, Thumb};
 
 #[test]
 fn the_transcript_follows_the_snapshot_and_its_events() {
@@ -199,17 +200,23 @@ fn a_host_only_dialog_says_the_host_is_waiting() {
 fn a_slash_line_is_a_slash_and_other_text_a_prompt() {
     let mut app = paired();
     assert!(matches!(
-        app.send_prompt("  hello "),
+        app.send_prompt("  hello ", &mut ComposerImages::default()),
         Some(Action::Send(ClientMsg::Prompt { text, .. })) if text == "hello"
     ));
     assert!(matches!(
-        app.send_prompt("/cost"),
+        app.send_prompt("/cost", &mut ComposerImages::default()),
         Some(Action::Send(ClientMsg::Slash { line, .. })) if line == "/cost"
     ));
-    assert!(app.send_prompt("   ").is_none());
     assert!(
-        app.send_prompt(&"x".repeat(MAX_MESSAGE_BYTES + 1))
+        app.send_prompt("   ", &mut ComposerImages::default())
             .is_none()
+    );
+    assert!(
+        app.send_prompt(
+            &"x".repeat(MAX_MESSAGE_BYTES + 1),
+            &mut ComposerImages::default()
+        )
+        .is_none()
     );
     assert!(app.view().notice.expect("a notice").contains("limit"));
     assert!(matches!(
@@ -232,7 +239,7 @@ fn a_host_that_classifies_lines_gets_every_line_as_a_line() {
     for (typed, sent) in [("  hello ", "hello"), ("/cost", "/cost"), ("!ls", "!ls")] {
         assert!(
             matches!(
-                app.send_prompt(typed),
+                app.send_prompt(typed, &mut ComposerImages::default()),
                 Some(Action::Send(ClientMsg::Line { text, .. })) if text == sent
             ),
             "{typed}"
@@ -243,7 +250,10 @@ fn a_host_that_classifies_lines_gets_every_line_as_a_line() {
 #[test]
 fn a_shell_line_to_an_older_host_is_refused_locally() {
     let mut app = paired();
-    assert!(app.send_prompt("!ls").is_none());
+    assert!(
+        app.send_prompt("!ls", &mut ComposerImages::default())
+            .is_none()
+    );
     assert_eq!(app.view().notice, Some(device::OLD_HOST_SHELL));
 }
 
@@ -254,8 +264,11 @@ fn message_ids_differ() {
         Some(Action::Send(ClientMsg::Prompt { message_id, .. })) => message_id,
         _ => panic!("a prompt"),
     };
-    let first = id(app.send_prompt("a"));
-    assert_ne!(first, id(app.send_prompt("b")));
+    let first = id(app.send_prompt("a", &mut ComposerImages::default()));
+    assert_ne!(
+        first,
+        id(app.send_prompt("b", &mut ComposerImages::default()))
+    );
 }
 
 #[test]
@@ -349,19 +362,19 @@ fn viewing_a_subagent_shows_its_transcript_and_sends_to_it() {
     assert!(app.view().header.is_some());
     assert!(!app.view().commands_allowed);
     let Some(Action::Send(ClientMsg::AgentMessage { agent, text, .. })) =
-        app.send_prompt("keep going")
+        app.send_prompt("keep going", &mut ComposerImages::default())
     else {
         panic!("an agent message");
     };
     assert_eq!((agent.as_str(), text.as_str()), ("a1", "keep going"));
     // A line that is not a command is still a message to the agent.
     assert!(matches!(
-        app.send_prompt("what is /tmp?"),
+        app.send_prompt("what is /tmp?", &mut ComposerImages::default()),
         Some(Action::Send(ClientMsg::AgentMessage { .. }))
     ));
     app.view_agent(None);
     assert!(matches!(
-        app.send_prompt("hello"),
+        app.send_prompt("hello", &mut ComposerImages::default()),
         Some(Action::Send(ClientMsg::Prompt { .. }))
     ));
     assert!(app.view().header.is_none());
@@ -371,7 +384,10 @@ fn viewing_a_subagent_shows_its_transcript_and_sends_to_it() {
 fn a_slash_line_in_a_subagent_view_is_refused_locally() {
     let mut app = with_agents();
     app.view_agent(Some("a1"));
-    assert!(app.send_prompt("/cost").is_none());
+    assert!(
+        app.send_prompt("/cost", &mut ComposerImages::default())
+            .is_none()
+    );
     assert_eq!(app.view().notice, Some(MAIN_ONLY));
 }
 
@@ -380,7 +396,10 @@ fn a_shell_line_in_a_subagent_view_is_refused_locally() {
     let mut app = with_agents();
     with_lines(&mut app);
     app.view_agent(Some("a1"));
-    assert!(app.send_prompt("!ls").is_none());
+    assert!(
+        app.send_prompt("!ls", &mut ComposerImages::default())
+            .is_none()
+    );
     assert_eq!(app.view().notice, Some(MAIN_ONLY));
 }
 
@@ -465,7 +484,7 @@ fn a_viewed_agent_that_left_the_list_stays_viewable() {
     assert_eq!(app.view().header.expect("a header").status, "not listed");
     assert_eq!(app.view().entries, [Entry::User("to a1".into())]);
     assert!(matches!(
-        app.send_prompt("again"),
+        app.send_prompt("again", &mut ComposerImages::default()),
         Some(Action::Send(ClientMsg::AgentMessage { .. }))
     ));
 }
@@ -540,3 +559,172 @@ fn status_chips_and_queued_lines_reach_the_view() {
 }
 
 const CYCLE: &[&str] = &["manual", "acceptEdits", "auto", "afk"];
+
+fn with_images(app: &mut App) {
+    app.on_client_event(event(json!({
+        "kind": "status",
+        "status": { "mode": "manual", "model": "m", "lines": true, "images": true },
+    })));
+}
+
+fn one_image() -> ComposerImages {
+    let mut images = ComposerImages::default();
+    images.add(
+        vec![1, 2, 3],
+        Thumb {
+            w: 1,
+            h: 1,
+            rgba: vec![0; 4],
+        },
+    );
+    images
+}
+
+fn sent_id(action: Option<Action>) -> String {
+    let Some(Action::SendAll(frames)) = action else {
+        panic!("an image message");
+    };
+    assert!(matches!(frames[0], ClientMsg::ImagePart { .. }));
+    match frames.last() {
+        Some(ClientMsg::ImagePrompt { message_id, .. }) => message_id.clone(),
+        other => panic!("the prompt last, got {other:?}"),
+    }
+}
+
+#[test]
+fn an_image_message_is_parts_then_the_prompt_and_locks_the_images() {
+    let mut app = paired();
+    with_images(&mut app);
+    let mut images = one_image();
+    let id = sent_id(app.send_prompt("look", &mut images));
+    assert!(images.is_sending());
+    assert!(!id.is_empty());
+    // A second image send is refused while the first is on its way.
+    assert!(app.send_prompt("again", &mut images).is_none());
+    assert_eq!(
+        images
+            .add(
+                vec![1],
+                Thumb {
+                    w: 1,
+                    h: 1,
+                    rgba: vec![0; 4]
+                }
+            )
+            .0,
+        crate::composer_images::Added::Locked
+    );
+    assert!(!images.remove(images.items()[0].id));
+}
+
+#[test]
+fn accepted_for_the_message_delivers_and_another_id_does_nothing() {
+    let mut app = paired();
+    with_images(&mut app);
+    let mut images = one_image();
+    let id = sent_id(app.send_prompt("look", &mut images));
+    app.on_client_event(ClientEvent::Accepted {
+        message_id: "other".into(),
+    });
+    assert_eq!(app.take_image_outcome(), None);
+    app.on_client_event(ClientEvent::Accepted { message_id: id });
+    assert_eq!(
+        app.take_image_outcome(),
+        Some((session_key(9), ImageOutcome::Delivered))
+    );
+    assert_eq!(app.take_image_outcome(), None);
+}
+
+#[test]
+fn a_rejection_keeps_the_images_and_other_ids_change_nothing() {
+    let mut app = paired();
+    with_images(&mut app);
+    let mut images = one_image();
+    let id = sent_id(app.send_prompt("look", &mut images));
+    app.on_client_event(ClientEvent::PromptRejected {
+        message_id: "other".into(),
+        reason: Reason::InboxFull,
+    });
+    assert_eq!(app.take_image_outcome(), None);
+    app.on_client_event(ClientEvent::PromptRejected {
+        message_id: id,
+        reason: Reason::InboxFull,
+    });
+    assert_eq!(
+        app.take_image_outcome(),
+        Some((session_key(9), ImageOutcome::Kept))
+    );
+    assert!(app.view().notice.is_some());
+}
+
+#[test]
+fn a_link_that_ends_without_a_reply_keeps_the_images_and_says_so() {
+    for end in ["reconnecting", "down", "session_down", "bye"] {
+        let mut app = paired();
+        with_images(&mut app);
+        let mut images = one_image();
+        sent_id(app.send_prompt("look", &mut images));
+        match end {
+            "reconnecting" => app.on_client_event(ClientEvent::Reconnecting { after_ms: 100 }),
+            "down" => app.pause(),
+            "session_down" => {
+                let key = app.selected().expect("a session");
+                app.on_controller_event(fontaine_remote::ControllerEvent::SessionDown(key));
+            }
+            _ => app.on_client_event(ClientEvent::Bye),
+        }
+        assert_eq!(
+            app.take_image_outcome(),
+            Some((session_key(9), ImageOutcome::Kept)),
+            "{end}"
+        );
+        if !["bye", "down"].contains(&end) {
+            assert_eq!(app.view().notice, Some(IMAGES_MAYBE_LOST), "{end}");
+        }
+    }
+}
+
+#[test]
+fn refusals_keep_the_images_unlocked() {
+    // No capability.
+    let mut app = paired();
+    let mut images = one_image();
+    assert!(app.send_prompt("", &mut images).is_none());
+    assert_eq!(app.view().notice, Some(IMAGES_OLD_HOST));
+    assert!(!images.is_sending() && images.len() == 1);
+    // A command line.
+    let mut app = paired();
+    with_images(&mut app);
+    assert!(app.send_prompt("/cost", &mut images).is_none());
+    assert_eq!(app.view().notice, Some(IMAGES_NOT_COMMANDS));
+    assert!(app.send_prompt("!ls", &mut images).is_none());
+    assert!(!images.is_sending() && images.len() == 1);
+    // A subagent on screen.
+    let mut app = with_agents();
+    with_images(&mut app);
+    app.view_agent(Some("a1"));
+    assert!(app.send_prompt("", &mut images).is_none());
+    assert_eq!(app.view().notice, Some(IMAGES_MAIN_ONLY));
+    assert!(!images.is_sending() && images.len() == 1);
+}
+
+#[test]
+fn text_goes_alone_where_images_are_not_taken_and_the_images_stay() {
+    let mut images = one_image();
+    // A host without the capability.
+    let mut app = paired();
+    assert!(matches!(
+        app.send_prompt("look", &mut images),
+        Some(Action::Send(_))
+    ));
+    assert!(!images.is_sending() && images.len() == 1);
+    // A subagent on screen.
+    let mut app = with_agents();
+    with_images(&mut app);
+    app.view_agent(Some("a1"));
+    assert!(matches!(
+        app.send_prompt("look", &mut images),
+        Some(Action::Send(ClientMsg::AgentMessage { .. }))
+    ));
+    assert!(!images.is_sending() && images.len() == 1);
+}

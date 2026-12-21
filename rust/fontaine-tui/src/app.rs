@@ -401,6 +401,8 @@ pub struct App {
     pub(crate) agent_summaries: Vec<crate::remote::AgentSummary>,
     /// The user-invocable skills a device may offer after `/`; set with the menu's skill rows.
     pub(crate) device_skills: Vec<crate::remote::SkillSummary>,
+    /// Whether the session has a scratch directory a device's images can be saved in.
+    pub(crate) device_images: bool,
     /// The agent whose transcript is on screen; `None` is the main conversation.
     pub viewing: Option<String>,
     /// The next render erases the screen and its scrollback and writes the shown transcript
@@ -597,6 +599,7 @@ impl App {
             agent_views: HashMap::new(),
             agent_summaries: Vec::new(),
             device_skills: Vec::new(),
+            device_images: false,
             viewing: None,
             reprint: false,
             refusal: None,

@@ -2,7 +2,7 @@ use std::collections::VecDeque;
 use std::path::Path;
 
 use crate::app::SessionChange;
-use crate::input::{MAX_ATTACHMENT_BYTES, PendingAttachment};
+use crate::input::{MAX_ATTACHMENT_BYTES, PendingAttachment, PendingMedia};
 use crate::transcript::{AFK_STOPPED_NOTICE, STOP_HOOK_NOTICE, Transcript};
 use crate::ui::actions::Deferral;
 use crate::{Action, App, Command, Ui, parse_command};
@@ -24,6 +24,7 @@ use fontaine_sdk::core::turn::{
 };
 use fontaine_sdk::core::turn_recovery::{Fallback, Unsettled};
 use fontaine_sdk::core::user_hooks::PromptGate;
+use rig_core::message::{ImageMediaType, MimeType as _};
 use tokio::sync::mpsc::unbounded_channel;
 
 /// How a turn ended from the interface's side.
@@ -113,6 +114,21 @@ impl RemoteLine {
             },
             Queued::Command(raw) => Submission::Command(raw),
             Queued::Shell(raw) => Submission::Shell(raw),
+            Queued::Attached { text, files } => Submission::Attached {
+                text,
+                attachments: files
+                    .into_iter()
+                    .map(|file| PendingAttachment {
+                        label: file.label,
+                        path: file.path,
+                        media: PendingMedia::Image(
+                            ImageMediaType::from_mime_type(&file.mime)
+                                .expect("the host wrote the type from an image sniff"),
+                        ),
+                        size: file.size,
+                    })
+                    .collect(),
+            },
         };
         (self.from, submission)
     }
@@ -173,8 +189,6 @@ pub(crate) enum SkillRun {
 /// Reads an attached file into what a turn carries. A file that vanished or cannot be read
 /// since it was attached is an error the transcript names, not a failed turn.
 fn into_attachment(pending: PendingAttachment) -> Result<Attachment, String> {
-    use crate::input::PendingMedia;
-
     // Stat before opening: metadata does not block on a FIFO or device, but
     // reading one would, and the recorded size cannot be trusted for the cap.
     let metadata = std::fs::metadata(&pending.path).map_err(|e| {
@@ -301,6 +315,8 @@ pub(crate) fn group(entries: Vec<Retracted>) -> Vec<Submission> {
             }),
             Queued::Command(raw) => submissions.push(Submission::Command(raw)),
             Queued::Shell(raw) => submissions.push(Submission::Shell(raw)),
+            // Only a device queues files, and a remote entry is grouped above.
+            Queued::Attached { text, .. } => submissions.push(Submission::Message(text)),
         }
     }
     submissions
@@ -1821,7 +1837,49 @@ impl<R: FnMut(&mut App)> Ui<R> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::input::PendingMedia;
+
+    #[test]
+    fn a_remote_image_message_becomes_an_attached_submission() {
+        use fontaine_sdk::core::steering::QueuedFile;
+        let line = RemoteLine {
+            from: RemoteSender {
+                node: "n".into(),
+                message_id: "m".into(),
+            },
+            seq: 0,
+            entry: Queued::Attached {
+                text: "look".into(),
+                files: vec![
+                    QueuedFile {
+                        label: "a.png".into(),
+                        path: "/s/a.png".into(),
+                        mime: "image/png".into(),
+                        size: 3,
+                    },
+                    QueuedFile {
+                        label: "b.jpg".into(),
+                        path: "/s/b.jpg".into(),
+                        mime: "image/jpeg".into(),
+                        size: 4,
+                    },
+                ],
+            },
+        };
+        let (_, submission) = line.into_submission();
+        let Submission::Attached { text, attachments } = submission else {
+            panic!("an attached submission");
+        };
+        assert_eq!(text, "look");
+        assert_eq!(
+            attachments[0].media,
+            PendingMedia::Image(ImageMediaType::PNG)
+        );
+        assert_eq!(
+            attachments[1].media,
+            PendingMedia::Image(ImageMediaType::JPEG)
+        );
+        assert_eq!(attachments[1].size, 4);
+    }
 
     #[test]
     fn an_attachment_over_the_cap_is_refused_before_sending() {

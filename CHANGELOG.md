@@ -62,6 +62,13 @@ All notable changes are recorded here. The format follows
   `skill` (a `fork` too) gets the skill list in its system prompt. A skill's `!` lines run only when
   the subagent holds `shell`, and its lent `allowed-tools` never get a subagent past its type's or an
   ancestor's restrictions. `explore` and `reviewer` stay without it (#959).
+- The Android app attaches images to a message: an attach button opens the system photo picker
+  (up to 4 images), each is resized to a 1568 px JPEG on the phone and shown as a removable
+  thumbnail, and the message goes to the main conversation of a host that advertises `images`. The
+  host saves them in the session scratch directory and runs the message as a terminal message with
+  pasted images. The images stay in the composer until the host accepts the message, and a
+  rejection or a dropped link gives them back. The remote protocol gains `image_part` and
+  `image_prompt` and the `images` status flag; an older host never receives them (#1046).
 
 ### Changed
 

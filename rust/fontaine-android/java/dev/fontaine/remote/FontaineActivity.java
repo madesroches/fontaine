@@ -1,7 +1,15 @@
 package dev.fontaine.remote;
 
 import android.app.NativeActivity;
+import android.content.ClipData;
 import android.content.Context;
+import android.content.Intent;
+import android.database.Cursor;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.graphics.Canvas;
+import android.graphics.ImageDecoder;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.text.Editable;
@@ -16,6 +24,16 @@ import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputConnection;
 import android.view.inputmethod.InputMethodManager;
 import android.view.inputmethod.TextAttribute;
+import android.media.ExifInterface;
+import android.provider.MediaStore;
+import android.provider.OpenableColumns;
+
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.ByteBuffer;
+import java.util.ArrayList;
+import java.util.List;
 
 /**
  * NativeActivity's content view has no input connection, so the keyboard falls back to sending key
@@ -34,6 +52,19 @@ public class FontaineActivity extends NativeActivity {
             String text, int selStart, int selEnd, int compStart, int compEnd, int generation);
 
     static native void nativeImeSubmit();
+
+    /** One picked image: the JPEG to send and an RGBA thumbnail of w x h pixels. */
+    static native void nativeImagePicked(byte[] jpeg, int w, int h, byte[] rgba);
+
+    /** An image could not be read, or the picker could not open. */
+    static native void nativeImageFailed(String why);
+
+    private static final int PICK_IMAGES = 4711;
+    /** The longest edge of a sent image: what models use, and far under the host's size cap. */
+    private static final int SEND_EDGE = 1568;
+    private static final int THUMB_EDGE = 160;
+    /** What the host accepts of one image, in bytes. */
+    private static final int MAX_IMAGE_BYTES = 5 * 1024 * 1024;
 
     private ImeView ime;
 
@@ -71,6 +102,254 @@ public class FontaineActivity extends NativeActivity {
                         }
                     }
                 });
+    }
+
+    /** Opens the platform image picker for at most {@code max} images; called from the native thread. */
+    public void pickImages(final int max) {
+        runOnUiThread(
+                new Runnable() {
+                    @Override
+                    public void run() {
+                        try {
+                            startActivityForResult(pickIntent(max), PICK_IMAGES);
+                        } catch (RuntimeException e) {
+                            nativeImageFailed("no app can pick images on this phone");
+                        }
+                    }
+                });
+    }
+
+    private static Intent pickIntent(int max) {
+        Intent intent;
+        if (photoPickerAvailable()) {
+            intent = new Intent(MediaStore.ACTION_PICK_IMAGES);
+            // Android answers RESULT_CANCELED to a maximum of 1, so a single pick sends none.
+            if (max > 1) {
+                intent.putExtra(MediaStore.EXTRA_PICK_IMAGES_MAX, max);
+            }
+        } else {
+            intent = new Intent(Intent.ACTION_GET_CONTENT);
+            intent.setType("image/*");
+            intent.addCategory(Intent.CATEGORY_OPENABLE);
+            if (max > 1) {
+                intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+            }
+        }
+        return intent;
+    }
+
+    private static boolean photoPickerAvailable() {
+        if (Build.VERSION.SDK_INT >= 33) {
+            return true;
+        }
+        // The backport arrives with the R extension 2 on Android 11 and 12.
+        return Build.VERSION.SDK_INT >= 30 && android.os.ext.SdkExtensions.getExtensionVersion(
+                Build.VERSION_CODES.R) >= 2;
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode != PICK_IMAGES) {
+            return;
+        }
+        final List<Uri> uris = new ArrayList<Uri>();
+        if (resultCode == RESULT_OK && data != null) {
+            ClipData clip = data.getClipData();
+            if (clip != null) {
+                for (int i = 0; i < clip.getItemCount(); i++) {
+                    uris.add(clip.getItemAt(i).getUri());
+                }
+            } else if (data.getData() != null) {
+                uris.add(data.getData());
+            }
+        }
+        // An empty result still reaches Rust, which is how it learns the picker closed.
+        final Thread worker =
+                new Thread(
+                        new Runnable() {
+                            @Override
+                            public void run() {
+                                int n = 0;
+                                for (Uri uri : uris) {
+                                    n++;
+                                    try {
+                                        prepare(uri, n);
+                                    } catch (Exception | OutOfMemoryError e) {
+                                        nativeImageFailed(
+                                                "cannot read " + labelOf(uri, n) + ": " + e.getMessage());
+                                    }
+                                }
+                                nativeImageFailed("");
+                            }
+                        },
+                        "fontaine-image-decode");
+        worker.start();
+    }
+
+    private String labelOf(Uri uri, int n) {
+        Cursor cursor = null;
+        try {
+            cursor = getContentResolver().query(uri, new String[] {OpenableColumns.DISPLAY_NAME}, null, null, null);
+            if (cursor != null && cursor.moveToFirst()) {
+                String name = cursor.getString(0);
+                if (name != null && !name.isEmpty()) {
+                    return name;
+                }
+            }
+        } catch (RuntimeException e) {
+            // The provider has no display name; the fallback names it.
+        } finally {
+            if (cursor != null) {
+                cursor.close();
+            }
+        }
+        return "image-" + n + ".jpg";
+    }
+
+    /** Decodes, scales, flattens onto white and re-encodes one image, then reports it to Rust. */
+    private void prepare(Uri uri, int n) throws IOException {
+        Bitmap source = decode(uri);
+        try {
+            Bitmap sent = scaled(source, SEND_EDGE);
+            Bitmap flat = flatten(sent);
+            if (flat != sent && sent != source) {
+                sent.recycle();
+            }
+            byte[] jpeg = null;
+            for (int quality = 85; quality >= 30; quality -= 15) {
+                ByteArrayOutputStream out = new ByteArrayOutputStream();
+                flat.compress(Bitmap.CompressFormat.JPEG, quality, out);
+                jpeg = out.toByteArray();
+                if (jpeg.length <= MAX_IMAGE_BYTES) {
+                    break;
+                }
+            }
+            if (jpeg == null || jpeg.length > MAX_IMAGE_BYTES) {
+                throw new IOException("the image is too large");
+            }
+            Bitmap thumb = scaled(flat, THUMB_EDGE);
+            Bitmap rgba = thumb.copy(Bitmap.Config.ARGB_8888, false);
+            ByteBuffer pixels = ByteBuffer.allocate(rgba.getByteCount());
+            rgba.copyPixelsToBuffer(pixels);
+            nativeImagePicked(jpeg, rgba.getWidth(), rgba.getHeight(), pixels.array());
+            if (rgba != thumb) {
+                rgba.recycle();
+            }
+            if (thumb != flat) {
+                thumb.recycle();
+            }
+            flat.recycle();
+        } finally {
+            if (!source.isRecycled()) {
+                source.recycle();
+            }
+        }
+    }
+
+    private Bitmap decode(Uri uri) throws IOException {
+        if (Build.VERSION.SDK_INT >= 28) {
+            // ImageDecoder applies the EXIF orientation and decodes HEIC.
+            ImageDecoder.Source source = ImageDecoder.createSource(getContentResolver(), uri);
+            return ImageDecoder.decodeBitmap(
+                    source,
+                    new ImageDecoder.OnHeaderDecodedListener() {
+                        @Override
+                        public void onHeaderDecoded(
+                                ImageDecoder decoder, ImageDecoder.ImageInfo info, ImageDecoder.Source src) {
+                            decoder.setAllocator(ImageDecoder.ALLOCATOR_SOFTWARE);
+                            int longest = Math.max(info.getSize().getWidth(), info.getSize().getHeight());
+                            if (longest > SEND_EDGE) {
+                                float f = (float) SEND_EDGE / longest;
+                                decoder.setTargetSize(
+                                        Math.max(1, Math.round(info.getSize().getWidth() * f)),
+                                        Math.max(1, Math.round(info.getSize().getHeight() * f)));
+                            }
+                        }
+                    });
+        }
+        BitmapFactory.Options bounds = new BitmapFactory.Options();
+        bounds.inJustDecodeBounds = true;
+        InputStream in = getContentResolver().openInputStream(uri);
+        try {
+            BitmapFactory.decodeStream(in, null, bounds);
+        } finally {
+            if (in != null) {
+                in.close();
+            }
+        }
+        int sample = 1;
+        while (Math.max(bounds.outWidth, bounds.outHeight) / (sample * 2) >= SEND_EDGE) {
+            sample *= 2;
+        }
+        BitmapFactory.Options options = new BitmapFactory.Options();
+        options.inSampleSize = sample;
+        in = getContentResolver().openInputStream(uri);
+        Bitmap bitmap;
+        try {
+            bitmap = BitmapFactory.decodeStream(in, null, options);
+        } finally {
+            if (in != null) {
+                in.close();
+            }
+        }
+        if (bitmap == null) {
+            throw new IOException("not an image");
+        }
+        int degrees = 0;
+        in = getContentResolver().openInputStream(uri);
+        try {
+            int orientation =
+                    new ExifInterface(in)
+                            .getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL);
+            if (orientation == ExifInterface.ORIENTATION_ROTATE_90) {
+                degrees = 90;
+            } else if (orientation == ExifInterface.ORIENTATION_ROTATE_180) {
+                degrees = 180;
+            } else if (orientation == ExifInterface.ORIENTATION_ROTATE_270) {
+                degrees = 270;
+            }
+        } catch (IOException e) {
+            // No EXIF block: the pixels are already upright.
+        } finally {
+            if (in != null) {
+                in.close();
+            }
+        }
+        if (degrees == 0) {
+            return bitmap;
+        }
+        android.graphics.Matrix turn = new android.graphics.Matrix();
+        turn.postRotate(degrees);
+        Bitmap turned = Bitmap.createBitmap(bitmap, 0, 0, bitmap.getWidth(), bitmap.getHeight(), turn, true);
+        bitmap.recycle();
+        return turned;
+    }
+
+    /** {@code bitmap} with its longest edge at most {@code edge}; the same object when it fits. */
+    private static Bitmap scaled(Bitmap bitmap, int edge) {
+        int longest = Math.max(bitmap.getWidth(), bitmap.getHeight());
+        if (longest <= edge) {
+            return bitmap;
+        }
+        float f = (float) edge / longest;
+        return Bitmap.createScaledBitmap(
+                bitmap,
+                Math.max(1, Math.round(bitmap.getWidth() * f)),
+                Math.max(1, Math.round(bitmap.getHeight() * f)),
+                true);
+    }
+
+    /** JPEG has no alpha: a transparent picture would turn black, so it is laid on white. */
+    private static Bitmap flatten(Bitmap bitmap) {
+        if (!bitmap.hasAlpha() && bitmap.getConfig() == Bitmap.Config.ARGB_8888) {
+            return bitmap;
+        }
+        Bitmap flat = Bitmap.createBitmap(bitmap.getWidth(), bitmap.getHeight(), Bitmap.Config.ARGB_8888);
+        Canvas canvas = new Canvas(flat);
+        canvas.drawColor(0xFFFFFFFF);
+        canvas.drawBitmap(bitmap, 0, 0, null);
+        return flat;
     }
 
     public void showKeyboard() {

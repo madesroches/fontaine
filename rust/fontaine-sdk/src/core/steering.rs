@@ -40,6 +40,22 @@ pub enum Queued {
     /// A `!` shell command as typed, prefix included (`!cargo test`); executed as a shell
     /// command when the turn ends.
     Shell(String),
+    /// A plain message that carries files saved where the host can read them at send time. Like
+    /// a command it waits for the turn to end.
+    Attached {
+        text: String,
+        files: Vec<QueuedFile>,
+    },
+}
+
+/// A file a queued message carries, saved where the host can read it at send time.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct QueuedFile {
+    pub label: String,
+    pub path: std::path::PathBuf,
+    /// Text, not a media type enum: that type is not `Eq`.
+    pub mime: String,
+    pub size: u64,
 }
 
 impl Queued {
@@ -51,6 +67,25 @@ impl Queued {
             Queued::Skill { raw, .. } => raw,
             Queued::Command(raw) => raw,
             Queued::Shell(raw) => raw,
+            Queued::Attached { text, .. } => text,
+        }
+    }
+
+    /// What the queue list and the announcement show: `raw`, plus ` [N image(s)]` for an
+    /// attached message (just the suffix when its text is empty).
+    pub fn display(&self) -> String {
+        match self {
+            Queued::Attached { text, files } => {
+                let count = files.len();
+                let noun = if count == 1 { "image" } else { "images" };
+                let suffix = format!("[{count} {noun}]");
+                if text.is_empty() {
+                    suffix
+                } else {
+                    format!("{text} {suffix}")
+                }
+            }
+            other => other.raw().to_string(),
         }
     }
 }
@@ -212,7 +247,7 @@ impl Steering {
             .queued
             .iter()
             .map(|slot| QueuedLine {
-                raw: slot.entry.raw().to_string(),
+                raw: slot.entry.display(),
                 remote: slot.remote.clone(),
             })
             .collect()
@@ -339,9 +374,9 @@ impl Steering {
             .iter()
             .filter(|slot| !matches!(slot.entry, Queued::Message(_)))
             .map(|slot| {
-                let line =
-                    crate::core::session::first_line_cut(slot.entry.raw(), ANNOUNCED_ENTRY_CHARS)
-                        .unwrap_or_default();
+                let shown = slot.entry.display();
+                let line = crate::core::session::first_line_cut(&shown, ANNOUNCED_ENTRY_CHARS)
+                    .unwrap_or_default();
                 format!("`{line}`")
             })
             .collect();
@@ -686,6 +721,49 @@ mod tests {
         steering.queue(Queued::Message("behind".into()));
         assert!(!steering.has_unannounced());
         assert_eq!(steering.take_announcement(), None);
+    }
+
+    fn attached(text: &str, n: usize) -> Queued {
+        Queued::Attached {
+            text: text.into(),
+            files: (0..n)
+                .map(|i| QueuedFile {
+                    label: format!("i{i}"),
+                    path: format!("/s/i{i}.png").into(),
+                    mime: "image/png".into(),
+                    size: 1,
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn an_attached_message_waits_for_the_turn_and_blocks_what_follows() {
+        let (hook, steering, _ledger, _dir) = hook();
+        steering.queue(attached("look", 2));
+        steering.queue(Queued::Message("behind".into()));
+        assert!(!steering.has_deliverable_message());
+        assert!(steering.has_unannounced());
+        let action = hook.steer(
+            ROOT_AGENT,
+            &answered(ToolResult::success(ToolOutput::text("out"))),
+        );
+        assert!(rewritten(&action).is_none());
+        assert_eq!(steering.queued_len(), 2);
+    }
+
+    #[test]
+    fn an_attached_message_shows_its_text_and_an_image_count() {
+        assert_eq!(attached("look", 1).raw(), "look");
+        assert_eq!(attached("look", 1).display(), "look [1 image]");
+        assert_eq!(attached("look", 3).display(), "look [3 images]");
+        assert_eq!(attached("", 2).display(), "[2 images]");
+        assert_eq!(Queued::Message("m".into()).display(), "m");
+        let steering = Steering::default();
+        steering.queue(attached("look", 2));
+        assert_eq!(steering.queued_entries()[0].raw, "look [2 images]");
+        let notice = steering.take_announcement().expect("a notice");
+        assert!(notice.contains("`look [2 images]`"), "{notice}");
     }
 
     #[test]

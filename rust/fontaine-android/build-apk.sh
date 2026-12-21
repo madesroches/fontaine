@@ -63,7 +63,7 @@ nm="$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-nm"
 # ART binds the activity's native methods by symbol name; a symbol the linker dropped would
 # otherwise surface as an UnsatisfiedLinkError on the first launch.
 exports="$("$nm" -D --defined-only "$lib")"
-for symbol in nativeImeState nativeImeSubmit; do
+for symbol in nativeImeState nativeImeSubmit nativeImagePicked nativeImageFailed; do
   grep -q "Java_dev_fontaine_remote_FontaineActivity_$symbol" <<<"$exports" \
     || { echo "build-apk: $lib does not export Java_dev_fontaine_remote_FontaineActivity_$symbol" >&2; exit 1; }
 done

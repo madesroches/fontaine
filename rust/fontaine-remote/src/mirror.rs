@@ -338,6 +338,9 @@ pub struct Status {
     /// Whether the host classifies a `Line` like a terminal line. A client sends `Line` only when
     /// this is set: an older host drops the connection on a message it does not know.
     pub lines: bool,
+    /// Whether the host takes `ImagePart` and `ImagePrompt`. A client sends them only when this is
+    /// set, for the same reason as `lines`.
+    pub images: bool,
 }
 
 /// The one dialog a device is shown. An approval and a question can be answered from the device;
@@ -636,7 +639,9 @@ mod tests {
     #[test]
     fn a_status_without_skills_lines_or_agents_parses_empty() {
         let status: Status = serde_json::from_str(r#"{"mode":"manual"}"#).unwrap();
-        assert!(status.skills.is_empty() && status.agents.is_empty() && !status.lines);
+        assert!(
+            status.skills.is_empty() && status.agents.is_empty() && !status.lines && !status.images
+        );
         let status: Status =
             serde_json::from_str(r#"{"skills":[{"name":"review","hint":"[pr]"},{"name":"ship"}]}"#)
                 .unwrap();
