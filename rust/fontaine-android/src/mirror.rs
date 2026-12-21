@@ -196,6 +196,7 @@ impl Mirror {
     /// stay in the composer, locked, until the host answers.
     fn send_images(&mut self, text: &str, images: &mut ComposerImages) -> Option<Action> {
         if images.is_sending() {
+            self.set_notice("wait for the host to take the images first".to_string());
             return None;
         }
         let refusal = if !self.status.as_ref().is_some_and(|s| s.images) {

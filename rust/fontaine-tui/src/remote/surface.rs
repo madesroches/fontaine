@@ -661,9 +661,9 @@ impl HostSession for RemoteSurface {
         images: Vec<Vec<u8>>,
     ) -> Handled {
         if self.is_closed() {
-            return Handled::Notice {
-                severity: Level::Warning,
-                text: "remote control was turned off".to_string(),
+            return Handled::Rejected {
+                message_id,
+                reason: Reason::Closed,
             };
         }
         let Some(scratch) = self.state.scratch.as_ref() else {

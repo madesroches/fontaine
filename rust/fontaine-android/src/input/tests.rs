@@ -513,6 +513,35 @@ fn a_pause_while_images_are_on_their_way_keeps_them_and_the_text_for_the_return(
     assert_eq!(rig.images.len(), 1);
 }
 
+fn thumb() -> Thumb {
+    Thumb {
+        w: 1,
+        h: 1,
+        rgba: vec![0; 4],
+    }
+}
+
+#[test]
+fn unsent_images_survive_a_pause_only_for_their_own_session() {
+    let mut rig = Rig::session();
+    rig.app.on_controller_event(up(10, 1));
+    with_images_host(&mut rig);
+    assert_eq!(
+        rig.input().attach_image("a".into(), vec![1], thumb()),
+        Added::Yes
+    );
+    rig.field.replace_all("draft");
+    assert_eq!(rig.images.owner(), Some(session_key(9)));
+    rig.app.pause();
+    rig.tap(Tap::OpenSession(session_key(9)));
+    assert_eq!(rig.images.len(), 1);
+    assert_eq!(rig.field.as_str(), "draft");
+
+    rig.app.pause();
+    rig.tap(Tap::OpenSession(session_key(10)));
+    assert!(rig.images.is_empty());
+}
+
 #[test]
 fn images_in_flight_never_unlock_into_another_session() {
     let mut rig = Rig::session();

@@ -8,7 +8,7 @@ use fontaine_remote::{BindingId, SessionKey};
 use crate::app::{Action, App, Screen};
 use crate::back::BackAction;
 use crate::chrome::Chrome;
-use crate::composer_images::{ComposerImages, ImageOutcome};
+use crate::composer_images::{Added, ComposerImages, ImageOutcome, Thumb};
 use crate::field::Field;
 use crate::ime::ImeSync;
 use crate::keys::{self, Key};
@@ -270,6 +270,16 @@ impl Input<'_> {
             }
         }
         effects
+    }
+
+    /// Attaches a picked image. The first one ties the images to the open session, so they
+    /// survive a pause that leaves the session and are dropped when another one is opened.
+    pub fn attach_image(&mut self, label: String, jpeg: Vec<u8>, thumb: Thumb) -> Added {
+        let (added, _) = self.images.add(label, jpeg, thumb);
+        if added == Added::Yes && self.images.owner().is_none() {
+            self.images.set_owner(self.app.selected());
+        }
+        added
     }
 
     /// What became of the image message sent in `session`: delivered images are spent; kept ones

@@ -1095,7 +1095,7 @@ impl Activity {
         for event in image_bridge::take() {
             match event {
                 image_bridge::Event::Picked { label, jpeg, thumb } => {
-                    match self.images.add(label, jpeg, thumb).0 {
+                    match self.input_mut().attach_image(label, jpeg, thumb) {
                         Added::Yes => {}
                         Added::Full => self.app.set_notice(format!(
                             "only {} images fit in a message; the rest were left out",
