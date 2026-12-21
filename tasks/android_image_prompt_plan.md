@@ -137,7 +137,8 @@ fn image_prompt(&self, from: &Sender, label: &str, message_id: String, text: Str
 ```
 
 Parts on a dropped or paused connection are discarded with no reply: the upload dies with that
-connection's `run`, and leftover parts never reach a new connection.
+connection's `run`, and leftover parts never reach a new connection. The device learns of it from
+its own link drop and keeps the images (Android app, below).
 
 Memory: one connection buffers at most `MAX_IMAGES × MAX_IMAGE_BYTES` (20 MiB); the host writes
 images to disk before queueing, so queued messages hold paths only.
@@ -212,19 +213,34 @@ pending queue; the activity drains it each frame into `Input::images_picked` / a
 - `src/composer_images.rs` (portable, host-tested):
   `struct Picked { id: u64, label: String, jpeg: Vec<u8>, thumb: Thumb }`,
   `struct Thumb { w: u32, h: u32, rgba: Vec<u8> }`, and `ComposerImages` (add with the
-  `MAX_IMAGES` cap — extras are dropped with a notice; remove by id; take all).
+  `MAX_IMAGES` cap — extras are dropped with a notice; remove by id; clear), plus
+  `sending: Option<String>`, the text of the message whose images are on their way. While it is
+  set, add, remove and an image send are refused, and the chips draw dimmed.
 - `Tap::PickImages` → `Effect::PickImages { max: MAX_IMAGES - count }`; `Tap::RemoveImage(id)`.
 - Submit (button and keyboard): allowed with an empty field when images are attached.
 - `Input` gains `images: &'a mut ComposerImages`, borrowed like `field` (owned by the Activity, and by
   the test `Rig` in `input/tests.rs`). `FrameParams` (`android/mod.rs`) carries the images for `Frame.images`.
-- `Mirror::send_prompt` and `App::send_prompt` take `&mut ComposerImages` and clear it only when they
-  return `Action::SendAll`. They keep returning `Option<Action>`, which
+- `Mirror::send_prompt` and `App::send_prompt` take `&mut ComposerImages` and, when they return
+  `Action::SendAll`, set its `sending` to the sent text instead of clearing it. They keep returning `Option<Action>`, which
   is `Action::SendAll(Vec<ClientMsg>)` for an image message (a new `perform` arm in
   `android/mod.rs`); the empty-text early return applies only when there are no images. With images: refused with a notice
   when the host lacks `status.images` ("the host's fontaine cannot receive images"), when a subagent
   is on screen ("images can only be sent to the main conversation"), and for a `/` or `!` line
   ("images are sent with a message, not a command"); the images stay in the composer on refusal.
-  Otherwise it builds `device::image_prompt` and clears the images.
+  Otherwise it builds `device::image_prompt`, records its `message_id` as the mirror's
+  `images_in_flight: Option<String>`, and marks the images `sending`.
+- **Images leave the composer only on `Accepted`.** The mirror settles `images_in_flight` into
+  `ImageOutcome::{Delivered, Kept}`. `Accepted` with that id gives `Delivered`. `PromptRejected`
+  with that id (its notice as today) gives `Kept`. So does the end of the link without a reply:
+  `Reconnecting`, `link_down` (pause, `SessionDown`) or the session's end, with the notice "the
+  images may not have reached the host; check the transcript before sending again". A reply for any
+  other id changes nothing. The Activity drains `App::take_image_outcome()` each frame, as it
+  drains `take_superseded`. `Delivered` clears the images. `Kept` clears `sending` and puts its text
+  back in the field when the field is empty, so the person can remove an image or resend. A drop after
+  the host queued the message but before `Accepted` arrived can lead to a resend that duplicates it;
+  the notice and the mirrored `[image attached: …]` line let the person see that. A host that never
+  answers on a live link leaves the images locked until the link or session ends. There is no
+  timer, because host replies are immediate (`tell` runs in the connection loop).
 - The attach button and chips show only on the session screen while the host advertises
   `images` and the main conversation is on screen.
 
@@ -257,7 +273,8 @@ reconnects on resume.
 4. **Host TUI**: `image_prompt` impl (scratch from `self.state.scratch`), `into_submission` mapping,
    `images: true` in the status; tests.
 5. **Android portable**: `composer_images.rs`, `Tap`/`Effect` additions, submit rules,
-   `Mirror::send_prompt` image path, `Action::SendAll`, UI chips/button + `Frame.images`; tests.
+   `Mirror::send_prompt` image path, `images_in_flight` / `ImageOutcome` / `App::take_image_outcome`,
+   `Action::SendAll`, UI chips/button + `Frame.images`; tests.
 6. **Android platform**: Java picker + decode/encode + natives, `image_bridge.rs`, `Effect::PickImages`
    calling `FontaineActivity.pickImages(max)` through `jni_bridge::with_activity` (as `showKeyboard`
    in `ime_bridge.rs:109-114`), `Thumbs` textures, `build-apk.sh` export list.
@@ -339,7 +356,11 @@ Unit and integration tests, all offline:
 - **Android portable**: reducer — pick adds chips up to `MAX_IMAGES` (extras dropped with a
   notice), remove by id, `Tap::PickImages` yields `Effect::PickImages { max }`, submit with empty
   text and images sends, without images it doesn't; mirror — image send produces parts then
-  `ImagePrompt` and clears images; refusals (no capability, agent view, `/`/`!` line) keep the
+  `ImagePrompt` and marks the images `sending` (a second image send, add and remove are refused);
+  `Accepted` for that id gives `Delivered` and the images clear, an `Accepted` for another id does
+  nothing; `PromptRejected` for that id, `Reconnecting`, `link_down` and the session's end each
+  give `Kept`: the images stay, `sending` clears, the text returns to an empty field, and the
+  not-delivered notice shows for the link cases; refusals (no capability, agent view, `/`/`!` line) keep the
   images; UI harness — attach button and chips appear only with the capability, tapping "×" yields
   `Tap::RemoveImage`, tapping attach yields `Tap::PickImages`, chips raise `composer_h`; app — a
   pause with the picker open keeps `Screen::Session` and `selected`.
@@ -360,9 +381,8 @@ The Java picker, decode and GL texture upload run only on a device (no Android e
 
 - 2026-12-20: the queue display and `take_announcement` show an image message as its text plus
   ` [N image(s)]` (just the suffix for empty text), via `Queued::display()`.
-
-## Open Questions
-
-- Link drop or activity pause mid-upload: should the composer keep its images until `Accepted` or
-  `PromptRejected` arrives for that `message_id` (and what then when no reply comes), or clear them
-  at send? It changes the composer's clearing semantics.
+- AFK: 2026-12-20: the composer keeps sent images (locked) until `Accepted` for that `message_id`
+  clears them. `PromptRejected`, a link drop, a pause or the session's end without a reply
+  unlocks them (the link cases with a "may not have reached the host" notice), with no timer — so a dropped upload
+  never silently loses what the person picked, and only the link events the app already receives
+  are reused.
