@@ -292,8 +292,8 @@ impl Input<'_> {
 
     /// Attaches a picked image. The first one ties the images to the open session, so they
     /// survive a pause that leaves the session and are dropped when another one is opened.
-    pub fn attach_image(&mut self, label: String, jpeg: Vec<u8>, thumb: Thumb) -> Added {
-        let (added, _) = self.images.add(label, jpeg, thumb);
+    pub fn attach_image(&mut self, jpeg: Vec<u8>, thumb: Thumb) -> Added {
+        let (added, _) = self.images.add(jpeg, thumb);
         if added == Added::Yes && self.images.owner().is_none() {
             self.images.set_owner(self.app.selected());
         }

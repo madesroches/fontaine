@@ -15,7 +15,6 @@ pub struct Thumb {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Picked {
     pub id: u64,
-    pub label: String,
     pub jpeg: Vec<u8>,
     pub thumb: Thumb,
 }
@@ -82,7 +81,7 @@ impl ComposerImages {
     }
 
     /// Attaches an image; `None` when it is refused, with the reason in `Added`.
-    pub fn add(&mut self, label: String, jpeg: Vec<u8>, thumb: Thumb) -> (Added, Option<u64>) {
+    pub fn add(&mut self, jpeg: Vec<u8>, thumb: Thumb) -> (Added, Option<u64>) {
         if self.is_sending() {
             return (Added::Locked, None);
         }
@@ -91,12 +90,7 @@ impl ComposerImages {
         }
         let id = self.next_id;
         self.next_id += 1;
-        self.items.push(Picked {
-            id,
-            label,
-            jpeg,
-            thumb,
-        });
+        self.items.push(Picked { id, jpeg, thumb });
         (Added::Yes, Some(id))
     }
 
@@ -171,40 +165,40 @@ mod tests {
         }
     }
 
-    fn add(images: &mut ComposerImages, label: &str) -> (Added, Option<u64>) {
-        images.add(label.into(), vec![1, 2, 3], thumb())
+    fn add(images: &mut ComposerImages) -> (Added, Option<u64>) {
+        images.add(vec![1, 2, 3], thumb())
     }
 
     #[test]
     fn images_are_capped_and_extras_refused() {
         let mut images = ComposerImages::default();
-        for n in 0..MAX_IMAGES {
-            assert_eq!(add(&mut images, &format!("{n}")).0, Added::Yes);
+        for _ in 0..MAX_IMAGES {
+            assert_eq!(add(&mut images).0, Added::Yes);
         }
         assert!(images.is_full());
-        assert_eq!(add(&mut images, "extra"), (Added::Full, None));
+        assert_eq!(add(&mut images), (Added::Full, None));
         assert_eq!(images.room(), 0);
     }
 
     #[test]
     fn an_image_is_removed_by_id_and_ids_are_not_reused() {
         let mut images = ComposerImages::default();
-        let (_, a) = add(&mut images, "a");
-        let (_, b) = add(&mut images, "b");
+        let (_, a) = add(&mut images);
+        let (_, b) = add(&mut images);
         assert!(images.remove(a.unwrap()));
         assert!(!images.remove(a.unwrap()));
         assert_eq!(images.items().len(), 1);
         assert_eq!(images.items()[0].id, b.unwrap());
-        let (_, c) = add(&mut images, "c");
+        let (_, c) = add(&mut images);
         assert_ne!(c, a);
     }
 
     #[test]
     fn nothing_changes_while_the_images_are_on_their_way() {
         let mut images = ComposerImages::default();
-        let (_, id) = add(&mut images, "a");
+        let (_, id) = add(&mut images);
         images.start_sending("look");
-        assert_eq!(add(&mut images, "b"), (Added::Locked, None));
+        assert_eq!(add(&mut images), (Added::Locked, None));
         assert!(!images.remove(id.unwrap()));
         assert_eq!(images.take_unsent_text().as_deref(), Some("look"));
         assert!(!images.is_sending());

@@ -16,7 +16,6 @@ use crate::composer_images::Thumb;
 /// What Java reported since the last frame.
 pub enum Event {
     Picked {
-        label: String,
         jpeg: Vec<u8>,
         thumb: Thumb,
     },
@@ -56,7 +55,6 @@ fn read_bytes(env: &mut jni::Env<'_>, bytes: &JByteArray) -> jni::errors::Result
 pub extern "system" fn Java_dev_fontaine_remote_FontaineActivity_nativeImagePicked(
     mut env: EnvUnowned,
     _class: JClass,
-    label: JString,
     jpeg: JByteArray,
     w: jint,
     h: jint,
@@ -64,21 +62,16 @@ pub extern "system" fn Java_dev_fontaine_remote_FontaineActivity_nativeImagePick
 ) {
     let read = env
         .with_env(|env| -> jni::errors::Result<_> {
-            Ok((
-                read_string(env, &label)?,
-                read_bytes(env, &jpeg)?,
-                read_bytes(env, &rgba)?,
-            ))
+            Ok((read_bytes(env, &jpeg)?, read_bytes(env, &rgba)?))
         })
         .into_outcome();
     let event = match read {
-        jni::Outcome::Ok((label, jpeg, rgba)) => {
+        jni::Outcome::Ok((jpeg, rgba)) => {
             let (w, h) = (u32::try_from(w).unwrap_or(0), u32::try_from(h).unwrap_or(0));
             if w == 0 || h == 0 || rgba.len() != (w as usize) * (h as usize) * 4 {
-                Event::Failed(format!("cannot show {label}"))
+                Event::Failed("cannot show a picked image".to_string())
             } else {
                 Event::Picked {
-                    label,
                     jpeg,
                     thumb: Thumb { w, h, rgba },
                 }

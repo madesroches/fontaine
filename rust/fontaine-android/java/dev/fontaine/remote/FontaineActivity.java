@@ -53,8 +53,8 @@ public class FontaineActivity extends NativeActivity {
 
     static native void nativeImeSubmit();
 
-    /** One picked image: its name, the JPEG to send and an RGBA thumbnail of w x h pixels. */
-    static native void nativeImagePicked(String label, byte[] jpeg, int w, int h, byte[] rgba);
+    /** One picked image: the JPEG to send and an RGBA thumbnail of w x h pixels. */
+    static native void nativeImagePicked(byte[] jpeg, int w, int h, byte[] rgba);
 
     /** An image could not be read, or the picker could not open. */
     static native void nativeImageFailed(String why);
@@ -232,7 +232,7 @@ public class FontaineActivity extends NativeActivity {
             Bitmap rgba = thumb.copy(Bitmap.Config.ARGB_8888, false);
             ByteBuffer pixels = ByteBuffer.allocate(rgba.getByteCount());
             rgba.copyPixelsToBuffer(pixels);
-            nativeImagePicked(labelOf(uri, n), jpeg, rgba.getWidth(), rgba.getHeight(), pixels.array());
+            nativeImagePicked(jpeg, rgba.getWidth(), rgba.getHeight(), pixels.array());
             if (rgba != thumb) {
                 rgba.recycle();
             }

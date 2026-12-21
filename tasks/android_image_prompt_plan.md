@@ -198,9 +198,10 @@ per image: decodes (`ImageDecoder` on API 28+, which applies EXIF orientation; `
 `inSampleSize` plus `ExifInterface` rotation below), scales so the long edge is at most 1568 px,
 flattens alpha onto white, encodes JPEG quality 85 (dropping quality to stay under
 `MAX_IMAGE_BYTES`), builds an RGBA thumbnail with a 160 px long edge, then calls
-`static native void nativeImagePicked(String label, byte[] jpeg, int w, int h, byte[] rgba)`, or
-`nativeImageFailed(String why)` for an image it cannot read. The label is the display name from
-the content resolver, falling back to `image-<n>.jpg`. If the launch itself throws (no activity
+`static native void nativeImagePicked(byte[] jpeg, int w, int h, byte[] rgba)`, or
+`nativeImageFailed(String why)` for an image it cannot read. The display name from
+the content resolver, falling back to `image-<n>.jpg`, only names an unreadable image in the
+Java-side `nativeImageFailed` text. If the launch itself throws (no activity
 handles the intent), `pickImages` reports it through `nativeImageFailed`. Both natives join the `llvm-nm` export list
 in `build-apk.sh`.
 
@@ -211,7 +212,7 @@ pending queue; the activity drains it each frame into `Input::images_picked` / a
 
 **Portable state and reducer.**
 - `src/composer_images.rs` (portable, host-tested):
-  `struct Picked { id: u64, label: String, jpeg: Vec<u8>, thumb: Thumb }`,
+  `struct Picked { id: u64, jpeg: Vec<u8>, thumb: Thumb }`,
   `struct Thumb { w: u32, h: u32, rgba: Vec<u8> }`, and `ComposerImages` (add with the
   `MAX_IMAGES` cap — extras are dropped with a notice; remove by id; clear), plus
   `sending: Option<String>`, the text of the message whose images are on their way. While it is

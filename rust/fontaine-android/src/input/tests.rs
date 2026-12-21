@@ -384,10 +384,9 @@ fn chrome_after_follows_the_taps() {
     assert_eq!(chrome_after(Chrome::Drawer, &Tap::Copy), Chrome::Drawer);
 }
 
-fn picked(rig: &mut Rig, label: &str) -> u64 {
+fn picked(rig: &mut Rig) -> u64 {
     rig.images
         .add(
-            label.into(),
             vec![1, 2, 3],
             Thumb {
                 w: 1,
@@ -417,15 +416,15 @@ fn picking_asks_for_what_room_is_left_and_only_from_a_host_with_images() {
             max: fontaine_remote::MAX_IMAGES
         }]
     );
-    picked(&mut rig, "a");
+    picked(&mut rig);
     assert_eq!(
         rig.tap(Tap::PickImages),
         [Effect::PickImages {
             max: fontaine_remote::MAX_IMAGES - 1
         }]
     );
-    for n in 1..fontaine_remote::MAX_IMAGES {
-        picked(&mut rig, &n.to_string());
+    for _ in 1..fontaine_remote::MAX_IMAGES {
+        picked(&mut rig);
     }
     assert!(rig.tap(Tap::PickImages).is_empty());
 }
@@ -433,8 +432,8 @@ fn picking_asks_for_what_room_is_left_and_only_from_a_host_with_images() {
 #[test]
 fn an_image_is_removed_by_its_id() {
     let mut rig = Rig::session();
-    let a = picked(&mut rig, "a");
-    let b = picked(&mut rig, "b");
+    let a = picked(&mut rig);
+    let b = picked(&mut rig);
     rig.tap(Tap::RemoveImage(a));
     assert_eq!(rig.images.items().len(), 1);
     assert_eq!(rig.images.items()[0].id, b);
@@ -445,7 +444,7 @@ fn submitting_with_images_and_no_text_sends_and_without_images_does_not() {
     let mut rig = Rig::session();
     with_images_host(&mut rig);
     assert!(rig.input().after_events(None, &[], true).is_empty());
-    picked(&mut rig, "a");
+    picked(&mut rig);
     let effects = rig.input().after_events(None, &[], true);
     assert!(
         effects.iter().any(|e| matches!(
@@ -461,7 +460,7 @@ fn submitting_with_images_and_no_text_sends_and_without_images_does_not() {
 fn a_refused_image_message_keeps_its_text_and_images() {
     let mut rig = Rig::session();
     with_images_host(&mut rig);
-    picked(&mut rig, "a");
+    picked(&mut rig);
     rig.field.replace_all("/cost");
     let effects = rig.tap(Tap::SubmitField);
     assert!(effects.is_empty(), "{effects:?}");
@@ -472,7 +471,7 @@ fn a_refused_image_message_keeps_its_text_and_images() {
 #[test]
 fn leaving_a_session_drops_its_unsent_images() {
     let mut rig = Rig::session();
-    picked(&mut rig, "a");
+    picked(&mut rig);
     rig.tap(Tap::Back);
     assert!(rig.images.is_empty());
 }
@@ -481,7 +480,7 @@ fn leaving_a_session_drops_its_unsent_images() {
 fn delivered_images_clear_and_kept_ones_unlock_and_return_the_text() {
     let mut rig = Rig::session();
     with_images_host(&mut rig);
-    picked(&mut rig, "a");
+    picked(&mut rig);
     rig.field.replace_all("look");
     rig.tap(Tap::SubmitField);
     assert!(rig.field.is_empty() && rig.images.is_sending());
@@ -499,7 +498,7 @@ fn delivered_images_clear_and_kept_ones_unlock_and_return_the_text() {
 fn a_pause_while_images_are_on_their_way_keeps_them_and_the_text_for_the_return() {
     let mut rig = Rig::session();
     with_images_host(&mut rig);
-    picked(&mut rig, "a");
+    picked(&mut rig);
     rig.field.replace_all("look");
     rig.tap(Tap::SubmitField);
     rig.app.pause();
@@ -526,10 +525,7 @@ fn unsent_images_survive_a_pause_only_for_their_own_session() {
     let mut rig = Rig::session();
     rig.app.on_controller_event(up(10, 1));
     with_images_host(&mut rig);
-    assert_eq!(
-        rig.input().attach_image("a".into(), vec![1], thumb()),
-        Added::Yes
-    );
+    assert_eq!(rig.input().attach_image(vec![1], thumb()), Added::Yes);
     rig.field.replace_all("draft");
     assert_eq!(rig.images.owner(), Some(session_key(9)));
     rig.app.pause();
@@ -555,7 +551,7 @@ fn pair_another_session(rig: &mut Rig) {
 fn a_pairing_that_puts_up_another_session_drops_unsent_images() {
     let mut rig = Rig::session();
     with_images_host(&mut rig);
-    picked(&mut rig, "a");
+    picked(&mut rig);
     rig.images.set_owner(Some(session_key(9)));
     pair_another_session(&mut rig);
     rig.input().after_events(None, &[], false);
@@ -567,7 +563,7 @@ fn a_pairing_that_puts_up_another_session_drops_unsent_images() {
 fn a_pairing_that_puts_up_another_session_abandons_images_in_flight() {
     let mut rig = Rig::session();
     with_images_host(&mut rig);
-    picked(&mut rig, "a");
+    picked(&mut rig);
     rig.images.set_owner(Some(session_key(9)));
     rig.field.replace_all("look");
     rig.tap(Tap::SubmitField);
@@ -586,7 +582,7 @@ fn images_in_flight_never_unlock_into_another_session() {
     let mut rig = Rig::session();
     rig.app.on_controller_event(up(10, 1));
     with_images_host(&mut rig);
-    picked(&mut rig, "a");
+    picked(&mut rig);
     rig.field.replace_all("look");
     rig.tap(Tap::SubmitField);
     rig.tap(Tap::Back);

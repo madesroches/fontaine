@@ -570,7 +570,6 @@ fn with_images(app: &mut App) {
 fn one_image() -> ComposerImages {
     let mut images = ComposerImages::default();
     images.add(
-        "a".into(),
         vec![1, 2, 3],
         Thumb {
             w: 1,
@@ -605,7 +604,6 @@ fn an_image_message_is_parts_then_the_prompt_and_locks_the_images() {
     assert_eq!(
         images
             .add(
-                "b".into(),
                 vec![1],
                 Thumb {
                     w: 1,
