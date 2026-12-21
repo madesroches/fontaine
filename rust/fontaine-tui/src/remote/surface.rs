@@ -463,7 +463,10 @@ impl RemoteSurface {
             node: from.clone(),
             message_id: message_id.clone(),
         };
-        let entry_for_cleanup = entry.clone();
+        let written = match &entry {
+            Queued::Attached { files, .. } => files.clone(),
+            _ => Vec::new(),
+        };
         match self.steering.queue_remote(by, entry) {
             Ok(_) => {
                 self.audit(
@@ -475,9 +478,7 @@ impl RemoteSurface {
                 Handled::Accepted { message_id }
             }
             Err(_) => {
-                if let Queued::Attached { files, .. } = &entry_for_cleanup {
-                    remove_files(files);
-                }
+                remove_files(&written);
                 Handled::Rejected {
                     message_id,
                     reason: Reason::InboxFull,
@@ -666,9 +667,14 @@ impl HostSession for RemoteSurface {
             };
         }
         let Some(scratch) = self.state.scratch.as_ref() else {
-            return Handled::Notice {
-                severity: Level::Warning,
-                text: "this session has no scratch directory for images".to_string(),
+            self.note(
+                Level::Warning,
+                "this session has no scratch directory for images".to_string(),
+            );
+            // A reply that names the message, or the device's images stay locked.
+            return Handled::Rejected {
+                message_id,
+                reason: Reason::Closed,
             };
         };
         let mut kinds = Vec::with_capacity(images.len());
@@ -683,24 +689,36 @@ impl HostSession for RemoteSurface {
                 }
             }
         }
+        static NEXT_IMAGE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let stamp = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|elapsed| elapsed.as_millis())
             .unwrap_or_default();
         let mut files: Vec<QueuedFile> = Vec::with_capacity(images.len());
-        for (n, (image, kind)) in images.iter().zip(&kinds).enumerate() {
+        for (image, kind) in images.iter().zip(&kinds) {
+            let n = NEXT_IMAGE.fetch_add(1, Ordering::Relaxed);
             let name = format!("remote-{stamp}-{n}.{}", kind.extension());
             let path = scratch.join(&name);
-            let written =
-                std::fs::create_dir_all(scratch).and_then(|()| std::fs::write(&path, image));
+            let written = std::fs::create_dir_all(scratch).and_then(|()| {
+                use std::io::Write as _;
+                std::fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(&path)?
+                    .write_all(image)
+            });
             if let Err(e) = written {
                 remove_files(&files);
-                return Handled::Notice {
-                    severity: Level::Warning,
-                    text: format!(
+                self.note(
+                    Level::Warning,
+                    format!(
                         "could not save {name} in the session's scratch directory: {}",
                         fontaine_sdk::tools::error_chain::chain(&e)
                     ),
+                );
+                return Handled::Rejected {
+                    message_id,
+                    reason: Reason::Closed,
                 };
             }
             files.push(QueuedFile {
@@ -1055,10 +1073,13 @@ mod tests {
             String::new(),
             vec![PNG.to_vec()],
         );
-        assert!(matches!(
+        assert_eq!(
             handled,
-            Handled::Notice { text, .. } if text.contains("no scratch directory")
-        ));
+            Handled::Rejected {
+                message_id: "m1".into(),
+                reason: Reason::Closed
+            }
+        );
     }
 
     #[test]

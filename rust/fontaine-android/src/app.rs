@@ -17,7 +17,7 @@ use crate::commands;
 use crate::composer_images::{ComposerImages, ImageOutcome};
 use crate::layout;
 use crate::link;
-use crate::mirror::Mirror;
+use crate::mirror::{IMAGES_MAYBE_LOST, Mirror};
 
 /// One mode a device may pick.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -651,6 +651,8 @@ impl App {
         for live in self.sessions.iter_mut().filter(|s| gone(s)) {
             if let Some(outcome) = live.mirror.ended() {
                 self.ended_outcome = Some(outcome);
+                // The mirror is dropped below, and with it its own notice.
+                self.notice = Some(IMAGES_MAYBE_LOST.to_string());
             }
         }
         self.sessions.retain(|s| !gone(s));

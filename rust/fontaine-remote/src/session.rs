@@ -62,7 +62,10 @@ pub trait HostSession: Send + Sync {
     fn client_message(&self, from: &Sender, label: &str, message: ClientMsg) -> Handled;
 
     /// A message with images from a device. Each image is the bytes as uploaded, unchecked. The
-    /// default is for a host that does not advertise `Status::images`.
+    /// default is for a host that does not advertise `Status::images`. Unlike the others it may
+    /// block briefly on disk I/O to save the images.
+    /// Answer a failure with `Handled::Rejected`: a `Notice` names no message, so the device's
+    /// images would stay locked.
     fn image_prompt(
         &self,
         from: &Sender,

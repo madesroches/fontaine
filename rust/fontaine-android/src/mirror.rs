@@ -149,7 +149,19 @@ impl Mirror {
             return None;
         }
         if !images.is_empty() {
-            return self.send_images(text, images);
+            if self.images_allowed() {
+                return self.send_images(text, images);
+            }
+            // The images wait for a view that takes them; the text alone goes on.
+            if text.is_empty() {
+                let why = if self.viewing.is_some() {
+                    IMAGES_MAIN_ONLY
+                } else {
+                    IMAGES_OLD_HOST
+                };
+                self.set_notice(why.to_string());
+                return None;
+            }
         }
         if text.len() > MAX_MESSAGE_BYTES {
             self.set_notice(format!(

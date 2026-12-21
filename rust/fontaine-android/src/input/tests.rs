@@ -460,13 +460,21 @@ fn submitting_with_images_and_no_text_sends_and_without_images_does_not() {
 #[test]
 fn a_refused_image_message_keeps_its_text_and_images() {
     let mut rig = Rig::session();
+    with_images_host(&mut rig);
     picked(&mut rig, "a");
-    rig.field.replace_all("look");
-    // The host does not take images.
+    rig.field.replace_all("/cost");
     let effects = rig.tap(Tap::SubmitField);
     assert!(effects.is_empty(), "{effects:?}");
-    assert_eq!(rig.field.as_str(), "look");
+    assert_eq!(rig.field.as_str(), "/cost");
     assert_eq!(rig.images.len(), 1);
+}
+
+#[test]
+fn leaving_a_session_drops_its_unsent_images() {
+    let mut rig = Rig::session();
+    picked(&mut rig, "a");
+    rig.tap(Tap::Back);
+    assert!(rig.images.is_empty());
 }
 
 #[test]

@@ -177,7 +177,10 @@ impl Input<'_> {
                     _ => return effects,
                 };
                 // A refused image message keeps its text with its images.
-                if action.is_none() && !self.images.is_empty() {
+                if action.is_none()
+                    && *self.app.screen() == Screen::Session
+                    && !self.images.is_empty()
+                {
                     return effects;
                 }
                 self.field.clear();
@@ -201,7 +204,13 @@ impl Input<'_> {
             Tap::ConfirmPairing => perform(&mut effects, self.app.confirm_pairing()),
             Tap::OpenScan => self.app.open_scan(),
             Tap::DeclinePairing => self.app.decline_pairing(),
-            Tap::OpenSession(key) => self.app.open_session(key),
+            Tap::OpenSession(key) => {
+                // Images belong to the session they were attached in; ones on their way settle later.
+                if !self.images.is_sending() {
+                    self.images.clear();
+                }
+                self.app.open_session(key);
+            }
             Tap::ForgetBinding(id) => effects.push(Effect::Perform(self.app.forget(id))),
             Tap::Interrupt => perform(&mut effects, self.app.interrupt()),
             Tap::ViewAgent(agent) => {
@@ -234,6 +243,9 @@ impl Input<'_> {
             Tap::Question(option) => perform(&mut effects, self.app.answer_question(option)),
             Tap::Back => {
                 *self.chrome = chrome_after(*self.chrome, &Tap::Back);
+                if *self.app.screen() == Screen::Session && !self.images.is_sending() {
+                    self.images.clear();
+                }
                 let action = self.app.back_home();
                 effects.push(Effect::RefreshBindings);
                 perform(&mut effects, action);
@@ -249,6 +261,11 @@ impl Input<'_> {
             ImageOutcome::Delivered => self.images.clear(),
             ImageOutcome::Kept => {
                 let text = self.images.take_unsent_text();
+                // The person left that session while the images were on their way.
+                if *self.app.screen() != Screen::Session {
+                    self.images.clear();
+                    return;
+                }
                 if let Some(text) = text.filter(|_| self.field.is_empty()) {
                     self.field.replace_all(&text);
                     self.ime.note_wholesale();
@@ -311,7 +328,8 @@ impl Input<'_> {
                 submitted = true;
             }
         }
-        if submitted && (!self.field.is_empty() || !self.images.is_empty()) {
+        let has_images = *self.app.screen() == Screen::Session && !self.images.is_empty();
+        if submitted && (!self.field.is_empty() || has_images) {
             effects.extend(self.tap(Tap::SubmitField));
         }
         effects

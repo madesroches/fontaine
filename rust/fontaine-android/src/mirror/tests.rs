@@ -681,7 +681,7 @@ fn refusals_keep_the_images_unlocked() {
     // No capability.
     let mut app = paired();
     let mut images = one_image();
-    assert!(app.send_prompt("look", &mut images).is_none());
+    assert!(app.send_prompt("", &mut images).is_none());
     assert_eq!(app.view().notice, Some(IMAGES_OLD_HOST));
     assert!(!images.is_sending() && images.len() == 1);
     // A command line.
@@ -695,7 +695,28 @@ fn refusals_keep_the_images_unlocked() {
     let mut app = with_agents();
     with_images(&mut app);
     app.view_agent(Some("a1"));
-    assert!(app.send_prompt("look", &mut images).is_none());
+    assert!(app.send_prompt("", &mut images).is_none());
     assert_eq!(app.view().notice, Some(IMAGES_MAIN_ONLY));
+    assert!(!images.is_sending() && images.len() == 1);
+}
+
+#[test]
+fn text_goes_alone_where_images_are_not_taken_and_the_images_stay() {
+    let mut images = one_image();
+    // A host without the capability.
+    let mut app = paired();
+    assert!(matches!(
+        app.send_prompt("look", &mut images),
+        Some(Action::Send(_))
+    ));
+    assert!(!images.is_sending() && images.len() == 1);
+    // A subagent on screen.
+    let mut app = with_agents();
+    with_images(&mut app);
+    app.view_agent(Some("a1"));
+    assert!(matches!(
+        app.send_prompt("look", &mut images),
+        Some(Action::Send(ClientMsg::AgentMessage { .. }))
+    ));
     assert!(!images.is_sending() && images.len() == 1);
 }

@@ -208,7 +208,9 @@ When the host supports it, the message field has an attach button on its left. I
 phone's picker (up to 4 images at once, 4 in a message); no storage permission is needed. Each
 picked image shows as a thumbnail above the field with an × to remove it. Send with the Send button
 or the keyboard, with or without text. Images go with a plain message, not a command: a line that
-starts with `/` or `!`, and a subagent's view, are refused with a notice and keep the images.
+starts with `/` or `!` is refused with a notice and keeps the images. In a subagent's view, or on a host
+without image support, a message goes as text alone and the images stay attached. Leaving a session
+drops the images attached in it.
 
 The app resizes each image to at most 1568 px on its long edge and sends it as JPEG, so a large
 photo is small on the wire. While the images are on their way they are dimmed and cannot be changed.
