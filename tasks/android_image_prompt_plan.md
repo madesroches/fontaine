@@ -104,7 +104,9 @@ pub fn image_prompt(message_id: String, text: &str, images: &[Vec<u8>]) -> Vec<C
 ### Host assembly (`fontaine-remote/src/server.rs`)
 
 The per-connection `run` loop owns one `Upload` (at most one message's images in flight per
-connection):
+connection). `run` handles `ImagePart`/`ImagePrompt` itself before calling `dispatch` (whose `_ => {}`
+arm and `precheck`'s `_ => None` would otherwise let them through); `RemoteSurface::client_message`,
+which has no wildcard, lists them with `Hello`/`Ping`/`Bye` as unreachable/silent:
 
 ```rust
 struct Upload { message_id: String, images: Vec<Vec<u8>>, totals: Vec<usize>, failed: Option<Reason> }
@@ -134,6 +136,11 @@ fn image_prompt(&self, from: &Sender, label: &str, message_id: String, text: Str
 }
 ```
 
+A link drop mid-upload loses the upload (it is per connection, while the controller's input channel
+survives the reconnect): leftover parts reach the new connection mid-image and get one `Malformed`
+reply, which the device shows as its rejection notice; the images were already cleared, so they
+must be re-picked.
+
 Memory: one connection buffers at most `MAX_IMAGES × MAX_IMAGE_BYTES` (20 MiB); the host writes
 images to disk before queueing, so queued messages hold paths only.
 
@@ -147,10 +154,10 @@ pub struct QueuedFile { pub label: String, pub path: PathBuf, pub mime: String, 
 pub enum Queued { …, Attached { text: String, files: Vec<QueuedFile> } }
 ```
 
-`raw()` returns `text`. `deliverable_head` stays `Message`-only, so steering never flattens an
+`mime` is a `String` because `ImageMediaType` is not `Eq`. `raw()` returns `text`. `deliverable_head` stays `Message`-only, so steering never flattens an
 image message into tool-result text: it waits for the turn to end, as a TUI message with chips
 does today. Every exhaustive `match` on `Queued` gets the new arm (the queue display shows its text
-plus ` [N images]`).
+plus ` [N images]`; see Open Questions).
 
 ### Host session (`fontaine-tui`)
 
@@ -163,7 +170,8 @@ plus ` [N images]`).
   `Queued::Attached { text, files }`, audited as `message <id> with <n> images (<bytes> bytes)`.
   `InboxFull` deletes the files it wrote.
 - `RemoteLine::into_submission` maps `Queued::Attached` to `Submission::Attached`, converting each
-  `QueuedFile` to `PendingAttachment` (`ImageMediaType::from_mime_type`). The rest of the path
+  `QueuedFile` to `PendingAttachment` (`ImageMediaType::from_mime_type` returns `Option`; `None` is an
+  invariant violation, since the host wrote the MIME from the sniff, so `expect`). The rest of the path
   (user line with the `[remote …]` prefix, `into_attachment` re-check, `[image attached: …]` line
   mirrored to the device, ledger labels, model without image support → the core's text note) is
   unchanged.
@@ -172,8 +180,10 @@ plus ` [N images]`).
 ### Android app
 
 **Picking (Java, `FontaineActivity`).** `pickImages(int max)` posts to the UI thread and starts:
-`MediaStore.ACTION_PICK_IMAGES` with `EXTRA_PICK_IMAGES_MAX` when available (API 33+, or 30+ with
-the SDK-extension backport), else `ACTION_GET_CONTENT` with `image/*` and `EXTRA_ALLOW_MULTIPLE`.
+`MediaStore.ACTION_PICK_IMAGES` when available (API 33+, or 30+ with the SDK-extension backport),
+with `EXTRA_PICK_IMAGES_MAX` only when `max > 1` (Android returns `RESULT_CANCELED` for a max of 1;
+without the extra the picker is single-select), else `ACTION_GET_CONTENT` with `image/*` and
+`EXTRA_ALLOW_MULTIPLE` only when `max > 1`.
 No AndroidX and no storage permission. `onActivityResult` hands the URIs to a worker thread that,
 per image: decodes (`ImageDecoder` on API 28+, which applies EXIF orientation; `BitmapFactory` with
 `inSampleSize` plus `ExifInterface` rotation below), scales so the long edge is at most 1568 px,
@@ -195,8 +205,9 @@ pending queue; the activity drains it each frame into `Input::images_picked` / a
   `MAX_IMAGES` cap — extras are dropped with a notice; remove by id; take all).
 - `Tap::PickImages` → `Effect::PickImages { max: MAX_IMAGES - count }`; `Tap::RemoveImage(id)`.
 - Submit (button and keyboard): allowed with an empty field when images are attached.
-- `Mirror::send_prompt(text, images)` returns `Vec<Action>`-compatible output
-  (`Action::SendAll(Vec<ClientMsg>)` for an image message). With images: refused with a notice
+- `Mirror::send_prompt(text, images)` and `App::send_prompt` keep returning `Option<Action>`, which
+  is `Action::SendAll(Vec<ClientMsg>)` for an image message (a new `perform` arm in
+  `android/mod.rs`); the empty-text early return applies only when there are no images. With images: refused with a notice
   when the host lacks `status.images` ("the host's fontaine cannot receive images"), when a subagent
   is on screen ("images can only be sent to the main conversation"), and for a `/` or `!` line
   ("images are sent with a message, not a command"); the images stay in the composer on refusal.
@@ -212,9 +223,13 @@ pending queue; the activity drains it each frame into `Input::images_picked` / a
 from `Thumb.rgba` when first seen, deleted when its image leaves the composer, and dropped with
 the surface (re-uploaded from the retained RGBA after `InitWindow`), before `gl` drops.
 
-**Activity pause.** Opening the picker pauses the activity, which stops the controller as today;
-the composer state is in the portable `Input`, which outlives the pause, so text and images are
-still there and the link reconnects on resume.
+**Activity pause.** Opening the picker pauses the activity, which stops the controller as today.
+`App::pause` (`app.rs:421-440`) would clear `selected` and move `Screen::Session` to `Screen::Home`,
+so a "picker open" flag, set when `Effect::PickImages` runs and cleared on the result or resume,
+exempts the pause from that reset (like the camera-permission exemption for the scan/confirm
+screens). `ComposerImages` lives next to `field` in the Activity-owned state, not in `Input` (a
+struct of borrows rebuilt each call), so text and images are still there and the link reconnects on
+resume.
 
 ## Implementation Steps
 
@@ -223,9 +238,8 @@ still there and the link reconnects on resume.
 2. **Server**: `Upload` state and the rules above in `server.rs::run`/`dispatch`;
    `HostSession::image_prompt` default; loopback tests (`tests/loopback.rs`, whose `Session`
    overrides `image_prompt`).
-3. **SDK**: `QueuedFile`, `Queued::Attached`, arms in every `Queued` match
-   (`steering.rs`, `child_runner.rs`, `fontaine/src/claude_compat/router.rs`,
-   `fontaine-tui` app/client_ui/surface/turn), steering tests.
+3. **SDK**: `QueuedFile`, `Queued::Attached`, arms in every `Queued` match (`steering.rs`;
+   `fontaine-tui` `ui/turn.rs` `group`, `remote/client_ui.rs`, surface), steering tests.
 4. **Host TUI**: scratch dir into `RemoteSurface`, `image_prompt` impl, `into_submission` mapping,
    `images: true` in the status; tests.
 5. **Android portable**: `composer_images.rs`, `Tap`/`Effect` additions, submit rules,
@@ -238,8 +252,7 @@ still there and the link reconnects on resume.
 
 - `rust/fontaine-remote/src/{protocol.rs,mirror.rs,device.rs,server.rs,session.rs}`,
   `rust/fontaine-remote/tests/loopback.rs`
-- `rust/fontaine-sdk/src/core/{steering.rs,child_runner.rs}`
-- `rust/fontaine/src/claude_compat/router.rs`
+- `rust/fontaine-sdk/src/core/steering.rs`
 - `rust/fontaine-tui/src/remote/{surface.rs,event.rs,client_ui.rs}`, `src/ui/{turn.rs,remote.rs}`,
   `src/app.rs` (where `RemoteSurface` is built / `Queued` matched)
 - `rust/fontaine-android/src/{composer_images.rs (new),input.rs,app.rs,mirror.rs,lib.rs}`,
@@ -268,19 +281,21 @@ still there and the link reconnects on resume.
 - **Picker only, no camera capture.** `ACTION_IMAGE_CAPTURE` needs a `FileProvider` (AndroidX) or a
   hand-written content provider; the NDK camera gives only grayscale luma. Left as a follow-up.
 
-## Decisions
-
 ## Documentation
 
 - `docs/android.md` — "In a session": attaching images (picker, up to 4, thumbnails, removal,
   sent with a message not a command, main conversation only, needs a host with image support,
   resized to 1568 px JPEG on the phone).
+- Correct statements the feature makes wrong: `docs/remote.md:314-315` (image paste is host-side, "no
+  host file or image path from a device"), `docs/remote.md:454` ("attachments and clipboard images are
+  host-side"), `docs/remote.md:364` (queue limit 16 × 8 KiB, no image messages), `docs/android.md:205-206`
+  (the app sends the same messages as `fontaine attach`, which has no image path).
 - `docs/remote.md` — the image messages, their limits (4 images, 5 MiB each, 32 KiB parts),
   the `images` capability, and that images are saved in the session scratch directory.
 - `tasks/fontaine_harness_plan.md` `## Decisions` — dated lines (end of the right subsections):
-  chunked image upload gated by `Status.images` (remote/TUI subsection); Java-side decode and JPEG
+  chunked image upload gated by `Status.images` (`### TUI`); Java-side decode and JPEG
   re-encode with no Rust image crate, and the platform picker without AndroidX with camera capture
-  deferred (Build and release subsection).
+  deferred (`### Build and release`).
 
 ## Testing Strategy
 
@@ -300,15 +315,17 @@ Unit and integration tests, all offline:
 - **Host TUI**: `image_prompt` writes sniffed files to scratch and queues `Queued::Attached` with
   the right MIME types; an unknown format is rejected and writes nothing; no scratch dir gives the
   notice; `InboxFull` removes the written files; `into_submission` yields
-  `Submission::Attached`; an end-to-end UI test drives a queued remote image message through
-  `converse_loop` with a deterministic model and asserts the request has an image part and the
-  transcript shows `[remote …]` and `[image attached: …]`; status publishes `images: true`.
+  `Submission::Attached` (a unit test: `Queued::Attached` → `Submission::Attached` with the right
+  media types), plus at most a `converse_loop` test asserting only the `[remote …]` and
+  `[image attached: …]` transcript lines (the image part itself is covered by existing tests);
+  status publishes `images: true`.
 - **Android portable**: reducer — pick adds chips up to `MAX_IMAGES` (extras dropped with a
   notice), remove by id, `Tap::PickImages` yields `Effect::PickImages { max }`, submit with empty
   text and images sends, without images it doesn't; mirror — image send produces parts then
   `ImagePrompt` and clears images; refusals (no capability, agent view, `/`/`!` line) keep the
   images; UI harness — attach button and chips appear only with the capability, tapping "×" yields
-  `Tap::RemoveImage`, tapping attach yields `Tap::PickImages`, chips raise `composer_h`.
+  `Tap::RemoveImage`, tapping attach yields `Tap::PickImages`, chips raise `composer_h`; app — a
+  pause with the picker open keeps `Screen::Session`, `selected` and the composer images.
 
 ## Manual Verification
 
@@ -321,4 +338,12 @@ The Java picker, decode and GL texture upload run only on a device (no Android e
 4. Remove one with "×", type "what is in this picture?", send; expected: the host transcript shows
    `[remote <phone>] what is in this picture?` and `[image attached: … · N KB]`, and the model
    describes the photo; the phone mirrors both lines.
-5. Pick 5 images; expected: 4 kept and a notice.
+
+## Open Questions
+
+- Queue display of image messages: apply the proposed fix? The ` [N images]` suffix has no data path
+  (the display is built from `queued_entries()` → `QueuedLine { raw, remote }`, `steering.rs:76-79`,
+  rendered at `ui/mod.rs:207-218`; `raw()` returns only text, so an empty-text image message shows
+  blank, and `take_announcement` (`steering.rs:332-353`) quotes `raw()` too). Proposed: an image-count
+  field on `QueuedLine`, or a `display()` on `Queued` used by both the queue display and
+  `take_announcement`, with a defined label for an empty-text image message.
