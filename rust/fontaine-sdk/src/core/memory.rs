@@ -2289,17 +2289,17 @@ mod tests {
     fn an_orphan_that_names_a_device_or_ends_in_a_backslash_is_skipped() {
         let (_tmp, dir) = store();
         std::fs::write(dir.join("con.md"), "x\n").unwrap();
-        let plan = plan(&dir);
+        let planned = plan(&dir);
         assert_eq!(
-            skip_reasons(&plan),
+            skip_reasons(&planned),
             [skip_of("con.md", "its name is a Windows device name")]
         );
 
         let (_tmp, dir) = store();
         std::fs::write(dir.join("x\\.md"), "x\n").unwrap();
-        let plan = plan(&dir);
+        let planned = plan(&dir);
         assert_eq!(
-            skip_reasons(&plan),
+            skip_reasons(&planned),
             [skip_of(
                 "x\\.md",
                 "its name ends in a backslash, which would escape the index link"
