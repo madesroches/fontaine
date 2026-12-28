@@ -82,7 +82,6 @@ pub struct RepairPlan { /* edits, skipped, new index text, original text, path *
 impl RepairPlan {
     pub fn edits(&self) -> &[Edit];
     pub fn skipped(&self) -> &[Skipped];
-    pub fn is_empty(&self) -> bool;
 }
 
 pub fn plan_repair(dir: &Path) -> io::Result<RepairPlan>;
@@ -300,7 +299,7 @@ row; its skip lines, if any, still go to stderr.
 - `rust/fontaine/src/doctor_cmd.rs` — terminal gate, `apply_fix`, audit, rebuilt Memory section,
   exit codes.
 - `rust/fontaine/tests/doctor_cmd.rs` — integration tests.
-- `docs/doctor.md`, `docs/memory.md`, `docs/headless.md`, `docs/permissions.md`,
+- `docs/doctor.md`, `docs/memory.md`, `docs/tools.md`, `docs/headless.md`, `docs/permissions.md`,
   `docs/telemetry.md`, `docs/index.md`, `CHANGELOG.md`, `tasks/fontaine_harness_plan.md`.
 
 ## Trade-offs
@@ -349,6 +348,10 @@ row; its skip lines, if any, still go to stderr.
   `## Integrity checks` holds the `--fix` cure table (a duplicate within one line is a report-only
   row), the terminal confirmation with no `--yes` and the headless refusal, the caps refusal, and
   that every edit is an audit record.
+- `docs/tools.md`: the memory-tool paragraph that says raw `write` and `edit` on the store's
+  files "remain available for repairing the store by hand, at the same gating" names `fontaine
+  doctor --fix` as the other repair path — a command, not a tool call, so neither gated nor
+  prompted by the pipeline — and points at [Auto memory](memory.md#curing).
 - `docs/headless.md`: the `doctor` command-table row gains `--fix` and the exit-1-on-refusal rule
   (a plan with edits and no confirming terminal).
 - `docs/permissions.md`: the audit-log paragraph notes that `doctor --fix` writes one
@@ -358,7 +361,9 @@ row; its skip lines, if any, still go to stderr.
   notes that `permission_mode = doctor` is not a session mode; the "Your own shell commands"
   section says `!` is no longer the only human-written audit record.
 - `docs/telemetry.md`: the `tool_decision` section notes that a `doctor --fix` edit produces no
-  telemetry event (its `memory`/`doctor_fix` audit record has no telemetry counterpart).
+  telemetry event (its `memory`/`doctor_fix` audit record has no telemetry counterpart), and the
+  `internal_error` row notes that a `doctor --fix` audit append that fails emits no event either:
+  `doctor` runs before telemetry is installed and reports the failure on stderr.
 - `docs/index.md`: the `doctor` entry drops "read-only" and names `--fix` for the auto-memory
   store.
 - `CHANGELOG.md` `## [Unreleased]` `### Added`: one entry for `fontaine doctor --fix`.
@@ -414,9 +419,12 @@ terminal):
 - `doctor --fix` on a store whose only orphan is skipped (its name is not a topic slug) prints the
   skip reason on stderr, prompts nothing and writes nothing.
 
-The audit-record write and the post-fix rebuild are asserted at the unit level because a terminal
-confirmation cannot be reached from an integration test; the terminal gate itself is asserted by
-the piped-stdin integration tests.
+The audit-record write is asserted at the unit level, because a terminal confirmation cannot be
+reached from an integration test; the terminal gate itself is asserted by the piped-stdin
+integration tests. The Memory-section splice and the exit-code decision live in `doctor_cmd::run`,
+which builds a runtime and resolves models and MCP servers before the applied branch, so no test
+reaches them — the `1` exit on an `Applied` whose `audit_error` is `Some` included; Manual
+Verification asserts the applied report and its exit code.
 
 ## Manual Verification
 
@@ -426,9 +434,10 @@ the piped-stdin integration tests.
 2. Run `fontaine doctor --fix` in a terminal and read the printed edits and the `Apply these edits?
    [y/N]` prompt: it lists the removed line with its number and text and the appended line with the
    orphan's first line.
-3. Answer `y`: the report ends with a `Memory` section carrying the `fixed` rows and no dangling or
-   orphan finding, `MEMORY.md` holds the appended line, and `<data dir>/audit/` has a new file with
-   one `doctor_fix` record per edit.
+3. Answer `y`: the command exits 0, the report ends with a `Memory` section carrying the `fixed`
+   rows and no dangling or orphan finding, `MEMORY.md` holds the appended line, and
+   `<data dir>/audit/` has a new file with one `doctor_fix` record per edit.
 
-A terminal prompt's rendering and the human confirmation experience are what no automated test
-reaches; the applied state itself is covered by the unit tests above.
+A terminal prompt's rendering, the human confirmation experience and the applied run's splice and
+exit code are what no automated test reaches; the `apply_fix` outcomes themselves are covered by
+the unit tests above.
