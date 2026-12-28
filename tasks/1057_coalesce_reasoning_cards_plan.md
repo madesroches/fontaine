@@ -75,10 +75,10 @@ instead of pushing a new card. Two things make that possible with the existing s
 ### Writing to scrollback
 
 A trailing `Reasoning` card is not committed by `commit_entries` or `commit_within` until another
-entry follows it. Otherwise the first settled fragment reaches scrollback and later fragments
-could no longer be shown (or would have to start a new card). As soon as any other entry is
-pushed (`finish_streaming` runs first), the card is no longer trailing and commits folded to its
-first five rows, as it does today. A card left trailing at exit is written by `commit_all`.
+entry follows it. As soon as any other entry is pushed (`finish_streaming` runs first), the card
+is no longer trailing and commits folded to its first five rows, as it does today. A card left
+trailing at exit is written by the screen path's `commit_all`, and printed by `Linear::render` on
+its `app.flush` render, so screen-reader mode does not drop it either.
 
 ### Clipping, sanitising and trimming
 
@@ -104,14 +104,9 @@ streaming/clipped/ended; `client_ui.rs` fills `settled` on the rebuilt local ent
 the host, never the host's events. The device's transcript gets the same trailing-card commit rule
 from the shared `Transcript` code, so a growing card stays in its live area too.
 
-Neither the mirror nor the Android app trims: the host ships the settled text verbatim on the
-wire (`to_wire`; `capped` only truncates past 256 KiB), `mirror::Entry` passes `text` and `live`
-through verbatim, and the Android block builder (`fontaine-android/src/select.rs`) puts the raw
-string into both the drawn block and `Block::copy`, so an untrimmed trailing newline lands in the
-clipboard and a run of them renders blank rows. `mirror::Entry::from_value` therefore trims
-trailing newlines from a `Reasoning` entry's `text` and `live` as it builds the entry, so both
-device consumers (the rebuilt local transcript and `shown_reasoning`) get what the host's own
-renderers would have shown.
+`mirror::Entry::from_value` trims trailing newlines from a `Reasoning` entry's `text` and `live`
+as it builds the entry, so both device consumers (the rebuilt local transcript and
+`shown_reasoning`) get what the host's own renderers would have shown.
 
 ### Rendering
 
@@ -129,12 +124,13 @@ renders folded (first five rows + `… +N rows`) until the next delta arrives, w
    - Rewrite `settle_reasoning` to the three-case target selection above.
    - `ReasoningDelta` arm of `on_event`: append to any trailing, uncommitted `Reasoning` card
      (settled or streaming), setting `settled` untouched, `streaming = true`, `ended = false`.
-   - `commit_entries` and `commit_within`: stop before a trailing `Entry::Reasoning`.
+   - `commit_entries` and `commit_within`: stop before a trailing `Entry::Reasoning`;
+     `commit_entries` takes a flush flag that commits such a card too.
    - Bring the doc comments in line with the new behavior: `settle_reasoning` (settles the open
      run and keeps the settled prefix, replacing a trailing settled card as well as an unended
-     one), `commit_entries` (commits what has settled, stopping before a trailing reasoning card),
-     and `commit_within` (a trailing reasoning card stays live whatever the budget, streaming or
-     settled).
+     one), `commit_entries` (commits what has settled, stopping before a trailing reasoning card
+     unless flushing), and `commit_within` (a trailing reasoning card stays live whatever the
+     budget, streaming or settled).
 2. `rust/fontaine-tui/src/remote/client_ui.rs`: set `settled` when rebuilding `Local::Reasoning`.
    `rust/fontaine-tui/src/remote/event.rs`: `to_wire`'s `Host::Reasoning` destructure ignores the
    new `settled` field (no wire change), and the `E::Reasoning` test literal gains `settled: 0`
@@ -142,29 +138,32 @@ renders folded (first five rows + `… +N rows`) until the next delta arrives, w
    `rust/fontaine-remote/src/mirror.rs`: `Entry::from_value` trims trailing newlines from a
    `Reasoning` entry's `text` and `live`, and the `Entry::Reasoning` doc says the entry's text is
    the settled reasoning rather than a raw buffer.
+   `rust/fontaine-tui/src/linear.rs`: `Linear::render` passes `app.flush` to `commit_entries`, so
+   screen-reader mode prints a card still trailing at exit.
 3. `rust/fontaine-tui/src/transcript/tests.rs`: new tests (below) and adjust the existing tests
    that commit a freshly settled trailing card (`a_streaming_card_shows_its_last_five_rows_and_a_settled_one_its_first_five`,
    `a_short_settled_card_has_no_footer`, `an_over_budget_live_area_does_not_commit_a_streaming_reasoning_card`):
    close the card with a following entry where they mean "the card committed".
    `rust/fontaine-tui/src/linear.rs` `reasoning_prints_once_settled_folded_with_a_count_of_the_rest`:
-   close the card before the render that expects the printed `thinking:` block.
-4. `rust/fontaine-tui/examples/live_area.rs`: add a `reasoning` mode (below), described in the
-   module doc comment beside the other modes. `tasks/design/testing.md` "Reproducing terminal
-   layout bugs": name `live_area reasoning` beside `live_area approval`.
-5. Docs and changelog (below).
+   close the card before the render that expects the printed `thinking:` block, and add a test
+   that a trailing settled card is printed on the `app.flush` render. `rust/fontaine-tui/src/screen/tests.rs`:
+   new harness test (below). `rust/fontaine-remote/src/mirror.rs`: decode assertion (below).
+4. Docs and changelog (below).
+5. `tasks/fontaine_harness_plan.md`: append this plan's dated `## Decisions` lines at the end of
+   the `## Decisions` → `### TUI` subsection.
 
 ## Files to Modify
 
 - `rust/fontaine-tui/src/transcript.rs`
 - `rust/fontaine-tui/src/transcript/tests.rs`
-- `rust/fontaine-tui/src/linear.rs` (test only)
+- `rust/fontaine-tui/src/linear.rs`
+- `rust/fontaine-tui/src/screen/tests.rs`
 - `rust/fontaine-tui/src/remote/client_ui.rs`
 - `rust/fontaine-tui/src/remote/event.rs`
-- `rust/fontaine-tui/examples/live_area.rs`
 - `rust/fontaine-remote/src/mirror.rs`
-- `tasks/design/testing.md`
 - `docs/tui.md`, `docs/terminal.md`
 - `CHANGELOG.md`
+- `tasks/fontaine_harness_plan.md`
 
 ## Decisions
 
@@ -177,6 +176,10 @@ renders folded (first five rows + `… +N rows`) until the next delta arrives, w
 - 2026-12-28: (#1057) `settled` is a byte offset into `text` rather than a separate pending
   string; reason: rendering, linear mode, the transcript view and the remote mirror keep reading
   one string.
+- 2026-12-28: (#1057) The trailing-newline trim of reasoning text lives at the mirror boundary
+  (`mirror::Entry::from_value`), not on the wire or in the Android app; reason: the wire and both
+  device consumers pass reasoning text verbatim, so a trailing newline would land in the
+  clipboard and render blank rows.
 - 2026-12-28: (#1057) Supersedes the archived `model_reasoning_card_plan.md` behaviour:
   `Reasoning(full)` now coalesces into the trailing card instead of being ignored, and a settled
   card commits only once it is no longer trailing.
@@ -213,20 +216,17 @@ Transcript unit tests in `rust/fontaine-tui/src/transcript/tests.rs`:
   settled copy that replaces a clipped streaming buffer under the bound clears `clipped` (extend
   the existing streaming memory test).
 
-## Manual Verification
+In `rust/fontaine-tui/src/linear.rs`: a trailing settled reasoning card is printed by
+`Linear::render` on the `app.flush` render, and not on the render before it.
 
-1. `cargo build -p fontaine-tui --example live_area`, then
-   `env -u TMUX tmux -L repro -f /dev/null new-session -d -s repro -x 80 -y 12 target/debug/examples/live_area reasoning`.
-2. When it prints `DONE`, `env -u TMUX tmux -L repro capture-pane -p -t repro -S - -E -`: the
-   history holds exactly one `thinking` header and one folded card body (first five rows, then
-   `… +N rows`) for the fragment run, followed by the reply, with no repeated headers; the screen
-   shows the live area intact.
+Screen harness test in `rust/fontaine-tui/src/screen/tests.rs` (the vt100 `emulated::Harness`),
+`coalesced_reasoning_commits_once_across_the_scrollback_boundary`, patterned on
+`held_warnings_stay_anchored_while_a_reply_streams_across_the_boundary`: sixty notices, a run of
+`ReasoningDelta`/`Reasoning` fragments with a render between each, then an `AssistantDelta`;
+`scrollback() + real()` holds `thinking` once with the folded card body and the reply.
 
-The `live_area reasoning` mode adds sixty notes, then a long run of alternating
-`ReasoningDelta`/`Reasoning` fragment events, then an `AssistantDelta` reply, drawing between
-fragments so the card crosses the scrollback boundary (the `tasks/design/testing.md`
-"Reproducing terminal layout bugs" tier: the live area/scrollback interaction only reproduces in a
-real terminal).
+`rust/fontaine-remote/src/mirror.rs`: a decode assertion that a `Reasoning` entry with trailing
+newlines in `text` and `live` decodes trimmed, surfaced through `shown_reasoning`.
 
 ## Open Questions
 
