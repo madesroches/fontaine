@@ -106,7 +106,8 @@ pub enum AutoUpdate { On, OffOptOut, OffGlobal }
 ```
 
 `rows(&Registry, &Extensions, &Hooks, &BTreeMap<String, McpServer>, &BTreeMap<String, Origin>,
-&TrustedSkills /* fresh record */, bool /* global */, &BTreeMap<String, Result<Catalog, String>>)`
+&TrustedSkills /* fresh record */, Option<String> /* the unreadable trust-record warning */,
+bool /* global */, &BTreeMap<String, Result<Catalog, String>>)`
 does the work; the host reads `skill_trust::load(config_dir)` and each marketplace's catalog
 through `plugin_ops::read_catalog(marketplace_dir(config_dir, name))` (the same reads and the same
 warnings `marketplace_list` already does) and passes the results in, so the builder stays pure and
@@ -128,7 +129,8 @@ opens the entry, Esc goes back. `PluginsScreen::new(data)`, `handle_key`, `handl
 accounts/roles screens.
 
 Detail, plugin row: name · marketplace · enabled/disabled; source; pin; update line (`up to date`
-| `staged <pin> · r reload applies it` | `held <pin> · u reviews it` | both); auto-update shown
+| `staged <pin>` | `held <pin>` | both, with no key hints: `r` and `u` are bound in the list only,
+so each state's footer names only the keys that state binds); auto-update shown
 with its source (`on`, `off (opt-out)`, `off ([plugins] auto_update)`); component counts; then the
 plugin's skills, selectable: trust mark (`● trusted`, `● changed (re-trust)`, `○ untrusted`, with
 `(reload to apply)` when `trust != in_session`), name, and trustable marker.
@@ -163,6 +165,9 @@ pub enum Outcome {
     Notice { text: String, failed: bool },        // the line under the list; failures in the warn colour
 }
 ```
+
+A failed `Notice` (`failed: true`) that arrives while the add-marketplace form is open sets that
+field's error and keeps the form, as `AccountsScreen::fail` does.
 
 Keys:
 
@@ -200,20 +205,30 @@ host above the screen.
   Some(PluginsScreen::new(data))`.
 - `plugins_request(runtime, request)`: a loop like `accounts_request`. Each mutating request first
   calls the existing `plugins_idle(runtime, "/plugins")`; when subagents are live the action is
-  refused with the shared message as the screen's notice (viewing still works). The operation
-  runs, then `apply_plugin_changes` (or `reload_plugins` for `Reload`) reloads the session, the
-  rows are rebuilt, and both the transcript and the screen get the outcome line.
+  refused with the shared message as the screen's notice (viewing still works). `plugins_idle`
+  runs when a request arrives, never while a dialog is open. The operation runs, then
+  `apply_plugin_changes` (or `reload_plugins` for `Reload`) reloads the session, the rows are
+  rebuilt, and both the transcript and the screen get the outcome line.
 - **One implementation per operation.** The bodies in `ui/commands/plugin.rs` are refactored so the
-  text commands and the dialog call the same method returning the lines it reports (`Result<Vec<
-  String>, String>`-shaped): `plugin_install` (:265), `plugin_update` (:393), `plugin_uninstall`
-  (:505), `plugin_toggle` (:542), `marketplace_add` (:569), `marketplace_update` (:640),
-  `marketplace_remove` (:674). The command handlers print those lines to the transcript exactly as
-  today; the dialog host prints them and shows the first failure (or the last success) as its
-  notice. `confirm_plugin` (:206) and `ask_skill_trust` (:238) are reused unchanged: `Dialogs`
-  outranks `Layer::Plugins`, so they draw above the open screen.
+  text commands and the dialog call the same method: `plugin_install` (:265), `plugin_update`
+  (:393), `plugin_uninstall` (:505), `plugin_toggle` (:542), `marketplace_add` (:569),
+  `marketplace_update` (:640), `marketplace_remove` (:674). Each returns the lines it reports and,
+  where it opens a dialog, the quit signal `confirm_plugin` / `ask_skill_trust` raise today (a
+  `ControlFlow<()>`-shaped result carrying both, not a plain line list), and each keeps writing
+  its mid-flight transcript lines — the install and update warnings and the approval summary, the
+  "already up to date" and "cancelled" notices — inline, before each dialog it opens, so the
+  order they reach the transcript is unchanged. The command handlers print the returned lines to
+  the transcript exactly as today and turn the quit signal into `ControlFlow::Break(())`; the
+  dialog host prints them and shows the first failure (or the last success) as its notice.
+  `confirm_plugin` (:206) and `ask_skill_trust` (:238) are reused unchanged: `Dialogs` outranks
+  `Layer::Plugins`, so they draw above the open screen. A reused dialog answering `Action::Quit`
+  makes the host latch `request_quit`, as the accounts sign-in flow does: a request handled from
+  `drain_deferred` has no `ControlFlow` to break.
 - **Trust.** The `/skills trust` resolution, prompt and record flow in `ui/commands/skills.rs` is
-  extracted into a method taking the target string and returning the outcome line; `/skills trust`
-  and `PluginsKey::Trust` both call it. `PluginsKey::Untrust(names)` calls `skill_trust::untrust(config_dir,
+  extracted into a method taking the target string and keeping its `ControlFlow<()>`-shaped result
+  and its inline transcript lines (the multi-skill `describe_many` summary, and the "already
+  trusted", "trusted" and "not recorded" notices); `/skills trust` and `PluginsKey::Trust` both
+  call it. `PluginsKey::Untrust(names)` calls `skill_trust::untrust(config_dir,
   &names)`, warns for names that had no record, records each removal, and reports "revoked the
   trust of N skill(s); it takes effect after /reload-plugins or from the next session start".
 - `Close` clears `app.plugins`.
@@ -228,7 +243,8 @@ host above the screen.
 - `Command::Plugins.device_refused()` becomes `NotMirrored { what: "is a form or flow a device
   cannot show yet", issue: 907 }`, joining `Accounts`/`Roles`. Bare `/plugin` and `/skills` stay
   allowed on a device and unchanged.
-- `/plugin <subcommand>` and `/skills trust` keep their parsing, their output and their guards. No
+- `/plugin <subcommand>` and `/skills trust` keep their parsing, their output and their guards, and
+  the marketplace commands now also record their changes through the shared body (§5). No
   new text subcommand is added; the dialog gains no capability the text commands lack except the
   per-entry auto-update flip (core `set_*_auto_update` below) and revocation, which the CLI
   already has.
@@ -237,12 +253,15 @@ host above the screen.
 
 Every change the dialog makes is recorded as the text commands record theirs, through the shared
 methods: install/update/uninstall/enable/disable/reload use `runtime.state.record_plugin_change`
-(`gate.rs:1045`), trust grants use `record_skill_trust` (`gate.rs:820`). Marketplace changes and
-auto-update flips, which the text path never recorded because only the CLI performed them, are
-recorded too through `record_plugin_change` with op `marketplace-add`, `marketplace-update`,
+(`gate.rs:1045`), trust grants use `record_skill_trust` (`gate.rs:820`). Marketplace changes are
+recorded by neither path today (`/plugin marketplace add|update|remove` run them without a
+record, `plugin.rs:569`, `:640`, `:674`) and auto-update flips by no path at all, so both are
+recorded now through `record_plugin_change` with op `marketplace-add`, `marketplace-update`,
 `marketplace-remove`, `auto-update`; trust revocation with op `untrust` and the skill name in the
 `plugin` field. `Record::PluginChange` (`ledger.rs:156`) keeps its shape (no schema change); its
-doc comment and the `gate.rs` wording list the ops.
+doc comment and the `gate.rs` wording list the ops. Recording a marketplace change supersedes the
+master plan's 2026-11-09 (#559) line that `Record::PluginChange` is not recorded for one; the
+superseding line is named under Documentation.
 
 ### 6. Core op additions (`core/plugin_ops.rs`)
 
@@ -260,14 +279,8 @@ an unknown name is an error naming it ("no plugin named `x` is installed"). The 
   (installed plugins, `+ add marketplace`, marketplaces) with the selection in full on the right,
   the five states that matter (browsing with staged and held markers, skill detail focus, a
   marketplace's offered plugins, the approval dialog above the screen, the narrow/linear flow).
-  Trade-off: one navigation model that matches `/accounts` and `/roles`; a very long catalog
-  scrolls inside the detail pane.
 - `tasks/1069_plugins_screen_mockups/option-b-tabs.html` — the alternative: tabs for Plugins,
-  Marketplaces and Skills, each a full-width list. Trade-off: each list reads better at length,
-  but one job ("disable it, then trust its skill") crosses tabs and rows repeat the plugin name.
-
-Option A is chosen: it follows the two existing screens, so the keys and the wide/narrow behaviour
-are learned once, and trust stays next to the plugin it belongs to.
+  Marketplaces and Skills, each a full-width list.
 
 ## Implementation Steps
 
@@ -277,16 +290,19 @@ are learned once, and trust stays next to the plugin it belongs to.
 2. **Core auto-update setters.** Move the two setters from `fontaine/src/plugin.rs` into
    `plugin_ops` as `set_plugin_auto_update` / `set_marketplace_auto_update`; CLI delegates; unit
    tests for both semantics and the unknown-name error.
-3. **Shared command bodies.** Refactor `ui/commands/plugin.rs` so each operation returns the lines
-   it reports, its command arm prints them, and marketplace/auto-update changes record a
-   `PluginChange`; extract the `/skills trust` flow from `ui/commands/skills.rs` into a method
-   both the command and the host call. Keep every existing message and test green.
+3. **Shared command bodies.** Refactor `ui/commands/plugin.rs` so each operation returns its
+   `ControlFlow<()>`-shaped result (the lines it reports and the quit signal), its command arm
+   prints them and breaks on quit, and marketplace/auto-update changes record a `PluginChange`;
+   extract the `/skills trust` flow from `ui/commands/skills.rs` into a method both the command
+   and the host call. Keep every existing message and test green.
 4. **The screen.** Add `plugins_screen.rs` (state machine, rendering, footer, field echo, tests)
    and `pub mod plugins_screen` in `lib.rs`.
 5. **Host and wiring.** Add `ui/plugins.rs`; `App.plugins`, `SessionChange::Plugins(PluginsKey)` +
-   `pending_plugins` queue, `Layer::Plugins` in `overlays.rs` (not a prompt), key and paste routing
-   in `app.rs`, the `view.rs` arm (`Overlay::new("plugins", ...)`, `field()`), `drain_deferred`
-   and `run_immediate_inner` in `ui/mod.rs`.
+   `pending_plugins` queue (its initializer in the exhaustive `Ui { … }` literal in `ui/tests.rs`
+   and its clear in `request_quit`, as `pending_accounts`/`pending_roles` have), `Layer::Plugins`
+   in `overlays.rs` (not a prompt), key and paste routing in `app.rs`, the `view.rs` arm
+   (`Overlay::new("plugins", ...)`, `field()`), `drain_deferred` and `run_immediate_inner` in
+   `ui/mod.rs`.
 6. **Commands and devices.** `/plugins` opens the dialog (`MidTurn::No`, `AwaitingModal`,
    `device_refused` → #907); update `commands/tests.rs`, `commands/device_tests.rs` and the layer
    matrix tests in `app/tests.rs`.
@@ -301,29 +317,20 @@ are learned once, and trust stays next to the plugin it belongs to.
 - `rust/fontaine-tui/src/plugins_screen.rs` (new), `ui/plugins.rs` (new), `lib.rs`, `app.rs`,
   `overlays.rs`, `view.rs`, `commands.rs`, `commands/tests.rs`, `commands/device_tests.rs`,
   `ui/mod.rs`, `ui/actions.rs`, `ui/commands/plugin.rs`, `ui/commands/skills.rs`,
-  `ui/commands/reports.rs`, `reports.rs`, `app/tests.rs`
+  `ui/commands/reports.rs`, `reports.rs`, `ui/tests.rs`, `app/tests.rs`
 - `rust/fontaine-tui/tests/plugins_screen.rs` (new)
-- `docs/plugins.md`, `docs/tui.md`, `tasks/fontaine_harness_plan.md` (Decisions), `CHANGELOG.md`
-
-## Trade-offs
-
-- **Two-pane grouped list vs. three tabs** — the two-pane layout was chosen (see Mockups); the
-  cost is that a marketplace's catalog scrolls in the detail pane.
-- **Reusing `Dialog::Plugin` / `Dialog::SkillTrust` above the screen** rather than new inline
-  confirmations inside the dialog: one implementation of the security-relevant approval, with the
-  fingerprint and the executable surface exactly as the text commands show them. The cost is that
-  the screen must tolerate a dialog above it, which only requires `plugins_idle` not to run while
-  a dialog is open.
-- **`/plugins` refused on a device** (#907) rather than keeping a text fallback on `/plugins`:
-  bare `/plugin` already is that fallback and stays allowed.
-- **Trust changes apply at the next reload, not immediately**: the dialog records the change and
-  marks the row `(reload to apply)`, exactly as `/skills trust` and the CLI's `untrust` state; `r`
-  is one key away and stays the user's explicit action, because a reload also applies staged
-  plugin updates.
-- **Moving `set_*_auto_update` into core** rather than writing the registry from the TUI: one
-  locked, validated write path shared with the CLI.
+- `docs/plugins.md`, `docs/tui.md`, `docs/remote.md`, `tasks/fontaine_harness_plan.md`
+  (Decisions), `CHANGELOG.md`
 
 ## Decisions
+
+- The two-pane grouped list is chosen over three tabs: it follows `/accounts` and `/roles`.
+- The screen reuses `Dialog::Plugin` / `Dialog::SkillTrust` above itself rather than new inline
+  confirmations: one implementation of the security-relevant approval.
+- `/plugins` is device-refused (#907); bare `/plugin` stays the text fallback on a device.
+- Trust changes apply at the next reload, not immediately: the row reads `(reload to apply)`, as
+  `/skills trust` and the CLI's `untrust` do.
+- `set_*_auto_update` move into core: one locked, validated write path shared with the CLI.
 
 ## Documentation
 
@@ -331,16 +338,25 @@ are learned once, and trust stays next to the plugin it belongs to.
   what each action does (install/update through the same approval dialog, uninstall and marketplace
   removal confirmed, auto-update flip, reload); `/plugin <subcommand>` kept for scripting and
   scripts; `/plugin` bare still prints the list. Note that trust changes show `(reload to apply)`
-  until `r` or the next session.
+  until `r` or the next session. Also correct `:144` ("`/plugin` alone lists them, as `/plugins`
+  does") and `:357-358` ("The terminal UI lists installed plugins with `/plugins`, manages them with
+  `/plugin`"), both untrue once `/plugins` is the dialog.
 - `docs/tui.md`: the command rows for `/plugins` (:869) and `/plugin` (:868 — bare lists, argument
   forms unchanged, `/plugins` opens the screen); a new `## Managing plugins` section after
   "Managing model roles" with the layout, the key table and the remote-device note, like the
   accounts and roles sections; the `/skills` row (:875) points at the dialog's `t`/`T`/`x` for
   plugin skills.
+- `docs/remote.md` (:310): `/plugins` joins the #907 "A form or flow" row, with `/accounts` and
+  `/roles`.
 - `tasks/fontaine_harness_plan.md` `## Decisions`, `### Extensibility`: dated lines that `/plugins`
   is now the in-app dialog and bare `/plugin` remains the text listing (superseding the earlier
-  "bare `/plugin` lists like `/plugins`" line), and that `/plugins` joins the device-refused forms
-  (#907).
+  "bare `/plugin` lists like `/plugins`" line), that `/plugins` joins the device-refused forms
+  (#907), and one superseding the 2026-11-09 (#559) "`Record::PluginChange` is not recorded since a
+  marketplace loads nothing executable": marketplace add/update/remove and the per-entry
+  auto-update flips are recorded as `Record::PluginChange` (ops `marketplace-add`,
+  `marketplace-update`, `marketplace-remove`, `auto-update`); reason: a registered marketplace's
+  offered set and an auto-update opt-out are durable state changes a running session acts on, and
+  the dialog's actions must reach the ledger as the text commands' do.
 - No new docs page; `docs/SUMMARY.md` and `docs/index.md` are unchanged.
 
 ## Testing Strategy
