@@ -96,6 +96,10 @@ impl QuotaSource for GoQuota {
 pub fn parse_usage(body: &str) -> Result<Quota, RuntimeError>;   // pure
 ```
 
+`GoQuota` gets a hand-written `impl std::fmt::Debug` that prints only the URL, the way
+`ollama.rs`'s `Show` does: `TokenSource` is not `Debug` and the sign-in must never be
+formatted.
+
 `fetch`:
 
 1. `self.token.token().await`, a sign-in error wrapped with `RuntimeError::caused("could not
@@ -135,39 +139,22 @@ and JSON shape all work off the existing `QuotaSource` contract unchanged.
 
 1. `rust/fontaine-sdk/src/core/providers/opencode_go_quota.rs` (new): `usage_url`,
    `parse_usage`, `GoQuota`, `impl QuotaSource`, module tests (below).
-2. `rust/fontaine-sdk/src/core/providers/opencode_go.rs`: register the module, build the
-   `GoQuota` in `connect`, add `quota: Arc<GoQuota>` to `GoClient`, override `quota_source()`.
-3. `rust/fontaine-sdk/tests/opencode_go.rs`: a resolved `opencode-go` handle carries a quota
+2. `rust/fontaine-sdk/src/core/providers/mod.rs`: declare `pub mod opencode_go_quota;` next to
+   `pub mod opencode_go;`.
+3. `rust/fontaine-sdk/src/core/providers/opencode_go.rs`: build the `GoQuota` in `connect`, add
+   `quota: Arc<GoQuota>` to `GoClient`, override `quota_source()`.
+4. `rust/fontaine-sdk/tests/opencode_go.rs`: a resolved `opencode-go` handle carries a quota
    source and fetching it hits the mock gateway's `/v1/usage` with the account's bearer token,
    user agent and `x-opencode-session`.
-4. `rust/fontaine/tests/opencode_go_headless.rs`: end-to-end headless cases (main and guardian).
 5. Docs and changelog (below).
 
 ## Files to Modify
 
 - `rust/fontaine-sdk/src/core/providers/opencode_go_quota.rs` (new)
+- `rust/fontaine-sdk/src/core/providers/mod.rs`
 - `rust/fontaine-sdk/src/core/providers/opencode_go.rs`
 - `rust/fontaine-sdk/tests/opencode_go.rs`
-- `rust/fontaine/tests/opencode_go_headless.rs`
 - `docs/providers.md`, `docs/tui.md`, `docs/headless.md`, `docs/configuration.md`, `CHANGELOG.md`
-
-## Trade-offs
-
-- **The provider endpoint vs summing per-call `usage.opencode.allowance` locally:** the endpoint
-  exists and reportedly returns authority percentages and reset times, so the locally summed
-  estimate — which would drift from the server's rounding and window boundaries — is not built.
-  `GoClient` still drops the per-call allowance block when unpriced.
-- **Mirror the upstream client's URL normalization vs always using the first-party URL:** a
-  custom `base_url` gateway may serve the same endpoint under its own prefix; the default host
-  is special-cased to `https://opencode.ai/zen/go/v1/usage` and every other host keeps its
-  prefix, as the upstream harness does.
-- **Prefixed custom path (`/v1/usage`) vs appending `/usage` to the base:** the upstream client
-  strips a trailing `/v1` and appends `/v1/usage`, so a gateway configured as
-  `https://host/opencode-go/v1` and one as `https://host/opencode-go` resolve to the same place.
-- **Built in vs a `quota` key:** the request carries the account's own sign-in to the same host
-  the completion calls already go to, so it adds no destination and no credential; `kimi` and
-  `claude-subscription` are built in for the same reason and `quota = "kimi"` stays
-  `openai-compatible`-only.
 
 ## Decisions
 
@@ -177,7 +164,11 @@ and JSON shape all work off the existing `QuotaSource` contract unchanged.
 - The quota fetch reuses the account's OAuth `TokenSource` bearer (the sign-in the completion
   wires already send to `opencode.ai`) rather than a separate key or API-key login; if the
   account endpoint rejects that token, the fetch fails as a quota error and the segment stays
-  hidden, with no effect on turns or the guardian.
+  hidden, with no effect on turns or the guardian. A token-exchange step in `GoRefresher`
+  follows if the manual check shows the endpoint rejects it.
+- The Go quota is built in rather than set with a `quota` key: the request carries the account's
+  own sign-in to the same host the completion calls already go to, so it adds no destination and
+  no credential.
 
 ## Documentation
 
@@ -192,7 +183,10 @@ and JSON shape all work off the existing `QuotaSource` contract unchanged.
 - `docs/headless.md`: the `account_usage` row lists `opencode-go` alongside `kimi` and `claude`
   as a source that needs no `quota` key.
 - `docs/configuration.md`: the flat-rate quota paragraph names `opencode-go` and its endpoint
-  next to `kimi`.
+  next to `kimi`, and rewords its credential sentence so an `opencode-go` account sends its
+  sign-in token (refreshed as needed) and its session header rather than a key; the `quota`
+  key-table row names `opencode-go` alongside `kimi` and `claude-subscription` as a kind that
+  needs no `quota` key.
 - `CHANGELOG.md`: Added entry under `[Unreleased]`.
 
 ## Testing Strategy
@@ -213,14 +207,9 @@ and JSON shape all work off the existing `QuotaSource` contract unchanged.
     timeout).
 - Integration (`rust/fontaine-sdk/tests/opencode_go.rs`): a resolved handle's `quota` is
   present and its fetch returns three windows from the mock gateway, with the session's bearer,
-  UA and `x-opencode-session: SESSION`.
-- End to end (`rust/fontaine/tests/opencode_go_headless.rs`): `fontaine -p --output-format
-  stream-json` on an `opencode-go` main account (stored sign-in, mock gateway and `/v1/usage`)
-  → `result.account_usage` is one entry `{role: main, account: go, label: opencode-go,
-  windows: [month, 7d, 5h]}` validated against the headless schema, and the usage request on
-  the mock carried the bearer, UA and session header; a second case with the guardian on an
-  `opencode-go` account (main on a scripted `openai-compatible` account answering text, so the
-  guardian never adjudicates) → one `role: guardian` entry. No live API.
+  UA and `x-opencode-session: SESSION`. Headless `result.account_usage` for main and guardian
+  entries is already covered by `rust/fontaine/tests/account_usage_headless.rs` over any
+  `QuotaSource`.
 
 ## Manual Verification
 
@@ -231,10 +220,3 @@ and JSON shape all work off the existing `QuotaSource` contract unchanged.
    same windows under `result.account_usage`. Not automated: it needs a live subscription, and
    it confirms the console access token is accepted by `/zen/go/v1/usage` and that the live
    reply matches the captured fixture the parser tests pin.
-
-## Open Questions
-
-- Does the account endpoint accept the console access token Fontaine's sign-in stores? The same
-  token authorizes inference on the same host, and the manual step above settles it; a
-  rejection would surface as a hidden segment plus one warning, and would need a token-exchange
-  step added to `GoRefresher`.
