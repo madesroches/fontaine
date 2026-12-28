@@ -39,8 +39,9 @@
 <p class="note">The installed plugins and the registered marketplaces share one list, under two headings, so one screen holds every
 plugin action. The right pane shows the selected plugin — pin, enabled state, auto-update, a held or staged revision, its loaded
 component counts and each of its skills with the trust recorded for it — or the selected marketplace, with its url, pin and the
-plugins it offers (installed ones marked, the others installable from here). Every action drives the same code path and the same
-confirmation dialogs as the <code>/plugin</code> and <code>/skills trust</code> text commands.
+plugins it offers (installed ones marked, the others installable from here). Every action drives the same code path as the
+<code>/plugin</code> and <code>/skills trust</code> text commands and the same install, update and trust-grant dialogs; uninstall,
+marketplace removal and trust revocation ask the screen's own <code>y</code>/<code>n</code> confirmation.
 <b>Trade-off:</b> one navigation model, like <code>/accounts</code> and <code>/roles</code>, and the deadline for a long skill list is the
 detail pane's scroll. Long marketplace catalogs read as a list inside the details rather than a catalog screen of their own.</p>
 

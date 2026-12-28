@@ -9,9 +9,11 @@ manages what is installed: each installed plugin with its pin, enabled state, au
 staged revision and component counts; each registered marketplace with its url, pin and the
 plugins it offers (installed ones marked, the rest installable from here); and each plugin's
 skills with the trust recorded for them, which can be granted, re-trusted and revoked through the
-existing trust dialog. Every action drives the same code path and the same confirmation dialogs as
-the `/plugin` and `/skills trust` text commands, which keep working unchanged (bare `/plugin`
-keeps printing the text report, so devices and scripts lose nothing).
+existing trust dialog. Every action drives the same code path and the same install, update and
+trust-grant dialogs as the `/plugin` and `/skills trust` text commands, which keep working
+unchanged; uninstall, marketplace removal and trust revocation, for which the text commands
+confirm nothing, ask the screen's own `y`/`n` confirmation (bare `/plugin` keeps printing the
+text report, so devices and scripts lose nothing).
 
 ## Current State
 
@@ -30,7 +32,7 @@ keeps printing the text report, so devices and scripts lose nothing).
   `Dialog::SkillTrust`, `DialogAnswer::SkillTrust`). `/skills trust` (`ui/commands/skills.rs`)
   resolves targets through `skill_trust::trust_targets` (`skill_trust.rs:194`), filters the
   already-trusted, shows the same prompt and records with `skill_trust::trust` + `runtime.state.
-  record_skill_trust`. The CLI's `fontaine plugin test|untrust` exposes revocation
+  record_skill_trust`. The CLI's `fontaine plugin trust|untrust` exposes revocation
   (`skill_trust::untrust`, `skill_trust.rs:350`) but the TUI has no revocation command.
 - **Core operations** live in `fontaine-sdk/src/core/plugin_ops.rs`: `prepare_install` :739,
   `commit_install` :806, `uninstall` :860, `prepare_update` :942, `commit_update` :1018,
@@ -108,8 +110,9 @@ pub struct OfferedPlugin { pub name: String, pub installed: bool, pub descriptio
 pub enum AutoUpdate { On, OffOptOut, OffGlobal }
 ```
 
-`rows(&Registry, &Extensions, &Hooks, &BTreeMap<String, McpServer>, &BTreeMap<String, Origin>,
-&TrustedSkills /* fresh record */, Option<String> /* the unreadable trust-record warning */,
+`#[allow(clippy::too_many_arguments)]` — nine inputs, one from each surface the host already
+holds — `rows(&Registry, &Extensions, &Hooks, &BTreeMap<String, McpServer>, &BTreeMap<String,
+Origin>, &TrustedSkills /* fresh record */, Option<String> /* the unreadable trust-record warning */,
 bool /* global */, &BTreeMap<String, Result<Catalog, String>>)`
 does the work; the host reads `skill_trust::load(config_dir)` and each marketplace's catalog
 through `plugin_ops::read_catalog(marketplace_dir(config_dir, name))` (the same reads and the same
@@ -190,8 +193,9 @@ Keys:
 | List | `r` | Reload |
 | Detail (plugin) | ↑↓ | move between skills |
 | Detail (plugin), skill row | `t` | Trust("<skill name>") |
-| Detail (plugin) | `T` | Trust("<plugin>:*") |
+| Detail (plugin, enabled) | `T` | Trust("<plugin>:*") (a disabled plugin's detail binds no `T`) |
 | Detail (plugin), skill row | `x` | confirm `Revoke the trust of \`name\`?`, then Untrust([name]) |
+| Detail (marketplace) | ↑↓ PgUp/PgDn | move between offered plugins |
 | Detail (marketplace), offered row | Enter, `i` | Install("<name>@<marketplace>") on a row not installed; a notice on one already installed |
 | Detail | Esc | back to the list |
 
@@ -206,7 +210,9 @@ host in place of the screen, which returns unchanged when the dialog closes.
 
 - `open_plugins(runtime)`: reads `Registry`, the fresh trust record, the catalogs (each failure
   warned to the transcript and carried in the row), builds `PluginData`, sets `app.plugins =
-  Some(PluginsScreen::new(data))`.
+  Some(PluginsScreen::new(data))`. A registry that cannot be read is reported through the
+  transcript as `cannot read the plugin registry: <chain>` and no screen opens, as `open_roles`
+  does.
 - `plugins_request(runtime, request)`: a loop like `accounts_request`. Each mutating request first
   calls `plugins_idle(runtime, "/plugins")`, refactored to return the refusal text while still
   printing it to the transcript as it does today; when subagents are live the action is refused and
@@ -335,8 +341,8 @@ an unknown name is an error naming it ("no plugin named `x` is installed"). The 
 ## Decisions
 
 - The two-pane grouped list is chosen over three tabs: it follows `/accounts` and `/roles`.
-- The screen reuses `Dialog::Plugin` / `Dialog::SkillTrust` above itself rather than new inline
-  confirmations: one implementation of the security-relevant approval.
+- Install, update and trust grants reuse `Dialog::Plugin` / `Dialog::SkillTrust` above the
+  screen rather than new inline dialogs: one implementation of the security-relevant approval.
 - `/plugins` is device-refused (#907); bare `/plugin` stays the text fallback on a device.
 - Trust changes apply at the next reload, not immediately: the row reads `(reload to apply)`, as
   `/skills trust` and the CLI's `untrust` do.
