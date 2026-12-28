@@ -231,12 +231,12 @@ fn keep_reasoning(raw: &str) -> (String, bool) {
     clip_middle(display_text(raw))
 }
 
-/// Keeps the head and the tail of `safe` when it is over `OUTPUT_KEEP_BYTES`. The text must
-/// already be redacted, since a cut can leave a credential prefix nothing recognises.
-fn clip_middle(safe: String) -> (String, bool) {
+/// The head and tail `clip_middle` keeps of `safe`, or `None` when the whole string fits. The
+/// text must already be redacted, since a cut can leave a credential prefix nothing recognises.
+fn clip_bounds(safe: &str) -> Option<(usize, usize)> {
     let half = OUTPUT_KEEP_BYTES / 2;
     if safe.len() <= OUTPUT_KEEP_BYTES {
-        return (safe, false);
+        return None;
     }
     let mut head = half;
     while !safe.is_char_boundary(head) {
@@ -248,7 +248,23 @@ fn clip_middle(safe: String) -> (String, bool) {
         tail += 1;
     }
     tail = safe[tail..].find('\n').map_or(tail, |i| tail + i + 1);
+    Some((head, tail))
+}
+
+fn clip_middle(safe: String) -> (String, bool) {
+    let Some((head, tail)) = clip_bounds(&safe) else {
+        return (safe, false);
+    };
     (format!("{}\n{}", &safe[..head], &safe[tail..]), true)
+}
+
+/// Bytes of the longest common prefix of `a` and `b`, at a char boundary.
+fn common_prefix_len(a: &str, b: &str) -> usize {
+    a.chars()
+        .zip(b.chars())
+        .take_while(|(x, y)| x == y)
+        .map(|(x, _)| x.len_utf8())
+        .sum()
 }
 
 pub(crate) fn first_line(text: &str) -> String {
@@ -507,10 +523,29 @@ impl Transcript {
                 settled,
                 ..
             }) => {
-                let (kept, cut) = keep_reasoning(&text[*settled..]);
+                let prefix = display_text(&text[..*settled]);
+                let safe = display_text(text);
+                let mut split = if safe.starts_with(&prefix) {
+                    prefix.len()
+                } else {
+                    common_prefix_len(&safe, &prefix)
+                };
+                let (kept, cut) = match clip_bounds(&safe) {
+                    Some((head, tail)) => {
+                        split = if split <= head {
+                            split
+                        } else if split >= tail {
+                            split - tail + head + 1
+                        } else {
+                            head
+                        };
+                        (format!("{}\n{}", &safe[..head], &safe[tail..]), true)
+                    }
+                    None => (safe, false),
+                };
                 *clipped |= cut;
-                text.truncate(*settled);
-                text.push_str(&kept);
+                *text = kept;
+                *settled = split;
                 live.clear();
                 *streaming = false;
                 if text.trim().is_empty() {
@@ -1058,6 +1093,17 @@ impl Transcript {
     /// before it. A reasoning card that is still the last entry stays live unless `flush`, since
     /// another fragment may still join it. Every renderer settles through here.
     pub(crate) fn commit_entries(&mut self, cut: Cut, flush: bool) -> Vec<Settled<'_>> {
+        if flush
+            && matches!(
+                self.entries.last(),
+                Some(Entry::Reasoning {
+                    streaming: true,
+                    ..
+                })
+            )
+        {
+            self.finish_streaming();
+        }
         let mut found = Vec::new();
         while let Some(entry) = self.entries.get(self.committed) {
             if !flush
