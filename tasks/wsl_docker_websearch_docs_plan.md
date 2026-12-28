@@ -1,0 +1,167 @@
+# WSL Docker Web Search Docs Plan
+
+**GitHub Issue**: https://github.com/madesroches/fontaine/issues/1056
+
+## Overview
+
+Document how to run the `websearch` tool's SearXNG instance through a container runtime
+installed inside WSL on Windows. `docs/tools.md` says a configured `[websearch] command` is
+started on search and stopped with the session, but it does not say what that means on Windows,
+where docker usually lives inside a WSL distro, and where the stop is a kill that leaves the
+container holding its published port. Three gaps to close, all documentation: the WSL launch
+recipe, the settings file and its WSL-visible path, and the Windows stop's consequence for a
+container.
+
+No code, behavior or message changes: every claim the docs will make is already true of the
+code (`procgroup.rs`, `child_env.rs`, `websearch.rs`, `managed_search.rs`).
+
+## Current State
+
+`docs/tools.md`:
+
+- **Default search** (lines 519-548) says the default backend needs `docker` (or else `podman`)
+  found on Fontaine's own `PATH`, and that without a container runtime Fontaine warns once at
+  startup that web search is unavailable (`core/agent.rs:401`, the message the user sees on a
+  Windows machine whose docker is only inside WSL). It does not say that a runtime installed
+  only inside WSL is never found.
+- **Your own SearXNG** (lines 550-579) gives a `docker run` `command` example and says the
+  instance "is stopped when the session ends: ... SIGTERM to the group, and a background task
+  sends SIGKILL if it has not exited after 10 seconds (on Windows it is killed)", that a
+  `docker run` forwards SIGTERM so `--rm` removes the container, that a session killed by a
+  signal can leave the process and the container running, and ends with "give the instance a
+  `settings.yml` with `json` under `search.formats`". It does not mention settings paths under
+  WSL, and "(on Windows it is killed)" understates the consequence: `procgroup::terminate` is a
+  no-op on Windows, so `settle` always reaches `force_kill` → `taskkill /T /F` on the tree
+  (`rust/fontaine-sdk/src/procgroup.rs:12-18, 32-58, 229-241`), the `docker run` client never
+  forwards a SIGTERM, and the container outlives it with `--rm` not removing it.
+
+`docs/configuration.md`:
+
+- The `[websearch]` `command` row (line 627) repeats the stop semantics in one long line and
+  links nothing about Windows or WSL.
+
+The minimal child environment a `command` gets is `tools::child_env::base_env`
+(`rust/fontaine-sdk/src/tools/child_env.rs:3-30`): `PATH`, `SYSTEMROOT`, `SYSTEMDRIVE`,
+`COMSPEC`, `PATHEXT`, `USERPROFILE`, `APPDATA`, `LOCALAPPDATA`, `PROGRAMFILES`, `PROGRAMDATA`,
+`WINDIR`, `HOME`, `USER`, `TMP`/`TEMP`, and locale variables, with no `[env]` and no other
+parent variables (`docs/configuration.md:1452`). That set includes what `wsl.exe` needs.
+
+## Design
+
+Documentation only, in two pages, with the detail in one place:
+
+- `docs/tools.md` **"Your own SearXNG"** owns the detail: a short WSL subsection after the
+  existing `docker run` example, plus a corrected statement of the Windows stop in the existing
+  paragraph.
+- `docs/tools.md` **"Default search"** gains one sentence: `docker`/`podman` must be on
+  Fontaine's own `PATH`, so on Windows a runtime installed only inside WSL is not found and the
+  startup warning fires even though docker runs inside the distro; point at the WSL recipe under
+  "Your own SearXNG".
+- `docs/configuration.md` `[websearch]` `command` row: keep it short, state the Windows stop as
+  a kill and link to the tools.md section that explains what a container command must then do.
+
+The WSL subsection states, in this order:
+
+1. The configuration, as one TOML block: `backend = "searxng"`, `base_url =
+   "http://127.0.0.1:8080"`, and `command = ["wsl.exe", "-d", "<distro>", "-e", "sh", "-c",
+   "docker rm -f fontaine-wsl-searxng >/dev/null 2>&1; exec docker run --rm --name
+   fontaine-wsl-searxng -p 127.0.0.1:8080:8080 -v /mnt/c/<data dir>/searxng/settings.yml:/etc/searxng/settings.yml:ro
+   docker.io/searxng/searxng:latest"]` — one TOML line per array element so it stays readable,
+   `<distro>` and the data directory placeholders named in the surrounding text.
+2. The minimal child environment is enough for `wsl.exe`: the variables listed above are what it
+   needs, and `[env]` is not passed to it (already stated at `configuration.md:1452`; tools.md
+   points there rather than repeating the list).
+3. A port published on `127.0.0.1` inside the distro is reachable from Windows at the same
+   address by WSL's localhost forwarding, so `base_url = "http://127.0.0.1:8080"` needs no port
+   proxy.
+4. The settings file: give the instance a `settings.yml` with `json` under `search.formats`.
+   Nothing writes one for a configured `command`; only the managed default search writes
+   `<data dir>/searxng/settings.yml`. Every argument of `command` is read by the program inside
+   WSL, so the bind-mount source must be the WSL view of the file (`/mnt/c/...`), not the
+   Windows path: a Windows path is silently taken as a path on the distro's own filesystem, and
+   docker creates an empty directory there instead of mounting the file.
+5. The Windows stop: on Windows every stop takes the kill path (`taskkill /T /F` on the process
+   tree, after the same grace period), so the `docker run` client never forwards a SIGTERM and
+   the container always outlives the session; `--rm` does not remove it and it keeps the
+   published port. The next session's `docker run -p 127.0.0.1:8080:8080` then fails with "port
+   is already allocated" and every search fails with that stderr until the container is removed
+   by hand. So a `command` that starts a container on Windows must be re-runnable over the
+   previous session's leftover, which is what the `docker rm -f` at the start of the launch
+   script above is for. The cost of that: two sessions at once contend, and the first search in
+   one removes the container another live session is using; that session starts a new one on
+   its next search.
+
+The existing "Your own SearXNG" paragraph is edited, not duplicated: its stop sentence becomes
+the Unix behavior plus a pointer to the WSL subsection for Windows, so the SIGTERM/`--rm`
+sentence no longer implies the container stops on Windows.
+
+## Implementation Steps
+
+1. `docs/tools.md`, **Default search**: after the sentence naming `docker`/`podman` on Fontaine's
+   own `PATH`, add that a runtime installed only inside WSL on Windows is not found (so the
+   startup warning fires although docker runs in the distro), with a link to the WSL subsection
+   under [Your own SearXNG](#your-own-searxng).
+2. `docs/tools.md`, **Your own SearXNG**:
+   - Reword the stop sentence of the `command` paragraph: SIGTERM to the group and
+     SIGKILL-after-10-seconds is the Unix path, where `docker run` forwards it and `--rm`
+     removes the container; on Windows the stop is a kill of the tree after the same grace, so a
+     `command` that starts a container leaves it running — see the WSL subsection.
+   - Keep the settings-file sentence and have it point into the new subsection for a
+     WSL-hosted instance.
+   - Add the subsection `#### WSL on Windows` (level adjusted to the page's existing heading
+     depth) with the five items from Design.
+3. `docs/configuration.md`, `[websearch]` `command` row: note that on Windows the stop is a kill
+   of the process tree, which leaves a container the command started running, and link to
+   `tools.md#your-own-searxng`; do not duplicate the recipe there.
+4. Check the whole edited pages for contradictions with "Default search" (which says the managed
+   container is left running by design) and with `docs/configuration.md:1452` (the `[env]`
+   exclusion), so the two pages state the same behavior.
+
+## Files to Modify
+
+- `docs/tools.md`
+- `docs/configuration.md`
+
+## Trade-offs
+
+A dedicated Windows/platforms page was considered: the repo keeps one topic per page and the
+search behavior belongs to the `websearch` tool's page, so the recipe lives in "Your own
+SearXNG" and the configuration table links to it. Splitting the recipe between `tools.md` and
+`configuration.md` was rejected for the same reason: the `[websearch]` table is a reference,
+not a place for a full configuration example.
+
+Changing code (for example, detecting `wsl.exe` or stopping the container from Fontaine) is out
+of scope: the issue asks for documentation, and the managed default search is deliberately fixed
+in code.
+
+## Documentation
+
+- `docs/tools.md`: Default search note, corrected stop sentence, new WSL subsection.
+- `docs/configuration.md`: `[websearch]` `command` row.
+
+No new page, so `docs/SUMMARY.md` and `docs/index.md` stay unchanged. The WSL section stays a
+heading inside `docs/tools.md`, so the existing `#your-own-searxng` anchors used from
+`docs/configuration.md` keep working.
+
+## Testing Strategy
+
+Documentation only, so there is no unit-testable behavior: the claims come from the code read
+above, not from code that will change.
+
+- Build the docs site and run its link check:
+  `.github/scripts/docs-site.sh <out dir>` from the repo root (needs `mdbook` and `lychee`); it
+  fails on a broken internal anchor, which is the one mechanical way this change can break the
+  site.
+- `cargo fmt --check` / `cargo clippy` are unaffected; the PR's standard checks still run.
+
+## Manual Verification
+
+1. Read the resulting `docs/tools.md` WSL subsection and paste its TOML block into a scratch
+   `~/.config/fontaine/settings.toml`; run `fontaine -p "hi"` (or any run) and confirm it does
+   not fail config loading with a parse error. Why manual: no test parses markdown code blocks,
+   and only a real config load proves the snippet is valid `[websearch]` TOML (a mistyped key is
+   a load error).
+2. Read the WSL recipe against the issue's repro facts (the `wsl.exe -d <distro> -e sh -c` launch
+   line, the `/mnt/c/...` bind-mount source, the `docker rm -f` re-run guard) and confirm each
+   appears once and that the settings-path and two-session consequences are stated. Why manual:
+   the correctness of prose is for a reader, and no test can check it.
