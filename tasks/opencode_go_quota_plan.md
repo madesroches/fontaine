@@ -126,8 +126,8 @@ left out, nothing usable is an error) with the upstream client's strictness on t
 
 ### Wiring
 
-In `OpencodeGo::connect` (`opencode_go.rs:97`): hoist the `TokenSource::shared` call into a
-binding, keep the session header list built today, build
+In `OpencodeGo::connect` (`opencode_go.rs:97`): reuse the existing `source` binding
+(`opencode_go.rs:109`), keep the session header list built today, build
 `Arc<GoQuota>` from `ctx.network`, `ctx.base_url()`, the same header list and the same token
 source (mapping `GoQuota::new`'s error through `ctx.error`), store it on `GoClient`, and
 override `GoClient::quota_source()` to return `Some(self.quota.clone())`. No `Provider` or
