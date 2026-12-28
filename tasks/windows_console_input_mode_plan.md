@@ -13,10 +13,10 @@ dropped, and `[`, `A`, `B` arrive as typed characters. In the question dialog th
 arrow keys type `[A`/`[B` into the "Other" row, Enter does not confirm, Esc does not decline and
 Ctrl-C does not interrupt or quit, so the only way out is killing the terminal.
 
-This change makes the TUI claim the console input mode itself, at startup and whenever the reader
-is about to wait for a key, so a dirty console is corrected before the next key is decoded. It also
-lets a paste land in the question dialog's "Other" field, which `App::dispatch_input` currently
-swallows there.
+This change makes the TUI claim the console input mode itself, at startup (the workspace trust
+prompt included) and whenever the reader is about to wait for a key, so a dirty console is
+corrected before the next key is decoded. It also lets a paste land in the question dialog's
+"Other" field, which `App::dispatch_input` currently swallows there.
 
 ## Current State
 
@@ -70,28 +70,44 @@ pub fn claim_input();
 - `claim_input` is `#[cfg(windows)]`: `GetStdHandle(STD_INPUT_HANDLE)`, `GetConsoleMode`,
   `SetConsoleMode` with `claimed(mode)` when it differs, all errors ignored. Elsewhere (and in the
   unit-test build on any OS) it is an empty function.
-- `windows-sys` gains the `Win32_System_Console` feature in `rust/Cargo.toml`, and
-  `fontaine-tui/Cargo.toml` takes `windows-sys.workspace = true` under
-  `[target.'cfg(windows)'.dependencies]`.
+- `windows-sys` gains the `Win32_System_Console` and `Win32_System_Pipes` features in
+  `rust/Cargo.toml`: the first for `GetStdHandle`, `GetConsoleMode`, `SetConsoleMode` and
+  `CreatePseudoConsole`, the second for `CreatePipe`, which the pseudoconsole test needs (0.101.0
+  gates `CreatePipe` behind `Win32_System_Pipes`). The test's remaining calls — `CreateProcessW`,
+  `InitializeProcThreadAttributeList`, `UpdateProcThreadAttribute`, `ReadFile`/`WriteFile`,
+  `CloseHandle` — need only `Win32_System_Threading`, `Win32_Storage_FileSystem` and
+  `Win32_Foundation`, which the workspace already enables. `fontaine-tui/Cargo.toml` takes
+  `windows-sys.workspace = true` under `[target.'cfg(windows)'.dependencies]`.
 
-### 2. Call sites (`rust/fontaine-tui/src/lib.rs`)
+### 2. Call sites (`rust/fontaine-tui/src/lib.rs`, `rust/fontaine-tui/src/trust_prompt.rs`)
 
 - Declare `pub mod console;` in the crate root (`claim_input` stays public so the probe example of
   step 5 drives the production function; `fontaine-tui` is not the published SDK surface).
 - Call `console::claim_input()` once right after `enable_raw_mode()` at `lib.rs:910`, so the first
   poll already reads in the claimed mode.
-- Call it at the top of every `read_terminal` loop iteration, before `event::poll`. The reader
-  waits at most 100 ms per poll, so a child that dirties the shared console input buffer — a
-  background shell job, a background agent's tool call, the status-line script — is corrected
-  before the next key is decoded. This one call also covers the setup screen and the attach client,
-  which share the reader.
+- Call it on every `read_terminal` loop iteration *after* the `pause.requested` branch and
+  immediately before `event::poll`. While a child owns the terminal the loop parks in that branch
+  (setting `pause.parked`, sleeping 20 ms and retrying), so a claim at the top of the iteration
+  would change the shared console mode underneath the handoff to the suspended child; after the
+  branch the terminal is ours again. The reader waits at most 100 ms per poll, so a child that
+  dirties the shared console input buffer — a background shell job, a background agent's tool
+  call, the status-line script — is corrected before the next key is decoded. This one call also
+  covers the setup screen and the attach client, which share the reader.
+- The trust prompt reads keys in its own loops — `ask` polls `event::poll`/`event::read` itself
+  after `ratatui::try_init()`, and `ask_linear` polls through `next_key` after its own
+  `enable_raw_mode()` — and never goes through `read_terminal`, while `run` claims only once the
+  prompt has been answered. Both paths therefore call `console::claim_input()` themselves right
+  after their raw-mode setup, before the first poll: `ask` right after `ratatui::try_init()`
+  returns, `ask_linear` right after `enable_raw_mode()` (so every `next_key` poll in `ask_with` is
+  covered).
 
 ### 3. Paste into the question dialog
 
-- `QuestionPanel::handle_paste(&mut self, text: &str)`: clean the text the way typed text is cleaned
-  for a single-line answer (`\r`, `\n`, `\t` → a space, other control characters dropped), ignore an
-  empty result, otherwise move the highlight to the "Other" row (as typing a character does) and
-  append the text to `InputBuffer` with `insert_str`.
+- `QuestionPanel::handle_paste(&mut self, text: &str)`: clean the text with the existing `clean`
+  in `question.rs`, the same cleaner a typed single-line answer is rendered through: `\n` and `\t`
+  become a space and every other control character, `\r` included, is dropped, so a pasted CRLF
+  yields one space rather than two. Ignore an empty result, otherwise move the highlight to the
+  "Other" row (as typing a character does) and append the text to `InputBuffer` with `insert_str`.
 - `App::dispatch_input`: add `Some(Layer::Question)` to the paste match, calling the front panel's
   `handle_paste`. Nothing else about the paste path changes.
 
@@ -103,21 +119,40 @@ modifiers and every named key.
 
 ## Implementation Steps
 
-1. Add `console.rs` (mask, `claim_input`, unit tests), the `windows-sys` feature and the
-   `fontaine-tui` dependency; declare the module in `lib.rs`.
-2. Call `claim_input()` after `enable_raw_mode()` in `run`, and at the top of `read_terminal`'s
-   loop, with a comment saying why the mode is re-claimed on every read rather than once.
+1. Add `console.rs` (mask, `claim_input`, unit tests), the `Win32_System_Console` and
+   `Win32_System_Pipes` features on `windows-sys` and the `fontaine-tui` dependency; declare the
+   module in `lib.rs`.
+2. Call `claim_input()` after `enable_raw_mode()` in `run`; in `read_terminal`'s loop, after the
+   pause branch and immediately before `event::poll`, with a comment saying why the mode is
+   re-claimed on every read rather than once; and in both trust-prompt paths, `ask` after
+   `ratatui::try_init()` and `ask_linear` right after `enable_raw_mode()`.
 3. Add `QuestionPanel::handle_paste` and wire `Layer::Question` into `App::dispatch_input`'s paste
    arm.
 4. Add `rust/fontaine-tui/examples/console_probe.rs`: enables raw mode on its own console, applies
    `--vt-input` (sets `0x0200`, simulating a console left dirty), applies `--claim` (calls
-   `console::claim_input()`), writes `mode=<hex>` lines and `key <code> <modifiers>` lines for each
-   `event::read()` it sees to the file named by `--report`, and exits after `--count` keys. On
-   non-Windows it writes `unsupported` and exits.
-5. Add `rust/fontaine-tui/tests/windows_console.rs` with the regression test below: `CreatePipe` +
-   `CreatePseudoConsole`, run the probe from `fontaine_testkit::example_bin("fontaine-tui",
-   "console_probe")` on the pseudoconsole, write `\x1b[A`, `x`, `\r`, `\x03` to the input pipe, and
-   assert the report.
+   `console::claim_input()`), and writes the report below to the file named by `--report`, flushing
+   every line as it is written. `--count` counts key *presses* and `--deadline` is in milliseconds;
+   the probe exits at whichever of the two is reached, and with neither it uses a default deadline.
+   On non-Windows it writes `unsupported` and exits. The report is one event per line:
+   - `mode=<hex>`: the input mode read back after raw mode and `--vt-input`, before any claim.
+   - `claimed=<hex>`: the input mode read back after `--claim` (only with `--claim`).
+   - `key <press|repeat|release> <code> <modifiers>`: one per `event::read()` key event, `<code>`
+     crossterm's `KeyCode` (`Up`, `Enter`, `Char(x)`) and `<modifiers>` a `+`-joined set of
+     `SHIFT`/`CONTROL`/`ALT`, or `-` for none.
+   - `done <count|deadline> keys=<n>`: the last line, `<n>` the number of presses seen.
+5. Add `rust/fontaine-tui/tests/windows_console.rs` with the regression test below. Two
+   `CreatePipe` pairs feed `CreatePseudoConsole` (80x24): the input pipe's read end and the output
+   pipe's write end go to the console. The child starts with `CreateProcessW` over a
+   `STARTUPINFOEXW` whose attribute list carries `PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE` for the
+   `HPCON` and with `EXTENDED_STARTUPINFO_PRESENT`, running the probe from
+   `fontaine_testkit::example_bin("fontaine-tui", "console_probe")` with
+   `--vt-input --claim --count 4 --report <file>`. A thread drains the pseudoconsole's output pipe
+   so the console host never blocks on a full pipe. The test waits, under one deadline for the
+   whole test, for the report file's `mode=` and `claimed=` lines before writing `\x1b[A`, `x`,
+   `\r`, `\x03` to the input pipe, then waits for `done` and asserts the report. On timeout or
+   assertion failure it closes the input pipe and the pseudoconsole, calls `TerminateProcess` and
+   `WaitForSingleObject` on the child if it has not exited, closes every handle, and panics with
+   the report it read.
 6. Update `tasks/design/testing.md`, `CHANGELOG.md`.
 
 ## Files to Modify
@@ -126,6 +161,7 @@ modifiers and every named key.
 - `rust/fontaine-tui/src/lib.rs`
 - `rust/fontaine-tui/src/app.rs`
 - `rust/fontaine-tui/src/question.rs`
+- `rust/fontaine-tui/src/trust_prompt.rs`
 - `rust/fontaine-tui/examples/console_probe.rs` (new)
 - `rust/fontaine-tui/tests/windows_console.rs` (new)
 - `rust/fontaine-tui/Cargo.toml`, `rust/Cargo.toml`
@@ -149,28 +185,35 @@ modifiers and every named key.
   `0x0008`, `0x0010`, `0x0040`, `0x0080`; `claim_input()` is a no-op that does not panic when stdin
   is not a console (the test runner's stdin).
 - Unit, all OS (`question.rs`, `app/tests.rs`): `handle_paste` appends to the "Other" field and
-  selects its row; `\r`/`\n`/`\t` become spaces and control characters are dropped; an empty
-  cleaned paste leaves the highlight where it was; a paste from an option row lands in the "Other"
-  field; `Input::Paste` with a question panel open reaches the panel and leaves `app.input` empty;
-  a multi-select panel keeps its toggles and the pasted text rides along as the answer's note.
+  selects its row; `\n`/`\t` become spaces and every other control character, `\r` included, is
+  dropped, so a pasted `\r\n` becomes one space; an empty cleaned paste leaves the highlight where
+  it was; a paste from an option row lands in the "Other" field; `Input::Paste` with a question
+  panel open reaches the panel and leaves `app.input` empty; a multi-select panel keeps its toggles
+  and the pasted text rides along as the answer's note.
 - Windows-only integration (`tests/windows_console.rs`) — **the regression test for the reported
-  bug**: a console created with `CreatePseudoConsole`, run with `--vt-input --claim`, writes
-  `dirty=1` (the bit is set before the claim) then `claimed=0`, and the `\x1b[A`, `x`, `\r`, `\x03`
-  written to the pseudoconsole arrive as `Up`, `Char('x')`, `Enter`, `Char('c') ctrl`. This tier is
-  the point: the question dialog's behaviour is decided by what the real Windows console host
-  hands `ReadConsoleInputW`, which no unit test against a fake event stream can reproduce. A
-  companion `--vt-input` run without `--claim` records the broken form and asserts it does not
-  contain `Up`, so the test fails if the console stops delivering VT bytes in that mode.
+  bug**: a console created with `CreatePseudoConsole`, run with `--vt-input --claim --count 4`,
+  reports `mode=` with `0x0200` set (the bit is dirty before the claim) and `claimed=` with `0x0200`
+  clear, and the `\x1b[A`, `x`, `\r`, `\x03` written to the pseudoconsole arrive as the presses
+  `Up -`, `Char(x) -`, `Enter -`, `Char(c) CONTROL` in that order (`release` lines are ignored; a
+  release is not a key the dialog sees). This tier is the point: the question dialog's behaviour is
+  decided by what the real Windows console host hands `ReadConsoleInputW`, which no unit test
+  against a fake event stream can reproduce. A companion `--vt-input --deadline 2000` run without
+  `--claim` writes its report until the deadline — the broken console drops Esc, CR and Ctrl-C, so
+  four presses never arrive — and asserts `mode=` with `0x0200` set, no `claimed=` line, the presses
+  `Char([) -`, `Char(A) -`, `Char(x) -`, and no `Up`, `Enter` or `CONTROL` press, so an empty report
+  or a console that stops delivering VT bytes in that mode fails the test.
 - Existing `question` tests (38, passing on Windows) stay green; `cargo test -p fontaine-tui`, and
   the workspace gates from AGENTS.md.
 
 ## Manual Verification
 
 None required beyond the pseudoconsole test. For a quick look in the reporting terminal (Windows
-Terminal), run `target\debug\examples\console_probe.exe --vt-input --claim --report out.txt` from
-`rust/` after `cargo build -p fontaine-tui --example console_probe`: pressing ↑, typing `x`,
-Enter and Ctrl-C writes `key Up`, `key Char(x)`, `key Enter`, `key Char(c) ctrl` to `out.txt`; the
-same command without `--claim` shows the bytes that used to reach the dialog.
+Terminal), run `target\debug\examples\console_probe.exe --vt-input --claim --count 4 --report out.txt`
+from `rust/` after `cargo build -p fontaine-tui --example console_probe`: pressing ↑, typing `x`,
+Enter and Ctrl-C writes `mode=...`, `claimed=...`, the lines `key press Up -`,
+`key press Char(x) -`, `key press Enter -`, `key press Char(c) CONTROL` and `done count keys=4`
+to `out.txt`; dropping `--claim` and passing `--deadline 5000` shows the report a dirty console
+produces, the bytes that used to reach the dialog.
 
 ## Documentation
 
@@ -180,8 +223,3 @@ same command without `--claim` shows the bytes that used to reach the dialog.
   TUI's console behaviour under a pseudoconsole (`CreatePseudoConsole` + `console_probe`), and that
   console input mode is shared state a child can dirty.
 - No `docs/` page describes console input modes; the dialog's documented keys stay as they are.
-
-## Open Questions
-
-- Whether the reporter's console was left in VT input mode by a child during the session or was
-  already set before the TUI started. It does not change the fix: the mode is claimed on every read.
