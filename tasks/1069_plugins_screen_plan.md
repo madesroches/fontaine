@@ -51,21 +51,24 @@ keeps printing the text report, so devices and scripts lose nothing).
   `Layer` (`overlays.rs`), key routing (`app.rs:1809-1837`), paste (`app.rs:1429-1435`), drawing
   (`view.rs:536-559`), `SessionChange` + queueing (`ui/actions.rs:40-55`, `ui/mod.rs:1665-1680`),
   command dispatch (`ui/mod.rs:1405-1412`), `lib.rs` module list. A modal `Dialog` ranks above all
-  of them in `App::layers` (`overlays.rs:71-95`), so the existing confirmations draw over the
-  plugins screen while it stays open.
+  of them in `App::layers` (`overlays.rs:71-95`), and `overlay_in` (`view.rs:369`) renders only
+  `app.top_layer()`, so a dialog takes the plugins screen's place rather than drawing over it: the
+  screen survives in state and returns unchanged when the dialog closes, as with accounts and roles
+  today.
 - **Device matrix** (`commands.rs:262-315`, `commands/device_tests.rs`): `/plugins` and bare
   `/plugin` are allowed on a device today; `/plugin <subcommand>` and `/skills trust` are refused
   as `NotMirrored` (#907).
 - Docs: `docs/plugins.md` "In the terminal UI" (:141), `docs/tui.md` command rows (:868-869, :875)
-  and the "Managing accounts" / "Managing model roles" sections (:1144, :1300).
+  and the "Managing accounts" / "Managing model roles" sections (:1142, :1298).
 
 ## Design
 
 ### 1. Rows: one builder for the screen and the report (`core/plugin_rows.rs`)
 
 A new `fontaine-sdk/src/core/plugin_rows.rs`, pure (no IO), returning what both the screen and
-`reports::plugins` show, so the component counting exists once (it is duplicated today between
-`reports.rs:425` and `fontaine/src/plugin.rs` `component_counts`):
+`reports::plugins` show, so the session-side component counting `reports::plugins` does exists
+once; `fontaine/src/plugin.rs::component_counts` reads the checkout through
+`plugins::build_plugin`, counts more (and returns `None` when it cannot), so it stays as it is:
 
 ```rust
 pub struct PluginData {
@@ -111,8 +114,9 @@ bool /* global */, &BTreeMap<String, Result<Catalog, String>>)`
 does the work; the host reads `skill_trust::load(config_dir)` and each marketplace's catalog
 through `plugin_ops::read_catalog(marketplace_dir(config_dir, name))` (the same reads and the same
 warnings `marketplace_list` already does) and passes the results in, so the builder stays pure and
-testable. `reports::plugins` is rewritten to format `PluginData` with its current line format
-unchanged; bare `/plugin` keeps printing it.
+testable. `reports::plugins` is rewritten to format only the plugin rows of `PluginData` with its
+current line format unchanged, passing no fresh trust-record or catalog reads (empty maps), so bare
+`/plugin` stays the cheap registry-only read it is today and keeps printing it.
 
 Trust state is read from the record for the dialog (that is what the user is managing), and
 `in_session` marks where the session still honours the opposite: granting shows `trusted (reload
@@ -196,7 +200,7 @@ Every request sets `busy` (keys ignored except Esc, as accounts/roles) until an 
 the host answers each with a `Rows` refresh when it ends. The confirmations for uninstall,
 marketplace remove and trust revoke are the screen's own two-line `y`/`n` prompt; install, update
 and trust *grants* are the existing `plugin_prompt` and `skill_trust_prompt` dialogs, opened by the
-host above the screen.
+host in place of the screen, which returns unchanged when the dialog closes.
 
 ### 3. The host: `rust/fontaine-tui/src/ui/plugins.rs`
 
@@ -204,26 +208,29 @@ host above the screen.
   warned to the transcript and carried in the row), builds `PluginData`, sets `app.plugins =
   Some(PluginsScreen::new(data))`.
 - `plugins_request(runtime, request)`: a loop like `accounts_request`. Each mutating request first
-  calls the existing `plugins_idle(runtime, "/plugins")`; when subagents are live the action is
-  refused with the shared message as the screen's notice (viewing still works). `plugins_idle`
+  calls `plugins_idle(runtime, "/plugins")`, refactored to return the refusal text while still
+  printing it to the transcript as it does today; when subagents are live the action is refused and
+  the host passes that same string to the screen's notice (viewing still works). `plugins_idle`
   runs when a request arrives, never while a dialog is open. The operation runs, then
   `apply_plugin_changes` (or `reload_plugins` for `Reload`) reloads the session, the rows are
   rebuilt, and both the transcript and the screen get the outcome line.
 - **One implementation per operation.** The bodies in `ui/commands/plugin.rs` are refactored so the
   text commands and the dialog call the same method: `plugin_install` (:265), `plugin_update`
   (:393), `plugin_uninstall` (:505), `plugin_toggle` (:542), `marketplace_add` (:569),
-  `marketplace_update` (:640), `marketplace_remove` (:674). Each returns the lines it reports and,
-  where it opens a dialog, the quit signal `confirm_plugin` / `ask_skill_trust` raise today (a
-  `ControlFlow<()>`-shaped result carrying both, not a plain line list), and each keeps writing
-  its mid-flight transcript lines — the install and update warnings and the approval summary, the
-  "already up to date" and "cancelled" notices — inline, before each dialog it opens, so the
-  order they reach the transcript is unchanged. The command handlers print the returned lines to
-  the transcript exactly as today and turn the quit signal into `ControlFlow::Break(())`; the
-  dialog host prints them and shows the first failure (or the last success) as its notice.
+  `marketplace_update` (:640), `marketplace_remove` (:674). Each returns the lines it reports,
+  each line carrying its kind (notice or error) so a caller prints it through the same
+  `transcript.notice` / `transcript.error` it uses today and, where it opens a dialog, the quit
+  signal `confirm_plugin` / `ask_skill_trust` raise today (a `ControlFlow<()>`-shaped result
+  carrying both, not a plain line list), and each keeps writing its mid-flight transcript lines —
+  the install and update warnings and the approval summary, the "already up to date" and
+  "cancelled" notices — inline, before each dialog it opens, so the order they reach the
+  transcript is unchanged. The command handlers print the returned lines to the transcript
+  exactly as today and turn the quit signal into `ControlFlow::Break(())`; the dialog host prints
+  them the same way and shows the first error (or the last notice) as its notice.
   `confirm_plugin` (:206) and `ask_skill_trust` (:238) are reused unchanged: `Dialogs` outranks
-  `Layer::Plugins`, so they draw above the open screen. A reused dialog answering `Action::Quit`
-  makes the host latch `request_quit`, as the accounts sign-in flow does: a request handled from
-  `drain_deferred` has no `ControlFlow` to break.
+  `Layer::Plugins`, so they take the screen's place and it returns unchanged when they close. A
+  reused dialog answering `Action::Quit` makes the host latch `request_quit`, as the accounts
+  sign-in flow does: a request handled from `drain_deferred` has no `ControlFlow` to break.
 - **Trust.** The `/skills trust` resolution, prompt and record flow in `ui/commands/skills.rs` is
   extracted into a method taking the target string and keeping its `ControlFlow<()>`-shaped result
   and its inline transcript lines (the multi-skill `describe_many` summary, and the "already
@@ -278,7 +285,8 @@ an unknown name is an error naming it ("no plugin named `x` is installed"). The 
 - `tasks/1069_plugins_screen_mockups/option-a-two-pane.html` — the chosen layout: one grouped list
   (installed plugins, `+ add marketplace`, marketplaces) with the selection in full on the right,
   the five states that matter (browsing with staged and held markers, skill detail focus, a
-  marketplace's offered plugins, the approval dialog above the screen, the narrow/linear flow).
+  marketplace's offered plugins, the approval dialog, the narrow/linear flow); the approval-dialog
+  state is illustrative only, since the dialog replaces the screen while it is open.
 - `tasks/1069_plugins_screen_mockups/option-b-tabs.html` — the alternative: tabs for Plugins,
   Marketplaces and Skills, each a full-width list.
 
@@ -288,8 +296,10 @@ an unknown name is an error naming it ("no plugin named `x` is installed"). The 
    `MarketplaceRow`, `OfferedPlugin`, `AutoUpdate`, `ComponentCounts`, `rows`), declare it in
    `core.rs`, unit-test it. Rewrite `reports::plugins` onto it with the same output.
 2. **Core auto-update setters.** Move the two setters from `fontaine/src/plugin.rs` into
-   `plugin_ops` as `set_plugin_auto_update` / `set_marketplace_auto_update`; CLI delegates; unit
-   tests for both semantics and the unknown-name error.
+   `plugin_ops` as `set_plugin_auto_update` / `set_marketplace_auto_update`; CLI delegates; delete
+   the now-unused `lock_registry`, `read_under_lock`, `write_under_lock`, `opt_out` and
+   `toggle_word` (unless the thin printer still uses it) helpers and the `Registry` import from
+   `plugin.rs`; unit tests for both semantics and the unknown-name error.
 3. **Shared command bodies.** Refactor `ui/commands/plugin.rs` so each operation returns its
    `ControlFlow<()>`-shaped result (the lines it reports and the quit signal), its command arm
    prints them and breaks on quit, and marketplace/auto-update changes record a `PluginChange`;
@@ -312,7 +322,7 @@ an unknown name is an error naming it ("no plugin named `x` is installed"). The 
 ## Files to Modify
 
 - `rust/fontaine-sdk/src/core/plugin_rows.rs` (new), `core.rs`, `core/plugin_ops.rs`,
-  `core/ledger.rs` (doc comment), `core/plugin_ops/tests.rs`
+  `core/ledger.rs` (doc comment), `core/gate.rs`, `core/plugin_ops/tests.rs`
 - `rust/fontaine/src/plugin.rs`
 - `rust/fontaine-tui/src/plugins_screen.rs` (new), `ui/plugins.rs` (new), `lib.rs`, `app.rs`,
   `overlays.rs`, `view.rs`, `commands.rs`, `commands/tests.rs`, `commands/device_tests.rs`,
@@ -392,7 +402,7 @@ marketplace fixture of `tests/plugins_live.rs` (scratch config dirs, no live API
 
 - opening `/plugins` shows the installed plugin and its skills; `e` disables it in the registry
   and unloads it from the session, `e` again brings it back;
-- installing from the marketplace detail drifts the approval dialog above the screen
+- installing from the marketplace detail opens the approval dialog in place of the screen
   (`Install plugin \`demo\``), then the allowed-tools question, approves, and the plugin's skill is
   live without restarting;
 - an update whose executable surface changed opens `Update plugin`, `n` leaves the pin and `y`
