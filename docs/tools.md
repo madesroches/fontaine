@@ -517,9 +517,11 @@ every backend: a result is kept or dropped when its host is the domain or a subd
 ### Default search
 
 With no `[websearch] backend`, and `docker` (or else `podman`) found on Fontaine's own `PATH`, the
-`websearch` tool is registered and backed by SearXNG in a container, with no configuration. At most
-one managed container runs per machine, named `fontaine-searxng`; every session shares it. The
-first search:
+`websearch` tool is registered and backed by SearXNG in a container, with no configuration. On
+Windows a runtime installed only inside WSL is not on that `PATH`, so Fontaine does not find it and
+the startup warning below fires even though `docker` runs inside the distro; see
+[WSL on Windows](#wsl-on-windows) under [Your own SearXNG](#your-own-searxng). At most one managed
+container runs per machine, named `fontaine-searxng`; every session shares it. The first search:
 
 - writes `searxng/settings.yml` in Fontaine's data directory (the `json` format enabled, the
   limiter off, a random secret generated once and kept in that file; Fontaine rewrites the file if
@@ -571,13 +573,88 @@ With `command`, the first search starts the process (an argv, no shell, a cleare
 that keeps only what a program needs to find itself) and waits up to `startup_timeout_secs` for
 `base_url` to answer. Later searches, and the rebuilds that `/add-dir` and `/model` cause, reuse
 it, and it is stopped when the session ends: Fontaine puts it in its own process group and sends
-SIGTERM to the group, and a background task sends SIGKILL if it has not exited after 10 seconds
-(on Windows it is killed). A `docker run` forwards SIGTERM to its container, so `--rm` removes it.
-Stopping never blocks the session, so a command that ignores SIGTERM can outlive a session that
-exits within those 10 seconds. A start that fails or times out is a search error with the
-process's last stderr lines; there is no fallback to another backend. A session killed by a signal
-can leave the process running (and, for `docker run`, the container). The image's default settings do not enable the `json` format; give
-the instance a `settings.yml` with `json` under `search.formats`.
+SIGTERM to the group. The interactive UI's final exit sends SIGKILL once a grace of up to half the
+remaining two-second exit budget has passed; a `/resume` or `/branch` switch to another session
+sends it after a grace of up to ten seconds; a headless `-p` run kills the process Fontaine spawned
+as the session is torn down, with nothing left to send the group a SIGKILL. A `docker run` forwards
+SIGTERM to its container, so `--rm` removes it wherever the signal reaches it; on Windows no
+SIGTERM is sent, so a `command` that starts a container leaves it running — see
+[WSL on Windows](#wsl-on-windows). Stopping never blocks the session, so a command that ignores
+SIGTERM is not waited for: on a `-p` run the session exits on the SIGTERM alone and the rest of the
+process group keeps running, on a `/resume` or `/branch` switch the group is killed when the
+ten-second grace runs out, and on the interactive exit when the half-budget grace runs out. A start
+that fails or times out is a search error with the process's last stderr lines; there is no
+fallback to another backend. A session killed by a signal can leave the process running (and, for
+`docker run`, the container). The image's default settings do not enable the `json` format; give
+the instance a `settings.yml` with `json` under `search.formats` — for a WSL-hosted instance, see
+[WSL on Windows](#wsl-on-windows).
+
+#### WSL on Windows
+
+On Windows, docker is often installed only inside a WSL distro, where Fontaine's own `PATH` never
+sees it (see [Default search](#default-search)). A `command` reaches it through `wsl.exe`, which
+publishes SearXNG on a loopback port inside the distro and leaves `base_url` at the same address on
+Windows:
+
+```toml
+[websearch]
+backend = "searxng"
+base_url = "http://127.0.0.1:8080"
+command = [
+  "wsl.exe",
+  "-d",
+  "<distro>",
+  "-e",
+  "sh",
+  "-c",
+  "docker rm -f fontaine-wsl-searxng >/dev/null 2>&1; exec docker run --rm --name fontaine-wsl-searxng -p 127.0.0.1:8080:8080 -v /mnt/c/<data dir>/searxng/settings.yml:/etc/searxng/settings.yml:ro docker.io/searxng/searxng:latest",
+]
+```
+
+`<distro>` is the name of the WSL distro that holds docker; `<data dir>` is Fontaine's data
+directory as the distro sees it, which for the default `%APPDATA%\fontaine` is
+`/mnt/c/Users/<you>/AppData/Roaming/fontaine`.
+
+**The child's environment.** The command gets Fontaine's minimal child environment, which holds
+what `wsl.exe` needs to start the distro: `PATH`, `HOME`, `USER`, `LOGNAME`, `SHELL`, `LANG`,
+`LC_ALL`, `LC_CTYPE`, `TERM`, `TMPDIR`, `TMP`, `TEMP`, `TZ`, `SYSTEMROOT`, `SYSTEMDRIVE`, `COMSPEC`,
+`PATHEXT`, `USERPROFILE`, `APPDATA`, `LOCALAPPDATA`, `PROGRAMFILES`, `PROGRAMDATA`, `WINDIR`,
+`XDG_CONFIG_HOME`, `XDG_DATA_HOME` and `XDG_CACHE_HOME`, each only when it is set. No entry of
+[`[env]`](configuration.md#env) reaches it, as that section says; a variable the launch needs goes
+inline in the argv.
+
+**The address.** A port published on `127.0.0.1` inside the distro is reachable from Windows at the
+same address through WSL's localhost forwarding, so `base_url = "http://127.0.0.1:8080"` needs no
+port proxy or other forwarding.
+
+**The settings file.** Give the instance a `settings.yml` with `json` under `search.formats`.
+Nothing writes one for a configured `command`: only the managed
+[default search](#default-search) writes `<data dir>/searxng/settings.yml`. Every argument of
+`command` is read by the program inside the distro, so the bind-mount source must be the distro's
+view of the file (`/mnt/c/...`); the Windows path names no file there.
+
+**The stop.** Fontaine sends no SIGTERM on Windows, so a `docker run` client there is killed and
+the container keeps running: it outlives the session every time, `--rm` does not remove it, and it
+holds the published port. How much is killed depends on how the session ends: the interactive UI's
+final exit kills the process tree once a grace of up to half the remaining two-second exit budget
+has passed; a `/resume` or `/branch` switch to another session kills it after a grace of up to ten
+seconds; a headless `-p` run kills only the process Fontaine spawned (`wsl.exe`), sending no signal
+to the process group it leads, and leaves whatever that process started running. The next
+session's `docker run -p 127.0.0.1:8080:8080` therefore fails with "port is already allocated"
+while the leftover holds the port, and yet the search still succeeds: Fontaine checks `base_url`
+right after starting the command, and the leftover answers that check before the failing client
+exits. Later searches restart the failing command the same way, and the leftover is never cleaned
+up; once a leftover stops answering, the search fails with the command's stderr. So a `command`
+that starts a container on Windows must be re-runnable over the previous session's leftover, which
+is what the `docker rm -f` at the start of the launch script above is for.
+
+The cost of that guard is that two sessions running at once keep displacing each other: each one's
+`docker rm -f` removes the other's container, whose client then exits, so that session's next
+search restarts the whole command. Alternating searches between the two then mean a restart, with
+its wait for `base_url` to answer (up to `startup_timeout_secs`), on every search. A search sent
+before the replacement container answers fails with a connection error, and the restart's own check
+that `base_url` answers can be satisfied by whichever container holds the address before the script
+removes it.
 
 Provider-native search is outside the [guardian](guardian.md) and the result scanner.
 
