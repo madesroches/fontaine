@@ -108,8 +108,8 @@ renders folded (first five rows + `… +N rows`) until the next delta arrives, w
 ## Implementation Steps
 
 1. `rust/fontaine-tui/src/transcript.rs`:
-   - Add `settled: usize` to `Entry::Reasoning` (with `#[serde(default)]`), update the variant
-     doc.
+   - Add `settled: usize` to `Entry::Reasoning` with `#[serde(skip)]` (so the host's
+     serialization stays byte-identical to the wire form), update the variant doc.
    - `keep_reasoning` drops the trailing-newline trim; `refresh_reasoning` and `finish_streaming`
      clip/sanitise the open suffix when `settled > 0`.
    - Rewrite `settle_reasoning` to the three-case target selection above.
@@ -117,7 +117,9 @@ renders folded (first five rows + `… +N rows`) until the next delta arrives, w
      (settled or streaming), setting `settled` untouched, `streaming = true`, `ended = false`.
    - `commit_entries` and `commit_within`: stop before a trailing `Entry::Reasoning`.
 2. `rust/fontaine-tui/src/remote/client_ui.rs`: set `settled` when rebuilding `Local::Reasoning`.
-   `rust/fontaine-tui/src/remote/event.rs`: the `E::Reasoning` test literal gains `settled`.
+   `rust/fontaine-tui/src/remote/event.rs`: `to_wire`'s `Host::Reasoning` destructure ignores the
+   new `settled` field (no wire change), and the `E::Reasoning` test literal gains `settled: 0`
+   (what `from_wire` rebuilds for a streaming card).
 3. `rust/fontaine-tui/src/transcript/tests.rs`: new tests (below) and adjust the existing tests
    that commit a freshly settled trailing card (`a_streaming_card_shows_its_last_five_rows_and_a_settled_one_its_first_five`,
    `a_short_settled_card_has_no_footer`, `an_over_budget_live_area_does_not_commit_a_streaming_reasoning_card`):
@@ -133,32 +135,33 @@ renders folded (first five rows + `… +N rows`) until the next delta arrives, w
 - `rust/fontaine-tui/src/transcript/tests.rs`
 - `rust/fontaine-tui/src/linear.rs` (test only)
 - `rust/fontaine-tui/src/remote/client_ui.rs`
-- `rust/fontaine-tui/src/remote/event.rs` (test only)
+- `rust/fontaine-tui/src/remote/event.rs`
 - `rust/fontaine-tui/examples/live_area.rs`
 - `docs/tui.md`, `docs/terminal.md`
 - `CHANGELOG.md`
 
-## Trade-offs
-
-- **Coalesce in the transcript, not in the event stream.** The fragment-per-End shape comes from
-  the provider/gateway's stream through rig; rig is external and the transcript must render
-  consecutive reasoning sensibly whatever a provider does. Leaving `turn.rs` alone also keeps
-  headless surfaces and subagent event forwarding unchanged.
-- **Never commit a trailing reasoning card** rather than patching scrollback: scrollback rows are
-  write-once, and holding one folded card (at most seven rows) live until the run ends is the only
-  way later fragments stay visible in one card. The cost is that a report or screen reader sees the
-  card when the next entry arrives rather than at its End; the card is still printed once, whole.
-- **`settled` offset instead of a separate pending string**: text stays one string, so rendering,
-  linear mode, the transcript view and the remote mirror read it unchanged; only the settle and
-  clip code knows the boundary.
-
 ## Decisions
+
+- 2026-12-28: (#1057) Coalesce consecutive reasoning in the transcript, not in the event stream
+  (`turn.rs` is unchanged); reason: the fragment-per-End shape comes from the gateway through rig,
+  and the transcript must render consecutive reasoning sensibly whatever a provider does.
+- 2026-12-28: (#1057) A trailing reasoning card is never committed to scrollback, only once another
+  entry follows it; reason: scrollback is write-once, so an early commit would hide or split later
+  fragments.
+- 2026-12-28: (#1057) `settled` is a byte offset into `text` rather than a separate pending
+  string; reason: rendering, linear mode, the transcript view and the remote mirror keep reading
+  one string.
+- 2026-12-28: (#1057) Supersedes the archived `model_reasoning_card_plan.md` behaviour:
+  `Reasoning(full)` now coalesces into the trailing card instead of being ignored, and a settled
+  card commits only once it is no longer trailing.
 
 ## Documentation
 
 - `docs/tui.md` "Model reasoning": consecutive reasoning from one model call with no other entry
   between stays one card, so a provider that streams reasoning as many small fragments does not
-  produce one `thinking` header per fragment.
+  produce one `thinking` header per fragment; a settled card stays folded in the live area while
+  it is the last entry and is written to scrollback once a following entry arrives. Adjust the
+  general scrollback sentence (~line 37) accordingly.
 - `docs/terminal.md` reasoning row (~line 237): one `thinking: <first line>` block per reasoning
   run, printed folded once a following entry arrives.
 - `CHANGELOG.md` Unreleased → Fixed: streamed reasoning fragments render as one `thinking` card
@@ -200,5 +203,6 @@ real terminal).
 
 ## Open Questions
 
-- Whether the gateway that emits a reasoning block per chunk should also be reported upstream (rig
-  or `opencode-go`), separate from this rendering fix.
+- Should the gateway that emits a reasoning block per chunk also be reported upstream (rig or
+  `opencode-go`), separate from this rendering fix? The code cannot settle it: filing an external
+  report is a maintainer action, and the rendering fix does not depend on the answer.
