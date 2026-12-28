@@ -187,6 +187,14 @@ renders folded (first five rows + `… +N rows`) until the next delta arrives, w
 - 2026-12-28: (#1057) Supersedes the archived `model_reasoning_card_plan.md` behaviour:
   `Reasoning(full)` now coalesces into the trailing card instead of being ignored, and a settled
   card commits only once it is no longer trailing.
+- 2026-12-28: AFK: (#1057) The gateway's reasoning-block-per-chunk shape is not reported upstream
+  (rig or `opencode-go`) and no follow-up issue is filed; reason: the rendering fix stands alone,
+  an external report is a maintainer action, and no repo policy requires either.
+- 2026-12-28: AFK: (#1057) Declined the `clipped` split into prefix and open-suffix flags: keep
+  `clipped = (settled > 0 && clipped) || cut` with the one bool; reason: the issue is about
+  coalesced cards, the one-bool formula preserves today's behavior for a single-block card
+  (`settled == 0`), and the alternative of not flagging a clipped suffix would lose the flag for
+  a streaming-only card whose buffer was clipped.
 
 ## Documentation
 
@@ -243,17 +251,3 @@ scrollback, so check the terminal once by hand (per `tasks/design/testing.md`):
 3. After `DONE`, `env -u TMUX tmux -L repro capture-pane -p -t repro -S - -E -`: one folded
    `thinking:` block with its `… +N rows` footer and the reply, each once, and no stale or
    duplicated live rows.
-
-## Open Questions
-
-- Should the gateway that emits a reasoning block per chunk also be reported upstream (rig or
-  `opencode-go`), separate from this rendering fix? The code cannot settle it: filing an external
-  report is a maintainer action, and the rendering fix does not depend on the answer.
-- Whether to apply the proposed fix for `settle_reasoning`'s `clipped = (settled > 0 && clipped) ||
-  cut`: it over-reports truncation, showing `… clipped` for a card whose kept text is complete,
-  because `Entry::Reasoning` has one `clipped` bool that cannot tell a clipped settled prefix from
-  a clipped open suffix (`refresh_reasoning` and `finish_streaming` both set it for the suffix).
-  The proposal is to set `clipped = clipped || cut` for the prefix alone and record open-suffix
-  clipping in a second bool on `Entry::Reasoning` (new state this plan does not contain); the
-  one-field alternative is to stop setting `clipped` for the suffix, which under-reports a suffix
-  clipped by `finish_streaming` whose End never arrives.
