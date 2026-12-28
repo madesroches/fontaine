@@ -7,13 +7,14 @@ Pressing Enter on input ending in a backslash replaces the backslash with a newl
 without Shift+Enter has a newline key. The rule runs before the input is classified, so it also
 rewrites a `!` shell command or a `/` command, where a trailing backslash is literal: on Windows
 `!dir C:\` loses its backslash, does not run, and a second Enter runs `dir C:` — a drive-relative
-path. Narrow the continuation to message text: a `!` or `/` input is submitted exactly as typed.
+path. Narrow the continuation to message text: a `!` or `/` input is not rewritten — no newline
+is inserted and the trailing `\` is kept — so a `!` command runs as typed.
 
 ## Current State
 - `App::enter` (`rust/fontaine-tui/src/app.rs:2552-2561`) applies `text.ends_with('\\')` before
   anything else: it backspaces the backslash and inserts `\n`. `App::message_key`
   (`app.rs:2485`) sends the `submit` key there as `enter(false)`. The rule therefore precedes the
-  `!` classification (`app.rs:2579`), the mid-turn queue (`app.rs:2582-2584`) and the
+  `!` classification (`app.rs:2579`), the mid-turn queue (`app.rs:2585-2587`) and the
   `Action::Submit` path (`app.rs:2601`).
 - `TuiAction::Newline` (`app.rs:2486-2490` — Shift+Enter, Alt+Enter, Ctrl+J) inserts a newline
   into any input and does not look at the text, so multi-line `!` commands stay possible through
@@ -34,14 +35,15 @@ path. Narrow the continuation to message text: a `!` or `/` input is submitted e
   continuation without its scope.
 
 ## Design
-In `enter`, skip the continuation for a command line — text whose trimmed start is `!` or `/`:
+In `enter`, skip the continuation for a command line — a `/` line, which may be indented, or a `!`
+line, which starts at the first character:
 
 ```rust
 let text = self.input.text();
 // A trailing backslash continues the message on a new line, for terminals that cannot
 // tell Shift+Enter from Enter. A `!` or `/` line is a command, where a trailing
 // backslash is literal (a Windows path) and a newline would rewrite it.
-let command_line = text.trim_start().starts_with(['!', '/']);
+let command_line = self.shell_mode() || text.trim_start().starts_with('/');
 if newline || (text.ends_with('\\') && !command_line) {
     if !newline {
         self.input.backspace();
@@ -53,23 +55,22 @@ if newline || (text.ends_with('\\') && !command_line) {
 
 One condition, placed where the rule already sits, so every path below it (the `!` arm, the queue
 arm, the view arm and `Submit`) sees the typed text. Message text is untouched: `hi\` then Enter
-still continues the line. The leading whitespace is trimmed because both classifications trim:
-`parse_command` on a `/` line, and `enter_in_view`'s `!` test (`app.rs:2609-2615`).
+still continues the line. `!` is taken from the input's first character, as `enter`'s `!` arm
+(`app.rs:2579`) and `shell_mode` (`app.rs:969-971`) take it, so the exemption uses `shell_mode()`;
+only `parse_command` (`commands.rs:786-788`) and `enter_in_view` (`app.rs:2609-2615`) trim, so
+the `/` test trims its start. A leading-space `!dir C:\` continues the line as it does today.
 
 ## Implementation Steps
 1. `rust/fontaine-tui/src/app.rs`: narrow the rule in `enter` as above.
 2. `rust/fontaine-tui/src/app/tests.rs`: the unit tests below; `rust/fontaine-tui/src/remote/client_ui.rs`: one row in the attach client's table.
-3. `rust/fontaine-sdk/tests/user_shell.rs` (new, `#![cfg(windows)]`): the `run_user_shell` test
-   below.
-4. `docs/terminal.md`, `docs/tui.md`: state the rule's scope.
-5. `CHANGELOG.md`: a Fixed entry naming the bug: a `!` command ending in `\` lost the backslash
+3. `docs/terminal.md`, `docs/tui.md`: state the rule's scope.
+4. `CHANGELOG.md`: a Fixed entry naming the bug: a `!` command ending in `\` lost the backslash
    and did not run.
 
 ## Files to Modify
 - `rust/fontaine-tui/src/app.rs`
 - `rust/fontaine-tui/src/app/tests.rs`
 - `rust/fontaine-tui/src/remote/client_ui.rs` (one table row in an existing test)
-- `rust/fontaine-sdk/tests/user_shell.rs` (new)
 - `docs/terminal.md`
 - `docs/tui.md`
 - `CHANGELOG.md`
@@ -88,7 +89,9 @@ the same way, so this is parity, not a deviation, and no master-plan Decisions l
 
 ## Documentation
 - `docs/terminal.md` "New lines in the message box": the `\` then Enter row says it works in a
-  message; a `!` shell command or a `/` command is sent as typed and keeps a trailing backslash.
+  message, not in a `!` or `/` line; such a line is not rewritten — no newline is inserted and the
+  trailing `\` is kept — and only a `!` line is run, so a trailing `\` in a `/add-dir` argument
+  survives.
 - `docs/tui.md` Keys table, Enter row (line ~336): the trailing `\` continuation applies to a
   message, not to a `!` or `/` line.
 - `docs/tui.md` "Shell commands" (line ~441): the command runs exactly as typed, so a trailing
@@ -113,21 +116,13 @@ In the attach client's `a_host_that_classifies_lines_gets_every_line_as_typed`
 (`rust/fontaine-tui/src/remote/client_ui.rs:983`), add `("!dir C:\\", "!dir C:\\")` to the
 table: a paired device sends the command as typed.
 
-Windows integration test `rust/fontaine-sdk/tests/user_shell.rs` (`#![cfg(windows)]`,
-`#[path = "core_common/mod.rs"] mod common;`), mirroring `tests/shell.rs`:
-`a_trailing_backslash_in_a_bang_command_reaches_git_bash_as_written` — assert
-`common::git_bash().is_some()` (Git for Windows is on the Windows CI image), build a runtime with
-`common::runtime::build(&World::new(), PermissionMode::Manual, Vec::new(), false).runtime`, run
-`runtime.run_user_shell(r"printf '%s\n' 'C:\'").await.unwrap()`, and assert exit code `0` and an
-output line equal to `C:\`. Only a real Git Bash can catch the MSYS double-parse that halves a
-backslash, which is why this check lives on the Windows leg and not in a unit test.
-
-## Manual Verification
-1. On Windows in a real terminal, run `fontaine`, type `!printf '%s\n' 'tail\'` and press Enter.
-   Expected: the line runs as typed and the output shows `tail\`; no newline is inserted in the
-   input. Why manual: the unit tests stop at `Action::Shell` and the SDK test starts at
-   `run_user_shell`, so only a real terminal covers the keystroke path between them, and a
-   failure there is plain on screen.
+Integration test `rust/fontaine-tui/tests/tui.rs`, a sibling of
+`a_bang_command_runs_without_a_prompt_and_its_output_reaches_the_next_message` (line ~1185):
+`a_trailing_backslash_in_a_bang_command_stays_in_the_command` — `World::new(vec![text_turn("seen it")])`,
+`ui.type_text("!printf '%s\n' 'tail\\'")` and `ui.press(KeyCode::Enter)`, asserting an output line
+`tail\` and `"exit_code":0` in the ledger. It types the text and presses Enter, so it covers the
+keystroke path and runs the command through `run_user_shell`, over real Git Bash on the Windows CI
+leg; like its sibling it is not gated `#[cfg(windows)]` and passes on both OSes.
 
 ## Open Questions
 None.
