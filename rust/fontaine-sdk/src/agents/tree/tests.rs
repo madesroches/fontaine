@@ -972,6 +972,67 @@ async fn an_unknown_agent_is_a_no_op() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn set_context_reaches_the_row_and_clears_it() {
+    use futures::FutureExt;
+
+    let tree = tree(4);
+    let a = reserve(&tree, ROOT_AGENT).unwrap();
+    let context = ContextUse {
+        used: 420,
+        window: Some(1000),
+    };
+    tree.set_context(&a, Some(context));
+    assert_eq!(tree.rows()[0].context, Some(context));
+    let notified = tree.display_changed().notified();
+    tokio::pin!(notified);
+    notified.as_mut().enable();
+    tree.set_context(&a, None);
+    assert!(
+        notified.now_or_never().is_some(),
+        "a change wakes display watchers"
+    );
+    assert_eq!(tree.rows()[0].context, None);
+}
+
+#[tokio::test(start_paused = true)]
+async fn set_context_on_an_unknown_agent_is_a_no_op() {
+    use futures::FutureExt;
+
+    let tree = tree(4);
+    let notified = tree.display_changed().notified();
+    tokio::pin!(notified);
+    notified.as_mut().enable();
+    tree.set_context(
+        "agent-99",
+        Some(ContextUse {
+            used: 5,
+            window: Some(10),
+        }),
+    );
+    assert!(notified.now_or_never().is_none());
+}
+
+#[tokio::test(start_paused = true)]
+async fn context_never_wakes_the_shared_watchers() {
+    use futures::FutureExt;
+
+    let tree = tree(4);
+    let a = reserve(&tree, ROOT_AGENT).unwrap();
+    let notified = tree.changed().notified();
+    tokio::pin!(notified);
+    notified.as_mut().enable();
+    tree.set_context(
+        &a,
+        Some(ContextUse {
+            used: 1,
+            window: Some(2),
+        }),
+    );
+    tree.set_context(&a, None);
+    assert!(notified.now_or_never().is_none());
+}
+
+#[tokio::test(start_paused = true)]
 async fn writing_wakes_watchers_at_most_once_per_interval() {
     use futures::FutureExt;
 

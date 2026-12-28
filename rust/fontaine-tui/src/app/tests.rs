@@ -343,6 +343,7 @@ fn running_row(id: &str) -> ListRow {
         spend: "10 tok".into(),
         unpriced: false,
         writing: 0,
+        context: None,
         idle: false,
     }
 }
@@ -361,6 +362,7 @@ fn with_agent_list() -> App {
         spend: String::new(),
         unpriced: false,
         writing: 0,
+        context: None,
         idle: false,
     };
     app.agent_list.set_rows(vec![main, running_row("agent-1")]);
@@ -585,6 +587,7 @@ fn the_panel_views_an_agent_and_closing_it_after_a_commit_reprints() {
         estimated: false,
         depth: 1,
         writing: 0,
+        context: None,
         idle: false,
         stopped_because: None,
     }]);

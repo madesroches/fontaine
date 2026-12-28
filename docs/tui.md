@@ -131,7 +131,7 @@ mode labels are `manual`,
 `⏵⏵ accept edits on`, `⏵⏵ auto mode on`, `⏵⏵⏵ AFK mode on` ([AFK mode](afk.md)) and
 `dontAsk`. ` ⚠ guardian off ` and ` AFK STOPPED ` (reversed) show while the guardian is off or a temperature stop waits for `/afk review`; they come first on the bar, before everything else, and no script can drop them.
 
-The whole line after those two badges is the output of a [Rune script](#the-status-line-script); the embedded default script draws the bar described here. The context figure is refreshed when a turn settles and after `/clear`, `/compact`, `/model` and `/rewind`, so it holds its last value while a turn runs.
+The whole line after those two badges is the output of a [Rune script](#the-status-line-script); the embedded default script draws the bar described here. The context figure is refreshed when a turn settles and after `/clear`, `/compact`, `/model` and `/rewind`, so it holds its last value while a turn runs. While a [subagent's transcript](#the-agent-list-and-the-agent-view) is on screen, the figure is that agent's own: its latest request over its own model's window, refreshed when its model call settles. It is empty until the agent has a settled call and its model's window is known, so the main conversation's figure never shows under an agent's name.
 
 The background-job clause counts every agent's jobs, including a subagent's monitors. When the agents panel has a [key bound](#remapping-the-keys) the clause ends with
 `(<keys> to manage)`, which is where a job can be stopped; an attached device shows the count
@@ -217,7 +217,9 @@ literal text. A placeholder expands to its segment's styled runs, and a literal 
 `scheduled`, `bug_drafts`, `goal`, `remote`, `hint`, `context`, `cost`, `session_id`, `version` and
 `command`. The default line leaves `agents` empty while the agent list has rows, since the list names the running subagents; in a script, `{agents}` is always the count. A **value** placeholder expands to its bare number as plain text, and to nothing when it
 is not known: `context.used_percentage`, `context.remaining_percentage`, `context.total_tokens`,
-`context.window_size` and `cost.total_cost_usd` (four decimals). A name that is neither is an error
+`context.window_size` and `cost.total_cost_usd` (four decimals). The `context.*` values follow the
+conversation on screen, as the `{context}` segment does: the viewed agent's while one is viewed,
+the main conversation's otherwise. A name that is neither is an error
 raised when the script runs. `ctx.segment(name)` is the same lookup for one name.
 
 Segments carry no separators or padding of their own; the template supplies them. A literal of only
@@ -290,7 +292,7 @@ data, plus Fontaine extensions:
 | `account_usage` | Main and guardian account usage windows, in the same shape as headless output |
 | `activity.state` | `active`, `waiting` or `idle`: whether the session is working, blocked on you, or free. A job that outlives the turn keeps it `active`; see [`activity_changed`](hooks.md#session-activity-activity_changed) |
 | `activity.seq`, `activity.turn_running`, `activity.waiting_on_human`, `activity.running_agents`, `activity.running_background_jobs`, `activity.running_monitors`, `activity.pending_notifications`, `activity.queued_prompts` | The rest of the activity snapshot, the same object the hook receives |
-| `context_window.used_percentage` | Context used as a percentage of the model's window, when known |
+| `context_window.used_percentage` | Context used as a percentage of the main model's window, when known; this stays the main conversation's even while a subagent is viewed |
 | `cost.total_cost_usd` | Session total cost across all non-guardian sources, when any call was priced; for a run priced by estimate (a `databricks` account) this is a list-price estimate |
 
 The `[statusline]` section is accepted only in the user file; it cannot be set from project,
@@ -920,7 +922,7 @@ and tool, largest first. The numbers are estimates from a character-based counte
 provider's tokenizer. The messages row counts the way the compaction trigger does; the prompt, instruction and tool rows use rig's byte heuristic. When the model is
 not in the catalog (a derived or mapped model counts as listed) there is no `free` row and it never compacts automatically; a catalogued model
 whose window is not known has no `free` row either; one whose input limit is not known (neither a
-window nor a maximum input) compacts automatically only when `autocompact_window` is set. When the total is over the window it says so.
+window nor a maximum input) compacts automatically only when `autocompact_window` is set. When the total is over the window it says so. A subagent's percentage is its own: its latest request's estimated tokens over its own model's window, counted the same way, and subagents never compact. `/context` in an agent's view keeps reporting the main conversation's breakdown.
 
 ## Side questions and recaps
 
@@ -1582,7 +1584,7 @@ again. Headless runs accept `-p "/goal <condition>"`; see
 
 While a [subagent](agents.md) runs, a list of agents shows below the status bar: `main` first, then
 one row per subagent with its [name](agents.md#naming-a-subagent) and its id dimmed after it, type, the model and reasoning effort it runs at, status, how long this run has gone on (followed by ` · `) and what it has used,
-for example `◯ survey-tech-debt (agent-3) worker acct/sonnet effort high running 1m02s · 1.5k tok`. The model and `effort <level>` are left out when unset. On a narrow terminal the id is cut first, then the model and effort together, before the status and the age. A nested agent is indented under its
+for example `◯ survey-tech-debt (agent-3) worker acct/sonnet effort high running 1m02s · 1.5k tok · ctx 42%`. The model and `effort <level>` are left out when unset. On a narrow terminal the id is cut first, then the model and effort together, before the status and the age. A nested agent is indented under its
 parent. The row on screen is marked `●` and the others `◯`. The list shows every running agent, the
 agent on screen, and an agent that failed, was killed or ran out of budget for 30 seconds after it
 ended or until you hide it with `x`. An agent that finished normally leaves at once, except an
@@ -1590,7 +1592,11 @@ ended or until you hide it with `x`. An agent that finished normally leaves at o
 to list, the list is not drawn. `/clear` empties the list at once: an agent that ended before it
 is pruned with the conversation instead of staying listed. The spend uses the same format as the
 [agents panel](#the-agents-panel), including the `N unpriced tok` segment: on a narrow terminal the
-leading columns are cut before it, so the unpriced figure stays visible.
+leading columns are cut before it, so the unpriced figure stays visible. When the agent's model has
+a known window, its row also shows its context use, ` · ctx 42%`, after the spend and before any
+` · writing N chars`, counted against its own model's window from its latest settled request. On a
+narrow row the writing count gives way first and the context share second, and neither is appended
+at the cost of the unpriced segment; a model without a catalog window shows no `ctx`.
 
 While an agent's model is writing a reply, its reasoning or a tool call's arguments, its row ends in
 `· writing 4.2k chars` (counts are plain below 1000, then in thousands `4.2k` or millions `1.2M`, without a trailing `.0`), so a long model step
@@ -1654,7 +1660,9 @@ model, its status (`running`, `waiting-on-permission`, `idle`, `done`, `killed`,
 shows in place of the spend when a cost budget is set but no priced call has been counted yet,
 as for a model with no known price. Tokens that carried no price (an unpriced account's main model next to its priced guardian
 calls) are split out: the priced tokens sit next to their price and the rest follow as
-`N unpriced tok`, as in `110k tok · $0.0066 · 128k unpriced tok`. The dollar figure is a lower
+`N unpriced tok`, as in `110k tok · $0.0066 · 128k unpriced tok`. When the agent's model has a known window, the line also carries its context use after the spend,
+as `1.5k / 200k tok · $0.0021 / $2.00 · ctx 42%`; an ended row keeps its last figure until the
+node is pruned. The dollar figure is a lower
 bound, and a cost budget still counts only the priced spend. A figure that is a list-price estimate
 rather than a bill (a `databricks` account) ends in ` est.`, as in `110k tok · $0.0066 est. / $2.00`
 or `$0.0021 est. / $2.00`, and a sum holding one estimate is marked. With a token budget the first

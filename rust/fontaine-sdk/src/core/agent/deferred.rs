@@ -9,15 +9,22 @@
 //! definition was never loaded is dispatched and gated like any other call; the narrowing and
 //! the "search first" reply apply to the client-side route only.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
 use crate::tools::mcp::{Deferral, LoadedSets, TOOL_SEARCH};
 use rig_agent::agent::hook::{
     InvalidToolCallAction, InvalidToolCallContext, InvalidToolCallReason, RequestPatch,
 };
 use rig_agent::agent::{AgentHook, CompletionCallAction, CompletionCallEvent, HookContext};
 use rig_agent::tool::server::ToolServerHandle;
+use rig_core::completion::ToolDefinition;
+use rig_core::message::Message;
+use rig_memory::HeuristicTokenCounter;
 
 /// One agent's view of the deferred tools. Applied to the root agent and to each subagent, over
 /// that agent's own tool server.
+#[derive(Clone)]
 pub(crate) struct DeferredAdvertiser {
     pub(crate) agent: String,
     pub(crate) tools: ToolServerHandle,
@@ -33,7 +40,7 @@ impl DeferredAdvertiser {
         self.native_route && self.deferral.native_allowed()
     }
 
-    fn registered(&self) -> Vec<String> {
+    pub(crate) fn registered(&self) -> Vec<String> {
         self.tools.snapshot().names().map(str::to_owned).collect()
     }
 
@@ -47,7 +54,7 @@ impl DeferredAdvertiser {
     /// deferred tool or `tool_search`, plus `tool_search` while deferral is on and the deferred
     /// tools this agent loaded. Built from the names registered right now, so a tool that
     /// vanished in a `list_changed` refresh cannot be asked for.
-    fn advertised(&self, registered: &[String]) -> Vec<String> {
+    pub(crate) fn advertised(&self, registered: &[String]) -> Vec<String> {
         let active = self.active(registered);
         if !active {
             self.loaded.clear(&self.agent);
@@ -105,6 +112,51 @@ impl AgentHook for DeferredAdvertiser {
             )));
         }
         None
+    }
+}
+
+/// Measures each request a subagent sends: its system prompt, the tool definitions the request
+/// carries and its messages, counted the way the main conversation estimates its next request.
+/// The latest figure is kept for the tree to publish when the call's usage lands.
+pub(crate) struct ContextProbe {
+    pub(crate) advertiser: DeferredAdvertiser,
+    /// The child's assembled system prompt, counted once when its agent was built.
+    pub(crate) prompt_tokens: u64,
+    pub(crate) request: Arc<AtomicU64>,
+}
+
+impl ContextProbe {
+    fn record(&self, history: &[Arc<Message>], prompt: &Message) {
+        let registered = self.advertiser.registered();
+        let advertised = self.advertiser.advertised(&registered);
+        let catalog = self.advertiser.tools.snapshot();
+        let defs: Vec<ToolDefinition> = catalog
+            .definitions()
+            .iter()
+            .filter(|def| advertised.iter().any(|name| name == def.name.as_str()))
+            .map(|def| (**def).clone())
+            .collect();
+        let (builtin, mcp) = crate::core::context::tool_tokens(&defs);
+        let tools: u64 = builtin.iter().chain(&mcp).map(|(_, tokens)| tokens).sum();
+        let messages = rig_memory::estimate_tokens(history)
+            + HeuristicTokenCounter::default().count(prompt) as u64;
+        self.request.store(
+            self.prompt_tokens
+                .saturating_add(tools)
+                .saturating_add(messages),
+            Ordering::SeqCst,
+        );
+    }
+}
+
+impl AgentHook for ContextProbe {
+    async fn on_completion_call(
+        &self,
+        _ctx: &HookContext,
+        event: CompletionCallEvent<'_>,
+    ) -> CompletionCallAction {
+        self.record(event.history, event.prompt);
+        CompletionCallAction::Continue
     }
 }
 
@@ -282,5 +334,56 @@ mod tests {
         let mut again = names(&hook);
         again.sort();
         assert_eq!(again, ["read", "tool_search"]);
+    }
+
+    fn catalog_tokens(hook: &DeferredAdvertiser, names: &[&str]) -> u64 {
+        let catalog = hook.tools.snapshot();
+        let defs: Vec<ToolDefinition> = catalog
+            .definitions()
+            .iter()
+            .filter(|def| names.contains(&def.name.as_str()))
+            .map(|def| (**def).clone())
+            .collect();
+        let (builtin, mcp) = crate::core::context::tool_tokens(&defs);
+        builtin.iter().chain(&mcp).map(|(_, tokens)| tokens).sum()
+    }
+
+    fn probe(hook: DeferredAdvertiser, prompt_tokens: u64) -> ContextProbe {
+        ContextProbe {
+            advertiser: hook,
+            prompt_tokens,
+            request: Arc::new(AtomicU64::new(0)),
+        }
+    }
+
+    #[test]
+    fn the_context_probe_counts_the_prompt_tools_and_messages() {
+        let hook = advertiser(DeferMode::Off, false);
+        let probe = probe(hook.clone(), 50);
+        let history = vec![Arc::new(Message::user("hello"))];
+        let prompt = Message::user("go on");
+        probe.record(&history, &prompt);
+        let expected = 50
+            + catalog_tokens(&hook, &["read", "mcp__gh__a", "mcp__gh__b"])
+            + rig_memory::estimate_tokens(&history)
+            + HeuristicTokenCounter::default().count(&prompt) as u64;
+        assert_eq!(probe.request.load(Ordering::SeqCst), expected);
+    }
+
+    #[test]
+    fn a_deferred_unloaded_tool_is_not_counted_and_a_loaded_one_is() {
+        let hook = advertiser(DeferMode::On, true);
+        let probe = probe(hook.clone(), 0);
+        let history: Vec<Arc<Message>> = Vec::new();
+        let prompt = Message::user("go");
+        let messages = HeuristicTokenCounter::default().count(&prompt) as u64;
+        probe.record(&history, &prompt);
+        let unloaded = catalog_tokens(&hook, &["read", "tool_search"]);
+        assert_eq!(probe.request.load(Ordering::SeqCst), unloaded + messages);
+        hook.loaded.load("root", ["mcp__gh__b".to_string()]);
+        probe.record(&history, &prompt);
+        let loaded = catalog_tokens(&hook, &["read", "tool_search", "mcp__gh__b"]);
+        assert_eq!(probe.request.load(Ordering::SeqCst), loaded + messages);
+        assert!(loaded > unloaded, "a loaded definition adds its tokens");
     }
 }

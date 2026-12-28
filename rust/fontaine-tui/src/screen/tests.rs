@@ -1547,6 +1547,7 @@ fn panel_row(n: usize) -> crate::agents_panel::PanelRow {
         estimated: false,
         depth: 1,
         writing: 0,
+        context: None,
         idle: false,
         stopped_because: None,
     }

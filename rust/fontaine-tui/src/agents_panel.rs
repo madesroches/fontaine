@@ -7,6 +7,8 @@ use std::time::Duration;
 
 use fontaine_sdk::agents::budget::est_mark;
 use fontaine_sdk::agents::runner::ChildStatus;
+use fontaine_sdk::agents::tree::ContextUse;
+use fontaine_sdk::core::statusline::used_percentage;
 use fontaine_sdk::tools::display::compact_count;
 use fontaine_sdk::tools::jobs::format_age;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
@@ -33,6 +35,8 @@ pub struct PanelRow {
     pub depth: usize,
     /// Characters the model has written in its current step.
     pub writing: u64,
+    /// What its latest request carries against its own model's window.
+    pub context: Option<ContextUse>,
     /// Why it stopped early, when its budget ran out.
     pub stopped_because: Option<String>,
     /// Its turn ended and it can be woken, which is not the same as done.
@@ -176,6 +180,18 @@ pub(crate) fn writing_text(chars: u64) -> String {
     format!("writing {} chars", trimmed_count(chars))
 }
 
+/// The share of its own model's window an agent's request fills; `None` without a figure or a
+/// known window.
+pub(crate) fn context_percentage(context: Option<ContextUse>) -> Option<u32> {
+    let context = context?;
+    used_percentage(context.used, context.window?)
+}
+
+/// `ctx 42%`: an agent's context use, rounded to the nearest percent.
+pub(crate) fn context_text(percentage: u32) -> String {
+    format!("ctx {percentage}%")
+}
+
 impl AgentsPanel {
     pub fn new() -> AgentsPanel {
         AgentsPanel::default()
@@ -299,7 +315,7 @@ impl OverlayWidget for AgentsPanel {
                 row_label(row.status, row.idle)
             );
             let mut details = Vec::new();
-            let spend = spend_text(&SpendView {
+            let mut spend = spend_text(&SpendView {
                 tokens: row.tokens,
                 token_budget: row.token_budget,
                 cost_usd: row.cost_usd,
@@ -307,6 +323,10 @@ impl OverlayWidget for AgentsPanel {
                 unpriced_tokens: row.unpriced_tokens,
                 estimated: row.estimated,
             });
+            if let Some(percentage) = context_percentage(row.context) {
+                spend.push_str(" · ");
+                spend.push_str(&context_text(percentage));
+            }
             let spend = if row.status.is_running() && row.writing > 0 {
                 format!("{spend} · {}", writing_text(row.writing))
             } else {
@@ -411,6 +431,7 @@ mod tests {
             estimated: false,
             depth: 1,
             writing: 0,
+            context: None,
             idle: false,
             stopped_because: None,
         }
@@ -675,6 +696,70 @@ mod tests {
         assert_eq!(writing_text(999), "writing 999 chars");
         assert_eq!(writing_text(1000), "writing 1k chars");
         assert_eq!(writing_text(12_345), "writing 12.3k chars");
+    }
+
+    #[test]
+    fn context_percentage_rounds_and_needs_a_known_window() {
+        let figure = |used, window| Some(ContextUse { used, window });
+        assert_eq!(context_percentage(figure(420, Some(1000))), Some(42));
+        assert_eq!(context_percentage(figure(1_250, Some(3_000))), Some(42));
+        assert_eq!(context_percentage(figure(1, Some(3))), Some(33));
+        assert_eq!(context_percentage(figure(50, None)), None);
+        assert_eq!(context_percentage(figure(50, Some(0))), None);
+        assert_eq!(context_percentage(None), None);
+        assert_eq!(context_text(42), "ctx 42%");
+    }
+
+    fn spend_lines(panel: &AgentsPanel) -> String {
+        body_of(panel, 120)
+            .iter()
+            .map(|l| l.to_string())
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    #[test]
+    fn the_spend_line_shows_context_use_then_writing() {
+        let mut panel = AgentsPanel::new();
+        let mut running = row("agent-1", ChildStatus::Running);
+        running.context = Some(ContextUse {
+            used: 420,
+            window: Some(1000),
+        });
+        panel.set_rows(vec![running]);
+        let text = spend_lines(&panel);
+        assert!(
+            text.contains("1.2k / 200k tok · $0.0042 / $2.00 · ctx 42%"),
+            "{text}"
+        );
+        assert!(!text.contains("writing"), "{text}");
+
+        let mut panel = AgentsPanel::new();
+        let mut running = row("agent-1", ChildStatus::Running);
+        running.context = Some(ContextUse {
+            used: 420,
+            window: Some(1000),
+        });
+        running.writing = 4200;
+        panel.set_rows(vec![running]);
+        let text = spend_lines(&panel);
+        assert!(
+            text.contains("1.2k / 200k tok · $0.0042 / $2.00 · ctx 42% · writing 4.2k chars"),
+            "{text}"
+        );
+
+        let mut panel = AgentsPanel::new();
+        let mut ended = row("agent-1", ChildStatus::Done);
+        ended.context = Some(ContextUse {
+            used: 420,
+            window: Some(1000),
+        });
+        panel.set_rows(vec![ended]);
+        assert!(
+            spend_lines(&panel).contains(" · ctx 42%"),
+            "{}",
+            spend_lines(&panel)
+        );
     }
 
     fn task(board: &str, id: &str, title: &str, owner: Option<&str>) -> BoardRow {

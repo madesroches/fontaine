@@ -323,6 +323,8 @@ pub struct StatusFigures {
     /// The context window as of the last refresh, for the status bar: read, never awaited, when
     /// the bar is built.
     pub context: Option<ContextFigures>,
+    /// The viewed agent's own context figures, when one is on screen; `None` when it has none yet.
+    pub viewed_context: Option<ContextFigures>,
     /// The last good line produced by a configured `[statusline]` command, if any.
     pub command_line: Option<String>,
     /// Last gate decisions carrying a guardian verdict, oldest first, capped at 5.

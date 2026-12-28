@@ -438,6 +438,7 @@ mod tests {
             spend: String::new(),
             unpriced: false,
             writing: 0,
+            context: None,
             idle: false,
         }
     }
