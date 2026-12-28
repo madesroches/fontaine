@@ -73,6 +73,13 @@ All notable changes are recorded here. The format follows
   pasted images. The images stay in the composer until the host accepts the message, and a
   rejection or a dropped link gives them back. The remote protocol gains `image_part` and
   `image_prompt` and the `images` status flag; an older host never receives them (#1046).
+- `fontaine doctor --fix` cures the mechanical auto-memory findings it has just reported by
+  rewriting `MEMORY.md` and nothing else: a dangling or duplicate index line is removed and an
+  orphan topic file is linked. It shows every edit and the edits it skipped with a reason, asks for
+  confirmation on the terminal (there is no flag that skips it), and refuses with exit 1 when there
+  is no terminal to confirm on. The Memory section of the report is rebuilt from the post-fix check
+  with one `[ok] fixed:` row per edit, and every edit is an audit record of its own (`tool = memory`,
+  `tier = human`, `rule = doctor_fix`) (#1058).
 - The docs explain running web search through a docker installed only inside a WSL distro: the
   `wsl.exe` `command` recipe, its WSL-visible `settings.yml` path, why a runtime installed inside
   WSL is not on Fontaine's own `PATH`, and why the container a `command` starts outlives the

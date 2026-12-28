@@ -4,15 +4,17 @@
 workspace trust, the models, the MCP servers, the instruction files, hooks and skills, and the
 auto-memory store, and reports what loaded, what did not, and why. It starts no session, sends no
 prompt, and changes nothing: it never repairs or deletes a file and writes none of your
-configuration. The one exception is an expiring OAuth token, which resolving a model may refresh
-and save, as any session would.
+configuration. The two exceptions are an expiring OAuth token, which resolving a model may refresh
+and save, as any session would, and `--fix`, which rewrites the auto-memory index after you confirm
+the edits (see [Curing memory findings](#curing-memory-findings)).
 
 ```
-fontaine doctor [--format text|json] [--connect yes|no] [--all]
+fontaine doctor [--fix] [--format text|json] [--connect yes|no] [--all]
 ```
 
 | Flag | Meaning |
 |---|---|
+| `--fix` | Cure the mechanical [auto-memory](memory.md#curing) findings by rewriting `MEMORY.md`: a dangling or duplicate index line is removed and an orphan topic file is linked. Shows every edit and asks for confirmation on a terminal; refused without one. |
 | `--format text\|json` | The report as text (the default) or as one JSON object. |
 | `--connect=yes\|no` | Whether to start the MCP servers a session would start and count their tools. The default is `yes`; write `--connect=no` to skip the probe. |
 | `--all` | Also list the settings no layer set. By default only the keys a layer set are listed. |
@@ -27,6 +29,12 @@ session (`--settings`, `--model`, `--effort`, `--cd`, `--add-dir`, `--allowed-to
 `0` when no check failed (warnings are allowed), `1` when any finding is a `fail`. A settings file
 that does not load is reported inside the report, not as a bare exit-2 error: diagnosing it is the
 command's purpose.
+
+`--fix` adds two more ways to exit `1`: a refusal — a plan with edits and no confirming terminal, an
+index the repair could not read, or an edit that could not be applied — and an index that was written
+whose audit record could not be appended afterwards. Both print the reason on stderr and leave the
+report on stdout. A store the repair will not rewrite (a missing or unusable store, an unusable
+index) is not a refusal: its plan is empty, so the exit code is the report's own.
 
 Every finding has a level:
 
@@ -98,3 +106,33 @@ skill or agent file that fails to load is a failure naming the file.
 is the one for the current workspace, and an existing store is checked even with
 `[memory] auto = false`. See [Integrity checks](memory.md#integrity-checks) for what is
 reported.
+
+### Curing memory findings
+
+`--fix` cures the mechanical findings doctor has just reported, and only in the Memory section: no
+other section's findings are cured and no configuration file is written. It cures:
+
+| Finding | What `--fix` does |
+|---|---|
+| An index line links to a `*.md` file that does not exist | Removes the whole line, dropping its description with it. |
+| Two index lines link to the same file | Keeps the first line and removes each later one. |
+| A topic file no index line links to | Appends `- [<stem>](<file>)`. |
+
+An orphan is linked only when the line written is one the `memory` tool could have written and the
+append keeps the index loadable. It is skipped, with the reason on stderr, when its name is not a
+topic slug, when it would name the index or a Windows device name, when the name carries a Markdown
+link delimiter, when the index ends inside an unclosed code fence, when a line beyond the prompt cap
+already links it, and when the append would cross the 200-line or 25,000-byte cap. An appended line
+that does not fit after the removals the same run makes is not written either.
+
+Everything else is report-only: no store directory yet, an unusable store or index, an index past
+the cap, a link to something a session never loads, a link that leaves the store, and two links to
+one file within a single line — that line is kept whole, so the finding stays. A skipped cure still
+shows as its own finding.
+
+The edits are shown on stderr with the exact index line each removal drops and the first line of
+each file an append links, then `--fix` asks `Apply these edits? [y/N]`; only `y` or `yes` applies
+them. There is no flag that skips the confirmation: without a terminal to confirm on (`fontaine -p`,
+a piped stdin) `--fix` refuses, prints why on stderr and exits 1. After the rewrite the Memory
+section is rebuilt from the post-fix check, with one `[ok] fixed:` row per edit, and every edit is
+appended to the audit log. See [Curing](memory.md#curing).

@@ -466,6 +466,11 @@ pub struct DoctorArgs {
     /// Also list the settings no layer set
     #[arg(long)]
     pub all: bool,
+    /// Cure the mechanical auto-memory findings by rewriting `MEMORY.md`: a dangling or duplicate
+    /// index line is removed and an orphan topic file is linked. Shows the edits and asks for
+    /// confirmation on a terminal; refused without one
+    #[arg(long)]
+    pub fix: bool,
 }
 
 #[derive(Args, Debug, Clone)]

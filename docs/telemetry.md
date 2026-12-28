@@ -171,7 +171,7 @@ composition did not use is counted in the session's usage like any other guardia
 | `mcp_elicitation` | `server`, `action` (`accept`, `decline` or `cancel`). Emitted when an MCP server's [request for input](mcp.md#requests-for-input) is answered, including the answers Fontaine gives itself. The message and the answer are never exported. |
 | `api_error` | `model`, `provider`, `query_source` (`main` or `subagent`), `agent.id`, `error_class` (rig's stable error code, such as `provider_response`, `http`, `timeout` or `json`), and `status_code` when the failure carries an HTTP status. The provider's message is not exported: it can echo the request. Retries are not visible, so there is no attempt count. Emitted for a main-agent or subagent turn that failed with a provider error or a rig error report, in practice a failed model call; `error_class` tells the rare rig-internal failures (such as `internal`, `divergence` or `handler_unavailable`) apart. A turn limit or a cancel is not one. |
 | `cache_write_split` | `model`, `provider`, `query_source` (`main` or `subagent`), `agent.id`, `cache_write_5m` and `cache_write_1h` (the model call's cache writes by lifetime). Emitted only for a reply that carries the split, which is what feeds the `cacheWrite5m` and `cacheWrite1h` token metrics. |
-| `internal_error` | `class` (`audit_write` or `ledger_write`). Emitted for every failed write to the audit log or the session ledger, not only the first one the terminal reports. The I/O error text is not exported: it can contain a path. |
+| `internal_error` | `class` (`audit_write` or `ledger_write`). Emitted for every failed write to the audit log or the session ledger, not only the first one the terminal reports. The I/O error text is not exported: it can contain a path. A `fontaine doctor --fix` audit append that fails emits no event either: `doctor` runs before telemetry is installed and reports the failure on stderr. |
 | `permission_mode_changed` | `from`, `to` |
 | `usage_paused` | `role` (`main` or `guardian`), `account`, `reset_at` (Unix epoch seconds, absent when unknown). The run was put on hold because the account's [usage window](headless.md#usage-windows) is spent. |
 | `usage_resumed` | `role`, `account`, `end` (`reset`, `probed`, `resumed`, `cancelled` or `cap_reached`), `waited_secs`. The hold ended. |
@@ -182,6 +182,9 @@ A command you run with `!` in the terminal UI is not a gate decision, but it is 
 same event and counter: `tool_name = shell`, `tier = human`, `decision = allow`, and it counts with
 the human approvals in `fontaine.tool_decision.count`. Its `user_shell` rule and its agent id (`user`)
 are only in the audit log.
+
+A `fontaine doctor --fix` edit produces no telemetry event at all: its `memory`/`doctor_fix` audit
+record has no `tool_decision` counterpart, and `doctor` runs before telemetry is installed.
 
 ## Privacy
 

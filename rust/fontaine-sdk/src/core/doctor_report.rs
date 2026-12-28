@@ -49,7 +49,7 @@ impl Finding {
         }
     }
 
-    fn ok(subject: impl Into<String>, detail: impl Into<String>) -> Finding {
+    pub fn ok(subject: impl Into<String>, detail: impl Into<String>) -> Finding {
         Finding::new(Level::Ok, subject, detail)
     }
 
