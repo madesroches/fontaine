@@ -874,6 +874,7 @@ pub(crate) fn read_terminal(tx: &UnboundedSender<Input>, stop: &AtomicBool, paus
                     if stop.load(Ordering::Relaxed) || pause.requested.load(Ordering::SeqCst) {
                         return Ok(None);
                     }
+                    console::claim_input();
                     if event::poll(gap)? {
                         event::read().map(Some)
                     } else {
