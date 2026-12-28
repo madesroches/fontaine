@@ -146,6 +146,11 @@ A `claude-subscription` account needs no `quota` key: from the first turn on it 
 with its replies. With no data (an API-key CLI session, or before the first turn) there is no
 segment.
 
+An `opencode-go` account needs no `quota` key either: it adds
+`opencode-go · 5h 12% (15:09) · 7d 8% (Mon) · month 100% (Aug 19)`, read from the gateway with the
+account's sign-in and refreshed every minute like the others; no data or a failed fetch means no
+segment.
+
 The guardian's account is read the same way, and can be a different subscription. Its segment follows
 the main one with a `guardian` prefix and the same run of windows, as in
 `guardian kimi · 5h 82% (15:00) · … · month 16% (Nov 18)`, and shows only once any of its windows is
