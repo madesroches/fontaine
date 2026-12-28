@@ -3,7 +3,9 @@
 //! called on a device.
 
 use crate::paired::fresh_key;
-use crate::protocol::{ClientMsg, WireAnswer};
+use data_encoding::BASE64;
+
+use crate::protocol::{ClientMsg, IMAGE_CHUNK_BYTES, WireAnswer};
 
 pub const ALLOW_ONCE: &str = "allow once";
 pub const ALLOW_SESSION: &str = "allow session";
@@ -75,6 +77,29 @@ pub fn route_line(text: &str, lines: bool, message_id: String) -> Option<ClientM
     } else {
         ClientMsg::Prompt { message_id, text }
     })
+}
+
+/// The frames that send `text` with `images`: every part in order, then the prompt.
+pub fn image_prompt(message_id: String, text: &str, images: &[Vec<u8>]) -> Vec<ClientMsg> {
+    let mut frames = Vec::new();
+    for (index, image) in images.iter().enumerate() {
+        let total = u32::try_from(image.len()).expect("an image is far below 4 GiB");
+        for (n, chunk) in image.chunks(IMAGE_CHUNK_BYTES).enumerate() {
+            frames.push(ClientMsg::ImagePart {
+                message_id: message_id.clone(),
+                image: u8::try_from(index).expect("a message has a handful of images"),
+                offset: u32::try_from(n * IMAGE_CHUNK_BYTES).expect("bounded by total"),
+                total,
+                data: BASE64.encode(chunk),
+            });
+        }
+    }
+    frames.push(ClientMsg::ImagePrompt {
+        message_id,
+        text: text.to_string(),
+        images: u8::try_from(images.len()).expect("a message has a handful of images"),
+    });
+    frames
 }
 
 /// The answer to send for `choice`, or `None` for "always allow" (in any case) or a choice the
@@ -180,6 +205,52 @@ mod tests {
             device_choices(&offered).collect::<Vec<_>>(),
             [ALLOW_ONCE, ALLOW_SESSION, DENY]
         );
+    }
+
+    #[test]
+    fn an_image_prompt_is_parts_in_order_then_the_prompt() {
+        use crate::protocol::{CLIENT_FRAME_CAP, encode_frame};
+        let big: Vec<u8> = (0..70 * 1024).map(|i| (i % 251) as u8).collect();
+        let frames = image_prompt("m".into(), "look", &[big.clone(), vec![1, 2, 3]]);
+        assert_eq!(frames.len(), 3 + 1 + 1);
+        let mut rebuilt = Vec::new();
+        for (n, frame) in frames[..3].iter().enumerate() {
+            let ClientMsg::ImagePart {
+                image,
+                offset,
+                total,
+                data,
+                ..
+            } = frame
+            else {
+                panic!("a part");
+            };
+            assert_eq!((*image, *total), (0, big.len() as u32));
+            assert_eq!(*offset as usize, n * IMAGE_CHUNK_BYTES);
+            assert_eq!(*offset as usize, rebuilt.len());
+            rebuilt.extend(BASE64.decode(data.as_bytes()).unwrap());
+        }
+        assert_eq!(rebuilt, big);
+        assert!(matches!(
+            &frames[3],
+            ClientMsg::ImagePart {
+                image: 1,
+                offset: 0,
+                total: 3,
+                ..
+            }
+        ));
+        assert_eq!(
+            frames[4],
+            ClientMsg::ImagePrompt {
+                message_id: "m".into(),
+                text: "look".into(),
+                images: 2
+            }
+        );
+        for frame in &frames {
+            assert!(encode_frame(frame).len() <= CLIENT_FRAME_CAP);
+        }
     }
 
     #[test]

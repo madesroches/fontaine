@@ -8,6 +8,7 @@ pub mod app;
 pub mod back;
 pub mod chrome;
 pub mod commands;
+pub mod composer_images;
 pub mod field;
 pub mod ime;
 pub mod input;

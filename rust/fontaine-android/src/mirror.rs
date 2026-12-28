@@ -9,6 +9,8 @@ use fontaine_remote::mirror::{
 };
 use fontaine_remote::{ClientEvent, ClientMsg, Level, MAX_MESSAGE_BYTES, ROOT_AGENT};
 
+use crate::composer_images::{ComposerImages, ImageOutcome};
+
 use crate::app::{
     Action, AgentChip, AgentHeader, DialogView, HomeGroup, ModeChoice, ModeView, Screen, View,
 };
@@ -17,6 +19,13 @@ use crate::live;
 
 /// What a subagent's view says to a slash line: commands run in the main conversation only.
 pub const MAIN_ONLY: &str = "switch to main to run commands";
+
+/// What a device says when images are attached to a line that is a command.
+pub const IMAGES_NOT_COMMANDS: &str = "images are sent with a message, not a command";
+pub const IMAGES_MAIN_ONLY: &str = "images can only be sent to the main conversation";
+pub const IMAGES_OLD_HOST: &str = "the host's fontaine cannot receive images";
+pub const IMAGES_MAYBE_LOST: &str =
+    "the images may not have reached the host; check the transcript before sending again";
 
 /// How long a session notice stays up; an untappable box over the transcript would otherwise
 /// linger until the next prompt.
@@ -41,6 +50,10 @@ pub struct Mirror {
     reconnecting: Option<u64>,
     notice: Option<SessionNotice>,
     ids: MessageIds,
+    /// The id of the image message the host has not answered yet.
+    images_in_flight: Option<String>,
+    /// How the last image message ended, until the activity reads it.
+    image_outcome: Option<ImageOutcome>,
 }
 
 impl Default for Mirror {
@@ -60,12 +73,40 @@ impl Mirror {
             reconnecting: None,
             notice: None,
             ids: MessageIds::new("a"),
+            images_in_flight: None,
+            image_outcome: None,
         }
     }
 
     /// The link dropped; input is refused until it is back.
     pub(crate) fn link_down(&mut self) {
         self.reconnecting = Some(0);
+        self.images_unanswered();
+    }
+
+    /// The link ended with the image message unanswered: the host may or may not have it, so the
+    /// images stay with the person.
+    fn images_unanswered(&mut self) {
+        if self.images_in_flight.take().is_some() {
+            self.image_outcome = Some(ImageOutcome::Kept);
+            self.set_notice(IMAGES_MAYBE_LOST.to_string());
+        }
+    }
+
+    /// How the last image message ended, once.
+    pub(crate) fn take_image_outcome(&mut self) -> Option<ImageOutcome> {
+        self.image_outcome.take()
+    }
+
+    /// The session is over: an image message still waiting for its answer is kept by the person.
+    pub(crate) fn ended(&mut self) -> Option<ImageOutcome> {
+        self.images_unanswered();
+        self.image_outcome.take()
+    }
+
+    /// Whether the host takes images and the main conversation is on screen.
+    pub(crate) fn images_allowed(&self) -> bool {
+        self.viewing.is_none() && self.status.as_ref().is_some_and(|s| s.images)
     }
 
     pub(crate) fn link_up(&mut self) {
@@ -98,10 +139,29 @@ impl Mirror {
     /// one gets a slash line as `Slash` and the rest as `Prompt`, and a `!` line is refused here
     /// because it would reach that host as plain text for the model. While a subagent is on
     /// screen the text goes to that agent, and a `/` or `!` line is refused here.
-    pub(crate) fn send_prompt(&mut self, text: &str) -> Option<Action> {
+    pub(crate) fn send_prompt(
+        &mut self,
+        text: &str,
+        images: &mut ComposerImages,
+    ) -> Option<Action> {
         let text = text.trim();
-        if text.is_empty() || self.reconnecting.is_some() {
+        if images.is_empty() && text.is_empty() || self.reconnecting.is_some() {
             return None;
+        }
+        if !images.is_empty() {
+            if self.images_allowed() {
+                return self.send_images(text, images);
+            }
+            // The images wait for a view that takes them; the text alone goes on.
+            if text.is_empty() {
+                let why = if self.viewing.is_some() {
+                    IMAGES_MAIN_ONLY
+                } else {
+                    IMAGES_OLD_HOST
+                };
+                self.set_notice(why.to_string());
+                return None;
+            }
         }
         if text.len() > MAX_MESSAGE_BYTES {
             self.set_notice(format!(
@@ -130,6 +190,41 @@ impl Mirror {
         };
         self.notice = None;
         Some(Action::Send(message))
+    }
+
+    /// A message with the composer's images: parts, then the prompt that names them. The images
+    /// stay in the composer, locked, until the host answers.
+    fn send_images(&mut self, text: &str, images: &mut ComposerImages) -> Option<Action> {
+        if images.is_sending() {
+            self.set_notice("wait for the host to take the images first".to_string());
+            return None;
+        }
+        let refusal = if !self.status.as_ref().is_some_and(|s| s.images) {
+            Some(IMAGES_OLD_HOST)
+        } else if self.viewing.is_some() {
+            Some(IMAGES_MAIN_ONLY)
+        } else if text.starts_with(['/', '!']) {
+            Some(IMAGES_NOT_COMMANDS)
+        } else {
+            None
+        };
+        if let Some(refusal) = refusal {
+            self.set_notice(refusal.to_string());
+            return None;
+        }
+        if text.len() > MAX_MESSAGE_BYTES {
+            self.set_notice(format!(
+                "that message is over the {} KiB limit",
+                MAX_MESSAGE_BYTES / 1024
+            ));
+            return None;
+        }
+        let message_id = self.ids.next();
+        let frames = device::image_prompt(message_id.clone(), text, &images.jpegs());
+        self.images_in_flight = Some(message_id);
+        images.start_sending(text);
+        self.notice = None;
+        Some(Action::SendAll(frames))
     }
 
     /// Shows an agent's transcript, `None` for the main conversation. An agent the host never
@@ -272,11 +367,23 @@ impl Mirror {
                     Level::Warning => format!("host: {text}"),
                 });
             }
-            ClientEvent::Accepted { .. } => {}
-            ClientEvent::PromptRejected { reason, .. } => {
+            ClientEvent::Accepted { message_id } => {
+                if self.images_in_flight.as_ref() == Some(&message_id) {
+                    self.images_in_flight = None;
+                    self.image_outcome = Some(ImageOutcome::Delivered);
+                }
+            }
+            ClientEvent::PromptRejected { message_id, reason } => {
+                if self.images_in_flight.as_ref() == Some(&message_id) {
+                    self.images_in_flight = None;
+                    self.image_outcome = Some(ImageOutcome::Kept);
+                }
                 self.set_notice(reason.describe().to_string());
             }
-            ClientEvent::Reconnecting { after_ms } => self.reconnecting = Some(after_ms),
+            ClientEvent::Reconnecting { after_ms } => {
+                self.reconnecting = Some(after_ms);
+                self.images_unanswered();
+            }
             // The session's own end is handled where the list is kept.
             ClientEvent::Bye | ClientEvent::Failed(_) => {}
         }
@@ -465,6 +572,7 @@ impl Mirror {
             running: self.status.as_ref().is_some_and(|s| s.running),
             dialog,
             reconnecting_in_ms: self.reconnecting,
+            images_allowed: self.images_allowed(),
             notice: app_notice.or(self.notice.as_ref().map(|n| n.text.as_str())),
             groups,
         }

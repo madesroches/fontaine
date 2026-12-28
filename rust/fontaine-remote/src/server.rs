@@ -24,6 +24,7 @@ use crate::protocol::{
 };
 use crate::session::{ControllerState, Handled, HostSession, Revoked};
 use crate::ticket::Ticket;
+use crate::upload::{self, Upload};
 
 pub(crate) const MAX_CONNECTIONS: usize = 32;
 const ONLINE_WAIT: Duration = Duration::from_secs(5);
@@ -654,6 +655,7 @@ async fn run(
     let mut keepalive = tokio::time::interval(KEEPALIVE);
     keepalive.reset();
     let mut last_heard = Instant::now();
+    let mut upload: Option<Upload> = None;
     loop {
         match registration.queue.take() {
             Next::Frames(frames) => {
@@ -700,6 +702,25 @@ async fn run(
                         return;
                     }
                     Wire::Bad(reason) => registration.queue.close(Close::Reject(reason)),
+                    Wire::Message(ClientMsg::ImagePart { message_id, image, offset, total, data }) => {
+                        if let Err((message_id, reason)) =
+                            upload::part(&mut upload, &message_id, image, offset, total, &data)
+                        {
+                            tell(registration, Handled::Rejected { message_id, reason });
+                        }
+                    }
+                    Wire::Message(ClientMsg::ImagePrompt { message_id, text, images }) => {
+                        match upload::prompt(&mut upload, &message_id, &text, images) {
+                            upload::Prompt::Ready(images) => tell(
+                                registration,
+                                shared.session.image_prompt(from, label, message_id, text, images),
+                            ),
+                            upload::Prompt::Refused((message_id, reason)) => {
+                                tell(registration, Handled::Rejected { message_id, reason });
+                            }
+                            upload::Prompt::Dropped => {}
+                        }
+                    }
                     Wire::Message(message) => dispatch(shared, registration, from, label, message),
                 }
             }
