@@ -184,6 +184,42 @@ fn held_warnings_stay_anchored_while_a_reply_streams_across_the_boundary() {
     );
 }
 
+/// Issue 1057: a provider that settles a reasoning block per fragment must not scatter the run
+/// across the scrollback. The card grows in the live area and commits once, folded, when the
+/// reply follows it.
+#[test]
+fn coalesced_reasoning_commits_once_across_the_scrollback_boundary() {
+    let mut harness = emulated::Harness::new(60, 11);
+    let mut app = app();
+    for i in 0..60 {
+        app.transcript.notice(format!("note {i}"));
+        harness.render(&mut app, "filling");
+    }
+    for i in 1..=30 {
+        let fragment = format!("thought {i}\n");
+        app.on_event(SessionEvent::ReasoningDelta(fragment.clone()));
+        harness.render(&mut app, "delta");
+        app.on_event(SessionEvent::Reasoning(fragment));
+        harness.render(&mut app, "settle");
+    }
+    app.on_event(SessionEvent::AssistantDelta("the reply".into()));
+    harness.render(&mut app, "reply");
+    let scrollback = harness.scrollback();
+    assert!(
+        scrollback.iter().any(|r| r.trim() == "thinking"),
+        "the card committed to scrollback: {scrollback:#?}"
+    );
+    let all = [scrollback, harness.real()].concat();
+    assert_eq!(
+        all.iter().filter(|r| r.trim() == "thinking").count(),
+        1,
+        "{all:#?}"
+    );
+    assert!(all.iter().any(|r| r.trim() == "thought 1"), "{all:#?}");
+    assert!(all.iter().any(|r| r.trim() == "… +25 rows"), "{all:#?}");
+    assert!(all.iter().any(|r| r.contains("the reply")), "{all:#?}");
+}
+
 #[test]
 fn a_long_approval_leaves_the_pending_call_live() {
     let mut screen = screen(40, 14);

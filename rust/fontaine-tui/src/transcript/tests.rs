@@ -358,15 +358,15 @@ fn another_theme_changes_the_colours() {
 fn a_streaming_reply_settles_by_line_when_cut_at_newlines() {
     let mut t = Transcript::default();
     delta(&mut t, "one\ntw");
-    let first = t.commit_entries(Cut::Lines);
+    let first = t.commit_entries(Cut::Lines, false);
     assert_eq!(first.len(), 1);
     assert_eq!((first[0].skip, first[0].end), (0, Some(4)));
-    assert!(t.commit_entries(Cut::Lines).is_empty());
+    assert!(t.commit_entries(Cut::Lines, false).is_empty());
     delta(&mut t, "o\n");
-    let second = t.commit_entries(Cut::Lines);
+    let second = t.commit_entries(Cut::Lines, false);
     assert_eq!((second[0].skip, second[0].end), (4, Some(8)));
     t.on_event(SessionEvent::Assistant("one\ntwo\n".into()));
-    let rest = t.commit_entries(Cut::Lines);
+    let rest = t.commit_entries(Cut::Lines, false);
     assert_eq!((rest[0].skip, rest[0].end), (8, None));
 }
 
@@ -1170,6 +1170,101 @@ fn a_late_settled_reasoning_replaces_the_earlier_card_and_stays_one() {
 }
 
 #[test]
+fn a_run_of_settled_reasoning_chunks_is_one_card() {
+    let mut t = Transcript::default();
+    t.user("q".into());
+    for chunk in ["first ", "second ", "third"] {
+        t.on_event(SessionEvent::Reasoning(chunk.into()));
+    }
+    assert_eq!(t.entries.len(), 2);
+    assert_eq!(reasoning_text(&t, 1), ("first second third", false));
+    // Still the last entry, so it commits only once a reply follows it, as one card.
+    t.on_event(SessionEvent::Assistant("answer".into()));
+    let rows = text(&t.commit(40, &theme()));
+    assert_eq!(
+        rows.iter().filter(|r| *r == "thinking").count(),
+        1,
+        "{rows:?}"
+    );
+    assert!(rows.iter().any(|r| r == "  first second third"), "{rows:?}");
+    assert!(rows.iter().any(|r| r == "answer"), "{rows:?}");
+}
+
+#[test]
+fn alternating_deltas_and_settled_copies_keep_the_text_once() {
+    let mut t = Transcript::default();
+    for chunk in ["alpha ", "beta ", "gamma"] {
+        think(&mut t, chunk);
+        t.on_event(SessionEvent::Reasoning(chunk.into()));
+    }
+    assert_eq!(t.entries.len(), 1);
+    assert_eq!(reasoning_text(&t, 0), ("alpha beta gamma", false));
+}
+
+#[test]
+fn settled_blocks_then_an_open_run_and_its_end_keep_the_settled_prefix() {
+    let mut t = Transcript::default();
+    t.on_event(SessionEvent::Reasoning("one\n".into()));
+    t.on_event(SessionEvent::Reasoning("two\n".into()));
+    think(&mut t, "thr");
+    think(&mut t, "ee\n");
+    assert_eq!(t.entries.len(), 1);
+    assert_eq!(reasoning_text(&t, 0), ("one\ntwo\nthree\n", true));
+    let Entry::Reasoning { settled, .. } = &t.entries[0] else {
+        panic!("a reasoning entry");
+    };
+    assert_eq!(*settled, "one\ntwo\n".len());
+    t.on_event(SessionEvent::Reasoning("three\n".into()));
+    assert_eq!(t.entries.len(), 1);
+    assert_eq!(reasoning_text(&t, 0), ("one\ntwo\nthree\n", false));
+    let Entry::Reasoning { settled, .. } = &t.entries[0] else {
+        panic!("a reasoning entry");
+    };
+    assert_eq!(*settled, "one\ntwo\nthree\n".len());
+}
+
+#[test]
+fn a_trailing_settled_reasoning_card_commits_once_another_entry_follows() {
+    let mut t = Transcript::default();
+    t.user("q".into());
+    assert_eq!(text(&t.commit(40, &theme())), ["> q", ""]);
+    assert_eq!(t.committed, 1);
+    t.on_event(SessionEvent::Reasoning(numbered_lines(8)));
+    assert!(t.commit(40, &theme()).is_empty());
+    assert_eq!(t.committed, 1);
+    assert!(t.commit_within(40, &theme(), 50).is_empty());
+    assert_eq!(t.committed, 1);
+    let live = text(&t.live_lines(40, &theme()));
+    assert_eq!(
+        live,
+        [
+            "thinking",
+            "  line 1",
+            "  line 2",
+            "  line 3",
+            "  line 4",
+            "  line 5",
+            "  … +3 rows",
+        ]
+    );
+    t.notice("after");
+    let settled = text(&t.commit(40, &theme()));
+    assert_eq!(
+        settled,
+        [
+            "thinking",
+            "  line 1",
+            "  line 2",
+            "  line 3",
+            "  line 4",
+            "  line 5",
+            "  … +3 rows",
+            "· after",
+        ]
+    );
+}
+
+#[test]
 fn interleaved_reasoning_and_tool_calls_stay_separate_cards() {
     let mut t = Transcript::default();
     think(&mut t, "first");
@@ -1249,6 +1344,9 @@ fn a_streaming_card_shows_its_last_five_rows_and_a_settled_one_its_first_five() 
     );
     assert!(t.commit(40, &theme()).is_empty());
     t.on_event(SessionEvent::Reasoning(numbered_lines(8)));
+    // Settled, but still the last entry: it stays live until another entry follows it.
+    assert!(t.commit(40, &theme()).is_empty());
+    t.notice("after");
     let settled = text(&t.commit(40, &theme()));
     assert_eq!(
         settled,
@@ -1259,7 +1357,8 @@ fn a_streaming_card_shows_its_last_five_rows_and_a_settled_one_its_first_five() 
             "  line 3",
             "  line 4",
             "  line 5",
-            "  … +3 rows"
+            "  … +3 rows",
+            "· after",
         ]
     );
 }
@@ -1275,8 +1374,10 @@ fn numbered_lines(n: usize) -> String {
 fn a_short_settled_card_has_no_footer() {
     let mut t = Transcript::default();
     t.on_event(SessionEvent::Reasoning(numbered_lines(5)));
+    t.notice("after");
     let rows = text(&t.commit(40, &theme()));
-    assert_eq!(rows.len(), 6);
+    assert_eq!(rows.len(), 7, "{rows:?}");
+    assert_eq!(rows[6], "· after");
     assert!(!rows.iter().any(|r| r.contains("expand")));
 }
 
@@ -1307,9 +1408,14 @@ fn an_over_budget_live_area_does_not_commit_a_streaming_reasoning_card() {
         }
     ));
     t.on_event(SessionEvent::Reasoning(numbered_lines(8)));
+    let out = text(&t.commit_within(40, &theme(), 50));
+    // Settled, but still the last entry: it stays live too, whatever the budget.
+    assert!(out.is_empty(), "{out:?}");
+    assert_eq!(t.committed, 1);
+    t.notice("later");
     let out = t.commit_within(40, &theme(), 50);
-    assert_eq!(out.len(), 7);
-    assert_eq!(t.committed, 2);
+    assert_eq!(out.len(), 8);
+    assert_eq!(t.committed, 3);
 }
 
 #[test]
@@ -1341,6 +1447,45 @@ fn streaming_reasoning_memory_is_bounded_and_a_straddling_credential_is_masked()
         panic!("a reasoning entry");
     };
     assert!(text.len() <= 2 * OUTPUT_KEEP_BYTES + OUTPUT_KEEP_BYTES / 4);
+    // A settled copy replaces the clipped buffer with less text than the bound keeps: nothing
+    // was clipped any more.
+    t.on_event(SessionEvent::Reasoning("short".into()));
+    let Entry::Reasoning { text, clipped, .. } = &t.entries[0] else {
+        panic!("a reasoning entry");
+    };
+    assert!(!*clipped);
+    assert_eq!(text, "short");
+}
+
+#[test]
+fn coalesced_fragments_past_the_bound_stay_clipped_and_bounded() {
+    let mut t = Transcript::default();
+    let key = "sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJ";
+    let lead = format!("{} ", "x".repeat(OUTPUT_KEEP_BYTES / 2 - 11));
+    t.on_event(SessionEvent::Reasoning(lead.clone()));
+    think(&mut t, key);
+    for _ in 0..8 {
+        think(&mut t, &format!(" {}\n", "z".repeat(OUTPUT_KEEP_BYTES / 4)));
+    }
+    assert_eq!(t.entries.len(), 1);
+    let Entry::Reasoning {
+        text,
+        clipped,
+        settled,
+        ..
+    } = &t.entries[0]
+    else {
+        panic!("a reasoning entry");
+    };
+    assert!(*clipped);
+    assert_eq!(*settled, lead.len());
+    assert!(text.starts_with(&lead), "the settled prefix stays");
+    assert!(!text.contains("sk-ant") && !text.contains("abcdefghij"));
+    assert!(
+        text.len() <= *settled + 2 * OUTPUT_KEEP_BYTES + OUTPUT_KEEP_BYTES / 4,
+        "{}",
+        text.len()
+    );
 }
 
 #[test]

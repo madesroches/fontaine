@@ -451,7 +451,8 @@ impl<W: Write> Linear<W> {
             });
         }
 
-        for settled in app.shown_mut().commit_entries(Cut::Lines) {
+        let flush = app.flush;
+        for settled in app.shown_mut().commit_entries(Cut::Lines, flush) {
             let mut labelled = Vec::new();
             label(&settled, &mut labelled);
             lines.extend(printable(&labelled));
@@ -1142,14 +1143,32 @@ mod tests {
         rig.app
             .transcript
             .on_event(SessionEvent::Reasoning(rows.join("\n")));
+        // Still the last entry, so the card is held until another entry follows it.
+        assert_eq!(rig.render(), "");
+        rig.app.transcript.notice("after");
         let out = rig.render();
         let lines: Vec<&str> = out.split("\r\n").collect();
         assert!(lines[0].ends_with("thinking: step 1"), "{lines:?}");
         assert_eq!(lines[4], "step 5");
         assert_eq!(lines[5], "… 2 more lines");
+        assert_eq!(lines[6], "notice: after");
         rig.app.card_print = true;
         let out = rig.render();
         assert!(out.contains("step 7"), "{out:?}");
+    }
+
+    #[test]
+    fn a_trailing_settled_reasoning_card_prints_on_the_final_flush() {
+        let mut rig = Rig::new();
+        rig.render();
+        rig.app
+            .transcript
+            .on_event(SessionEvent::Reasoning("only thought".into()));
+        assert_eq!(rig.render(), "");
+        rig.app.flush = true;
+        let out = rig.render();
+        assert!(out.contains("thinking: only thought"), "{out:?}");
+        assert_eq!(out.matches("thinking:").count(), 1, "{out:?}");
     }
 
     #[test]

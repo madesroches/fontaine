@@ -81,16 +81,22 @@ pub enum Entry {
         output: Option<ToolOutput>,
         diff: Option<DiffPreview>,
     },
-    /// The model's reasoning. While `streaming`, `text` is the raw buffer and `live` its safe
-    /// form, refreshed when the buffer grows; once settled `text` is safe and `live` is empty.
+    /// The model's reasoning: one card for a run of consecutive reasoning, however many blocks
+    /// the provider settled it in. `text[..settled]` is the provider's settled copy and safe;
+    /// `text[settled..]` is the raw deltas of the block still open. While `streaming`, `text` is
+    /// the buffer and `live` its safe form, refreshed when the buffer grows; once settled `text`
+    /// is safe and `live` is empty.
     Reasoning {
         text: String,
         live: String,
         streaming: bool,
         /// Only the head and the tail of the reasoning were kept.
         clipped: bool,
-        /// The provider's settled copy of the text has been applied.
+        /// The card has no open block: the provider's settled copy covers all of `text`.
         ended: bool,
+        /// Bytes of `text` the provider's settled copies cover, always a char boundary.
+        #[serde(skip)]
+        settled: usize,
     },
     Notice {
         severity: Severity,
@@ -219,9 +225,10 @@ fn keep_output(tool: &str, text: &str) -> Option<ToolOutput> {
     Some(ToolOutput { text, clipped })
 }
 
-/// Reasoning as the card keeps it: made safe, then capped like tool output.
+/// Reasoning as the card keeps it: made safe, then capped like tool output. Fragments and
+/// blocks are joined, so trailing newlines stay: the renderers trim what they show.
 fn keep_reasoning(raw: &str) -> (String, bool) {
-    clip_middle(display_text(raw.trim_end_matches('\n')))
+    clip_middle(display_text(raw))
 }
 
 /// Keeps the head and the tail of `safe` when it is over `OUTPUT_KEEP_BYTES`. The text must
@@ -497,11 +504,13 @@ impl Transcript {
                 live,
                 streaming: streaming @ true,
                 clipped,
+                settled,
                 ..
             }) => {
-                let (kept, cut) = keep_reasoning(text);
+                let (kept, cut) = keep_reasoning(&text[*settled..]);
                 *clipped |= cut;
-                *text = kept;
+                text.truncate(*settled);
+                text.push_str(&kept);
                 live.clear();
                 *streaming = false;
                 if text.trim().is_empty() {
@@ -513,67 +522,60 @@ impl Transcript {
     }
 
     /// Bounds the streaming reasoning buffer and refreshes its safe form. Past twice the kept
-    /// size the buffer is made safe and clipped for good, so memory stays bounded while it grows.
+    /// size the open block is made safe and clipped for good, so memory stays bounded while it
+    /// grows; the settled prefix is already safe and already bounded.
     fn refresh_reasoning(&mut self) {
         self.touch();
         let Some(Entry::Reasoning {
             text,
             live,
             clipped,
+            settled,
             ..
         }) = self.entries.last_mut()
         else {
             return;
         };
-        if text.len() > 2 * OUTPUT_KEEP_BYTES {
-            let (kept, cut) = keep_reasoning(text);
+        let open = &text[*settled..];
+        if open.len() > 2 * OUTPUT_KEEP_BYTES {
+            let (kept, cut) = keep_reasoning(open);
             *clipped |= cut;
-            *text = kept;
+            text.truncate(*settled);
+            text.push_str(&kept);
         }
         *live = display_text(text);
     }
 
-    /// The provider's settled reasoning. It replaces the latest card's text unless that card
-    /// already took a settled copy or reached scrollback; with no such card it is a card of its
-    /// own, as for a provider that sends no deltas.
+    /// The provider's settled copy of the open block. It replaces that block's deltas and
+    /// follows the card's settled prefix, so a run of blocks stays one card. The last entry is
+    /// offered it first, then the latest card whose End has not arrived, and with neither the
+    /// copy is a card of its own, as for a provider that sends no deltas.
     fn settle_reasoning(&mut self, full: String) {
         self.touch();
-        let latest = self
+        let trailing = self.entries.len().checked_sub(1);
+        if let Some(i) = trailing
+            && matches!(self.entries[i], Entry::Reasoning { .. })
+            && i >= self.committed
+        {
+            self.settle_card(i, &full, true);
+            return;
+        }
+        let open = self
             .entries
             .iter()
-            .rposition(|e| matches!(e, Entry::Reasoning { .. }));
-        if let Some(i) = latest
-            && let Entry::Reasoning { ended: false, .. } = &self.entries[i]
-        {
+            .rposition(|e| matches!(e, Entry::Reasoning { ended: false, .. }));
+        if let Some(i) = open {
             if i < self.committed {
                 return;
             }
-            let (kept, cut) = keep_reasoning(&full);
-            let last = i + 1 == self.entries.len();
-            let Entry::Reasoning {
-                text,
-                live,
-                streaming,
-                clipped,
-                ended,
-            } = &mut self.entries[i]
-            else {
-                return;
-            };
-            *text = kept;
-            *clipped = cut;
-            live.clear();
-            *streaming = false;
-            *ended = true;
-            if text.trim().is_empty() && last {
-                self.entries.pop();
-            }
+            self.settle_card(i, &full, false);
             return;
         }
         let (kept, cut) = keep_reasoning(&full);
         if kept.trim().is_empty() {
             return;
         }
+        let settled = kept.len();
         self.finish_streaming();
         self.entries.push(Entry::Reasoning {
             text: kept,
@@ -581,7 +583,37 @@ impl Transcript {
             streaming: false,
             clipped: cut,
             ended: true,
+            settled,
         });
+    }
+
+    /// Replaces card `i`'s open block with the provider's settled `full`, keeping the card's
+    /// settled prefix. `trailing` says the card is the last entry, so an empty result pops it.
+    fn settle_card(&mut self, i: usize, full: &str, trailing: bool) {
+        let Entry::Reasoning {
+            text,
+            live,
+            streaming,
+            clipped,
+            ended,
+            settled,
+        } = &mut self.entries[i]
+        else {
+            return;
+        };
+        let prefix = &text[..*settled];
+        let (kept, cut) = keep_reasoning(&format!("{prefix}{full}"));
+        // A clipped streaming buffer the provider's copy replaces is gone, so its flag goes too;
+        // a clipped settled prefix that is still there keeps it.
+        *clipped = (*settled > 0 && *clipped) || cut;
+        *text = kept;
+        *settled = text.len();
+        *ended = true;
+        *streaming = false;
+        live.clear();
+        if trailing && text.trim().is_empty() {
+            self.entries.pop();
+        }
     }
 
     fn find_tool(&self, id: &str, tool: &str) -> Option<usize> {
@@ -663,13 +695,22 @@ impl Transcript {
                 if !self.show_reasoning {
                     return;
                 }
-                if let Some(Entry::Reasoning {
-                    text,
-                    streaming: true,
-                    ..
-                }) = self.entries.last_mut()
+                let uncommitted = self
+                    .entries
+                    .len()
+                    .checked_sub(1)
+                    .is_some_and(|i| i >= self.committed);
+                if uncommitted
+                    && let Some(Entry::Reasoning {
+                        text,
+                        streaming,
+                        ended,
+                        ..
+                    }) = self.entries.last_mut()
                 {
                     text.push_str(&delta);
+                    *streaming = true;
+                    *ended = false;
                 } else {
                     self.finish_streaming();
                     self.entries.push(Entry::Reasoning {
@@ -678,6 +719,7 @@ impl Transcript {
                         streaming: true,
                         clipped: false,
                         ended: false,
+                        settled: 0,
                     });
                 }
                 self.refresh_reasoning();
@@ -1013,10 +1055,17 @@ impl Transcript {
 
     /// Advances the commit cursor over what has settled and returns it. A streaming reply is
     /// cut by `cut`, keeping its tail back, and nothing behind an unsettled entry is committed
-    /// before it. Every renderer settles through here.
-    pub(crate) fn commit_entries(&mut self, cut: Cut) -> Vec<Settled<'_>> {
+    /// before it. A reasoning card that is still the last entry stays live unless `flush`, since
+    /// another fragment may still join it. Every renderer settles through here.
+    pub(crate) fn commit_entries(&mut self, cut: Cut, flush: bool) -> Vec<Settled<'_>> {
         let mut found = Vec::new();
         while let Some(entry) = self.entries.get(self.committed) {
+            if !flush
+                && self.committed + 1 == self.entries.len()
+                && matches!(entry, Entry::Reasoning { .. })
+            {
+                break;
+            }
             if let Entry::Assistant {
                 text,
                 streaming: true,
@@ -1052,7 +1101,7 @@ impl Transcript {
     pub fn commit(&mut self, width: usize, theme: &Theme) -> Vec<Line<'static>> {
         let mut out = Vec::new();
         let glyphs = self.glyphs;
-        for settled in self.commit_entries(Cut::Rows(width)) {
+        for settled in self.commit_entries(Cut::Rows(width), false) {
             match (settled.entry, settled.end) {
                 (Entry::Assistant { text, .. }, Some(_)) => {
                     let rows = stable_rows(text, settled.skip, width, glyphs, link_style(theme));
@@ -1136,8 +1185,9 @@ impl Transcript {
     /// only once nothing older is left and the live area is still over budget; its outcome then
     /// reaches scrollback as a follow-up line. A streaming reply that would keep the live area
     /// over budget is released too, so the tail the screen shows never hides rows that are not
-    /// in scrollback. A streaming reasoning card stays live whatever the budget: it is written once,
-    /// folded, when it settles. A streaming reply is cut at a row, keeping its last row live; a cut inside a
+    /// in scrollback. A reasoning card stays live whatever the budget while it streams and while
+    /// it is the last entry, streaming or settled: it is written once, folded, when another entry
+    /// follows it. A streaming reply is cut at a row, keeping its last row live; a cut inside a
     /// rendered block runs on to the block's end.
     pub fn commit_within(
         &mut self,
@@ -1166,13 +1216,9 @@ impl Transcript {
                 }
                 break;
             }
-            if matches!(
-                entry,
-                Entry::Reasoning {
-                    streaming: true,
-                    ..
-                }
-            ) {
+            if let Entry::Reasoning { streaming, .. } = entry
+                && (*streaming || self.committed + 1 == self.entries.len())
+            {
                 break;
             }
             let before = out.len();

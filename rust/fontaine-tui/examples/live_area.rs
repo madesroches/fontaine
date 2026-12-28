@@ -10,7 +10,9 @@
 //! `live_area pairing` opens the `/remote-control-session` ticket dialog and then a pairing prompt while
 //! notices commit under them, then dismisses both. `live_area approval` runs a shell call, opens
 //! an approval with a twenty-row diff preview, closes it, then adds a reply and an `agent` call:
-//! no empty row may appear between the notes, the shell card and what follows.
+//! no empty row may appear between the notes, the shell card and what follows. `live_area
+//! reasoning` streams a run of fragmented reasoning (a delta and its settled copy per fragment,
+//! a render between each) and then a reply: one folded `thinking` card and the reply, each once.
 
 use fontaine_sdk::core::config::PermissionMode;
 use fontaine_sdk::core::preview::{DiffKind, DiffLine, DiffPreview};
@@ -62,6 +64,14 @@ fn main() {
     }
     if std::env::args().nth(1).as_deref() == Some("approval") {
         approval(&mut app, &mut screen, &draw);
+        app.flush = true;
+        screen.commit_all(&mut app).expect("final commit");
+        disable_raw_mode().expect("restore the terminal");
+        println!("\nDONE");
+        return;
+    }
+    if std::env::args().nth(1).as_deref() == Some("reasoning") {
+        reasoning(&mut app, &mut screen, &draw);
         app.flush = true;
         screen.commit_all(&mut app).expect("final commit");
         disable_raw_mode().expect("restore the terminal");
@@ -361,4 +371,23 @@ where
     std::thread::sleep(Duration::from_secs(2));
     app.reprint = true;
     draw(app, screen);
+}
+
+/// Issue 1057: a provider that settles a reasoning block per fragment. Each delta and its
+/// settled copy is a render apart, so the run must stay one card, wrapping to its live rows and
+/// folding again, and reach the terminal as one folded `thinking` block and the reply.
+fn reasoning<S, D>(app: &mut App, screen: &mut S, draw: &D)
+where
+    D: Fn(&mut App, &mut S),
+{
+    for i in 1..=12 {
+        let fragment = format!("thinking step {i}\n");
+        app.on_event(SessionEvent::ReasoningDelta(fragment.clone()));
+        draw(app, screen);
+        app.on_event(SessionEvent::Reasoning(fragment));
+        draw(app, screen);
+    }
+    app.on_event(SessionEvent::AssistantDelta("the reply".into()));
+    draw(app, screen);
+    std::thread::sleep(Duration::from_secs(1));
 }

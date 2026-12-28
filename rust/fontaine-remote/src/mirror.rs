@@ -155,8 +155,9 @@ pub enum Entry {
         output: Option<ToolOutput>,
         diff: Option<DiffPreview>,
     },
-    /// While `streaming`, `text` is the raw buffer and `live` its safe form; once settled `text`
-    /// is safe and `live` is empty.
+    /// The model's reasoning: while `streaming`, `text` is the buffer and `live` its safe form;
+    /// once settled `text` is the settled reasoning and `live` is empty. Decoding trims
+    /// trailing newlines from both, as the host's own renderers do.
     Reasoning {
         text: String,
         live: String,
@@ -236,8 +237,8 @@ impl Entry {
                 diff: decoded(field("diff")),
             },
             "Reasoning" => Entry::Reasoning {
-                text: text_of(field("text")),
-                live: text_of(field("live")),
+                text: text_of(field("text")).trim_end_matches('\n').to_string(),
+                live: text_of(field("live")).trim_end_matches('\n').to_string(),
                 streaming: flag(field("streaming")),
                 clipped: flag(field("clipped")),
                 ended: flag(field("ended")),
@@ -795,6 +796,22 @@ mod tests {
         };
         assert_eq!(settled.shown_reasoning(), Some("done"));
         assert_eq!(user("x").shown_reasoning(), None);
+    }
+
+    #[test]
+    fn a_reasoning_entry_decodes_with_its_trailing_newlines_trimmed() {
+        let streaming = serde_json::from_value::<Entry>(json!({
+            "Reasoning": { "text": "raw\n", "live": "safe\n\n", "streaming": true,
+                "clipped": false, "ended": false }
+        }))
+        .unwrap();
+        assert_eq!(streaming.shown_reasoning(), Some("safe"));
+        let settled = serde_json::from_value::<Entry>(json!({
+            "Reasoning": { "text": "done\n\n", "live": "", "streaming": false,
+                "clipped": false, "ended": true }
+        }))
+        .unwrap();
+        assert_eq!(settled.shown_reasoning(), Some("done"));
     }
 
     #[test]

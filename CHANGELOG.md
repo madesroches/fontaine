@@ -273,6 +273,10 @@ All notable changes are recorded here. The format follows
 
 ### Fixed
 
+- Streamed reasoning fragments render as one `thinking` card: consecutive reasoning from one model
+  call with no other entry between stays one card, so a provider that settles a block per fragment
+  no longer produces a `thinking` header per fragment, and the card commits to scrollback once a
+  following entry arrives, or at exit if it is still the last entry (#1057).
 - The Windows question dialog remains answerable when a child or earlier process leaves the shared console input buffer in VT-input mode: the TUI reclaims the raw console mode before each key wait, and pasted text now fills the question's "Other" field (#1055).
 - Closing a permission dialog, question or elicitation, or shrinking the input box, no longer
   leaves a run of empty rows between the transcript rows already in scrollback and the rows still
