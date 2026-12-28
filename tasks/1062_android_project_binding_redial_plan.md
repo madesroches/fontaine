@@ -9,9 +9,9 @@ whenever the activity pauses (a real pause, or the image picker) and the sibling
 order that puts another session first: the first sibling's `SessionUp` ends the selected session's
 row and clears the selection while leaving the app on the session screen, so the screen renders the
 empty idle mirror and a message with images is refused with "the host's fontaine cannot receive
-images" — a host that does take images. This plan limits the sibling-supersede rule to
-session-scoped bindings, keeps the session screen and its selection consistent, and makes the
-images refusal say "not connected yet" instead of blaming the host.
+images" — a host that does take images. No binding can be dialed under a second session key, so
+this plan deletes the sibling-supersede rule from `App::session_up` outright and makes the images
+refusal say "not connected yet" instead of blaming the host.
 
 ## Current State
 
@@ -29,12 +29,20 @@ images refusal say "not connected yet" instead of blaming the host.
   ends those sessions through `end_sessions`, records them in `superseded` (the activity forgets
   their resume points, `rust/fontaine-android/src/android/mod.rs:875`), and clears `self.selected`
   when the selected key was one of them — without touching `self.screen`.
-- That rule is only true of a session binding. A `BindingScope::Session` binding is minted for one
-  host session, lives in that session's memory (`rust/fontaine-tui/src/remote/surface.rs:790-799`,
-  revoked by `session_ids`), and is dialed by that session alone. A `BindingScope::Project` binding
-  is stored on the host and dialed by **every** live session of the project, so after any pause all
-  of its sessions are `down` at once: whichever host session redials first supersedes all its
-  siblings, including the one on screen.
+- No binding can be dialed under a second session key. A `SessionKey` is the dialing host
+  session's ephemeral endpoint node id (`rust/fontaine-remote/src/controller.rs:117-119`, taken
+  from `connection.remote_id()` at `:356`), the host session's endpoint key is fresh per process
+  and stable for its life (`rust/fontaine-remote/src/server.rs:110`), and the controller accepts a
+  stored binding only when its proof verifies against that node id (`controller.rs:420-421`,
+  `binding.rs:155-171`). A `BindingScope::Session` binding is minted with a fresh random
+  `BindingId` and signing key per pairing, lives in that session's memory
+  (`rust/fontaine-tui/src/remote/surface.rs:781-799`, revoked by `session_ids`), and is deleted
+  from the app when the host says goodbye (`controller.rs:516-523`). `stale` in `session_up` is
+  therefore always empty: the supersede rule, its `end_sessions` call, `superseded` and the
+  activity's `resume.forget` loop never run. The only binding dialed by more than one live
+  session is a `BindingScope::Project` one, stored on the host and shared by **every** live
+  session of the project, so after any pause all of its sessions are `down` at once: whichever
+  host session redials first would supersede all its siblings, including the one on screen.
 - With `selected` cleared and `screen` still `Screen::Session`, `App::mirror()` / `mirror_mut()`
   (`app.rs:660-675`) fall back to `App::idle`, a `Mirror` with `status: None` and no transcript.
 - `Mirror::images_allowed()` (`rust/fontaine-android/src/mirror.rs:108-110`) is therefore false,
@@ -45,60 +53,51 @@ images refusal say "not connected yet" instead of blaming the host.
   when `send_prompt` returns `None`, so the composer stays in that state until the person leaves
   the session.
 - Nothing else needs a new mechanism for a project session that really ended while the app was
-  away: `App::groups` (`app.rs:770-800`) already hides a down row once it has been down for
+  away: `App::groups` (`app.rs:755-831`) already hides a down row once it has been down for
   `IDLE_CUTOFF` since the later of `down_since` and `listening_since`, and shows it again in place
   if it redials.
 
 ## Design
 
-No wire, host or controller change: all three fixes are in `rust/fontaine-android`.
+No wire, host or controller change: both fixes are in `rust/fontaine-android`.
 
-### 1. Sibling sessions are superseded on a session binding only
+### 1. The sibling-supersede rule is deleted
 
-In `session_up`, compute `stale` only when the binding's scope is `BindingScope::Session`:
-
-```rust
-// A session binding belongs to one host session, so a different key under it is the
-// restarted session replacing the old one. A project binding is shared by every live
-// session of the project: its down siblings are redialing, not gone.
-let stale: Vec<SessionKey> = if scope == BindingScope::Session {
-    self.sessions
-        .iter()
-        .filter(|s| s.binding == binding && s.down && s.key != key)
-        .map(|s| s.key)
-        .collect()
-} else {
-    Vec::new()
-};
-```
-
-Everything downstream (`end_sessions`, `superseded`, the activity's `resume.forget`) stays as it
-is and becomes a no-op for project bindings. A project session that ended while the app was away
-keeps its row until the idle cutoff hides it, as `docs/android.md` already describes, and a
-project session that is merely reconnecting keeps its row and its mirror, including its
-transcript.
-
-### 2. The session screen never outlives its selection
-
-When `session_up` clears `selected` because the selected key was superseded, it leaves the session
-screen too:
+`App::session_up` drops the whole supersede block:
 
 ```rust
-if self.selected.is_some_and(|k| stale.contains(&k)) {
+// delete this block
+// A host session that ended while the app was away never said goodbye: its row stays
+// down, and the binding's next session comes up under a new key.
+let before = self.sessions.len();
+let stale: Vec<SessionKey> = self
+    .sessions
+    .iter()
+    .filter(|s| s.binding == binding && s.down && s.key != key)
+    .map(|s| s.key)
+    .collect();
+self.end_sessions(|s| stale.contains(&s.key));
+if self.sessions.len() != before && self.selected.is_some_and(|k| stale.contains(&k)) {
     self.selected = None;
-    self.screen = Screen::Home;
 }
+self.superseded.extend(stale);
 ```
 
-That restores the invariant the rest of the app assumes — `Screen::Session` implies a selected
-live session — so `App::mirror()` can no longer hand the idle mirror to a session screen
-(`images_allowed()`, the transcript, `answer_approval`, `send_prompt` all then read the real
-session). The supersede branch at this point can only be reached through a session binding, whose
-old session is gone and whose new session is the replacement the person will see on home.
+`stale` is always empty, so the rule can never drop a row, clear `selected` or record a
+supersession. A project session that ended while the app was away keeps its row until the idle
+cutoff hides it, as `docs/android.md` already describes, and a project session that is merely
+reconnecting keeps its row and its mirror, including its transcript. A picker-style pause already
+keeps `Screen::Session` and `selected`, so the session the person left keeps its mirror when its
+siblings redial.
 
-### 3. The images refusal names the state
+The dead code goes with the block: the `superseded` field on `App` and its initializer in
+`App::new`, `App::take_superseded`, the `take_superseded`/`resume.forget` loop in
+`rust/fontaine-android/src/android/mod.rs` (`resume` itself stays, the controller is handed it),
+and the `a_new_session_of_a_binding_drops_its_down_rows` test, which asserts the removed rule.
 
-Add one constant and one helper that both refusal sites share:
+### 2. The images refusal names the state
+
+Add one constant and one helper:
 
 ```rust
 /// What a device says when the session has not reported its status yet: the host may well
@@ -119,29 +118,41 @@ fn images_refusal(&self) -> Option<&'static str> {
 }
 ```
 
-`send_prompt` uses it in place of its two-branch `if self.viewing.is_some()` choice, and
-`send_images` replaces its own capability/viewing checks with it (the command-line check and the
-size limit stay). `images_allowed()` keeps its meaning — a status with `images` and the main
-conversation — so the attach button's visibility does not change.
+`send_prompt` uses it in place of its two-branch `if self.viewing.is_some()` choice.
+`send_images` has one caller, guarded by `images_allowed()` — exactly `viewing.is_none() &&
+status.images` — so its `IMAGES_OLD_HOST` and `IMAGES_MAIN_ONLY` arms are unreachable and are
+deleted; the in-flight notice, the command-line refusal and the size limit stay.
+`images_allowed()` keeps its meaning — a status with `images` and the main conversation — so the
+attach button's visibility does not change.
 
 ## Implementation Steps
 
 1. `rust/fontaine-android/src/app.rs`
-   - `session_up`: limit `stale` to `BindingScope::Session` and set `self.screen = Screen::Home`
-     alongside clearing `selected`, with the two *why* comments above.
-2. `rust/fontaine-android/src/mirror.rs`
-   - Add `IMAGES_NOT_READY`; add `Mirror::images_refusal()` and use it in `send_prompt` (the
-     `!images.is_empty()` branch) and in `send_images`.
-3. Tests (below) in `app.rs`, `mirror/tests.rs`, and `input/tests.rs`.
-4. `docs/android.md`: the **Attaching images** section notes that a session with no status yet is
+   - `session_up`: delete the supersede block quoted in Design item 1.
+   - Delete the `superseded` field with its doc comment, its `App::new` initializer, and
+     `App::take_superseded`.
+   - Delete the `a_new_session_of_a_binding_drops_its_down_rows` test.
+2. `rust/fontaine-android/src/android/mod.rs`
+   - `drain_controller`: delete the `for key in self.app.take_superseded() { self.resume.forget(&key); }`
+     loop.
+3. `rust/fontaine-android/src/mirror.rs`
+   - Add `IMAGES_NOT_READY`; add `Mirror::images_refusal()` and use it in `send_prompt`'s
+     `!images.is_empty()` branch.
+   - `send_images`: delete the `IMAGES_OLD_HOST` and `IMAGES_MAIN_ONLY` arms, keeping the in-flight
+     notice, the command-line refusal and the size limit.
+4. Tests (below) in `app.rs`, `mirror/tests.rs`, and `input/tests.rs`; in `mirror/tests.rs`,
+   `refusals_keep_the_images_unlocked`'s "No capability" block moves to `IMAGES_NOT_READY` and a
+   block with a status without `images` keeps `IMAGES_OLD_HOST`.
+5. `docs/android.md`: the **Attaching images** section notes that a session with no status yet is
    told to wait for it to connect rather than that the host cannot take images; the **Sessions and
    bindings** section keeps its 26-second row statement (now the only cleanup for a project
    binding's ended session).
-5. `CHANGELOG.md`: an `[Unreleased]` → `### Fixed` entry for #1062 (done by the `pr` step).
+6. `CHANGELOG.md`: an `[Unreleased]` → `### Fixed` entry for #1062 (done by the `pr` step).
 
 ## Files to Modify
 
 - `rust/fontaine-android/src/app.rs`
+- `rust/fontaine-android/src/android/mod.rs`
 - `rust/fontaine-android/src/mirror.rs`
 - `rust/fontaine-android/src/mirror/tests.rs`
 - `rust/fontaine-android/src/input/tests.rs`
@@ -150,15 +161,6 @@ conversation — so the attach button's visibility does not change.
 
 ## Trade-offs
 
-- **Limit the supersede rule to session bindings (chosen)** vs. **supersede only sessions that had
-  been down since before this resume**: a project session that died between two resumes would
-  still be dropped by a sibling dialing in first a second later, and the rule would need a stored
-  "was already down" bit to get right. Scope is the fact the rule was really about, and it is
-  already on the `Live`.
-- **A superseded selection returns to home (chosen)** vs. **re-selecting the new key and staying on
-  the screen**: staying would silently swap the person onto a different session's empty transcript
-  (their old one ended). Home shows the binding's new session as a row, where it can be opened
-  deliberately.
 - **A "not connected" refusal on an empty message (chosen)** vs. **sending the text alone**: the
   text is empty by definition in that branch, so there is nothing to send; the person needs to know
   the images are still attached and why they did not go.
@@ -180,12 +182,8 @@ taps are host-testable by design):
   `images: true`; open one, `picker_opened()`, `pause()`, `resume(t)`; the sibling's `SessionUp`
   arrives before the selected one's, in **both** orders. After both redials the selected key is
   unchanged, the screen is still `Screen::Session`, both rows are in the group and neither is
-  reconnecting, nothing was superseded, and `app.send_prompt("look", &mut one_image())` returns an
+  reconnecting, and `app.send_prompt("look", &mut one_image())` returns an
   image message (`Action::SendAll`) rather than a notice.
-- **A session binding still supersedes** (`app.rs`): retarget the existing
-  `a_new_session_of_a_binding_drops_its_down_rows` to a `BindingScope::Session` binding, and add a
-  test that when the superseded key was selected and on screen (picker-style pause), the app
-  leaves `Screen::Session` for `Screen::Home` with no selection and the new session listed.
 - **The refusal text distinguishes states** (`mirror/tests.rs`): images with empty text and no
   status yet give `IMAGES_NOT_READY`; a status without `images` gives `IMAGES_OLD_HOST`;
   `images_allowed()` stays false in both, and the images stay attached and unlocked.
