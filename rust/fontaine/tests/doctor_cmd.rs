@@ -1,5 +1,7 @@
 mod common;
 
+use std::path::{Path, PathBuf};
+
 use common::{Output, Sandbox};
 use fontaine_testkit::example_bin;
 use serde_json::Value;
@@ -192,4 +194,166 @@ async fn doctor_reports_the_version_that_version_prints() {
         version.stdout.trim(),
         format!("fontaine {}", row["detail"].as_str().unwrap())
     );
+}
+
+/// The project's auto-memory store, created.
+fn memory_store(s: &Sandbox) -> PathBuf {
+    let dir = fontaine_sdk::core::memory::dir(&s.data, &s.work);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// Every file of the store with its bytes, so a test can assert the store was left alone.
+fn store_files(dir: &Path) -> Vec<(String, Vec<u8>)> {
+    let mut files: Vec<(String, Vec<u8>)> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|entry| {
+            let entry = entry.unwrap();
+            (
+                entry.file_name().to_string_lossy().into_owned(),
+                std::fs::read(entry.path()).unwrap(),
+            )
+        })
+        .collect();
+    files.sort();
+    files
+}
+
+#[tokio::test]
+async fn doctor_fix_refuses_a_store_with_findings_when_stdin_is_not_a_terminal() {
+    let s = sandbox();
+    let dir = memory_store(&s);
+    std::fs::write(
+        dir.join("MEMORY.md"),
+        "- [a](a.md)\n- [again](a.md)\n- [gone](gone.md)\n",
+    )
+    .unwrap();
+    std::fs::write(dir.join("a.md"), "the note\n").unwrap();
+    std::fs::write(dir.join("notes.md"), "Build and test commands\n").unwrap();
+    let before = store_files(&dir);
+    let out = s.run(&["doctor", "--fix"]).await;
+    assert_eq!(out.code, Some(1), "{}\n{}", out.stdout, out.stderr);
+    assert!(
+        out.stderr.contains("without a terminal to confirm on"),
+        "{}",
+        out.stderr
+    );
+    assert_eq!(store_files(&dir), before);
+    assert!(!s.data.join("audit").exists());
+    // The report still renders, with the findings the repair would have cured.
+    assert!(out.stdout.contains("Memory"), "{}", out.stdout);
+    assert!(
+        out.stdout.contains("line 3 links to gone.md"),
+        "{}",
+        out.stdout
+    );
+}
+
+#[tokio::test]
+async fn doctor_fix_refuses_an_append_when_the_check_itself_has_no_failure() {
+    let s = sandbox();
+    let dir = memory_store(&s);
+    std::fs::write(dir.join("notes.md"), "Build and test commands\n").unwrap();
+    let before = store_files(&dir);
+    let out = s.run(&["doctor", "--fix"]).await;
+    assert_eq!(out.code, Some(1), "{}\n{}", out.stdout, out.stderr);
+    assert!(
+        out.stderr.contains("without a terminal to confirm on"),
+        "{}",
+        out.stderr
+    );
+    assert_eq!(store_files(&dir), before);
+    assert!(!s.data.join("audit").exists());
+}
+
+#[tokio::test]
+async fn doctor_fix_refuses_a_duplicate_removal_when_the_check_itself_has_no_failure() {
+    let s = sandbox();
+    let dir = memory_store(&s);
+    std::fs::write(dir.join("MEMORY.md"), "- [a](a.md)\n- [again](a.md)\n").unwrap();
+    std::fs::write(dir.join("a.md"), "the note\n").unwrap();
+    let before = store_files(&dir);
+    let out = s.run(&["doctor", "--fix"]).await;
+    assert_eq!(out.code, Some(1), "{}\n{}", out.stdout, out.stderr);
+    assert!(
+        out.stderr.contains("without a terminal to confirm on"),
+        "{}",
+        out.stderr
+    );
+    assert_eq!(store_files(&dir), before);
+    assert!(!s.data.join("audit").exists());
+}
+
+#[tokio::test]
+async fn doctor_fix_on_a_clean_store_exits_0_and_changes_nothing() {
+    let s = sandbox();
+    let dir = memory_store(&s);
+    std::fs::write(dir.join("MEMORY.md"), "- [a](a.md)\n").unwrap();
+    std::fs::write(dir.join("a.md"), "the note\n").unwrap();
+    let before = store_files(&dir);
+    let out = s.run(&["doctor", "--fix"]).await;
+    assert_eq!(out.code, Some(0), "{}\n{}", out.stdout, out.stderr);
+    assert!(!out.stderr.contains("doctor --fix"), "{}", out.stderr);
+    assert_eq!(store_files(&dir), before);
+    assert!(!s.data.join("audit").exists());
+}
+
+#[tokio::test]
+async fn doctor_fix_reports_the_store_and_no_fixed_row_when_nothing_was_applied() {
+    let s = sandbox();
+    let dir = memory_store(&s);
+    std::fs::write(dir.join("MEMORY.md"), "- [gone](gone.md)\n").unwrap();
+    let out = s.run(&["doctor", "--fix", "--format=json"]).await;
+    assert_eq!(out.code, Some(1), "{}\n{}", out.stdout, out.stderr);
+    let parsed = report(&out);
+    let memory = findings(&parsed, "Memory");
+    assert!(
+        memory.iter().any(|f| f["detail"]
+            .as_str()
+            .unwrap()
+            .contains("line 1 links to gone.md")),
+        "{memory:?}"
+    );
+    assert!(memory.iter().all(|f| f["subject"] != "fixed"), "{memory:?}");
+    assert!(!s.data.join("audit").exists());
+}
+
+#[tokio::test]
+async fn doctor_fix_refuses_an_index_it_cannot_read_in_full() {
+    let s = sandbox();
+    let dir = memory_store(&s);
+    // One byte over the repair's read limit.
+    let size = 4 * 1024 * 1024 + 1;
+    std::fs::write(dir.join("MEMORY.md"), vec![b'x'; size]).unwrap();
+    let out = s.run(&["doctor", "--fix"]).await;
+    assert_eq!(out.code, Some(1), "{}\n{}", out.stdout, out.stderr);
+    assert!(
+        out.stderr
+            .contains("larger than the memory tool can rewrite"),
+        "{}",
+        out.stderr
+    );
+    assert_eq!(
+        std::fs::metadata(dir.join("MEMORY.md")).unwrap().len(),
+        size as u64
+    );
+    assert!(!s.data.join("audit").exists());
+}
+
+#[tokio::test]
+async fn doctor_fix_prints_the_skip_reason_of_an_orphan_it_will_not_link() {
+    let s = sandbox();
+    let dir = memory_store(&s);
+    std::fs::write(dir.join("my notes.md"), "a note\n").unwrap();
+    let before = store_files(&dir);
+    let out = s.run(&["doctor", "--fix"]).await;
+    assert_eq!(out.code, Some(0), "{}\n{}", out.stdout, out.stderr);
+    assert!(
+        out.stderr
+            .contains("skipped my notes.md: its name is not a topic slug"),
+        "{}",
+        out.stderr
+    );
+    assert_eq!(store_files(&dir), before);
+    assert!(!s.data.join("audit").exists());
 }

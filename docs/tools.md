@@ -720,7 +720,10 @@ text that reaches future sessions' prompts, so in `auto` the guardian judges the
 as it judges a raw write into the store. The store is a workspace root, so reads need no
 subcommand: `read`, `ls` and `glob` reach it at read-only fast-path cost. Raw `write` and
 `edit` on the store's files remain available for repairing the store by hand, at the same
-gating. See [Auto memory](memory.md).
+gating. `fontaine doctor --fix` is the other repair path: it cures the mechanical findings of the
+store's integrity checks by rewriting `MEMORY.md`, and since it is a command and not a tool call,
+the permission pipeline neither gates nor prompts it — it shows the edits and asks for confirmation
+on the terminal itself. See [Auto memory](memory.md) and [Curing](memory.md#curing).
 
 ## Permissions
 

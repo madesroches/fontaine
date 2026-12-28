@@ -223,6 +223,13 @@ the guardian request that raced it is still pending, the record also carries
 projected onto `tool_decision` as `guardian.dropped_input_tokens`, `guardian.dropped_provider`,
 `guardian.dropped_model` and `guardian.dropped_priced`; see [Telemetry](telemetry.md#metrics).
 
+A `fontaine doctor --fix` edit is the exception: it writes one `memory`/`doctor_fix` record per edit
+straight through `AuditLog::append` — `tool = memory`, `agent_id = user`, `tier = human`, `rule =
+doctor_fix`, `permission_mode = doctor` — under an audit session id of its own, with no ledger
+record and no `tool_decision` or `gate_decision` counterpart. `permission_mode = doctor` is not a
+session mode: it says the edit was made by the doctor command and not by a session running in some
+mode.
+
 ## A host as the human channel
 
 In [Agent SDK mode](agent-sdk.md) a `canUseTool` callback is the human channel. It is asked only
@@ -307,6 +314,11 @@ shell` and `agent_id = user`, and the session ledger gets a `user_shell` record.
 A `!` line from a paired device [runs the same way](remote.md#what-a-device-sees-and-can-do), unless
 AFK is on or stopped. Its ledger `user_shell` record carries `remote` (the device's node and message
 id), and its audit explanation names the node.
+
+`!` is no longer the only human-written audit record: a `fontaine doctor --fix` edit is recorded the
+same way, as a `memory` record with `tier = human`, `agent_id = user` and `rule = doctor_fix`, under
+a session id of its own. It is a command rather than a tool call, so it bypasses the pipeline and the
+floor as a `!` command does, and its confirmation is its own.
 
 ## Rewinding
 

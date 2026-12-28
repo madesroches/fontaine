@@ -57,9 +57,10 @@ phone.
   what the guardian reads, `/memory` and `/init`.
 - [Auto memory](memory.md): the per-project notes store, how its writes are gated, what the
   guardian does with them, and how to audit and clear it.
-- [`fontaine doctor`](doctor.md): the read-only check of the settings layers (including project keys
+- [`fontaine doctor`](doctor.md): the check of the settings layers (including project keys
   the scope policy refused), effective values and their source, workspace trust, guardian and model
-  availability, MCP servers, instruction files, hooks and skills, and auto-memory integrity.
+  availability, MCP servers, instruction files, hooks and skills, and auto-memory integrity; `--fix`
+  cures the mechanical auto-memory findings behind a terminal confirmation.
 
 ## Run it unattended, safely
 

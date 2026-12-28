@@ -7,7 +7,9 @@ notes loads into the system prompt of each new session.
 
 Auto memory is a persistence vector. Text an injection gets the model to write is read by every
 later session, so Fontaine never approves a memory write by label: each one goes through the
-[deterministic floor](permissions.md) and, in `auto` mode, the [guardian](guardian.md).
+[deterministic floor](permissions.md) and, in `auto` mode, the [guardian](guardian.md). The one
+memory write that is not a model's is a `fontaine doctor --fix` repair, which you confirm yourself
+at the terminal; see [Curing](#curing).
 
 **The default is on while the feature is being tested, and should return to off** until the
 memory-poisoning cases in the [guardian scorecard](evals.md#the-memory-slice) have been scored
@@ -134,11 +136,13 @@ directory is. `/memory <n>` opens a file in your editor. `/memory` has no delete
 files in your editor or the file system, or remove the whole `<data dir>/memory/<project key>/`
 directory. `/context` shows a `memory` row when the layer is loaded. Memory saves are ordinary
 records in the audit log — `memory` tool calls, or `write` and `edit` records — with their tier
-and reason.
+and reason. A [`doctor --fix`](#curing) edit is recorded there too, as `tool = memory`, `rule =
+doctor_fix`, `tier = human`.
 
 ## Integrity checks
 
-`fontaine doctor` compares the store with its index and never changes either. It checks the store
+`fontaine doctor` compares the store with its index and never changes either, unless you pass
+`--fix`: see [Curing](#curing). It checks the store
 for the current workspace, even with `[memory] auto = false`, and ignores links inside fenced code
 blocks and `http(s)` links.
 
@@ -153,6 +157,57 @@ blocks and `http(s)` links.
 | Two index lines link to the same file | warn |
 | A link that leaves the store (another scheme, `..` or an absolute path); it is never followed or read | warn |
 
+## Curing
+
+`fontaine doctor --fix` cures the mechanical findings of the [integrity checks](#integrity-checks)
+by rewriting `MEMORY.md` and nothing else: the topic files are never written and no configuration
+file is touched. It runs one pass per run — removing a dangling line that also linked a live topic
+turns that topic into an orphan, which the next `--fix` links.
+
+| Finding | What `--fix` does |
+|---|---|
+| An index line links to a `*.md` file that does not exist | Removes the whole line: the index line's own text is dropped, not rewritten. |
+| Two index lines link to the same file | Keeps the first line and removes each later one. |
+| A topic file no index line links to | Appends one index line linking it, with the file's stem as the link text and the file as the destination, showing the file's first line in the confirmation. |
+
+These findings are report-only and stay as they are:
+
+| Finding | Why |
+|---|---|
+| No store directory yet | A repair never creates the store. |
+| The store or `MEMORY.md` is unusable | A link is never followed and a foreign directory is never rebuilt. |
+| `MEMORY.md` is past the line or byte cap | Only the lines within the prompt cap are examined, and the cap is not rewritten. |
+| An index line links to something a session never loads as a topic file | Deciding what that link should be is yours. |
+| A link that leaves the store | It is never followed. |
+| Two links to one file within a single line | The line is kept whole, so the finding stays reported. |
+
+An orphan is linked only when the line written is one the `memory` tool could have written: its
+name must be a topic slug, must not name the index or a Windows device name, must carry no Markdown
+link delimiter, and the index must not end inside an unclosed code fence. An orphan a line beyond
+the prompt cap already links is left alone, so a repair cannot write a second line for one file, and
+an append that would cross the 200-line or 25,000-byte cap is not made — the removals the same run
+makes are applied first, so a shrinking index has room. Each of those is skipped with the reason,
+in the confirmation and on stderr.
+
+Every edit is shown before it is made: the store path, the exact index line each removal drops,
+each line appended with the first line of its file, and the skips. `--fix` then asks `Apply these
+edits? [y/N]` and applies them only for `y` or `yes`. There is no `--yes` and no flag that skips
+the confirmation: with no terminal to confirm on — a piped stdin or a `fontaine -p` run — `--fix`
+refuses, prints the reason on stderr and exits 1, writing nothing. A declined prompt writes nothing
+either. The removed line's text and each file's first line are shown with control characters
+escaped.
+
+The rewrite is one atomic replace of `MEMORY.md`. If the index changed while the prompt sat open,
+or a file the plan would link has become a link, the repair is refused and the index stays as it
+was.
+
+Every applied edit is an audit record: `tool = memory`, `agent_id = user`, `tier = human`, `rule =
+doctor_fix`, `permission_mode = doctor`, with the affected line number and store files in the
+argument digest and an explanation naming the edit and those files — never the index line's own
+text, which is your memory content. The audit log is opened before the index is written, so a data
+directory that cannot be written refuses the repair with the store untouched; an audit record that
+cannot be appended after the write is reported on stderr and exits 1.
+
 ## Differences from Claude Code
 
 - The store is in Fontaine's data directory, not under `~/.claude/projects/`.
@@ -163,7 +218,9 @@ blocks and `http(s)` links.
   instruction text from tools or the web, commands to run blindly at session start). Claude Code's
   auto-mode classifier allows memory-directory writes except Instruction Poisoning content, and
   allows recording, at your request, an authorization you stated; Fontaine denies that, because
-  standing permissions belong in config rules.
+  standing permissions belong in config rules. A [`doctor --fix`](#curing) edit is the exception:
+  it is a human-typed, terminal-confirmed write that is neither a tool call nor gated by the floor
+  or the guardian, and its audit record is `tool = memory`, `rule = doctor_fix`, `tier = human`.
 - The loaded text is framed as unverified notes, and kept out of the guardian's context.
 - The index is capped at 200 lines or 25,000 bytes.
 - Only the user can turn it on or off; a repository cannot.
