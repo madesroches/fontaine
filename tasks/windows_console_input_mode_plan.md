@@ -223,3 +223,18 @@ produces, the bytes that used to reach the dialog.
   TUI's console behaviour under a pseudoconsole (`CreatePseudoConsole` + `console_probe`), and that
   console input mode is shared state a child can dirty.
 - No `docs/` page describes console input modes; the dialog's documented keys stay as they are.
+
+## Open Questions
+
+- **Test the production call sites** (Implementation Steps 2, 4–5; Testing Strategy): whether to
+  extend the regression test to exercise the production reader's startup and re-claim path, which
+  may require a testable reader entry point. The probe calls `console::claim_input()` directly, so
+  the planned test would still pass if the call were removed from `run` or `read_terminal`, and it
+  does not exercise the planned per-read recovery when a child dirties the mode during a session.
+- **Close the window between `poll` and `read`** (Design §2, “Call sites”; Trade-offs): whether to
+  define a way to prevent or handle shared-mode changes across the pending read, or to narrow the
+  plan's guarantee. `read_terminal` calls `event::poll(100 ms)` and then `event::read()` without
+  another claim, and crossterm's Windows `poll` only waits on the console input handle without
+  checking the mode, so a child that changes the shared mode during the wait can leave the next
+  input unusable; the planned pseudoconsole test does not cover a concurrent change, and a claim
+  only before or after `poll` cannot repair records already produced under the dirty mode.
