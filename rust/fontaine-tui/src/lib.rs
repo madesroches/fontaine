@@ -14,6 +14,7 @@ pub mod commands;
 pub mod complete;
 pub mod config_panel;
 pub mod confirm_prompt;
+pub mod console;
 pub mod denials;
 pub mod dialogs;
 pub mod diff;
@@ -856,6 +857,8 @@ pub(crate) fn read_terminal(tx: &UnboundedSender<Input>, stop: &AtomicBool, paus
             continue;
         }
         pause.parked.store(false, Ordering::SeqCst);
+        // Console input mode is shared with child processes, so reclaim it before every wait.
+        console::claim_input();
         match event::poll(Duration::from_millis(100)) {
             Ok(true) => {}
             Ok(false) => continue,
@@ -908,6 +911,7 @@ pub async fn run(
     remote: bool,
 ) -> Result<RunOutcome, RuntimeError> {
     enable_raw_mode().map_err(|e| RuntimeError::caused("could not start the terminal UI", e))?;
+    console::claim_input();
     let _ = ratatui::crossterm::execute!(std::io::stdout(), EnableBracketedPaste);
     std::panic::set_hook(terminal_panic_hook(std::panic::take_hook()));
     let screen = if screen_reader.is_some() {

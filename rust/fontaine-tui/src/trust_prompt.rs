@@ -194,6 +194,7 @@ pub fn ask(
         return ask_linear(&mut prompt);
     }
     let mut terminal = ratatui::try_init()?;
+    crate::console::claim_input();
     let result = (|| {
         loop {
             terminal.draw(|frame| prompt.draw(frame))?;
@@ -213,6 +214,7 @@ pub fn ask(
 
 fn ask_linear(prompt: &mut TrustPrompt) -> io::Result<Choice> {
     ratatui::crossterm::terminal::enable_raw_mode()?;
+    crate::console::claim_input();
     let previous_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         let _ = ratatui::crossterm::terminal::disable_raw_mode();

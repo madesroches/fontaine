@@ -199,6 +199,16 @@ impl QuestionPanel {
         Ok(self.confirm())
     }
 
+    /// Adds pasted text to the answer field and selects the "Other" row.
+    pub fn handle_paste(&mut self, text: &str) {
+        let text = clean(text);
+        if text.is_empty() {
+            return;
+        }
+        self.selected.set(self.question().options.len());
+        self.other.insert_str(&text);
+    }
+
     /// Handles a key; the reply comes back once the human has answered every question or
     /// cancelled the call.
     pub fn handle_key(&mut self, key: KeyEvent) -> Option<QuestionReply> {
@@ -546,6 +556,44 @@ mod tests {
                 "Q?",
                 &[],
                 Some("my own")
+            )]))
+        );
+    }
+
+    #[test]
+    fn paste_selects_other_appends_and_cleans_controls() {
+        let (mut panel, _rx) = panel(vec![question("Q?", false)]);
+        panel.handle_paste("ignored?\r\n\t\u{7}tail");
+        assert_eq!(panel.selected.get(), 3);
+        assert_eq!(panel.other.text(), "ignored?  tail");
+        panel.handle_paste("more");
+        assert_eq!(panel.other.text(), "ignored?  tailmore");
+    }
+
+    #[test]
+    fn an_empty_cleaned_paste_does_not_move_the_highlight() {
+        let (mut panel, _rx) = panel(vec![question("Q?", false)]);
+        panel.selected.set(1);
+        panel.handle_paste("\r\u{7}\u{1b}");
+        assert_eq!(panel.selected.get(), 1);
+        assert!(panel.other.is_empty());
+    }
+
+    #[test]
+    fn a_paste_on_an_option_row_moves_to_other_but_keeps_multi_select_toggles() {
+        let (mut panel, _rx) = panel(vec![question("Q?", true)]);
+        panel.checked[1] = true;
+        panel.selected.set(0);
+        panel.handle_paste("note");
+        assert_eq!(panel.selected.get(), 3);
+        assert_eq!(panel.other.text(), "note");
+        assert_eq!(panel.checked, [false, true, false]);
+        assert_eq!(
+            press(&mut panel, KeyCode::Enter),
+            Some(QuestionReply::Answered(vec![answered(
+                "Q?",
+                &["b"],
+                Some("note")
             )]))
         );
     }

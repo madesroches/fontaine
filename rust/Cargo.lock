@@ -2361,6 +2361,7 @@ dependencies = [
  "toml_edit",
  "url",
  "vt100",
+ "windows-sys 0.101.0",
  "wiremock",
 ]
 
