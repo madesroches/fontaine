@@ -12,8 +12,8 @@ All notable changes are recorded here. The format follows
 
 - An `opencode-go` account shows its 5-hour, weekly and monthly Go subscription usage in the
   status bar, in the custom status line and in headless `result.account_usage`, read from
-  `https://opencode.ai/zen/go/v1/usage` (a custom `base_url` reads `<base>/v1/usage`) with the
-  account's sign-in and no `quota` key (#1051).
+  `https://opencode.ai/zen/go/v1/usage` (a custom `base_url` reads `<base>/v1/usage` after a trailing
+  `/` or `/v1` is stripped) with the account's sign-in and no `quota` key (#1051).
 - Subagents, and the built-in `worker`, can use `monitor`, with `job_output` and `job_cancel` on the
   monitors they started. Every job belongs to the agent that started it: its notifications, the job
   list and the job ids a caller can reach are that agent's, a subagent's run waits for its monitors,

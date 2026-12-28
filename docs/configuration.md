@@ -253,12 +253,14 @@ subscription is flat-rate; the moonshot.ai pay-as-you-go API is a different prod
 A flat-rate account has no token price worth estimating; its own quota is the budget signal. A
 `kimi` account reads it built in, from `https://api.kimi.com/coding/v1/usages`, and an
 `opencode-go` account from `https://opencode.ai/zen/go/v1/usage` (a custom `base_url` reads
-`<base>/v1/usage`), both with no `quota` key; for an `openai-compatible` account it is the
-`quota = "kimi"` opt-in instead. Fontaine asks for the account's usage windows when the account's
-model is in use, then every minute, with the account's key as the bearer token (no `Authorization`
-header when the account has none), or for an `opencode-go` account its sign-in token, refreshed as
-needed, and its session header, all with a 10 second timeout. No credential other than the
-account's own is sent, and only to the account's own endpoint. It is display only: it never
+`<base>/v1/usage` after a trailing `/` or `/v1` is stripped), both with no `quota` key; for an
+`openai-compatible` account it is the `quota = "kimi"` opt-in instead. Fontaine asks for the
+account's usage windows when the account's model is in use, then every minute, with the account's
+key as the bearer token (no `Authorization` header when the account has none), or for an
+`opencode-go` account its sign-in token and its session header, the request bounded at 10 seconds.
+An `opencode-go` fetch may first refresh the account's sign-in, which is bounded separately: its
+device-flow request at 30 seconds, plus any wait on the shared credential lock. No credential other
+than the account's own is sent, and only to the account's own endpoint. It is display only: it never
 affects permissions or the guardian, and a failure is reported once and hides the segment. The same
 applies to the account the guardian runs on, and a headless run asks once per `result` line
 instead of every minute.

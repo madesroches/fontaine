@@ -147,7 +147,7 @@ No key: sign in with `/login <account>`. Add the account, edit its keys and sign
 defaults to off. The account shows its 5-hour, weekly and monthly Go usage in the
 [status bar](tui.md#status-bar) with no `quota` key, read from
 `https://opencode.ai/zen/go/v1/usage` with the account's sign-in (a custom `base_url` reads
-`<base>/v1/usage`).
+`<base>/v1/usage` after a trailing `/` or `/v1` is stripped).
 
 ```toml
 [accounts.go]

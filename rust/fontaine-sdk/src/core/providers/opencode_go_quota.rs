@@ -105,7 +105,8 @@ impl QuotaSource for GoQuota {
 }
 
 /// Where to read Go's quota. The account endpoint lives on the first-party host even when the
-/// configured base is a prefix of it; a custom gateway answers under its own `<base>/v1/usage`.
+/// configured base is a prefix of it; a custom gateway answers under its own `<base>/v1/usage`
+/// after a trailing `/` or `/v1` is stripped.
 pub fn usage_url(base_url: Option<&str>) -> String {
     let Some(base) = base_url.map(str::trim).filter(|base| !base.is_empty()) else {
         return DEFAULT_USAGE_URL.to_string();
