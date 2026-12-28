@@ -73,6 +73,10 @@ All notable changes are recorded here. The format follows
   pasted images. The images stay in the composer until the host accepts the message, and a
   rejection or a dropped link gives them back. The remote protocol gains `image_part` and
   `image_prompt` and the `images` status flag; an older host never receives them (#1046).
+- The docs explain running web search through a docker installed only inside a WSL distro: the
+  `wsl.exe` `command` recipe, its WSL-visible `settings.yml` path, why a runtime installed inside
+  WSL is not on Fontaine's own `PATH`, and why the container a `command` starts outlives the
+  session on Windows (#1056).
 
 ### Changed
 
