@@ -258,15 +258,6 @@ fn clip_middle(safe: String) -> (String, bool) {
     (format!("{}\n{}", &safe[..head], &safe[tail..]), true)
 }
 
-/// Bytes of the longest common prefix of `a` and `b`, at a char boundary.
-fn common_prefix_len(a: &str, b: &str) -> usize {
-    a.chars()
-        .zip(b.chars())
-        .take_while(|(x, y)| x == y)
-        .map(|(x, _)| x.len_utf8())
-        .sum()
-}
-
 pub(crate) fn first_line(text: &str) -> String {
     text.lines().next().unwrap_or("").trim().to_string()
 }
@@ -520,16 +511,15 @@ impl Transcript {
                 live,
                 streaming: streaming @ true,
                 clipped,
+                ended,
                 settled,
-                ..
             }) => {
                 let prefix = display_text(&text[..*settled]);
                 let safe = display_text(text);
-                let mut split = if safe.starts_with(&prefix) {
-                    prefix.len()
-                } else {
-                    common_prefix_len(&safe, &prefix)
-                };
+                // Redaction can reach back into the settled prefix, leaving no safe boundary to
+                // split on; the whole redacted card is settled so a late copy cannot undo it.
+                let redacted = !safe.starts_with(&prefix);
+                let mut split = if redacted { safe.len() } else { prefix.len() };
                 let (kept, cut) = match clip_bounds(&safe) {
                     Some((head, tail)) => {
                         split = if split <= head {
@@ -546,6 +536,7 @@ impl Transcript {
                 *clipped |= cut;
                 *text = kept;
                 *settled = split;
+                *ended |= redacted;
                 live.clear();
                 *streaming = false;
                 if text.trim().is_empty() {
@@ -595,11 +586,13 @@ impl Transcript {
             self.settle_card(i, &full, true);
             return;
         }
-        let open = self
+        let latest = self
             .entries
             .iter()
-            .rposition(|e| matches!(e, Entry::Reasoning { ended: false, .. }));
-        if let Some(i) = open {
+            .rposition(|e| matches!(e, Entry::Reasoning { .. }));
+        if let Some(i) = latest
+            && let Entry::Reasoning { ended: false, .. } = &self.entries[i]
+        {
             if i < self.committed {
                 return;
             }

@@ -35,8 +35,9 @@ call the guardian refused shows its rule label and the guardian's own explanatio
 own, for example `[Download+Execute] pipes a download into a shell`. A line is written to scrollback once it has
 settled and no longer fits above the input; a call still pending when the screen is full is written
 as pending, and its card (outcome, output, diff) follows after it once it settles. A model's
-reasoning stays in the live area as long as it is the last entry: it is written to scrollback once
-a following entry arrives, or at exit if it is still the last entry.
+reasoning stays in the live area as long as it is the last entry: once a following entry arrives it is
+written to scrollback when it no longer fits above the input, or at exit if it is still the last
+entry.
 
 A call that has finished shows more than its one line. A command that is multi-line or wider than
 the screen is shown under the `•` row, folded to three rows with `… (+N rows)` for the rest. The
@@ -76,8 +77,8 @@ reasoning as many small fragments does not produce one `thinking` header per fra
 streams, the card shows the last five wrapped rows live and is not written to scrollback; once the
 reasoning settles it shows its first five rows, folded, so a long trace does not push the answer off
 screen, and when rows were left out, a dim `… +N rows` marker is its last row. A settled card stays
-folded in the live area while it is the last entry and is written to scrollback once a following
-entry arrives, or at exit if it is still the last entry. The [transcript
+folded in the live area while it is the last entry; once a following entry arrives it is written to
+scrollback when it no longer fits above the input, or at exit if it is still the last entry. The [transcript
 view](#the-transcript-view) shows the whole settled card. Like tool output, reasoning is made safe
 to paint (control characters blanked, credential-shaped text redacted) and at most 64 KiB of it is
 kept, its start and its end, which the view notes. A model that withholds its reasoning shows no card.

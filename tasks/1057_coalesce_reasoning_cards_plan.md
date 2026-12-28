@@ -92,9 +92,12 @@ its `app.flush` render, so screen-reader mode does not drop it either.
 - `refresh_reasoning`: when `settled == 0` clip the whole buffer as today; when `settled > 0` clip
   only the open suffix (`&text[settled..]`, `clipped |= cut`), so `settled` stays valid. The card
   stays bounded at `OUTPUT_KEEP_BYTES + 2 * OUTPUT_KEEP_BYTES` plus the `live` cache.
-- `finish_streaming`'s `Reasoning` arm sanitises and clips the open suffix only
-  (`text = text[..settled] + keep_reasoning(text[settled..])`), keeping the boundary for a late
-  End; it does not trim, and pops an empty trailing card as today.
+- `finish_streaming`'s `Reasoning` arm sanitises and clips the whole card, since a credential can
+  straddle the settled/open boundary, and remaps `settled` onto the kept text: a boundary inside
+  the cut middle moves to the head, and one past the tail moves by the cut size. When redaction
+  changes the settled prefix so `safe` no longer starts with it, the whole redacted card is
+  settled (`settled = text.len()`, `ended = true`), so a late settled copy cannot append to text
+  whose credential prefix is gone. It does not trim, and pops an empty trailing card as today.
 
 ### Remote and Android
 
@@ -119,8 +122,9 @@ renders folded (first five rows + `… +N rows`) until the next delta arrives, w
 1. `rust/fontaine-tui/src/transcript.rs`:
    - Add `settled: usize` to `Entry::Reasoning` with `#[serde(skip)]` (so the host's
      serialization stays byte-identical to the wire form), update the variant doc.
-   - `keep_reasoning` drops the trailing-newline trim; `refresh_reasoning` and `finish_streaming`
-     clip/sanitise the open suffix when `settled > 0`.
+   - `keep_reasoning` drops the trailing-newline trim; `refresh_reasoning` clips only the open
+     suffix when `settled > 0`; `finish_streaming` sanitises and clips the whole card and remaps
+     `settled`.
    - Rewrite `settle_reasoning` to the three-case target selection above.
    - `ReasoningDelta` arm of `on_event`: append to any trailing, uncommitted `Reasoning` card
      (settled or streaming), setting `settled` untouched, `streaming = true`, `ended = false`.
@@ -195,6 +199,11 @@ renders folded (first five rows + `… +N rows`) until the next delta arrives, w
   coalesced cards, the one-bool formula preserves today's behavior for a single-block card
   (`settled == 0`), and the alternative of not flagging a clipped suffix would lose the flag for
   a streaming-only card whose buffer was clipped.
+- 2026-12-28: (#1057) `finish_streaming` redacts and clips the whole reasoning card and remaps
+  `settled` onto the kept text, settling the whole card when the redaction changes its prefix;
+  reason: a credential can straddle the settled/open boundary, and clipping the open suffix alone
+  could cut a token the redactor no longer recognises or leave a boundary a late settled copy
+  re-exposes.
 
 ## Documentation
 

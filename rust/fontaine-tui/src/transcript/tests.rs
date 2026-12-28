@@ -1159,6 +1159,27 @@ fn reasoning_and_text_settle_each_other() {
 }
 
 #[test]
+fn a_late_settled_copy_targets_the_latest_reasoning_card_not_an_interrupted_one() {
+    for commit_earlier in [false, true] {
+        let mut t = Transcript::default();
+        think(&mut t, "partial");
+        delta(&mut t, "answer");
+        t.on_event(SessionEvent::Assistant("answer".into()));
+        think(&mut t, "other");
+        t.on_event(SessionEvent::Reasoning("other".into()));
+        if commit_earlier {
+            t.commit(40, &theme());
+        }
+        t.user("next".into());
+        t.on_event(SessionEvent::Reasoning("later".into()));
+        assert_eq!(reasoning_text(&t, 0).0, "partial");
+        assert_eq!(reasoning_text(&t, 2).0, "other");
+        assert_eq!(t.entries.len(), 5, "commit_earlier={commit_earlier}");
+        assert_eq!(reasoning_text(&t, 4).0, "later");
+    }
+}
+
+#[test]
 fn a_late_settled_reasoning_replaces_the_earlier_card_and_stays_one() {
     let mut t = Transcript::default();
     think(&mut t, "par");
@@ -1486,6 +1507,73 @@ fn coalesced_fragments_past_the_bound_stay_clipped_and_bounded() {
         "{}",
         text.len()
     );
+}
+
+#[test]
+fn finishing_a_streaming_card_past_the_bound_remaps_its_settled_boundary() {
+    let mut t = Transcript::default();
+    let prefix = "a".repeat(OUTPUT_KEEP_BYTES);
+    let tail = "b".repeat(100);
+    t.on_event(SessionEvent::Reasoning(prefix.clone()));
+    think(&mut t, &tail);
+    t.notice("after");
+    let safe = format!("{prefix}{tail}");
+    let (head, tail_start) = clip_bounds(&safe).expect("over the keep bound");
+    let expected_settled = prefix.len() - tail_start + head + 1;
+    let Entry::Reasoning {
+        text: kept,
+        settled,
+        clipped,
+        streaming,
+        ..
+    } = &t.entries[0]
+    else {
+        panic!("a reasoning entry");
+    };
+    assert!(*clipped);
+    assert!(!*streaming);
+    assert_eq!(*settled, expected_settled);
+    assert_eq!(*kept, format!("{}\n{}", &safe[..head], &safe[tail_start..]));
+    assert_eq!(&kept[*settled..], tail);
+    let rendered = text(&t.lines(40, &theme()));
+    assert_eq!(rendered[0], "thinking");
+    assert!(rendered[1].contains("aaaa"), "{rendered:?}");
+    assert!(
+        rendered.iter().any(|r| r.starts_with("  … +")),
+        "{rendered:?}"
+    );
+}
+
+#[test]
+fn finishing_a_card_whose_settled_prefix_redacts_keeps_it_settled_and_safe() {
+    let mut t = Transcript::default();
+    let prefix = "sk-ant-api03-";
+    let tail = "abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJ";
+    t.on_event(SessionEvent::Reasoning(format!("text {prefix}")));
+    think(&mut t, tail);
+    t.notice("after");
+    let Entry::Reasoning {
+        text: kept,
+        settled,
+        ended,
+        streaming,
+        ..
+    } = &t.entries[0]
+    else {
+        panic!("a reasoning entry");
+    };
+    assert!(*ended);
+    assert!(!*streaming);
+    assert_eq!(*settled, kept.len());
+    assert!(!kept.contains(prefix) && !kept.contains(tail), "{kept:?}");
+    let rendered = text(&t.lines(40, &theme())).join("\n");
+    assert!(!rendered.contains(prefix) && !rendered.contains(tail));
+    let before = kept.clone();
+    t.on_event(SessionEvent::Reasoning(tail.into()));
+    let Entry::Reasoning { text: kept, .. } = &t.entries[0] else {
+        panic!("a reasoning entry");
+    };
+    assert_eq!(*kept, before);
 }
 
 #[test]
