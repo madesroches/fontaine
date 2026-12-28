@@ -607,7 +607,7 @@ command = [
   "-e",
   "sh",
   "-c",
-  "docker rm -f fontaine-wsl-searxng >/dev/null 2>&1; exec docker run --rm --name fontaine-wsl-searxng -p 127.0.0.1:8080:8080 -v /mnt/c/<data dir>/searxng/settings.yml:/etc/searxng/settings.yml:ro docker.io/searxng/searxng:latest",
+  "docker rm -f fontaine-wsl-searxng >/dev/null 2>&1; exec docker run --rm --name fontaine-wsl-searxng -p 127.0.0.1:8080:8080 -v <data dir>/searxng/settings.yml:/etc/searxng/settings.yml:ro docker.io/searxng/searxng:latest",
 ]
 ```
 
@@ -629,9 +629,9 @@ port proxy or other forwarding.
 
 **The settings file.** Give the instance a `settings.yml` with `json` under `search.formats`.
 Nothing writes one for a configured `command`: only the managed
-[default search](#default-search) writes `<data dir>/searxng/settings.yml`. Every argument of
-`command` is read by the program inside the distro, so the bind-mount source must be the distro's
-view of the file (`/mnt/c/...`); the Windows path names no file there.
+[default search](#default-search) writes `%APPDATA%\fontaine\searxng\settings.yml`. Every argument
+of `command` is read by the program inside the distro, so the bind-mount source must be the
+distro's view of the file, `<data dir>` above; the Windows path names no file there.
 
 **The stop.** Fontaine sends no SIGTERM on Windows, so a `docker run` client there is killed and
 the container keeps running: it outlives the session every time, `--rm` does not remove it, and it
