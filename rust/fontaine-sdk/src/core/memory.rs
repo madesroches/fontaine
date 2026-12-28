@@ -734,6 +734,29 @@ fn escapes_store(target: &str) -> bool {
             .any(|c| matches!(c, std::path::Component::ParentDir))
 }
 
+/// How the index treats one link target: the web, out of the store, not a `.md` file, or a store
+/// file named the way `check` reads it.
+enum TargetKind {
+    Web,
+    Escaping,
+    Untracked,
+    Tracked(String),
+}
+
+/// The one ordered filter every reader of the index agrees on.
+fn classify_target(target: &str) -> TargetKind {
+    if is_web_link(target) {
+        return TargetKind::Web;
+    }
+    if escapes_store(target) {
+        return TargetKind::Escaping;
+    }
+    if !target.to_ascii_lowercase().ends_with(".md") {
+        return TargetKind::Untracked;
+    }
+    TargetKind::Tracked(normalized_target(target))
+}
+
 /// The index text as the prompt gets it, how many non-blank lines lie beyond, and the reason
 /// the index cannot load, if it cannot.
 enum IndexRead {
@@ -838,23 +861,17 @@ pub fn check(dir: &Path) -> Vec<MemoryFinding> {
             continue;
         }
         for target in link_targets(text) {
-            if is_web_link(&target) {
-                continue;
-            }
-            if escapes_store(&target) {
-                findings.push(EscapingLink { line, target });
-                continue;
-            }
-            if !target.to_ascii_lowercase().ends_with(".md") {
-                continue;
-            }
-            let relative: PathBuf = Path::new(&target)
-                .components()
-                .filter(|c| !matches!(c, std::path::Component::CurDir))
-                .collect();
-            let name = relative.to_string_lossy().replace('\\', "/");
+            let name = match classify_target(&target) {
+                TargetKind::Web | TargetKind::Untracked => continue,
+                TargetKind::Escaping => {
+                    findings.push(EscapingLink { line, target });
+                    continue;
+                }
+                TargetKind::Tracked(name) => name,
+            };
+            let relative = Path::new(&name);
             seen.entry(name.clone()).or_default().push(line);
-            match std::fs::symlink_metadata(dir.join(&relative)) {
+            match std::fs::symlink_metadata(dir.join(relative)) {
                 Err(e) if e.kind() == io::ErrorKind::NotFound => {
                     findings.push(DanglingEntry { line, target });
                 }
@@ -968,13 +985,9 @@ impl RepairPlan {
 fn tracked_targets(line: &str) -> Vec<String> {
     let mut targets: Vec<String> = Vec::new();
     for target in link_targets(line) {
-        if is_web_link(&target) || escapes_store(&target) {
+        let TargetKind::Tracked(name) = classify_target(&target) else {
             continue;
-        }
-        if !target.to_ascii_lowercase().ends_with(".md") {
-            continue;
-        }
-        let name = normalized_target(&target);
+        };
         if !targets.contains(&name) {
             targets.push(name);
         }
@@ -1030,13 +1043,9 @@ fn scan_index(text: &str) -> (std::collections::BTreeSet<String>, bool) {
             continue;
         }
         for target in link_targets(line) {
-            if is_web_link(&target) || escapes_store(&target) {
-                continue;
+            if let TargetKind::Tracked(name) = classify_target(&target) {
+                linked.insert(name.to_lowercase());
             }
-            if !target.to_ascii_lowercase().ends_with(".md") {
-                continue;
-            }
-            linked.insert(normalized_target(&target).to_lowercase());
         }
     }
     (linked, fence.is_some())
