@@ -70,14 +70,15 @@ pub fn claim_input();
 - `claim_input` is `#[cfg(windows)]`: `GetStdHandle(STD_INPUT_HANDLE)`, `GetConsoleMode`,
   `SetConsoleMode` with `claimed(mode)` when it differs, all errors ignored. Elsewhere (and in the
   unit-test build on any OS) it is an empty function.
-- `windows-sys` gains the `Win32_System_Console` and `Win32_System_Pipes` features in
-  `rust/Cargo.toml`: the first for `GetStdHandle`, `GetConsoleMode`, `SetConsoleMode` and
-  `CreatePseudoConsole`, the second for `CreatePipe`, which the pseudoconsole test needs (0.101.0
-  gates `CreatePipe` behind `Win32_System_Pipes`). The test's remaining calls — `CreateProcessW`,
-  `InitializeProcThreadAttributeList`, `UpdateProcThreadAttribute`, `ReadFile`/`WriteFile`,
-  `CloseHandle` — need only `Win32_System_Threading`, `Win32_Storage_FileSystem` and
-  `Win32_Foundation`, which the workspace already enables. `fontaine-tui/Cargo.toml` takes
-  `windows-sys.workspace = true` under `[target.'cfg(windows)'.dependencies]`.
+- `windows-sys` gains the `Win32_System_Console`, `Win32_System_IO` and `Win32_System_Pipes`
+  features in `rust/Cargo.toml`: the first for `GetStdHandle`, `GetConsoleMode`, `SetConsoleMode`
+  and `CreatePseudoConsole`, the second for the pseudoconsole test's `ReadFile`/`WriteFile`, the
+  third for its `CreatePipe` (0.101.0 gates `ReadFile`/`WriteFile` behind `Win32_System_IO` and
+  `CreatePipe` behind `Win32_System_Pipes`). The test's remaining calls — `CreateProcessW`,
+  `InitializeProcThreadAttributeList`, `UpdateProcThreadAttribute`, `CloseHandle` — need only
+  `Win32_System_Threading`, `Win32_Storage_FileSystem` and `Win32_Foundation`, which the workspace
+  already enables. `fontaine-tui/Cargo.toml` takes `windows-sys.workspace = true` under
+  `[target.'cfg(windows)'.dependencies]`.
 
 ### 2. Call sites (`rust/fontaine-tui/src/lib.rs`, `rust/fontaine-tui/src/trust_prompt.rs`)
 
@@ -113,9 +114,9 @@ pub fn claim_input();
 
 ## Implementation Steps
 
-1. Add `console.rs` (mask, `claim_input`, unit tests), the `Win32_System_Console` and
-   `Win32_System_Pipes` features on `windows-sys` and the `fontaine-tui` dependency; declare the
-   module in `lib.rs`.
+1. Add `console.rs` (mask, `claim_input`, unit tests), the `Win32_System_Console`, `Win32_System_IO`
+   and `Win32_System_Pipes` features on `windows-sys` and the `fontaine-tui` dependency; declare
+   the module in `lib.rs`.
 2. Call `claim_input()` after `enable_raw_mode()` in `run`; in `read_terminal`'s loop, after the
    pause branch and immediately before `event::poll`, with a comment saying why the mode is
    re-claimed on every read rather than once; and in both trust-prompt paths, `ask` after
