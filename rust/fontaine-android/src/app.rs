@@ -96,9 +96,6 @@ pub struct App {
     pending: Option<Box<Ticket>>,
     bindings: Vec<ControllerBinding>,
     sessions: Vec<Live>,
-    /// Sessions dropped because a newer one of their binding came up; the activity forgets their
-    /// resume points.
-    superseded: Vec<SessionKey>,
     selected: Option<SessionKey>,
     /// What the session screens read while no session is selected.
     idle: Mirror,
@@ -306,7 +303,6 @@ impl App {
             pending: None,
             bindings: Vec::new(),
             sessions: Vec::new(),
-            superseded: Vec::new(),
             selected: None,
             idle: Mirror::new(),
             awaiting: None,
@@ -487,11 +483,6 @@ impl App {
         self.screen == Screen::Session && self.mirror().images_allowed()
     }
 
-    /// The sessions replaced since the last call, whose resume points the activity forgets.
-    pub fn take_superseded(&mut self) -> Vec<SessionKey> {
-        std::mem::take(&mut self.superseded)
-    }
-
     /// Gives up on a bound pairing whose session has not dialed in within the pairing window.
     pub fn tick(&mut self, now: Instant, notice_visible: bool) {
         self.last_tick = Some(now);
@@ -562,20 +553,6 @@ impl App {
             .iter()
             .find(|b| b.id == binding)
             .map_or(BindingScope::Session, |b| b.scope);
-        // A host session that ended while the app was away never said goodbye: its row stays
-        // down, and the binding's next session comes up under a new key.
-        let before = self.sessions.len();
-        let stale: Vec<SessionKey> = self
-            .sessions
-            .iter()
-            .filter(|s| s.binding == binding && s.down && s.key != key)
-            .map(|s| s.key)
-            .collect();
-        self.end_sessions(|s| stale.contains(&s.key));
-        if self.sessions.len() != before && self.selected.is_some_and(|k| stale.contains(&k)) {
-            self.selected = None;
-        }
-        self.superseded.extend(stale);
         match self.sessions.iter_mut().find(|s| s.key == key) {
             Some(live) => {
                 live.down = false;
@@ -1063,17 +1040,62 @@ mod tests {
     }
 
     #[test]
-    fn a_new_session_of_a_binding_drops_its_down_rows() {
-        let mut app = App::new();
-        app.set_bindings(vec![binding(1, BindingScope::Project)]);
-        app.on_controller_event(up(5, 1));
-        app.pause();
-        app.on_controller_event(up(6, 1));
-        let view = app.view();
-        assert_eq!(view.session_rows().count(), 1);
-        assert_ne!(view.groups[0].sessions[0].state, SessionState::Reconnecting);
-        assert_eq!(app.take_superseded(), vec![session_key(5)]);
-        assert!(app.take_superseded().is_empty());
+    fn a_sibling_redial_after_the_picker_keeps_the_selected_session() {
+        let t = Instant::now();
+        for sibling_first in [true, false] {
+            let mut app = App::new();
+            app.set_bindings(vec![binding(1, BindingScope::Project)]);
+            app.resume(t);
+            for seed in [5, 6] {
+                app.on_controller_event(up(seed, 1));
+                app.on_controller_event(ControllerEvent::Session(
+                    session_key(seed),
+                    event(json!({
+                        "kind": "status",
+                        "status": { "mode": "manual", "model": "m", "images": true },
+                    })),
+                ));
+            }
+            app.open_session(session_key(5));
+            app.picker_opened();
+            app.pause();
+            app.resume(t + Duration::from_secs(1));
+            let order = if sibling_first { [6, 5] } else { [5, 6] };
+            for seed in order {
+                app.on_controller_event(up(seed, 1));
+            }
+            assert_eq!(app.selected(), Some(session_key(5)), "{sibling_first}");
+            assert_eq!(*app.screen(), Screen::Session, "{sibling_first}");
+            let view = app.view();
+            assert_eq!(view.groups[0].sessions.len(), 2, "{sibling_first}");
+            assert!(
+                view.groups[0]
+                    .sessions
+                    .iter()
+                    .all(|s| s.state != SessionState::Reconnecting),
+                "{sibling_first}"
+            );
+            let mut images = one_image();
+            let action = app.send_prompt("look", &mut images);
+            assert!(
+                matches!(action, Some(Action::SendAll(_))),
+                "{sibling_first}: {action:?}"
+            );
+            assert_eq!(app.view().notice, None, "{sibling_first}");
+        }
+    }
+
+    fn one_image() -> ComposerImages {
+        let mut images = ComposerImages::default();
+        images.add(
+            vec![1, 2, 3],
+            crate::composer_images::Thumb {
+                w: 1,
+                h: 1,
+                rgba: vec![0; 4],
+            },
+        );
+        images
     }
 
     #[test]

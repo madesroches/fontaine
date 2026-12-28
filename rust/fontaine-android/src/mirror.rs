@@ -24,6 +24,9 @@ pub const MAIN_ONLY: &str = "switch to main to run commands";
 pub const IMAGES_NOT_COMMANDS: &str = "images are sent with a message, not a command";
 pub const IMAGES_MAIN_ONLY: &str = "images can only be sent to the main conversation";
 pub const IMAGES_OLD_HOST: &str = "the host's fontaine cannot receive images";
+/// What a device says when the session has not reported its status yet: the host may well
+/// take images, so this must not read as a host that cannot.
+pub const IMAGES_NOT_READY: &str = "wait for the session to connect before sending images";
 pub const IMAGES_MAYBE_LOST: &str =
     "the images may not have reached the host; check the transcript before sending again";
 
@@ -109,6 +112,19 @@ impl Mirror {
         self.viewing.is_none() && self.status.as_ref().is_some_and(|s| s.images)
     }
 
+    /// Why the host cannot be sent images now; `None` when it can.
+    fn images_refusal(&self) -> Option<&'static str> {
+        if self.viewing.is_some() {
+            Some(IMAGES_MAIN_ONLY)
+        } else if self.status.is_none() {
+            Some(IMAGES_NOT_READY)
+        } else if !self.status.as_ref().is_some_and(|s| s.images) {
+            Some(IMAGES_OLD_HOST)
+        } else {
+            None
+        }
+    }
+
     pub(crate) fn link_up(&mut self) {
         self.reconnecting = None;
         // The hub replays only the gap, so an answer sent into the dead link is lost.
@@ -154,11 +170,9 @@ impl Mirror {
             }
             // The images wait for a view that takes them; the text alone goes on.
             if text.is_empty() {
-                let why = if self.viewing.is_some() {
-                    IMAGES_MAIN_ONLY
-                } else {
-                    IMAGES_OLD_HOST
-                };
+                let why = self
+                    .images_refusal()
+                    .expect("images_allowed was false, so a refusal applies");
                 self.set_notice(why.to_string());
                 return None;
             }
@@ -199,17 +213,8 @@ impl Mirror {
             self.set_notice("wait for the host to take the images first".to_string());
             return None;
         }
-        let refusal = if !self.status.as_ref().is_some_and(|s| s.images) {
-            Some(IMAGES_OLD_HOST)
-        } else if self.viewing.is_some() {
-            Some(IMAGES_MAIN_ONLY)
-        } else if text.starts_with(['/', '!']) {
-            Some(IMAGES_NOT_COMMANDS)
-        } else {
-            None
-        };
-        if let Some(refusal) = refusal {
-            self.set_notice(refusal.to_string());
+        if text.starts_with(['/', '!']) {
+            self.set_notice(IMAGES_NOT_COMMANDS.to_string());
             return None;
         }
         if text.len() > MAX_MESSAGE_BYTES {
