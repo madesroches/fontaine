@@ -37,12 +37,13 @@ refusal say "not connected yet" instead of blaming the host.
   `binding.rs:155-171`). A `BindingScope::Session` binding is minted with a fresh random
   `BindingId` and signing key per pairing, lives in that session's memory
   (`rust/fontaine-tui/src/remote/surface.rs:781-799`, revoked by `session_ids`), and is deleted
-  from the app when the host says goodbye (`controller.rs:516-523`). `stale` in `session_up` is
-  therefore always empty: the supersede rule, its `end_sessions` call, `superseded` and the
-  activity's `resume.forget` loop never run. The only binding dialed by more than one live
-  session is a `BindingScope::Project` one, stored on the host and shared by **every** live
-  session of the project, so after any pause all of its sessions are `down` at once: whichever
-  host session redials first would supersede all its siblings, including the one on screen.
+  from the app when the host says goodbye (`controller.rs:516-523`). A `BindingScope::Session`
+  binding therefore never makes `stale` non-empty; the supersede rule fires only for a
+  `BindingScope::Project` binding, the one dialed by more than one live session: it is stored on
+  the host and shared by **every** live session of the project, so after any pause all of its
+  sessions are `down` at once, and whichever host session redials first supersedes all its
+  siblings, including the one on screen. `superseded`, `App::take_superseded` and the activity's
+  `resume.forget` loop exist solely for that rule.
 - With `selected` cleared and `screen` still `Screen::Session`, `App::mirror()` / `mirror_mut()`
   (`app.rs:660-675`) fall back to `App::idle`, a `Mirror` with `status: None` and no transcript.
 - `Mirror::images_allowed()` (`rust/fontaine-android/src/mirror.rs:108-110`) is therefore false,
@@ -83,16 +84,17 @@ if self.sessions.len() != before && self.selected.is_some_and(|k| stale.contains
 self.superseded.extend(stale);
 ```
 
-`stale` is always empty, so the rule can never drop a row, clear `selected` or record a
-supersession. A project session that ended while the app was away keeps its row until the idle
-cutoff hides it, as `docs/android.md` already describes, and a project session that is merely
-reconnecting keeps its row and its mirror, including its transcript. A picker-style pause already
-keeps `Screen::Session` and `selected`, so the session the person left keeps its mirror when its
+The rule fires only for a `BindingScope::Project` binding shared by several live sessions: after a
+pause it drops the sibling rows and clears `selected` while leaving `Screen::Session` in place.
+A project session that ended while the app was away keeps its row until the idle cutoff hides it,
+as `docs/android.md` already describes, and a project session that is merely reconnecting keeps
+its row and its mirror, including its transcript. A picker-style pause already keeps
+`Screen::Session` and `selected`, so the session the person left keeps its mirror when its
 siblings redial.
 
-The dead code goes with the block: the `superseded` field on `App` and its initializer in
-`App::new`, `App::take_superseded`, the `take_superseded`/`resume.forget` loop in
-`rust/fontaine-android/src/android/mod.rs` (`resume` itself stays, the controller is handed it),
+The code that exists only for the rule goes with the block: the `superseded` field on `App` and
+its initializer in `App::new`, `App::take_superseded`, the `take_superseded`/`resume.forget` loop
+in `rust/fontaine-android/src/android/mod.rs` (`resume` itself stays, the controller is handed it),
 and the `a_new_session_of_a_binding_drops_its_down_rows` test, which asserts the removed rule.
 
 ### 2. The images refusal names the state
@@ -192,3 +194,14 @@ taps are host-testable by design):
   message instead of keeping the images.
 - Manual: none required beyond the above — the failing sequence is entirely inside `App` and
   `Input`, and the device adds only the activity's pause/resume calls that the tests make directly.
+
+## Open Questions
+
+- Deleting the supersede rule leaves a project binding's session that ended while the app was away
+  in `App::sessions` for the activity's lifetime: `App::groups` only hides its row, so the session
+  keeps its whole `Mirror` transcript, its `friendly_names` slot (an invisible row sharing a
+  visible row's base name flips `shared` and labels the visible one `#2` with no `#1` on screen)
+  and its `ResumePoints` entry, since the removed `resume.forget` loop was the only `forget`
+  besides `run_session`'s own cleanup. Whether to reap a down row once it has been down past
+  `IDLE_CUTOFF`, beside where `groups` hides it, or to accept the retained hidden row as a cost is
+  for the user to decide.
