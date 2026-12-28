@@ -147,7 +147,10 @@ renders folded (first five rows + `… +N rows`) until the next delta arrives, w
    `rust/fontaine-tui/src/linear.rs` `reasoning_prints_once_settled_folded_with_a_count_of_the_rest`:
    close the card before the render that expects the printed `thinking:` block, and add a test
    that a trailing settled card is printed on the `app.flush` render. `rust/fontaine-tui/src/screen/tests.rs`:
-   new harness test (below). `rust/fontaine-remote/src/mirror.rs`: decode assertion (below).
+   new harness test (below). `rust/fontaine-tui/examples/live_area.rs`: a `reasoning` mode that
+   streams fragmented reasoning (a `ReasoningDelta`/`Reasoning` pair per fragment, a render
+   between each) then a reply, described in the file's doc comment, for the manual check below.
+   `rust/fontaine-remote/src/mirror.rs`: decode assertion (below).
 4. Docs and changelog (below).
 5. `tasks/fontaine_harness_plan.md`: append this plan's dated `## Decisions` lines at the end of
    the `## Decisions` → `### TUI` subsection.
@@ -158,6 +161,7 @@ renders folded (first five rows + `… +N rows`) until the next delta arrives, w
 - `rust/fontaine-tui/src/transcript/tests.rs`
 - `rust/fontaine-tui/src/linear.rs`
 - `rust/fontaine-tui/src/screen/tests.rs`
+- `rust/fontaine-tui/examples/live_area.rs`
 - `rust/fontaine-tui/src/remote/client_ui.rs`
 - `rust/fontaine-tui/src/remote/event.rs`
 - `rust/fontaine-remote/src/mirror.rs`
@@ -189,10 +193,10 @@ renders folded (first five rows + `… +N rows`) until the next delta arrives, w
 - `docs/tui.md` "Model reasoning": consecutive reasoning from one model call with no other entry
   between stays one card, so a provider that streams reasoning as many small fragments does not
   produce one `thinking` header per fragment; a settled card stays folded in the live area while
-  it is the last entry and is written to scrollback once a following entry arrives. Adjust the
-  general scrollback sentence (~line 37) accordingly.
+  it is the last entry and is written to scrollback once a following entry arrives, or at exit if
+  it is still the last entry. Adjust the general scrollback sentence (~line 37) accordingly.
 - `docs/terminal.md` reasoning row (~line 237): one `thinking: <first line>` block per reasoning
-  run, printed folded once a following entry arrives.
+  run, printed folded once a following entry arrives, or at exit if it is still the last entry.
 - `CHANGELOG.md` Unreleased → Fixed: streamed reasoning fragments render as one `thinking` card
   (#1057).
 
@@ -228,8 +232,28 @@ Screen harness test in `rust/fontaine-tui/src/screen/tests.rs` (the vt100 `emula
 `rust/fontaine-remote/src/mirror.rs`: a decode assertion that a `Reasoning` entry with trailing
 newlines in `text` and `live` decodes trimmed, surfaced through `shown_reasoning`.
 
+## Manual Verification
+
+The vt100 harness models the screen, not the terminal, and this plan changes what reaches
+scrollback, so check the terminal once by hand (per `tasks/design/testing.md`):
+
+1. `cargo build -p fontaine-tui --example live_area` (from `rust/`).
+2. `env -u TMUX tmux -L repro -f /dev/null new-session -d -s repro -x 80 -y 12
+   'target/debug/examples/live_area reasoning; sleep 30'`
+3. After `DONE`, `env -u TMUX tmux -L repro capture-pane -p -t repro -S - -E -`: one folded
+   `thinking:` block with its `… +N rows` footer and the reply, each once, and no stale or
+   duplicated live rows.
+
 ## Open Questions
 
 - Should the gateway that emits a reasoning block per chunk also be reported upstream (rig or
   `opencode-go`), separate from this rendering fix? The code cannot settle it: filing an external
   report is a maintainer action, and the rendering fix does not depend on the answer.
+- Whether to apply the proposed fix for `settle_reasoning`'s `clipped = (settled > 0 && clipped) ||
+  cut`: it over-reports truncation, showing `… clipped` for a card whose kept text is complete,
+  because `Entry::Reasoning` has one `clipped` bool that cannot tell a clipped settled prefix from
+  a clipped open suffix (`refresh_reasoning` and `finish_streaming` both set it for the suffix).
+  The proposal is to set `clipped = clipped || cut` for the prefix alone and record open-suffix
+  clipping in a second bool on `Entry::Reasoning` (new state this plan does not contain); the
+  one-field alternative is to stop setting `clipped` for the suffix, which under-reports a suffix
+  clipped by `finish_streaming` whose End never arrives.
