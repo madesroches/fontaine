@@ -80,6 +80,127 @@ async fn a_killed_subagents_row_shows_killed_and_its_spend_against_its_budget() 
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_subagents_context_use_shows_in_the_list_the_panel_and_the_bar() {
+    let server = start(vec![
+        Route::new(
+            "root task",
+            vec![
+                Turn::tool(
+                    "c1",
+                    "agent",
+                    spawn("worker", "child ctx: wait for the user"),
+                ),
+                Turn::text("launched"),
+            ],
+        ),
+        Route::new(
+            "child ctx",
+            vec![
+                Turn::tool("k1", "shell", json!({"command": "sleep 5"})),
+                Turn::text("child done"),
+            ],
+        ),
+    ])
+    .await;
+    let w = World::routed_known(
+        &server.uri(),
+        &format!("\n[permissions]\nallow = [\"agent\", \"shell(sleep *)\"]\n{AGENTS_KEY}"),
+    );
+    w.run(|ui| async move {
+        ui.idle().await;
+        ui.send("root task");
+        // The child's first call settles when its shell call is dispatched.
+        ui.wait_until("the child's context use in the list", |s| {
+            s.lines()
+                .any(|l| l.contains("(agent-1)") && l.contains(" · ctx ") && l.contains("tok"))
+        })
+        .await;
+        open_agents(&ui);
+        ui.wait_until("the child's context use in the panel", |s| {
+            s.lines().any(|l| {
+                !l.contains('◯') && !l.contains('●') && l.contains(" · ctx ") && l.contains("tok")
+            })
+        })
+        .await;
+        ui.press(KeyCode::Esc);
+        // Viewing the child makes the bar's context segment the agent's own.
+        ui.press(KeyCode::Down);
+        ui.press(KeyCode::Down);
+        ui.press(KeyCode::Enter);
+        ui.wait_for("worker-1 (agent-1) · worker").await;
+        ui.wait_until("the bar's context segment", |s| {
+            s.lines()
+                .any(|l| l.contains("viewing worker-1") && l.contains(" · ctx "))
+        })
+        .await;
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_subagent_without_a_catalog_window_shows_no_context_use() {
+    let server = start(vec![
+        Route::new(
+            "root task",
+            vec![
+                Turn::tool(
+                    "c1",
+                    "agent",
+                    spawn("worker", "child ctx: wait for the user"),
+                ),
+                Turn::text("launched"),
+            ],
+        ),
+        Route::new(
+            "child ctx",
+            vec![
+                Turn::tool("k1", "shell", json!({"command": "sleep 5"})),
+                Turn::text("child done"),
+            ],
+        ),
+    ])
+    .await;
+    let w = World::routed(
+        &server.uri(),
+        &format!("\n[permissions]\nallow = [\"agent\", \"shell(sleep *)\"]\n{AGENTS_KEY}"),
+    );
+    w.run(|ui| async move {
+        ui.idle().await;
+        ui.send("root task");
+        ui.wait_until("the child's spend in the list", |s| {
+            s.lines()
+                .any(|l| l.contains("(agent-1)") && l.contains("tok") && l.contains("running"))
+        })
+        .await;
+        let row = ui
+            .screen()
+            .lines()
+            .find(|l| l.contains("(agent-1)"))
+            .unwrap()
+            .to_string();
+        assert!(!row.contains("ctx "), "{row}");
+        open_agents(&ui);
+        ui.wait_until("the panel's spend line", |s| {
+            s.lines()
+                .any(|l| !l.contains('◯') && !l.contains('●') && l.contains("tok"))
+        })
+        .await;
+        assert!(!ui.screen().contains("ctx "), "{}", ui.screen());
+        ui.press(KeyCode::Esc);
+        ui.press(KeyCode::Down);
+        ui.press(KeyCode::Down);
+        ui.press(KeyCode::Enter);
+        ui.wait_for("worker-1 (agent-1) · worker").await;
+        ui.wait_until("the bar while viewing", |s| {
+            s.lines().any(|l| l.contains("viewing worker-1"))
+        })
+        .await;
+        assert!(!ui.screen().contains("ctx "), "{}", ui.screen());
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn parallel_subagents_one_killed_the_others_finish_and_every_call_is_audited_by_agent() {
     // The third child is still at work after the main conversation has read the first report
     // and gone idle, so its own report has to wake an idle interface.

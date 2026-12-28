@@ -253,6 +253,16 @@ impl<R: FnMut(&mut App)> Ui<R> {
         };
         let rows = runtime.state.agents().rows();
         self.app.status.running_agents = rows.iter().filter(|r| r.status.is_running()).count();
+        self.app.status.viewed_context = self
+            .app
+            .viewing
+            .as_deref()
+            .and_then(|id| rows.iter().find(|row| row.id == id))
+            .and_then(|row| row.context)
+            .map(|context| crate::app::ContextFigures {
+                used: context.used,
+                window: context.window,
+            });
         (
             self.app.status.background_shells,
             self.app.status.background_monitors,
@@ -555,6 +565,7 @@ impl<R: FnMut(&mut App)> Ui<R> {
                 estimated: row.spend.estimated,
                 depth: row.depth,
                 writing: row.writing,
+                context: row.context,
                 idle: row.idle,
                 stopped_because: row.exhausted.map(|why| why.describe_with(trimmed_count)),
             })

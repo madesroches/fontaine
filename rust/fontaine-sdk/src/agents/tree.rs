@@ -94,6 +94,13 @@ pub enum Refusal {
     Name(String),
 }
 
+/// What a subagent's request carries against its own model's window.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ContextUse {
+    pub used: u64,
+    pub window: Option<u32>,
+}
+
 /// Everything the tree keeps about one agent.
 pub struct NodeInfo {
     pub id: String,
@@ -125,6 +132,7 @@ struct Node {
     paused_start: Duration,
     paused_end: Option<Duration>,
     writing: u64,
+    context: Option<ContextUse>,
     /// Why the agent can no longer be resumed although it ended without a kill: an ancestor's
     /// final end, `/clear` or a rewind.
     retired: Option<String>,
@@ -288,6 +296,8 @@ pub struct AgentRow {
     pub paused: Duration,
     /// Characters the model wrote in its current step; display state, cleared when the step ends.
     pub writing: u64,
+    /// Its request's estimated tokens against its own model's window; display state.
+    pub context: Option<ContextUse>,
     /// Its turn ended and a message can wake it.
     pub idle: bool,
 }
@@ -445,6 +455,7 @@ impl AgentTreeBuilder {
             paused_start: Duration::ZERO,
             paused_end: None,
             writing: 0,
+            context: None,
             retired: None,
             revival: None,
         };
@@ -643,6 +654,17 @@ impl AgentTree {
         }
     }
 
+    /// Records a child's request size against its own model's window, or clears it.
+    pub fn set_context(&self, agent: &str, context: Option<ContextUse>) {
+        let mut inner = self.lock();
+        let Some(node) = inner.nodes.get_mut(agent) else {
+            return;
+        };
+        node.context = context;
+        drop(inner);
+        self.display.notify_waiters();
+    }
+
     pub fn tools_of(&self, agent: &str) -> Vec<String> {
         self.known_tools_of(agent).unwrap_or_default()
     }
@@ -803,6 +825,7 @@ impl AgentTree {
                 ended: n.ended,
                 paused: inner.paused_in(n),
                 writing: n.writing,
+                context: n.context,
                 idle: is_idle(n),
             })
             .collect()

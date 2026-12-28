@@ -77,6 +77,9 @@ All notable changes are recorded here. The format follows
   `wsl.exe` `command` recipe, its WSL-visible `settings.yml` path, why a runtime installed inside
   WSL is not on Fontaine's own `PATH`, and why the container a `command` starts outlives the
   session on Windows (#1056).
+- The TUI shows each subagent's context use against its own model's window, counted the way the
+  main conversation's is: `ctx N%` in the agent list, on the agents panel's spend line, and on the
+  status bar (and its Rune script's `context.*` values) while that agent is the one viewed (#1066).
 
 ### Changed
 

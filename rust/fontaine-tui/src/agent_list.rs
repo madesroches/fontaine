@@ -12,7 +12,9 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 
-use crate::agents_panel::{SpendView, row_label, spend_text, writing_text};
+use crate::agents_panel::{
+    SpendView, context_percentage, context_text, row_label, spend_text, writing_text,
+};
 use crate::input::{typed_char, wrap};
 use crate::text::clip;
 
@@ -38,6 +40,8 @@ pub struct ListRow {
     pub unpriced: bool,
     /// Characters the model has written in its current step; shown while the agent runs.
     pub writing: u64,
+    /// The share of its own model's window its latest request fills, when known.
+    pub context: Option<u32>,
     /// An agent waiting to be woken, listed while it owns a task in progress.
     pub idle: bool,
 }
@@ -56,6 +60,7 @@ impl ListRow {
             spend: String::new(),
             unpriced: false,
             writing: 0,
+            context: None,
             idle: false,
         }
     }
@@ -118,6 +123,7 @@ pub fn rows(
                 }),
                 unpriced: row.spend.unpriced_tokens > 0,
                 writing: row.writing,
+                context: context_percentage(row.context),
                 idle: row.idle,
             });
         }
@@ -418,13 +424,17 @@ impl AgentList {
             } else {
                 String::new()
             };
-            // The suffix is a nicety: it never costs the row its columns or its unpriced figure.
-            let (head, spend) = if head.chars().count()
-                + spend.chars().count()
-                + writing.chars().count()
-                <= width
+            let context = row.context.map_or_else(String::new, |percentage| {
+                format!(" · {}", context_text(percentage))
+            });
+            // The suffixes are niceties: they never cost the row its columns or its unpriced
+            // figure. Writing gives way first, then the context share.
+            let base = head.chars().count() + spend.chars().count();
+            let (head, spend) = if base + context.chars().count() + writing.chars().count() <= width
             {
-                (head, spend + &writing)
+                (head, spend + &context + &writing)
+            } else if base + context.chars().count() <= width {
+                (head, spend + &context)
             } else {
                 (head, spend)
             };
@@ -471,6 +481,7 @@ impl AgentList {
 mod tests {
     use super::*;
     use fontaine_sdk::agents::budget::{Budget, Spend};
+    use fontaine_sdk::agents::tree::ContextUse;
     use ratatui::crossterm::event::KeyCode;
 
     fn agent(id: &str, parent: &str, status: ChildStatus, now: Instant) -> AgentRow {
@@ -494,6 +505,7 @@ mod tests {
             ended: (!status.is_running()).then_some(now),
             paused: Duration::ZERO,
             writing: 0,
+            context: None,
             idle: false,
         }
     }
@@ -994,6 +1006,87 @@ mod tests {
         let text = line_text(&list, 60, 1);
         assert!(text.ends_with(" · 5 unpriced tok"), "{text}");
         assert!(!text.contains("writing"), "{text}");
+    }
+
+    #[test]
+    fn a_row_shows_its_context_use_after_its_spend() {
+        let now = Instant::now();
+        let mut worker = agent("agent-1", "main", ChildStatus::Running, now);
+        worker.context = Some(ContextUse {
+            used: 420,
+            window: Some(1000),
+        });
+        let mut list = AgentList::default();
+        list.set_rows(rows(
+            &[worker],
+            None,
+            &HashSet::new(),
+            &HashSet::new(),
+            now,
+            0,
+        ));
+        assert_eq!(
+            line_text(&list, 120, 1),
+            "◯ agent-1 (agent-1) worker running 0s · 1.2k tok · ctx 42%"
+        );
+    }
+
+    #[test]
+    fn a_narrow_row_drops_writing_then_context() {
+        let now = Instant::now();
+        let mut worker = agent("agent-1", "main", ChildStatus::Running, now);
+        worker.context = Some(ContextUse {
+            used: 420,
+            window: Some(1000),
+        });
+        worker.writing = 5000;
+        let mut list = AgentList::default();
+        list.set_rows(rows(
+            &[worker],
+            None,
+            &HashSet::new(),
+            &HashSet::new(),
+            now,
+            0,
+        ));
+        // Wide enough for the context share, not for the writing count as well.
+        let text = line_text(&list, 60, 1);
+        assert!(text.ends_with(" · 1.2k tok · ctx 42%"), "{text}");
+        assert!(!text.contains("writing"), "{text}");
+        // One column short of the context share too: both give way.
+        let text = line_text(&list, 50, 1);
+        assert_eq!(
+            text, "◯ agent-1 (agent-1) worker running 0s · 1.2k tok",
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn a_narrow_row_keeps_the_unpriced_segment_without_context_or_writing() {
+        let now = Instant::now();
+        let mut worker = agent("agent-1", "main", ChildStatus::Running, now);
+        worker.context = Some(ContextUse {
+            used: 420,
+            window: Some(1000),
+        });
+        worker.writing = 5000;
+        worker.spend.cost_usd = Some(0.01);
+        worker.spend.unpriced_tokens = 5;
+        let mut list = AgentList::default();
+        list.set_rows(rows(
+            &[worker],
+            None,
+            &HashSet::new(),
+            &HashSet::new(),
+            now,
+            0,
+        ));
+        let text = line_text(&list, 60, 1);
+        assert!(text.chars().count() <= 60, "{text}");
+        assert!(text.ends_with(" · 5 unpriced tok"), "{text}");
+        assert!(!text.contains("ctx"), "{text}");
+        assert!(!text.contains("writing"), "{text}");
+        assert!(text.contains('…'), "{text}");
     }
 
     fn configured(model: &str, effort: Option<Effort>, name: &str) -> AgentList {

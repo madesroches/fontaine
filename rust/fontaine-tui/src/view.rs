@@ -991,6 +991,7 @@ mod tests {
             spend: "12 tok".into(),
             unpriced: false,
             writing: 0,
+            context: None,
             idle: false,
         }
     }

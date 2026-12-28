@@ -469,7 +469,8 @@ one budget tree.
 
 A subagent does not keep its conversation in memory: it is written to the session store, one
 `logs/agent-<n>.jsonl` per agent beside the root transcript, and it stays there for the session's
-life. The log is saved when a run ends; a run that fails keeps what it committed, exactly like the main
+life. The terminal UI shows its context use (`ctx N%`) against its own model's window, in the
+[agent list, the agents panel and the status bar while it is viewed](tui.md#the-agent-list-and-the-agent-view). The log is saved when a run ends; a run that fails keeps what it committed, exactly like the main
 conversation. While a run is in progress its committed messages are also appended, before each
 model call, to a journal beside the log (`logs/agent-<n>.inflight.jsonl`) that is emptied when the
 run settles. A process that is killed mid-run (SIGKILL, the out-of-memory killer) leaves the journal

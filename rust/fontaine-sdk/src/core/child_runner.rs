@@ -3,7 +3,7 @@
 //! parent's, and every call it makes through the same permission pipeline as everyone's.
 
 use std::collections::BTreeSet;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
 use crate::agents::budget::Spend;
@@ -12,7 +12,7 @@ use crate::agents::root_ledger::{AgentEvent, RootLedger};
 use crate::agents::runner::{
     ChildHandle, ChildReport, ChildRunner, ChildStatus, RevivalRequest, SpawnRequest,
 };
-use crate::agents::tree::{AgentTree, Notification, NotificationKind};
+use crate::agents::tree::{AgentTree, ContextUse, Notification, NotificationKind};
 use crate::guardian::WireIds;
 use crate::tools::error_chain::chain;
 use crate::tools::gate::{CallView, ROOT_AGENT};
@@ -38,7 +38,7 @@ use tokio::sync::watch;
 use tracing::Instrument;
 
 use crate::core::agent::apply_common;
-use crate::core::agent::deferred::{DeferredAdvertiser, child_section};
+use crate::core::agent::deferred::{ContextProbe, DeferredAdvertiser, child_section};
 use crate::core::fork_context::{FORK_NOTE, ParentContext};
 use crate::core::gate::{AgentViewEvent, ChildRestrictions, SessionState};
 use crate::core::ledger::Record;
@@ -568,6 +568,9 @@ struct RunShared {
     steering: Steering,
     results: Arc<ResultPipeline>,
     approver: Arc<dyn Approver>,
+    /// The estimated tokens of the child's latest request, measured at the request boundary and
+    /// shared across model switches.
+    request_tokens: Arc<AtomicU64>,
     /// Swapped when a quota failure moves the child to the next entry of its list; each drive
     /// clones the current one.
     agent: Mutex<Arc<Agent>>,
@@ -798,6 +801,7 @@ fn child_model(
             .completion
             .spec()
             .map_or_else(rig_core::catalog::Modalities::default, |spec| spec.input),
+        window: model.completion.spec().and_then(|spec| spec.context_window),
         served,
     }
 }
@@ -810,6 +814,7 @@ fn build_child_agent(
     agent_type: &AgentType,
     tools: &ToolServerHandle,
     model: &ModelHandle,
+    request: Arc<AtomicU64>,
     kill: watch::Receiver<bool>,
 ) -> Agent {
     let state = &context.state;
@@ -820,6 +825,14 @@ fn build_child_agent(
         preamble.push_str("\n\n");
         preamble.push_str(&section);
     }
+    let prompt_tokens = crate::core::context::text_tokens(&preamble);
+    let advertiser = DeferredAdvertiser {
+        agent: id.to_string(),
+        tools: tools.clone(),
+        deferral: context.deferral.clone(),
+        loaded: context.loaded.clone(),
+        native_route: model.native_deferral(),
+    };
     let mut builder = AgentBuilder::new(model.completion.clone())
         .preamble(preamble)
         .memory(store.clone())
@@ -830,12 +843,11 @@ fn build_child_agent(
     apply_common(builder, state, context.record_content)
         .add_hook(SteeringHook::new(context.steering.clone(), state.clone()))
         .add_hook(KillHook { kill })
-        .add_hook(DeferredAdvertiser {
-            agent: id.to_string(),
-            tools: tools.clone(),
-            deferral: context.deferral.clone(),
-            loaded: context.loaded.clone(),
-            native_route: model.native_deferral(),
+        .add_hook(advertiser.clone())
+        .add_hook(ContextProbe {
+            advertiser,
+            prompt_tokens,
+            request,
         })
         .add_hook(RecoveryHook::new(
             store.clone(),
@@ -900,7 +912,16 @@ impl CoreChildRunner {
         // point's registry takes the same receiver.
         let (kill, kill_rx) = watch::channel(false);
         context.kills.register(id, kill_rx.clone());
-        let agent = build_child_agent(context, id, agent_type, &tools, &model, kill_rx);
+        let request_tokens = Arc::new(AtomicU64::new(0));
+        let agent = build_child_agent(
+            context,
+            id,
+            agent_type,
+            &tools,
+            &model,
+            request_tokens.clone(),
+            kill_rx,
+        );
         context
             .state
             .set_child_restrictions(id, restrictions(agent_type));
@@ -920,6 +941,7 @@ impl CoreChildRunner {
             steering: context.steering.clone(),
             results: context.results.clone(),
             approver: context.approver.clone(),
+            request_tokens,
             agent: Mutex::new(Arc::new(agent)),
             model: Mutex::new(child),
             agent_type: agent_type.clone(),
@@ -1044,6 +1066,8 @@ struct ChildModel {
     max_tokens: Option<u64>,
     /// What the child's model accepts, for the read tool's multimodal dispatch.
     modalities: rig_core::catalog::Modalities,
+    /// Its model's context window, when the catalog knows it.
+    window: Option<u32>,
     /// The role and model its calls are recorded against.
     served: Served,
     /// Where its account's own usage figures are read, when it opted in.
@@ -1125,10 +1149,22 @@ async fn run_child(
         let view_state = state.clone();
         let view_id = id.to_string();
         let budget_tree = tree.clone();
+        let model = shared.model();
+        let model_window = model.window;
+        let request_tokens = shared.request_tokens.clone();
         let mut on_event = move |event: SessionEvent| -> Flow {
             if let SessionEvent::Assistant(text) = &event {
                 // Partial text only labels an interrupted child's report; a stale value is harmless.
                 *lock_recovering(&seen) = text.clone();
+            }
+            if let SessionEvent::Usage { .. } = &event {
+                budget_tree.set_context(
+                    &view_id,
+                    Some(ContextUse {
+                        used: request_tokens.load(Ordering::SeqCst),
+                        window: model_window,
+                    }),
+                );
             }
             view_state.emit_agent_event(&view_id, AgentViewEvent::Event(event));
             // A spent budget ends the run at the next event: the guardian's calls for this child
@@ -1139,7 +1175,6 @@ async fn run_child(
                 Flow::Continue
             }
         };
-        let model = shared.model();
         let agent = shared.agent();
         let run = drive(
             Drive {
@@ -1420,10 +1455,12 @@ async fn switch_child(
             &shared.agent_type,
             &shared.tools,
             &handle,
+            shared.request_tokens.clone(),
             shared.kill.subscribe(),
         );
         *lock(&shared.agent, "child agent") = Arc::new(agent);
         *lock(&shared.model, "child model") = model;
+        context.state.agents().set_context(&shared.id, None);
         context.state.record_model_fall_through(
             &shared.id,
             list.chain.role.as_deref(),

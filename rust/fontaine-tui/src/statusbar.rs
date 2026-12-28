@@ -23,7 +23,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 
 use crate::agents_panel::row_label;
-use crate::app::App;
+use crate::app::{App, ContextFigures};
 use crate::theme::Theme;
 use fontaine_sdk::core::keybindings::TuiAction;
 
@@ -341,10 +341,14 @@ fn quota_runs(app: &App, role: UsageRole) -> Vec<StyledText> {
     runs
 }
 
-/// The share of the context window in use, rounded; unknown until the window is.
-fn context_percentage(app: &App) -> Option<u32> {
-    let figures = app.status.context.as_ref()?;
-    used_percentage(figures.used, figures.window?)
+/// The context figures the bar shows: the viewed agent's own while one is on screen, so the main
+/// conversation's figure never shows under an agent's name, else the main conversation's.
+fn context_figures(app: &App) -> Option<ContextFigures> {
+    if app.viewing.is_some() {
+        app.status.viewed_context
+    } else {
+        app.status.context
+    }
 }
 
 /// Everything a status-line script can read, preformatted from `app`.
@@ -365,7 +369,8 @@ pub fn snapshot(app: &App, data: &SnapshotData) -> StatuslineSnapshot {
         .as_deref()
         .map(|branch| crate::text::clip(branch, BRANCH_COLUMNS));
     let panel_keys = binding(app, TuiAction::AgentsPanel).filter(|_| !app.attached_device);
-    let context = context_percentage(app);
+    let figures = context_figures(app);
+    let context = figures.and_then(|figures| used_percentage(figures.used, figures.window?));
     let used = context.map(|used| used.min(100));
     let cost = data.cost_total_usd.map(|cost| {
         format!(
@@ -473,12 +478,8 @@ pub fn snapshot(app: &App, data: &SnapshotData) -> StatuslineSnapshot {
     snapshot.values = Values {
         context_used_percentage: context,
         context_remaining_percentage: used.map(|used| 100 - used),
-        context_total_tokens: app.status.context.as_ref().map(|figures| figures.used),
-        context_window_size: app
-            .status
-            .context
-            .as_ref()
-            .and_then(|figures| figures.window),
+        context_total_tokens: figures.map(|figures| figures.used),
+        context_window_size: figures.and_then(|figures| figures.window),
         cost_total_cost_usd: data.cost_total_usd,
     };
     snapshot.mode = app.session.mode.as_str().to_string();
@@ -1153,6 +1154,7 @@ mod tests {
             spend: String::new(),
             unpriced: false,
             writing: 0,
+            context: None,
             idle: false,
         };
         app.agent_list.set_rows(vec![
@@ -1374,6 +1376,60 @@ mod tests {
             &SnapshotData::default(),
         );
         assert_eq!(unknown.values, Values::default());
+    }
+
+    #[test]
+    fn the_bar_follows_the_viewed_agents_context() {
+        let segment_text = |snapshot: &StatuslineSnapshot, name: &str| -> String {
+            snapshot
+                .segment(name)
+                .map(|runs| runs.iter().map(|run| run.text.as_str()).collect())
+                .unwrap_or_default()
+        };
+        let mut app = populated();
+        let main = snapshot(&app, &data());
+        assert_eq!(segment_text(&main, "context"), "ctx 42%");
+        assert_eq!(main.values.context_used_percentage, Some(42));
+        assert_eq!(main.values.context_total_tokens, Some(420));
+        assert_eq!(main.values.context_window_size, Some(1000));
+
+        app.viewing = Some("agent-1".into());
+        app.status.viewed_context = Some(ContextFigures {
+            used: 1_600,
+            window: Some(10_000),
+        });
+        let viewed = snapshot(&app, &data());
+        assert_eq!(segment_text(&viewed, "context"), "ctx 16%");
+        assert_eq!(viewed.values.context_used_percentage, Some(16));
+        assert_eq!(viewed.values.context_remaining_percentage, Some(84));
+        assert_eq!(viewed.values.context_total_tokens, Some(1_600));
+        assert_eq!(viewed.values.context_window_size, Some(10_000));
+        let scripted_bar = scripted(
+            &app,
+            r#"pub fn statusline(ctx) { ctx.format("{context.used_percentage}") }"#,
+            120,
+        );
+        assert!(scripted_bar.starts_with("16"), "{scripted_bar}");
+
+        // A viewed agent without a figure shows none, never the main conversation's.
+        app.status.viewed_context = None;
+        let bare = snapshot(&app, &data());
+        assert!(
+            bare.segment("context").is_none_or(|runs| runs.is_empty()),
+            "the main figure showed under the agent"
+        );
+        assert_eq!(bare.values.context_used_percentage, None);
+        assert_eq!(bare.values.context_remaining_percentage, None);
+        assert_eq!(bare.values.context_total_tokens, None);
+        assert_eq!(bare.values.context_window_size, None);
+        assert!(!bar(&app).contains("ctx"), "{}", bar(&app));
+
+        // With nothing viewed, the main conversation's figures are back.
+        app.viewing = None;
+        let main = snapshot(&app, &data());
+        assert_eq!(segment_text(&main, "context"), "ctx 42%");
+        assert_eq!(main.values.context_used_percentage, Some(42));
+        assert_eq!(main.values.context_window_size, Some(1000));
     }
 
     #[test]
