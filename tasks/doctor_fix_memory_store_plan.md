@@ -45,12 +45,14 @@ configuration file is ever written.
 
 Exit codes: as today (`0` no `fail`, `1` any `fail`) judged on the **post-fix** report, plus `1`
 when `--fix` refused to run (a plan with edits and no confirming terminal — a piped stdin or a
-`fontaine -p` run — a store it will not rewrite, an index `plan_repair` could not read, or an
-`apply_repair` that failed), and plus `1` when the index was written but an audit record could not
-be appended afterwards (the repair happened and the trail does not show it), so a refusal or an
-unrecorded repair is never mistaken for a clean run. The refusal reason (for a `plan_repair` or
-`apply_repair` error, the error chain) and the audit failure go to stderr; the report still
-renders on stdout.
+`fontaine -p` run — an index `plan_repair` could not read, or an `apply_repair` that failed), and
+plus `1` when the index was written but an audit record could not be appended afterwards (the
+repair happened and the trail does not show it), so a refusal or an unrecorded repair is never
+mistaken for a clean run. A store `--fix` will not rewrite is not a refusal: a missing or unusable
+store or an unusable index yields an empty plan, so its exit code is the post-fix report's — `0`
+for a store with nothing saved yet, `1` for an unusable store or index, which the report already
+rows as a `fail`. The refusal reason (for a `plan_repair` or `apply_repair` error, the error
+chain) and the audit failure go to stderr; the report still renders on stdout.
 
 ### The repair plan (core/memory.rs)
 
@@ -330,14 +332,22 @@ row; its skip lines, if any, still go to stderr.
 - 2026-12-28: (#1058) A duplicate within one line (`DuplicateEntry { lines: [1, 1] }`, a line
   linking the same target twice) is report-only: `check` counts link occurrences, so the finding
   stays reported and gets its own report-only row in both cure tables.
+- AFK: 2026-12-28: (#1058) A store `--fix` will not rewrite is not a refusal: a missing or unusable
+  store or an unusable index yields an empty plan, so the exit code is the post-fix report's (`0`
+  for `StoreMissing`, `1` for the `fail` rows `StoreUnusable`/`IndexUnusable`); the refusal list is
+  a plan with edits and no confirming terminal, an index `plan_repair` could not read, an
+  `apply_repair` that failed, and an audit record that could not be appended after the write, and
+  `docs/doctor.md` and `docs/headless.md` carry that full rule.
 
 ## Documentation
 
 - `docs/doctor.md`: the usage code block gains `[--fix]`; the "changes nothing" paragraph gains
   the `--fix` exception and the cure table (which findings are cured and which are report-only, a
   duplicate within one line among the report-only); the flag table gains `--fix`; the exit-code
-  section gains "and `1` when `--fix` refused to run (a plan with edits and no confirming
-  terminal)"; the Memory section points at the cures.
+  section gains `1` when `--fix` refused to run (a plan with edits and no confirming terminal, an
+  index `plan_repair` could not read, or an `apply_repair` that failed) and `1` when the index was
+  written but an audit record could not be appended afterwards, the reason on stderr; the Memory
+  section points at the cures.
 - `docs/memory.md`: the `## Integrity checks` opening sentence ("never changes either") gains the
   `--fix` exception, and so do the opening gating sentence ("each one goes through the
   deterministic floor…"), the `## Auditing and clearing` save-path sentence ("Memory saves are
@@ -352,8 +362,9 @@ row; its skip lines, if any, still go to stderr.
   files "remain available for repairing the store by hand, at the same gating" names `fontaine
   doctor --fix` as the other repair path — a command, not a tool call, so neither gated nor
   prompted by the pipeline — and points at [Auto memory](memory.md#curing).
-- `docs/headless.md`: the `doctor` command-table row gains `--fix` and the exit-1-on-refusal rule
-  (a plan with edits and no confirming terminal).
+- `docs/headless.md`: the `doctor` command-table row gains `--fix` and the full exit-1-on-refusal
+  rule (a plan with edits and no confirming terminal, an index `plan_repair` could not read, an
+  `apply_repair` that failed, or an audit record that could not be appended after the write).
 - `docs/permissions.md`: the audit-log paragraph notes that `doctor --fix` writes one
   `memory`/`doctor_fix` record per edit straight through `AuditLog::append` — `tool = memory`,
   `agent_id = user`, `tier = human`, `rule = doctor_fix`, `permission_mode = doctor` — with no
