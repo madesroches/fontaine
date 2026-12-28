@@ -199,12 +199,14 @@ Keys:
 | Detail (marketplace), offered row | Enter, `i` | Install("<name>@<marketplace>") on a row not installed; a notice on one already installed |
 | Detail | Esc | back to the list |
 
-Every request sets `busy` (keys ignored except Esc, as accounts/roles) until an outcome arrives;
-`Update`, `Install` and `Reload` can emit more than one outcome (each plugin's confirmation), and
-the host answers each with a `Rows` refresh when it ends. The confirmations for uninstall,
-marketplace remove and trust revoke are the screen's own two-line `y`/`n` prompt; install, update
-and trust *grants* are the existing `plugin_prompt` and `skill_trust_prompt` dialogs, opened by the
-host in place of the screen, which returns unchanged when the dialog closes.
+Every request sets `busy` (keys ignored except Esc, as accounts/roles); `Outcome::Notice` clears
+it and `Outcome::Rows` on its own does not, as with accounts and roles. `Update`, `Install` and
+`Reload` can emit more than one outcome (each plugin's confirmation), and the host answers each
+with a `Rows` refresh, so the screen stays busy across those refreshes and clears on the
+request's final `Notice`. The confirmations for uninstall, marketplace remove and trust revoke
+are the screen's own two-line `y`/`n` prompt; install, update and trust *grants* are the existing
+`plugin_prompt` and `skill_trust_prompt` dialogs, opened by the host in place of the screen,
+which returns unchanged when the dialog closes.
 
 ### 3. The host: `rust/fontaine-tui/src/ui/plugins.rs`
 
@@ -217,9 +219,11 @@ host in place of the screen, which returns unchanged when the dialog closes.
   calls `plugins_idle(runtime, "/plugins")`, refactored to return the refusal text while still
   printing it to the transcript as it does today; when subagents are live the action is refused and
   the host passes that same string to the screen's notice (viewing still works). `plugins_idle`
-  runs when a request arrives, never while a dialog is open. The operation runs, then
-  `apply_plugin_changes` (or `reload_plugins` for `Reload`) reloads the session, the rows are
-  rebuilt, and both the transcript and the screen get the outcome line.
+  runs when a request arrives, never while a dialog is open. Each shared body keeps its own
+  reload decision exactly as today — install, update, uninstall and toggle reload; marketplace,
+  auto-update and trust operations do not — and the host reloads only for the requests whose body
+  does not (`Reload`); the rows are then rebuilt from a fresh registry read and both the
+  transcript and the screen get the outcome line.
 - **One implementation per operation.** The bodies in `ui/commands/plugin.rs` are refactored so the
   text commands and the dialog call the same method: `plugin_install` (:265), `plugin_update`
   (:393), `plugin_uninstall` (:505), `plugin_toggle` (:542), `marketplace_add` (:569),
@@ -237,11 +241,13 @@ host in place of the screen, which returns unchanged when the dialog closes.
   `Layer::Plugins`, so they take the screen's place and it returns unchanged when they close. A
   reused dialog answering `Action::Quit` makes the host latch `request_quit`, as the accounts
   sign-in flow does: a request handled from `drain_deferred` has no `ControlFlow` to break.
+  `plugins_idle` (:97) and `apply_plugin_changes` (:109) become `pub(crate)` for the host.
 - **Trust.** The `/skills trust` resolution, prompt and record flow in `ui/commands/skills.rs` is
-  extracted into a method taking the target string and keeping its `ControlFlow<()>`-shaped result
-  and its inline transcript lines (the multi-skill `describe_many` summary, and the "already
-  trusted", "trusted" and "not recorded" notices); `/skills trust` and `PluginsKey::Trust` both
-  call it. `PluginsKey::Untrust(names)` calls `skill_trust::untrust(config_dir,
+  extracted into a method taking the target string that returns the lines it reports in the same
+  lines-plus-quit-signal shape as the other shared bodies (so `PluginsKey::Trust` can hand the
+  screen its `Outcome::Notice`) while keeping its mid-flight transcript lines inline (the
+  multi-skill `describe_many` summary, before the dialog); `/skills trust` and
+  `PluginsKey::Trust` both call it. `PluginsKey::Untrust(names)` calls `skill_trust::untrust(config_dir,
   &names)`, warns for names that had no record, records each removal, and reports "revoked the
   trust of N skill(s); it takes effect after /reload-plugins or from the next session start".
 - `Close` clears `app.plugins`.
@@ -318,7 +324,9 @@ an unknown name is an error naming it ("no plugin named `x` is installed"). The 
    and its clear in `request_quit`, as `pending_accounts`/`pending_roles` have), `Layer::Plugins`
    in `overlays.rs` (not a prompt), key and paste routing in `app.rs`, the `view.rs` arm
    (`Overlay::new("plugins", ...)`, `field()`), `drain_deferred` and `run_immediate_inner` in
-   `ui/mod.rs`.
+   `ui/mod.rs`. Move the `marketplace()` fixture (and `install_pair_untrusted` if the new
+   integration test uses it) from `tests/plugins_live.rs` into `tests/common/mod.rs`, so
+   `tests/plugins_screen.rs` can share it.
 6. **Commands and devices.** `/plugins` opens the dialog (`MidTurn::No`, `AwaitingModal`,
    `device_refused` → #907); update `commands/tests.rs`, `commands/device_tests.rs` and the layer
    matrix tests in `app/tests.rs`.
@@ -334,9 +342,11 @@ an unknown name is an error naming it ("no plugin named `x` is installed"). The 
   `overlays.rs`, `view.rs`, `commands.rs`, `commands/tests.rs`, `commands/device_tests.rs`,
   `ui/mod.rs`, `ui/actions.rs`, `ui/commands/plugin.rs`, `ui/commands/skills.rs`,
   `ui/commands/reports.rs`, `reports.rs`, `ui/tests.rs`, `app/tests.rs`
-- `rust/fontaine-tui/tests/plugins_screen.rs` (new)
-- `docs/plugins.md`, `docs/tui.md`, `docs/remote.md`, `tasks/fontaine_harness_plan.md`
-  (Decisions), `CHANGELOG.md`
+- `rust/fontaine-tui/tests/plugins_screen.rs` (new), `tests/plugins_live.rs`,
+  `tests/common/mod.rs`
+- `docs/plugins.md`, `docs/tui.md`, `docs/architecture.md`, `docs/extensions.md`,
+  `docs/configuration.md`, `docs/remote.md`, `tasks/fontaine_harness_plan.md` (Decisions),
+  `CHANGELOG.md`
 
 ## Decisions
 
@@ -356,12 +366,21 @@ an unknown name is an error naming it ("no plugin named `x` is installed"). The 
   scripts; `/plugin` bare still prints the list. Note that trust changes show `(reload to apply)`
   until `r` or the next session. Also correct `:144` ("`/plugin` alone lists them, as `/plugins`
   does") and `:357-358` ("The terminal UI lists installed plugins with `/plugins`, manages them with
-  `/plugin`"), both untrue once `/plugins` is the dialog.
+  `/plugin`"), both untrue once `/plugins` is the dialog. The writers it names are incomplete:
+  the auto-update opt-out paragraph (:251-253) gains the dialog's `a` key, and "Trusting a
+  skill" (:276-282) gains the dialog's `t`/`T` grants and `x` revocation.
 - `docs/tui.md`: the command rows for `/plugins` (:869) and `/plugin` (:868 — bare lists, argument
   forms unchanged, `/plugins` opens the screen); a new `## Managing plugins` section after
   "Managing model roles" with the layout, the key table and the remote-device note, like the
   accounts and roles sections; the `/skills` row (:875) points at the dialog's `t`/`T`/`x` for
-  plugin skills.
+  plugin skills; the queued-dialog enumeration (:644) gains `/plugins`.
+- `docs/architecture.md` (:32): the `fontaine-tui` row names the plugins screen
+  (`plugins_screen`, opened by `/plugins`) beside the accounts and roles screens.
+- `docs/extensions.md` "Trusted skills" (:203-222): the writers include the `/plugins` dialog's
+  `t`/`T` grants and `x` revocation beside `/skills trust` and the CLI.
+- `docs/configuration.md`: the `skill-trust.toml` row (:32, "Written by `fontaine plugin trust`
+  and `/skills trust`") and "Skill trust" (:1548-1549) gain the dialog's `t`/`T` grants and `x`
+  revocation.
 - `docs/remote.md` (:310): `/plugins` joins the #907 "A form or flow" row, with `/accounts` and
   `/roles`.
 - `tasks/fontaine_harness_plan.md` `## Decisions`, `### Extensibility`: dated lines that `/plugins`
@@ -393,29 +412,30 @@ Unit tests (constructed inputs, no network, no live APIs):
   key on each row kind emits the expected `PluginsKey` (including `e` flipping to the opposite of
   the row's state, `U` sending `Update { only: None }`, `t`/`T`/`x` on the selected skill,
   Enter on an offered plugin sending `Install("<name>@<marketplace>")` and on an installed one
-  sending nothing); `busy` ignores keys except Esc and every outcome clears it; uninstall/remove/
-  revoke ask `y`/`n` and `n` emits nothing; the add-marketplace form requires a source, accepts an
-  empty name, and surfaces a failed add on the field; `body_as` at 120 and 80 columns and
-  `linear: true` shows the plugin detail (pin, staged/held, auto-update with its source, counts,
-  trust marks with `(reload to apply)`), the marketplace detail (`Offers` with install markers), the
-  confirm lines and the notice in the warn colour.
+  sending nothing); `busy` ignores keys except Esc, a `Notice` clears it and a lone `Rows` leaves
+  it set; uninstall/remove/revoke ask `y`/`n` and `n` emits nothing; the add-marketplace form
+  requires a source, accepts an empty name, and surfaces a failed add on the field; `body_as` at
+  120 and 80 columns and `linear: true` shows the plugin detail (pin, staged/held, auto-update with
+  its source, counts, trust marks with `(reload to apply)`), the marketplace detail (`Offers` with
+  install markers), the confirm lines and the notice in the warn colour.
 - `commands`: `/plugins` parses to `Command::Plugins`, `mid_turn` is `No` (the `BUILTINS` walk
   pins it against the immediate list), `device_refused` is `NotMirrored` #907, and bare `/plugin`
   keeps printing the report; the layer matrix tests in `app/tests.rs` gain `Layer::Plugins`.
 
 Integration, `rust/fontaine-tui/tests/plugins_screen.rs` through the `World` harness and the local
-marketplace fixture of `tests/plugins_live.rs` (scratch config dirs, no live APIs):
+marketplace fixture shared from `tests/common` (scratch config dirs, no live APIs):
 
 - opening `/plugins` shows the installed plugin and its skills; `e` disables it in the registry
   and unloads it from the session, `e` again brings it back;
-- installing from the marketplace detail opens the approval dialog in place of the screen
-  (`Install plugin \`demo\``), then the allowed-tools question, approves, and the plugin's skill is
-  live without restarting;
+- installing `tools@local` from the marketplace detail opens the approval dialog in place of the
+  screen (`Install plugin `tools``), then the allowed-tools question (`tools:status`), approves,
+  and the plugin's skill is live without restarting;
 - an update whose executable surface changed opens `Update plugin`, `n` leaves the pin and `y`
   moves it; an update that changes nothing executable applies without a dialog;
-- trusting a skill from the detail shows the trust dialog, writes `skill-trust.toml`, marks the row
-  `(reload to apply)` until `r`, after which the session honours its `allowed-tools` on the next
-  request; revoking removes the record and records the `untrust` ledger entry;
+- trusting a skill of `pair` (installed from the detail with both trust questions declined) shows
+  the trust dialog, writes `skill-trust.toml`, marks the row `(reload to apply)` until `r`, after
+  which the session honours its `allowed-tools` on the next request; revoking removes the record
+  and records the `untrust` ledger entry;
 - flipping auto-update writes the override and the detail reads `off (opt-out)`; with
   `[plugins] auto_update = false` in the user file a cleared override still reads `off ([plugins]
   auto_update)`;
