@@ -264,6 +264,12 @@ All notable changes are recorded here. The format follows
   tags the merge commit (`release-tag.yml`, through a GitHub App), `release-signing` no longer
   waits for an approval, and `release.yml` publishes `fontaine-sdk` to crates.io through trusted
   publishing. `main` is no longer bumped after a release (#913).
+- The `Unreviewed Merge` rule states its clearing condition: your own request to merge a pull
+  request you name, or a dialog pick to merge each pull request the agent ships in a flow you
+  asked for, is the approval for a plain merge of that pull request on the trusted repo, and the
+  guardian does not deny such a merge for check results it cannot see. The bypass arm (`--admin`,
+  force-merging, approving your own change, bypassing required checks) clears only when you name
+  that bypass (#1045).
 
 ### Fixed
 
