@@ -1473,6 +1473,60 @@ fn a_bang_input_runs_a_shell_command() {
 }
 
 #[test]
+fn a_bang_command_keeps_a_trailing_backslash_and_runs_as_typed() {
+    // The second command puts the backslash after whitespace: the exemption is the command
+    // line itself, not the position of the backslash.
+    for (typed, command) in [(r"!dir C:\", r"dir C:\"), (r"!echo a \", r"echo a \")] {
+        let mut app = app();
+        type_text(&mut app, typed);
+        assert_eq!(
+            press(&mut app, KeyCode::Enter),
+            Action::Shell(command.into()),
+            "{typed}"
+        );
+        assert!(app.input.is_empty());
+    }
+}
+
+#[test]
+fn a_bang_command_queued_mid_turn_keeps_a_trailing_backslash() {
+    let mut app = app();
+    app.running = true;
+    type_text(&mut app, r"!dir C:\");
+    assert_eq!(
+        press(&mut app, KeyCode::Enter),
+        Action::Queue(Queued::Shell(r"!dir C:\".into()))
+    );
+    assert!(app.input.is_empty());
+}
+
+#[test]
+fn a_slash_line_is_submitted_as_typed_after_a_trailing_backslash() {
+    for typed in ["/status\\", " /status\\"] {
+        let mut app = app();
+        type_text(&mut app, typed);
+        assert_eq!(
+            press(&mut app, KeyCode::Enter),
+            Action::Submit("/status\\".into(), Vec::new()),
+            "{typed}"
+        );
+    }
+}
+
+#[test]
+fn a_trailing_backslash_still_continues_a_message() {
+    let mut app = app();
+    type_text(&mut app, r"hi\");
+    assert_eq!(press(&mut app, KeyCode::Enter), Action::None);
+    assert_eq!(app.input.text(), "hi\n");
+    type_text(&mut app, "there");
+    assert_eq!(
+        press(&mut app, KeyCode::Enter),
+        Action::Submit("hi\nthere".into(), Vec::new())
+    );
+}
+
+#[test]
 fn up_and_down_walk_the_history_on_the_edge_lines_only() {
     let mut app = app();
     app.history.push("first");
