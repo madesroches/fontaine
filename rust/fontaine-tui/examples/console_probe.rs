@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 fn main() -> Result<(), Box<dyn Error>> {
     let mut vt_input = false;
     let mut claim = false;
+    let mut await_input = false;
     let mut count = None;
     let mut deadline = None;
     let mut report = None;
@@ -15,6 +16,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         match arg.as_str() {
             "--vt-input" => vt_input = true,
             "--claim" => claim = true,
+            "--await-input" => await_input = true,
             "--count" => {
                 count = Some(
                     args.next()
@@ -36,10 +38,10 @@ fn main() -> Result<(), Box<dyn Error>> {
     let report = report.ok_or("--report is required")?;
     let mut out = BufWriter::new(File::create(report)?);
     #[cfg(windows)]
-    run_windows(&mut out, vt_input, claim, count, deadline)?;
+    run_windows(&mut out, vt_input, claim, await_input, count, deadline)?;
     #[cfg(not(windows))]
     {
-        let _ = (vt_input, claim, count, deadline);
+        let _ = (vt_input, claim, await_input, count, deadline);
         writeln!(out, "unsupported")?;
         out.flush()?;
     }
@@ -47,15 +49,33 @@ fn main() -> Result<(), Box<dyn Error>> {
 }
 
 #[cfg(windows)]
+struct RawModeGuard;
+
+#[cfg(windows)]
+impl RawModeGuard {
+    fn enable() -> Result<Self, Box<dyn Error>> {
+        ratatui::crossterm::terminal::enable_raw_mode()?;
+        Ok(Self)
+    }
+}
+
+#[cfg(windows)]
+impl Drop for RawModeGuard {
+    fn drop(&mut self) {
+        let _ = ratatui::crossterm::terminal::disable_raw_mode();
+    }
+}
+
+#[cfg(windows)]
 fn run_windows(
     out: &mut impl Write,
     vt_input: bool,
     claim: bool,
+    await_input: bool,
     count: Option<usize>,
     deadline: Option<Duration>,
 ) -> Result<(), Box<dyn Error>> {
     use ratatui::crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
-    use ratatui::crossterm::terminal::{disable_raw_mode, enable_raw_mode};
     use windows_sys::Win32::Foundation::{
         CloseHandle, GENERIC_READ, GENERIC_WRITE, INVALID_HANDLE_VALUE,
     };
@@ -66,7 +86,7 @@ fn run_windows(
         ENABLE_VIRTUAL_TERMINAL_INPUT, GetConsoleMode, SetConsoleMode,
     };
 
-    enable_raw_mode()?;
+    let _raw_mode = RawModeGuard::enable()?;
     let console_input: Vec<u16> = "CONIN$\0".encode_utf16().collect();
     // SAFETY: the terminated UTF-16 device path is valid and all optional pointers are null.
     let stdin = unsafe {
@@ -112,7 +132,11 @@ fn run_windows(
     }
 
     let duration = deadline.unwrap_or(Duration::from_secs(10));
-    let until = Instant::now() + duration;
+    let mut until = if await_input {
+        None
+    } else {
+        Some(Instant::now() + duration)
+    };
     let mut presses = 0;
     loop {
         if count.is_some_and(|limit| presses >= limit) {
@@ -121,15 +145,24 @@ fn run_windows(
             break;
         }
         let now = Instant::now();
-        if now >= until {
-            writeln!(out, "done deadline keys={presses}")?;
-            out.flush()?;
-            break;
-        }
-        if !event::poll((until - now).min(Duration::from_millis(100)))? {
+        let poll_for = match until {
+            Some(until) => {
+                if now >= until {
+                    writeln!(out, "done deadline keys={presses}")?;
+                    out.flush()?;
+                    break;
+                }
+                (until - now).min(Duration::from_millis(100))
+            }
+            None => Duration::from_millis(100),
+        };
+        if !event::poll(poll_for)? {
             continue;
         }
         if let Event::Key(key) = event::read()? {
+            if until.is_none() {
+                until = Some(Instant::now() + duration);
+            }
             let kind = match key.kind {
                 KeyEventKind::Press => {
                     presses += 1;
@@ -166,7 +199,6 @@ fn run_windows(
             out.flush()?;
         }
     }
-    let _ = disable_raw_mode();
     // SAFETY: this function owns the console input handle returned by CreateFileW.
     let _ = unsafe { CloseHandle(stdin) };
     Ok(())

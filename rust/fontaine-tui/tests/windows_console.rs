@@ -59,7 +59,7 @@ fn a_claimed_console_decodes_keys_and_a_dirty_console_exposes_the_regression() {
     let broken = run_probe(
         &probe,
         &broken_report,
-        &["--vt-input", "--deadline", "2000"],
+        &["--vt-input", "--deadline", "2000", "--await-input"],
         true,
         false,
         Duration::from_secs(8),
@@ -126,12 +126,12 @@ fn run_probe(
         }
         let report = wait_for_lines(report_path, &["done "], until)?;
         let remaining = until.saturating_duration_since(Instant::now());
-        // SAFETY: the process handle remains open until cleanup and the wait is deadline-bounded.
+        let process = harness
+            .process
+            .expect("process handle remains open until cleanup");
+        // SAFETY: the process handle is live until cleanup and the wait is deadline-bounded.
         let wait = unsafe {
-            WaitForSingleObject(
-                harness.process,
-                remaining.as_millis().min(u32::MAX as u128) as u32,
-            )
+            WaitForSingleObject(process, remaining.as_millis().min(u32::MAX as u128) as u32)
         };
         if remaining.is_zero() || wait != WAIT_OBJECT_0 {
             return Err(format!(
@@ -175,12 +175,78 @@ fn read_report(path: &Path) -> String {
     fs::read_to_string(path).unwrap_or_default()
 }
 
+// Stored as a usize so a pipe handle can move into its reader thread.
+struct OwnedHandle(Option<usize>);
+
+impl OwnedHandle {
+    fn new(handle: HANDLE) -> Self {
+        Self(Some(handle as usize))
+    }
+
+    fn raw(&self) -> HANDLE {
+        self.0.expect("handle remains open until taken or dropped") as HANDLE
+    }
+
+    fn take(&mut self) -> HANDLE {
+        self.0.take().expect("handle is taken at most once") as HANDLE
+    }
+}
+
+impl Drop for OwnedHandle {
+    fn drop(&mut self) {
+        if let Some(handle) = self.0.take() {
+            // SAFETY: this guard is the sole owner of the handle.
+            unsafe {
+                CloseHandle(handle as HANDLE);
+            }
+        }
+    }
+}
+
+struct OwnedPseudoConsole(Option<HPCON>);
+
+impl OwnedPseudoConsole {
+    fn take(&mut self) -> HPCON {
+        self.0.take().expect("pseudoconsole is taken at most once")
+    }
+}
+
+impl Drop for OwnedPseudoConsole {
+    fn drop(&mut self) {
+        if let Some(pseudo) = self.0.take() {
+            // SAFETY: this guard is the sole owner of the pseudoconsole.
+            unsafe {
+                ClosePseudoConsole(pseudo);
+            }
+        }
+    }
+}
+
+struct OwnedAttributeList(*mut c_void);
+
+impl Drop for OwnedAttributeList {
+    fn drop(&mut self) {
+        // SAFETY: this guard owns the initialized attribute list.
+        unsafe {
+            DeleteProcThreadAttributeList(self.0);
+        }
+    }
+}
+
+fn create_pipe(security: &SECURITY_ATTRIBUTES) -> (OwnedHandle, OwnedHandle) {
+    let mut read = ptr::null_mut();
+    let mut write = ptr::null_mut();
+    // SAFETY: both pointers are writable and security is a valid SECURITY_ATTRIBUTES.
+    assert_ne!(unsafe { CreatePipe(&mut read, &mut write, security, 0) }, 0);
+    (OwnedHandle::new(read), OwnedHandle::new(write))
+}
+
 struct ConsoleHarness {
     pseudo: Option<HPCON>,
     input_read: Option<HANDLE>,
     input_write: Option<HANDLE>,
     output_write: Option<HANDLE>,
-    process: HANDLE,
+    process: Option<HANDLE>,
     output_reader: Option<JoinHandle<()>>,
     output: Arc<Mutex<Vec<u8>>>,
     exited: bool,
@@ -190,39 +256,37 @@ impl ConsoleHarness {
     fn start(probe: &Path, report: &Path, args: &[&str]) -> ConsoleHarness {
         // SAFETY: this test owns each newly created pipe, pseudo-console, attribute list and child handle.
         unsafe {
-            let mut input_read = ptr::null_mut();
-            let mut input_write = ptr::null_mut();
-            let mut output_read = ptr::null_mut();
-            let mut output_write = ptr::null_mut();
             let security = SECURITY_ATTRIBUTES {
                 nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
                 lpSecurityDescriptor: ptr::null_mut(),
                 bInheritHandle: 1,
             };
+            let (mut input_read, mut input_write) = create_pipe(&security);
+            let (output_read, mut output_write) = create_pipe(&security);
+
             assert_ne!(
-                CreatePipe(&mut input_read, &mut input_write, &security, 0),
+                SetHandleInformation(input_write.raw(), HANDLE_FLAG_INHERIT, 0),
                 0
             );
             assert_ne!(
-                CreatePipe(&mut output_read, &mut output_write, &security, 0),
+                SetHandleInformation(output_read.raw(), HANDLE_FLAG_INHERIT, 0),
                 0
             );
 
-            assert_ne!(SetHandleInformation(input_write, HANDLE_FLAG_INHERIT, 0), 0);
-            assert_ne!(SetHandleInformation(output_read, HANDLE_FLAG_INHERIT, 0), 0);
-
-            let mut pseudo = 0;
+            let mut pseudo = OwnedPseudoConsole(None);
+            let mut pseudo_handle = 0;
             let result = CreatePseudoConsole(
                 COORD { X: 80, Y: 24 },
-                input_read,
-                output_write,
+                input_read.raw(),
+                output_write.raw(),
                 0,
-                &mut pseudo,
+                &mut pseudo_handle,
             );
             assert!(
                 result >= 0,
                 "CreatePseudoConsole failed: HRESULT {result:#x}"
             );
+            pseudo.0 = Some(pseudo_handle);
             let mut attribute_bytes = 0;
             let _ = InitializeProcThreadAttributeList(ptr::null_mut(), 1, 0, &mut attribute_bytes);
             assert!(attribute_bytes > 0, "attribute-list size was not returned");
@@ -234,12 +298,13 @@ impl ConsoleHarness {
                 0,
                 "InitializeProcThreadAttributeList failed"
             );
+            let _attributes = OwnedAttributeList(list);
             assert_ne!(
                 UpdateProcThreadAttribute(
                     list,
                     0,
                     PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE as usize,
-                    pseudo as *const c_void,
+                    pseudo_handle as *const c_void,
                     std::mem::size_of::<HPCON>(),
                     ptr::null_mut(),
                     ptr::null(),
@@ -270,26 +335,25 @@ impl ConsoleHarness {
                 &startup.StartupInfo,
                 &mut info,
             );
-            DeleteProcThreadAttributeList(list);
             assert_ne!(
                 created,
                 0,
                 "CreateProcessW failed: {}",
                 std::io::Error::last_os_error()
             );
-            CloseHandle(info.hThread);
+            let mut process = OwnedHandle::new(info.hProcess);
+            drop(OwnedHandle::new(info.hThread));
 
-            let output_read = output_read as usize;
             let captured = Arc::new(Mutex::new(Vec::new()));
             let output_capture = captured.clone();
             let output_reader = thread::spawn(move || {
-                let output_read = output_read as HANDLE;
+                let handle = output_read.raw();
                 let mut buffer = [0u8; 4096];
                 loop {
                     let mut read = 0;
                     // SAFETY: this thread owns the pipe read handle and passes a writable buffer.
                     if ReadFile(
-                        output_read,
+                        handle,
                         buffer.as_mut_ptr(),
                         buffer.len() as u32,
                         &mut read,
@@ -303,15 +367,13 @@ impl ConsoleHarness {
                         captured.extend_from_slice(&buffer[..read as usize]);
                     }
                 }
-                // SAFETY: this thread is the sole owner of the output pipe read handle.
-                CloseHandle(output_read);
             });
             ConsoleHarness {
-                pseudo: Some(pseudo),
-                input_read: Some(input_read),
-                input_write: Some(input_write),
-                output_write: Some(output_write),
-                process: info.hProcess,
+                pseudo: Some(pseudo.take()),
+                input_read: Some(input_read.take()),
+                input_write: Some(input_write.take()),
+                output_write: Some(output_write.take()),
+                process: Some(process.take()),
                 output_reader: Some(output_reader),
                 output: captured,
                 exited: false,
@@ -358,11 +420,13 @@ impl ConsoleHarness {
             if let Some(handle) = self.output_write.take() {
                 CloseHandle(handle);
             }
-            if !self.exited && WaitForSingleObject(self.process, 0) != WAIT_OBJECT_0 {
-                let _ = TerminateProcess(self.process, 1);
-                let _ = WaitForSingleObject(self.process, 2_000);
+            if let Some(process) = self.process.take() {
+                if !self.exited && WaitForSingleObject(process, 0) != WAIT_OBJECT_0 {
+                    let _ = TerminateProcess(process, 1);
+                    let _ = WaitForSingleObject(process, 2_000);
+                }
+                let _ = CloseHandle(process);
             }
-            let _ = CloseHandle(self.process);
         }
         if let Some(reader) = self.output_reader.take() {
             let _ = reader.join();
