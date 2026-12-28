@@ -259,6 +259,10 @@ All notable changes are recorded here. The format follows
 
 ### Fixed
 
+- A `!` command ending in `\` lost the backslash: Enter treated it as the newline
+  continuation and inserted a newline instead, so the command did not run and the next Enter ran
+  what was left (on Windows `!dir C:\` became `dir C:`). The continuation now applies to message
+  text only, and a `!` or `/` line is submitted as typed (#1050).
 - Closing a permission dialog, question or elicitation, or shrinking the input box, no longer
   leaves a run of empty rows between the transcript rows already in scrollback and the rows still
   held in the live area: once rows have been written above it, the held rows continue them and

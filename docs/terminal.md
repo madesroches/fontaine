@@ -14,7 +14,7 @@ Enter sends. These insert a newline instead:
 |---|---|
 | Alt+Enter | Every terminal where Alt (Option on macOS) is sent as Meta; see [Option as Meta](#option-as-meta-on-macos). |
 | Ctrl+J | Every terminal. |
-| `\` then Enter | Every terminal. The backslash is removed and the line continues. |
+| `\` then Enter | Every terminal, in a message. The backslash is removed and the line continues. A `!` or `/` line is not rewritten: no newline is inserted and the trailing `\` is kept. Only a `!` line is run, so a trailing `\` in a `/add-dir` argument survives too. |
 | Shift+Enter | Terminals that report the Shift modifier on Enter. |
 
 Fontaine does not turn on the kitty keyboard protocol, so Shift+Enter only works where the terminal

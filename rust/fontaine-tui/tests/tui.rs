@@ -1226,6 +1226,25 @@ async fn a_bang_command_runs_without_a_prompt_and_its_output_reaches_the_next_me
     );
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_trailing_backslash_in_a_bang_command_stays_in_the_command() {
+    let w = World::new(vec![text_turn("seen it")]);
+    w.run(|ui| async move {
+        ui.idle().await;
+        ui.type_text(r"!printf '%s\n' 'tail\'");
+        ui.wait_for("shell · Enter runs").await;
+        ui.press(KeyCode::Enter);
+        ui.wait_for(r"! printf '%s\n' 'tail\'").await;
+        ui.wait_until("the output", |s| {
+            s.lines().any(|line| line.trim_end() == r"tail\")
+        })
+        .await;
+    })
+    .await;
+    let ledger = w.ledger_text();
+    assert!(ledger.contains("\"exit_code\":0"), "{ledger}");
+}
+
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_bang_command_sees_the_configured_env() {

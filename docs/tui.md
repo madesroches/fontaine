@@ -333,7 +333,7 @@ cursor keys (see [Vim input mode](#vim-input-mode)).
 
 | Key | Action |
 |---|---|
-| Enter (`submit`) | Submit. Alt+Enter, Shift+Enter or Ctrl+J (`newline`) insert a newline; a trailing `\` before Enter also continues the line. A binding matches its exact modifiers, so Ctrl+Enter and Shift+Alt+Enter do nothing unless bound. Which of these your terminal sends, and how to bind Shift+Enter, is in [Terminal setup](terminal.md#new-lines-in-the-message-box). While a turn runs, a message is queued (see [Messages during a turn](#messages-during-a-turn)). With a `@` list open, Enter completes instead; with the [slash-command menu](#slash-command-menu) open on a bare `/name`, it runs the selected command; after other text, it sends the message. |
+| Enter (`submit`) | Submit. Alt+Enter, Shift+Enter or Ctrl+J (`newline`) insert a newline; a trailing `\` before Enter also continues the line in a message, not in a `!` or `/` line, where the backslash is kept and the line is submitted as typed. A binding matches its exact modifiers, so Ctrl+Enter and Shift+Alt+Enter do nothing unless bound. Which of these your terminal sends, and how to bind Shift+Enter, is in [Terminal setup](terminal.md#new-lines-in-the-message-box). While a turn runs, a message is queued (see [Messages during a turn](#messages-during-a-turn)). With a `@` list open, Enter completes instead; with the [slash-command menu](#slash-command-menu) open on a bare `/name`, it runs the selected command; after other text, it sends the message. |
 | Up, Down (`history_previous`, `history_next`), Ctrl-P, Ctrl-N | With the `@` list or the slash-command menu open, move the selection. Otherwise, on the first or last line of the input, recall older or newer submitted inputs; elsewhere they move the cursor. With messages queued, Up takes them back into the input. Down on the last line, when the input is not walking the history and the [agent list](#the-agent-list-and-the-agent-view) shows, moves the keyboard into the list: Up and Down select a row, Up on the first row gives the keyboard back. Ctrl-P and Ctrl-N are hardcoded aliases of Up and Down. |
 | Enter, x, Esc in the agent list | Enter shows the selected row's transcript (`main` or a subagent). `x` stops a running subagent, or hides an ended one; on `main` or the agent on screen it is typed into the input. Esc gives the keyboard back to the input, and any printable key does too and is typed there. |
 | Ctrl-R (`history_search`) | Search the prompt history; see [History](#history). |
@@ -454,6 +454,8 @@ coloured; Enter runs the command instead of sending a message, and the `!` is no
   typed with everything else queued.
   While a command runs nothing else can be sent or queued; Esc or Ctrl-C interrupts it and kills
   its process group.
+- The command runs exactly as typed, so a trailing `\` (a Windows path such as `dir C:\`) is kept;
+  Alt+Enter, Shift+Enter or Ctrl+J still break a long command over lines.
 - The output is shown in the transcript and handed to the agent with your next message, marked as
   output you produced and as data, not instructions. An interrupted command tells the agent nothing.
 - Each command is written to the session ledger and to the audit log, an interrupted one included,
