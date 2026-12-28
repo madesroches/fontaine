@@ -168,7 +168,7 @@ turns that topic into an orphan, which the next `--fix` links.
 |---|---|
 | An index line links to a `*.md` file that does not exist | Removes the whole line: the index line's own text is dropped, not rewritten. |
 | Two index lines link to the same file | Keeps the first line and removes each later one. |
-| A topic file no index line links to | Appends `- [<stem>](<file>)`, with the file's first line shown in the confirmation. |
+| A topic file no index line links to | Appends one index line linking it, with the file's stem as the link text and the file as the destination, showing the file's first line in the confirmation. |
 
 These findings are report-only and stay as they are:
 

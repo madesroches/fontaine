@@ -116,7 +116,7 @@ other section's findings are cured and no configuration file is written. It cure
 |---|---|
 | An index line links to a `*.md` file that does not exist | Removes the whole line, dropping its description with it. |
 | Two index lines link to the same file | Keeps the first line and removes each later one. |
-| A topic file no index line links to | Appends `- [<stem>](<file>)`. |
+| A topic file no index line links to | Appends one index line linking it, with the file's stem as the link text and the file as the destination. |
 
 An orphan is linked only when the line written is one the `memory` tool could have written and the
 append keeps the index loadable. It is skipped, with the reason on stderr, when its name is not a
