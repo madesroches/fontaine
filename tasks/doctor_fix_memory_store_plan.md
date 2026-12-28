@@ -44,11 +44,11 @@ built and only touches the Memory section: no other section's findings are cured
 configuration file is ever written.
 
 Exit codes: as today (`0` no `fail`, `1` any `fail`) judged on the **post-fix** report, plus `1`
-when `--fix` refused to run (no confirming terminal — a piped stdin or a `fontaine -p` run — a
-store it will not rewrite, an index `plan_repair` could not read, or an `apply_repair` that
-failed), and plus `1` when the index was written but an audit record could not be appended
-afterwards (the repair happened and the trail does not show it), so a refusal or an unrecorded
-repair is never mistaken for a clean run. The refusal reason (for a `plan_repair` or
+when `--fix` refused to run (a plan with edits and no confirming terminal — a piped stdin or a
+`fontaine -p` run — a store it will not rewrite, an index `plan_repair` could not read, or an
+`apply_repair` that failed), and plus `1` when the index was written but an audit record could not
+be appended afterwards (the repair happened and the trail does not show it), so a refusal or an
+unrecorded repair is never mistaken for a clean run. The refusal reason (for a `plan_repair` or
 `apply_repair` error, the error chain) and the audit failure go to stderr; the report still
 renders on stdout.
 
@@ -134,7 +134,8 @@ parser:
    that would cross either cap is `Skipped` ("the index is at its 200-line cap" / "at its
    25,000-byte cap"). Removals are applied first, so a repair that shrinks the index makes room.
 6. `first_line` comes from `read_topic_bytes` (link-refused, `SCAN_LIMIT`-capped): the first line,
-   trimmed and cut to 100 characters. A read error skips the orphan with that reason.
+   decoded with `String::from_utf8_lossy` (the decode `read_index` already uses), trimmed and cut
+   to 100 characters. A read error skips the orphan with that reason.
 7. Removed lines are dropped; every other line keeps its own bytes and line ending. A last line
    without a trailing newline gets one before the first append. An index that ends inside an
    unclosed code fence gets no append — the orphan is `Skipped` as above — so no new line lands
@@ -175,8 +176,10 @@ only cures were skipped still says why.
 memory store path and `Dirs` alongside the report so `run` has them — and gates on that one
 plan: a plan with no edits means no terminal check, no prompt and nothing written, and only its
 `skip_lines` reach stderr. When the plan has edits and `!cli.print &&
-std::io::stdin().is_terminal()`, `run` calls `apply_fix`, which prompts through `confirm_repair`
-— the pattern of `auto_mode::confirm` and `plugin.rs`. There is no `--yes` and no flag to skip
+std::io::stdin().is_terminal()`, `run` calls `apply_fix` with `std::io::stderr()` as `out` — the
+stream `auto_mode::confirm` puts its question on, keeping the plan text and the prompt off the
+report's stdout — and `apply_fix` prompts through `confirm_repair`: the pattern of
+`auto_mode::confirm` and `plugin.rs`. There is no `--yes` and no flag to skip
 the confirmation.
 `plan_repair`'s `Err` is reported on stderr through the error chain and exits 1, like the other
 refusals.
@@ -274,7 +277,8 @@ row; its skip lines, if any, still go to stderr.
    out)`; in `run`, when `args.fix` is set, build the plan once with `plan_repair` (an `Err` goes
    to stderr through the error chain and exits 1), gate on `!cli.print && stdin().is_terminal()`
    only when the plan has edits (writing `skip_lines(&plan)` to stderr when it has none), run
-   `apply_fix` with that plan — `apply_fix` owns the prompt through `confirm_repair` — and replace
+   `apply_fix` with that plan and `std::io::stderr()` as `out` — `apply_fix` owns the prompt
+   through `confirm_repair` — and replace
    the Memory section with the rebuilt one (from `check` and the returned `auto`) plus the `fixed`
    rows, print any note, a `Refused` reason and an `Applied`'s `audit_error` chain on stderr, and
    take the exit code from the post-fix report, `1` on a refusal or on an `Applied` whose
@@ -333,7 +337,8 @@ row; its skip lines, if any, still go to stderr.
 - `docs/doctor.md`: the usage code block gains `[--fix]`; the "changes nothing" paragraph gains
   the `--fix` exception and the cure table (which findings are cured and which are report-only, a
   duplicate within one line among the report-only); the flag table gains `--fix`; the exit-code
-  section gains "and `1` when `--fix` refused to run"; the Memory section points at the cures.
+  section gains "and `1` when `--fix` refused to run (a plan with edits and no confirming
+  terminal)"; the Memory section points at the cures.
 - `docs/memory.md`: the `## Integrity checks` opening sentence ("never changes either") gains the
   `--fix` exception, and so do the opening gating sentence ("each one goes through the
   deterministic floor…"), the `## Auditing and clearing` save-path sentence ("Memory saves are
@@ -344,7 +349,8 @@ row; its skip lines, if any, still go to stderr.
   `## Integrity checks` holds the `--fix` cure table (a duplicate within one line is a report-only
   row), the terminal confirmation with no `--yes` and the headless refusal, the caps refusal, and
   that every edit is an audit record.
-- `docs/headless.md`: the `doctor` command-table row gains `--fix` and the exit-1-on-refusal rule.
+- `docs/headless.md`: the `doctor` command-table row gains `--fix` and the exit-1-on-refusal rule
+  (a plan with edits and no confirming terminal).
 - `docs/permissions.md`: the audit-log paragraph notes that `doctor --fix` writes one
   `memory`/`doctor_fix` record per edit straight through `AuditLog::append` — `tool = memory`,
   `agent_id = user`, `tier = human`, `rule = doctor_fix`, `permission_mode = doctor` — with no
@@ -352,8 +358,7 @@ row; its skip lines, if any, still go to stderr.
   notes that `permission_mode = doctor` is not a session mode; the "Your own shell commands"
   section says `!` is no longer the only human-written audit record.
 - `docs/telemetry.md`: the `tool_decision` section notes that a `doctor --fix` edit produces no
-  telemetry event (its `memory`/`doctor_fix` audit record has no telemetry counterpart), leaving
-  `!`/`user_shell` as the only human-written record that reaches telemetry.
+  telemetry event (its `memory`/`doctor_fix` audit record has no telemetry counterpart).
 - `docs/index.md`: the `doctor` entry drops "read-only" and names `--fix` for the auto-memory
   store.
 - `CHANGELOG.md` `## [Unreleased]` `### Added`: one entry for `fontaine doctor --fix`.
