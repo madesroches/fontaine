@@ -984,6 +984,7 @@ mod tests {
         let mut ui = with_lines();
         for (typed, sent) in [
             ("!ls", "!ls"),
+            (r"!dir C:\", r"!dir C:\"),
             ("/cost", "/cost"),
             ("hello", "hello"),
             ("/model x", "/model x"),

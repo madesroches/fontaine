@@ -2552,8 +2552,10 @@ impl App {
     fn enter(&mut self, newline: bool) -> Action {
         let text = self.input.text();
         // A trailing backslash continues the message on a new line, for terminals that cannot
-        // tell Shift+Enter from Enter.
-        if newline || text.ends_with('\\') {
+        // tell Shift+Enter from Enter. A `!` or `/` line is a command, where a trailing
+        // backslash is literal (a Windows path) and a newline would rewrite it.
+        let command_line = self.shell_mode() || text.trim_start().starts_with('/');
+        if newline || (text.ends_with('\\') && !command_line) {
             if !newline {
                 self.input.backspace();
             }
