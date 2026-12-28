@@ -81,13 +81,15 @@ pub fn apply_repair(plan: &RepairPlan) -> io::Result<()>;
 `plan_repair` is driven by `check(dir)` — the same findings doctor reports, no second index
 parser:
 
-1. `check(dir)`. A store that is missing or unusable, or an index that is unusable, yields an
-   empty plan: those are report-only (a link is never followed, a foreign directory is never
-   rebuilt, an `ok` has nothing to cure).
+1. `check(dir)`. A store that is missing or unusable, or an index that is unusable — `check`
+   calls a link, a non-regular file (a directory), an unreadable and a non-UTF-8 index
+   `IndexUnusable` — yields an empty plan: those are report-only (a link is never followed, a
+   foreign directory is never rebuilt, an `ok` has nothing to cure).
 2. `let text = read_index_text(&dir.join(INDEX_FILE))?.unwrap_or_default();` — the one read that
-   is rewritten. It refuses a link, a non-regular file, non-UTF-8 and an index over `SCAN_LIMIT`,
-   which turns into a refusal rather than an edit. A missing index is `""` (the append then
-   creates `MEMORY.md`, as `save`'s append does).
+   is rewritten. Its `?` is reached only by an index over `SCAN_LIMIT`, the one refusal `check`
+   reports as `IndexTruncated` instead of `IndexUnusable`, so it makes `plan_repair` return `Err`
+   rather than an edit. A missing index is `""` (the append then creates `MEMORY.md`, as `save`'s
+   append does).
 3. Removals: the line of every `DanglingEntry`, and every `DuplicateEntry` line after the first
    (the lines are already ascending). Deduplicated by line number, so a duplicated line that is
    also dangling is removed once. A line is removed whole, which also drops anything else it
@@ -97,8 +99,11 @@ parser:
    `<stem>` is the file name without `.md`. It is appended only when `validate_topic(stem)` passes
    **and** `slug(stem) == Some(file)`, so the line written is one `save` could have written and
    `check` reads back exactly that file (a name with a space would otherwise be parsed as a
-   different target). Otherwise the orphan is `Skipped` with the reason ("its name is not a topic
-   slug", "it would name the index", a device name, a link delimiter).
+   different target). The whole post-removal index text — not the 200-line, 25,000-byte prefix
+   `check` reads — is scanned with `link_targets` first: an orphan a line beyond the prompt cap
+   already links is `Skipped` ("a line beyond the prompt cap already links it"), so the append
+   cannot write a second `DuplicateEntry`. Otherwise the orphan is `Skipped` with the reason ("its
+   name is not a topic slug", "it would name the index", a device name, a link delimiter).
 5. The appended line must keep the index loadable: after each candidate append,
    `lines().count() <= MAX_INDEX_LINES && len() <= MAX_INDEX_BYTES` is re-checked with the same
    predicate `save` warns on (extracted as `fn over_cap(text: &str) -> bool` and shared). An orphan
@@ -127,7 +132,9 @@ pub fn confirm_repair(plan: &RepairPlan, input: &mut dyn BufRead, out: &mut dyn 
 
 `out` receives, in order: the store path, one line per edit (`remove line 2: - [gone](gone.md)`,
 `append: - [notes](notes.md)  (notes.md starts: "Build and test commands")`), one line per skip,
-and `Apply these edits? [y/N] `.
+and `Apply these edits? [y/N] `. The removed line's text and the orphan's `first_line` are passed
+through `tools::display::escape_controls` before they reach `out`: both are raw store text the
+model may have written, and neither is control-character-validated.
 
 `doctor_cmd::run` opens the confirmation only when the plan has edits and
 `std::io::stdin().is_terminal()`, writing the prompt to stderr and reading stdin — the pattern of
@@ -151,6 +158,9 @@ human repair rather than a model write:
 - `tool = "memory"`, `agent_id = "user"`, `tier = Tier::Human`, `decision = Decision::Allow`,
   `rule = Some("doctor_fix")`, `permission_mode = "doctor"`, `headless = false` (a human was at the
   terminal and answered).
+- `args_digest` is `args_digest(&json!({ "line": n, "target": "<file>" }))` for a removal and
+  `args_digest(&json!({ "append": "<file>" }))` for an append — the affected line number and
+  store file only, never the index line's own text.
 - `explanation` names the edit and the affected store file only — `removed index line 2 (linked
   gone.md)` / `appended - [notes](notes.md) for the orphan notes.md` — never the index line's own
   text, which is the user's memory content.
@@ -161,10 +171,16 @@ human repair rather than a model write:
 ### Report
 
 After a successful apply the Memory section is rebuilt from a fresh `check` (the post-fix state)
-and each applied edit is prepended to it as an `ok` finding with subject `fixed`:
+and each applied edit is inserted into it as an `ok` finding with subject `fixed`, after the two
+leading `store` and `auto memory` rows `memory_section` always writes and before the check's own
+findings. `Finding::ok` becomes `pub` in `core/doctor_report.rs`, beside the already `pub`
+`Finding::warn`, so `doctor_cmd` can build the row; the detail's removed line text is passed
+through `tools::display::escape_controls` as in the prompt:
 
 ```
 Memory
+  [ok] store: /home/you/.local/share/fontaine/memory/my-project-3f9a1c
+  [ok] auto memory: on
   [ok] fixed: removed index line 2: - [gone](gone.md)
   [ok] fixed: appended - [notes](notes.md) for the orphan notes.md
   [ok] index: the index and the topic files agree
@@ -175,17 +191,6 @@ the Memory section's findings with `subject == "fixed"`. A skipped orphan still 
 `OrphanFile` warn, so nothing disappears silently. A declined confirmation writes nothing and adds
 no row; a line on stderr says so. A plan with no edits prompts nothing, writes nothing and adds no
 row.
-
-### Open questions resolved
-
-- **Surface**: `doctor --fix`; no separate `memory repair` subcommand.
-- **Orphan linking**: on by default, first line of each file shown, no per-file prompt; an orphan
-  whose name cannot be a link text is skipped and named.
-- **Deleting, not commenting out**: `link_targets` scans every non-fenced line, so an HTML comment
-  would still be read as a link; teaching `check` a comment rule buys nothing because the
-  confirmation already shows the exact text removed.
-- **No store creation**: `StoreMissing` is `ok` and `--fix` never creates the store directory.
-- **TUI `/memory` action**: out of scope; the core seam over streams is what a later action reuses.
 
 ## Implementation Steps
 
@@ -199,19 +204,24 @@ row.
    note on stderr and take the exit code from the post-fix report (1 on refusal); unit tests over
    `apply_fix` with in-memory streams.
 4. `rust/fontaine/tests/doctor_cmd.rs`: integration tests (below) over the sandbox harness.
-5. `tasks/fontaine_harness_plan.md` `## Decisions`, `### Config`: a dated line — Claude Code's
-   `doctor` has no repair mode; `fontaine doctor --fix` writes the auto-memory store only, behind a
-   terminal confirmation, is refused headless, and every edit is audited.
+5. `tasks/fontaine_harness_plan.md` `## Decisions`, `### Config`: a dated 2026-12-28 line that
+   amends the 2026-11-03 read-only entry (#1058) — Claude Code's `doctor` has no repair mode;
+   `fontaine doctor --fix` writes the auto-memory store only, behind a terminal confirmation, is
+   refused headless, and every edit is audited — and an "Amended 2026-12-28 (#1058): `--fix` cures
+   the auto-memory store behind the same terminal confirmation" clause appended to that 2026-11-03
+   line, which otherwise still reads "It is read-only".
 6. Docs and changelog (below).
 
 ## Files to Modify
 
 - `rust/fontaine-sdk/src/core/memory.rs` — plan/apply/confirm, `over_cap`, unit tests.
+- `rust/fontaine-sdk/src/core/doctor_report.rs` — `Finding::ok` public.
 - `rust/fontaine/src/cli.rs` — `--fix`.
 - `rust/fontaine/src/doctor_cmd.rs` — terminal gate, `apply_fix`, audit, rebuilt Memory section,
   exit codes.
 - `rust/fontaine/tests/doctor_cmd.rs` — integration tests.
-- `docs/doctor.md`, `docs/memory.md`, `CHANGELOG.md`, `tasks/fontaine_harness_plan.md`.
+- `docs/doctor.md`, `docs/memory.md`, `docs/headless.md`, `docs/index.md`, `CHANGELOG.md`,
+  `tasks/fontaine_harness_plan.md`.
 
 ## Trade-offs
 
@@ -231,6 +241,17 @@ row.
 
 ## Decisions
 
+- 2026-12-28: (#1058) Surface: `doctor --fix`; no separate `memory repair` subcommand.
+- 2026-12-28: (#1058) Orphan linking is on by default, with the first line of each file shown and
+  no per-file prompt; an orphan whose name cannot be a link text is skipped and named.
+- 2026-12-28: (#1058) A dangling line is deleted, not commented out: `link_targets` scans every
+  non-fenced line, so an HTML comment would still be read as a link, and the confirmation already
+  shows the exact text removed.
+- 2026-12-28: (#1058) No store creation: `StoreMissing` is `ok` and `--fix` never creates the
+  store directory.
+- 2026-12-28: (#1058) A TUI `/memory` repair action is out of scope; the core seam over streams
+  is what a later action reuses.
+
 ## Documentation
 
 - `docs/doctor.md`: the "changes nothing" paragraph gains the `--fix` exception and the cure table
@@ -239,6 +260,9 @@ row.
 - `docs/memory.md` `## Integrity checks`: a `## Curing` paragraph — the `--fix` cure table, the
   terminal confirmation with no `--yes` and the headless refusal, the caps refusal, and that every
   edit is an audit record.
+- `docs/headless.md`: the `doctor` command-table row gains `--fix` and the exit-1-on-refusal rule.
+- `docs/index.md`: the `doctor` entry drops "read-only" and names `--fix` for the auto-memory
+  store.
 - `CHANGELOG.md` `## [Unreleased]` `### Added`: one entry for `fontaine doctor --fix`.
 
 ## Testing Strategy
@@ -249,11 +273,12 @@ Unit tests in `core/memory.rs` over temp stores:
 - a duplicate is collapsed to its first line; a duplicated dangling target removes both lines once;
 - an orphan is linked with `- [stem](file)`, its first line recorded in the edit;
 - an orphan whose stem is not a topic slug (`my notes.md`, `Notes.md`), one that would name the
-  index (`memory.md`), and one at the line or byte cap are skipped with a reason and left alone;
+  index (`memory.md`), one at the line or byte cap, and one a line beyond the 200-line cap
+  already links are skipped with a reason and left alone;
 - `EscapingLink`, `UnloadedTarget`, `IndexTruncated`, `IndexUnusable`, `StoreUnusable` and
   `StoreMissing` produce no edits;
-- an index that is a link, not UTF-8, or over `SCAN_LIMIT` makes `plan_repair` error, and an index
-  that is a directory is refused;
+- an index over `SCAN_LIMIT` makes `plan_repair` return `Err`; an index that is a link, not UTF-8,
+  or a directory yields an empty plan;
 - `apply_repair` refuses when the index changed after planning, and refuses when a linked topic file
   became a link; a failed write leaves the index as it was;
 - `confirm_repair` over in-memory streams: `y`, `yes`, ` YES ` apply; `n`, `` and EOF decline; the
