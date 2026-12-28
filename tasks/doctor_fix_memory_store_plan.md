@@ -44,9 +44,10 @@ built and only touches the Memory section: no other section's findings are cured
 configuration file is ever written.
 
 Exit codes: as today (`0` no `fail`, `1` any `fail`) judged on the **post-fix** report, plus `1`
-when `--fix` refused to run (no terminal, a store it will not rewrite, or an index `plan_repair`
-could not read) so a refusal is never mistaken for a clean run. The refusal reason (for a
-`plan_repair` error, the error chain) goes to stderr; the report still renders on stdout.
+when `--fix` refused to run (no confirming terminal — a piped stdin or a `fontaine -p` run — a
+store it will not rewrite, or an index `plan_repair` could not read) so a refusal is never
+mistaken for a clean run. The refusal reason (for a `plan_repair` error, the error chain) goes to
+stderr; the report still renders on stdout.
 
 ### The repair plan (core/memory.rs)
 
@@ -102,12 +103,13 @@ parser:
    first line number — keep the first line number and remove each later distinct line number,
    ignoring a repeat of the first, so a line that links the same target twice
    (`[a](a.md) [b](a.md)`) is kept whole. Deduplicated by line number, so a duplicated line that
-   is also dangling is removed once. Each `Remove` carries `targets`: every target the removed
-   line linked, normalized with `normalized_target` and deduplicated — the finding's target and
-   any other link on the line — so `apply_fix` builds the audit record and its detail from the
-   plan with no second `check`. A line is removed whole, which also drops anything else it
-   linked — a live target unlinked that way shows up as an `OrphanFile` on the next run, and a
-   second `--fix` links it (see Trade-offs).
+   is also dangling is removed once. Each `Remove` carries `targets`: the targets `check` tracks
+   on the removed line — non-web, non-escaping and `.md`-suffixed — normalized with
+   `normalized_target` and deduplicated — the finding's target and any other link on the line —
+   so `apply_fix` builds the audit record and its detail from the plan with no second `check`. A
+   line is removed whole, which also drops anything else it linked — a live target unlinked that
+   way shows up as an `OrphanFile` on the next run, and a second `--fix` links it (see
+   Trade-offs).
 4. Appends, for each `OrphanFile` in `files()` order: the line is `- [<stem>](<file>)`, where
    `<stem>` is the file name with a case-insensitive `.md` suffix removed — `files()` admits
    `Notes.MD`, so no `strip_suffix(".md")` and no `expect` — and the strict rule below skips such
@@ -163,10 +165,11 @@ why.
 `doctor_cmd::run` builds the plan once with `plan_repair(store)` — `build_report` returns the
 memory store path and `Dirs` alongside the report so `run` has them — and gates on that one
 plan: a plan with no edits means no terminal check, no prompt and nothing written. When the plan
-has edits and `std::io::stdin().is_terminal()`, it opens the confirmation, writing the prompt to
-stderr and reading stdin — the pattern of `auto_mode::confirm` and `plugin.rs`. A piped or empty
-stdin cannot answer, so a script, a `fontaine -p` run and the agent's own `shell` tool all get
-the refusal instead of a prompt. There is no `--yes` and no flag to skip the confirmation.
+has edits and `!cli.print && std::io::stdin().is_terminal()`, it opens the confirmation, writing
+the prompt to stderr and reading stdin — the pattern of `auto_mode::confirm` and `plugin.rs`. A
+piped or empty stdin cannot answer, and a `fontaine -p` run is headless even with a terminal
+stdin, so a script, a `fontaine -p` run and the agent's own `shell` tool all get the refusal
+instead of a prompt. There is no `--yes` and no flag to skip the confirmation.
 `plan_repair`'s `Err` is reported on stderr through the error chain and exits 1, like the other
 refusals.
 
@@ -235,13 +238,14 @@ row; its skip lines, if any, still go to stderr.
    there; add `Edit`, `Skipped`, `RepairPlan`, `plan_repair`, `apply_repair`, `confirm_repair`
    with the rules above; unit tests in the existing `mod tests`.
 2. `rust/fontaine/src/cli.rs`: add `--fix` to `DoctorArgs` with its help text.
-3. `rust/fontaine/src/doctor_cmd.rs`: have `build_report` return the memory store path and `Dirs`
-   alongside the report; add `apply_fix(dirs, store, plan, input, out)`; in `run`, when `args.fix`
-   is set, build the plan once with `plan_repair` (an `Err` goes to stderr through the error chain
-   and exits 1), gate on `stdin().is_terminal()` only when the plan has edits, run `apply_fix`
-   with that plan, replace the Memory section with the rebuilt one plus the `fixed` rows, print
-   any note on stderr and take the exit code from the post-fix report (1 on refusal); unit tests
-   over `apply_fix` with in-memory streams.
+3. `rust/fontaine/src/doctor_cmd.rs`: have `build_report` return the report plus `Option<Dirs>`
+   and `Option<PathBuf>` for the memory store, `None` only when the directories could not be
+   resolved; `--fix` does nothing without them. Add `apply_fix(dirs, store, plan, input, out)`;
+   in `run`, when `args.fix` is set, build the plan once with `plan_repair` (an `Err` goes to
+   stderr through the error chain and exits 1), gate on `!cli.print && stdin().is_terminal()` only
+   when the plan has edits, run `apply_fix` with that plan, replace the Memory section with the
+   rebuilt one plus the `fixed` rows, print any note on stderr and take the exit code from the
+   post-fix report (1 on refusal); unit tests over `apply_fix` with in-memory streams.
 4. `rust/fontaine/tests/doctor_cmd.rs`: integration tests (below) over the sandbox harness.
 5. `tasks/fontaine_harness_plan.md` `## Decisions`, `### Config`: a dated 2026-12-28 line that
    amends the 2026-11-03 read-only entry (#1058) — Claude Code's `doctor` has no repair mode;
@@ -272,9 +276,6 @@ row; its skip lines, if any, still go to stderr.
 - **One pass per run.** Removing a dangling line that also linked a live topic turns that topic
   into an orphan, which the *next* `--fix` links. Iterating to a fixpoint inside one run would hide
   a second round of edits behind one confirmation; the second round is shown on its own.
-- **A strict orphan rule** (`slug(stem) == file`). Files saved through the `memory` tool always
-  qualify; a hand-created `Notes.md` or `my notes.md` is left alone and named as an orphan rather
-  than written as a link `check` would parse as a different target.
 - **Removals rather than rewrites.** A dangling line is deleted whole; rewriting it to keep its
   description would be inventing index content.
 
@@ -304,9 +305,9 @@ row; its skip lines, if any, still go to stderr.
 - `docs/permissions.md`: the audit-log paragraph notes that `doctor --fix` writes one
   `memory`/`doctor_fix` record per edit straight through `AuditLog::append` — `tool = memory`,
   `agent_id = user`, `tier = human`, `rule = doctor_fix`, `permission_mode = doctor` — with no
-  ledger record and no `tool_decision`/`gate_decision` telemetry counterpart; the `permission_mode`
-  note states `doctor` is not a session mode; the "Your own shell commands" section says `!` is
-  no longer the only human-written audit record.
+  ledger record and no `tool_decision`/`gate_decision` telemetry counterpart; the same paragraph
+  notes that `permission_mode = doctor` is not a session mode; the "Your own shell commands"
+  section says `!` is no longer the only human-written audit record.
 - `docs/telemetry.md`: the `tool_decision` section notes that a `doctor --fix` edit produces no
   telemetry event (its `memory`/`doctor_fix` audit record has no telemetry counterpart), leaving
   `!`/`user_shell` as the only human-written record that reaches telemetry.
@@ -329,8 +330,8 @@ Unit tests in `core/memory.rs` over temp stores:
   unclosed code fence are skipped with a reason and left alone;
 - a `Remove` edit carries the targets its line linked, and the `fixed` row and audit record are
   built from them without a second `check`;
-- `EscapingLink`, `UnloadedTarget`, `IndexTruncated`, `IndexUnusable`, `StoreUnusable` and
-  `StoreMissing` produce no edits;
+- `EscapingLink`, `UnloadedTarget`, `IndexUnusable`, `StoreUnusable` and `StoreMissing` produce
+  no edits; an index over the cap whose only finding is `IndexTruncated` yields an empty plan;
 - an index over `SCAN_LIMIT` makes `plan_repair` return `Err`; an index that is a link, not UTF-8,
   or a directory yields an empty plan;
 - `apply_repair` refuses when the index changed after planning, and refuses when a linked topic file
