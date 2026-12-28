@@ -94,11 +94,11 @@ parser:
    `IndexUnusable` — yields an empty plan: those are report-only (a link is never followed, a
    foreign directory is never rebuilt, an `ok` has nothing to cure).
 2. `let text = read_index_text(&dir.join(INDEX_FILE))?.unwrap_or_default();` — the one read that
-   is rewritten. Its `?` is reached only by an index over `SCAN_LIMIT`, the one refusal `check`
-   reports as `IndexTruncated` instead of `IndexUnusable`, so it makes `plan_repair` return `Err`
-   rather than an edit; `run` reports that error chain on stderr as a refusal, exits 1, prompts
-   nothing and writes nothing. A missing index is `""` (the append then creates `MEMORY.md`, as
-   `save`'s append does).
+   is rewritten. Its `?` is reached by an index over `SCAN_LIMIT` or one not valid UTF-8 past the
+   `MAX_INDEX_BYTES` prefix — neither is `IndexUnusable` to `check`, which validates only that
+   prefix — so it makes `plan_repair` return `Err` rather than an edit; `run` reports that error
+   chain on stderr as a refusal, exits 1, prompts nothing and writes nothing. A missing index is
+   `""` (the append then creates `MEMORY.md`, as `save`'s append does).
 3. Removals: the line of every `DanglingEntry`, and every `DuplicateEntry` line other than its
    first line number — keep the first line number and remove each later distinct line number,
    ignoring a repeat of the first, so a line that links the same target twice
@@ -166,10 +166,8 @@ why.
 memory store path and `Dirs` alongside the report so `run` has them — and gates on that one
 plan: a plan with no edits means no terminal check, no prompt and nothing written. When the plan
 has edits and `!cli.print && std::io::stdin().is_terminal()`, it opens the confirmation, writing
-the prompt to stderr and reading stdin — the pattern of `auto_mode::confirm` and `plugin.rs`. A
-piped or empty stdin cannot answer, and a `fontaine -p` run is headless even with a terminal
-stdin, so a script, a `fontaine -p` run and the agent's own `shell` tool all get the refusal
-instead of a prompt. There is no `--yes` and no flag to skip the confirmation.
+the prompt to stderr and reading stdin — the pattern of `auto_mode::confirm` and `plugin.rs`. There
+is no `--yes` and no flag to skip the confirmation.
 `plan_repair`'s `Err` is reported on stderr through the error chain and exits 1, like the other
 refusals.
 
@@ -209,7 +207,9 @@ human repair rather than a model write:
 ### Report
 
 After a successful apply the Memory section is rebuilt from a fresh `check` (the post-fix state)
-and each applied edit is inserted into it as an `ok` finding with subject `fixed`, after the two
+with `report::memory_section(store, auto, &findings)` — `build_report` returns the same
+`Option<bool>` it passed to it, so the rebuilt section keeps the real `auto memory` row — and
+each applied edit is inserted into it as an `ok` finding with subject `fixed`, after the two
 leading `store` and `auto memory` rows `memory_section` always writes and before the check's own
 findings. `Finding::ok` becomes `pub` in `core/doctor_report.rs`, beside the already `pub`
 `Finding::warn`, so `doctor_cmd` can build the row; the detail is built from the `Edit` — the
@@ -238,14 +238,16 @@ row; its skip lines, if any, still go to stderr.
    there; add `Edit`, `Skipped`, `RepairPlan`, `plan_repair`, `apply_repair`, `confirm_repair`
    with the rules above; unit tests in the existing `mod tests`.
 2. `rust/fontaine/src/cli.rs`: add `--fix` to `DoctorArgs` with its help text.
-3. `rust/fontaine/src/doctor_cmd.rs`: have `build_report` return the report plus `Option<Dirs>`
-   and `Option<PathBuf>` for the memory store, `None` only when the directories could not be
-   resolved; `--fix` does nothing without them. Add `apply_fix(dirs, store, plan, input, out)`;
-   in `run`, when `args.fix` is set, build the plan once with `plan_repair` (an `Err` goes to
-   stderr through the error chain and exits 1), gate on `!cli.print && stdin().is_terminal()` only
-   when the plan has edits, run `apply_fix` with that plan, replace the Memory section with the
-   rebuilt one plus the `fixed` rows, print any note on stderr and take the exit code from the
-   post-fix report (1 on refusal); unit tests over `apply_fix` with in-memory streams.
+3. `rust/fontaine/src/doctor_cmd.rs`: have `build_report` return the report plus `Option<Dirs>`,
+   `Option<PathBuf>` for the memory store and the `Option<bool>` it passed to `memory_section`
+   for `[memory] auto`; the first two are `None` only when the directories could not be
+   resolved, and `--fix` does nothing without them. Add `apply_fix(dirs, store, plan, input,
+   out)`; in `run`, when `args.fix` is set, build the plan once with `plan_repair` (an `Err` goes
+   to stderr through the error chain and exits 1), gate on `!cli.print && stdin().is_terminal()`
+   only when the plan has edits, run `apply_fix` with that plan, replace the Memory section with
+   the rebuilt one (from `check` and the returned `auto`) plus the `fixed` rows, print any note
+   on stderr and take the exit code from the post-fix report (1 on refusal); unit tests over
+   `apply_fix` with in-memory streams.
 4. `rust/fontaine/tests/doctor_cmd.rs`: integration tests (below) over the sandbox harness.
 5. `tasks/fontaine_harness_plan.md` `## Decisions`, `### Config`: a dated 2026-12-28 line that
    amends the 2026-11-03 read-only entry (#1058) — Claude Code's `doctor` has no repair mode;
@@ -298,9 +300,10 @@ row; its skip lines, if any, still go to stderr.
   the `--fix` exception and the cure table (which findings are cured and which are report-only);
   the flag table gains `--fix`; the exit-code section gains "and `1` when `--fix` refused to run";
   the Memory section points at the cures.
-- `docs/memory.md` `## Integrity checks`: a `## Curing` paragraph — the `--fix` cure table, the
-  terminal confirmation with no `--yes` and the headless refusal, the caps refusal, and that every
-  edit is an audit record.
+- `docs/memory.md`: the `## Integrity checks` opening sentence ("never changes either") gains the
+  `--fix` exception; a new top-level `## Curing` section after `## Integrity checks` holds the
+  `--fix` cure table, the terminal confirmation with no `--yes` and the headless refusal, the caps
+  refusal, and that every edit is an audit record.
 - `docs/headless.md`: the `doctor` command-table row gains `--fix` and the exit-1-on-refusal rule.
 - `docs/permissions.md`: the audit-log paragraph notes that `doctor --fix` writes one
   `memory`/`doctor_fix` record per edit straight through `AuditLog::append` — `tool = memory`,
@@ -323,17 +326,19 @@ Unit tests in `core/memory.rs` over temp stores:
 - a duplicate is collapsed to its first line; a line linking the same target twice
   (`[a](a.md) [b](a.md)`) is kept whole; a duplicated dangling target removes both lines once;
 - an orphan is linked with `- [stem](file)`, its first line recorded in the edit;
+- an orphan linked only inside a closed fenced code block is linked with `- [<stem>](<file>)`;
 - an orphan whose stem is not a topic slug (`my notes.md`, `Notes.md`, `Notes.MD`), one that
   would name the index (`memory.md`), one at the line or byte cap, one a non-fenced line beyond
   the 200-line cap already links (in any spelling `check` normalizes to the file, such as
-  `./notes.md`), one linked only inside a fenced code block, and one in an index ending inside an
-  unclosed code fence are skipped with a reason and left alone;
+  `./notes.md`), and one in an index ending inside an unclosed code fence are skipped with a
+  reason and left alone;
 - a `Remove` edit carries the targets its line linked, and the `fixed` row and audit record are
   built from them without a second `check`;
 - `EscapingLink`, `UnloadedTarget`, `IndexUnusable`, `StoreUnusable` and `StoreMissing` produce
   no edits; an index over the cap whose only finding is `IndexTruncated` yields an empty plan;
-- an index over `SCAN_LIMIT` makes `plan_repair` return `Err`; an index that is a link, not UTF-8,
-  or a directory yields an empty plan;
+- an index over `SCAN_LIMIT`, or one not valid UTF-8 past the `MAX_INDEX_BYTES` prefix, makes
+  `plan_repair` return `Err`; an index that is a link, a directory, or not valid UTF-8 within
+  that prefix yields an empty plan;
 - `apply_repair` refuses when the index changed after planning, and refuses when a linked topic file
   became a link; a failed write leaves the index as it was;
 - `confirm_repair` over in-memory streams: `y`, `yes`, ` YES ` apply; `n`, `` and EOF decline; the
