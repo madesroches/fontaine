@@ -45,9 +45,12 @@ configuration file is ever written.
 
 Exit codes: as today (`0` no `fail`, `1` any `fail`) judged on the **post-fix** report, plus `1`
 when `--fix` refused to run (no confirming terminal — a piped stdin or a `fontaine -p` run — a
-store it will not rewrite, or an index `plan_repair` could not read) so a refusal is never
-mistaken for a clean run. The refusal reason (for a `plan_repair` error, the error chain) goes to
-stderr; the report still renders on stdout.
+store it will not rewrite, an index `plan_repair` could not read, or an `apply_repair` that
+failed), and plus `1` when the index was written but an audit record could not be appended
+afterwards (the repair happened and the trail does not show it), so a refusal or an unrecorded
+repair is never mistaken for a clean run. The refusal reason (for a `plan_repair` or
+`apply_repair` error, the error chain) and the audit failure go to stderr; the report still
+renders on stdout.
 
 ### The repair plan (core/memory.rs)
 
@@ -181,7 +184,18 @@ refusals.
 The confirm/apply/audit step applies that one plan:
 
 ```rust
-enum FixOutcome { Nothing, Declined, Refused(String), Applied(Vec<String>) }
+enum FixOutcome {
+    Nothing,
+    Declined,
+    /// Nothing was written; the reason, or the error chain of a failed apply.
+    Refused(String),
+    /// The index was written: `rows` are the `fixed` report rows, and `audit_error` is the error
+    /// chain of an audit append that failed after the write (nothing else about the repair failed).
+    Applied {
+        rows: Vec<String>,
+        audit_error: Option<String>,
+    },
+}
 fn apply_fix(
     dirs: &Dirs,
     store: &Path,
@@ -192,7 +206,12 @@ fn apply_fix(
 ```
 
 `apply_fix` returns `Nothing` without prompting when the plan has no edits; otherwise it calls
-`confirm_repair(plan, input, out)` and returns `Declined` when the answer is not `y` or `yes`.
+`confirm_repair(plan, input, out)` and returns `Declined` when the answer is not `y` or `yes`. An
+`apply_repair` `Err` — the index changed while the prompt sat open, an `Edit::Link` file became a
+link, the atomic write failed — becomes `Refused` carrying the error chain, with nothing written;
+so does an audit log that could not be opened before the write. An `append` that fails after the
+index was written returns `Applied` with `audit_error` set, which `run` reports on stderr and
+exits 1 on.
 
 ### Auditing
 
@@ -257,8 +276,9 @@ row; its skip lines, if any, still go to stderr.
    only when the plan has edits (writing `skip_lines(&plan)` to stderr when it has none), run
    `apply_fix` with that plan — `apply_fix` owns the prompt through `confirm_repair` — and replace
    the Memory section with the rebuilt one (from `check` and the returned `auto`) plus the `fixed`
-   rows, print any note on stderr and take the exit code from the post-fix report (1 on refusal);
-   unit tests over `apply_fix` with in-memory streams.
+   rows, print any note, a `Refused` reason and an `Applied`'s `audit_error` chain on stderr, and
+   take the exit code from the post-fix report, `1` on a refusal or on an `Applied` whose
+   `audit_error` is `Some`; unit tests over `apply_fix` with in-memory streams.
 4. `rust/fontaine/tests/doctor_cmd.rs`: integration tests (below) over the sandbox harness.
 5. `tasks/fontaine_harness_plan.md` `## Decisions`, `### Config`: a dated 2026-12-28 line that
    amends the 2026-11-03 read-only entry (#1058) — Claude Code's `doctor` has no repair mode;
@@ -377,6 +397,10 @@ terminal):
 
 - a store with a dangling line, an orphan and a duplicate: `doctor --fix` exits non-zero, prints the
   refusal on stderr, and leaves every store file byte-identical with no audit record written;
+- a warning-only store with edits (a single linkable `notes.md` orphan, or two `MEMORY.md` lines
+  linking the same existing topic), where the check has no `fail` and the refusal is the only thing
+  that can set the exit code: `doctor --fix` exits 1, prints the refusal on stderr, and leaves
+  every store file byte-identical with no audit record written;
 - `doctor --fix` on a clean store exits 0 and changes nothing;
 - `doctor --fix --format=json` reports the store's findings and no `fixed` row when nothing was
   applied;
