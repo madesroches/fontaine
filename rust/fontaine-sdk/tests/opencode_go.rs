@@ -25,6 +25,12 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 
 const SESSION: &str = "11111111-2222-4333-8444-555555555555";
 
+const USAGE: &str = r#"{"usage": {
+    "rolling": {"status": "ok", "percent": 12, "resetsAt": "2026-08-12T15:09:04.847Z"},
+    "weekly":  {"status": "ok", "percent": 8,  "resetsAt": "2026-08-17T00:00:00.847Z"},
+    "monthly": {"status": "rate-limited", "percent": 100, "resetsAt": "2026-08-19T00:31:53.847Z"}
+}}"#;
+
 fn signed_in_world(server: &MockServer) -> World {
     signed_in_world_with(server, "")
 }
@@ -251,6 +257,33 @@ async fn listing_goes_to_the_models_route_with_a_bearer_token_and_checks_the_mod
     assert!(err.to_string().contains("kimi-k3"), "{err}");
     let request = only_request(&server, "/v1/models").await;
     assert_eq!(header(&request, "authorization"), Some("Bearer at-1"));
+}
+
+#[tokio::test]
+async fn a_resolved_handle_carries_the_go_quota_source() {
+    let server = gateway().await;
+    Mock::given(method("GET"))
+        .and(path("/v1/usage"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(USAGE))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let w = signed_in_world(&server);
+    let handle = resolve(&w, "kimi-k3").await.unwrap();
+    let source = handle
+        .quota
+        .expect("the account shows its Go subscription quota");
+    assert_eq!(source.name(), "opencode-go");
+    let quota = source.fetch().await.unwrap();
+    let labels: Vec<&str> = quota.windows.iter().map(|w| w.label.as_str()).collect();
+    assert_eq!(labels, ["month", "7d", "5h"]);
+    assert_eq!(quota.windows[0].used_ratio, 1.0);
+    assert_eq!(quota.windows[1].used_ratio, 0.08);
+    assert_eq!(quota.windows[2].used_ratio, 0.12);
+
+    let request = only_request(&server, "/v1/usage").await;
+    assert_eq!(header(&request, "authorization"), Some("Bearer at-1"));
+    common_headers(&request);
 }
 
 #[tokio::test]

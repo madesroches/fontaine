@@ -14,7 +14,7 @@ This page helps you choose a kind and shows a minimal example of each;
 | `openai-compatible` | Any Chat Completions server | Chat Completions | `base_url` required | optional | unpriced | `quota = "kimi"` |
 | `kimi` | Kimi for Coding | Chat Completions | `https://api.kimi.com/coding/v1` | optional | unpriced | quota display |
 | `ollama` | Local Ollama | `/api/chat` | `http://localhost:11434` | optional | priced if catalog lists it | `context_tokens`, `think` |
-| `opencode-go` | OpenCode Go | four wires, per model | `https://opencode.ai/inference/go` | sign-in | unpriced | `wires` |
+| `opencode-go` | OpenCode Go | four wires, per model | `https://opencode.ai/inference/go` | sign-in | unpriced | `wires`, quota display |
 | `databricks` | Databricks AI Gateway | four wires, per model | `base_url` required | required (Bearer) | estimated (list price) | `wires`, `model_facts`, `thinking_off` |
 | `openrouter` | OpenRouter | Chat Completions | `https://openrouter.ai/api/v1` | required | priced | prompt caching, `thinking_off` |
 | `claude-subscription` | Claude Max or Ultra via the Claude CLI | Messages, via the CLI | none | the CLI's login | unpriced | native web search, plan quota |
@@ -144,7 +144,10 @@ model = "local/qwen3:4b"
 ## `opencode-go`
 
 No key: sign in with `/login <account>`. Add the account, edit its keys and sign in from `/accounts`. `wires` overrides the built-in routing. `prompt_caching`
-defaults to off.
+defaults to off. The account shows its 5-hour, weekly and monthly Go usage in the
+[status bar](tui.md#status-bar) with no `quota` key, read from
+`https://opencode.ai/zen/go/v1/usage` with the account's sign-in (a custom `base_url` reads
+`<base>/v1/usage`).
 
 ```toml
 [accounts.go]

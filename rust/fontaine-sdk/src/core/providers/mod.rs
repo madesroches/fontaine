@@ -44,6 +44,7 @@ pub mod ollama;
 pub mod openai;
 pub mod openai_compatible;
 pub mod opencode_go;
+pub mod opencode_go_quota;
 pub mod openrouter;
 mod reasoning_parts;
 mod simple;

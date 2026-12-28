@@ -27,6 +27,7 @@ use super::device_flow::{
 };
 use super::list_ids;
 use super::multi_wire::WireClients;
+use super::opencode_go_quota::GoQuota;
 use super::token_source::{Refresher, TokenSource};
 use super::{
     AccountClient, Billing, CacheScope, ConnectContext, ConnectError, CredentialPolicy,
@@ -35,6 +36,7 @@ use super::{
 use crate::core::RuntimeError;
 use crate::core::config::{Account, Wire};
 use crate::core::credentials::{self, OAuthTokens, StoredCredential};
+use crate::core::quota::QuotaSource;
 use crate::core::transport::{AuthPlacement, Decorated, Decoration, reqwest_client};
 use crate::tools::error_chain::chain;
 use crate::tools::tls::LoadedNetwork;
@@ -123,6 +125,10 @@ impl Provider for OpencodeGo {
             })?;
             headers.push((HeaderName::from_static("x-opencode-session"), value));
         }
+        let quota = Arc::new(
+            GoQuota::new(ctx.network, ctx.base_url(), headers.clone(), source.clone())
+                .map_err(|e| ctx.error(e))?,
+        );
         let base_client = ctx.http()?;
         let http = |placement: AuthPlacement| {
             Ok::<_, ConnectError>(Decorated::new(
@@ -159,6 +165,7 @@ impl Provider for OpencodeGo {
             },
             listing: openai(None, format!("{base}/v1"))?,
             overrides: ctx.account.wires.clone().unwrap_or_default(),
+            quota,
         }))
     }
 
@@ -204,6 +211,7 @@ struct GoClient {
     wires: WireClients,
     listing: OpenAI,
     overrides: BTreeMap<String, Wire>,
+    quota: Arc<GoQuota>,
 }
 
 impl GoClient {
@@ -229,6 +237,10 @@ impl AccountClient for GoClient {
 
     fn catalog_vendor(&self) -> Option<ProviderId> {
         Some(vendor("opencode-go"))
+    }
+
+    fn quota_source(&self) -> Option<Arc<dyn QuotaSource>> {
+        Some(self.quota.clone() as Arc<dyn QuotaSource>)
     }
 
     fn list(&self) -> BoxFuture<'_, Result<Vec<String>, Box<ProviderError>>> {
