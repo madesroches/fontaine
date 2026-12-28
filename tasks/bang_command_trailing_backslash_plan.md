@@ -62,7 +62,7 @@ the `/` test trims its start. A leading-space `!dir C:\` continues the line as i
 
 ## Implementation Steps
 1. `rust/fontaine-tui/src/app.rs`: narrow the rule in `enter` as above.
-2. `rust/fontaine-tui/src/app/tests.rs`: the unit tests below; `rust/fontaine-tui/src/remote/client_ui.rs`: one row in the attach client's table.
+2. `rust/fontaine-tui/src/app/tests.rs`: the unit tests below; `rust/fontaine-tui/src/remote/client_ui.rs`: one row in the attach client's table; `rust/fontaine-tui/tests/tui.rs`: the integration test below.
 3. `docs/terminal.md`, `docs/tui.md`: state the rule's scope.
 4. `CHANGELOG.md`: a Fixed entry naming the bug: a `!` command ending in `\` lost the backslash
    and did not run.
@@ -71,6 +71,7 @@ the `/` test trims its start. A leading-space `!dir C:\` continues the line as i
 - `rust/fontaine-tui/src/app.rs`
 - `rust/fontaine-tui/src/app/tests.rs`
 - `rust/fontaine-tui/src/remote/client_ui.rs` (one table row in an existing test)
+- `rust/fontaine-tui/tests/tui.rs` (one new integration test)
 - `docs/terminal.md`
 - `docs/tui.md`
 - `CHANGELOG.md`
