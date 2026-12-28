@@ -170,6 +170,10 @@ attach button's visibility does not change.
   that has not reported yet are different situations, and only one of them is the person's to act
   on.
 
+## Decisions
+
+- AFK: 2026-02-14: A project binding's session that ended while the app was away stays in `App::sessions`, hidden by `App::groups` past `IDLE_CUTOFF` rather than reaped, because reaping would drop the mirror a late redial reappears into in place and forget a resume point the host may still resume from, while the retained row's only visible cost — a hidden name still counted by `friendly_names` — belongs to no part of #1062.
+
 ## Documentation
 
 - `docs/android.md` — the images section gains the "not connected yet" refusal; nothing else in it
@@ -194,14 +198,3 @@ taps are host-testable by design):
   message instead of keeping the images.
 - Manual: none required beyond the above — the failing sequence is entirely inside `App` and
   `Input`, and the device adds only the activity's pause/resume calls that the tests make directly.
-
-## Open Questions
-
-- Deleting the supersede rule leaves a project binding's session that ended while the app was away
-  in `App::sessions` for the activity's lifetime: `App::groups` only hides its row, so the session
-  keeps its whole `Mirror` transcript, its `friendly_names` slot (an invisible row sharing a
-  visible row's base name flips `shared` and labels the visible one `#2` with no `#1` on screen)
-  and its `ResumePoints` entry, since the removed `resume.forget` loop was the only `forget`
-  besides `run_session`'s own cleanup. Whether to reap a down row once it has been down past
-  `IDLE_CUTOFF`, beside where `groups` hides it, or to accept the retained hidden row as a cost is
-  for the user to decide.
