@@ -346,6 +346,11 @@ All notable changes are recorded here. The format follows
   continuation and inserted a newline instead, so the command did not run and the next Enter ran
   what was left (on Windows `!dir C:\` became `dir C:`). The continuation now applies to message
   text only, and a `!` or `/` line is submitted as typed (#1050).
+- The Android app no longer drops the session on screen when a sibling session of the same project
+  binding redials after a pause: a session coming up no longer ends its down siblings, so the
+  selected session keeps its transcript and its images can still be sent. An image-only message to
+  a session that has not reported its status yet now says to wait for it to connect instead of
+  saying the host's fontaine cannot receive images (#1062).
 
 ## [0.2.0] - 2026-12-08
 

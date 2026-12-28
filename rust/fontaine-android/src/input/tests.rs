@@ -1,7 +1,9 @@
-use fontaine_remote::{AttachError, ClientEvent, ClientMsg, ControllerEvent};
+use std::time::Instant;
+
+use fontaine_remote::{AttachError, BindingScope, ClientEvent, ClientMsg, ControllerEvent};
 
 use super::*;
-use crate::app::fixtures::{event, paired, session_key, ticket, up};
+use crate::app::fixtures::{binding, event, paired, session_key, ticket, up};
 use crate::composer_images::Thumb;
 use serde_json::json;
 
@@ -574,6 +576,41 @@ fn a_pairing_that_puts_up_another_session_abandons_images_in_flight() {
     rig.input()
         .settle_images(session_key(9), ImageOutcome::Kept);
     assert!(rig.images.is_empty() && !rig.images.is_sending());
+    assert!(rig.field.is_empty());
+}
+
+#[test]
+fn a_sibling_redial_after_the_picker_keeps_the_image_message() {
+    let mut app = App::new();
+    app.set_bindings(vec![binding(1, BindingScope::Project)]);
+    for seed in [5, 6] {
+        app.on_controller_event(up(seed, 1));
+        app.on_controller_event(ControllerEvent::Session(
+            session_key(seed),
+            event(json!({
+                "kind": "status",
+                "status": { "mode": "manual", "model": "m", "images": true },
+            })),
+        ));
+    }
+    app.open_session(session_key(5));
+    let mut rig = Rig::new(app);
+    assert_eq!(rig.input().attach_image(vec![1, 2, 3], thumb()), Added::Yes);
+    rig.field.replace_all("look");
+    rig.app.picker_opened();
+    rig.app.pause();
+    rig.app.resume(Instant::now());
+    rig.app.on_controller_event(up(6, 1));
+    rig.app.on_controller_event(up(5, 1));
+    let effects = rig.tap(Tap::SubmitField);
+    assert!(
+        effects.iter().any(|e| matches!(
+            e,
+            Effect::Perform(crate::app::Action::SendAll(frames)) if frames.len() == 2
+        )),
+        "{effects:?}"
+    );
+    assert!(rig.images.is_sending());
     assert!(rig.field.is_empty());
 }
 

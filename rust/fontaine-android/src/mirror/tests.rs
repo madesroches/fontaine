@@ -686,11 +686,22 @@ fn a_link_that_ends_without_a_reply_keeps_the_images_and_says_so() {
 
 #[test]
 fn refusals_keep_the_images_unlocked() {
-    // No capability.
+    // No status yet: the host may well take images, so it is told to wait.
     let mut app = paired();
     let mut images = one_image();
     assert!(app.send_prompt("", &mut images).is_none());
+    assert_eq!(app.view().notice, Some(IMAGES_NOT_READY));
+    assert!(!app.view().images_allowed);
+    assert!(!images.is_sending() && images.len() == 1);
+    // No capability.
+    let mut app = paired();
+    app.on_client_event(event(json!({
+        "kind": "status",
+        "status": { "mode": "manual", "model": "m" },
+    })));
+    assert!(app.send_prompt("", &mut images).is_none());
     assert_eq!(app.view().notice, Some(IMAGES_OLD_HOST));
+    assert!(!app.view().images_allowed);
     assert!(!images.is_sending() && images.len() == 1);
     // A command line.
     let mut app = paired();
