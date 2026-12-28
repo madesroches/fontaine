@@ -43,24 +43,27 @@ code (`procgroup.rs`, `child_env.rs`, `websearch.rs`, `managed_search.rs`).
   links nothing about Windows or WSL.
 
 The minimal child environment a `command` gets is `tools::child_env::base_env`
-(`rust/fontaine-sdk/src/tools/child_env.rs:3-30`): `PATH`, `SYSTEMROOT`, `SYSTEMDRIVE`,
-`COMSPEC`, `PATHEXT`, `USERPROFILE`, `APPDATA`, `LOCALAPPDATA`, `PROGRAMFILES`, `PROGRAMDATA`,
-`WINDIR`, `HOME`, `USER`, `TMP`/`TEMP`, and locale variables, with no `[env]` and no other
-parent variables (`docs/configuration.md:1452`). That set includes what `wsl.exe` needs.
+(`rust/fontaine-sdk/src/tools/child_env.rs:3-30`): `PATH`, `HOME`, `USER`, `LOGNAME`, `SHELL`,
+`LANG`, `LC_ALL`, `LC_CTYPE`, `TERM`, `TMPDIR`, `TMP`, `TEMP`, `TZ`, `SYSTEMROOT`,
+`SYSTEMDRIVE`, `COMSPEC`, `PATHEXT`, `USERPROFILE`, `APPDATA`, `LOCALAPPDATA`, `PROGRAMFILES`,
+`PROGRAMDATA`, `WINDIR`, `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_CACHE_HOME`, with no `[env]`
+and no other parent variables (`docs/configuration.md:1452`). That set includes what `wsl.exe`
+needs; no docs page lists it today.
 
 ## Design
 
 Documentation only, in two pages, with the detail in one place:
 
-- `docs/tools.md` **"Your own SearXNG"** owns the detail: a short WSL subsection after the
-  existing `docker run` example, plus a corrected statement of the Windows stop in the existing
-  paragraph.
+- `docs/tools.md` **"Your own SearXNG"** owns the detail: a short WSL subsection at the end of
+  the section, after the `command` paragraph (before "Provider-native search is outside the
+  guardian…"), plus a corrected statement of the Windows stop in that paragraph.
 - `docs/tools.md` **"Default search"** gains one sentence: `docker`/`podman` must be on
   Fontaine's own `PATH`, so on Windows a runtime installed only inside WSL is not found and the
   startup warning fires even though docker runs inside the distro; point at the WSL recipe under
   "Your own SearXNG".
 - `docs/configuration.md` `[websearch]` `command` row: keep it short, state the Windows stop as
-  a kill and link to the tools.md section that explains what a container command must then do.
+  a kill and link to the WSL subsection under "Your own SearXNG" in tools.md, which explains
+  what a container command must then do.
 
 The WSL subsection states, in this order:
 
@@ -70,9 +73,9 @@ The WSL subsection states, in this order:
    fontaine-wsl-searxng -p 127.0.0.1:8080:8080 -v /mnt/c/<data dir>/searxng/settings.yml:/etc/searxng/settings.yml:ro
    docker.io/searxng/searxng:latest"]` — one TOML line per array element so it stays readable,
    `<distro>` and the data directory placeholders named in the surrounding text.
-2. The minimal child environment is enough for `wsl.exe`: the variables listed above are what it
-   needs, and `[env]` is not passed to it (already stated at `configuration.md:1452`; tools.md
-   points there rather than repeating the list).
+2. The minimal child environment includes what `wsl.exe` needs, and `[env]` is not passed to it:
+   the page names the whole set the child gets (the full `BASE_ENV` list in Current State) and
+   links `configuration.md:1452` for the `[env]` exclusion, which is stated there.
 3. A port published on `127.0.0.1` inside the distro is reachable from Windows at the same
    address by WSL's localhost forwarding, so `base_url = "http://127.0.0.1:8080"` needs no port
    proxy.
@@ -81,14 +84,15 @@ The WSL subsection states, in this order:
    `<data dir>/searxng/settings.yml`. Every argument of `command` is read by the program inside
    WSL, so the bind-mount source must be the WSL view of the file (`/mnt/c/...`), not the
    Windows path, which names no file inside the distro.
-5. The Windows stop: on Windows Fontaine cannot signal a process group, so it kills the process
-   itself and a `docker run` client never forwards a SIGTERM: the container always outlives the
-   session, `--rm` does not remove it, and it keeps the published port. How much is killed
-   depends on how the session ends: the interactive UI's final exit kills the process tree
-   about a second in, inside the exit's two-second budget; a `/resume` or `/branch` switch to
-   another session kills it ten seconds after the switch; a headless `-p` run kills only the
-   process Fontaine spawned (`wsl.exe`), leaving whatever it started running. The next
-   session's `docker run -p 127.0.0.1:8080:8080` fails with "port is already allocated" while
+5. The Windows stop: Fontaine sends no SIGTERM on Windows, so a `docker run` client there is
+   killed and the container keeps running: it always outlives the session, `--rm` does not
+   remove it, and it keeps the published port. How much is killed depends on how the session
+   ends: the interactive UI's final exit kills the process tree once a grace of up to half the
+   remaining two-second exit budget has passed; a `/resume` or `/branch` switch to another
+   session kills it after a grace of up to ten seconds; a headless `-p` run kills only the
+   process Fontaine spawned (`wsl.exe`), sending no signal to the process group it leads, and
+   leaves whatever it started running. The next session's
+   `docker run -p 127.0.0.1:8080:8080` fails with "port is already allocated" while
    the leftover holds the port, but the search still succeeds: Fontaine checks `base_url` right
    after starting the command, and the leftover answers that check before the failing client
    exits. Later searches restart the failing command the same way, and the leftover is never
@@ -98,7 +102,10 @@ The WSL subsection states, in this order:
    script above is for. The cost of that: two sessions at once keep displacing each other —
    each one's `docker rm -f` removes the other's container, whose client then exits, so that
    session's next search restarts the whole command, and alternating searches mean a restart,
-   with its wait for `base_url` to answer (up to `startup_timeout_secs`), on every search.
+   with its wait for `base_url` to answer (up to `startup_timeout_secs`), on every search. A
+   search sent before the replacement container answers fails with a connection error, and the
+   restart's own check that `base_url` answers can be answered by whichever container holds the
+   address before the script removes it.
 
 The existing "Your own SearXNG" paragraph is edited, not duplicated: its stop sentence becomes
 the Unix behavior plus a pointer to the WSL subsection for Windows, so the SIGTERM/`--rm`
@@ -112,30 +119,30 @@ sentence no longer implies the container stops on Windows.
    under [Your own SearXNG](#your-own-searxng).
 2. `docs/tools.md`, **Your own SearXNG**:
    - Reword the stop sentence of the `command` paragraph to state the stop on each way a Unix
-     session ends: the interactive UI's final exit sends SIGTERM to the group and a SIGKILL
-     about a second later, inside the exit's two-second budget; a `/resume` or `/branch` switch
-     to another session sends SIGTERM and then a SIGKILL ten seconds later; a headless `-p` run
-     sends SIGTERM to the group only, with nothing left to send the SIGKILL, and the process
-     Fontaine spawned is killed as the session is torn down. `docker run` forwards the SIGTERM
-     to its container, so `--rm` removes it wherever the signal reaches it; on Windows the stop
-     is a kill, so a `command` that starts a container leaves it running — see the WSL
-     subsection.
+     session ends: the interactive UI's final exit sends SIGTERM to the group, then a SIGKILL
+     once a grace of up to half the remaining two-second exit budget has passed; a `/resume` or
+     `/branch` switch to another session sends SIGTERM and then a SIGKILL after a grace of up to
+     ten seconds; a headless `-p` run sends SIGTERM to the group and kills the process Fontaine
+     spawned as the session is torn down, with nothing left to send the group a SIGKILL.
+     `docker run` forwards the SIGTERM to its container, so `--rm` removes it wherever the
+     signal reaches it; on Windows no SIGTERM is sent, so a `command` that starts a container
+     leaves it running — see the WSL subsection.
    - Reword the sentence after it, which refers back to the 10-second grace, so the figure and
      its claim match: stopping never blocks the session, so a command that ignores SIGTERM is
      not waited for — on a `-p` run the session exits on the SIGTERM alone and the rest of the
-     process group keeps running, on a `/resume` or `/branch` switch the group is killed ten
-     seconds later, and on the interactive exit about a second in.
+     process group keeps running, on a `/resume` or `/branch` switch the group is killed when
+     the ten-second grace runs out, and on the interactive exit when the half-budget grace runs
+     out.
    - Keep the settings-file sentence and have it point into the new subsection for a
      WSL-hosted instance.
-   - Add the subsection `#### WSL on Windows` with the five items from Design, written as
-     user-facing prose: the identifiers in Design 5 are the plan's own notes, not text for the
-     page.
-3. `docs/configuration.md`, `[websearch]` `command` row: correct the stop to the session-end
-   behavior on each path (SIGTERM to the group then a SIGKILL about a second later on the
-   interactive UI's final exit, ten seconds later on a `/resume` or `/branch` switch, SIGTERM
-   alone on a headless `-p` run; a kill of the process tree on Windows), note that a kill leaves
-   a container the command started running, and link to `tools.md#your-own-searxng`; do not
-   duplicate the recipe there.
+   - Add the subsection `#### WSL on Windows` at the end of the section, after the `command`
+     paragraph, with the five items from Design, written as user-facing prose.
+3. `docs/configuration.md`, `[websearch]` `command` row: keep the cell short — state the Unix
+   stop as SIGTERM to the process group and a SIGKILL after a grace period, and the Windows stop
+   as a kill with no signal sent (a plain kill on a headless `-p` run, the process tree once the
+   grace runs out in the interactive UI) — note that a kill leaves a container the command
+   started running, and link to `tools.md#wsl-on-windows` for what a container command must
+   then do; do not duplicate the recipe there.
 4. Check the whole edited pages for contradictions with "Default search" (which says the managed
    container is left running by design) and with `docs/configuration.md:1452` (the `[env]`
    exclusion), so the two pages state the same behavior.
@@ -154,8 +161,8 @@ in code.
 ## Documentation
 
 No new page, so `docs/SUMMARY.md` and `docs/index.md` stay unchanged. The WSL section stays a
-heading inside `docs/tools.md`, so the `#your-own-searxng` anchor that step 3 links to stays
-stable.
+heading inside `docs/tools.md`, so the `#your-own-searxng` anchor that step 1 links to and the
+`#wsl-on-windows` anchor that step 3 links to stay stable.
 
 ## Testing Strategy
 
