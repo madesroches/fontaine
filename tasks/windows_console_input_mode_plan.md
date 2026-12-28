@@ -111,12 +111,6 @@ pub fn claim_input();
 - `App::dispatch_input`: add `Some(Layer::Question)` to the paste match, calling the front panel's
   `handle_paste`. Nothing else about the paste path changes.
 
-### 4. What is deliberately not done
-
-No CSI reassembly in `read_terminal`. With the mode claimed the console hands crossterm proper key
-records; a byte-level parser would duplicate crossterm's decoder and still have to re-derive
-modifiers and every named key.
-
 ## Implementation Steps
 
 1. Add `console.rs` (mask, `claim_input`, unit tests), the `Win32_System_Console` and
@@ -152,7 +146,12 @@ modifiers and every named key.
    `\r`, `\x03` to the input pipe, then waits for `done` and asserts the report. On timeout or
    assertion failure it closes the input pipe and the pseudoconsole, calls `TerminateProcess` and
    `WaitForSingleObject` on the child if it has not exited, closes every handle, and panics with
-   the report it read.
+   the report it read. Then the no-claim companion: a second, fresh pseudoconsole and child run the
+   probe with `--vt-input --deadline 2000 --report <file>` under its own bounded deadline, take the
+   same four byte writes once its `mode=` line is in, and use the same timeout cleanup; the test
+   asserts its broken-mode report — `mode=` with `0x0200` set, no `claimed=` line, the presses
+   `Char([) -`, `Char(A) -`, `Char(x) -`, and no `Up`, `Enter` or `CONTROL` press — so an empty
+   report or a console that stops delivering VT bytes in that mode fails the test.
 6. Update `tasks/design/testing.md`, `CHANGELOG.md`.
 
 ## Files to Modify
