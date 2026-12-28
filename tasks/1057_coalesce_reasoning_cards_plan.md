@@ -1,0 +1,204 @@
+# Coalesce Consecutive Streamed Reasoning Into One Card Plan
+
+**GitHub Issue**: https://github.com/madesroches/fontaine/issues/1057
+
+## Overview
+
+A provider that streams its reasoning as a run of small settled fragments makes the TUI render one
+`thinking` card per fragment — a column of headers, each over a few words — instead of one card
+that grows. Consecutive reasoning events with nothing between them are one reasoning run and become
+one card, for both `ReasoningDelta` and settled `Reasoning` events.
+
+## Current State
+
+- `SessionEvent::ReasoningDelta(String)` is emitted for each `StreamEvent::Reasoning` fragment and
+  `SessionEvent::Reasoning(String)` for each `StreamEvent::End { content: Reasoning }` block
+  (`rust/fontaine-sdk/src/core/turn.rs:913-924`). rig's protocol has zero or more deltas per block
+  then one End carrying that block's text, so a gateway that closes a reasoning block per chunk
+  produces a run of `ReasoningDelta(fragment)` / `Reasoning(fragment)` pairs, or a run of
+  `Reasoning(fragment)` alone, with no other event between.
+- `Transcript::on_event` (`rust/fontaine-tui/src/transcript.rs:662-690`): `ReasoningDelta` appends
+  only to a trailing `Entry::Reasoning { streaming: true, .. }` and otherwise pushes a new card;
+  `SessionEvent::Reasoning` calls `settle_reasoning`.
+- `settle_reasoning` (`transcript.rs:536-586`) finds the latest `Entry::Reasoning` and replaces its
+  text only when `ended == false` and it is not committed; otherwise it pushes a **new** settled
+  card. Every fragment after the first is therefore its own card.
+- `Entry::Reasoning { text, live, streaming, clipped, ended }` (`transcript.rs:86-99`): while
+  streaming `text` is the raw buffer and `live = display_text(text)`; once settled `text` is safe
+  and `live` is empty. `reasoning_lines` (`transcript.rs:1529`) paints one `thinking` header per
+  entry.
+- `commit_entries` (`transcript.rs:1017`) and `commit_within` (`transcript.rs:1142`) commit a
+  settled reasoning card to scrollback as soon as the live area needs room; anything appended to a
+  committed entry is never shown again (scrollback is write-once).
+- `keep_reasoning` (`transcript.rs:197`) trims trailing newlines as well as sanitising and clipping.
+- The remote mirror (`fontaine-tui/src/remote/event.rs:226-240`, `remote/client_ui.rs:164-172`)
+  converts `Entry::Reasoning` field by field; `fontaine-remote/src/mirror.rs` and the Android app
+  use their own `mirror::Entry` and are unaffected.
+
+## Design
+
+### One card per reasoning run
+
+A reasoning card is the trailing entry of the live area; every reasoning event appends to it
+instead of pushing a new card. Two things make that possible with the existing shape:
+
+1. **Split settled text from the open block.** Add one field to `Entry::Reasoning`:
+   `settled: usize`, the byte length of `text` covered by the provider's settled copies.
+   `text[..settled]` is settled and safe; `text[settled..]` is the raw deltas of the block being
+   streamed. `ended` keeps its meaning recomputed: the card has no open block
+   (`settled == text.len()` after a settle; false once a delta arrives after a settle). `settled`
+   is always a char boundary: it is only set to `text.len()` after a settle, and appends happen
+   after it.
+
+2. **Treat a `Reasoning` event as settling only the open block.** The provider's settled copy
+   replaces that block's deltas and appends after the blocks already settled:
+
+   - `ReasoningDelta(delta)`: if the last entry is a `Reasoning` card not yet in scrollback,
+     `text.push_str(delta)`, `streaming = true`, `ended = false`; else push a new streaming card
+     (`settled = 0`) as today. `refresh_reasoning` then refreshes `live`.
+
+   - `Reasoning(full)`, target in order:
+     1. the last entry, when it is a `Reasoning` card and not committed: `text = keep_reasoning(text[..settled] + full)`,
+        `settled = text.len()`, `streaming = false`, `ended = true`, `live` cleared,
+        `clipped |= cut`. An empty result pops the card when it is the last entry.
+     2. otherwise the latest `Reasoning` card anywhere with `ended == false` (an unsettled card
+        whose End arrived after an assistant entry): the same replacement of its open run, unless
+        it is already committed (then ignored, as today — `a_late_settled_reasoning_for_a_card_in_scrollback_is_ignored`).
+     3. otherwise push a new settled card (`text = keep_reasoning(full)`, `settled = text.len()`),
+        dropping it when blank, as today.
+
+   This handles both trigger shapes: a run of `Reasoning(chunk)` appends (case 1 with an empty open
+   run), and a `ReasoningDelta(chunk)` / `Reasoning(chunk)` pair replaces the delta run with the
+   chunk rather than appending it twice.
+
+### Writing to scrollback
+
+A trailing `Reasoning` card is not committed by `commit_entries` or `commit_within` until another
+entry follows it. Otherwise the first settled fragment reaches scrollback and later fragments
+could no longer be shown (or would have to start a new card). As soon as any other entry is
+pushed (`finish_streaming` runs first), the card is no longer trailing and commits folded to its
+first five rows, as it does today. A card left trailing at exit is written by `commit_all`.
+
+### Clipping, sanitising and trimming
+
+- `keep_reasoning(raw)` becomes `clip_middle(display_text(raw))`: no trailing-newline trim. Joining
+  fragments and blocks would otherwise eat newlines between them. Every renderer already trims
+  (`reasoning_lines`, `linear.rs` `label` and `expanded_card`).
+- `refresh_reasoning`: when `settled == 0` clip the whole buffer as today; when `settled > 0` clip
+  only the open suffix (`&text[settled..]`, `clipped |= cut`), so `settled` stays valid. The card
+  stays bounded at `OUTPUT_KEEP_BYTES + 2 * OUTPUT_KEEP_BYTES` plus the `live` cache.
+- `finish_streaming`'s `Reasoning` arm sanitises and clips the open suffix only
+  (`text = text[..settled] + keep_reasoning(text[settled..])`), keeping the boundary for a late
+  End; it does not trim, and pops an empty trailing card as today.
+
+### Remote and Android
+
+No wire change: `mirror::Entry::Reasoning` keeps its fields. `to_wire` already carries text/live/
+streaming/clipped/ended; `client_ui.rs` fills `settled` on the rebuilt local entry with
+`if streaming { 0 } else { text.len() }` — a mirrored device receives settle-by-entry updates from
+the host, never the host's events. The device's transcript gets the same trailing-card commit rule
+from the shared `Transcript` code, so a growing card stays in its live area too.
+
+### Rendering
+
+Unchanged: one entry already paints one `thinking` header. A card settled after each fragment
+renders folded (first five rows + `… +N rows`) until the next delta arrives, when it renders live
+(last five rows) again; the transcript view and linear mode read `text` as before.
+
+## Implementation Steps
+
+1. `rust/fontaine-tui/src/transcript.rs`:
+   - Add `settled: usize` to `Entry::Reasoning` (with `#[serde(default)]`), update the variant
+     doc.
+   - `keep_reasoning` drops the trailing-newline trim; `refresh_reasoning` and `finish_streaming`
+     clip/sanitise the open suffix when `settled > 0`.
+   - Rewrite `settle_reasoning` to the three-case target selection above.
+   - `ReasoningDelta` arm of `on_event`: append to any trailing, uncommitted `Reasoning` card
+     (settled or streaming), setting `settled` untouched, `streaming = true`, `ended = false`.
+   - `commit_entries` and `commit_within`: stop before a trailing `Entry::Reasoning`.
+2. `rust/fontaine-tui/src/remote/client_ui.rs`: set `settled` when rebuilding `Local::Reasoning`.
+   `rust/fontaine-tui/src/remote/event.rs`: the `E::Reasoning` test literal gains `settled`.
+3. `rust/fontaine-tui/src/transcript/tests.rs`: new tests (below) and adjust the existing tests
+   that commit a freshly settled trailing card (`a_streaming_card_shows_its_last_five_rows_and_a_settled_one_its_first_five`,
+   `a_short_settled_card_has_no_footer`, `an_over_budget_live_area_does_not_commit_a_streaming_reasoning_card`):
+   close the card with a following entry where they mean "the card committed".
+   `rust/fontaine-tui/src/linear.rs` `reasoning_prints_once_settled_folded_with_a_count_of_the_rest`:
+   close the card before the render that expects the printed `thinking:` block.
+4. `rust/fontaine-tui/examples/live_area.rs`: add a `reasoning` mode (below).
+5. Docs and changelog (below).
+
+## Files to Modify
+
+- `rust/fontaine-tui/src/transcript.rs`
+- `rust/fontaine-tui/src/transcript/tests.rs`
+- `rust/fontaine-tui/src/linear.rs` (test only)
+- `rust/fontaine-tui/src/remote/client_ui.rs`
+- `rust/fontaine-tui/src/remote/event.rs` (test only)
+- `rust/fontaine-tui/examples/live_area.rs`
+- `docs/tui.md`, `docs/terminal.md`
+- `CHANGELOG.md`
+
+## Trade-offs
+
+- **Coalesce in the transcript, not in the event stream.** The fragment-per-End shape comes from
+  the provider/gateway's stream through rig; rig is external and the transcript must render
+  consecutive reasoning sensibly whatever a provider does. Leaving `turn.rs` alone also keeps
+  headless surfaces and subagent event forwarding unchanged.
+- **Never commit a trailing reasoning card** rather than patching scrollback: scrollback rows are
+  write-once, and holding one folded card (at most seven rows) live until the run ends is the only
+  way later fragments stay visible in one card. The cost is that a report or screen reader sees the
+  card when the next entry arrives rather than at its End; the card is still printed once, whole.
+- **`settled` offset instead of a separate pending string**: text stays one string, so rendering,
+  linear mode, the transcript view and the remote mirror read it unchanged; only the settle and
+  clip code knows the boundary.
+
+## Decisions
+
+## Documentation
+
+- `docs/tui.md` "Model reasoning": consecutive reasoning from one model call with no other entry
+  between stays one card, so a provider that streams reasoning as many small fragments does not
+  produce one `thinking` header per fragment.
+- `docs/terminal.md` reasoning row (~line 237): one `thinking: <first line>` block per reasoning
+  run, printed folded once a following entry arrives.
+- `CHANGELOG.md` Unreleased → Fixed: streamed reasoning fragments render as one `thinking` card
+  (#1057).
+
+## Testing Strategy
+
+Transcript unit tests in `rust/fontaine-tui/src/transcript/tests.rs`:
+
+- a run of `Reasoning(chunk)` events with no other entry between stays one card with the chunks
+  joined, and a following assistant entry commits it as one `thinking` block (the issue's case);
+- alternating `ReasoningDelta(chunk)` / `Reasoning(chunk)` stays one card and its text is the
+  chunks once, not duplicated;
+- multi-block coalescing: settled blocks then an open delta run then its End keeps the settled
+  prefix and replaces only the open run;
+- a trailing settled reasoning card is not committed by `commit` or `commit_within` until another
+  entry follows, then commits folded (`… +N rows` as before);
+- late `Reasoning(full)` after an assistant entry still settles the earlier unended card (existing
+  test `a_late_settled_reasoning_replaces_the_earlier_card_and_stays_one`);
+- tool calls and assistant text still separate reasoning runs into separate cards (existing
+  `interleaved_reasoning_and_tool_calls_stay_separate_cards`);
+- coalesced fragments past the bound stay clipped and bounded, redacting before cutting (extend
+  the existing streaming memory test).
+
+## Manual Verification
+
+1. `cargo build -p fontaine-tui --example live_area`, then
+   `env -u TMUX tmux -L repro -f /dev/null new-session -d -s repro -x 80 -y 12 target/debug/examples/live_area reasoning`.
+2. When it prints `DONE`, `env -u TMUX tmux -L repro capture-pane -p -t repro -S - -E -`: the
+   history holds exactly one `thinking` header and one folded card body (first five rows, then
+   `… +N rows`) for the fragment run, followed by the reply, with no repeated headers; the screen
+   shows the live area intact.
+
+The `live_area reasoning` mode adds sixty notes, then a long run of alternating
+`ReasoningDelta`/`Reasoning` fragment events, then an `AssistantDelta` reply, drawing between
+fragments so the card crosses the scrollback boundary (the `tasks/design/testing.md`
+"Reproducing terminal layout bugs" tier: the live area/scrollback interaction only reproduces in a
+real terminal).
+
+## Open Questions
+
+- Whether the gateway that emits a reasoning block per chunk should also be reported upstream (rig
+  or `opencode-go`), separate from this rendering fix.
