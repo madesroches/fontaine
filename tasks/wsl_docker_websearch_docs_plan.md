@@ -31,9 +31,11 @@ code (`procgroup.rs`, `child_env.rs`, `websearch.rs`, `managed_search.rs`).
   signal can leave the process and the container running, and ends with "give the instance a
   `settings.yml` with `json` under `search.formats`". It does not mention settings paths under
   WSL, and "(on Windows it is killed)" understates the consequence: `procgroup::terminate` is a
-  no-op on Windows, so `settle` always reaches `force_kill` → `taskkill /T /F` on the tree
-  (`rust/fontaine-sdk/src/procgroup.rs:12-18, 32-58, 229-241`), the `docker run` client never
-  forwards a SIGTERM, and the container outlives it with `--rm` not removing it.
+  no-op on Windows, so a stop that awaits `settle` (the TUI exit) reaches `force_kill` →
+  `taskkill /T /F` on the tree (`rust/fontaine-sdk/src/procgroup.rs:12-18, 32-58, 229-241`),
+  while a headless `-p` run drops the child at exit and only `kill_on_drop` terminates it; the
+  `docker run` client never forwards a SIGTERM, and the container outlives it with `--rm` not
+  removing it.
 
 `docs/configuration.md`:
 
@@ -78,18 +80,25 @@ The WSL subsection states, in this order:
    Nothing writes one for a configured `command`; only the managed default search writes
    `<data dir>/searxng/settings.yml`. Every argument of `command` is read by the program inside
    WSL, so the bind-mount source must be the WSL view of the file (`/mnt/c/...`), not the
-   Windows path: a Windows path is silently taken as a path on the distro's own filesystem, and
-   docker creates an empty directory there instead of mounting the file.
-5. The Windows stop: on Windows every stop takes the kill path (`taskkill /T /F` on the process
-   tree, after the same grace period), so the `docker run` client never forwards a SIGTERM and
-   the container always outlives the session; `--rm` does not remove it and it keeps the
-   published port. The next session's `docker run -p 127.0.0.1:8080:8080` then fails with "port
-   is already allocated" and every search fails with that stderr until the container is removed
-   by hand. So a `command` that starts a container on Windows must be re-runnable over the
-   previous session's leftover, which is what the `docker rm -f` at the start of the launch
-   script above is for. The cost of that: two sessions at once contend, and the first search in
-   one removes the container another live session is using; that session starts a new one on
-   its next search.
+   Windows path, which names no file inside the distro.
+5. The Windows stop: on Windows `procgroup::terminate` does nothing, so the `docker run` client
+   never forwards a SIGTERM and the container always outlives the session; `--rm` does not
+   remove it and it keeps the published port. `taskkill /T /F` on the process tree is the TUI
+   exit's path: `finish_final_shutdown` gives the instance half of the exit's 2-second budget —
+   about a second — before `settle` reaches the kill. A headless `-p` run never calls
+   `terminate_owned`; exiting drops the instance, the detached settle it schedules is dropped
+   with the runtime, and only `kill_on_drop` terminates `wsl.exe`. The next session's
+   `docker run -p 127.0.0.1:8080:8080` fails with "port is already allocated" while the
+   leftover holds the port, but the search still succeeds: `start` probes `base_url` right
+   after spawning, and the leftover answers that probe before the failing client exits. Later
+   searches restart the failing command the same way, and the leftover is never cleaned up; a
+   leftover that stops answering makes the search fail with the command's stderr. So a
+   `command` that starts a container on Windows must be re-runnable over the previous
+   session's leftover, which is what the `docker rm -f` at the start of the launch script above
+   is for. The cost of that: two sessions at once keep displacing each other — each one's
+   `docker rm -f` removes the other's container, whose client then exits, so that session's
+   next search restarts the whole command, and alternating searches mean a restart, with its
+   wait for `base_url` to answer (up to `startup_timeout_secs`), on every search.
 
 The existing "Your own SearXNG" paragraph is edited, not duplicated: its stop sentence becomes
 the Unix behavior plus a pointer to the WSL subsection for Windows, so the SIGTERM/`--rm`
@@ -102,17 +111,19 @@ sentence no longer implies the container stops on Windows.
    startup warning fires although docker runs in the distro), with a link to the WSL subsection
    under [Your own SearXNG](#your-own-searxng).
 2. `docs/tools.md`, **Your own SearXNG**:
-   - Reword the stop sentence of the `command` paragraph: SIGTERM to the group and
-     SIGKILL-after-10-seconds is the Unix path, where `docker run` forwards it and `--rm`
-     removes the container; on Windows the stop is a kill of the tree after the same grace, so a
-     `command` that starts a container leaves it running — see the WSL subsection.
+   - Reword the stop sentence of the `command` paragraph: on Unix the session-end stop sends
+     SIGTERM to the group and SIGKILLs it inside the exit's short budget (about a second),
+     where `docker run` forwards the SIGTERM so `--rm` removes the container; on Windows the
+     stop is a kill, so a `command` that starts a container leaves it running — see the WSL
+     subsection.
    - Keep the settings-file sentence and have it point into the new subsection for a
      WSL-hosted instance.
    - Add the subsection `#### WSL on Windows` (level adjusted to the page's existing heading
      depth) with the five items from Design.
-3. `docs/configuration.md`, `[websearch]` `command` row: note that on Windows the stop is a kill
-   of the process tree, which leaves a container the command started running, and link to
-   `tools.md#your-own-searxng`; do not duplicate the recipe there.
+3. `docs/configuration.md`, `[websearch]` `command` row: correct the stop to the session-end
+   behavior (SIGTERM to the group then SIGKILL within the exit's short budget on Unix; a kill of
+   the process tree on Windows), note that a kill leaves a container the command started
+   running, and link to `tools.md#your-own-searxng`; do not duplicate the recipe there.
 4. Check the whole edited pages for contradictions with "Default search" (which says the managed
    container is left running by design) and with `docs/configuration.md:1452` (the `[env]`
    exclusion), so the two pages state the same behavior.
@@ -124,44 +135,32 @@ sentence no longer implies the container stops on Windows.
 
 ## Trade-offs
 
-A dedicated Windows/platforms page was considered: the repo keeps one topic per page and the
-search behavior belongs to the `websearch` tool's page, so the recipe lives in "Your own
-SearXNG" and the configuration table links to it. Splitting the recipe between `tools.md` and
-`configuration.md` was rejected for the same reason: the `[websearch]` table is a reference,
-not a place for a full configuration example.
-
 Changing code (for example, detecting `wsl.exe` or stopping the container from Fontaine) is out
 of scope: the issue asks for documentation, and the managed default search is deliberately fixed
 in code.
 
 ## Documentation
 
-- `docs/tools.md`: Default search note, corrected stop sentence, new WSL subsection.
-- `docs/configuration.md`: `[websearch]` `command` row.
-
 No new page, so `docs/SUMMARY.md` and `docs/index.md` stay unchanged. The WSL section stays a
-heading inside `docs/tools.md`, so the existing `#your-own-searxng` anchors used from
-`docs/configuration.md` keep working.
+heading inside `docs/tools.md`, so the `#your-own-searxng` anchor that step 3 links to stays
+stable.
 
 ## Testing Strategy
 
-Documentation only, so there is no unit-testable behavior: the claims come from the code read
-above, not from code that will change.
+Documentation only; the claims come from the code read above, not from code that will change.
 
+- `cargo test -p fontaine-sdk --test docs`: `every_toml_block_validates` checks every plain
+  `toml` fence in `docs/*.md` against the settings schema (so the new TOML block's fence must
+  be plain `toml` with no second word), `every_relative_link_resolves` checks the new relative
+  links, and `no_placeholder_markers` scans for TODO/TBD.
 - Build the docs site and run its link check:
   `.github/scripts/docs-site.sh <out dir>` from the repo root (needs `mdbook` and `lychee`); it
-  fails on a broken internal anchor, which is the one mechanical way this change can break the
-  site.
+  fails on a broken internal anchor, which `docs.rs` does not check.
 - `cargo fmt --check` / `cargo clippy` are unaffected; the PR's standard checks still run.
 
 ## Manual Verification
 
-1. Read the resulting `docs/tools.md` WSL subsection and paste its TOML block into a scratch
-   `~/.config/fontaine/settings.toml`; run `fontaine -p "hi"` (or any run) and confirm it does
-   not fail config loading with a parse error. Why manual: no test parses markdown code blocks,
-   and only a real config load proves the snippet is valid `[websearch]` TOML (a mistyped key is
-   a load error).
-2. Read the WSL recipe against the issue's repro facts (the `wsl.exe -d <distro> -e sh -c` launch
+1. Read the WSL recipe against the issue's repro facts (the `wsl.exe -d <distro> -e sh -c` launch
    line, the `/mnt/c/...` bind-mount source, the `docker rm -f` re-run guard) and confirm each
    appears once and that the settings-path and two-session consequences are stated. Why manual:
    the correctness of prose is for a reader, and no test can check it.
