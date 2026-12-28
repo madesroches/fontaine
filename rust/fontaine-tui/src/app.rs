@@ -1433,6 +1433,11 @@ impl App {
                             screen.handle_paste(&text);
                         }
                     }
+                    Some(Layer::Question) => {
+                        if let Some(panel) = self.questions.front_mut() {
+                            panel.handle_paste(&text);
+                        }
+                    }
                     // Only the MCP form takes a paste, into its focused field.
                     Some(Layer::Elicitation) => {
                         if let Some(panel) = self.elicitations.front_mut() {

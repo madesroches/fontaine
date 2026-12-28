@@ -267,6 +267,7 @@ All notable changes are recorded here. The format follows
 
 ### Fixed
 
+- The Windows question dialog remains answerable when a child or earlier process leaves the shared console input buffer in VT-input mode: the TUI reclaims the raw console mode before each key wait, and pasted text now fills the question's "Other" field (#1055).
 - Closing a permission dialog, question or elicitation, or shrinking the input box, no longer
   leaves a run of empty rows between the transcript rows already in scrollback and the rows still
   held in the live area: once rows have been written above it, the held rows continue them and

@@ -3790,6 +3790,16 @@ fn a_paste_follows_the_top_layer() {
         rx.try_recv().is_err(),
         "the dropped paste left the field empty"
     );
+
+    let mut app = self::app();
+    let mut answer = open_question(&mut app, "root", false);
+    app.handle_input(Input::Paste("from paste".into()));
+    assert!(app.input.is_empty());
+    press(&mut app, KeyCode::Enter);
+    assert!(matches!(
+        answer.try_recv(),
+        Ok(QuestionReply::Answered(answers)) if answers[0].other.as_deref() == Some("from paste")
+    ));
 }
 
 #[test]

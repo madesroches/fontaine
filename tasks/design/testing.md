@@ -236,6 +236,11 @@ Whatever the cause, pin it in the vt100 harness where the model can express it (
 fails any erase from the top-left corner and any scroll-up), and keep the tmux steps as the manual
 check.
 
+Windows console input behavior can be reproduced under a pseudoconsole: the `fontaine-tui`
+`console_probe` example runs behind `CreatePseudoConsole`, where a test can dirty the shared input
+mode and compare the key events delivered before and after the TUI reclaims it. Console input mode
+is shared state, so a child process can change how the parent decodes later key presses.
+
 ## Manual Verification
 
 End-to-end checks, each owned by the phase's definition of done (owner in parens):
