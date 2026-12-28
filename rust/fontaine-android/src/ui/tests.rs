@@ -8,10 +8,10 @@ use dear_imgui_sys as sys;
 
 use super::draw;
 use super::imgui::{Col, Ui, VarFloat, VarVec2, cstr, v2};
-use super::state::{Frame, Tap, UiState};
+use super::state::{Frame, Tap, ThumbView, UiState};
 use super::widgets::ITEM_RECTS;
 use crate::app::App;
-use crate::app::fixtures::{approval, paired, with_agents, with_modes};
+use crate::app::fixtures::{approval, event, paired, with_agents, with_modes};
 use crate::app::{Screen, View};
 use crate::chrome::Chrome;
 use crate::field::Field;
@@ -37,6 +37,7 @@ struct Harness {
     context: *mut sys::ImGuiContext,
     field: Field,
     display: (f32, f32),
+    images: Vec<ThumbView>,
     camera_ready: bool,
     text_scale: f32,
     wrap: bool,
@@ -64,6 +65,7 @@ impl Harness {
         Harness {
             context,
             field: Field::default(),
+            images: Vec::new(),
             display: DISPLAY,
             camera_ready: true,
             text_scale: 1.0,
@@ -81,6 +83,7 @@ impl Harness {
             margin: layout::margin(1.0),
             scale: 1.0,
             field: &self.field,
+            images: &self.images,
             camera_ready: self.camera_ready,
             camera_denied: false,
             preview: None,
@@ -482,6 +485,68 @@ fn the_composers_send_button_submits_the_field() {
     h.idle(&view, &mut state);
     assert_eq!(h.tap(&view, &mut state, "Send"), [Tap::SubmitField]);
     assert_eq!(state.chrome, Chrome::Reading);
+}
+
+fn images_app() -> App {
+    let mut app = paired();
+    app.on_client_event(event(json!({
+        "kind": "status",
+        "status": { "mode": "manual", "model": "m", "lines": true, "images": true },
+    })));
+    app
+}
+
+fn thumbs(n: u64) -> Vec<ThumbView> {
+    (0..n)
+        .map(|id| ThumbView {
+            id,
+            texture: 1,
+            locked: false,
+        })
+        .collect()
+}
+
+#[test]
+fn the_attach_button_and_chips_show_only_with_the_capability() {
+    let app = paired();
+    let view = app.view();
+    let mut h = Harness::new();
+    h.images = thumbs(1);
+    let mut state = composing();
+    h.idle(&view, &mut state);
+    h.idle(&view, &mut state);
+    assert!(!drawn("attach") && !drawn("rm0"));
+}
+
+#[test]
+fn tapping_attach_picks_and_tapping_a_cross_removes_that_image() {
+    let app = images_app();
+    let view = app.view();
+    let mut h = Harness::new();
+    h.images = thumbs(2);
+    let mut state = composing();
+    h.idle(&view, &mut state);
+    h.idle(&view, &mut state);
+    assert_eq!(h.tap(&view, &mut state, "attach"), [Tap::PickImages]);
+    let mut state = composing();
+    h.idle(&view, &mut state);
+    h.idle(&view, &mut state);
+    assert_eq!(h.tap(&view, &mut state, "rm1"), [Tap::RemoveImage(1)]);
+}
+
+#[test]
+fn chips_raise_the_composer() {
+    let app = images_app();
+    let view = app.view();
+    let mut h = Harness::new();
+    let mut state = composing();
+    h.idle(&view, &mut state);
+    h.idle(&view, &mut state);
+    let bare = state.composer_h;
+    h.images = thumbs(1);
+    h.idle(&view, &mut state);
+    h.idle(&view, &mut state);
+    assert!(state.composer_h > bare, "{} vs {bare}", state.composer_h);
 }
 
 fn composing() -> UiState {

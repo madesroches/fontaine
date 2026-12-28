@@ -17,4 +17,4 @@ pub(crate) use imgui::apply_style;
 pub use screen::draw;
 // The host build only compiles this module for tests, which reach these through `super`.
 #[cfg_attr(not(target_os = "android"), allow(unused_imports))]
-pub use state::{Frame, PreviewView, Tap, UiState};
+pub use state::{Frame, PreviewView, Tap, ThumbView, UiState};

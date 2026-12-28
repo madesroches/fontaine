@@ -17,6 +17,12 @@ pub const VERSION: u16 = 1;
 pub const ROOT_AGENT: &str = "root";
 /// Longest prompt or slash line a device may send, in bytes.
 pub const MAX_MESSAGE_BYTES: usize = 8 * 1024;
+/// Largest image a device may send, in bytes: what a provider accepts in one part.
+pub const MAX_IMAGE_BYTES: usize = 5 * 1024 * 1024;
+/// Most images one message may carry.
+pub const MAX_IMAGES: usize = 4;
+/// Raw bytes in one `ImagePart`: base64 plus the JSON envelope stays under `CLIENT_FRAME_CAP`.
+pub const IMAGE_CHUNK_BYTES: usize = 32 * 1024;
 pub const MAX_TTL: Duration = Duration::from_secs(24 * 60 * 60);
 pub const MAX_MESSAGE_ID_BYTES: usize = 128;
 /// Longest deny feedback a device may attach to an approval answer, in bytes.
@@ -201,6 +207,23 @@ pub enum ClientMsg {
     Line {
         message_id: String,
         text: String,
+    },
+    /// One slice of one image of the message `message_id`, in order. Sent only to a host whose
+    /// status says `images`.
+    ImagePart {
+        message_id: String,
+        image: u8,
+        offset: u32,
+        total: u32,
+        /// The slice, base64.
+        data: String,
+    },
+    /// A plain message carrying the `images` images its parts uploaded. Like `Prompt`, the text is
+    /// never read as a command; it may be empty.
+    ImagePrompt {
+        message_id: String,
+        text: String,
+        images: u8,
     },
     /// A message to one subagent, addressed by the id the host published in its agent list.
     AgentMessage {
@@ -541,6 +564,34 @@ mod tests {
         let json = serde_json::to_string(&stop).unwrap();
         assert_eq!(json, r#"{"type":"stop_agent","agent":"a1"}"#);
         assert_eq!(serde_json::from_str::<ClientMsg>(&json).unwrap(), stop);
+    }
+
+    #[test]
+    fn image_messages_round_trip_flat() {
+        let part = ClientMsg::ImagePart {
+            message_id: "m1".into(),
+            image: 1,
+            offset: 4,
+            total: 9,
+            data: "AAEC".into(),
+        };
+        let json = serde_json::to_string(&part).unwrap();
+        assert_eq!(
+            json,
+            r#"{"type":"image_part","message_id":"m1","image":1,"offset":4,"total":9,"data":"AAEC"}"#
+        );
+        assert_eq!(serde_json::from_str::<ClientMsg>(&json).unwrap(), part);
+        let prompt = ClientMsg::ImagePrompt {
+            message_id: "m1".into(),
+            text: "look".into(),
+            images: 2,
+        };
+        let json = serde_json::to_string(&prompt).unwrap();
+        assert_eq!(
+            json,
+            r#"{"type":"image_prompt","message_id":"m1","text":"look","images":2}"#
+        );
+        assert_eq!(serde_json::from_str::<ClientMsg>(&json).unwrap(), prompt);
     }
 
     #[test]

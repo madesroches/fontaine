@@ -8,10 +8,12 @@ use fontaine_remote::{BindingId, SessionKey};
 use crate::app::{Action, App, Screen};
 use crate::back::BackAction;
 use crate::chrome::Chrome;
+use crate::composer_images::{Added, ComposerImages, ImageOutcome, Thumb};
 use crate::field::Field;
 use crate::ime::ImeSync;
 use crate::keys::{self, Key};
 use crate::layout::Rect;
+use fontaine_remote::MAX_IMAGES;
 
 /// What the person did this frame.
 #[derive(Debug, PartialEq)]
@@ -26,6 +28,10 @@ pub enum Tap {
     CopyBlocks(String),
     SelectAll,
     SubmitField,
+    /// Open the image picker.
+    PickImages,
+    /// Take this image off the message.
+    RemoveImage(u64),
     PasteField,
     GrantCamera,
     /// Open the scan view from home.
@@ -74,6 +80,10 @@ pub enum Effect {
     },
     /// Ask for the camera permission.
     RequestCamera,
+    /// Open the platform's image picker for at most `max` images.
+    PickImages {
+        max: usize,
+    },
     ClearBlockSelection,
     ToggleWrap,
     RefreshBindings,
@@ -95,6 +105,7 @@ pub struct Input<'a> {
     pub field: &'a mut Field,
     pub ime: &'a mut ImeSync,
     pub chrome: &'a mut Chrome,
+    pub images: &'a mut ComposerImages,
 }
 
 /// The chrome a tap leaves, before the screen checks `Input::tap` adds (a submit off the
@@ -138,7 +149,25 @@ fn write(text: String, then: AfterCopy) -> Vec<Effect> {
 }
 
 impl Input<'_> {
+    /// Images never move to another session, however that one came on screen (a pairing puts
+    /// its session up without a tap): ones attached elsewhere are dropped, or when on their way
+    /// dropped as the host answers.
+    fn drop_foreign_images(&mut self) {
+        let (Some(owner), Some(selected)) = (self.images.owner(), self.app.selected()) else {
+            return;
+        };
+        if owner == selected {
+            return;
+        }
+        if self.images.is_sending() {
+            self.images.set_abandoned(true);
+        } else {
+            self.images.clear();
+        }
+    }
+
     pub fn tap(&mut self, tap: Tap) -> Vec<Effect> {
+        self.drop_foreign_images();
         let mut effects = Vec::new();
         match tap {
             Tap::MoveCursor(idx) => {
@@ -158,24 +187,62 @@ impl Input<'_> {
             Tap::SubmitField => {
                 let text = self.field.as_str().to_string();
                 let action = match self.app.screen() {
-                    Screen::Session => self.app.send_prompt(&text),
+                    Screen::Session => self.app.send_prompt(&text, self.images),
                     Screen::Scan => {
                         self.app.submit_link(&text);
                         None
                     }
                     _ => return effects,
                 };
+                // A refused image message keeps its text with its images.
+                if action.is_none()
+                    && *self.app.screen() == Screen::Session
+                    && !self.images.is_empty()
+                {
+                    return effects;
+                }
+                if self.images.is_sending() && self.images.owner().is_none() {
+                    self.images.set_owner(self.app.selected());
+                }
                 self.field.clear();
                 self.ime.note_wholesale();
                 effects.push(Effect::HideKeyboard);
                 *self.chrome = chrome_after(*self.chrome, &Tap::SubmitField);
                 perform(&mut effects, action);
             }
+            Tap::PickImages => {
+                if self.app.images_allowed() && !self.images.is_sending() && !self.images.is_full()
+                {
+                    effects.push(Effect::PickImages {
+                        max: MAX_IMAGES - self.images.len(),
+                    });
+                }
+            }
+            Tap::RemoveImage(id) => {
+                self.images.remove(id);
+            }
             Tap::GrantCamera => effects.push(Effect::RequestCamera),
             Tap::ConfirmPairing => perform(&mut effects, self.app.confirm_pairing()),
             Tap::OpenScan => self.app.open_scan(),
             Tap::DeclinePairing => self.app.decline_pairing(),
-            Tap::OpenSession(key) => self.app.open_session(key),
+            Tap::OpenSession(key) => {
+                // Images belong to the session they were attached in; ones on their way settle later.
+                if self.images.owner() == Some(key) {
+                    self.images.set_abandoned(false);
+                    if !self.images.is_sending()
+                        && let Some(text) = self.images.take_parked_text()
+                        && self.field.is_empty()
+                    {
+                        self.field.replace_all(&text);
+                        self.ime.note_wholesale();
+                    }
+                } else if self.images.is_sending() {
+                    self.images.set_abandoned(true);
+                } else {
+                    self.images.clear();
+                }
+                self.app.open_session(key);
+            }
             Tap::ForgetBinding(id) => effects.push(Effect::Perform(self.app.forget(id))),
             Tap::Interrupt => perform(&mut effects, self.app.interrupt()),
             Tap::ViewAgent(agent) => {
@@ -208,12 +275,58 @@ impl Input<'_> {
             Tap::Question(option) => perform(&mut effects, self.app.answer_question(option)),
             Tap::Back => {
                 *self.chrome = chrome_after(*self.chrome, &Tap::Back);
+                if *self.app.screen() == Screen::Session {
+                    if self.images.is_sending() {
+                        self.images.set_abandoned(true);
+                    } else {
+                        self.images.clear();
+                    }
+                }
                 let action = self.app.back_home();
                 effects.push(Effect::RefreshBindings);
                 perform(&mut effects, action);
             }
         }
         effects
+    }
+
+    /// Attaches a picked image. The first one ties the images to the open session, so they
+    /// survive a pause that leaves the session and are dropped when another one is opened.
+    pub fn attach_image(&mut self, jpeg: Vec<u8>, thumb: Thumb) -> Added {
+        let (added, _) = self.images.add(jpeg, thumb);
+        if added == Added::Yes && self.images.owner().is_none() {
+            self.images.set_owner(self.app.selected());
+        }
+        added
+    }
+
+    /// What became of the image message sent in `session`: delivered images are spent; kept ones
+    /// unlock, and their text goes back to an empty field when that session is on screen, or
+    /// waits for the person's return to it.
+    pub fn settle_images(&mut self, session: SessionKey, outcome: ImageOutcome) {
+        if self.images.owner() != Some(session) {
+            return;
+        }
+        match outcome {
+            ImageOutcome::Delivered => self.images.clear(),
+            ImageOutcome::Kept => {
+                let text = self.images.take_unsent_text();
+                let elsewhere = self.app.selected().is_some_and(|s| s != session);
+                if self.images.is_abandoned() || elsewhere {
+                    self.images.clear();
+                    return;
+                }
+                let Some(text) = text else { return };
+                if *self.app.screen() == Screen::Session && self.app.selected() == Some(session) {
+                    if self.field.is_empty() {
+                        self.field.replace_all(&text);
+                        self.ime.note_wholesale();
+                    }
+                } else {
+                    self.images.park_text(text);
+                }
+            }
+        }
     }
 
     /// The clipboard's text, for the screen that has a field to take it.
@@ -252,6 +365,7 @@ impl Input<'_> {
         keys: &[Key],
         ime_submit: bool,
     ) -> Vec<Effect> {
+        self.drop_foreign_images();
         let mut effects = Vec::new();
         match back {
             Some(BackAction::CloseChrome) => {
@@ -270,7 +384,8 @@ impl Input<'_> {
                 submitted = true;
             }
         }
-        if submitted && !self.field.is_empty() {
+        let has_images = *self.app.screen() == Screen::Session && !self.images.is_empty();
+        if submitted && (!self.field.is_empty() || has_images) {
             effects.extend(self.tap(Tap::SubmitField));
         }
         effects

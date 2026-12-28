@@ -4,7 +4,7 @@
 use super::imgui::{Col, Ui, VarFloat, VarVec2, flag, v2};
 use super::screen::{chrome_of, field_frame, safe_area};
 use super::session::{on_scroll_bar, selection_bar};
-use super::state::{Frame, Tap, UiState};
+use super::state::{Frame, Tap, ThumbView, UiState};
 #[cfg(test)]
 use super::widgets::record_item_rect;
 use super::widgets::{
@@ -276,7 +276,7 @@ fn floating_buttons(
         rects.message,
         "Msg",
         &ACCENT,
-        !frame.field.is_empty(),
+        !frame.field.is_empty() || !frame.images.is_empty(),
     ) {
         taps.push(Tap::Compose);
     }
@@ -315,6 +315,44 @@ fn dock(
     drop(window);
 }
 
+/// The thumbnails of the attached images, each with a corner button that removes it.
+fn image_chips(ui: &Ui<'_>, frame: &Frame<'_>, taps: &mut Vec<Tap>) {
+    let side = 48.0 * frame.scale;
+    let cross = 22.0 * frame.scale;
+    let (spacing_x, _) = ui.style().item_spacing();
+    let start = ui.cursor_screen_pos();
+    for (
+        n,
+        ThumbView {
+            id,
+            texture,
+            locked,
+        },
+    ) in frame.images.iter().enumerate()
+    {
+        let x = start.x + n as f32 * (side + spacing_x);
+        let alpha = if *locked { 0.4 } else { 1.0 };
+        let tint = ui.color_u32([1.0, 1.0, 1.0, alpha]);
+        let (min, max) = (v2(x, start.y), v2(x + side, start.y + side));
+        ui.draw_list().add_image_quad(
+            *texture,
+            [min, v2(max.x, min.y), max, v2(min.x, max.y)],
+            [v2(0.0, 0.0), v2(1.0, 0.0), v2(1.0, 1.0), v2(0.0, 1.0)],
+            tint,
+        );
+        ui.set_cursor_screen_pos(v2(x + side - cross, start.y));
+        let removed = {
+            let _disabled = ui.disabled(*locked);
+            styled_button_sized(ui, &format!("×##rm{id}"), (cross, cross), &NEUTRAL)
+        };
+        if removed {
+            taps.push(Tap::RemoveImage(*id));
+        }
+    }
+    ui.set_cursor_screen_pos(start);
+    ui.dummy(v2(1.0, side));
+}
+
 /// The composer: the prompt field and a round send button, on the keyboard.
 fn composer(
     ui: &Ui<'_>,
@@ -351,7 +389,23 @@ fn composer(
             }
         }
     }
-    let width = (avail_width(ui) - spacing_x - send).max(1.0);
+    if view.images_allowed && !frame.images.is_empty() {
+        image_chips(ui, frame, taps);
+    }
+    let mut width = (avail_width(ui) - spacing_x - send).max(1.0);
+    if view.images_allowed {
+        let locked = frame.images.iter().any(|image| image.locked);
+        let full = frame.images.len() >= fontaine_remote::MAX_IMAGES;
+        let attach = {
+            let _disabled = ui.disabled(locked || full);
+            round_styled_button(ui, "+##attach", (send, send), &NEUTRAL)
+        };
+        if attach {
+            taps.push(Tap::PickImages);
+        }
+        ui.same_line(0.0, -1.0);
+        width = (width - spacing_x - send).max(1.0);
+    }
     field_frame(ui, "prompt", frame.field, hint, state, taps, width);
     ui.same_line(0.0, -1.0);
     if round_styled_button(ui, "Send", (send, send), &ACCENT) {

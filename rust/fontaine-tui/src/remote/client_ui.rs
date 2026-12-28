@@ -617,6 +617,10 @@ impl RemoteClientUi {
                     Queued::Message(text) => self.line(text),
                     Queued::Shell(raw) => self.line(raw),
                     Queued::Command(raw) | Queued::Skill { raw, .. } => self.line(raw),
+                    // The attach client refuses attachments before an entry like this is queued.
+                    Queued::Attached { .. } => {
+                        self.local("attachments are host-side; they were not sent")
+                    }
                 }
             }
             Action::Command { raw, .. } => self.line(raw),
@@ -1386,6 +1390,7 @@ mod tests {
                 skills: Vec::new(),
                 session: None,
                 lines: false,
+                images: false,
             }),
         });
         assert!(ui.app.running && ui.app.session.mode == PermissionMode::Auto);
