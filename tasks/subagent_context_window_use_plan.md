@@ -124,16 +124,19 @@ payload keep their main-conversation `context_window`.
    request: Arc<AtomicU64> }` implementing `AgentHook::on_completion_call` to store the request's
    tokens; unit tests beside it.
 3. `rust/fontaine-sdk/src/core/child_runner.rs`: `ChildModel.window` from the handle's spec;
-   `build_child_agent` keeps the assembled prompt text, computes its `text_tokens`, and adds the
-   `ContextProbe`; `assemble` creates `RunShared.request_tokens`; `run_child`'s `on_event`
+   `build_child_agent` takes the `request: Arc<AtomicU64>` cell, keeps the assembled prompt text,
+   computes its `text_tokens`, and adds the `ContextProbe`; `assemble` creates
+   `RunShared.request_tokens` before calling `build_child_agent` and passes it in, and
+   `switch_child`'s rebuild passes `shared.request_tokens.clone()`; `run_child`'s `on_event`
    publishes on `SessionEvent::Usage`; `switch_child` clears the node's context.
 4. `rust/fontaine-tui/src/agents_panel.rs`: `PanelRow.context`, `context_percentage`/`context_text`,
    the spend line; `rust/fontaine-tui/src/agent_list.rs`: `ListRow.context`, the `ctx` suffix and
    its drop order.
 5. `rust/fontaine-tui/src/app.rs`: `StatusFigures.viewed_context`; `ui/mod.rs`: set it in `draw`,
-   copy `row.context` in `refresh_panel` and `agent_list::rows`; `statusbar.rs`: `context_figures`.
+   copy `row.context` in `refresh_panel` and `agent_list::rows`; `statusbar.rs`: `context_figures`,
+   and `snapshot`'s two direct `app.status.context` reads (lines 476-481) go through it too.
 6. Update every `AgentRow`, `ListRow` and `PanelRow` literal (`agent_list.rs`, `agents_panel.rs`,
-   `app/tests.rs`, `screen/tests.rs`, `spinner.rs`, `statusbar.rs`, `view.rs`, `tree/tests.rs`).
+   `app/tests.rs`, `screen/tests.rs`, `spinner.rs`, `statusbar.rs`, `ui/mod.rs`, `view.rs`).
 7. Docs and tests as listed below.
 
 ## Files to Modify
@@ -147,7 +150,7 @@ payload keep their main-conversation `context_window`.
 - `rust/fontaine-tui/src/app/tests.rs`, `rust/fontaine-tui/src/screen/tests.rs`,
   `rust/fontaine-tui/src/spinner.rs`, `rust/fontaine-tui/src/view.rs` (test literals)
 - `rust/fontaine-tui/tests/agents.rs`
-- `docs/tui.md`, `docs/agents.md`
+- `docs/tui.md`, `docs/agents.md`, `CHANGELOG.md`
 
 ## Trade-offs
 
@@ -185,6 +188,8 @@ payload keep their main-conversation `context_window`.
   and subagents never compact).
 - `docs/agents.md`: one line in "A subagent's conversation" that the TUI shows its context use
   against its own model's window.
+- `CHANGELOG.md`: an `[Unreleased]` → `### Added` entry for #1066: `ctx N%` in the agent list, on
+  the agents panel's spend line, and on the status bar while that agent is the one viewed.
 
 ## Testing Strategy
 
