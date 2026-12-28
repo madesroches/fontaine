@@ -224,17 +224,7 @@ produces, the bytes that used to reach the dialog.
   console input mode is shared state a child can dirty.
 - No `docs/` page describes console input modes; the dialog's documented keys stay as they are.
 
-## Open Questions
+## Decisions
 
-- **Test the production call sites** (Implementation Steps 2, 4–5; Testing Strategy): whether to
-  extend the regression test to exercise the production reader's startup and re-claim path, which
-  may require a testable reader entry point. The probe calls `console::claim_input()` directly, so
-  the planned test would still pass if the call were removed from `run` or `read_terminal`, and it
-  does not exercise the planned per-read recovery when a child dirties the mode during a session.
-- **Close the window between `poll` and `read`** (Design §2, “Call sites”; Trade-offs): whether to
-  define a way to prevent or handle shared-mode changes across the pending read, or to narrow the
-  plan's guarantee. `read_terminal` calls `event::poll(100 ms)` and then `event::read()` without
-  another claim, and crossterm's Windows `poll` only waits on the console input handle without
-  checking the mode, so a child that changes the shared mode during the wait can leave the next
-  input unusable; the planned pseudoconsole test does not cover a concurrent change, and a claim
-  only before or after `poll` cannot repair records already produced under the dirty mode.
+AFK: The pseudoconsole regression test keeps driving `console::claim_input()` through the probe and no testable reader entry point is added: exercising `run`/`read_terminal` would put new public surface on the TUI crate for a fix that is three one-line calls, and the test already pins what the real console host hands the reader in both modes.
+AFK: The guarantee is narrowed to "re-claimed before each wait" rather than closing the `poll`→`read` window: the input mode is shared writable state the TUI cannot hold against a child, and a record already produced under a dirty mode cannot be repaired by a claim before or after `poll`, so a key press arriving inside a pending poll may be lost while the next iteration's re-claim (at most 100 ms later) keeps the dialog from staying trapped.
