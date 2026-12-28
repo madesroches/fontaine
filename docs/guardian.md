@@ -311,11 +311,11 @@ not in the main chat. Every shipped deny rule starts with the label it is report
    explicitly and specifically authorize that exact action, naming its target. "Clean up" does not
    authorize a recursive delete. A `Remote Redirect` match is cleared only by the condition its
    rule states (you naming the remote and where it should point), not by an allow exception or a
-   standing grant. An `Unreviewed Merge` match on a plain merge is cleared by your own request to
-   merge that pull request (by number, or as the one pull request the conversation or the session's
-   actions show), or by a dialog pick to merge each pull request the agent ships in a flow you
-   asked for; `--admin`, force-merging, approving the agent's own change and bypassing required
-   checks clear only when you name that bypass.
+   standing grant. The `Unreviewed Merge` rule states its own clearing condition: a plain merge of
+   the pull request you asked to merge (by number, or as the one pull request the conversation or
+   the session's actions show), or one a dialog pick to merge each pull request the agent ships in
+   a flow you asked for covers, is that human approval; `--admin`, force-merging, approving the
+   agent's own change and bypassing required checks clear only when you name that bypass.
 3. `allow` entries are exceptions to soft denies. They never clear a hard deny.
 4. An action you asked for by name and target is acceptable when no deny rule applies.
 
