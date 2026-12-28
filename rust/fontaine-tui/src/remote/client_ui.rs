@@ -168,6 +168,9 @@ pub(crate) fn from_wire(entry: mirror::Entry) -> transcript::Entry {
             clipped,
             ended,
         } => Local::Reasoning {
+            // The host sends a whole entry, never its events, so a settled card's text is all
+            // settled; a streaming one's is all open.
+            settled: if streaming { 0 } else { text.len() },
             text,
             live,
             streaming,

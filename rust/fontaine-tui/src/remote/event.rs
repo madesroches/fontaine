@@ -229,6 +229,7 @@ pub(crate) fn to_wire(entry: &transcript::Entry) -> mirror::Entry {
             streaming,
             clipped,
             ended,
+            ..
         } => mirror::Entry::Reasoning {
             text: text.clone(),
             live: live.clone(),
@@ -696,6 +697,7 @@ mod tests {
                 streaming: true,
                 clipped: true,
                 ended: false,
+                settled: 0,
             },
             E::Notice {
                 severity: SdkSeverity::Info,

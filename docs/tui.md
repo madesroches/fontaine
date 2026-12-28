@@ -34,7 +34,10 @@ card per tool call with its status: pending, done, failed, denied with the reaso
 call the guardian refused shows its rule label and the guardian's own explanation on lines of their
 own, for example `[Download+Execute] pipes a download into a shell`. A line is written to scrollback once it has
 settled and no longer fits above the input; a call still pending when the screen is full is written
-as pending, and its card (outcome, output, diff) follows after it once it settles.
+as pending, and its card (outcome, output, diff) follows after it once it settles. A model's
+reasoning stays in the live area as long as it is the last entry: once a following entry arrives it is
+written to scrollback when it no longer fits above the input, or at exit if it is still the last
+entry.
 
 A call that has finished shows more than its one line. A command that is multi-line or wider than
 the screen is shown under the `•` row, folded to three rows with `… (+N rows)` for the rest. The
@@ -68,10 +71,14 @@ half the screen, so the call it asks about stays visible above the input.
 
 ### Model reasoning
 
-The model's reasoning shows as a dim, italic card behind a `thinking` header. While it streams, the
-card shows the last five wrapped rows live and is not written to scrollback; once the reasoning
-settles it is written folded to its first five rows, so a long trace does not push the answer off
-screen; when rows were left out, a dim `… +N rows` marker is its last row. The [transcript
+The model's reasoning shows as a dim, italic card behind a `thinking` header. Consecutive reasoning
+from one model call, with no other entry between, stays one card, so a provider that streams its
+reasoning as many small fragments does not produce one `thinking` header per fragment. While it
+streams, the card shows the last five wrapped rows live and is not written to scrollback; once the
+reasoning settles it shows its first five rows, folded, so a long trace does not push the answer off
+screen, and when rows were left out, a dim `… +N rows` marker is its last row. A settled card stays
+folded in the live area while it is the last entry; once a following entry arrives it is written to
+scrollback when it no longer fits above the input, or at exit if it is still the last entry. The [transcript
 view](#the-transcript-view) shows the whole settled card. Like tool output, reasoning is made safe
 to paint (control characters blanked, credential-shaped text redacted) and at most 64 KiB of it is
 kept, its start and its end, which the view notes. A model that withholds its reasoning shows no card.
