@@ -45,14 +45,20 @@ The status bar says:
 
 | Situation | Text |
 |---|---|
-| On, no binding | `remote: starting`, `remote: ticket live` or `remote: no live ticket` |
-| A binding waiting for its controller | `remote: waiting for <label>` |
-| A binding connected | `remote: <label>` |
-| A binding the app no longer knows, or one you removed | `remote: <label> unbound` |
-| A project binding replaced by a newer pairing | `remote: project · <label> replaced (restart)` |
-| A project binding | the text is prefixed `project · `, for example `remote: project · waiting for Pixel 8` |
-| Several bindings | each binding's text joined with ` · ` |
-| Terminal devices attached | ` · N device(s)` is appended; controllers are not counted |
+| Off | (no segment) |
+| Starting | `⇄` |
+| On, no binding and no live ticket, or a binding waiting for its controller | `⇄` |
+| A binding connected | `⇄ <label>` |
+| A live ticket | `ticket` as a word: `⇄ ticket`, or `⇄ Pixel 6a · ticket` beside bindings |
+| A binding the app no longer knows, or one you removed | `⇄ <label> unbound` |
+| A binding replaced by a newer pairing | `⇄ <label> restart` |
+| Several bindings | each word joined with ` · `, for example `⇄ Pixel 6a · Pixel 8` |
+| Terminal devices attached | `N device(s)` comes after the words, for example `⇄ Pixel 6a · 2 devices` or `⇄ 1 device`; controllers are not counted |
+| A broken binding (`unbound` or `restart`) | the segment is drawn in the warning colour |
+
+The `project` scope word and the `waiting for` verb are gone: a binding waiting for its controller
+contributes no word, so its label appears only when it can answer, and session and project
+bindings read the same.
 
 Remote control is never on silently: a session that turns it on by a binding says so in the
 transcript and the status bar.
@@ -165,7 +171,7 @@ controller pairing needs it"), and a project binding found at startup is not dia
 why and remote control stays off. `fontaine attach` with a ticket still works either way.
 
 A session that finds its project's binding was replaced by a newer pairing (another session in the
-project paired again) goes inert with a notice and the status text `replaced (restart)`; restart it
+project paired again) goes inert with a notice and the status text `⇄ <label> restart`; restart it
 to use the new binding. A binding the app no longer knows (you pressed Forget) makes the dialer
 stop with a notice, and the file is not deleted automatically: remove it with
 `/remote-control-project off` or `fontaine remote revoke`.

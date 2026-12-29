@@ -586,7 +586,8 @@ async fn quitting_mid_turn_ends_the_whole_process_inside_the_budget_with_a_stuck
     wait_for!("Do you trust the files");
     tokio::time::sleep(Duration::from_millis(600)).await;
     keys.write_all(b"y").await.unwrap();
-    wait_for!("add-dir");
+    // The idle input box title; ratatui skips spaces in the pty output, so match one word.
+    wait_for!("Alt+Enter");
     keys.write_all(b"first task\r").await.unwrap();
     for _ in 0..1000 {
         if !model.requests().await.is_empty() {

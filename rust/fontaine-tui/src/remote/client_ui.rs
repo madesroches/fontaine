@@ -31,7 +31,7 @@ use ratatui::crossterm::event::EnableBracketedPaste;
 use ratatui::crossterm::terminal::enable_raw_mode;
 use tokio::sync::{mpsc, oneshot};
 
-use crate::app::{Action, App, Input};
+use crate::app::{Action, App, Input, RemoteIndicator};
 use crate::commands::{Command, parse_command};
 use crate::screen::{Anchored, FrameWriter, Screen, Tty};
 use crate::transcript::{self, Transcript};
@@ -323,7 +323,7 @@ pub(crate) struct RemoteClientUi {
 
 impl RemoteClientUi {
     pub(crate) fn new(mut app: App) -> RemoteClientUi {
-        app.remote_indicator = Some("attached".to_string());
+        app.remote_indicator = Some(RemoteIndicator::dim("attached"));
         app.attached_device = true;
         RemoteClientUi {
             app,
@@ -774,10 +774,10 @@ pub async fn run_attached(params: AttachParams) -> Result<AttachEnd, String> {
                     // Only a controller pairing asks for one, which this terminal client never does.
                     ClientEvent::Bound(_) => {}
                     ClientEvent::Connected => {
-                        ui.app.remote_indicator = Some("attached".to_string());
+                        ui.app.remote_indicator = Some(RemoteIndicator::dim("attached"));
                     }
                     ClientEvent::Reconnecting { .. } => {
-                        ui.app.remote_indicator = Some("reconnecting…".to_string());
+                        ui.app.remote_indicator = Some(RemoteIndicator::dim("reconnecting…"));
                     }
                     ClientEvent::Snapshot { state, .. } => {
                         match serde_json::from_str::<Snapshot>(&state) {
@@ -905,7 +905,7 @@ mod tests {
     #[test]
     fn the_devices_bar_shows_the_mode_and_the_attached_indicator() {
         let mut device = app();
-        device.remote_indicator = Some("attached".to_string());
+        device.remote_indicator = Some(RemoteIndicator::dim("attached"));
         crate::statusbar::render_default(&mut device);
         let text = screen_text(&mut device).join("\n");
         assert!(text.contains("manual · m"), "{text}");

@@ -140,8 +140,10 @@ without the hint, because the panel is the host's alone.
 ### Subscription quota
 
 An account with [`quota = "kimi"`](configuration.md#accountsname) adds the provider's own quota to
-the bar, such as `kimi · 5h 60% (15:00) · 7d 30% (Sun) · code 5% · month 51% (Dec 1)`. A `kimi`
-account needs no `quota` key: the subscription quota is built in and shows the same way: every window
+the bar, such as `kimi · 5h 60% (15:00) · 7d 30% (Sun) · code 5% · month 51% (Dec 1)`, or
+`5h 60% (15:00) · 7d 30% (Sun) · code 5% · month 51% (Dec 1)` beside a model ref on the same
+`kimi` account: the account label is left out whenever it names the account the model ref already
+shows, so the bar never repeats it. A `kimi` account needs no `quota` key: the subscription quota is built in and shows the same way: every window
 the provider reports, always, shortest first, each with its used share rounded to the nearest
 percent (`100%` from the limit up) and, in parentheses, when it resets in local time: the clock
 time (24-hour) when that is today, `tomorrow`, the weekday within the next six days, and the date
@@ -149,19 +151,21 @@ beyond. The reset is left out when the provider gives none or it has passed. Fro
 window, the segment takes the theme's warning colour.
 
 A `claude-subscription` account needs no `quota` key: from the first turn on it adds
-`claude · 5h 9% (15:00) · 7d 15% (Mon)`, read from the usage events the Claude CLI already sends
-with its replies. With no data (an API-key CLI session, or before the first turn) there is no
+`5h 9% (15:00) · 7d 15% (Mon)` (`claude · 5h 9% (15:00) · 7d 15% (Mon)` on another account), read
+from the usage events the Claude CLI already sends with its replies. With no data (an API-key CLI session, or before the first turn) there is no
 segment.
 
 An `opencode-go` account needs no `quota` key either: it adds
-`opencode-go · 5h 12% (15:09) · 7d 8% (Mon) · month 100% (Aug 19)`, read from the gateway with the
-account's sign-in and refreshed every minute like the others; no data or a failed fetch means no
-segment.
+`5h 12% (15:09) · 7d 8% (Mon) · month 100% (Aug 19)` beside a model ref on that account
+(`opencode-go · 5h 12% (15:09) · 7d 8% (Mon) · month 100% (Aug 19)` otherwise), read from the
+gateway with the account's sign-in and refreshed every minute like the others; no data or a failed
+fetch means no segment.
 
 The guardian's account is read the same way, and can be a different subscription. Its segment follows
 the main one with a `guardian` prefix and the same run of windows, as in
-`guardian kimi · 5h 82% (15:00) · … · month 16% (Nov 18)`, and shows only once any of its windows is
-at 70% or more, so a guardian with room to spare adds nothing to the bar.
+`guardian kimi · 5h 82% (15:00) · … · month 16% (Nov 18)`, or `guardian · 5h 82% …` when the label
+names the account the model ref shows, and shows only once any of its windows is at 70% or more,
+so a guardian with room to spare adds nothing to the bar.
 A guardian on the main model's account is not shown twice. The same figures reach the
 [`result` event](headless.md#output) of a headless run as `account_usage`.
 
@@ -170,8 +174,11 @@ other account's are refreshed every minute in the background. Both never block a
 redraw. If a refresh fails the last figures stay for ten minutes and are then hidden; the first
 failure of a session is reported once per account as a warning. A segment is also hidden when its model is on an
 account without a quota source, and no figure is ever estimated: with no data from the provider nothing is
-shown. On a narrow terminal the segments are kept in preference to the key hint, goal, scheduled
-and agent counts, and the guardian's is dropped before the main one.
+shown. When the line is wider than the terminal, whole ` · `-delimited groups drop from the right
+until it fits: the key hint goes first, then cost, context, remote, goal, bug drafts, scheduled
+tasks, jobs, agents, effort, the guardian quota, the main quota, the model and the directory. The
+mode and vim chips at the start never drop. A segment's own text is one group, so a quota's label
+and windows drop together.
 
 While a [subagent's transcript](#the-agent-list-and-the-agent-view) is on screen the bar's key hint
 is about that agent: `viewing agent-3 · working · ↓ then Enter on main to go back · shift+tab mode`,
@@ -239,9 +246,12 @@ Every function is synchronous and does no I/O, and `Fragment`, `Line` and `Style
 fields, so a script builds a line only out of what the host hands it. The mode chip, like every
 other segment, is the script's to place: a script that leaves out `{mode}` shows no chip, and one
 that leaves out `{hint}` loses the refusal and attach notices, which the `hint` segment carries.
-The two safety badges are drawn before the script's line whatever it does. The row clips on the
-right when the line is wider; the command's line (`{command}`, or the command standing in for
-`{hint}`) is the one run cut from the left, to what the badges and every other run leave.
+The two safety badges are drawn before the script's line whatever it does. When the line is wider
+than the row, whole ` · ` groups — runs split at each run whose trimmed text is `·` — drop from the
+right until it fits, so the template order is the priority ladder, the first group never drops
+(it is clipped by the row if it alone is too wide), and a segment's own text stays atomic. The
+command's line (`{command}`, or the command standing in for `{hint}`) is the one run cut from the
+left, to what the badges and the kept groups leave.
 
 A script runs on every frame over a snapshot of the session, with an instruction budget of
 50,000. A script that does not compile stops startup with exit code 2 naming `statusline.script`; the
@@ -863,7 +873,7 @@ error: an export never overwrites.
 | `/guardian-disable` | Turns the guardian and the permission floor off for the rest of this session, after a confirmation. A warning chip stays in the status bar until `/guardian-enable`. Session-scoped only: it is never saved to settings, a project cannot turn it on, and subagents are never loosened by it. Intended as a development escape hatch. It needs the host terminal: a device attached with [remote control](remote.md) can never run it or answer its confirmation. |
 | `/guardian-enable` | Turns the guardian and the permission floor back on for this session. Refused from an attached device. |
 | `/guardian-model [<account>/<model>]` | Without an argument, opens the [model picker](#choosing-a-model) over a live listing. With one, pins the guardian to that model for the live session and saves it as `[guardian] model`. A model whose account has no credential becomes an unavailable guardian, which the next adjudication reports. When a higher scope (`--settings` or a project-local file) sets `[guardian] model`, the notice adds that the scope wins from the next launch. |
-| `/remote off \| status \| ticket [--ttl <duration>] \| devices \| revoke <label\|id-prefix\|node-prefix>` | [Remote control](remote.md): `ticket` mints a new one-time ticket and revokes the previous one (`/remote-control-session` and `/remote-control-project` turn remote control on and show it), `status` reports whether it is on, the bindings and their state, the attached terminals and whether a ticket is live, `devices` lists this session's bindings and terminals and your project bindings, `revoke` removes a binding or every binding of a controller and closes its connections, and `off` takes the endpoint down for this session. The status bar shows `remote: ticket live`, `remote: no live ticket`, `remote: waiting for <label>`, `remote: <label>` or `remote: N device(s)` while it is on. Interactive and main conversation only; never enabled by settings. It runs at once even mid-turn, like the other UI commands. A device cannot run it. `/remote on`, `/remote control` and `/remote-control` are gone. |
+| `/remote off \| status \| ticket [--ttl <duration>] \| devices \| revoke <label\|id-prefix\|node-prefix>` | [Remote control](remote.md): `ticket` mints a new one-time ticket and revokes the previous one (`/remote-control-session` and `/remote-control-project` turn remote control on and show it), `status` reports whether it is on, the bindings and their state, the attached terminals and whether a ticket is live, `devices` lists this session's bindings and terminals and your project bindings, `revoke` removes a binding or every binding of a controller and closes its connections, and `off` takes the endpoint down for this session. The status bar shows `⇄` while remote control is on, with only the words that carry state: `ticket` while a ticket is live, `<label>` for a connected binding, `<label> unbound` or `<label> restart` for a broken one (in the warning colour), and `N device(s)` for attached terminals, joined with ` · ` such as `⇄ Pixel 6a · 2 devices` or `⇄ ticket`. Interactive and main conversation only; never enabled by settings. It runs at once even mid-turn, like the other UI commands. A device cannot run it. `/remote on`, `/remote control` and `/remote-control` are gone. |
 | `/remote-control-session [--ttl <duration>]` | Turns [remote control](remote.md) on, or mints a new ticket when it is on, and shows the ticket as a QR code in the ticket dialog (`c` copies it, Enter dismisses it, and it closes when a device presents the ticket); `fontaine attach <ticket>` on another machine pairs after you confirm it here, and a phone that pairs becomes this session's controller. The code carries a `fontaine://pair/…` link, is about 41 columns by 21 rows on the default relay (a ticket with a custom relay or direct addresses is larger, for example 57 by 29 for a relay and three addresses) and is always drawn whole: when the dialog is too short a line above it says to enlarge the window by at least that many rows, and a terminal too narrow for it gets the text ticket with the columns it needs; `NO_COLOR` and the screen-reader renderer show the text ticket only. Interactive and main conversation only; a device cannot run it. |
 | `/remote-control-project [--ttl <duration>] \| off` | The same, and the phone that pairs becomes the controller of every interactive session in this project, saved in your user-scope data directory under the project's canonical path: each later session there turns remote control on by itself and dials the app while it is open. Pairing again replaces the binding. `off` removes it. See [Bind a project](remote.md#bind-a-project). Interactive and main conversation only; a device cannot run it. |
 | `/help` | Lists the built-in commands, your user-invocable skills and the main keys. |

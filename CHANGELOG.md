@@ -113,6 +113,11 @@ All notable changes are recorded here. The format follows
 
 ### Changed
 
+- The default status bar is shorter and behaves like a priority ladder: the quota's account label
+  is left out when it names the account in the model ref, the remote segment is `⇄` plus only the
+  words that carry state (`⇄ Pixel 6a · ticket`, `⇄ Pixel restart` in the warning colour), and
+  whole ` · `-delimited groups drop from the right until the line fits instead of it being clipped
+  mid-segment (#1077).
 - Runtime dependencies are upgraded to `rmcp` 3.17.1, Agent Client Protocol 5.10.0 / schema 1.26.1, `reqwest` 0.13.6, `zip` 9.10.1 and `jsonschema` 0.68.0 (#1075).
 - The rig crates move to 0.47.2 (#1022). `write` refuses to replace an existing file that was not read since the run started or changed since it was read (the read record does not survive `--resume`/`--continue`). Compaction summaries follow rig's pi-style sections, with Fontaine's evidence rules as additional focus; `/compact` still keeps the newest message and makes one model call, while a threshold compaction that splits a turn makes two. A dangling symlink leaving a root is judged as an external write. `read` notes CRLF or mixed line endings. Token estimates count UTF-16 characters / 4 instead of bytes / 4, without the 4-token per-message overhead in the trigger count, so `/context` numbers and the threshold point move slightly.
 - `rmcp` is upgraded to 3.16.0, which uses a stored OAuth token only for the authorization server

@@ -552,7 +552,7 @@ async fn model_switches_the_live_session_and_saves_the_choice() {
         assert!(screen.contains("the guardian runs on it too"), "{screen}");
         assert!(screen.contains("saved to your settings"), "{screen}");
         // The status bar follows.
-        assert!(screen.contains("· other/second ·"), "{screen}");
+        assert!(screen.contains("· other/second"), "{screen}");
         ui.send("/model other/missing");
         ui.wait_for("does not offer model `missing`").await;
         ui.send("/model");
@@ -1325,7 +1325,7 @@ async fn interrupting_a_bang_command_records_it_and_tells_the_agent_nothing() {
     w.run(|ui| async move {
         ui.idle().await;
         ui.send("!sleep 5");
-        ui.wait_until_live("a running turn", |s| !s.contains("shift+tab mode ·"))
+        ui.wait_until_live("a running turn", |s| s.contains("Working…"))
             .await;
         ui.press(KeyCode::Esc);
         ui.wait_for("interrupted").await;
@@ -1863,7 +1863,7 @@ async fn text_typed_while_compacting_comes_back_to_the_input() {
         ui.idle().await;
         three_exchanges(&ui).await;
         ui.send("/compact");
-        ui.wait_until_live("a running turn", |s| !s.contains("shift+tab mode ·"))
+        ui.wait_until_live("a running turn", |s| s.contains("Working…"))
             .await;
         ui.send("typed while compacting");
         ui.wait_for("compacted the conversation: ~").await;
@@ -1949,7 +1949,7 @@ async fn esc_interrupts_a_compaction_and_leaves_the_conversation() {
         ui.idle().await;
         three_exchanges(&ui).await;
         ui.send("/compact");
-        ui.wait_until_live("a running turn", |s| !s.contains("shift+tab mode ·"))
+        ui.wait_until_live("a running turn", |s| s.contains("Working…"))
             .await;
         ui.press(KeyCode::Esc);
         ui.wait_for("interrupted").await;

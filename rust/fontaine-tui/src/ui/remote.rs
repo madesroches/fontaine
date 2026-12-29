@@ -25,7 +25,7 @@ use fontaine_sdk::core::notice::Severity;
 use fontaine_sdk::core::steering::Retracted;
 use fontaine_sdk::tools::error_chain::chain;
 
-use crate::app::DialogAnswer;
+use crate::app::{DialogAnswer, RemoteIndicator};
 use crate::remote::surface::{BindingContext, InputWaker, PairingRequest};
 use crate::remote::{
     DeviceInput, FileStore, MirrorTracker, RemoteCommand, RemoteSurface, mode_named,
@@ -260,29 +260,18 @@ impl<R: FnMut(&mut App)> Ui<R> {
         }
     }
 
-    /// The line of status text for one binding: `project · waiting for Pixel`, `Pixel`, ….
-    fn binding_text(&self, running: &Running) -> Vec<String> {
+    /// The status-bar words of each bound binding, with whether it is broken. A waiting binding
+    /// says nothing, since a label appears only when its binding can answer.
+    fn binding_text(&self, running: &Running) -> Vec<(String, bool)> {
         let states = running.server.dialers();
         running
             .surface
             .bound()
             .into_iter()
-            .map(|b| {
+            .filter_map(|b| {
                 let label = running.surface.device_name(&b.node);
                 let state = states.iter().find(|(id, _)| *id == b.id).map(|(_, s)| *s);
-                let prefix = if b.scope == BindingScope::Project {
-                    "project · "
-                } else {
-                    ""
-                };
-                match state {
-                    _ if b.replaced => format!("{prefix}{label} replaced (restart)"),
-                    Some(ControllerState::Inert) | None if b.inert => {
-                        format!("{prefix}{label} unbound")
-                    }
-                    Some(ControllerState::Connected) => format!("{prefix}{label}"),
-                    _ => format!("{prefix}waiting for {label}"),
-                }
+                binding_word(&label, state, b.inert, b.replaced)
             })
             .collect()
     }
@@ -788,12 +777,19 @@ impl<R: FnMut(&mut App)> Ui<R> {
         self.finish_remote_start(runtime);
         self.app.remote_indicator = match &self.remote {
             RemoteState::Off => None,
-            RemoteState::Starting { .. } => Some("remote: starting".to_string()),
-            RemoteState::Running(running) => Some(indicator_text(
-                &self.binding_text(running),
-                terminal_count(running),
-                running.server.has_live_ticket(),
-            )),
+            RemoteState::Starting { .. } => Some(RemoteIndicator::dim("⇄")),
+            RemoteState::Running(running) => {
+                let (text, broken) = indicator_text(
+                    &self.binding_text(running),
+                    terminal_count(running),
+                    running.server.has_live_ticket(),
+                );
+                Some(if broken {
+                    RemoteIndicator::warning(text)
+                } else {
+                    RemoteIndicator::dim(text)
+                })
+            }
         };
         let RemoteState::Running(running) = &mut self.remote else {
             return;
@@ -1185,27 +1181,50 @@ fn terminal_count(running: &Running) -> usize {
         .count()
 }
 
-/// The status bar text: each binding's own text joined with ` · `, the terminal count after.
-fn indicator_text(bindings: &[String], terminals: usize, ticket_live: bool) -> String {
-    let mut text = if bindings.is_empty() {
-        if terminals > 0 {
-            String::new()
-        } else if ticket_live {
-            "remote: ticket live".to_string()
-        } else {
-            "remote: no live ticket".to_string()
-        }
-    } else {
-        format!("remote: {}", bindings.join(" · "))
-    };
-    if terminals > 0 {
-        if text.is_empty() {
-            text = format!("remote: {terminals} device(s)");
-        } else {
-            text.push_str(&format!(" · {terminals} device(s)"));
-        }
+/// One binding's status-bar word and whether it is broken; `None` while the binding is waiting
+/// for its controller.
+fn binding_word(
+    label: &str,
+    state: Option<ControllerState>,
+    inert: bool,
+    replaced: bool,
+) -> Option<(String, bool)> {
+    if replaced {
+        return Some((format!("{label} restart"), true));
     }
-    text
+    match state {
+        Some(ControllerState::Inert) | None if inert => Some((format!("{label} unbound"), true)),
+        Some(ControllerState::Connected) => Some((label.to_string(), false)),
+        _ => None,
+    }
+}
+
+/// The status bar text: the icon, then each binding word, `ticket` while one is live and the
+/// terminal count, joined with ` · `; and whether any binding is broken.
+fn indicator_text(
+    bindings: &[(String, bool)],
+    terminals: usize,
+    ticket_live: bool,
+) -> (String, bool) {
+    let mut words: Vec<&str> = bindings.iter().map(|(word, _)| word.as_str()).collect();
+    let broken = bindings.iter().any(|(_, broken)| *broken);
+    if ticket_live {
+        words.push("ticket");
+    }
+    let devices = match terminals {
+        0 => None,
+        1 => Some("1 device".to_string()),
+        n => Some(format!("{n} devices")),
+    };
+    if let Some(devices) = &devices {
+        words.push(devices);
+    }
+    let text = if words.is_empty() {
+        "⇄".to_string()
+    } else {
+        format!("⇄ {}", words.join(" · "))
+    };
+    (text, broken)
 }
 
 /// The last component of the project path, for display.
@@ -1337,12 +1356,90 @@ fn apply_answer(
 
 #[cfg(test)]
 mod tests {
-    use super::stored_interrupt;
+    use super::{binding_word, indicator_text, stored_interrupt};
+    use fontaine_remote::ControllerState;
+    use ratatui::text::Span;
 
     #[test]
     fn a_device_interrupt_outside_a_turn_is_not_kept() {
         assert!(!stored_interrupt(false, false));
         assert!(stored_interrupt(false, true));
         assert!(stored_interrupt(true, false));
+    }
+
+    #[test]
+    fn the_icon_measures_one_column() {
+        assert_eq!(Span::raw("⇄").width(), 1);
+    }
+
+    #[test]
+    fn a_binding_says_a_word_only_when_it_can_answer() {
+        assert_eq!(binding_word("Pixel", None, false, false), None);
+        assert_eq!(
+            binding_word("Pixel", Some(ControllerState::Connected), false, false),
+            Some(("Pixel".to_string(), false))
+        );
+        assert_eq!(
+            binding_word("Pixel", Some(ControllerState::Inert), true, false),
+            Some(("Pixel unbound".to_string(), true))
+        );
+        assert_eq!(
+            binding_word("Pixel", None, true, false),
+            Some(("Pixel unbound".to_string(), true))
+        );
+        assert_eq!(
+            binding_word("Pixel", Some(ControllerState::Connected), false, true),
+            Some(("Pixel restart".to_string(), true))
+        );
+    }
+
+    #[test]
+    fn the_indicator_icon_and_words_carry_the_state() {
+        assert_eq!(indicator_text(&[], 0, false), ("⇄".to_string(), false));
+        assert_eq!(
+            indicator_text(&[], 0, true),
+            ("⇄ ticket".to_string(), false)
+        );
+        assert_eq!(
+            indicator_text(&[], 1, false),
+            ("⇄ 1 device".to_string(), false)
+        );
+        assert_eq!(
+            indicator_text(&[], 2, false),
+            ("⇄ 2 devices".to_string(), false)
+        );
+        assert_eq!(
+            indicator_text(&[("Pixel 6a".to_string(), false)], 0, true),
+            ("⇄ Pixel 6a · ticket".to_string(), false)
+        );
+        assert_eq!(
+            indicator_text(
+                &[
+                    ("Pixel 6a".to_string(), false),
+                    ("Pixel 8".to_string(), false)
+                ],
+                2,
+                false
+            ),
+            ("⇄ Pixel 6a · Pixel 8 · 2 devices".to_string(), false)
+        );
+        assert_eq!(
+            indicator_text(&[("Pixel restart".to_string(), true)], 0, false),
+            ("⇄ Pixel restart".to_string(), true)
+        );
+        assert_eq!(
+            indicator_text(
+                &[
+                    ("Pixel 6a".to_string(), false),
+                    ("Pixel unbound".to_string(), true)
+                ],
+                1,
+                true
+            ),
+            (
+                "⇄ Pixel 6a · Pixel unbound · ticket · 1 device".to_string(),
+                true
+            )
+        );
     }
 }

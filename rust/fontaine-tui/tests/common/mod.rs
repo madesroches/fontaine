@@ -782,10 +782,25 @@ impl Ui {
             .await;
     }
 
-    /// Waits for the idle prompt that every routed test drives from.
+    /// Waits for the idle loop to park again: it sends the `Input::Resize` wake `quiesce()` does
+    /// and returns once the loop's parked-pass count has advanced past the count it read at the
+    /// call. A prompt or picker the loop itself opens is served between passes and still lets the
+    /// loop park; a call made while a turn is open — or a modal screen inside it, served by
+    /// `serve_modal` — never returns (use `wait_for*` / `wait_until*` there). The `Resize` wake
+    /// clears `refusal` and `attach_notice`, so assert on those first.
     pub async fn idle(&self) {
-        self.wait_until("an idle prompt", |s| s.contains("shift+tab mode ·"))
-            .await;
+        let before = self.parks.get();
+        let _ = self.keys.send(Input::Resize);
+        for _ in 0..3000 {
+            if self.parks.get() > before {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!(
+            "the idle loop never parked; the screen shows:\n{}",
+            self.screen()
+        );
     }
 
     /// Waits for an approval prompt. The answer grace is off in the test world.

@@ -143,10 +143,8 @@ async fn a_project_binding_is_stored_owner_only_audited_and_never_leaks_its_key(
     let mut controller = controller_in(store.clone(), &lookup).await;
     w.run_with(options(&lookup), |ui, _| async move {
         bind_with(&ui, &mut controller, "/remote-control-project").await;
-        ui.wait_until("the project status", |s| {
-            s.contains("remote: project · Pixel")
-        })
-        .await;
+        ui.wait_until("the project status", |s| s.contains("⇄ Pixel"))
+            .await;
         ui.send("/remote status");
         ui.wait_for("project binding").await;
     })
@@ -199,12 +197,16 @@ async fn a_new_session_in_the_bound_project_turns_remote_control_on_by_itself() 
     let binding = seed(&w, &project_of(&w), &controller);
     known_to(&store, &binding, &project_of(&w));
     w.run_with(options(&lookup), |ui, _| async move {
-        ui.wait_until("the bound status", |s| s.contains("remote: project ·"))
-            .await;
+        ui.wait_until("the bound status", |s| {
+            s.lines().any(|l| {
+                let l = l.trim_end();
+                l.contains("· ⇄ ·") || l.ends_with("· ⇄")
+            })
+        })
+        .await;
         ui.wait_for("this project is bound to Pixel").await;
         until_up(&mut controller).await;
-        ui.wait_until("connected", |s| s.contains("remote: project · Pixel"))
-            .await;
+        ui.wait_until("connected", |s| s.contains("⇄ Pixel")).await;
     })
     .await;
     let rules = rules(&w);
@@ -219,7 +221,7 @@ async fn a_session_in_an_unbound_path_does_not_turn_it_on() {
     seed(&w, "/somewhere/else", &controller);
     w.run_with(options(&lookup), |ui, _| async move {
         ui.idle().await;
-        assert!(!ui.screen().contains("remote:"), "{}", ui.screen());
+        assert!(!ui.screen().contains('⇄'), "{}", ui.screen());
     })
     .await;
     assert!(!rules(&w).iter().any(|r| r == "auto_enabled"));
@@ -236,7 +238,7 @@ async fn project_off_removes_the_entry_and_closes_the_connection() {
         ui.wait_for("removed this project's binding").await;
         ui.wait_for("remote control off").await;
         until_down(&mut controller).await;
-        ui.wait_until("remote control off", |s| !s.contains("remote: project"))
+        ui.wait_until("remote control off", |s| !s.contains('⇄'))
             .await;
     })
     .await;
@@ -277,7 +279,7 @@ async fn a_bound_project_without_address_lookup_warns_and_stays_off() {
         ui.wait_for("controller bindings need `[remote] relay = \"default\"`")
             .await;
         ui.idle().await;
-        assert!(!ui.screen().contains("remote:"), "{}", ui.screen());
+        assert!(!ui.screen().contains('⇄'), "{}", ui.screen());
     })
     .await;
     assert!(!rules(&w).iter().any(|r| r == "auto_enabled"));
@@ -289,7 +291,7 @@ async fn an_unreadable_bindings_file_starts_without_remote_control_and_warns() {
     std::fs::write(w.data.join("remote_bindings.json"), "{not json").unwrap();
     w.run(|ui| async move {
         ui.wait_for("could not read the project bindings").await;
-        assert!(!ui.screen().contains("remote:"), "{}", ui.screen());
+        assert!(!ui.screen().contains('⇄'), "{}", ui.screen());
     })
     .await;
 }
@@ -389,7 +391,7 @@ async fn a_newer_pairing_makes_a_running_session_say_replaced_not_removed() {
         controller.send(session, fontaine_remote::ClientMsg::Interrupt);
         ui.wait_for("replaced by a newer pairing; restart the session to use it")
             .await;
-        ui.wait_until("the status", |s| s.contains("replaced (restart)"))
+        ui.wait_until("the status", |s| s.contains("⇄ Pixel restart"))
             .await;
         assert!(!ui.screen().contains("was removed"), "{}", ui.screen());
     })
@@ -408,8 +410,13 @@ async fn a_clear_in_a_bound_project_keeps_the_binding_up_and_off_then_clear_stay
         until_up(&mut controller).await;
         ui.send("/clear");
         ui.wait_for("cleared the conversation").await;
-        ui.wait_until("still bound", |s| s.contains("remote: project ·"))
-            .await;
+        ui.wait_until("still bound", |s| {
+            s.lines().any(|l| {
+                let l = l.trim_end();
+                l.contains("· ⇄ Pixel ·") || l.ends_with("· ⇄ Pixel")
+            })
+        })
+        .await;
         // The endpoint was not replaced, so the controller is not dialed a second time.
         let second = tokio::time::timeout(Duration::from_secs(3), async {
             loop {
@@ -431,7 +438,7 @@ async fn a_clear_in_a_bound_project_keeps_the_binding_up_and_off_then_clear_stay
         // startup is no in-process event.
         tokio::time::sleep(Duration::from_secs(2)).await;
         ui.idle().await;
-        assert!(!ui.live().contains("remote:"), "{}", ui.live());
+        assert!(!ui.live().contains('⇄'), "{}", ui.live());
     })
     .await;
 }
@@ -452,8 +459,13 @@ async fn remote_in_a_bound_project_runs_the_dialer_and_shows_a_ticket_from_one_e
         ui.wait_for("Remote ticket (shown once)").await;
         until_up(&mut controller).await;
         ui.press(KeyCode::Enter);
-        ui.wait_until("bound status", |s| s.contains("remote: project ·"))
-            .await;
+        ui.wait_until("bound status", |s| {
+            s.lines().any(|l| {
+                let l = l.trim_end();
+                l.contains("· ⇄ Pixel ·") || l.ends_with("· ⇄ Pixel")
+            })
+        })
+        .await;
     })
     .await;
     let enabled = rules(&w)

@@ -35,10 +35,7 @@ async fn a_pending_approval_fires_the_notification_hook_once_even_with_notify_of
     ));
     let seen = log.clone();
     w.run(|ui| async move {
-        ui.wait_until("an idle prompt", |s| {
-            s.contains("shift+tab mode · /add-dir")
-        })
-        .await;
+        ui.idle().await;
         ui.send("run it");
         ui.wait_for_prompt("Allow shell").await;
         // Let the background hook finish and the screen redraw a few times: still one run. The
@@ -72,10 +69,7 @@ async fn a_notification_hook_for_a_question_does_not_fire_for_an_approval() {
     ));
     let seen = log.clone();
     w.run(|ui| async move {
-        ui.wait_until("an idle prompt", |s| {
-            s.contains("shift+tab mode · /add-dir")
-        })
-        .await;
+        ui.idle().await;
         ui.send("run it");
         ui.wait_for_prompt("Allow shell").await;
         // The approval is open and a wrong hook would be a background process: no event to await.
@@ -108,24 +102,15 @@ async fn a_human_prompt_restarts_the_stop_hook_streak_without_a_prompt_hook() {
     ));
     let seen = log.clone();
     w.run(|ui| async move {
-        ui.wait_until("an idle prompt", |s| {
-            s.contains("shift+tab mode · /add-dir")
-        })
-        .await;
+        ui.idle().await;
         ui.send("first");
         ui.wait_for("answer 8").await;
-        ui.wait_until("an idle prompt", |s| {
-            s.contains("shift+tab mode · /add-dir")
-        })
-        .await;
+        ui.idle().await;
         let after_first = lines(&seen).len();
         assert_eq!(after_first, 8, "the streak caps at eight");
         ui.send("second");
         ui.wait_for("answer 17").await;
-        ui.wait_until("an idle prompt", |s| {
-            s.contains("shift+tab mode · /add-dir")
-        })
-        .await;
+        ui.idle().await;
         assert_eq!(
             lines(&seen).len(),
             16,

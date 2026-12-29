@@ -24,10 +24,11 @@ const DIRECT_ONLY: &str =
 /// Turns remote control on and returns the ticket, read from the clipboard through the dialog's
 /// `c`.
 async fn enable(ui: &Ui) -> Ticket {
+    let seen = ui.clipboard().len();
     ui.send("/remote-control-session");
     ui.wait_for("Remote ticket (shown once)").await;
     ui.press(KeyCode::Char('c'));
-    ui.wait_until("a copied ticket", |_| !ui.clipboard().is_empty())
+    ui.wait_until("a copied ticket", |_| ui.clipboard().len() > seen)
         .await;
     let ticket = ui.clipboard().pop().unwrap();
     ui.press(KeyCode::Enter);
@@ -180,7 +181,7 @@ async fn a_paired_device_prompts_the_session_and_the_ticket_is_never_recorded() 
             "{screen}"
         );
         assert!(screen.contains("hello from afar"), "{screen}");
-        assert!(screen.contains("remote: 1 device"), "{screen}");
+        assert!(screen.contains("⇄ 1 device"), "{screen}");
         ui.idle().await;
         client.stop();
     })
@@ -225,6 +226,20 @@ async fn a_paired_device_prompts_the_session_and_the_ticket_is_never_recorded() 
     }
     assert!(!w.data.join("paired_devices.json").exists());
     assert!(!w.data.join("remote_host.key").exists());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn two_attached_terminals_count_in_the_remote_segment() {
+    let w = World::new(Vec::new()).with_config(DIRECT_ONLY);
+    w.run(|ui| async move {
+        let first = attach(&ui).await;
+        ui.wait_for("⇄ 1 device").await;
+        let second = attach(&ui).await;
+        ui.wait_for("⇄ 2 devices").await;
+        first.stop();
+        second.stop();
+    })
+    .await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -653,7 +668,7 @@ async fn a_device_clear_clears_the_host_and_keeps_the_device_attached() {
         .await;
         ui.wait_for("cleared the conversation").await;
         ui.idle().await;
-        assert!(ui.screen().contains("remote: "), "{}", ui.screen());
+        assert!(ui.screen().contains("⇄ 1 device"), "{}", ui.screen());
         client.send(prompt("m2", "still here"));
         until(&mut client, |e| match e {
             ClientEvent::Bye => panic!("the clear ended the endpoint"),
@@ -716,12 +731,12 @@ async fn two_sessions_can_be_remote_hosts_at_once() {
     tokio::join!(
         first.run(|ui| async move {
             let ticket = enable(&ui).await;
-            ui.wait_for("remote: ticket live").await;
+            ui.wait_for("⇄ ticket").await;
             nodes.lock().unwrap().push(ticket.node.id.to_string());
         }),
         second.run(|ui| async move {
             let ticket = enable(&ui).await;
-            ui.wait_for("remote: ticket live").await;
+            ui.wait_for("⇄ ticket").await;
             nodes.lock().unwrap().push(ticket.node.id.to_string());
         }),
     );
@@ -824,12 +839,7 @@ async fn a_device_cannot_enter_afk_while_the_guardian_is_off_and_the_mode_never_
         })
         .await;
         assert!(text.contains("guardian is disabled"), "{text}");
-        // Not `idle()`: with the guardian off and a device attached, the status line outgrows the
-        // screen on a long temp path and truncates the marker `idle()` looks for.
-        ui.wait_until("the status line", |s| {
-            mode_line_of(s).contains("auto mode on")
-        })
-        .await;
+        ui.idle().await;
         assert!(mode_line(&ui).contains("auto mode on"), "{}", ui.screen());
         client.stop();
     })

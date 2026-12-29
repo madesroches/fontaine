@@ -129,8 +129,8 @@ async fn a_subagents_context_use_shows_in_the_list_the_panel_and_the_bar() {
         ui.press(KeyCode::Enter);
         ui.wait_for("worker-1 (agent-1) · worker").await;
         ui.wait_until("the bar's context segment", |s| {
-            s.lines()
-                .any(|l| l.contains("viewing worker-1") && l.contains(" · ctx "))
+            s.contains("worker-1 (agent-1) · worker")
+                && s.lines().any(|l| l.contains("· mock/gpt-4o-mini · ctx "))
         })
         .await;
     })
@@ -192,7 +192,8 @@ async fn a_subagent_without_a_catalog_window_shows_no_context_use() {
         ui.press(KeyCode::Enter);
         ui.wait_for("worker-1 (agent-1) · worker").await;
         ui.wait_until("the bar while viewing", |s| {
-            s.lines().any(|l| l.contains("viewing worker-1"))
+            s.lines()
+                .any(|l| l.starts_with(" manual") && l.contains("mock/scripted"))
         })
         .await;
         assert!(!ui.screen().contains("ctx "), "{}", ui.screen());
