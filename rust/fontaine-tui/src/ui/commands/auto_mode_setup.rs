@@ -11,6 +11,7 @@ use fontaine_sdk::core::model_roles::{SETUP_ROLE, fall_through_notice};
 use fontaine_sdk::core::project_env::discover::{self, SystemGh};
 use fontaine_sdk::core::project_env::{self, ProjectEnvironment, ScanStatus, ScanStep, sample};
 use fontaine_sdk::core::trust;
+use fontaine_sdk::core::turn::Moved;
 use fontaine_sdk::tools::error_chain::chain;
 use fontaine_sdk::tools::gate::ROOT_AGENT;
 use tokio::task::JoinHandle;
@@ -208,6 +209,7 @@ impl<R: FnMut(&mut crate::App)> Ui<R> {
                         served,
                         cost,
                         fell_from: None,
+                        moved: None,
                     })
                 })
             };
@@ -227,16 +229,21 @@ impl<R: FnMut(&mut crate::App)> Ui<R> {
             Waited::Quit => return Err(ControlFlow::Break(())),
         };
         if let Some(from) = &run.fell_from {
+            let moved = run.moved.unwrap_or_else(Moved::unclassified);
             runtime.state.record_model_fall_through(
                 ROOT_AGENT,
                 Some(SETUP_ROLE),
                 &from.to_string(),
                 &run.served.to_string(),
-                "quota",
+                moved.class,
             );
-            self.app
-                .transcript
-                .notice(fall_through_notice("setup", from, &run.served, "quota"));
+            self.app.transcript.notice(fall_through_notice(
+                "setup",
+                from,
+                &run.served,
+                moved.class,
+                moved.why,
+            ));
         }
         let label = run.served.to_string();
         let (mut step, proposed) = ScanStep::proposed(run.proposals, &label, run.cost);

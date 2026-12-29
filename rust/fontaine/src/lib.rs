@@ -1143,10 +1143,13 @@ async fn start_headless(
 
 /// Whether adding an account, signing in or picking a model could fix the failure.
 fn setup_can_help(error: &models::ModelError) -> bool {
-    matches!(
-        error,
-        models::ModelError::Provider { .. } | models::ModelError::Config(ConfigError::Model { .. })
-    )
+    match error {
+        models::ModelError::Config(ConfigError::Model { .. }) => true,
+        models::ModelError::Config(_) => false,
+        models::ModelError::Setup { .. }
+        | models::ModelError::Unavailable { .. }
+        | models::ModelError::NotOffered { .. } => true,
+    }
 }
 
 /// The main model's account and the login that signs it in, when `error` is that account's

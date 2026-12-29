@@ -26,6 +26,7 @@ use crate::core::quota::QuotaSource;
 use crate::core::roles::{RoleChange, RolesError};
 use crate::core::runtime_error::RuntimeError;
 use crate::core::scanner_stage::llm_backend;
+use crate::core::turn::Unusable;
 use crate::core::usage_ledger::Served;
 use crate::core::user_config::{self, UserMain};
 
@@ -61,6 +62,7 @@ pub(super) struct FallThrough<'a> {
     pub from: &'a ModelRef,
     pub to: &'a ModelRef,
     pub class: &'a str,
+    pub why: Unusable,
 }
 
 /// Records a one-shot job's move to the next entry of its list, and says so.
@@ -76,6 +78,7 @@ pub(super) fn announce_fall_through(
         from,
         to,
         class,
+        why,
     } = *move_;
     state.record_model_fall_through(
         agent,
@@ -84,7 +87,7 @@ pub(super) fn announce_fall_through(
         &to.to_string(),
         class,
     );
-    approver.warn(&fall_through_notice(subject, from, to, class));
+    approver.warn(&fall_through_notice(subject, from, to, class, why));
 }
 
 /// A guardian account's name and the source of its subscription quota.
@@ -128,7 +131,7 @@ pub struct Switched {
     pub session_only: Option<String>,
 }
 
-/// A main model list that moved to its next entry after the serving one ran out of quota.
+/// A main model list that moved to its next entry because the serving entry could not serve.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FellThrough {
     pub from: ModelRef,
@@ -361,9 +364,9 @@ impl AgentRuntime {
             .turn_max_tokens(self.config.max_output_tokens)
     }
 
-    /// Resolves the first entry of the list `text` names, rebuilds the agent on it and makes the
-    /// list the session's main chain and its entry the model of the session and its subagents,
-    /// without saving anything. Returns whether the guardian followed.
+    /// Resolves the first entry of the list `text` names that can serve, rebuilds the agent on
+    /// it and makes the list the session's main chain and its entry the model of the session and
+    /// its subagents, without saving anything. Returns whether the guardian followed.
     async fn install_main_chain(&mut self, text: &str) -> Result<bool, RuntimeError> {
         let switcher = self.switcher()?;
         let list = Arc::new(
@@ -371,11 +374,16 @@ impl AgentRuntime {
                 .main_chain(text)
                 .map_err(|e| RuntimeError::caused("could not resolve the model", e))?,
         );
-        let (handle, listing) = switcher
-            .main(&list.entries[0].to_string())
+        let subject = list.role.as_deref().unwrap_or("main").to_string();
+        let approver = self.approver();
+        let entry = switcher
+            .chain_entry(&list, 0, "model", |reference, why| {
+                approver.warn(&format!("{subject}: skipping {reference}: {why}"));
+            })
             .await
             .map_err(|e| RuntimeError::caused("could not resolve the model", e))?;
-        self.install_handle(handle, listing, Some(list))
+        list.settle(entry.index);
+        self.install_handle(entry.handle, entry.listing, Some(list))
     }
 
     /// Resolves entry `index` of the session's main chain and rebuilds the agent on it, keeping
@@ -424,12 +432,17 @@ impl AgentRuntime {
         Ok(guardian_followed)
     }
 
-    /// The main model ran out of quota: moves the session to the next entry of its list that can
+    /// The main model could not serve: moves the session to the next entry of its list that can
     /// serve, rebuilding the agent on it, and warns. The entry becomes the one later turns start
     /// on. `tried` holds the entries this request has already failed on, which are not tried
     /// again. `None` when the list is spent: every other entry failed, failed to resolve, was
     /// skipped under a cost cap, or there is none.
-    pub async fn fall_through(&mut self, class: &str, tried: &mut Tried) -> Option<FellThrough> {
+    pub async fn fall_through(
+        &mut self,
+        class: &str,
+        why: Unusable,
+        tried: &mut Tried,
+    ) -> Option<FellThrough> {
         let list = self.models.main_chain.clone();
         let failed = list.active();
         let from = list.entries[failed].clone();
@@ -463,6 +476,7 @@ impl AgentRuntime {
                 from: &from,
                 to: &to,
                 class,
+                why,
             });
             return Some(FellThrough { from, to });
         }

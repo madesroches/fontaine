@@ -12,6 +12,7 @@ use crate::tools::lock::lock;
 use crate::core::config::{Config, ConfigError, MainSource};
 use crate::core::models::{ModelRef, known_accounts};
 use crate::core::roles::RoleChange;
+use crate::core::turn::{Moved, Unusable};
 
 /// The role every session reads for its main model.
 pub const MAIN_ROLE: &str = "main";
@@ -336,13 +337,15 @@ impl ModelChain {
     /// says it is not the entry the chain started on. An inner `Err` skips the entry, start
     /// included, and the last error is returned if nothing served. An outer `Err` on the start
     /// entry returns at once; on a later one it skips the entry like an inner one. With `settle`
-    /// the serving entry becomes the chain's active one.
+    /// the serving entry becomes the chain's active one. `moved` classifies a run-time failure
+    /// that moved the job, asked only about an error `falls_through` accepted.
     pub async fn run_through<H, T, E, Rf, R, Cf, C>(
         &self,
         settle: bool,
         mut resolve: R,
         mut call: C,
         falls_through: impl Fn(&E) -> bool,
+        moved: impl Fn(&E) -> Option<Moved>,
     ) -> Result<Through<T>, E>
     where
         R: FnMut(usize, bool) -> Rf,
@@ -354,6 +357,7 @@ impl ModelChain {
         let mut order = vec![start];
         order.extend(self.fall_through_order(start));
         let mut last: Option<E> = None;
+        let mut moved_from: Option<Moved> = None;
         for index in order {
             let handle = match resolve(index, index != start).await {
                 Ok(Ok(handle)) => handle,
@@ -376,9 +380,15 @@ impl ModelChain {
                         value,
                         index,
                         from: (index != start).then_some(start),
+                        moved: moved_from,
                     });
                 }
-                Err(e) if falls_through(&e) => last = Some(e),
+                Err(e) if falls_through(&e) => {
+                    if moved_from.is_none() {
+                        moved_from = moved(&e);
+                    }
+                    last = Some(e);
+                }
                 Err(e) => return Err(e),
             }
         }
@@ -411,8 +421,17 @@ impl Tried {
 
 /// The warning for a list that moved to its next entry. `subject` is whose model it was: the
 /// list's role for the main conversation, an agent for a subagent.
-pub fn fall_through_notice(subject: &str, from: &ModelRef, to: &ModelRef, class: &str) -> String {
-    format!("{subject}: {from} is out of quota ({class}); continuing on {to}")
+pub fn fall_through_notice(
+    subject: &str,
+    from: &ModelRef,
+    to: &ModelRef,
+    class: &str,
+    why: Unusable,
+) -> String {
+    format!(
+        "{subject}: {from} {} ({class}); continuing on {to}",
+        why.phrase()
+    )
 }
 
 /// The warning for a subagent that left its spent usage window for the `fallback` role.
@@ -428,6 +447,8 @@ pub struct Through<T> {
     pub index: usize,
     /// The entry the chain started on, when another one served.
     pub from: Option<usize>,
+    /// Why the job moved off `from`, when its errors named one.
+    pub moved: Option<Moved>,
 }
 
 /// The chains of a session's roles and inline lists, so every caller on one role shares the
@@ -731,6 +752,7 @@ mod tests {
                     }
                 },
                 |e: &String| e == "quota",
+                |_| None,
             )
             .await
             .unwrap();
@@ -752,6 +774,7 @@ mod tests {
                     async { Err::<(), _>("bad request".to_string()) }
                 },
                 |e: &String| e == "quota",
+                |_| None,
             )
             .await
             .unwrap_err();
@@ -775,10 +798,31 @@ mod tests {
                 },
                 |_| async { Err::<(), _>("quota".to_string()) },
                 |e: &String| e == "quota",
+                |_| None,
             )
             .await;
         assert_eq!(result.unwrap_err(), "unpriced");
         assert_eq!(chain.active(), 0);
+    }
+
+    #[test]
+    fn a_fall_through_notice_says_why_it_moved() {
+        let from = ModelRef {
+            account: "max".into(),
+            model: "opus".into(),
+        };
+        let to = ModelRef {
+            account: "opencode-go".into(),
+            model: "deepseek-v4.1-flash".into(),
+        };
+        assert_eq!(
+            fall_through_notice("main", &from, &to, "auth", Unusable::Unavailable),
+            "main: max/opus is unavailable (auth); continuing on opencode-go/deepseek-v4.1-flash"
+        );
+        assert_eq!(
+            fall_through_notice("main", &from, &to, "rate_limit", Unusable::Quota),
+            "main: max/opus is out of quota (rate_limit); continuing on opencode-go/deepseek-v4.1-flash"
+        );
     }
 
     #[test]

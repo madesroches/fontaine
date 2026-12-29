@@ -15,6 +15,7 @@ use fontaine_sdk::core::models::{self, CostBasis, GuardianModel, ResolveParams, 
 use fontaine_sdk::core::project_env::discover::{self, SystemGh};
 use fontaine_sdk::core::project_env::sample;
 use fontaine_sdk::core::project_env::{self, ProjectEnvironment, ScanStatus, ScanStep};
+use fontaine_sdk::core::turn::Moved;
 use fontaine_sdk::core::workspace::{self, RootSource};
 use fontaine_sdk::core::{audit, git_remotes, trust};
 use fontaine_sdk::guardian::critique::{self, CritiqueError};
@@ -287,8 +288,8 @@ fn job_chain(
     Some((switcher, chain))
 }
 
-/// The critique on the `critique` role's list: the active entry, then the others while the
-/// account's quota runs out.
+/// The critique on the `critique` role's list: the active entry, then the others while the entry
+/// cannot serve.
 async fn critique_on_chain(
     config: &Config,
     format: ReportFormat,
@@ -321,19 +322,22 @@ async fn critique_on_chain(
                 ))
             },
             |e: &CritiqueError| fontaine_sdk::core::turn::error_falls_through(e),
+            |e: &CritiqueError| fontaine_sdk::core::turn::error_moved(e),
             |_, e| CritiqueError::Model(Box::new(e)),
         )
         .await;
     match through {
         Ok(done) => {
             if let Some(from) = done.from {
+                let moved = done.moved.unwrap_or_else(Moved::unclassified);
                 eprintln!(
                     "fontaine: {}",
                     fall_through_notice(
                         "critique",
                         &list.entries[from],
                         &list.entries[done.index],
-                        "quota"
+                        moved.class,
+                        moved.why
                     )
                 );
             }
@@ -591,9 +595,10 @@ async fn scan_step(
             Err(e) => return ScanStep::without(ScanStatus::Failed(chain(&e))),
         };
         if let Some(from) = &run.fell_from {
+            let moved = run.moved.unwrap_or_else(Moved::unclassified);
             eprintln!(
                 "fontaine: {}",
-                fall_through_notice("setup", from, &run.served, "quota")
+                fall_through_notice("setup", from, &run.served, moved.class, moved.why)
             );
         }
         return review_proposals(run.proposals, &run.served.to_string(), run.cost);

@@ -58,9 +58,7 @@ after the prompt on a new line, as in Claude Code; empty piped input leaves the 
 | `--settings <file>` | A settings file layered over the others (CLI scope). |
 | `--debug-file <path>` | Writes diagnostics to a local, owner-only file. |
 
-When the main model's [list](configuration.md#falling-through-to-the-next-entry) runs out of quota on an entry, the run
-continues on the next one and prints a warning on stderr, such as
-`fontaine: warning: main: anthropic/x is out of quota (rate_limit); continuing on kimi/y`. If every
+When the main model's [list](configuration.md#falling-through-to-the-next-entry) moves off an entry that cannot serve — a quota-class error, a refused credential (HTTP 401, 403 or 404) or a listing that fails — the run continues on the next one and prints a warning on stderr, such as `fontaine: warning: main: anthropic/x is out of quota (provider_response); continuing on kimi/y`. An entry that cannot serve before any request, such as an account with no usable credential or a `claude-subscription` account that is not signed in, is skipped at startup with a warning of its own (`main: skipping claude/sonnet: …`). If every
 entry fails, the `result` is an `error_during_execution` whose `error` ends with
 `every model in main failed`. With `--max-budget-usd`, entries with no known price are skipped.
 
@@ -68,14 +66,16 @@ A headless run on a `claude-subscription` account needs the Claude CLI signed in
 (`claude auth login --claudeai`); it never starts a login. A CLI that is not signed in exits 1
 before any turn with ``account `claude` is not signed in; run `claude auth login --claudeai`, then
 retry`` (the command carries the account's `claude_config_dir` as `CLAUDE_CONFIG_DIR=...` when it
-sets one). If a pinned [guardian](guardian.md) model is on another account that is signed out, a run
+sets one); a model list skips a signed-out entry, so the run exits 1 only when no entry of its list
+can serve. If a pinned [guardian](guardian.md) model is on another account that is signed out, a run
 in `auto` or `afk` mode exits 1 the same way, naming the guardian's account, before the
 session starts and before any guardian call; `manual` and `acceptEdits` runs are not stopped. The
 guardian model also backs the scanner, the goal evaluator and prompt hooks in every mode; in
 `manual` and `acceptEdits` those behave as before, pausing or failing with the unavailable reason.
 A missing or old CLI, a login that is not a Max or Ultra
-subscription, or a conflicting environment variable exits 1 before any turn, and a credit-billed model at
-startup exits 2, with the corrective text on stderr; a plan limit is reported without a retry (unless the account sits in a [model list](configuration.md#falling-through-to-the-next-entry) with a next entry, which the run continues on), and a stream cut
+subscription, or a conflicting environment variable exits 1 before any turn only when no entry of
+its list can serve, and a credit-billed model at startup exits 2 only then too, with the corrective
+text on stderr; a plan limit is reported without a retry (unless the account sits in a [model list](configuration.md#falling-through-to-the-next-entry) with a next entry, which the run continues on), and a stream cut
 short or a CLI silent for 180 seconds is retried with backoff (see [`[retry]`](configuration.md#retry)). Ending the run stops the CLI and its
 descendants. Usage lines carry token counts and no cost, and `--max-budget-usd` is a usage error
 (exit code 2). See [Claude subscription](claude-subscription.md).

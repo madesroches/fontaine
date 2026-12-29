@@ -56,7 +56,8 @@ other failed check (a missing or old CLI, a plan that is not Max or Ultra) is sh
 Logging out of or removing the Fontaine account never changes the CLI's own login.
 
 A headless run never offers anything: it exits 1 before any turn with the account name and the exact
-login command to run, then retry. The same stop applies when a pinned
+login command to run, then retry. A model list skips a signed-out account, so the run exits 1 only
+when no entry of its list can serve. The same stop applies when a pinned
 [guardian](guardian.md) is on a signed-out account in a mode that consults it. A login that is
 revoked mid-session is not repaired mid-turn; the failure names the login command, and
 `/login <account>` performs it.
@@ -180,8 +181,8 @@ reports without a rejected window, and a billing failure, are not waited for.
 
 | Failure | Result |
 |---|---|
-| At startup: credit-billed model | exit code 2 with the corrective text; no turn runs |
-| CLI missing, too old, not signed in, wrong plan, conflicting variable, malformed protocol, or a model that turns credit-billed at request time | exit code 1 with the corrective text; no turn runs and nothing is retried. A protocol failure names the rejected event, such as `(event: system/notification)` |
+| At startup: credit-billed model | exit code 2 with the corrective text; no turn runs (a model list skips the entry, so the exit holds only when no entry of the list can serve) |
+| CLI missing, too old, not signed in, wrong plan, conflicting variable, malformed protocol, or a model that turns credit-billed at request time | exit code 1 with the corrective text; no turn runs and nothing is retried. A missing, old, signed-out, wrong-plan or conflicting CLI is skipped by a model list, so the exit holds only when no entry of the list can serve; a protocol failure always stops the run. A protocol failure names the rejected event, such as `(event: system/notification)` |
 | Billing error, or a rate limit with no spent window, from the CLI | the same, after the run began; it also moves a [model list](configuration.md#falling-through-to-the-next-entry) on to its next entry |
 | Plan limit with the usage window spent | not retried; a model list moves on to its next entry, a subagent whose list is spent tries the `fallback` role, and a spent list pauses the run until the reset (see [usage windows](headless.md#usage-windows)) |
 | Anthropic's safety classifier withholds the reply | not retried, since the same request would be refused again: the turn ends with an error saying the classifier stopped the response. Nothing ran, and the [guardian](guardian.md) cannot observe a call the classifier withholds |

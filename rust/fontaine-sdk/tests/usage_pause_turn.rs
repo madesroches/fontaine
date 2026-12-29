@@ -112,12 +112,12 @@ async fn a_spent_window_settles_the_turn_at_once_without_a_backoff_retry() {
         1,
         "a spent window is not retried"
     );
+    assert!(failure.falls_through(), "a model list still moves on first");
     let limit = failure.usage_limit.expect("classified as a usage limit");
     assert_eq!(
         limit.window.as_deref(),
         Some("exceeded_current_quota_error")
     );
-    assert!(failure.falls_through, "a model list still moves on first");
 }
 
 #[tokio::test(start_paused = true)]

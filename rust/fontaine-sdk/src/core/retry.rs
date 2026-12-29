@@ -3,8 +3,8 @@
 
 use std::time::Duration;
 
-/// A quota-class failure (402, 429, 529) is a model-list fall-through candidate, so its retries
-/// are cut to what a throttle needs to clear.
+/// A failure a model list moves on from is a fall-through candidate, so its retries are cut to
+/// what a throttle needs to clear.
 const QUOTA_MAX_RETRIES: u32 = 2;
 const QUOTA_MAX_TOTAL_DELAY: Duration = Duration::from_secs(10);
 
@@ -42,7 +42,7 @@ impl RetryPolicy {
         }
     }
 
-    /// The tighter budget for quota-class failures.
+    /// The tighter budget for a failure a model list moves on from.
     pub fn for_quota(&self) -> RetryPolicy {
         RetryPolicy {
             max_retries: self.max_retries.min(QUOTA_MAX_RETRIES),

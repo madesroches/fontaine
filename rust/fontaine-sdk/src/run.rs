@@ -25,8 +25,8 @@ use crate::core::model_roles::Tried;
 use crate::core::providers::ExternalLogin;
 use crate::core::quota::{AccountUsage, Quota, QuotaSource, UsageRole};
 use crate::core::turn::{
-    Flow, RETRY_NOTE, SessionEvent, TurnFailure, TurnOutcome, TurnParams, run_turn, user_message,
-    wait_out_usage_limit,
+    Flow, RETRY_NOTE, SessionEvent, TurnFailure, TurnOutcome, TurnParams, Unusable, run_turn,
+    user_message, wait_out_usage_limit,
 };
 use crate::core::turn_recovery::{Fallback, Unsettled};
 use crate::core::usage_ledger::UsageSource;
@@ -288,8 +288,8 @@ fn with_hook_context(runtime: &AgentRuntime, text: String) -> String {
     format!("{}\n\n{text}", notes.join("\n\n"))
 }
 
-/// One user message: runs the agent to its answer, a limit or a failure. A model that ran out of
-/// quota hands the run to the next entry of its list, and the message carries on there. The note
+/// One user message: runs the agent to its answer, a limit or a failure. A model that cannot
+/// serve hands the run to the next entry of its list, and the message carries on there. The note
 /// is what a `stop` hook asks the run to continue on, when it blocked the stop of a successful
 /// run.
 async fn run_one(
@@ -305,8 +305,9 @@ async fn run_one(
     let mut tried = Tried::default();
     let (mut outcome, mut note) = run_attempt(runtime, ctx, text, &mut fell).await;
     while let Some(failure) = fell.take() {
+        let why = failure.unusable.unwrap_or(Unusable::Quota);
         if runtime
-            .fall_through(failure.class.unwrap_or("quota"), &mut tried)
+            .fall_through(failure.class.unwrap_or("quota"), why, &mut tried)
             .await
             .is_none()
         {
@@ -362,8 +363,8 @@ fn refresh_failed(e: &(dyn std::error::Error + 'static)) -> Outcome {
     }
 }
 
-/// One run of the agent on `text`. A failure that is the model's quota running out is left in
-/// `fell` for the caller to answer.
+/// One run of the agent on `text`. A failure a model list moves on from is left in `fell` for
+/// the caller to answer.
 async fn run_attempt(
     runtime: &AgentRuntime,
     ctx: &mut Ctx<'_>,
@@ -489,7 +490,7 @@ async fn run_attempt(
     // A failure the next entry of a model list may answer is reported to the hooks only once the
     // list is spent, by the caller.
     let note = match &turn {
-        TurnOutcome::Failed(failure) if failure.falls_through => {
+        TurnOutcome::Failed(failure) if failure.falls_through() => {
             *fell = Some(failure.clone());
             None
         }

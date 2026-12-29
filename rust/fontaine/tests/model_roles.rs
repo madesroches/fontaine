@@ -495,3 +495,201 @@ async fn an_agent_type_naming_an_undefined_role_is_a_config_error() {
     assert_eq!(out.code, Some(2), "{}", out.stderr);
     assert!(out.stderr.contains("nosuchrole"), "{}", out.stderr);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_main_list_falls_through_when_the_first_entry_is_unavailable() {
+    for status in [401u16, 403, 404] {
+        let refusing = Endpoint::start(Wire::Chat, vec![Turn::Fail(status)]).await;
+        let ok = Endpoint::start(Wire::Chat, vec![Turn::text("served by the second")]).await;
+        let s = Sandbox::new();
+        s.user_config(&format!(
+            "{}[models.roles]\nmain = [\"quota/q1\", \"ok/o1\"]\n",
+            accounts(&refusing, &ok)
+        ));
+        let out = run_two(&s).await;
+        assert_eq!(out.code, Some(0), "status {status}: {}", out.stderr);
+        let lines = out.lines();
+        let results = results(&lines);
+        assert_eq!(results.len(), 2, "status {status}");
+        assert!(
+            results.iter().all(|r| r["subtype"] == "success"),
+            "status {status}: {results:?}"
+        );
+        assert_eq!(
+            refusing.requests().await.len(),
+            1,
+            "status {status}: an unavailable entry is not retried"
+        );
+        assert_eq!(ok.requests().await.len(), 2, "status {status}");
+        assert!(
+            out.stderr.contains("main: quota/q1 is unavailable"),
+            "status {status}: {}",
+            out.stderr
+        );
+        assert!(
+            out.stderr.contains("continuing on ok/o1"),
+            "status {status}: {}",
+            out.stderr
+        );
+        let session = lines[0]["session_id"].as_str().unwrap();
+        let fell: Vec<Value> = ledger(&s, session)
+            .into_iter()
+            .filter(|r| r["kind"] == "model_fell_through")
+            .collect();
+        assert_eq!(fell.len(), 1, "status {status}: {fell:?}");
+        assert_eq!(fell[0]["role"], "main");
+        assert_eq!(fell[0]["from"], "quota/q1");
+        assert_eq!(fell[0]["to"], "ok/o1");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bad_request_or_server_error_never_falls_through() {
+    for status in [400u16, 500] {
+        let failing = Endpoint::start(Wire::Chat, vec![Turn::Fail(status)]).await;
+        let second = Endpoint::start(Wire::Chat, vec![Turn::text("must not serve")]).await;
+        let s = Sandbox::new();
+        s.user_config(&format!(
+            "{}[retry]\nbase_delay_ms = 1\nmax_delay_secs = 1\n[models.roles]\nmain = [\"quota/q1\", \"ok/o1\"]\n",
+            accounts(&failing, &second)
+        ));
+        let out = s.headless(&["--output-format", "stream-json", "go"]).await;
+        assert_eq!(out.code, Some(1), "status {status}: {}", out.stderr);
+        assert_eq!(
+            second.requests().await.len(),
+            0,
+            "status {status}: the next entry must never be tried"
+        );
+        let lines = out.lines();
+        let result = results(&lines)[0].clone();
+        assert_eq!(
+            result["subtype"], "error_during_execution",
+            "status {status}: {result}"
+        );
+        assert_eq!(
+            failing.requests().await.len(),
+            if status == 400 { 1 } else { 5 },
+            "status {status}"
+        );
+    }
+}
+
+fn unavailable_accounts(ok: &Endpoint) -> String {
+    format!(
+        "[accounts.locked]\nkind = \"anthropic\"\nmodels = [\"claude-haiku-4-5\"]\n\n[accounts.ok]\nkind = \"openai-compatible\"\nbase_url = \"{}\"\nmodels = [\"o1\"]\n\n",
+        ok.url()
+    )
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_subagent_on_a_role_whose_first_entry_cannot_serve_runs_on_the_second() {
+    let ok = Endpoint::start_routed(
+        Wire::Chat,
+        vec![
+            Route::new(
+                "root task",
+                vec![
+                    Turn::tool(
+                        "c1",
+                        "agent",
+                        json!({"agent_type": "explore", "prompt": "child-A: look", "model": "coding"}),
+                    ),
+                    Turn::tool("c2", "job_output", json!({"id": "agent-1"})),
+                    Turn::tool(
+                        "c3",
+                        "agent",
+                        json!({"agent_type": "explore", "prompt": "child-B: look", "model": "coding"}),
+                    ),
+                    Turn::tool("c4", "job_output", json!({"id": "agent-2"})),
+                    Turn::text("root finished"),
+                ],
+            ),
+            Route::new("child-A", vec![Turn::text("A answered")]),
+            Route::new("child-B", vec![Turn::text("B answered")]),
+        ],
+    )
+    .await;
+    let s = Sandbox::new();
+    s.user_config(&format!(
+        "{}[models.roles]\nmain = [\"ok/o1\"]\ncoding = [\"locked/claude-haiku-4-5\", \"ok/o1\"]\n",
+        unavailable_accounts(&ok)
+    ));
+    let out = run_with_child(&s, &[]).await;
+    assert_eq!(out.code, Some(0), "{}", out.stderr);
+    let lines = out.lines();
+    let text = tool_results(&lines);
+    assert!(text.contains("A answered"), "{text}");
+    assert!(text.contains("B answered"), "{text}");
+    assert!(
+        out.stderr
+            .contains("agent-1: skipping locked/claude-haiku-4-5"),
+        "{}",
+        out.stderr
+    );
+    assert!(
+        !out.stderr.contains("agent-2: skipping"),
+        "the role's shared chain settled on the entry that worked: {}",
+        out.stderr
+    );
+    let session = lines[0]["session_id"].as_str().unwrap();
+    let fell: Vec<Value> = ledger(&s, session)
+        .into_iter()
+        .filter(|r| r["kind"] == "model_fell_through")
+        .collect();
+    assert_eq!(fell.len(), 1, "{fell:?}");
+    assert_eq!(fell[0]["agent"], "agent-1");
+    assert_eq!(fell[0]["role"], "coding");
+    assert_eq!(fell[0]["from"], "locked/claude-haiku-4-5");
+    assert_eq!(fell[0]["to"], "ok/o1");
+    assert_eq!(fell[0]["class"], "setup");
+    let audit = std::fs::read_to_string(s.data.join("audit").join(format!("{session}.jsonl")))
+        .expect("an audit log");
+    assert!(
+        audit.contains("agent-1 moved from locked/claude-haiku-4-5 to ok/o1 after setup"),
+        "{audit}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_call_naming_a_list_walks_it_and_a_dead_reference_is_a_tool_error() {
+    let ok = Endpoint::start_routed(
+        Wire::Chat,
+        vec![
+            Route::new(
+                "root task",
+                vec![
+                    Turn::tool(
+                        "c1",
+                        "agent",
+                        json!({"agent_type": "explore", "prompt": "child-A: look", "model": "locked/claude-haiku-4-5,ok/o1"}),
+                    ),
+                    Turn::tool("c2", "job_output", json!({"id": "agent-1"})),
+                    Turn::tool(
+                        "c3",
+                        "agent",
+                        json!({"agent_type": "explore", "prompt": "child-B: look", "model": "locked/claude-haiku-4-5"}),
+                    ),
+                    Turn::text("root finished"),
+                ],
+            ),
+            Route::new("child-A", vec![Turn::text("A answered")]),
+        ],
+    )
+    .await;
+    let s = Sandbox::new();
+    s.user_config(&format!(
+        "{}[models.roles]\nmain = [\"ok/o1\"]\n",
+        unavailable_accounts(&ok)
+    ));
+    let out = run_with_child(&s, &[]).await;
+    assert_eq!(out.code, Some(0), "{}", out.stderr);
+    let lines = out.lines();
+    let text = tool_results(&lines);
+    assert!(text.contains("A answered"), "{text}");
+    assert!(!text.contains("B answered"), "{text}");
+    assert!(text.contains("the subagent could not start"), "{text}");
+    assert!(
+        text.contains("account `locked` has no credential"),
+        "{text}"
+    );
+}

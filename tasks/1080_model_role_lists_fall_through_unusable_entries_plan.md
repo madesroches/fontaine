@@ -376,6 +376,12 @@ the spawn record.
   error a walk never skips; a resolve-time move whose skips carried no class keeps today's `quota`
   word; and the fatal-`Config` rule covers only the outer `Err` on the start entry, the inner
   unpriced skip under `--max-budget-usd` staying skipped as today.
+- Implementation: The negative pair (400 and 500 fail the turn without trying the second entry) is
+  a run-time test, so it lives in `rust/fontaine/tests/model_roles.rs` beside the other turn tests
+  instead of in `model_roles_runtime.rs`.
+- Implementation: `Switcher::run_through`'s added `moved` closure pushes it past clippy's argument
+  limit, so it carries an `#[allow(clippy::too_many_arguments)]` rather than a grouped parameter
+  struct.
 
 ## Documentation
 

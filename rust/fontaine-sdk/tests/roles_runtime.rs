@@ -165,7 +165,11 @@ async fn editing_main_keeps_the_serving_entry_when_it_survives_and_moves_when_it
     ));
     let mut runtime = session(&w, None).await;
     runtime
-        .fall_through("rate_limit", &mut Default::default())
+        .fall_through(
+            "rate_limit",
+            fontaine_sdk::core::turn::Unusable::Quota,
+            &mut Default::default(),
+        )
         .await
         .expect("a next entry");
     assert_eq!(runtime.models.main.reference.to_string(), "mock/m2");

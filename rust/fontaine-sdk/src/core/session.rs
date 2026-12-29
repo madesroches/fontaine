@@ -119,7 +119,7 @@ pub enum CompactResult {
     /// nothing new to summarize.
     Skipped,
     /// The conversation is as it was. The cause was already warned through the `Approver`,
-    /// except when `falls_through`: the summary request ran out of quota, which a model list
+    /// except when `falls_through`: the summary request could not serve, which a model list
     /// answers by trying its next entry, so the warning is left to whoever gives up.
     Failed {
         usage: Option<Usage>,

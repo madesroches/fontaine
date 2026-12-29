@@ -12,6 +12,7 @@ use common::runtime::build_with_models;
 use fontaine_sdk::core::agent::AgentRuntime;
 use fontaine_sdk::core::config::PermissionMode;
 use fontaine_sdk::core::models::{self, ResolveParams, Switcher};
+use fontaine_sdk::core::turn::Unusable;
 use serde_json::json;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -82,7 +83,7 @@ async fn the_main_list_moves_to_its_next_entry_and_stays_there() {
     assert_eq!(runtime.served().to_string(), "main · paid/gpt-4o-mini");
 
     let fell = runtime
-        .fall_through("rate_limit", &mut Default::default())
+        .fall_through("rate_limit", Unusable::Quota, &mut Default::default())
         .await
         .expect("a next entry");
     assert_eq!(fell.from.to_string(), "paid/gpt-4o-mini");
@@ -94,7 +95,7 @@ async fn the_main_list_moves_to_its_next_entry_and_stays_there() {
     // From the last entry the next try is the most preferred one, whose quota may have returned.
     assert!(
         runtime
-            .fall_through("rate_limit", &mut Default::default())
+            .fall_through("rate_limit", Unusable::Quota, &mut Default::default())
             .await
             .is_some()
     );
@@ -117,7 +118,7 @@ async fn a_lone_main_model_has_nothing_to_fall_through_to() {
     let mut runtime = session(&w, None).await;
     assert!(
         runtime
-            .fall_through("rate_limit", &mut Default::default())
+            .fall_through("rate_limit", Unusable::Quota, &mut Default::default())
             .await
             .is_none()
     );
@@ -138,7 +139,7 @@ async fn a_cost_capped_run_skips_an_unpriced_entry_it_would_fall_through_to() {
     assert!(runtime.models.main.priced());
     assert!(
         runtime
-            .fall_through("rate_limit", &mut Default::default())
+            .fall_through("rate_limit", Unusable::Quota, &mut Default::default())
             .await
             .is_none(),
         "the second entry has no price, and a capped run must stay measurable"
@@ -158,7 +159,7 @@ async fn a_cost_capped_run_skips_an_unpriced_entry_it_would_fall_through_to() {
     let mut runtime = session(&w, None).await;
     assert!(
         runtime
-            .fall_through("rate_limit", &mut Default::default())
+            .fall_through("rate_limit", Unusable::Quota, &mut Default::default())
             .await
             .is_some()
     );
@@ -187,6 +188,7 @@ async fn a_cost_capped_one_shot_job_skips_an_unpriced_start_entry() {
             true,
             |handle| async move { Ok::<_, String>(handle.reference.to_string()) },
             |_| true,
+            |_| None,
             |reference, why| format!("{reference}: {why}"),
         )
         .await
@@ -204,6 +206,7 @@ async fn a_cost_capped_one_shot_job_skips_an_unpriced_start_entry() {
             true,
             |handle| async move { Ok::<_, String>(handle.reference.to_string()) },
             |_| true,
+            |_| None,
             |reference, why| format!("{reference}: {why}"),
         )
         .await
@@ -697,4 +700,186 @@ mod advisor {
             0
         );
     }
+
+    #[tokio::test]
+    async fn a_start_entry_with_no_credential_is_skipped_and_the_move_is_classified() {
+        let ok = endpoint("o1", chat("o1", "Second opinion.")).await;
+        let w = World::new();
+        let locked = "[accounts.locked]\nkind = \"anthropic\"\nmodels = [\"claude-haiku-4-5\"]\n\n";
+        let toml = format!("{locked}{}", account("ok", "openai-compatible", &ok, "o1"));
+        let rig = rig(
+            &w,
+            &toml,
+            "[\"locked/claude-haiku-4-5\", \"ok/o1\"]",
+            false,
+            context(),
+        );
+        let text = rig.advisor.consult("q").await.unwrap();
+        assert!(text.starts_with("Advice from advisor · ok/o1"), "{text}");
+        assert_eq!(rig.runtime.role_chain("advisor").unwrap().active(), 1);
+        let warnings = rig.approver.warnings.lock().unwrap().clone();
+        assert!(
+            warnings.iter().any(|w| w.contains(
+                "advisor: locked/claude-haiku-4-5 is unavailable (setup); continuing on ok/o1"
+            )),
+            "{warnings:?}"
+        );
+        assert!(
+            warnings
+                .iter()
+                .any(|w| w.contains("advisor: skipped locked/claude-haiku-4-5")),
+            "{warnings:?}"
+        );
+        assert_eq!(chat_requests(&ok).await.len(), 1);
+    }
+}
+
+/// An endpoint listing `model` and answering Chat Completions with `reply`.
+async fn list_and_chat(model: &str, reply: &str) -> MockServer {
+    let server = gateway(model).await;
+    Mock::given(method("POST"))
+        .and(path("/chat/completions"))
+        .respond_with(ResponseTemplate::new(200).set_body_json({
+            let mut body = fontaine_testkit::openai::text(reply);
+            body["id"] = json!("c1");
+            body["model"] = json!(model);
+            body["usage"] = json!({"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2});
+            body
+        }))
+        .mount(&server)
+        .await;
+    server
+}
+
+async fn resolve_in_world(
+    w: &World,
+    model_override: Option<&str>,
+) -> Result<models::Models, models::ModelError> {
+    let config = w.load().unwrap();
+    let lookup: fontaine_sdk::core::agent::EnvLookup = Arc::new(env);
+    models::resolve(&ResolveParams {
+        config: &config,
+        data_dir: &w.data,
+        env: lookup,
+        model_override,
+        session_id: None,
+    })
+    .await
+}
+
+fn warnings_of(resolved: &models::Models) -> String {
+    resolved
+        .notices
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+#[tokio::test]
+async fn a_main_list_starts_on_the_second_entry_when_the_first_has_no_credential() {
+    let locked = gateway("gpt-4o-mini").await;
+    let free = list_and_chat("m1", "served by the second").await;
+    let w = World::new();
+    w.user_file(&format!(
+        "[accounts.locked]\nkind = \"anthropic\"\nbase_url = \"{}\"\nmodels = [\"claude-haiku-4-5\"]\n\n[accounts.free]\nkind = \"openai-compatible\"\nbase_url = \"{}\"\nmodels = [\"m1\"]\n\n[models.roles]\nmain = [\"locked/claude-haiku-4-5\", \"free/m1\"]\n",
+        locked.uri(),
+        free.uri()
+    ));
+    let resolved = resolve_in_world(&w, None).await.unwrap();
+    assert_eq!(resolved.main.reference.to_string(), "free/m1");
+    assert_eq!(resolved.main_chain.active(), 1);
+    let warning = warnings_of(&resolved);
+    assert!(
+        warning.contains("main: skipping locked/claude-haiku-4-5"),
+        "{warning}"
+    );
+    assert!(warning.contains("no credential"), "{warning}");
+    assert!(locked.received_requests().await.unwrap().is_empty());
+    let answer = resolved
+        .main
+        .completion
+        .call(rig_core::completion::CompletionRequest::new("hi"))
+        .await
+        .unwrap();
+    assert_eq!(answer.text(), "served by the second");
+    assert_eq!(
+        free.received_requests()
+            .await
+            .unwrap()
+            .into_iter()
+            .filter(|r| r.url.path() == "/chat/completions")
+            .count(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn a_main_list_starts_on_the_second_entry_when_the_first_does_not_offer_the_model() {
+    let strict = gateway("other-model").await;
+    let free = gateway("m1").await;
+    let w = World::new();
+    w.user_file(&format!(
+        "[accounts.strict]\nkind = \"openai-compatible\"\nbase_url = \"{}\"\n\n[accounts.free]\nkind = \"openai-compatible\"\nbase_url = \"{}\"\nmodels = [\"m1\"]\n\n[models.roles]\nmain = [\"strict/wanted\", \"free/m1\"]\n",
+        strict.uri(),
+        free.uri()
+    ));
+    let resolved = resolve_in_world(&w, None).await.unwrap();
+    assert_eq!(resolved.main.reference.to_string(), "free/m1");
+    assert_eq!(resolved.main_chain.active(), 1);
+    let warning = warnings_of(&resolved);
+    assert!(warning.contains("strict/wanted"), "{warning}");
+    assert!(warning.contains("does not offer"), "{warning}");
+    assert_eq!(
+        strict.received_requests().await.unwrap().len(),
+        1,
+        "the first entry's listing was asked once, and nothing else"
+    );
+}
+
+#[tokio::test]
+async fn an_unknown_account_in_a_model_list_is_fatal_and_the_next_entry_is_not_tried() {
+    let free = list_and_chat("m1", "must not be asked").await;
+    let w = World::new();
+    w.user_file(&format!(
+        "[accounts.free]\nkind = \"openai-compatible\"\nbase_url = \"{}\"\nmodels = [\"m1\"]\n\n[model]\nmodel = [\"nope/y\", \"free/m1\"]\n",
+        free.uri()
+    ));
+    let Err(error) = resolve_in_world(&w, None).await else {
+        panic!("an unknown account is fatal");
+    };
+    assert_eq!(error.exit_code(), 2);
+    assert!(error.to_string().contains("nope"), "{error}");
+    assert!(free.received_requests().await.unwrap().is_empty());
+
+    // A role list cannot name an unknown account at all: the file does not load.
+    let w = World::new();
+    w.user_file(&format!(
+        "[accounts.free]\nkind = \"openai-compatible\"\nbase_url = \"{}\"\nmodels = [\"m1\"]\n\n[models.roles]\nmain = [\"nope/y\", \"free/m1\"]\n",
+        free.uri()
+    ));
+    assert!(w.load().is_err());
+}
+
+#[tokio::test]
+async fn a_main_list_starts_on_the_second_entry_when_the_first_listing_is_refused() {
+    let refused = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/models"))
+        .respond_with(ResponseTemplate::new(401))
+        .mount(&refused)
+        .await;
+    let free = gateway("m1").await;
+    let w = World::new();
+    w.user_file(&format!(
+        "[accounts.refused]\nkind = \"openai-compatible\"\nbase_url = \"{}\"\n\n[accounts.free]\nkind = \"openai-compatible\"\nbase_url = \"{}\"\nmodels = [\"m1\"]\n\n[models.roles]\nmain = [\"refused/x\", \"free/m1\"]\n",
+        refused.uri(),
+        free.uri()
+    ));
+    let resolved = resolve_in_world(&w, None).await.unwrap();
+    assert_eq!(resolved.main.reference.to_string(), "free/m1");
+    assert_eq!(resolved.main_chain.active(), 1);
+    let warning = warnings_of(&resolved);
+    assert!(warning.contains("refused/x"), "{warning}");
+    assert!(warning.contains("cannot list"), "{warning}");
 }
