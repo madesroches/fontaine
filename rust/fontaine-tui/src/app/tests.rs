@@ -176,7 +176,7 @@ fn a_role_entry_pick_reaches_the_roles_screen_and_leaves_it_open() {
     let action = press(&mut app, KeyCode::Enter);
     assert!(matches!(action, Action::None), "{action:?}");
     assert!(app.models.is_none() && app.roles.is_some());
-    let action = press(&mut app, KeyCode::Char('s'));
+    let action = press(&mut app, KeyCode::Enter);
     assert!(
         matches!(
             &action,

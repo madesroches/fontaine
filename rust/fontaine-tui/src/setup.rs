@@ -118,8 +118,8 @@ impl<W: io::Write> Surface for Printed<W> {
         let mut body = view.body;
         body.extend(view.footer);
         let mut shown = flatten_all(&body);
-        if let Some((prefix, _)) = &view.field {
-            shown.retain(|line| !is_field_line(line, prefix.trim_end()));
+        if let Some((prefix, typed)) = &view.field {
+            shown.retain(|line| !is_field_line(line, prefix.trim_end(), typed));
         }
         lines.extend(self.dialog.update(view.title, None, shown).lines);
 

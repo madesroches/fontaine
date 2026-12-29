@@ -4,9 +4,10 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::Line;
 
-use super::text_field::{FieldEvent, TextField};
 use super::{AccountsKey, AccountsScreen, Screen, Secret};
+use crate::input::typed_char;
 use crate::text::clip;
+use crate::text_field::{FieldEvent, TextField, caret};
 use crate::theme::Theme;
 
 impl AccountsScreen {
@@ -102,8 +103,14 @@ impl AccountsScreen {
         };
         let (account, reason) = (account.clone(), reason.clone());
         match key.code {
-            KeyCode::Char('y') => self.request(AccountsKey::ExternalLogin(account)),
-            KeyCode::Char('n') | KeyCode::Esc => {
+            KeyCode::Char('y') if typed_char(&key) == Some('y') => {
+                self.request(AccountsKey::ExternalLogin(account))
+            }
+            KeyCode::Esc => {
+                self.fail(reason);
+                AccountsKey::None
+            }
+            KeyCode::Char('n') if typed_char(&key) == Some('n') => {
                 self.fail(reason);
                 AccountsKey::None
             }
@@ -119,10 +126,10 @@ impl AccountsScreen {
         match &self.screen {
             Screen::Key { account, field } => {
                 let (input, error) = (&field.input, &field.error);
-                let masked: String = "•".repeat(input.chars().count().min(width.saturating_sub(2)));
+                let masked = "•".repeat(input.chars().count().min(width.saturating_sub(2)));
                 let mut out = vec![
                     line(format!("API key for `{account}`")),
-                    line(format!("{masked}▏")),
+                    line(caret(&masked, field.cursor)),
                 ];
                 if let Some(SignInState::KeyFromEnv { var } | SignInState::EnvUnset { var }) =
                     self.row(account).map(|r| &r.state)
