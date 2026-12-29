@@ -18,12 +18,12 @@ by width and height, and becomes one plain printed line in screen-reader mode.
 - `rust/fontaine-tui/src/view.rs::draw_transcript` (`:700`) renders the live rows of
   `app.shown()` bottom-aligned above the input box: `lines = live_lines_with(...)`, keep the last
   `area.height` rows, and shift the paragraph down by `spare` when nothing has been committed yet.
-  `view::height` (`:127`) returns `live + chrome`, capped at the terminal height, and
+  `view::height` (`:128`) returns `live + chrome`, capped at the terminal height, and
   `screen.rs::draw_frame` (`:521`) uses it to size the inline viewport. `screen.rs::draw_frame`
   also sizes the commit budget from `held + chrome - terminal_height` (`:510-519`), where `held` is
   the uncommitted live row count.
 - `rust/fontaine-tui/src/transcript.rs` holds the shown conversation as `entries: Vec<Entry>`
-  (`:65`). `/clear` (`ui/commands/context.rs:21-57`) empties it and pushes one `Entry::Notice`;
+  (`:124`). `/clear` (`ui/commands/context.rs:21-57`) empties it and pushes one `Entry::Notice`;
   `/rewind` (`ui/commands/rewind.rs:54-66`) empties it and pushes notices too. Startup warnings are
   `Entry::Notice` with `Severity::Warning`. No helper tells whether the transcript holds anything
   besides notices.
@@ -110,18 +110,19 @@ ASCII (`app.transcript.glyphs == Glyphs::ASCII`):
          v
 ```
 
-Both are `const [&str; 11]` tables in `welcome.rs`; only glyphs the TUI already uses (`╭─╮│`,
-`╲╱`, `●`) plus `∨` for the tip. The block is 17 columns wide including its indent and 11 rows
-tall.
+Both are `const [&str; 11]` tables in `welcome.rs`; `─`, `│` and `●` are glyphs the TUI
+already uses, while the rounded corners, the diagonals and the `∨` tip are new. The block is 17
+columns wide including its indent and 11 rows tall.
 
 ### 3. Tiers
 
-Tiers are computed from the transcript area's `Rect` (`width`, `height`), not the whole terminal —
-the input box, status line and any queued/spinner rows are already taken out.
+Tiers are computed from the width and the rows the welcome is given — the transcript area's
+`Rect`, less the live rows above it (the input box, status line and any queued/spinner rows are
+already taken out).
 
 | transcript area | rows | what is drawn |
 |---|---|---|
-| `width >= 64 && height >= 13` | 11 | nib + name/version (row 2) + tagline (row 3) + hints on rows 5-7: two columns when both fit, one column otherwise |
+| `width >= 64 && height >= 13` | 11 | nib + name/version (row 2) + tagline (row 3) + hints on rows 5-7 in two columns, or rows 5-9 in one column |
 | `width 44..=63`, or `height 11..=12` | 11 | nib + name/version (row 2) + single-column hints on rows 4-8; tagline dropped |
 | `width < 44`, or `height < 11` | 4 | no art: `  fontaine  v0.3.0`, tagline, a blank row, one hint line |
 
@@ -164,7 +165,10 @@ the same five hints out in the single-column block on rows 5-9, keeping the tagl
   `commands::BUILTINS`; `/`, `@` and `!` (input prefixes, not commands) always show. Keep the
   table as a small module const and filter through a helper that takes the predicate, so the
   drop-out is unit-testable without editing `BUILTINS`.
-- **Nib**: every art glyph in `theme.accent`.
+- **Nib**: every art glyph in `theme.accent`. Confirmed: `theme.heading` documents itself as
+  dialog headings and is value-identical to `warning`, `mode_auto` and `mode_afk` in every
+  preset, so `accent` is the unclaimed emphasis token; legibility on a real terminal is Manual
+  Verification step 2.
 - No second border, no cwd/branch, model, mode or guardian, no rotating copy.
 
 Every colour is a `Theme` token and emphasis is `BOLD`/`DIM`, so all six presets and `NO_COLOR`
@@ -191,7 +195,7 @@ if welcome::visible(app) {
   block down onto the input box.
 - The rows are not entries: they are recomputed per frame and vanish the moment the transcript
   stops being pristine.
-- `view::height` (`:127`) includes the welcome rows so the viewport reserves space for them (a
+- `view::height` (`:128`) includes the welcome rows so the viewport reserves space for them (a
   `/rewind` that empties a scrolled conversation must still have height for the welcome):
 
   ```rust
@@ -216,8 +220,8 @@ if welcome::visible(app) {
 - If `app.viewing.is_none() && app.shown().is_pristine() && !self.welcome_printed`, append
   `welcome::plain()` to `lines`, after the settled entries printed this frame (so a `/clear`
   notice reads first) and before overlays, and set the flag.
-- If `!app.shown().is_pristine()`, clear the flag so the next fresh conversation (after `/clear`
-  or a `/rewind` that empties the conversation) prints it again.
+- If `!app.transcript.is_pristine()`, clear the flag so the next fresh conversation (after
+  `/clear` or a `/rewind` that empties the conversation) prints it again.
 
 `welcome::plain()` returns the two plain lines:
 
@@ -248,11 +252,17 @@ specifies.
    `height` counts the welcome rows against the space left after chrome and live rows.
 4. **`linear.rs`** — the `welcome_printed` flag, its print and its reset.
 5. **Tests** (below), including updating the existing tests the new frame breaks: the linear
-   first-render test (`linear::the_first_render_shows_a_bare_prompt`), the screen tests that
-   render a pristine app and assert empty rows above the input
+   first-render test (`linear::the_first_render_shows_a_bare_prompt`); the `view.rs` tests that
+   assert `height == chrome` on a pristine app, which now counts the welcome rows
+   (`view.rs::the_spinner_row_sits_above_the_box_and_counts_in_the_chrome`,
+   `the_budget_stays_exact_with_the_spinner_and_an_expanded_todo_list`,
+   `a_long_list_is_windowed_to_eight_rows_around_the_selection`); the screen tests that render a
+   pristine app
    (`screen/tests.rs::startup_takes_the_whole_screen_and_keeps_earlier_output_in_history`,
-   `first_entries_sit_directly_above_the_input`), and any `tests/*.rs` integration assertion that
-   matches the first frame or the linear output verbatim.
+   `first_entries_sit_directly_above_the_input`,
+   `held_warnings_stay_anchored_while_a_reply_streams_across_the_boundary`);
+   `tests/tui.rs::startup_warnings_open_the_conversation_as_warning_entries`; and any `tests/*.rs`
+   integration assertion that matches the first frame or the linear output verbatim.
 6. **Docs** — `docs/tui.md` and `docs/terminal.md`, as listed under Documentation.
 
 ## Files to Modify
@@ -261,6 +271,7 @@ specifies.
 - `rust/fontaine-tui/src/lib.rs`
 - `rust/fontaine-tui/src/transcript.rs`
 - `rust/fontaine-tui/src/view.rs`
+- `rust/fontaine-tui/src/view.rs` tests (in-file)
 - `rust/fontaine-tui/src/linear.rs`
 - `rust/fontaine-tui/src/screen/tests.rs`
 - `rust/fontaine-tui/src/linear.rs` tests (in-file)
@@ -279,11 +290,6 @@ specifies.
   `FONTAINE_ASCII_GLYPHS` flag through `app.transcript.glyphs`, but the 11-row art does not belong
   in `Glyphs` (which is single marks and a spinner); comparing against `Glyphs::ASCII` keeps
   `Glyphs` small.
-- **Two-column hints only when they fit**: the issue's width threshold (64) is narrower than the
-  two-column block (76 columns including the 19-column art column); clipping the right column at
-  64-75 would cut `/resume earlier sessions` mid-word, so the full tier keeps its tagline and
-  stacks the five hints in one column there. At the issue's own 80x24 example the two columns
-  draw unchanged.
 - **Welcome below the notices, not above**: the issue's sketch says "prepend", but its `/clear`
   frame and its "they print above the welcome" rule put notices first; the block sits closest to
   the input.
@@ -291,7 +297,9 @@ specifies.
   would leave a zero-row transcript area and silently drop the welcome the issue says returns.
 - **No contextual line** (`no CLAUDE.md yet`, earlier-session count, `not a git repository`): the
   issue lists it as optional; it needs state `App` does not carry (file existence, a session
-  listing read at startup) and would make the welcome grow with conditions. Kept out.
+  listing read at startup) and would make the welcome grow with conditions. Kept out; the
+  codebase confirms `App` carries neither fact — `init_target` runs only on demand from `/init`,
+  and there is no session listing.
 - **No HTML mockups**: the issue already fixes the exact text frame at each tier; a browser
   mockup of an ASCII block adds nothing to the decision.
 
@@ -304,8 +312,11 @@ specifies.
 
 `docs/tui.md`:
 
-- The intro describing the live area (`:7-23`): add a sentence that a fresh or cleared conversation
-  shows the welcome block above the message box until the first message, tool call or error.
+- The intro describing the live area (`:7-23`): revise the two clauses that put a short transcript
+  on the rows directly above the input box and leave rows "empty between the transcript's last row
+  and the input box" (`:15-16`, `:19`) so the welcome block sits directly above the input box with
+  anything else above it; and add a sentence that a fresh or cleared conversation shows the
+  welcome block above the message box until the first message, tool call or error.
 - A short `## The welcome screen` section (after the intro or before `## Status bar`): what it
   shows (nib, name, version, tagline, the five hints), when it shows (main conversation, nothing
   but notices; after `/clear` below its notice; warnings above it; gone on the first entry;
@@ -371,10 +382,16 @@ integration tier.
   not reprint it if it was already printed (flag kept while viewed).
 
 Existing tests to update: `linear::the_first_render_shows_a_bare_prompt`;
-`screen/tests.rs::startup_takes_the_whole_screen_and_keeps_earlier_output_in_history` and
-`first_entries_sit_directly_above_the_input` (both render a pristine app, which now has the
-compact welcome above the input); any `tests/*.rs` assertion that matches the first frame or the
-linear output verbatim.
+`screen/tests.rs::startup_takes_the_whole_screen_and_keeps_earlier_output_in_history`,
+`first_entries_sit_directly_above_the_input` and
+`held_warnings_stay_anchored_while_a_reply_streams_across_the_boundary` (all render a pristine
+app, which now has the welcome above the input);
+`tests/tui.rs::startup_warnings_open_the_conversation_as_warning_entries` (a warnings-only
+transcript now carries the welcome below the warnings); the `view.rs` tests asserting
+`height == chrome` on a pristine app — `the_spinner_row_sits_above_the_box_and_counts_in_the_chrome`,
+`the_budget_stays_exact_with_the_spinner_and_an_expanded_todo_list` and
+`a_long_list_is_windowed_to_eight_rows_around_the_selection` — whose height now counts the welcome
+rows; any `tests/*.rs` assertion that matches the first frame or the linear output verbatim.
 
 ## Manual Verification
 
@@ -383,21 +400,17 @@ linear output verbatim.
    `/clear` then shows the clear notice above the welcome again. (A visual look at the framed
    layout; the rows themselves are covered by the `TestBackend` tests.)
 2. Resize to 56x24 (narrow: nib, no tagline, one hint column), 80x12 (compact: three text rows),
-   and 34x24 (compact); set `FONTAINE_ASCII_GLYPHS=1` and confirm the ASCII nib; set `NO_COLOR=1`
-   and confirm only bold/dim emphasis remains. (Eyeballing terminal width/colour rendering; the
-   tier selection and glyph set are unit-tested, the legibility on a real terminal is not.)
+   and 34x24 (compact); restart with `FONTAINE_ASCII_GLYPHS=1` and confirm the ASCII nib; restart
+   with `NO_COLOR=1` and confirm only bold/dim emphasis remains. (Eyeballing terminal width/colour
+   rendering; the tier selection and glyph set are unit-tested, the legibility on a real terminal
+   is not.)
 3. `cargo run -p fontaine -- --ax-screen-reader`: the two plain welcome lines print once at
    startup and again after `/clear`, never in the art form. (Confirms the linear surface in a
    real terminal; the flag logic is unit-tested.)
 
 ## Open Questions
 
-- **Copy**: the tagline is the README's (`A coding agent you can walk away from.`); alternatives
-  are `the guarded coding agent` and `guarded, by default`. The `/help` description is
-  `everything`; the alternative is `all commands & keys`.
-- **Nib colour**: `theme.accent` (teal in Dark, Cyan in the ANSI presets), which leaves yellow to
-  modes and warnings; `theme.heading` is the alternative if `accent` reads too quiet on some
-  terminals.
-- **Optional contextual line** under the hints, only when true (`no CLAUDE.md yet — /init writes
-  one`, `12 earlier sessions — /resume`, `not a git repository`): needs a file-existence check or
-  a session listing `App` does not carry today; the plan leaves it out.
+- **`/help` description** *(needs user decision)*: should the `/help` hint read `everything` or
+  `all commands & keys`? The code fixes what `/help` prints (`list the commands and skills`), but
+  neither candidate string is canonical: `everything` is vaguer than the documented behaviour and
+  `all commands & keys` drops skills, so the code cannot settle the copy.
