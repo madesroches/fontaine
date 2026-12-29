@@ -206,6 +206,11 @@ shows an immediate non-failed notice that `[plugins] auto_update = false` govern
 reaches the ledger. A flip's notice is worded from the resulting effective state, so it never reads
 `on` while the global flag blocks the entry.
 
+The `U` (`Update { only: None }`) notice is the per-plugin outcome lines — `moved to <pin>`,
+`already up to date (<pin>)`, `cancelled`, or the error — one per plugin in order, joined into the
+single notice, with `failed: true` when any plugin failed or the registry could not be read, and
+`failed: false`; with no plugins installed it is `no plugins are installed`.
+
 Every request sets `busy` (keys ignored except Esc, as accounts/roles); `Outcome::Notice` clears
 it and `Outcome::Rows` on its own does not, as with accounts and roles. The host delivers one
 `Rows` refresh plus the request's final `Notice` when the shared body returns, so the screen
@@ -229,9 +234,11 @@ screen, which returns unchanged when the dialog closes.
   guarded, as `/skills trust` is not. `plugins_idle` runs when a request arrives, never while a
   dialog is open. Each shared body keeps its own reload decision exactly as today — install,
   update, uninstall and toggle reload; marketplace, auto-update and trust operations do not — and
-  the host reloads only for `Reload`, the one request with no shared body; the rows are then
-  rebuilt from a fresh registry read and both the transcript and the screen get the outcome
-  line.
+  the host reloads only for `Reload`, the one request with no shared body: `reload_plugins`
+  returns `()` and prints nothing on success, so that arm builds its own notice — `plugins
+  reloaded` with `failed: false` after the reload returned, or the `plugins_idle` refusal text with
+  `failed: true` when subagents are live — and delivers it together with the `Rows` rebuild from a
+  fresh registry read, which clears `busy`.
 - **One implementation per operation.** The bodies in `ui/commands/plugin.rs` are refactored so the
   text commands and the dialog call the same method: `plugin_install` (:265), `plugin_update`
   (:393), `plugin_uninstall` (:505), `plugin_toggle` (:542), `marketplace_add` (:569),
@@ -255,9 +262,12 @@ screen, which returns unchanged when the dialog closes.
   `describe_many` summary, before the dialog) and returning only its outcome notice plus the quit
   signal, as the other shared bodies do (so `PluginsKey::Trust` can hand the screen its
   `Outcome::Notice`); `/skills trust` and `PluginsKey::Trust` both call it, `/skills trust` passing
-  `&extensions.trusted` and `PluginsKey::Trust` passing the fresh trust record its rows were built
-  from, so `t`/`T` grants whatever the row shows as untrusted or stale. `PluginsKey::Untrust(names)`
-  calls `skill_trust::untrust(config_dir, &names)`, warns for names that had no record, records each
+  `&extensions.trusted` and `PluginsKey::Trust` re-reading `skill_trust::load(runtime.config_dir())`
+  when the request arrives — nothing retains the record `open_plugins` read, and the session's
+  `runtime.extensions().trusted` is the stale snapshot — warning the transcript when that load
+  carries a warning and passing the record it returned, so `t`/`T` grants whatever the row shows as
+  untrusted or stale. `PluginsKey::Untrust(names)` calls
+  `skill_trust::untrust(config_dir, &names)`, warns for names that had no record, records each
   removal, and reports "revoked the trust of N skill(s); it takes effect after /reload-plugins or
   from the next session start".
 - `Close` clears `app.plugins`.
@@ -311,6 +321,13 @@ from the returned state rather than from the requested setting. The CLI's `set_p
 `set_marketplace_auto_update` become thin printers in `fontaine/src/plugin.rs`, the same way
 `set_enabled` already is.
 
+The `fontaine plugin` CLI loads no config today: `plugin::run(args: &PluginArgs, host: &Host)`
+(`fontaine/src/plugin.rs:31`) is called from `lib.rs:445-446` before the session config load and
+receives no `Cli`. So `plugin::run` takes `cli: &Cli` (its call site passes `&cli`) and the two
+auto-update arms load the merged config with `config::load(&load_params(cli, host, &dirs))`, as
+`mcp_cmd.rs:114` does, passing `config.plugins.auto_update`; a config that fails to load fails that
+command with its error chain and `EXIT_CONFIG` rather than assuming the global is on.
+
 ## Mockups
 
 - `tasks/1069_plugins_screen_mockups/option-a-two-pane.html` — the chosen layout: one grouped list
@@ -328,9 +345,11 @@ from the returned state rather than from the requested setting. The CLI's `set_p
    `core.rs`, unit-test it. Rewrite `reports::plugins` onto it with the same output.
 2. **Core auto-update setters.** Move the two setters from `fontaine/src/plugin.rs` into
    `plugin_ops` as `set_plugin_auto_update` / `set_marketplace_auto_update`, each taking the
-   caller's `global: bool` and returning the resulting `AutoUpdate`; CLI delegates, passing the
-   `plugins.auto_update` of the config it loaded and wording its printed line from the returned
-   state; delete the now-unused `lock_registry`, `read_under_lock`, `write_under_lock`, `opt_out`
+   caller's `global: bool` and returning the resulting `AutoUpdate`; `plugin::run` gains `cli:
+   &Cli` (and its call site in `lib.rs` passes it), the two auto-update arms load the merged config
+   through `load_params` as `mcp_cmd` does and pass `config.plugins.auto_update`, a load failure
+   failing that command with its chain and `EXIT_CONFIG`, and the CLI prints its line from the
+   returned state; delete the now-unused `lock_registry`, `read_under_lock`, `write_under_lock`, `opt_out`
    and `toggle_word` (unless the thin printer still uses it) helpers and the `Registry` import
    from `plugin.rs`; unit tests for both semantics, the returned state for either `global`, and
    the unknown-name error.
