@@ -143,9 +143,14 @@ The issue's example state becomes:
    test that `Span::raw("⇄").width() == 1` (the width the bar budgets with).
 4. `remote/client_ui.rs`: wrap `attached` / `reconnecting…` in `RemoteIndicator::dim`.
 5. `statusbar.rs`: rewrite `draw`'s width accounting into group elision (a `groups` helper over the
-   runs plus the drop loop), keeping the badges and the tail-run truncation.
-6. Update the integration tests that assert `remote: …` (`tests/remote.rs`,
-   `tests/remote_binding.rs`).
+   runs plus the drop loop), keeping the badges and the tail-run truncation. Update the existing
+   `the_guardian_segment_follows_the_main_one_before_the_effort` test (`:1048-1060`): its bar is
+   about 126 columns, so the `hint` group and the ` · ` that starts it drop, and its assertion has
+   to check the line without that trailing separator (or draw it at a width where the hint fits).
+6. Update every integration-test assertion that reads the remote segment's status-bar text, in
+   `tests/remote.rs` and `tests/remote_binding.rs` — not only the `remote: …` waits: for example
+   `remote_binding.rs:392` waits for `replaced (restart)`, which becomes `⇄ Pixel restart`, and
+   `:432`'s `!live().contains("remote:")` becomes the absence of `⇄`.
 7. `tests/common/mod.rs`: re-point `Ui::idle()` off the idle-hint text — `shift+tab mode ·` sits
    in the `hint` group, which the elision drops where the row overflows — onto the harness's own
    parked-loop counter, the `parks` cell `Ui::quiesce()` reads. The default harness row is 77
@@ -154,21 +159,26 @@ The issue's example state becomes:
    `mock/gpt-4o-mini`, seven columns over `test/mock`) on a platform whose temp path fills the cap
    takes it to 121–124 columns, and there the whole `hint` group goes. The gate is the park
    itself: `idle()` sends the same `Input::Resize` wake `quiesce()` does and returns once `parks`
-   has advanced past the count it read at the call. The idle loop parks only in its own pass, and a
-   turn (awaited inside `serve_while`) and a screen (inside `serve_modal`) never reach that point,
-   so a running turn and every prompt it waits on — an approval, a question, an elicitation, the
-   unavailable and usage-pause dialogs, a usage pause — keep `idle()` waiting. Nothing on the row
+   has advanced past the count it read at the call. The idle loop parks on every pass with no
+   buffered input, before its `select`, so a prompt or picker the loop itself opens — an approval,
+   a question, an elicitation, a dialog, a picker — is served between passes and still lets `parks`
+   advance; only a turn awaited inside `serve_while` (and a modal screen served by `serve_modal`
+   inside it) never reaches that point, so a running turn keeps `idle()` waiting. Nothing on the row
    is matched, so no elision can satisfy the wait early and no set of mode labels has to be kept in
-   step with `statusbar::mode_label`; `idle()`'s doc comment states the gate and `quiesce()`'s two
-   caveats: a call made while a dialog or prompt is open never returns (use `wait_for*` /
-   `wait_until*` there), and the `Resize` wake clears `refusal` and `attach_notice`. Its callers
-   (`tests/agents.rs`, `tests/rewind.rs`, `tests/sessions.rs` and the rest of the routed suite)
-   then need no edit; update the waits and assertions that read idle-hint text itself: the
-   `shift+tab mode` reads in `tests/tui.rs`, including the
+   step with `statusbar::mode_label`; `idle()`'s doc comment states the gate and `quiesce()`'s
+   caveats: a call made while a turn is open — or a modal screen inside it, served by `serve_modal`
+   — never returns (use `wait_for*` / `wait_until*` there), and the `Resize` wake clears `refusal`
+   and `attach_notice`. Its `idle()` call sites (`tests/rewind.rs`, `tests/sessions.rs` and the
+   rest of the routed suite) then need no edit; update the waits and assertions that read hint
+   text itself: the `shift+tab mode` reads in `tests/tui.rs`, including the
    `!live.contains("shift+tab mode ·")` running-turn waits (`:1328`, `:1866`, `:1952`), which become
-   a positive check for the `Working…` row, and the `shift+tab mode · /add-dir` waits and
-   `!contains` assertions in `tests/hooks.rs` and `tests/statusline.rs`, which move to the mode chip
-   or `Ui::idle()`.
+   a positive check for the `Working…` row; the `shift+tab mode · /add-dir` waits in
+   `tests/hooks.rs` and `tests/statusline.rs` (`:25`, `:72`), which move to `Ui::idle()`, keeping
+   `tests/statusline.rs`'s two `!contains` assertions as a check that the idle hint itself is gone
+   (`!screen.contains("/add-dir")`), which stays meaningful on the default harness where the hint
+   fits; and the viewed-agent bar checks, whose `viewing …` text sits in the elided `hint` group —
+   `tests/agents.rs:133`, `:195` and the 80-column `src/view.rs:1180` — which assert on the
+   input-border title plus the bar's kept `ctx` group, or draw at a width where the hint fits.
 8. Docs and changelog (below).
 
 ## Files to Modify
@@ -183,6 +193,8 @@ The issue's example state becomes:
 - `rust/fontaine-tui/tests/tui.rs`
 - `rust/fontaine-tui/tests/hooks.rs`
 - `rust/fontaine-tui/tests/statusline.rs`
+- `rust/fontaine-tui/tests/agents.rs`
+- `rust/fontaine-tui/src/view.rs`
 - `docs/tui.md`, `docs/remote.md`, `CHANGELOG.md`
 
 ## Trade-offs
@@ -217,8 +229,8 @@ The issue's example state becomes:
 Unit tests in `rust/fontaine-tui` (`cargo nextest run -p fontaine-tui`):
 
 - `statusbar.rs` quota: the label is dropped when it equals the model ref's account and kept when
-  it differs; the guardian keeps its label; every window and reset time stays; a bar-level test
-  shows the dropped label beside the model ref.
+  it differs; the guardian keeps its label unless it equals the model ref's account; every window
+  and reset time stays; a bar-level test shows the dropped label beside the model ref.
 - `ui/remote.rs`: `binding_word` for every state (waiting → nothing, connected → label,
   inert/unbound → `<label> unbound` + broken, replaced → `<label> restart` + broken) and
   `indicator_text` for the empty, ticket, device-count, several-binding, words-plus-ticket
@@ -234,16 +246,14 @@ Unit tests in `rust/fontaine-tui` (`cargo nextest run -p fontaine-tui`):
 Integration tests (headless-driven TUI, `rust/fontaine-tui/tests`):
 
 - `remote.rs`: a live ticket shows `⇄ ticket`; an attached terminal with no binding shows
-  `⇄ 1 device`; two devices `⇄ 2 devices`; after `/clear` the remote segment is still shown; a
-  session in an unbound path shows no `⇄`.
+  `⇄ 1 device`; two devices `⇄ 2 devices`; after `/clear` the remote segment is still shown.
 - `remote_binding.rs`: a waiting project binding shows bare `⇄` (no label); a connected one shows
   `⇄ Pixel`; a replaced binding shows `⇄ Pixel restart`; `/remote-control-project off` removes the
-  segment. These drive the real dialers, so they reach `binding_text` and `sync_remote`, which no
-  unit test can.
+  segment; a session in an unbound path shows no `⇄` (`:215`). These drive the real dialers, so they
+  reach `binding_text` and `sync_remote`, which no unit test can.
 - The harness moves with them: `Ui::idle()` gates on the idle loop's own parked pass, so the
   existing routed tests, which all wait on it, are the check that a dropped hint no longer stalls
-  them on a long-temp-path world and that an idle wait does not return while a turn or a prompt it
-  serves is still open.
+  them on a long-temp-path world.
 
 Manual verification: none needed — every state above is drawn through `TestBackend` or the
 integration harness.
