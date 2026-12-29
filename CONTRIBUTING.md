@@ -90,10 +90,11 @@ it has entries.
 
 ## Releasing
 
-Cutting a release is the maintainer's job; the checklist below is written for the maintainer or for
-an agent working on their behalf. Merging the release PR starts the release, and the release App
-creates the tag; nobody tags by hand. The tag, draft release and crates.io version a release
-produces are not undone automatically.
+Cutting a release is the maintainer's job. A release the maintainer asks an agent to cut is run by
+that agent end to end from the checklist below, the merge and the post-release checks included.
+Merging the release PR starts the release, and the release App creates the tag; nobody tags by
+hand. The tag, draft release and crates.io version a release produces are not undone
+automatically.
 
 ### Cutting a release
 
@@ -182,11 +183,11 @@ Only the `sign` jobs read the signing keys; `publish-crate` also names `release-
 pull requests included.
 
 **Tag ruleset.** `.github/rulesets/release-tags.json` is a GitHub ruleset that blocks creating,
-moving and deleting `v*` tags for everyone except its bypass actors: the repository admin role, so the
-maintainer can delete a failed release's tag, and the release App, which `Release tag` uses to create
+moving and deleting `v*` tags for everyone except its bypass actors: the repository admin role, so a
+failed release's tag can be deleted, and the release App, which `Release tag` uses to create
 tags (it can create, update and delete `v*` tags, and the workflow only creates). The file does not
-name the App, whose id is only known once it exists. It is a repository setting, inert until the
-maintainer applies it once, with the App added as an `Integration` bypass actor:
+name the App, whose id is only known once it exists. It is a repository setting, inert until it is
+applied once, with the App added as an `Integration` bypass actor:
 
 ```sh
 APP_ID=<the App's id>
@@ -198,7 +199,7 @@ jq --argjson app "$APP_ID" '.bypass_actors += [{actor_id: $app, actor_type: "Int
 To update the applied ruleset, take its id from `gh api repos/madesroches/fontaine/rulesets` and use
 the same `jq` with `gh api -X PUT repos/madesroches/fontaine/rulesets/<id> --input -`.
 
-**Release automation setup** (once, by the maintainer). Create a GitHub App with the Contents
+**Release automation setup** (one-time). Create a GitHub App with the Contents
 read/write permission, installed on this repository only. Create the `release-tagging` environment
 (deployment branch `main`, no reviewers) and put the App's id and private key in it as
 `RELEASE_APP_ID` and `RELEASE_APP_PRIVATE_KEY`. Add the App to the ruleset as above. Remove the
