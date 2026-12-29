@@ -218,7 +218,6 @@ cut on the screen-reader line.
   ```rust
   /// The call's other arguments, one `key: value` row per line, redacted and capped; empty from
   /// an older host.
-  #[serde(default)]
   args: String,
   ```
 
@@ -227,11 +226,13 @@ cut on the screen-reader line.
   `from_wire` copies it into the terminal's `transcript::Entry::Tool`.
 - **Android transcript.** `select::blocks`' tool arm adds the first `TOOL_ARG_LINES` (6) lines of
   `args` as a dim part (`ColorTag::Dim`) right under the header line, with `… N more rows` when
-  cut; it joins `copy`, as everything shown in a block does. The clip-notice row is the last of
-  `args`, so it shows on Android only when the clipped rows fit in six; otherwise `… N more rows`
-  marks the cut. An entry from an older host has empty `args` and no part.
+  cut. The args part is pushed before `let copy = joined(&parts)`, so the rows are copied with
+  the call. An entry from an older host has empty `args` and no part.
 - **Android approval.** `DialogView::Approval` gains `args: &'a str`, filled by `mirror::view` from
-  the dialog; `ui/overlays.rs` draws it wrapped under the summary, before the reason and diff.
+  the dialog; `ui/overlays.rs` draws the first `TOOL_ARG_LINES` (6) lines of `args` wrapped under
+  the summary, with `… N more rows` when cut, before the reason and diff. The dock is fitted to at
+  most 60% of the safe height and draws the choices last, so the rows are bounded like the
+  transcript block rather than scrolling.
 
 ## Implementation Steps
 
@@ -251,8 +252,8 @@ cut on the screen-reader line.
    (`permissions/approver.rs`) and fill it in `permissions/prompt.rs`.
 3. **Transcript** — `rust/fontaine-tui/src/transcript.rs`: switch `keep_output`/`keep_reasoning` to
    `preview::clip_middle`, add `shown_keys`, `keep_args`, the `args` field, `on_event`, and the
-   `tool_lines` rendering. Update every `Entry::Tool` literal in `rust/fontaine-tui/src/**/tests.rs`
-   and the test helpers (`call_with` and kin).
+   `tool_lines` rendering. Update the `transcript::Entry::Tool` literal in
+   `rust/fontaine-tui/src/remote/event.rs`'s `every_entry` test helper.
 4. **Linear** — `rust/fontaine-tui/src/linear.rs`: print the rows in `expanded_card` and mark
    `label`'s line `· cut` when they are non-empty.
 5. **Approval prompt** — `rust/fontaine-tui/src/approval.rs`: print `request.arg_rows` in `body`;
@@ -261,13 +262,15 @@ cut on the screen-reader line.
    `rust/fontaine-tui/examples/live_area.rs`).
 6. **Wire** — `rust/fontaine-remote/src/mirror.rs`: add `args` to `Entry::Tool` and
    `Dialog::Approval` (serialize, lenient decode, round-trip and old-host tests);
-   `rust/fontaine-tui/src/remote/event.rs`: `to_wire`, `capped`, `capped_dialog`;
-   `rust/fontaine-tui/src/app.rs`: `device_dialog`; `rust/fontaine-tui/src/remote/client_ui.rs`:
-   `from_wire` and `install`.
-7. **Android** — `rust/fontaine-android/src/select.rs` (arg rows part in the tool block),
-   `rust/fontaine-android/src/app.rs` (`DialogView::Approval.args`), `rust/fontaine-android/src/mirror.rs`
-   (fill it), `rust/fontaine-android/src/ui/overlays.rs` (draw the rows), and the `Entry::Tool`
-   literals in its tests.
+   `rust/fontaine-tui/src/remote/event.rs`: `to_wire`, `capped`, `capped_dialog`, and the
+   `mirror::Entry::Tool` literal in `events_round_trip_through_json`; `rust/fontaine-tui/src/app.rs`:
+   `device_dialog`; `rust/fontaine-tui/src/remote/client_ui.rs`: `from_wire`, `install`, and the
+   `Dialog::Approval` literal in the `approval_dialog` test helper.
+7. **Android** — `rust/fontaine-android/src/select.rs` (`TOOL_ARG_LINES` and the arg rows part in
+   the tool block), `rust/fontaine-android/src/app.rs` (`DialogView::Approval.args`),
+   `rust/fontaine-android/src/mirror.rs` (fill it), `rust/fontaine-android/src/ui/overlays.rs`
+   (draw the bounded rows in the approval card), `rust/fontaine-android/src/live.rs` (its two
+   `Entry::Tool` literals), and the `Entry::Tool` literals in the Android tests.
 8. **Docs** — see below.
 9. **Checks** — `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo nextest
    run`, `cargo test --doc`.
@@ -282,11 +285,12 @@ cut on the screen-reader line.
 - `rust/fontaine-tui/src/transcript/tests.rs` — tests and helpers.
 - `rust/fontaine-tui/src/linear.rs` — `expanded_card`, `label`.
 - `rust/fontaine-tui/src/approval.rs` — `body`.
-- `rust/fontaine-tui/src/remote/event.rs` — wire direction, caps.
-- `rust/fontaine-tui/src/remote/client_ui.rs` — `from_wire`, `install`.
+- `rust/fontaine-tui/src/remote/event.rs` — wire direction, caps, test entries.
+- `rust/fontaine-tui/src/remote/client_ui.rs` — `from_wire`, `install`, `approval_dialog` helper.
 - `rust/fontaine-tui/src/app.rs` — `device_dialog`.
 - `rust/fontaine-remote/src/mirror.rs` — `Entry::Tool.args`, `Dialog::Approval.args`.
-- `rust/fontaine-android/src/select.rs`, `app.rs`, `mirror.rs`, `ui/overlays.rs` — Android display.
+- `rust/fontaine-android/src/select.rs`, `app.rs`, `mirror.rs`, `ui/overlays.rs` — Android display;
+  `rust/fontaine-android/src/live.rs` — `Entry::Tool` literals.
 - `rust/fontaine/src/acp/approver.rs`, `rust/fontaine-tui/examples/live_area.rs`,
   `rust/fontaine-sdk/tests/**` — struct literals.
 - `docs/tui.md`, `docs/terminal.md`, `docs/android.md`.
@@ -322,15 +326,19 @@ cut on the screen-reader line.
   show, string values raw and other values as JSON, control characters blanked, credential-shaped
   text redacted, at most 64 KiB kept with a `… clipped: only the start and end of the arguments
   are kept` row when clipped; the compact transcript is unchanged. The approval prompt
-  section (around line 680) — the prompt shows the same rows under the call line, clip notice
-  included, and so does a device's. Screen-reader mode (line 61) — the `· cut` marker also covers a
-  call with argument rows, and the Alt+PgUp whole-card print includes the rows.
+  section (lines 670-700) — rewrite the sentence at 690-692 that says the prompt shows only the
+  path when no diff appears to say the prompt shows the call's summary plus the other argument
+  rows whether or not a diff appears, and describe the rows under the summary, clip notice
+  included, and that a device's prompt shows them too. Screen-reader mode (line 61) — the `· cut`
+  marker also covers a call with argument rows, and the Alt+PgUp whole-card print includes the rows.
 - `docs/terminal.md`: the screen-reader table — the `tool:`/`tool error:` row's `· cut` condition
   gains non-empty argument rows, and the `Permission Required:` row and the Alt+PgUp whole-card
   print (`tool: <tool> — done`) both gain the call's argument rows after the call's lines and
   before any diff or output.
 - `docs/android.md`: the tool block (around line 195) shows the call's other arguments (first six
-  rows, as its output); the docked approval card (around line 168) shows them too.
+  rows, as its output); the docked approval card (around line 168) shows the first six rows and
+  `… N more rows` when cut; the copy enumeration (lines 194-195) gains the argument rows and the
+  failure/denial reason.
 - `CHANGELOG.md`: the entry under `## [Unreleased]` for the change — the call's other arguments on
   the transcript card, the approval prompt, an attached terminal and the Android app (#1049).
 
@@ -363,7 +371,9 @@ Unit tests, all deterministic and offline:
   the Android-side rendering assertion is the `select::blocks` test above.
 - **`app`** — `device_dialog` carries the pending approval's `arg_rows`.
 - **Android** — `select::blocks` adds the rows (and the `… N more rows` cut at six), omits the part
-  when `args` is empty; `mirror::view` fills `DialogView::Approval.args`.
+  when `args` is empty; `mirror::view` fills `DialogView::Approval.args`; the docked approval card
+  draws at most six argument rows plus `… N more rows` and keeps its choice buttons within the
+  dock's 60%-height clamp with a long `args` (`ui/tests.rs`).
 
 ## Manual Verification
 
