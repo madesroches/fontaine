@@ -211,15 +211,15 @@ TextField, value: TextField, … }` and `ModelsEdit.adding: Option<TextField>`. 
 `field()` echo interface (`accounts_screen/mod.rs:1000`, `roles_screen.rs` `field()`) and the
 `handle_paste` paths read `.input` and paste through `TextField::paste`.
 
-`linear::is_field_line` (`rust/fontaine-tui/src/linear.rs:180`) currently hides the field line
+`linear::is_field_line` (`rust/fontaine-tui/src/linear.rs:183`) currently hides the field line
 from the screen-reader output only when it starts with the bare prefix or ends in `▏`. A caret
-mid-line ends the line with ordinary text, so the check becomes
-`line.starts_with(bare_prefix) || line.contains('▏')`. A typed `▏` also hides its line now —
-`edit_text` and `picker::edit_query` accept the character, and the models screen's `field()` is
-`Some` for the whole screen — so a filter, model id or added name containing it drops out of the
-screen-reader echo, where `ends_with('▏')` left it visible. `echo_diff_after` already redraws the
-whole line when an edit is not an append or an end-deletion, so mid-line edits stay correct in
-screen-reader mode.
+mid-line ends the line with ordinary text, so the check takes the typed text too and hides a
+line that starts with the bare prefix, or that carries the caret inside the text the field
+holds — the ones a plain `starts_with` misses are the masked key line, which has no label in
+the body, the map editor's `> name: …` and the models editor's `      name: …`. Matching the
+glyph anywhere in the line instead hid every body line that carries it, a diff preview of this
+very file among them. `echo_diff_after` already redraws the whole line when an edit is not an
+append or an end-deletion, so mid-line edits stay correct in screen-reader mode.
 
 ## Implementation Steps
 
@@ -345,8 +345,8 @@ All of this is state-machine behavior; every check below is a unit test in `font
 - Esc on a dirty map draft and a dirty models draft asks; `n` keeps editing, `y` leaves; Esc on a
   clean draft leaves without asking; a non-empty models filter still clears first; Enter still
   saves both drafts; while asking, the rendered body stays within `max_rows`.
-- `Delete` and Left/Right in the name, value, rename, edit and add-name fields: the value changes
-  at the caret, and the rendered line carries the caret where it sits.
+- `Delete` and Left/Right in the name, value, rename, edit, add-name and masked sign-in key
+  fields: the value changes at the caret, and the rendered line carries the caret where it sits.
 
 `rust/fontaine-tui/src/roles_screen.rs` tests:
 

@@ -177,9 +177,24 @@ pub(crate) fn echo_diff(old: &str, new: &str) -> String {
 }
 
 /// A line that only shows the open text field: the dialogs draw it inline with a caret glyph,
-/// which sits mid-line when the caret is not at the end.
-pub(crate) fn is_field_line(line: &str, bare_prefix: &str) -> bool {
-    line.starts_with(bare_prefix) || line.contains('▏')
+/// which sits mid-line when the caret is not at the end. A body line can carry that glyph
+/// without showing the field (a diff of this file, for one), so a line counts as the field's
+/// only when it starts with the bare prompt or the glyph sits inside the text the field holds.
+pub(crate) fn is_field_line(line: &str, bare_prefix: &str, typed: &str) -> bool {
+    if line.starts_with(bare_prefix) {
+        return true;
+    }
+    if !line.contains('▏') {
+        return false;
+    }
+    let shown = line.replace('▏', "");
+    if typed.is_empty() {
+        // Nothing typed yet: the line is a label and the caret, or the caret alone where the
+        // dialog names the field elsewhere.
+        shown.is_empty() || shown.trim_end().ends_with(':')
+    } else {
+        shown.ends_with(typed)
+    }
 }
 
 pub(crate) fn echo_diff_after(prompt: &str, old: &str, new: &str) -> String {
@@ -493,11 +508,11 @@ impl<W: Write> Linear<W> {
         } else {
             let mut shown = flatten_all(&overlay.body);
             shown.extend(flatten_all(&overlay.footer));
-            if let Some((prefix, _)) = &overlay.field {
+            if let Some((prefix, typed)) = &overlay.field {
                 // What is typed is echoed as it is typed, so the lines that show it (the
                 // reason's footer, a dialog input with its cursor glyph) are not printed.
                 let bare = prefix.trim_end();
-                shown.retain(|line| !is_field_line(line, bare));
+                shown.retain(|line| !is_field_line(line, bare, typed));
             }
             let echoed = self.echo.update(overlay.title, overlay.instance, shown);
             bell |= echoed.opened && overlay.needs_answer();
@@ -1593,11 +1608,63 @@ mod tests {
     }
 
     #[test]
+    fn a_diff_row_with_the_caret_glyph_is_not_reprinted_when_the_deny_reason_closes() {
+        use fontaine_sdk::core::preview::{DiffKind, DiffLine, DiffPreview};
+        let mut rig = Rig::new();
+        rig.app.running = true;
+        rig.render();
+        let (tx, _rx) = oneshot::channel();
+        let mut req = request("ls");
+        req.preview = Some(DiffPreview {
+            path: "text_field.rs".into(),
+            added: 1,
+            removed: 0,
+            lines: vec![DiffLine {
+                kind: DiffKind::Added,
+                old_no: None,
+                new_no: Some(1),
+                text: "let c = '▏';".into(),
+            }],
+            hidden: 0,
+        });
+        rig.app.begin_approval(req, tx);
+        let opened = rig.render();
+        assert!(opened.contains("let c = '▏';"), "{opened:?}");
+        rig.key(KeyCode::Down);
+        let enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE);
+        rig.app
+            .approval
+            .as_mut()
+            .expect("the approval is open")
+            .handle_key_at(
+                enter,
+                std::time::Instant::now() + std::time::Duration::from_millis(400),
+            );
+        rig.render();
+        rig.key(KeyCode::Char('w'));
+        rig.render();
+        rig.key(KeyCode::Esc);
+        let closed = rig.render();
+        assert!(!closed.contains("let c ="), "{closed:?}");
+    }
+
+    #[test]
     fn a_mid_line_caret_keeps_the_field_line_hidden_and_a_mid_line_edit_rewrites_it() {
         use fontaine_sdk::core::accounts::{AccountRow, SignInState};
-        assert!(is_field_line("name: a▏bc", "name"));
-        assert!(is_field_line("a▏bc", ""));
-        assert!(!is_field_line("new anthropic account", "name"));
+        assert!(is_field_line("name: a▏bc", "name", "abc"));
+        assert!(is_field_line("•▏•", "API key:", "••"));
+        assert!(is_field_line("▏", "API key:", ""));
+        assert!(is_field_line(
+            "url or path: ▏",
+            "marketplace url or path:",
+            ""
+        ));
+        assert!(is_field_line("> name: a▏bc", "name:", "abc"));
+        assert!(!is_field_line("new anthropic account", "name", ""));
+        let reason = "Reason (optional, Enter to deny, Esc to go back):";
+        assert!(!is_field_line("+ let col = '▏';", reason, ""));
+        assert!(!is_field_line("+ let col = '▏';", reason, "why"));
+        assert!(!is_field_line("name: never▏here", reason, ""));
         assert_eq!(echo_diff_after("name: ", "ab", "axb"), "\r\nname: axb");
         assert_eq!(echo_diff_after("name: ", "abc", "ab"), "\x08 \x08");
         let rows = vec![AccountRow {

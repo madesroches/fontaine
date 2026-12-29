@@ -61,6 +61,29 @@ impl std::fmt::Debug for Secret {
 const WIDE_MIN: usize = 100;
 /// The columns of the list pane in the wide layout, divider included.
 const LIST_COLUMNS: usize = 39;
+/// The question the map and models editors ask before dropping unsaved changes.
+pub(super) const DISCARD_QUESTION: &str = "discard unsaved changes? y discard · n keep editing";
+/// The footer beside that question.
+const DISCARD_HELP: &str = "y discard · n/Esc keep editing";
+
+/// What a key answers to the discard question.
+pub(super) enum DiscardAnswer {
+    Leave,
+    KeepEditing,
+    Ignore,
+}
+
+/// Reads a key against the discard question. Each editor sets its own `discard_ask` from the
+/// answer, since the question is read while a `&mut` borrow of its screen is held.
+pub(super) fn discard_answer(key: &KeyEvent) -> DiscardAnswer {
+    if typed_char(key) == Some('y') {
+        DiscardAnswer::Leave
+    } else if typed_char(key) == Some('n') || key.code == KeyCode::Esc {
+        DiscardAnswer::KeepEditing
+    } else {
+        DiscardAnswer::Ignore
+    }
+}
 
 /// What the screen asks its host to do.
 #[derive(Clone, Debug)]
@@ -1055,7 +1078,7 @@ impl AccountsScreen {
             }) => "type · Tab name/value · Enter next · Esc cancel",
             Screen::Map(MapEdit {
                 discard_ask: true, ..
-            }) => "y discard · n/Esc keep editing",
+            }) => DISCARD_HELP,
             Screen::Map(_) => {
                 "↑↓ PgUp/PgDn select · a add · e edit · Del/x remove · Enter save · Esc back (asks to discard)"
             }
@@ -1064,7 +1087,7 @@ impl AccountsScreen {
             }) => "type a name · Enter add · Esc cancel",
             Screen::Models(edit) => {
                 let help = if edit.discard_ask {
-                    "y discard · n/Esc keep editing"
+                    DISCARD_HELP
                 } else {
                     "type to filter · ↑↓ PgUp/PgDn select · Space toggle · Del remove · Tab checked only · Ctrl-A add · Enter save · Esc clear/back"
                 };

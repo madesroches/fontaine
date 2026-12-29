@@ -1890,4 +1890,23 @@ fn the_dialog_text_fields_take_delete_and_caret_keys() {
     press(&mut d, KeyCode::Left);
     press(&mut d, KeyCode::Delete);
     assert!(text(&d).contains("name: x▏"), "{}", text(&d));
+
+    // The sign-in key field, drawn as bullets: the caret moves among the mask, Delete edits
+    // the key underneath it, and what is stored is the edited text.
+    let mut d = dialog();
+    select(&mut d, "work");
+    press(&mut d, KeyCode::Enter);
+    type_text(&mut d, "sk-ab");
+    press(&mut d, KeyCode::Left);
+    press(&mut d, KeyCode::Left);
+    assert!(text(&d).contains("•••▏••"), "{}", text(&d));
+    press(&mut d, KeyCode::Delete);
+    assert!(text(&d).contains("•••▏•"), "{}", text(&d));
+    assert_eq!(
+        press(&mut d, KeyCode::Enter),
+        AccountsKey::StoreKey {
+            account: "work".into(),
+            key: Secret::new("sk-b"),
+        }
+    );
 }

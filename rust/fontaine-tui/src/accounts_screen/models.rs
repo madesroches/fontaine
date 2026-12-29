@@ -7,7 +7,9 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::Line;
 
-use super::{AccountsKey, AccountsScreen, Screen, window};
+use super::{
+    AccountsKey, AccountsScreen, DISCARD_QUESTION, DiscardAnswer, Screen, discard_answer, window,
+};
 use crate::input::typed_char;
 use crate::picker::{self, ListCursor};
 use crate::text::clip;
@@ -216,10 +218,7 @@ pub(super) fn models_body(
         }
     }
     if edit.discard_ask {
-        out.push(Line::styled(
-            clip("discard unsaved changes? y discard · n keep editing", width),
-            warn,
-        ));
+        out.push(Line::styled(clip(DISCARD_QUESTION, width), warn));
     }
     if let Some(error) = &edit.error {
         out.push(Line::styled(clip(error, width), warn));
@@ -279,10 +278,10 @@ impl AccountsScreen {
             return AccountsKey::None;
         }
         if edit.discard_ask {
-            if typed_char(&key) == Some('y') {
-                self.back_to_list();
-            } else if typed_char(&key) == Some('n') || key.code == KeyCode::Esc {
-                edit.discard_ask = false;
+            match discard_answer(&key) {
+                DiscardAnswer::Leave => self.back_to_list(),
+                DiscardAnswer::KeepEditing => edit.discard_ask = false,
+                DiscardAnswer::Ignore => {}
             }
             return AccountsKey::None;
         }
