@@ -10,6 +10,11 @@ All notable changes are recorded here. The format follows
 
 ### Added
 
+- A tool call's other arguments — everything beyond the one argument the call line shows — are kept
+  when the call arrives as safe `key: value` rows capped at 64 KiB, and shown on an unfolded
+  transcript card, in the approval prompt (and on a remote device's), in the screen-reader card
+  print, in an attached terminal's transcript and approval prompt, and in the Android app's
+  transcript block and approval card (#1049).
 - An `opencode-go` account shows its 5-hour, weekly and monthly Go subscription usage in the
   status bar, in the custom status line and in headless `result.account_usage`, read from
   `https://opencode.ai/zen/go/v1/usage` (a custom `base_url` reads `<base>/v1/usage` after a trailing

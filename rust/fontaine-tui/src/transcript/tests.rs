@@ -861,6 +861,125 @@ fn a_call_is_made_safe_too() {
 }
 
 #[test]
+fn a_tool_call_keeps_the_arguments_the_call_line_does_not_show() {
+    let mut t = Transcript::default();
+    call_with(
+        &mut t,
+        "a",
+        "ls",
+        serde_json::json!({"path": "rust", "depth": 1, "hidden": true}),
+    );
+    call_with(
+        &mut t,
+        "b",
+        "shell",
+        serde_json::json!({"command": "cargo build", "timeout_secs": 300}),
+    );
+    call_with(
+        &mut t,
+        "c",
+        "todo_write",
+        serde_json::json!({"todos": [
+            {"content": "a", "status": "completed"},
+            {"content": "b", "status": "pending"},
+        ]}),
+    );
+    call_with(
+        &mut t,
+        "d",
+        "job_output",
+        serde_json::json!({"id": "w1", "wait": true}),
+    );
+    call_with(&mut t, "e", "board_update", serde_json::json!({"id": "x"}));
+    let fields: Vec<(&str, &str, &str)> = t
+        .entries
+        .iter()
+        .map(|e| match e {
+            Entry::Tool { call, args, .. } => (call.as_str(), args.as_str(), ""),
+            _ => panic!("a tool entry"),
+        })
+        .collect();
+    assert_eq!(fields[0].0, "rust");
+    assert_eq!(fields[0].1, "depth: 1\nhidden: true");
+    assert_eq!(fields[1].0, "cargo build");
+    assert_eq!(fields[1].1, "timeout_secs: 300");
+    assert_eq!(fields[2].0, "2 tasks, 1 done");
+    assert!(
+        fields[2].1.starts_with("todos: [{\"content\":\"a\""),
+        "{}",
+        fields[2].1
+    );
+    assert_eq!(fields[3].0, "w1");
+    assert_eq!(fields[3].1, "wait: true");
+    // The raw-JSON fallback already shows every argument.
+    assert_eq!(fields[4].0, "{\"id\":\"x\"}");
+    assert_eq!(fields[4].1, "");
+    for (call, args, _) in &fields {
+        for row in args.lines() {
+            let key = row.split_once(':').map(|(k, _)| k).unwrap_or("");
+            assert!(!call.starts_with(key), "{key} repeated in {call}");
+        }
+    }
+}
+
+#[test]
+fn the_transcript_view_shows_argument_rows_only_on_an_unfolded_card() {
+    let mut t = Transcript::default();
+    call_with(
+        &mut t,
+        "a",
+        "ls",
+        serde_json::json!({"path": "rust", "depth": 1, "hidden": true}),
+    );
+    result_with(&mut t, "a", "ls", true, "");
+    let whole = text(&t.verbose_lines(60, &theme()));
+    assert_eq!(whole, ["• ls rust ✓", "    depth: 1", "    hidden: true"]);
+    let folded: HashSet<usize> = [0].into();
+    assert_eq!(
+        text(&t.verbose_render(60, &theme(), &folded).lines),
+        ["• ls rust ✓"]
+    );
+    assert_eq!(text(&t.lines(60, &theme())), ["• ls rust ✓"]);
+    assert_eq!(text(&t.commit(60, &theme())), ["• ls rust ✓"]);
+}
+
+#[test]
+fn a_denied_call_shows_its_argument_rows_before_the_reason() {
+    let mut t = Transcript::default();
+    call_with(
+        &mut t,
+        "a",
+        "shell",
+        serde_json::json!({"command": "rm -rf build", "timeout_secs": 300}),
+    );
+    t.guardian_denied("a", "shell", "Rule", "too risky");
+    let rows = text(&t.verbose_lines(60, &theme()));
+    let args_at = rows.iter().position(|r| r == "    timeout_secs: 300");
+    let denied_at = rows.iter().position(|r| r.starts_with("    denied:"));
+    assert!(args_at.unwrap() < denied_at.unwrap(), "{rows:?}");
+}
+
+#[test]
+fn argument_rows_survive_settling_and_a_follow_up_copy() {
+    let mut t = Transcript::default();
+    call_with(
+        &mut t,
+        "a",
+        "shell",
+        serde_json::json!({"command": "go", "timeout_secs": 300}),
+    );
+    assert_eq!(t.commit_within(60, &theme(), 1).len(), 1);
+    result_with(&mut t, "a", "shell", true, "out");
+    assert_eq!(t.entries.len(), 2);
+    for entry in &t.entries {
+        assert!(matches!(
+            entry,
+            Entry::Tool { args, status: ToolStatus::Done, .. } if args == "timeout_secs: 300"
+        ));
+    }
+}
+
+#[test]
 fn a_credential_straddling_the_clip_is_redacted_whole() {
     let mut t = Transcript::default();
     call_with(&mut t, "a", "shell", serde_json::json!({"command": "go"}));
@@ -1518,7 +1637,7 @@ fn finishing_a_streaming_card_past_the_bound_remaps_its_settled_boundary() {
     think(&mut t, &tail);
     t.notice("after");
     let safe = format!("{prefix}{tail}");
-    let (head, tail_start) = clip_bounds(&safe).expect("over the keep bound");
+    let (head, tail_start) = clip_bounds(&safe, OUTPUT_KEEP_BYTES).expect("over the keep bound");
     let expected_settled = prefix.len() - tail_start + head + 1;
     let Entry::Reasoning {
         text: kept,

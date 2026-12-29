@@ -22,6 +22,11 @@ pub const PREVIEW_MAX_BYTES: u64 = 1024 * 1024;
 /// Most diff rows a preview carries; the rest is counted in `hidden`.
 pub const PREVIEW_MAX_LINES: usize = 200;
 
+/// Most bytes of a call's argument rows kept, like a tool result.
+pub const ARG_KEEP_BYTES: usize = 64 * 1024;
+
+const ARG_CLIPPED_ROW: &str = "… clipped: only the start and end of the arguments are kept";
+
 const TAB_WIDTH: usize = 4;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -221,6 +226,64 @@ pub fn display_text(raw: &str) -> String {
         })
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+/// The head and tail `clip_middle` keeps of `safe`, or `None` when the whole string fits.
+pub fn clip_bounds(safe: &str, keep: usize) -> Option<(usize, usize)> {
+    let half = keep / 2;
+    if safe.len() <= keep {
+        return None;
+    }
+    let mut head = half;
+    while !safe.is_char_boundary(head) {
+        head -= 1;
+    }
+    head = safe[..head].rfind('\n').unwrap_or(head);
+    let mut tail = safe.len() - half;
+    while !safe.is_char_boundary(tail) {
+        tail += 1;
+    }
+    tail = safe[tail..].find('\n').map_or(tail, |i| tail + i + 1);
+    Some((head, tail))
+}
+
+/// `safe` clipped to its head and tail at `keep` bytes, on line boundaries; `clipped` says
+/// whether anything was dropped. `safe` must already be redacted: a cut can leave a credential
+/// prefix nothing recognises.
+pub fn clip_middle(safe: String, keep: usize) -> (String, bool) {
+    let Some((head, tail)) = clip_bounds(&safe, keep) else {
+        return (safe, false);
+    };
+    (format!("{}\n{}", &safe[..head], &safe[tail..]), true)
+}
+
+/// The arguments of a call as `key: value` rows, one per top-level entry whose key `shown` does
+/// not name: a string value printed raw (so a Windows path stays readable), any other value as
+/// compact JSON. Every row is made safe to paint with `display_text` (control characters blanked,
+/// credential-shaped text redacted); the joined rows are clipped with `clip_middle` at
+/// `ARG_KEEP_BYTES`, and a clipped result ends with the row
+/// `… clipped: only the start and end of the arguments are kept`. Empty for a non-object.
+pub fn arg_rows(args: &Value, shown: &[&str]) -> String {
+    let Value::Object(map) = args else {
+        return String::new();
+    };
+    let rows: Vec<String> = map
+        .iter()
+        .filter(|(key, _)| !shown.contains(&key.as_str()))
+        .map(|(key, value)| {
+            let value = match value {
+                Value::String(text) => text.clone(),
+                other => other.to_string(),
+            };
+            display_text(&format!("{key}: {value}"))
+        })
+        .collect();
+    let (rows, clipped) = clip_middle(rows.join("\n"), ARG_KEEP_BYTES);
+    if clipped {
+        format!("{rows}\n{ARG_CLIPPED_ROW}")
+    } else {
+        rows
+    }
 }
 
 /// One line with its ending dropped, tabs expanded and every other control character blanked, so
@@ -552,5 +615,102 @@ mod tests {
         assert!(memory(&dir, json!({"topic": "CON", "content": "x"})).is_none());
         assert!(memory(&dir, json!({"topic": "Commands\\", "content": "x"})).is_none());
         assert!(memory(&dir, json!({"topic": "a]b", "content": "x"})).is_none());
+    }
+
+    #[test]
+    fn arg_rows_prints_strings_raw_and_other_values_as_json_in_order() {
+        let args = json!({
+            "cwd": r"C:\work\proj",
+            "timeout_secs": 300,
+            "hidden": true,
+            "tags": ["a", 2],
+            "options": { "nested": [1] },
+            "command": "cargo build",
+        });
+        let rows = arg_rows(&args, &["command"]);
+        let expected = [
+            r"cwd: C:\work\proj",
+            "timeout_secs: 300",
+            "hidden: true",
+            r#"tags: ["a",2]"#,
+            r#"options: {"nested":[1]}"#,
+        ]
+        .join("\n");
+        assert_eq!(rows, expected);
+        assert_eq!(
+            arg_rows(&args, &["command", "cwd"]),
+            [
+                "timeout_secs: 300",
+                "hidden: true",
+                r#"tags: ["a",2]"#,
+                r#"options: {"nested":[1]}"#,
+            ]
+            .join("\n")
+        );
+    }
+
+    #[test]
+    fn arg_rows_keeps_multiline_values_as_continuation_rows() {
+        let args = json!({"command": "echo one\necho two", "cwd": "/w"});
+        assert_eq!(arg_rows(&args, &[]), "command: echo one\necho two\ncwd: /w");
+    }
+
+    #[test]
+    fn arg_rows_blanks_control_characters_and_redacts_credentials() {
+        let key = "sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJ";
+        let args = json!({"note": format!("\x1b[31mred\x07 {key}")});
+        let rows = arg_rows(&args, &[]);
+        assert!(
+            !rows.chars().any(|c| c.is_control() && c != '\n'),
+            "{rows:?}"
+        );
+        assert!(
+            !rows.contains("abcdefghijklmnopqrstuvwxyz0123456789"),
+            "{rows}"
+        );
+    }
+
+    #[test]
+    fn arg_rows_clips_to_head_and_tail_with_the_notice_row() {
+        let body = format!("start\n{}\nend", "x\n".repeat(ARG_KEEP_BYTES));
+        let args = json!({"body": body});
+        let rows = arg_rows(&args, &[]);
+        assert!(rows.starts_with("body: start\n"), "{:?}", &rows[..40]);
+        assert!(rows.contains("\nend\n"), "{:?}", &rows[rows.len() - 80..]);
+        assert!(
+            rows.ends_with("\n… clipped: only the start and end of the arguments are kept"),
+            "{:?}",
+            &rows[rows.len() - 100..]
+        );
+        assert!(
+            rows.len() <= ARG_KEEP_BYTES + 1 + ARG_CLIPPED_ROW.len() + 1,
+            "{}",
+            rows.len()
+        );
+    }
+
+    #[test]
+    fn arg_rows_is_empty_for_a_non_object_or_all_keys_shown() {
+        assert_eq!(arg_rows(&json!(null), &[]), "");
+        assert_eq!(arg_rows(&json!([1, 2]), &[]), "");
+        assert_eq!(arg_rows(&json!("text"), &[]), "");
+        assert_eq!(arg_rows(&json!({}), &[]), "");
+        assert_eq!(arg_rows(&json!({"path": "a"}), &["path"]), "");
+    }
+
+    #[test]
+    fn clip_middle_keeps_the_head_and_tail_at_the_given_bound() {
+        let text = "head\nmid\ntail";
+        let (kept, clipped) = clip_middle(text.to_string(), 8);
+        assert!(clipped);
+        assert!(
+            kept.starts_with("head") && kept.ends_with("tail"),
+            "{kept:?}"
+        );
+        assert!(!kept.contains("mid"), "{kept:?}");
+        assert_eq!(
+            clip_middle(text.to_string(), 100),
+            (text.to_string(), false)
+        );
     }
 }

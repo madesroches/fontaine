@@ -304,6 +304,9 @@ impl Approval {
             }
         };
         wrapped(&self.request.summary, &mut out);
+        if !self.request.arg_rows.is_empty() {
+            wrapped(&self.request.arg_rows, &mut out);
+        }
         if let Some(preview) = &self.request.preview {
             diff_rows(preview, width, theme, None, " (not shown)", &mut out);
         }
@@ -369,6 +372,7 @@ mod tests {
             tool_use_id: None,
             args: serde_json::Value::Null,
             summary: "ls".into(),
+            arg_rows: String::new(),
             tier: fontaine_sdk::core::tier::Tier::Mode,
             reason: "r".into(),
             offers: Offers::default(),
@@ -477,6 +481,42 @@ mod tests {
         assert_eq!(
             plain(&approval.body(40, &Theme::default())),
             ["Allow shell?", "ls", "r"]
+        );
+    }
+
+    #[test]
+    fn body_prints_the_argument_rows_between_the_summary_and_the_preview() {
+        let mut req = request();
+        req.arg_rows = "timeout_secs: 300\ncwd: /w".into();
+        assert_eq!(
+            plain(&Approval::new(req, oneshot::channel().0).body(40, &Theme::default())),
+            ["Allow shell?", "ls", "timeout_secs: 300", "cwd: /w", "r"]
+        );
+        let mut with_preview = previewed("fresh", 0);
+        with_preview.request.arg_rows = "depth: 1".into();
+        assert_eq!(
+            plain(&with_preview.body(40, &Theme::default())),
+            [
+                "Allow edit?",
+                "ls",
+                "depth: 1",
+                "a.rs  +1 -1",
+                " 9 -gone",
+                "10 +fresh",
+                "r"
+            ]
+        );
+        with_preview.request.arg_rows = String::new();
+        assert_eq!(
+            plain(&with_preview.body(40, &Theme::default())),
+            [
+                "Allow edit?",
+                "ls",
+                "a.rs  +1 -1",
+                " 9 -gone",
+                "10 +fresh",
+                "r"
+            ]
         );
     }
 

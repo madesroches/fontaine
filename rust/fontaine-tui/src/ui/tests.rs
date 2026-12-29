@@ -180,6 +180,7 @@ fn ask() -> (Prompt, oneshot::Receiver<Answer>) {
         tool_use_id: None,
         args: serde_json::json!({}),
         summary: "ls".into(),
+        arg_rows: String::new(),
         tier: Tier::AllowRule,
         reason: "r".into(),
         offers: Offers::default(),

@@ -127,6 +127,34 @@ fn an_approval_never_offers_always_allow_and_refuses_it() {
 }
 
 #[test]
+fn the_approvals_argument_rows_reach_the_view_and_default_empty_from_an_old_host() {
+    let mut app = paired();
+    app.on_client_event(event(json!({
+        "kind": "dialog",
+        "dialog": {
+            "dialog": "approval", "id": 1, "tool": "bash", "agent": "",
+            "agent_name": "", "summary": "cargo build",
+            "args": "timeout_secs: 300", "reason": "r",
+            "choices": ["allow once", "deny"], "preview": null, "proposed_rule": null,
+        },
+    })));
+    let Some(DialogView::Approval { args, .. }) = app.view().dialog else {
+        panic!("an approval");
+    };
+    assert_eq!(args, "timeout_secs: 300");
+
+    // A dialog from a host that predates the field decodes with no rows.
+    let mut old = paired();
+    old.on_client_event(event(json!({
+        "kind": "dialog", "dialog": approval(&["allow once", "deny"]),
+    })));
+    let Some(DialogView::Approval { args, .. }) = old.view().dialog else {
+        panic!("an approval");
+    };
+    assert!(args.is_empty());
+}
+
+#[test]
 fn a_disconnect_mid_approval_sends_no_answer_and_the_snapshot_reopens_it() {
     let mut app = paired();
     app.on_client_event(event(json!({

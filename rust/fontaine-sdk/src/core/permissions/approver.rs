@@ -24,6 +24,10 @@ pub struct ApprovalRequest {
     pub args: Value,
     /// The call: the full command, path or URL.
     pub summary: String,
+    /// The call's other arguments, one `key: value` row per line, redacted and capped, so a prompt
+    /// shows the whole call; empty when the summary shows them all or from a device that was sent
+    /// none.
+    pub arg_rows: String,
     /// Which part of the pipeline asked.
     pub tier: Tier,
     /// Why the call needs approval.

@@ -491,6 +491,7 @@ impl PermissionPipeline {
             },
             tool_use_id: cx.tool_use_id.clone(),
             summary: summarize(call.tool, &args),
+            arg_rows: other_args(call.tool, &args),
             args: args.clone(),
             tier: prompt.tier,
             reason: format!("{}{human_note}", prompt.reason),

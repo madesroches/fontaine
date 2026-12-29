@@ -188,6 +188,8 @@ pub enum DialogView<'a> {
     Approval {
         title: String,
         summary: &'a str,
+        /// The call's other arguments, one `key: value` row per line; absent from an older host.
+        args: &'a str,
         reason: &'a str,
         preview: Option<&'a DiffPreview>,
         choices: Vec<&'a str>,

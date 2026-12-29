@@ -294,6 +294,7 @@ where
             tool_use_id: None,
             args: serde_json::json!({ "path": "src/a.rs" }),
             summary: "src/a.rs".into(),
+            arg_rows: String::new(),
             tier: fontaine_sdk::core::tier::Tier::AskRule,
             reason: "needs approval".into(),
             offers: Offers::default(),

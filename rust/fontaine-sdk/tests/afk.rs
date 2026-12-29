@@ -519,6 +519,7 @@ async fn the_approver_decorator_answers_for_the_user_while_afk_is_on() {
         tool_use_id: None,
         args: shell("x"),
         summary: "x".into(),
+        arg_rows: String::new(),
         tier: Tier::Mode,
         reason: "r".into(),
         offers: Default::default(),

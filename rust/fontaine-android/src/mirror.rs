@@ -512,6 +512,7 @@ impl Mirror {
                 tool,
                 agent_name,
                 summary,
+                args,
                 reason,
                 choices,
                 preview,
@@ -523,6 +524,7 @@ impl Mirror {
                     format!("{agent_name}: allow {tool}?")
                 },
                 summary,
+                args,
                 reason,
                 preview: preview.as_ref(),
                 choices: device_choices(choices).collect(),

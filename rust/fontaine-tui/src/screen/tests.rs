@@ -66,6 +66,7 @@ fn approval_request(command: &str) -> ApprovalRequest {
         tool_use_id: None,
         args: serde_json::json!({ "command": command }),
         summary: command.into(),
+        arg_rows: String::new(),
         tier: fontaine_sdk::core::tier::Tier::AskRule,
         reason: "needs approval".into(),
         offers: Offers::default(),

@@ -408,3 +408,4 @@ Unit tests, all deterministic and offline:
 ## Decisions
 
 - AFK: Android's docked approval card caps a call's argument rows at six (`… N more rows`) and relies on the dock's own scroll, rather than adding a second bound or scroll container.
+- Implementation: Added a reasoned `#[allow(clippy::large_enum_variant)]` to `mirror::Entry`, `mirror::Dialog` and `transcript::Entry`, since the new `args: String` pushed them over clippy's threshold and boxing preview fields would change every wire and pattern site.

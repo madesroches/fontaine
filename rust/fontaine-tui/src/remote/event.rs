@@ -54,13 +54,14 @@ fn capped_dialog(mut dialog: Dialog) -> Dialog {
             agent,
             agent_name,
             summary,
+            args,
             reason,
             choices,
             preview,
             proposed_rule,
             ..
         } => {
-            for text in [tool, agent, agent_name, summary, reason] {
+            for text in [tool, agent, agent_name, summary, args, reason] {
                 cap(text);
             }
             choices.iter_mut().for_each(cap);
@@ -102,12 +103,14 @@ pub(crate) fn capped(entry: &mirror::Entry) -> mirror::Entry {
         Entry::Tool {
             summary,
             call,
+            args,
             output,
             diff,
             ..
         } => {
             cap(summary);
             cap(call);
+            cap(args);
             if let Some(diff) = diff {
                 cap_preview(diff);
             }
@@ -202,6 +205,7 @@ pub(crate) fn to_wire(entry: &transcript::Entry) -> mirror::Entry {
             status,
             ordinal,
             call,
+            args,
             output,
             diff,
         } => mirror::Entry::Tool {
@@ -217,6 +221,7 @@ pub(crate) fn to_wire(entry: &transcript::Entry) -> mirror::Entry {
             },
             ordinal: *ordinal,
             call: call.clone(),
+            args: args.clone(),
             output: output.as_ref().map(|o| mirror::ToolOutput {
                 text: o.text.clone(),
                 clipped: o.clipped,
@@ -674,6 +679,7 @@ mod tests {
             status,
             ordinal: 4,
             call: "a".into(),
+            args: "depth: 1\nhidden: true".into(),
             output: Some(ToolOutput {
                 text: "out".into(),
                 clipped: true,
@@ -835,6 +841,7 @@ mod tests {
                 tool_use_id: None,
                 args: serde_json::Value::Null,
                 summary: "notes.txt".into(),
+                arg_rows: "timeout_secs: 300".into(),
                 tier: Tier::Human,
                 reason: "it writes".into(),
                 offers: Offers {
@@ -876,7 +883,10 @@ mod tests {
             );
         }
         let Some(Dialog::Approval {
-            choices, preview, ..
+            choices,
+            preview,
+            args,
+            ..
         }) = snapshot.dialog
         else {
             panic!("the approval is mirrored");
@@ -886,6 +896,15 @@ mod tests {
                 && !choices.iter().any(|c| c == "always allow")
         );
         assert_eq!(preview.expect("a preview").lines.len(), 4);
+        assert_eq!(args, "timeout_secs: 300");
+        assert!(
+            snapshot
+                .entries
+                .iter()
+                .any(|e| matches!(e, mirror::Entry::Tool { args, .. }
+                    if args == "depth: 1\nhidden: true")),
+            "a tool entry's rows cross the wire"
+        );
     }
 
     #[test]
@@ -1258,6 +1277,44 @@ mod tests {
     }
 
     #[test]
+    fn an_oversized_argument_rows_field_is_cut_and_marked() {
+        let big = "x".repeat(FIELD_CAP + 1000);
+        let entry = mirror::Entry::Tool {
+            id: "i".into(),
+            tool: "shell".into(),
+            summary: "ls".into(),
+            status: mirror::ToolStatus::Done,
+            ordinal: 1,
+            call: "ls".into(),
+            args: big.clone(),
+            output: None,
+            diff: None,
+        };
+        let mirror::Entry::Tool { args, .. } = capped(&entry) else {
+            panic!("a tool entry");
+        };
+        assert!(args.len() < FIELD_CAP + CUT_MARK.len() + 8);
+        assert!(args.ends_with(CUT_MARK));
+        let dialog = Dialog::Approval {
+            id: 1,
+            tool: "shell".into(),
+            agent: String::new(),
+            agent_name: String::new(),
+            summary: "ls".into(),
+            args: big,
+            reason: "r".into(),
+            choices: Vec::new(),
+            preview: None,
+            proposed_rule: None,
+        };
+        let Dialog::Approval { args, .. } = capped_dialog(dialog) else {
+            panic!("an approval");
+        };
+        assert!(args.len() < FIELD_CAP + CUT_MARK.len() + 8);
+        assert!(args.ends_with(CUT_MARK));
+    }
+
+    #[test]
     fn events_round_trip_through_json() {
         let event = RemoteEvent::Set {
             at: 3,
@@ -1269,6 +1326,7 @@ mod tests {
                 status: mirror::ToolStatus::Denied("no".into()),
                 ordinal: 2,
                 call: "ls".into(),
+                args: "depth: 1".into(),
                 output: Some(ToolOutput {
                     text: "t".into(),
                     clipped: true,

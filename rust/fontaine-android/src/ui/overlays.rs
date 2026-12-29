@@ -700,6 +700,7 @@ fn dialog_panel(ui: &Ui<'_>, dialog: &DialogView<'_>, taps: &mut Vec<Tap>) {
         DialogView::Approval {
             title,
             summary,
+            args,
             reason,
             preview,
             choices,
@@ -707,6 +708,19 @@ fn dialog_panel(ui: &Ui<'_>, dialog: &DialogView<'_>, taps: &mut Vec<Tap>) {
         } => {
             colored(ui, [1.0, 0.85, 0.4, 1.0], title);
             wrapped(ui, summary);
+            if !args.is_empty() {
+                let rows: Vec<&str> = args.lines().collect();
+                for row in rows.iter().take(crate::select::TOOL_ARG_LINES) {
+                    colored(ui, DIM, row);
+                }
+                if rows.len() > crate::select::TOOL_ARG_LINES {
+                    colored(
+                        ui,
+                        DIM,
+                        &format!("… {} more rows", rows.len() - crate::select::TOOL_ARG_LINES),
+                    );
+                }
+            }
             if !reason.is_empty() {
                 wrapped(ui, reason);
             }

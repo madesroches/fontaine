@@ -384,6 +384,7 @@ mod tests {
             tool_use_id: Some("t1".into()),
             args: json!({"path": "a"}),
             summary: "write a".into(),
+            arg_rows: String::new(),
             tier: Tier::AllowRule,
             reason: "because".into(),
             offers: Offers {

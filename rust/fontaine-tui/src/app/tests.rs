@@ -665,6 +665,7 @@ fn approval() -> Approval {
         tool_use_id: None,
         args: serde_json::json!({}),
         summary: "ls".into(),
+        arg_rows: String::new(),
         tier: fontaine_sdk::core::tier::Tier::AllowRule,
         reason: "r".into(),
         offers: fontaine_sdk::core::permissions::Offers::default(),
@@ -815,6 +816,7 @@ fn open_approval(
         tool_use_id: None,
         args: serde_json::json!({}),
         summary: "ls".into(),
+        arg_rows: String::new(),
         tier: fontaine_sdk::core::tier::Tier::AllowRule,
         reason: "r".into(),
         offers,
@@ -948,6 +950,32 @@ fn a_device_cannot_make_the_always_allow_choice_even_when_it_is_offered() {
 }
 
 #[test]
+fn device_dialog_carries_the_pending_approvals_argument_rows() {
+    let mut app = app();
+    let (tx, _rx) = oneshot::channel();
+    let request = ApprovalRequest {
+        tool: "shell".into(),
+        agent: "main".into(),
+        agent_name: String::new(),
+        tool_use_id: None,
+        args: serde_json::json!({}),
+        summary: "cargo build".into(),
+        arg_rows: "timeout_secs: 300".into(),
+        tier: fontaine_sdk::core::tier::Tier::AllowRule,
+        reason: "r".into(),
+        offers: Default::default(),
+        proposed_rule: None,
+        preview: None,
+    };
+    app.begin_approval(request, tx);
+    let dialog = app.device_dialog().expect("a dialog");
+    let crate::remote::Dialog::Approval { args, .. } = dialog else {
+        panic!("an approval");
+    };
+    assert_eq!(args, "timeout_secs: 300");
+}
+
+#[test]
 fn deny_feedback_over_a_kibibyte_is_refused_and_a_short_one_travels() {
     let mut app = app();
     let mut rx = open_approval(&mut app, Default::default());
@@ -985,6 +1013,7 @@ fn the_first_answer_wins_and_the_device_is_left_for_the_approver() {
         tool_use_id: None,
         args: serde_json::json!({}),
         summary: "ls".into(),
+        arg_rows: String::new(),
         tier: fontaine_sdk::core::tier::Tier::AllowRule,
         reason: "r".into(),
         offers: Default::default(),
