@@ -98,9 +98,10 @@ automatically.
 
 ### Cutting a release
 
-- [ ] Decide the scope: the open issues that must land before this version. Track them in an issue
-      when there is anything to decide or more than one person is involved; a plain release needs
-      none.
+- [ ] Decide the scope: the open issues that must land before this version, taken from the request
+      that asks for the release; ask the maintainer when it leaves scope open. Track them in an
+      issue when there is anything to decide or more than one person is involved; a plain release
+      needs none.
 - [ ] Check that the latest nightly `pg2` run on `main` is green
       (`gh run list --workflow pg2.yml --branch main`). `release.yml` does not enforce it, and a
       pg2 failure does not block the dev channel.

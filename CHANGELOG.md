@@ -294,10 +294,10 @@ All notable changes are recorded here. The format follows
 
 #### Build and release
 
-- The release procedure in `CONTRIBUTING.md` is a checklist: what an agent may run
-  (`release-prepare.sh`, the changelog review and the release PR) is kept apart from the
-  maintainer's one-time setup, merge and post-release checks, with failure recovery and the
-  after-release update check spelled out (#1072).
+- The release procedure in `CONTRIBUTING.md` is a checklist an agent asked to cut a release runs
+  end to end: `release-prepare.sh`, the changelog review, the release PR, the merge and the
+  post-release checks, with failure recovery and the after-release update check spelled out; the
+  release App, tag ruleset and signing-key setup stay one-time (#1072).
 
 ### Fixed
 
