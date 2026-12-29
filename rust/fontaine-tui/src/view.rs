@@ -1175,7 +1175,8 @@ mod tests {
             rows.iter().any(|r| r.contains("Message scout (agent-1)…")),
             "{rows:?}"
         );
-        let status = rows.iter().find(|r| r.contains("manual")).unwrap();
+        let wide = drawn(&app, 120, 12);
+        let status = wide.iter().find(|r| r.contains("manual")).unwrap();
         assert!(
             status.contains("viewing scout (agent-1) · working"),
             "{status}"

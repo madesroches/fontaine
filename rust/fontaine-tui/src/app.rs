@@ -10,7 +10,7 @@ use fontaine_sdk::core::agent::SUGGESTION_BACKOFF;
 use fontaine_sdk::core::audit::DecisionRecord;
 use fontaine_sdk::core::config::PermissionMode;
 use fontaine_sdk::core::permissions::{Answer, ApprovalRequest, PauseChoice, UnavailableChoice};
-use fontaine_sdk::core::statusline::{RecentVerdict, StatuslineState};
+use fontaine_sdk::core::statusline::{RecentVerdict, Role, StatuslineState};
 use fontaine_sdk::core::steering::Queued;
 use fontaine_sdk::core::turn::SessionEvent;
 use fontaine_sdk::tools::ask_user::{Question, QuestionReply};
@@ -396,6 +396,29 @@ pub struct SlashState {
     mcp_mentions: Arc<Vec<fontaine_sdk::core::agent::McpResourceSummary>>,
 }
 
+/// The status bar's `remote` segment: what it reads and the role it is drawn in.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RemoteIndicator {
+    pub text: String,
+    pub role: Role,
+}
+
+impl RemoteIndicator {
+    pub fn dim(text: impl Into<String>) -> RemoteIndicator {
+        RemoteIndicator {
+            text: text.into(),
+            role: Role::Dim,
+        }
+    }
+
+    pub fn warning(text: impl Into<String>) -> RemoteIndicator {
+        RemoteIndicator {
+            text: text.into(),
+            role: Role::Warning,
+        }
+    }
+}
+
 pub struct App {
     /// The main conversation.
     pub transcript: Transcript,
@@ -475,7 +498,7 @@ pub struct App {
     /// The `/` menu and the `@` completion list with what keeps them closed or current.
     pub slash: SlashState,
     /// What the status bar says of remote control and attached devices; `None` when it is off.
-    pub remote_indicator: Option<String>,
+    pub remote_indicator: Option<RemoteIndicator>,
     /// This UI is a `fontaine attach` device: the panel and its keys are the host's alone.
     pub attached_device: bool,
     /// Warnings shown this session, newest last, for the bug report. Display-only state.

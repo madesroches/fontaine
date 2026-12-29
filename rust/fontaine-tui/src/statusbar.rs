@@ -179,9 +179,14 @@ fn reset_label(reset: &ZonedDateTime, now: &ZonedDateTime) -> String {
 
 /// `<label> · <window> <pct>% (<reset>) · …`, shortest window first, and whether any window is
 /// past the warning level. The reset is left out when the provider gives none or it has passed.
-/// The guardian's segment carries a `guardian ` prefix and shows only once a window is running
-/// hot. `None` when there is nothing to show: no data, or no window.
-fn quota_segment(usage: &AccountUsage, now: &ZonedDateTime) -> Option<(String, bool)> {
+/// The label is left out when it names the account the model ref already shows. The guardian's
+/// segment carries a `guardian` prefix and shows only once a window is running hot. `None` when
+/// there is nothing to show: no data, or no window.
+fn quota_segment(
+    usage: &AccountUsage,
+    account: &str,
+    now: &ZonedDateTime,
+) -> Option<(String, bool)> {
     let quota = usage.quota.as_ref()?;
     if quota.windows.is_empty() {
         return None;
@@ -190,26 +195,35 @@ fn quota_segment(usage: &AccountUsage, now: &ZonedDateTime) -> Option<(String, b
     if guardian && !quota.windows.iter().any(|w| w.used_ratio >= HOT_RATIO) {
         return None;
     }
-    let prefix = if guardian { "guardian " } else { "" };
-    let mut text = format!("{prefix}{}", usage.label);
+    let mut parts = Vec::new();
+    let named = usage.label != account;
+    if guardian {
+        parts.push(if named {
+            format!("guardian {}", usage.label)
+        } else {
+            "guardian".to_string()
+        });
+    } else if named {
+        parts.push(usage.label.clone());
+    }
     let mut warn = false;
     for window in quota.windows.iter().rev() {
-        text.push_str(&format!(
-            " · {} {}%",
-            window.label,
-            percent(window.used_ratio)
-        ));
         let reset = window
             .reset_at
             .and_then(|at| Timestamp::try_from(at).ok())
             .map(|at| at.to_zoned_datetime(now.time_zone().clone()))
             .filter(|reset| reset > now);
-        if let Some(reset) = reset {
-            text.push_str(&format!(" ({})", reset_label(&reset, now)));
-        }
+        let reset = reset
+            .map(|reset| format!(" ({})", reset_label(&reset, now)))
+            .unwrap_or_default();
+        parts.push(format!(
+            "{} {}%{reset}",
+            window.label,
+            percent(window.used_ratio)
+        ));
         warn |= window.used_ratio >= WARN_RATIO;
     }
-    Some((text, warn))
+    Some((parts.join(" · "), warn))
 }
 
 /// `1 shell, 2 monitors running (<keys> to manage)`, or nothing with no job. The key hint is
@@ -325,9 +339,10 @@ fn quota_runs(app: &App, role: UsageRole) -> Vec<StyledText> {
     let as_of = Timestamp::try_from(app.usage_as_of)
         .expect("the system clock is within jiff's range")
         .to_zoned_datetime(TimeZone::system());
+    let account = fontaine_sdk::core::usage_ledger::account_of(&app.session.model);
     let mut runs = Vec::new();
     for usage in app.usage.iter().filter(|usage| usage.role == role) {
-        let Some((text, warn)) = quota_segment(usage, &as_of) else {
+        let Some((text, warn)) = quota_segment(usage, account, &as_of) else {
             continue;
         };
         if !runs.is_empty() {
@@ -448,7 +463,10 @@ pub fn snapshot(app: &App, data: &SnapshotData) -> StatuslineSnapshot {
     );
     put(
         "remote",
-        dim(app.remote_indicator.clone().unwrap_or_default()),
+        app.remote_indicator
+            .iter()
+            .map(|indicator| StyledText::new(indicator.text.clone(), indicator.role))
+            .collect(),
     );
     put(
         "hint",
@@ -501,7 +519,10 @@ pub fn snapshot(app: &App, data: &SnapshotData) -> StatuslineSnapshot {
     snapshot.scheduled = app.status.scheduled;
     snapshot.bug_drafts = app.bug_drafts;
     snapshot.goal = app.status.goal.map(|(age, paused)| (age.as_secs(), paused));
-    snapshot.remote = app.remote_indicator.clone();
+    snapshot.remote = app
+        .remote_indicator
+        .as_ref()
+        .map(|indicator| indicator.text.clone());
     snapshot.cost_is_estimate = data.cost_estimated;
     snapshot.command_line = app.status.command_line.clone();
     snapshot
@@ -550,7 +571,28 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
     draw(frame, area, app, runs);
 }
 
-/// The safety badges, which a script cannot drop, then `runs`.
+/// The runs split into ` · `-delimited groups: a run whose trimmed text is exactly `·` starts
+/// the next group, so dropping a group drops its leading separator too.
+fn groups(runs: &[StyledText]) -> Vec<Vec<&StyledText>> {
+    let mut grouped: Vec<Vec<&StyledText>> = vec![Vec::new()];
+    for run in runs {
+        let separator = run.text.trim() == "·";
+        let current = grouped.last().expect("there is always a group");
+        if separator && !current.is_empty() {
+            grouped.push(vec![run]);
+        } else {
+            grouped
+                .last_mut()
+                .expect("there is always a group")
+                .push(run);
+        }
+    }
+    grouped
+}
+
+/// The safety badges, which a script cannot drop, then `runs`. Whole ` · `-delimited groups drop
+/// from the right until the line fits; a group holding a cut run stays and the cut runs are then
+/// cut from the left to what the kept groups and badges leave.
 fn draw(frame: &mut Frame, area: Rect, app: &App, runs: &[StyledText]) {
     let mut spans = Vec::new();
     if app.session.guardian_off {
@@ -569,23 +611,47 @@ fn draw(frame: &mut Frame, area: Rect, app: &App, runs: &[StyledText]) {
                 .add_modifier(Modifier::BOLD | Modifier::REVERSED),
         ));
     }
-    // The cut runs get what the badges and every other run leave of the row.
-    let fixed = width_used(&spans)
-        + runs
+    let available = usize::from(area.width).saturating_sub(width_used(&spans));
+    let grouped = groups(runs);
+    let width_of = |group: &[&StyledText]| -> usize {
+        group
             .iter()
             .filter(|run| !run.tail)
             .map(|run| Span::raw(run.text.as_str()).width())
-            .sum::<usize>();
-    let mut room = usize::from(area.width).saturating_sub(fixed);
-    for run in runs {
-        let text = if run.tail {
-            let cut = truncate_row(&run.text, u16::try_from(room).unwrap_or(u16::MAX));
-            room = room.saturating_sub(Span::raw(cut.as_str()).width());
-            cut
-        } else {
-            run.text.clone()
-        };
-        spans.push(Span::styled(text, role_style(&app.theme, run.role)));
+            .sum()
+    };
+    let widths: Vec<usize> = grouped.iter().map(|group| width_of(group)).collect();
+    let holds_tail: Vec<bool> = grouped
+        .iter()
+        .map(|group| group.iter().any(|run| run.tail))
+        .collect();
+    let mut kept = vec![true; grouped.len()];
+    let mut total: usize = widths.iter().sum();
+    for i in (1..grouped.len()).rev() {
+        if total <= available {
+            break;
+        }
+        if holds_tail[i] {
+            continue;
+        }
+        kept[i] = false;
+        total -= widths[i];
+    }
+    let mut room = available.saturating_sub(total);
+    for (i, group) in grouped.iter().enumerate() {
+        if !kept[i] {
+            continue;
+        }
+        for run in group {
+            let text = if run.tail {
+                let cut = truncate_row(&run.text, u16::try_from(room).unwrap_or(u16::MAX));
+                room = room.saturating_sub(Span::raw(cut.as_str()).width());
+                cut
+            } else {
+                run.text.clone()
+            };
+            spans.push(Span::styled(text, role_style(&app.theme, run.role)));
+        }
     }
     frame.render_widget(Paragraph::new(Line::from(spans)), area);
 }
@@ -920,6 +986,7 @@ mod tests {
         assert_eq!(reset_label(&at("2026-11-06T20:00:00-08:00"), &now), "20:00");
         let segment = quota_segment(
             &view(vec![window("5h", 0.6, Some("2026-11-07T04:00:00+00:00"))]),
+            "m",
             &now,
         )
         .unwrap()
@@ -931,16 +998,57 @@ mod tests {
     fn every_window_shows_shortest_first_with_its_reset() {
         let now = friday();
         assert_eq!(
-            quota_segment(&view(kimi(0.51, 0.05, 0.30, 0.60)), &now)
+            quota_segment(&view(kimi(0.51, 0.05, 0.30, 0.60)), "m", &now)
                 .unwrap()
                 .0,
             "kimi · 5h 60% (15:00) · 7d 30% (Sun) · code 5% · month 51% (Dec 1)"
         );
         assert_eq!(
-            quota_segment(&view(kimi(0.01, 0.0, 0.02, 0.03)), &now)
+            quota_segment(&view(kimi(0.01, 0.0, 0.02, 0.03)), "m", &now)
                 .unwrap()
                 .0,
             "kimi · 5h 3% (15:00) · 7d 2% (Sun) · code 0% · month 1% (Dec 1)"
+        );
+    }
+
+    #[test]
+    fn the_label_is_left_out_when_it_names_the_model_refs_account() {
+        let now = friday();
+        let shown = quota_segment(&view(kimi(0.51, 0.05, 0.30, 0.60)), "kimi", &now)
+            .unwrap()
+            .0;
+        assert_eq!(
+            shown,
+            "5h 60% (15:00) · 7d 30% (Sun) · code 5% · month 51% (Dec 1)"
+        );
+        let kept = quota_segment(&view(kimi(0.51, 0.05, 0.30, 0.60)), "other", &now)
+            .unwrap()
+            .0;
+        assert_eq!(
+            kept,
+            "kimi · 5h 60% (15:00) · 7d 30% (Sun) · code 5% · month 51% (Dec 1)"
+        );
+        let guardian = quota_segment(
+            &usage(UsageRole::Guardian, kimi(0.16, 0.05, 0.30, 0.82)),
+            "kimi",
+            &now,
+        )
+        .unwrap()
+        .0;
+        assert_eq!(
+            guardian,
+            "guardian · 5h 82% (15:00) · 7d 30% (Sun) · code 5% · month 16% (Dec 1)"
+        );
+        let guardian = quota_segment(
+            &usage(UsageRole::Guardian, kimi(0.16, 0.05, 0.30, 0.82)),
+            "other",
+            &now,
+        )
+        .unwrap()
+        .0;
+        assert_eq!(
+            guardian,
+            "guardian kimi · 5h 82% (15:00) · 7d 30% (Sun) · code 5% · month 16% (Dec 1)"
         );
     }
 
@@ -953,6 +1061,7 @@ mod tests {
                 window("5h", 0.4, Some("2026-11-06T09:00:00+00:00")),
                 window("1h", 0.4, Some("2026-11-06T10:00:00+00:00")),
             ]),
+            "m",
             &now,
         )
         .unwrap()
@@ -964,7 +1073,7 @@ mod tests {
     fn the_percent_is_rounded_and_capped_at_one_hundred() {
         let now = friday();
         let segment = |ratio| {
-            quota_segment(&view(vec![window("month", ratio, None)]), &now)
+            quota_segment(&view(vec![window("month", ratio, None)]), "m", &now)
                 .unwrap()
                 .0
         };
@@ -977,16 +1086,16 @@ mod tests {
     fn no_window_or_no_data_shows_nothing() {
         let now = friday();
         let mut none = view(vec![]);
-        assert_eq!(quota_segment(&none, &now), None);
+        assert_eq!(quota_segment(&none, "m", &now), None);
         none.quota = None;
-        assert_eq!(quota_segment(&none, &now), None);
+        assert_eq!(quota_segment(&none, "m", &now), None);
     }
 
     #[test]
     fn the_quota_warns_from_ninety_percent_on_any_window() {
         let now = friday();
         let warns = |month, code, week, five| {
-            quota_segment(&view(kimi(month, code, week, five)), &now)
+            quota_segment(&view(kimi(month, code, week, five)), "m", &now)
                 .unwrap()
                 .1
         };
@@ -1002,6 +1111,7 @@ mod tests {
         let shown = |month, five| {
             quota_segment(
                 &usage(UsageRole::Guardian, kimi(month, 0.05, 0.3, five)),
+                "m",
                 &now,
             )
             .map(|segment| segment.0)
@@ -1021,9 +1131,9 @@ mod tests {
     fn a_guardian_without_data_shows_nothing() {
         let now = friday();
         let mut none = usage(UsageRole::Guardian, vec![]);
-        assert_eq!(quota_segment(&none, &now), None);
+        assert_eq!(quota_segment(&none, "m", &now), None);
         none.quota = None;
-        assert_eq!(quota_segment(&none, &now), None);
+        assert_eq!(quota_segment(&none, "m", &now), None);
     }
 
     #[test]
@@ -1054,7 +1164,21 @@ mod tests {
         ];
         let text = bar(&app);
         assert!(
-            text.contains("· m · kimi · month 16% · guardian kimi · month 80% · effort high ·"),
+            text.contains("· m · kimi · month 16% · guardian kimi · month 80% · effort high"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn the_quota_leaves_out_the_account_the_model_ref_names() {
+        let mut app = App::new(PermissionMode::Manual, "kimi/deepseek-v4.1-flash".into());
+        app.usage = vec![view(vec![
+            window("7d", 0.39, None),
+            window("5h", 0.11, None),
+        ])];
+        let text = text_of(&draw_row(&app, &default_runs(&app), 250));
+        assert!(
+            text.contains("· kimi/deepseek-v4.1-flash · 5h 11% · 7d 39%"),
             "{text}"
         );
     }
@@ -1279,7 +1403,7 @@ mod tests {
         app.status.scheduled = 2;
         app.bug_drafts = Some(3);
         app.status.goal = Some((std::time::Duration::from_secs(240), false));
-        app.remote_indicator = Some("attached".into());
+        app.remote_indicator = Some(crate::app::RemoteIndicator::dim("attached"));
         app.status.context = Some(crate::app::ContextFigures {
             used: 420,
             window: Some(1000),
@@ -1358,6 +1482,29 @@ mod tests {
                 assert!(runs.is_empty(), "{name} shows {runs:?} in a bare app");
             }
         }
+    }
+
+    #[test]
+    fn the_remote_segment_carries_the_indicator_role_and_the_plain_string() {
+        let mut app = populated();
+        app.remote_indicator = Some(crate::app::RemoteIndicator::dim("⇄ Pixel"));
+        let dim = snapshot(&app, &data());
+        assert_eq!(dim.remote.as_deref(), Some("⇄ Pixel"));
+        assert_eq!(
+            dim.segment("remote").unwrap(),
+            [StyledText::new("⇄ Pixel", Role::Dim)]
+        );
+        app.remote_indicator = Some(crate::app::RemoteIndicator::warning("⇄ Pixel restart"));
+        let warn = snapshot(&app, &data());
+        assert_eq!(warn.remote.as_deref(), Some("⇄ Pixel restart"));
+        assert_eq!(
+            warn.segment("remote").unwrap(),
+            [StyledText::new("⇄ Pixel restart", Role::Warning)]
+        );
+        app.remote_indicator = None;
+        let off = snapshot(&app, &data());
+        assert_eq!(off.remote, None);
+        assert!(off.segment("remote").unwrap().is_empty());
     }
 
     #[test]
@@ -1590,6 +1737,138 @@ mod tests {
         assert!(text.starts_with(" ⚠ guardian off …"), "{text}");
         assert!(text.ends_with("789 · m"), "{text}");
         assert_eq!(text.chars().count(), 50);
+    }
+
+    /// Each group of `runs` as its concatenated text, separator included.
+    fn group_texts(runs: &[StyledText]) -> Vec<String> {
+        groups(runs)
+            .iter()
+            .map(|group| group.iter().map(|run| run.text.as_str()).collect())
+            .collect()
+    }
+
+    fn width_of_text(text: &str) -> usize {
+        Span::raw(text).width()
+    }
+
+    #[test]
+    fn a_scripted_line_drops_whole_groups_from_the_right() {
+        let app = App::new(PermissionMode::Manual, "m".into());
+        let source = r#"pub fn statusline(ctx) {
+            let line = ctx.line();
+            line.push_text("A");
+            line.push_styled(" · ", ctx.style("dim"));
+            line.push_text("B");
+            line.push_styled(" · ", ctx.style("dim"));
+            line.push_text("C");
+            line.push_styled(" · ", ctx.style("dim"));
+            line.push_text("D");
+            line
+        }"#;
+        let at = |width| scripted(&app, source, width).trim_end().to_string();
+        assert_eq!(at(13), "A · B · C · D");
+        for width in 9..=12 {
+            assert_eq!(at(width), "A · B · C", "at {width}");
+        }
+        for width in 5..=8 {
+            assert_eq!(at(width), "A · B", "at {width}");
+        }
+        for width in 1..=4 {
+            assert_eq!(at(width), "A", "at {width}");
+        }
+    }
+
+    #[test]
+    fn the_default_bar_drops_groups_from_the_right_in_template_order() {
+        let mut app = populated();
+        app.status.command_line = None;
+        let runs = render_program(default_program(), &snapshot(&app, &data())).unwrap();
+        let parts = group_texts(&runs);
+        let markers = [
+            "shift+tab mode",
+            "$0.5000",
+            "ctx 42%",
+            "attached",
+            "◎ goal 4m",
+            "3 bug draft(s)",
+            "⏱ 2",
+            "1 shell running",
+            "1 agent running",
+            "effort high",
+            "guardian kimi",
+            "kimi · 5h 40%",
+            "· m",
+            "/work/proj",
+        ];
+        let mut total: usize = parts.iter().map(|part| width_of_text(part)).sum();
+        let mut kept = parts.len();
+        for marker in markers {
+            assert!(parts[kept - 1].contains(marker), "{marker}: {parts:?}");
+            let width = u16::try_from(total - 1).unwrap();
+            let shown = text_of(&draw_row(&app, &runs, width));
+            let expected = parts[..kept - 1].concat();
+            assert_eq!(shown.trim_end(), expected.trim_end(), "at {width}");
+            total -= width_of_text(&parts[kept - 1]);
+            kept -= 1;
+        }
+        assert_eq!(kept, 1, "only the mode and vim group stays");
+    }
+
+    #[test]
+    fn every_width_yields_a_prefix_of_the_full_line_with_no_partial_segment() {
+        let mut app = populated();
+        app.status.command_line = None;
+        let runs = default_runs(&app);
+        let parts = group_texts(&runs);
+        let full = parts.concat();
+        let full_width = width_of_text(&full);
+        let first_width = width_of_text(&parts[0]);
+        for width in 1..=u16::try_from(full_width + 4).unwrap() {
+            let shown = text_of(&draw_row(&app, &runs, width));
+            let shown = shown.trim_end();
+            assert!(
+                full.starts_with(shown),
+                "{width}: {shown:?} is not a prefix of the line"
+            );
+            assert!(
+                width_of_text(shown) <= usize::from(width),
+                "{width}: {shown:?} overflows"
+            );
+            if usize::from(width) >= first_width {
+                let available = usize::from(width);
+                let mut total: usize = parts.iter().map(|part| width_of_text(part)).sum();
+                let mut kept = parts.len();
+                while total > available && kept > 1 {
+                    kept -= 1;
+                    total -= width_of_text(&parts[kept]);
+                }
+                let expected = parts[..kept].concat();
+                assert_eq!(shown, expected.trim_end(), "{width}");
+            }
+        }
+    }
+
+    #[test]
+    fn group_zero_is_never_dropped_and_clips_to_the_row() {
+        let app = App::new(PermissionMode::Manual, "a-very-long-model-name".into());
+        let runs = default_runs(&app);
+        let shown = text_of(&draw_row(&app, &runs, 5));
+        assert_eq!(shown.trim_end(), " manu");
+        let shown = text_of(&draw_row(&app, &runs, 10));
+        assert_eq!(shown.trim_end(), " manual");
+    }
+
+    #[test]
+    fn a_tail_run_is_cut_to_what_the_kept_groups_leave() {
+        let mut app = App::new(PermissionMode::Manual, "m".into());
+        app.status.command_line = Some("0123456789".repeat(10));
+        app.status.goal = Some((std::time::Duration::from_secs(240), false));
+        let text = scripted(
+            &app,
+            r#"pub fn statusline(ctx) { ctx.format("{command} · {model} · {goal}") }"#,
+            15,
+        );
+        assert_eq!(text.trim_end(), "…0123456789 · m");
     }
 
     #[test]
