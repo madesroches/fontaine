@@ -291,6 +291,9 @@ All notable changes are recorded here. The format follows
   guardian does not deny such a merge for check results it cannot see. The bypass arm (`--admin`,
   force-merging, approving your own change, bypassing required checks) clears only when you name
   that bypass (#1045).
+- A `!` command on Windows keeps running through Git Bash, so an unquoted backslash in it escapes
+  the next character (`!dir c:\users` runs `dir c:users`), as in Claude Code; the terminal UI
+  docs give the quoting, forward slashes and `cmd //c` recipe, pinned by tests (#1053).
 
 ### Fixed
 
