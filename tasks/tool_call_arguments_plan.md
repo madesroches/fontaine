@@ -6,9 +6,9 @@
 
 A tool call's card shows one argument (the first of `SUMMARY_KEYS`, or the job id, or the raw
 argument JSON when there is no such key) and nil where the rest are concerned. An `ls` that asked
-for `depth: 1`, a `shell` with `timeout_secs`, a `grep` with `-i`, an `ask_user_question`'s bodies
-— none of them appear on any surface, and a permissioned call such as a `shell` with `timeout_secs`
-reaches the approval prompt with its arguments hidden. This plan keeps every argument when the `ToolCall`
+for `depth: 1`, a `shell` with `timeout_secs`, a `grep` with `-i` — none of them appear on any
+surface, and a permissioned call such as a `shell` with `timeout_secs` reaches the approval prompt
+with its arguments hidden. This plan keeps every argument when the `ToolCall`
 event arrives (redacted and capped like tool output), shows the arguments the call line does not
 already carry as `key: value` rows in the transcript view, the screen-reader card print and the
 approval prompt, and carries the same rows over the `fontaine-remote` wire so an attached terminal
@@ -138,18 +138,19 @@ fn summary_parts(tool: &str, args: &Value) -> (String, Option<Vec<&'static str>>
 pub fn other_args(tool: &str, args: &Value) -> String;
 ```
 
-Each arm names the keys it reads: shell class and `powershell` → `["command", "cwd"]`;
+Each arm names the keys it reads, and a secondary key only when the line printed it: shell class
+and `powershell` → `["command"]` plus `"cwd"` when it is a string;
 `read`/`write`/`edit`/`notebook_edit` → `["path"]`; `lsp` → `["path"]` and, per call, only what
 its line printed — `"operation"` when it is a string, `"line"` and `"character"` together when
 both are numbers; `webfetch` → `["url"]`; `websearch` → `["query"]`; `memory` → `["topic"]`;
-`glob`/`grep` → `["pattern", "path"]`; `ls` → `["path"]`; `advisor` → `["question"]`;
-`ask_user_question` → `["questions"]`. When an arm's key is missing or not a string it falls back
-to `args.to_string()` with no keys (no rows), as does every other tool, with two exceptions that
-keep `summarize`'s current text: `ls` always yields its text (`path` or `"."`) with keys
-`["path"]` and never falls back, and `ask_user_question` yields keys `["questions"]` only when
-at least one question has a string `header` and otherwise falls back to `args.to_string()` with no
-keys. `summarize` returns the first element; `other_args` returns `preview::arg_rows(args, shown)`
-or the empty string.
+`glob`/`grep` → `["pattern"]` plus `"path"` when it is a string; `ls` → `"path"` when it is a
+string; `advisor` → `["question"]`; `ask_user_question` → `["questions"]`. When an arm's key is
+missing or not a string it falls back to `args.to_string()` with no keys (no rows), as does every
+other tool, with two exceptions that keep `summarize`'s current text: `ls` always yields its text
+(`path` or `"."`) and never falls back, with keys `["path"]` only when `path` is a string, and
+`ask_user_question` yields keys `["questions"]` only when at least one question has a string
+`header` and otherwise falls back to `args.to_string()` with no keys. `summarize` returns the first
+element; `other_args` returns `preview::arg_rows(args, shown)` or the empty string.
 
 `ask_user_question`'s `questions` counts as shown: its headers are the summary, and the dialog that
 carries the bodies is the question dialog, not the approval prompt.
@@ -247,9 +248,10 @@ cut on the screen-reader line.
    summary text is unchanged for every arm — including `ls` with no `path` (`"."`) and
    `ask_user_question` with no string header (raw JSON) — and that `other_args` excludes exactly
    the keys each arm shows (shell `cwd`, `ls` `path`, `glob` `path`, `lsp` position when both
-   numbers), keeps an `lsp` call's lone `line` and non-string `operation`, and is empty for the
-   fallback, including header-less `ask_user_question`. Add `arg_rows` to `ApprovalRequest`
-   (`permissions/approver.rs`) and fill it in `permissions/prompt.rs`.
+   numbers), keeps the non-string ones — a non-string `cwd` on the shell arms, a non-string `path`
+   on `glob`/`grep` and on `ls`, an `lsp` call's lone `line` and non-string `operation` — and is
+   empty for the fallback, including header-less `ask_user_question`. Add `arg_rows` to
+   `ApprovalRequest` (`permissions/approver.rs`) and fill it in `permissions/prompt.rs`.
 3. **Transcript** — `rust/fontaine-tui/src/transcript.rs`: switch `keep_output`/`keep_reasoning` to
    `preview::clip_middle`, add `shown_keys`, `keep_args`, the `args` field, `on_event`, and the
    `tool_lines` rendering. Update the `transcript::Entry::Tool` literal in
@@ -337,8 +339,8 @@ cut on the screen-reader line.
   before any diff or output.
 - `docs/android.md`: the tool block (around line 195) shows the call's other arguments (first six
   rows, as its output); the docked approval card (around line 168) shows the first six rows and
-  `… N more rows` when cut; the copy enumeration (lines 194-195) gains the argument rows and the
-  failure/denial reason.
+  `… N more rows` when cut; the copy enumeration (lines 194-195) is corrected to list the argument
+  rows, the failure/denial reason it already copies, and the first six lines of output.
 - `CHANGELOG.md`: the entry under `## [Unreleased]` for the change — the call's other arguments on
   the transcript card, the approval prompt, an attached terminal and the Android app (#1049).
 
@@ -351,8 +353,9 @@ Unit tests, all deterministic and offline:
   adding the marker row, empty object, non-object) and `clip_middle` at a given `keep`.
 - **`core::permissions`** — every `summarize` arm keeps its exact text (the existing tests), including
   `ls` with no `path` (`"."`) and `ask_user_question` with no string header (raw JSON); `other_args`
-  per arm, including an `lsp` call with a lone `line` and one with a non-string `operation`; the
-  fallback tool and header-less `ask_user_question` have none.
+  per arm, including an `lsp` call with a lone `line`, one with a non-string `operation`, a shell
+  call with a non-string `cwd`, and a `glob`/`grep`/`ls` call with a non-string `path`; the fallback
+  tool and header-less `ask_user_question` have none.
 - **`transcript`** — a `ToolCall` keeps its rows (`ls` with `depth`/`hidden`, `shell` with
   `timeout_secs`, `todo_write` with `todos`); no row repeats the call's key; a raw-JSON-fallback
   call has none; `verbose_render` shows the rows on an unfolded card and not on a folded one or on
