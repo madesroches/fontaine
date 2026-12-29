@@ -98,6 +98,11 @@ All notable changes are recorded here. The format follows
   change is recorded in the ledger and audit log. Bare `/plugin` keeps printing the text list,
   `/plugin <subcommand>` is unchanged, and `/plugins` is refused on a remote device. SDK:
   `core::plugin_rows`, `plugin_ops::{set_plugin_auto_update, set_marketplace_auto_update}` (#1069).
+- A tool call's other arguments — everything beyond the one argument the call line shows — are kept
+  when the call arrives as safe `key: value` rows capped at 64 KiB, and shown on an unfolded
+  transcript card, in the approval prompt (and on a remote device's), in the screen-reader card
+  print, in an attached terminal's transcript and approval prompt, and in the Android app's
+  transcript block and approval card (#1049).
 
 ### Changed
 

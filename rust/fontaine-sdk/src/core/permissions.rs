@@ -452,31 +452,75 @@ fn with_cwd(args: &Value, command: &str) -> String {
 
 /// The call as the human is shown it: the whole command, path or URL, never cut short.
 pub fn summarize(tool: &str, args: &Value) -> String {
+    summary_parts(tool, args).0
+}
+
+/// The summary line and the argument keys it already shows; `None` for the keys when the line is
+/// the whole argument object.
+fn summary_parts(tool: &str, args: &Value) -> (String, Option<Vec<&'static str>>) {
     let text = |key: &str| args.get(key).and_then(Value::as_str);
     let line = match tool {
-        tool if is_shell_class(tool) => text("command").map(|command| with_cwd(args, command)),
-        "powershell" => text("command").map(|command| with_cwd(args, command)),
-        "read" | "write" | "edit" | "notebook_edit" => text("path").map(str::to_string),
+        tool if is_shell_class(tool) => text("command").map(|command| {
+            let mut shown = vec!["command"];
+            if text("cwd").is_some() {
+                shown.push("cwd");
+            }
+            (with_cwd(args, command), Some(shown))
+        }),
+        "powershell" => text("command").map(|command| {
+            let mut shown = vec!["command"];
+            if text("cwd").is_some() {
+                shown.push("cwd");
+            }
+            (with_cwd(args, command), Some(shown))
+        }),
+        "read" | "write" | "edit" | "notebook_edit" => {
+            text("path").map(|path| (path.to_string(), Some(vec!["path"])))
+        }
         "lsp" => text("path").map(|path| {
             let position = match (text_number(args, "line"), text_number(args, "character")) {
-                (Some(line), Some(character)) => format!(":{line}:{character}"),
-                _ => String::new(),
+                (Some(line), Some(character)) => (format!(":{line}:{character}"), true),
+                _ => (String::new(), false),
             };
-            format!("{} {path}{position}", text("operation").unwrap_or("lsp"))
+            let mut shown = vec!["path"];
+            if text("operation").is_some() {
+                shown.push("operation");
+            }
+            if position.1 {
+                shown.extend(["line", "character"]);
+            }
+            (
+                format!(
+                    "{} {path}{}",
+                    text("operation").unwrap_or("lsp"),
+                    position.0
+                ),
+                Some(shown),
+            )
         }),
-        "webfetch" => text("url").map(str::to_string),
-        "websearch" => text("query").map(str::to_string),
-        "memory" => text("topic").map(|topic| format!("memory note: {topic}")),
-        "glob" => text("pattern").map(|pattern| match text("path") {
-            Some(path) => format!("{pattern} in {path}"),
-            None => pattern.to_string(),
+        "webfetch" => text("url").map(|url| (url.to_string(), Some(vec!["url"]))),
+        "websearch" => text("query").map(|query| (query.to_string(), Some(vec!["query"]))),
+        "memory" => {
+            text("topic").map(|topic| (format!("memory note: {topic}"), Some(vec!["topic"])))
+        }
+        "glob" | "grep" => text("pattern").map(|pattern| {
+            let mut shown = vec!["pattern"];
+            let line = match text("path") {
+                Some(path) => {
+                    shown.push("path");
+                    format!("{pattern} in {path}")
+                }
+                None => pattern.to_string(),
+            };
+            (line, Some(shown))
         }),
-        "grep" => text("pattern").map(|pattern| match text("path") {
-            Some(path) => format!("{pattern} in {path}"),
-            None => pattern.to_string(),
+        "ls" => Some(match text("path") {
+            Some(path) => (path.to_string(), Some(vec!["path"])),
+            None => (".".to_string(), Some(Vec::new())),
         }),
-        "ls" => Some(text("path").unwrap_or(".").to_string()),
-        "advisor" => text("question").map(str::to_string),
+        "advisor" => {
+            text("question").map(|question| (question.to_string(), Some(vec!["question"])))
+        }
         "ask_user_question" => {
             let headers: Vec<&str> = args
                 .get("questions")
@@ -488,11 +532,20 @@ pub fn summarize(tool: &str, args: &Value) -> String {
                         .collect()
                 })
                 .unwrap_or_default();
-            (!headers.is_empty()).then(|| headers.join(", "))
+            (!headers.is_empty()).then(|| (headers.join(", "), Some(vec!["questions"])))
         }
         _ => None,
     };
-    line.unwrap_or_else(|| args.to_string())
+    line.unwrap_or_else(|| (args.to_string(), None))
+}
+
+/// `args` as `key: value` rows for the keys the summary line does not show; empty when it shows
+/// them all.
+pub fn other_args(tool: &str, args: &Value) -> String {
+    match summary_parts(tool, args).1 {
+        Some(shown) => crate::core::preview::arg_rows(args, &shown),
+        None => String::new(),
+    }
 }
 
 impl ToolGate for PermissionPipeline {
@@ -531,6 +584,7 @@ mod tests {
     use crate::core::ledger::Ledger;
     use crate::tools::live::Live;
     use crate::tools::scope::Scope;
+    use serde_json::json;
     use std::sync::Mutex as StdMutex;
 
     #[test]
@@ -696,5 +750,163 @@ mod tests {
         for root in ["/home/me/project", "/home/other", "/srv/work"] {
             assert!(!root_holds_home(Path::new(root), home), "{root}");
         }
+    }
+
+    #[test]
+    fn the_summary_line_text_is_unchanged_for_every_arm() {
+        let q = |header: &str| json!({"header": header, "question": "body"});
+        assert_eq!(summarize("shell", &json!({"command": "ls"})), "ls");
+        assert_eq!(
+            summarize("shell", &json!({"command": "ls", "cwd": "/w"})),
+            "in /w: ls"
+        );
+        assert_eq!(
+            summarize("bash", &json!({"command": "ls"})),
+            "{\"command\":\"ls\"}"
+        );
+        assert_eq!(
+            summarize("powershell", &json!({"command": "dir", "cwd": "C:/w"})),
+            "in C:/w: dir"
+        );
+        for tool in ["read", "write", "edit", "notebook_edit"] {
+            assert_eq!(summarize(tool, &json!({"path": "a.rs"})), "a.rs");
+        }
+        assert_eq!(
+            summarize(
+                "lsp",
+                &json!({"path": "a.rs", "operation": "hover", "line": 3, "character": 4})
+            ),
+            "hover a.rs:3:4"
+        );
+        assert_eq!(summarize("lsp", &json!({"path": "a.rs"})), "lsp a.rs");
+        assert_eq!(
+            summarize("lsp", &json!({"path": "a.rs", "line": 3})),
+            "lsp a.rs"
+        );
+        assert_eq!(
+            summarize("webfetch", &json!({"url": "https://a"})),
+            "https://a"
+        );
+        assert_eq!(summarize("websearch", &json!({"query": "q"})), "q");
+        assert_eq!(
+            summarize("memory", &json!({"topic": "T", "content": "c"})),
+            "memory note: T"
+        );
+        for tool in ["glob", "grep"] {
+            assert_eq!(
+                summarize(tool, &json!({"pattern": "p", "path": "/d"})),
+                "p in /d"
+            );
+            assert_eq!(summarize(tool, &json!({"pattern": "p"})), "p");
+        }
+        assert_eq!(summarize("ls", &json!({"path": "/d"})), "/d");
+        assert_eq!(summarize("ls", &json!({})), ".");
+        assert_eq!(summarize("ls", &json!({"path": 3})), ".");
+        assert_eq!(summarize("advisor", &json!({"question": "q"})), "q");
+        assert_eq!(
+            summarize("ask_user_question", &json!({"questions": [q("A"), q("B")]})),
+            "A, B"
+        );
+        let headerless = json!({"questions": [{"question": "no header"}]});
+        assert_eq!(
+            summarize("ask_user_question", &headerless),
+            headerless.to_string()
+        );
+        let fallback = json!({"x": 1});
+        assert_eq!(summarize("mcp_tool", &fallback), fallback.to_string());
+        assert_eq!(summarize("read", &json!({})), "{}");
+    }
+
+    #[test]
+    fn other_args_excludes_exactly_the_keys_the_summary_shows() {
+        assert_eq!(
+            other_args(
+                "shell",
+                &json!({"command": "ls", "cwd": "/w", "timeout_secs": 300})
+            ),
+            "timeout_secs: 300"
+        );
+        // A non-string `cwd` is not printed in the summary, so its row stays.
+        assert_eq!(
+            other_args("shell", &json!({"command": "ls", "cwd": 3})),
+            "cwd: 3"
+        );
+        assert_eq!(
+            other_args("read", &json!({"path": "a", "offset": 5})),
+            "offset: 5"
+        );
+        assert_eq!(
+            other_args(
+                "lsp",
+                &json!({"path": "a", "operation": "hover", "line": 1, "character": 2, "extra": true})
+            ),
+            "extra: true"
+        );
+        // A lone `line` is not printed, so its row stays; a non-string operation is not printed.
+        assert_eq!(
+            other_args(
+                "lsp",
+                &json!({"path": "a", "operation": "hover", "line": 3})
+            ),
+            "line: 3"
+        );
+        assert_eq!(
+            other_args(
+                "lsp",
+                &json!({"path": "a", "operation": 5, "line": 1, "character": 2})
+            ),
+            "operation: 5"
+        );
+        assert_eq!(
+            other_args("webfetch", &json!({"url": "u", "headers": {}})),
+            "headers: {}"
+        );
+        assert_eq!(
+            other_args("websearch", &json!({"query": "q", "limit": 5})),
+            "limit: 5"
+        );
+        assert_eq!(
+            other_args("memory", &json!({"topic": "T", "content": "c"})),
+            "content: c"
+        );
+        for tool in ["glob", "grep"] {
+            assert_eq!(other_args(tool, &json!({"pattern": "p", "path": "/d"})), "");
+            assert_eq!(
+                other_args(tool, &json!({"pattern": "p", "path": 9})),
+                "path: 9"
+            );
+            assert_eq!(other_args(tool, &json!({"pattern": "p"})), "");
+        }
+        assert_eq!(
+            other_args("ls", &json!({"path": "/d", "depth": 1})),
+            "depth: 1"
+        );
+        assert_eq!(
+            other_args("ls", &json!({"path": 9, "depth": 1})),
+            "path: 9\ndepth: 1"
+        );
+        assert_eq!(other_args("ls", &json!({})), "");
+        assert_eq!(
+            other_args("advisor", &json!({"question": "q", "context": "c"})),
+            "context: c"
+        );
+        assert_eq!(
+            other_args(
+                "ask_user_question",
+                &json!({"questions": [{"header": "A", "question": "body"}]})
+            ),
+            ""
+        );
+        // The header-less question falls back to the whole argument JSON, so nothing is hidden.
+        assert_eq!(
+            other_args(
+                "ask_user_question",
+                &json!({"questions": [{"question": "no header"}]})
+            ),
+            ""
+        );
+        assert_eq!(other_args("mcp_tool", &json!({"x": 1})), "");
+        assert_eq!(other_args("read", &json!({"path": 3, "x": 1})), "");
+        assert_eq!(other_args("shell", &json!({"x": 1})), "");
     }
 }

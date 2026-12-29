@@ -254,6 +254,7 @@ fn label(settled: &Settled<'_>, out: &mut Vec<String>) {
             summary,
             status,
             call: full_call,
+            args,
             output,
             diff,
             ..
@@ -262,6 +263,7 @@ fn label(settled: &Settled<'_>, out: &mut Vec<String>) {
             let settled = matches!(status, ToolStatus::Done | ToolStatus::Failed(_));
             let mut cut = settled
                 && (full_call.contains('\n')
+                    || !args.is_empty()
                     || (diff.is_some() && !matches!(status, ToolStatus::Failed(_))));
             let tail = output
                 .as_ref()
@@ -326,6 +328,7 @@ fn expanded_card(card: &Entry, out: &mut Vec<String>) {
         tool,
         status,
         call,
+        args,
         output,
         diff,
         ..
@@ -342,6 +345,9 @@ fn expanded_card(card: &Entry, out: &mut Vec<String>) {
     };
     labelled(label, &format!("{tool} — {mark}"), out);
     out.extend(call.split('\n').map(str::to_string));
+    if !args.is_empty() {
+        out.extend(args.split('\n').map(str::to_string));
+    }
     let diff = diff
         .as_ref()
         .filter(|_| !matches!(status, ToolStatus::Failed(_)));
@@ -633,6 +639,7 @@ mod tests {
             tool_use_id: None,
             args: serde_json::json!({ "command": command }),
             summary: command.into(),
+            arg_rows: String::new(),
             tier: fontaine_sdk::core::tier::Tier::AskRule,
             reason: "needs approval".into(),
             offers: Offers::default(),
@@ -1128,6 +1135,37 @@ mod tests {
         assert_eq!(lines[1], "go");
         assert_eq!(lines[2], "row 1");
         assert_eq!(lines[15], "row 14");
+    }
+
+    #[test]
+    fn a_call_with_argument_rows_is_marked_cut_and_prints_them_whole() {
+        let mut rig = Rig::new();
+        rig.render();
+        let t = &mut rig.app.transcript;
+        tool_call(
+            t,
+            "a",
+            serde_json::json!({ "command": "cargo build", "timeout_secs": 300 }),
+        );
+        t.on_event(SessionEvent::ToolResult {
+            id: "a".into(),
+            tool: "shell".into(),
+            success: true,
+            text: String::new(),
+        });
+        let out = rig.render();
+        let lines: Vec<&str> = out.split("\r\n").collect();
+        assert!(
+            lines[0].ends_with("tool: shell cargo build — done · cut"),
+            "{lines:?}"
+        );
+        assert!(!out.contains("timeout_secs"), "{out:?}");
+        rig.app.card_print = true;
+        let out = rig.render();
+        let lines: Vec<&str> = out.split("\r\n").collect();
+        assert!(lines[0].ends_with("tool: shell — done"), "{lines:?}");
+        assert_eq!(lines[1], "cargo build");
+        assert_eq!(lines[2], "timeout_secs: 300");
     }
 
     #[test]

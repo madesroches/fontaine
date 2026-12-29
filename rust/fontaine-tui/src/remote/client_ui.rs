@@ -138,6 +138,7 @@ pub(crate) fn from_wire(entry: mirror::Entry) -> transcript::Entry {
             status,
             ordinal,
             call,
+            args,
             output,
             diff,
         } => Local::Tool {
@@ -155,6 +156,7 @@ pub(crate) fn from_wire(entry: mirror::Entry) -> transcript::Entry {
             },
             ordinal,
             call,
+            args,
             output: output.map(|o| transcript::ToolOutput {
                 text: o.text,
                 clipped: o.clipped,
@@ -384,6 +386,7 @@ impl RemoteClientUi {
                 agent,
                 agent_name,
                 summary,
+                args,
                 reason,
                 choices,
                 preview,
@@ -396,6 +399,7 @@ impl RemoteClientUi {
                     tool_use_id: None,
                     args: serde_json::Value::Null,
                     summary,
+                    arg_rows: args,
                     tier: Tier::Human,
                     reason,
                     offers: Offers {
@@ -849,6 +853,7 @@ mod tests {
             agent: String::new(),
             agent_name: String::new(),
             summary: "notes.txt".into(),
+            args: String::new(),
             reason: "it writes".into(),
             choices: choices.iter().map(|c| c.to_string()).collect(),
             preview: None,
@@ -1088,6 +1093,25 @@ mod tests {
         assert_eq!(id, 9);
         assert_eq!(answer.choice, "deny");
         assert_eq!(answer.feedback.as_deref(), Some("too risky"));
+    }
+
+    #[test]
+    fn the_devices_approval_prompt_shows_the_argument_rows_the_host_sent() {
+        let mut ui = RemoteClientUi::new(app());
+        let mut dialog = approval_dialog(9, &["allow once", "deny"]);
+        let Dialog::Approval { args, .. } = &mut dialog else {
+            panic!("an approval");
+        };
+        *args = "timeout_secs: 300".into();
+        ui.install(Some(dialog));
+        let approval = ui.app.approval.as_ref().expect("an approval");
+        assert_eq!(approval.request.arg_rows, "timeout_secs: 300");
+        let body: Vec<String> = approval
+            .body(60, &Theme::preset(Default::default()))
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        assert!(body.iter().any(|l| l == "timeout_secs: 300"), "{body:?}");
     }
 
     #[test]

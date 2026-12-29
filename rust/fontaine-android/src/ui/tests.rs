@@ -696,6 +696,36 @@ fn a_docked_approval_choice_answers_the_dialog() {
     );
 }
 
+#[test]
+fn a_long_approval_args_list_is_capped_so_its_choices_stay_in_the_docked_card() {
+    let mut app = paired();
+    let args: Vec<String> = (1..=30).map(|i| format!("key{i}: value")).collect();
+    app.on_client_event(crate::app::fixtures::snapshot(json!({
+        "dialog": {
+            "dialog": "approval", "id": 7, "tool": "bash", "agent": "",
+            "agent_name": "", "summary": "rm x", "args": args.join("\n"),
+            "reason": "r", "choices": ["allow once", "deny"], "preview": null,
+            "proposed_rule": null,
+        },
+    })));
+    let view = app.view();
+    let mut h = Harness::new();
+    let mut state = UiState::default();
+    for _ in 0..3 {
+        h.idle(&view, &mut state);
+    }
+    assert!(state.dock_h <= DISPLAY.1 * 0.6 + 0.5, "{}", state.dock_h);
+    let deny = rect_of("deny");
+    assert!(
+        deny.y >= 0.0 && deny.bottom() <= DISPLAY.1 + 0.5,
+        "{deny:?}"
+    );
+    assert_eq!(
+        h.tap(&view, &mut state, "deny"),
+        [Tap::Approval("deny".into())]
+    );
+}
+
 fn long_session(rows: usize) -> App {
     let mut app = paired();
     let entries: Vec<_> = (0..rows)

@@ -167,7 +167,8 @@ the rest sit in a drawer you pull down.
   does; on a phone with gesture navigation, the back swipe from the screen edge does the same.
 - An approval or question docks as a card at the bottom, above the floating buttons, which move up
   by its height, and above the composer when that is open. It is never hidden. It shows the tool, the
-  reason and any diff, with the choices the host offered: allow once, allow for the session, deny.
+  call's summary, its first six argument rows (with `… N more rows` when cut), the reason and any
+  diff, with the choices the host offered: allow once, allow for the session, deny.
   "Always allow" is never offered, because it writes a permanent rule on the host. A question takes
   one option; a multi-select question is answered at the host. Elicitations, the pairing
   confirmation and other host-only dialogs show "the host is waiting on ...".
@@ -192,8 +193,12 @@ the rest sit in a drawer you pull down.
 - While blocks are selected a bar at the bottom offers **Copy** and **Clear**. Copy puts the blocks
   on the system clipboard, in order and separated by a blank line, and clears the selection; a
   fenced code block is copied without its fence lines, and a tool call is copied as shown (the
-  summary and the first six lines of output). Tapping the transcript, toggling a reasoning row or
+  summary, its argument rows, the failure or denial reason, and the first six lines of output).
+  Tapping the transcript, toggling a reasoning row or
   switching agents also clears the selection. Holding a reasoning toggle selects nothing.
+- A tool call's block shows the first six of the call's other arguments as dim `key: value` rows
+  under the call line, as its output does, with `… N more rows` when more were hidden; they are drawn
+  and copied with the call.
 - A `job_output` that waits on a subagent shows that agent's last five rows, dimmed, under the
   pending call while it waits. They are drawn but not copied with the call.
 - Reasoning rows are collapsed: tap one to read it. While reasoning streams, its last five rows

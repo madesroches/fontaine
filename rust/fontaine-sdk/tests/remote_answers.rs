@@ -194,6 +194,7 @@ async fn afk_answers_for_the_user_and_names_no_device() {
         tool_use_id: None,
         args: json!({ "command": "x" }),
         summary: "x".into(),
+        arg_rows: String::new(),
         tier: fontaine_sdk::core::tier::Tier::Mode,
         reason: "r".into(),
         offers: Default::default(),

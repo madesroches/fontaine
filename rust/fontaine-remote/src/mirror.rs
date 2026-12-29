@@ -137,6 +137,7 @@ pub struct TodoItem {
 
 /// One transcript row.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[allow(clippy::large_enum_variant)] // moved whole to and from the wire; boxing would change every pattern
 pub enum Entry {
     User(String),
     Assistant {
@@ -152,6 +153,9 @@ pub enum Entry {
         /// The whole call: every line of the command, path or URL; for `job_output` it names the
         /// job or agent waited on.
         call: String,
+        /// The call's other arguments, one `key: value` row per line, redacted and capped; empty
+        /// from an older host.
+        args: String,
         output: Option<ToolOutput>,
         diff: Option<DiffPreview>,
     },
@@ -233,6 +237,7 @@ impl Entry {
                     .and_then(|n| usize::try_from(n).ok())
                     .unwrap_or(0),
                 call: text_of(field("call")),
+                args: text_of(field("args")),
                 output: decoded(field("output")),
                 diff: decoded(field("diff")),
             },
@@ -348,6 +353,7 @@ pub struct Status {
 /// everything else is the host's alone and reaches the device as a "waiting on the host" line.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "dialog", rename_all = "snake_case")]
+#[allow(clippy::large_enum_variant)] // moved whole to and from the wire; boxing would change every pattern
 pub enum Dialog {
     Approval {
         id: u64,
@@ -360,6 +366,9 @@ pub enum Dialog {
         agent_name: String,
         #[serde(default)]
         summary: String,
+        /// The call's other arguments, one `key: value` row per line; absent from an older host.
+        #[serde(default)]
+        args: String,
         #[serde(default)]
         reason: String,
         /// The labels the host's prompt offers; a device may pick only once, session or deny.
@@ -710,9 +719,41 @@ mod tests {
             serde_json::from_value(json!({ "Tool": { "tool": "bash", "summary": "s" } })).unwrap();
         assert!(matches!(
             entry,
-            Entry::Tool { call, status: ToolStatus::Unknown, output: None, diff: None, .. }
-                if call.is_empty()
+            Entry::Tool { call, args, status: ToolStatus::Unknown, output: None, diff: None, .. }
+                if call.is_empty() && args.is_empty()
         ));
+    }
+
+    #[test]
+    fn a_tool_entry_and_approval_dialog_carry_their_args_on_the_wire() {
+        let entry = Entry::Tool {
+            id: "i".into(),
+            tool: "shell".into(),
+            summary: "ls".into(),
+            status: ToolStatus::Done,
+            ordinal: 1,
+            call: "ls".into(),
+            args: "timeout_secs: 300".into(),
+            output: None,
+            diff: None,
+        };
+        let text = serde_json::to_string(&entry).unwrap();
+        assert!(text.contains("\"args\":\"timeout_secs: 300\""), "{text}");
+        assert_eq!(serde_json::from_str::<Entry>(&text).unwrap(), entry);
+        let dialog = Dialog::Approval {
+            id: 1,
+            tool: "shell".into(),
+            agent: String::new(),
+            agent_name: String::new(),
+            summary: "ls".into(),
+            args: "timeout_secs: 300".into(),
+            reason: "r".into(),
+            choices: vec!["allow once".into(), "deny".into()],
+            preview: None,
+            proposed_rule: None,
+        };
+        let text = serde_json::to_string(&dialog).unwrap();
+        assert_eq!(serde_json::from_str::<Dialog>(&text).unwrap(), dialog);
     }
 
     #[test]
@@ -829,6 +870,7 @@ mod tests {
                 status: ToolStatus::Denied("no".into()),
                 ordinal: 3,
                 call: "c".into(),
+                args: "depth: 1".into(),
                 output: Some(ToolOutput {
                     text: "o".into(),
                     clipped: true,
@@ -963,6 +1005,7 @@ mod tests {
             id,
             choices,
             preview,
+            args,
             ..
         } = dialog
         else {
@@ -972,10 +1015,13 @@ mod tests {
             (id, choices),
             (4, vec!["allow once".to_string(), "deny".to_string()])
         );
+        assert!(args.is_empty(), "an older host sends none");
         assert_eq!(preview.unwrap().lines[0].kind, DiffKind::Added);
         let bare: Dialog =
             serde_json::from_value(json!({ "dialog": "approval", "id": 1 })).unwrap();
-        assert!(matches!(bare, Dialog::Approval { choices, .. } if choices.is_empty()));
+        assert!(
+            matches!(bare, Dialog::Approval { choices, args, .. } if choices.is_empty() && args.is_empty())
+        );
     }
 
     #[test]

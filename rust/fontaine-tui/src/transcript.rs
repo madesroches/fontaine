@@ -6,7 +6,7 @@ use fontaine_sdk::core::export::{
     Speaker, UserText, compaction_summaries, speaker, tail_start, user_text,
 };
 use fontaine_sdk::core::notice::{Notice, Severity};
-use fontaine_sdk::core::preview::{DiffPreview, display_text};
+use fontaine_sdk::core::preview::{DiffPreview, arg_rows, clip_bounds, clip_middle, display_text};
 use fontaine_sdk::core::turn::{SessionEvent, tool_text};
 use fontaine_sdk::core::turn_recovery::Unsettled;
 use ratatui::style::{Modifier, Style};
@@ -62,6 +62,7 @@ pub struct ToolOutput {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[allow(clippy::large_enum_variant)] // moved whole between the transcript and its copies
 pub enum Entry {
     User(String),
     Assistant {
@@ -78,6 +79,10 @@ pub enum Entry {
         ordinal: usize,
         /// The whole call: every line of the command, path or URL.
         call: String,
+        /// The call's other arguments: one `key: value` row per argument the call line does not show,
+        /// made safe and capped at `ARG_KEEP_BYTES`; empty when the call line shows them all.
+        #[serde(default)]
+        args: String,
         output: Option<ToolOutput>,
         diff: Option<DiffPreview>,
     },
@@ -199,7 +204,7 @@ fn job_id<'a>(tool: &str, args: &'a Value) -> Option<&'a str> {
 
 /// The call whole, where `summarize` keeps its first line.
 fn call_text(tool: &str, args: &Value) -> String {
-    if tool == "todo_write" && args.get("todos").is_some() {
+    if tool == "todo_write" && args.get("todos").and_then(Value::as_array).is_some() {
         return summarize(tool, args);
     }
     if let Some(id) = job_id(tool, args) {
@@ -221,41 +226,36 @@ fn keep_output(tool: &str, text: &str) -> Option<ToolOutput> {
     // Redact before clipping: a cut through a credential would leave a prefix the redactor
     // no longer recognises.
     let safe = display_text(text.trim_end_matches('\n'));
-    let (text, clipped) = clip_middle(safe);
+    let (text, clipped) = clip_middle(safe, OUTPUT_KEEP_BYTES);
     Some(ToolOutput { text, clipped })
 }
 
 /// Reasoning as the card keeps it: made safe, then capped like tool output. Fragments and
 /// blocks are joined, so trailing newlines stay: the renderers trim what they show.
 fn keep_reasoning(raw: &str) -> (String, bool) {
-    clip_middle(display_text(raw))
+    clip_middle(display_text(raw), OUTPUT_KEEP_BYTES)
 }
 
-/// The head and tail `clip_middle` keeps of `safe`, or `None` when the whole string fits. The
-/// text must already be redacted, since a cut can leave a credential prefix nothing recognises.
-fn clip_bounds(safe: &str) -> Option<(usize, usize)> {
-    let half = OUTPUT_KEEP_BYTES / 2;
-    if safe.len() <= OUTPUT_KEEP_BYTES {
-        return None;
+/// The argument keys `call_text` already prints in the call line; `None` when the call line is
+/// the whole argument object, so nothing is hidden, and empty when the call line shows counts
+/// derived from an argument (`todo_write`) whose value is not shown verbatim.
+fn shown_keys(tool: &str, args: &Value) -> Option<Vec<&'static str>> {
+    if tool == "todo_write" && args.get("todos").and_then(Value::as_array).is_some() {
+        return Some(Vec::new());
     }
-    let mut head = half;
-    while !safe.is_char_boundary(head) {
-        head -= 1;
+    if job_id(tool, args).is_some() {
+        return Some(vec!["id"]);
     }
-    head = safe[..head].rfind('\n').unwrap_or(head);
-    let mut tail = safe.len() - half;
-    while !safe.is_char_boundary(tail) {
-        tail += 1;
+    for key in SUMMARY_KEYS {
+        if args.get(*key).and_then(Value::as_str).is_some() {
+            return Some(vec![*key]);
+        }
     }
-    tail = safe[tail..].find('\n').map_or(tail, |i| tail + i + 1);
-    Some((head, tail))
+    None
 }
 
-fn clip_middle(safe: String) -> (String, bool) {
-    let Some((head, tail)) = clip_bounds(&safe) else {
-        return (safe, false);
-    };
-    (format!("{}\n{}", &safe[..head], &safe[tail..]), true)
+fn keep_args(tool: &str, args: &Value) -> String {
+    shown_keys(tool, args).map_or_else(String::new, |keys| arg_rows(args, &keys))
 }
 
 pub(crate) fn first_line(text: &str) -> String {
@@ -520,7 +520,7 @@ impl Transcript {
                 // split on; the whole redacted card is settled so a late copy cannot undo it.
                 let redacted = !safe.starts_with(&prefix);
                 let mut split = if redacted { safe.len() } else { prefix.len() };
-                let (kept, cut) = match clip_bounds(&safe) {
+                let (kept, cut) = match clip_bounds(&safe, OUTPUT_KEEP_BYTES) {
                     Some((head, tail)) => {
                         split = if split <= head {
                             split
@@ -796,6 +796,7 @@ impl Transcript {
                     id,
                     summary: summarize(&tool, &args),
                     call: call_text(&tool, &args),
+                    args: keep_args(&tool, &args),
                     tool,
                     status: ToolStatus::Pending,
                     ordinal: self.calls,
@@ -1708,6 +1709,7 @@ fn tool_lines(
         summary,
         status,
         call,
+        args,
         output,
         diff,
         ..
@@ -1767,6 +1769,16 @@ fn tool_lines(
             ));
         }
     };
+    let arg_lines = |out: &mut Vec<Line<'static>>| {
+        if !full || args.is_empty() {
+            return;
+        }
+        for line in args.split('\n') {
+            for row in wrap(line, width.saturating_sub(4).max(1)) {
+                out.push(Line::raw(format!("    {row}")));
+            }
+        }
+    };
     if let ToolStatus::Denied(why) = status {
         // A denial is the part the human has to read, so it gets its own wrapped lines.
         out.push(Line::from(vec![
@@ -1774,6 +1786,7 @@ fn tool_lines(
             Span::styled(format!(" {mark}"), style),
         ]));
         call_rows(out);
+        arg_lines(out);
         let why = if full { why.clone() } else { first_line(why) };
         prefixed(&format!("denied: {why}"), width, "    ", style, out);
         return;
@@ -1785,6 +1798,7 @@ fn tool_lines(
         Span::styled(detail, style),
     ]));
     call_rows(out);
+    arg_lines(out);
     if !card {
         return;
     }

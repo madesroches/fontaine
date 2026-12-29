@@ -58,8 +58,8 @@ A cut card carries no hint row: where rows were left out, the card says how many
 on the latest tool call or reasoning card, shown whole, and Alt+PgUp and Alt+PgDn walk between
 cards there; plain PgUp opens the view one page up. The view adds nothing to the terminal's
 scrollback and does not touch the model's context. In screen-reader mode a call is still one
-labelled line, marked `· cut` when it was cut, followed by the last ten lines of its output as
-plain lines; Alt+PgUp prints the latest card whole.
+labelled line, marked `· cut` when it was cut or has argument rows, followed by the last ten lines
+of its output as plain lines; Alt+PgUp prints the latest card whole, with its argument rows.
 
 While a `job_output` call waits on a subagent (named by its name or id), its pending card shows up
 to five dim rows behind a `┊` gutter: the end of that agent's transcript, updating as the agent
@@ -691,11 +691,19 @@ its line number, added lines marked `+` and removed lines `-` (in green and red)
 under a blank gutter, and PageUp and PageDown scroll the diff like any long call. At most 200 rows
 are shown; the rest is summarized as `… N more changed lines (not shown)`. The diff is computed
 from the file as it is when the prompt opens, so it is advisory: the tool applies the edit to the
-file as it is when it runs. The transcript card of an allowed call shows the same diff. No diff appears, and the prompt shows only the path, for other tools,
+file as it is when it runs. The transcript card of an allowed call shows the same diff. No diff appears for other tools,
 for a file that is missing (`edit`, `notebook_edit`), not UTF-8 or larger
 than 1 MiB, and for an edit that matches nowhere or more than once. A path outside the workspace
 roots resolves to its real target, so an approved external write shows that file's diff. A `notebook_edit` diff is the cell's source before and after, not the notebook's JSON. Control characters in file
 content are blanked and credential-shaped text is redacted before it is shown.
+
+Whatever the tool, the prompt shows the call's summary and, under it, one `key: value` row per other
+argument the summary does not already show: string values raw and other values as JSON, control
+characters blanked and credential-shaped text redacted, at most 64 KiB kept with a
+`… clipped: only the start and end of the arguments are kept` row when clipped. The one exception is
+the question text of `ask_user_question`, which the question dialog shows instead: when every
+question has a header the summary and rows show only the headers. These rows appear
+whether or not a diff does, and a prompt on a [remote control](remote.md) device shows them too.
 
 When several agents ask at once their prompts queue and are shown one at a time, and a prompt that
 belongs to a subagent names it: `Allow shell (scout, agent-2)?`. A prompt whose agent was killed goes away.
@@ -1485,6 +1493,12 @@ model's reasoning, and the whole reason behind each denial, where the transcript
 rows. Messages, replies, notices and errors appear as usual. It shows the entries of the
 conversation on screen, so inside a subagent's transcript it shows that agent's. Alt+PageUp opens
 the view on the latest tool call or reasoning card, and PageUp opens it one page above the end.
+
+An unfolded card shows the call's other arguments under the call line, one `key: value` row per
+argument the call line does not already show: string values raw and other values as JSON, control
+characters blanked and credential-shaped text redacted. At most 64 KiB of them is kept, with a
+`… clipped: only the start and end of the arguments are kept` row when clipped. The compact
+transcript is unchanged.
 
 The view is drawn in the live area above the message box, like the agents panel. Closing a view, or any other
 dialog, that was tall enough to push the transcript into scrollback writes the transcript again,

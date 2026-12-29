@@ -2459,6 +2459,7 @@ impl App {
                     agent: approval.request.agent.clone(),
                     agent_name: approval.request.agent_name.clone(),
                     summary: approval.request.summary.clone(),
+                    args: approval.request.arg_rows.clone(),
                     reason: approval.request.reason.clone(),
                     choices: approval.device_choices(),
                     preview: approval

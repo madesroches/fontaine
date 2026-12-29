@@ -11,6 +11,8 @@ use fontaine_remote::mirror::{Entry, Severity, ToolStatus};
 
 /// Lines of a tool's output that are drawn, and so selectable and copied.
 const TOOL_OUTPUT_LINES: usize = 6;
+/// Lines of a tool call's other arguments that are drawn, and so selectable and copied.
+pub(crate) const TOOL_ARG_LINES: usize = 6;
 
 /// Which colour a drawn part takes; the Android layer maps it to RGBA.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -161,6 +163,7 @@ pub fn blocks(
                 tool,
                 summary,
                 status,
+                args,
                 output,
                 ..
             } => {
@@ -173,6 +176,19 @@ pub fn blocks(
                     ToolStatus::Unknown => ("?", ColorTag::Pending),
                 };
                 let mut parts = vec![part(format!("[{tool}] {summary} - {mark}"), color)];
+                if !args.is_empty() {
+                    let rows: Vec<&str> = args.lines().collect();
+                    let mut text = rows
+                        .iter()
+                        .take(TOOL_ARG_LINES)
+                        .copied()
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    if rows.len() > TOOL_ARG_LINES {
+                        text.push_str(&format!("\n… {} more rows", rows.len() - TOOL_ARG_LINES));
+                    }
+                    parts.push(part(text, ColorTag::Dim));
+                }
                 if let ToolStatus::Failed(why) | ToolStatus::Denied(why) = status {
                     parts.push(part(why.clone(), ColorTag::Plain));
                 }
@@ -393,6 +409,7 @@ mod tests {
                 tool: "job_output".into(),
                 summary: "worker".into(),
                 call: "worker".into(),
+                args: String::new(),
                 status: ToolStatus::Pending,
                 ordinal: 0,
                 output: None,
@@ -419,6 +436,7 @@ mod tests {
             tool: "bash".into(),
             summary: "ls".into(),
             call: "ls".into(),
+            args: String::new(),
             status: ToolStatus::Failed("exit 1".into()),
             ordinal: 0,
             output: Some(ToolOutput {
@@ -434,6 +452,60 @@ mod tests {
             found[0].copy,
             "[bash] ls - failed\nexit 1\nline 1\nline 2\nline 3\nline 4\nline 5\nline 6"
         );
+    }
+
+    #[test]
+    fn a_tool_block_adds_the_first_six_argument_rows_dimmed_and_copied() {
+        let args: Vec<String> = (1..=8).map(|i| format!("key{i}: value")).collect();
+        let entries = [Entry::Tool {
+            id: String::new(),
+            tool: "ls".into(),
+            summary: "ls".into(),
+            call: "ls".into(),
+            args: args.join("\n"),
+            status: ToolStatus::Done,
+            ordinal: 0,
+            output: None,
+            diff: None,
+        }];
+        let found = blocks(&entries, none_open);
+        assert_eq!(found[0].parts.len(), 2);
+        assert_eq!(found[0].parts[1].color, ColorTag::Dim);
+        assert_eq!(
+            found[0].parts[1].text,
+            [
+                "key1: value",
+                "key2: value",
+                "key3: value",
+                "key4: value",
+                "key5: value",
+                "key6: value",
+                "… 2 more rows",
+            ]
+            .join("\n")
+        );
+        assert_eq!(
+            found[0].copy,
+            format!("[ls] ls - ok\n{}", found[0].parts[1].text)
+        );
+    }
+
+    #[test]
+    fn a_tool_block_without_argument_rows_draws_none() {
+        let entries = [Entry::Tool {
+            id: String::new(),
+            tool: "ls".into(),
+            summary: "ls".into(),
+            call: "ls".into(),
+            args: String::new(),
+            status: ToolStatus::Done,
+            ordinal: 0,
+            output: None,
+            diff: None,
+        }];
+        let found = blocks(&entries, none_open);
+        assert_eq!(found[0].parts.len(), 1);
+        assert_eq!(found[0].copy, "[ls] ls - ok");
     }
 
     #[test]

@@ -1084,6 +1084,7 @@ mod tests {
                 tool_use_id: None,
                 args: serde_json::json!({}),
                 summary: "ls".into(),
+                arg_rows: String::new(),
                 tier: fontaine_sdk::core::tier::Tier::AllowRule,
                 reason: "r".into(),
                 offers: fontaine_sdk::core::permissions::Offers::default(),

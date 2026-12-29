@@ -164,6 +164,7 @@ mod tests {
             tool_use_id: None,
             args: serde_json::json!({ "command": "ls" }),
             summary: "ls".into(),
+            arg_rows: String::new(),
             tier: fontaine_sdk::core::tier::Tier::AskRule,
             reason: "needs approval".into(),
             offers: Offers::default(),
