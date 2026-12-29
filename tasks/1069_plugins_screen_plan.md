@@ -279,7 +279,9 @@ screen, which returns unchanged when the dialog closes.
   carries a warning and passing the record it returned, so `t`/`T` grants whatever the row shows as
   untrusted or stale. `PluginsKey::Untrust(name)` calls
   `skill_trust::untrust(config_dir, &[name])`; when the returned missing list contains `name`, it
-  warns, reports a no-record notice for `name` and records nothing; otherwise it records the
+  warns, reports a no-record notice for `name` and records nothing; on `Err`, it warns the
+  transcript with `chain(&e)`, delivers `Outcome::Notice { text, failed: true }` carrying that
+  text, records no `untrust` ledger entry and shows no revoked notice; otherwise it records the
   removal and reports "revoked the trust of `name`; it takes effect after /reload-plugins or from
   the next session start".
 - `Close` clears `app.plugins`.
@@ -352,6 +354,9 @@ command with its error chain and `EXIT_CONFIG` rather than assuming the global i
 - `tasks/1069_plugins_screen_mockups/option-b-tabs.html` — the alternative: tabs for Plugins,
   Marketplaces and Skills, each a full-width list.
 
+The key table in §2 is the contract; the mockups' footers and row key hints are illustrative
+wherever they differ from it.
+
 ## Implementation Steps
 
 1. **Core rows.** Add `core/plugin_rows.rs` (`PluginData`, `PluginRow`, `PluginSkillRow`,
@@ -363,10 +368,9 @@ command with its error chain and `EXIT_CONFIG` rather than assuming the global i
    &Cli` (and its call site in `lib.rs` passes it), the two auto-update arms load the merged config
    through `load_params` as `mcp_cmd` does and pass `config.plugins.auto_update`, a load failure
    failing that command with its chain and `EXIT_CONFIG`, and the CLI prints its line from the
-   returned state; delete the now-unused `lock_registry`, `read_under_lock`, `write_under_lock`, `opt_out`
-   and `toggle_word` (unless the thin printer still uses it) helpers and the `Registry` import
-   from `plugin.rs`; unit tests for both semantics, the returned state for either `global`, and
-   the unknown-name error.
+   returned state; delete the now-unused `lock_registry`, `read_under_lock`, `write_under_lock`,
+   `opt_out` and `toggle_word` helpers and the `Registry` import from `plugin.rs`; unit tests for
+   both semantics, the returned state for either `global`, and the unknown-name error.
 3. **Shared command bodies.** Refactor `ui/commands/plugin.rs` so each operation writes its lines
    to the transcript inline and returns its outcome notice plus the quit signal, its command arm
    breaks on quit, and marketplace/auto-update changes record a `PluginChange`;
@@ -383,9 +387,9 @@ command with its error chain and `EXIT_CONFIG` rather than assuming the global i
    queueing arm in `ui/actions.rs`, `drain_deferred` and `run_immediate_inner` in `ui/mod.rs`.
    `reload_plugins` returns its `ReloadReport` instead of `()`, and `core/agent.rs` re-exports
    `ReloadReport` beside `STALE_NOTE`, so the `Reload` arm can word its notice from the report
-   (§3). Move the `marketplace()` fixture (and `install_pair_untrusted` if the new integration
-   test uses it) from `tests/plugins_live.rs` into `tests/common/mod.rs`, so
-   `tests/plugins_screen.rs` can share it.
+   (§3). Move the `marketplace()` fixture from `tests/plugins_live.rs` into `tests/common/mod.rs`
+   as `pub`, so `tests/plugins_screen.rs` can share it; `install_pair_untrusted` stays in
+   `plugins_live.rs`, where its four callers drive the text command.
 6. **Commands and devices.** `/plugins` opens the dialog (`MidTurn::No`, `AwaitingModal`,
    `device_refused` → #907); reword the `plugins` and `plugin` `BUILTINS` entries and
    `Command::Plugins`'s doc comment; update `commands/tests.rs`, `commands/device_tests.rs` and the
@@ -397,7 +401,7 @@ command with its error chain and `EXIT_CONFIG` rather than assuming the global i
 
 - `rust/fontaine-sdk/src/core/plugin_rows.rs` (new), `core.rs`, `core/agent.rs`,
   `core/plugin_ops.rs`, `core/ledger.rs` (doc comment), `core/gate.rs`, `core/plugin_ops/tests.rs`
-- `rust/fontaine/src/plugin.rs`
+- `rust/fontaine/src/plugin.rs`, `rust/fontaine/src/lib.rs`
 - `rust/fontaine-tui/src/plugins_screen.rs` (new), `ui/plugins.rs` (new), `lib.rs`, `app.rs`,
   `overlays.rs`, `view.rs`, `commands.rs`, `commands/tests.rs`, `commands/device_tests.rs`,
   `ui/mod.rs`, `ui/actions.rs`, `ui/commands/plugin.rs`, `ui/commands/skills.rs`,
