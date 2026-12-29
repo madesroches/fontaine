@@ -223,12 +223,13 @@ Until the keys are bootstrapped, the four files under `rust/fontaine/keys/` hold
 comment, every verification fails with "no key for this channel", and the signing jobs fail their
 post-sign check, so nothing can be published.
 
-**Bootstrap.** For each channel, with the stock minisign CLI, run
+**Bootstrap** (one-time, per channel). With the stock minisign CLI, run
 `minisign -G -p <channel>.pub -s <channel>.key`. Commit the `.pub` file over both
 `rust/fontaine/keys/<channel>.pub` and `rust/fontaine/keys/<channel>.signing.pub`, put the key
 file's content and its password into that channel's environment secrets, then move the secret key
 to an encrypted offline backup and delete the working copy. The two channels must use different
-keys. Never generate production keys in CI or with an agent.
+keys. Never generate production keys in CI or with an agent: a key is generated only at this
+bootstrap, or when rotating or replacing it below, never as part of cutting a release.
 
 **Rotation (per channel).** Generate the new pair. Commit the new public key to
 `<channel>.pub` only, leaving the old key in `<channel>.signing.pub`. Release N (for `dev`, the
