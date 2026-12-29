@@ -74,10 +74,6 @@ pub const DEVICE_COMMANDS: &[DeviceCommand] = &[
         hint: "",
     },
     DeviceCommand {
-        name: "plugins",
-        hint: "",
-    },
-    DeviceCommand {
         name: "recap",
         hint: "",
     },

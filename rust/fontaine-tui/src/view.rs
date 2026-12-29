@@ -558,6 +558,21 @@ fn layer_overlay(
                 ..Overlay::new("roles", screen.body_as(width, rows, theme, linear), footer)
             }
         }
+        Layer::Plugins => {
+            let Some(screen) = &app.plugins else {
+                unreachable!("plugins is the top layer, so it is open")
+            };
+            let footer = screen.footer();
+            let rows = body_rows(app, width, height, footer.len());
+            Overlay {
+                field: screen.field(),
+                ..Overlay::new(
+                    "plugins",
+                    screen.body_as(width, rows, theme, linear),
+                    footer,
+                )
+            }
+        }
         Layer::Approval => {
             let Some(approval) = &app.approval else {
                 unreachable!("the approval is the top layer, so it is open")

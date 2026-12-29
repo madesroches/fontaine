@@ -214,7 +214,8 @@ with `<plugin>:<skill>`, or the plugin's skills with `<plugin>:*`.
 
 `trust` prints each skill's digest, its `allowed-tools` split as below, and the `!` commands it
 runs, then asks for confirmation. Without a terminal it refuses unless you pass `--yes`, which
-skips only the question. In the terminal UI, `/skills trust` accepts the same forms (`<skill>`, `<plugin>`, `<plugin>:*`), shows the same and asks once, and
+skips only the question. In the terminal UI, `/skills trust` accepts the same forms (`<skill>`, `<plugin>`, `<plugin>:*`), shows the same and asks once, the [`/plugins` dialog](plugins.md#in-the-terminal-ui) grants a
+skill's `t`/`T` and revokes it with `x` after a confirmation, and
 `/plugin install` asks it for each of the plugin's skills that declares `allowed-tools`, while
 `fontaine plugin install` on a terminal asks once for all of them. A
 trust or untrust applies from `/reload-plugins` in a running session, or from the next session

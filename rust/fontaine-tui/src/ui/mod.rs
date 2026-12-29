@@ -4,6 +4,7 @@ mod goal;
 pub(crate) use commands::Launcher;
 mod accounts;
 mod mcp;
+mod plugins;
 mod remote;
 mod roles;
 pub(crate) use remote::{RemoteState, StartPlan};
@@ -126,6 +127,7 @@ impl<R: FnMut(&mut App)> Ui<R> {
         self.pending_config.clear();
         self.pending_accounts.clear();
         self.pending_roles.clear();
+        self.pending_plugins.clear();
         if let Some(task) = self.statusline.task.take() {
             task.abort();
         }
@@ -1385,6 +1387,10 @@ impl<R: FnMut(&mut App)> Ui<R> {
                 self.reload_plugins(runtime).await;
                 Continue(CommandOutcome::Done)
             }
+            Command::Plugins => {
+                Box::pin(self.open_plugins(runtime)).await;
+                Continue(CommandOutcome::AwaitingModal)
+            }
             Command::AutoModeSetup => match self.auto_mode_setup(runtime).await {
                 Break(()) => Break(()),
                 Continue(()) => Continue(CommandOutcome::Done),
@@ -1533,7 +1539,6 @@ impl<R: FnMut(&mut App)> Ui<R> {
             | Command::Denied
             | Command::Permissions
             | Command::Hooks
-            | Command::Plugins
             | Command::Config
             | Command::Recap
             | Command::Cost
@@ -1593,7 +1598,7 @@ impl<R: FnMut(&mut App)> Ui<R> {
                     .transcript
                     .notice(reports::skills(&runtime.extensions()));
             }
-            Command::Plugins | Command::Plugin(_) => self.plugins(runtime),
+            Command::Plugin(_) => self.plugins(runtime),
             // Only the bare `/mcp` runs here; `reconnect` waits on the servers and is dispatched
             // where the runtime can be borrowed mutably.
             Command::Mcp(_) => self.mcp(runtime),
@@ -1623,6 +1628,7 @@ impl<R: FnMut(&mut App)> Ui<R> {
             | Command::Login(_)
             | Command::Accounts(_)
             | Command::Roles(_)
+            | Command::Plugins
             | Command::Logout(_)
             | Command::ReloadPlugins
             | Command::Loop(_)
@@ -1676,6 +1682,9 @@ impl<R: FnMut(&mut App)> Ui<R> {
         }
         while let Some(request) = self.pending_roles.pop_front() {
             self.roles_request(runtime, request).await;
+        }
+        while let Some(request) = self.pending_plugins.pop_front() {
+            Box::pin(self.plugins_request(runtime, request)).await;
         }
         if self.quitting() {
             return std::ops::ControlFlow::Break(());

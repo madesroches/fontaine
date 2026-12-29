@@ -96,7 +96,7 @@ do about it on dim lines indented underneath; text in backticks and `/commands` 
 bold, so the actionable part stands out without relying on colour. Warnings open the conversation:
 a guardian that runs on your main model, a `[guardian] profile = "minimal"` that is not in effect,
 a tool-result scanner that is unavailable, an additional directory that was skipped and an ignored
-`FONTAINE_AX_SCREEN_READER` value, and a [trusted skill](extensions.md#trusted-skills) whose file changed since you trusted it. A stale plugin skill's `allowed-tools` stay off until `/skills trust <name>`; a stale user skill only loses its guardian trust note. The background [plugin auto-update](plugins.md#auto-update) pass adds a notice, once, for each marketplace or plugin it staged (applied by `/reload-plugins` or at the next start), for a plugin revision it held until you run `/plugin update <name>`, and for a failed update; it appears whenever the pass finishes, in whichever session is open. After an [automatic update](installing.md#automatic-updates) the next start adds one notice, `Fontaine updated to vX.Y.Z`, and a failed update adds one warning, shown once per failed build. Set `FONTAINE_ASCII_GLYPHS=1` to use `*` and `-` in place of
+`FONTAINE_AX_SCREEN_READER` value, and a [trusted skill](extensions.md#trusted-skills) whose file changed since you trusted it. A stale plugin skill's `allowed-tools` stay off until `/skills trust <name>`, or the `/plugins` dialog's `t` on the skill (or `T` on the plugin); a stale user skill only loses its guardian trust note. The background [plugin auto-update](plugins.md#auto-update) pass adds a notice, once, for each marketplace or plugin it staged (applied by `/reload-plugins` or at the next start), for a plugin revision it held until you run `/plugin update <name>` (or `u` on it in the `/plugins` dialog), and for a failed update; it appears whenever the pass finishes, in whichever session is open. After an [automatic update](installing.md#automatic-updates) the next start adds one notice, `Fontaine updated to vX.Y.Z`, and a failed update adds one warning, shown once per failed build. Set `FONTAINE_ASCII_GLYPHS=1` to use `*` and `-` in place of
 `⚠` and `·` on terminals or fonts that lack them (see [Terminal setup](terminal.md#ascii-glyphs)).
 
 Narrowing the terminal clears the visible screen and redraws the live area over the whole screen. Output
@@ -641,7 +641,7 @@ as yours for the [guardian](guardian.md).
   order typed; while one executes, nothing else can be sent or queued.
 - The commands that act on the UI alone (`/status`, `/theme`, the panels, `/help`, `/recap`, `/cost`, …) run
   immediately, turn or no turn.
-- A queued command that opens a picker or dialog (`/model`, bare `/resume`, `/rewind`, `/login`, `/accounts`, `/roles`)
+- A queued command that opens a picker or dialog (`/model`, bare `/resume`, `/rewind`, `/login`, `/accounts`, `/roles`, `/plugins`)
   holds the later queued entries until it closes. `/resume <name>` and `/branch` are refused while
   later entries remain, so a session switch cannot silently discard them.
 
@@ -865,14 +865,14 @@ error: an export never overwrites.
 | `/model [<account>/<model>\|<name>\|<role>]` | Without an argument, opens the [model picker](#choosing-a-model). With one, which may also be a [role](configuration.md#modelsroles) name, a comma-separated list or part of a listed model's id (see [Choosing a model](#choosing-a-model)), switches the live session to that model (the role's first entry) and makes the list the session's, rebuilds the agent on it with the conversation kept, and saves what you typed as `[model] model` in your user settings file; when a higher scope sets `[model] model`, the notice adds that the scope wins from the next launch. The switch is for this session only, and the notice names the key to edit, when you type a list, `$main`, or a role that reaches `main`, and when `main` under `[models.roles]` or a list in `[model] model` is set in any settings scope. The guardian moves with it only when it is on the main-model fallback (no `[guardian] model` and no validated model available); a pinned or validated guardian stays. The session's [`/effort`](#commands) level is kept and checked against the new model; one it cannot take is dropped with a warning. |
 | `/output-style [<name>\|none]` | Without an argument, lists the [output styles](extensions.md#output-styles). With one, switches to it for the next turn; `none` removes it. |
 | `/permissions` | Shows the permission mode and the `deny`, `ask` and `allow` rules in force, each with the scope that contributed it (session and always grants included), the workspace roots and the settings file where rules are edited. It is read-only; see [Permissions](permissions.md). While the guardian is off it adds that these rules are not being enforced. |
-| `/plugin [install <name>@<marketplace> \| uninstall <name> \| update [<name>\|all] \| enable <name> \| disable <name> \| marketplace (add <url-or-path> [--name <name>] \| list \| update [<name>] \| remove <name>)]` | Without an argument, lists the installed plugins like `/plugins`, and runs immediately. The other forms wait for the turn to end and are refused while subagents are running. `install` and an `update` that changes the executable surface open a confirmation listing every hook command, MCP and LSP server and skill `!` line the plugin would run, with its fingerprint (`y` approves and records it, `n` leaves nothing behind); an install then asks, per skill that declares `allowed-tools`, whether to honour them, as `/skills trust` does (declining leaves that skill untrusted); each plugin change then loads, reloads or unloads the plugin in this session. The `marketplace` forms register, list, update and remove [marketplaces](plugins.md#marketplaces) with the same effect as the `fontaine plugin marketplace` commands. See [Plugins](plugins.md#in-the-terminal-ui). |
-| `/plugins` | Lists the installed [plugins](plugins.md): name, marketplace, pinned short sha, enabled or disabled, and their loaded component counts. Registered marketplaces are listed by `/plugin marketplace list`; the [auto-update](plugins.md#auto-update) pass stages revisions in the background, whose held revisions `fontaine plugin list` marks, and `/reload-plugins` applies them. |
+| `/plugin [install <name>@<marketplace> \| uninstall <name> \| update [<name>\|all] \| enable <name> \| disable <name> \| marketplace (add <url-or-path> [--name <name>] \| list \| update [<name>] \| remove <name>)]` | The text forms of the [`/plugins` dialog](#managing-plugins). Without an argument, prints the installed plugin list and runs immediately; the argument forms wait for the turn to end and are refused while subagents are running. `install` and an `update` that changes the executable surface open a confirmation listing every hook command, MCP and LSP server and skill `!` line the plugin would run, with its fingerprint (`y` approves and records it, `n` leaves nothing behind); an install then asks, per skill that declares `allowed-tools`, whether to honour them, as `/skills trust` does (declining leaves that skill untrusted); each plugin change then loads, reloads or unloads the plugin in this session. The `marketplace` forms register, list, update and remove [marketplaces](plugins.md#marketplaces) with the same effect as the `fontaine plugin marketplace` commands. Kept for scripting and remote devices. See [Plugins](plugins.md#in-the-terminal-ui). |
+| `/plugins` | Opens the [plugins dialog](#managing-plugins): the installed plugins and their marketplaces, the selected one in full, with install, uninstall, enable/disable, update, auto-update, reload, marketplace add/update/remove and skill trust grant and revoke; install, update, enable/disable, uninstall, marketplace changes and reload apply to the session at once, while a skill trust grant or revocation applies from the next `/reload-plugins` (or the next session start). Only between turns, and not on a remote device. |
 | `/reload-plugins` | Applies plugin and skill changes to this session without losing the conversation: staged plugin updates are swapped in, skills, agents and output styles are re-read from your user and project directories and from plugins, and each plugin's MCP servers, hooks, rules and guardian additions are loaded, reloaded or unloaded as they differ. Waits for the turn to end and is refused while subagents are running. The system prompt is rebuilt only if what the model sees changed. See [Reloading](extensions.md#reloading). |
 | `/recap` | Reports what the session has done so far, from the ledger and without calling a model; see [Side questions](#side-questions-and-recaps). Runs immediately, turn or no turn. |
 | `/rename [<name>]` | Names the session. Without a name, draws one from the first line of your first message. See [Sessions](#sessions). |
 | `/resume [<name-or-id>]` | Switches to another session started in this folder: the picker without an argument, that session with one. Sessions where nothing was said and that have no name are not listed. Only between turns. See [Sessions](#sessions). |
 | `/rewind`, `/checkpoint` | Opens a list of this conversation's prompts to restore the code, the conversation or both to the start of one. Esc twice does the same. See [Checkpoints and /rewind](checkpoints.md). Refused while a subagent runs or a report, message or board reminder waits to be delivered; a conversation restore retires the idle [subagents](agents.md#agent-lifecycle). |
-| `/skills [trust <skill>\|<plugin>\|<plugin>:*]` | Without an argument, lists every loaded [skill](extensions.md#skills) with its scope, marking those only the model can use, those only you can run, those a built-in command hides, and those you have trusted (`trusted`) or trusted before the file changed (`changed (re-trust)`). `trust <skill>` opens a dialog that lists the skill's `allowed-tools` (or, for a skill you trusted before, what changed in them and in its `!` commands) and records your trust on `y`, in the session ledger and audit log too. `trust <plugin>` and `trust <plugin>:*` do the same for every skill of that installed, enabled plugin that is not yet trusted at its current version: one dialog lists them all (the full text is in the transcript) and `y` records them together. Trusting a plugin skill also makes the guardian read the steps its text prescribes as your instruction when you run it. The trust applies from `/reload-plugins` or the next session start; until then the running session's grants and this list do not change. The trust form waits for the turn to end; a [project skill](extensions.md#allowed-tools) cannot be trusted. See [Trusted skills](extensions.md#trusted-skills). |
+| `/skills [trust <skill>\|<plugin>\|<plugin>:*]` | Without an argument, lists every loaded [skill](extensions.md#skills) with its scope, marking those only the model can use, those only you can run, those a built-in command hides, and those you have trusted (`trusted`) or trusted before the file changed (`changed (re-trust)`). `trust <skill>` opens a dialog that lists the skill's `allowed-tools` (or, for a skill you trusted before, what changed in them and in its `!` commands) and records your trust on `y`, in the session ledger and audit log too. `trust <plugin>` and `trust <plugin>:*` do the same for every skill of that installed, enabled plugin that is not yet trusted at its current version: one dialog lists them all (the full text is in the transcript) and `y` records them together. The [`/plugins` dialog](#managing-plugins) grants and re-trusts a plugin skill with `t`/`T` and revokes it with `x`. Trusting a plugin skill also makes the guardian read the steps its text prescribes as your instruction when you run it. The trust applies from `/reload-plugins` or the next session start; until then the running session's grants and this list do not change. The trust form waits for the turn to end; a [project skill](extensions.md#allowed-tools) cannot be trusted. See [Trusted skills](extensions.md#trusted-skills). |
 | `/status` | Shows the version, the session id, the workspace roots (the scratch directory labelled separately), the permission mode, the main model, the guardian (or why it is unavailable) with its profile, the output style, and how many MCP servers are connected. While the guardian is off it reports that instead of the guardian's model. |
 | `/theme [<name>]` | Without an argument, lists the colour themes, marks the current one and names the file the choice is saved to. With a name, switches to that theme at once and saves it as `[tui] theme` in your user settings file. An unknown name is an error that lists the themes. See [Terminal setup](terminal.md#colours). |
 | `/todos` | Expands or collapses the [task list](#the-task-panel), as Ctrl-T does; with no tasks it prints `no tasks`. |
@@ -1358,6 +1358,52 @@ while a `--settings` or project-local setting, or one of your agent files, still
 name. Project and plugin agent files that name a deleted or renamed role do not block it: they run
 on the session model, as they do for any undefined role. Renaming a role to a built-in name, such as
 `advisor`, defines that role.
+
+## Managing plugins
+
+`/plugins` opens the plugins dialog above the message box. It lists the installed
+[plugins](plugins.md) under `installed` (then `+ add marketplace`) and the registered marketplaces
+under `marketplaces`, and shows the selected entry in full on the right: a plugin's source, pin,
+update line (`up to date`, `staged <pin>`, `held <pin>` or both), effective auto-update, component
+counts and each loaded skill with the trust recorded for it; or a marketplace's url, pin, staged
+revision, auto-update, installed plugins and the plugins its catalog offers, installed ones marked
+and the rest installable from there. Every action drives the same code path and the same approval
+dialogs as the [`/plugin` and `/skills trust`](#commands) text commands; uninstall, marketplace
+removal and trust revocation ask the dialog's own `y`/`n` confirmation. It cannot be used on a
+[remote device](remote.md), and only between turns.
+
+From 100 columns the list and the selected entry share the screen. Narrower, and in screen-reader
+mode, the list is shown alone and Enter opens the entry; Esc goes back.
+
+| Where | Key | Action |
+|---|---|---|
+| List | ↑↓ PgUp/PgDn, `k`/`j` | Moves between plugins, `+ add marketplace` and marketplaces |
+| List | Tab, →, Enter | Opens the selected plugin or marketplace detail |
+| List, plugin | `e` | Enables or disables the plugin |
+| List, plugin | `u` | Updates that plugin |
+| List | `U` | Updates every installed plugin |
+| List, plugin | `x` | Uninstalls it, after a confirmation |
+| List, marketplace | `u` | Moves its pin to the upstream revision |
+| List | `a` | Flips the selected entry's auto-update opt-out; on a row governed by `[plugins] auto_update = false` it only says so |
+| List, marketplace | `x` | Removes it, after a confirmation (refused while a plugin installed from it remains) |
+| List, `+ add marketplace` | Enter | Types the url or path, then an optional name |
+| List | `r` | Reloads, as `/reload-plugins` does |
+| Detail, plugin | ↑↓ | Moves between the plugin's loaded skills |
+| Detail, plugin skill | `t` | Trusts or re-trusts that skill through the `/skills trust` dialog |
+| Detail, plugin (enabled) | `T` | Trusts every skill of the plugin (`<plugin>:*`) |
+| Detail, plugin skill | `x` | Revokes that skill's trust, after a confirmation |
+| Detail, marketplace | ↑↓ PgUp/PgDn | Moves between the plugins it offers |
+| Detail, marketplace offered plugin | Enter, `i` | Installs it (`<name>@<marketplace>`) through the install dialogs |
+| Detail | Esc | Goes back to the list |
+
+From the list Esc closes the dialog; in the detail, the add-marketplace form and the
+yes/no confirmations it goes back or cancels instead.
+
+A trust change shows `(reload to apply)` on the skill row until `r` or the next session start,
+as `/skills trust` does; a disabled plugin lists no skill rows, so enable it with `e` to see or
+trust them. The line under the list reports each action's outcome, in the warning colour when it
+failed; a skill-trust record that cannot be read is shown there, warning that every skill reads
+untrusted until it is fixed. See [Plugins](plugins.md#in-the-terminal-ui).
 
 ### When no model is ready at startup
 

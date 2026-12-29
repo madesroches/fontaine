@@ -2,7 +2,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::future::Future;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
@@ -18,6 +18,7 @@ use fontaine_sdk::core::models::{
     GuardianChoice, GuardianModel, ModelHandle, ModelRef, Models, Switcher,
 };
 use fontaine_sdk::core::permissions::DenyAll;
+use fontaine_sdk::core::plugins::{MarketplaceEntry, Registry, marketplace_dir, write_registry};
 use fontaine_sdk::core::schedule::ManualClock;
 use fontaine_sdk::core::session::Session;
 use fontaine_testkit::example_bin;
@@ -51,6 +52,67 @@ pub fn text_turn(text: &str) -> Vec<MockStreamEvent> {
         MockStreamEvent::Text(text.to_string()),
         MockStreamEvent::FinalResponse(mock_final(Usage::default())),
     ]
+}
+
+/// A local marketplace `local` offering the plugins `demo` (one skill and one hook), `tools`
+/// (one skill declaring `allowed-tools`) and `pair` (two skills declaring `allowed-tools`).
+pub fn marketplace(config: &Path) {
+    let market = marketplace_dir(config, "local");
+    let write = |rel: &str, text: &str| {
+        let path = market.join(rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    };
+    write(
+        ".claude-plugin/marketplace.json",
+        r#"{"name": "local", "plugins": [{"name": "demo", "source": "./plugins/demo"}, {"name": "tools", "source": "./plugins/tools"}, {"name": "pair", "source": "./plugins/pair"}]}"#,
+    );
+    write(
+        "plugins/pair/.claude-plugin/plugin.json",
+        r#"{"name": "pair"}"#,
+    );
+    write(
+        "plugins/pair/skills/one/SKILL.md",
+        "---\ndescription: First\nallowed-tools: Bash(git status)\n---\nOne.\n",
+    );
+    write(
+        "plugins/pair/skills/two/SKILL.md",
+        "---\ndescription: Second\nallowed-tools: Bash(git log)\n---\nTwo.\n",
+    );
+    write(
+        "plugins/tools/.claude-plugin/plugin.json",
+        r#"{"name": "tools"}"#,
+    );
+    write(
+        "plugins/tools/skills/status/SKILL.md",
+        "---\ndescription: Shows the repo status\nallowed-tools: Bash(git status)\n---\nRun !`git status`.\n",
+    );
+    write(
+        "plugins/demo/.claude-plugin/plugin.json",
+        r#"{"name": "demo"}"#,
+    );
+    write(
+        "plugins/demo/skills/hello/SKILL.md",
+        "---\ndescription: Says hello from the plugin\n---\nHello.\n",
+    );
+    write(
+        "plugins/demo/hooks/hooks.json",
+        r#"{"hooks": {"PreToolUse": [{"hooks": [{"type": "command", "command": "${CLAUDE_PLUGIN_ROOT}/check.sh"}]}]}}"#,
+    );
+    write("plugins/demo/check.sh", "#!/bin/sh\nexit 0\n");
+    write_registry(
+        config,
+        &Registry {
+            marketplace: vec![MarketplaceEntry {
+                name: "local".into(),
+                url: "unused".into(),
+                pin: "pin-one".into(),
+                ..Default::default()
+            }],
+            plugin: Vec::new(),
+        },
+    )
+    .unwrap();
 }
 
 /// A scratch world with a workspace, a second directory to add, and the user settings file.

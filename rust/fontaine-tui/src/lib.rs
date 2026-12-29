@@ -35,6 +35,7 @@ mod overlays;
 mod paste_burst;
 pub mod picker;
 pub mod plugin_prompt;
+pub mod plugins_screen;
 pub(crate) mod qr;
 pub mod question;
 pub mod recent;
@@ -97,6 +98,7 @@ pub use shutdown::{DriveOptions, ExitWatchdog, FINAL_SHUTDOWN_BUDGET};
 
 use accounts_screen::AccountsKey;
 use model_picker::PickerPurpose;
+use plugins_screen::PluginsKey;
 use recent::RecentModels;
 use reports::McpState;
 use roles_screen::RolesKey;
@@ -431,6 +433,8 @@ struct Ui<R> {
     pending_accounts: VecDeque<AccountsKey>,
     /// Requests the roles screen made while a turn ran, carried out once it is over.
     pending_roles: VecDeque<RolesKey>,
+    /// Requests the plugins screen made while a turn ran, carried out once it is over.
+    pending_plugins: VecDeque<PluginsKey>,
     data_dir: PathBuf,
     pending_drafts: fontaine_sdk::core::bug_drafts::Pending,
     user_config: Option<PathBuf>,
@@ -601,6 +605,7 @@ pub async fn drive(
         pending_config: VecDeque::new(),
         pending_accounts: VecDeque::new(),
         pending_roles: VecDeque::new(),
+        pending_plugins: VecDeque::new(),
         data_dir,
         pending_drafts: Default::default(),
         user_config,

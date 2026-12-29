@@ -1,0 +1,165 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Fontaine /plugins: option A, a standalone two-pane screen</title>
+<style>
+  /* dark-ansi theme: the terminal's own 16-colour palette (VS Code defaults stand in for it) */
+  :root {
+    --bg: #1e1e1e; --fg: #cccccc; --dim: #767676; --border: #8a8a8a;
+    --cyan: #11a8cd; --yellow: #e5e510; --green: #0dbc79; --red: #f14c4c;
+    --blue: #3b8eea; --magenta: #bc3fbc;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 24px; background: #2b2b2b; color: #ccc; font: 14px system-ui, sans-serif; }
+  h1 { font-size: 17px; margin: 0 0 4px; }
+  h2 { font-size: 14px; margin: 28px 0 6px; color: #ddd; }
+  p.note { margin: 0 0 10px; color: #a8a8a8; max-width: 1000px; line-height: 1.45; }
+  .term { background: var(--bg); color: var(--fg); font: 13px/1.38 "DejaVu Sans Mono", ui-monospace, Menlo, monospace;
+          padding: 8px 10px; border-radius: 6px; border: 1px solid #444; display: inline-block; white-space: pre; }
+  .w120 { width: calc(120ch + 22px); } .w80 { width: calc(80ch + 22px); }
+  .box { border: 1px solid var(--border); position: relative; padding: 0.9em 1ch 0; margin-top: 10px; }
+  .box > .t { position: absolute; top: -0.75em; left: 1ch; background: var(--bg); padding: 0 1ch; line-height: 1.2; }
+  .panes { display: flex; }
+  .panes > .lp { flex: 0 0 36ch; padding-right: 1ch; }
+  .panes > .rp { flex: 1; border-left: 1px solid var(--border); padding-left: 1ch; }
+  .foot { border-top: 1px solid var(--border); margin: 2px -1ch 0; padding: 0 1ch; }
+  .dlg { border: 1px solid var(--border); position: relative; padding: 0.9em 1ch 0; margin: 10px 1ch 4px; }
+  .dlg > .t { position: absolute; top: -0.75em; left: 1ch; background: var(--bg); padding: 0 1ch; line-height: 1.2; }
+  .input { border: 1px solid var(--border); margin-top: 6px; padding: 0 1ch; }
+  .b { font-weight: bold; } .d { color: var(--dim); } .c { color: var(--cyan); } .y { color: var(--yellow); }
+  .g { color: var(--green); } .r { color: var(--red); } .m { color: var(--magenta); }
+  .sel { background: var(--fg); color: var(--bg); font-weight: bold; }
+  .focus { background: #3a3a3a; }
+  .cur { background: var(--fg); color: var(--bg); }
+</style>
+</head>
+<body>
+<h1>Option A: a standalone <code>/plugins</code> screen (plugins and marketplaces on the left, the selection on the right)</h1>
+<p class="note">The installed plugins and the registered marketplaces share one list, under two headings, so one screen holds every
+plugin action. The right pane shows the selected plugin — pin, enabled state, auto-update, a held or staged revision, its loaded
+component counts and each of its skills with the trust recorded for it — or the selected marketplace, with its url, pin and the
+plugins it offers (installed ones marked, the others installable from here). Every action drives the same code path as the
+<code>/plugin</code> and <code>/skills trust</code> text commands and the same install, update and trust-grant dialogs; uninstall,
+marketplace removal and trust revocation ask the screen's own <code>y</code>/<code>n</code> confirmation.
+<b>Trade-off:</b> one navigation model, like <code>/accounts</code> and <code>/roles</code>, and the deadline for a long skill list is the
+detail pane's scroll. Long marketplace catalogs read as a list inside the details rather than a catalog screen of their own.</p>
+
+<h2>1. Browsing, focus on the list: an enabled plugin with a staged update, a disabled one with a held revision (120×30)</h2>
+<div class="term w120">
+<div class="box"><span class="t"> plugins </span><div class="panes"><div class="lp"><span class="d">installed</span>
+<span class="sel">&gt; review     enabled</span>
+  sprint     <span class="d">disabled</span>
+  <span class="c">+ add marketplace</span>
+<span class="d">marketplaces</span>
+  team       2 plugins
+  local      3 plugins
+</div><div class="rp"><span class="b">review</span> · team                                    <span class="d">enabled</span>
+<span class="y">Source</span>        github:acme/plugins # review
+<span class="y">Pin</span>           a1b2c3d
+<span class="y">Update</span>        <span class="c">staged a1b2c4e</span>
+<span class="y">Auto-update</span>   on
+<span class="y">Components</span>    2 skill(s), 1 agent(s), 0 style(s), 1 hook(s), 1 server(s)
+<span class="y">Skills</span>
+  <span class="g">●</span> review:pr       <span class="g">trusted</span>
+  <span class="y">●</span> review:audit    <span class="y">changed (re-trust)</span>
+  <span class="d">○</span> review:lint     <span class="d">untrusted</span>
+
+<span class="d">Whichever way the list is focused, the detail follows the selection; Tab moves into the detail to act on a skill.</span>
+</div></div><div class="foot"><span class="d">↑↓ PgUp/PgDn select · Tab detail · e enable/disable · u update · U update all · a auto-update · r reload · x uninstall · Esc close</span></div></div>
+<div class="input">&gt; <span class="cur"> </span></div>
+<span class="d"> manual · anthropic/claude-opus-5-5 · guardian anthropic/claude-haiku-5-5 · $0.42</span></div>
+
+<h2>2. The detail has focus on a skill: grant and re-trust go through the existing trust dialog, revoke through the screen's own y/n confirmation</h2>
+<div class="term w120">
+<div class="box"><span class="t"> plugins </span><div class="panes"><div class="lp"><span class="d">installed</span>
+<span class="b">&gt; review     enabled</span>
+  sprint     <span class="d">disabled</span>
+  <span class="c">+ add marketplace</span>
+<span class="d">marketplaces</span>
+  team       2 plugins
+  local      3 plugins
+</div><div class="rp"><span class="b">review</span> · team                                    <span class="d">enabled</span>
+<span class="y">Source</span>        github:acme/plugins # review
+<span class="y">Pin</span>           a1b2c3d
+<span class="y">Update</span>        <span class="c">staged a1b2c4e</span>
+<span class="y">Auto-update</span>   on
+<span class="y">Components</span>    2 skill(s), 1 agent(s), 0 style(s), 1 hook(s), 1 server(s)
+<span class="y">Skills</span>
+  <span class="g">●</span> review:pr       <span class="g">trusted</span>
+  <span class="sel"><span class="y">●</span> review:audit    <span class="y">changed (re-trust)</span></span>
+  <span class="d">○</span> review:lint     <span class="d">untrusted</span>
+<span class="d">  t trust it as it is now · T trust every skill of review · x revoke · Esc back to the list</span>
+
+</div></div><div class="foot"><span class="d">↑↓ PgUp/PgDn skill · t trust/re-trust · T trust all of review · x revoke · Esc back</span></div></div>
+<div class="input">&gt; <span class="cur"> </span></div>
+<span class="d"> manual · anthropic/claude-opus-5-5 · guardian anthropic/claude-haiku-5-5 · $0.42</span></div>
+
+<h2>3. A marketplace selected: what it offers, and the offered plugin that is not installed yet</h2>
+<div class="term w120">
+<div class="box"><span class="t"> plugins </span><div class="panes"><div class="lp"><span class="d">installed</span>
+  review     enabled
+  sprint     <span class="d">disabled</span>
+  <span class="c">+ add marketplace</span>
+<span class="d">marketplaces</span>
+  team       2 plugins
+<span class="sel">&gt; local      3 plugins</span>
+</div><div class="rp"><span class="b">local</span> · marketplace
+<span class="y">Url</span>           /home/me/src/plugins
+<span class="y">Pin</span>           content:7d4e1a0
+<span class="y">Update</span>        up to date
+<span class="y">Auto-update</span>   on
+<span class="y">Installed</span>     1 plugin: tools
+<span class="y">Offers</span>
+  <span class="g">●</span> tools        installed
+  <span class="focus">○ demo         <span class="c">Enter install</span></span>
+  <span class="d">○ qa</span>           <span class="d">not installed</span>
+<span class="d">Installing asks for the executable surface and its fingerprint, exactly as /plugin install demo@local does.</span>
+
+</div></div><div class="foot"><span class="d">↑↓ PgUp/PgDn plugin · Enter install · Esc close</span></div></div>
+<div class="input">&gt; <span class="cur"> </span></div>
+<span class="d"> manual · anthropic/claude-opus-5-5 · guardian anthropic/claude-haiku-5-5 · $0.42</span></div>
+
+<h2>4. An update that changes the executable surface asks first, above the screen, which stays open</h2>
+<div class="term w120">
+<div class="box"><span class="t"> plugins </span><div class="panes"><div class="lp"><span class="d">installed</span>
+  review     enabled
+<span class="sel">&gt; sprint     disabled</span>
+  <span class="c">+ add marketplace</span>
+<span class="d">marketplaces</span>
+  team       2 plugins
+  local      3 plugins
+</div><div class="rp"><span class="b">sprint</span> · team                                  <span class="d">disabled</span>
+<span class="y">Source</span>        github:acme/plugins # sprint
+<span class="y">Pin</span>           9e8d7c6
+<span class="y">Update</span>        <span class="y">held 5f4e3d2</span>
+<span class="y">Auto-update</span>   off <span class="d">(opt-out)</span>
+<span class="y">Components</span>    0 skill(s), 0 agent(s), 0 style(s), 0 hook(s), 0 server(s)
+<span class="y">Skills</span>
+  <span class="d">  no loaded skills (e enables it, then t/T trusts, or fontaine plugin untrust)</span>
+<div class="dlg"><span class="t">plugin </span>Update plugin `sprint`? Its executable surface differs from what you approved.
+plugin `sprint` brings 1 skill(s), 1 hook(s)
+  hook PreToolUse: ${CLAUDE_PLUGIN_ROOT}/guard.sh
+  skill sprint:plan
+
+fingerprint: sha256:41c0a9…
+  y approves · n cancels</div>
+</div></div><div class="foot"><span class="d">y approves · n cancels</span></div></div>
+<div class="input">&gt; <span class="cur"> </span></div>
+<span class="d"> manual · anthropic/claude-opus-5-5 · guardian anthropic/claude-haiku-5-5 · $0.42</span></div>
+
+<h2>5. Narrow terminal (80 columns) and screen-reader mode: the list alone, Enter opens the item</h2>
+<div class="term w80">
+<div class="box"><span class="t"> plugins </span><span class="d">installed</span>
+<span class="sel">&gt; review     team     enabled    staged a1b2c4e</span>
+  sprint     team     disabled   held 5f4e3d2
+  <span class="c">+ add marketplace</span>
+<span class="d">marketplaces</span>
+  team       github:acme/plugins          2 plugins
+  local      /home/me/src/plugins         3 plugins
+<span class="d">Enter opens the plugin or marketplace in full; e/u/a/r/x act on the selected row where it is.</span>
+<div class="foot"><span class="d">↑↓ PgUp/PgDn select · Enter details · e enable · u update · a auto-update · r reload · x remove · Esc close</span></div></div>
+<div class="input">&gt; <span class="cur"> </span></div>
+</div>
+</body>
+</html>

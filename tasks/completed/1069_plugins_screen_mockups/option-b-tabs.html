@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Fontaine /plugins: option B, a tabbed screen (Plugins, Marketplaces, Skills)</title>
+<style>
+  /* dark-ansi theme: the terminal's own 16-colour palette (VS Code defaults stand in for it) */
+  :root {
+    --bg: #1e1e1e; --fg: #cccccc; --dim: #767676; --border: #8a8a8a;
+    --cyan: #11a8cd; --yellow: #e5e510; --green: #0dbc79; --red: #f14c4c;
+    --blue: #3b8eea; --magenta: #bc3fbc;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 24px; background: #2b2b2b; color: #ccc; font: 14px system-ui, sans-serif; }
+  h1 { font-size: 17px; margin: 0 0 4px; }
+  h2 { font-size: 14px; margin: 28px 0 6px; color: #ddd; }
+  p.note { margin: 0 0 10px; color: #a8a8a8; max-width: 1000px; line-height: 1.45; }
+  .term { background: var(--bg); color: var(--fg); font: 13px/1.38 "DejaVu Sans Mono", ui-monospace, Menlo, monospace;
+          padding: 8px 10px; border-radius: 6px; border: 1px solid #444; display: inline-block; white-space: pre; }
+  .w120 { width: calc(120ch + 22px); }
+  .box { border: 1px solid var(--border); position: relative; padding: 0.9em 1ch 0; margin-top: 10px; }
+  .box > .t { position: absolute; top: -0.75em; left: 1ch; background: var(--bg); padding: 0 1ch; line-height: 1.2; }
+  .tabs { margin: -0.2em -1ch 0.4em; padding: 0 1ch; border-bottom: 1px solid var(--border); }
+  .foot { border-top: 1px solid var(--border); margin: 2px -1ch 0; padding: 0 1ch; }
+  .input { border: 1px solid var(--border); margin-top: 6px; padding: 0 1ch; }
+  .b { font-weight: bold; } .d { color: var(--dim); } .c { color: var(--cyan); } .y { color: var(--yellow); }
+  .g { color: var(--green); } .r { color: var(--red); } .m { color: var(--magenta); }
+  .sel { background: var(--fg); color: var(--bg); font-weight: bold; }
+  .cur { background: var(--fg); color: var(--bg); }
+</style>
+</head>
+<body>
+<h1>Option B: a tabbed <code>/plugins</code> screen (Plugins, Marketplaces, Skills)</h1>
+<p class="note">Three tabs, each a list: <b>Plugins</b> (one row per installed plugin with its state, update and auto-update markers),
+<b>Marketplaces</b> (one row per registered marketplace, its url and pin, and the offered plugins with install markers) and <b>Skills</b>
+(every loaded skill of a plugin with its trust state). Actions are the same as option A's, on the selected row; the approved dialogs
+open above the screen.
+<b>Trade-off:</b> each list has the whole width, which reads well with many plugins or many skills. The cost is more tabs to move
+between for one job ("disable that plugin, then trust its skill"), and the Skills tab repeats each plugin's name on every row to stay
+identifiable away from the Plugins tab.</p>
+
+<h2>1. Plugins tab</h2>
+<div class="term w120">
+<div class="box"><span class="t"> plugins </span><div class="tabs"> <span class="b">Plugins</span>   Marketplaces   Skills </div>
+<span class="sel">&gt; review     team     enabled    pin a1b2c3d  staged a1b2c4e          2 skill(s), 1 agent, 1 hook, 1 server</span>
+  sprint     team     disabled   pin 9e8d7c6  held 5f4e3d2            0 skill(s), 0 hook(s) <span class="d">no loaded skills</span>
+  <span class="d">  pin = the installed commit; staged = validated and waiting for r reload; held = newer, surface changed, u reviews it</span>
+<div class="foot"><span class="d">↑↓ PgUp/PgDn select · e enable/disable · u update · U update all · a auto-update · r reload · x uninstall · Tab next tab · Esc close</span></div></div>
+<div class="input">&gt; <span class="cur"> </span></div>
+<span class="d"> manual · anthropic/claude-opus-5-5 · guardian anthropic/claude-haiku-5-5 · $0.42</span></div>
+
+<h2>2. Marketplaces tab</h2>
+<div class="term w120">
+<div class="box"><span class="t"> plugins </span><div class="tabs"> Plugins   <span class="b">Marketplaces</span>   Skills </div>
+<span class="sel">&gt; team       github:acme/plugins          pin a1b2c3d  auto-update on    offers 3: review, sprint, qa   installed 2</span>
+  local      /home/me/src/plugins         pin 7d4e1a0  auto-update on    offers 3: tools, demo, qa       installed 1
+  <span class="c">+ add marketplace</span>
+  <span class="d">Enter opens the offered plugins: installed ones marked, the others install here with the same confirmation as /plugin install</span>
+<div class="foot"><span class="d">↑↓ PgUp/PgDn select · Enter offered plugins / add marketplace · u update · a auto-update · x remove · Tab next tab · Esc close</span></div></div>
+<div class="input">&gt; <span class="cur"> </span></div>
+<span class="d"> manual · anthropic/claude-opus-5-5 · guardian anthropic/claude-haiku-5-5 · $0.42</span></div>
+
+<h2>3. Skills tab</h2>
+<div class="term w120">
+<div class="box"><span class="t"> plugins </span><div class="tabs"> Plugins   Marketplaces   <span class="b">Skills</span> </div>
+  review:pr       <span class="g">trusted</span>                  <span class="d">Bash(git *) · !git status</span>
+<span class="sel">&gt; review:audit    <span class="y">changed (re-trust)</span>      <span class="d">Bash(make) · the file changed since you trusted it</span></span>
+  review:lint     <span class="d">untrusted</span>              <span class="d">no allowed-tools</span>
+<div class="foot"><span class="d">↑↓ PgUp/PgDn select · t trust/re-trust · T trust the plugin's skills · x revoke · r reload · Tab next tab · Esc close</span></div></div>
+<div class="input">&gt; <span class="cur"> </span></div>
+<span class="d"> manual · anthropic/claude-opus-5-5 · guardian anthropic/claude-haiku-5-5 · $0.42</span></div>
+</body>
+</html>

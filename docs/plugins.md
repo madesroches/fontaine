@@ -100,8 +100,9 @@ approved = "9f2c..."    # fingerprint of the executables you approved; see Auto-
 `approved` is written by `install` and by every `plugin update`. Auto-update also records
 `staged_pin` (a validated revision waiting for the next start, or for `/reload-plugins` in a
 running session) and `held_pin` (a newer revision it
-refused to apply), and `fontaine plugin auto-update` / `marketplace auto-update` write
-`auto_update = false` on an entry; none of these is meant to be edited by hand.
+refused to apply), and `fontaine plugin auto-update` / `marketplace auto-update` and the `/plugins`
+dialog's `a` key write `auto_update = false` on an entry; none of these is meant to be edited by
+hand.
 
 Plugin names are unique across marketplaces (component names are `plugin:name`), and marketplace
 names are unique. A path-source plugin lives inside its marketplace repository and shares its pin;
@@ -110,7 +111,8 @@ names are unique. A path-source plugin lives inside its marketplace repository a
 ## Commands
 
 Plugins and marketplaces are managed from the command line, outside any session, or from inside
-the terminal UI with [`/plugin`](#in-the-terminal-ui), which also loads, reloads and unloads the
+the terminal UI with the [`/plugins` dialog](#in-the-terminal-ui) and its text commands
+[`/plugin` and `/skills trust`](#in-the-terminal-ui), which also load, reload and unload the
 result in the running session. The staged [auto-update](#auto-update) pass is the only change a
 session makes on its own, and it applies only when you run `/reload-plugins` or start the next
 session.
@@ -130,7 +132,8 @@ session.
 | `fontaine plugin list [--format json]` | Name, marketplace, pinned short sha, enabled, component counts; `held <sha>` marks a plugin with a newer revision auto-update refused to apply, and `auto-update off` an opt-out. The JSON adds `held_pin` and `auto_update` (plugins and marketplaces). |
 
 Install and update print what the plugin brings (the terminal UI shows the same list in a
-confirmation, see [`/plugin`](#in-the-terminal-ui)): counts of skills, agents, styles, hooks, servers,
+confirmation, see [`/plugin`](#in-the-terminal-ui); Enter on a plugin offered by a marketplace in
+the `/plugins` dialog installs it through the same confirmation): counts of skills, agents, styles, hooks, servers,
 its deny/ask and guardian additions, every hook command, every MCP server definition and language
 server command, the `!` command lines of its skills and commands, the environment variables it
 reads (names only, never values) and every warning the load collected, so the approval is an
@@ -140,8 +143,20 @@ because the registry keeps only a hash of it.
 
 ### In the terminal UI
 
-`/plugin` manages plugins from inside a session and applies the result to it at once, without
-losing the conversation. `/plugin` alone lists them, as `/plugins` does.
+`/plugins` opens the plugins dialog: the installed plugins and registered marketplaces in one
+grouped list, with the selected plugin or marketplace in full on the right. From there you install,
+update, enable, disable and uninstall plugins, add, update and remove marketplaces, flip
+auto-update, reload the session and grant or revoke skill trust; every action drives the same code
+path and the same approval dialogs as the `/plugin` and `/skills trust` text commands; install,
+update, enable, disable, uninstall, marketplace changes and reload apply to the session at once,
+without losing the conversation, while a skill trust grant or revocation applies from the next
+`/reload-plugins` (or the next session start). Uninstall, marketplace removal
+and trust revocation ask the dialog's own `y`/`n` confirmation. The dialog cannot be used on a
+remote device; bare `/plugin` is the text fallback there.
+
+The text commands keep working unchanged for scripting and for a device: `/plugin` alone prints
+the installed plugin list (as it always has), and `/plugin <subcommand>` and `/skills trust` do the
+same work from the prompt line.
 
 | Command | Effect |
 |---|---|
@@ -154,6 +169,44 @@ losing the conversation. `/plugin` alone lists them, as `/plugins` does.
 | `/plugin marketplace update [<name>]` | Moves the pin to the upstream revision; installed plugins are not touched. |
 | `/plugin marketplace remove <name>` | Refuses while an installed plugin names it; else drops the clone and the entry. |
 | `/reload-plugins` | Applies what changed on disk: staged auto-updates, and added, edited or removed skills, agents and output styles in your user and project directories and in plugins. |
+
+In the `/plugins` dialog, the list holds the installed plugins (then `+ add marketplace`) and the
+registered marketplaces. From 100 columns the selection is shown in full on the right; narrower, and
+in screen-reader mode, the list is alone and Enter opens the entry, with Esc going back.
+
+| Where | Key | Action |
+|---|---|---|
+| List | ↑↓ PgUp/PgDn `k`/`j` | Move the selection |
+| List | Tab, →, Enter | Open the selected plugin or marketplace detail |
+| List, plugin | `e` | Enable or disable it |
+| List, plugin | `u` | Update that plugin |
+| List | `U` | Update every installed plugin |
+| List, plugin | `x` | Uninstall it, after `y`/`n` confirmation |
+| List, marketplace | `u` | Move its pin to the upstream revision |
+| List | `a` | Flip the selected plugin's or marketplace's auto-update opt-out; on a row governed by `[plugins] auto_update = false` it only says so |
+| List, marketplace | `x` | Remove it, after `y`/`n` confirmation (refused while a plugin installed from it remains) |
+| List, `+ add marketplace` | Enter | Type the url or path, then an optional name |
+| List | `r` | Reload, as `/reload-plugins` does |
+| Detail, plugin | ↑↓ | Move between its loaded skills |
+| Detail, plugin skill | `t` | Trust or re-trust that skill through the `/skills trust` dialog |
+| Detail, plugin (enabled) | `T` | Trust every skill of the plugin (`<plugin>:*`) |
+| Detail, plugin skill | `x` | Revoke that skill's trust, after `y`/`n` confirmation |
+| Detail, marketplace | ↑↓ PgUp/PgDn | Move between the plugins it offers |
+| Detail, marketplace offered plugin | Enter, `i` | Install it (`<name>@<marketplace>`) through the install dialogs |
+| Detail | Esc | Back to the list |
+
+From the list Esc closes the dialog; in the detail, the add-marketplace form and the
+yes/no confirmations it goes back or cancels instead.
+
+The detail shows a plugin's source, pin, update line (`up to date`, `staged <pin>`, `held <pin>` or
+both), effective auto-update (`on`, `off (opt-out)` or `off ([plugins] auto_update)`), component
+counts and each loaded skill with the trust recorded for it; a disabled plugin lists no skill rows
+(enable it with `e` to see or trust them). A trust change shows `(reload to apply)` on the skill row
+until `r` or the next session start. A marketplace's detail shows its url, pin, staged revision,
+auto-update, installed plugins and the plugins its catalog offers, with installed ones marked and
+the rest installable from there. The bottom line reports each action's outcome, in the warning
+colour when it failed; a trust record that cannot be read is shown there once, warning that every
+skill reads untrusted until it is fixed.
 
 Every successful change then runs the same live apply as `/reload-plugins`: the plugin's skills,
 agents, hooks, deny/ask rules, guardian additions and MCP servers are loaded, reloaded or
@@ -250,8 +303,9 @@ failure.
 **Opting out.** `[plugins] auto_update = false` in the
 [user config](configuration.md#plugins) turns it off everywhere (a project file or `--settings`
 cannot set it). `fontaine plugin auto-update <name> no` and `fontaine plugin marketplace
-auto-update <name> no` opt out one entry; `yes` removes the override. A manual `plugin update` or
-`marketplace update` works regardless and discards any staged revision of its entry.
+auto-update <name> no`, and the `/plugins` dialog's `a` key, opt out one entry; `yes` removes the
+override. A manual `plugin update` or `marketplace update` works regardless and discards any staged
+revision of its entry.
 
 ## What install approves
 
@@ -279,7 +333,9 @@ the same dialog as `/skills trust`; a trust you give applies when the install fi
 a skill you decline stays untrusted. `fontaine plugin install` asks once for all of the plugin's
 such skills when it has a terminal; without one it trusts nothing and prints a hint. Later,
 `fontaine plugin trust <plugin>:<skill>` (or `trust <plugin>` or `trust <plugin>:*` for the skills it has now) honours a
-skill's `allowed-tools`, and `fontaine plugin untrust <name>` (or `<plugin>:*`) takes it back. A skill the plugin adds later, or changes on update, is untrusted until you
+skill's `allowed-tools`, and `fontaine plugin untrust <name>` (or `<plugin>:*`) takes it back. In the
+`/plugins` dialog, `t` on a skill row trusts or re-trusts it, `T` trusts every skill of an enabled
+plugin, and `x` on a skill row revokes its trust after a confirmation. A skill the plugin adds later, or changes on update, is untrusted until you
 trust it again. A skill's body can change on an auto-update without a prompt, which is why the
 trust is pinned to a digest and not to the plugin. What trust does, and what it does not, is in
 [Trusted skills](extensions.md#trusted-skills).
@@ -354,5 +410,6 @@ above for the supported hook-matcher subset and source types; what Fontaine refu
 naming the entry, and what it cannot map is skipped with a warning. See
 [Extensions](extensions.md) for how the individual component files are read.
 
-The terminal UI lists installed plugins with `/plugins`, manages them with
-[`/plugin`](#in-the-terminal-ui) and applies changes with `/reload-plugins`; see [the TUI](tui.md).
+The terminal UI's `/plugins` dialog views and manages installed plugins, marketplaces and skill
+trust, its [`/plugin`](#in-the-terminal-ui) and `/skills trust` text commands do the same from the
+prompt line, and `/reload-plugins` applies changes; see [the TUI](tui.md).

@@ -1366,6 +1366,52 @@ pub fn set_enabled(config_dir: &Path, name: &str, enabled: bool) -> Result<()> {
     Ok(())
 }
 
+/// Sets one plugin's auto-update: `on` clears the per-entry opt-out so `[plugins] auto_update`
+/// decides again, `off` writes `Some(false)`. `global` is the caller's `[plugins] auto_update`,
+/// which the registry does not hold; the returned state is the entry's effective one.
+pub fn set_plugin_auto_update(
+    config_dir: &Path,
+    name: &str,
+    on: bool,
+    global: bool,
+) -> Result<crate::core::plugin_rows::AutoUpdate> {
+    let _lock = lock_registry(config_dir)?;
+    let mut registry = plugins::read_registry(config_dir)?;
+    let at = registry
+        .plugin
+        .iter()
+        .position(|p| p.name == name)
+        .ok_or_else(|| OpError::msg(format!("no plugin named `{name}` is installed")))?;
+    let entry = &mut registry.plugin[at];
+    entry.auto_update = (!on).then_some(false);
+    let state = crate::core::plugin_rows::effective_auto_update(entry.auto_update, global);
+    plugins::write_registry(config_dir, &registry)?;
+    Ok(state)
+}
+
+/// Sets one marketplace's auto-update, as [`set_plugin_auto_update`] does for a plugin.
+pub fn set_marketplace_auto_update(
+    config_dir: &Path,
+    name: &str,
+    on: bool,
+    global: bool,
+) -> Result<crate::core::plugin_rows::AutoUpdate> {
+    let _lock = lock_registry(config_dir)?;
+    let mut registry = plugins::read_registry(config_dir)?;
+    let at = registry
+        .marketplace
+        .iter()
+        .position(|m| m.name == name)
+        .ok_or_else(|| {
+            OpError::unknown_marketplace(format!("no marketplace named `{name}` is registered"))
+        })?;
+    let entry = &mut registry.marketplace[at];
+    entry.auto_update = (!on).then_some(false);
+    let state = crate::core::plugin_rows::effective_auto_update(entry.auto_update, global);
+    plugins::write_registry(config_dir, &registry)?;
+    Ok(state)
+}
+
 /// How long a leftover backup, scratch or staged directory may sit before it is removed.
 const LEFTOVER_AGE: Duration = Duration::from_secs(24 * 60 * 60);
 

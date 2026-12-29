@@ -28,8 +28,8 @@ Files in these directories:
 |---|---|
 | `<config dir>/config.toml` | The user settings file. |
 | `<config dir>/mcp-local.toml` | The [local-scope MCP servers](mcp.md#scopes), keyed by workspace root, written by `fontaine mcp add`. Readable by the current user only; the agent's file tools cannot write it unprompted. It is not a settings file. |
-| `<config dir>/plugins.toml` | The [plugin and marketplace](plugins.md) registry, written by the `fontaine plugin` CLI and by the [plugin auto-update](plugins.md#auto-update) pass. It is not a settings file. |
-| `<config dir>/skill-trust.toml` | The skills whose `allowed-tools` you trusted, each pinned to a digest of the skill file (see [Skill trust](#skill-trust)). Written by `fontaine plugin trust` and `/skills trust`; not a settings file, and not the workspace `trust.toml`. |
+| `<config dir>/plugins.toml` | The [plugin and marketplace](plugins.md) registry, written by the `fontaine plugin` CLI, `/plugin`, the [`/plugins` dialog](plugins.md#in-the-terminal-ui) and the [plugin auto-update](plugins.md#auto-update) pass. It is not a settings file. |
+| `<config dir>/skill-trust.toml` | The skills whose `allowed-tools` you trusted, each pinned to a digest of the skill file (see [Skill trust](#skill-trust)). Written by `fontaine plugin trust`, `/skills trust` and the [`/plugins` dialog](plugins.md#in-the-terminal-ui)'s `t`/`T` and `x`; not a settings file, and not the workspace `trust.toml`. |
 | `<data dir>/trust.toml` | Workspace trust record (see [Workspace trust](#workspace-trust)). |
 | `<data dir>/credentials.toml` | Stored API keys (see [Credentials](#credentials)). |
 | `<data dir>/claude-cache-verdicts.json` | The Claude CLI versions, each with the reminder wording it replayed, that a `claude-subscription` account's [cache self-check](claude-subscription.md#supported-cli-versions) found not reading the replayed context back, so a restart keeps the fallback layout; entries expire after 7 days, and a new wording starts clean. Readable by the current user only; safe to delete. |
@@ -1367,7 +1367,8 @@ max_file_bytes = 5242880
 
 Updating changes code you approved at install, so only the user file can set it; a repository and
 `--settings` cannot. One marketplace or plugin can opt out on its own with `fontaine plugin
-marketplace auto-update <name> no` or `fontaine plugin auto-update <name> no`.
+marketplace auto-update <name> no`, `fontaine plugin auto-update <name> no`, or the [`/plugins`
+dialog](plugins.md#in-the-terminal-ui)'s `a` key.
 
 ```toml
 [plugins]
@@ -1545,7 +1546,8 @@ of Up and Down.
 
 Which skills have had their [`allowed-tools` honoured](extensions.md#trusted-skills) is kept in
 `<config dir>/skill-trust.toml`, outside every repository and apart from the workspace
-`trust.toml`. `fontaine plugin trust` and the terminal UI's `/skills trust` write it; nothing in a
+`trust.toml`. `fontaine plugin trust`, the terminal UI's `/skills trust`, and the [`/plugins`
+dialog](plugins.md#in-the-terminal-ui)'s `t`/`T` grants and `x` revocation write it; nothing in a
 project scope can read it into a grant. A record for a project skill is ignored with a warning.
 
 ```toml skill-trust.toml

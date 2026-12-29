@@ -3,10 +3,12 @@ use std::ops::ControlFlow;
 use crate::dialogs::{Dialog, DialogKind};
 use fontaine_sdk::core::agent::AgentRuntime;
 use fontaine_sdk::core::extensions::Scope;
-use fontaine_sdk::core::skill_trust::{self, TrustState};
+use fontaine_sdk::core::skill_trust::{self, TrustedSkills};
+use fontaine_sdk::tools::error_chain::chain;
 
 use crate::app::DialogAnswer;
 use crate::skill_trust_prompt::{self, SkillTrustFooter};
+use crate::ui::commands::plugin::{PluginNotice, PluginOutcome};
 use crate::{Action, Ui};
 
 impl<R: FnMut(&mut crate::App)> Ui<R> {
@@ -26,12 +28,33 @@ impl<R: FnMut(&mut crate::App)> Ui<R> {
             return ControlFlow::Continue(());
         };
         let extensions = runtime.extensions();
+        let outcome = self
+            .trust_skills(runtime, target, &extensions.trusted)
+            .await;
+        if outcome.quit {
+            ControlFlow::Break(())
+        } else {
+            ControlFlow::Continue(())
+        }
+    }
+
+    /// Resolves `target`, shows the trust dialog for the skills in `trusted` that are not
+    /// trusted at their current version, and records trust on `y`. Every line goes to the
+    /// transcript here; the returned notice is the outcome for the `/plugins` screen.
+    pub(crate) async fn trust_skills(
+        &mut self,
+        runtime: &AgentRuntime,
+        target: &str,
+        trusted: &TrustedSkills,
+    ) -> PluginOutcome {
+        let extensions = runtime.extensions();
         let targets = match skill_trust::trust_targets(&extensions, &runtime.plugin_names(), target)
         {
             Ok(targets) => targets,
             Err(e) => {
-                self.app.transcript.error(e.to_string());
-                return ControlFlow::Continue(());
+                let notice = PluginNotice::failed(e.to_string());
+                self.app.transcript.error(notice.text.clone());
+                return PluginOutcome::done(notice);
             }
         };
         let plugin_form = target.ends_with(":*")
@@ -41,16 +64,20 @@ impl<R: FnMut(&mut crate::App)> Ui<R> {
         let plugin = target.strip_suffix(":*").unwrap_or(target);
         let pending: Vec<_> = targets
             .into_iter()
-            .filter(|skill| extensions.trust_state(skill) != TrustState::Trusted)
-            .map(|skill| (skill, extensions.trusted.record(&skill.name)))
+            .filter(|skill| {
+                trusted.state(&skill.name, skill.scope, &skill.digest)
+                    != skill_trust::TrustState::Trusted
+            })
+            .map(|skill| (skill, trusted.record(&skill.name)))
             .collect();
         if pending.is_empty() {
-            self.app.transcript.notice(if plugin_form {
+            let notice = PluginNotice::ok(if plugin_form {
                 format!("every skill of `{plugin}` is already trusted at this version")
             } else {
                 format!("`{target}` is already trusted at this version")
             });
-            return ControlFlow::Continue(());
+            self.app.transcript.notice(notice.text.clone());
+            return PluginOutcome::done(notice);
         }
         if let [(skill, previous)] = pending.as_slice() {
             self.app
@@ -76,7 +103,7 @@ impl<R: FnMut(&mut crate::App)> Ui<R> {
             self.draw(runtime);
             let Some(input) = self.input.recv().await else {
                 self.app.dialogs.close(DialogKind::SkillTrust);
-                return ControlFlow::Continue(());
+                return PluginOutcome::done(PluginNotice::ok("trust not recorded"));
             };
             match self.dialog_input(runtime, input) {
                 Action::Dialog(DialogAnswer::SkillTrust(true)) => {
@@ -84,12 +111,12 @@ impl<R: FnMut(&mut crate::App)> Ui<R> {
                         .iter()
                         .map(|(skill, _)| skill_trust::record_of(skill))
                         .collect();
-                    match skill_trust::trust(runtime.config_dir(), records) {
+                    let notice = match skill_trust::trust(runtime.config_dir(), records) {
                         Ok(()) => {
                             for (skill, _) in &pending {
                                 runtime.state.record_skill_trust(&skill.name, &skill.digest);
                             }
-                            self.app.transcript.notice(match pending.as_slice() {
+                            PluginNotice::ok(match pending.as_slice() {
                                 [(skill, _)] => format!(
                                     "`{}` trusted: its allowed-tools count after /reload-plugins or from the next session start",
                                     skill.name
@@ -98,20 +125,26 @@ impl<R: FnMut(&mut crate::App)> Ui<R> {
                                     "trusted {} skills of `{plugin}`: their allowed-tools count after /reload-plugins or from the next session start",
                                     many.len()
                                 ),
-                            });
+                            })
                         }
-                        Err(e) => self.app.transcript.error(format!(
+                        Err(e) => PluginNotice::failed(format!(
                             "could not record the trust: {}",
-                            fontaine_sdk::tools::error_chain::chain(&e)
+                            chain(&e)
                         )),
+                    };
+                    if notice.failed {
+                        self.app.transcript.error(notice.text.clone());
+                    } else {
+                        self.app.transcript.notice(notice.text.clone());
                     }
-                    return ControlFlow::Continue(());
+                    return PluginOutcome::done(notice);
                 }
                 Action::Dialog(DialogAnswer::SkillTrust(false)) => {
-                    self.app.transcript.notice("trust not recorded");
-                    return ControlFlow::Continue(());
+                    let notice = PluginNotice::ok("trust not recorded");
+                    self.app.transcript.notice(notice.text.clone());
+                    return PluginOutcome::done(notice);
                 }
-                Action::Quit => return ControlFlow::Break(()),
+                Action::Quit => return PluginOutcome::quit(PluginNotice::ok("trust not recorded")),
                 _ => {}
             }
         }

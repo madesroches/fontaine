@@ -150,9 +150,12 @@ pub enum Record {
         name: String,
         digest: String,
     },
-    /// The human installed, updated, removed, enabled or disabled a plugin, or reloaded the
-    /// plugins, in the TUI. `op` is `install`, `update`, `uninstall`, `enable`, `disable` or
-    /// `reload`; `plugin` and `fingerprint` are empty when the operation names none.
+    /// The human installed, updated, removed, enabled or disabled a plugin, changed or removed
+    /// a marketplace, flipped an entry's auto-update, reloaded the plugins or revoked a skill's
+    /// trust in the TUI. `op` is `install`, `update`, `uninstall`, `enable`, `disable`,
+    /// `marketplace-add`, `marketplace-update`, `marketplace-remove`, `auto-update`, `reload`
+    /// or `untrust`; `plugin` holds the plugin, marketplace or skill name, and `fingerprint` is
+    /// empty when the operation names none.
     PluginChange {
         op: String,
         plugin: String,

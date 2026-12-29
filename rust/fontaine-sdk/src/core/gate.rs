@@ -1040,8 +1040,9 @@ impl SessionState {
         crate::core::permissions::record_decision(self, &record);
     }
 
-    /// Records a plugin install, update, removal, enable, disable or reload, in the ledger and
-    /// the audit log. The human typed the command; this is the evidence that it ran.
+    /// Records a plugin install, update, removal, enable, disable, marketplace change,
+    /// auto-update flip, reload or trust revocation, in the ledger and the audit log. The human
+    /// asked for it; this is the evidence that it ran.
     pub fn record_plugin_change(&self, op: &str, plugin: &str, fingerprint: &str) {
         self.append(Record::PluginChange {
             op: op.to_string(),

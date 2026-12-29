@@ -44,6 +44,7 @@ impl<R: FnMut(&mut App)> Ui<R> {
                 SessionChange::ResumeSession(id) => self.pending_resume = Some(id),
                 SessionChange::Accounts(request) => self.queue_accounts(request),
                 SessionChange::Roles(request) => self.pending_roles.push_back(request),
+                SessionChange::Plugins(request) => self.pending_plugins.push_back(request),
                 SessionChange::Config(change) => self.pending_config.push_back(change),
                 SessionChange::OpenPicker(slot) => {
                     self.pending_config.push_back(ConfigKey::OpenPicker(slot));
@@ -77,6 +78,9 @@ impl<R: FnMut(&mut App)> Ui<R> {
             SessionChange::OpenPicker(slot) => self.open_config_picker(runtime, slot).await,
             SessionChange::OpenAccounts => self.open_accounts(runtime, None).await,
             SessionChange::Roles(request) => self.roles_request(runtime, request).await,
+            SessionChange::Plugins(request) => {
+                Box::pin(self.plugins_request(runtime, request)).await
+            }
             SessionChange::OpenRoles => self.open_roles(runtime, None).await,
             SessionChange::ResumeSession(id) => {
                 return Some(Action::Session(SessionChange::ResumeSession(id)));
