@@ -90,13 +90,10 @@ it has entries.
 
 ## Releasing
 
-Cutting a release is the maintainer's job. The maintainer starts a release by merging the release
-PR, and the release App creates the tag; nobody tags on someone else's behalf.
-
-An agent may run `.github/scripts/release-prepare.sh`, review the changelog and open the release PR.
-The release automation setup below, the merge, and the checks after it stay with the maintainer:
-merging the PR starts the release, and the tag, draft release and crates.io version it produces are
-not undone automatically.
+Cutting a release is the maintainer's job; the checklist below is written for the maintainer or for
+an agent working on their behalf. Merging the release PR starts the release, and the release App
+creates the tag; nobody tags by hand. The tag, draft release and crates.io version a release
+produces are not undone automatically.
 
 ### Cutting a release
 
@@ -112,9 +109,9 @@ not undone automatically.
       embedders** entries: each one says what callers must change.
 - [ ] Open the PR `Release X.Y.Z` and wait for `plan` and `package-crate`. Both are required
       checks, so a red release PR cannot be merged.
-- [ ] **Maintainer:** merge it. Check that `Release tag` creates `vX.Y.Z` on the merge commit and
-      `Release` runs through `sign`, `host`, `verify-draft`, `publish` and `publish-crate` with no
-      approval prompt.
+- [ ] Merge it; this starts the release. Check that `Release tag` creates `vX.Y.Z` on the merge
+      commit and `Release` runs through `sign`, `host`, `verify-draft`, `publish` and
+      `publish-crate` with no approval prompt.
 - [ ] Check the published release: its notes come from the changelog section, every target has its
       archive plus `.minisig`, `latest.json` names the new version, the installers work, and
       crates.io lists `fontaine-sdk X.Y.Z`.
