@@ -170,7 +170,7 @@ pub enum PluginsKey {
     SetAutoUpdate { target: AutoTarget, on: bool }, // Plugin(String) | Marketplace(String)
     Reload,
     Trust(String),                                // "<plugin>:<skill>" or "<plugin>:*", as /skills trust takes it
-    Untrust(Vec<String>),                         // skill names to revoke
+    Untrust(String),                              // skill name to revoke
 }
 
 pub enum Outcome {
@@ -200,7 +200,7 @@ Keys:
 | Detail (plugin) | ↑↓ | move between skills |
 | Detail (plugin), skill row | `t` | Trust("<skill name>") |
 | Detail (plugin, enabled) | `T` | Trust("<plugin>:*") (a disabled plugin's detail binds no `T`) |
-| Detail (plugin), skill row | `x` | confirm `Revoke the trust of \`name\`?`, then Untrust([name]) |
+| Detail (plugin), skill row | `x` | confirm `Revoke the trust of \`name\`?`, then Untrust(name) |
 | Detail (marketplace) | ↑↓ PgUp/PgDn | move between offered plugins |
 | Detail (marketplace), offered row | Enter, `i` | Install("<name>@<marketplace>") on a row not installed; a notice on one already installed |
 | Detail | Esc | back to the list |
@@ -213,7 +213,7 @@ reaches the ledger. A flip's notice is worded from the resulting effective state
 The `U` (`Update { only: None }`) notice is the per-plugin outcome lines — `moved to <pin>`,
 `already up to date (<pin>)`, `cancelled`, or the error — one per plugin in order, joined into the
 single notice, with `failed: true` when any plugin failed or the registry could not be read, and
-`failed: false`; with no plugins installed it is `no plugins are installed`.
+`failed: false` otherwise; with no plugins installed it is `no plugins are installed`.
 
 Every request sets `busy` (keys ignored except Esc, as accounts/roles); `Outcome::Notice` clears
 it and `Outcome::Rows` on its own does not, as with accounts and roles. The host delivers one
@@ -277,10 +277,10 @@ screen, which returns unchanged when the dialog closes.
   when the request arrives — nothing retains the record `open_plugins` read, and the session's
   `runtime.extensions().trusted` is the stale snapshot — warning the transcript when that load
   carries a warning and passing the record it returned, so `t`/`T` grants whatever the row shows as
-  untrusted or stale. `PluginsKey::Untrust(names)` calls
-  `skill_trust::untrust(config_dir, &names)`, warns for names that had no record, records each
-  removal, and reports "revoked the trust of N skill(s); it takes effect after /reload-plugins or
-  from the next session start".
+  untrusted or stale. `PluginsKey::Untrust(name)` calls
+  `skill_trust::untrust(config_dir, &[name])`, warns when that name had no record, records the
+  removal, and reports "revoked the trust of `name`; it takes effect after /reload-plugins or from
+  the next session start".
 - `Close` clears `app.plugins`.
 
 ### 4. Commands, devices and the text forms (`commands.rs`, `ui/mod.rs`)
@@ -405,7 +405,8 @@ command with its error chain and `EXIT_CONFIG` rather than assuming the global i
   `tests/common/mod.rs`
 - `docs/plugins.md`, `docs/tui.md`, `docs/architecture.md`, `docs/extensions.md`,
   `docs/configuration.md`, `docs/hooks.md`, `docs/mcp.md`, `docs/remote.md`,
-  `tasks/fontaine_harness_plan.md` (Decisions), `CHANGELOG.md`
+  `research/research-claude-code-parity.md`, `tasks/fontaine_harness_plan.md` (Decisions),
+  `CHANGELOG.md`
 
 ## Decisions
 
@@ -433,8 +434,9 @@ command with its error chain and `EXIT_CONFIG` rather than assuming the global i
   until `r` or the next session. Also correct `:144` ("`/plugin` alone lists them, as `/plugins`
   does") and `:357-358` ("The terminal UI lists installed plugins with `/plugins`, manages them with
   `/plugin`"), both untrue once `/plugins` is the dialog. The writers it names are incomplete:
-  the auto-update opt-out paragraph (:251-253) gains the dialog's `a` key, and "Trusting a
-  skill" (:276-282) gains the dialog's `t`/`T` grants and `x` revocation.
+  the auto-update opt-out paragraph (:251-253), `:103-104` and `docs/configuration.md:1366-1370`
+  gain the dialog's `a` key, and "Trusting a skill" (:276-282) gains the dialog's `t`/`T` grants
+  and `x` revocation.
 - `docs/tui.md`: the command rows for `/plugins` (:869) and `/plugin` (:868 — bare lists, argument
   forms unchanged, `/plugins` opens the screen); a new `## Managing plugins` section after
   "Managing model roles" with the layout, the key table and the remote-device note, like the
@@ -473,6 +475,9 @@ command with its error chain and `EXIT_CONFIG` rather than assuming the global i
   `marketplace-update`, `marketplace-remove`, `auto-update`); reason: a registered marketplace's
   offered set and an auto-update opt-out are durable state changes a running session acts on, and
   the dialog's actions must reach the ledger as the text commands' do.
+- `research/research-claude-code-parity.md:342`: the Plugins row drops "read-only `/plugins`" and
+  the "Claude Code's is an interactive manager" contrast, now that `/plugins` is the interactive
+  manager.
 - No new docs page; `docs/SUMMARY.md` and `docs/index.md` are unchanged.
 
 ## Testing Strategy
@@ -511,7 +516,8 @@ marketplace fixture shared from `tests/common` (scratch config dirs, no live API
   and unloads it from the session, `e` again brings it back;
 - installing `tools@local` from the marketplace detail opens the approval dialog in place of the
   screen (`Install plugin `tools``), then the allowed-tools question (`tools:status`), approves,
-  and the plugin's skill is live without restarting;
+  the marketplace detail shows again with `tools` marked installed, and the plugin's skill is live
+  without restarting;
 - an update whose executable surface changed opens `Update plugin`, `n` leaves the pin and `y`
   moves it; an update that changes nothing executable applies without a dialog;
 - trusting a skill of `pair` (installed from the detail with both trust questions declined) shows
@@ -539,11 +545,17 @@ Headless `-p` is untouched (no dialog path); the existing plugin integration tes
 1. In a real tmux at 120×40 and at 80×24, run `cargo run -p fontaine`, then `/plugins`.
    - Expected: two panes at 120 columns. At 80 columns, the list alone, and Enter opens the detail.
    - Esc closes the screen and neither layout leaves stray rows in scrollback.
-   - An install from a marketplace detail opens the reused approval dialog in the screen's place,
-     and the screen returns unchanged when the dialog closes.
    - Why not automated: `AGENTS.md` requires layout bugs to be reproduced in tmux, and scrollback
      is not visible in `TestBackend`.
 
 ## Open Questions
 
-None.
+- Should the skill row's `t` key be gated on `trustable` — and with what notice — or mirror
+  `/skills trust`, which trusts any resolved plugin skill even with an empty rule set? The code
+  cannot settle it: the install path filters by `!declared_tools.is_empty() ||
+  !var_entries.is_empty()` (`skill_trust.rs:123-133`) but `/skills trust` does not — `trust_targets`
+  (`skill_trust.rs:194`) resolves any plugin skill by name and `ui/commands/skills.rs` trusts every
+  resolved target not already trusted — so `t` sent verbatim opens the "Honour the allowed-tools
+  of …?" prompt over an empty rule set and records a trust with no tools. The same hole exists for
+  `x` on a skill row with no record, which routes into the "names that had no record" warning
+  path.
