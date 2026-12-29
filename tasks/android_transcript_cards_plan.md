@@ -134,13 +134,11 @@ drawing and gesture layers never recompute it.
 
 **Tool card order** stays header, args, failure/denial reason, output, clipped note, tail. The
 `job_output` tail is drawn the same folded and expanded: it is a live glance, not the call's
-content, and folding must not hide it. **Empty reasoning:** a settled reasoning entry whose
-shown text is empty draws no block; an empty streaming reasoning entry yields a parts-less
-block that draws nothing, since its rail and triangle need at least one row.
+content, and folding must not hide it. **Empty reasoning:** a reasoning entry whose shown text
+is empty draws no block, streaming or settled, like every other entry that draws nothing.
 
 **Caps.** The preview caps stay as they are — 6 for tool args and tool output, and a new
-`CARD_ROWS: usize = 5` in `select.rs` for reasoning and shell, the count the folded streaming
-preview already shows through `live::last_rows`.
+`CARD_ROWS: usize = 5` in `select.rs` for reasoning and shell.
 
 ### `select::blocks`
 
@@ -168,7 +166,8 @@ composes `copy` from the drawn parts: what is copied is what is on screen at the
 markers included. Reasoning copies its shown text (folded preview or whole, with the marker or
 clipped note); tool and shell copy their first line and body parts as today, the tool tail
 staying out of `copy`. Every entry yields the same number of blocks in both states (one for a
-tool, shell or reasoning entry), so a toggle never shifts a later block's index.
+tool, a shell or a reasoning entry that shows text), so a toggle never shifts a later block's
+index.
 
 `live::tail_rows` passes `|_| false`, so a subagent's tail shows the folded cards' rows as the
 app draws them; its streaming-reasoning special case goes because a streaming reasoning entry is
@@ -256,10 +255,12 @@ tap a card -> its triangle points down, its rail grows to the whole content
 2. **Cards in `select.rs`** — rename the closure to `expanded`; give `Block` the `toggles` field,
    set from hidden rows or a clipped flag; build the reasoning, tool and shell previews and
    wholes with the markers, clipped notes and `copy` as under `select::blocks`; drop the
-   closed-reasoning rule (an empty settled reasoning yields no block); update the doc comments.
+   closed-reasoning rule (an empty reasoning entry yields no block); update the doc comments.
    Update the existing tests and add the new ones.
 3. **Tail** — `rust/fontaine-android/src/live.rs`: `tail_rows` drops its streaming-reasoning
-   special case and passes `|_| false`; adjust its test to expect a folded card's rows.
+   special case and passes `|_| false`; adjust its test to expect a folded card's rows; delete
+   `last_rows` and `last_rows_keep_five_lines_and_ignore_a_trailing_newline` (`LIVE_ROWS` stays
+   for `tail_rows`).
 4. **Epoch and view** — `rust/fontaine-android/src/mirror.rs`: add `transcript_epoch` to `Mirror`,
    bump it for `Truncate`, `AgentGone` and a snapshot; add `epoch` to `View` and take
    `session: Option<SessionKey>` in `Mirror::view`. `rust/fontaine-android/src/app.rs`: pass
@@ -272,8 +273,9 @@ tap a card -> its triangle points down, its rail grows to the whole content
    `reasoning_toggle`, `reasoning_card`, `long_release`, `no_toggle` and the per-entry reasoning
    branch; pass `frame.scale` to `draw_block`, which indents a card's parts and draws its rail
    and triangle; toggle on tap in `selection_gestures` (`&blocks`, `owner`); delete the long-press
-   `toggle_rects` check and the index-shift selection clear; update the comments that name the
-   reasoning button.
+   `toggle_rects` check and the index-shift selection clear; remove the imports the deletions
+   orphan (`HashSet`, `NEUTRAL`, `styled_button` and `crate::live`); update the comments that name
+   the reasoning button.
 7. **Tests** — rewrite the toggle tests in `rust/fontaine-android/src/ui/tests.rs` against block
    spans instead of `rect_of("reasoning-0")`, and add the ones listed under Testing Strategy;
    add the epoch, session and view tests in `mirror/tests.rs` and the block tests in `select.rs`.
@@ -317,7 +319,7 @@ tap a card -> its triangle points down, its rail grows to the whole content
   generation.
 - 2026-12-29: A card with nothing hidden (rows within the preview cap and neither a clipped
   reasoning entry nor a clipped tool output) draws its rail but no triangle and does not toggle;
-  a settled reasoning entry with no text draws no block.
+  a reasoning entry with no shown text draws no block.
 - 2026-12-29: The `job_output` tail is drawn in both states; folding the call does not hide the
   agent it waits on.
 - 2026-12-29: The closed streaming reasoning card is a selectable block (the archived decision's
@@ -332,8 +334,11 @@ tap a card -> its triangle points down, its rail grows to the whole content
 
 - The selection paragraph (lines 187-198): reasoning is selectable whether folded or expanded;
   a card copies as shown; a tap on a card with a selection active only clears the selection; a
-  long press on a card selects it; drop "Holding a reasoning toggle selects nothing" and "opened
-  reasoning".
+  long press on a card selects it; replace the copy parenthetical "the summary, its argument
+  rows, the failure or denial reason, and the first six lines of output" with every row the card
+  draws, the `… +N rows` markers and the `… clipped` note included; drop "toggling a reasoning
+  row", "Holding a reasoning toggle selects nothing" and "opened reasoning", keeping that
+  tapping the transcript or switching agents clears the selection.
 - The tool card paragraph (199-201): first six arg rows and first six output lines, each with
   `… +N rows`, and a tap on the card expands it to every argument row and the whole output the
   host kept, with a `… clipped` note when the host clipped the output.
@@ -354,8 +359,7 @@ All of it is reachable with constructed inputs, so unit tests cover it:
   - foldable: five rows or fewer and not clipped sets `toggles = false`; six does; a clipped
     reasoning entry or a clipped tool output sets `toggles = true` even within the caps, and
     expanding it shows the `… clipped` note.
-  - empty settled reasoning yields no block; empty streaming reasoning yields no parts and
-    `toggles = false`.
+  - empty settled or streaming reasoning yields no block.
   - tool folded: the status-coloured first line, the marked args, the reason and the marked
     output; only args beyond six, output beyond six or a clipped output make it foldable;
     expanded draws every arg row and output line and copies them; a clipped output adds the
