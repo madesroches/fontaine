@@ -1,7 +1,7 @@
 //! The roles screen: the six built-in model roles and the user's own, with the entries of the
-//! selected one. Entries are edited as a draft that `s` saves. It is a pure state machine: keys
-//! and results go in, requests for the host to carry out come out, and nothing here touches a
-//! file or the session. The `/roles` overlay hosts it.
+//! selected one. Entries are edited as a draft that Enter saves. It is a pure state machine:
+//! keys and results go in, requests for the host to carry out come out, and nothing here
+//! touches a file or the session. The `/roles` overlay hosts it.
 
 use fontaine_sdk::agents::registry::valid_role_name;
 use fontaine_sdk::core::model_roles::MAIN_ROLE;
@@ -11,8 +11,9 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 
 use crate::input::typed_char;
-use crate::picker::ListCursor;
+use crate::picker::{ListCursor, MAX_ROWS};
 use crate::text::clip;
+use crate::text_field::{FieldEvent, TextField, caret};
 use crate::theme::Theme;
 
 /// The width from which the list and the detail share the screen.
@@ -77,20 +78,10 @@ enum Confirm {
 
 enum Screen {
     Browse,
-    Name {
-        purpose: NameFor,
-        input: String,
-        error: Option<String>,
-    },
+    Name { purpose: NameFor, field: TextField },
     Confirm(Confirm),
-    Message {
-        text: String,
-        failed: bool,
-    },
-    Referenced {
-        name: String,
-        keys: Vec<String>,
-    },
+    Message { text: String, failed: bool },
+    Referenced { name: String, keys: Vec<String> },
 }
 
 /// The entries of one role while they are being changed.
@@ -125,6 +116,8 @@ pub struct RolesScreen {
     notice: Option<String>,
     /// Whether the last draw had room for the list and the detail side by side.
     wide: std::cell::Cell<bool>,
+    /// The rows PgUp/PgDn move by: the item room of the last draw.
+    page: std::cell::Cell<usize>,
     /// A request is out and the host has not answered.
     busy: bool,
 }
@@ -157,6 +150,7 @@ impl RolesScreen {
             serving,
             notice: None,
             wide: std::cell::Cell::new(true),
+            page: std::cell::Cell::new(MAX_ROWS),
             busy: false,
         };
         if let Some(name) = target.filter(|t| !t.is_empty()) {
@@ -272,6 +266,9 @@ impl RolesScreen {
     fn list_key(&mut self, key: KeyEvent) -> RolesKey {
         self.notice = None;
         let total = self.rows.len() + 1;
+        if self.selected.jump_key(&key, total, self.page.get()) {
+            return RolesKey::None;
+        }
         match key.code {
             KeyCode::Esc => return RolesKey::Close,
             KeyCode::Up | KeyCode::Char('k') => self.selected.step(total, true),
@@ -288,9 +285,9 @@ impl RolesScreen {
                     self.start_add();
                 }
             }
-            KeyCode::Char('a') => self.start_add(),
-            KeyCode::Char('r') => self.start_rename(),
-            KeyCode::Char('d') => self.start_delete(),
+            KeyCode::Char('a') if typed_char(&key) == Some('a') => self.start_add(),
+            KeyCode::Char('r') if typed_char(&key) == Some('r') => self.start_rename(),
+            KeyCode::Char('d') if typed_char(&key) == Some('d') => self.start_delete(),
             _ => {}
         }
         RolesKey::None
@@ -299,8 +296,7 @@ impl RolesScreen {
     fn start_add(&mut self) {
         self.screen = Screen::Name {
             purpose: NameFor::Add,
-            input: String::new(),
-            error: None,
+            field: TextField::default(),
         };
     }
 
@@ -323,8 +319,7 @@ impl RolesScreen {
                     purpose: NameFor::Rename {
                         from: row.name.clone(),
                     },
-                    input: String::new(),
-                    error: None,
+                    field: TextField::default(),
                 }
             }
         }
@@ -357,28 +352,26 @@ impl RolesScreen {
     }
 
     fn name_key(&mut self, key: KeyEvent) -> RolesKey {
-        if key.code == KeyCode::Esc {
-            self.screen = Screen::Browse;
-            return RolesKey::None;
-        }
-        let Screen::Name {
-            purpose,
-            input,
-            error,
-        } = &mut self.screen
-        else {
-            return RolesKey::None;
+        let event = match &mut self.screen {
+            Screen::Name { field, .. } => field.key(&key, |_| true),
+            _ => return RolesKey::None,
         };
-        match key.code {
-            KeyCode::Backspace => {
-                input.pop();
-                *error = None;
+        let renaming = match &self.screen {
+            Screen::Name {
+                purpose: NameFor::Rename { from },
+                ..
+            } => Some(from.clone()),
+            _ => None,
+        };
+        match event {
+            FieldEvent::Cancel => {
+                self.screen = Screen::Browse;
+                RolesKey::None
             }
-            KeyCode::Enter => {
-                let name = input.trim().to_string();
-                let renaming = match purpose {
-                    NameFor::Rename { from } => Some(from.clone()),
-                    NameFor::Add => None,
+            FieldEvent::Submit => {
+                let name = match &self.screen {
+                    Screen::Name { field, .. } => field.input.trim().to_string(),
+                    _ => return RolesKey::None,
                 };
                 let problem = if name.is_empty() {
                     Some("type a name".to_string())
@@ -386,8 +379,8 @@ impl RolesScreen {
                     self.name_problem(&name, renaming.as_deref())
                 };
                 if let Some(problem) = problem {
-                    if let Screen::Name { error, .. } = &mut self.screen {
-                        *error = Some(problem);
+                    if let Screen::Name { field, .. } = &mut self.screen {
+                        field.error = Some(problem);
                     }
                     return RolesKey::None;
                 }
@@ -397,15 +390,10 @@ impl RolesScreen {
                     }
                     None => self.add_role(name),
                 }
+                RolesKey::None
             }
-            _ => {
-                if let Some(c) = typed_char(&key) {
-                    input.push(c);
-                    *error = None;
-                }
-            }
+            FieldEvent::Edited | FieldEvent::Ignored => RolesKey::None,
         }
-        RolesKey::None
     }
 
     /// Opens the entries of a role that has none yet: an undefined built-in is selected where
@@ -446,7 +434,7 @@ impl RolesScreen {
         };
         let what = what.clone();
         match key.code {
-            KeyCode::Char('y') => match what {
+            KeyCode::Char('y') if typed_char(&key) == Some('y') => match what {
                 Confirm::Delete { name } => {
                     self.request(RolesKey::Save(RoleChange::Remove { name }))
                 }
@@ -459,7 +447,11 @@ impl RolesScreen {
                     RolesKey::None
                 }
             },
-            KeyCode::Char('n') | KeyCode::Esc => {
+            KeyCode::Esc => {
+                self.screen = Screen::Browse;
+                RolesKey::None
+            }
+            KeyCode::Char('n') if typed_char(&key) == Some('n') => {
                 self.screen = Screen::Browse;
                 RolesKey::None
             }
@@ -475,20 +467,30 @@ impl RolesScreen {
         };
         draft.status = None;
         let total = draft.entries.len() + 1;
+        if draft.selected.jump_key(&key, total, self.page.get()) {
+            return RolesKey::None;
+        }
         let shift = key.modifiers.contains(KeyModifiers::SHIFT);
+        let removing = key.code == KeyCode::Delete
+            || (key.code == KeyCode::Char('x') && typed_char(&key) == Some('x'));
         match key.code {
             KeyCode::Esc | KeyCode::Tab | KeyCode::Left => self.back_from_entries(),
             KeyCode::Up if shift => move_entry(draft, true, read_only),
             KeyCode::Down if shift => move_entry(draft, false, read_only),
-            KeyCode::Char('K') => move_entry(draft, true, read_only),
-            KeyCode::Char('J') => move_entry(draft, false, read_only),
+            KeyCode::Char('K') if typed_char(&key) == Some('K') => {
+                move_entry(draft, true, read_only)
+            }
+            KeyCode::Char('J') if typed_char(&key) == Some('J') => {
+                move_entry(draft, false, read_only)
+            }
             KeyCode::Up | KeyCode::Char('k') => draft.selected.step(total, true),
             KeyCode::Down | KeyCode::Char('j') => draft.selected.step(total, false),
-            KeyCode::Char('a') => return self.pick_entry(),
+            KeyCode::Char('a') if typed_char(&key) == Some('a') => return self.pick_entry(),
             KeyCode::Enter if draft.selected.get() == draft.entries.len() => {
                 return self.pick_entry();
             }
-            KeyCode::Delete | KeyCode::Char('x') => {
+            KeyCode::Enter => return self.save(),
+            _ if removing => {
                 if read_only {
                     draft.status = Some("read-only".to_string());
                 } else if draft.selected.get() < draft.entries.len() {
@@ -498,7 +500,6 @@ impl RolesScreen {
                         .set(draft.selected.get().min(draft.entries.len()));
                 }
             }
-            KeyCode::Char('s') => return self.save(),
             _ => {}
         }
         RolesKey::None
@@ -553,9 +554,8 @@ impl RolesScreen {
         if self.busy {
             return;
         }
-        if let Screen::Name { input, error, .. } = &mut self.screen {
-            input.push_str(text.replace(['\r', '\n'], "").trim());
-            *error = None;
+        if let Screen::Name { field, .. } = &mut self.screen {
+            field.paste(text.replace(['\r', '\n'], "").trim());
         }
     }
 
@@ -687,6 +687,7 @@ impl RolesScreen {
                     out.push(Line::styled(clip(notice, width), warn));
                 }
                 let room = max_rows.saturating_sub(out.len()).max(1);
+                self.page.set(room);
                 if self.wide.get() {
                     out.extend(self.wide_body(width, room, theme));
                 } else if self.focus == Focus::Entries {
@@ -696,17 +697,18 @@ impl RolesScreen {
                 }
                 out
             }
-            Screen::Name {
-                purpose,
-                input,
-                error,
-            } => {
+            Screen::Name { purpose, field } => {
                 let (title, renaming) = match purpose {
                     NameFor::Add => ("add a role".to_string(), None),
                     NameFor::Rename { from } => (format!("rename `{from}`"), Some(from.as_str())),
                 };
-                let mut out = vec![line(title), line(format!("name: {input}▏"))];
-                let problem = error
+                let input = &field.input;
+                let mut out = vec![
+                    line(title),
+                    line(format!("name: {}", caret(input, field.cursor))),
+                ];
+                let problem = field
+                    .error
                     .clone()
                     .or_else(|| self.name_problem(input.trim(), renaming));
                 match problem {
@@ -1072,7 +1074,7 @@ impl RolesScreen {
     /// The text field while a name is being typed: its prompt and the text.
     pub fn field(&self) -> Option<(&'static str, String)> {
         match &self.screen {
-            Screen::Name { input, .. } => Some(("name: ", input.clone())),
+            Screen::Name { field, .. } => Some(("name: ", field.input.clone())),
             _ => None,
         }
     }
@@ -1083,15 +1085,17 @@ impl RolesScreen {
         let text = match &self.screen {
             Screen::Browse if self.focus == Focus::Entries => {
                 if read_only {
-                    "↑↓ entry · Esc back"
+                    "↑↓ PgUp/PgDn entry · Esc back"
                 } else {
-                    "↑↓ entry · Shift-↑↓ move · a add entry · Del remove · s save · Esc back (asks to discard)"
+                    "↑↓ PgUp/PgDn entry · Shift-↑↓ move · a add entry · Del/x remove · Enter save · Esc back (asks to discard)"
                 }
             }
             Screen::Browse if self.wide.get() => {
-                "↑↓ role · Tab entries · a add role · r rename · d delete · Esc close"
+                "↑↓ PgUp/PgDn role · Tab entries · a add role · r rename · d delete · Esc close"
             }
-            Screen::Browse => "↑↓ role · Enter open · a add role · r rename · d delete · Esc close",
+            Screen::Browse => {
+                "↑↓ PgUp/PgDn role · Enter open · a add role · r rename · d delete · Esc close"
+            }
             Screen::Name { .. } => "type a name · Enter next · Esc cancel",
             Screen::Confirm(_) => "y confirm · n/Esc cancel",
             Screen::Message { .. } | Screen::Referenced { .. } => "press any key",
@@ -1236,7 +1240,7 @@ mod tests {
                 .any(|l| l.contains("`coding` is already defined"))
         );
         s.handle_key(key(KeyCode::Enter));
-        assert!(matches!(s.screen, Screen::Name { error: Some(_), .. }));
+        assert!(matches!(&s.screen, Screen::Name { field, .. } if field.error.is_some()));
         for _ in 0..6 {
             s.handle_key(key(KeyCode::Backspace));
         }
@@ -1256,10 +1260,7 @@ mod tests {
             }
         );
         s.finish(RolesOutcome::Picked("a/haiku".into()));
-        assert_eq!(
-            s.handle_key(key(KeyCode::Char('s'))),
-            set("fast", &["a/haiku"])
-        );
+        assert_eq!(s.handle_key(key(KeyCode::Enter)), set("fast", &["a/haiku"]));
     }
 
     #[test]
@@ -1298,7 +1299,7 @@ mod tests {
         s.handle_key(key(KeyCode::Delete));
         assert_eq!(s.draft.as_ref().unwrap().entries, ["b/kimi", "c/new"]);
         assert_eq!(
-            s.handle_key(key(KeyCode::Char('s'))),
+            s.handle_key(key(KeyCode::Enter)),
             set("coding", &["b/kimi", "c/new"])
         );
         // The host answers, and the screen returns to the list on the saved role.
@@ -1323,7 +1324,7 @@ mod tests {
                 .unwrap()
                 .contains("already")
         );
-        assert_eq!(s.handle_key(key(KeyCode::Char('s'))), RolesKey::None);
+        assert_eq!(s.handle_key(key(KeyCode::Enter)), RolesKey::None);
         assert!(
             s.draft
                 .as_ref()
@@ -1332,18 +1333,6 @@ mod tests {
                 .as_ref()
                 .unwrap()
                 .contains("nothing changed")
-        );
-        s.handle_key(key(KeyCode::Delete));
-        s.handle_key(key(KeyCode::Delete));
-        assert_eq!(s.handle_key(key(KeyCode::Char('s'))), RolesKey::None);
-        assert!(
-            s.draft
-                .as_ref()
-                .unwrap()
-                .status
-                .as_ref()
-                .unwrap()
-                .contains("at least one")
         );
     }
 
@@ -1386,7 +1375,7 @@ mod tests {
         }
         typed(&mut s, "advisor");
         s.handle_key(key(KeyCode::Enter));
-        assert!(matches!(s.screen, Screen::Name { error: Some(_), .. }));
+        assert!(matches!(&s.screen, Screen::Name { field, .. } if field.error.is_some()));
         for _ in 0..7 {
             s.handle_key(key(KeyCode::Backspace));
         }
@@ -1471,7 +1460,7 @@ mod tests {
         select(&mut s, "coding");
         s.handle_key(key(KeyCode::Tab));
         s.handle_key(key(KeyCode::Delete));
-        s.handle_key(key(KeyCode::Char('s')));
+        s.handle_key(key(KeyCode::Enter));
         s.finish(RolesOutcome::Failed("reaches itself".into()));
         assert!(!s.busy);
         assert!(text(&s, 80).iter().any(|l| l.contains("✗ reaches itself")));
@@ -1483,7 +1472,7 @@ mod tests {
         let mut s = screen();
         select(&mut s, "ci");
         s.handle_key(key(KeyCode::Tab));
-        for code in [KeyCode::Char('a'), KeyCode::Char('s'), KeyCode::Delete] {
+        for code in [KeyCode::Char('a'), KeyCode::Enter, KeyCode::Delete] {
             assert_eq!(s.handle_key(key(code)), RolesKey::None);
         }
         assert!(
@@ -1649,5 +1638,108 @@ mod tests {
         s.busy = true;
         assert_eq!(s.handle_key(key(KeyCode::Char('d'))), RolesKey::None);
         assert_eq!(s.handle_key(key(KeyCode::Esc)), RolesKey::Close);
+    }
+
+    #[test]
+    fn enter_saves_an_entry_row_and_opens_the_picker_on_the_add_row_while_s_no_longer_saves() {
+        let mut s = screen();
+        select(&mut s, "coding");
+        s.handle_key(key(KeyCode::Tab));
+        s.handle_key(key(KeyCode::Delete));
+        assert_eq!(s.handle_key(key(KeyCode::Char('s'))), RolesKey::None);
+        assert_eq!(s.draft.as_ref().unwrap().entries, ["a/sonnet"]);
+        assert_eq!(
+            s.handle_key(key(KeyCode::Enter)),
+            set("coding", &["a/sonnet"])
+        );
+
+        let mut s = screen();
+        select(&mut s, "critique");
+        s.handle_key(key(KeyCode::Tab));
+        assert_eq!(
+            s.handle_key(key(KeyCode::Enter)),
+            RolesKey::PickEntry {
+                role: "critique".into()
+            }
+        );
+    }
+
+    #[test]
+    fn del_and_x_remove_an_entry_and_a_modified_letter_does_nothing() {
+        let mut s = screen();
+        select(&mut s, "coding");
+        s.handle_key(key(KeyCode::Tab));
+        s.handle_key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::CONTROL));
+        assert_eq!(s.draft.as_ref().unwrap().entries, ["b/kimi", "a/sonnet"]);
+        s.handle_key(key(KeyCode::Char('x')));
+        assert_eq!(s.draft.as_ref().unwrap().entries, ["a/sonnet"]);
+        s.handle_key(key(KeyCode::Delete));
+        assert!(s.draft.as_ref().unwrap().entries.is_empty());
+
+        let mut s = screen();
+        select(&mut s, "advisor");
+        s.handle_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL));
+        assert!(matches!(s.screen, Screen::Browse));
+        s.handle_key(key(KeyCode::Char('d')));
+        assert!(matches!(s.screen, Screen::Confirm(Confirm::Delete { .. })));
+    }
+
+    #[test]
+    fn paging_keys_move_the_role_list_and_the_entries() {
+        let mut s = screen();
+        s.body(80, 4, &Theme::default());
+        assert_eq!(s.page.get(), 4);
+        s.handle_key(key(KeyCode::PageDown));
+        assert_eq!(s.selected.get(), 4);
+        s.handle_key(key(KeyCode::End));
+        assert_eq!(s.selected.get(), s.rows.len());
+        s.handle_key(key(KeyCode::Home));
+        assert_eq!(s.selected.get(), 0);
+        s.handle_key(key(KeyCode::PageDown));
+        s.handle_key(key(KeyCode::PageUp));
+        assert_eq!(s.selected.get(), 0);
+
+        let mut s = screen();
+        select(&mut s, "coding");
+        s.handle_key(key(KeyCode::Tab));
+        s.body(80, 4, &Theme::default());
+        assert_eq!(s.page.get(), 4);
+        s.draft.as_mut().unwrap().entries = (0..20).map(|i| format!("m{i:02}/x")).collect();
+        s.draft.as_mut().unwrap().selected.set(0);
+        s.handle_key(key(KeyCode::PageDown));
+        assert_eq!(s.draft.as_ref().unwrap().selected.get(), 4);
+        s.handle_key(key(KeyCode::End));
+        assert_eq!(s.draft.as_ref().unwrap().selected.get(), 20);
+        s.handle_key(key(KeyCode::Home));
+        assert_eq!(s.draft.as_ref().unwrap().selected.get(), 0);
+        s.handle_key(key(KeyCode::PageDown));
+        s.handle_key(key(KeyCode::PageUp));
+        assert_eq!(s.draft.as_ref().unwrap().selected.get(), 0);
+    }
+
+    #[test]
+    fn the_name_field_takes_delete_and_the_caret_keys() {
+        let mut s = screen();
+        s.handle_key(key(KeyCode::Char('a')));
+        typed(&mut s, "abcd");
+        s.handle_key(key(KeyCode::Left));
+        s.handle_key(key(KeyCode::Left));
+        assert!(
+            text(&s, 80).iter().any(|l| l.contains("name: ab▏cd")),
+            "{:?}",
+            text(&s, 80)
+        );
+        s.handle_key(key(KeyCode::Delete));
+        assert_eq!(s.field(), Some(("name: ", "abd".to_string())));
+        assert!(text(&s, 80).iter().any(|l| l.contains("name: ab▏d")));
+        s.handle_key(key(KeyCode::Home));
+        s.handle_key(key(KeyCode::Delete));
+        assert_eq!(s.field(), Some(("name: ", "bd".to_string())));
+        typed(&mut s, "x");
+        assert_eq!(s.field(), Some(("name: ", "xbd".to_string())));
+        assert!(text(&s, 80).iter().any(|l| l.contains("name: x▏bd")));
+        s.handle_key(key(KeyCode::End));
+        s.handle_key(key(KeyCode::Backspace));
+        assert_eq!(s.field(), Some(("name: ", "xb".to_string())));
     }
 }

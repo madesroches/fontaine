@@ -1194,18 +1194,22 @@ Enter on `+ add account` adds one.
 |---|---|
 | Up, Down | Select an account, or the add row; on the fields, select a field. |
 | PgUp, PgDn, Home, End | Move by a page, or to the first or last row, of the list, the fields, the kind list and the map and models editors. |
-| Tab, Shift-Tab | Move between the list and the detail's fields. |
+| Tab | Move between the list and the detail's fields. |
 | Enter | On the list (wide), log in; (narrow) open the detail. On a field, edit it. On the add row, add an account. |
 | `l` | Log in to the selected account. |
 | `o` | Log out, after a confirmation. |
 | `a` | Add an account. |
-| `d` | Remove the account, after a confirmation. |
+| `d` | Remove the account, after a confirmation; on the list only. |
 | `m` | Pick a model of the selected account, in the [model picker](#choosing-a-model). |
 | `r` | Rename the account. |
 | `e` | Edit the account's model list. |
 | `t` | Test the connection. |
-| Del | On a field that is set, remove the key (back to its default), after a confirmation. |
+| Del | Remove the selected row: reset a set key on a field, remove the selected pair in the map editor, remove the selected model in the models editor. |
 | Esc | Close the screen, or go back one step. |
+
+In the map editor `x` removes the selected pair too. The models editor's filter owns the letters
+(`d`, `x`). Enter saves every draft — the map, the models and the roles entries — and Esc asks
+before discarding a changed one.
 
 **Editing a field.** The detail lists the keys the account's kind accepts, grouped as Endpoint,
 Credential, Models, Behavior and Network, each with its value or the kind's default marked
@@ -1214,7 +1218,9 @@ Credential, Models, Behavior and Network, each with its value or the kind's defa
 `context_tokens` opens a field for a whole number of at least 2048; `base_url`, `api_key_env` and the
 proxy keys open a one-line text field and the path keys (`ca_bundle`, `client_cert`, `client_key`,
 `cli_path`, `claude_config_dir`) one that wants an absolute path, both with paste; `model_facts`,
-`wires` and `context_editing` open a small list of name and value pairs. Every edit is checked like
+`wires` and `context_editing` open a small list of name and value pairs. Every accounts and roles
+dialog text field takes Left, Right, Home and End to move the caret and Backspace and Delete to
+delete around it; typing and paste insert at the caret. Every edit is checked like
 a config load before it is written, goes to your user settings file with its comments and layout
 kept, and applies to the running session: the clients on the account are rebuilt. `kind` cannot be
 edited; remove the account and add it again.
@@ -1247,10 +1253,12 @@ Ctrl-A adds a name by hand.
 The editor shows a window of the list around the selection, with `↑ N more` and `↓ N more` rows for
 what is out of view, and PgUp, PgDn, Home and End move by a page or to an end. Typing filters the
 list (a case-insensitive substring of the id) and the title shows `N of M`; Space toggles the
-selected match, and Esc clears the filter before a second Esc closes the editor. Models the filter
-hides stay checked and are saved. Tab shows only the checked models, to review the selection; a
-model unchecked there stays in view until Tab is pressed again. Ctrl-A, or the `+ add` row with
-Space or Enter, adds a name, pre-filled with the filter when no model has that id.
+selected match, Del removes the selected model, and Enter saves the selection. Under "every model"
+deleting a model makes the rest the checked list. Esc clears the filter, then asks before
+discarding a changed selection. Models the filter hides stay checked and are saved. Tab shows only
+the checked models, to review the selection; a model unchecked there stays in view until Tab is
+pressed again. Ctrl-A, or the `+ add` row with Space or Enter, adds a name, pre-filled with the
+filter when no model has that id.
 
 **Testing** (`t`) asks the account for its models whatever its `models` list says and shows the
 result in the detail's Status line: `✓ 11 models`, or why it failed. It uses the account's own
@@ -1323,20 +1331,22 @@ mode, the list is shown alone and Enter opens the role; Esc goes back.
 | Where | Key | Action |
 |---|---|---|
 | List | ↑↓ | Moves between roles |
+| List | PgUp, PgDn, Home, End | Moves by a page, or to the first or last role |
 | List | Tab, →, Enter (narrow) | Edits the role's entries |
 | List | `a` | Adds a role: type a name, which is checked as you type (letters, digits, `_` and `-`, not already defined) |
 | List | `r` | Renames one of your roles, after a confirmation that lists the settings it rewrites |
 | List | `d` | Deletes a role, after a confirmation that says what falls back |
 | List | Esc | Closes the screen |
 | Entries | ↑↓ | Moves between entries |
+| Entries | PgUp, PgDn, Home, End | Moves by a page, or to the first or last entry |
 | Entries | Shift-↑↓, `K`, `J` | Moves the entry up or down |
 | Entries | `a`, Enter on `+ add entry` | Opens the picker to add an entry |
-| Entries | Del | Removes the entry |
-| Entries | `s` | Saves the role |
+| Entries | Del, `x` | Removes the entry |
+| Entries | Enter | Saves the role |
 | Entries | Esc | Goes back; asks to discard when the draft differs |
 
 Entries are edited as a draft, so a role can be invalid half-way through an edit; nothing is written
-until `s`. Saving an empty draft is refused: delete the role instead. The entry picker is the model
+until Enter. An empty draft cannot be saved: delete the role instead. The entry picker is the model
 picker with a `Roles` group first: `$main` (when `main` is defined) and every other role, each with
 the models it stands for. A name typed as `<account>/<model>` for a configured account that the
 listing does not show is offered as `add <name> as typed`. A duplicate entry is refused.

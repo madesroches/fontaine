@@ -78,7 +78,7 @@ async fn defining_and_deleting_advisor_reaches_the_file_and_the_next_request() {
             ui.press(KeyCode::Enter);
             ui.wait_until("the entry", |_| ui.live().contains("new"))
                 .await;
-            ui.press(KeyCode::Char('s'));
+            ui.press(KeyCode::Enter);
             ui.wait_for("saved role `advisor`").await;
             ui.press(KeyCode::Esc);
             screen_closed(&ui).await;
@@ -130,7 +130,7 @@ async fn a_saved_role_lands_in_the_user_file() {
         ui.wait_for("add an entry to fast").await;
         ui.type_text("scripted");
         ui.press(KeyCode::Enter);
-        ui.press(KeyCode::Char('s'));
+        ui.press(KeyCode::Enter);
         ui.wait_for("saved role `fast`").await;
     })
     .await;
@@ -228,7 +228,7 @@ async fn a_cycle_through_main_after_the_model_command_is_refused_and_the_file_is
             ui.wait_for("add an entry to coding").await;
             ui.type_text("$main");
             ui.press(KeyCode::Enter);
-            ui.press(KeyCode::Char('s'));
+            ui.press(KeyCode::Enter);
             ui.wait_for("reaches itself").await;
         }
     })

@@ -176,9 +176,10 @@ pub(crate) fn echo_diff(old: &str, new: &str) -> String {
     echo_diff_after(PROMPT, old, new)
 }
 
-/// A line that only shows the open text field: the dialogs draw it inline, ending in a cursor.
+/// A line that only shows the open text field: the dialogs draw it inline with a caret glyph,
+/// which sits mid-line when the caret is not at the end.
 pub(crate) fn is_field_line(line: &str, bare_prefix: &str) -> bool {
-    line.starts_with(bare_prefix) || line.ends_with('▏')
+    line.starts_with(bare_prefix) || line.contains('▏')
 }
 
 pub(crate) fn echo_diff_after(prompt: &str, old: &str, new: &str) -> String {
@@ -1589,6 +1590,37 @@ mod tests {
         assert_eq!(rig.render(), "••");
         rig.key(KeyCode::Backspace);
         assert_eq!(rig.render(), "\x08 \x08");
+    }
+
+    #[test]
+    fn a_mid_line_caret_keeps_the_field_line_hidden_and_a_mid_line_edit_rewrites_it() {
+        use fontaine_sdk::core::accounts::{AccountRow, SignInState};
+        assert!(is_field_line("name: a▏bc", "name"));
+        assert!(is_field_line("a▏bc", ""));
+        assert!(!is_field_line("new anthropic account", "name"));
+        assert_eq!(echo_diff_after("name: ", "ab", "axb"), "\r\nname: axb");
+        assert_eq!(echo_diff_after("name: ", "abc", "ab"), "\x08 \x08");
+        let rows = vec![AccountRow {
+            name: "work".into(),
+            kind: fontaine_sdk::core::config::AccountKind::named("anthropic"),
+            endpoint: "default".into(),
+            state: SignInState::NotSignedIn,
+        }];
+        let mut rig = Rig::new();
+        rig.app.accounts = Some(crate::accounts_screen::AccountsScreen::new(rows, None).0);
+        rig.render();
+        rig.key(KeyCode::Char('a'));
+        rig.render();
+        rig.key(KeyCode::Enter);
+        let opened = rig.render();
+        assert!(opened.ends_with("name: "), "{opened:?}");
+        assert!(!opened.contains('▏'), "{opened:?}");
+        rig.type_text("ab");
+        rig.render();
+        rig.key(KeyCode::Left);
+        assert_eq!(rig.render(), "");
+        rig.key(KeyCode::Char('x'));
+        assert_eq!(rig.render(), "\r\nname: axb");
     }
 
     #[test]

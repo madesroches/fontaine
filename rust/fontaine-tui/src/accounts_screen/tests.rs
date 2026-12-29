@@ -1128,7 +1128,14 @@ fn typing_filters_the_models_and_esc_clears_before_it_leaves() {
     assert_eq!(press(&mut d, KeyCode::Esc), AccountsKey::None);
     assert!(text(&d).contains("4 of 4"), "{}", text(&d));
     assert!(matches!(d.screen, Screen::Models(_)));
+    // The draft changed, so the second Esc asks before discarding it.
     press(&mut d, KeyCode::Esc);
+    assert!(
+        text(&d).contains("discard unsaved changes?"),
+        "{}",
+        text(&d)
+    );
+    press(&mut d, KeyCode::Char('y'));
     assert!(matches!(d.screen, Screen::List));
 }
 
@@ -1296,9 +1303,11 @@ fn the_map_editor_keeps_the_selected_pair_in_view() {
     d.screen = Screen::Map(MapEdit {
         account: "work".into(),
         key: "wires",
+        original: pairs.clone(),
         pairs,
         selected: ListCursor::default(),
         typing: None,
+        discard_ask: false,
         error: None,
     });
     let shown = rendered(&d, 8);
@@ -1544,4 +1553,341 @@ fn an_altgr_character_reaches_a_text_field() {
             }
         );
     });
+}
+
+fn map_editor() -> AccountsScreen {
+    let mut d = dialog();
+    select(&mut d, "work");
+    let mut detail = detail_of("work", "anthropic", DefinedIn::UserFile);
+    detail.fields = vec![field_view("model_facts", "none", Raw::Unset)];
+    d.finish(Outcome::Detail(Box::new(detail)));
+    wide_text(&d, 120);
+    press(&mut d, KeyCode::Tab);
+    press(&mut d, KeyCode::Enter);
+    d
+}
+
+fn add_pair(d: &mut AccountsScreen, name: &str, value: &str) {
+    press(d, KeyCode::Char('a'));
+    type_text(d, name);
+    press(d, KeyCode::Enter);
+    type_text(d, value);
+    press(d, KeyCode::Enter);
+}
+
+#[test]
+fn d_does_nothing_in_the_fields_pane_or_with_ctrl_on_the_list() {
+    let mut d = on_work_detail();
+    wide_text(&d, 120);
+    press(&mut d, KeyCode::Tab);
+    assert_eq!(d.focus, Focus::Fields);
+    press(&mut d, KeyCode::Char('d'));
+    assert!(matches!(d.screen, Screen::List));
+    assert_eq!(d.focus, Focus::Fields);
+    assert!(!text(&d).contains("Remove account"), "{}", text(&d));
+
+    let mut d = dialog();
+    select(&mut d, "go");
+    d.handle_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL));
+    assert!(matches!(d.screen, Screen::List));
+    assert!(!text(&d).contains("Remove account"), "{}", text(&d));
+    press(&mut d, KeyCode::Char('d'));
+    assert!(text(&d).contains("Remove account `go`"), "{}", text(&d));
+}
+
+#[test]
+fn the_map_editor_removes_with_x_and_del_but_not_d_or_a_modified_x() {
+    let mut d = map_editor();
+    press(&mut d, KeyCode::Char('d'));
+    let Screen::Map(edit) = &d.screen else {
+        panic!()
+    };
+    assert!(edit.pairs.is_empty());
+
+    add_pair(&mut d, "k", "v");
+    press(&mut d, KeyCode::Char('d'));
+    d.handle_key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::CONTROL));
+    d.handle_key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::ALT));
+    let Screen::Map(edit) = &d.screen else {
+        panic!()
+    };
+    assert_eq!(edit.pairs.len(), 1);
+    press(&mut d, KeyCode::Char('x'));
+    let Screen::Map(edit) = &d.screen else {
+        panic!()
+    };
+    assert!(edit.pairs.is_empty());
+
+    add_pair(&mut d, "k", "v");
+    press(&mut d, KeyCode::Delete);
+    let Screen::Map(edit) = &d.screen else {
+        panic!()
+    };
+    assert!(edit.pairs.is_empty());
+}
+
+#[test]
+fn escaping_a_dirty_map_draft_asks_before_discarding() {
+    let mut d = map_editor();
+    press(&mut d, KeyCode::Esc);
+    assert!(matches!(d.screen, Screen::List));
+
+    let mut d = map_editor();
+    add_pair(&mut d, "k", "v");
+    press(&mut d, KeyCode::Esc);
+    let Screen::Map(edit) = &d.screen else {
+        panic!()
+    };
+    assert!(edit.discard_ask);
+    assert!(
+        text(&d).contains("discard unsaved changes?"),
+        "{}",
+        text(&d)
+    );
+    // Any other key while asking is ignored, so a stray letter cannot open the typing prompt.
+    press(&mut d, KeyCode::Char('a'));
+    let Screen::Map(edit) = &d.screen else {
+        panic!()
+    };
+    assert!(edit.discard_ask && edit.typing.is_none());
+    // n keeps editing.
+    press(&mut d, KeyCode::Char('n'));
+    let Screen::Map(edit) = &d.screen else {
+        panic!()
+    };
+    assert!(!edit.discard_ask);
+    // Esc while asking keeps editing too.
+    press(&mut d, KeyCode::Esc);
+    press(&mut d, KeyCode::Esc);
+    let Screen::Map(edit) = &d.screen else {
+        panic!()
+    };
+    assert!(!edit.discard_ask);
+    // y discards and leaves.
+    press(&mut d, KeyCode::Esc);
+    press(&mut d, KeyCode::Char('y'));
+    assert!(matches!(d.screen, Screen::List));
+
+    // A changed draft still saves on Enter.
+    let mut d = map_editor();
+    add_pair(&mut d, "k", "v");
+    assert!(matches!(
+        press(&mut d, KeyCode::Enter),
+        AccountsKey::SetTable { .. }
+    ));
+
+    // The discard line is counted in the body budget.
+    let mut d = map_editor();
+    let pairs: Vec<(String, String)> = (0..50).map(|i| (format!("k{i:02}"), "v".into())).collect();
+    d.screen = Screen::Map(MapEdit {
+        account: "work".into(),
+        key: "wires",
+        pairs,
+        original: Vec::new(),
+        selected: ListCursor::default(),
+        typing: None,
+        discard_ask: true,
+        error: None,
+    });
+    let shown = rendered(&d, 8);
+    assert!(shown.len() <= 8, "{shown:?}");
+    assert!(
+        shown.iter().any(|l| l.contains("discard unsaved changes?")),
+        "{shown:?}"
+    );
+}
+
+#[test]
+fn del_removes_the_selected_model_row_but_never_an_option_or_the_add_row() {
+    // Under "only these", a hand-added name is taken back out and Enter saves without it.
+    let mut d = open_models(Raw::List(vec!["b".into()]), listing(&["a", "b", "c"]));
+    type_text(&mut d, "aa");
+    press(&mut d, KeyCode::Char(' '));
+    press(&mut d, KeyCode::Enter);
+    assert!(text(&d).contains("[x] aa"), "{}", text(&d));
+    press(&mut d, KeyCode::Delete);
+    let shown = text(&d);
+    assert!(!shown.contains("aa"), "{shown}");
+    assert_eq!(
+        press(&mut d, KeyCode::Enter),
+        AccountsKey::SetModels {
+            account: "work".into(),
+            models: Some(vec!["b".into()]),
+        }
+    );
+
+    // Under "every model", deleting a row turns the rest into the checked list.
+    let mut d = open_models(Raw::Unset, listing(&["a", "b", "c"]));
+    press(&mut d, KeyCode::Down);
+    press(&mut d, KeyCode::Down);
+    press(&mut d, KeyCode::Delete);
+    assert!(text(&d).contains("only these"), "{}", text(&d));
+    assert_eq!(
+        press(&mut d, KeyCode::Enter),
+        AccountsKey::SetModels {
+            account: "work".into(),
+            models: Some(vec!["b".into(), "c".into()]),
+        }
+    );
+
+    // On the two option rows and the add row, Del does nothing.
+    let mut d = open_models(Raw::Unset, listing(&["a", "b"]));
+    press(&mut d, KeyCode::Delete);
+    press(&mut d, KeyCode::Down);
+    press(&mut d, KeyCode::Delete);
+    press(&mut d, KeyCode::End);
+    let Screen::Models(edit) = &d.screen else {
+        panic!()
+    };
+    assert_eq!(edit.selected.get(), 4);
+    press(&mut d, KeyCode::Delete);
+    let Screen::Models(edit) = &d.screen else {
+        panic!()
+    };
+    assert_eq!(edit.items.len(), 2);
+    assert!(!edit.only);
+}
+
+#[test]
+fn escaping_a_dirty_models_draft_asks_before_discarding() {
+    let mut d = open_models(Raw::Unset, listing(&["a", "b"]));
+    press(&mut d, KeyCode::Esc);
+    assert!(matches!(d.screen, Screen::List));
+
+    let mut d = open_models(Raw::Unset, listing(&["a", "b", "c"]));
+    press(&mut d, KeyCode::Down);
+    press(&mut d, KeyCode::Down);
+    press(&mut d, KeyCode::Char(' '));
+    type_text(&mut d, "a");
+    // A non-empty filter clears first, without asking.
+    press(&mut d, KeyCode::Esc);
+    let Screen::Models(edit) = &d.screen else {
+        panic!()
+    };
+    assert!(edit.query.is_empty() && !edit.discard_ask);
+    // The next Esc asks, and the discard line stays inside the body budget.
+    press(&mut d, KeyCode::Esc);
+    let Screen::Models(edit) = &d.screen else {
+        panic!()
+    };
+    assert!(edit.discard_ask);
+    let shown = rendered(&d, 10);
+    assert!(shown.len() <= 10, "{shown:?}");
+    assert!(
+        shown.iter().any(|l| l.contains("discard unsaved changes?")),
+        "{shown:?}"
+    );
+    // Any other key while asking is ignored.
+    press(&mut d, KeyCode::Char('z'));
+    let Screen::Models(edit) = &d.screen else {
+        panic!()
+    };
+    assert!(edit.discard_ask && edit.query.is_empty());
+    // n keeps editing, and Esc clears the question too.
+    press(&mut d, KeyCode::Char('n'));
+    let Screen::Models(edit) = &d.screen else {
+        panic!()
+    };
+    assert!(!edit.discard_ask);
+    press(&mut d, KeyCode::Esc);
+    press(&mut d, KeyCode::Esc);
+    let Screen::Models(edit) = &d.screen else {
+        panic!()
+    };
+    assert!(!edit.discard_ask);
+    // y discards and leaves.
+    press(&mut d, KeyCode::Esc);
+    press(&mut d, KeyCode::Char('y'));
+    assert!(matches!(d.screen, Screen::List));
+
+    // A changed draft still saves on Enter.
+    let mut d = open_models(Raw::Unset, listing(&["a", "b"]));
+    press(&mut d, KeyCode::Down);
+    press(&mut d, KeyCode::Down);
+    press(&mut d, KeyCode::Char(' '));
+    assert_eq!(
+        press(&mut d, KeyCode::Enter),
+        AccountsKey::SetModels {
+            account: "work".into(),
+            models: Some(vec!["a".into()]),
+        }
+    );
+}
+
+#[test]
+fn the_dialog_text_fields_take_delete_and_caret_keys() {
+    // Add flow: the name and base URL fields.
+    let mut d = dialog();
+    pick_kind(&mut d, "openai-compatible");
+    type_text(&mut d, "ab");
+    press(&mut d, KeyCode::Left);
+    press(&mut d, KeyCode::Delete);
+    assert!(text(&d).contains("name: a▏"), "{}", text(&d));
+    type_text(&mut d, "cd");
+    assert!(text(&d).contains("name: acd▏"), "{}", text(&d));
+    press(&mut d, KeyCode::Enter);
+    type_text(&mut d, "htp");
+    press(&mut d, KeyCode::Left);
+    type_text(&mut d, "t");
+    assert!(text(&d).contains("base URL: htt▏p"), "{}", text(&d));
+    press(&mut d, KeyCode::End);
+    assert!(text(&d).contains("base URL: http▏"), "{}", text(&d));
+
+    // Rename.
+    let mut d = on_work_detail();
+    press(&mut d, KeyCode::Char('r'));
+    press(&mut d, KeyCode::Home);
+    press(&mut d, KeyCode::Right);
+    assert!(text(&d).contains("new name: w▏ork"), "{}", text(&d));
+    press(&mut d, KeyCode::Delete);
+    assert!(text(&d).contains("new name: w▏rk"), "{}", text(&d));
+
+    // The edit field.
+    let mut d = on_work_detail();
+    wide_text(&d, 120);
+    press(&mut d, KeyCode::Tab);
+    press(&mut d, KeyCode::Enter);
+    press(&mut d, KeyCode::Home);
+    press(&mut d, KeyCode::Right);
+    assert!(
+        text(&d).contains("base_url: h▏ttps://example.test"),
+        "{}",
+        text(&d)
+    );
+    press(&mut d, KeyCode::Delete);
+    assert!(
+        text(&d).contains("base_url: h▏tps://example.test"),
+        "{}",
+        text(&d)
+    );
+    press(&mut d, KeyCode::End);
+    press(&mut d, KeyCode::Backspace);
+    assert!(
+        text(&d).contains("base_url: htps://example.tes▏"),
+        "{}",
+        text(&d)
+    );
+
+    // The map editor's name and value lines.
+    let mut d = map_editor();
+    press(&mut d, KeyCode::Char('a'));
+    type_text(&mut d, "ab");
+    press(&mut d, KeyCode::Home);
+    type_text(&mut d, "x");
+    press(&mut d, KeyCode::Delete);
+    assert!(text(&d).contains("> name: x▏b"), "{}", text(&d));
+    press(&mut d, KeyCode::Enter);
+    type_text(&mut d, "cd");
+    press(&mut d, KeyCode::Left);
+    type_text(&mut d, "e");
+    assert!(text(&d).contains("> value: ce▏d"), "{}", text(&d));
+    press(&mut d, KeyCode::Enter);
+
+    // The models editor's added name.
+    let mut d = open_models(Raw::Unset, listing(&["a", "b"]));
+    d.handle_key(ctrl('a'));
+    type_text(&mut d, "xy");
+    press(&mut d, KeyCode::Left);
+    press(&mut d, KeyCode::Delete);
+    assert!(text(&d).contains("name: x▏"), "{}", text(&d));
 }

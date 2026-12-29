@@ -7,10 +7,11 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::Line;
 
-use super::text_field::{FieldEvent, edit_text};
 use super::{AccountsKey, AccountsScreen, Screen, window};
+use crate::input::typed_char;
 use crate::picker::{self, ListCursor};
 use crate::text::clip;
+use crate::text_field::{FieldEvent, TextField, caret, edit_text};
 
 pub(super) struct ModelItem {
     pub(super) id: String,
@@ -26,7 +27,7 @@ pub(super) struct ModelsEdit {
     pub(super) items: Vec<ModelItem>,
     /// 0 and 1 are the two options, then the items, then "add a name".
     pub(super) selected: ListCursor,
-    pub(super) adding: Option<String>,
+    pub(super) adding: Option<TextField>,
     /// Whether the provider's listing was read; without it only the current names are offered.
     pub(super) has_listing: bool,
     /// Why the listing is missing, when it is.
@@ -38,6 +39,10 @@ pub(super) struct ModelsEdit {
     /// The ids shown while reviewing the checked models: a snapshot taken when Tab turns the
     /// view on, so a model unchecked there stays in view and a second Space re-checks it.
     pub(super) checked_only: Option<HashSet<String>>,
+    /// The items and option the editor opened with, to tell a changed draft from a clean one.
+    pub(super) original: Vec<(String, bool)>,
+    pub(super) original_only: bool,
+    pub(super) discard_ask: bool,
 }
 
 impl ModelsEdit {
@@ -65,7 +70,17 @@ impl ModelsEdit {
 
     /// The name field's starting text: the offered query, else empty.
     fn start_adding(&mut self) {
-        self.adding = Some(self.add_offer().unwrap_or_default().to_string());
+        self.adding = Some(TextField::new(self.add_offer().unwrap_or_default()));
+    }
+
+    fn dirty(&self) -> bool {
+        self.only != self.original_only
+            || self.items.len() != self.original.len()
+            || self
+                .items
+                .iter()
+                .zip(&self.original)
+                .any(|(item, (id, on))| item.id != *id || item.on != *on)
     }
 }
 
@@ -134,7 +149,7 @@ pub(super) fn models_body(
     out.push(hint(!edit.only, 0, format!("{all}   removes `models`")));
     out.push(hint(edit.only, 1, some.to_string()));
 
-    let fixed = out.len() + 1 + usize::from(edit.error.is_some());
+    let fixed = out.len() + 1 + usize::from(edit.error.is_some()) + usize::from(edit.discard_ask);
     let room = max_rows.saturating_sub(fixed).max(1);
     let mut items: Vec<Line<'static>> = shown
         .iter()
@@ -179,7 +194,10 @@ pub(super) fn models_body(
     out.extend(window(items, selected.saturating_sub(2), room, dim));
 
     match &edit.adding {
-        Some(name) => out.push(Line::raw(clip(&format!("      name: {name}▏"), width))),
+        Some(field) => out.push(Line::raw(clip(
+            &format!("      name: {}", caret(&field.input, field.cursor)),
+            width,
+        ))),
         None => {
             let here = selected == shown.len() + 2;
             let label = match edit.add_offer() {
@@ -196,6 +214,12 @@ pub(super) fn models_body(
                 Line::styled(text, dim)
             });
         }
+    }
+    if edit.discard_ask {
+        out.push(Line::styled(
+            clip("discard unsaved changes? y discard · n keep editing", width),
+            warn,
+        ));
     }
     if let Some(error) = &edit.error {
         out.push(Line::styled(clip(error, width), warn));
@@ -217,12 +241,14 @@ impl AccountsScreen {
             return AccountsKey::None;
         };
         if let Some(name) = &mut edit.adding {
-            match edit_text(name, &key, |c| !c.is_whitespace()) {
+            match edit_text(&mut name.input, &mut name.cursor, &key, |c| {
+                !c.is_whitespace()
+            }) {
                 FieldEvent::Cancel => edit.adding = None,
                 FieldEvent::Edited => edit.error = None,
                 FieldEvent::Ignored => {}
                 FieldEvent::Submit => {
-                    let id = name.trim().to_string();
+                    let id = name.input.trim().to_string();
                     if id.is_empty() {
                         edit.error = Some("a model name is required".to_string());
                     } else if edit.items.iter().any(|item| item.id == id) {
@@ -252,6 +278,14 @@ impl AccountsScreen {
             }
             return AccountsKey::None;
         }
+        if edit.discard_ask {
+            if typed_char(&key) == Some('y') {
+                self.back_to_list();
+            } else if typed_char(&key) == Some('n') || key.code == KeyCode::Esc {
+                edit.discard_ask = false;
+            }
+            return AccountsKey::None;
+        }
         let shown = edit.matches();
         let count = shown.len() + 3;
         let page = self.page.get();
@@ -260,10 +294,16 @@ impl AccountsScreen {
             return AccountsKey::None;
         }
         match key.code {
-            KeyCode::Esc if edit.query.is_empty() => self.back_to_list(),
-            KeyCode::Esc => {
+            KeyCode::Esc if !edit.query.is_empty() => {
                 edit.query.clear();
                 edit.selected.set(2);
+            }
+            KeyCode::Esc => {
+                if edit.dirty() {
+                    edit.discard_ask = true;
+                } else {
+                    self.back_to_list();
+                }
             }
             KeyCode::Up => edit.selected.step(count, true),
             KeyCode::Down => edit.selected.step(count, false),
@@ -281,7 +321,22 @@ impl AccountsScreen {
                 };
                 edit.selected.set(2);
             }
-            KeyCode::Char(' ') => match edit.selected.get() {
+            KeyCode::Delete => {
+                let at = edit.selected.get();
+                if at >= 2 && at < shown.len() + 2 {
+                    if !edit.only {
+                        for item in &mut edit.items {
+                            item.on = true;
+                        }
+                    }
+                    edit.only = true;
+                    edit.items.remove(shown[at - 2]);
+                    let after = edit.matches().len();
+                    edit.selected.set(at.min(after + 2));
+                    edit.error = None;
+                }
+            }
+            KeyCode::Char(' ') if typed_char(&key) == Some(' ') => match edit.selected.get() {
                 0 => edit.only = false,
                 1 => edit.only = true,
                 at if at == count - 1 => edit.start_adding(),
@@ -375,7 +430,8 @@ impl AccountsScreen {
         }
         ids.sort();
         let has_listing = listed.is_some();
-        let items = ids
+        let only = current.is_some();
+        let items: Vec<ModelItem> = ids
             .into_iter()
             .map(|id| ModelItem {
                 on: current.as_ref().is_some_and(|list| list.contains(&id)),
@@ -383,12 +439,16 @@ impl AccountsScreen {
                 id,
             })
             .collect();
+        let original: Vec<(String, bool)> = items
+            .iter()
+            .map(|item| (item.id.clone(), item.on))
+            .collect();
         let narrows = self
             .row(&account)
             .is_some_and(|r| r.kind.provider().requires_discovery());
         self.screen = Screen::Models(ModelsEdit {
             account,
-            only: current.is_some(),
+            only,
             items,
             selected: ListCursor::default(),
             adding: None,
@@ -398,6 +458,9 @@ impl AccountsScreen {
             narrows,
             query: String::new(),
             checked_only: None,
+            original,
+            original_only: only,
+            discard_ask: false,
         });
         AccountsKey::None
     }

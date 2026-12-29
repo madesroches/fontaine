@@ -5,10 +5,11 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::Line;
 use toml_edit::Value;
 
-use super::text_field::{FieldEvent, TextField, edit_text};
 use super::{AccountsKey, AccountsScreen, Confirm, Focus, Screen, window};
+use crate::input::typed_char;
 use crate::picker::ListCursor;
 use crate::text::clip;
+use crate::text_field::{FieldEvent, TextField, caret, edit_text};
 use crate::theme::Theme;
 
 #[derive(Clone, Copy)]
@@ -31,8 +32,8 @@ pub(super) struct TextEdit {
 pub(super) struct MapTyping {
     /// The pair being changed; `None` for a new one.
     pub(super) index: Option<usize>,
-    pub(super) name: String,
-    pub(super) value: String,
+    pub(super) name: TextField,
+    pub(super) value: TextField,
     pub(super) on_value: bool,
 }
 
@@ -40,9 +41,17 @@ pub(super) struct MapEdit {
     pub(super) account: String,
     pub(super) key: &'static str,
     pub(super) pairs: Vec<(String, String)>,
+    pub(super) original: Vec<(String, String)>,
     pub(super) selected: ListCursor,
     pub(super) typing: Option<MapTyping>,
+    pub(super) discard_ask: bool,
     pub(super) error: Option<String>,
+}
+
+impl MapEdit {
+    fn dirty(&self) -> bool {
+        self.pairs != self.original
+    }
 }
 
 /// The other half of the client certificate pair, for the two keys that only load together.
@@ -75,7 +84,10 @@ pub(super) fn map_body(
         ),
         Line::styled(clip(what, width), dim),
     ];
-    let fixed = 2 + if edit.typing.is_some() { 2 } else { 0 } + usize::from(edit.error.is_some());
+    let fixed = 2
+        + if edit.typing.is_some() { 2 } else { 0 }
+        + usize::from(edit.error.is_some())
+        + usize::from(edit.discard_ask);
     let room = max_rows.saturating_sub(fixed).max(1);
     let mut pairs: Vec<Line<'static>> = Vec::new();
     for (i, (name, value)) in edit.pairs.iter().enumerate() {
@@ -96,23 +108,30 @@ pub(super) fn map_body(
     out.extend(window(pairs, edit.selected.get(), room, dim));
     if let Some(typing) = &edit.typing {
         out.push(Line::raw(clip(
-            &format!(
-                "{}name: {}{}",
-                if typing.on_value { "" } else { "> " },
-                typing.name,
-                if typing.on_value { "" } else { "▏" }
-            ),
+            &if typing.on_value {
+                format!("name: {}", typing.name.input)
+            } else {
+                format!("> name: {}", caret(&typing.name.input, typing.name.cursor))
+            },
             width,
         )));
         out.push(Line::raw(clip(
-            &format!(
-                "{}value: {}{}",
-                if typing.on_value { "> " } else { "" },
-                typing.value,
-                if typing.on_value { "▏" } else { "" }
-            ),
+            &if typing.on_value {
+                format!(
+                    "> value: {}",
+                    caret(&typing.value.input, typing.value.cursor)
+                )
+            } else {
+                format!("value: {}", typing.value.input)
+            },
             width,
         )));
+    }
+    if edit.discard_ask {
+        out.push(Line::styled(
+            clip("discard unsaved changes? y discard · n keep editing", width),
+            warn,
+        ));
     }
     if let Some(error) = &edit.error {
         out.push(Line::styled(clip(error, width), warn));
@@ -136,7 +155,9 @@ impl AccountsScreen {
             KeyCode::Down | KeyCode::Char('j') => self.field.step(count, false),
             KeyCode::Enter => return self.edit_field(),
             KeyCode::Delete => return self.reset_field(),
-            KeyCode::Char(c) if !matches!(c, 'j' | 'k') => return self.account_action(c),
+            KeyCode::Char(c) if !matches!(c, 'd' | 'j' | 'k') && typed_char(&key) == Some(c) => {
+                return self.account_action(c);
+            }
             _ => {}
         }
         AccountsKey::None
@@ -239,9 +260,11 @@ impl AccountsScreen {
                 self.screen = Screen::Map(MapEdit {
                     account,
                     key: view.key,
+                    original: pairs.clone(),
                     pairs,
                     selected: ListCursor::default(),
                     typing: None,
+                    discard_ask: false,
                     error: None,
                 });
             }
@@ -422,11 +445,11 @@ impl AccountsScreen {
             } else {
                 &mut typing.name
             };
-            match edit_text(active, &key, |_| true) {
+            match edit_text(&mut active.input, &mut active.cursor, &key, |_| true) {
                 FieldEvent::Edited => edit.error = None,
                 FieldEvent::Submit => {
                     if !typing.on_value {
-                        if typing.name.trim().is_empty() {
+                        if typing.name.input.trim().is_empty() {
                             edit.error = Some("a name is required".to_string());
                         } else {
                             typing.on_value = true;
@@ -434,8 +457,8 @@ impl AccountsScreen {
                         return AccountsKey::None;
                     }
                     let pair = (
-                        typing.name.trim().to_string(),
-                        typing.value.trim().to_string(),
+                        typing.name.input.trim().to_string(),
+                        typing.value.input.trim().to_string(),
                     );
                     match typing.index {
                         Some(at) if at < edit.pairs.len() => edit.pairs[at] = pair,
@@ -450,32 +473,50 @@ impl AccountsScreen {
             }
             return AccountsKey::None;
         }
+        if edit.discard_ask {
+            if typed_char(&key) == Some('y') {
+                self.back_to_list();
+            } else if typed_char(&key) == Some('n') || key.code == KeyCode::Esc {
+                edit.discard_ask = false;
+            }
+            return AccountsKey::None;
+        }
         let count = edit.pairs.len();
         if edit.selected.jump_key(&key, count, self.page.get()) {
             return AccountsKey::None;
         }
+        let removing = key.code == KeyCode::Delete
+            || (key.code == KeyCode::Char('x') && typed_char(&key) == Some('x'));
         match key.code {
-            KeyCode::Esc => self.back_to_list(),
+            KeyCode::Esc => {
+                if edit.dirty() {
+                    edit.discard_ask = true;
+                } else {
+                    self.back_to_list();
+                }
+            }
             KeyCode::Up | KeyCode::Char('k') => edit.selected.step(count, true),
             KeyCode::Down | KeyCode::Char('j') => edit.selected.step(count, false),
-            KeyCode::Char('a') => {
+            KeyCode::Char('a') if typed_char(&key) == Some('a') => {
                 edit.typing = Some(MapTyping {
                     index: None,
-                    name: String::new(),
-                    value: String::new(),
+                    name: TextField::default(),
+                    value: TextField::default(),
                     on_value: false,
                 });
             }
-            KeyCode::Char('e') | KeyCode::Char(' ') if count > 0 => {
+            KeyCode::Char(c)
+                if matches!(c, 'e' | ' ') && count > 0 && typed_char(&key) == Some(c) =>
+            {
                 let (name, value) = edit.pairs[edit.selected.get()].clone();
                 edit.typing = Some(MapTyping {
                     index: Some(edit.selected.get()),
-                    name,
-                    value,
+                    name: TextField::new(name),
+                    value: TextField::new(value),
                     on_value: true,
                 });
             }
-            KeyCode::Char('x') | KeyCode::Delete if count > 0 => {
+            _ if removing && count > 0 => {
                 edit.pairs.remove(edit.selected.get());
                 edit.selected
                     .set(edit.selected.get().min(edit.pairs.len().saturating_sub(1)));
@@ -532,7 +573,11 @@ impl AccountsScreen {
             return Vec::new();
         };
         let mut out = vec![line(format!("{} · {}", edit.account, edit.key))];
-        out.push(line(format!("{}: {}▏", edit.key, edit.field.input)));
+        out.push(line(format!(
+            "{}: {}",
+            edit.key,
+            caret(&edit.field.input, edit.field.cursor)
+        )));
         out.push(Line::styled(
             clip(
                 match edit.kind {
@@ -574,7 +619,7 @@ impl AccountsScreen {
         let input = &field.input;
         let mut out = vec![
             line(format!("rename `{from}`")),
-            line(format!("new name: {input}▏")),
+            line(format!("new name: {}", caret(input, field.cursor))),
         ];
         let problem = field.error.clone().or_else(|| {
             (!input.is_empty() && input != from)

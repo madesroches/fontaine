@@ -19,8 +19,10 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::Line;
 use toml_edit::{Table, Value};
 
+use crate::input::typed_char;
 use crate::picker::{self, ListCursor};
 use crate::text::clip;
+use crate::text_field::TextField;
 use crate::theme::Theme;
 
 mod add;
@@ -30,11 +32,9 @@ mod models;
 mod sign_in;
 #[cfg(test)]
 mod tests;
-mod text_field;
 
 use edit::{MapEdit, TextEdit, TextKind, map_body};
 use models::{ModelsEdit, models_body};
-use text_field::TextField;
 
 /// A secret typed or pasted into the dialog. It has no `Display` and its `Debug` is redacted, so
 /// it cannot be formatted into a log line or a transcript by accident.
@@ -647,7 +647,9 @@ impl AccountsScreen {
                     Some(_) => self.enter_fields(),
                 };
             }
-            KeyCode::Char(c) => return self.account_action(c),
+            KeyCode::Char(c) if typed_char(&key) == Some(c) => {
+                return self.account_action(c);
+            }
             _ => {}
         }
         AccountsKey::None
@@ -659,7 +661,7 @@ impl AccountsScreen {
         };
         let (what, account) = (what.clone(), account.clone());
         match key.code {
-            KeyCode::Char('y') => {
+            KeyCode::Char('y') if typed_char(&key) == Some('y') => {
                 // The result decides what is shown; until then the question stays.
                 self.request(match what {
                     Confirm::LogOut => AccountsKey::LogOut(account),
@@ -685,7 +687,11 @@ impl AccountsScreen {
                     Confirm::Rename { to } => AccountsKey::Rename { from: account, to },
                 })
             }
-            KeyCode::Char('n') | KeyCode::Esc => {
+            KeyCode::Esc => {
+                self.back_to_list();
+                AccountsKey::None
+            }
+            KeyCode::Char('n') if typed_char(&key) == Some('n') => {
                 self.back_to_list();
                 AccountsKey::None
             }
@@ -716,15 +722,15 @@ impl AccountsScreen {
             Screen::Map(edit) => {
                 if let Some(typing) = &mut edit.typing {
                     if typing.on_value {
-                        typing.value.push_str(single.trim());
+                        typing.value.paste(single.trim());
                     } else {
-                        typing.name.push_str(single.trim());
+                        typing.name.paste(single.trim());
                     }
                 }
             }
             Screen::Models(edit) => {
                 if let Some(name) = &mut edit.adding {
-                    name.push_str(single.trim());
+                    name.paste(single.trim());
                 }
             }
             _ => {}
@@ -1012,13 +1018,13 @@ impl AccountsScreen {
                 typing: Some(typing),
                 ..
             }) => Some(if typing.on_value {
-                ("value: ", typing.value.clone())
+                ("value: ", typing.value.input.clone())
             } else {
-                ("name: ", typing.name.clone())
+                ("name: ", typing.name.input.clone())
             }),
             Screen::Models(ModelsEdit {
                 adding: Some(name), ..
-            }) => Some(("name: ", name.clone())),
+            }) => Some(("name: ", name.input.clone())),
             Screen::Models(edit) => Some(("filter: ", edit.query.clone())),
             _ => None,
         }
@@ -1047,19 +1053,24 @@ impl AccountsScreen {
             Screen::Map(MapEdit {
                 typing: Some(_), ..
             }) => "type · Tab name/value · Enter next · Esc cancel",
+            Screen::Map(MapEdit {
+                discard_ask: true, ..
+            }) => "y discard · n/Esc keep editing",
             Screen::Map(_) => {
-                "↑↓ PgUp/PgDn select · a add · e edit · x remove · Enter save · Esc cancel"
+                "↑↓ PgUp/PgDn select · a add · e edit · Del/x remove · Enter save · Esc back (asks to discard)"
             }
             Screen::Models(ModelsEdit {
                 adding: Some(_), ..
             }) => "type a name · Enter add · Esc cancel",
             Screen::Models(edit) => {
+                let help = if edit.discard_ask {
+                    "y discard · n/Esc keep editing"
+                } else {
+                    "type to filter · ↑↓ PgUp/PgDn select · Space toggle · Del remove · Tab checked only · Ctrl-A add · Enter save · Esc clear/back"
+                };
                 return vec![
                     Line::raw(format!("filter: {}▏", edit.query)),
-                    Line::styled(
-                        "type to filter · ↑↓ PgUp/PgDn select · Space toggle · Tab checked only · Ctrl-A add · Enter save · Esc clear/cancel",
-                        dim,
-                    ),
+                    Line::styled(help, dim),
                 ];
             }
             Screen::Rename { .. } => "type the new name · Enter next · Esc cancel",

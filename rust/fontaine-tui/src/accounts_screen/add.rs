@@ -4,10 +4,10 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::Line;
 
-use super::text_field::{FieldEvent, TextField};
 use super::{AccountsKey, AccountsScreen, Screen, window};
 use crate::picker::ListCursor;
 use crate::text::clip;
+use crate::text_field::{FieldEvent, TextField, caret};
 use crate::theme::Theme;
 
 impl AccountsScreen {
@@ -148,7 +148,7 @@ impl AccountsScreen {
                 let input = &field.input;
                 let mut out = vec![
                     line(format!("new {} account", kind.as_str())),
-                    line(format!("name: {input}▏")),
+                    line(format!("name: {}", caret(input, field.cursor))),
                 ];
                 let problem = field.error.clone().or_else(|| {
                     (!input.is_empty())
@@ -165,7 +165,7 @@ impl AccountsScreen {
                 let required = kind.provider().base_url_policy() == BaseUrlPolicy::Required;
                 let mut out = vec![
                     line(format!("account `{name}` ({})", kind.as_str())),
-                    line(format!("base URL: {input}▏")),
+                    line(format!("base URL: {}", caret(input, field.cursor))),
                 ];
                 if let Some(default) = kind.provider().default_endpoint() {
                     out.push(Line::styled(
