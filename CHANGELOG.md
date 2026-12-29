@@ -87,6 +87,17 @@ All notable changes are recorded here. The format follows
 - The TUI shows each subagent's context use against its own model's window, counted the way the
   main conversation's is: `ctx N%` in the agent list, on the agents panel's spend line, and on the
   status bar (and its Rune script's `context.*` values) while that agent is the one viewed (#1066).
+- `/plugins` opens a full-screen dialog, in the shape of `/accounts` and `/roles`, that lists the
+  installed plugins and registered marketplaces with their pin, enabled state, auto-update, held or
+  staged revision and component counts, and each plugin's skills with their trust state. From it
+  you can enable or disable a plugin, update one or all, uninstall one, flip auto-update, add,
+  update or remove a marketplace, install a plugin a marketplace offers, reload, and grant,
+  re-trust or revoke a skill's `allowed-tools` trust (`t`/`T`/`x`). Install, update and trust
+  grants go through the same approval dialogs the `/plugin` and `/skills trust` commands show;
+  uninstall, marketplace removal and trust revocation ask the screen's own `y`/`n` question; every
+  change is recorded in the ledger and audit log. Bare `/plugin` keeps printing the text list,
+  `/plugin <subcommand>` is unchanged, and `/plugins` is refused on a remote device. SDK:
+  `core::plugin_rows`, `plugin_ops::{set_plugin_auto_update, set_marketplace_auto_update}` (#1069).
 
 ### Changed
 
