@@ -117,7 +117,6 @@ automatically.
 - [ ] Check the published release: its notes come from the changelog section, every target has its
       archive plus `.minisig`, `latest.json` names the new version, the installers work, and
       crates.io lists `fontaine-sdk X.Y.Z`.
-- [ ] Check that the next push to `main` runs `Release tag` and exits without tagging.
 - [ ] Run the update check under "After the release" below on Linux x86_64 and Windows x86_64.
 - [ ] If any step fails, follow "Failure recovery" below and note what broke in a new issue
       (or the release's tracking issue, if there is one).
@@ -137,7 +136,8 @@ automatically.
   reads), downloads the draft and verifies it, makes it public, and publishes `fontaine-sdk` to
   crates.io through trusted publishing. `fontaine-sdk` is the only published crate; every other
   crate keeps the workspace's `publish = false`. `main` keeps the released version until the next
-  release, and no version-bump PR follows; dev builds report it with a `-dev.<n>` suffix.
+  release, and no version-bump PR follows; dev builds report it with a `-dev.<n>` suffix. Every
+  other push to `main` runs `Release tag` as well, which exits in `detect` without tagging.
 
 ### Failure recovery
 
