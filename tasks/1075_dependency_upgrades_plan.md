@@ -17,7 +17,7 @@ list is a breaking API change, and `tokenizers` 0.23.2 → 1.0.1 stays out (issu
   `jsonschema` 0.67.0 → 0.68.0, `matchit` 0.8.4 → 0.8.6, `reqwest` 0.13.5 → 0.13.6,
   `rmcp` 3.16.0 → 3.17.1, `rmcp-macros` 3.16.0 → 3.17.1, `zip` 9.10.0 → 9.10.1,
   `tokenizers` 0.23.2 → 1.0.1.
-- The workspace pins every one of those except the four pure-transitive crates
+- The workspace pins every one of those except the six pure-transitive crates
   (`agent-client-protocol-derive`, `data-encoding-macro`, `data-encoding-macro-internal`,
   `generic-array`, `matchit`, `rmcp-macros`) exactly in `rust/Cargo.toml`
   `[workspace.dependencies]` (lines 32–130).
@@ -25,8 +25,12 @@ list is a breaking API change, and `tokenizers` 0.23.2 → 1.0.1 stays out (issu
   pair moves together (the comment at `rust/Cargo.toml:69-71` says so).
 - `rmcp` 3.17.1 is inside `rig-rmcp` 0.47.2's `rmcp ^3.9` requirement; `rmcp-macros` 3.17.1 is
   `rmcp`'s own dependency and moves in the lockfile.
-- `data-encoding-macro`/`-internal` are reached transitively (via `data-encoding-macro-internal` →
-  `data-encoding`); they move in the lockfile with the `data-encoding` bump.
+- `generic-array` and `matchit` are blocked at their current versions: `crypto-common` 0.1.7
+  requires `generic-array =0.14.7` and `axum` 0.8.9 requires `matchit =0.8.4`, and neither parent
+  moves in this refresh, so `cargo update` cannot land 0.14.9 or 0.8.6.
+- `data-encoding-macro` (and the `data-encoding-macro-internal` it depends on) are reached through
+  `iroh-base` → `data-encoding-macro`; the full `cargo update` refreshes them independently of the
+  `data-encoding` bump.
 - `jsonschema` is a dev-dependency of `fontaine` only, used by
   `rust/fontaine/tests/{account_usage_headless,afk,goal_headless,headless_contract,usage_limit_headless}.rs`
   via `jsonschema::validator_for`.
@@ -52,9 +56,11 @@ unchanged:
 | data-encoding | =2.11.1 | =2.12.0 |
 | jsonschema | =0.67.0 | =0.68.0 |
 
-Then run a plain `cargo update` from `rust/` so the lockfile-only movers (`agent-client-protocol-derive`,
-`rmcp-macros`, `data-encoding-macro`, `data-encoding-macro-internal`, `generic-array`, `matchit`)
+Then run a plain `cargo update` from `rust/` so the lockfile-only movers
+(`agent-client-protocol-derive`, `rmcp-macros`, `data-encoding-macro`, `data-encoding-macro-internal`)
 land too, and any other caret-ranged entry the index has moved within its existing requirement.
+`cargo update --dry-run` afterwards is expected to list only `generic-array` and `matchit`, blocked
+by their parents' exact requirements; any other entry means the refresh is incomplete.
 Caret floors in `Cargo.toml` are not raised and no new feature flags are added.
 
 `tokenizers` stays at `=0.23.2` and `rig-*` stays at `=0.47.2` (nothing newer exists); the issue's
@@ -72,7 +78,8 @@ reviewed, never by loosening an assertion.
    `agent-client-protocol-schema` pair (it still describes the coupling).
 2. From `rust/`: `cargo update` (full refresh). Inspect `git diff --stat Cargo.lock` and the new
    entries for unexpected crates: confirm `psm` stays 0.1.24, `ar_archive_writer` stays absent,
-   `tokenizers` stays 0.23.2, and the rig family stays 0.47.2. If `cargo update` moved
+   `tokenizers` stays 0.23.2, the rig family stays 0.47.2, and `generic-array` stays 0.14.7 with
+   `matchit` staying 0.8.4 (both blocked by their parents). If `cargo update` moved
    `psm`, `cargo update -p psm --precise 0.1.24`.
 3. Run the issue's check list from `rust/`: `cargo fmt --check`,
    `cargo clippy --all-targets -- -D warnings`, `cargo test --no-run`,
@@ -92,11 +99,6 @@ reviewed, never by loosening an assertion.
   API adjustment).
 
 ## Trade-offs
-- **Full `cargo update` vs. only the edited pins.** A targeted `cargo update -p <crate>` for the
-  eight pins keeps the lockfile diff tiny, but the issue's acceptance criterion names
-  `generic-array` and `matchit` as lockfile-only movers and asks for `cargo update --dry-run` to
-  come back clean afterwards, so the full refresh is the requested shape and CI's full gate set
-  (with `cargo deny`) covers it.
 - **Bump `tokenizers` here too vs. leave it.** Left alone: the issue puts the 1.0 breaking change
   in #1038 and the pg2 scanner is not built in the default feature set, so pulling it in would
   broaden the PR into an untestable-by-default area.
