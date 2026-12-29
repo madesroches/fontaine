@@ -10,7 +10,7 @@ the ones with something newer. It is an alert that starts a deliberate upgrade, 
 
 ## Current State
 
-- `rust/Cargo.toml` `[workspace.dependencies]` (lines 25-145): 75 exact `=x.y.z` pins, 13 caret
+- `rust/Cargo.toml` `[workspace.dependencies]` (lines 25-141): 75 exact `=x.y.z` pins, 13 caret
   ranges (`clap`, `dirs`, `http`, `insta`, `postcard`, `schemars`, `serde`, `serde_json`,
   `tempfile`, `tokio`, `toml`, `url`, `uuid`) and five path-only `fontaine-*` entries. Entries come
   in three shapes — `name = "=1.2.3"`, `name = { version = "=1.2.3", features = [...] }`, and
@@ -141,9 +141,11 @@ success, 1 on a hard failure, 2 on a bad invocation.
    `### Build and release` — newer releases of exact pins are reported weekly in a repo-filed
    tracking issue, never an automatic PR, reason: exact pins are deliberate and the alert exists to
    start the upgrade plan (narrows the Dependabot `open-pull-requests-limit: 0` stance) — and add
-   `deps.yml` and `dep-updates.sh` to the `### Workspace layout` list.
+   `deps.yml` and `dep-updates.sh` to the `### Workspace layout` list, widening its "Release signing"
+   parenthetical to say the step also runs the script fixtures.
 5. `CONTRIBUTING.md`: one paragraph in `## Build and test` beside the Dependabot sentence pointing
-   at the tracking issue as the place upgrades start.
+   at the tracking issue as the place upgrades start, and widen its "Release signing" parenthetical
+   the same way.
 6. `CHANGELOG.md`: create `#### Build and release` under `## [Unreleased]` `### Added` in its
    alphabetical place, and add one entry there.
 7. Run the fixture section locally, then a live pass of the script with `gh` stubbed on `PATH` so no
@@ -166,8 +168,6 @@ success, 1 on a hard failure, 2 on a bad invocation.
   minutes.
 - **One tracking issue plus comments, not a new issue per week or a PR**: no issue churn, and the
   comment is what re-notifies when the core set changes.
-- **Computing the newest stable from `versions` rather than trusting `max_stable_version`**: the
-  yanked and prerelease rules stay ours and testable; the field is kept as a cross-check.
 - **Bash + jq, not a Rust binary**: the CI scripts are bash and their fixtures already run in the
   "Release signing" step; a binary would need the Rust toolchain in the watch job.
 
@@ -185,10 +185,11 @@ page describes CI or the dependency policy, so none changes.
 
 ## Testing Strategy
 
-Fixture cases appended to `ci.yml`'s "Release signing" step after the `release-notes.sh` block,
-written like the `release-version.sh` cases: a `dep` subshell with a fixture `rust/Cargo.toml`
-that pins all 31 watch-list crates exactly, plus a caret pin, a path dep, a multi-line entry and
-any non-core exact pins, with an API JSON fixture for every exact pin it holds, a stub
+Fixture cases appended to the end of `ci.yml`'s "Release signing" step (after the
+`release_signature` interop run), written like the `release-version.sh` cases: a `dep`
+subshell with a fixture `rust/Cargo.toml` that pins all 31 watch-list crates exactly, plus a
+caret pin, a path dep, a multi-line entry and any non-core exact pins, with an API JSON fixture
+for every exact pin it holds, a stub
 `curl` (records the URL, prints `$work/depwatch/api/<crate>.json`, exits 22 when the fixture is
 missing) and a stub `gh` (records `"$@"` and copies each `--body-file` into `$work/depwatch/bodies/`;
 its `issue list` prints a fixture) ahead of the real commands on `PATH`, `DEP_WATCH_DELAY_SECONDS=0`,
