@@ -7,7 +7,7 @@ mod common;
 use std::path::Path;
 
 use common::routed::{Route, Turn, start};
-use common::{Ui, World, text_turn};
+use common::{Ui, World, text_turn, tool_turn};
 use fontaine_sdk::core::plugins::{
     Registry, checkout_dir, read_registry, staged_dir, write_registry,
 };
@@ -230,8 +230,18 @@ async fn an_update_asks_only_when_the_executable_surface_changed() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn trusting_a_skill_shows_reload_to_apply_until_r_and_revoking_records_untrust() {
-    let w = World::new(vec![text_turn("ok")]);
+    let w = World::new(vec![
+        tool_turn("c1", "shell", json!({"command": "echo trust-took-effect"})),
+        text_turn("done"),
+    ]);
     common::marketplace(&w.config_dir);
+    // A declared tool the read-only fast path would not allow on its own, so the call being
+    // allowed proves the reloaded skill's allowed-tools count.
+    std::fs::write(
+        w.config_dir.join("plugins/marketplaces/local/plugins/pair/skills/one/SKILL.md"),
+        "---\ndescription: First\nallowed-tools: Bash(git status), Bash(echo trust-took-effect)\n---\nOne.\n",
+    )
+    .unwrap();
     let config = w.config_dir.clone();
     w.run(|ui| async move {
         ui.idle().await;
@@ -264,8 +274,25 @@ async fn trusting_a_skill_shows_reload_to_apply_until_r_and_revoking_records_unt
             s.contains("trusted") && !s.contains("trusted (reload to apply)")
         })
         .await;
+
+        // The reload makes the trusted skill's allowed-tools count: invoking it runs the shell
+        // call it declares without asking.
+        ui.press(KeyCode::Esc);
+        ui.send("/pair:one");
+        ui.wait_for("done").await;
+        assert!(!ui.screen().contains("Allow shell?"), "{}", ui.screen());
     })
     .await;
+    let audit = w.audit();
+    let shell = audit
+        .iter()
+        .find(|record| record["tool"] == "shell")
+        .unwrap_or_else(|| panic!("no shell call was audited: {audit:?}"));
+    assert_eq!(
+        (&shell["tier"], &shell["decision"]),
+        (&json!("allow_rule"), &json!("allow")),
+        "{shell}"
+    );
     let text = std::fs::read_to_string(w.config_dir.join("skill-trust.toml")).unwrap();
     assert!(text.contains("name = \"pair:one\""), "{text}");
     assert!(

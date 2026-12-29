@@ -19,7 +19,10 @@ impl<R: FnMut(&mut App)> Ui<R> {
     /// are now. A registry that cannot be read is reported and no screen opens.
     pub(crate) async fn open_plugins(&mut self, runtime: &mut AgentRuntime) {
         match self.read_plugins(runtime) {
-            Ok(data) => self.app.plugins = Some(PluginsScreen::new(data)),
+            Ok(data) => {
+                self.warn_plugin_reads(&data);
+                self.app.plugins = Some(PluginsScreen::new(data));
+            }
             Err(error) => self
                 .app
                 .transcript
@@ -27,31 +30,34 @@ impl<R: FnMut(&mut App)> Ui<R> {
         }
     }
 
-    /// Reads the registry, the fresh trust record and each marketplace's catalog, warning the
-    /// transcript when a read degrades, and builds the rows the screen and the report share.
-    fn read_plugins(&mut self, runtime: &AgentRuntime) -> Result<PluginData, String> {
+    /// Warns the transcript of the reads a newly opened screen found degraded. The screen keeps
+    /// showing them itself, so the refresh after each action repeats none.
+    fn warn_plugin_reads(&mut self, data: &PluginData) {
+        if let Some(message) = &data.trust_warning {
+            self.app.transcript.warning(message.clone(), None);
+        }
+        for marketplace in &data.marketplaces {
+            if let Some(message) = &marketplace.catalog_error {
+                self.app.transcript.warning(
+                    format!("marketplace `{}`: {message}", marketplace.name),
+                    None,
+                );
+            }
+        }
+    }
+
+    /// Reads the registry, the fresh trust record and each marketplace's catalog, and builds the
+    /// rows the screen and the report share. A degraded read is carried in the rows, never warned
+    /// here, since every refresh would say it again.
+    fn read_plugins(&self, runtime: &AgentRuntime) -> Result<PluginData, String> {
         let config_dir = runtime.config_dir();
         let registry = plugins::read_registry(config_dir).map_err(|e| chain(&e))?;
         let (trusted, trust_warning) = skill_trust::load(config_dir);
-        if let Some(message) = &trust_warning {
-            self.app.transcript.warning(message.clone(), None);
-        }
         let mut catalogs: BTreeMap<String, Result<Catalog, String>> = BTreeMap::new();
         for marketplace in &registry.marketplace {
-            let entry = match plugin_ops::read_catalog(&plugins::marketplace_dir(
-                config_dir,
-                &marketplace.name,
-            )) {
-                Ok(catalog) => Ok(catalog),
-                Err(e) => {
-                    let message = chain(&e);
-                    self.app.transcript.warning(
-                        format!("marketplace `{}`: {message}", marketplace.name),
-                        None,
-                    );
-                    Err(message)
-                }
-            };
+            let entry =
+                plugin_ops::read_catalog(&plugins::marketplace_dir(config_dir, &marketplace.name))
+                    .map_err(|e| chain(&e));
             catalogs.insert(marketplace.name.clone(), entry);
         }
         Ok(plugin_rows::rows(
@@ -156,10 +162,9 @@ impl<R: FnMut(&mut App)> Ui<R> {
                 );
             }
             PluginsKey::Trust(target) => {
-                let (trusted, warning) = skill_trust::load(runtime.config_dir());
-                if let Some(message) = warning {
-                    self.app.transcript.warning(message, None);
-                }
+                // The trust dialog judges what is pending against the record as it is now; the
+                // refresh reads it again, since a grant has changed it by then.
+                let (trusted, _) = skill_trust::load(runtime.config_dir());
                 let outcome = self.trust_skills(runtime, &target, &trusted).await;
                 self.finish_plugin_op(runtime, outcome);
             }
