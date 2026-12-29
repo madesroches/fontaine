@@ -11,10 +11,7 @@ logo's nib redrawn in text, the name and compiled version, the README's tagline,
 (`/`, `@`, `!`, `/help`, `/resume`) that the status bar does not already teach. It is drawn above
 the message box whenever the main conversation's transcript holds nothing but notices, is never
 committed to scrollback or carried into exports or resumed sessions, degrades by width and
-height, and becomes two plain printed lines in screen-reader mode. The attach surface draws its
-own live area through the same `view::draw` (and `Linear`), so an attached device shows the
-welcome too; suppressing it on a device would be a separate decision using
-`App::attached_device`.
+height, and becomes two plain printed lines in screen-reader mode.
 
 ## Current State
 
@@ -135,14 +132,12 @@ bottom `height` rows are kept (so a 1-2 row area still shows the compact hint li
 nothing).
 
 The two-column hint layout needs `19 + key_column(9) + 17 + gap(6) + key_column(9) + 16 = 76`
-columns; the issue's `width >= 64` threshold is narrower than that, so the full tier uses two
-columns only when the widest two-column row fits (`width >= 19 + widest_row`) and otherwise lays
-the same five hints out in the single-column block on rows 5-9, keeping the tagline.
+columns.
 
 - **Full, two columns** (80x24 frame above the input): hints on rows 5, 6, 7 — column one `/`,
   `@`, `!`; column two `/help`, `/resume`.
-- **Full or narrow, one column**: the five hints on consecutive rows in the same order as the
-  two-column layout's rows: `/`, `@`, `!`, `/help`, `/resume`.
+- **Full or narrow, one column**: the five hints on consecutive rows: `/`, `@`, `!`, `/help`,
+  `/resume`.
 - **Compact hint line**: `/ commands · @ files · ! shell · /help everything · /resume sessions`
   (keys in `accent`, the rest dim, clauses that name a missing builtin dropped).
 
@@ -154,7 +149,7 @@ the same five hints out in the single-column block on rows 5-9, keeping the tagl
 - **Tagline**: `A coding agent you can walk away from.` (the README line) — `Modifier::DIM`.
 - **Hints**, with these descriptions (the status bar already covers mode,
   directory/branch, model, context, cost and its own idle hint), listed in the single-column
-  order the two-column layout's rows also follow:
+  order:
 
   | key | description |
   |---|---|
@@ -239,11 +234,10 @@ specifies.
 
 ### 7. What does not change
 
-- No `Entry` variant, so `/export`, resumed transcripts, `transcript_print` and the remote
-  mirror never see it. The attach surface is separate: `remote/client_ui.rs::run_attached`
-  renders the device's live area through the same `view::draw`, and its linear branch shares
-  `Linear`, so an attached device draws the welcome too; suppressing it on a device would be a
-  separate decision using `App::attached_device`.
+- The attach surface: `remote/client_ui.rs::run_attached` renders the device's live area
+  through the same `view::draw`, and its linear branch shares `Linear`, so an attached device
+  draws the welcome too; suppressing it on a device would be a separate decision using
+  `App::attached_device`.
 - `/clear`'s notice text (`ui/commands/context.rs:44`) is untouched.
 - `transcript.rs`'s commit paths, `screen.rs`'s commit budget and the spinner/status bar are
   untouched.
@@ -277,10 +271,7 @@ specifies.
 - `rust/fontaine-tui/src/lib.rs`
 - `rust/fontaine-tui/src/transcript.rs`
 - `rust/fontaine-tui/src/view.rs`
-- `rust/fontaine-tui/src/view.rs` tests (in-file)
-- `rust/fontaine-tui/src/linear.rs`
 - `rust/fontaine-tui/src/screen/tests.rs`
-- `rust/fontaine-tui/src/linear.rs` tests (in-file)
 - `rust/fontaine-tui/tests/*.rs` (only the assertions the first frame breaks)
 - `docs/tui.md`
 - `docs/terminal.md`
@@ -311,10 +302,16 @@ specifies.
 
 ## Decisions
 
-- 2026-01-01: Two-column hints draw only when the whole two-column block fits beside the nib;
+- 2026-12-29: Two-column hints draw only when the whole two-column block fits beside the nib;
   between 64 and 75 columns the full tier stacks the hints in one column and keeps the tagline.
 - 2026-12-29: The nib uses `theme.accent` because `theme.heading` is value-identical to the
   warning colour in every preset.
+- 2026-12-29: An attached device draws the welcome through the same `view::draw`/`Linear` that
+  `remote/client_ui.rs::run_attached` shares; suppressing it on a device would use
+  `App::attached_device`.
+- 2026-12-29: The one-column hint order is `/`, `@`, `!`, `/help`, `/resume`.
+- 2026-12-29: The narrow threshold is 45 columns because the widest single-column row needs
+  19+9+17 columns.
 
 ## Documentation
 
@@ -390,18 +387,6 @@ integration tier.
 - Viewing an agent does not print the welcome, and returning to a pristine main conversation does
   not reprint it if it was already printed (flag kept while viewed).
 
-Existing tests to update: `linear::the_first_render_shows_a_bare_prompt`;
-`screen/tests.rs::startup_takes_the_whole_screen_and_keeps_earlier_output_in_history`,
-`first_entries_sit_directly_above_the_input` and
-`held_warnings_stay_anchored_while_a_reply_streams_across_the_boundary` (all render a pristine
-app, which now has the welcome above the input);
-`tests/tui.rs::startup_warnings_open_the_conversation_as_warning_entries` (a warnings-only
-transcript now carries the welcome below the warnings); the `view.rs` tests asserting
-`height == chrome` on a pristine app — `the_spinner_row_sits_above_the_box_and_counts_in_the_chrome`,
-`the_budget_stays_exact_with_the_spinner_and_an_expanded_todo_list` and
-`a_long_list_is_windowed_to_eight_rows_around_the_selection` — whose height now counts the welcome
-rows; any `tests/*.rs` assertion that matches the first frame or the linear output verbatim.
-
 ## Manual Verification
 
 1. `cargo run -p fontaine` in an 80x24 terminal: the nib, `fontaine  v0.3.0`, the tagline and two
@@ -413,9 +398,6 @@ rows; any `tests/*.rs` assertion that matches the first frame or the linear outp
    with `NO_COLOR=1` and confirm only bold/dim emphasis remains. (Eyeballing terminal width/colour
    rendering; the tier selection and glyph set are unit-tested, the legibility on a real terminal
    is not.)
-3. `cargo run -p fontaine -- --ax-screen-reader`: the two plain welcome lines print once at
-   startup and again after `/clear`, never in the art form. (Confirms the linear surface in a
-   real terminal; the flag logic is unit-tested.)
 
 ## Open Questions
 
