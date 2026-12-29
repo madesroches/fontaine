@@ -60,7 +60,8 @@ and the Android app show them too. The compact transcript stays as it is.
   offered choices.
 - **Docs** — `docs/tui.md` promises the transcript view shows "each tool call with every row of its
   command or arguments" (line 1478) and describes the approval prompt's summary and diff
-  (lines 680-700); `docs/android.md` describes the tool block and the docked approval card.
+  (lines 680-700); `docs/android.md` describes the docked approval card and the copy of selected
+  blocks.
 
 ## Design
 
@@ -72,6 +73,9 @@ transcript format arguments identically:
 ```rust
 /// Most bytes of a call's argument rows kept, like a tool result.
 pub const ARG_KEEP_BYTES: usize = 64 * 1024;
+
+/// The head and tail `clip_middle` keeps of `safe`, or `None` when the whole string fits.
+pub fn clip_bounds(safe: &str, keep: usize) -> Option<(usize, usize)>;
 
 /// `safe` clipped to its head and tail at `keep` bytes, on line boundaries; `clipped` says
 /// whether anything was dropped. `safe` must already be redacted: a cut can leave a credential
@@ -89,7 +93,8 @@ pub fn arg_rows(args: &Value, shown: &[&str]) -> String;
 
 - `clip_middle`/`clip_bounds` move out of `transcript.rs` with `keep` as a parameter; `keep_output`
   and `keep_reasoning` pass `OUTPUT_KEEP_BYTES` and keep their own constant (64 KiB, the same
-  value; the two are independent budgets).
+  value; the two are independent budgets), and `finish_streaming` calls `clip_bounds(&safe,
+  OUTPUT_KEEP_BYTES)` directly to remap its card's settled boundary.
 - The clip notice is a row in the returned string, not a separate flag: the card, the expanded
   card, the approval prompt and the wire print the rows whole, so the notice comes with them.
   Android prints only the first `TOOL_ARG_LINES` rows and marks the rest `… N more rows`, which
@@ -232,8 +237,8 @@ cut on the screen-reader line.
 - **Android approval.** `DialogView::Approval` gains `args: &'a str`, filled by `mirror::view` from
   the dialog; `ui/overlays.rs` draws the first `TOOL_ARG_LINES` (6) lines of `args` wrapped under
   the summary, with `… N more rows` when cut, before the reason and diff. The dock is fitted to at
-  most 60% of the safe height and draws the choices last, so the rows are bounded like the
-  transcript block rather than scrolling.
+  most 60% of the safe height and scrolls past it, so the rows are capped at six for the same
+  reason the transcript block's are.
 
 ## Implementation Steps
 
@@ -253,8 +258,10 @@ cut on the screen-reader line.
    empty for the fallback, including header-less `ask_user_question`. Add `arg_rows` to
    `ApprovalRequest` (`permissions/approver.rs`) and fill it in `permissions/prompt.rs`.
 3. **Transcript** — `rust/fontaine-tui/src/transcript.rs`: switch `keep_output`/`keep_reasoning` to
-   `preview::clip_middle`, add `shown_keys`, `keep_args`, the `args` field, `on_event`, and the
-   `tool_lines` rendering. Update the `transcript::Entry::Tool` literal in
+   `preview::clip_middle` and `finish_streaming` to `preview::clip_bounds`, and switch
+   `finishing_a_streaming_card_past_the_bound_remaps_its_settled_boundary` in
+   `rust/fontaine-tui/src/transcript/tests.rs` to it too; add `shown_keys`, `keep_args`, the `args`
+   field, `on_event`, and the `tool_lines` rendering. Update the `transcript::Entry::Tool` literal in
    `rust/fontaine-tui/src/remote/event.rs`'s `every_entry` test helper.
 4. **Linear** — `rust/fontaine-tui/src/linear.rs`: print the rows in `expanded_card` and mark
    `label`'s line `· cut` when they are non-empty.
@@ -268,8 +275,9 @@ cut on the screen-reader line.
    `mirror::Entry::Tool` literal in `events_round_trip_through_json`; `rust/fontaine-tui/src/app.rs`:
    `device_dialog`; `rust/fontaine-tui/src/remote/client_ui.rs`: `from_wire`, `install`, and the
    `Dialog::Approval` literal in the `approval_dialog` test helper.
-7. **Android** — `rust/fontaine-android/src/select.rs` (`TOOL_ARG_LINES` and the arg rows part in
-   the tool block), `rust/fontaine-android/src/app.rs` (`DialogView::Approval.args`),
+7. **Android** — `rust/fontaine-android/src/select.rs` (`pub(crate) const TOOL_ARG_LINES`, so
+   `ui/overlays.rs` can reuse it, and the arg rows part in the tool block),
+   `rust/fontaine-android/src/app.rs` (`DialogView::Approval.args`),
    `rust/fontaine-android/src/mirror.rs` (fill it), `rust/fontaine-android/src/ui/overlays.rs`
    (draw the bounded rows in the approval card), `rust/fontaine-android/src/live.rs` (its two
    `Entry::Tool` literals), and the `Entry::Tool` literals in the Android tests.
@@ -279,7 +287,7 @@ cut on the screen-reader line.
 
 ## Files to Modify
 
-- `rust/fontaine-sdk/src/core/preview.rs` — `clip_middle`, `ARG_KEEP_BYTES`, `arg_rows`.
+- `rust/fontaine-sdk/src/core/preview.rs` — `clip_bounds`, `clip_middle`, `ARG_KEEP_BYTES`, `arg_rows`.
 - `rust/fontaine-sdk/src/core/permissions.rs` — `summary_parts`, `other_args`.
 - `rust/fontaine-sdk/src/core/permissions/approver.rs` — `ApprovalRequest.arg_rows`.
 - `rust/fontaine-sdk/src/core/permissions/prompt.rs` — fill it.
@@ -337,10 +345,11 @@ cut on the screen-reader line.
   gains non-empty argument rows, and the `Permission Required:` row and the Alt+PgUp whole-card
   print (`tool: <tool> — done`) both gain the call's argument rows after the call's lines and
   before any diff or output.
-- `docs/android.md`: the tool block (around line 195) shows the call's other arguments (first six
-  rows, as its output); the docked approval card (around line 168) shows the first six rows and
-  `… N more rows` when cut; the copy enumeration (lines 194-195) is corrected to list the argument
-  rows, the failure/denial reason it already copies, and the first six lines of output.
+- `docs/android.md`: the `## In a session` bullets gain one describing a transcript tool block's
+  first six argument rows, as its output, with `… N more rows` when cut; the docked approval card
+  (around line 168) shows the first six rows and `… N more rows` when cut; the copy enumeration
+  (lines 194-195) is corrected to list the argument rows, the failure/denial reason it already
+  copies, and the first six lines of output.
 - `CHANGELOG.md`: the entry under `## [Unreleased]` for the change — the call's other arguments on
   the transcript card, the approval prompt, an attached terminal and the Android app (#1049).
 
