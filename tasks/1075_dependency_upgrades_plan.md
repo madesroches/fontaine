@@ -106,7 +106,7 @@ reviewed, never by loosening an assertion.
   broaden the PR into an untestable-by-default area.
 
 ## Decisions
-(none yet)
+- Implementation: The current crates.io index now offers `psm` 0.1.32 (which adds `ar_archive_writer`) and `email_address` 0.3.1 (which adds Diesel); retained `psm` 0.1.24 with the plan's precise rollback to preserve the license invariant, while keeping the remaining full-update transitive refresh after all checks passed.
 
 ## Documentation
 No `docs/` page names these versions. `CHANGELOG.md` only.
