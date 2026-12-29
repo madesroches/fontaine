@@ -391,6 +391,12 @@ All notable changes are recorded here. The format follows
   selected session keeps its transcript and its images can still be sent. An image-only message to
   a session that has not reported its status yet now says to wait for it to connect instead of
   saying the host's fontaine cannot receive images (#1062).
+- The `/accounts` and `/roles` dialogs use the delete keys the same way: `Del` removes the selected
+  draft row (a field's set key, a map pair, a model in the models editor, a role entry; `x` too
+  where no filter owns letters), `d` deletes the account or role from the list only, `Enter` saves
+  every draft, and `Esc` asks before discarding a changed draft. The models editor can now drop a
+  model row, the roles screen takes PgUp/PgDn/Home/End, and every accounts and roles dialog text
+  field takes Left, Right, Home, End and Delete around a visible caret (#1063).
 
 ## [0.2.0] - 2026-12-08
 
