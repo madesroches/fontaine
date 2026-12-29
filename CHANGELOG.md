@@ -181,6 +181,10 @@ All notable changes are recorded here. The format follows
 - **Breaking:** `core::gate::SessionState` holds its AFK state in a public `afk: AfkControl` field
   (#936). `afk`, `afk_ceiling`, `set_afk_ceiling` and `afk_stop_signal` move to
   `state.afk.{snapshot, ceiling, set_ceiling, stop_signal}`.
+- **Breaking:** `core::gate::SessionState` holds its guardian denials and one-shot retry approvals
+  in a public `retries: RetryBook` field (#936). `record_denied`, `denied_calls`, `approve_retry`,
+  `grant_retry` and `take_retry` move to `state.retries.{record, denied, approve, grant, take}`;
+  `DeniedCall` and `RetrySource` keep their `core::gate` paths.
 - **Breaking:** the `tools::builtins` file-tool constructors (`read_for`, `write_for`, `edit_for`,
   `notebook_edit_for`, `list_for`, `search_for`) take a `Confine` and the `_external` forms are gone;
   `SessionTodos`, `SessionGoal` and `Scheduler` replace `take_warning` with `attach_approver`; and

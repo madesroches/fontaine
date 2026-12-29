@@ -331,7 +331,8 @@ fn apply_event(transcript: &mut Transcript, runtime: &AgentRuntime, event: Sessi
         {
             runtime
                 .state
-                .denied_calls()
+                .retries
+                .denied()
                 .into_iter()
                 .rev()
                 .find(|call| call.tool_use_id == record.tool_use_id)

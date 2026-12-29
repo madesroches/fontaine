@@ -366,7 +366,7 @@ impl<R: FnMut(&mut App)> Ui<R> {
 
     /// `r` in `/denied`: a human approval of that call, once, and a note to the agent.
     pub(crate) fn retry_denied(&mut self, runtime: &AgentRuntime, index: usize) {
-        let Some(call) = runtime.state.approve_retry(index) else {
+        let Some(call) = runtime.state.retries.approve(index) else {
             return;
         };
         if let Some(list) = &mut self.app.denied {

@@ -720,7 +720,7 @@ async fn a_script_deny_is_a_screen_tier_denial_that_never_prompts() {
     assert_eq!(record.fail_closed_reason, None);
     assert_eq!(record.screen_outcome.as_deref(), Some("deny"));
     // A deliberate deny is not a guardian denial: nothing to approve later, no breaker count.
-    assert!(rig.state.denied_calls().is_empty());
+    assert!(rig.state.retries.denied().is_empty());
 }
 
 #[tokio::test]
@@ -748,7 +748,7 @@ async fn a_failed_composition_is_a_guardian_denial_that_can_be_approved_later() 
     );
     assert_eq!(record.fail_closed_reason.as_deref(), Some("error"));
     assert_eq!(record.screen_outcome.as_deref(), Some("unavailable"));
-    assert_eq!(rig.state.denied_calls().len(), 3);
+    assert_eq!(rig.state.retries.denied().len(), 3);
     // Three denials in a row pause auto mode, as guardian denials do.
     assert!(rig.state.auto_paused());
     let warnings = rig.approver.warnings.lock().unwrap().clone();
