@@ -151,8 +151,6 @@ line is `type to filter · ↑↓ PgUp/PgDn select · Space toggle · Del remove
 Ctrl-A add · Enter save · Esc clear/back`, replaced by `y discard · n/Esc keep editing` while
 asking.
 
-`handle_paste` ignores a paste while either editor is asking to discard.
-
 ### 4. Roles screen
 
 - **Enter saves the entries draft**: `entries_key` maps `KeyCode::Enter` to `pick_entry` on the
@@ -233,7 +231,7 @@ end-deletion, so mid-line edits stay correct in screen-reader mode.
    becomes `Option<TextField>`; `models_key` gains `Del`, the discard question and the letter
    guards (the `KeyCode::Char('a') if ctrl` Ctrl-A arm already requires its modifier and stays as
    it is); `models_body` draws the discard line, counted in `fixed`, and the caret; the footer
-   advertises `Del remove`; `handle_paste` ignores pastes while asking.
+   advertises `Del remove`.
 4. **Roles screen** — `Screen::Name` holds a `TextField`; `list_key` jumps pages and guards its
    letters; `entries_key` jumps pages, saves on Enter, drops `s`, guards `x`; the
    `page` cell; the footers; the caret render.
@@ -243,7 +241,10 @@ end-deletion, so mid-line edits stay correct in screen-reader mode.
    models-typing test that assumed Esc leaves a dirty draft
    (`accounts_screen/tests.rs` `typing_filters_the_models_and_esc_clears_before_it_leaves`), the
    `MapEdit` literal in `the_map_editor_keeps_the_selected_pair_in_view`, and the roles tests
-   that save with `s` or match `Screen::Name { error, .. }` (`roles_screen.rs` tests). In
+   that save with `s` or match `Screen::Name { error, .. }` (`roles_screen.rs` tests); the four
+   tests outside them that press `s` on the entries pane (`tests/roles.rs:81`, `:133`,
+   `:231` and `src/app/tests.rs:179`, which also asserts `RolesKey::Save`) switch to `Enter`
+   because their selection is already on an entry row. In
    `a_duplicate_pick_is_refused_and_an_empty_or_unchanged_draft_does_not_save` only the
    unchanged-draft half moves from `s` to Enter; the empty-draft half (two `Delete`s then `s`)
    goes with the `s` key, since Enter on the add row it lands on opens the picker.
@@ -260,6 +261,8 @@ end-deletion, so mid-line edits stay correct in screen-reader mode.
 - `rust/fontaine-tui/src/accounts_screen/sign_in.rs`
 - `rust/fontaine-tui/src/accounts_screen/tests.rs`
 - `rust/fontaine-tui/src/roles_screen.rs`
+- `rust/fontaine-tui/tests/roles.rs`
+- `rust/fontaine-tui/src/app/tests.rs`
 - `rust/fontaine-tui/src/linear.rs`
 - `docs/tui.md`
 - `CHANGELOG.md` (done by the `pr` step)
@@ -334,9 +337,8 @@ All of this is state-machine behavior; every check below is a unit test in `font
 - `x` removes a map pair, and Ctrl-X and Alt-X do not; Ctrl-D on the list does not open the remove
   confirmation.
 - Esc on a dirty map draft and a dirty models draft asks; `n` keeps editing, `y` leaves; Esc on a
-  clean draft leaves without asking; a non-empty models filter still clears first; a paste while
-  asking is ignored; Enter still saves both drafts; while asking, the rendered body stays within
-  `max_rows`.
+  clean draft leaves without asking; a non-empty models filter still clears first; Enter still
+  saves both drafts; while asking, the rendered body stays within `max_rows`.
 - `Delete` and Left/Right in the name, value, rename, edit and add-name fields: the value changes
   at the caret, and the rendered line carries the caret where it sits.
 
@@ -348,6 +350,9 @@ All of this is state-machine behavior; every check below is a unit test in `font
 - `Del` and `x` remove an entry; Ctrl-X does not; Ctrl-D on the list does not start a delete.
 - PgUp/PgDn/Home/End move the selection in both the list and the entries.
 - The name field takes Delete and the caret keys; the existing discard-confirm test stays green.
+- The four `s` saves in `rust/fontaine-tui/tests/roles.rs` (`:81`, `:133`, `:231`) and
+  `rust/fontaine-tui/src/app/tests.rs` (`:179`) press `Enter` instead, as their selection is
+  already on an entry row.
 
 `rust/fontaine-tui/src/linear.rs`: an extended `typing_in_a_provider_field_echoes_only_the_new_characters`
 or a sibling test asserting the field line is still hidden when the caret sits mid-line, and that
