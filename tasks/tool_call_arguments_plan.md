@@ -236,9 +236,11 @@ cut on the screen-reader line.
   the call. An entry from an older host has empty `args` and no part.
 - **Android approval.** `DialogView::Approval` gains `args: &'a str`, filled by `mirror::view` from
   the dialog; `ui/overlays.rs` draws the first `TOOL_ARG_LINES` (6) lines of `args` wrapped under
-  the summary, with `… N more rows` when cut, before the reason and diff. The dock is fitted to at
-  most 60% of the safe height and scrolls past it, so the rows are capped at six for the same
-  reason the transcript block's are.
+  the summary, with `… N more rows` when cut, before the reason and diff. The diff preview stays
+  capped at 12 lines. The dock is fitted to at most 60% of the safe height and scrolls past it:
+  the six-row cap is the only bound on the argument rows — no per-row ellipsis and no nested
+  scroll container — so the dock's own scroll reaches the rows past the six and the choice
+  buttons, for the same reason the transcript block's are capped.
 
 ## Implementation Steps
 
@@ -402,3 +404,7 @@ Unit tests, all deterministic and offline:
    second timeout) and check the attached terminal's approval prompt and transcript view show the
    rows. Why not automated: the two-process attach path is exercised by integration tests for
    content but its terminal layout is not.
+
+## Decisions
+
+- AFK: Android's docked approval card caps a call's argument rows at six (`… N more rows`) and relies on the dock's own scroll, rather than adding a second bound or scroll container.
