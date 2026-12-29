@@ -214,8 +214,8 @@ already walks. Each candidate goes through `resolve_main_model`, so a skip is a 
 
 An error that is not `unusable` is never skipped by the `chain_entry` walks: `resolve_with`,
 `model_for` and `install_main_chain` all return it at once, so a list holding an unknown account,
-an unreadable `[accounts.x]` or another broken reference stops on it, as Design 6 says. A later
-entry's `Config` error in `Switcher::run_through` stays skipped as it is today.
+an unreadable `[accounts.x]` or another broken reference stops on it. A later entry's `Config`
+error in `Switcher::run_through` stays skipped as it is today.
 
 `skipped` is told which entry the walk passed over and what failed, and it cannot write a
 fall-through record itself: the record stores the entry that served as its `to`, which is known
@@ -257,13 +257,14 @@ the spawn record.
   four `Fn(&E) -> bool` predicates stay as they are; it classifies a run-time failure through
   `turn::error_moved(&(dyn Error + 'static)) -> Option<Moved>`, which walks `source()` as
   `error_falls_through` does (`error_falls_through(e)` becomes `error_moved(e).is_some()`).
-  `Switcher::run_through` captures the `ModelError::class()` of each entry it skips as `unusable()`
-  in the `skipped` callback of the `resolve` closure it hands `ModelChain::run_through`,
-  overwriting on each skip, so `Moved.class` is the last skipped entry's class (a later entry's
-  `Config` skip carries no class), and sets `moved` on the `Through` that call returns to
-  `Moved { why: Unusable::Unavailable, class }` only when `Through::moved` is `None`, so a
-  run-time move, which names the entry the job actually left, wins; `error_moved` is reserved
-  for run-time failures.
+  `Switcher::run_through` captures the `ModelError::class()` of the entry its `Through` names as
+  `from` — always the chain's start entry — when the `resolve` closure it hands
+  `ModelChain::run_through` skipped that entry as `unusable()`, and sets `moved` on the `Through`
+  that call returns to `Moved { why: Unusable::Unavailable, class }` only when it captured one and
+  `Through::moved` is `None`, so a run-time move, which names the entry the job actually left,
+  wins; a later entry's skip neither supplies nor overwrites it (a later entry's `Config` skip
+  carries no class), and a start entry skipped for another reason leaves the move unclassified.
+  `error_moved` is reserved for run-time failures.
   Each announcer then reads `Moved` instead of a literal: `agent/goal.rs:159` (`FallThrough` gains
   the `Unusable`), `fontaine/src/auto_mode.rs:332` and `:596` (`ScanRun` gains `moved`), and
   `fontaine-tui/src/ui/commands/auto_mode_setup.rs:239`. `CompactResult` carries no class, so
@@ -277,13 +278,6 @@ the spawn record.
 ### 6. What does not change
 
 - Unknown accounts, unknown roles and cycles stay load errors (exit 2) — `Roles::from_config`.
-  A `ModelError::Config` from any entry stops the resolve-time `chain_entry` walks (`resolve_with`,
-  `model_for`, `install_main_chain` and the start entry of `Switcher::run_through`); the run-time
-  walks (`AgentRuntime::fall_through` and `switch_child`) keep today's skip-with-warning on any
-  entry that does not resolve.
-- A single-entry selection errors naming the reason, with today's exit code: 2 for `Config`,
-  `Setup` and `NotOffered`, 1 for `Unavailable`, whether the reference is a lone one or a list
-  with no entry that can serve.
 - The guardian never falls through, and no config value turns the walk off.
 
 ## Implementation Steps
@@ -307,12 +301,12 @@ the spawn record.
    keep the entry's client for `resolve_guardian`, and replace its `models.rs:840-841` comment
    that only a runtime quota failure moves on.
 5. `core/models.rs::Switcher::run_through`: skip an unusable start entry; take the `moved` closure,
-   capture in the `resolve` closure the `ModelError::class()` of each entry skipped as `unusable()`
-   (a later entry's `Config` skip is left unclassified) and set `Through::moved` on the `Through`
-   returned from the captured skip only when it is `None`, leaving `error_moved` for run-time
-   failures; its doc comment (`models.rs:1177-1181`) no longer says a start entry that does not
-   resolve returns its failure at once, and its tests at `tests/model_roles_runtime.rs:184` and
-   `:201` pass `|_| None`.
+   capture in the `resolve` closure the `ModelError::class()` of the start entry only when it is
+   the entry skipped as `unusable()` (the entry `Through::from` names), and set `Through::moved`
+   from it only when it is `None`, leaving a start entry that carried no class unclassified and
+   `error_moved` for run-time failures; its doc comment (`models.rs:1177-1181`) no longer says a
+   start entry that does not resolve returns its failure at once, and its tests at
+   `tests/model_roles_runtime.rs:184` and `:201` pass `|_| None`.
 6. `core/child_runner.rs`: `model_for` walks `Named`/`List`, settles the shared chain and sets
    `ChildList.index` on the entry that served, warning as it collects and writing the records
    once the walk returns; `fall_through_child` passes the failure's `Unusable` to its
@@ -353,7 +347,7 @@ the spawn record.
 - `rust/fontaine-sdk/src/run.rs`
 - `rust/fontaine/src/lib.rs`, `rust/fontaine/src/auto_mode.rs`
 - `rust/fontaine-tui/src/ui/turn.rs`, `rust/fontaine-tui/src/ui/commands/auto_mode_setup.rs`
-- `docs/configuration.md`, `docs/agents.md`, `docs/headless.md`, `docs/tools.md`,
+- `docs/configuration.md`, `docs/agents.md`, `docs/tui.md`, `docs/headless.md`, `docs/tools.md`,
   `docs/guardian.md`, `docs/architecture.md`, `docs/claude-subscription.md`
 - `tasks/fontaine_harness_plan.md` (one Decisions line)
 - Tests: `rust/fontaine-sdk/src/core/turn.rs`, `rust/fontaine-sdk/src/core/model_roles.rs`,
@@ -365,6 +359,12 @@ the spawn record.
 
 - `error_moved` classifies run-time failures only: a resolve-time skip's `ModelError` is consumed
   by `unresolved` before `Through` exists.
+- 2026-12-29: A run-time move the one-shot job cannot classify — compaction's, whose
+  `CompactResult` carries no class — keeps the class `"quota"` and the phrase "is out of quota",
+  though the entry it left may not have been out of quota.
+- 2026-12-29: A resolve-time move's class is the one of the entry the notice and the
+  `model_fell_through` record name as `from`, the list's start entry; a later skip's class would
+  be attributed to `from`. A start entry skipped for another reason leaves the move unclassified.
 
 ## Documentation
 
@@ -386,7 +386,14 @@ the spawn record.
   "only for the account that `[model] model` or `--model` names" is rewritten: a list's entries
   are each listed as the walk reaches them.
 - `docs/agents.md` §"Roles and model lists": a spawn on a role starts at the role's current entry
-  and skips entries that cannot serve, settling the role on the entry that worked.
+  and skips entries that cannot serve, settling the role on the entry that worked, and the
+  paragraph's "when the entry in use runs out of quota and a subagent moves to the next one"
+  becomes a move whenever the entry cannot serve, at spawn as at run time.
+- `docs/tui.md`: the `/model` row's "switches the live session to that model (the role's first
+  entry)" and the roles screen's "moves to the first entry otherwise" both become the first entry
+  that can serve. §"When no model is ready at startup" qualifies its list (an unknown account, a
+  missing credential, a provider that refuses the model listing) for a model list, whose entries
+  that cannot serve no longer stop the resolve.
 - `docs/headless.md`: the fall-through paragraph gains the unavailable case and a signed-out
   account that is skipped, and its warning example's class word becomes `provider_response`; the
   `claude-subscription` paragraph says a run on such an account exits 1 before any turn only when
@@ -426,8 +433,9 @@ Integration, `rust/fontaine-sdk/tests/model_roles_runtime.rs` (wiremock, no live
   entry 2, the chain's active entry is 1, a startup warning names entry 1 and why, and the second
   account's mock got the request.
 - A main list whose first entry names a model its account does not offer starts on the second.
-- A main list whose first entry names an unknown account fails with that entry's error and exit
-  code 2, and the second entry's mock gets nothing.
+- `[model] model = ["nope/y", "free/m1"]` fails at startup with the unknown account's error and
+  exit code 2, and `free/m1`'s mock gets nothing. A `[models.roles]` list cannot pin this: an
+  unknown account there is a load error.
 - A main list whose first entry's listing answers 401 starts on the second.
 - An advisor consult — `ChainJob::run`, the layer that renders the notice over a `Through` that
   only reports the move — on a list whose start entry has no credential serves the second entry
@@ -463,10 +471,13 @@ left to hand checking.
 - **Should `ModelError::class()` name a class for a `Setup` failure?** `client_for`
   (`models.rs:564-602`) returns `Result<Client, String>`, so the `Setup` that `resolve_main_model`
   produces carries no provider error; `class()` falls through to `listing_failed` though no
-  listing ran, and the issue's headline case (`max/opus` with a missing credential) is warned and
-  recorded as `unavailable (listing_failed)`. Whether to add a class word for it — the codebase has
-  none today — as a `class()` case, or to give `Setup` a source `class()` can read, is the choice
-  to make.
+  listing ran, and a key-based account without its credential (`max/opus` on `Required` or
+  `SignIn`, an unset `api_key_env`) is warned and recorded as `unavailable (listing_failed)`.
+  A `claude-subscription` account with no login is not that case: `client_for` succeeds
+  (`ExternalCli` needs no stored credential) and the check fails inside `list_models` as a
+  `ClaudeError` of kind `NotSignedIn`, so `Unavailable` with a source gives it the class
+  `not_signed_in`. Whether to add a class word for `Setup` — the codebase has none today — as a
+  `class()` case, or to give `Setup` a source `class()` can read, is the choice to make.
 - **Should the walk get an overall time bound?** Each entry's listing is bounded by
   `RESOLVE_LISTING_TIMEOUT` (240 s) and the walk resolves every candidate through
   `resolve_main_model`, so a list of accounts whose listings hang can hold `fontaine` startup,
