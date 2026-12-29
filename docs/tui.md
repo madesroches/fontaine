@@ -461,6 +461,10 @@ coloured; Enter runs the command instead of sending a message, and the `!` is no
   output cut as the agent's `shell` tool, because the output goes to the agent. On Windows without
   Git Bash it runs in PowerShell, like the agent's `powershell` tool. It is killed after 120 seconds, or after 60 seconds without
   output, and has no standard input.
+- On Windows with Git Bash the line is parsed by Git Bash as a POSIX command, so an unquoted
+  backslash escapes the next character: `!dir c:\users` runs `dir c:users`. Quote the path
+  (`!dir 'c:\users'`), use forward slashes (`!dir c:/users`), or pass the native command to `cmd`
+  as one quoted argument (`!cmd //c 'dir c:\users'`).
 - As you type after the `!`, the newest earlier `!` command that starts with what you typed is shown
   dimmed after the cursor (see [history completion](#prompt-suggestions-and-history-completion)).
   Tab or Right accepts it and Esc hides it; the accepted text is ordinary input, run as typed.

@@ -1245,6 +1245,64 @@ async fn a_trailing_backslash_in_a_bang_command_stays_in_the_command() {
     assert!(ledger.contains("\"exit_code\":0"), "{ledger}");
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unquoted_backslash_in_a_bang_command_is_an_escape() {
+    let w = World::new(vec![text_turn("seen it")]);
+    w.run(|ui| async move {
+        ui.idle().await;
+        ui.type_text(r"!printf '%s\n' c:\users");
+        ui.wait_for("shell · Enter runs").await;
+        ui.press(KeyCode::Enter);
+        ui.wait_for(r"! printf '%s\n' c:\users").await;
+        ui.wait_until("the output", |s| {
+            s.lines().any(|line| line.trim_end() == "c:users")
+        })
+        .await;
+    })
+    .await;
+    let ledger = w.ledger_text();
+    assert!(ledger.contains("\"exit_code\":0"), "{ledger}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_quoted_backslash_in_a_bang_command_reaches_the_command() {
+    let w = World::new(vec![text_turn("seen it")]);
+    w.run(|ui| async move {
+        ui.idle().await;
+        ui.type_text(r"!printf '%s\n' 'c:\users'");
+        ui.wait_for("shell · Enter runs").await;
+        ui.press(KeyCode::Enter);
+        ui.wait_for(r"! printf '%s\n' 'c:\users'").await;
+        ui.wait_until("the output", |s| {
+            s.lines().any(|line| line.trim_end() == r"c:\users")
+        })
+        .await;
+    })
+    .await;
+    let ledger = w.ledger_text();
+    assert!(ledger.contains("\"exit_code\":0"), "{ledger}");
+}
+
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bang_command_reaches_cmd_with_its_path_quoted() {
+    let w = World::new(vec![text_turn("seen it")]);
+    w.run(|ui| async move {
+        ui.idle().await;
+        ui.type_text(r"!cmd //c 'echo c:\users'");
+        ui.wait_for("shell · Enter runs").await;
+        ui.press(KeyCode::Enter);
+        ui.wait_for(r"! cmd //c 'echo c:\users'").await;
+        ui.wait_until("the output", |s| {
+            s.lines().any(|line| line.trim_end() == r"c:\users")
+        })
+        .await;
+    })
+    .await;
+    let ledger = w.ledger_text();
+    assert!(ledger.contains("\"exit_code\":0"), "{ledger}");
+}
+
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_bang_command_sees_the_configured_env() {
