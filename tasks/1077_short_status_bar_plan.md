@@ -114,11 +114,11 @@ two accounts. Then:
 - A group holding a tail run is never dropped; tail runs are then cut from the left to what the
   kept groups and badges leave, exactly as today (`truncate_row`), so a long command line still
   shows its end.
-- The default template's order is the priority ladder: `hint`, `cost`, `context`, `remote`, `goal`,
-  `bug_drafts`, `scheduled`, `jobs`, `agents`, `effort`, `quota.guardian`, `quota`, `model`,
-  `location`, with the first group (`mode` and `vim`, which the template writes side by side with
-  no ` · ` between them) never dropped. A script's own order is its ladder; nothing in the
-  mechanism knows the default template.
+- The default template's priority ladder reads left to right, so groups drop from the right in
+  this order: `hint`, `cost`, `context`, `remote`, `goal`, `bug_drafts`, `scheduled`, `jobs`,
+  `agents`, `effort`, `quota.guardian`, `quota`, `model`, `location`, with the first group (`mode`
+  and `vim`, which the template writes side by side with no ` · ` between them) never dropped. A
+  script's own order is its ladder; nothing in the mechanism knows the default template.
 - Group 0 wider than the row is clipped by the row as today; the bar never renders empty.
 - A segment's own text stays atomic: `kimi · 5h 40%` drops as one group, not window by window,
   because its separators are inside one run.
@@ -176,7 +176,10 @@ The issue's example state becomes:
    `tests/hooks.rs` and `tests/statusline.rs` (`:25`, `:72`), which move to `Ui::idle()`, keeping
    `tests/statusline.rs`'s two `!contains` assertions as a check that the idle hint itself is gone
    (`!screen.contains("/add-dir")`), which stays meaningful on the default harness where the hint
-   fits; and the viewed-agent bar checks, whose `viewing …` text sits in the elided `hint` group —
+   fits; the model assertion at `tests/tui.rs:555`, whose `· other/second ·` bar is exactly 120
+   columns and would itself drop the `hint` group on a platform whose temp path fills the 40-column
+   location cap, which becomes a check on `· other/second` without the trailing separator; and the
+   viewed-agent bar checks, whose `viewing …` text sits in the elided `hint` group —
    `tests/agents.rs:133`, `:195` and the 80-column `src/view.rs:1180` — which assert on the
    input-border title plus the bar's kept `ctx` group, or draw at a width where the hint fits.
 8. Docs and changelog (below).
@@ -221,7 +224,9 @@ The issue's example state becomes:
   still cut from the left.
 - `docs/remote.md` — the status bar table becomes the icon table (`⇄`, `⇄ <label>`, `⇄ ticket`,
   `⇄ <label> unbound`, `⇄ <label> restart`, `⇄ Pixel 6a · Pixel 8`, `⇄ Pixel 6a · 2 devices`), with
-  broken states in the warning colour and what `project`/`waiting for` used to say.
+  broken states in the warning colour and what `project`/`waiting for` used to say; and the prose at
+  `:168` that quotes `replaced (restart)` as the status text for a session whose project binding was
+  replaced now says `⇄ <label> restart`.
 - `CHANGELOG.md` — a `Changed` entry under `[Unreleased]`, naming #1077.
 
 ## Testing Strategy
