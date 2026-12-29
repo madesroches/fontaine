@@ -1373,7 +1373,8 @@ impl Switcher {
         Ok(through)
     }
 
-    /// [`chain_entry`] with the session's config and stored credential sources.
+    /// Resolves the first entry that can serve, as the free `chain_entry` function does, with the
+    /// session's config and stored credential sources.
     pub async fn chain_entry(
         &self,
         chain: &ModelChain,
