@@ -8,10 +8,13 @@ A fresh session — and a just-`/clear`ed one — opens on an empty live area ov
 The only guidance is the status bar's key hint, which is maintenance information rather than a
 welcome. This plan adds a compact, brand-first welcome block as the live area's empty state: the
 logo's nib redrawn in text, the name and compiled version, the README's tagline, and five hints
-(`/`, `@`, `!`, `/resume`, `/help`) that the status bar does not already teach. It is drawn above
+(`/`, `@`, `!`, `/help`, `/resume`) that the status bar does not already teach. It is drawn above
 the message box whenever the main conversation's transcript holds nothing but notices, is never
-committed to scrollback or carried into exports, resumed sessions or the remote mirror, degrades
-by width and height, and becomes one plain printed line in screen-reader mode.
+committed to scrollback or carried into exports or resumed sessions, degrades by width and
+height, and becomes two plain printed lines in screen-reader mode. The attach surface draws its
+own live area through the same `view::draw` (and `Linear`), so an attached device shows the
+welcome too; suppressing it on a device would be a separate decision using
+`App::attached_device`.
 
 ## Current State
 
@@ -123,10 +126,11 @@ already taken out).
 | transcript area | rows | what is drawn |
 |---|---|---|
 | `width >= 64 && height >= 13` | 11 | nib + name/version (row 2) + tagline (row 3) + hints on rows 5-7 in two columns, or rows 5-9 in one column |
-| `width 44..=63`, or `height 11..=12` | 11 | nib + name/version (row 2) + single-column hints on rows 4-8; tagline dropped |
-| `width < 44`, or `height < 11` | 4 | no art: `  fontaine  v0.3.0`, tagline, a blank row, one hint line |
+| `width 45..=63`, or `height 11..=12` | 11 | nib + name/version (row 2) + single-column hints on rows 4-8; tagline dropped |
+| `width < 45`, or `height < 11` | 4 | no art: `  fontaine  v0.3.0`, tagline, a blank row, one hint line |
 
-Each line is clipped with `text::clip` to `width`, and if the tier's rows exceed `height` the
+A row's plain text is clipped with `text::clip` to `width` before it is split into the accent key
+span and the dim description span, and if the tier's rows exceed `height` the
 bottom `height` rows are kept (so a 1-2 row area still shows the compact hint line rather than
 nothing).
 
@@ -137,8 +141,8 @@ the same five hints out in the single-column block on rows 5-9, keeping the tagl
 
 - **Full, two columns** (80x24 frame above the input): hints on rows 5, 6, 7 — column one `/`,
   `@`, `!`; column two `/help`, `/resume`.
-- **Full or narrow, one column**: the five hints on consecutive rows, first column's keys and
-  descriptions.
+- **Full or narrow, one column**: the five hints on consecutive rows in the same order as the
+  two-column layout's rows: `/`, `@`, `!`, `/help`, `/resume`.
 - **Compact hint line**: `/ commands · @ files · ! shell · /help everything · /resume sessions`
   (keys in `accent`, the rest dim, clauses that name a missing builtin dropped).
 
@@ -148,26 +152,25 @@ the same five hints out in the single-column block on rows 5-9, keeping the tagl
 - **Version**: `v` + `env!("CARGO_PKG_VERSION")` (the workspace version, `0.3.0` today), on the
   same row after two spaces — `Modifier::DIM`.
 - **Tagline**: `A coding agent you can walk away from.` (the README line) — `Modifier::DIM`.
-- **Hints**, in this order with these descriptions (the status bar already covers mode,
-  directory/branch, model, context, cost and its own idle hint):
+- **Hints**, with these descriptions (the status bar already covers mode,
+  directory/branch, model, context, cost and its own idle hint), listed in the single-column
+  order the two-column layout's rows also follow:
 
   | key | description |
   |---|---|
   | `/` | `commands & skills` |
   | `@` | `files & resources` |
   | `!` | `shell` |
-  | `/resume` | `earlier sessions` |
   | `/help` | `everything` |
+  | `/resume` | `earlier sessions` |
 
-  Key (`/`, `@`, `!`, `/resume`, `/help`) in `theme.accent`; description in `Modifier::DIM`. A row
+  Key (`/`, `@`, `!`, `/help`, `/resume`) in `theme.accent`; description in `Modifier::DIM`. A row
   is key left-padded to the key column (longest shown key + 2, 9 today) then description. A hint
   that names a command (`/resume`, `/help`) is dropped when that name is not in
   `commands::BUILTINS`; `/`, `@` and `!` (input prefixes, not commands) always show. Keep the
   table as a small module const and filter through a helper that takes the predicate, so the
   drop-out is unit-testable without editing `BUILTINS`.
-- **Nib**: every art glyph in `theme.accent`. Confirmed: `theme.heading` documents itself as
-  dialog headings and is value-identical to `warning`, `mode_auto` and `mode_afk` in every
-  preset, so `accent` is the unclaimed emphasis token; legibility on a real terminal is Manual
+- **Nib**: every art glyph in `theme.accent`. Legibility on a real terminal is Manual
   Verification step 2.
 - No second border, no cwd/branch, model, mode or guardian, no rotating copy.
 
@@ -230,14 +233,17 @@ Fontaine 0.3.0. A coding agent you can walk away from. Type a task, or / for com
 @ for files, ! for shell, /help for everything.
 ```
 
+That text is an example: the first line formats the version from `env!("CARGO_PKG_VERSION")`.
 No box drawing, no art, no colour. `/resume` is left out of the screen-reader line, as the issue
 specifies.
 
 ### 7. What does not change
 
-- No `Entry` variant, so `/export`, resumed transcripts, `transcript_print`, the remote mirror
-  and the attach surface (`remote/client_ui.rs` renders from `linear`-style lines and the remote
-  store, never `view::draw_transcript`) never see it.
+- No `Entry` variant, so `/export`, resumed transcripts, `transcript_print` and the remote
+  mirror never see it. The attach surface is separate: `remote/client_ui.rs::run_attached`
+  renders the device's live area through the same `view::draw`, and its linear branch shares
+  `Linear`, so an attached device draws the welcome too; suppressing it on a device would be a
+  separate decision using `App::attached_device`.
 - `/clear`'s notice text (`ui/commands/context.rs:44`) is untouched.
 - `transcript.rs`'s commit paths, `screen.rs`'s commit budget and the spinner/status bar are
   untouched.
@@ -307,6 +313,8 @@ specifies.
 
 - 2026-01-01: Two-column hints draw only when the whole two-column block fits beside the nib;
   between 64 and 75 columns the full tier stacks the hints in one column and keeps the tagline.
+- 2026-12-29: The nib uses `theme.accent` because `theme.heading` is value-identical to the
+  warning colour in every preset.
 
 ## Documentation
 
@@ -322,12 +330,12 @@ specifies.
   but notices; after `/clear` below its notice; warnings above it; gone on the first entry;
   never committed to scrollback, `/export` or a resumed session), the size tiers (full, narrow,
   compact), the ASCII variant under `FONTAINE_ASCII_GLYPHS`, and that screen-reader mode prints
-  one plain line once per fresh conversation.
+  two plain lines once per fresh conversation.
 
 `docs/terminal.md`:
 
 - `## ASCII glyphs` (`:205`): the nib's ASCII form (`+`, `|`, `o`, `v`) follows the same flag.
-- `## Screen-reader mode` (`:212`): the table gains a row for the welcome line, printed once per
+- `## Screen-reader mode` (`:212`): the table gains a row for the welcome lines, printed once per
   fresh conversation (reset when the transcript gains an entry, so `/clear` prints it again).
 
 ## Testing Strategy
@@ -353,7 +361,8 @@ integration tier.
 - Version is `env!("CARGO_PKG_VERSION")`.
 - The hint filter drops `/resume` and `/help` when the predicate says they are missing, and the
   compact line and both column layouts omit them accordingly.
-- `plain()` is exactly the two screen-reader lines.
+- `plain()` is exactly the two screen-reader lines, the first carrying
+  `env!("CARGO_PKG_VERSION")`.
 
 `rust/fontaine-tui/src/transcript.rs` tests:
 
