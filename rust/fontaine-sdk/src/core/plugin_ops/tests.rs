@@ -5,6 +5,7 @@ use fontaine_testkit::fs::write;
 use tempfile::TempDir;
 
 use super::*;
+use crate::core::plugin_rows::AutoUpdate;
 use crate::core::plugins::{MarketplaceEntry, read_registry, write_registry};
 
 const HOOKS: &str = r#"{"hooks": {"PreToolUse": [{"hooks": [{"type": "command", "command": "${CLAUDE_PLUGIN_ROOT}/check.sh"}]}]}}"#;
@@ -249,6 +250,77 @@ fn enable_and_disable_flip_the_flag() {
     set_enabled(&f.config, "review", true).unwrap();
     assert!(f.registry().plugin[0].enabled);
     assert!(set_enabled(&f.config, "ghost", true).is_err());
+}
+
+#[test]
+fn auto_update_setters_write_the_opt_out_and_report_the_effective_state() {
+    let f = Fixture::new();
+    f.install();
+    assert_eq!(
+        set_plugin_auto_update(&f.config, "review", false, true).unwrap(),
+        AutoUpdate::OffOptOut
+    );
+    assert_eq!(f.registry().plugin[0].auto_update, Some(false));
+    assert_eq!(
+        set_plugin_auto_update(&f.config, "review", false, false).unwrap(),
+        AutoUpdate::OffOptOut
+    );
+    assert_eq!(
+        set_plugin_auto_update(&f.config, "review", true, true).unwrap(),
+        AutoUpdate::On
+    );
+    assert_eq!(f.registry().plugin[0].auto_update, None);
+    assert_eq!(
+        set_plugin_auto_update(&f.config, "review", true, false).unwrap(),
+        AutoUpdate::OffGlobal
+    );
+
+    assert_eq!(
+        set_marketplace_auto_update(&f.config, "team", false, true).unwrap(),
+        AutoUpdate::OffOptOut
+    );
+    assert_eq!(f.registry().marketplace[0].auto_update, Some(false));
+    assert_eq!(
+        set_marketplace_auto_update(&f.config, "team", false, false).unwrap(),
+        AutoUpdate::OffOptOut
+    );
+    assert_eq!(
+        set_marketplace_auto_update(&f.config, "team", true, true).unwrap(),
+        AutoUpdate::On
+    );
+    assert_eq!(f.registry().marketplace[0].auto_update, None);
+    assert_eq!(
+        set_marketplace_auto_update(&f.config, "team", true, false).unwrap(),
+        AutoUpdate::OffGlobal
+    );
+
+    let error =
+        set_plugin_auto_update(&f.config, "ghost", false, true).expect_err("unknown plugin");
+    assert!(
+        chain(&error).contains("no plugin named `ghost` is installed"),
+        "{}",
+        chain(&error)
+    );
+    let error = set_marketplace_auto_update(&f.config, "ghost", false, true)
+        .expect_err("unknown marketplace");
+    assert!(
+        chain(&error).contains("no marketplace named `ghost` is registered"),
+        "{}",
+        chain(&error)
+    );
+}
+
+#[test]
+fn an_auto_update_setter_does_not_overwrite_a_registry_that_fails_validation() {
+    let f = Fixture::new();
+    f.install();
+    let path = registry_path(&f.config);
+    let bad =
+        "[[plugin]]\nname = \"bad name\"\nmarketplace = \"team\"\npin = \"p\"\nenabled = true\n";
+    std::fs::write(&path, bad).unwrap();
+    assert!(set_plugin_auto_update(&f.config, "review", false, true).is_err());
+    assert!(set_marketplace_auto_update(&f.config, "team", false, true).is_err());
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), bad);
 }
 
 /// A staged revision of `review` waiting beside the live checkout.

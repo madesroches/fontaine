@@ -14,8 +14,8 @@ use fontaine_sdk::core::plugin_ops::{
     self, EnvRef, Fetch, commit_install, commit_update, marketplace_line, prepare_install,
     prepare_update,
 };
-use fontaine_sdk::core::plugins::{self, InstalledPlugin, PluginContext, Registry, checkout_dir};
-use fontaine_sdk::core::{RuntimeError, skill_trust};
+use fontaine_sdk::core::plugins::{self, InstalledPlugin, PluginContext, checkout_dir};
+use fontaine_sdk::core::{RuntimeError, config, skill_trust};
 
 // The shared helpers live in core; the auto-update pass and its tests reach them from here.
 pub(crate) use fontaine_sdk::core::plugin_ops::{
@@ -24,11 +24,11 @@ pub(crate) use fontaine_sdk::core::plugin_ops::{
 };
 
 use crate::cli::{
-    MarketplaceAction, MarketplaceAddArgs, PluginAction, PluginArgs, ReportFormat, Toggle,
+    Cli, MarketplaceAction, MarketplaceAddArgs, PluginAction, PluginArgs, ReportFormat, Toggle,
 };
-use crate::{EXIT_CONFIG, Host, print_warnings};
+use crate::{EXIT_CONFIG, Host, load_params, print_warnings};
 
-pub fn run(args: &PluginArgs, host: &Host) -> ExitCode {
+pub fn run(cli: &Cli, args: &PluginArgs, host: &Host) -> ExitCode {
     let dirs = match dirs::resolve(
         &*host.env,
         host.default_config_dir.clone(),
@@ -47,7 +47,7 @@ pub fn run(args: &PluginArgs, host: &Host) -> ExitCode {
             MarketplaceAction::Update { name } => marketplace_update(&dirs, name.as_deref()),
             MarketplaceAction::Remove { name } => marketplace_remove(&dirs, name),
             MarketplaceAction::AutoUpdate { name, setting } => {
-                set_marketplace_auto_update(&dirs, name, *setting)
+                set_marketplace_auto_update(cli, host, &dirs, name, *setting)
             }
         },
         PluginAction::Install(args) => install(&dirs, host, &args.name),
@@ -55,7 +55,9 @@ pub fn run(args: &PluginArgs, host: &Host) -> ExitCode {
         PluginAction::Update(args) => update(&dirs, host, &args.name),
         PluginAction::Enable(args) => set_enabled(&dirs, &args.name, true),
         PluginAction::Disable(args) => set_enabled(&dirs, &args.name, false),
-        PluginAction::AutoUpdate(args) => set_plugin_auto_update(&dirs, &args.name, args.setting),
+        PluginAction::AutoUpdate(args) => {
+            set_plugin_auto_update(cli, host, &dirs, &args.name, args.setting)
+        }
         PluginAction::List(format) => list(&dirs, host, format.format),
         PluginAction::Trust(args) => trust(&dirs, host, &args.name, args.yes),
         PluginAction::Untrust(args) => untrust(&dirs, &args.name),
@@ -79,19 +81,6 @@ fn fail<T>(message: impl std::fmt::Display) -> Result<T, Failure> {
     Err(message.to_string().into())
 }
 
-fn lock_registry(config_dir: &Path) -> Result<fontaine_sdk::core::file_lock::FileLock, Failure> {
-    fontaine_sdk::core::file_lock::lock(&plugins::registry_path(config_dir)).map_err(|e| {
-        RuntimeError::caused(
-            format!(
-                "cannot lock {}",
-                plugins::registry_path(config_dir).display()
-            ),
-            e,
-        )
-        .into()
-    })
-}
-
 fn record_trust(config_dir: &Path, records: Vec<skill_trust::TrustRecord>) -> Result<(), Failure> {
     skill_trust::trust(config_dir, records)?;
     Ok(())
@@ -100,14 +89,6 @@ fn record_trust(config_dir: &Path, records: Vec<skill_trust::TrustRecord>) -> Re
 fn record_untrust(config_dir: &Path, names: &[String]) -> Result<(), Failure> {
     skill_trust::untrust(config_dir, names)?;
     Ok(())
-}
-
-fn read_under_lock(config_dir: &Path) -> Result<Registry, Failure> {
-    plugins::read_registry(config_dir).map_err(Into::into)
-}
-
-fn write_under_lock(config_dir: &Path, registry: &Registry) -> Result<(), Failure> {
-    plugins::write_registry(config_dir, registry).map_err(Into::into)
 }
 
 fn plugin_context<'a>(env: EnvRef<'a>, project_root: &'a Path) -> PluginContext<'a> {
@@ -443,51 +424,43 @@ fn untrust(dirs: &Dirs, name: &str) -> Result<(), Failure> {
     Ok(())
 }
 
-fn set_marketplace_auto_update(dirs: &Dirs, name: &str, setting: Toggle) -> Result<(), Failure> {
-    let _lock = lock_registry(&dirs.config)?;
-    let mut registry = read_under_lock(&dirs.config)?;
-    let entry = registry
-        .marketplace
-        .iter_mut()
-        .find(|m| m.name == name)
-        .ok_or_else(|| format!("no marketplace named `{name}` is registered"))?;
-    entry.auto_update = opt_out(setting);
-    write_under_lock(&dirs.config, &registry)?;
-    println!(
-        "marketplace `{name}` auto-update is now {}",
-        toggle_word(setting)
-    );
+/// The global `[plugins] auto_update` from the merged settings, which the registry does not
+/// hold; a settings file that fails to load fails the command.
+fn global_auto_update(cli: &Cli, host: &Host, dirs: &Dirs) -> Result<bool, Failure> {
+    let config = config::load(&load_params(cli, host, dirs))?;
+    Ok(config.plugins.auto_update)
+}
+
+fn set_marketplace_auto_update(
+    cli: &Cli,
+    host: &Host,
+    dirs: &Dirs,
+    name: &str,
+    setting: Toggle,
+) -> Result<(), Failure> {
+    let global = global_auto_update(cli, host, dirs)?;
+    let state = plugin_ops::set_marketplace_auto_update(
+        &dirs.config,
+        name,
+        setting == Toggle::Yes,
+        global,
+    )?;
+    println!("marketplace `{name}` auto-update is now {}", state.label());
     Ok(())
 }
 
-fn set_plugin_auto_update(dirs: &Dirs, name: &str, setting: Toggle) -> Result<(), Failure> {
-    let _lock = lock_registry(&dirs.config)?;
-    let mut registry = read_under_lock(&dirs.config)?;
-    let entry = registry
-        .plugin
-        .iter_mut()
-        .find(|p| p.name == name)
-        .ok_or_else(|| format!("no plugin named `{name}` is installed"))?;
-    entry.auto_update = opt_out(setting);
-    write_under_lock(&dirs.config, &registry)?;
-    println!(
-        "plugin `{name}` auto-update is now {}",
-        toggle_word(setting)
-    );
+fn set_plugin_auto_update(
+    cli: &Cli,
+    host: &Host,
+    dirs: &Dirs,
+    name: &str,
+    setting: Toggle,
+) -> Result<(), Failure> {
+    let global = global_auto_update(cli, host, dirs)?;
+    let state =
+        plugin_ops::set_plugin_auto_update(&dirs.config, name, setting == Toggle::Yes, global)?;
+    println!("plugin `{name}` auto-update is now {}", state.label());
     Ok(())
-}
-
-/// The registry records only the opt-out: `yes` removes the override and the global
-/// `[plugins] auto_update` decides again.
-fn opt_out(setting: Toggle) -> Option<bool> {
-    (setting == Toggle::No).then_some(false)
-}
-
-fn toggle_word(setting: Toggle) -> &'static str {
-    match setting {
-        Toggle::Yes => "on",
-        Toggle::No => "off",
-    }
 }
 
 fn list(dirs: &Dirs, host: &Host, format: ReportFormat) -> Result<(), Failure> {

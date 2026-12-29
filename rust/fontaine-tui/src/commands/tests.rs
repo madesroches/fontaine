@@ -215,6 +215,12 @@ fn plugin_commands_parse_are_main_only_and_only_the_bare_list_runs_mid_turn() {
         assert!(parse_command(text).expect(text).main_only(), "{text}");
     }
     assert!(parse_command("/plugin").unwrap().runs_mid_turn());
+    assert_eq!(parse_command("/plugins"), Some(Command::Plugins));
+    assert!(!parse_command("/plugins").unwrap().runs_mid_turn());
+    assert!(matches!(
+        Command::Plugins.device_refused(),
+        Some(DeviceRefusal::NotMirrored { issue: 907, .. })
+    ));
     for text in [
         "/plugin install demo@local",
         "/plugin uninstall demo",
@@ -246,7 +252,6 @@ fn runs_mid_turn_marks_the_immediate_ui_set_and_nothing_else() {
         "/permissions",
         "/hooks",
         "/skills",
-        "/plugins",
         "/mcp",
         "/config",
         "/recap",
@@ -289,6 +294,7 @@ fn runs_mid_turn_marks_the_immediate_ui_set_and_nothing_else() {
         "/guardian-disable",
         "/auto-mode-setup",
         "/output-style terse",
+        "/plugins",
         "/nope with args",
     ] {
         let command = parse_command(queued).expect("a command");

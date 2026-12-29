@@ -65,10 +65,11 @@ pub enum Command {
     Hooks,
     /// `/skills`, or `/skills trust <skill>|<plugin>|<plugin>:*`.
     Skills(String),
-    /// `/plugins`: the installed plugins and their components.
+    /// `/plugins`: the installed plugins, their marketplaces and skill trust, managed in a
+    /// dialog.
     Plugins,
     /// `/plugin`, or `/plugin install|uninstall|update|enable|disable|marketplace ...`; the bare
-    /// form lists.
+    /// form prints the plugin list.
     Plugin(String),
     /// `/reload-plugins`: applies plugin and skill changes to the running session.
     ReloadPlugins,
@@ -310,6 +311,7 @@ impl Command {
             Command::AddDir(_) | Command::Export(_) | Command::Loop(_) => {
                 picker("waits for a trust decision about devices", 907)
             }
+            Command::Plugins => picker("is a form or flow a device cannot show yet", 907),
             Command::Btw(_)
             | Command::Cost
             | Command::Recap
@@ -325,7 +327,6 @@ impl Command {
             | Command::OutputStyle(_)
             | Command::Permissions
             | Command::Hooks
-            | Command::Plugins
             | Command::Mcp(_)
             | Command::Skills(_)
             | Command::Plugin(_)
@@ -641,7 +642,7 @@ pub const BUILTINS: &[Builtin] = &[
         name: "plugin",
         aliases: &[],
         hint: Some("install|uninstall|update|enable|disable|marketplace ..."),
-        description: "manage plugins and marketplaces, or list them with no argument",
+        description: "manage plugins and marketplaces; no argument lists them (the /plugins dialog is the screen)",
         command: Command::Plugin,
         mid_turn: MidTurn::WhenBare,
     },
@@ -649,9 +650,9 @@ pub const BUILTINS: &[Builtin] = &[
         name: "plugins",
         aliases: &[],
         hint: None,
-        description: "the installed plugins",
+        description: "open the plugins dialog: install, update, enable, trust and marketplaces",
         command: |_| Command::Plugins,
-        mid_turn: MidTurn::Yes,
+        mid_turn: MidTurn::No,
     },
     Builtin {
         name: "recap",

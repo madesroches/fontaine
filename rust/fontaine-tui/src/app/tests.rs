@@ -131,6 +131,14 @@ fn dialog_on_key_screen() -> AccountsScreen {
     AccountsScreen::new(rows, Some("work")).0
 }
 
+fn plugins_screen() -> PluginsScreen {
+    PluginsScreen::new(fontaine_sdk::core::plugin_rows::PluginData {
+        plugins: Vec::new(),
+        marketplaces: Vec::new(),
+        trust_warning: None,
+    })
+}
+
 fn roles_screen() -> RolesScreen {
     use fontaine_sdk::core::roles::{DefinedIn, RoleRow};
     let row = RoleRow {
@@ -3645,6 +3653,7 @@ fn open_picker_layers(app: &mut App) {
     app.config = Some(config_panel());
     app.accounts = Some(dialog_on_key_screen());
     app.roles = Some(roles_screen());
+    app.plugins = Some(plugins_screen());
     app.agents = Some(AgentsPanel::new());
 }
 
@@ -3661,6 +3670,7 @@ fn close_layer(app: &mut App, layer: Layer) {
         Layer::Config => app.config = None,
         Layer::Accounts => app.accounts = None,
         Layer::Roles => app.roles = None,
+        Layer::Plugins => app.plugins = None,
         Layer::Agents => app.agents = None,
         Layer::Approval => app.approval = None,
         Layer::Question => {
@@ -3704,6 +3714,7 @@ fn layers_list_every_open_overlay_in_one_order() {
         Layer::Config,
         Layer::Accounts,
         Layer::Roles,
+        Layer::Plugins,
         Layer::Agents,
         Layer::Approval,
         Layer::Question,
@@ -3723,6 +3734,7 @@ fn layers_list_every_open_overlay_in_one_order() {
             Layer::Config => "config",
             Layer::Accounts => "accounts",
             Layer::Roles => "roles",
+            Layer::Plugins => "plugins",
             Layer::Agents => "agents",
             Layer::Approval => "approval",
             Layer::Question => "question",
@@ -3848,7 +3860,7 @@ fn every_prompt_layer_draws_an_overlay_that_needs_an_answer() {
     check(&app, Layer::Elicitation);
 
     type Open = fn(&mut App);
-    let panels: [(Layer, Open); 8] = [
+    let panels: [(Layer, Open); 9] = [
         (Layer::Denied, |a| {
             a.denied = Some(DeniedList::new(Vec::new()))
         }),
@@ -3864,6 +3876,7 @@ fn every_prompt_layer_draws_an_overlay_that_needs_an_answer() {
             a.accounts = Some(dialog_on_key_screen())
         }),
         (Layer::Roles, |a| a.roles = Some(roles_screen())),
+        (Layer::Plugins, |a| a.plugins = Some(plugins_screen())),
         (Layer::Agents, |a| a.agents = Some(AgentsPanel::new())),
     ];
     for (layer, open) in panels {

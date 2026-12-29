@@ -7,11 +7,10 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use fontaine_sdk::agents::budget::est_mark;
-use fontaine_sdk::agents::registry::TypeOrigin;
 use fontaine_sdk::core::afk_report::{AfkOutcome, AfkReport, AfkSource, Attempt, LinkKind};
 use fontaine_sdk::core::config::{
     HandlerKind, Hook, HookEvent, Hooks, MatcherKind, McpServer, Origin, PermissionMode,
-    ProjectScope, Slot,
+    ProjectScope,
 };
 use fontaine_sdk::core::context::ContextUsage;
 use fontaine_sdk::core::extensions::{Extensions, Scope};
@@ -421,7 +420,7 @@ pub fn skills(extensions: &Extensions) -> String {
         .join("\n")
 }
 
-/// `/plugins`: installed plugins from the registry, with their loaded component counts.
+/// `/plugin` alone: installed plugins from the registry, with their loaded component counts.
 pub fn plugins(
     registry: &Registry,
     extensions: &Extensions,
@@ -429,58 +428,36 @@ pub fn plugins(
     servers: &BTreeMap<String, McpServer>,
     origins: &BTreeMap<String, Origin>,
 ) -> String {
-    if registry.plugin.is_empty() {
+    let data = fontaine_sdk::core::plugin_rows::rows(
+        registry,
+        extensions,
+        hooks,
+        servers,
+        origins,
+        &fontaine_sdk::core::skill_trust::TrustedSkills::default(),
+        None,
+        true,
+        &BTreeMap::new(),
+    );
+    if data.plugins.is_empty() {
         return "no plugins installed".to_string();
     }
-    registry
-        .plugin
+    data.plugins
         .iter()
         .map(|plugin| {
-            let prefix = format!("{}:", plugin.name);
-            let skills = extensions
-                .skills
-                .iter()
-                .filter(|skill| skill.scope == Scope::Plugin && skill.name.starts_with(&prefix))
-                .count();
-            let agents = extensions
-                .agent_types
-                .iter()
-                .filter(|agent| {
-                    matches!(agent.origin, TypeOrigin::PluginFile(_))
-                        && agent.name.starts_with(&prefix)
-                })
-                .count();
-            let styles = extensions
-                .output_styles
-                .iter()
-                .filter(|style| style.scope == Scope::Plugin && style.name.starts_with(&prefix))
-                .count();
-            let hooks = hooks
-                .all()
-                .filter(|hook| hook.plugin.as_deref() == Some(plugin.name.as_str()))
-                .count();
-            let server_prefix = format!("plugin_{}_", plugin.name);
-            let servers = servers
-                .keys()
-                .filter(|name| {
-                    name.starts_with(&server_prefix)
-                        && origins
-                            .get(*name)
-                            .is_some_and(|origin| origin.slot == Slot::Plugin)
-                })
-                .count();
             let pin = fontaine_sdk::core::plugins::short_pin(&plugin.pin);
+            let counts = &plugin.counts;
             format!(
                 "{} ({}): {} — pin {} — {} skill(s), {} agent(s), {} style(s), {} hook(s), {} server(s)",
                 plugin.name,
                 plugin.marketplace,
                 if plugin.enabled { "enabled" } else { "disabled" },
                 pin,
-                skills,
-                agents,
-                styles,
-                hooks,
-                servers
+                counts.skills,
+                counts.agents,
+                counts.styles,
+                counts.hooks,
+                counts.servers
             )
         })
         .collect::<Vec<_>>()

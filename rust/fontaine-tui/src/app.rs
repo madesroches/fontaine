@@ -37,6 +37,7 @@ use crate::model_picker::{ModelPicker, PickerKey, PickerPurpose};
 use crate::notify::PromptKind;
 use crate::overlay_view::{OverlayView, OverlayWidget};
 use crate::overlays::Layer;
+use crate::plugins_screen::{PluginsKey, PluginsScreen};
 use crate::question::QuestionPanel;
 use crate::resume_picker::{ResumeKey, ResumePicker};
 use crate::rewind::{RewindKey, RewindPicker};
@@ -109,6 +110,8 @@ pub enum SessionChange {
     Accounts(AccountsKey),
     /// The roles screen asks for something done.
     Roles(RolesKey),
+    /// The plugins screen asks for something done.
+    Plugins(PluginsKey),
     /// The settings panel asks for a value to be saved or reset.
     Config(ConfigKey),
     /// The settings panel hands over to the picker for a model setting.
@@ -498,6 +501,8 @@ pub struct App {
     pub accounts: Option<AccountsScreen>,
     /// The roles screen while it is open.
     pub roles: Option<RolesScreen>,
+    /// The plugins screen while it is open.
+    pub plugins: Option<PluginsScreen>,
     /// `/denied` while it is open.
     pub denied: Option<DeniedList>,
     /// Harness notes the next message to the agent carries, such as a retry the human approved.
@@ -660,6 +665,7 @@ impl App {
             config: None,
             accounts: None,
             roles: None,
+            plugins: None,
             denied: None,
             pending_notices: Vec::new(),
             flush: false,
@@ -1435,6 +1441,11 @@ impl App {
                             screen.handle_paste(&text);
                         }
                     }
+                    Some(Layer::Plugins) => {
+                        if let Some(screen) = &mut self.plugins {
+                            screen.handle_paste(&text);
+                        }
+                    }
                     Some(Layer::Question) => {
                         if let Some(panel) = self.questions.front_mut() {
                             panel.handle_paste(&text);
@@ -1834,6 +1845,19 @@ impl App {
                         Action::None
                     }
                     request => Action::Session(SessionChange::Roles(request)),
+                };
+            }
+            Some(Layer::Plugins) => {
+                let Some(screen) = &mut self.plugins else {
+                    unreachable!("plugins is the top layer, so it is open")
+                };
+                return match screen.handle_key(key) {
+                    PluginsKey::None => Action::None,
+                    PluginsKey::Close => {
+                        self.plugins = None;
+                        Action::None
+                    }
+                    request => Action::Session(SessionChange::Plugins(request)),
                 };
             }
             // The panel can be open over a pending approval, and takes the keys while it is.

@@ -17,6 +17,7 @@ pub(crate) enum Layer {
     Config,
     Accounts,
     Roles,
+    Plugins,
     Agents,
     Approval,
     Question,
@@ -39,6 +40,7 @@ impl Layer {
             | Layer::Config
             | Layer::Accounts
             | Layer::Roles
+            | Layer::Plugins
             | Layer::Agents
             | Layer::Transcript => None,
         }
@@ -56,6 +58,7 @@ impl Layer {
             | Layer::Config
             | Layer::Accounts
             | Layer::Roles
+            | Layer::Plugins
             | Layer::Agents
             | Layer::Transcript => false,
         }
@@ -85,6 +88,7 @@ impl App {
             (Layer::Config, self.config.is_some()),
             (Layer::Accounts, self.accounts.is_some()),
             (Layer::Roles, self.roles.is_some()),
+            (Layer::Plugins, self.plugins.is_some()),
             (Layer::Agents, self.agents.is_some()),
             (Layer::Approval, self.approval.is_some()),
             (Layer::Question, !self.questions.is_empty()),
@@ -115,6 +119,7 @@ impl App {
             | Layer::Config
             | Layer::Accounts
             | Layer::Roles
+            | Layer::Plugins
             | Layer::Agents
             | Layer::Transcript => None,
         }

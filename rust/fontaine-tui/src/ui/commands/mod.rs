@@ -13,6 +13,8 @@ mod reports;
 mod rewind;
 mod session;
 mod skills;
+
+pub(crate) use plugin::{PluginNotice, PluginOutcome};
 mod vim;
 mod workspace;
 

@@ -443,7 +443,7 @@ fn dispatch_subcommand(args: Vec<OsString>, host: &mut Host) -> ControlFlow<Exit
     // Plugin and marketplace changes run outside any session and need no permission pipeline:
     // the user typed them.
     if let Some(cli::Command::Plugin(args)) = &cli.command {
-        return ControlFlow::Break(plugin::run(args, host));
+        return ControlFlow::Break(plugin::run(&cli, args, host));
     }
 
     let sink = match DebugSink::open(cli.debug_file.as_deref(), (host.env)(telemetry::LOG_VAR)) {

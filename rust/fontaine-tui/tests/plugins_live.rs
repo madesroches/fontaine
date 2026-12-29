@@ -6,71 +6,10 @@ mod common;
 use std::path::Path;
 
 use common::{World, text_turn};
-use fontaine_sdk::core::plugins::{MarketplaceEntry, Registry, marketplace_dir, write_registry};
 use ratatui::crossterm::event::KeyCode;
 
 const OLD: &str = "---\ndescription: The old description\n---\nBody.\n";
 const NEW: &str = "---\ndescription: The new description, longer\n---\nA different body.\n";
-
-/// A local marketplace `local` offering the plugin `demo`: one skill and one hook.
-fn marketplace(config: &Path) {
-    let market = marketplace_dir(config, "local");
-    let write = |rel: &str, text: &str| {
-        let path = market.join(rel);
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(path, text).unwrap();
-    };
-    write(
-        ".claude-plugin/marketplace.json",
-        r#"{"name": "local", "plugins": [{"name": "demo", "source": "./plugins/demo"}, {"name": "tools", "source": "./plugins/tools"}, {"name": "pair", "source": "./plugins/pair"}]}"#,
-    );
-    write(
-        "plugins/pair/.claude-plugin/plugin.json",
-        r#"{"name": "pair"}"#,
-    );
-    write(
-        "plugins/pair/skills/one/SKILL.md",
-        "---\ndescription: First\nallowed-tools: Bash(git status)\n---\nOne.\n",
-    );
-    write(
-        "plugins/pair/skills/two/SKILL.md",
-        "---\ndescription: Second\nallowed-tools: Bash(git log)\n---\nTwo.\n",
-    );
-    write(
-        "plugins/tools/.claude-plugin/plugin.json",
-        r#"{"name": "tools"}"#,
-    );
-    write(
-        "plugins/tools/skills/status/SKILL.md",
-        "---\ndescription: Shows the repo status\nallowed-tools: Bash(git status)\n---\nRun !`git status`.\n",
-    );
-    write(
-        "plugins/demo/.claude-plugin/plugin.json",
-        r#"{"name": "demo"}"#,
-    );
-    write(
-        "plugins/demo/skills/hello/SKILL.md",
-        "---\ndescription: Says hello from the plugin\n---\nHello.\n",
-    );
-    write(
-        "plugins/demo/hooks/hooks.json",
-        r#"{"hooks": {"PreToolUse": [{"hooks": [{"type": "command", "command": "${CLAUDE_PLUGIN_ROOT}/check.sh"}]}]}}"#,
-    );
-    write("plugins/demo/check.sh", "#!/bin/sh\nexit 0\n");
-    write_registry(
-        config,
-        &Registry {
-            marketplace: vec![MarketplaceEntry {
-                name: "local".into(),
-                url: "unused".into(),
-                pin: "pin-one".into(),
-                ..Default::default()
-            }],
-            plugin: Vec::new(),
-        },
-    )
-    .unwrap();
-}
 
 #[tokio::test(flavor = "multi_thread")]
 async fn an_edited_skill_is_noticed_applied_by_reload_and_shown_by_skills() {
@@ -100,7 +39,7 @@ async fn an_edited_skill_is_noticed_applied_by_reload_and_shown_by_skills() {
 #[tokio::test(flavor = "multi_thread")]
 async fn an_install_confirms_the_executable_surface_then_loads_the_plugin_live() {
     let w = World::new(Vec::new());
-    marketplace(&w.config_dir);
+    common::marketplace(&w.config_dir);
     w.run(|ui| async move {
         ui.idle().await;
         ui.send("/plugin install demo@local");
@@ -137,7 +76,7 @@ fn registered_plugins(config: &Path) -> usize {
 #[tokio::test(flavor = "multi_thread")]
 async fn trusting_a_skill_at_install_records_it_and_applies_it_in_the_session() {
     let w = World::new(Vec::new());
-    marketplace(&w.config_dir);
+    common::marketplace(&w.config_dir);
     w.run(|ui| async move {
         ui.idle().await;
         ui.send("/plugin install tools@local");
@@ -187,7 +126,7 @@ fn skill_trust_entries(w: &World) -> usize {
 #[tokio::test(flavor = "multi_thread")]
 async fn trusting_a_plugin_with_a_wildcard_asks_once_and_records_every_skill() {
     let w = World::new(Vec::new());
-    marketplace(&w.config_dir);
+    common::marketplace(&w.config_dir);
     w.run(|ui| async move {
         install_pair_untrusted(&ui).await;
         ui.send("/skills trust pair:*");
@@ -205,7 +144,7 @@ async fn trusting_a_plugin_with_a_wildcard_asks_once_and_records_every_skill() {
     assert!(!w.config_dir.join("skill-trust.toml").exists());
 
     let w = World::new(Vec::new());
-    marketplace(&w.config_dir);
+    common::marketplace(&w.config_dir);
     w.run(|ui| async move {
         install_pair_untrusted(&ui).await;
         ui.send("/skills trust pair:*");
@@ -226,7 +165,7 @@ async fn trusting_a_plugin_with_a_wildcard_asks_once_and_records_every_skill() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_bare_plugin_name_trusts_like_the_wildcard() {
     let w = World::new(Vec::new());
-    marketplace(&w.config_dir);
+    common::marketplace(&w.config_dir);
     w.run(|ui| async move {
         install_pair_untrusted(&ui).await;
         ui.send("/skills trust pair");
@@ -247,7 +186,7 @@ async fn a_bare_plugin_name_trusts_like_the_wildcard() {
 #[tokio::test(flavor = "multi_thread")]
 async fn the_wildcard_skips_trusted_skills_and_says_when_none_are_left() {
     let w = World::new(Vec::new());
-    marketplace(&w.config_dir);
+    common::marketplace(&w.config_dir);
     w.run(|ui| async move {
         install_pair_untrusted(&ui).await;
         ui.send("/skills trust pair:one");
@@ -291,7 +230,7 @@ async fn a_wildcard_for_an_unknown_plugin_is_an_error() {
 #[tokio::test(flavor = "multi_thread")]
 async fn declining_the_skill_trust_installs_the_plugin_untrusted() {
     let w = World::new(Vec::new());
-    marketplace(&w.config_dir);
+    common::marketplace(&w.config_dir);
     w.run(|ui| async move {
         ui.idle().await;
         ui.send("/plugin install tools@local");
@@ -314,7 +253,7 @@ async fn declining_the_skill_trust_installs_the_plugin_untrusted() {
 #[tokio::test(flavor = "multi_thread")]
 async fn leaving_at_the_skill_trust_question_cancels_the_install() {
     let w = World::new(Vec::new());
-    marketplace(&w.config_dir);
+    common::marketplace(&w.config_dir);
     w.run(|ui| async move {
         ui.idle().await;
         ui.send("/plugin install tools@local");
@@ -331,7 +270,7 @@ async fn leaving_at_the_skill_trust_question_cancels_the_install() {
 #[tokio::test(flavor = "multi_thread")]
 async fn declining_an_install_records_nothing() {
     let w = World::new(Vec::new());
-    marketplace(&w.config_dir);
+    common::marketplace(&w.config_dir);
     w.run(|ui| async move {
         ui.idle().await;
         ui.send("/plugin install demo@local");
@@ -353,7 +292,7 @@ async fn declining_an_install_records_nothing() {
 #[tokio::test(flavor = "multi_thread")]
 async fn disable_unloads_enable_loads_and_uninstall_removes_the_plugin() {
     let w = World::new(Vec::new());
-    marketplace(&w.config_dir);
+    common::marketplace(&w.config_dir);
     let config = w.config_dir.clone();
     w.run(|ui| async move {
         ui.idle().await;

@@ -3,7 +3,7 @@ use std::ops::ControlFlow;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use fontaine_sdk::core::agent::{AgentRuntime, EnvLookup};
+use fontaine_sdk::core::agent::{AgentRuntime, EnvLookup, ReloadReport};
 use fontaine_sdk::core::extensions::Skill;
 use fontaine_sdk::core::plugin_ops::{
     self, Fetch, GitMode, OpError, PreparedInstall, PreparedUpdate, Workdir, commit_install,
@@ -19,6 +19,58 @@ use crate::skill_trust_prompt::{self, SkillTrustFooter};
 use crate::{Action, Ui};
 
 const USAGE: &str = "usage: /plugin, or /plugin install <name>@<marketplace>, uninstall <name>, update [<name>|all], enable <name>, disable <name>, marketplace add <url-or-path> [--name <name>], marketplace list, marketplace update [<name>], marketplace remove <name>";
+
+/// What a shared plugin operation reports to the `/plugins` screen: the one-line outcome and
+/// whether it failed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct PluginNotice {
+    pub text: String,
+    pub failed: bool,
+}
+
+impl PluginNotice {
+    pub(crate) fn ok(text: impl Into<String>) -> PluginNotice {
+        PluginNotice {
+            text: text.into(),
+            failed: false,
+        }
+    }
+
+    pub(crate) fn failed(text: impl Into<String>) -> PluginNotice {
+        PluginNotice {
+            text: text.into(),
+            failed: true,
+        }
+    }
+}
+
+/// A shared operation's result: the note for the screen and whether the interface is gone.
+#[derive(Clone, Debug)]
+pub(crate) struct PluginOutcome {
+    pub notice: PluginNotice,
+    pub quit: bool,
+}
+
+impl PluginOutcome {
+    pub(crate) fn done(notice: PluginNotice) -> PluginOutcome {
+        PluginOutcome {
+            notice,
+            quit: false,
+        }
+    }
+
+    pub(crate) fn quit(notice: PluginNotice) -> PluginOutcome {
+        PluginOutcome { notice, quit: true }
+    }
+
+    fn control_flow(&self) -> ControlFlow<()> {
+        if self.quit {
+            ControlFlow::Break(())
+        } else {
+            ControlFlow::Continue(())
+        }
+    }
+}
 
 /// Fetching and committing shell out to git and touch the disk, so they run off the interface's
 /// thread. Git never prompts on the terminal here: a credential request fails.
@@ -93,32 +145,47 @@ impl<R: FnMut(&mut crate::App)> Ui<R> {
     }
 
     /// A plugin change runs between turns, with nothing in the background that the changed
-    /// toolset could surprise. Says so and returns false when a subagent is still live.
-    fn plugins_idle(&mut self, runtime: &AgentRuntime, command: &str) -> bool {
+    /// toolset could surprise. Says so, prints the refusal and returns its text when a subagent
+    /// is still live.
+    pub(crate) fn plugins_idle(
+        &mut self,
+        runtime: &AgentRuntime,
+        command: &str,
+    ) -> Result<(), String> {
         if runtime.subagents_idle() {
-            return true;
+            return Ok(());
         }
-        self.app.transcript.error(format!(
+        let message = format!(
             "subagents are still running or have reports, messages or board reminders to deliver; {command} is refused until they finish or are killed"
-        ));
-        false
+        );
+        self.app.transcript.error(message.clone());
+        Err(message)
     }
 
     /// Applies what the registry and the extension directories hold now, then tells the command
     /// menu. The report reaches the transcript through the session's notices.
-    async fn apply_plugin_changes(&mut self, runtime: &mut AgentRuntime, changed: &[String]) {
-        runtime.reload_extensions(changed).await;
+    pub(crate) async fn apply_plugin_changes(
+        &mut self,
+        runtime: &mut AgentRuntime,
+        changed: &[String],
+    ) -> ReloadReport {
+        let report = runtime.reload_extensions(changed).await;
         self.refresh_menu(runtime);
+        report
     }
 
     /// `/reload-plugins`: picks up added, edited and removed skills, agents and output styles in
     /// the user, project and plugin directories and applies staged plugin updates, without
     /// losing the conversation.
-    pub(crate) async fn reload_plugins(&mut self, runtime: &mut AgentRuntime) {
-        if !self.plugins_idle(runtime, "/reload-plugins") {
-            return;
+    pub(crate) async fn reload_plugins(&mut self, runtime: &mut AgentRuntime) -> ReloadReport {
+        if let Err(refusal) = self.plugins_idle(runtime, "/reload-plugins") {
+            return ReloadReport {
+                lines: vec![refusal],
+                failed: true,
+                rebuilt: false,
+            };
         }
-        self.apply_plugin_changes(runtime, &[]).await;
+        self.apply_plugin_changes(runtime, &[]).await
     }
 
     /// `/plugin <subcommand>`: installs, updates, removes, enables and disables plugins, and
@@ -131,31 +198,34 @@ impl<R: FnMut(&mut crate::App)> Ui<R> {
         let words: Vec<&str> = argument.split_whitespace().collect();
         match words.as_slice() {
             ["install", spec] => {
-                if !self.plugins_idle(runtime, "/plugin install") {
+                if self.plugins_idle(runtime, "/plugin install").is_err() {
                     return ControlFlow::Continue(());
                 }
-                self.plugin_install(runtime, spec).await
+                self.plugin_install(runtime, spec).await.control_flow()
             }
             ["update"] | ["update", "all"] => {
-                if !self.plugins_idle(runtime, "/plugin update") {
+                if self.plugins_idle(runtime, "/plugin update").is_err() {
                     return ControlFlow::Continue(());
                 }
-                self.plugin_update(runtime, None).await
+                self.plugin_update(runtime, None).await.control_flow()
             }
             ["update", name] => {
-                if !self.plugins_idle(runtime, "/plugin update") {
+                if self.plugins_idle(runtime, "/plugin update").is_err() {
                     return ControlFlow::Continue(());
                 }
-                self.plugin_update(runtime, Some(name)).await
+                self.plugin_update(runtime, Some(name)).await.control_flow()
             }
             ["uninstall", name] => {
-                if self.plugins_idle(runtime, "/plugin uninstall") {
+                if self.plugins_idle(runtime, "/plugin uninstall").is_ok() {
                     self.plugin_uninstall(runtime, name).await;
                 }
                 ControlFlow::Continue(())
             }
             [verb @ ("enable" | "disable"), name] => {
-                if self.plugins_idle(runtime, &format!("/plugin {verb}")) {
+                if self
+                    .plugins_idle(runtime, &format!("/plugin {verb}"))
+                    .is_ok()
+                {
                     self.plugin_toggle(runtime, name, *verb == "enable").await;
                 }
                 ControlFlow::Continue(())
@@ -165,34 +235,55 @@ impl<R: FnMut(&mut crate::App)> Ui<R> {
                 ControlFlow::Continue(())
             }
             ["marketplace", "add", source] => {
-                if !self.plugins_idle(runtime, "/plugin marketplace add") {
+                if self
+                    .plugins_idle(runtime, "/plugin marketplace add")
+                    .is_err()
+                {
                     return ControlFlow::Continue(());
                 }
-                self.marketplace_add(runtime, source, None).await
+                self.marketplace_add(runtime, source, None)
+                    .await
+                    .control_flow()
             }
             ["marketplace", "add", source, "--name", name] => {
-                if !self.plugins_idle(runtime, "/plugin marketplace add") {
+                if self
+                    .plugins_idle(runtime, "/plugin marketplace add")
+                    .is_err()
+                {
                     return ControlFlow::Continue(());
                 }
-                self.marketplace_add(runtime, source, Some(name)).await
+                self.marketplace_add(runtime, source, Some(name))
+                    .await
+                    .control_flow()
             }
             ["marketplace", "update"] => {
-                if !self.plugins_idle(runtime, "/plugin marketplace update") {
+                if self
+                    .plugins_idle(runtime, "/plugin marketplace update")
+                    .is_err()
+                {
                     return ControlFlow::Continue(());
                 }
-                self.marketplace_update(runtime, None).await
+                self.marketplace_update(runtime, None).await.control_flow()
             }
             ["marketplace", "update", name] => {
-                if !self.plugins_idle(runtime, "/plugin marketplace update") {
+                if self
+                    .plugins_idle(runtime, "/plugin marketplace update")
+                    .is_err()
+                {
                     return ControlFlow::Continue(());
                 }
-                self.marketplace_update(runtime, Some(name)).await
+                self.marketplace_update(runtime, Some(name))
+                    .await
+                    .control_flow()
             }
             ["marketplace", "remove", name] => {
-                if !self.plugins_idle(runtime, "/plugin marketplace remove") {
+                if self
+                    .plugins_idle(runtime, "/plugin marketplace remove")
+                    .is_err()
+                {
                     return ControlFlow::Continue(());
                 }
-                self.marketplace_remove(runtime, name).await
+                self.marketplace_remove(runtime, name).await.control_flow()
             }
             _ => {
                 self.app.transcript.error(USAGE);
@@ -262,7 +353,14 @@ impl<R: FnMut(&mut crate::App)> Ui<R> {
         }
     }
 
-    async fn plugin_install(&mut self, runtime: &mut AgentRuntime, spec: &str) -> ControlFlow<()> {
+    /// Installs `<name>@<marketplace>` after the executable-surface and skill-trust dialogs,
+    /// loading the result into the session. Every line it reports goes to the transcript here;
+    /// the returned notice is the outcome for the `/plugins` screen.
+    pub(crate) async fn plugin_install(
+        &mut self,
+        runtime: &mut AgentRuntime,
+        spec: &str,
+    ) -> PluginOutcome {
         let work = Work::of(runtime);
         let owned = spec.to_string();
         let prepared: PreparedInstall = match work
@@ -276,10 +374,9 @@ impl<R: FnMut(&mut crate::App)> Ui<R> {
                 } else {
                     String::new()
                 };
-                self.app
-                    .transcript
-                    .error(format!("/plugin install: {}{hint}", chain(&e)));
-                return ControlFlow::Continue(());
+                let notice = PluginNotice::failed(format!("/plugin install: {}{hint}", chain(&e)));
+                self.app.transcript.error(notice.text.clone());
+                return PluginOutcome::done(notice);
             }
         };
         for warning in prepared.warnings.iter().chain(&prepared.build.warnings) {
@@ -301,12 +398,13 @@ impl<R: FnMut(&mut crate::App)> Ui<R> {
             )
             .await;
         match answer {
-            None => return ControlFlow::Break(()),
+            None => return PluginOutcome::quit(PluginNotice::ok("install cancelled")),
             Some(false) => {
                 // Dropping the prepared install removes its scratch directory.
                 drop(prepared);
-                self.app.transcript.notice("install cancelled");
-                return ControlFlow::Continue(());
+                let notice = PluginNotice::ok("install cancelled");
+                self.app.transcript.notice(notice.text.clone());
+                return PluginOutcome::done(notice);
             }
             Some(true) => {}
         }
@@ -319,11 +417,10 @@ impl<R: FnMut(&mut crate::App)> Ui<R> {
                 Ok(skills) => skills,
                 Err(e) => {
                     drop(prepared);
-                    self.app
-                        .transcript
-                        .error(format!("/plugin install: {}", chain(&e)));
+                    let notice = PluginNotice::failed(format!("/plugin install: {}", chain(&e)));
+                    self.app.transcript.error(notice.text.clone());
                     self.app.transcript.notice("install cancelled");
-                    return ControlFlow::Continue(());
+                    return PluginOutcome::done(notice);
                 }
             };
         let mut accepted: Vec<Skill> = Vec::new();
@@ -333,25 +430,27 @@ impl<R: FnMut(&mut crate::App)> Ui<R> {
             match self.ask_skill_trust(runtime, &skill, previous).await {
                 None => {
                     drop(prepared);
-                    self.app.transcript.notice("install cancelled");
-                    return ControlFlow::Break(());
+                    let notice = PluginNotice::ok("install cancelled");
+                    self.app.transcript.notice(notice.text.clone());
+                    return PluginOutcome::quit(notice);
                 }
                 Some(true) => accepted.push(skill),
                 Some(false) => declined.push(skill.name),
             }
         }
-        match work.run(move |fx| commit_install(fx, prepared)).await {
+        let notice = match work.run(move |fx| commit_install(fx, prepared)).await {
             Ok(installed) => {
                 runtime.state.record_plugin_change(
                     "install",
                     &installed.name,
                     installed.fingerprint.as_deref().unwrap_or(""),
                 );
-                self.app.transcript.notice(format!(
+                let notice = PluginNotice::ok(format!(
                     "installed plugin `{}` ({})",
                     installed.name,
                     plugins::short_pin(&installed.pin)
                 ));
+                self.app.transcript.notice(notice.text.clone());
                 if !accepted.is_empty() {
                     match skill_trust::trust(
                         runtime.config_dir(),
@@ -381,38 +480,44 @@ impl<R: FnMut(&mut crate::App)> Ui<R> {
                     ));
                 }
                 self.apply_plugin_changes(runtime, &[]).await;
+                notice
             }
-            Err(e) => self
-                .app
-                .transcript
-                .error(format!("/plugin install: {}", chain(&e))),
-        }
-        ControlFlow::Continue(())
+            Err(e) => {
+                let notice = PluginNotice::failed(format!("/plugin install: {}", chain(&e)));
+                self.app.transcript.error(notice.text.clone());
+                notice
+            }
+        };
+        PluginOutcome::done(notice)
     }
 
-    async fn plugin_update(
+    /// Updates one plugin or every installed one. It asks when the executable surface changed
+    /// and says so for each plugin; the returned notice is the per-plugin lines joined.
+    pub(crate) async fn plugin_update(
         &mut self,
         runtime: &mut AgentRuntime,
         only: Option<&str>,
-    ) -> ControlFlow<()> {
+    ) -> PluginOutcome {
         let names: Vec<String> = match only {
             Some(name) => vec![name.to_string()],
             None => match plugins::read_registry(runtime.config_dir()) {
                 Ok(registry) => registry.plugin.into_iter().map(|p| p.name).collect(),
                 Err(e) => {
-                    self.app
-                        .transcript
-                        .error(format!("/plugin update: {}", chain(&e)));
-                    return ControlFlow::Continue(());
+                    let notice = PluginNotice::failed(format!("/plugin update: {}", chain(&e)));
+                    self.app.transcript.error(notice.text.clone());
+                    return PluginOutcome::done(notice);
                 }
             },
         };
         if names.is_empty() {
-            self.app.transcript.notice("no plugins are installed");
-            return ControlFlow::Continue(());
+            let notice = PluginNotice::ok("no plugins are installed");
+            self.app.transcript.notice(notice.text.clone());
+            return PluginOutcome::done(notice);
         }
         let work = Work::of(runtime);
         let mut touched: Vec<String> = Vec::new();
+        let mut lines: Vec<String> = Vec::new();
+        let mut failed = false;
         for name in names {
             let owned = name.clone();
             let prepared: PreparedUpdate = match work
@@ -421,17 +526,20 @@ impl<R: FnMut(&mut crate::App)> Ui<R> {
             {
                 Ok(prepared) => prepared,
                 Err(e) => {
-                    self.app
-                        .transcript
-                        .error(format!("/plugin update {name}: {}", chain(&e)));
+                    let line = format!("/plugin update {name}: {}", chain(&e));
+                    self.app.transcript.error(line.clone());
+                    lines.push(line);
+                    failed = true;
                     continue;
                 }
             };
             if prepared.new_pin == prepared.old_pin && !prepared.needs_confirmation() {
-                self.app.transcript.notice(format!(
+                let line = format!(
                     "plugin `{name}` is already up to date ({})",
                     plugins::short_pin(&prepared.old_pin)
-                ));
+                );
+                self.app.transcript.notice(line.clone());
+                lines.push(line);
                 continue;
             }
             for warning in prepared.warnings.iter().chain(&prepared.build.warnings) {
@@ -462,13 +570,16 @@ impl<R: FnMut(&mut crate::App)> Ui<R> {
                 {
                     None => {
                         self.apply_plugin_changes(runtime, &touched).await;
-                        return ControlFlow::Break(());
+                        return PluginOutcome::quit(PluginNotice {
+                            text: lines.join("\n"),
+                            failed,
+                        });
                     }
                     Some(false) => {
                         drop(prepared);
-                        self.app
-                            .transcript
-                            .notice(format!("update of `{name}` cancelled"));
+                        let line = format!("update of `{name}` cancelled");
+                        self.app.transcript.notice(line.clone());
+                        lines.push(line);
                         continue;
                     }
                     Some(true) => {}
@@ -483,15 +594,19 @@ impl<R: FnMut(&mut crate::App)> Ui<R> {
                     runtime
                         .state
                         .record_plugin_change("update", &name, &fingerprint);
-                    self.app.transcript.notice(format!(
+                    let line = format!(
                         "plugin `{name}` moved to {}",
                         plugins::short_pin(&updated.new_pin)
-                    ));
+                    );
+                    self.app.transcript.notice(line.clone());
+                    lines.push(line);
                 }
-                Err(e) => self
-                    .app
-                    .transcript
-                    .error(format!("/plugin update {name}: {}", chain(&e))),
+                Err(e) => {
+                    let line = format!("/plugin update {name}: {}", chain(&e));
+                    self.app.transcript.error(line.clone());
+                    lines.push(line);
+                    failed = true;
+                }
             }
         }
         // One reload after every commit; a failed update is in it too, so what was stopped starts
@@ -499,10 +614,18 @@ impl<R: FnMut(&mut crate::App)> Ui<R> {
         if !touched.is_empty() {
             self.apply_plugin_changes(runtime, &touched).await;
         }
-        ControlFlow::Continue(())
+        PluginOutcome::done(PluginNotice {
+            text: lines.join("\n"),
+            failed,
+        })
     }
 
-    async fn plugin_uninstall(&mut self, runtime: &mut AgentRuntime, name: &str) {
+    /// Stops the plugin's servers, removes the checkout and the entry, and unloads it.
+    pub(crate) async fn plugin_uninstall(
+        &mut self,
+        runtime: &mut AgentRuntime,
+        name: &str,
+    ) -> PluginOutcome {
         // Stopped before the checkout goes, so nothing runs from a directory that is deleted.
         let stopped = runtime.stop_plugin_servers(name).await;
         let config_dir = runtime.config_dir().to_path_buf();
@@ -518,15 +641,14 @@ impl<R: FnMut(&mut crate::App)> Ui<R> {
                     self.app.transcript.warning(warning.clone(), None);
                 }
                 runtime.state.record_plugin_change("uninstall", name, "");
-                self.app
-                    .transcript
-                    .notice(format!("uninstalled plugin `{name}`"));
+                let notice = PluginNotice::ok(format!("uninstalled plugin `{name}`"));
+                self.app.transcript.notice(notice.text.clone());
                 self.apply_plugin_changes(runtime, &[]).await;
+                PluginOutcome::done(notice)
             }
             Err(e) => {
-                self.app
-                    .transcript
-                    .error(format!("/plugin uninstall: {}", chain(&e)));
+                let notice = PluginNotice::failed(format!("/plugin uninstall: {}", chain(&e)));
+                self.app.transcript.error(notice.text.clone());
                 // A typo touched nothing: no reload then. A registry entry that is still there may
                 // have lost its checkout, and what was stopped starts again.
                 let still_installed = plugins::read_registry(runtime.config_dir())
@@ -535,11 +657,18 @@ impl<R: FnMut(&mut crate::App)> Ui<R> {
                     self.apply_plugin_changes(runtime, &[name.to_string()])
                         .await;
                 }
+                PluginOutcome::done(notice)
             }
         }
     }
 
-    async fn plugin_toggle(&mut self, runtime: &mut AgentRuntime, name: &str, enabled: bool) {
+    /// Enables or disables a plugin and reloads the session so it loads or unloads.
+    pub(crate) async fn plugin_toggle(
+        &mut self,
+        runtime: &mut AgentRuntime,
+        name: &str,
+        enabled: bool,
+    ) -> PluginOutcome {
         let verb = if enabled { "enable" } else { "disable" };
         let config_dir = runtime.config_dir().to_path_buf();
         let owned = name.to_string();
@@ -552,26 +681,27 @@ impl<R: FnMut(&mut crate::App)> Ui<R> {
         match result {
             Ok(()) => {
                 runtime.state.record_plugin_change(verb, name, "");
-                self.app
-                    .transcript
-                    .notice(format!("plugin `{name}` is now {verb}d"));
+                let notice = PluginNotice::ok(format!("plugin `{name}` is now {verb}d"));
+                self.app.transcript.notice(notice.text.clone());
                 self.apply_plugin_changes(runtime, &[]).await;
+                PluginOutcome::done(notice)
             }
-            Err(e) => self
-                .app
-                .transcript
-                .error(format!("/plugin {verb}: {}", chain(&e))),
+            Err(e) => {
+                let notice = PluginNotice::failed(format!("/plugin {verb}: {}", chain(&e)));
+                self.app.transcript.error(notice.text.clone());
+                PluginOutcome::done(notice)
+            }
         }
     }
 
     /// `/plugin marketplace add`: registers the marketplace so `/plugin install` can name it.
     /// A marketplace loads nothing by itself, so the session is not reloaded.
-    async fn marketplace_add(
+    pub(crate) async fn marketplace_add(
         &mut self,
         runtime: &mut AgentRuntime,
         source: &str,
         name: Option<&str>,
-    ) -> ControlFlow<()> {
+    ) -> PluginOutcome {
         let work = Work::of(runtime);
         let owned = source.to_string();
         let owned_name = name.map(str::to_string);
@@ -581,16 +711,24 @@ impl<R: FnMut(&mut crate::App)> Ui<R> {
             })
             .await;
         match added {
-            Ok(added) => self.app.transcript.notice(format!(
-                "registered marketplace `{}` ({} plugin(s))",
-                added.name, added.plugins
-            )),
-            Err(e) => self
-                .app
-                .transcript
-                .error(format!("/plugin marketplace add: {}", chain(&e))),
+            Ok(added) => {
+                runtime
+                    .state
+                    .record_plugin_change("marketplace-add", &added.name, "");
+                let notice = PluginNotice::ok(format!(
+                    "registered marketplace `{}` ({} plugin(s))",
+                    added.name, added.plugins
+                ));
+                self.app.transcript.notice(notice.text.clone());
+                PluginOutcome::done(notice)
+            }
+            Err(e) => {
+                let notice =
+                    PluginNotice::failed(format!("/plugin marketplace add: {}", chain(&e)));
+                self.app.transcript.error(notice.text.clone());
+                PluginOutcome::done(notice)
+            }
         }
-        ControlFlow::Continue(())
     }
 
     /// `/plugin marketplace list`: one line per registered marketplace, like the CLI.
@@ -637,11 +775,11 @@ impl<R: FnMut(&mut crate::App)> Ui<R> {
 
     /// `/plugin marketplace update`: moves the pin to the upstream revision. Installed plugins
     /// are not touched; a path-source plugin follows on its next update.
-    async fn marketplace_update(
+    pub(crate) async fn marketplace_update(
         &mut self,
         runtime: &mut AgentRuntime,
         name: Option<&str>,
-    ) -> ControlFlow<()> {
+    ) -> PluginOutcome {
         let work = Work::of(runtime);
         let owned = name.map(str::to_string);
         let updated = work
@@ -649,33 +787,41 @@ impl<R: FnMut(&mut crate::App)> Ui<R> {
             .await;
         match updated {
             Ok(plugin_ops::MarketplaceUpdate::UpToDate { name, pin }) => {
-                self.app.transcript.notice(format!(
+                let notice = PluginNotice::ok(format!(
                     "marketplace `{name}` is already up to date ({})",
                     plugins::short_pin(&pin)
-                ))
+                ));
+                self.app.transcript.notice(notice.text.clone());
+                PluginOutcome::done(notice)
             }
             Ok(plugin_ops::MarketplaceUpdate::Moved { name, old, new }) => {
-                self.app.transcript.notice(format!(
+                runtime
+                    .state
+                    .record_plugin_change("marketplace-update", &name, "");
+                let notice = PluginNotice::ok(format!(
                     "marketplace `{name}` moved {} -> {}",
                     plugins::short_pin(&old),
                     plugins::short_pin(&new)
-                ))
+                ));
+                self.app.transcript.notice(notice.text.clone());
+                PluginOutcome::done(notice)
             }
-            Err(e) => self
-                .app
-                .transcript
-                .error(format!("/plugin marketplace update: {}", chain(&e))),
+            Err(e) => {
+                let notice =
+                    PluginNotice::failed(format!("/plugin marketplace update: {}", chain(&e)));
+                self.app.transcript.error(notice.text.clone());
+                PluginOutcome::done(notice)
+            }
         }
-        ControlFlow::Continue(())
     }
 
     /// `/plugin marketplace remove`: drops the checkout and the entry. Refuses while an
     /// installed plugin names the marketplace.
-    async fn marketplace_remove(
+    pub(crate) async fn marketplace_remove(
         &mut self,
         runtime: &mut AgentRuntime,
         name: &str,
-    ) -> ControlFlow<()> {
+    ) -> PluginOutcome {
         let config_dir = runtime.config_dir().to_path_buf();
         let owned = name.to_string();
         let removed = tokio::task::spawn_blocking(move || {
@@ -685,15 +831,20 @@ impl<R: FnMut(&mut crate::App)> Ui<R> {
         .map_err(|e| OpError::caused("the plugin operation did not finish", e))
         .and_then(|result| result);
         match removed {
-            Ok(()) => self
-                .app
-                .transcript
-                .notice(format!("removed marketplace `{name}`")),
-            Err(e) => self
-                .app
-                .transcript
-                .error(format!("/plugin marketplace remove: {}", chain(&e))),
+            Ok(()) => {
+                runtime
+                    .state
+                    .record_plugin_change("marketplace-remove", name, "");
+                let notice = PluginNotice::ok(format!("removed marketplace `{name}`"));
+                self.app.transcript.notice(notice.text.clone());
+                PluginOutcome::done(notice)
+            }
+            Err(e) => {
+                let notice =
+                    PluginNotice::failed(format!("/plugin marketplace remove: {}", chain(&e)));
+                self.app.transcript.error(notice.text.clone());
+                PluginOutcome::done(notice)
+            }
         }
-        ControlFlow::Continue(())
     }
 }
