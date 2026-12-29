@@ -144,8 +144,9 @@ columns.
 ### 4. Text and hints
 
 - **Name**: `fontaine` — `Modifier::BOLD`, default foreground.
-- **Version**: `v` + `env!("CARGO_PKG_VERSION")` (the workspace version, `0.3.0` today), on the
-  same row after two spaces — `Modifier::DIM`.
+- **Version**: `v` + `crate::build_version()` (the binary's recorded build version, falling back
+  to the package version in tests — `0.3.0` today), on the same row after two spaces —
+  `Modifier::DIM`.
 - **Tagline**: `A coding agent you can walk away from.` (the README line) — `Modifier::DIM`.
 - **Hints**, with these descriptions (the status bar already covers mode,
   directory/branch, model, context, cost and its own idle hint), listed in the single-column
@@ -203,7 +204,7 @@ if welcome::visible(app) {
       let available = usize::from(max_height).saturating_sub(chrome_rows);
       welcome::lines(app, usize::from(width).max(1), available.saturating_sub(live)).len()
   } else { 0 };
-  (live + chrome_rows + extra).min(usize::from(max_height) as usize)
+  u16::try_from(live + chrome_rows + extra).unwrap_or(u16::MAX).min(max_height)
   ```
 
   `screen.rs::draw_frame`'s `held`/`over` commit budget (`:510-519`) stays as it is: the welcome
@@ -228,7 +229,7 @@ Fontaine 0.3.0. A coding agent you can walk away from. Type a task, or / for com
 @ for files, ! for shell, /help for everything.
 ```
 
-That text is an example: the first line formats the version from `env!("CARGO_PKG_VERSION")`.
+That text is an example: the first line formats the version from `crate::build_version()`.
 No box drawing, no art, no colour. `/resume` is left out of the screen-reader line, as the issue
 specifies.
 
@@ -271,6 +272,7 @@ specifies.
 - `rust/fontaine-tui/src/lib.rs`
 - `rust/fontaine-tui/src/transcript.rs`
 - `rust/fontaine-tui/src/view.rs`
+- `rust/fontaine-tui/src/linear.rs`
 - `rust/fontaine-tui/src/screen/tests.rs`
 - `rust/fontaine-tui/tests/*.rs` (only the assertions the first frame breaks)
 - `docs/tui.md`
@@ -312,6 +314,8 @@ specifies.
 - 2026-12-29: The one-column hint order is `/`, `@`, `!`, `/help`, `/resume`.
 - 2026-12-29: The narrow threshold is 45 columns because the widest single-column row needs
   19+9+17 columns.
+- 2026-12-29: The welcome shows `crate::build_version()` rather than the issue's literal
+  `CARGO_PKG_VERSION`, so it agrees with `--version`, `/status` and `/bug`.
 
 ## Documentation
 
@@ -355,11 +359,11 @@ integration tier.
   no `╭`, `●` or `∨`).
 - Styles: the nib's spans use `theme.accent`; the name is `BOLD`; version, tagline and hint
   descriptions are `DIM`; hint keys use `theme.accent`.
-- Version is `env!("CARGO_PKG_VERSION")`.
+- Version is `crate::build_version()`.
 - The hint filter drops `/resume` and `/help` when the predicate says they are missing, and the
   compact line and both column layouts omit them accordingly.
 - `plain()` is exactly the two screen-reader lines, the first carrying
-  `env!("CARGO_PKG_VERSION")`.
+  `crate::build_version()`.
 
 `rust/fontaine-tui/src/transcript.rs` tests:
 
@@ -378,7 +382,7 @@ integration tier.
   main transcript is pristine; `/rewind`-like `clear()` + notice on a scrolled conversation brings
   it back inside the live area rather than in scrollback.
 - `view::height` for a fresh app equals chrome + welcome rows (and stays capped at the terminal
-  height); `transcript.commit()` on a pristine transcript returns no welcome rows.
+  height).
 
 `rust/fontaine-tui/src/linear.rs` tests:
 
