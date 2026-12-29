@@ -143,7 +143,10 @@ columns.
 - **Full or narrow, one column**: the five hints on consecutive rows: `/`, `@`, `!`, `/help`,
   `/resume`.
 - **Compact hint line**: `/ commands · @ files · ! shell · /help everything · /resume sessions`
-  (keys in `accent`, the rest dim, clauses that name a missing builtin dropped).
+  (keys in `accent`, the rest dim, clauses that name a missing builtin dropped). It stays one
+  row: whole trailing clauses, with their ` · ` separators, are dropped until the rest fits
+  `width` (at 40 columns: `/ commands · @ files · ! shell`); only a width narrower than the
+  first clause falls through to `text::clip`.
 
 ### 4. Text and hints
 
@@ -321,6 +324,11 @@ specifies.
   19+9+17 columns.
 - 2026-12-29: The welcome shows `crate::build_version()` rather than the issue's literal
   `CARGO_PKG_VERSION`, so it agrees with `--version`, `/status` and `/bug`.
+- AFK: The `/help` hint keeps the issue's `everything` description — it fits the 17-column
+  description column and keeps the two-column block and the hint line at 76 and 68 columns.
+- AFK: The compact hint line stays one row in the issue's copy and order and drops whole trailing
+  clauses until the rest fits `width` — it keeps the issue's 4-row block and wording, where
+  wrapping adds a row and reordering contradicts the issue.
 
 ## Documentation
 
@@ -362,11 +370,13 @@ integration tier.
 - Tiers: `lines(&app, 80, 20)` has 11 rows, begins with the Unicode nib's top row, contains
   `fontaine` + `v{version}`, the tagline and both hint columns on rows 5-7; `lines(&app, 56, 14)`
   has the nib and name/version, no tagline, and the five hints one per row; `lines(&app, 80, 8)`
-  and `lines(&app, 40, 20)` are the 4-row compact block with the single hint line.
+  and `lines(&app, 40, 20)` are the 4-row compact block with the single hint line (whole at 80,
+  `/ commands · @ files · ! shell` at 40).
 - Full tier at 64..75 wide stacks the hints in one column and still shows the tagline; at 76+ the
   two-column row with `/resume  earlier sessions` is whole.
-- Clipping: a narrow compact line never exceeds the requested width; a 2-row height keeps only
-  the bottom rows.
+- Clipping: the compact hint line drops whole trailing clauses until it fits and never exceeds
+  the requested width (44, 34, 20 and 10 columns each end on a clause boundary, no `…`); a 2-row
+  height keeps only the bottom rows.
 - `app.transcript.glyphs = Glyphs::ASCII` swaps the nib for the ASCII rows (`+`, `|`, `o`, `v`,
   no `╭`, `●` or `∨`).
 - Styles: the nib's spans use `theme.accent`; the name is `BOLD`; version, tagline and hint
@@ -414,17 +424,3 @@ integration tier.
    with `NO_COLOR=1` and confirm only bold/dim emphasis remains. (Eyeballing terminal width/colour
    rendering; the tier selection and glyph set are unit-tested, the legibility on a real terminal
    is not.)
-
-## Open Questions
-
-- **`/help` description** *(needs user decision)*: should the `/help` hint read `everything` or
-  `all commands & keys`? The code fixes what `/help` prints — the built-in commands, your skills
-  and the main keys (`docs/tui.md`) — so `all commands & keys` omits skills, but neither candidate
-  string is canonical: `everything` is vaguer than the documented behaviour, so the code cannot
-  settle the copy.
-- **Compact hint line** *(requires user judgment)*: whether or how to fit the compact tier's hint
-  line — wrap it onto two rows, drop whole clauses from the right until the rest fits, or reorder
-  the clauses so `/help` and `/resume` survive. The line is 68 columns while the compact tier is
-  chosen at `width < 45`, so `text::clip` always truncates it and `/help` and `/resume` drop out
-  (at 34 columns it reads `/ commands · @ files · ! shell · …`); the copy is the issue's, so the
-  code cannot settle which clause gives way.
