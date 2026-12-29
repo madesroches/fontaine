@@ -138,7 +138,8 @@ accounts/roles screens.
 Detail, plugin row: name · marketplace · enabled/disabled; source; pin; update line (`up to date`
 | `staged <pin>` | `held <pin>` | both, with no key hints: `r` and `u` are bound in the list only,
 so each state's footer names only the keys that state binds); auto-update shown
-with its source (`on`, `off (opt-out)`, `off ([plugins] auto_update)`); component counts; then the
+with its source (`on`, `off (opt-out)`, `off ([plugins] auto_update)` — that state's footer omits
+`a`); component counts; then the
 plugin's skills, selectable: trust mark (`● trusted`, `● changed (re-trust)`, `○ untrusted`, with
 `(reload to apply)` when `trust != in_session`), name, and trustable marker.
 
@@ -189,7 +190,7 @@ Keys:
 | List, plugin row | `x` | confirm `Uninstall plugin \`name\`?`, then Uninstall |
 | List, marketplace row | `u`, `a`, `x` | MarketplaceUpdate(Some(name)), SetAutoUpdate, confirm then MarketplaceRemove |
 | List, `+ add marketplace` | Enter | `Name { source }` text screen → `Name { name, optional }` → MarketplaceAdd |
-| List | `a` | SetAutoUpdate on the selected plugin or marketplace (flip the override) |
+| List | `a` | SetAutoUpdate on the selected plugin or marketplace (flip the override); on an `off ([plugins] auto_update)` row, a notice that `[plugins] auto_update = false` governs |
 | List | `r` | Reload |
 | Detail (plugin) | ↑↓ | move between skills |
 | Detail (plugin), skill row | `t` | Trust("<skill name>") |
@@ -198,6 +199,11 @@ Keys:
 | Detail (marketplace) | ↑↓ PgUp/PgDn | move between offered plugins |
 | Detail (marketplace), offered row | Enter, `i` | Install("<name>@<marketplace>") on a row not installed; a notice on one already installed |
 | Detail | Esc | back to the list |
+
+`a` on a row reading `off ([plugins] auto_update)` sends no request and sets no `busy`: the screen
+shows an immediate non-failed notice that `[plugins] auto_update = false` governs, and nothing
+reaches the ledger. A flip's notice is worded from the resulting effective state, so it never reads
+`on` while the global flag blocks the entry.
 
 Every request sets `busy` (keys ignored except Esc, as accounts/roles); `Outcome::Notice` clears
 it and `Outcome::Rows` on its own does not, as with accounts and roles. The host delivers one
@@ -262,7 +268,10 @@ screen, which returns unchanged when the dialog closes.
   opens only between turns, as `/accounts` and `/roles` do) and is dispatched with
   `Continue(CommandOutcome::AwaitingModal)` after `open_plugins`. It leaves `run_immediate_inner`
   (`ui/mod.rs:1596` keeps only `Command::Plugin(_) => self.plugins(runtime)`, the bare-`/plugin`
-  report) and the immediate list at `ui/mod.rs:1536`.
+  report) and the immediate list at `ui/mod.rs:1536`. The `BUILTINS` entries for `plugins`
+  (`commands.rs:649-654`: its `description` names the dialog and its `hint` gains one) and `plugin`
+  (:641-647: the description keeps the bare form printing the list and points at `/plugins` for the
+  screen), and `Command::Plugins`'s doc comment (:68), are reworded to describe the dialog.
 - `Command::Plugins.device_refused()` becomes `NotMirrored { what: "is a form or flow a device
   cannot show yet", issue: 907 }`, joining `Accounts`/`Roles`. Bare `/plugin` and `/skills` stay
   allowed on a device and unchanged.
@@ -288,13 +297,15 @@ superseding line is named under Documentation.
 
 ### 6. Core op additions (`core/plugin_ops.rs`)
 
-`set_plugin_auto_update(config_dir, name, on: bool) -> Result<()>` and
-`set_marketplace_auto_update(config_dir, name, on: bool) -> Result<()>` are moved from
+`set_plugin_auto_update(config_dir, name, on: bool) -> Result<AutoUpdate>` and
+`set_marketplace_auto_update(config_dir, name, on: bool) -> Result<AutoUpdate>` are moved from
 `fontaine/src/plugin.rs` into `plugin_ops`, under the registry lock and with the registry
 validation the other setters have: `on` clears the override (`None`), `off` writes `Some(false)`,
-an unknown name is an error naming it ("no plugin named `x` is installed"). The CLI's
-`set_plugin_auto_update` / `set_marketplace_auto_update` become thin printers in
-`fontaine/src/plugin.rs`, the same way `set_enabled` already is.
+an unknown name is an error naming it ("no plugin named `x` is installed"). Each returns the
+entry's resulting effective state (`On`, `OffOptOut` or `OffGlobal`) so the caller words its notice
+from it rather than from the requested setting. The CLI's `set_plugin_auto_update` /
+`set_marketplace_auto_update` become thin printers in `fontaine/src/plugin.rs`, the same way
+`set_enabled` already is.
 
 ## Mockups
 
@@ -332,8 +343,9 @@ an unknown name is an error naming it ("no plugin named `x` is installed"). The 
    integration test uses it) from `tests/plugins_live.rs` into `tests/common/mod.rs`, so
    `tests/plugins_screen.rs` can share it.
 6. **Commands and devices.** `/plugins` opens the dialog (`MidTurn::No`, `AwaitingModal`,
-   `device_refused` → #907); update `commands/tests.rs`, `commands/device_tests.rs` and the layer
-   matrix tests in `app/tests.rs`.
+   `device_refused` → #907); reword the `plugins` and `plugin` `BUILTINS` entries and
+   `Command::Plugins`'s doc comment; update `commands/tests.rs`, `commands/device_tests.rs` and the
+   layer matrix tests in `app/tests.rs`.
 7. **Docs and master plan.** `docs/plugins.md`, `docs/tui.md`, the master plan's Decisions; the
    `CHANGELOG.md` bullet is the `pr` stage's step.
 
@@ -361,6 +373,13 @@ an unknown name is an error naming it ("no plugin named `x` is installed"). The 
 - Trust changes apply at the next reload, not immediately: the row reads `(reload to apply)`, as
   `/skills trust` and the CLI's `untrust` do.
 - `set_*_auto_update` move into core: one locked, validated write path shared with the CLI.
+- `a` on an `off ([plugins] auto_update)` row stays bound and emits a non-failed notice that
+  `[plugins] auto_update = false` governs (no request, no `busy`, no ledger record); no per-entry
+  force-on override is added, since the registry holds only the opt-out.
+- Auto-update toggle notices are worded from the resulting effective state, so one never reads
+  `on` while `[plugins] auto_update = false` blocks the entry.
+- A disabled plugin has no skill rows in the dialog (only enabled plugins are loaded), so its
+  recorded skill trust is reached by enabling it first or through `fontaine plugin untrust`.
 
 ## Documentation
 
@@ -379,7 +398,11 @@ an unknown name is an error naming it ("no plugin named `x` is installed"). The 
   accounts and roles sections; the `/skills` row (:875) points at the dialog's `t`/`T`/`x` for
   plugin skills; the queued-dialog enumeration (:644) gains `/plugins`.
 - `docs/architecture.md` (:32): the `fontaine-tui` row names the plugins screen
-  (`plugins_screen`, opened by `/plugins`) beside the accounts and roles screens.
+  (`plugins_screen`, opened by `/plugins`) beside the accounts and roles screens, and the
+  `fontaine-sdk::core` row (:29) names `plugin_rows` (the plugin and marketplace rows behind the
+  `/plugins` screen and its report).
+- `commands.rs`: the `BUILTINS` `plugins` and `plugin` `description`/`hint` and `Command::Plugins`'s
+  doc comment describe the dialog (§4).
 - `docs/extensions.md` "Trusted skills" (:203-222): the writers include the `/plugins` dialog's
   `t`/`T` grants and `x` revocation beside `/skills trust` and the CLI.
 - `docs/configuration.md`: the `skill-trust.toml` row (:32, "Written by `fontaine plugin trust`
@@ -411,7 +434,7 @@ Unit tests (constructed inputs, no network, no live APIs):
   fixtures.
 - `plugin_ops::set_plugin_auto_update` / `set_marketplace_auto_update`: `on` → `None`, `off` →
   `Some(false)`, unknown name → error naming it, a registry that fails validation is not
-  overwritten.
+  overwritten, and the returned effective state is `OffGlobal` while `[plugins] auto_update = false`.
 - `plugins_screen` (pure state machine, like `roles_screen`'s and `accounts_screen`'s tests): each
   key on each row kind emits the expected `PluginsKey` (including `e` flipping to the opposite of
   the row's state, `U` sending `Update { only: None }`, `t`/`T`/`x` on the selected skill,
@@ -442,7 +465,8 @@ marketplace fixture shared from `tests/common` (scratch config dirs, no live API
   and records the `untrust` ledger entry;
 - flipping auto-update writes the override and the detail reads `off (opt-out)`; with
   `[plugins] auto_update = false` in the user file a cleared override still reads `off ([plugins]
-  auto_update)`;
+  auto_update)`, `a` on that row shows the notice and leaves the registry unchanged, and the flip's
+  notice never reads `on`;
 - adding a marketplace through the two prompts registers it (and a bad source stays in the form
   with the error); removing one asks first, and is refused with a notice while a plugin is
   installed from it;
@@ -455,15 +479,14 @@ Headless `-p` is untouched (no dialog path); the existing plugin integration tes
 
 ## Manual Verification
 
-None: the screen's rows, markers and keys are covered by the pure state-machine tests and the end
-to end flow by the `World` integration test above; nothing here needs a live service or a human
-eyeball.
+1. In a real tmux at 120×40 and at 80×24, run `cargo run -p fontaine`, then `/plugins`.
+   - Expected: two panes at 120 columns. At 80 columns, the list alone, and Enter opens the detail.
+   - Esc closes the screen and neither layout leaves stray rows in scrollback.
+   - An install from a marketplace detail opens the reused approval dialog in the screen's place,
+     and the screen returns unchanged when the dialog closes.
+   - Why not automated: `AGENTS.md` requires layout bugs to be reproduced in tmux, and scrollback
+     is not visible in `TestBackend`.
 
 ## Open Questions
 
-- On a row reading `off ([plugins] auto_update)` (no per-entry override, global off), what should the
-  `a` key do? The registry stores only the opt-out (`auto_update: Option<bool>`, `Some(false)` = opt
-  out) and the auto-update pass is gated on `[plugins] auto_update`, so a boolean toggle can only
-  write `None` again: bind `a` there as a notice that `[plugins] auto_update` governs, hide the key
-  and hint when there is no override, or add a per-entry force-on override the registry does not
-  have.
+None.
