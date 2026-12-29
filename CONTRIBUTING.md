@@ -90,44 +90,73 @@ it has entries.
 
 ## Releasing
 
-Cutting a release is the maintainer's job. The maintainer starts a release by merging the release
-PR, and the release App creates the tag; nobody tags on someone else's behalf.
+Cutting a release is the maintainer's job. A release the maintainer asks an agent to cut is run by
+that agent end to end from the checklist below, the merge and the post-release checks included.
+Merging the release PR starts the release, and the release App creates the tag; nobody tags by
+hand. The tag, draft release and crates.io version a release produces are not undone
+automatically.
 
-1. Every release-readiness item in the release's tracking issue except merging the release PR is
-   ticked. For 0.1.0 that is #80, mirrored in the master plan's `## Remaining work`.
-   The latest nightly `pg2` workflow run on `main` is also green (check it by hand; `release.yml`
-   does not enforce it, and a pg2 failure does not block the dev channel).
-2. From the repo root, run `.github/scripts/release-prepare.sh X.Y.Z`. It sets
-   `[workspace.package] version` in `rust/Cargo.toml` (refreshing `Cargo.lock`), renames
-   `## [Unreleased]` to `## [X.Y.Z] - YYYY-MM-DD` with a fresh empty one above it, and updates the
-   `fontaine-sdk` requirement in `docs/embedding.md`. It refuses a version not above the latest `v*`
-   tag. It only edits files.
-3. Open the PR (title `Release X.Y.Z`). A PR whose workspace version has a dated changelog section
-   the base lacks is a release PR: the Release workflow's `plan` job runs `dist plan --tag vX.Y.Z`
-   and checks the notes, that every archive carries `LICENSE`, `README.md` and `CHANGELOG.md`, and
-   that the tag is new; `package-crate` verify-builds `fontaine-sdk` (on every PR). Both are
-   required checks, so a red release PR cannot be merged.
-4. Merge it. `Release tag` tags the merge commit; `Release` then builds, signs (no approval
-   prompt), creates a draft release and uploads its `latest.json` pointer (what `fontaine update`
-   reads), downloads the draft and verifies it, makes it public, and publishes `fontaine-sdk` to
-   crates.io through trusted publishing. `fontaine-sdk` is the only published crate; every other
-   crate keeps the workspace's `publish = false`. `main` keeps the released version until the next
-   release; dev builds report it with a `-dev.<n>` suffix.
-5. Failure recovery. Nothing is deleted automatically.
-   - A transient failure (network, runner): re-run the failed jobs of the `Release` run;
-     `publish-crate` skips a version crates.io already has.
-   - A failure before `publish` that needs a code or changelog fix: merge the fix PR (its required
-     checks verify it like any PR), delete the draft release and the `vX.Y.Z` tag (the admin role
-     bypasses the ruleset), then run the `Release tag` workflow with `workflow_dispatch`, which tags
-     the current `main`.
-   - No tag after the release merge (the tag run failed): run `Release tag` with `workflow_dispatch`.
-   - After `publish` the release is public, and a crates.io version cannot be replaced, only
-     yanked, so a fix needs a new version.
+### Cutting a release
+
+- [ ] Decide the scope: the open issues that must land before this version, taken from the request
+      that asks for the release; ask the maintainer when it leaves scope open. Track them in an
+      issue when there is anything to decide or more than one person is involved; a plain release
+      needs none.
+- [ ] Check that the latest nightly `pg2` run on `main` is green
+      (`gh run list --workflow pg2.yml --branch main`). `release.yml` does not enforce it, and a
+      pg2 failure does not block the dev channel.
+- [ ] From the repo root, run `.github/scripts/release-prepare.sh X.Y.Z`. It only edits files;
+      what it changes is under "What the steps do" below.
+- [ ] Review the new `## [X.Y.Z]` section of `CHANGELOG.md`, especially the **Breaking for SDK
+      embedders** entries: each one says what callers must change.
+- [ ] Open the PR `Release X.Y.Z` and wait for `plan` and `package-crate`. Both are required
+      checks, so a red release PR cannot be merged.
+- [ ] Merge it; this starts the release. Check that `Release tag` creates `vX.Y.Z` on the merge
+      commit and `Release` runs through `sign`, `host`, `verify-draft`, `publish` and
+      `publish-crate` with no approval prompt.
+- [ ] Check the published release: its notes come from the changelog section, every target has its
+      archive plus `.minisig`, `latest.json` names the new version, the installers work, and
+      crates.io lists `fontaine-sdk X.Y.Z`.
+- [ ] Run the update check under "After the release" below on Linux x86_64 and Windows x86_64.
+- [ ] If any step fails, follow "Failure recovery" below and note what broke in a new issue
+      (or the release's tracking issue, if there is one).
+
+### What the steps do
+
+- `release-prepare.sh X.Y.Z` sets `[workspace.package] version` in `rust/Cargo.toml` (refreshing
+  `Cargo.lock` when that changes), renames `## [Unreleased]` to `## [X.Y.Z] - YYYY-MM-DD` with a
+  fresh empty one above it, and updates the `fontaine-sdk` requirement in `docs/embedding.md`. It
+  refuses a version not above the latest `v*` tag.
+- A PR whose workspace version has a dated changelog section the base lacks is a release PR: the
+  Release workflow's `plan` job runs `dist plan --tag vX.Y.Z` and checks the notes, that every
+  archive carries `LICENSE`, `README.md` and `CHANGELOG.md`, and that the tag is new;
+  `package-crate` verify-builds `fontaine-sdk` (on every PR).
+- Merging the PR: `Release tag` tags the merge commit; `Release` then builds, signs (no approval
+  prompt), creates a draft release and uploads its `latest.json` pointer (what `fontaine update`
+  reads), downloads the draft and verifies it, makes it public, and publishes `fontaine-sdk` to
+  crates.io through trusted publishing. `fontaine-sdk` is the only published crate; every other
+  crate keeps the workspace's `publish = false`. `main` keeps the released version until the next
+  release, and no version-bump PR follows; dev builds report it with a `-dev.<n>` suffix. Every
+  other push to `main` runs `Release tag` as well, which exits in `detect` without tagging.
+
+### Failure recovery
+
+Nothing is deleted automatically.
+
+- A transient failure (network, runner): re-run the failed jobs of the `Release` run;
+  `publish-crate` skips a version crates.io already has.
+- A failure before `publish` that needs a code or changelog fix: merge the fix PR (its required
+  checks verify it like any PR), delete the draft release and the `vX.Y.Z` tag (the admin role
+  bypasses the ruleset), then run the `Release tag` workflow with `workflow_dispatch`, which tags
+  the current `main`.
+- No tag after the release merge (the tag run failed): run `Release tag` with `workflow_dispatch`.
+- After `publish` the release is public, and a crates.io version cannot be replaced, only
+  yanked, so a fix needs a new version.
 
 ### After the release
 
-Once the release after the first is published (the first one has no N to update from), on each
-supported OS/arch (Linux x86_64, Windows x86_64):
+On each supported OS/arch (Linux x86_64, Windows x86_64), updating from the previous release to
+the new one:
 
 1. Install the previous release with the release installer, taking its URL from that release's
    page (`fontaine-installer.sh`, or `fontaine-installer.ps1` on Windows).
@@ -155,11 +184,11 @@ Only the `sign` jobs read the signing keys; `publish-crate` also names `release-
 pull requests included.
 
 **Tag ruleset.** `.github/rulesets/release-tags.json` is a GitHub ruleset that blocks creating,
-moving and deleting `v*` tags for everyone except its bypass actors: the repository admin role, so the
-maintainer can delete a failed release's tag, and the release App, which `Release tag` uses to create
+moving and deleting `v*` tags for everyone except its bypass actors: the repository admin role, so a
+failed release's tag can be deleted, and the release App, which `Release tag` uses to create
 tags (it can create, update and delete `v*` tags, and the workflow only creates). The file does not
-name the App, whose id is only known once it exists. It is a repository setting, inert until the
-maintainer applies it once, with the App added as an `Integration` bypass actor:
+name the App, whose id is only known once it exists. It is a repository setting, inert until it is
+applied once, with the App added as an `Integration` bypass actor:
 
 ```sh
 APP_ID=<the App's id>
@@ -171,7 +200,7 @@ jq --argjson app "$APP_ID" '.bypass_actors += [{actor_id: $app, actor_type: "Int
 To update the applied ruleset, take its id from `gh api repos/madesroches/fontaine/rulesets` and use
 the same `jq` with `gh api -X PUT repos/madesroches/fontaine/rulesets/<id> --input -`.
 
-**Release automation setup** (once, by the maintainer). Create a GitHub App with the Contents
+**Release automation setup** (one-time). Create a GitHub App with the Contents
 read/write permission, installed on this repository only. Create the `release-tagging` environment
 (deployment branch `main`, no reviewers) and put the App's id and private key in it as
 `RELEASE_APP_ID` and `RELEASE_APP_PRIVATE_KEY`. Add the App to the ruleset as above. Remove the
@@ -195,12 +224,13 @@ Until the keys are bootstrapped, the four files under `rust/fontaine/keys/` hold
 comment, every verification fails with "no key for this channel", and the signing jobs fail their
 post-sign check, so nothing can be published.
 
-**Bootstrap.** For each channel, with the stock minisign CLI, run
+**Bootstrap** (one-time, per channel). With the stock minisign CLI, run
 `minisign -G -p <channel>.pub -s <channel>.key`. Commit the `.pub` file over both
 `rust/fontaine/keys/<channel>.pub` and `rust/fontaine/keys/<channel>.signing.pub`, put the key
 file's content and its password into that channel's environment secrets, then move the secret key
 to an encrypted offline backup and delete the working copy. The two channels must use different
-keys. Never generate production keys in CI or with an agent.
+keys. Never generate production keys in CI or with an agent: a key is generated only at this
+bootstrap, or when rotating or replacing it below, never as part of cutting a release.
 
 **Rotation (per channel).** Generate the new pair. Commit the new public key to
 `<channel>.pub` only, leaving the old key in `<channel>.signing.pub`. Release N (for `dev`, the
