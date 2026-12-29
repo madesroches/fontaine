@@ -80,42 +80,54 @@ impl ModelError {
         }
     }
 
-    /// Whether the entry cannot serve, which a model list answers by moving to its next entry.
-    /// A broken config is never skipped.
-    pub fn unusable(&self) -> bool {
-        !matches!(self, ModelError::Config(_))
+    /// The `claude-subscription` kind behind an [`ModelError::Unavailable`], when the failure is
+    /// the adapter's own.
+    fn claude_kind(&self) -> Option<crate::core::providers::claude_subscription::ErrorKind> {
+        match self {
+            ModelError::Unavailable {
+                source: Some(source),
+                ..
+            } => crate::core::providers::claude_subscription::claude_error(source).map(|c| c.kind),
+            _ => None,
+        }
     }
 
-    /// The class a move off an entry this failure made carries, or `None` for a broken config,
-    /// which a walk never skips.
+    /// Whether the entry cannot serve, which a model list answers by moving to its next entry.
+    /// A broken config is never skipped, and neither is a `claude-subscription` failure of a kind
+    /// no other model would answer: a malformed protocol or a setup probe that never answered.
+    pub fn unusable(&self) -> bool {
+        use crate::core::providers::claude_subscription::ErrorKind;
+        !matches!(self, ModelError::Config(_))
+            && !matches!(
+                self.claude_kind(),
+                Some(ErrorKind::Protocol | ErrorKind::SetupTimeout)
+            )
+    }
+
+    /// The class a move off an entry this failure made carries; `None` for a broken config, which
+    /// a walk never skips. A failure [`unusable`](Self::unusable) refuses to move off still names
+    /// its kind.
     pub fn class(&self) -> Option<&'static str> {
         use crate::core::providers::claude_subscription::ErrorKind;
         match self {
             ModelError::Config(_) => None,
             ModelError::Setup { .. } => Some("setup"),
             ModelError::NotOffered { .. } => Some("not_offered"),
-            ModelError::Unavailable { source, .. } => {
-                if let Some(kind) = source
-                    .as_deref()
-                    .and_then(crate::core::providers::claude_subscription::claude_error)
-                    .map(|c| c.kind)
-                {
-                    match kind {
-                        ErrorKind::Auth => return Some("auth"),
-                        ErrorKind::NotSignedIn => return Some("not_signed_in"),
-                        ErrorKind::Plan => return Some("plan"),
-                        ErrorKind::Cli => return Some("cli"),
-                        ErrorKind::Version => return Some("version"),
-                        ErrorKind::Environment => return Some("environment"),
-                        ErrorKind::Catalog => return Some("catalog"),
-                        _ => {}
-                    }
-                }
-                Some(match source.as_deref() {
+            ModelError::Unavailable { source, .. } => match self.claude_kind() {
+                Some(ErrorKind::Auth) => Some("auth"),
+                Some(ErrorKind::NotSignedIn) => Some("not_signed_in"),
+                Some(ErrorKind::Plan) => Some("plan"),
+                Some(ErrorKind::Cli) => Some("cli"),
+                Some(ErrorKind::Version) => Some("version"),
+                Some(ErrorKind::Environment) => Some("environment"),
+                Some(ErrorKind::Catalog) => Some("catalog"),
+                Some(ErrorKind::Protocol) => Some("protocol"),
+                Some(ErrorKind::SetupTimeout) => Some("setup_timeout"),
+                _ => Some(match source.as_deref() {
                     Some(source) if is_unauthorized(source) => "unauthorized",
                     _ => "listing_failed",
-                })
-            }
+                }),
+            },
         }
     }
 }
@@ -859,9 +871,10 @@ pub struct ChainEntry {
 }
 
 /// Resolves the first entry of `chain` from `start` on that can serve, calling `skipped` for each
-/// unusable entry passed over. An error that is not `unusable` — `Config` — from any entry, the
-/// start's or a later one's, is returned at once. When nothing can serve, the start entry's
-/// failure is returned, so a broken list fails exactly as it does today.
+/// unusable entry a later entry is tried after. An error that is not `unusable` — `Config`, or a
+/// `claude-subscription` failure of a kind no other model answers — from any entry, the start's or
+/// a later one's, is returned at once. When nothing can serve, the start entry's failure is
+/// returned, so a broken list fails exactly as it does today.
 async fn chain_entry(
     config: &Config,
     src: &Sources<'_>,
@@ -871,10 +884,11 @@ async fn chain_entry(
     what: &str,
     mut skipped: impl FnMut(&ModelRef, &ModelError),
 ) -> Result<ChainEntry, ModelError> {
-    let mut order = vec![start];
-    order.extend(chain.fall_through_order(start));
+    let mut order = std::iter::once(start)
+        .chain(chain.fall_through_order(start))
+        .peekable();
     let mut start_error = None;
-    for index in order {
+    while let Some(index) = order.next() {
         let reference = &chain.entries[index];
         match resolve_main_model(config, src, env, &reference.to_string(), what).await {
             Ok((_, client, listing, handle)) => {
@@ -887,7 +901,10 @@ async fn chain_entry(
             }
             Err(e) if !e.unusable() => return Err(e),
             Err(e) => {
-                skipped(reference, &e);
+                // A lone entry has no entry to be skipped to: its error is the whole report.
+                if order.peek().is_some() {
+                    skipped(reference, &e);
+                }
                 if index == start {
                     start_error = Some(e);
                 }
@@ -1290,7 +1307,8 @@ impl Switcher {
     /// Runs a one-shot job on `chain`: `call` on the active entry's handle and, on an error
     /// `falls_through` accepts, on the entries in `fall_through_order(start)`. An entry that
     /// cannot serve, the start one included, is skipped (`unresolved` turns the failure into the
-    /// job's error, which is returned if nothing serves); a broken config from the start entry is
+    /// job's error, which is returned if nothing serves); a broken config, or a
+    /// `claude-subscription` `Protocol` or `SetupTimeout` failure, from the start entry is
     /// returned at once. With `explicit_cap` an entry that has no known price, the first included,
     /// is skipped. With `settle` the entry that served becomes the chain's active one. `moved`
     /// classifies a run-time failure that moved the job.
@@ -1744,10 +1762,16 @@ mod error_tests {
             (ErrorKind::Version, "version"),
             (ErrorKind::Environment, "environment"),
             (ErrorKind::Catalog, "catalog"),
-            (ErrorKind::SetupTimeout, "listing_failed"),
-            (ErrorKind::Protocol, "listing_failed"),
+            (ErrorKind::SetupTimeout, "setup_timeout"),
+            (ErrorKind::Protocol, "protocol"),
         ] {
             assert_eq!(claude(kind).class(), Some(class), "{kind:?}");
+        }
+        for kind in [ErrorKind::Protocol, ErrorKind::SetupTimeout] {
+            assert!(!claude(kind).unusable(), "{kind:?}");
+        }
+        for kind in [ErrorKind::Auth, ErrorKind::Catalog] {
+            assert!(claude(kind).unusable(), "{kind:?}");
         }
         assert!(claude(ErrorKind::NotSignedIn).is_not_signed_in());
         assert!(!claude(ErrorKind::Auth).is_not_signed_in());

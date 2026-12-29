@@ -182,12 +182,12 @@ reports without a rejected window, and a billing failure, are not waited for.
 | Failure | Result |
 |---|---|
 | At startup: credit-billed model | exit code 2 with the corrective text; no turn runs (a model list skips the entry, so the exit holds only when no entry of the list can serve) |
-| CLI missing, too old, not signed in, wrong plan, conflicting variable, malformed protocol, or a model that turns credit-billed at request time | exit code 1 with the corrective text; no turn runs and nothing is retried. A missing, old, signed-out, wrong-plan or conflicting CLI is skipped by a model list, so the exit holds only when no entry of the list can serve; a protocol failure always stops the run. A protocol failure names the rejected event, such as `(event: system/notification)` |
+| CLI missing, too old, not signed in, wrong plan, conflicting variable, malformed protocol, or a model that turns credit-billed at request time | exit code 1 with the corrective text; no turn runs and nothing is retried. A missing, old, signed-out, wrong-plan or conflicting CLI is skipped by a model list, so the exit holds only when no entry of the list can serve; a protocol or setup-timeout failure always stops the run. A protocol failure names the rejected event, such as `(event: system/notification)` |
 | Billing error, or a rate limit with no spent window, from the CLI | the same, after the run began; it also moves a [model list](configuration.md#falling-through-to-the-next-entry) on to its next entry |
 | Plan limit with the usage window spent | not retried; a model list moves on to its next entry, a subagent whose list is spent tries the `fallback` role, and a spent list pauses the run until the reset (see [usage windows](headless.md#usage-windows)) |
 | Anthropic's safety classifier withholds the reply | not retried, since the same request would be refused again: the turn ends with an error saying the classifier stopped the response. Nothing ran, and the [guardian](guardian.md) cannot observe a call the classifier withholds |
 | Overloaded or server error, a stream cut short, a response that stops without a stop reason, a CLI that is silent for 180 seconds | retried with backoff, like any provider (see [`[retry]`](configuration.md#retry)) |
-| The CLI's version, login or model-listing probe taking too long | the same as a failed probe: not retried |
+| The CLI's version, login or model-listing probe taking too long | the same as a failed probe: not retried; a model list skips a timed-out version probe, not a hung login or listing |
 | The reminder probe taking too long, or failing | the request is not failed: it takes the earlier cache layout, and the probe is tried again after 5 minutes |
 
 A protocol failure names what the CLI did wrong: the MCP servers and statuses it reported when the

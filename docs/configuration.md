@@ -726,15 +726,16 @@ account or CLI that cannot even be resolved (a missing credential or an unset `a
 unsigned `opencode-go` account, a `claude-subscription` CLI that is missing, too old, not signed
 in or on the wrong plan, a listing that fails or times out, a model the account does not offer or
 refuses, or a credit-billed `claude-subscription` model). A 400, 413 or 422, a 5xx, a transport
-error, a `claude-subscription` `Protocol` failure and a usage-credit billing report never move
-on, and neither do Fontaine's own token and cost budgets, which are your limit and not the
+error, a `claude-subscription` `Protocol` or `SetupTimeout` failure and a usage-credit billing
+report never move on — a `claude-subscription` listing that fails that way stops the run too —
+and neither do Fontaine's own token and cost budgets, which are your limit and not the
 account's.
 
 - An entry that cannot serve is skipped when the list is resolved as well, before any model call:
   a skip at session start is a startup warning, and one at `/model` or a subagent spawn is warned
-  as it is passed over. A subagent spawn records each entry it skipped in the session log and the
-  audit log, as does a list that moves at run time. A broken entry — an unknown account, an
-  unreadable `[accounts.x]` — is never skipped.
+  as it is passed over. A subagent spawn that ends on an entry that served records each entry it
+  skipped in the session log and the audit log, as does a list that moves at run time. A broken
+  entry — an unknown account, an unreadable `[accounts.x]` — is never skipped.
 - The main conversation moves its agent to the next entry and continues the turn there. A warning
   names both models and the switch is recorded in the session log and the audit log. The entry
   that worked becomes the one later turns start on.
@@ -772,10 +773,11 @@ opt-in, and the entries you list are the only ones ever used.
   was already named `fallback` now serves this purpose too.
 
 A model list skips an entry that cannot serve, when the list is resolved or when a request on it
-fails. An unknown account, unknown role or cycle is still a load error (exit code 2), and an
-unreadable `[accounts.x]` stops resolution rather than being skipped. A single reference (`--model
-a/m`, `/model a/m`, `[guardian] model`, a per-call `agent` `model`) has no next entry and reports
-the failure. The `/cost` report breaks the session's spend down by role and model.
+fails. An unknown role or cycle, and an unknown account in `[models.roles]`, is still a load error
+(exit code 2); an unknown account in `[model] model` fails at resolution, also with exit code 2.
+An unreadable `[accounts.x]` stops resolution rather than being skipped. A single reference
+(`--model a/m`, `/model a/m`, `[guardian] model`, a per-call `agent` `model`) has no next entry
+and reports the failure. The `/cost` report breaks the session's spend down by role and model.
 
 ### `[guardian]`
 
