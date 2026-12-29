@@ -302,11 +302,11 @@ closed.
 
 An account with a `models` list accepts exactly those names. An account without one is asked for
 its model list (`/models` for OpenAI-style endpoints, `/api/tags` for Ollama, the provider's model
-listing otherwise), once per account, as the resolution walk reaches an entry on it. For a lone
-reference, a model the account does not offer is a configuration error (exit code 2), and a listing
-call that fails, whether by a transport error, a non-2xx status or a 401/403, is a run failure (exit
-code 1). A model list skips such an entry and uses its next one, and the same errors are fatal only
-when no entry of the list can serve. For Ollama a bare name matches the `latest` tag.
+listing otherwise) as the resolution walk reaches each entry on it. For a lone reference, a model
+the account does not offer is a configuration error (exit code 2), and a listing call that fails,
+whether by a transport error, a non-2xx status or a 401/403, is a run failure (exit code 1). A
+model list skips such an entry and uses its next one, and the same errors are fatal only when no
+entry of the list can serve. For Ollama a bare name matches the `latest` tag.
 
 A model this build of Fontaine does not list in its model catalog, such as a release newer than
 the build, takes its limits and features from the newest listed model of the same name pattern,
@@ -731,9 +731,9 @@ neither do Fontaine's own token and cost budgets, which are your limit and not t
 
 - An entry that cannot serve is skipped when the list is resolved as well, before any model call:
   a skip at session start is a startup warning, and one at `/model` or a subagent spawn is warned
-  as it is passed over. Each skip is recorded in the session log and the audit log when the list
-  moves on from it. A broken entry — an unknown account, an unreadable `[accounts.x]` — is never
-  skipped.
+  as it is passed over. A subagent spawn records each entry it skipped in the session log and the
+  audit log, as does a list that moves at run time. A broken entry — an unknown account, an
+  unreadable `[accounts.x]` — is never skipped.
 - The main conversation moves its agent to the next entry and continues the turn there. A warning
   names both models and the switch is recorded in the session log and the audit log. The entry
   that worked becomes the one later turns start on.

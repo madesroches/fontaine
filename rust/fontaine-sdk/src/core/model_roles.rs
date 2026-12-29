@@ -338,7 +338,8 @@ impl ModelChain {
     /// included, and the last error is returned if nothing served. An outer `Err` on the start
     /// entry returns at once; on a later one it skips the entry like an inner one. With `settle`
     /// the serving entry becomes the chain's active one. `moved` classifies a run-time failure
-    /// that moved the job, asked only about an error `falls_through` accepted.
+    /// that moved the job off the start entry, asked only about an error `falls_through` accepted;
+    /// a later entry's failure does not name why the job left the start one.
     pub async fn run_through<H, T, E, Rf, R, Cf, C>(
         &self,
         settle: bool,
@@ -384,7 +385,7 @@ impl ModelChain {
                     });
                 }
                 Err(e) if falls_through(&e) => {
-                    if moved_from.is_none() {
+                    if index == start {
                         moved_from = moved(&e);
                     }
                     last = Some(e);

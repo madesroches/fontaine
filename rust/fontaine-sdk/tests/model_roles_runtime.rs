@@ -455,6 +455,7 @@ mod advisor {
 
     use fontaine_sdk::core::agent::ReportedAdvisor;
     use fontaine_sdk::core::fork_context::ParentContext;
+    use fontaine_sdk::core::ledger::Record;
     use fontaine_sdk::core::models::{GuardianChoice, ModelHandle, ModelRef, Models};
     use fontaine_sdk::core::usage_ledger::UsageSource;
     use fontaine_sdk::tools::advisor_tool::AdvisorSource;
@@ -731,6 +732,63 @@ mod advisor {
             "{warnings:?}"
         );
         assert_eq!(chat_requests(&ok).await.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_start_entry_that_cannot_resolve_is_not_blamed_for_a_later_entrys_quota_error() {
+        let quota = endpoint(
+            "q1",
+            ResponseTemplate::new(429).set_body_string("slow down"),
+        )
+        .await;
+        let ok = endpoint("o1", chat("o1", "Second opinion.")).await;
+        let w = World::new();
+        let locked = "[accounts.locked]\nkind = \"anthropic\"\nmodels = [\"claude-haiku-4-5\"]\n\n";
+        let toml = format!(
+            "{locked}{}{}",
+            account("quota", "openai-compatible", &quota, "q1"),
+            account("ok", "openai-compatible", &ok, "o1")
+        );
+        let rig = rig(
+            &w,
+            &toml,
+            "[\"locked/claude-haiku-4-5\", \"quota/q1\", \"ok/o1\"]",
+            false,
+            context(),
+        );
+        let text = rig.advisor.consult("q").await.unwrap();
+        assert!(text.starts_with("Advice from advisor · ok/o1"), "{text}");
+        assert_eq!(rig.runtime.role_chain("advisor").unwrap().active(), 2);
+        let warnings = rig.approver.warnings.lock().unwrap().clone();
+        assert!(
+            warnings.iter().any(|w| w.contains(
+                "advisor: locked/claude-haiku-4-5 is unavailable (setup); continuing on ok/o1"
+            )),
+            "{warnings:?}"
+        );
+        assert!(
+            !warnings.iter().any(|w| w.contains("out of quota")),
+            "the quota failure was the middle entry's: {warnings:?}"
+        );
+        let records = rig.runtime.state.ledger.read().unwrap();
+        let fell: Vec<_> = records
+            .iter()
+            .filter_map(|entry| match &entry.record {
+                Record::ModelFellThrough {
+                    role,
+                    from,
+                    to,
+                    class,
+                    ..
+                } => Some((role.as_deref(), from.as_str(), to.as_str(), class.as_str())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            fell,
+            [(Some("advisor"), "locked/claude-haiku-4-5", "ok/o1", "setup")],
+            "{records:?}"
+        );
     }
 }
 
