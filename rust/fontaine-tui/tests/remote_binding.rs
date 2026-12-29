@@ -197,7 +197,13 @@ async fn a_new_session_in_the_bound_project_turns_remote_control_on_by_itself() 
     let binding = seed(&w, &project_of(&w), &controller);
     known_to(&store, &binding, &project_of(&w));
     w.run_with(options(&lookup), |ui, _| async move {
-        ui.wait_until("the bound status", |s| s.contains('⇄')).await;
+        ui.wait_until("the bound status", |s| {
+            s.lines().any(|l| {
+                let l = l.trim_end();
+                l.contains("· ⇄ ·") || l.ends_with("· ⇄")
+            })
+        })
+        .await;
         ui.wait_for("this project is bound to Pixel").await;
         until_up(&mut controller).await;
         ui.wait_until("connected", |s| s.contains("⇄ Pixel")).await;
@@ -404,7 +410,8 @@ async fn a_clear_in_a_bound_project_keeps_the_binding_up_and_off_then_clear_stay
         until_up(&mut controller).await;
         ui.send("/clear");
         ui.wait_for("cleared the conversation").await;
-        ui.wait_until("still bound", |s| s.contains('⇄')).await;
+        ui.wait_until("still bound", |s| s.contains("· ⇄ Pixel ·"))
+            .await;
         // The endpoint was not replaced, so the controller is not dialed a second time.
         let second = tokio::time::timeout(Duration::from_secs(3), async {
             loop {
@@ -447,7 +454,8 @@ async fn remote_in_a_bound_project_runs_the_dialer_and_shows_a_ticket_from_one_e
         ui.wait_for("Remote ticket (shown once)").await;
         until_up(&mut controller).await;
         ui.press(KeyCode::Enter);
-        ui.wait_until("bound status", |s| s.contains('⇄')).await;
+        ui.wait_until("bound status", |s| s.contains("· ⇄ Pixel ·"))
+            .await;
     })
     .await;
     let enabled = rules(&w)
