@@ -1,0 +1,4 @@
+# Debug builds poll the session's futures in frames that come close to the 2 MiB libtest gives a
+# test thread, so the tests get the room the binary's own thread has (see fontaine/src/main.rs).
+[env]
+RUST_MIN_STACK = "8388608"
