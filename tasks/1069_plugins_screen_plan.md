@@ -105,7 +105,7 @@ pub struct MarketplaceRow {
     pub installed: Vec<String>,            // installed plugin names from this marketplace
 }
 
-pub struct OfferedPlugin { pub name: String, pub installed: bool, pub description: Option<String>, pub version: Option<String> }
+pub struct OfferedPlugin { pub name: String, pub installed: bool }
 
 pub enum AutoUpdate { On, OffOptOut, OffGlobal }
 ```
@@ -200,13 +200,12 @@ Keys:
 | Detail | Esc | back to the list |
 
 Every request sets `busy` (keys ignored except Esc, as accounts/roles); `Outcome::Notice` clears
-it and `Outcome::Rows` on its own does not, as with accounts and roles. `Update`, `Install` and
-`Reload` can emit more than one outcome (each plugin's confirmation), and the host answers each
-with a `Rows` refresh, so the screen stays busy across those refreshes and clears on the
-request's final `Notice`. The confirmations for uninstall, marketplace remove and trust revoke
-are the screen's own two-line `y`/`n` prompt; install, update and trust *grants* are the existing
-`plugin_prompt` and `skill_trust_prompt` dialogs, opened by the host in place of the screen,
-which returns unchanged when the dialog closes.
+it and `Outcome::Rows` on its own does not, as with accounts and roles. The host delivers one
+`Rows` refresh plus the request's final `Notice` when the shared body returns, so the screen
+stays busy until that `Notice` clears it. The confirmations for uninstall, marketplace remove and
+trust revoke are the screen's own two-line `y`/`n` prompt; install, update and trust *grants* are
+the existing `plugin_prompt` and `skill_trust_prompt` dialogs, opened by the host in place of the
+screen, which returns unchanged when the dialog closes.
 
 ### 3. The host: `rust/fontaine-tui/src/ui/plugins.rs`
 
@@ -221,8 +220,8 @@ which returns unchanged when the dialog closes.
   the host passes that same string to the screen's notice (viewing still works). `plugins_idle`
   runs when a request arrives, never while a dialog is open. Each shared body keeps its own
   reload decision exactly as today — install, update, uninstall and toggle reload; marketplace,
-  auto-update and trust operations do not — and the host reloads only for the requests whose body
-  does not (`Reload`); the rows are then rebuilt from a fresh registry read and both the
+  auto-update and trust operations do not — and the host reloads only for `Reload`, the one
+  request with no shared body; the rows are then rebuilt from a fresh registry read and both the
   transcript and the screen get the outcome line.
 - **One implementation per operation.** The bodies in `ui/commands/plugin.rs` are refactored so the
   text commands and the dialog call the same method: `plugin_install` (:265), `plugin_update`
@@ -241,15 +240,20 @@ which returns unchanged when the dialog closes.
   `Layer::Plugins`, so they take the screen's place and it returns unchanged when they close. A
   reused dialog answering `Action::Quit` makes the host latch `request_quit`, as the accounts
   sign-in flow does: a request handled from `drain_deferred` has no `ControlFlow` to break.
-  `plugins_idle` (:97) and `apply_plugin_changes` (:109) become `pub(crate)` for the host.
+  `plugins_idle` (:97), `apply_plugin_changes` (:109), every shared operation body (`plugin_install`,
+  `plugin_update`, `plugin_uninstall`, `plugin_toggle`, `marketplace_add`, `marketplace_update`,
+  `marketplace_remove`) and the extracted trust method become `pub(crate)` for the host.
 - **Trust.** The `/skills trust` resolution, prompt and record flow in `ui/commands/skills.rs` is
-  extracted into a method taking the target string that returns the lines it reports in the same
-  lines-plus-quit-signal shape as the other shared bodies (so `PluginsKey::Trust` can hand the
-  screen its `Outcome::Notice`) while keeping its mid-flight transcript lines inline (the
-  multi-skill `describe_many` summary, before the dialog); `/skills trust` and
-  `PluginsKey::Trust` both call it. `PluginsKey::Untrust(names)` calls `skill_trust::untrust(config_dir,
-  &names)`, warns for names that had no record, records each removal, and reports "revoked the
-  trust of N skill(s); it takes effect after /reload-plugins or from the next session start".
+  extracted into a method taking the target string and the `TrustedSkills` record whose untrusted
+  skills it selects, returning the lines it reports in the same lines-plus-quit-signal shape as
+  the other shared bodies (so `PluginsKey::Trust` can hand the screen its `Outcome::Notice`) while
+  keeping its mid-flight transcript lines inline (the multi-skill `describe_many` summary, before
+  the dialog); `/skills trust` and `PluginsKey::Trust` both call it, `/skills trust` passing
+  `&extensions.trusted` and `PluginsKey::Trust` passing the fresh trust record its rows were built
+  from, so `t`/`T` grants whatever the row shows as untrusted or stale. `PluginsKey::Untrust(names)`
+  calls `skill_trust::untrust(config_dir, &names)`, warns for names that had no record, records each
+  removal, and reports "revoked the trust of N skill(s); it takes effect after /reload-plugins or
+  from the next session start".
 - `Close` clears `app.plugins`.
 
 ### 4. Commands, devices and the text forms (`commands.rs`, `ui/mod.rs`)
@@ -457,4 +461,9 @@ eyeball.
 
 ## Open Questions
 
-None.
+- On a row reading `off ([plugins] auto_update)` (no per-entry override, global off), what should the
+  `a` key do? The registry stores only the opt-out (`auto_update: Option<bool>`, `Some(false)` = opt
+  out) and the auto-update pass is gated on `[plugins] auto_update`, so a boolean toggle can only
+  write `None` again: bind `a` there as a notice that `[plugins] auto_update` governs, hide the key
+  and hint when there is no override, or add a per-entry force-on override the registry does not
+  have.
