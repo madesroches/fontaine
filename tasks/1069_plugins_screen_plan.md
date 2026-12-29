@@ -94,7 +94,7 @@ pub struct PluginSkillRow {
     pub name: String, pub description: String,
     pub trust: TrustState,                 // from the record just read off disk
     pub in_session: TrustState,            // what the running session honours
-    pub trustable: bool,                   // declares allowed-tools or ${VAR} entries
+    pub trustable: bool,                   // declares allowed-tools or ${VAR} entries; display marker only
 }
 
 pub struct MarketplaceRow {
@@ -198,9 +198,9 @@ Keys:
 | List | `a` | SetAutoUpdate on the selected plugin or marketplace (flip the override); on an `off ([plugins] auto_update)` row, a notice that `[plugins] auto_update = false` governs |
 | List | `r` | Reload |
 | Detail (plugin) | ↑↓ | move between skills |
-| Detail (plugin), skill row | `t` | Trust("<skill name>") |
+| Detail (plugin), skill row | `t` | Trust("<skill name>") — mirrors `/skills trust`, not gated on `trustable` |
 | Detail (plugin, enabled) | `T` | Trust("<plugin>:*") (a disabled plugin's detail binds no `T`) |
-| Detail (plugin), skill row | `x` | confirm `Revoke the trust of \`name\`?`, then Untrust(name) |
+| Detail (plugin), skill row | `x` | confirm `Revoke the trust of \`name\`?`, then Untrust(name); bound on every skill row, including one with no trust record |
 | Detail (marketplace) | ↑↓ PgUp/PgDn | move between offered plugins |
 | Detail (marketplace), offered row | Enter, `i` | Install("<name>@<marketplace>") on a row not installed; a notice on one already installed |
 | Detail | Esc | back to the list |
@@ -278,8 +278,9 @@ screen, which returns unchanged when the dialog closes.
   `runtime.extensions().trusted` is the stale snapshot — warning the transcript when that load
   carries a warning and passing the record it returned, so `t`/`T` grants whatever the row shows as
   untrusted or stale. `PluginsKey::Untrust(name)` calls
-  `skill_trust::untrust(config_dir, &[name])`, warns when that name had no record, records the
-  removal, and reports "revoked the trust of `name`; it takes effect after /reload-plugins or from
+  `skill_trust::untrust(config_dir, &[name])`; when the returned missing list contains `name`, it
+  warns, reports a no-record notice for `name` and records nothing; otherwise it records the
+  removal and reports "revoked the trust of `name`; it takes effect after /reload-plugins or from
   the next session start".
 - `Close` clears `app.plugins`.
 
@@ -550,12 +551,4 @@ Headless `-p` is untouched (no dialog path); the existing plugin integration tes
 
 ## Open Questions
 
-- Should the skill row's `t` key be gated on `trustable` — and with what notice — or mirror
-  `/skills trust`, which trusts any resolved plugin skill even with an empty rule set? The code
-  cannot settle it: the install path filters by `!declared_tools.is_empty() ||
-  !var_entries.is_empty()` (`skill_trust.rs:123-133`) but `/skills trust` does not — `trust_targets`
-  (`skill_trust.rs:194`) resolves any plugin skill by name and `ui/commands/skills.rs` trusts every
-  resolved target not already trusted — so `t` sent verbatim opens the "Honour the allowed-tools
-  of …?" prompt over an empty rule set and records a trust with no tools. The same hole exists for
-  `x` on a skill row with no record, which routes into the "names that had no record" warning
-  path.
+None.
