@@ -292,6 +292,13 @@ All notable changes are recorded here. The format follows
   force-merging, approving your own change, bypassing required checks) clears only when you name
   that bypass (#1045).
 
+#### Build and release
+
+- The release procedure in `CONTRIBUTING.md` is a checklist: what an agent may run
+  (`release-prepare.sh`, the changelog review and the release PR) is kept apart from the
+  maintainer's one-time setup, merge and post-release checks, with failure recovery and the
+  after-release update check spelled out (#1072).
+
 ### Fixed
 
 - Streamed reasoning fragments render as one `thinking` card: consecutive reasoning from one model

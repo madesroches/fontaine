@@ -120,8 +120,8 @@ not undone automatically.
       crates.io lists `fontaine-sdk X.Y.Z`.
 - [ ] Check that the next push to `main` runs `Release tag` and exits without tagging.
 - [ ] Run the update check under "After the release" below on Linux x86_64 and Windows x86_64.
-- [ ] If any step fails, follow "Failure recovery" below and note in the release's issue what
-      broke.
+- [ ] If any step fails, follow "Failure recovery" below and note what broke in a new issue
+      (or the release's tracking issue, if there is one).
 
 ### What the steps do
 
