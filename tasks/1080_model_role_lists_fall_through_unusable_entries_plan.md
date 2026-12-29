@@ -161,12 +161,12 @@ pub enum ModelError {
   `ClaudeError` through `list_models` (`models.rs:739-742`).
 - `pub fn unusable(&self) -> bool` — `Setup`, `Unavailable` or `NotOffered`, never `Config`. This
   is the single rule every walk below asks.
-- `pub fn class(&self) -> &'static str` names the failure for a notice and the
-  `model_fell_through` record: `auth`, `not_signed_in`, `plan`, `cli`, `version`, `environment`
-  or `catalog` for those `claude-subscription` kinds; every other kind — `SetupTimeout` and
-  `Protocol` included — falls through to `unauthorized` when `is_unauthorized(&source)`, else
-  `listing_failed`; and `NotOffered` gives `not_offered`. A `Setup` failure carries no provider
-  error, so it too falls to `listing_failed` (see Open Questions).
+- `pub fn class(&self) -> Option<&'static str>` names the failure for a notice and the
+  `model_fell_through` record and is `None` for `Config`, which never supplies a class: `auth`,
+  `not_signed_in`, `plan`, `cli`, `version`, `environment` or `catalog` for those
+  `claude-subscription` kinds; every other `Unavailable` kind — `SetupTimeout` and `Protocol`
+  included — gives `unauthorized` when `is_unauthorized(&source)`, else `listing_failed`;
+  `NotOffered` gives `not_offered`; and `Setup`, which carries no provider error, gives `setup`.
 
 `fontaine/src/lib.rs:1146` `setup_can_help` gains the new variants: every one means adding an
 account, signing in or picking a model could help.
@@ -228,7 +228,7 @@ handed and writes them after the return, taking `to` from `ChainEntry.index`.
 |---|---|---|
 | `resolve_with` (session start, `models.rs:826`) | `entries[0]` only | `chain_entry(config, &stored, &params.env, &main_chain, 0, "model", …)`, then `main_chain.settle(index)`; `resolve_guardian` takes the entry's client. Each skip is a startup `Notice::warning`. Nothing resolving returns the start entry's error, as today. |
 | `model_for` (`child_runner.rs:489`, `Named`/`List`) | `chain.entries[chain.active()]` | `chain_entry(&chain, chain.active(), "model", …)`, then `chain.settle(entry.index)` and `ChildList.index` set to `entry.index`; the callback warns and collects each skip's `(reference, class)`, and once the walk returns `model_for` writes `record_model_fall_through(&id, role, from, to, class)` for each, with `to` the chain's entry at `ChainEntry.index` |
-| `Switcher::run_through` (`models.rs:1197`) | start entry's resolve error is fatal | `Err(e) if e.unusable()` becomes the inner `Err(unresolved(reference, e))`, which the chain skips and reports through the caller's own `unresolved` closure; a `Config` error on the start entry stays fatal |
+| `Switcher::run_through` (`models.rs:1197`) | start entry's resolve error is fatal | `Err(e) if e.unusable()` becomes the inner `Err(unresolved(reference, e))`, which the chain skips and reports through the caller's own `unresolved` closure; a `Config` error returned as the outer `Err` on the start entry stays fatal |
 | `install_main_chain` (`/model`, `agent/models.rs:367`) | `entries[0]` only | `chain_entry(&list, 0, "model", …)`, `list.settle(index)`, each skip warned |
 
 Every other resolution stays single-entry, and that is the whole of "explicit choices stay loud":
@@ -268,7 +268,8 @@ the spawn record.
   Each announcer then reads `Moved` instead of a literal: `agent/goal.rs:159` (`FallThrough` gains
   the `Unusable`), `fontaine/src/auto_mode.rs:332` and `:596` (`ScanRun` gains `moved`), and
   `fontaine-tui/src/ui/commands/auto_mode_setup.rs:239`. `CompactResult` carries no class, so
-  compaction's `moved` closure is `|_| None`; a run-time move it cannot classify stays `quota`.
+  compaction's `moved` closure is `|_| None`; a run-time move it cannot classify stays `quota`, as
+  does a resolve-time move whose skips carried no class (`Through::moved` is `None`).
 - A resolve-time skip at session start is a `Notice::warning` (no session state exists yet);
   everywhere else it is `Approver::warn`, as a quota skip is. Both render in the existing
   `{subject}: skipping {reference}: {ModelError}` shape, the `skipped` callback already holding the
@@ -290,10 +291,10 @@ the spawn record.
    the doc comments that call a move quota-only: `retry.rs`'s `QUOTA_MAX_RETRIES`, `turn.rs:626`
    (`falls_through`), `session.rs:122` (`CompactResult::Failed`), `gate.rs:850-851` and
    `ledger.rs:364-365` (`model_fell_through`).
-2. `core/models.rs`: `ModelError::{Setup, Unavailable, NotOffered}` with `unusable()`, `class()`,
-   `is_not_signed_in()` covering `Unavailable`; the free `chain_entry` (mirroring
-   `resolve_main_model`) and its thin `Switcher::chain_entry` wrapper, whose `skipped` callback
-   only reports what it is handed.
+2. `core/models.rs`: `ModelError::{Setup, Unavailable, NotOffered}` with `unusable()`, `class()`
+   (`None` for `Config`), `is_not_signed_in()` covering `Unavailable`; the free `chain_entry`
+   (mirroring `resolve_main_model`) and its thin `Switcher::chain_entry` wrapper, whose `skipped`
+   callback only reports what it is handed.
 3. `core/model_roles.rs`: `fall_through_notice` takes `Unusable`; `Through` gains `moved` and
    `ModelChain::run_through` the `moved` closure, which its three unit tests (`model_roles.rs:720`,
    `:747`, `:767`) pass as `|_| None`.
@@ -365,6 +366,16 @@ the spawn record.
 - 2026-12-29: A resolve-time move's class is the one of the entry the notice and the
   `model_fell_through` record name as `from`, the list's start entry; a later skip's class would
   be attributed to `from`. A start entry skipped for another reason leaves the move unclassified.
+- AFK: 2026-12-29: `ModelError::class()` returns `setup` for a `Setup` failure rather than
+  `listing_failed`, since no listing ran; one word in `class()` is smaller than retyping
+  `client_for` to carry a source.
+- AFK: 2026-12-29: The walk gets no overall time bound: it keeps only the per-listing
+  `RESOLVE_LISTING_TIMEOUT` like the identical unbounded sequential walks already in place, and the
+  bound's value and what a timeout means are a latency/product call.
+- AFK: 2026-12-29: `ModelError::class()` is `Option<&'static str>`, `None` for `Config`, the only
+  error a walk never skips; a resolve-time move whose skips carried no class keeps today's `quota`
+  word; and the fatal-`Config` rule covers only the outer `Err` on the start entry, the inner
+  unpriced skip under `--max-budget-usd` staying skipped as today.
 
 ## Documentation
 
@@ -421,7 +432,8 @@ Unit (`turn.rs`):
 
 Unit (`models.rs`): `ModelError::unusable()` and `class()` and the exit codes for the four
 variants — 2 for `Config`, `Setup` and `NotOffered`, 1 for `Unavailable`; a `Config` error is
-never unusable. The existing exit-code pins stay green unchanged:
+never unusable and its `class()` is `None`; `Setup`'s `class()` is `Some("setup")`. The existing
+exit-code pins stay green unchanged:
 `rust/fontaine-sdk/tests/accounts.rs` (no credential, an unset or empty `api_key_env`, an account
 with no stored key, an unknown account, an unknown model and a refused model: 2; a listing that
 cannot connect: 1) and `rust/fontaine-sdk/tests/opencode_go.rs` (an `opencode-go` account that
@@ -465,23 +477,3 @@ real binary):
 
 None: every behavior above is reachable from a test with a constructed config, so none of it is
 left to hand checking.
-
-## Open Questions
-
-- **Should `ModelError::class()` name a class for a `Setup` failure?** `client_for`
-  (`models.rs:564-602`) returns `Result<Client, String>`, so the `Setup` that `resolve_main_model`
-  produces carries no provider error; `class()` falls through to `listing_failed` though no
-  listing ran, and a key-based account without its credential (`max/opus` on `Required` or
-  `SignIn`, an unset `api_key_env`) is warned and recorded as `unavailable (listing_failed)`.
-  A `claude-subscription` account with no login is not that case: `client_for` succeeds
-  (`ExternalCli` needs no stored credential) and the check fails inside `list_models` as a
-  `ClaudeError` of kind `NotSignedIn`, so `Unavailable` with a source gives it the class
-  `not_signed_in`. Whether to add a class word for `Setup` — the codebase has none today — as a
-  `class()` case, or to give `Setup` a source `class()` can read, is the choice to make.
-- **Should the walk get an overall time bound?** Each entry's listing is bounded by
-  `RESOLVE_LISTING_TIMEOUT` (240 s) and the walk resolves every candidate through
-  `resolve_main_model`, so a list of accounts whose listings hang can hold `fontaine` startup,
-  `fontaine -p`, a subagent spawn and `/model` for N × 240 s (today only entry 0 is resolved, one
-  240 s worst case), while the picker commands already bound a whole `models::resolve` to
-  `LISTING_TIMEOUT` (10 s) (`models_cmd.rs:57-66`, `doctor_cmd.rs:342-351`). Whether to apply such
-  an overall bound to the walk, and where, is the choice to make.
