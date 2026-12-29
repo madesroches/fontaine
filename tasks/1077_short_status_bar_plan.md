@@ -57,7 +57,9 @@ opencode-go/deepseek-v4.1-flash · 5h 11% (15:05) · 7d 39% (Sun) · month 32% (
 - The guardian goes through the same comparison, not an exemption: a guardian on the main account
   is not shown at all (`ui/mod.rs:1735-1750`), so its account is never the one the bar's model ref
   names, and its label survives unless the quota source's name happens to equal that account.
-  `guardian kimi · 5h 82% (15:00) · …` is unchanged.
+  `guardian kimi · 5h 82% (15:00) · …` is unchanged; where the label does drop, the `guardian`
+  prefix is the part on its own and joins like any other — `guardian · 5h 82% (15:00) · 7d 30%
+  (Sun)`.
 - A main quota whose label differs from the model ref's account (an account named `work` with
   provider `kimi`) keeps the label.
 
@@ -144,17 +146,25 @@ The issue's example state becomes:
    runs plus the drop loop), keeping the badges and the tail-run truncation.
 6. Update the integration tests that assert `remote: …` (`tests/remote.rs`,
    `tests/remote_binding.rs`).
-7. `tests/common/mod.rs`: re-point `Ui::idle()`'s marker off the idle hint — `shift+tab mode ·`
-   sits in the `hint` group the elision drops from the harness's 120-column row — onto two signals
-   the elision cannot remove. The first is the mode chip, group 0, which never drops: match any of
-   the five labels `statusbar::mode_label` returns (`manual`, `⏵⏵ accept edits on`,
-   `⏵⏵ auto mode on`, `⏵⏵⏵ AFK mode on`, `dontAsk`) so the wait holds in every mode, not only the
-   manual ones. The second is the absence of the `Working…` row `src/spinner.rs` draws while a turn
-   or a viewed agent is running, read from the live area (`Ui::live()`), because the chip is drawn
-   on every frame and would otherwise satisfy `idle()` on the first one; both go in `idle()`'s doc
-   comment. Its callers (`tests/agents.rs`, `tests/rewind.rs`, `tests/sessions.rs` and the rest of
-   the routed suite) then need no edit; update the waits and assertions that read idle-hint text
-   itself: the `shift+tab mode` reads in `tests/tui.rs`, including the
+7. `tests/common/mod.rs`: re-point `Ui::idle()` off the idle-hint text — `shift+tab mode ·` sits
+   in the `hint` group, which the elision drops where the row overflows — onto the harness's own
+   parked-loop counter, the `parks` cell `Ui::quiesce()` reads. The default harness row is 77
+   columns plus the location (`dir_label` caps it at 40), so with a short temp path it fits the
+   120-column `TestBackend` and the marker survives; a routed world's `mock/…` model ref (up to
+   `mock/gpt-4o-mini`, seven columns over `test/mock`) on a platform whose temp path fills the cap
+   takes it to 121–124 columns, and there the whole `hint` group goes. The gate is the park
+   itself: `idle()` sends the same `Input::Resize` wake `quiesce()` does and returns once `parks`
+   has advanced past the count it read at the call. The idle loop parks only in its own pass, and a
+   turn (awaited inside `serve_while`) and a screen (inside `serve_modal`) never reach that point,
+   so a running turn and every prompt it waits on — an approval, a question, an elicitation, the
+   unavailable and usage-pause dialogs, a usage pause — keep `idle()` waiting. Nothing on the row
+   is matched, so no elision can satisfy the wait early and no set of mode labels has to be kept in
+   step with `statusbar::mode_label`; `idle()`'s doc comment states the gate and `quiesce()`'s two
+   caveats: a call made while a dialog or prompt is open never returns (use `wait_for*` /
+   `wait_until*` there), and the `Resize` wake clears `refusal` and `attach_notice`. Its callers
+   (`tests/agents.rs`, `tests/rewind.rs`, `tests/sessions.rs` and the rest of the routed suite)
+   then need no edit; update the waits and assertions that read idle-hint text itself: the
+   `shift+tab mode` reads in `tests/tui.rs`, including the
    `!live.contains("shift+tab mode ·")` running-turn waits (`:1328`, `:1866`, `:1952`), which become
    a positive check for the `Working…` row, and the `shift+tab mode · /add-dir` waits and
    `!contains` assertions in `tests/hooks.rs` and `tests/statusline.rs`, which move to the mode chip
@@ -188,8 +198,6 @@ The issue's example state becomes:
   shows, which is the model ref.
 - **No HTML mockups**: the issue's table and result line fix the exact text; the change is one row
   of plain text and an arrow, which the `TestBackend` tests render.
-
-## Decisions
 
 ## Documentation
 
@@ -232,9 +240,10 @@ Integration tests (headless-driven TUI, `rust/fontaine-tui/tests`):
   `⇄ Pixel`; a replaced binding shows `⇄ Pixel restart`; `/remote-control-project off` removes the
   segment. These drive the real dialers, so they reach `binding_text` and `sync_remote`, which no
   unit test can.
-- The harness moves with them: `Ui::idle()` gates on the mode chip and the absence of the
-  `Working…` row, so the existing routed tests, which all wait on it at 120 columns, are the check
-  that a dropped hint no longer stalls them and that an idle wait still waits for a turn.
+- The harness moves with them: `Ui::idle()` gates on the idle loop's own parked pass, so the
+  existing routed tests, which all wait on it, are the check that a dropped hint no longer stalls
+  them on a long-temp-path world and that an idle wait does not return while a turn or a prompt it
+  serves is still open.
 
 Manual verification: none needed — every state above is drawn through `TestBackend` or the
 integration harness.
