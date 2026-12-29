@@ -164,12 +164,14 @@ columns.
   | `/help` | `everything` |
   | `/resume` | `earlier sessions` |
 
-  Key (`/`, `@`, `!`, `/help`, `/resume`) in `theme.accent`; description in `Modifier::DIM`. A row
-  is key left-aligned in the key column, padded on the right to the longest shown key + 2 (9
-  today), then description. A hint that names a command (`/resume`, `/help`) is dropped when that
-  name is not in `commands::BUILTINS`; `/`, `@` and `!` (input prefixes, not commands) always
-  show. Keep the table as a small module const and filter through a helper that takes the
-  predicate, so the drop-out is unit-testable without editing `BUILTINS`.
+  Key (`/`, `@`, `!`, `/help`, `/resume`) in `theme.accent`; description in `Modifier::DIM`. The
+  key column is one width, computed once over every hint in the block (all five today, so
+  `/resume` + 2 = 9) and shared by both columns in the two-column layout; a row left-aligns its
+  key in that column, pads on the right to the column width, then the description. A hint that
+  names a command (`/resume`, `/help`) is dropped when that name is not in `commands::BUILTINS`;
+  `/`, `@` and `!` (input prefixes, not commands) always show. Keep the table as a small module
+  const and filter through a helper that takes the predicate, so the drop-out is unit-testable
+  without editing `BUILTINS`.
 - **Nib**: every art glyph in `theme.accent`. Legibility on a real terminal is Manual
   Verification step 2.
 - No second border, no cwd/branch, model, mode or guardian, no rotating copy.
@@ -200,8 +202,9 @@ if welcome::visible(app) {
   stops being pristine.
 - `view::height` (`:128`) reserves the tier's gate height so the viewport has room for the
   welcome (a `/rewind` that empties a scrolled conversation must still have height for the
-  welcome, and the full tier must get the 13 rows it needs) — `draw_transcript` then sees those
-  rows, while `welcome::lines(app, width, room)` still draws the tier for `room`:
+  welcome; the full tier's gate is 13 rows, two above its 11-row block, so an 11-12 row area at
+  width ≥ 64 takes the narrow tier) — `draw_transcript` then sees those rows, while
+  `welcome::lines(app, width, room)` still draws the tier for `room`:
 
   ```rust
   let chrome_rows = chrome(app, width, max_height);
@@ -294,8 +297,6 @@ specifies.
   `FONTAINE_ASCII_GLYPHS` flag through `app.transcript.glyphs`, but the 11-row art does not belong
   in `Glyphs` (which is single marks and a spinner); comparing against `Glyphs::ASCII` keeps
   `Glyphs` small.
-- **Welcome below the notices, not above**: the issue's sketch says "prepend", but its `/clear`
-  frame and its "they print above the welcome" rule put notices first.
 - **No contextual line** (`no CLAUDE.md yet`, earlier-session count, `not a git repository`): the
   issue lists it as optional; it needs state `App` does not carry (file existence, a session
   listing read at startup) and would make the welcome grow with conditions. Kept out; the
@@ -306,6 +307,8 @@ specifies.
 
 ## Decisions
 
+- 2026-12-29: The welcome sits below the notices (contrary to the issue's "prepend" sketch), so a
+  `/clear` notice and startup warnings read first.
 - 2026-12-29: Two-column hints draw only when the whole two-column block fits beside the nib;
   between 64 and 75 columns the full tier stacks the hints in one column and keeps the tagline.
 - 2026-12-29: The nib uses `theme.accent` because `theme.heading` is value-identical to the
@@ -415,6 +418,13 @@ integration tier.
 ## Open Questions
 
 - **`/help` description** *(needs user decision)*: should the `/help` hint read `everything` or
-  `all commands & keys`? The code fixes what `/help` prints (`list the commands and skills`), but
-  neither candidate string is canonical: `everything` is vaguer than the documented behaviour and
-  `all commands & keys` drops skills, so the code cannot settle the copy.
+  `all commands & keys`? The code fixes what `/help` prints — the built-in commands, your skills
+  and the main keys (`docs/tui.md`) — so `all commands & keys` omits skills, but neither candidate
+  string is canonical: `everything` is vaguer than the documented behaviour, so the code cannot
+  settle the copy.
+- **Compact hint line** *(requires user judgment)*: whether or how to fit the compact tier's hint
+  line — wrap it onto two rows, drop whole clauses from the right until the rest fits, or reorder
+  the clauses so `/help` and `/resume` survive. The line is 68 columns while the compact tier is
+  chosen at `width < 45`, so `text::clip` always truncates it and `/help` and `/resume` drop out
+  (at 34 columns it reads `/ commands · @ files · ! shell · …`); the copy is the issue's, so the
+  code cannot settle which clause gives way.
