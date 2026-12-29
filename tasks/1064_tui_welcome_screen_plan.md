@@ -76,7 +76,8 @@ committed or marked.
 ### 2. The nib
 
 An 11-row, 17-column block, each row already carrying the 2-space left margin, the rows used for
-text right-padded to 17 so the text column starts at column 19:
+text right-padded to 19 (the 17 columns plus a 2-space gap) so the text column starts at column
+19:
 
 Unicode (`!app.transcript.glyphs == Glyphs::ASCII`):
 
@@ -235,20 +236,16 @@ specifies.
 
 ### 7. What does not change
 
-- The attach surface: `remote/client_ui.rs::run_attached` renders the device's live area
-  through the same `view::draw`, and its linear branch shares `Linear`, so an attached device
-  draws the welcome too; suppressing it on a device would be a separate decision using
-  `App::attached_device`.
 - `/clear`'s notice text (`ui/commands/context.rs:44`) is untouched.
 - `transcript.rs`'s commit paths, `screen.rs`'s commit budget and the spinner/status bar are
   untouched.
 
 ## Implementation Steps
 
-1. **`welcome.rs` + module wiring** — new `rust/fontaine-tui/src/welcome.rs` with the two art
+1. **`transcript.rs`** — add `pub(crate) fn is_pristine(&self) -> bool`.
+2. **`welcome.rs` + module wiring** — new `rust/fontaine-tui/src/welcome.rs` with the two art
    tables, the hint table and filter, the tier logic, `visible`, `lines`, `plain`, and inline
    `#[cfg(test)] mod tests`; add `mod welcome;` in `lib.rs`.
-2. **`transcript.rs`** — add `pub(crate) fn is_pristine(&self) -> bool`.
 3. **`view.rs`** — `draw_transcript` appends the welcome after the live rows with the room left;
    `height` counts the welcome rows against the space left after chrome and live rows.
 4. **`linear.rs`** — the `welcome_printed` flag, its print and its reset.
@@ -338,6 +335,13 @@ specifies.
 - `## ASCII glyphs` (`:205`): the nib's ASCII form (`+`, `|`, `o`, `v`) follows the same flag.
 - `## Screen-reader mode` (`:212`): the table gains a row for the welcome lines, printed once per
   fresh conversation (reset when the transcript gains an entry, so `/clear` prints it again).
+
+`docs/remote.md`:
+
+- `## What a device sees and can do` (`:211-213`): include the welcome block among what a device
+  paints with the same renderers the host uses.
+- `## Limits` (`:484-486`): note that the welcome is drawn by the device's own live area from its
+  renderer rather than arriving through a mirror event, so it appears at once.
 
 ## Testing Strategy
 
