@@ -8,12 +8,12 @@
 manages what is installed: each installed plugin with its pin, enabled state, auto-update, held or
 staged revision and component counts; each registered marketplace with its url, pin and the
 plugins it offers (installed ones marked, the rest installable from here); and each plugin's
-skills with the trust recorded for them, which can be granted, re-trusted and revoked through the
-existing trust dialog. Every action drives the same code path and the same install, update and
-trust-grant dialogs as the `/plugin` and `/skills trust` text commands, which keep working
-unchanged; uninstall, marketplace removal and trust revocation, for which the text commands
-confirm nothing, ask the screen's own `y`/`n` confirmation (bare `/plugin` keeps printing the
-text report, so devices and scripts lose nothing).
+skills with the trust recorded for them, which can be granted and re-trusted through the existing
+trust dialog and revoked through the screen's own `y`/`n` confirmation. Every action drives the
+same code path and the same install, update and trust-grant dialogs as the `/plugin` and `/skills
+trust` text commands, which keep working unchanged; uninstall, marketplace removal and trust
+revocation, for which the text commands confirm nothing, ask the screen's own `y`/`n` confirmation
+(bare `/plugin` keeps printing the text report, so devices and scripts lose nothing).
 
 ## Current State
 
@@ -41,13 +41,14 @@ text report, so devices and scripts lose nothing).
   crate (`rust/fontaine/src/plugin.rs` `set_marketplace_auto_update` :446,
   `set_plugin_auto_update` :463, both `opt_out`: `yes` → `None`, `no` → `Some(false)`), which
   `fontaine-tui` cannot call.
-- **State the dialog must show** is already in the session: `plugins::Registry` (entries with
-  `enabled`, `approved`, `held_pin`, `staged_pin`, `auto_update`), `Config.hooks`,
+- **State the dialog must show** is already in the session: `plugins::Registry` (plugin entries
+  with `enabled`, `approved`, `held_pin`, `staged_pin`, `auto_update`, and marketplace entries with
+  `auto_update` and `staged_pin` — `core/plugins/registry.rs:27,30`), `Config.hooks`,
   `Config.mcp_servers`/`mcp_origins`, `Extensions` (`skills`, `agent_types`, `output_styles`,
-  `trusted`, `trust_state`), and the global default `config.plugins.auto_update`
-  (`core/config/merged.rs:218`). `plugin_auto_update.rs` stages validated revisions in the
-  background and records a `held_pin` when the executable surface changed; its notices already
-  point at `/plugin update <name>` and `/reload-plugins`.
+  `trusted`, and the `Extensions::trust_state` method, `extensions.rs:113-115`), and the global
+  default `config.plugins.auto_update` (`core/config/merged.rs:222`). `plugin_auto_update.rs`
+  stages validated revisions in the background and records a `held_pin` when the executable
+  surface changed; its notices already point at `/plugin update <name>` and `/reload-plugins`.
 - **Full-screen dialog precedent.** `roles_screen.rs` (state machine) + `ui/roles.rs` (host) and
   `accounts_screen/` + `ui/accounts.rs`. Wiring a screen touches: `App` fields (`app.rs:497-500`),
   `Layer` (`overlays.rs`), key routing (`app.rs:1809-1837`), paste (`app.rs:1429-1435`), drawing
@@ -235,10 +236,15 @@ screen, which returns unchanged when the dialog closes.
   dialog is open. Each shared body keeps its own reload decision exactly as today — install,
   update, uninstall and toggle reload; marketplace, auto-update and trust operations do not — and
   the host reloads only for `Reload`, the one request with no shared body: `reload_plugins`
-  returns `()` and prints nothing on success, so that arm builds its own notice — `plugins
-  reloaded` with `failed: false` after the reload returned, or the `plugins_idle` refusal text with
-  `failed: true` when subagents are live — and delivers it together with the `Rows` rebuild from a
-  fresh registry read, which clears `busy`.
+  returns the `ReloadReport` that `reload_extensions` returns instead of discarding it — the type
+  is `pub` in `core/agent/reload.rs:170` but `core/agent.rs:102` re-exports only `STALE_NOTE`, so
+  it is re-exported there too — and that arm words its notice from that report, `report.lines`
+  joined for the text and `report.failed` for `failed`, since `finish_report`
+  (`core/agent/reload.rs:602-613`) already sent those lines to the transcript and a refused reload
+  returns before it with `report.failed = true` and its reason in `report.lines` (`refuse_reload`,
+  `:357-364`); when subagents are live the notice is instead the `plugins_idle` refusal text with
+  `failed: true`. The notice is delivered together with the `Rows` rebuild from a fresh registry
+  read, which clears `busy`.
 - **One implementation per operation.** The bodies in `ui/commands/plugin.rs` are refactored so the
   text commands and the dialog call the same method: `plugin_install` (:265), `plugin_update`
   (:393), `plugin_uninstall` (:505), `plugin_toggle` (:542), `marketplace_add` (:569),
@@ -294,8 +300,10 @@ screen, which returns unchanged when the dialog closes.
 ### 5. Records and audit
 
 Every change the dialog makes is recorded as the text commands record theirs, through the shared
-methods: install/update/uninstall/enable/disable/reload use `runtime.state.record_plugin_change`
-(`gate.rs:1045`), trust grants use `record_skill_trust` (`gate.rs:820`). Marketplace changes are
+methods: install/update/uninstall/enable/disable use `runtime.state.record_plugin_change`
+(`gate.rs:1045`), trust grants use `record_skill_trust` (`gate.rs:820`). The `reload` record is not
+a shared TUI body: the SDK's `AgentRuntime::finish_report` (`core/agent/reload.rs:602-608`)
+already writes it when the reload report has lines. Marketplace changes are
 recorded by neither path today (`/plugin marketplace add|update|remove` run them without a
 record, `plugin.rs:569`, `:640`, `:674`) and auto-update flips by no path at all, so both are
 recorded now through `record_plugin_change` with op `marketplace-add`, `marketplace-update`,
@@ -367,9 +375,11 @@ command with its error chain and `EXIT_CONFIG` rather than assuming the global i
    (`Overlay::new("plugins", ...)`, `field()`), the `common_action_now` arm
    (`SessionChange::Plugins(request) => self.plugins_request(runtime, request).await`) beside the
    queueing arm in `ui/actions.rs`, `drain_deferred` and `run_immediate_inner` in `ui/mod.rs`.
-   Move the `marketplace()` fixture (and `install_pair_untrusted` if the new integration test uses
-   it) from `tests/plugins_live.rs` into `tests/common/mod.rs`, so `tests/plugins_screen.rs` can
-   share it.
+   `reload_plugins` returns its `ReloadReport` instead of `()`, and `core/agent.rs` re-exports
+   `ReloadReport` beside `STALE_NOTE`, so the `Reload` arm can word its notice from the report
+   (§3). Move the `marketplace()` fixture (and `install_pair_untrusted` if the new integration
+   test uses it) from `tests/plugins_live.rs` into `tests/common/mod.rs`, so
+   `tests/plugins_screen.rs` can share it.
 6. **Commands and devices.** `/plugins` opens the dialog (`MidTurn::No`, `AwaitingModal`,
    `device_refused` → #907); reword the `plugins` and `plugin` `BUILTINS` entries and
    `Command::Plugins`'s doc comment; update `commands/tests.rs`, `commands/device_tests.rs` and the
@@ -379,8 +389,8 @@ command with its error chain and `EXIT_CONFIG` rather than assuming the global i
 
 ## Files to Modify
 
-- `rust/fontaine-sdk/src/core/plugin_rows.rs` (new), `core.rs`, `core/plugin_ops.rs`,
-  `core/ledger.rs` (doc comment), `core/gate.rs`, `core/plugin_ops/tests.rs`
+- `rust/fontaine-sdk/src/core/plugin_rows.rs` (new), `core.rs`, `core/agent.rs`,
+  `core/plugin_ops.rs`, `core/ledger.rs` (doc comment), `core/gate.rs`, `core/plugin_ops/tests.rs`
 - `rust/fontaine/src/plugin.rs`
 - `rust/fontaine-tui/src/plugins_screen.rs` (new), `ui/plugins.rs` (new), `lib.rs`, `app.rs`,
   `overlays.rs`, `view.rs`, `commands.rs`, `commands/tests.rs`, `commands/device_tests.rs`,
@@ -510,7 +520,9 @@ marketplace fixture shared from `tests/common` (scratch config dirs, no live API
   with the error); removing one asks first, and is refused with a notice while a plugin is
   installed from it;
 - `r` applies a revision written as `staged_pin` plus a `.staged-<name>` directory, moving the
-  plugin's pin, as `/reload-plugins` does;
+  plugin's pin, as `/reload-plugins` does; the notice is the reload report's lines (a no-op
+  reload's is `plugins and skills are already up to date`), and a refused reload shows the notice
+  with `failed: true` and the report's reason as its text;
 - with a subagent still running a mutating key is refused with the shared message while the screen
   itself opens; the session ledger holds the `PluginChange` records of the actions taken.
 
