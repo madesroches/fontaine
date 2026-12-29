@@ -35,9 +35,10 @@ the ones with something newer. It is an alert that starts a deliberate upgrade, 
   prereleases. Exactly one exact pin has a newer stable release right now: `tokenizers`
   0.23.2 → 1.0.1, already open as #1038.
 - No `docs/` page covers the dependency policy or CI. `CONTRIBUTING.md` `## Build and test` carries
-  the Dependabot sentence; `CHANGELOG.md` `## [Unreleased]` `### Added` `#### Build and release`
-  is where CI changes are recorded; `tasks/fontaine_harness_plan.md` `### Workspace layout` is the
-  map of `.github/`.
+  the Dependabot sentence, and its changelog rules put a new subject section such as
+  `#### Build and release` in its alphabetical place; `CHANGELOG.md` `## [Unreleased]` `### Added`
+  has no `#### Build and release` yet (the one in Unreleased sits under `### Changed`);
+  `tasks/fontaine_harness_plan.md` `### Workspace layout` is the map of `.github/`.
 
 ## Design
 
@@ -47,24 +48,36 @@ Bash in the style of `release-version.sh` (`set -euo pipefail`, a header comment
 contract, no Rust toolchain), using only `awk`, `sed`, `jq`, `curl` and `gh`.
 
 `dep-updates.sh [--manifest PATH]` — default `$(dirname "$0")/../../rust/Cargo.toml`. Exit 0 on
-success, 1 on a hard failure, 2 on a bad invocation (same shape as `release-version.sh`).
+success, 1 on a hard failure, 2 on a bad invocation.
 
 1. **Read the pins.** `awk` over the `[workspace.dependencies]` table, stopping at the next `^[`:
    an entry is a column-0 line matching `^[A-Za-z0-9_-]+[[:space:]]*=`. Indented continuation
    lines and the column-0 `] }` closing a feature list are not entries. A
    `[workspace.dependencies.<name>]` sub-table is a hard failure. Per entry the version is either
    the bare `"=X.Y.Z"` or `{ ... version = "=X.Y.Z" ... }` on that line: an exact pin is kept, a
-   path-only or non-`=` spec is skipped. These are hard failures so no pin can vanish silently:
+   path-only or non-`=` spec is skipped. A trailing CR is stripped from each line, so a CRLF
+   checkout (`rust/Cargo.toml` can carry CRLF on Windows; `release-version.sh` does the same).
+   These are hard failures so no pin can vanish silently:
    an exact pin that is not `=X.Y.Z`, a duplicate crate name, zero exact pins found, or a
    watch-list crate that is no longer an exact pin. Output: `crate version` pairs.
 
 2. **Classify.** One array in the script is the watch list: `crate group` pairs for the 31 core
-   crates of the issue's table, in six groups (`agent`, `shell`, `scanner`, `tls`, `integrity`,
-   `tui`). Every other exact pin is "other". Widening or narrowing the list is a one-line edit.
+   crates, in six groups (`agent`, `shell`, `scanner`, `tls`, `integrity`, `tui`):
+
+   | group | crates |
+   |---|---|
+   | `agent` | `rig-core`, `rig-agent`, `rig-tools`, `rig-memory`, `rig-rmcp`, `rig-reqwest`, `rig-cassette`, `rmcp`, `agent-client-protocol-schema`, `agent-client-protocol` |
+   | `shell` | `rune`, `gix`, `brush-parser` |
+   | `scanner` | `candle-core`, `candle-nn`, `candle-transformers`, `tokenizers` |
+   | `tls` | `iroh`, `reqwest`, `rustls`, `tokio-rustls`, `webpki-root-certs`, `rcgen` |
+   | `integrity` | `sha2`, `serde_jcs`, `minisign-verify`, `tar`, `zip`, `lzma-rs` |
+   | `tui` | `ratatui`, `crossterm` |
+
+   Every other exact pin is "other". Widening or narrowing the list is a one-line edit.
 
 3. **Ask crates.io.** One request per exact pin, in manifest order, spaced by
    `DEP_WATCH_DELAY_SECONDS` (default 1; the tests set 0 so fixtures stay fast):
-   `curl -fSs --retry 3 -H "User-Agent: fontaine-dependency-watch (https://github.com/madesroches/fontaine)" "https://crates.io/api/v1/crates/$crate" | jq ...`.
+   `curl --proto '=https' --tlsv1.2 --retry 3 --retry-all-errors -fsSL -H "User-Agent: fontaine-dependency-watch (https://github.com/madesroches/fontaine)" "https://crates.io/api/v1/crates/$crate" | jq ...`.
    A curl failure, a jq error, no non-yanked stable version, or the newest computed version
    disagreeing with `crate.max_stable_version` (both compared without build metadata) is a hard
    failure — the last is the tripwire for a crates.io list truncation that would otherwise show up
@@ -91,6 +104,9 @@ success, 1 on a hard failure, 2 on a bad invocation (same shape as `release-vers
    - `## Other exact pins`: the same table for non-core exact pins with a newer release, without the
      group column, or one line saying none.
 
+   For a core-set change, render the comment body to its own temp file `<comment-tmp>`: the added
+   and dropped crate names plus the current core rows.
+
 5. **Deliver.** `gh issue list --state open --search 'in:title "Dependency upgrades available"' --json number,title,body --limit 50`
    (plus `--repo "$GITHUB_REPOSITORY"` when that is set, so a local run can rely on gh's own repo
    inference); take the open issue whose title is exactly `Dependency upgrades available`.
@@ -98,9 +114,8 @@ success, 1 on a hard failure, 2 on a bad invocation (same shape as `release-vers
    - No issue: `gh issue create --title "Dependency upgrades available" --label dependencies --body-file <tmp>`, no comment.
    - Issue found: compare the marker's core set with the new one. `gh issue edit <n> --body-file <tmp>`
      always (its date line is the liveness signal and an edit notifies nobody); when the core set
-     differs — a crate added or no longer newer — one `gh issue comment <n> --body-file <tmp>` naming
-     the added and dropped crates plus the current core rows. A missing marker reads as an empty
-     previous set.
+     differs — a crate added or no longer newer — one `gh issue comment <n> --body-file <comment-tmp>`.
+     A missing marker reads as an empty previous set.
    - The body always goes through `--body-file`, never `--body`.
 
 6. The rendered body is printed to stdout before delivery, so the run log shows the report.
@@ -129,7 +144,8 @@ success, 1 on a hard failure, 2 on a bad invocation (same shape as `release-vers
    `deps.yml` and `dep-updates.sh` to the `### Workspace layout` list.
 5. `CONTRIBUTING.md`: one paragraph in `## Build and test` beside the Dependabot sentence pointing
    at the tracking issue as the place upgrades start.
-6. `CHANGELOG.md`: one entry at the end of `## [Unreleased]` `### Added` `#### Build and release`.
+6. `CHANGELOG.md`: create `#### Build and release` under `## [Unreleased]` `### Added` in its
+   alphabetical place, and add one entry there.
 7. Run the fixture section locally, then a live pass of the script with `gh` stubbed on `PATH` so no
    issue is touched.
 
@@ -159,8 +175,8 @@ success, 1 on a hard failure, 2 on a bad invocation (same shape as `release-vers
 
 - The tracking issue is created only when a crate has a newer release; a first run with nothing
   to report files nothing.
-- The report is grouped by the six watch groups (the survey's `class` column); the four coupling
-  notes sit below the core table as fixed prose.
+- The report is grouped by the six watch groups (the issue's core-crate grouping table); the four
+  coupling notes sit below the core table as fixed prose.
 
 ## Documentation
 
@@ -171,7 +187,8 @@ page describes CI or the dependency policy, so none changes.
 
 Fixture cases appended to `ci.yml`'s "Release signing" step after the `release-notes.sh` block,
 written like the `release-version.sh` cases: a `dep` subshell with a fixture `rust/Cargo.toml`
-(a couple of exact pins per class, a caret pin, a path dep, and one multi-line entry), a stub
+that pins all 31 watch-list crates exactly, plus a caret pin, a path dep, a multi-line entry and
+any non-core exact pins, with an API JSON fixture for every exact pin it holds, a stub
 `curl` (records the URL, prints `$work/depwatch/api/<crate>.json`, exits 22 when the fixture is
 missing) and a stub `gh` (records `"$@"` and copies each `--body-file` into `$work/depwatch/bodies/`;
 its `issue list` prints a fixture) ahead of the real commands on `PATH`, `DEP_WATCH_DELAY_SECONDS=0`,
@@ -192,7 +209,8 @@ bodies:
 8. coupling notes present in the body.
 9. hard failures exit 1 and make no `gh` write: curl failure, no stable version in the response,
    `max_stable_version` disagreeing with `versions`, malformed exact pin, watch-list crate missing
-   from the manifest.
+   from the manifest. Each bad manifest is a mutation of the baseline above.
+10. CRLF line endings in the manifest: the same pins parse with identical output and exit 0.
 
 Every case is unit-level against fixtures; nothing reaches crates.io or GitHub. `deps.yml` has no
 automated coverage — `check-pinned-actions.sh` covers its one `uses:` and the rest is the GitHub
