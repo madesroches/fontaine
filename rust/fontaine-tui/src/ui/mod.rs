@@ -1584,7 +1584,7 @@ impl<R: FnMut(&mut App)> Ui<R> {
             Command::Transcript => self.app.toggle_transcript(),
             Command::Agents => self.app.agents = Some(AgentsPanel::new()),
             Command::Denied => {
-                self.app.denied = Some(DeniedList::new(runtime.state.denied_calls()));
+                self.app.denied = Some(DeniedList::new(runtime.state.retries.denied()));
             }
             Command::Permissions => self.permissions(runtime),
             Command::Hooks => {

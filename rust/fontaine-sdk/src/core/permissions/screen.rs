@@ -113,7 +113,7 @@ impl PermissionPipeline {
         // `/denied` then `r`: the human approved this exact call once. The floor has already
         // run; the guardian is not asked and the approval never enters the cache or the
         // breaker.
-        if let Some(source) = self.state.take_retry(call.agent, call.tool, &cx.digest) {
+        if let Some(source) = self.state.retries.take(call.agent, call.tool, &cx.digest) {
             match source {
                 RetrySource::Human => {
                     Self::note(Tier::Human, Decision::Allow);

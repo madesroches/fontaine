@@ -291,7 +291,7 @@ impl PermissionPipeline {
                     message = format!(
                         "Denied by guardian: [{rule}] {why}.{instead} A permission_denied hook approved one retry of exactly this call: you may run it again once, unchanged."
                     );
-                    self.state.grant_retry(
+                    self.state.retries.grant(
                         RetrySource::Hook(hook_id.clone()),
                         call.agent,
                         call.tool,
@@ -322,7 +322,7 @@ impl PermissionPipeline {
                 };
                 self.state
                     .append(self.denial(cx, Tier::Guardian, Some(&rule), &refusal));
-                self.state.record_denied(DeniedCall {
+                self.state.retries.record(DeniedCall {
                     tool: call.tool.to_string(),
                     agent: call.agent.to_string(),
                     tool_use_id: cx.tool_use_id.clone(),
