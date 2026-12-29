@@ -776,8 +776,9 @@ A model list skips an entry that cannot serve, when the list is resolved or when
 fails. An unknown role or cycle, and an unknown account in `[models.roles]`, is still a load error
 (exit code 2); an unknown account in `[model] model` fails at resolution, also with exit code 2.
 An unreadable `[accounts.x]` stops resolution rather than being skipped. A single reference
-(`--model a/m`, `/model a/m`, `[guardian] model`, a per-call `agent` `model`) has no next entry
-and reports the failure. The `/cost` report breaks the session's spend down by role and model.
+(`--model a/m`, `/model a/m`, `[guardian] model`, or a per-call `agent` `model` that is one
+`<account>/<model>`), and any list with no entry that can serve, reports its failure.
+The `/cost` report breaks the session's spend down by role and model.
 
 ### `[guardian]`
 

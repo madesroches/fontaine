@@ -528,21 +528,29 @@ async fn run_attempt(
     (outcome, note)
 }
 
-/// Startup notices: the scanner's and the session's, in every mode, then one more in a run that
-/// can reach the guardian when it cannot be asked at all, since every adjudication then fails
-/// closed.
+/// Startup notices: the scanner's in every mode, and the session's in a run that can reach the
+/// guardian along with the model-list skips and model-facts notices a run in any mode owes, then
+/// one more in a run that can reach the guardian when it cannot be asked at all, since every
+/// adjudication then fails closed.
 fn announce(runtime: &AgentRuntime, sink: &mut dyn EventSink) {
     for notice in runtime.scanner_notices() {
-        sink.notice(&notice.to_string());
-    }
-    for notice in runtime.notices() {
         sink.notice(&notice.to_string());
     }
     if !matches!(
         runtime.start_mode(),
         PermissionMode::Auto | PermissionMode::Afk
     ) {
+        // The guardian is never consulted here, but a skipped entry is reported in every mode
+        // and a subagent on a derived model stays quiet in expectation of the facts notice.
+        for notice in runtime.notices() {
+            if notice.kind != crate::core::notice::Kind::General {
+                sink.notice(&notice.to_string());
+            }
+        }
         return;
+    }
+    for notice in runtime.notices() {
+        sink.notice(&notice.to_string());
     }
     let guardian = runtime.state.guardian();
     if runtime.models.guardian.is_some()

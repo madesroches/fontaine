@@ -871,10 +871,10 @@ pub struct ChainEntry {
 }
 
 /// Resolves the first entry of `chain` from `start` on that can serve, calling `skipped` for each
-/// unusable entry a later entry is tried after. An error that is not `unusable` — `Config`, or a
-/// `claude-subscription` failure of a kind no other model answers — from any entry, the start's or
-/// a later one's, is returned at once. When nothing can serve, the start entry's failure is
-/// returned, so a broken list fails exactly as it does today.
+/// unusable entry when the chain has more than one. An error that is not `unusable` — `Config`,
+/// or a `claude-subscription` failure of a kind no other model answers — from any entry, the
+/// start's or a later one's, is returned at once. When nothing can serve, the start entry's
+/// failure is returned, so a broken list fails exactly as it does today.
 async fn chain_entry(
     config: &Config,
     src: &Sources<'_>,
@@ -884,11 +884,8 @@ async fn chain_entry(
     what: &str,
     mut skipped: impl FnMut(&ModelRef, &ModelError),
 ) -> Result<ChainEntry, ModelError> {
-    let mut order = std::iter::once(start)
-        .chain(chain.fall_through_order(start))
-        .peekable();
     let mut start_error = None;
-    while let Some(index) = order.next() {
+    for index in std::iter::once(start).chain(chain.fall_through_order(start)) {
         let reference = &chain.entries[index];
         match resolve_main_model(config, src, env, &reference.to_string(), what).await {
             Ok((_, client, listing, handle)) => {
@@ -901,8 +898,8 @@ async fn chain_entry(
             }
             Err(e) if !e.unusable() => return Err(e),
             Err(e) => {
-                // A lone entry has no entry to be skipped to: its error is the whole report.
-                if order.peek().is_some() {
+                // A lone reference has no entry to be skipped to: its error is the whole report.
+                if chain.entries.len() > 1 {
                     skipped(reference, &e);
                 }
                 if index == start {
@@ -963,10 +960,13 @@ pub async fn resolve_with(
         0,
         "model",
         |reference, why| {
-            notices.push(crate::core::notice::Notice::warning(
-                format!("{subject}: skipping {reference}: {why}"),
-                None,
-            ));
+            notices.push(
+                crate::core::notice::Notice::warning(
+                    format!("{subject}: skipping {reference}: {why}"),
+                    None,
+                )
+                .with_kind(crate::core::notice::Kind::SkippedEntry),
+            );
         },
     )
     .await?;
@@ -1032,6 +1032,7 @@ pub async fn resolve_with(
 
 fn facts_warning(notice: String) -> crate::core::notice::Notice {
     crate::core::notice::Notice::warning(notice, None)
+        .with_kind(crate::core::notice::Kind::ModelFacts)
 }
 
 async fn resolve_guardian(
