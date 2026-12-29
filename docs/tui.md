@@ -700,7 +700,9 @@ content are blanked and credential-shaped text is redacted before it is shown.
 Whatever the tool, the prompt shows the call's summary and, under it, one `key: value` row per other
 argument the summary does not already show: string values raw and other values as JSON, control
 characters blanked and credential-shaped text redacted, at most 64 KiB kept with a
-`… clipped: only the start and end of the arguments are kept` row when clipped. These rows appear
+`… clipped: only the start and end of the arguments are kept` row when clipped. The one exception is
+the question text of `ask_user_question`, which the question dialog shows instead: when every
+question has a header the summary and rows show only the headers. These rows appear
 whether or not a diff does, and a prompt on a [remote control](remote.md) device shows them too.
 
 When several agents ask at once their prompts queue and are shown one at a time, and a prompt that

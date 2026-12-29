@@ -861,6 +861,33 @@ fn a_call_is_made_safe_too() {
 }
 
 #[test]
+fn a_task_list_call_with_a_non_array_todos_repeats_nothing() {
+    let mut t = Transcript::default();
+    call_with(
+        &mut t,
+        "a",
+        "todo_write",
+        serde_json::json!({"todos": "a", "path": "x.rs"}),
+    );
+    call_with(
+        &mut t,
+        "b",
+        "todo_write",
+        serde_json::json!({"todos": null}),
+    );
+    let fields: Vec<(&str, &str)> = t
+        .entries
+        .iter()
+        .map(|e| match e {
+            Entry::Tool { call, args, .. } => (call.as_str(), args.as_str()),
+            _ => panic!("a tool entry"),
+        })
+        .collect();
+    assert_eq!(fields[0], ("x.rs", "todos: a"));
+    assert_eq!(fields[1], ("{\"todos\":null}", ""));
+}
+
+#[test]
 fn a_tool_call_keeps_the_arguments_the_call_line_does_not_show() {
     let mut t = Transcript::default();
     call_with(

@@ -204,7 +204,7 @@ fn job_id<'a>(tool: &str, args: &'a Value) -> Option<&'a str> {
 
 /// The call whole, where `summarize` keeps its first line.
 fn call_text(tool: &str, args: &Value) -> String {
-    if tool == "todo_write" && args.get("todos").is_some() {
+    if tool == "todo_write" && args.get("todos").and_then(Value::as_array).is_some() {
         return summarize(tool, args);
     }
     if let Some(id) = job_id(tool, args) {
@@ -240,7 +240,7 @@ fn keep_reasoning(raw: &str) -> (String, bool) {
 /// the whole argument object, so nothing is hidden, and empty when the call line shows counts
 /// derived from an argument (`todo_write`) whose value is not shown verbatim.
 fn shown_keys(tool: &str, args: &Value) -> Option<Vec<&'static str>> {
-    if tool == "todo_write" && args.get("todos").is_some() {
+    if tool == "todo_write" && args.get("todos").and_then(Value::as_array).is_some() {
         return Some(Vec::new());
     }
     if job_id(tool, args).is_some() {
