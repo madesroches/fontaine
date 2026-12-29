@@ -59,8 +59,10 @@ unchanged:
 Then run a plain `cargo update` from `rust/` so the lockfile-only movers
 (`agent-client-protocol-derive`, `rmcp-macros`, `data-encoding-macro`, `data-encoding-macro-internal`)
 land too, and any other caret-ranged entry the index has moved within its existing requirement.
-`cargo update --dry-run` afterwards is expected to list only `generic-array` and `matchit`, blocked
-by their parents' exact requirements; any other entry means the refresh is incomplete.
+`cargo update --dry-run --verbose` afterwards is expected to list only `generic-array` 0.14.7 →
+0.14.9 and `matchit` 0.8.4 → 0.8.6, blocked by their parents' exact requirements, plus the
+`tokenizers` 0.23.2 → 1.0.1 availability row of the intentional out-of-scope pin; any other eligible
+package update means the refresh is incomplete.
 Caret floors in `Cargo.toml` are not raised and no new feature flags are added.
 
 `tokenizers` stays at `=0.23.2` and `rig-*` stays at `=0.47.2` (nothing newer exists); the issue's
