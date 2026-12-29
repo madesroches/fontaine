@@ -29,7 +29,7 @@ fontaine-remote = { path = "fontaine-remote" }
 fontaine-android = { path = "fontaine-android" }
 fontaine-testkit = { path = "fontaine-testkit" }
 
-async-trait = "=0.1.92"
+async-trait = "=0.1.95"
 jiff = { version = "=1.1.1", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo", "tzdb-concatenated", "tzdb-bundle-platform"] }
 clap = { version = "4.6.7", features = ["derive"] }
 crossterm = { version = "=0.29.0", features = ["osc52"] }
@@ -64,12 +64,12 @@ rig-memory = { version = "=0.47.2", features = ["fs"] }
 rig-tools = "=0.47.2"
 rig-rmcp = "=0.47.2"
 webpki-root-certs = "=1.0.12"
-rmcp = { version = "=3.16.0", default-features = false, features = ["auth", "client", "transport-child-process", "transport-streamable-http-client-reqwest"] }
+rmcp = { version = "=3.17.1", default-features = false, features = ["auth", "client", "transport-child-process", "transport-streamable-http-client-reqwest"] }
 rig-cassette = { version = "=0.47.2", features = ["http", "agent"] }
 # The Agent Client Protocol wire types only: the connection layer is Fontaine's own. The SDK crate is
 # a test-only client, and it pins this schema crate, so the two pins move together.
-agent-client-protocol-schema = { version = "=1.25.0", default-features = false }
-agent-client-protocol = { version = "=5.9.0", features = ["process"] }
+agent-client-protocol-schema = { version = "=1.26.1", default-features = false }
+agent-client-protocol = { version = "=5.10.0", features = ["process"] }
 micromegas-tracing = "=0.34.0"
 micromegas-telemetry-sink = "=0.34.0"
 micromegas-transit = "=0.34.0"
@@ -85,14 +85,14 @@ opentelemetry-otlp = { version = "=0.33.1", default-features = false, features =
 opentelemetry-appender-tracing = "=0.33.1"
 opentelemetry-proto = { version = "=0.33.1", default-features = false, features = ["gen-tonic-messages", "trace", "metrics", "logs"] }
 tracing-opentelemetry = "=0.34.0"
-jsonschema = "=0.67.0"
+jsonschema = "=0.68.0"
 wiremock = "=0.6.5"
 rune = { version = "=0.14.2", default-features = false, features = ["std", "emit"] }
 vt100 = "=0.18.1"
 rcgen = { version = "=0.14.12", default-features = false, features = ["crypto", "pem", "aws_lc_rs"] }
 tokio-rustls = { version = "=0.26.6", default-features = false, features = ["aws-lc-rs"] }
 rustls = { version = "=0.23.49", default-features = false, features = ["aws-lc-rs", "std"] }
-reqwest = { version = "=0.13.5", default-features = false, features = ["rustls", "charset", "http2", "system-proxy"] }
+reqwest = { version = "=0.13.6", default-features = false, features = ["rustls", "charset", "http2", "system-proxy"] }
 candle-core = { version = "=0.11.1", default-features = false }
 candle-nn = { version = "=0.11.1", default-features = false }
 candle-transformers = { version = "=0.11.1", default-features = false }
@@ -108,7 +108,7 @@ sha2 = "=0.11.3"
 minisign-verify = "=0.3.2"
 tar = { version = "=0.4.47", default-features = false }
 lzma-rs = "=0.3.0"
-zip = { version = "=9.10.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+zip = { version = "=9.10.1", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 minisign = "=0.11.0"
 serde_jcs = "=1.0.0"
 async-lsp = { version = "=0.2.4", default-features = false, features = ["omni-trait", "tracing"] }
@@ -127,7 +127,7 @@ http = "1.5.0"
 prost = "=0.14.6"
 tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread", "io-std", "io-util", "net", "process", "time", "sync", "signal"] }
 uuid = { version = "1.28.0", features = ["v4"] }
-data-encoding = "=2.11.1"
+data-encoding = "=2.12.0"
 iroh = { version = "=1.7.0", default-features = false, features = ["tls-ring"] }
 libc = "=0.2.192"
 rqrr = { version = "=0.11.0", default-features = false }
