@@ -40,7 +40,7 @@ In `gate.rs` (line numbers as of `main` at a68fd170):
 
 ### Module layout
 
-Add `rust/fontaine-sdk/src/core/gate/retry.rs`, declared beside `mod usage;` as `mod retry;`
+Add `rust/fontaine-sdk/src/core/gate/retry.rs`, declared between `mod afk;` and `mod skills;` as `mod retry;`
 with `pub use retry::{DeniedCall, RetryBook, RetrySource};`, so `core::gate::DeniedCall` and
 `core::gate::RetrySource` keep their paths. `RetryApproval` stays private to the module.
 `crate::core::retry` (the retry policy) is a different module, reached by full path in `gate.rs`.
