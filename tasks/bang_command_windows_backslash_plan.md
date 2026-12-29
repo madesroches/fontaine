@@ -36,9 +36,7 @@ No behavior change. `!` stays Git Bash on Windows, like Claude Code and like the
    POSIX command, so an unquoted backslash escapes the next character (`!dir c:\users` runs `dir
    c:users`); quote the path (`!dir 'c:\users'`), use forward slashes (`!dir c:/users`), or pass
    the native command to `cmd` as one quoted argument (`!cmd //c 'dir c:\users'`).
-2. **Record the decision** in this plan's `## Decisions` section; parity with Claude Code, so no
-   master-plan Decisions line (the harness plan records deviations only).
-3. **Pin the behavior** through typed `!` lines in `rust/fontaine-tui/tests/tui.rs`, next to the
+2. **Pin the behavior** through typed `!` lines in `rust/fontaine-tui/tests/tui.rs`, next to the
    trailing-backslash test.
 
 ## Implementation Steps
@@ -51,23 +49,12 @@ No behavior change. `!` stays Git Bash on Windows, like Claude Code and like the
 - `rust/fontaine-tui/tests/tui.rs`
 - `CHANGELOG.md`
 
-## Trade-offs
-The issue offers a second route: a prefix or a setting that runs a `!` line through `cmd /c` or
-PowerShell as typed. Rejected. It needs a new user-scope key or a new line syntax (with
-validation, project-scope rules, history/completion and remote-device parity — a device sends a
-`!` line as typed, so the host's setting would apply there too), and it departs from Claude Code,
-whose `!` is bash on Windows. The three documented forms already do what a user wants
-(`!dir 'c:\users'`, `!dir c:/users`, or `!cmd //c 'dir c:\users'`), and the existing PowerShell
-route (`!powershell -EncodedCommand ...`, or running without Git Bash) stays available.
-
-`docs/terminal.md` is not changed: it owns terminal setup (keys, tmux, colours), and its
-`\` then Enter row already scopes that rule to the input box, not to shell parsing. The page that
-owns `!` lines is `docs/tui.md` "Shell commands".
-
 ## Decisions
 - 2026-12-29: Keep `!` as Git Bash on Windows (Claude Code parity) and document the quoting,
   instead of adding a native-shell route; test-pin the unquoted escape, the quoted path and the
   `cmd //c` recipe.
+- 2026-12-29: Leave `docs/terminal.md` unchanged: it owns terminal setup, not shell parsing; the
+  page that owns `!` lines is `docs/tui.md` "Shell commands".
 
 ## Documentation
 - `docs/tui.md` "Shell commands": the Windows parsing bullet in Design step 1.
