@@ -36,10 +36,10 @@ priority ladder the docs already promised.
   gives the tail runs (`{command}`, or the command standing in for `{hint}`) a left-cut truncation
   in what remains, and hands the whole span list to `Paragraph`, which clips the row on the right
   mid-segment.
-- `docs/tui.md` documents segment behavior that does not exist ("On a narrow terminal the segments
-  are kept in preference to the key hint, goal, scheduled and agent counts", `:173`; "The row clips
-  on the right when the line is wider", `:242`), and `docs/remote.md:44-56` tabulates the
-  `remote: …` texts.
+- `docs/tui.md:173` documents segment behavior that does not exist ("On a narrow terminal the
+  segments are kept in preference to the key hint, goal, scheduled and agent counts"), `:242`
+  describes behavior the change removes ("The row clips on the right when the line is wider"), and
+  `docs/remote.md:44-56` tabulates the `remote: …` texts.
 
 ## Design
 
@@ -181,7 +181,10 @@ The issue's example state becomes:
    location cap, which becomes a check on `· other/second` without the trailing separator; and the
    viewed-agent bar checks, whose `viewing …` text sits in the elided `hint` group —
    `tests/agents.rs:133`, `:195` and the 80-column `src/view.rs:1180` — which assert on the
-   input-border title plus the bar's kept `ctx` group, or draw at a width where the hint fits.
+   input-border title plus the bar's kept `ctx` group, or draw at a width where the hint fits; and
+   the guardian-off `wait_until` workaround in `tests/remote.rs:829-832`, whose "Not `idle()`"
+   comment (`:827-828`) names the hint marker the new gate no longer reads, which becomes
+   `ui.idle()` and loses the comment.
 8. Docs and changelog (below).
 
 ## Files to Modify
