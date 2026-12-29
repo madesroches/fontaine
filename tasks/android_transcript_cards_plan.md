@@ -98,8 +98,8 @@ text. Neither decoration depends on a font glyph:
   and ends at the last row's bottom, so an expanded card visibly grows its rail.
 - **Triangle.** A 6 dp filled triangle, drawn with the same colour, sits in the gutter beside
   the first row: pointing right when the card is folded, down when it is expanded. It is drawn
-  only when the card has rows a tap would reveal or hide (see What folds) — a card whose content
-  already fits shows its rail but no triangle, and a tap on it does nothing.
+  only when a tap would reveal or hide something (see What folds) — a card with nothing hidden and
+  nothing clipped shows its rail but no triangle, and a tap on it does nothing.
 - **Streaming.** A reasoning card whose entry is still streaming draws its rail (and triangle,
   when it has one) in `ACCENT` instead of the dim colour: the accent bar is the liveness cue the
   `+ reasoning ...` label used to give, and it settles to `DIM` with the entry.
@@ -117,23 +117,26 @@ unindented left edge, so the highlight covers the gutter as it covers the card.
 The **rows and markers** keep their present colours: `DIM` for reasoning rows and tool args,
 `Output` for tool and shell output, `USER` for `$ command`, the tool header in its status
 colour. The folded preview ends with `… +N rows` (`N` hidden line count) — one wording on every
-card, replacing today's `… N more rows` on tool args — and an expanded card adds, when the host
-flagged the text clipped, `… clipped: only the first and last 32 KiB of the reasoning are kept`
+folding transcript card, replacing today's `… N more rows` on tool args (the docked approval
+card keeps its `… N more rows`) — and an expanded card adds, when the host flagged the text
+clipped, `… clipped: only the first and last 32 KiB of the reasoning are kept`
 (or `of the output`), the terminal's full-view wording, because "whole" is not whole when the
 host already dropped the middle. Both markers stay as text rows in the colour of the rows they
 follow: a count is information, not a label.
 
-**What folds.** A card is foldable while its content holds more rows than the folded preview
-draws: settled reasoning or a shell with more than 5 rows, streaming reasoning with more than 5
-rows (its folded tail then differs from its whole), a tool with more than 6 arg rows or more
-than 6 output lines. `Block` carries that as `toggles: bool` so the drawing and gesture layers
-never recompute it.
+**What folds.** A card is foldable while it has something a tap would reveal: content with
+more rows than the folded preview draws — settled reasoning or a shell with more than 5 rows,
+streaming reasoning with more than 5 rows (its folded tail then differs from its whole), a
+tool with more than 6 arg rows or more than 6 output lines — or text the host flagged clipped
+(`Entry::Reasoning.clipped` or `Entry::Tool.output.clipped`, whose expanded card adds the
+`… clipped` note even within the preview caps). `Block` carries that as `toggles: bool` so the
+drawing and gesture layers never recompute it.
 
 **Tool card order** stays header, args, failure/denial reason, output, clipped note, tail. The
 `job_output` tail is drawn the same folded and expanded: it is a live glance, not the call's
 content, and folding must not hide it. **Empty reasoning:** a settled reasoning entry whose
-shown text is empty draws no block; a streaming reasoning entry always draws its card so the
-person sees it thinking.
+shown text is empty draws no block; an empty streaming reasoning entry yields a parts-less
+block that draws nothing, since its rail and triangle need at least one row.
 
 **Caps.** The preview caps stay as they are — 6 for tool args and tool output, and a new
 `CARD_ROWS: usize = 5` in `select.rs` for reasoning and shell, the count the folded streaming
@@ -154,7 +157,8 @@ pub struct Block {
     pub entry: usize,
     pub parts: Vec<Part>,
     pub copy: String,
-    /// A tap on this block flips the entry's expanded state.
+    /// A tap on this block flips the entry's expanded state; set when the folded preview hides
+    /// rows or the host clipped the text.
     pub toggles: bool,
 }
 ```
@@ -249,10 +253,11 @@ tap a card -> its triangle points down, its rail grows to the whole content
    `DrawList::add_triangle_filled` (wrapping `ImDrawList_AddTriangleFilled` the way
    `add_circle_filled` does) and `Ui::indent` / `Ui::unindent` guard tokens (wrapping `igIndent` /
    `igUnindent`).
-2. **Cards in `select.rs`** — rename the closure to `expanded`; give `Block` the `toggles` field;
-   build the reasoning, tool and shell previews and wholes with the markers, clipped notes and
-   `copy` as under `select::blocks`; drop the closed-reasoning rule (an empty settled reasoning
-   yields no block); update the doc comments. Update the existing tests and add the new ones.
+2. **Cards in `select.rs`** — rename the closure to `expanded`; give `Block` the `toggles` field,
+   set from hidden rows or a clipped flag; build the reasoning, tool and shell previews and
+   wholes with the markers, clipped notes and `copy` as under `select::blocks`; drop the
+   closed-reasoning rule (an empty settled reasoning yields no block); update the doc comments.
+   Update the existing tests and add the new ones.
 3. **Tail** — `rust/fontaine-android/src/live.rs`: `tail_rows` drops its streaming-reasoning
    special case and passes `|_| false`; adjust its test to expect a folded card's rows.
 4. **Epoch and view** — `rust/fontaine-android/src/mirror.rs`: add `transcript_epoch` to `Mirror`,
@@ -289,29 +294,6 @@ tap a card -> its triangle points down, its rail grows to the whole content
 - `docs/android.md`
 - `CHANGELOG.md` (through the `pr` step)
 
-## Trade-offs
-
-- **Card as one block vs. header row plus body block.** Two blocks would leave a block appearing
-  or vanishing on tap — the shape the old archived decision avoided because a block appearing or
-  vanishing hands its index to the next entry under a live selection. One block that keeps its
-  index in both states removes that hazard and lets Copy follow what is drawn, at the cost of
-  one `toggles` flag and rebuilding the parts each frame.
-- **Gutter rail vs. tinted panel.** A rail never competes with the text or the selection
-  highlight and needs only a left indent; a panel is more unmistakable but boxes every card,
-  which is the visual weight the filled reasoning button was criticised for, and its inset
-  complicates wrapping. The issue asks for a graphic, not a box, so the rail was chosen.
-- **Graphic drawn on the draw list vs. a text glyph.** A glyph (`+`/`-`, `▸`/`▾`) would need the
-  app's built-in ProggyClean atlas to cover it (it stops at the Windows code page) and would still
-  be a label; a triangle drawn with the draw list costs nothing, scales with the density and
-  needs no font change.
-- **Session-wide epoch vs. per-agent or length-based pruning.** A length check misses a
-  truncate-then-grow in one frame; a per-agent epoch needs a counter per agent keyed by optional
-  id. One counter per session folds every open card on any truncation, including another agent's
-  — a rare event, and folding is always safe.
-- **Cleared on session switch vs. keyed per session.** Keeping a separate set per session would
-  preserve open cards across a trip to home and back; the issue asks for pruning on the session
-  change, and one set with one key is less state to get wrong.
-
 ## Decisions
 
 - 2026-12-29: Supersedes the 2026-12-15 line "No separate `thinking` header; the reasoning toggle
@@ -328,19 +310,21 @@ tap a card -> its triangle points down, its rail grows to the whole content
   liveness cue instead of a `...` suffix.
 - 2026-12-29: The tool header keeps its status colour; only the reasoning rows and tool args are
   dim.
-- 2026-12-29: One marker wording, `… +N rows`, on every card, replacing `… N more rows` on tool
-  arguments.
+- 2026-12-29: One marker wording, `… +N rows`, on every folding transcript card, replacing
+  `… N more rows` on tool arguments; the docked approval card keeps `… N more rows`.
 - 2026-12-29: Expanded reasoning and expanded tool output add the terminal's `… clipped` note
   when the host flagged the text clipped, since "whole" is what the host kept, not the whole
   generation.
-- 2026-12-29: A card with nothing hidden (rows within the preview cap) draws its rail but no
-  triangle and does not toggle; a settled reasoning entry with no text draws no block.
+- 2026-12-29: A card with nothing hidden (rows within the preview cap and neither a clipped
+  reasoning entry nor a clipped tool output) draws its rail but no triangle and does not toggle;
+  a settled reasoning entry with no text draws no block.
 - 2026-12-29: The `job_output` tail is drawn in both states; folding the call does not hide the
   agent it waits on.
 - 2026-12-29: The closed streaming reasoning card is a selectable block (the archived decision's
   reason — an index handed on as it settles — is gone, because it keeps its index when settled).
 - 2026-12-29: Card state is cleared when the session or the session's transcript epoch changes,
-  the epoch bumped by `Truncate`, `AgentGone` and a snapshot.
+  the epoch bumped by `Truncate`, `AgentGone` and a snapshot. The epoch is one session-wide
+  counter, not per agent, so another agent's truncation folds every open card in the session.
 
 ## Documentation
 
@@ -351,7 +335,8 @@ tap a card -> its triangle points down, its rail grows to the whole content
   long press on a card selects it; drop "Holding a reasoning toggle selects nothing" and "opened
   reasoning".
 - The tool card paragraph (199-201): first six arg rows and first six output lines, each with
-  `… +N rows`, and a tap on the card expands it to every argument row and the whole output.
+  `… +N rows`, and a tap on the card expands it to every argument row and the whole output the
+  host kept, with a `… clipped` note when the host clipped the output.
 - The reasoning paragraph (204-206): a reasoning card has no label — a rail in the left gutter
   marks its extent and a triangle beside its first row says it can be expanded; it shows its
   first five rows (streaming: the last five, with the rail in the accent colour), `… +N rows`
@@ -366,13 +351,15 @@ All of it is reachable with constructed inputs, so unit tests cover it:
   - folded reasoning: first five rows then `… +3 rows`, and no header part of any kind; `copy`
     is those rows and the marker; expanded: every row; `clipped` adds the note; streaming folded
     shows the last five rows with no marker.
-  - foldable: five rows or fewer sets `toggles = false`; six does.
+  - foldable: five rows or fewer and not clipped sets `toggles = false`; six does; a clipped
+    reasoning entry or a clipped tool output sets `toggles = true` even within the caps, and
+    expanding it shows the `… clipped` note.
   - empty settled reasoning yields no block; empty streaming reasoning yields no parts and
     `toggles = false`.
   - tool folded: the status-coloured first line, the marked args, the reason and the marked
-    output; only args beyond six or output beyond six make it foldable; expanded draws every arg
-    row and output line and copies them; a clipped output adds the note; the tail is drawn in
-    both states and never copied.
+    output; only args beyond six, output beyond six or a clipped output make it foldable;
+    expanded draws every arg row and output line and copies them; a clipped output adds the
+    note; the tail is drawn in both states and never copied.
   - shell folded and expanded, with the same foldable rule.
   - block count is the same folded and expanded for every card kind, and a reasoning entry is one
     block in both states.
@@ -385,6 +372,11 @@ All of it is reachable with constructed inputs, so unit tests cover it:
   - tapping inside a folded reasoning card's span (from `state.block_spans`) expands it — the
     span grows and `state.expanded` holds `("", 1)` — and tapping again folds it; the same for a
     tool and a shell card; a tap on a non-foldable card changes nothing.
+  - the drawn card's rail, triangle and indent from the frame's draw list: the rail spans the
+    block's height in the gutter in `DIM`, and in `ACCENT` while its reasoning entry streams;
+    the triangle is present beside the first row, pointing right folded and down expanded, and
+    absent when `toggles` is false; the card's first row starts `CARD_GUTTER_DP` scaled past the
+    unindented left edge.
   - a card's rows wrap at the window edge as before: with wrap on, a long card line makes the
     block span taller exactly as it did before the indent.
   - a tap with a block selection active clears the selection and does not toggle.
@@ -404,10 +396,8 @@ All of it is reachable with constructed inputs, so unit tests cover it:
 ## Manual Verification
 
 On a device attached to a running session (`fontaine attach`, see `docs/android.md`), open a
-session that ran a few tools with long reasoning and check that a folded card shows its rail, its
-triangle and `… +N rows` with rows indented past the gutter and no label or frame; that the
-triangle points down and the rail grows when a card is expanded; that a streaming reasoning
-card's rail is in the accent colour and settles to dim; and that selection highlights and
-wrapped lines still look right inside indented cards. This is manual because the draw itself is
-only reachable on a device and what is left to judge is how it looks; every decision the layout
-depends on is unit tested above.
+session that ran a few tools with long reasoning and judge how it looks: that the rail and
+triangle read cleanly against the prose, that the accent rail on a streaming reasoning card is
+a clear liveness cue, and that selection highlights and wrapped lines still look right inside
+indented cards. The rail's extent and colour, the triangle and the indent are unit tested
+above; only the visual judgement is left to the device.
