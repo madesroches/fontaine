@@ -12,8 +12,8 @@ it); `x` removes rows in the accounts map editor and roles entries but is filter
 models editor and the model picker; `d` deletes the account or role only on the lists, yet in
 the accounts screen it also fires while a field has focus; the three draft editors disagree
 on the save key and on whether leaving a dirty draft asks first; `Delete` does nothing in the
-accounts and roles dialog text fields; and the roles screen lacks the paging keys and Shift-Tab
-the accounts screen has. This plan gives the dialogs one key model — `Del` removes the
+accounts and roles dialog text fields; and the roles screen lacks the paging keys the
+accounts screen has. This plan gives the dialogs one key model — `Del` removes the
 selected draft row (never an entity), `d` deletes the account or role from its list only, `x`
 aliases `Del` where no filter owns letters, `Enter` saves every draft, `Esc` on a dirty draft
 asks — turns the accounts and roles dialog text fields into one shared field with a caret so
@@ -61,9 +61,11 @@ The inconsistencies, each verified in the code:
 8. `KeyCode::Char('x')` in both remove arms (`edit.rs:478`, `roles_screen.rs:491`) ignores
    modifiers, so Ctrl-X and Alt-X remove a row; the letter shortcuts in both screens match the bare
    `Char` too.
-9. The roles screen never calls `jump_key` (no PgUp, PgDn, Home or End anywhere) and its entries
-   pane has no BackTab, while the accounts list, fields, kind list, map and models panes support
-   all of them.
+9. The roles screen never calls `jump_key` (no PgUp, PgDn, Home or End anywhere), while the
+   accounts list, fields, kind list, map and models panes support all of them. The accounts fields
+   pane's `BackTab` arm (`edit.rs:132`) is unreachable in-session: `shift+tab` is the global
+   `cycle_mode` binding, which `App::handle_key` returns before any screen sees the key, so the
+   arm fires only in the pre-session setup flow (`setup.rs:469`).
 
 ## Design
 
@@ -133,8 +135,7 @@ nothing. On a model row:
 1. If `only` is false — "every model" is in effect, so every item is offered — mark every item
    checked first. Deleting one row under "every model" then means "only these, all but the one
    removed" instead of flipping to an empty checked list that Enter would refuse.
-2. Set `only = true` (as toggling a model on and adding a name already do), remove the item, and
-   remove its id from the `checked_only` snapshot when Tab is on.
+2. Set `only = true` (as toggling a model on and adding a name already do) and remove the item.
 3. Keep the selection at the same position, clamped to `shown.len() + 2` (so deleting the last
    match lands on the add row), and clear `error`.
 
@@ -164,8 +165,6 @@ asking.
   in `body_as` to the `room` the focused pane last drew, exactly as `AccountsScreen::page` is.
   `list_key` calls `self.selected.jump_key(&key, total, self.page.get())` and `entries_key` calls
   `draft.selected.jump_key(&key, total, self.page.get())` before their match blocks.
-- **BackTab** joins `Esc | Tab | Left` in `entries_key`: it goes back to the list (asking to
-  discard when dirty).
 - Footers: the list `↑↓ PgUp/PgDn role · Tab entries · a add role · r rename · d delete · Esc
   close` (and the narrow `↑↓ PgUp/PgDn role · Enter open · …`); the entries
   `↑↓ PgUp/PgDn entry · Shift-↑↓ move · a add entry · Del/x remove · Enter save · Esc back (asks to
@@ -194,8 +193,9 @@ the accounts and roles dialog fields:
 
 `TextField::new(text)` puts the caret at the end; `TextField::default()` at 0.
 
-A `caret(text, at) -> String` helper inserts `▏` at the char index, and each accounts and roles
-render site draws through it instead of appending `▏`:
+A `caret(text, at) -> String` helper clamps `at` to `text.chars().count()` and inserts `▏` at
+that char index, and each accounts and roles render site draws through it instead of appending
+`▏`:
 
 - `accounts_screen/edit.rs` `edit_body` (`:535`) and `rename_body` (`:577`), `map_body`'s name and
   value lines (`:97-113`);
@@ -235,7 +235,7 @@ end-deletion, so mid-line edits stay correct in screen-reader mode.
    it is); `models_body` draws the discard line, counted in `fixed`, and the caret; the footer
    advertises `Del remove`; `handle_paste` ignores pastes while asking.
 4. **Roles screen** — `Screen::Name` holds a `TextField`; `list_key` jumps pages and guards its
-   letters; `entries_key` jumps pages, takes BackTab, saves on Enter, drops `s`, guards `x`; the
+   letters; `entries_key` jumps pages, saves on Enter, drops `s`, guards `x`; the
    `page` cell; the footers; the caret render.
 5. **Accounts render sites** — `edit_body`, `rename_body`, `add_body`, `sign_in_body` draw through
    `caret`; `handle_paste` pastes through the fields.
@@ -305,7 +305,7 @@ end-deletion, so mid-line edits stay correct in screen-reader mode.
   the filter, then asks before discarding a changed selection.
 - **Managing model roles**, the key table (~`:1300-1320`): `Entries | Enter | Saves the role`
   replaces `s`; `Entries | Del, x | Removes the entry`; `PgUp, PgDn, Home, End` rows for the list
-  and the entries; `Shift-Tab` on the entries; the prose "nothing is written until `s`" becomes
+  and the entries; the prose "nothing is written until `s`" becomes
   "until Enter", and the empty-draft sentence says an empty draft cannot be saved, delete the role
   instead.
 - The accounts list `PgUp, PgDn, Home, End` row (~`:1188`) stays as it is.
@@ -321,8 +321,8 @@ All of this is state-machine behavior; every check below is a unit test in `font
 
 - Left/Right/Home/End move the caret and leave the text and the error alone; typing and paste
   insert at the caret; Backspace and Delete delete around it; Delete at the end and Backspace at
-  the start are no-ops that still return `Edited`; `caret("abc", 1)` is `"a▏bc"` and a multi-byte
-  and AltGr character is deleted whole.
+  the start are no-ops that still return `Edited`; `caret("abc", 1)` is `"a▏bc"`, an index past
+  the end clamps to the end, and a multi-byte and AltGr character is deleted whole.
 
 `rust/fontaine-tui/src/accounts_screen/tests.rs`:
 
@@ -330,8 +330,7 @@ All of this is state-machine behavior; every check below is a unit test in `font
   the list still asks (existing test); in the map editor `d` does nothing.
 - `Del` in the models editor removes the selected row: a hand-added name disappears and Enter
   saves without it; under "every model" the remaining models become the checked list; on the
-  option rows and the add row it does nothing; with checked-only on, the removed id leaves the
-  snapshot too.
+  option rows and the add row it does nothing.
 - `x` removes a map pair, and Ctrl-X and Alt-X do not; Ctrl-D on the list does not open the remove
   confirmation.
 - Esc on a dirty map draft and a dirty models draft asks; `n` keeps editing, `y` leaves; Esc on a
@@ -347,8 +346,7 @@ All of this is state-machine behavior; every check below is a unit test in `font
   empty-draft half of `a_duplicate_pick_is_refused_and_an_empty_or_unchanged_draft_does_not_save`
   is deleted with `s`, and the empty-list refusal in `save()` is kept untested.
 - `Del` and `x` remove an entry; Ctrl-X does not; Ctrl-D on the list does not start a delete.
-- PgUp/PgDn/Home/End move the selection in both the list and the entries; Shift-Tab returns to
-  the list (asking when the draft is dirty).
+- PgUp/PgDn/Home/End move the selection in both the list and the entries.
 - The name field takes Delete and the caret keys; the existing discard-confirm test stays green.
 
 `rust/fontaine-tui/src/linear.rs`: an extended `typing_in_a_provider_field_echoes_only_the_new_characters`
