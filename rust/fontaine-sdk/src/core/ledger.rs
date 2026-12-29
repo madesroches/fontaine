@@ -361,8 +361,8 @@ pub enum Record {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         events: Vec<String>,
     },
-    /// A model list ran out of quota on its serving entry and moved on. `role` is the list's
-    /// role, if it has one; `from` and `to` are `<account>/<model>`.
+    /// A model list moved off an entry that could not serve. `role` is the list's role, if it
+    /// has one; `from` and `to` are `<account>/<model>` and `class` is why it moved.
     ModelFellThrough {
         agent: String,
         role: Option<String>,

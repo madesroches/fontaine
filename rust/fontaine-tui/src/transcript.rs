@@ -5,7 +5,7 @@ use fontaine_sdk::core::audit::Decision;
 use fontaine_sdk::core::export::{
     Speaker, UserText, compaction_summaries, speaker, tail_start, user_text,
 };
-use fontaine_sdk::core::notice::{Notice, Severity};
+use fontaine_sdk::core::notice::{Kind, Notice, Severity};
 use fontaine_sdk::core::preview::{DiffPreview, arg_rows, clip_bounds, clip_middle, display_text};
 use fontaine_sdk::core::turn::{SessionEvent, tool_text};
 use fontaine_sdk::core::turn_recovery::Unsettled;
@@ -303,6 +303,7 @@ impl Transcript {
                             severity: Severity::Info,
                             headline,
                             hint: None,
+                            kind: Kind::General,
                         });
                     }
                 },
@@ -391,6 +392,7 @@ impl Transcript {
             severity: Severity::Info,
             headline: format!("harness note: {}", display_text(&first_line)),
             hint: None,
+            kind: Kind::General,
         });
     }
 

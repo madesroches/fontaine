@@ -1053,7 +1053,7 @@ the repository defines and, except for `setup`'s optional
   note says that only `environment` reaches the guardian. It makes no request.
 - `fontaine auto-mode critique` sends your custom entries, the entries not equal to a shipped one,
   to the guardian's model (or to the [`critique` role](configuration.md#modelsroles), when you
-  defined one, falling through its list when an account runs out of quota) and prints its review for ambiguity, overbreadth, redundancy and
+  defined one, falling through its list when an entry cannot serve) and prints its review for ambiguity, overbreadth, redundancy and
   contradiction with the hard-deny classes, followed by the model and its token count (and cost,
   for a priced model). With no custom entries it prints `nothing to critique` and exits 0 without
   resolving a model or making a request. The model is chosen as a session chooses it, so it needs

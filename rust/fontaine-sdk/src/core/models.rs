@@ -23,11 +23,12 @@ use crate::core::providers::{
     RefusedModel, ServedModel,
 };
 use crate::core::quota::QuotaSource;
+use crate::core::turn::{Moved, Unusable};
 use crate::guardian::models::{ModelEntry, ModelsFile};
 use crate::guardian::{OutputProbe, WireIds};
 use crate::tools::tls::LoadedNetwork;
 
-type Client = Arc<dyn AccountClient>;
+pub type Client = Arc<dyn AccountClient>;
 
 pub use crate::cost::CostBasis;
 
@@ -49,25 +50,84 @@ impl<'a> Sources<'a> {
     }
 }
 
-/// Why a model could not be resolved. The exit code tells the two apart: a config problem is
-/// the user's to fix, a provider failure is the run's.
+/// Why a model could not be resolved. The exit code tells the kinds apart: a config or setup
+/// problem is the user's to fix or to pick another model for, a provider failure is the run's.
 #[derive(Debug)]
 pub enum ModelError {
+    /// The config is wrong: a bad reference, an unknown account, an account whose network
+    /// settings will not load.
     Config(ConfigError),
-    /// A listing call to the provider failed: transport error, non-2xx, 401 or 403. `source` is
-    /// the provider's own error, kept for a caller that dispatches on its kind; `message` is
-    /// the text a person reads.
-    Provider {
+    /// The entry cannot serve until the user sets something up: no usable credential, an
+    /// `api_key_env` that is unset or empty, an unsigned `SignIn` account, or a client the
+    /// account's provider would not connect.
+    Setup { message: String },
+    /// A listing was refused, failed or timed out. `source` is the provider's own error, kept
+    /// for a caller that dispatches on its kind; `message` is the text a person reads.
+    Unavailable {
         message: String,
         source: Option<Box<ProviderError>>,
     },
+    /// The account answered and does not offer (or refuses) this model.
+    NotOffered { message: String },
 }
 
 impl ModelError {
     pub fn exit_code(&self) -> u8 {
         match self {
             ModelError::Config(e) => e.exit_code(),
-            ModelError::Provider { .. } => 1,
+            ModelError::Setup { .. } | ModelError::NotOffered { .. } => 2,
+            ModelError::Unavailable { .. } => 1,
+        }
+    }
+
+    /// The `claude-subscription` kind behind an [`ModelError::Unavailable`], when the failure is
+    /// the adapter's own.
+    fn claude_kind(&self) -> Option<crate::core::providers::claude_subscription::ErrorKind> {
+        match self {
+            ModelError::Unavailable {
+                source: Some(source),
+                ..
+            } => crate::core::providers::claude_subscription::claude_error(source).map(|c| c.kind),
+            _ => None,
+        }
+    }
+
+    /// Whether the entry cannot serve, which a model list answers by moving to its next entry.
+    /// A broken config is never skipped, and neither is a `claude-subscription` failure of a kind
+    /// no other model would answer: a malformed protocol or a setup probe that never answered.
+    pub fn unusable(&self) -> bool {
+        use crate::core::providers::claude_subscription::ErrorKind;
+        !matches!(self, ModelError::Config(_))
+            && !matches!(
+                self.claude_kind(),
+                Some(ErrorKind::Protocol | ErrorKind::SetupTimeout)
+            )
+    }
+
+    /// The class a move off an entry this failure made carries; `None` for a broken config, which
+    /// a walk never skips. A failure [`unusable`](Self::unusable) refuses to move off still names
+    /// its kind.
+    pub fn class(&self) -> Option<&'static str> {
+        use crate::core::providers::claude_subscription::ErrorKind;
+        match self {
+            ModelError::Config(_) => None,
+            ModelError::Setup { .. } => Some("setup"),
+            ModelError::NotOffered { .. } => Some("not_offered"),
+            ModelError::Unavailable { source, .. } => match self.claude_kind() {
+                Some(ErrorKind::Auth) => Some("auth"),
+                Some(ErrorKind::NotSignedIn) => Some("not_signed_in"),
+                Some(ErrorKind::Plan) => Some("plan"),
+                Some(ErrorKind::Cli) => Some("cli"),
+                Some(ErrorKind::Version) => Some("version"),
+                Some(ErrorKind::Environment) => Some("environment"),
+                Some(ErrorKind::Catalog) => Some("catalog"),
+                Some(ErrorKind::Protocol) => Some("protocol"),
+                Some(ErrorKind::SetupTimeout) => Some("setup_timeout"),
+                _ => Some(match source.as_deref() {
+                    Some(source) if is_unauthorized(source) => "unauthorized",
+                    _ => "listing_failed",
+                }),
+            },
         }
     }
 }
@@ -76,7 +136,9 @@ impl fmt::Display for ModelError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             ModelError::Config(e) => e.fmt(f),
-            ModelError::Provider { message, .. } => f.write_str(message),
+            ModelError::Setup { message }
+            | ModelError::Unavailable { message, .. }
+            | ModelError::NotOffered { message } => f.write_str(message),
         }
     }
 }
@@ -84,11 +146,10 @@ impl fmt::Display for ModelError {
 impl std::error::Error for ModelError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            ModelError::Config(_) => None,
-            // A request error's own text only wraps its cause's, which the message already shows.
-            ModelError::Provider { source, .. } => source
+            ModelError::Unavailable { source, .. } => source
                 .as_deref()
                 .map(|e| std::error::Error::source(e).unwrap_or(e)),
+            _ => None,
         }
     }
 }
@@ -97,7 +158,7 @@ impl ModelError {
     /// Whether the failure is an external-login account whose CLI has nobody signed in.
     pub fn is_not_signed_in(&self) -> bool {
         match self {
-            ModelError::Provider {
+            ModelError::Unavailable {
                 source: Some(source),
                 ..
             } => {
@@ -684,16 +745,18 @@ fn unknown_model(reference: &ModelRef, available: &[String]) -> ModelError {
     if available.len() > sample.len() {
         sample.push("...");
     }
-    config_error(format!(
-        "account `{}` does not offer model `{}`; it offers: {}",
-        reference.account,
-        reference.model,
-        if sample.is_empty() {
-            "nothing".to_string()
-        } else {
-            sample.join(", ")
-        }
-    ))
+    ModelError::NotOffered {
+        message: format!(
+            "account `{}` does not offer model `{}`; it offers: {}",
+            reference.account,
+            reference.model,
+            if sample.is_empty() {
+                "nothing".to_string()
+            } else {
+                sample.join(", ")
+            }
+        ),
+    }
 }
 
 /// The output cap a turn sends when the model's own limit is unknown and the user set none.
@@ -736,14 +799,14 @@ async fn list_models(client: &Client, name: &str) -> Result<Listing, ModelError>
             models,
             refused: client.refused(),
         }),
-        Ok(Err(e)) => Err(ModelError::Provider {
+        Ok(Err(e)) => Err(ModelError::Unavailable {
             message: format!(
                 "cannot list the models of account `{name}`: {}",
                 with_causes(&e)
             ),
             source: Some(e),
         }),
-        Err(_) => Err(ModelError::Provider {
+        Err(_) => Err(ModelError::Unavailable {
             message: format!(
                 "listing the models of account `{name}` timed out after {RESOLVE_LISTING_TIMEOUT:?}"
             ),
@@ -769,7 +832,7 @@ async fn models_of(client: &Client, name: &str, account: &Account) -> Result<Lis
 /// The error for a model that is not in the checked list: the kind's own reason when it has one.
 fn not_offered(client: &Client, reference: &ModelRef, available: &[String]) -> ModelError {
     match client.unavailable_reason(&reference.model) {
-        Some(reason) => config_error(reason),
+        Some(reason) => ModelError::NotOffered { message: reason },
         None => unknown_model(reference, available),
     }
 }
@@ -786,7 +849,8 @@ async fn resolve_main_model(
     let main_account = account_of(config, &main_ref, what)?;
     let main_client = {
         let network = account_network(config, &main_ref.account).map_err(config_error)?;
-        client_for(&main_ref.account, main_account, env, src, &network).map_err(config_error)?
+        client_for(&main_ref.account, main_account, env, src, &network)
+            .map_err(|message| ModelError::Setup { message })?
     };
     let main_models = models_of(&main_client, &main_ref.account, main_account).await?;
     if !lists(main_account.kind, &main_models.models, &main_ref.model) {
@@ -796,6 +860,55 @@ async fn resolve_main_model(
     main.prompt_caching = main_account.kind.provider().accepts_prompt_caching()
         && PromptCaching::of(main_account).enabled;
     Ok((main_ref, main_client, main_models, main))
+}
+
+/// What one entry of a chain resolved to: the client is kept for `resolve_guardian`.
+pub struct ChainEntry {
+    pub index: usize,
+    pub client: Client,
+    pub handle: ModelHandle,
+    pub listing: Listing,
+}
+
+/// Resolves the first entry of `chain` from `start` on that can serve, calling `skipped` for each
+/// unusable entry when the chain has more than one. An error that is not `unusable` — `Config`,
+/// or a `claude-subscription` failure of a kind no other model answers — from any entry, the
+/// start's or a later one's, is returned at once. When nothing can serve, the start entry's
+/// failure is returned, so a broken list fails exactly as it does today.
+async fn chain_entry(
+    config: &Config,
+    src: &Sources<'_>,
+    env: &SharedEnv,
+    chain: &ModelChain,
+    start: usize,
+    what: &str,
+    mut skipped: impl FnMut(&ModelRef, &ModelError),
+) -> Result<ChainEntry, ModelError> {
+    let mut start_error = None;
+    for index in std::iter::once(start).chain(chain.fall_through_order(start)) {
+        let reference = &chain.entries[index];
+        match resolve_main_model(config, src, env, &reference.to_string(), what).await {
+            Ok((_, client, listing, handle)) => {
+                return Ok(ChainEntry {
+                    index,
+                    client,
+                    handle,
+                    listing,
+                });
+            }
+            Err(e) if !e.unusable() => return Err(e),
+            Err(e) => {
+                // A lone reference has no entry to be skipped to: its error is the whole report.
+                if chain.entries.len() > 1 {
+                    skipped(reference, &e);
+                }
+                if index == start {
+                    start_error = Some(e);
+                }
+            }
+        }
+    }
+    Err(start_error.expect("the start entry was tried"))
 }
 
 /// The main model [`resolve`] starts from, for a caller that has only its failure.
@@ -810,8 +923,8 @@ pub fn main_reference(config: &Config, model_override: Option<&str>) -> Option<M
 
 /// Resolves the main model and the guardian model.
 ///
-/// An account without a `models` list is listed through the provider, lazily and only for the
-/// main model's account. The guardian's model is checked against a list only when that list is
+/// An account without a `models` list is listed through the provider, lazily, as the walk
+/// reaches its entry. The guardian's model is checked against a list only when that list is
 /// known without a call to the guardian's own credentials; its availability is otherwise the
 /// guardian's startup concern and fails closed. A kind that needs its listing to build a model
 /// is always listed, for the main model and the guardian alike. With no `[guardian] model`, the
@@ -837,18 +950,35 @@ pub async fn resolve_with(
     };
     let main_chain = Arc::new(main_chain);
     let stored = Sources::load(params.data_dir, params.session_id.as_deref())?;
-    // A startup failure of the first entry is the user's to fix; only a runtime quota failure
-    // moves on to the next one.
-    let (main_ref, main_client, main_models, main) = resolve_main_model(
+    let subject = main_chain.role.as_deref().unwrap_or("main");
+    let mut notices = Vec::new();
+    let entry = chain_entry(
         config,
         &stored,
         &params.env,
-        &main_chain.entries[0].to_string(),
+        &main_chain,
+        0,
         "model",
+        |reference, why| {
+            notices.push(
+                crate::core::notice::Notice::warning(
+                    format!("{subject}: skipping {reference}: {why}"),
+                    None,
+                )
+                .with_kind(crate::core::notice::Kind::SkippedEntry),
+            );
+        },
     )
     .await?;
+    main_chain.settle(entry.index);
+    let ChainEntry {
+        client: main_client,
+        handle: main,
+        listing: main_models,
+        ..
+    } = entry;
+    let main_ref = main.reference.clone();
 
-    let mut notices = Vec::new();
     notices.extend(main.facts_notice.clone().map(facts_warning));
     let main_ids = main_models.models.as_slice();
     let (guardian, guardian_choice) = match config.guardian.model.as_deref() {
@@ -902,6 +1032,7 @@ pub async fn resolve_with(
 
 fn facts_warning(notice: String) -> crate::core::notice::Notice {
     crate::core::notice::Notice::warning(notice, None)
+        .with_kind(crate::core::notice::Kind::ModelFacts)
 }
 
 async fn resolve_guardian(
@@ -1175,10 +1306,14 @@ impl Switcher {
     }
 
     /// Runs a one-shot job on `chain`: `call` on the active entry's handle and, on an error
-    /// `falls_through` accepts, on the entries in `fall_through_order(start)`. A start entry that
-    /// does not resolve returns its failure at once; a later one is skipped (`unresolved` turns
-    /// the failure into the job's error, which is returned if nothing serves). With `explicit_cap` an
-    /// entry that has no known price, the first included, is skipped. With `settle` the entry that served becomes the chain's active one.
+    /// `falls_through` accepts, on the entries in `fall_through_order(start)`. An entry that
+    /// cannot serve, the start one included, is skipped (`unresolved` turns the failure into the
+    /// job's error, which is returned if nothing serves); a broken config, or a
+    /// `claude-subscription` `Protocol` or `SetupTimeout` failure, from the start entry is
+    /// returned at once. With `explicit_cap` an entry that has no known price, the first included,
+    /// is skipped. With `settle` the entry that served becomes the chain's active one. `moved`
+    /// classifies a run-time failure that moved the job.
+    #[allow(clippy::too_many_arguments)] // the chain, its two switches, the job and its four hooks
     pub async fn run_through<T, E, C, Cf>(
         &self,
         chain: &ModelChain,
@@ -1186,6 +1321,7 @@ impl Switcher {
         explicit_cap: bool,
         call: C,
         falls_through: impl Fn(&E) -> bool,
+        moved: impl Fn(&E) -> Option<Moved>,
         unresolved: impl Fn(&ModelRef, ModelError) -> E,
     ) -> Result<crate::core::model_roles::Through<T>, E>
     where
@@ -1193,24 +1329,70 @@ impl Switcher {
         Cf: std::future::Future<Output = Result<T, E>>,
     {
         let unresolved = &unresolved;
-        chain
+        let start_class: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
+        let mut through = chain
             .run_through(
                 settle,
-                |index, _| async move {
+                |index, fallback| {
                     let reference = &chain.entries[index];
-                    match self.main(&reference.to_string()).await {
-                        Ok((handle, _)) if explicit_cap && !handle.priced() => Ok(Err(unresolved(
-                            reference,
-                            config_error("it has no known price under --max-budget-usd"),
-                        ))),
-                        Ok((handle, _)) => Ok(Ok(handle)),
-                        Err(e) => Err(unresolved(reference, e)),
+                    let start_class = &start_class;
+                    async move {
+                        match self.main(&reference.to_string()).await {
+                            Ok((handle, _)) if explicit_cap && !handle.priced() => {
+                                Ok(Err(unresolved(
+                                    reference,
+                                    config_error("it has no known price under --max-budget-usd"),
+                                )))
+                            }
+                            Ok((handle, _)) => Ok(Ok(handle)),
+                            Err(e) if e.unusable() => {
+                                if !fallback && let Some(class) = e.class() {
+                                    let _ = start_class.set(class);
+                                }
+                                Ok(Err(unresolved(reference, e)))
+                            }
+                            Err(e) if !fallback => Err(unresolved(reference, e)),
+                            Err(e) => Ok(Err(unresolved(reference, e))),
+                        }
                     }
                 },
                 call,
                 falls_through,
+                moved,
             )
-            .await
+            .await?;
+        if through.moved.is_none()
+            && through.from.is_some()
+            && let Some(class) = start_class.get().copied()
+        {
+            through.moved = Some(Moved {
+                why: Unusable::Unavailable,
+                class,
+            });
+        }
+        Ok(through)
+    }
+
+    /// Resolves the first entry that can serve, as the free `chain_entry` function does, with the
+    /// session's config and stored credential sources.
+    pub async fn chain_entry(
+        &self,
+        chain: &ModelChain,
+        start: usize,
+        what: &str,
+        skipped: impl FnMut(&ModelRef, &ModelError),
+    ) -> Result<ChainEntry, ModelError> {
+        let stored = self.sources()?;
+        chain_entry(
+            &self.config,
+            &stored,
+            &self.env,
+            chain,
+            start,
+            what,
+            skipped,
+        )
+        .await
     }
 
     /// The guardian model `text` names. An account without a credential gives an unavailable
@@ -1524,6 +1706,84 @@ pub(crate) async fn external_check(
         "`{name}` is ready: {} model(s) available through the external login",
         models.models.len()
     ))
+}
+
+#[cfg(test)]
+mod error_tests {
+    use super::*;
+    use crate::core::config::ConfigError;
+    use http::StatusCode;
+
+    #[test]
+    fn each_variant_keeps_its_exit_code_and_classification() {
+        let config = ModelError::Config(ConfigError::model("bad reference"));
+        assert_eq!(config.exit_code(), 2);
+        assert!(!config.unusable());
+        assert_eq!(config.class(), None);
+
+        let setup = ModelError::Setup {
+            message: "no credential".into(),
+        };
+        assert_eq!(setup.exit_code(), 2);
+        assert!(setup.unusable());
+        assert_eq!(setup.class(), Some("setup"));
+
+        let unavailable = ModelError::Unavailable {
+            message: "listing failed".into(),
+            source: None,
+        };
+        assert_eq!(unavailable.exit_code(), 1);
+        assert!(unavailable.unusable());
+        assert_eq!(unavailable.class(), Some("listing_failed"));
+
+        let not_offered = ModelError::NotOffered {
+            message: "not offered".into(),
+        };
+        assert_eq!(not_offered.exit_code(), 2);
+        assert!(not_offered.unusable());
+        assert_eq!(not_offered.class(), Some("not_offered"));
+    }
+
+    #[test]
+    fn an_unavailable_listing_takes_its_class_from_the_provider_error() {
+        use crate::core::providers::claude_subscription::{ClaudeError, ErrorKind};
+        let claude = |kind| ModelError::Unavailable {
+            message: "listing failed".into(),
+            source: Some(Box::new(ProviderError::Request(std::sync::Arc::new(
+                ClaudeError::new(kind, "the CLI said so"),
+            )))),
+        };
+        for (kind, class) in [
+            (ErrorKind::Auth, "auth"),
+            (ErrorKind::NotSignedIn, "not_signed_in"),
+            (ErrorKind::Plan, "plan"),
+            (ErrorKind::Cli, "cli"),
+            (ErrorKind::Version, "version"),
+            (ErrorKind::Environment, "environment"),
+            (ErrorKind::Catalog, "catalog"),
+            (ErrorKind::SetupTimeout, "setup_timeout"),
+            (ErrorKind::Protocol, "protocol"),
+        ] {
+            assert_eq!(claude(kind).class(), Some(class), "{kind:?}");
+        }
+        for kind in [ErrorKind::Protocol, ErrorKind::SetupTimeout] {
+            assert!(!claude(kind).unusable(), "{kind:?}");
+        }
+        for kind in [ErrorKind::Auth, ErrorKind::Catalog] {
+            assert!(claude(kind).unusable(), "{kind:?}");
+        }
+        assert!(claude(ErrorKind::NotSignedIn).is_not_signed_in());
+        assert!(!claude(ErrorKind::Auth).is_not_signed_in());
+
+        let unauthorized = ModelError::Unavailable {
+            message: "listing failed".into(),
+            source: Some(Box::new(ProviderError::from_http_response(
+                StatusCode::UNAUTHORIZED,
+                "no key",
+            ))),
+        };
+        assert_eq!(unauthorized.class(), Some("unauthorized"));
+    }
 }
 
 #[cfg(test)]

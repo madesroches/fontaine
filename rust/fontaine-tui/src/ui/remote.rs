@@ -21,7 +21,7 @@ use fontaine_sdk::core::audit::Decision;
 use fontaine_sdk::core::config::RemoteRelay;
 use fontaine_sdk::core::gate::AfkRefusal;
 use fontaine_sdk::core::ledger::{MessageOrigin, RemoteSender};
-use fontaine_sdk::core::notice::Severity;
+use fontaine_sdk::core::notice::{Kind, Severity};
 use fontaine_sdk::core::steering::Retracted;
 use fontaine_sdk::tools::error_chain::chain;
 
@@ -815,6 +815,7 @@ impl<R: FnMut(&mut App)> Ui<R> {
                             severity: Severity::Warning,
                             headline: text,
                             hint: None,
+                            kind: Kind::General,
                         })
                 }
             }

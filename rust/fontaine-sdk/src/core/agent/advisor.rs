@@ -18,7 +18,7 @@ use crate::core::model_roles::{ADVISOR_ROLE, ModelChain};
 use crate::core::models::SharedSwitcher;
 use crate::core::permissions::Approver;
 use crate::core::side_question::{SideQuestion, SideQuestionError};
-use crate::core::turn::error_falls_through;
+use crate::core::turn::{error_falls_through, error_moved};
 use crate::core::usage_ledger::{Served, UsageSource};
 
 pub struct ReportedAdvisor {
@@ -83,6 +83,7 @@ impl ReportedAdvisor {
                     }
                 },
                 |e: &SideQuestionError| error_falls_through(e),
+                |e: &SideQuestionError| error_moved(e),
                 |reference, why| {
                     SideQuestionError::caused_by(format!("{reference} could not be used"), why)
                 },

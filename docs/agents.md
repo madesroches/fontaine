@@ -154,8 +154,9 @@ roles, or an `<account>/<model>`; a role your `[models.roles]` does not define i
 file or `[agents.types]`; when the model passes one, the name is tried as a bare model name (the
 main account, then accounts with an explicit `models` list) and is a spawn error only when none
 offers it. Every subagent started on one
-role shares the role's current entry: when the entry in use runs out of quota and a subagent moves to
-the next one, the others, and later spawns, start on the entry that worked. A subagent on `$main`
+role starts at the role's current entry and skips an entry that cannot serve, settling the role on
+the entry that worked: when the entry in use cannot serve, at spawn or during a request, the
+subagent moves to the next one, and the others, and later spawns, start on the entry that worked. A subagent on `$main`
 moves for itself and leaves the main conversation's entry alone. When every entry of its list is
 spent on a [usage window](headless.md#usage-windows), the subagent first moves to the
 [`fallback` role](configuration.md#subagent-fallback) when one is defined; if none is or all of it is

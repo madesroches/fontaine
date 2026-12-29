@@ -84,12 +84,51 @@ pub enum TurnOutcome {
     Failed(TurnFailure),
 }
 
-/// Why a turn failed, with whether the failure is the account's quota running out, which a model
-/// list answers by moving to its next entry.
+/// Why a failed request moves a model list to its next entry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unusable {
+    /// The account's quota ran out or the endpoint is overloaded.
+    Quota,
+    /// This entry cannot serve: the credential was refused, the CLI is signed out or will not
+    /// run, or the model is gone.
+    Unavailable,
+}
+
+impl Unusable {
+    /// The words `fall_through_notice` uses after the entry's name.
+    pub fn phrase(self) -> &'static str {
+        match self {
+            Unusable::Quota => "is out of quota",
+            Unusable::Unavailable => "is unavailable",
+        }
+    }
+}
+
+/// Why a one-shot job moved from one entry of its model list to the next, for its notice and its
+/// `model_fell_through` record.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Moved {
+    pub why: Unusable,
+    /// The stable error class of the failure that moved it.
+    pub class: &'static str,
+}
+
+impl Moved {
+    /// A move nobody could classify keeps the quota wording a job has always used.
+    pub fn unclassified() -> Moved {
+        Moved {
+            why: Unusable::Quota,
+            class: "quota",
+        }
+    }
+}
+
+/// Why a turn failed, with why a model list may answer it by moving to its next entry.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TurnFailure {
     pub message: String,
-    pub falls_through: bool,
+    /// Set when the failure moves a model list to its next entry.
+    pub unusable: Option<Unusable>,
     /// The stable error class of the failed request, as the `api_error` event carries it.
     pub class: Option<&'static str>,
     /// The class a `stop_failure` hook is told; one of [`crate::core::config::STOP_FAILURE_KINDS`].
@@ -100,16 +139,21 @@ pub struct TurnFailure {
 }
 
 impl TurnFailure {
-    /// A failure that is not a quota failure and did not come from a provider call, so it is of
-    /// the `unknown` kind.
+    /// A failure that did not come from a provider call, so it is of the `unknown` kind and no
+    /// model list moves on it.
     pub fn new(message: impl Into<String>) -> TurnFailure {
         TurnFailure {
             message: message.into(),
-            falls_through: false,
+            unusable: None,
             class: None,
             kind: "unknown",
             usage_limit: None,
         }
+    }
+
+    /// Whether a model list answers the failure by moving to its next entry.
+    pub fn falls_through(&self) -> bool {
+        self.unusable.is_some()
     }
 }
 
@@ -595,18 +639,48 @@ fn quota_reply(status: Option<u16>, code: Option<&str>) -> bool {
         || code.is_some_and(|code| QUOTA_CODES.contains(&code) || is_window_code(code))
 }
 
-/// [`falls_through`] for a provider error, which is also what a one-shot completion returns.
-pub fn provider_falls_through(error: &ProviderError) -> bool {
+/// Why a failed request moves a model list to its next entry, or `None` when it cannot serve
+/// another one. A 400 or a 500 is a bug or an outage another model would only hide, and a
+/// `claude-subscription` billing or protocol failure is not the next model's to answer.
+pub fn provider_unusable(error: &ProviderError) -> Option<Unusable> {
     use crate::core::providers::claude_subscription::{ErrorKind, claude_error};
     let status = error.provider_response_status().map(|s| s.as_u16());
     let code = error.provider_response().and_then(|r| r.machine_code());
-    quota_reply(status, code.as_deref())
+    if quota_reply(status, code.as_deref())
         || claude_error(error).is_some_and(|e| e.kind == ErrorKind::Limit)
+    {
+        return Some(Unusable::Quota);
+    }
+    if matches!(status, Some(401 | 403 | 404))
+        || matches!(error, ProviderError::InvalidAuthentication(_))
+    {
+        return Some(Unusable::Unavailable);
+    }
+    let kind = claude_error(error).map(|e| e.kind);
+    match kind {
+        Some(
+            ErrorKind::Auth
+            | ErrorKind::NotSignedIn
+            | ErrorKind::Plan
+            | ErrorKind::Cli
+            | ErrorKind::Version
+            | ErrorKind::Environment
+            | ErrorKind::Catalog,
+        ) => Some(Unusable::Unavailable),
+        Some(
+            ErrorKind::Limit
+            | ErrorKind::UsageCredits
+            | ErrorKind::SetupTimeout
+            | ErrorKind::Protocol
+            | ErrorKind::Unsupported,
+        )
+        | None => None,
+    }
 }
 
-/// [`falls_through`] for a relayed report. A plan limit that only a report's text describes is
-/// not recognised: nothing matches on text.
-pub fn report_falls_through(report: &ErrorReport) -> bool {
+/// [`provider_unusable`] for a relayed report. A plan limit that only a report's text describes
+/// is not recognised: nothing matches on text.
+pub fn report_unusable(report: &ErrorReport) -> Option<Unusable> {
     let code = report.code.clone().or_else(|| {
         report
             .provider_response
@@ -620,34 +694,67 @@ pub fn report_falls_through(report: &ErrorReport) -> bool {
             .and_then(|r| r.status)
             .map(|s| s.as_u16())
     });
-    quota_reply(status, code.as_deref())
+    if quota_reply(status, code.as_deref()) {
+        return Some(Unusable::Quota);
+    }
+    if matches!(status, Some(401 | 403 | 404)) {
+        return Some(Unusable::Unavailable);
+    }
+    None
 }
 
-/// Whether a failed run is a quota-class failure of its model: a 402, 429 or 529, a code that
-/// names one, or a `claude-subscription` plan limit. Fontaine's own token and cost budgets are
-/// the user's limit, not the account's, and never come through here.
-pub fn falls_through(error: &PromptError) -> bool {
+/// Why a failed run moves a model list to its next entry, or `None` when it cannot serve
+/// another one. Fontaine's own token and cost budgets are the user's limit, not the account's,
+/// and never come through here.
+pub fn unusable(error: &PromptError) -> Option<Unusable> {
     match error {
-        PromptError::Provider(e) => provider_falls_through(e),
-        PromptError::Report(report) => report_falls_through(report),
-        _ => false,
+        PromptError::Provider(e) => provider_unusable(e),
+        PromptError::Report(report) => report_unusable(report),
+        _ => None,
     }
 }
 
-/// [`falls_through`] for a one-shot job's error: whichever provider or run error is in its
-/// `source()` chain. The guardian crate wraps rig's error without naming the core's types.
-pub fn error_falls_through(error: &(dyn std::error::Error + 'static)) -> bool {
+/// [`provider_unusable`] for a provider error, which is also what a one-shot completion returns.
+pub fn provider_falls_through(error: &ProviderError) -> bool {
+    provider_unusable(error).is_some()
+}
+
+/// [`report_unusable`] for a relayed report.
+pub fn report_falls_through(report: &ErrorReport) -> bool {
+    report_unusable(report).is_some()
+}
+
+/// [`unusable`] for a failed run.
+pub fn falls_through(error: &PromptError) -> bool {
+    unusable(error).is_some()
+}
+
+/// Why a one-shot job's error moves a model list to its next entry: whichever provider or run
+/// error is in its `source()` chain. The guardian crate wraps rig's error without naming the
+/// core's types.
+pub fn error_moved(error: &(dyn std::error::Error + 'static)) -> Option<Moved> {
     let mut current = Some(error);
     while let Some(e) = current {
         if let Some(run) = e.downcast_ref::<PromptError>() {
-            return falls_through(run);
+            return unusable(run).map(|why| Moved {
+                why,
+                class: error_class(run).unwrap_or("quota"),
+            });
         }
         if let Some(provider) = e.downcast_ref::<ProviderError>() {
-            return provider_falls_through(provider);
+            return provider_unusable(provider).map(|why| Moved {
+                why,
+                class: provider.kind().code(),
+            });
         }
         current = e.source();
     }
-    false
+    None
+}
+
+/// [`error_moved`]'s predicate form, for a caller that only asks whether the list moves on.
+pub fn error_falls_through(error: &(dyn std::error::Error + 'static)) -> bool {
+    error_moved(error).is_some()
 }
 
 /// Holds the run until the usage window `failure` reports resets, for a caller whose model list
@@ -669,7 +776,7 @@ pub async fn wait_out_usage_limit(
         Err(ended) => {
             failure.message = ended.to_string();
             failure.usage_limit = None;
-            failure.falls_through = false;
+            failure.unusable = None;
             false
         }
     }
@@ -753,8 +860,7 @@ pub async fn drive(
         // A spent window is not retried with a backoff however retryable its status says it is,
         // and a provider that never retries still reaches here: the list's owner decides.
         let usage_limit = prompt_usage_limit(&error, std::time::SystemTime::now());
-        // A quota-class failure is a model list's cue to move on, so it is not worth a long
-        // wait here.
+        // A failure a model list moves on from is not worth a long wait here.
         let active = if falls_through(&error) {
             policy.for_quota()
         } else {
@@ -787,7 +893,7 @@ pub async fn drive(
             }
             return TurnOutcome::Failed(TurnFailure {
                 message,
-                falls_through: falls_through(&error),
+                unusable: unusable(&error),
                 class: error_class(&error),
                 kind: failure_kind(&error),
                 usage_limit,
@@ -1150,10 +1256,12 @@ mod tests {
         assert!(!text.contains("aGk="), "{text}");
     }
 
+    fn response_error(status: StatusCode) -> ProviderError {
+        ProviderError::ProviderResponse(ProviderResponseError::new(status, "boom"))
+    }
+
     fn provider_error(status: StatusCode) -> PromptError {
-        PromptError::Provider(ProviderError::ProviderResponse(ProviderResponseError::new(
-            status, "boom",
-        )))
+        PromptError::Provider(response_error(status))
     }
 
     fn bad_request(body: &str) -> PromptError {
@@ -1207,14 +1315,42 @@ mod tests {
     }
 
     #[test]
-    fn quota_statuses_fall_through_and_other_failures_do_not() {
+    fn statuses_classify_a_failed_request_as_quota_unavailable_or_neither() {
+        let provider =
+            |status: u16| provider_unusable(&response_error(StatusCode::from_u16(status).unwrap()));
         for status in [402, 429, 529] {
-            let status = StatusCode::from_u16(status).unwrap();
-            assert!(falls_through(&provider_error(status)), "{status}");
+            assert_eq!(provider(status), Some(Unusable::Quota), "{status}");
         }
-        for status in [400, 401, 500, 503] {
-            let status = StatusCode::from_u16(status).unwrap();
-            assert!(!falls_through(&provider_error(status)), "{status}");
+        for status in [401, 403, 404] {
+            assert_eq!(provider(status), Some(Unusable::Unavailable), "{status}");
+        }
+        for status in [400, 413, 422, 500, 503] {
+            assert_eq!(provider(status), None, "{status}");
+        }
+        let invalid = ProviderError::InvalidAuthentication(ProviderResponseError::new(
+            StatusCode::UNAUTHORIZED,
+            "no key",
+        ));
+        assert_eq!(provider_unusable(&invalid), Some(Unusable::Unavailable));
+        assert!(
+            falls_through(&PromptError::Provider(invalid.clone())),
+            "a provider error through the prompt form"
+        );
+
+        // The relayed report carries the same classification.
+        let report = |status: u16| {
+            let mut report = ErrorReport::new(rig_core::error::ErrorKind::Provider, "x");
+            report.http_status = Some(status);
+            report_unusable(&report)
+        };
+        for status in [402, 429, 529] {
+            assert_eq!(report(status), Some(Unusable::Quota), "{status}");
+        }
+        for status in [401, 403, 404] {
+            assert_eq!(report(status), Some(Unusable::Unavailable), "{status}");
+        }
+        for status in [400, 413, 422, 500, 503] {
+            assert_eq!(report(status), None, "{status}");
         }
     }
 
@@ -1268,15 +1404,41 @@ mod tests {
     }
 
     #[test]
-    fn a_claude_subscription_plan_limit_falls_through_in_the_provider_form() {
+    fn a_claude_subscription_kind_is_placed_and_the_unusable_ones_are_unavailable() {
         use crate::core::providers::claude_subscription::{ClaudeError, ErrorKind};
-        let limit = |kind| {
-            PromptError::Provider(ProviderError::Request(std::sync::Arc::new(
-                ClaudeError::new(kind, "the plan's limit was reached"),
+        let provider = |kind| {
+            ProviderError::Request(std::sync::Arc::new(ClaudeError::new(
+                kind,
+                "the CLI said so",
             )))
         };
-        assert!(falls_through(&limit(ErrorKind::Limit)));
-        assert!(!falls_through(&limit(ErrorKind::Auth)));
+        assert_eq!(
+            provider_unusable(&provider(ErrorKind::Limit)),
+            Some(Unusable::Quota)
+        );
+        for kind in [
+            ErrorKind::Auth,
+            ErrorKind::NotSignedIn,
+            ErrorKind::Plan,
+            ErrorKind::Cli,
+            ErrorKind::Version,
+            ErrorKind::Environment,
+            ErrorKind::Catalog,
+        ] {
+            assert_eq!(
+                provider_unusable(&provider(kind)),
+                Some(Unusable::Unavailable),
+                "{kind:?}"
+            );
+        }
+        for kind in [
+            ErrorKind::UsageCredits,
+            ErrorKind::SetupTimeout,
+            ErrorKind::Protocol,
+            ErrorKind::Unsupported,
+        ] {
+            assert_eq!(provider_unusable(&provider(kind)), None, "{kind:?}");
+        }
     }
 
     #[test]
@@ -1310,8 +1472,16 @@ mod tests {
         }
         let quota = Wrapper(Box::new(provider_error(StatusCode::TOO_MANY_REQUESTS)));
         assert!(error_falls_through(&quota));
+        assert_eq!(
+            error_moved(&quota),
+            Some(Moved {
+                why: Unusable::Quota,
+                class: "provider_response"
+            })
+        );
         let bad = Wrapper(Box::new(provider_error(StatusCode::BAD_REQUEST)));
         assert!(!error_falls_through(&bad));
+        assert_eq!(error_moved(&bad), None);
         let io = Wrapper(Box::new(std::io::Error::other("disk")));
         assert!(!error_falls_through(&io));
     }

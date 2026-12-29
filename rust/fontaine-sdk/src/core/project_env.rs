@@ -374,10 +374,12 @@ pub struct ScanRun {
     pub cost: CostBasis,
     /// The entry the list started on, when another one answered.
     pub fell_from: Option<crate::core::models::ModelRef>,
+    /// Why the scan moved off `fell_from`, when its failure named one.
+    pub moved: Option<crate::core::turn::Moved>,
 }
 
-/// [`propose`] on the `setup` role's list: the active entry, then the others while the account's
-/// quota runs out. The entry that answers becomes the list's active one.
+/// [`propose`] on the `setup` role's list: the active entry, then the others while the entry
+/// cannot serve. The entry that answers becomes the list's active one.
 pub async fn propose_on_chain(
     switcher: &crate::core::models::Switcher,
     chain: &crate::core::model_roles::ModelChain,
@@ -397,6 +399,7 @@ pub async fn propose_on_chain(
                 Ok((proposals, handle.reference.clone(), handle.cost_basis()))
             },
             |e: &env_scan::ScanError| crate::core::turn::error_falls_through(e),
+            |e: &env_scan::ScanError| crate::core::turn::error_moved(e),
             |_, e| env_scan::ScanError::Model(Box::new(e)),
         )
         .await?;
@@ -406,6 +409,7 @@ pub async fn propose_on_chain(
         served,
         cost,
         fell_from: through.from.map(|from| chain.entries[from].clone()),
+        moved: through.moved,
     })
 }
 

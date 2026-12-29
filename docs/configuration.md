@@ -275,16 +275,19 @@ api_key_env = "KIMI_API_KEY"
 
 1. If the account sets `api_key_env`, the key is that environment variable. An unset or empty
    variable is a configuration error (exit code 2) when the main model uses the account, for any
-   kind; the stored credential is not consulted as a fallback.
+   kind; the stored credential is not consulted as a fallback. A model list skips such an entry and
+   tries its next one, and the error holds when no entry of the list can serve.
 2. Otherwise the key is the account's entry in `credentials.toml`, written by `/login` in the
    terminal UI.
 3. With neither, an `ollama`, `openai-compatible` or `kimi` account sends no `Authorization`
    header. An `anthropic`, `openai`, `gemini`, `databricks` or `openrouter` account with no key is a
-   configuration error (exit code 2) when the main model uses it.
+   configuration error (exit code 2) when the main model uses it; a model list skips such an entry
+   and tries its next one, and the error holds when no entry of the list can serve.
 
 An `opencode-go` account has no key. Its credential is the sign-in that
 `/login <account>` stores, and an account that has not signed in is a configuration error (exit
-code 2) that names that command.
+code 2) that names that command; a model list skips such an entry and tries its next one, and the
+error holds when no entry of the list can serve.
 
 A `claude-subscription` account has no Fontaine credential at all: the installed Claude CLI owns the
 login, a stored key or an `api_key_env` is refused or ignored, and `/login` only checks the CLI. See
@@ -299,10 +302,11 @@ closed.
 
 An account with a `models` list accepts exactly those names. An account without one is asked for
 its model list (`/models` for OpenAI-style endpoints, `/api/tags` for Ollama, the provider's model
-listing otherwise), once, and only for the account that `[model] model` or `--model` names. A
-model the account does not offer is a configuration error (exit code 2). A listing call that
-fails, whether by a transport error, a non-2xx status or a 401/403, is a run failure (exit code 1).
-For Ollama a bare name matches the `latest` tag.
+listing otherwise) as the resolution walk reaches each entry on it. For a lone reference, a model
+the account does not offer is a configuration error (exit code 2), and a listing call that fails,
+whether by a transport error, a non-2xx status or a 401/403, is a run failure (exit code 1). A
+model list skips such an entry and uses its next one, and the same errors are fatal only when no
+entry of the list can serve. For Ollama a bare name matches the `latest` tag.
 
 A model this build of Fontaine does not list in its model catalog, such as a release newer than
 the build, takes its limits and features from the newest listed model of the same name pattern,
@@ -329,6 +333,8 @@ facts come from the CLI's own answer: the list only narrows what the CLI offers.
 checks the CLI, so a missing or outdated CLI, a login that is not a Max or Ultra subscription and a
 conflicting environment variable are run failures (exit code 1) with a corrective message, and a
 model the CLI marks as drawing from paid usage credits is a configuration error (exit code 2). A
+model list skips such an entry and uses its next one; each of these holds when no entry of the list
+can serve. A
 model this build of Fontaine does not list gets facts derived as described above (see [Claude
 subscription](claude-subscription.md)); one with no listed model of its name pattern is refused.
 Every
@@ -565,7 +571,7 @@ Claude Code CLI as a subscription transport (see
 kind = "claude-subscription"
 ```
 
-Sign in with `claude auth login --claudeai` (the terminal UI offers to run it when the CLI is not signed in; a headless run exits 1 and names the command), then pick a model with `--model claude/sonnet`.
+Sign in with `claude auth login --claudeai` (the terminal UI offers to run it when the CLI is not signed in; a headless run on a lone reference to the account exits 1 and names the command, and one on a model list skips that entry and exits 1 only when no entry of the list can serve), then pick a model with `--model claude/sonnet`.
 Usage is subscription usage: tokens are shown, a cost never is, and `--max-budget-usd` with such a
 main model is a usage error (exit code 2).
 
@@ -711,20 +717,34 @@ endpoint; see [Extensions](extensions.md#agent-files).
 
 #### Falling through to the next entry
 
-When the serving entry fails with a quota-class error that persists past the retries on the same
-model, the caller moves to the next entry of its list and stays there. The errors are an HTTP 402,
-429 or 529, a rate-limit, quota or overload code a provider sends without a status, and a
-`claude-subscription` [plan limit](claude-subscription.md#failures). A 400, a 500 or a refused
-request never moves on, and neither do Fontaine's own token and cost budgets, which are your limit
-and not the account's.
+When an entry cannot serve, the caller moves to the next entry of its list and stays there. The
+failures that move it on are a quota or throttling reply that persists past the retries on the same
+model — an HTTP 402, 429 or 529, a rate-limit, quota or overload code a provider sends without a
+status, and a `claude-subscription` [plan limit](claude-subscription.md#failures) — and an entry
+that cannot serve at all: a refused credential or a missing model (HTTP 401, 403 or 404), or an
+account or CLI that cannot even be resolved (a missing credential or an unset `api_key_env`, an
+unsigned `opencode-go` account, a `claude-subscription` CLI that is missing, too old, not signed
+in or on the wrong plan, a listing that fails or times out, a model the account does not offer or
+refuses, or a credit-billed `claude-subscription` model). A 400, 413 or 422, a 5xx, a transport
+error, a `claude-subscription` `Protocol` or `SetupTimeout` failure at request time and a
+usage-credit billing report never move on, and neither do Fontaine's own token and cost budgets,
+which are your limit and not the account's.
 
+- An entry that cannot serve is skipped when the list is resolved as well, before any model call:
+  a skip at session start is a startup warning, and one at `/model` or a subagent spawn is warned
+  as it is passed over. A subagent spawn that ends on an entry that served records each entry it
+  skipped in the session log and the audit log, as does a list that moves at run time. A broken
+  entry — an unknown account, an unreadable `[accounts.x]` — or a `claude-subscription` `Protocol`
+  or `SetupTimeout` listing failure stops a list being resolved (at session start, `/model` or a
+  subagent spawn) and stops a run-time walk that starts on the failing entry; a later entry's
+  resolve failure is skipped with a warning at run time.
 - The main conversation moves its agent to the next entry and continues the turn there. A warning
   names both models and the switch is recorded in the session log and the audit log. The entry
   that worked becomes the one later turns start on.
 - A subagent on a role or a list moves for itself, and the role's other subagents start on the entry
   that worked. A subagent on `$main` moves its own agent without changing the main conversation's entry.
 - Compaction, the advisor, the critique and the setup scan walk their own role's list the same way.
-- Each request tries every entry once. When the whole list is spent on a quota error the turn fails
+- Each request tries every entry once. When no entry of the list can serve, the turn fails
   with `every model in <role> failed` added. When it is spent on a usage window that has run out
   (a provider's window code, a `Retry-After` of more than five minutes, or a `claude-subscription`
   plan limit), the whole run is paused until the window resets instead (a subagent first tries the
@@ -754,9 +774,13 @@ opt-in, and the entries you list are the only ones ever used.
 - The main conversation does not use it; its `main` list holds its own fallbacks. A user role that
   was already named `fallback` now serves this purpose too.
 
-Falling through reacts to what happens at run time. A typo, a missing credential or an account
-that no longer exists is still an error at startup and never silently skipped. The `/cost` report
-breaks the session's spend down by role and model.
+A model list skips an entry that cannot serve, when the list is resolved or when a request on it
+fails. An unknown role or cycle, and an unknown account in `[models.roles]`, is still a load error
+(exit code 2); an unknown account in `[model] model` fails at resolution, also with exit code 2.
+An unreadable `[accounts.x]` stops resolution rather than being skipped. A single reference
+(`--model a/m`, `/model a/m`, `[guardian] model`, or a per-call `agent` `model` that is one
+`<account>/<model>`), and any list with no entry that can serve, reports its failure.
+The `/cost` report breaks the session's spend down by role and model.
 
 ### `[guardian]`
 

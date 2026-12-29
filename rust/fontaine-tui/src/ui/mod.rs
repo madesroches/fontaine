@@ -40,7 +40,7 @@ use fontaine_sdk::core::agent::{AgentRuntime, Delivered, MessageRefusal, Suggest
 use fontaine_sdk::core::config::PermissionMode;
 use fontaine_sdk::core::gate::AfkRefusal;
 use fontaine_sdk::core::ledger::{MessageOrigin, RemoteSender};
-use fontaine_sdk::core::notice::Notice;
+use fontaine_sdk::core::notice::{Kind, Notice};
 use fontaine_sdk::core::quota::{AccountUsage, Quota, QuotaSource, UsageRole};
 use fontaine_sdk::core::statusline::{self as sdk_statusline, StatuslineState};
 use fontaine_sdk::core::usage_ledger::{UsageLedger, UsageSource};
@@ -394,6 +394,7 @@ impl<R: FnMut(&mut App)> Ui<R> {
             severity: fontaine_sdk::core::notice::Severity::Warning,
             headline: message,
             hint: None,
+            kind: Kind::General,
         });
     }
 
@@ -651,6 +652,7 @@ impl<R: FnMut(&mut App)> Ui<R> {
                     severity,
                     headline: message,
                     hint: None,
+                    kind: Kind::General,
                 })
             }
             // Asked while no call was in flight, so the request is still open.

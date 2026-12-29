@@ -670,7 +670,7 @@ advisor = ["anthropic/claude-opus-5-5"]
 ```
 
 With no such role the tool does not exist: the model is not told about it. The role is an ordinary
-[list](configuration.md#modelsroles), so a second entry takes over when the first runs out of quota.
+[list](configuration.md#modelsroles), so a second entry takes over when the first cannot serve.
 A repository cannot define it.
 
 - **What the advisor sees.** The conversation so far, including the turn in flight, cut to about

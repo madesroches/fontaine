@@ -28,7 +28,7 @@ use crate::core::session::{
     CONVERSATION_LOG, CompactReason, CompactResult, PreSummary, SummaryGate,
 };
 use crate::core::side_question::{Answer, SideQuestion, SideQuestionError, clean_suggestion};
-use crate::core::turn::TurnOutcome;
+use crate::core::turn::{Moved, TurnOutcome};
 use crate::core::usage_ledger::{Served, UsageSource};
 use crate::core::user_hooks::CompactGate;
 use crate::cost::CostBasis;
@@ -112,16 +112,16 @@ pub(super) struct ChainJob<'a> {
 }
 
 impl ChainJob<'_> {
-    /// Runs `call` on the list's active entry and, while it fails with a quota-class error
-    /// (`falls_through`), on the others, telling the human about an entry that was skipped and
-    /// about a move to another entry. `unresolved` makes the job's error out of an entry that
-    /// could not be built; the active entry failing that way ends the job without walking the
-    /// list.
+    /// Runs `call` on the list's active entry and, while it fails with an error `falls_through`
+    /// accepts, on the others, telling the human about an entry that was skipped and about a
+    /// move to another entry. `unresolved` makes the job's error out of an entry that could not
+    /// be built.
     pub(super) async fn run<T, E, Cf>(
         &self,
         subject: &str,
         call: impl FnMut(ModelHandle) -> Cf,
         falls_through: impl Fn(&E) -> bool,
+        moved: impl Fn(&E) -> Option<Moved>,
         unresolved: impl Fn(&ModelRef, ModelError) -> E,
     ) -> Result<T, E>
     where
@@ -137,6 +137,7 @@ impl ChainJob<'_> {
                 self.explicit_budget_cap,
                 call,
                 falls_through,
+                moved,
                 |reference, why| {
                     let verb = if *reference == start {
                         start_unresolved.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -153,6 +154,7 @@ impl ChainJob<'_> {
         match through {
             Ok(done) => {
                 if let Some(from) = done.from {
+                    let moved = done.moved.unwrap_or_else(Moved::unclassified);
                     announce_fall_through(
                         self.state,
                         self.approver,
@@ -162,7 +164,8 @@ impl ChainJob<'_> {
                             chain: self.chain,
                             from: &self.chain.entries[from],
                             to: &self.chain.entries[done.index],
-                            class: "quota",
+                            class: moved.class,
+                            why: moved.why,
                         },
                     );
                 }
@@ -206,7 +209,7 @@ impl AgentRuntime {
     /// conversation is measured against the main model and summarized by the `compaction` role's
     /// model, or by the main model when no such role is defined. The usage is debited to the root
     /// like [`compact_if_needed`](Self::compact_if_needed). A role's list falls through to its
-    /// next entry when the summary request runs out of quota.
+    /// next entry when the summary request cannot serve.
     pub async fn compact_with(&self, reason: CompactReason) -> CompactResult {
         self.state.activity().assert_scoped("a compaction");
         let trigger = match reason {
@@ -274,7 +277,7 @@ impl AgentRuntime {
                 }
             ) {
                 self.approver()
-                    .warn("compaction skipped: the model ran out of quota");
+                    .warn("compaction skipped: the model could not serve");
             }
             result
         };
@@ -312,7 +315,7 @@ impl AgentRuntime {
     }
 
     /// The compaction on the `compaction` role's list: the active entry, then the others while
-    /// the summary request runs out of quota.
+    /// the summary request cannot serve.
     async fn compact_on_chain(
         &self,
         reason: CompactReason,
@@ -359,6 +362,7 @@ impl AgentRuntime {
                     }
                 },
                 |_| true,
+                |_| None,
                 |_, _| CompactResult::Failed {
                     usage: None,
                     calls: 0,

@@ -128,6 +128,73 @@ fn the_row_says_the_login_is_external_and_ignores_stored_keys() {
 }
 
 #[tokio::test]
+async fn a_signed_out_account_is_skipped_by_a_model_list() {
+    let ok = wiremock::MockServer::start().await;
+    let claude = Claude::new();
+    claude.scenario(json!({"auth": {"loggedIn": false}}));
+    let config = std::fs::read_to_string(claude.w.config.join("config.toml")).unwrap();
+    let config = config.replace("[model]\nmodel = \"claude/sonnet\"\n", "");
+    claude.w.user_file(&format!(
+        "{config}\n[accounts.ok]\nkind = \"openai-compatible\"\nbase_url = \"{}\"\nmodels = [\"m1\"]\n\n[models.roles]\nmain = [\"claude/sonnet\", \"ok/m1\"]\n",
+        ok.uri()
+    ));
+    let models = claude.resolve(None).await.unwrap();
+    assert_eq!(models.main.reference.to_string(), "ok/m1");
+    assert_eq!(models.main_chain.active(), 1);
+    let warning = models
+        .notices
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        warning.contains("main: skipping claude/sonnet"),
+        "{warning}"
+    );
+    assert!(warning.contains("not signed in"), "{warning}");
+    assert!(
+        claude.query_frames().is_empty(),
+        "the CLI was never asked for a model run"
+    );
+}
+
+#[tokio::test]
+async fn a_protocol_failure_or_setup_timeout_stops_a_model_list() {
+    for (scenario, probe_ms, expect) in [
+        (
+            json!({"models": [{"resolvedModel": "claude-sonnet-5-5"}]}),
+            None,
+            "has no id",
+        ),
+        (
+            json!({"init_hang": true}),
+            Some("300"),
+            "did not list its models",
+        ),
+    ] {
+        let ok = wiremock::MockServer::start().await;
+        let claude = Claude::new();
+        claude.scenario(scenario);
+        if let Some(ms) = probe_ms {
+            claude.set_env("FONTAINE_CLAUDE_PROBE_MS", ms);
+        }
+        let config = std::fs::read_to_string(claude.w.config.join("config.toml")).unwrap();
+        let config = config.replace("[model]\nmodel = \"claude/sonnet\"\n", "");
+        claude.w.user_file(&format!(
+            "{config}\n[accounts.ok]\nkind = \"openai-compatible\"\nbase_url = \"{}\"\nmodels = [\"m1\"]\n\n[models.roles]\nmain = [\"claude/sonnet\", \"ok/m1\"]\n",
+            ok.uri()
+        ));
+        let error = claude.resolve(None).await.unwrap_err();
+        assert!(message(&error).contains(expect), "{error}");
+        assert_eq!(error.exit_code(), 1, "{error}");
+        assert!(
+            claude.query_frames().is_empty(),
+            "the CLI was never asked for a model run"
+        );
+    }
+}
+
+#[tokio::test]
 async fn selecting_the_account_emits_no_experimental_notice() {
     let claude = Claude::new();
     claude.scenario(json!({}));

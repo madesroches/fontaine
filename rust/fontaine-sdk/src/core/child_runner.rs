@@ -51,7 +51,8 @@ use crate::core::permissions::Approver;
 use crate::core::quota::UsageRole;
 use crate::core::steering::{Steering, SteeringHook};
 use crate::core::turn::{
-    Drive, Flow, RETRY_NOTE, SessionEvent, TurnFailure, TurnOutcome, drive, wait_out_usage_limit,
+    Drive, Flow, RETRY_NOTE, SessionEvent, TurnFailure, TurnOutcome, Unusable, drive,
+    wait_out_usage_limit,
 };
 use crate::core::turn_recovery::{InflightHook, RecoveryHook};
 use crate::core::usage_ledger::Served;
@@ -497,16 +498,34 @@ impl ChildContext {
                 };
                 let chain = chains.chain_for(&roles, spec)?;
                 let at = chain.active();
-                let (handle, _) = switcher
-                    .main(&chain.entries[at].to_string())
+                let mut skips: Vec<(ModelRef, &'static str)> = Vec::new();
+                let entry = switcher
+                    .chain_entry(&chain, at, "model", |reference, why| {
+                        self.approver
+                            .warn(&format!("{id}: skipping {reference}: {why}"));
+                        if let Some(class) = why.class() {
+                            skips.push((reference.clone(), class));
+                        }
+                    })
                     .await
                     .map_err(|e| crate::tools::error_chain::chain(&e))?;
+                chain.settle(entry.index);
+                let to = chain.entries[entry.index].to_string();
+                for (reference, class) in skips {
+                    self.state.record_model_fall_through(
+                        id,
+                        chain.role.as_deref(),
+                        &reference.to_string(),
+                        &to,
+                        class,
+                    );
+                }
                 list = Some(ChildList {
                     chain,
-                    index: AtomicUsize::new(at),
+                    index: AtomicUsize::new(entry.index),
                     settles: true,
                 });
-                handle
+                entry.handle
             }
         };
         Ok(Resolved {
@@ -571,8 +590,8 @@ struct RunShared {
     /// The estimated tokens of the child's latest request, measured at the request boundary and
     /// shared across model switches.
     request_tokens: Arc<AtomicU64>,
-    /// Swapped when a quota failure moves the child to the next entry of its list; each drive
-    /// clones the current one.
+    /// Swapped when an entry that cannot serve moves the child to the next entry of its list;
+    /// each drive clones the current one.
     agent: Mutex<Arc<Agent>>,
     model: Mutex<ChildModel>,
     agent_type: AgentType,
@@ -1215,7 +1234,7 @@ async fn run_child(
             outcome = &mut run => outcome,
         };
         if let TurnOutcome::Failed(failure) = &outcome
-            && failure.falls_through
+            && failure.falls_through()
             && !*kill.borrow()
         {
             let mut failure = failure.clone();
@@ -1291,7 +1310,7 @@ async fn run_child(
     child_report(&tree, id, outcome, partial, killed)
 }
 
-/// Moves a child whose model ran out of quota to the next entry of its list that can serve,
+/// Moves a child whose model could not serve to the next entry of its list that can serve,
 /// rebuilds its agent on it and says so. On a role's or an inline list's chain the entry is
 /// settled for every other child on it; a child on `$main` moves for itself. `Err` is what to
 /// add to the failure when nothing could serve, empty when the child has no list to move on.
@@ -1310,6 +1329,7 @@ async fn fall_through_child(
     let order = tried.order(&list.chain, failed);
     let none = BTreeSet::new();
     let skip = if on_fallback(&list) { spent } else { &none };
+    let why = failure.unusable.unwrap_or(Unusable::Quota);
     let moved = switch_child(
         shared,
         SwitchRequest {
@@ -1320,7 +1340,7 @@ async fn fall_through_child(
         },
         order,
         tried,
-        |to| fall_through_notice(&shared.id, &from, to, failure.class.unwrap_or("quota")),
+        |to| fall_through_notice(&shared.id, &from, to, failure.class.unwrap_or("quota"), why),
     )
     .await;
     if moved {

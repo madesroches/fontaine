@@ -20,7 +20,7 @@ use fontaine_sdk::core::steering::{Queued, Retracted};
 use fontaine_sdk::core::tier::Tier;
 use fontaine_sdk::core::turn::{
     Attachment, AttachmentMedia, Flow, RETRY_NOTE, SessionEvent, TurnFailure, TurnOutcome,
-    TurnParams, run_turn, user_message, wait_out_usage_limit,
+    TurnParams, Unusable, run_turn, user_message, wait_out_usage_limit,
 };
 use fontaine_sdk::core::turn_recovery::{Fallback, Unsettled};
 use fontaine_sdk::core::user_hooks::PromptGate;
@@ -1179,7 +1179,7 @@ impl<R: FnMut(&mut App)> Ui<R> {
     /// harness started, whose prompt is not. `attachments` are the message's inline files,
     /// already read from disk.
     ///
-    /// A model that ran out of quota hands the session to the next entry of its list and the
+    /// A model that cannot serve hands the session to the next entry of its list and the
     /// turn carries on there, before the failure is reported and before a goal hears of it.
     async fn turn(
         &mut self,
@@ -1219,10 +1219,11 @@ impl<R: FnMut(&mut App)> Ui<R> {
                 .await;
             let mut tried = Tried::default();
             while let TurnEnd::Finished(TurnOutcome::Failed(failure)) = &end
-                && failure.falls_through
+                && failure.falls_through()
             {
                 let class = failure.class.unwrap_or("quota");
-                if runtime.fall_through(class, &mut tried).await.is_some() {
+                let why = failure.unusable.unwrap_or(Unusable::Quota);
+                if runtime.fall_through(class, why, &mut tried).await.is_some() {
                     end = self
                         .attempt(
                             runtime,

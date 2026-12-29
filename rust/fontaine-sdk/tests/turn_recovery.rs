@@ -497,7 +497,7 @@ async fn a_quota_failure_gets_fewer_retries_and_still_falls_through() {
         panic!("expected a failure, got {outcome:?}");
     };
     assert!(
-        failure.falls_through,
+        failure.falls_through(),
         "a 429 that outlasted the retries is a quota failure"
     );
     assert_eq!(

@@ -12,11 +12,25 @@ pub enum Severity {
     Warning,
 }
 
+/// Which notices a headless run in a mode that never reaches the guardian still prints.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Kind {
+    /// A notice only a run that can reach the guardian is owed.
+    #[default]
+    General,
+    /// A model-list entry skipped as unusable.
+    SkippedEntry,
+    /// A model whose facts were derived or are missing: a subagent stays quiet for it in the
+    /// expectation that the run states it.
+    ModelFacts,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Notice {
     pub severity: Severity,
     pub headline: String,
     pub hint: Option<String>,
+    pub kind: Kind,
 }
 
 impl Notice {
@@ -25,6 +39,7 @@ impl Notice {
             severity: Severity::Info,
             headline: text.into(),
             hint: None,
+            kind: Kind::General,
         }
     }
 
@@ -33,7 +48,13 @@ impl Notice {
             severity: Severity::Warning,
             headline: headline.into(),
             hint,
+            kind: Kind::General,
         }
+    }
+
+    pub fn with_kind(mut self, kind: Kind) -> Self {
+        self.kind = kind;
+        self
     }
 
     pub fn contains(&self, needle: &str) -> bool {

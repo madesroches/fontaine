@@ -847,7 +847,7 @@ impl SessionState {
         );
     }
 
-    /// A model list moved `agent` from `from` to `to` after the serving entry ran out of quota:
+    /// A model list moved `agent` from `from` to `to` after the serving entry could not serve:
     /// recorded in the ledger and the audit log, so a resumed session and the log show the switch.
     pub fn record_model_fall_through(
         &self,

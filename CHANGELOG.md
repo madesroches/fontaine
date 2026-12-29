@@ -320,6 +320,17 @@ All notable changes are recorded here. The format follows
   post-release checks, with failure recovery and the after-release update check spelled out; the
   release App, tag ruleset and signing-key setup stay one-time (#1072).
 
+#### Providers
+
+- A model list moves to its next entry when an entry cannot serve, not only on a quota error: a
+  refused credential or missing model (HTTP 401, 403 or 404), an unusable credential or account (a
+  missing credential or unset `api_key_env`, an unsigned `opencode-go` account, a
+  `claude-subscription` CLI that is missing, too old, signed out or on the wrong plan), a listing
+  that fails or times out, or a model the account does not offer or refuses. The skip is warned at
+  session start in every permission mode, headless `manual` included, and a role or subagent
+  starts on the entry that served; unknown accounts, unknown roles and cycles stay load errors
+  (#1080).
+
 ### Fixed
 
 - Streamed reasoning fragments render as one `thinking` card: consecutive reasoning from one model
