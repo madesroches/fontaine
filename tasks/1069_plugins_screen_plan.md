@@ -139,8 +139,7 @@ accounts/roles screens.
 Detail, plugin row: name · marketplace · enabled/disabled; source; pin; update line (`up to date`
 | `staged <pin>` | `held <pin>` | both, with no key hints: `r` and `u` are bound in the list only,
 so each state's footer names only the keys that state binds); auto-update shown
-with its source (`on`, `off (opt-out)`, `off ([plugins] auto_update)` — that state's footer omits
-`a`); component counts; then the
+with its source (`on`, `off (opt-out)`, `off ([plugins] auto_update)`); component counts; then the
 plugin's skills, selectable: trust mark (`● trusted`, `● changed (re-trust)`, `○ untrusted`, with
 `(reload to apply)` when `trust != in_session`), name, and trustable marker.
 
@@ -535,7 +534,9 @@ marketplace fixture shared from `tests/common` (scratch config dirs, no live API
 - trusting a skill of `pair` (installed from the detail with both trust questions declined) shows
   the trust dialog, writes `skill-trust.toml`, marks the row `(reload to apply)` until `r`, after
   which the session honours its `allowed-tools` on the next request; revoking removes the record
-  and records the `untrust` ledger entry;
+  and records the `untrust` ledger entry; revoking a skill with no trust record shows the
+  no-record notice and revoking with a corrupt `skill-trust.toml` shows the failed notice carrying
+  the error chain, and neither writes an `untrust` ledger entry;
 - flipping auto-update writes the override and the detail reads `off (opt-out)`; with
   `[plugins] auto_update = false` in the user file a cleared override still reads `off ([plugins]
   auto_update)`, `a` on that row shows the notice and leaves the registry unchanged, and the flip's
