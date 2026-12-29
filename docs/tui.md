@@ -11,12 +11,15 @@ The UI draws inline, not on the alternate screen, but it takes the whole termina
 the shell's earlier output scrolls into the terminal's history. The transcript reads top-down, with
 the input box and status bar on the bottom rows, and this holds across resizes: a resize erases the
 scrollback and prints the transcript again at the new size. A live area down to the bottom row holds
-the input box, the status bar, any open prompt, the working spinner row while a turn runs and the
-part of the transcript that still fits above the input. A short transcript, typically just the
-startup warnings, sits on the rows directly above the input box with empty space above it. Once the
+the input box, the status bar, any open prompt, the working spinner row while a turn runs, the
+[welcome block](#the-welcome-screen) of a fresh conversation and the part of the transcript that
+still fits above the input. A short transcript, typically just the startup warnings, sits directly
+above the welcome block, or above the input box once the welcome is gone, with empty space above
+it. A fresh conversation, and one that `/clear` or `/rewind` has just emptied, shows the welcome
+block above the message box until its first message, tool call or error. Once the
 transcript no longer fits, the oldest entries move into the terminal's normal scrollback and the
 live area continues directly after them; rows it no longer needs (after a prompt closes or the
-input box shrinks) stay empty between the transcript's last row and the input box until new output
+input box shrinks) stay empty above the input box until new output
 fills them. Leaving the UI writes whatever was still held back there too, so the conversation stays
 in the terminal. Scroll back with the terminal or with tmux copy mode, and select text with the
 mouse as in any shell program.
@@ -103,6 +106,27 @@ Narrowing the terminal clears the visible screen and redraws the live area over 
 already scrolled off is kept. Lines still on screen at that moment are kept only where clearing the
 screen saves it to history (tmux by default) and may be lost elsewhere. Lines already in scrollback
 keep the width they were written at.
+
+## The welcome screen
+
+A fresh conversation, and one that `/clear` or `/rewind` has just emptied, shows a welcome block
+above the message box: the nib of the logo redrawn in text, `fontaine` and the version `--version`
+reports, the tagline `A coding agent you can walk away from.`, and five hints the status bar does
+not carry: `/` for `commands & skills`, `@` for `files & resources`, `!` for `shell`, `/help` for
+`everything` and `/resume` for `earlier sessions`. It is the main conversation's alone: a startup
+warning stays above it, a `/clear` notice reads first, and showing a [subagent's
+transcript](#the-agent-list-and-the-agent-view) leaves it out.
+
+The block goes the moment the conversation gains its first message, tool call or error. It is drawn
+per frame rather than kept as an entry, so it never reaches the terminal's scrollback, an `/export`
+or a resumed session. It gives way with the space it has: beside the nib with the tagline at 45
+columns and wider, the hints in two columns from 76 columns and in one below that; and a four-row
+block without art (the name, the tagline, a blank row and one line of hints) below 45 columns or 11
+rows. Its one line of hints reads
+`/ commands · @ files · ! shell · /help everything · /resume sessions`, dropping whole trailing
+clauses until the rest fits the width. With `FONTAINE_ASCII_GLYPHS=1` the nib is drawn in ASCII
+(`+`, `|`, `o` and `v`). Screen-reader mode prints two plain lines instead, once per fresh
+conversation.
 
 ## Workspace trust
 

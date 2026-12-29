@@ -329,6 +329,10 @@ specifies.
 - AFK: The compact hint line stays one row in the issue's copy and order and drops whole trailing
   clauses until the rest fits `width` — it keeps the issue's 4-row block and wording, where
   wrapping adds a row and reordering contradicts the issue.
+- Implementation: The compact tier indents its name and tagline rows by the 2-space margin and
+  leaves the hint line flush left, so a 10-column frame still holds the whole first clause.
+- Implementation: The `view::height` reservation test lives in `view.rs`'s tests beside `height`
+  rather than in `screen/tests.rs`.
 
 ## Documentation
 

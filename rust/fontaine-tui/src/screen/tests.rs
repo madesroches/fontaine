@@ -149,7 +149,8 @@ fn held_warnings_stay_anchored_while_a_reply_streams_across_the_boundary() {
     screen.render(&mut app).unwrap();
     let top = input_top(&mut screen);
     let visible = rows(screen.backend().buffer());
-    assert!(visible[top - 1].contains("fix `second`"), "{visible:?}");
+    // The welcome sits between the held warnings and the input box.
+    assert!(visible[top - 5].contains("fix `second`"), "{visible:?}");
     let mut streamed = String::new();
     for i in 0..120 {
         let word = format!("w{i} ");
@@ -552,11 +553,16 @@ fn startup_takes_the_whole_screen_and_keeps_earlier_output_in_history() {
         visible[7..11].iter().any(|r| r.contains("message")),
         "{visible:?}"
     );
-    assert!(visible[..8].iter().all(|r| r.trim().is_empty()));
+    assert!(
+        visible[..4].iter().all(|r| r.trim().is_empty()),
+        "{visible:?}"
+    );
+    assert!(visible[4].contains("fontaine"), "{visible:?}");
+    assert!(visible[7].contains("/ commands"), "{visible:?}");
 }
 
 #[test]
-fn first_entries_sit_directly_above_the_input() {
+fn first_entries_sit_directly_above_the_welcome_and_the_input() {
     let mut screen = screen(30, 12);
     let mut app = app();
     app.transcript.notice(String::from("a"));
@@ -564,11 +570,161 @@ fn first_entries_sit_directly_above_the_input() {
     screen.render(&mut app).unwrap();
     let visible = rows(screen.backend().buffer());
     let top = input_top(&mut screen);
-    assert!(visible[top - 2].contains("a"), "{visible:?}");
-    assert!(visible[top - 1].contains("b"), "{visible:?}");
-    assert!(visible[..top - 2].iter().all(|r| r.trim().is_empty()));
+    assert!(visible[top - 1].contains("/ commands"), "{visible:?}");
+    assert!(visible[top - 4].contains("fontaine"), "{visible:?}");
+    assert!(visible[top - 5].contains('b'), "{visible:?}");
+    assert!(visible[top - 6].contains('a'), "{visible:?}");
+    assert!(
+        visible[..top - 6].iter().all(|r| r.trim().is_empty()),
+        "{visible:?}"
+    );
     assert!(nonblank(rows(screen.backend().scrollback())).is_empty());
     assert_eq!(screen.area().bottom(), 12);
+}
+
+#[test]
+fn a_fresh_conversation_draws_the_welcome_in_the_live_area() {
+    let mut screen = screen(80, 26);
+    let mut app = app();
+    screen.render(&mut app).unwrap();
+    let visible = rows(screen.backend().buffer());
+    let top = input_top(&mut screen);
+    assert_eq!(
+        visible[top - 11].trim_end(),
+        "  ╭─────────────╮",
+        "{visible:?}"
+    );
+    assert!(
+        visible[top - 9].contains(&format!("fontaine  v{}", crate::build_version())),
+        "{visible:?}"
+    );
+    assert!(
+        visible[top - 8].contains("A coding agent you can walk away from."),
+        "{visible:?}"
+    );
+    assert!(
+        visible[top - 6].contains("/        commands & skills")
+            && visible[top - 6].contains("/help    everything"),
+        "{visible:?}"
+    );
+    assert!(
+        visible[top - 5].contains("/resume  earlier sessions"),
+        "{visible:?}"
+    );
+    assert!(visible[top - 4].contains("!        shell"), "{visible:?}");
+    for _ in 0..2 {
+        screen.render(&mut app).unwrap();
+        assert!(nonblank(rows(screen.backend().scrollback())).is_empty());
+        assert_eq!(rows(screen.backend().buffer()), visible);
+    }
+}
+
+#[test]
+fn a_cleared_conversation_draws_the_notice_above_the_welcome() {
+    let mut screen = screen(80, 26);
+    let mut app = app();
+    app.transcript.user("hello".into());
+    screen.render(&mut app).unwrap();
+    app.transcript.clear();
+    app.transcript
+        .notice("cleared the conversation; the session, its permissions and its mode carry on");
+    screen.render(&mut app).unwrap();
+    let visible = rows(screen.backend().buffer());
+    let notice = visible
+        .iter()
+        .position(|r| r.contains("cleared the conversation"))
+        .expect("the clear notice");
+    let nib = visible
+        .iter()
+        .position(|r| r.trim_end() == "  ╭─────────────╮")
+        .expect("the welcome's nib");
+    assert_eq!(nib, notice + 1, "{visible:?}");
+    assert!(nib < input_top(&mut screen), "{visible:?}");
+}
+
+#[test]
+fn a_startup_warning_reads_above_the_welcome() {
+    let mut screen = screen(80, 26);
+    let mut app = app();
+    warning(&mut app, "careful");
+    screen.render(&mut app).unwrap();
+    let visible = rows(screen.backend().buffer());
+    let top = input_top(&mut screen);
+    assert!(visible[top - 13].contains("careful"), "{visible:?}");
+    assert!(visible[top - 12].contains("fix `careful`"), "{visible:?}");
+    assert_eq!(
+        visible[top - 11].trim_end(),
+        "  ╭─────────────╮",
+        "{visible:?}"
+    );
+}
+
+#[test]
+fn the_first_entry_takes_the_welcome_away() {
+    let mut screen = screen(80, 26);
+    let mut app = app();
+    screen.render(&mut app).unwrap();
+    app.transcript.user("hello".into());
+    screen.render(&mut app).unwrap();
+    let visible = rows(screen.backend().buffer());
+    let top = input_top(&mut screen);
+    assert!(visible[top - 2].contains("> hello"), "{visible:?}");
+    assert!(
+        visible
+            .iter()
+            .all(|r| !r.contains("fontaine") && !r.contains('╭')),
+        "{visible:?}"
+    );
+}
+
+#[test]
+fn viewing_an_agent_hides_the_welcome_even_on_a_fresh_main_conversation() {
+    let mut screen = screen(80, 26);
+    let mut app = app();
+    app.view_of("agent-1".into());
+    app.view(Some("agent-1".into()));
+    screen.render(&mut app).unwrap();
+    let visible = rows(screen.backend().buffer());
+    assert!(
+        visible
+            .iter()
+            .all(|r| !r.contains("fontaine") && !r.contains('╭')),
+        "{visible:?}"
+    );
+}
+
+#[test]
+fn a_rewind_into_a_fresh_conversation_keeps_the_welcome_live() {
+    let mut screen = screen(80, 26);
+    let mut app = app();
+    for i in 0..20 {
+        app.transcript.user(format!("question {i}"));
+        app.on_event(SessionEvent::Assistant(format!("answer {i}")));
+        screen.render(&mut app).unwrap();
+    }
+    assert!(!nonblank(rows(screen.backend().scrollback())).is_empty());
+    app.transcript.clear();
+    app.transcript
+        .notice("rewound the conversation to before that prompt");
+    screen.render(&mut app).unwrap();
+    let visible = rows(screen.backend().buffer());
+    let notice = visible
+        .iter()
+        .position(|r| r.contains("rewound the conversation"))
+        .expect("the rewind notice");
+    let nib = visible
+        .iter()
+        .position(|r| r.trim_end() == "  ╭─────────────╮")
+        .expect("the welcome's nib");
+    assert_eq!(nib, notice + 1, "{visible:?}");
+    assert!(nib < input_top(&mut screen), "{visible:?}");
+    let history = nonblank(rows(screen.backend().scrollback()));
+    assert!(
+        history
+            .iter()
+            .all(|r| !r.contains('╭') && !r.contains("fontaine")),
+        "the welcome never reaches the scrollback: {history:?}"
+    );
 }
 
 /// Renders a scripted session and checks the bottom-row rule after every step.

@@ -64,6 +64,7 @@ mod ui;
 pub mod url_elicitation;
 pub mod usage_prompt;
 pub mod view;
+mod welcome;
 
 use crate::config_panel::ConfigKey;
 use std::collections::VecDeque;

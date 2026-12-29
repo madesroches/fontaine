@@ -209,9 +209,9 @@ After re-pairing a project, restart its other running sessions to use the new bi
 ## What a device sees and can do
 
 The device runs a terminal UI with no agent, no provider credentials and no project config. It paints
-the host's transcript, status bar, todo list and the one dialog that wants an answer, with the same
-renderers the host uses. Local-only features (editor handoff, clipboard images, `/config`) say
-they are host-side.
+the host's transcript, status bar, todo list, the [welcome screen](tui.md#the-welcome-screen) of a
+fresh conversation and the one dialog that wants an answer, with the same renderers the host uses.
+Local-only features (editor handoff, clipboard images, `/config`) say they are host-side.
 
 The mirrored status also carries the host's computer name, the session's primary root, its name and
 a line from its first prompt since the last `/clear`, for the device to name the session by; a device
@@ -484,4 +484,5 @@ a line and exits 0.
   makes it attachable again.
 - The device paints from the host's events, so a surface the host adds without a mirror event does
   not appear on a device until the mirror covers it. An attached terminal shows an entry kind from a
-  newer host as a notice instead of disconnecting.
+  newer host as a notice instead of disconnecting. The welcome screen is not one of those surfaces:
+  it is drawn by the device's own live area from its renderer, so it appears at once.
