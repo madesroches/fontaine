@@ -21,37 +21,37 @@ and the Android app show them too. The compact transcript stays as it is.
   strings.
 - **Transcript** (`rust/fontaine-tui/src/transcript.rs`):
   - `SUMMARY_KEYS = ["command", "path", "file_path", "url", "pattern", "query"]` (line 167).
-  - `summarize(tool, args)` (169) is the one-line card summary; `call_text(tool, args)` (198) is the
+  - `summarize(tool, args)` (169) is the one-line card summary; `call_text(tool, args)` (201) is the
     whole call the card keeps in `Entry::Tool.call` (line 80). Both take the first `SUMMARY_KEYS`
     string, the `id` of a `job_output`/`job_cancel`, the counts of a `todo_write`, or
     `args.to_string()` when none of those exists.
-  - `Entry::Tool` (lines 68-83) holds `id`, `tool`, `summary`, `status`, `ordinal`, `call`,
+  - `Entry::Tool` (lines 71-83) holds `id`, `tool`, `summary`, `status`, `ordinal`, `call`,
     `output`, `diff`. `on_event`'s `ToolCall` arm (792-805) builds it.
-  - `tool_lines` (1697) draws the card. `call_rows` (1728) prints `call` under the header only when
+  - `tool_lines` (1698) draws the card. `call_rows` (1747) prints `call` under the header only when
     the card is `wide` (multi-line or too long for one row): all rows when `full`, the first
     `CALL_ROWS` (3) otherwise. `entry_lines` (1562) calls it with `full = false` (the compact
     transcript and scrollback); `verbose_render` (1021) calls it with `full` false only for a card
     the view has folded.
-  - `keep_output` (213) redacts with `display_text` then clips head and tail at `OUTPUT_KEEP_BYTES`
-    (64 KiB) with `clip_middle` (249); `clip_middle`/`clip_bounds` (236-260) are private here.
-- **Screen reader / linear** (`rust/fontaine-tui/src/linear.rs`): `label` (222) prints the compact
+  - `keep_output` (217) redacts with `display_text` then clips head and tail at `OUTPUT_KEEP_BYTES`
+    (64 KiB) with `clip_middle` (254); `clip_middle`/`clip_bounds` (236-259) are private here.
+- **Screen reader / linear** (`rust/fontaine-tui/src/linear.rs`): `label` (226) prints the compact
   one-line entry with the output tail; `expanded_card` (317) prints a settled card whole and is
-  what Ctrl-O prints in screen-reader mode (`transcript_print`, 380) and what Alt+PgUp prints.
+  what Ctrl-O prints in screen-reader mode (`transcript_print`, 381) and what Alt+PgUp prints.
 - **Approval prompt** — `ApprovalRequest` (`rust/fontaine-sdk/src/core/permissions/approver.rs:18`)
   carries the raw `args: Value` and a `summary` built by `permissions::summarize(tool, args)`
   (`rust/fontaine-sdk/src/core/permissions.rs:454`): per-tool keys (the command with its `cwd`,
   the path, the URL, the query, `lsp`'s operation and position, the `ask_user_question` headers)
   falling back to `args.to_string()`. `Approval::body`
-  (`rust/fontaine-tui/src/approval.rs:262`) prints only `summary`, the diff preview and the reason.
+  (`rust/fontaine-tui/src/approval.rs:288`) prints only `summary`, the diff preview and the reason.
   The SDK builds the request in `permissions/prompt.rs:484`.
-- **Remote wire** — `mirror::Entry::Tool` (`rust/fontaine-remote/src/mirror.rs:107`) carries
-  `summary`, `call`, `output`, `diff`; `mirror::Dialog::Approval` (355) carries `tool`, `summary`,
+- **Remote wire** — `mirror::Entry::Tool` (`rust/fontaine-remote/src/mirror.rs:146`) carries
+  `summary`, `call`, `output`, `diff`; `mirror::Dialog::Approval` (352) carries `tool`, `summary`,
   `reason`, `choices`, `preview`, `proposed_rule`. The host serializes from `transcript::Entry`
-  (`to_wire`, `rust/fontaine-tui/src/remote/event.rs:194`), caps every text field at `FIELD_CAP`
-  (256 KiB) in `capped` (93) / `capped_dialog` (50), and builds the dialog in
-  `App::device_dialog` (`rust/fontaine-tui/src/app.rs:2453`). An attached terminal decodes the
+  (`to_wire`, `rust/fontaine-tui/src/remote/event.rs:190`), caps every text field at `FIELD_CAP`
+  (256 KiB) in `capped` (94) / `capped_dialog` (50), and builds the dialog in
+  `App::device_dialog` (`rust/fontaine-tui/src/app.rs:2447`). An attached terminal decodes the
   wire entry back through `from_wire` (`rust/fontaine-tui/src/remote/client_ui.rs:129`) and the
-  dialog through `install` (377), which builds a local `ApprovalRequest` with `args: Value::Null`.
+  dialog through `install` (372), which builds a local `ApprovalRequest` with `args: Value::Null`.
 - **Android** — reads `fontaine_remote::mirror::Entry` directly. `select::blocks`
   (`rust/fontaine-android/src/select.rs:160`) draws a tool block as `[tool] summary - mark`, the
   failed/denied reason, up to `TOOL_OUTPUT_LINES` (6, line 13) lines of output and the waiting tail;
@@ -90,8 +90,10 @@ pub fn arg_rows(args: &Value, shown: &[&str]) -> String;
 - `clip_middle`/`clip_bounds` move out of `transcript.rs` with `keep` as a parameter; `keep_output`
   and `keep_reasoning` pass `OUTPUT_KEEP_BYTES` and keep their own constant (64 KiB, the same
   value; the two are independent budgets).
-- The clip notice is a row in the returned string, not a separate flag: every surface that prints
-  the rows — card, expanded card, approval prompt, wire, Android — shows it.
+- The clip notice is a row in the returned string, not a separate flag: the card, the expanded
+  card, the approval prompt and the wire print the rows whole, so the notice comes with them.
+  Android prints only the first `TOOL_ARG_LINES` rows and marks the rest `… N more rows`, which
+  stands in for the notice whenever the notice row is past them.
 - Rows follow the argument object's order, which `serde_json`'s `preserve_order` keeps as the
   model sent it.
 - A multi-line value (a command, a file body) stays multi-line inside its row: continuation lines
@@ -129,7 +131,7 @@ beside the text they feed:
 ```rust
 /// The summary line and the argument keys it already shows; `None` for the keys when the line is
 /// the whole argument object.
-fn summary_parts(tool: &str, args: &Value) -> (String, Option<&'static [&'static str]>);
+fn summary_parts(tool: &str, args: &Value) -> (String, Option<Vec<&'static str>>);
 
 /// `args` as `key: value` rows for the keys the summary line does not show; empty when it shows
 /// them all.
@@ -137,8 +139,9 @@ pub fn other_args(tool: &str, args: &Value) -> String;
 ```
 
 Each arm names the keys it reads: shell class and `powershell` → `["command", "cwd"]`;
-`read`/`write`/`edit`/`notebook_edit` → `["path"]`; `lsp` → `["path", "operation", "line",
-"character"]`; `webfetch` → `["url"]`; `websearch` → `["query"]`; `memory` → `["topic"]`;
+`read`/`write`/`edit`/`notebook_edit` → `["path"]`; `lsp` → `["path"]` and, per call, only what
+its line printed — `"operation"` when it is a string, `"line"` and `"character"` together when
+both are numbers; `webfetch` → `["url"]`; `websearch` → `["query"]`; `memory` → `["topic"]`;
 `glob`/`grep` → `["pattern", "path"]`; `ls` → `["path"]`; `advisor` → `["question"]`;
 `ask_user_question` → `["questions"]`. When an arm's key is missing or not a string it falls back
 to `args.to_string()` with no keys (no rows), as does every other tool, with two exceptions that
@@ -224,8 +227,9 @@ cut on the screen-reader line.
   `from_wire` copies it into the terminal's `transcript::Entry::Tool`.
 - **Android transcript.** `select::blocks`' tool arm adds the first `TOOL_ARG_LINES` (6) lines of
   `args` as a dim part (`ColorTag::Dim`) right under the header line, with `… N more rows` when
-  cut; it joins `copy`, as everything shown in a block does. An entry from an older host has empty
-  `args` and no part.
+  cut; it joins `copy`, as everything shown in a block does. The clip-notice row is the last of
+  `args`, so it shows on Android only when the clipped rows fit in six; otherwise `… N more rows`
+  marks the cut. An entry from an older host has empty `args` and no part.
 - **Android approval.** `DialogView::Approval` gains `args: &'a str`, filled by `mirror::view` from
   the dialog; `ui/overlays.rs` draws it wrapped under the summary, before the reason and diff.
 
@@ -241,8 +245,9 @@ cut on the screen-reader line.
    `summary_parts` + `summarize`, add `pub fn other_args(tool, args) -> String`; tests that the
    summary text is unchanged for every arm — including `ls` with no `path` (`"."`) and
    `ask_user_question` with no string header (raw JSON) — and that `other_args` excludes exactly
-   the keys each arm shows (shell `cwd`, `ls` `path`, `glob` `path`, `lsp` position) and is empty
-   for the fallback, including header-less `ask_user_question`. Add `arg_rows` to `ApprovalRequest`
+   the keys each arm shows (shell `cwd`, `ls` `path`, `glob` `path`, `lsp` position when both
+   numbers), keeps an `lsp` call's lone `line` and non-string `operation`, and is empty for the
+   fallback, including header-less `ask_user_question`. Add `arg_rows` to `ApprovalRequest`
    (`permissions/approver.rs`) and fill it in `permissions/prompt.rs`.
 3. **Transcript** — `rust/fontaine-tui/src/transcript.rs`: switch `keep_output`/`keep_reasoning` to
    `preview::clip_middle`, add `shown_keys`, `keep_args`, the `args` field, `on_event`, and the
@@ -260,8 +265,9 @@ cut on the screen-reader line.
    `rust/fontaine-tui/src/app.rs`: `device_dialog`; `rust/fontaine-tui/src/remote/client_ui.rs`:
    `from_wire` and `install`.
 7. **Android** — `rust/fontaine-android/src/select.rs` (arg rows part in the tool block),
-   `rust/fontaine-android/src/mirror.rs` (`DialogView::Approval.args`), `rust/fontaine-android/src/ui/overlays.rs`
-   (draw the rows), and the `Entry::Tool` literals in its tests.
+   `rust/fontaine-android/src/app.rs` (`DialogView::Approval.args`), `rust/fontaine-android/src/mirror.rs`
+   (fill it), `rust/fontaine-android/src/ui/overlays.rs` (draw the rows), and the `Entry::Tool`
+   literals in its tests.
 8. **Docs** — see below.
 9. **Checks** — `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo nextest
    run`, `cargo test --doc`.
@@ -280,10 +286,11 @@ cut on the screen-reader line.
 - `rust/fontaine-tui/src/remote/client_ui.rs` — `from_wire`, `install`.
 - `rust/fontaine-tui/src/app.rs` — `device_dialog`.
 - `rust/fontaine-remote/src/mirror.rs` — `Entry::Tool.args`, `Dialog::Approval.args`.
-- `rust/fontaine-android/src/select.rs`, `mirror.rs`, `ui/overlays.rs` — Android display.
+- `rust/fontaine-android/src/select.rs`, `app.rs`, `mirror.rs`, `ui/overlays.rs` — Android display.
 - `rust/fontaine/src/acp/approver.rs`, `rust/fontaine-tui/examples/live_area.rs`,
   `rust/fontaine-sdk/tests/**` — struct literals.
 - `docs/tui.md`, `docs/terminal.md`, `docs/android.md`.
+- `CHANGELOG.md` — the `## [Unreleased]` entry.
 
 ## Trade-offs
 
@@ -303,9 +310,6 @@ cut on the screen-reader line.
 - **`write`/`edit` content stays in the rows, capped.** Excluding `content` when a diff preview
   exists would mean one more hidden-argument exception to explain, for a call whose diff is only
   the change and not the whole file. The 64 KiB cap bounds it.
-- **The compact transcript and Android's block stay compact.** The transcript card is a row per
-  call by design; Android's block shows the first six rows for the same reason it shows the first
-  six output lines, and an older host's entries simply have none.
 - **Which keys are "already shown" is stated twice, once where each summary is built.** The TUI's
   `call_text` (first of `SUMMARY_KEYS`) and the SDK's `summarize` (per-tool) are already two
   different lines; unifying them would change one of the two UIs. Each names its own keys beside
@@ -327,6 +331,8 @@ cut on the screen-reader line.
   before any diff or output.
 - `docs/android.md`: the tool block (around line 195) shows the call's other arguments (first six
   rows, as its output); the docked approval card (around line 168) shows them too.
+- `CHANGELOG.md`: the entry under `## [Unreleased]` for the change — the call's other arguments on
+  the transcript card, the approval prompt, an attached terminal and the Android app (#1049).
 
 ## Testing Strategy
 
@@ -337,7 +343,8 @@ Unit tests, all deterministic and offline:
   adding the marker row, empty object, non-object) and `clip_middle` at a given `keep`.
 - **`core::permissions`** — every `summarize` arm keeps its exact text (the existing tests), including
   `ls` with no `path` (`"."`) and `ask_user_question` with no string header (raw JSON); `other_args`
-  per arm; the fallback tool and header-less `ask_user_question` have none.
+  per arm, including an `lsp` call with a lone `line` and one with a non-string `operation`; the
+  fallback tool and header-less `ask_user_question` have none.
 - **`transcript`** — a `ToolCall` keeps its rows (`ls` with `depth`/`hidden`, `shell` with
   `timeout_secs`, `todo_write` with `todos`); no row repeats the call's key; a raw-JSON-fallback
   call has none; `verbose_render` shows the rows on an unfolded card and not on a folded one or on
@@ -360,14 +367,16 @@ Unit tests, all deterministic and offline:
 
 ## Manual Verification
 
-1. `cargo run -p fontaine` in tmux, `/mode manual`, ask the model to "list the files in `rust/`
-   with depth 1 so I can see the crates" and to "run `cargo build` with a 300 second timeout",
-   and approve the `shell` call when prompted. Expect the approval prompt to show `timeout_secs: 300`
-   under the call line, and Ctrl-O on the settled `ls` card to show `depth: 1` with no `path:` row
-   repeated. Why not automated: the prompt's and the view's layout in a real terminal, where
-   wrapping and the live area are involved, is what a human has to see; the row content itself is
-   covered by the unit tests above.
-2. With the same session, `fontaine attach` from a second terminal, ask for one more `shell` call
-   with `timeout_secs` (for example `cargo build` with a 300 second timeout) and check the attached
-   terminal's approval prompt and transcript view show the rows. Why not automated: the two-process
-   attach path is exercised by integration tests for content but its terminal layout is not.
+1. `cargo run -p fontaine -- --permission-mode manual` in tmux, ask the model to "list the files
+   in `rust/` with depth 1 so I can see the crates" and to "run `cargo build` with a 300 second
+   timeout", and approve the `shell` call when prompted. Expect the approval prompt to show
+   `timeout_secs: 300` under the call line, and Ctrl-O on the settled `ls` card to show `depth: 1`
+   with no `path:` row repeated. Why not automated: the prompt's and the view's layout in a real
+   terminal, where wrapping and the live area are involved, is what a human has to see; the row
+   content itself is covered by the unit tests above.
+2. In the same session, `/remote-control-session` to show a ticket, then in a second terminal
+   `cargo run -p fontaine -- attach <ticket>` and answer the host's pairing confirmation with a local
+   `y`. Ask for one more `shell` call with `timeout_secs` (for example `cargo build` with a 300
+   second timeout) and check the attached terminal's approval prompt and transcript view show the
+   rows. Why not automated: the two-process attach path is exercised by integration tests for
+   content but its terminal layout is not.
