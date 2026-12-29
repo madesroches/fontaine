@@ -37,8 +37,8 @@ priority ladder the docs already promised.
   in what remains, and hands the whole span list to `Paragraph`, which clips the row on the right
   mid-segment.
 - `docs/tui.md` documents segment behavior that does not exist ("On a narrow terminal the segments
-  are kept in preference to the key hint, goal, scheduled and agent counts", `:130`; "The row clips
-  on the right when the line is wider", `:243`), and `docs/remote.md:44-56` tabulates the
+  are kept in preference to the key hint, goal, scheduled and agent counts", `:173`; "The row clips
+  on the right when the line is wider", `:242`), and `docs/remote.md:44-56` tabulates the
   `remote: …` texts.
 
 ## Design
@@ -54,9 +54,10 @@ opencode-go/deepseek-v4.1-flash · 5h 11% (15:05) · 7d 39% (Sun) · month 32% (
 ```
 
 - `quota_runs(app, role)` computes `account_of(&app.session.model)` and passes it down.
-- The guardian is compared against the same account and so keeps its label: a guardian on the main
-  account is not shown at all (`ui/mod.rs:1735-1750`), so the shown guardian's account is never the
-  one the bar's model ref names. `guardian kimi · 5h 82% (15:00) · …` is unchanged.
+- The guardian goes through the same comparison, not an exemption: a guardian on the main account
+  is not shown at all (`ui/mod.rs:1735-1750`), so its account is never the one the bar's model ref
+  names, and its label survives unless the quota source's name happens to equal that account.
+  `guardian kimi · 5h 82% (15:00) · …` is unchanged.
 - A main quota whose label differs from the model ref's account (an account named `work` with
   provider `kimi`) keeps the label.
 
@@ -81,7 +82,7 @@ keeps `snapshot.remote` a plain string, so `{remote}` and `ctx.remote()` stay a 
 | starting | `⇄` | dim |
 | on, a binding waiting for its controller, or no binding and no live ticket | `⇄` | dim |
 | a binding connected | `⇄ <label>` | dim |
-| a live ticket | `⇄ ticket` | dim |
+| a live ticket | `ticket` as a word (`⇄ ticket`, or `⇄ Pixel 6a · ticket` beside bindings) | dim |
 | a binding unbound | `⇄ <label> unbound` | warning |
 | a binding replaced by a newer pairing | `⇄ <label> restart` | warning |
 | several bindings | the words above joined with ` · ` (`⇄ Pixel 6a · Pixel 8`) | warning if any is broken |
@@ -91,8 +92,10 @@ keeps `snapshot.remote` a plain string, so `{remote}` and `ctx.remote()` stay a 
   still just `⇄`. The scope word `project` and the verb `waiting for` are gone, so a label appears
   only when its binding can answer.
 - The state-to-word mapping is a pure `binding_word(label, state, inert, replaced) -> Option<(String,
-  bool)>`; `binding_text` pairs each bound binding with its dialer state, `indicator_text` joins the
-  words with the ticket and the terminal count. Each is unit-testable without a `Running`.
+  bool)>`; `binding_text` pairs each bound binding with its dialer state, and `indicator_text` joins
+  the binding words, appends `ticket` when a ticket is live, then the terminal count — the ticket is
+  a word like any other, so a waiting binding with a live ticket is `⇄ ticket` and a connected one
+  with a live ticket is `⇄ Pixel 6a · ticket`. Each is unit-testable without a `Running`.
 - The attached terminal's own bar keeps its words `attached` / `reconnecting…` (dim), wrapped in
   `RemoteIndicator`; that is the device's local attachment state, not the host's remote-control
   segment.
@@ -141,7 +144,13 @@ The issue's example state becomes:
    runs plus the drop loop), keeping the badges and the tail-run truncation.
 6. Update the integration tests that assert `remote: …` (`tests/remote.rs`,
    `tests/remote_binding.rs`).
-7. Docs and changelog (below).
+7. `tests/common/mod.rs`: re-point `Ui::idle()`'s marker off the idle hint — `shift+tab mode ·` sits
+   in the `hint` group the elision drops from the harness's 120-column row — onto a group that never
+   drops, the mode chip. Its callers (`tests/agents.rs`, `tests/rewind.rs`, `tests/sessions.rs` and
+   the rest of the routed suite) then need no edit; update the waits and assertions that read
+   idle-hint text itself (`tests/tui.rs`, and the `shift+tab mode · /add-dir` waits in
+   `tests/hooks.rs` and `tests/statusline.rs` if their row drops the hint).
+8. Docs and changelog (below).
 
 ## Files to Modify
 
@@ -151,6 +160,8 @@ The issue's example state becomes:
 - `rust/fontaine-tui/src/remote/client_ui.rs`
 - `rust/fontaine-tui/tests/remote.rs`
 - `rust/fontaine-tui/tests/remote_binding.rs`
+- `rust/fontaine-tui/tests/common/mod.rs`
+- `rust/fontaine-tui/tests/tui.rs`
 - `docs/tui.md`, `docs/remote.md`, `CHANGELOG.md`
 
 ## Trade-offs
@@ -191,8 +202,8 @@ Unit tests in `rust/fontaine-tui` (`cargo nextest run -p fontaine-tui`):
   shows the dropped label beside the model ref.
 - `ui/remote.rs`: `binding_word` for every state (waiting → nothing, connected → label,
   inert/unbound → `<label> unbound` + broken, replaced → `<label> restart` + broken) and
-  `indicator_text` for the empty, ticket, device-count, several-binding and broken combinations;
-  the icon measures one column.
+  `indicator_text` for the empty, ticket, device-count, several-binding, words-plus-ticket
+  (`⇄ Pixel 6a · ticket`) and broken combinations; the icon measures one column.
 - `statusbar.rs` draw: a scripted line of groups at decreasing widths renders whole-group prefixes;
   the default bar drops `hint`, `cost`, `context`, `remote`, … in that order; group 0 is never
   dropped; a tail `{command}` run is still left-cut in what the kept groups leave; every width from
@@ -210,6 +221,8 @@ Integration tests (headless-driven TUI, `rust/fontaine-tui/tests`):
   `⇄ Pixel`; a replaced binding shows `⇄ Pixel restart`; `/remote-control-project off` removes the
   segment. These drive the real dialers, so they reach `binding_text` and `sync_remote`, which no
   unit test can.
+- The harness moves with them: `Ui::idle()` gates on the mode chip, so the existing routed tests,
+  which all wait on it at 120 columns, are the check that the dropped hint no longer stalls them.
 
 Manual verification: none needed — every state above is drawn through `TestBackend` or the
 integration harness.
