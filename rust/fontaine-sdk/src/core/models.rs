@@ -1329,12 +1329,11 @@ impl Switcher {
         Cf: std::future::Future<Output = Result<T, E>>,
     {
         let unresolved = &unresolved;
-        let start = chain.active();
         let start_class: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
         let mut through = chain
             .run_through(
                 settle,
-                |index, _| {
+                |index, fallback| {
                     let reference = &chain.entries[index];
                     let start_class = &start_class;
                     async move {
@@ -1347,14 +1346,12 @@ impl Switcher {
                             }
                             Ok((handle, _)) => Ok(Ok(handle)),
                             Err(e) if e.unusable() => {
-                                if index == start
-                                    && let Some(class) = e.class()
-                                {
+                                if !fallback && let Some(class) = e.class() {
                                     let _ = start_class.set(class);
                                 }
                                 Ok(Err(unresolved(reference, e)))
                             }
-                            Err(e) if index == start => Err(unresolved(reference, e)),
+                            Err(e) if !fallback => Err(unresolved(reference, e)),
                             Err(e) => Ok(Err(unresolved(reference, e))),
                         }
                     }

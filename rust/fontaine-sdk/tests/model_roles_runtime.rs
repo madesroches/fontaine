@@ -7,8 +7,8 @@ mod common;
 use std::ffi::OsString;
 use std::sync::Arc;
 
-use common::World;
-use common::runtime::build_with_models;
+use common::runtime::{build_with_approver, build_with_models};
+use common::{Recording, World};
 use fontaine_sdk::core::agent::AgentRuntime;
 use fontaine_sdk::core::config::PermissionMode;
 use fontaine_sdk::core::models::{self, ResolveParams, Switcher};
@@ -305,14 +305,67 @@ async fn model_saves_a_typed_reference_but_not_over_a_role_or_a_list() {
     assert_eq!(runtime.models.main_chain.entries.len(), 2);
 }
 
-fn compaction_models(world: &World, accounts: &str) -> AgentRuntime {
+#[tokio::test]
+async fn switching_to_a_role_walks_past_a_first_entry_with_no_credential() {
+    let free = list_and_chat("m1", "served").await;
+    let w = World::new();
+    w.user_file(&format!(
+        "[accounts.locked]\nkind = \"anthropic\"\nmodels = [\"claude-haiku-4-5\"]\n\n[accounts.free]\nkind = \"openai-compatible\"\nbase_url = \"{}\"\nmodels = [\"m1\"]\n\n[models.roles]\nmain = [\"free/m1\"]\ncoding = [\"locked/claude-haiku-4-5\", \"free/m1\"]\n",
+        free.uri()
+    ));
+    let config = w.load().unwrap();
+    let lookup: fontaine_sdk::core::agent::EnvLookup = Arc::new(env);
+    let resolved = models::resolve(&ResolveParams {
+        config: &config,
+        data_dir: &w.data,
+        env: lookup.clone(),
+        model_override: None,
+        session_id: None,
+    })
+    .await
+    .unwrap();
+    let switcher = Switcher::new(config, w.data.clone(), lookup, None);
+    let approver = Arc::new(Recording::default());
+    let mut runtime = build_with_approver(
+        &w,
+        PermissionMode::Manual,
+        resolved,
+        Some(switcher),
+        false,
+        Default::default(),
+        Some(w.config.join("config.toml")),
+        approver.clone(),
+    );
+    let switched = runtime.switch_main_model("coding").await.unwrap();
+    assert_eq!(switched.reference, "free/m1");
+    assert_eq!(runtime.models.main_chain.role.as_deref(), Some("coding"));
+    assert_eq!(runtime.models.main_chain.active(), 1);
+    assert_eq!(runtime.models.main.reference.to_string(), "free/m1");
+    let warnings = approver.warnings();
+    assert!(
+        warnings
+            .iter()
+            .any(|w| w.contains("coding: skipping locked/claude-haiku-4-5")),
+        "{warnings:?}"
+    );
+    assert!(
+        warnings.iter().any(|w| w.contains("no credential")),
+        "{warnings:?}"
+    );
+}
+
+fn compaction_models(
+    world: &World,
+    accounts: &str,
+    entries: &str,
+) -> (AgentRuntime, Arc<Recording>) {
     use fontaine_sdk::core::model_roles::ModelChain;
     use fontaine_sdk::core::models::{GuardianChoice, ModelHandle, ModelRef, Models};
     use rig_core::catalog::Catalog;
     use rig_core::test_utils::{MockCompletionModel, MockTurn};
 
     world.user_file(&format!(
-        "{accounts}[models.roles]\ncompaction = [\"quota/q1\", \"ok/o1\"]\n"
+        "{accounts}[models.roles]\ncompaction = {entries}\n"
     ));
     let mut spec = (*Catalog::builtin()
         .resolve("openai/gpt-4o-mini")
@@ -336,7 +389,8 @@ fn compaction_models(world: &World, accounts: &str) -> AgentRuntime {
     };
     let config = world.load().unwrap();
     let switcher = Switcher::new(config, world.data.clone(), Arc::new(env), None);
-    let runtime = build_with_models(
+    let approver = Arc::new(Recording::default());
+    let runtime = build_with_approver(
         world,
         PermissionMode::Manual,
         models,
@@ -344,6 +398,7 @@ fn compaction_models(world: &World, accounts: &str) -> AgentRuntime {
         false,
         Default::default(),
         None,
+        approver.clone(),
     );
     let mut conversation = rig_memory::load(
         &runtime.session.store(),
@@ -368,7 +423,7 @@ fn compaction_models(world: &World, accounts: &str) -> AgentRuntime {
         &mut conversation,
     )
     .unwrap();
-    runtime
+    (runtime, approver)
 }
 
 #[tokio::test]
@@ -395,13 +450,14 @@ async fn compaction_runs_on_its_role_and_falls_through_when_the_summary_request_
         .mount(&ok)
         .await;
     let w = World::new();
-    let runtime = compaction_models(
+    let (runtime, approver) = compaction_models(
         &w,
         &format!(
             "[accounts.quota]\nkind = \"openai-compatible\"\nbase_url = \"{}\"\nmodels = [\"q1\"]\n\n[accounts.ok]\nkind = \"openai-compatible\"\nbase_url = \"{}\"\nmodels = [\"o1\"]\n\n",
             quota.uri(),
             ok.uri()
         ),
+        "[\"quota/q1\", \"ok/o1\"]",
     );
     let asked = || CompactReason::Asked {
         focus: String::new(),
@@ -414,6 +470,37 @@ async fn compaction_runs_on_its_role_and_falls_through_when_the_summary_request_
     assert_eq!(quota.received_requests().await.unwrap().len(), 1);
     assert_eq!(ok.received_requests().await.unwrap().len(), 1);
     assert_eq!(runtime.role_chain("compaction").unwrap().active(), 1);
+
+    // A run-time move the job cannot classify keeps the quota wording and class.
+    let warnings = approver.warnings();
+    assert!(
+        warnings.iter().any(
+            |w| w.contains("compaction: quota/q1 is out of quota (quota); continuing on ok/o1")
+        ),
+        "{warnings:?}"
+    );
+    {
+        use fontaine_sdk::core::ledger::Record;
+        let records = runtime.state.ledger.read().unwrap();
+        let fell: Vec<_> = records
+            .iter()
+            .filter_map(|entry| match &entry.record {
+                Record::ModelFellThrough {
+                    role,
+                    from,
+                    to,
+                    class,
+                    ..
+                } => Some((role.as_deref(), from.as_str(), to.as_str(), class.as_str())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            fell,
+            [(Some("compaction"), "quota/q1", "ok/o1", "quota")],
+            "{records:?}"
+        );
+    }
 
     // The spend is recorded against the role and the entry that served.
     let rows = runtime.state.usage.ledger().by_model();
@@ -448,6 +535,83 @@ async fn compaction_runs_on_its_role_and_falls_through_when_the_summary_request_
         "{again:?}"
     );
     assert_eq!(quota.received_requests().await.unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn compaction_skips_a_first_entry_with_no_credential_and_classifies_the_move() {
+    use fontaine_sdk::core::ledger::Record;
+    use fontaine_sdk::core::session::{CompactReason, CompactResult};
+
+    let ok = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/chat/completions"))
+        .respond_with(ResponseTemplate::new(200).set_body_json({
+            let mut body = fontaine_testkit::openai::text("SUMMARY");
+            body["id"] = json!("c1");
+            body["model"] = json!("o1");
+            body["usage"] =
+                json!({"prompt_tokens": 700, "completion_tokens": 30, "total_tokens": 730});
+            body
+        }))
+        .mount(&ok)
+        .await;
+    let w = World::new();
+    let (runtime, approver) = compaction_models(
+        &w,
+        &format!(
+            "[accounts.locked]\nkind = \"anthropic\"\nmodels = [\"claude-haiku-4-5\"]\n\n[accounts.ok]\nkind = \"openai-compatible\"\nbase_url = \"{}\"\nmodels = [\"o1\"]\n\n",
+            ok.uri()
+        ),
+        "[\"locked/claude-haiku-4-5\", \"ok/o1\"]",
+    );
+    let result = runtime
+        .compact_with(CompactReason::Asked {
+            focus: String::new(),
+        })
+        .await;
+    assert!(
+        matches!(result, CompactResult::Compacted { .. }),
+        "{result:?}"
+    );
+    assert_eq!(ok.received_requests().await.unwrap().len(), 1);
+    assert_eq!(runtime.role_chain("compaction").unwrap().active(), 1);
+    let warnings = approver.warnings();
+    assert!(
+        warnings
+            .iter()
+            .any(|w| w.contains("compaction: skipped locked/claude-haiku-4-5")),
+        "{warnings:?}"
+    );
+    assert!(
+        warnings.iter().any(|w| w.contains(
+            "compaction: locked/claude-haiku-4-5 is unavailable (setup); continuing on ok/o1"
+        )),
+        "{warnings:?}"
+    );
+    let records = runtime.state.ledger.read().unwrap();
+    let fell: Vec<_> = records
+        .iter()
+        .filter_map(|entry| match &entry.record {
+            Record::ModelFellThrough {
+                role,
+                from,
+                to,
+                class,
+                ..
+            } => Some((role.as_deref(), from.as_str(), to.as_str(), class.as_str())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        fell,
+        [(
+            Some("compaction"),
+            "locked/claude-haiku-4-5",
+            "ok/o1",
+            "setup"
+        )],
+        "{records:?}"
+    );
 }
 
 mod advisor {

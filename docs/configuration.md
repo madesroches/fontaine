@@ -726,16 +726,18 @@ account or CLI that cannot even be resolved (a missing credential or an unset `a
 unsigned `opencode-go` account, a `claude-subscription` CLI that is missing, too old, not signed
 in or on the wrong plan, a listing that fails or times out, a model the account does not offer or
 refuses, or a credit-billed `claude-subscription` model). A 400, 413 or 422, a 5xx, a transport
-error, a `claude-subscription` `Protocol` or `SetupTimeout` failure and a usage-credit billing
-report never move on — a `claude-subscription` listing that fails that way stops the run too —
-and neither do Fontaine's own token and cost budgets, which are your limit and not the
-account's.
+error, a `claude-subscription` `Protocol` or `SetupTimeout` failure at request time and a
+usage-credit billing report never move on, and neither do Fontaine's own token and cost budgets,
+which are your limit and not the account's.
 
 - An entry that cannot serve is skipped when the list is resolved as well, before any model call:
   a skip at session start is a startup warning, and one at `/model` or a subagent spawn is warned
   as it is passed over. A subagent spawn that ends on an entry that served records each entry it
   skipped in the session log and the audit log, as does a list that moves at run time. A broken
-  entry — an unknown account, an unreadable `[accounts.x]` — is never skipped.
+  entry — an unknown account, an unreadable `[accounts.x]` — or a `claude-subscription` `Protocol`
+  or `SetupTimeout` listing failure stops a list being resolved (at session start, `/model` or a
+  subagent spawn) and stops a run-time walk that starts on the failing entry; a later entry's
+  resolve failure is skipped with a warning at run time.
 - The main conversation moves its agent to the next entry and continues the turn there. A warning
   names both models and the switch is recorded in the session log and the audit log. The entry
   that worked becomes the one later turns start on.
