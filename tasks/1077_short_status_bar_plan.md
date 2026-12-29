@@ -108,13 +108,14 @@ two accounts. Then:
 
 - Total the non-tail width of every group against the row the badges leave.
 - While that total exceeds the row, drop the rightmost group holding no tail run, never group 0 (the
-  mode chip): the line stays a prefix of its groups, never a mid-segment cut.
+  mode and vim chips): the line stays a prefix of its groups, never a mid-segment cut.
 - A group holding a tail run is never dropped; tail runs are then cut from the left to what the
   kept groups and badges leave, exactly as today (`truncate_row`), so a long command line still
   shows its end.
 - The default template's order is the priority ladder: `hint`, `cost`, `context`, `remote`, `goal`,
   `bug_drafts`, `scheduled`, `jobs`, `agents`, `effort`, `quota.guardian`, `quota`, `model`,
-  `location`, `vim`, with `mode` last to go. A script's own order is its ladder; nothing in the
+  `location`, with the first group (`mode` and `vim`, which the template writes side by side with
+  no ` · ` between them) never dropped. A script's own order is its ladder; nothing in the
   mechanism knows the default template.
 - Group 0 wider than the row is clipped by the row as today; the bar never renders empty.
 - A segment's own text stays atomic: `kimi · 5h 40%` drops as one group, not window by window,
@@ -137,19 +138,27 @@ The issue's example state becomes:
 3. `ui/remote.rs`: add `binding_word`, rewrite `binding_text` to return each non-waiting binding's
    word and broken flag, rewrite `indicator_text` to return `(String, bool)`, and have
    `sync_remote` set `RemoteIndicator::warning` / `::dim` (with `Starting` → `⇄`). Assert in a unit
-   test that `Span::raw("⇄").width() == 1` (the width the bar budgets with); should the glyph ever
-   measure 2, use `↔` instead.
+   test that `Span::raw("⇄").width() == 1` (the width the bar budgets with).
 4. `remote/client_ui.rs`: wrap `attached` / `reconnecting…` in `RemoteIndicator::dim`.
 5. `statusbar.rs`: rewrite `draw`'s width accounting into group elision (a `groups` helper over the
    runs plus the drop loop), keeping the badges and the tail-run truncation.
 6. Update the integration tests that assert `remote: …` (`tests/remote.rs`,
    `tests/remote_binding.rs`).
-7. `tests/common/mod.rs`: re-point `Ui::idle()`'s marker off the idle hint — `shift+tab mode ·` sits
-   in the `hint` group the elision drops from the harness's 120-column row — onto a group that never
-   drops, the mode chip. Its callers (`tests/agents.rs`, `tests/rewind.rs`, `tests/sessions.rs` and
-   the rest of the routed suite) then need no edit; update the waits and assertions that read
-   idle-hint text itself (`tests/tui.rs`, and the `shift+tab mode · /add-dir` waits in
-   `tests/hooks.rs` and `tests/statusline.rs` if their row drops the hint).
+7. `tests/common/mod.rs`: re-point `Ui::idle()`'s marker off the idle hint — `shift+tab mode ·`
+   sits in the `hint` group the elision drops from the harness's 120-column row — onto two signals
+   the elision cannot remove. The first is the mode chip, group 0, which never drops: match any of
+   the five labels `statusbar::mode_label` returns (`manual`, `⏵⏵ accept edits on`,
+   `⏵⏵ auto mode on`, `⏵⏵⏵ AFK mode on`, `dontAsk`) so the wait holds in every mode, not only the
+   manual ones. The second is the absence of the `Working…` row `src/spinner.rs` draws while a turn
+   or a viewed agent is running, read from the live area (`Ui::live()`), because the chip is drawn
+   on every frame and would otherwise satisfy `idle()` on the first one; both go in `idle()`'s doc
+   comment. Its callers (`tests/agents.rs`, `tests/rewind.rs`, `tests/sessions.rs` and the rest of
+   the routed suite) then need no edit; update the waits and assertions that read idle-hint text
+   itself: the `shift+tab mode` reads in `tests/tui.rs`, including the
+   `!live.contains("shift+tab mode ·")` running-turn waits (`:1328`, `:1866`, `:1952`), which become
+   a positive check for the `Working…` row, and the `shift+tab mode · /add-dir` waits and
+   `!contains` assertions in `tests/hooks.rs` and `tests/statusline.rs`, which move to the mode chip
+   or `Ui::idle()`.
 8. Docs and changelog (below).
 
 ## Files to Modify
@@ -162,6 +171,8 @@ The issue's example state becomes:
 - `rust/fontaine-tui/tests/remote_binding.rs`
 - `rust/fontaine-tui/tests/common/mod.rs`
 - `rust/fontaine-tui/tests/tui.rs`
+- `rust/fontaine-tui/tests/hooks.rs`
+- `rust/fontaine-tui/tests/statusline.rs`
 - `docs/tui.md`, `docs/remote.md`, `CHANGELOG.md`
 
 ## Trade-offs
@@ -221,8 +232,9 @@ Integration tests (headless-driven TUI, `rust/fontaine-tui/tests`):
   `⇄ Pixel`; a replaced binding shows `⇄ Pixel restart`; `/remote-control-project off` removes the
   segment. These drive the real dialers, so they reach `binding_text` and `sync_remote`, which no
   unit test can.
-- The harness moves with them: `Ui::idle()` gates on the mode chip, so the existing routed tests,
-  which all wait on it at 120 columns, are the check that the dropped hint no longer stalls them.
+- The harness moves with them: `Ui::idle()` gates on the mode chip and the absence of the
+  `Working…` row, so the existing routed tests, which all wait on it at 120 columns, are the check
+  that a dropped hint no longer stalls them and that an idle wait still waits for a turn.
 
 Manual verification: none needed — every state above is drawn through `TestBackend` or the
 integration harness.
