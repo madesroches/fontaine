@@ -205,15 +205,11 @@ Keys:
 | Detail (marketplace), offered row | Enter, `i` | Install("<name>@<marketplace>") on a row not installed; a notice on one already installed |
 | Detail | Esc | back to the list |
 
-`a` on a row reading `off ([plugins] auto_update)` sends no request and sets no `busy`: the screen
-shows an immediate non-failed notice that `[plugins] auto_update = false` governs, and nothing
-reaches the ledger. A flip's notice is worded from the resulting effective state, so it never reads
-`on` while the global flag blocks the entry.
-
-The `U` (`Update { only: None }`) notice is the per-plugin outcome lines — `moved to <pin>`,
-`already up to date (<pin>)`, `cancelled`, or the error — one per plugin in order, joined into the
-single notice, with `failed: true` when any plugin failed or the registry could not be read, and
-`failed: false` otherwise; with no plugins installed it is `no plugins are installed`.
+The `U` (`Update { only: None }`) notice is the per-plugin outcome lines — `plugin \`{name}\` moved
+to <pin>`, `plugin \`{name}\` is already up to date (<pin>)`, `update of \`{name}\` cancelled`, or
+`/plugin update {name}: <error>` — one per plugin in order, joined into the single notice, with
+`failed: true` when any plugin failed or the registry could not be read, and `failed: false`
+otherwise; with no plugins installed it is `no plugins are installed`.
 
 Every request sets `busy` (keys ignored except Esc, as accounts/roles); `Outcome::Notice` clears
 it and `Outcome::Rows` on its own does not, as with accounts and roles. The host delivers one
@@ -297,8 +293,13 @@ screen, which returns unchanged when the dialog closes.
   (:641-647: the description keeps the bare form printing the list and points at `/plugins` for the
   screen), and `Command::Plugins`'s doc comment (:68), are reworded to describe the dialog.
 - `Command::Plugins.device_refused()` becomes `NotMirrored { what: "is a form or flow a device
-  cannot show yet", issue: 907 }`, joining `Accounts`/`Roles`. Bare `/plugin` and `/skills` stay
-  allowed on a device and unchanged.
+  cannot show yet", issue: 907 }`, joining `Accounts`/`Roles`, and the `plugins` entry is removed
+  from `DEVICE_COMMANDS` (`rust/fontaine-android/src/commands.rs`) so the Android picker stops
+  offering it. The host↔device parity test
+  `the_device_command_picker_is_exactly_what_the_host_offers`
+  (`rust/fontaine-tui/src/remote/event.rs:1131-1144`, comparing `DEVICE_COMMANDS` with the host's
+  `device_offered` rows) passes unchanged once that entry is gone. Bare `/plugin` and `/skills`
+  stay allowed on a device and unchanged.
 - `/plugin <subcommand>` and `/skills trust` keep their parsing, their output and their guards, and
   the marketplace commands now also record their changes through the shared body (§5). No
   new text subcommand is added; the dialog gains no capability the text commands lack except the
@@ -391,9 +392,12 @@ wherever they differ from it.
    as `pub`, so `tests/plugins_screen.rs` can share it; `install_pair_untrusted` stays in
    `plugins_live.rs`, where its four callers drive the text command.
 6. **Commands and devices.** `/plugins` opens the dialog (`MidTurn::No`, `AwaitingModal`,
-   `device_refused` → #907); reword the `plugins` and `plugin` `BUILTINS` entries and
-   `Command::Plugins`'s doc comment; update `commands/tests.rs`, `commands/device_tests.rs` and the
-   layer matrix tests in `app/tests.rs`.
+   `device_refused` → #907); drop the `plugins` entry from `DEVICE_COMMANDS`
+   (`rust/fontaine-android/src/commands.rs`), which the parity test
+   `the_device_command_picker_is_exactly_what_the_host_offers`
+   (`rust/fontaine-tui/src/remote/event.rs:1131-1144`) then passes as it is; reword the `plugins`
+   and `plugin` `BUILTINS` entries and `Command::Plugins`'s doc comment; update
+   `commands/tests.rs`, `commands/device_tests.rs` and the layer matrix tests in `app/tests.rs`.
 7. **Docs and master plan.** `docs/plugins.md`, `docs/tui.md`, the master plan's Decisions; the
    `CHANGELOG.md` bullet is the `pr` stage's step.
 
@@ -408,6 +412,8 @@ wherever they differ from it.
   `ui/commands/reports.rs`, `reports.rs`, `ui/tests.rs`, `app/tests.rs`
 - `rust/fontaine-tui/tests/plugins_screen.rs` (new), `tests/plugins_live.rs`,
   `tests/common/mod.rs`
+- `rust/fontaine-android/src/commands.rs` (`DEVICE_COMMANDS` drops `plugins`; the parity test in
+  `rust/fontaine-tui/src/remote/event.rs` passes unchanged)
 - `docs/plugins.md`, `docs/tui.md`, `docs/architecture.md`, `docs/extensions.md`,
   `docs/configuration.md`, `docs/hooks.md`, `docs/mcp.md`, `docs/remote.md`,
   `research/research-claude-code-parity.md`, `tasks/fontaine_harness_plan.md` (Decisions),
@@ -473,7 +479,8 @@ wherever they differ from it.
   `/roles`.
 - `tasks/fontaine_harness_plan.md` `## Decisions`, `### Extensibility`: dated lines that `/plugins`
   is now the in-app dialog and bare `/plugin` remains the text listing (superseding the earlier
-  "bare `/plugin` lists like `/plugins`" line), that `/plugins` joins the device-refused forms
+  "bare `/plugin` lists like `/plugins`" line and the 2026-10-28 "read-only `/plugins`; no
+  interactive marketplace browser in v1" clause), that `/plugins` joins the device-refused forms
   (#907), and one superseding the 2026-11-09 (#559) "`Record::PluginChange` is not recorded since a
   marketplace loads nothing executable": marketplace add/update/remove and the per-entry
   auto-update flips are recorded as `Record::PluginChange` (ops `marketplace-add`,
