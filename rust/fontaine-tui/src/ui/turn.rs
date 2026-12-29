@@ -1179,7 +1179,7 @@ impl<R: FnMut(&mut App)> Ui<R> {
     /// harness started, whose prompt is not. `attachments` are the message's inline files,
     /// already read from disk.
     ///
-    /// A model that ran out of quota hands the session to the next entry of its list and the
+    /// A model that cannot serve hands the session to the next entry of its list and the
     /// turn carries on there, before the failure is reported and before a goal hears of it.
     async fn turn(
         &mut self,

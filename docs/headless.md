@@ -58,7 +58,7 @@ after the prompt on a new line, as in Claude Code; empty piped input leaves the 
 | `--settings <file>` | A settings file layered over the others (CLI scope). |
 | `--debug-file <path>` | Writes diagnostics to a local, owner-only file. |
 
-When the main model's [list](configuration.md#falling-through-to-the-next-entry) moves off an entry that cannot serve — a quota-class error, a refused credential (HTTP 401, 403 or 404) or a listing that fails — the run continues on the next one and prints a warning on stderr, such as `fontaine: warning: main: anthropic/x is out of quota (provider_response); continuing on kimi/y`. An entry that cannot serve before any request, such as an account with no usable credential or a `claude-subscription` account that is not signed in, is skipped at startup with a warning of its own (`main: skipping claude/sonnet: …`). If every
+When the main model's [list](configuration.md#falling-through-to-the-next-entry) moves off an entry that cannot serve — a quota-class error, a refused credential or a missing model (HTTP 401, 403 or 404) or a listing that fails — the run continues on the next one and prints a warning on stderr, such as `fontaine: warning: main: anthropic/x is out of quota (provider_response); continuing on kimi/y`. An entry that cannot serve before any request, such as an account with no usable credential or a `claude-subscription` account that is not signed in, is skipped at startup with a warning of its own (`main: skipping claude/sonnet: …`). If every
 entry fails, the `result` is an `error_during_execution` whose `error` ends with
 `every model in main failed`. With `--max-budget-usd`, entries with no known price are skipped.
 

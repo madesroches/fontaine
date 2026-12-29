@@ -721,13 +721,14 @@ When an entry cannot serve, the caller moves to the next entry of its list and s
 failures that move it on are a quota or throttling reply that persists past the retries on the same
 model — an HTTP 402, 429 or 529, a rate-limit, quota or overload code a provider sends without a
 status, and a `claude-subscription` [plan limit](claude-subscription.md#failures) — and an entry
-that cannot serve at all: a credential the provider refused (HTTP 401, 403 or 404), or an account
-or CLI that cannot even be resolved (a missing credential or an unset `api_key_env`, an unsigned
-`opencode-go` account, a `claude-subscription` CLI that is missing, too old, not signed in or on
-the wrong plan, a listing that fails or times out, a model the account does not offer or refuses,
-or a credit-billed `claude-subscription` model). A 400, 413 or 422, a 5xx, a transport error, a
-`claude-subscription` `Protocol` failure and a usage-credit billing report never move on, and
-neither do Fontaine's own token and cost budgets, which are your limit and not the account's.
+that cannot serve at all: a refused credential or a missing model (HTTP 401, 403 or 404), or an
+account or CLI that cannot even be resolved (a missing credential or an unset `api_key_env`, an
+unsigned `opencode-go` account, a `claude-subscription` CLI that is missing, too old, not signed
+in or on the wrong plan, a listing that fails or times out, a model the account does not offer or
+refuses, or a credit-billed `claude-subscription` model). A 400, 413 or 422, a 5xx, a transport
+error, a `claude-subscription` `Protocol` failure and a usage-credit billing report never move
+on, and neither do Fontaine's own token and cost budgets, which are your limit and not the
+account's.
 
 - An entry that cannot serve is skipped when the list is resolved as well, before any model call:
   a skip at session start is a startup warning, and one at `/model` or a subagent spawn is warned

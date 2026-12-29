@@ -590,8 +590,8 @@ struct RunShared {
     /// The estimated tokens of the child's latest request, measured at the request boundary and
     /// shared across model switches.
     request_tokens: Arc<AtomicU64>,
-    /// Swapped when a quota failure moves the child to the next entry of its list; each drive
-    /// clones the current one.
+    /// Swapped when an entry that cannot serve moves the child to the next entry of its list;
+    /// each drive clones the current one.
     agent: Mutex<Arc<Agent>>,
     model: Mutex<ChildModel>,
     agent_type: AgentType,

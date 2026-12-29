@@ -693,3 +693,27 @@ async fn an_agent_call_naming_a_list_walks_it_and_a_dead_reference_is_a_tool_err
         "{text}"
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_headless_manual_run_warns_when_the_main_list_skips_an_entry_at_startup() {
+    let ok = Endpoint::start(Wire::Chat, vec![Turn::text("served by the second")]).await;
+    let s = Sandbox::new();
+    s.user_config(&format!(
+        "{}[models.roles]\nmain = [\"locked/claude-haiku-4-5\", \"ok/o1\"]\n",
+        unavailable_accounts(&ok)
+    ));
+    let out = s.headless(&["--output-format", "stream-json", "hi"]).await;
+    assert_eq!(out.code, Some(0), "{}", out.stderr);
+    let lines = out.lines();
+    let results = results(&lines);
+    assert_eq!(results.len(), 1);
+    assert_eq!(results[0]["subtype"], "success", "{results:?}");
+    assert!(
+        out.stderr
+            .contains("main: skipping locked/claude-haiku-4-5"),
+        "{}",
+        out.stderr
+    );
+    assert!(out.stderr.contains("no credential"), "{}", out.stderr);
+    assert_eq!(ok.requests().await.len(), 1);
+}

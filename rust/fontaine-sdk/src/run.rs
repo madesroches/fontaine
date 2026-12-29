@@ -528,32 +528,21 @@ async fn run_attempt(
     (outcome, note)
 }
 
-/// Startup notices: the scanner's, in every mode, then those that matter to a run that can
-/// reach the guardian: one stderr line each, and one more when the guardian cannot be asked at
-/// all, since every adjudication then fails closed.
+/// Startup notices: the scanner's and the session's, in every mode, then one more in a run that
+/// can reach the guardian when it cannot be asked at all, since every adjudication then fails
+/// closed.
 fn announce(runtime: &AgentRuntime, sink: &mut dyn EventSink) {
     for notice in runtime.scanner_notices() {
+        sink.notice(&notice.to_string());
+    }
+    for notice in runtime.notices() {
         sink.notice(&notice.to_string());
     }
     if !matches!(
         runtime.start_mode(),
         PermissionMode::Auto | PermissionMode::Afk
     ) {
-        // The guardian is never consulted here, but a subagent on its model stays quiet in
-        // expectation of this notice, so it is printed even so.
-        if let Some(notice) = &runtime.models.main.facts_notice {
-            sink.notice(&notice.to_string());
-        }
-        if let Some(crate::core::models::GuardianModel::Ready(handle)) = &runtime.models.guardian
-            && handle.reference != runtime.models.main.reference
-            && let Some(notice) = &handle.facts_notice
-        {
-            sink.notice(&notice.to_string());
-        }
         return;
-    }
-    for notice in runtime.notices() {
-        sink.notice(&notice.to_string());
     }
     let guardian = runtime.state.guardian();
     if runtime.models.guardian.is_some()
