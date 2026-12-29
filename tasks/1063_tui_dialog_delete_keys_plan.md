@@ -7,17 +7,18 @@
 The three editing dialogs — `/accounts` (list, fields pane, map editor, models editor), `/roles`
 (list and entries draft), and the models editor's filter — use different keys for the same
 gestures: `Del` resets a field, removes a map pair and removes a role entry, but does nothing in
-the models editor, where a model added by hand can never be taken back out; `x` removes rows in
-the accounts map editor and roles entries but is filter text in the models editor and the model
-picker; `d` deletes the account or role only on the lists, yet in the accounts screen it also
-fires while a field has focus; the three draft editors disagree on the save key and on whether
-leaving a dirty draft asks first; `Delete` does nothing in any dialog text field; and the roles
-screen lacks the paging keys and Shift-Tab the accounts screen has. This plan gives the dialogs
-one key model — `Del` removes the selected draft row (never an entity), `d` deletes the account
-or role from its list only, `x` aliases `Del` where no filter owns letters, `Enter` saves every
-draft, `Esc` on a dirty draft asks — turns the dialog text fields into one shared field with a
-caret so `Delete`, Left, Right, Home and End work, and brings the roles screen up to the
-accounts screen's navigation keys. Footers and `docs/tui.md` advertise what actually works.
+the models editor, where a model added by hand stays in the visible list (only Space can uncheck
+it); `x` removes rows in the accounts map editor and roles entries but is filter text in the
+models editor and the model picker; `d` deletes the account or role only on the lists, yet in
+the accounts screen it also fires while a field has focus; the three draft editors disagree
+on the save key and on whether leaving a dirty draft asks first; `Delete` does nothing in the
+accounts and roles dialog text fields; and the roles screen lacks the paging keys and Shift-Tab
+the accounts screen has. This plan gives the dialogs one key model — `Del` removes the
+selected draft row (never an entity), `d` deletes the account or role from its list only, `x`
+aliases `Del` where no filter owns letters, `Enter` saves every draft, `Esc` on a dirty draft
+asks — turns the accounts and roles dialog text fields into one shared field with a caret so
+`Delete`, Left, Right, Home and End work, and brings the roles screen up to the accounts
+screen's navigation keys. Footers and `docs/tui.md` advertise what actually works.
 
 ## Current State
 
@@ -50,10 +51,13 @@ The inconsistencies, each verified in the code:
    editors.
 6. Enter saves the map and models editors (`edit.rs:493`, `models.rs:294`); `s` saves the roles
    entries draft (`roles_screen.rs:501`).
-7. Forward `Delete` is dead in every dialog text field: all of them go through `edit_text`, which
-   handles Backspace only (`rust/fontaine-tui/src/accounts_screen/text_field.rs:55-69`), while the
-   main input supports `Delete` (`rust/fontaine-tui/src/input.rs:443`). The fields are append-only
-   with the caret always at the end, so `Delete` has nothing to delete until they get a caret.
+7. Forward `Delete` is dead in every dialog text field: the accounts fields go through
+   `edit_text`, which handles Backspace only
+   (`rust/fontaine-tui/src/accounts_screen/text_field.rs:55-69`), while the roles
+   (`roles_screen.rs:359-411`), plugins (`plugins_screen.rs:458-505`) and config
+   (`config_panel.rs:267-303`) fields repeat its Backspace-only handling inline; the main input
+   supports `Delete` (`rust/fontaine-tui/src/input.rs:443`). The fields are append-only with the
+   caret always at the end, so `Delete` has nothing to delete until they get a caret.
 8. `KeyCode::Char('x')` in both remove arms (`edit.rs:478`, `roles_screen.rs:491`) ignores
    modifiers, so Ctrl-X and Alt-X remove a row; the letter shortcuts in both screens match the bare
    `Char` too.
@@ -108,10 +112,11 @@ confirm `y`/`n` arms in both screens get the same guard.
   dirty draft sets `discard_ask` instead of leaving; while it is set, `y` goes back to the list,
   `n` or Esc clears it and keeps editing, and any other key is ignored (so a stray letter cannot
   open the typing prompt behind the question). `map_body` draws one warning line,
-  `discard unsaved changes? y discard · n keep editing`, and the footer shows
+  `discard unsaved changes? y discard · n keep editing`, counted in its `fixed` total
+  (`+ usize::from(edit.discard_ask)`) so the body stays within `max_rows`, and the footer shows
   `y discard · n/Esc keep editing`.
 - The map footer becomes `↑↓ PgUp/PgDn select · a add · e edit · Del/x remove · Enter save · Esc
-  cancel`.
+  back (asks to discard)`.
 
 `edit.rs`'s `a` and `e`/Space arms gain the `typed_char` guard.
 
@@ -133,12 +138,17 @@ nothing. On a model row:
 3. Keep the selection at the same position, clamped to `shown.len() + 2` (so deleting the last
    match lands on the add row), and clear `error`.
 
+When `only` is already true, deleting its last checked model leaves `only = true` with nothing
+checked; that is Enter's existing `an empty list offers no model` refusal, and Space on "every
+model" or re-checking a row recovers from it.
+
 **Esc** keeps its filter-first order: a non-empty filter clears on the first Esc; the next Esc
 asks to discard when the draft is dirty and leaves when it is clean. While `discard_ask` is set,
 `y` leaves, `n`/Esc keeps editing, and any other key is ignored. `models_body` draws the same
-warning line as the map editor; the footer's second line is
-`type to filter · ↑↓ PgUp/PgDn select · Space toggle · Del remove · Tab checked only · Ctrl-A add ·
-Enter save · Esc clear/back`, replaced by `y discard · n/Esc keep editing` while asking.
+warning line as the map editor, counted in its `fixed` total the same way; the footer's second
+line is `type to filter · ↑↓ PgUp/PgDn select · Space toggle · Del remove · Tab checked only ·
+Ctrl-A add · Enter save · Esc clear/back`, replaced by `y discard · n/Esc keep editing` while
+asking.
 
 `handle_paste` ignores a paste while either editor is asking to discard.
 
@@ -147,7 +157,7 @@ Enter save · Esc clear/back`, replaced by `y discard · n/Esc keep editing` whi
 - **Enter saves the entries draft**: `entries_key` maps `KeyCode::Enter` to `pick_entry` on the
   `+ add entry` row (as today) and to `save()` on an entry row; the `s` arm is deleted. An empty
   draft has no entry row, so it can only be saved with at least one entry; `save()` keeps its
-  empty-list refusal as a guard.
+  empty-list refusal as a guard, and no key reaches it, so it is kept untested.
 - **`Del` / `x`** (`roles_screen.rs:491`): `x` gains the `typed_char` guard. The rest of the
   letter arms (`a`, `K`, `J`, `s`-removal, the list's `a`/`r`/`d`, confirm `y`/`n`) too.
 - **Paging**: `RolesScreen` gains `page: std::cell::Cell<usize>` (default `picker::MAX_ROWS`), set
@@ -161,16 +171,17 @@ Enter save · Esc clear/back`, replaced by `y discard · n/Esc keep editing` whi
   `↑↓ PgUp/PgDn entry · Shift-↑↓ move · a add entry · Del/x remove · Enter save · Esc back (asks to
   discard)`.
 
-### 5. Dialog text fields get a caret
+### 5. The accounts and roles dialog text fields get a caret
 
 Move `rust/fontaine-tui/src/accounts_screen/text_field.rs` to `rust/fontaine-tui/src/text_field.rs`
-(the module is crate-private: `mod text_field;` in `lib.rs`) so the roles screen shares it.
+(the module is crate-private: `mod text_field;` in `lib.rs`) so the roles screen shares it. The
+`/plugins` and `/config` text fields keep their own Backspace-only handling and are out of scope.
 `TextField` gains `pub(crate) cursor: usize`, a **char index** (never a byte offset, so AltGr and
 multi-byte text stay safe), starting at the end of the initial value so typing into a prefilled
 field still appends.
 
 `edit_text(input: &mut String, cursor: &mut usize, key, accept)` becomes the one-line editor for
-every dialog field:
+the accounts and roles dialog fields:
 
 - `Left`/`Right`/`Home`/`End` move `cursor` (clamped to the char count) and return `Ignored`, so a
   moved caret does not clear an error.
@@ -183,8 +194,8 @@ every dialog field:
 
 `TextField::new(text)` puts the caret at the end; `TextField::default()` at 0.
 
-A `caret(text, at) -> String` helper inserts `▏` at the char index, and every dialog render site
-draws through it instead of appending `▏`:
+A `caret(text, at) -> String` helper inserts `▏` at the char index, and each accounts and roles
+render site draws through it instead of appending `▏`:
 
 - `accounts_screen/edit.rs` `edit_body` (`:535`) and `rename_body` (`:577`), `map_body`'s name and
   value lines (`:97-113`);
@@ -213,14 +224,16 @@ end-deletion, so mid-line edits stay correct in screen-reader mode.
    `cursor`, `caret`, the Left/Right/Home/End/Delete keys and paste-at-caret; declare
    `mod text_field;` in `lib.rs`; update the imports in `accounts_screen/{mod,edit,models,add,
    sign_in}.rs`; fix `linear::is_field_line`; update and extend the module's own tests.
-2. **Accounts screen** — `fields_key` stops routing `d` and guards letters with `typed_char`;
-   `map_key` gains the `x` guard, `Delete`, `discard_ask`; `MapEdit` gains `original` and
-   `discard_ask`; `map_body` draws the discard line; the map footer says `Del/x remove`; render
-   `MapTyping` through `caret`.
+2. **Accounts screen** — `fields_key` stops routing `d`; `list_key`, `confirm_key`,
+   `offer_login_key`, `fields_key` and `map_key`'s letter arms guard with `typed_char`; `map_key`
+   gains the `x` guard, `Delete`, `discard_ask`; `MapEdit` gains `original` and `discard_ask`;
+   `map_body` draws the discard line, counted in `fixed`; the map footer says `Del/x remove` and
+   `Esc back (asks to discard)`; render `MapTyping` through `caret`.
 3. **Models editor** — `ModelsEdit` gains `original`/`original_only`/`discard_ask`, `adding`
    becomes `Option<TextField>`; `models_key` gains `Del`, the discard question and the letter
-   guards; `models_body` draws the discard line and the caret; the footer advertises `Del remove`;
-   `handle_paste` ignores pastes while asking.
+   guards (the `KeyCode::Char('a') if ctrl` Ctrl-A arm already requires its modifier and stays as
+   it is); `models_body` draws the discard line, counted in `fixed`, and the caret; the footer
+   advertises `Del remove`; `handle_paste` ignores pastes while asking.
 4. **Roles screen** — `Screen::Name` holds a `TextField`; `list_key` jumps pages and guards its
    letters; `entries_key` jumps pages, takes BackTab, saves on Enter, drops `s`, guards `x`; the
    `page` cell; the footers; the caret render.
@@ -229,9 +242,12 @@ end-deletion, so mid-line edits stay correct in screen-reader mode.
 6. **Tests** (below), including updating the existing tests the behavior change breaks: the
    models-typing test that assumed Esc leaves a dirty draft
    (`accounts_screen/tests.rs` `typing_filters_the_models_and_esc_clears_before_it_leaves`), the
-   `MapEdit` literal in `the_map_editor_keeps_the_selected_pair_in_view`, and every roles test
-   that saves with `s` or matches `Screen::Name { error, .. }` (`roles_screen.rs` tests).
-7. **Docs** — `docs/tui.md` as listed under Documentation.
+   `MapEdit` literal in `the_map_editor_keeps_the_selected_pair_in_view`, and the roles tests
+   that save with `s` or match `Screen::Name { error, .. }` (`roles_screen.rs` tests). In
+   `a_duplicate_pick_is_refused_and_an_empty_or_unchanged_draft_does_not_save` only the
+   unchanged-draft half moves from `s` to Enter; the empty-draft half (two `Delete`s then `s`)
+   goes with the `s` key, since Enter on the add row it lands on opens the picker.
+7. **Docs** — `docs/tui.md` and the `roles_screen.rs` module doc, as listed under Documentation.
 
 ## Files to Modify
 
@@ -281,9 +297,9 @@ end-deletion, so mid-line edits stay correct in screen-reader mode.
   remove the selected pair in the map editor, remove the selected model in the models editor";
   note `x` removes in the map editor, that the models editor's filter owns the letters (`d`, `x`)
   and that Enter saves and Esc asks to discard a changed draft.
-- **Editing a field** (~`:1204`): one sentence that every dialog text field takes Left, Right,
-  Home and End to move the caret and Backspace and Delete to delete around it, typing and paste
-  insert at the caret.
+- **Editing a field** (~`:1204`): one sentence that every accounts and roles dialog text field
+  takes Left, Right, Home and End to move the caret and Backspace and Delete to delete around
+  it, typing and paste insert at the caret.
 - **The models editor** (~`:1219-1232`): `Del` removes the selected model (a hand-added name is
   taken back out; under "every model" the rest become the checked list); Enter saves; Esc clears
   the filter, then asks before discarding a changed selection.
@@ -293,6 +309,9 @@ end-deletion, so mid-line edits stay correct in screen-reader mode.
   "until Enter", and the empty-draft sentence says an empty draft cannot be saved, delete the role
   instead.
 - The accounts list `PgUp, PgDn, Home, End` row (~`:1188`) stays as it is.
+
+`rust/fontaine-tui/src/roles_screen.rs` module doc (~`:1-4`): the draft is saved with `Enter`,
+not `s`.
 
 ## Testing Strategy
 
@@ -317,13 +336,16 @@ All of this is state-machine behavior; every check below is a unit test in `font
   confirmation.
 - Esc on a dirty map draft and a dirty models draft asks; `n` keeps editing, `y` leaves; Esc on a
   clean draft leaves without asking; a non-empty models filter still clears first; a paste while
-  asking is ignored; Enter still saves both drafts.
+  asking is ignored; Enter still saves both drafts; while asking, the rendered body stays within
+  `max_rows`.
 - `Delete` and Left/Right in the name, value, rename, edit and add-name fields: the value changes
   at the caret, and the rendered line carries the caret where it sits.
 
 `rust/fontaine-tui/src/roles_screen.rs` tests:
 
-- Enter saves on an entry row and opens the picker on the add row; `s` no longer saves.
+- Enter saves on an entry row and opens the picker on the add row; `s` no longer saves; the
+  empty-draft half of `a_duplicate_pick_is_refused_and_an_empty_or_unchanged_draft_does_not_save`
+  is deleted with `s`, and the empty-list refusal in `save()` is kept untested.
 - `Del` and `x` remove an entry; Ctrl-X does not; Ctrl-D on the list does not start a delete.
 - PgUp/PgDn/Home/End move the selection in both the list and the entries; Shift-Tab returns to
   the list (asking when the draft is dirty).
