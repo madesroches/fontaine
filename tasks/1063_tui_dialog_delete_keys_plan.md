@@ -159,7 +159,7 @@ asking.
   draft has no entry row, so it can only be saved with at least one entry; `save()` keeps its
   empty-list refusal as a guard, and no key reaches it, so it is kept untested.
 - **`Del` / `x`** (`roles_screen.rs:491`): `x` gains the `typed_char` guard. The rest of the
-  letter arms (`a`, `K`, `J`, `s`-removal, the list's `a`/`r`/`d`, confirm `y`/`n`) too.
+  letter arms (`a`, `K`, `J`, the list's `a`/`r`/`d`, confirm `y`/`n`) too.
 - **Paging**: `RolesScreen` gains `page: std::cell::Cell<usize>` (default `picker::MAX_ROWS`), set
   in `body_as` to the `room` the focused pane last drew, exactly as `AccountsScreen::page` is.
   `list_key` calls `self.selected.jump_key(&key, total, self.page.get())` and `entries_key` calls
@@ -304,7 +304,8 @@ screen-reader mode.
   confirmation; on the list only"; `Del` is "Remove the selected row: reset a set key on a field,
   remove the selected pair in the map editor, remove the selected model in the models editor";
   note `x` removes in the map editor, that the models editor's filter owns the letters (`d`, `x`)
-  and that Enter saves and Esc asks to discard a changed draft.
+  and that Enter saves and Esc asks to discard a changed draft. The `Tab, Shift-Tab` row
+  (`:1189`) loses `Shift-Tab`, leaving `| Tab | Move between the list and the detail's fields. |`.
 - **Editing a field** (~`:1204`): one sentence that every accounts and roles dialog text field
   takes Left, Right, Home and End to move the caret and Backspace and Delete to delete around
   it, typing and paste insert at the caret.
