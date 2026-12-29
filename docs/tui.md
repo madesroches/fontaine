@@ -866,7 +866,7 @@ error: an export never overwrites.
 | `/output-style [<name>\|none]` | Without an argument, lists the [output styles](extensions.md#output-styles). With one, switches to it for the next turn; `none` removes it. |
 | `/permissions` | Shows the permission mode and the `deny`, `ask` and `allow` rules in force, each with the scope that contributed it (session and always grants included), the workspace roots and the settings file where rules are edited. It is read-only; see [Permissions](permissions.md). While the guardian is off it adds that these rules are not being enforced. |
 | `/plugin [install <name>@<marketplace> \| uninstall <name> \| update [<name>\|all] \| enable <name> \| disable <name> \| marketplace (add <url-or-path> [--name <name>] \| list \| update [<name>] \| remove <name>)]` | The text forms of the [`/plugins` dialog](#managing-plugins). Without an argument, prints the installed plugin list and runs immediately; the argument forms wait for the turn to end and are refused while subagents are running. `install` and an `update` that changes the executable surface open a confirmation listing every hook command, MCP and LSP server and skill `!` line the plugin would run, with its fingerprint (`y` approves and records it, `n` leaves nothing behind); an install then asks, per skill that declares `allowed-tools`, whether to honour them, as `/skills trust` does (declining leaves that skill untrusted); each plugin change then loads, reloads or unloads the plugin in this session. The `marketplace` forms register, list, update and remove [marketplaces](plugins.md#marketplaces) with the same effect as the `fontaine plugin marketplace` commands. Kept for scripting and remote devices. See [Plugins](plugins.md#in-the-terminal-ui). |
-| `/plugins` | Opens the [plugins dialog](#managing-plugins): the installed plugins and their marketplaces, the selected one in full, with install, uninstall, enable/disable, update, auto-update, reload, marketplace add/update/remove and skill trust grant and revoke; it applies every change to the session at once. Only between turns, and not on a remote device. |
+| `/plugins` | Opens the [plugins dialog](#managing-plugins): the installed plugins and their marketplaces, the selected one in full, with install, uninstall, enable/disable, update, auto-update, reload, marketplace add/update/remove and skill trust grant and revoke; install, update, enable/disable, uninstall, marketplace changes and reload apply to the session at once, while a skill trust grant or revocation applies from the next `/reload-plugins` (or the next session start). Only between turns, and not on a remote device. |
 | `/reload-plugins` | Applies plugin and skill changes to this session without losing the conversation: staged plugin updates are swapped in, skills, agents and output styles are re-read from your user and project directories and from plugins, and each plugin's MCP servers, hooks, rules and guardian additions are loaded, reloaded or unloaded as they differ. Waits for the turn to end and is refused while subagents are running. The system prompt is rebuilt only if what the model sees changed. See [Reloading](extensions.md#reloading). |
 | `/recap` | Reports what the session has done so far, from the ledger and without calling a model; see [Side questions](#side-questions-and-recaps). Runs immediately, turn or no turn. |
 | `/rename [<name>]` | Names the session. Without a name, draws one from the first line of your first message. See [Sessions](#sessions). |
@@ -1395,10 +1395,12 @@ mode, the list is shown alone and Enter opens the entry; Esc goes back.
 | Detail, marketplace | ↑↓ PgUp/PgDn | Moves between the plugins it offers |
 | Detail, marketplace offered plugin | Enter, `i` | Installs it (`<name>@<marketplace>`) through the install dialogs |
 | Detail | Esc | Goes back to the list |
-| Anywhere | Esc | Closes the dialog |
+
+From the list Esc closes the dialog; in the detail, the add-marketplace form and the
+yes/no confirmations it goes back or cancels instead.
 
 A trust change shows `(reload to apply)` on the skill row until `r` or the next session start,
-as `/skills trust` does; a disabled plugin has no loaded skills, so enable it with `e` to see or
+as `/skills trust` does; a disabled plugin lists no skill rows, so enable it with `e` to see or
 trust them. The line under the list reports each action's outcome, in the warning colour when it
 failed; a skill-trust record that cannot be read is shown there, warning that every skill reads
 untrusted until it is fixed. See [Plugins](plugins.md#in-the-terminal-ui).

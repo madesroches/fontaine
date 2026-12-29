@@ -147,8 +147,10 @@ because the registry keeps only a hash of it.
 grouped list, with the selected plugin or marketplace in full on the right. From there you install,
 update, enable, disable and uninstall plugins, add, update and remove marketplaces, flip
 auto-update, reload the session and grant or revoke skill trust; every action drives the same code
-path and the same approval dialogs as the `/plugin` and `/skills trust` text commands, and applies
-the result to the session at once, without losing the conversation. Uninstall, marketplace removal
+path and the same approval dialogs as the `/plugin` and `/skills trust` text commands; install,
+update, enable, disable, uninstall, marketplace changes and reload apply to the session at once,
+without losing the conversation, while a skill trust grant or revocation applies from the next
+`/reload-plugins` (or the next session start). Uninstall, marketplace removal
 and trust revocation ask the dialog's own `y`/`n` confirmation. The dialog cannot be used on a
 remote device; bare `/plugin` is the text fallback there.
 
@@ -192,11 +194,13 @@ in screen-reader mode, the list is alone and Enter opens the entry, with Esc goi
 | Detail, marketplace | ↑↓ PgUp/PgDn | Move between the plugins it offers |
 | Detail, marketplace offered plugin | Enter, `i` | Install it (`<name>@<marketplace>`) through the install dialogs |
 | Detail | Esc | Back to the list |
-| Anywhere | Esc | Close the dialog |
+
+From the list Esc closes the dialog; in the detail, the add-marketplace form and the
+yes/no confirmations it goes back or cancels instead.
 
 The detail shows a plugin's source, pin, update line (`up to date`, `staged <pin>`, `held <pin>` or
 both), effective auto-update (`on`, `off (opt-out)` or `off ([plugins] auto_update)`), component
-counts and each loaded skill with the trust recorded for it; a disabled plugin has no loaded skills
+counts and each loaded skill with the trust recorded for it; a disabled plugin lists no skill rows
 (enable it with `e` to see or trust them). A trust change shows `(reload to apply)` on the skill row
 until `r` or the next session start. A marketplace's detail shows its url, pin, staged revision,
 auto-update, installed plugins and the plugins its catalog offers, with installed ones marked and

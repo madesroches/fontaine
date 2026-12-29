@@ -72,7 +72,7 @@ pub struct PluginRow {
     pub held_pin: Option<String>,
     pub staged_pin: Option<String>,
     pub counts: ComponentCounts,
-    /// Loaded skills only; a disabled plugin has none.
+    /// Loaded skills only; empty for a disabled plugin.
     pub skills: Vec<PluginSkillRow>,
 }
 
@@ -128,14 +128,10 @@ pub fn rows(
         .iter()
         .map(|plugin| {
             let prefix = format!("{}:", plugin.name);
-            let skills: Vec<PluginSkillRow> = extensions
+            let loaded_skills: Vec<PluginSkillRow> = extensions
                 .skills
                 .iter()
-                .filter(|skill| {
-                    plugin.enabled
-                        && skill.scope == Scope::Plugin
-                        && skill.name.starts_with(&prefix)
-                })
+                .filter(|skill| skill.scope == Scope::Plugin && skill.name.starts_with(&prefix))
                 .map(|skill| PluginSkillRow {
                     name: skill.name.clone(),
                     description: skill.description.clone(),
@@ -144,6 +140,12 @@ pub fn rows(
                     trustable: !skill.declared_tools.is_empty() || !skill.var_entries.is_empty(),
                 })
                 .collect();
+            let skill_count = loaded_skills.len();
+            let skills = if plugin.enabled {
+                loaded_skills
+            } else {
+                Vec::new()
+            };
             let agents = extensions
                 .agent_types
                 .iter()
@@ -181,7 +183,7 @@ pub fn rows(
                 held_pin: plugin.held_pin.clone(),
                 staged_pin: plugin.staged_pin.clone(),
                 counts: ComponentCounts {
-                    skills: skills.len(),
+                    skills: skill_count,
                     agents,
                     styles,
                     hooks: hook_count,
@@ -411,7 +413,7 @@ mod tests {
             &BTreeMap::new(),
         );
         assert!(data.plugins[0].skills.is_empty());
-        assert_eq!(data.plugins[0].counts.skills, 0);
+        assert_eq!(data.plugins[0].counts.skills, 1);
     }
 
     #[test]
