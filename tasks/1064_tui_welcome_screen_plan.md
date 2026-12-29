@@ -53,6 +53,9 @@ New `rust/fontaine-tui/src/welcome.rs` (declared `mod welcome;` in `lib.rs`), a 
 pub(crate) fn visible(app: &App) -> bool;
 /// The welcome rows, at most `height` of them, fitted to `width`.
 pub(crate) fn lines(app: &App, width: usize, height: usize) -> Vec<Line<'static>>;
+/// The rows the welcome wants reserved for `available` rows: the tier's gate
+/// height, capped at `available`.
+pub(crate) fn reserved(width: usize, available: usize) -> usize;
 /// The screen-reader text: two lines, no art, no box drawing.
 pub(crate) fn plain() -> [String; 2];
 ```
@@ -79,7 +82,7 @@ An 11-row, 17-column block, each row already carrying the 2-space left margin, t
 text right-padded to 19 (the 17 columns plus a 2-space gap) so the text column starts at column
 19:
 
-Unicode (`!app.transcript.glyphs == Glyphs::ASCII`):
+Unicode (`app.transcript.glyphs != Glyphs::ASCII`):
 
 ```text
   ╭─────────────╮
@@ -162,11 +165,11 @@ columns.
   | `/resume` | `earlier sessions` |
 
   Key (`/`, `@`, `!`, `/help`, `/resume`) in `theme.accent`; description in `Modifier::DIM`. A row
-  is key left-padded to the key column (longest shown key + 2, 9 today) then description. A hint
-  that names a command (`/resume`, `/help`) is dropped when that name is not in
-  `commands::BUILTINS`; `/`, `@` and `!` (input prefixes, not commands) always show. Keep the
-  table as a small module const and filter through a helper that takes the predicate, so the
-  drop-out is unit-testable without editing `BUILTINS`.
+  is key left-aligned in the key column, padded on the right to the longest shown key + 2 (9
+  today), then description. A hint that names a command (`/resume`, `/help`) is dropped when that
+  name is not in `commands::BUILTINS`; `/`, `@` and `!` (input prefixes, not commands) always
+  show. Keep the table as a small module const and filter through a helper that takes the
+  predicate, so the drop-out is unit-testable without editing `BUILTINS`.
 - **Nib**: every art glyph in `theme.accent`. Legibility on a real terminal is Manual
   Verification step 2.
 - No second border, no cwd/branch, model, mode or guardian, no rotating copy.
@@ -195,15 +198,17 @@ if welcome::visible(app) {
   block down onto the input box.
 - The rows are not entries: they are recomputed per frame and vanish the moment the transcript
   stops being pristine.
-- `view::height` (`:128`) includes the welcome rows so the viewport reserves space for them (a
-  `/rewind` that empties a scrolled conversation must still have height for the welcome):
+- `view::height` (`:128`) reserves the tier's gate height so the viewport has room for the
+  welcome (a `/rewind` that empties a scrolled conversation must still have height for the
+  welcome, and the full tier must get the 13 rows it needs) — `draw_transcript` then sees those
+  rows, while `welcome::lines(app, width, room)` still draws the tier for `room`:
 
   ```rust
   let chrome_rows = chrome(app, width, max_height);
   let live = ... // existing live row count
   let extra = if welcome::visible(app) {
-      let available = usize::from(max_height).saturating_sub(chrome_rows);
-      welcome::lines(app, usize::from(width).max(1), available.saturating_sub(live)).len()
+      let available = usize::from(max_height).saturating_sub(chrome_rows).saturating_sub(live);
+      welcome::reserved(usize::from(width).max(1), available)
   } else { 0 };
   u16::try_from(live + chrome_rows + extra).unwrap_or(u16::MAX).min(max_height)
   ```
@@ -244,10 +249,11 @@ specifies.
 
 1. **`transcript.rs`** — add `pub(crate) fn is_pristine(&self) -> bool`.
 2. **`welcome.rs` + module wiring** — new `rust/fontaine-tui/src/welcome.rs` with the two art
-   tables, the hint table and filter, the tier logic, `visible`, `lines`, `plain`, and inline
-   `#[cfg(test)] mod tests`; add `mod welcome;` in `lib.rs`.
+   tables, the hint table and filter, the tier logic, `visible`, `lines`, `reserved`, `plain`,
+   and inline `#[cfg(test)] mod tests`; add `mod welcome;` in `lib.rs`.
 3. **`view.rs`** — `draw_transcript` appends the welcome after the live rows with the room left;
-   `height` counts the welcome rows against the space left after chrome and live rows.
+   `height` reserves the welcome tier's gate height against the space left after chrome and live
+   rows.
 4. **`linear.rs`** — the `welcome_printed` flag, its print and its reset.
 5. **Tests** (below), including updating the existing tests the new frame breaks: the linear
    first-render test (`linear::the_first_render_shows_a_bare_prompt`); the `view.rs` tests that
@@ -261,7 +267,8 @@ specifies.
    `held_warnings_stay_anchored_while_a_reply_streams_across_the_boundary`);
    `tests/tui.rs::startup_warnings_open_the_conversation_as_warning_entries`; and any `tests/*.rs`
    integration assertion that matches the first frame or the linear output verbatim.
-6. **Docs** — `docs/tui.md` and `docs/terminal.md`, as listed under Documentation.
+6. **Docs** — `docs/tui.md`, `docs/terminal.md` and `docs/remote.md`, as listed under
+   Documentation.
 
 ## Files to Modify
 
@@ -274,6 +281,7 @@ specifies.
 - `rust/fontaine-tui/tests/*.rs` (only the assertions the first frame breaks)
 - `docs/tui.md`
 - `docs/terminal.md`
+- `docs/remote.md`
 - `CHANGELOG.md` (done by the `pr` step)
 
 ## Trade-offs
@@ -287,10 +295,7 @@ specifies.
   in `Glyphs` (which is single marks and a spinner); comparing against `Glyphs::ASCII` keeps
   `Glyphs` small.
 - **Welcome below the notices, not above**: the issue's sketch says "prepend", but its `/clear`
-  frame and its "they print above the welcome" rule put notices first; the block sits closest to
-  the input.
-- **Welcome rows counted in `view::height`**: without it, a `/rewind` on a scrolled conversation
-  would leave a zero-row transcript area and silently drop the welcome the issue says returns.
+  frame and its "they print above the welcome" rule put notices first.
 - **No contextual line** (`no CLAUDE.md yet`, earlier-session count, `not a git repository`): the
   issue lists it as optional; it needs state `App` does not carry (file existence, a session
   listing read at startup) and would make the welcome grow with conditions. Kept out; the
@@ -385,8 +390,8 @@ integration tier.
 - After a `user` entry the welcome is gone; switching to a viewed agent hides it even when the
   main transcript is pristine; `/rewind`-like `clear()` + notice on a scrolled conversation brings
   it back inside the live area rather than in scrollback.
-- `view::height` for a fresh app equals chrome + welcome rows (and stays capped at the terminal
-  height).
+- `view::height` for a fresh app equals chrome + welcome rows (chrome + 13 for an 80-wide app
+  with room ≥ 13), and stays capped at the terminal height.
 
 `rust/fontaine-tui/src/linear.rs` tests:
 
