@@ -78,7 +78,6 @@ once; `fontaine/src/plugin.rs::component_counts` reads the checkout through
 pub struct PluginData {
     pub plugins: Vec<PluginRow>,
     pub marketplaces: Vec<MarketplaceRow>,
-    pub global_auto_update: bool,          // [plugins] auto_update
     pub trust_warning: Option<String>,     // unreadable skill-trust.toml, once
 }
 
@@ -152,6 +151,10 @@ instead.
 
 Detail, `+ add marketplace`: nothing; Enter opens the add form.
 
+When `PluginData.trust_warning` is set — the trust record could not be read, so every skill shows
+untrusted — the screen shows it once under the list in the warn colour, on the notice line, until
+an action's `Notice` replaces it; the host also warns the transcript with the same text (§3).
+
 Requests and outcomes:
 
 ```rust
@@ -222,11 +225,13 @@ screen, which returns unchanged when the dialog closes.
 
 ### 3. The host: `rust/fontaine-tui/src/ui/plugins.rs`
 
-- `open_plugins(runtime)`: reads `Registry`, the fresh trust record, the catalogs (each failure
-  warned to the transcript and carried in the row), builds `PluginData`, sets `app.plugins =
-  Some(PluginsScreen::new(data))`. A registry that cannot be read is reported through the
-  transcript as `cannot read the plugin registry: <chain>` and no screen opens, as `open_roles`
-  does.
+- `open_plugins(runtime)`: reads `Registry`, the fresh trust record (a warning from
+  `skill_trust::load` is warned to the transcript with `transcript.warning(message, None)`, as
+  `/plugin install` does, and carried in `PluginData.trust_warning` for the screen), the catalogs
+  (each failure warned to the transcript and carried in the row), builds `PluginData`, sets
+  `app.plugins = Some(PluginsScreen::new(data))`. A registry that cannot be read is reported
+  through the transcript as `cannot read the plugin registry: <chain>` and no screen opens, as
+  `open_roles` does.
 - `plugins_request(runtime, request)`: a loop like `accounts_request`. Each mutating request except
   `Trust` and `Untrust` first calls `plugins_idle(runtime, "/plugins")`, refactored to return the
   refusal text while still printing it to the transcript as it does today; when subagents are live
@@ -453,8 +458,9 @@ command with its error chain and `EXIT_CONFIG` rather than assuming the global i
   `/plugin update` and `/reload-plugins`.
 - `docs/extensions.md` "Trusted skills" (:203-222): the writers include the `/plugins` dialog's
   `t`/`T` grants and `x` revocation beside `/skills trust` and the CLI.
-- `docs/configuration.md`: the `skill-trust.toml` row (:32, "Written by `fontaine plugin trust`
-  and `/skills trust`") and "Skill trust" (:1548-1549) gain the dialog's `t`/`T` grants and `x`
+- `docs/configuration.md`: the `plugins.toml` row (:31) gains `/plugin` and the `/plugins` dialog
+  among its writers; the `skill-trust.toml` row (:32, "Written by `fontaine plugin trust` and
+  `/skills trust`") and "Skill trust" (:1548-1549) gain the dialog's `t`/`T` grants and `x`
   revocation.
 - `docs/remote.md` (:310): `/plugins` joins the #907 "A form or flow" row, with `/accounts` and
   `/roles`.
