@@ -104,6 +104,13 @@ All notable changes are recorded here. The format follows
   print, in an attached terminal's transcript and approval prompt, and in the Android app's
   transcript block and approval card (#1049).
 
+#### Build and release
+
+- Newer releases of the exact-pinned workspace crates are reported weekly in a `Dependency upgrades
+  available` tracking issue by the new Dependency watch workflow (`.github/workflows/deps.yml`,
+  `.github/scripts/dep-updates.sh`), which creates or updates one issue and comments when the watched
+  core set changes, never a PR (#1074).
+
 ### Changed
 
 - Runtime dependencies are upgraded to `rmcp` 3.17.1, Agent Client Protocol 5.10.0 / schema 1.26.1, `reqwest` 0.13.6, `zip` 9.10.1 and `jsonschema` 0.68.0 (#1075).

@@ -1,0 +1,32 @@
+name: Dependency watch
+permissions:
+  contents: read
+
+on:
+  schedule:
+    - cron: "41 4 * * 1"
+  workflow_dispatch:
+
+concurrency:
+  group: deps-watch
+  cancel-in-progress: false
+
+jobs:
+  watch:
+    permissions:
+      contents: read
+      issues: write
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            rust/Cargo.toml
+            .github/scripts
+          sparse-checkout-cone-mode: false
+
+      - name: Check exact pins against crates.io
+        run: .github/scripts/dep-updates.sh

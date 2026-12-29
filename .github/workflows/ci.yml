@@ -875,6 +875,332 @@ jobs:
             release_signature::tests::cli_interop -- --ignored --exact 2>&1 | tee "$work/interop.log"
           grep -q 'test result: ok. 1 passed' "$work/interop.log"
 
+          # Dependency watch: fixture crates.io responses and gh, with the delay off, so no
+          # request or issue write leaves the runner.
+          depw="$work/depwatch"
+          depstub="$work/dep-stub"
+          mkdir -p "$depw/api" "$depw/rust" "$depstub"
+          export DEPWATCH_DIR="$depw"
+          cat > "$depstub/curl" <<'DEP_STUB'
+          #!/bin/sh
+          for last in "$@"; do :; done
+          printf '%s\n' "$last" >> "$DEPWATCH_DIR/curl.log"
+          crate="${last##*/}"
+          file="$DEPWATCH_DIR/api/$crate.json"
+          [ -f "$file" ] || exit 22
+          cat "$file"
+          DEP_STUB
+          cat > "$depstub/gh" <<'DEP_STUB'
+          #!/bin/sh
+          {
+            printf 'CALL'
+            for a in "$@"; do printf '|%s' "$a"; done
+            printf '\n'
+          } >> "$DEPWATCH_DIR/gh.log"
+          if [ "$1" = issue ] && [ "$2" = list ]; then
+            if [ -f "$DEPWATCH_DIR/issue-list.json" ]; then
+              cat "$DEPWATCH_DIR/issue-list.json"
+            else
+              printf '[]\n'
+            fi
+            exit 0
+          fi
+          next=0
+          for a in "$@"; do
+            if [ "$next" = 1 ]; then
+              mkdir -p "$DEPWATCH_DIR/bodies"
+              cp "$a" "$DEPWATCH_DIR/bodies/$(basename "$a")"
+              next=0
+            fi
+            if [ "$a" = --body-file ]; then next=1; fi
+          done
+          exit 0
+          DEP_STUB
+          chmod +x "$depstub/curl" "$depstub/gh"
+
+          dep_pins="$(cat <<'PINS'
+          rig-core 0.47.2
+          rig-agent 0.47.2
+          rig-tools 0.47.2
+          rig-memory 0.47.2
+          rig-rmcp 0.47.2
+          rig-reqwest 0.47.2
+          rig-cassette 0.47.2
+          rmcp 3.17.1
+          agent-client-protocol-schema 1.26.1
+          agent-client-protocol 5.10.0
+          rune 0.14.2
+          gix 0.91.0
+          brush-parser 0.5.0
+          candle-core 0.11.1
+          candle-nn 0.11.1
+          candle-transformers 0.11.1
+          tokenizers 0.23.2
+          iroh 1.7.0
+          reqwest 0.13.6
+          rustls 0.23.49
+          tokio-rustls 0.26.6
+          webpki-root-certs 1.0.12
+          rcgen 0.14.12
+          sha2 0.11.3
+          serde_jcs 1.0.0
+          minisign-verify 0.3.2
+          tar 0.4.47
+          zip 9.10.1
+          lzma-rs 0.3.0
+          ratatui 0.30.2
+          crossterm 0.29.0
+          windows-sys 0.101.0
+          toml_edit 0.25.22
+          htmd 1.0.1
+          regex 1.13.2
+          PINS
+          )"
+
+          dep_api() { # dep_api <crate> <max_stable_version> <versions JSON>
+            mkdir -p "$depw/api"
+            jq -n --arg max "$2" --argjson versions "$3" \
+              '{crate: {max_stable_version: $max}, versions: $versions}' \
+              > "$depw/api/$1.json"
+          }
+          dep_plain_api() { # dep_plain_api <crate> <version>
+            dep_api "$1" "$2" "[{\"num\":\"$2\",\"yanked\":false,\"created_at\":\"2026-01-02T03:04:05Z\"}]"
+          }
+          dep_manifest() { # dep_manifest <out>
+            local out="$1"
+            {
+              printf '[workspace]\nresolver = "2"\n\n[workspace.package]\nversion = "0.0.0"\n\n[workspace.dependencies]\n'
+              printf 'fontaine-sdk = { path = "fontaine-sdk" }\n'
+              printf 'clap = { version = "4.6.7", features = ["derive"] }\n'
+              printf 'serde = "1.0.229"\n'
+              while read -r crate version; do
+                case "$crate" in
+                  rmcp) printf 'rmcp = { version = "=%s", default-features = false, features = ["client"] }\n' "$version" ;;
+                  windows-sys) printf 'windows-sys = { version = "=%s", features = [\n    "Win32_Foundation",\n    "Win32_System_IO",\n] }\n' "$version" ;;
+                  *) printf '%s = "=%s"\n' "$crate" "$version" ;;
+                esac
+              done <<< "$dep_pins"
+              printf '\n[workspace.metadata.other]\nfoo = "bar"\n'
+            } > "$out"
+          }
+          dep_reset() {
+            rm -rf "$depw/api" "$depw/bodies" "$depw/gh.log" "$depw/curl.log" "$depw/issue-list.json"
+            mkdir -p "$depw/api" "$depw/rust"
+            dep_manifest "$depw/rust/Cargo.toml"
+            while read -r crate version; do
+              dep_plain_api "$crate" "$version"
+            done <<< "$dep_pins"
+          }
+          dep_run() { # dep_run <manifest>
+            local manifest="$1"
+            shift
+            rm -rf "$depw/bodies" "$depw/gh.log" "$depw/curl.log"
+            PATH="$depstub:$PATH" DEPWATCH_DIR="$depw" DEP_WATCH_DELAY_SECONDS=0 \
+              GITHUB_REPOSITORY=o/r "$scripts/dep-updates.sh" --manifest "$manifest" "$@"
+          }
+          expect_has() { # expect_has <name> <file> <literal>
+            grep -qF -- "$3" "$2" || {
+              echo "::error::$1: '$3' not found in $2"
+              exit 1
+            }
+          }
+          expect_lacks() { # expect_lacks <name> <file> <literal>
+            if grep -qF -- "$3" "$2"; then
+              echo "::error::$1: unexpected '$3' in $2"
+              exit 1
+            fi
+          }
+          expect_gh_has() {
+            grep -qF -- "$1" "$depw/gh.log" 2>/dev/null || {
+              echo "::error::gh call missing: $1"
+              if [ -f "$depw/gh.log" ]; then cat "$depw/gh.log"; fi
+              exit 1
+            }
+          }
+          expect_gh_lacks() {
+            if [ -f "$depw/gh.log" ] && grep -qF -- "$1" "$depw/gh.log"; then
+              echo "::error::unexpected gh call: $1"
+              cat "$depw/gh.log"
+              exit 1
+            fi
+          }
+          expect_dep_fail() { # expect_dep_fail <name> <manifest>
+            local name="$1" manifest="$2" rc=0
+            dep_run "$manifest" > "$depw/$name.out" 2> "$depw/$name.err" || rc=$?
+            [ "$rc" -eq 1 ] || { echo "::error::dependency watch '$name' exited $rc, expected 1"; exit 1; }
+            if [ -f "$depw/gh.log" ] && grep -qF '|issue|' "$depw/gh.log"; then
+              echo "::error::dependency watch '$name' called gh after a hard failure"
+              cat "$depw/gh.log"
+              exit 1
+            fi
+            [ -s "$depw/$name.err" ] || { echo "::error::dependency watch '$name' printed no error"; exit 1; }
+            echo "ok: dependency watch rejected $name"
+          }
+
+          # 1. Build metadata is ignored before the prerelease check.
+          dep_reset
+          dep_api toml_edit '0.25.22+spec-1.1.0' '[{"num":"0.25.22+spec-1.1.0","yanked":false,"created_at":"2026-02-03T00:00:00Z"}]'
+          dep_api htmd '1.0.1+meta' '[{"num":"1.0.1+meta","yanked":false,"created_at":"2026-02-03T00:00:00Z"}]'
+          dep_run "$depw/rust/Cargo.toml" > "$depw/out"
+          expect_has "build metadata" "$depw/out" 'No core crate has a newer release.'
+          expect_has "build metadata other" "$depw/out" 'No other exact pin has a newer release.'
+          expect_lacks "build metadata toml_edit" "$depw/out" 'toml_edit'
+          expect_lacks "build metadata htmd" "$depw/out" 'htmd'
+          expect_gh_lacks '|issue|create|'
+          echo "ok: dependency watch ignores build metadata"
+
+          # 2. Yanked releases are skipped; the newest non-yanked one is picked.
+          dep_reset
+          dep_api regex 1.13.3 '[{"num":"1.13.2","yanked":false,"created_at":"2026-01-02T03:04:05Z"},{"num":"1.14.0","yanked":true,"created_at":"2026-03-04T00:00:00Z"},{"num":"1.13.3","yanked":false,"created_at":"2026-02-03T00:00:00Z"}]'
+          dep_run "$depw/rust/Cargo.toml" > "$depw/out"
+          expect_has "yanked skipped" "$depw/out" '| regex | 1.13.2 | 1.13.3 | patch | 2026-02-03 |'
+          expect_lacks "yanked not picked" "$depw/out" '1.14.0'
+          expect_gh_has '|issue|create|'
+          expect_has "yanked body" "$depw/bodies/body.md" '| regex | 1.13.2 | 1.13.3 | patch | 2026-02-03 |'
+          expect_lacks "yanked body not picked" "$depw/bodies/body.md" '1.14.0'
+          echo "ok: dependency watch skips yanked releases"
+
+          # 3. Pre-releases are ignored.
+          dep_reset
+          dep_api regex 1.14.0 '[{"num":"1.13.2","yanked":false,"created_at":"2026-01-02T03:04:05Z"},{"num":"1.14.1-rc.1","yanked":false,"created_at":"2026-04-05T00:00:00Z"},{"num":"1.14.0","yanked":false,"created_at":"2026-04-04T00:00:00Z"}]'
+          dep_run "$depw/rust/Cargo.toml" > "$depw/out"
+          expect_has "prerelease skipped" "$depw/out" '| regex | 1.13.2 | 1.14.0 | minor | 2026-04-04 |'
+          expect_lacks "prerelease not picked" "$depw/out" '1.14.1-rc.1'
+          echo "ok: dependency watch ignores pre-releases"
+
+          # 4. Core and other exact pins are split into their own tables.
+          dep_reset
+          dep_api tokenizers 1.0.1 '[{"num":"0.23.2","yanked":false,"created_at":"2026-01-02T03:04:05Z"},{"num":"1.0.1","yanked":false,"created_at":"2026-02-03T00:00:00Z"}]'
+          dep_api toml_edit 0.26.0 '[{"num":"0.25.22","yanked":false,"created_at":"2026-01-02T03:04:05Z"},{"num":"0.26.0","yanked":false,"created_at":"2026-02-03T00:00:00Z"}]'
+          dep_run "$depw/rust/Cargo.toml" > "$depw/out"
+          expect_has "core row" "$depw/out" '| tokenizers | scanner | 0.23.2 | 1.0.1 | major | 2026-02-03 |'
+          expect_has "other row" "$depw/out" '| toml_edit | 0.25.22 | 0.26.0 | minor | 2026-02-03 |'
+          dep_body="$depw/bodies/body.md"
+          expect_has "core row in body" "$dep_body" '| tokenizers | scanner | 0.23.2 | 1.0.1 | major | 2026-02-03 |'
+          expect_has "other row in body" "$dep_body" '| toml_edit | 0.25.22 | 0.26.0 | minor | 2026-02-03 |'
+          expect_has "core marker" "$dep_body" '<!-- dep-watch core=tokenizers -->'
+          awk '/^## Core crates$/{s=1} /^## Coupling notes$/{s=0} s && index($0, "| tokenizers |"){ok=1} END{exit !ok}' "$dep_body" \
+            || { echo "::error::core row not in the core section"; exit 1; }
+          awk '/^## Other exact pins$/{s=1} s && index($0, "| toml_edit |"){ok=1} END{exit !ok}' "$dep_body" \
+            || { echo "::error::other row not in the other section"; exit 1; }
+          expect_gh_has '|issue|create|'
+          expect_gh_has '|--repo|o/r'
+          echo "ok: dependency watch splits core and other pins"
+
+          # 5. An unchanged core set edits the issue without a comment.
+          dep_reset
+          dep_api tokenizers 1.0.1 '[{"num":"0.23.2","yanked":false,"created_at":"2026-01-02T03:04:05Z"},{"num":"1.0.1","yanked":false,"created_at":"2026-02-03T00:00:00Z"}]'
+          printf '%s\n' '[{"number":42,"title":"Dependency upgrades available","body":"old\n<!-- dep-watch core=tokenizers -->\n"}]' > "$depw/issue-list.json"
+          dep_run "$depw/rust/Cargo.toml" > "$depw/out"
+          expect_gh_has '|issue|edit|42|'
+          expect_gh_lacks '|issue|comment|'
+          expect_gh_lacks '|issue|create|'
+          expect_gh_has '|--repo|o/r'
+          expect_has "no-change body" "$depw/bodies/body.md" '<!-- dep-watch core=tokenizers -->'
+          [ ! -f "$depw/bodies/comment.md" ] || { echo "::error::unexpected comment body"; exit 1; }
+          echo "ok: dependency watch edits without commenting when the core set is unchanged"
+
+          # 6. A growing core set adds one comment naming the added crate.
+          dep_reset
+          dep_api tokenizers 1.0.1 '[{"num":"0.23.2","yanked":false,"created_at":"2026-01-02T03:04:05Z"},{"num":"1.0.1","yanked":false,"created_at":"2026-02-03T00:00:00Z"}]'
+          dep_api sha2 0.12.0 '[{"num":"0.11.3","yanked":false,"created_at":"2026-01-02T03:04:05Z"},{"num":"0.12.0","yanked":false,"created_at":"2026-02-03T00:00:00Z"}]'
+          printf '%s\n' '[{"number":42,"title":"Dependency upgrades available","body":"old\n<!-- dep-watch core=tokenizers -->\n"}]' > "$depw/issue-list.json"
+          dep_run "$depw/rust/Cargo.toml" > "$depw/out"
+          expect_gh_has '|issue|edit|42|'
+          expect_gh_has '|issue|comment|42|'
+          comment_calls="$(grep -cF '|issue|comment|' "$depw/gh.log")"
+          [ "$comment_calls" -eq 1 ] || { echo "::error::expected one comment call, got $comment_calls"; exit 1; }
+          dep_comment="$depw/bodies/comment.md"
+          expect_has "comment added" "$dep_comment" 'Added: `sha2`'
+          expect_has "comment dropped" "$dep_comment" 'Dropped: none'
+          expect_has "comment row sha2" "$dep_comment" '| sha2 | integrity | 0.11.3 | 0.12.0 | minor | 2026-02-03 |'
+          expect_has "comment row tokenizers" "$dep_comment" '| tokenizers | scanner | 0.23.2 | 1.0.1 | major | 2026-02-03 |'
+          echo "ok: dependency watch comments once when the core set grows"
+
+          # 7. First runs create only when something is newer.
+          dep_reset
+          dep_api tokenizers 1.0.1 '[{"num":"0.23.2","yanked":false,"created_at":"2026-01-02T03:04:05Z"},{"num":"1.0.1","yanked":false,"created_at":"2026-02-03T00:00:00Z"}]'
+          dep_run "$depw/rust/Cargo.toml" > "$depw/out"
+          expect_gh_has '|issue|create|'
+          expect_gh_has '|--title|Dependency upgrades available|'
+          expect_gh_has '|--label|dependencies|'
+          expect_gh_has '|--body-file|'
+          expect_gh_lacks '|--body|'
+          expect_gh_lacks '|issue|comment|'
+          expect_gh_lacks '|issue|edit|'
+          cmp -s "$depw/bodies/body.md" "$depw/out" || { echo "::error::created body differs from stdout"; exit 1; }
+          dep_reset
+          dep_run "$depw/rust/Cargo.toml" > "$depw/out"
+          expect_has "nothing newer core" "$depw/out" 'No core crate has a newer release.'
+          expect_has "nothing newer other" "$depw/out" 'No other exact pin has a newer release.'
+          expect_gh_lacks '|issue|create|'
+          expect_gh_lacks '|issue|edit|'
+          expect_gh_lacks '|issue|comment|'
+          [ ! -e "$depw/bodies/body.md" ] || { echo "::error::wrote a body with nothing to report"; exit 1; }
+          echo "ok: dependency watch creates an issue only when something is newer"
+
+          # 8. The coupling notes travel in the body.
+          dep_reset
+          dep_api tokenizers 1.0.1 '[{"num":"0.23.2","yanked":false,"created_at":"2026-01-02T03:04:05Z"},{"num":"1.0.1","yanked":false,"created_at":"2026-02-03T00:00:00Z"}]'
+          dep_run "$depw/rust/Cargo.toml" > "$depw/out"
+          dep_body="$depw/bodies/body.md"
+          expect_has "coupling rig" "$dep_body" 'The seven `rig-*` crates move as one version'
+          expect_has "coupling cassettes" "$dep_body" 'RIG_PROVIDER_TEST_MODE=record cargo test -p fontaine --test cassettes'
+          expect_has "coupling acp" "$dep_body" '`agent-client-protocol` and `agent-client-protocol-schema` move together.'
+          expect_has "coupling scanner" "$dep_body" '`candle-*` and `tokenizers` move together for the pg2 scanner.'
+          expect_has "coupling tls" "$dep_body" '`rustls`, `tokio-rustls`, `rcgen` and `webpki-root-certs` are one TLS set.'
+          echo "ok: dependency watch body carries the coupling notes"
+
+          # 9. Hard failures exit 1 and never reach gh.
+          dep_reset
+          rm "$depw/api/regex.json"
+          expect_dep_fail curl-failure "$depw/rust/Cargo.toml"
+
+          dep_reset
+          dep_api regex 1.13.2 '[{"num":"1.14.0-rc.1","yanked":false,"created_at":"2026-03-04T00:00:00Z"},{"num":"1.13.2","yanked":true,"created_at":"2026-02-03T00:00:00Z"}]'
+          expect_dep_fail no-stable "$depw/rust/Cargo.toml"
+
+          dep_reset
+          dep_api regex 1.15.0 '[{"num":"1.13.2","yanked":false,"created_at":"2026-01-02T03:04:05Z"}]'
+          expect_dep_fail max-stable-mismatch "$depw/rust/Cargo.toml"
+
+          dep_reset
+          sed 's/^regex = "=1.13.2"$/regex = "=1.13"/' "$depw/rust/Cargo.toml" > "$depw/bad-pin.toml"
+          expect_dep_fail malformed-pin "$depw/bad-pin.toml"
+
+          dep_reset
+          sed '/^crossterm = /d' "$depw/rust/Cargo.toml" > "$depw/missing-watch.toml"
+          expect_dep_fail missing-watch-crate "$depw/missing-watch.toml"
+
+          dep_reset
+          awk '{ if ($0 == "[workspace.metadata.other]") print "[workspace.dependencies.extra]\nversion = \"=1.0.0\""; print }' \
+            "$depw/rust/Cargo.toml" > "$depw/subtable.toml"
+          expect_dep_fail sub-table "$depw/subtable.toml"
+
+          dep_reset
+          awk '{ if ($0 == "[workspace.metadata.other]") print "regex = \"=1.13.2\""; print }' \
+            "$depw/rust/Cargo.toml" > "$depw/duplicate.toml"
+          expect_dep_fail duplicate-crate "$depw/duplicate.toml"
+
+          dep_reset
+          printf '[workspace.dependencies]\nclap = { version = "4.6.7" }\nfontaine-sdk = { path = "fontaine-sdk" }\n' > "$depw/no-pins.toml"
+          expect_dep_fail zero-exact-pins "$depw/no-pins.toml"
+
+          dep_rc=0
+          "$scripts/dep-updates.sh" --bogus >/dev/null 2>&1 || dep_rc=$?
+          [ "$dep_rc" -eq 2 ] || { echo "::error::dependency watch bad invocation exited $dep_rc, expected 2"; exit 1; }
+
+          # 10. CRLF manifests parse to identical output.
+          dep_reset
+          dep_api tokenizers 1.0.1 '[{"num":"0.23.2","yanked":false,"created_at":"2026-01-02T03:04:05Z"},{"num":"1.0.1","yanked":false,"created_at":"2026-02-03T00:00:00Z"}]'
+          dep_run "$depw/rust/Cargo.toml" > "$depw/lf.out"
+          cp "$depw/bodies/body.md" "$depw/lf.body"
+          sed 's/$/\r/' "$depw/rust/Cargo.toml" > "$depw/crlf.toml"
+          dep_run "$depw/crlf.toml" > "$depw/crlf.out"
+          cmp -s "$depw/lf.out" "$depw/crlf.out" || { echo "::error::CRLF manifest changed the report"; exit 1; }
+          cmp -s "$depw/lf.body" "$depw/bodies/body.md" || { echo "::error::CRLF manifest changed the body"; exit 1; }
+          echo "ok: dependency watch parses CRLF manifests identically"
+
       - name: Check (pg2)
         if: needs.changes.outputs.code == 'true' && runner.os != 'Linux'
         run: cargo check --features fontaine/pg2

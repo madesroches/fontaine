@@ -31,7 +31,7 @@ IMGUI_SYS_SKIP_CC=1 cargo clippy --all-targets --target x86_64-pc-windows-gnu --
 CI runs `cargo fmt --check`, clippy, `cargo test --no-run`, the examples-fresh check, `cargo nextest run`
 (install `cargo-nextest`), `cargo test --doc`, rustdoc with warnings denied, `cargo deny check` and the `--guardian none` eval
 on Linux and Windows; the two `fixture` eval runs, the "Release signing" step (the real minisign CLI and the
-`.github/scripts/` signing scripts against disposable keys), plus clippy and rustdoc with
+`.github/scripts/` signing scripts against disposable keys, plus the dependency-watch script fixtures), plus clippy and rustdoc with
 `--features fontaine/pg2`, run on Linux only (Windows gets a `cargo check --features
 fontaine/pg2`). The pg2 tests (`cargo test --features fontaine/pg2`) run nightly and on
 `workflow_dispatch` in `.github/workflows/pg2.yml`, not on pull requests. Pull requests that touch only `tasks/` or `AGENTS.md` skip the Rust
@@ -43,6 +43,10 @@ Every action in `.github/workflows/` is pinned to a full commit SHA followed by 
 `.github/scripts/check-pinned-actions.sh` checks this in CI, and Dependabot raises security updates for
 workflow and composite-action pins (version updates are off: `open-pull-requests-limit: 0`). A new third-party action must also be added to the Actions
 allowlist in the repository settings, which only a maintainer can change.
+
+Newer releases of the exact-pinned workspace crates are reported weekly in the repository's
+`Dependency upgrades available` issue by `.github/workflows/deps.yml`
+(`.github/scripts/dep-updates.sh`); upgrades start from that issue, never from an automated PR.
 
 ## Docs
 
