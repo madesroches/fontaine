@@ -1022,23 +1022,17 @@ impl<R: FnMut(&mut App)> Ui<R> {
                     unreachable!("a remote line was unwrapped at the top of the loop")
                 }
                 Submission::Shell(raw) => {
-                    if let Some(from) = self.current_remote.clone() {
-                        // An attached device is not human presence while AFK is on, and a stopped
-                        // session waits for the host's review.
-                        let why = if runtime.state.afk.snapshot().stopped.is_some() {
-                            Some("the session was stopped by the AFK temperature ceiling")
-                        } else if runtime.state.afk_on() {
-                            Some("an attached device is not human presence while AFK is on")
-                        } else {
-                            None
-                        };
-                        if let Some(why) = why {
-                            self.app.transcript.error(format!(
-                                "a shell line from a paired device was not run: {why}"
-                            ));
-                            self.audit_remote_drop(runtime, &from, why);
-                            continue;
-                        }
+                    // A stopped session waits for the host's review, and a device cannot run
+                    // `/afk review`.
+                    if let Some(from) = self.current_remote.clone()
+                        && runtime.state.afk.snapshot().stopped.is_some()
+                    {
+                        let why = "the session was stopped by the AFK temperature ceiling";
+                        self.app.transcript.error(format!(
+                            "a shell line from a paired device was not run: {why}"
+                        ));
+                        self.audit_remote_drop(runtime, &from, why);
+                        continue;
                     }
                     let command = raw.strip_prefix('!').map(str::trim).unwrap_or_default();
                     if self.shell(runtime, command.to_string()).await.is_break() {

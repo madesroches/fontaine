@@ -557,6 +557,41 @@ async fn a_device_shell_line_runs_at_the_host_without_a_model_turn() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_device_shell_line_runs_while_afk_is_on() {
+    let w = World::new(Vec::new())
+        .in_mode(PermissionMode::Afk)
+        .with_config(DIRECT_ONLY);
+    let w = &w;
+    w.run(|ui| async move {
+        let mut client = attach(&ui).await;
+        client.send(ClientMsg::Line {
+            message_id: "l1".into(),
+            text: "!echo hi-from-device".into(),
+        });
+        until(&mut client, |e| {
+            matches!(e, ClientEvent::Accepted { message_id } if message_id == "l1").then_some(())
+        })
+        .await;
+        ui.wait_for("hi-from-device").await;
+        ui.idle().await;
+        assert!(
+            ui.screen().contains("!echo hi-from-device"),
+            "{}",
+            ui.screen()
+        );
+        client.stop();
+    })
+    .await;
+    assert!(w.requests().is_empty(), "no model turn started");
+    let ledger = w.ledger_text();
+    assert!(ledger.contains("user_shell"), "{ledger}");
+    assert!(ledger.contains(r#""message_id":"l1""#), "{ledger}");
+    let rules = rules(w);
+    assert!(rules.iter().any(|r| r == "shell_accepted"), "{rules:?}");
+    assert!(!rules.iter().any(|r| r == "message_dropped"), "{rules:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_message_or_stop_for_an_unknown_agent_is_refused_with_a_notice_and_audited() {
     let w = World::new(Vec::new()).with_config(DIRECT_ONLY);
     let w = &w;

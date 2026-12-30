@@ -126,6 +126,8 @@ All notable changes are recorded here. The format follows
 
 ### Changed
 
+- A `!` shell line typed on a paired device runs while AFK is on, attributed to the device; it is
+  still dropped while an AFK temperature stop waits for a review (#1097).
 - The default status bar is shorter and behaves like a priority ladder: the quota's account label
   is left out when it names the account in the model ref, the remote segment is `⇄` plus only the
   words that carry state (`⇄ Pixel 6a · ticket`, `⇄ Pixel restart` in the warning colour), and

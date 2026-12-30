@@ -1170,9 +1170,9 @@ async fn a_remote_shell_line_runs_as_a_user_shell_line_attributed_to_the_device(
 }
 
 #[tokio::test]
-async fn a_remote_shell_line_is_dropped_while_afk_is_on_but_a_typed_one_runs() {
+async fn a_remote_shell_line_runs_while_afk_is_on_attributed_to_the_device() {
     use fontaine_sdk::core::afk_report::AfkSource;
-    use fontaine_sdk::core::ledger::MessageOrigin;
+    use fontaine_sdk::core::ledger::{MessageOrigin, Record};
     let (mut runtime, tmp) = runtime();
     let mut ui = ui(unbounded_channel().1);
     let (_keys, input) = unbounded_channel();
@@ -1185,15 +1185,70 @@ async fn a_remote_shell_line_is_dropped_while_afk_is_on_but_a_typed_one_runs() {
     let _ = ui
         .converse(&mut runtime, tmp.path(), pending, MessageOrigin::Other)
         .await;
+    let records = user_shell_records(&runtime);
+    assert!(
+        matches!(
+            records.as_slice(),
+            [Record::UserShell { command, exit_code: Some(0), remote: Some(from) }]
+                if command == "echo from-device" && from.node == "phone-node"
+        ),
+        "{records:?}"
+    );
+    assert!(
+        ui.app
+            .pending_notices
+            .iter()
+            .any(|n| n.contains("from their paired device") && n.contains("from-device")),
+        "{:?}",
+        ui.app.pending_notices
+    );
+    assert!(
+        !runtime
+            .state
+            .audit
+            .read()
+            .unwrap()
+            .iter()
+            .any(|r| r.rule.as_deref() == Some("message_dropped")),
+        "nothing was dropped"
+    );
+    let pending = VecDeque::from(vec![Submission::Shell("!echo typed".into())]);
+    let _ = ui
+        .converse(&mut runtime, tmp.path(), pending, MessageOrigin::Other)
+        .await;
+    assert_eq!(
+        user_shell_records(&runtime).len(),
+        2,
+        "both lines ran on the host"
+    );
+}
+
+#[tokio::test]
+async fn a_remote_shell_line_is_dropped_while_the_afk_stop_stands_but_a_typed_one_runs() {
+    use fontaine_sdk::core::ledger::MessageOrigin;
+    let (mut runtime, tmp) = runtime();
+    let mut ui = ui(unbounded_channel().1);
+    let (_keys, input) = unbounded_channel();
+    ui.input = input;
+    assert!(runtime.state.afk_stop(1.0, 0.5, Vec::new()));
+    let pending = VecDeque::from(vec![remote_shell("!echo from-device")]);
+    let _ = ui
+        .converse(&mut runtime, tmp.path(), pending, MessageOrigin::Other)
+        .await;
     assert!(user_shell_records(&runtime).is_empty());
-    let dropped = runtime
-        .state
-        .audit
-        .read()
-        .unwrap()
-        .iter()
-        .any(|r| r.rule.as_deref() == Some("message_dropped"));
-    assert!(dropped);
+    assert!(
+        runtime
+            .state
+            .audit
+            .read()
+            .unwrap()
+            .iter()
+            .any(|r| r.rule.as_deref() == Some("message_dropped")
+                && r.explanation
+                    .as_deref()
+                    .is_some_and(|e| e.contains("temperature ceiling"))),
+        "the drop is audited with the ceiling"
+    );
     let pending = VecDeque::from(vec![Submission::Shell("!echo typed".into())]);
     let _ = ui
         .converse(&mut runtime, tmp.path(), pending, MessageOrigin::Other)
