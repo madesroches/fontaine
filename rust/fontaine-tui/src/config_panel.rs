@@ -6,9 +6,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use fontaine_sdk::core::config::{Config, Slot};
-use fontaine_sdk::core::config_catalog::{
-    Applies, Edit, KEYS, KeyRow, ModelSlot, Running, winning_slot,
-};
+use fontaine_sdk::core::config_catalog::{Applies, Edit, KEYS, KeyRow, Running, winning_slot};
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::Line;
@@ -32,11 +30,11 @@ pub enum ConfigKey {
         value: Value,
     },
     Reset(&'static str),
-    OpenPicker(ModelSlot),
+    OpenPicker,
     /// Hands over to the accounts screen.
     OpenAccounts,
-    /// Hands over to the roles screen.
-    OpenRoles,
+    /// Hands over to the roles screen, on the row this names when it names one.
+    OpenRoles(Option<&'static str>),
 }
 
 // `toml_edit::Value` has no equality of its own; the text it renders to is what gets written.
@@ -52,9 +50,9 @@ impl PartialEq for ConfigKey {
                 },
             ) => path == other_path && value.to_string() == other_value.to_string(),
             (ConfigKey::Reset(a), ConfigKey::Reset(b)) => a == b,
-            (ConfigKey::OpenPicker(a), ConfigKey::OpenPicker(b)) => a == b,
+            (ConfigKey::OpenPicker, ConfigKey::OpenPicker) => true,
             (ConfigKey::OpenAccounts, ConfigKey::OpenAccounts) => true,
-            (ConfigKey::OpenRoles, ConfigKey::OpenRoles) => true,
+            (ConfigKey::OpenRoles(a), ConfigKey::OpenRoles(b)) => a == b,
             _ => false,
         }
     }
@@ -227,9 +225,9 @@ impl ConfigPanel {
                 });
                 ConfigKey::None
             }
-            Some(Edit::Picker(slot)) => ConfigKey::OpenPicker(*slot),
+            Some(Edit::Picker) => ConfigKey::OpenPicker,
             Some(Edit::OpenAccounts) => ConfigKey::OpenAccounts,
-            Some(Edit::OpenRoles) => ConfigKey::OpenRoles,
+            Some(Edit::OpenRoles(target)) => ConfigKey::OpenRoles(*target),
             Some(Edit::PositiveInt) => {
                 self.field = Some(String::new());
                 self.status = None;
@@ -738,12 +736,12 @@ mod tests {
         select(&mut p, "model.model");
         assert!(matches!(
             p.handle_key(key(KeyCode::Enter)),
-            ConfigKey::OpenPicker(ModelSlot::Main)
+            ConfigKey::OpenPicker
         ));
         select(&mut p, "guardian.model");
         assert!(matches!(
             p.handle_key(key(KeyCode::Enter)),
-            ConfigKey::OpenPicker(ModelSlot::Guardian)
+            ConfigKey::OpenRoles(Some("guardian model"))
         ));
         select(&mut p, "accounts");
         assert!(matches!(
@@ -753,7 +751,7 @@ mod tests {
         select(&mut p, "models.roles");
         assert!(matches!(
             p.handle_key(key(KeyCode::Enter)),
-            ConfigKey::OpenRoles
+            ConfigKey::OpenRoles(None)
         ));
     }
 

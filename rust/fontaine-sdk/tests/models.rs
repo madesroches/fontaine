@@ -477,7 +477,10 @@ async fn an_empty_list_means_the_main_model_judges_with_a_one_time_notice() {
             "Guardian is running on your main model `main/qwen3:4b`"
         );
         let hint = notice.hint.as_deref().expect("a hint");
-        assert!(hint.contains("`[guardian] model`") && hint.contains("/guardian-model"));
+        assert!(
+            hint.contains("`[guardian] model`") && hint.contains("roles dialog (/roles)"),
+            "{hint}"
+        );
     }
 }
 

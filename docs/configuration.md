@@ -47,7 +47,7 @@ Files in these directories:
 | `<data dir>/update-helper/`, `<data dir>/update-helper.lock` | Windows only: the helper's copy of the executable and its one-helper lock. |
 | `<data dir>/plugin-update.stamp` | When the [plugin auto-update](plugins.md#auto-update) pass last ran, so it runs at most once a day. |
 | `<data dir>/plugin-updates.jsonl` | One JSON line for each plugin or marketplace update the pass staged, held or failed. Readable by the current user only. |
-| `<data dir>/recent_models.json` | The models you last switched to with `/model` and `/guardian-model`, for the picker's Recent group (see [Choosing a model](tui.md#choosing-a-model)). Readable by the current user only. |
+| `<data dir>/recent_models.json` | The models you last switched to with `/model`, and the guardian's own list (filled by a save or unset in the roles dialog and by the unavailable-guardian and usage-pause prompts), for the picker's Recent group (see [Choosing a model](tui.md#choosing-a-model)). Readable by the current user only. |
 
 Files that hold secrets or trust decisions are created readable by the current user only: mode
 `0600` on Unix, a current-user-only ACL on Windows.
@@ -350,8 +350,9 @@ offers a model when its `models` list contains it, when it is the main model's a
 listing already fetched contains it, or, for any other account without a list, when its `kind`
 matches and a credential is present; no listing call is made with a guardian credential. When no
 account qualifies, the main model is the guardian and the start shows a warning ("Guardian is
-running on your main model `<account>/<model>`", with the advice to set `[guardian] model` or run
-`/guardian-model`): in the conversation in the terminal UI, on stderr in a headless run.
+running on your main model `<account>/<model>`", with the advice to set `[guardian] model`, or pick
+one in the roles dialog (/roles)): in the conversation in the terminal UI, on stderr in a headless
+run.
 
 `fontaine models [<account>]` prints the models each account offers (just that account when named),
 marking the main model, the guardian model and the benchmark-validated guardian models. It lists
@@ -917,9 +918,9 @@ scanner = "command"
 scanner_command = "/usr/local/bin/injection-scan"
 ```
 
-`/model` and `/guardian-model` in the terminal UI write `[model] model` and `[guardian] model` to
-the user file for you. When a higher scope also sets the key, the choice is still saved to the user
-file, and the notice names the scope that wins from the next launch.
+`/model` and the guardian's row of `/roles` in the terminal UI write `[model] model` and
+`[guardian] model` to the user file for you. When a higher scope also sets the key, the choice is
+still saved to the user file, and the notice names the scope that wins from the next launch.
 
 ### `[statusline]`
 

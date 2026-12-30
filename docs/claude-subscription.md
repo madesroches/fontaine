@@ -93,8 +93,8 @@ thinking-off flags the CLI itself reports for the row laid over them, and no pri
 once whenever such a model is resolved, naming the model it took the facts from, and compaction and
 `/context` treat it as listed. Update Fontaine for its exact facts. A model with no listed model of
 its name pattern, or one the CLI marks as drawing from paid usage
-credits, is still refused; `/model`, `/guardian-model` and `fontaine models` show it as
-unavailable with the reason instead of hiding it.
+credits, is still refused; `/model`, the guardian's model picker in `/roles` and `fontaine models`
+show it as unavailable with the reason instead of hiding it.
 
 Every CLI process is started with an empty environment rebuilt from the program, identity and temp
 paths, locale, the profile directory, proxy and TLS settings and privacy opt-outs. No other

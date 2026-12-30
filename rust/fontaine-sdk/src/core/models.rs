@@ -530,7 +530,8 @@ impl GuardianModel {
 /// follow the configured accounts and the main model.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GuardianChoice {
-    /// `[guardian] model` or `/guardian-model` named it. It is never substituted.
+    /// `[guardian] model` named it, in the settings file or the roles dialog. It is never
+    /// substituted.
     Pinned,
     /// The highest-ranked benchmark-validated model an account offers.
     Default,
@@ -1006,7 +1007,7 @@ pub async fn resolve_with(
             None => {
                 notices.push(crate::core::notice::Notice::warning(
                     format!("Guardian is running on your main model `{main_ref}`"),
-                    Some("No benchmark-validated guardian model is available on your accounts — set `[guardian] model` or run /guardian-model".into()),
+                    Some("No benchmark-validated guardian model is available on your accounts — set `[guardian] model`, or pick one in the roles dialog (/roles)".into()),
                 ));
                 (
                     GuardianModel::Ready(main.guardian_scoped()),
@@ -1230,8 +1231,9 @@ pub struct AccountListing {
     pub refused: Vec<RefusedModel>,
 }
 
-/// Resolves models again while a session runs, for `/model` and `/guardian-model`. It owns what
-/// it needs, so it can be used from an interface that holds no borrow of the startup state.
+/// Resolves models again while a session runs, for `/model` and the roles dialog's model
+/// picker. It owns what it needs, so it can be used from an interface that holds no borrow of
+/// the startup state.
 #[derive(Clone)]
 pub struct Switcher {
     pub config: Config,

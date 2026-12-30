@@ -177,8 +177,8 @@ pub struct AgentSetup {
     pub scheduling: bool,
     pub approver: Arc<dyn Approver>,
     pub home: Option<PathBuf>,
-    /// The user settings file "always allow" appends to, and `/model` and `/guardian-model`
-    /// write to.
+    /// The user settings file "always allow" appends to, and `/model` and the roles dialog's
+    /// guardian row write to.
     pub user_config: Option<PathBuf>,
     /// The guardian profile that is actually in force, after the containment check.
     pub guardian_profile: Profile,
@@ -189,7 +189,7 @@ pub struct AgentSetup {
     pub startup_warnings: Vec<Notice>,
     /// The tool-result scanner as started, and what it has to tell the user.
     pub scanner: ScannerStart,
-    /// Resolves models again for `/model` and `/guardian-model`.
+    /// Resolves models again for `/model` and the roles dialog's model picker.
     pub switcher: Option<Switcher>,
     /// The skills, agent files and output styles that were loaded.
     pub extensions: Extensions,

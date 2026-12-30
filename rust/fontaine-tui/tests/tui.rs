@@ -708,7 +708,7 @@ async fn effort_does_not_warn_without_prompt_caching() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn guardian_model_pins_the_guardian_and_saves_the_choice() {
+async fn guardian_model_opens_the_roles_dialog_and_pins_the_guardian() {
     let w = World::new(vec![])
         .with_config(
             "[accounts.cloud]\nkind = \"openai-compatible\"\nbase_url = \"http://127.0.0.1:9\"\nmodels = [\"judge-b\"]\n",
@@ -717,12 +717,22 @@ async fn guardian_model_pins_the_guardian_and_saves_the_choice() {
     w.run(|ui| async move {
         ui.idle().await;
         ui.send("/guardian-model");
-        ui.wait_until("the picker", |_| ui.live().contains("type to filter"))
-            .await;
+        ui.wait_for("+ choose a model").await;
+        assert!(ui.live().contains("guardian model"), "{}", ui.live());
+        ui.press(KeyCode::Char('a'));
+        picker_open(&ui).await;
         let live = ui.live();
-        assert!(live.contains("guardian judge/mock"), "{live}");
+        assert!(
+            live.contains("the guardian's model · running judge/mock"),
+            "{live}"
+        );
         assert!(live.contains("│cloud"), "{live}");
         assert!(live.contains("  judge-b"), "{live}");
+        ui.press(KeyCode::Enter);
+        ui.wait_until("the picked entry", |_| {
+            ui.live().contains("1  cloud/judge-b")
+        })
+        .await;
         ui.press(KeyCode::Enter);
         ui.wait_for("guardian is now cloud/judge-b").await;
         assert!(
@@ -730,8 +740,9 @@ async fn guardian_model_pins_the_guardian_and_saves_the_choice() {
             "{}",
             ui.screen()
         );
+        ui.press(KeyCode::Esc);
         ui.send("/guardian-model cloud/nope");
-        ui.wait_for("does not offer model `nope`").await;
+        ui.wait_for("takes no model there").await;
     })
     .await;
     let saved = std::fs::read_to_string(&w.user_config).unwrap();
@@ -748,14 +759,31 @@ async fn picking_the_current_guardian_saves_it() {
     let user_config = w.user_config.clone();
     w.run(|ui| async move {
         ui.idle().await;
-        ui.send("/guardian-model cloud/judge-b");
+        ui.send("/guardian-model");
+        ui.wait_for("+ choose a model").await;
+        ui.press(KeyCode::Char('a'));
+        picker_open(&ui).await;
+        ui.press(KeyCode::Enter);
+        ui.wait_until("the picked entry", |_| {
+            ui.live().contains("1  cloud/judge-b")
+        })
+        .await;
+        ui.press(KeyCode::Enter);
         ui.wait_for("guardian is now cloud/judge-b").await;
+        ui.press(KeyCode::Esc);
         // The live guardian is now one the settings file does not name, as after a session-only
         // change.
         std::fs::write(&user_config, config).unwrap();
         ui.send("/guardian-model");
+        ui.wait_for("+ choose a model").await;
+        ui.press(KeyCode::Char('a'));
         ui.wait_until("the picker", |_| ui.live().contains("judge-b (current)"))
             .await;
+        ui.press(KeyCode::Enter);
+        ui.wait_until("the picked entry", |_| {
+            ui.live().contains("1  cloud/judge-b")
+        })
+        .await;
         ui.press(KeyCode::Enter);
         ui.wait_until("the guardian to be saved again", |screen| {
             screen.matches("guardian is now cloud/judge-b").count() == 2
@@ -765,6 +793,23 @@ async fn picking_the_current_guardian_saves_it() {
     .await;
     let saved = std::fs::read_to_string(&w.user_config).unwrap();
     assert!(saved.contains("model = \"cloud/judge-b\""), "{saved}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn guardian_model_takes_no_model_argument() {
+    let w = World::new(vec![]);
+    w.run(|ui| async move {
+        ui.idle().await;
+        ui.send("/guardian-model a/b");
+        ui.wait_for("takes no model there").await;
+        assert!(
+            ui.screen()
+                .contains("opens the roles dialog on the guardian's model"),
+            "{}",
+            ui.screen()
+        );
+    })
+    .await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1552,11 +1597,19 @@ async fn guardian_model_lists_accounts_without_a_models_setting() {
     w.run(|ui| async move {
         ui.idle().await;
         ui.send("/guardian-model");
+        ui.wait_for("+ choose a model").await;
+        ui.press(KeyCode::Char('a'));
         picker_open(&ui).await;
         let shown = ui.live();
-        assert!(shown.contains("guardian mock/scripted"), "{shown}");
+        assert!(
+            shown.contains("the guardian's model · running mock/scripted"),
+            "{shown}"
+        );
         assert!(shown.contains("  fresh"), "{shown}");
         ui.type_text("fresh");
+        ui.press(KeyCode::Enter);
+        ui.wait_until("the picked entry", |_| ui.live().contains("1  live/fresh"))
+            .await;
         ui.press(KeyCode::Enter);
         ui.wait_for("guardian is now live/fresh").await;
     })

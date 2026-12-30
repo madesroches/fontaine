@@ -897,9 +897,10 @@ Changing the guardian is easy but never automatic:
 model = "work/claude-haiku-5-5"
 ```
 
-- Set `[guardian] model`, or use `/guardian-model <account>/<model>` in the terminal UI, which
-  switches the live session and saves the choice. `/model` does the same for the main model, and
-  moves the guardian with it only when the guardian is on the main-model fallback.
+- Set `[guardian] model`, or pick one in the terminal UI's [roles dialog](tui.md#managing-model-roles)
+  (`/roles`, or `/guardian-model` as a shortcut), which switches the live session and saves the
+  choice. `/model` does the same for the main model, and moves the guardian with it only when the
+  guardian is on the main-model fallback.
 - A model you pinned is **never substituted**. If it cannot be used, Fontaine fails loudly. In the
   terminal UI a prompt offers to retry it, to pick another validated guardian for the session, or
   to switch to `manual`. In a headless run every adjudication is denied with `GuardianUnavailable`,
@@ -921,7 +922,7 @@ answer:
 - a model that reports `tools` uses the `submit` path, the one every scorecard entry was measured
   on;
 - a model that reports `completion` but not `tools` uses the schema-constrained path, and Fontaine
-  says so once, when the guardian is set up (at startup, and after `/guardian-model`). The
+  says so once, when the guardian is set up (at startup, and after the guardian's model changes). The
   scanner on that model takes the same path;
 - a model that cannot generate text at all (an embedding model) makes the guardian unavailable
   with `ollama/<model> cannot generate text (capabilities: embedding)`, and every gated call is

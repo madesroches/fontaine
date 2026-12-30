@@ -49,7 +49,6 @@ use crate::transcript_view::{TranscriptKey, TranscriptView};
 use crate::url_elicitation::{ElicitKey, UrlElicitationPanel, WarnSink};
 use crate::usage_prompt::UsagePauseAnswer;
 use fontaine_sdk::core::checkpoint::{RewindPlan, RewindWhat};
-use fontaine_sdk::core::config_catalog::ModelSlot;
 use fontaine_sdk::core::keybindings::TuiAction;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
@@ -114,12 +113,13 @@ pub enum SessionChange {
     Plugins(PluginsKey),
     /// The settings panel asks for a value to be saved or reset.
     Config(ConfigKey),
-    /// The settings panel hands over to the picker for a model setting.
-    OpenPicker(ModelSlot),
+    /// The settings panel hands over to the model picker.
+    OpenPicker,
     /// The settings panel hands over to the accounts screen.
     OpenAccounts,
-    /// The settings panel hands over to the roles screen.
-    OpenRoles,
+    /// The settings panel hands over to the roles screen, on the row this names when it names
+    /// one.
+    OpenRoles(Option<&'static str>),
 }
 
 /// A request about a running subagent or background job, served by every loop.
@@ -510,7 +510,7 @@ pub struct App {
     pub usage: Vec<fontaine_sdk::core::quota::AccountUsage>,
     /// When `usage` was taken: a draw reads no clock and does no I/O.
     pub usage_as_of: std::time::SystemTime,
-    /// The `/model` or `/guardian-model` picker while it is open.
+    /// The `/model` picker, or a roles dialog's entry picker, while it is open.
     pub models: Option<ModelPicker>,
     /// The `/resume` picker while it is open.
     pub resume: Option<ResumePicker>,
@@ -1753,7 +1753,10 @@ impl App {
                         self.models = None;
                         Action::None
                     }
-                    PickerKey::Pick(PickerPurpose::RoleEntry, entry) => {
+                    PickerKey::Pick(
+                        PickerPurpose::RoleEntry | PickerPurpose::GuardianEntry,
+                        entry,
+                    ) => {
                         // The roles screen stays open under the picker and takes the entry.
                         self.models = None;
                         if let Some(screen) = &mut self.roles {
@@ -1822,17 +1825,17 @@ impl App {
                         self.config = None;
                         Action::None
                     }
-                    ConfigKey::OpenPicker(slot) => {
+                    ConfigKey::OpenPicker => {
                         self.config = None;
-                        Action::Session(SessionChange::OpenPicker(slot))
+                        Action::Session(SessionChange::OpenPicker)
                     }
                     ConfigKey::OpenAccounts => {
                         self.config = None;
                         Action::Session(SessionChange::OpenAccounts)
                     }
-                    ConfigKey::OpenRoles => {
+                    ConfigKey::OpenRoles(target) => {
                         self.config = None;
-                        Action::Session(SessionChange::OpenRoles)
+                        Action::Session(SessionChange::OpenRoles(target))
                     }
                     change @ (ConfigKey::Save { .. } | ConfigKey::Reset(_)) => {
                         Action::Session(SessionChange::Config(change))

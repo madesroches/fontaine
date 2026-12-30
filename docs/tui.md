@@ -880,7 +880,7 @@ error: an export never overwrites.
 | Command | Action |
 |---|---|
 | `/accounts [<account>]` | Opens the [accounts screen](#managing-accounts): every account with its endpoint, credential, models, settings and status, and the actions to edit, rename, test, add, log in and out, and remove. With an account name it opens on that account's detail. Only between turns. |
-| `/roles [<role>]` | Opens the [roles screen](#managing-model-roles): the six built-in model roles and your own, with the entries of each, and the actions to add, rename and delete a role and to add, remove and reorder its entries. With a role name it opens on that role's entries. Only between turns. |
+| `/roles [<name>]` | Opens the [roles screen](#managing-model-roles): the guardian's model, then the six built-in model roles and your own, with the entries of each, and the actions to add, rename and delete a role and to add, remove and reorder its entries. With a name it opens on that row's entries (`guardian model` for the guardian's model). Only between turns. |
 | `/add-dir <path>` | Adds a workspace root. The path is expanded, validated and canonicalized like `--add-dir`, so a leading `~` names your home directory; file tools may reach it from the next turn, with the conversation kept. Until then a file-tool call naming a path outside the roots is adjudicated like any unapproved call: the write tools (`write`, `edit`, `notebook_edit`) ask here, are judged by the guardian in `auto` and are denied in `dontAsk` and headless runs, while `lsp` is refused outright, with a hint naming this command and the session's scratch directory, which is always a root. The read-only tools (`read`, `ls`, `glob`, `grep`) ask or go to the guardian like any unapproved call. See [Permissions](permissions.md#the-pipeline). Only between turns. |
 | `/afk report [all]`, `/afk review` | [AFK mode](afk.md), the last stop of the Shift+Tab cycle, is for working while you are away: nothing is asked of you, each call that would have needed approval is denied with guidance to finish the allowed work or stop and report. `/afk report` shows the [report](afk.md#the-report) in the transcript (`all` lists every stretch), and `/afk review` shows it and, after a confirmation, lets a session [stopped by the temperature ceiling](afk.md#the-stop) run again, in `manual` if AFK was on. Both only between turns and only in the main conversation. `--permission-mode afk`, `--afk`, `default_mode = "afk"` and the cycle key enter AFK; no tool does. Entering it is refused while the guardian is disabled, and `/guardian-disable` while AFK is on or stopped. |
 | `/agents`, `/tasks` | Opens the [agents panel](#the-agents-panel): every subagent, ended ones included until a `/clear` prunes them, and the background jobs. |
@@ -901,7 +901,7 @@ error: an export never overwrites.
 | `/effort [off\|low\|medium\|high\|max\|unset]` | Without an argument, shows the session's reasoning effort and the levels the current model takes. With a level, sets it for the rest of this session; `unset` goes back to the model's own default. It is not saved: `[model] effort` is the standing choice. The next turn sends it with no rebuild, and a subagent started afterwards inherits it. A level the model cannot take is left out with a one-time warning. The status bar shows `effort <level>` beside the model while one is set. On an account that caches prompts, changing the level once the conversation has content prints a second notice: a changed effort can invalidate the prompt cache, so the next request may re-read the conversation uncached. |
 | `/guardian-disable` | Turns the guardian and the permission floor off for the rest of this session, after a confirmation. A warning chip stays in the status bar until `/guardian-enable`. Session-scoped only: it is never saved to settings, a project cannot turn it on, and subagents are never loosened by it. Intended as a development escape hatch. It needs the host terminal: a device attached with [remote control](remote.md) can never run it or answer its confirmation. |
 | `/guardian-enable` | Turns the guardian and the permission floor back on for this session. Refused from an attached device. |
-| `/guardian-model [<account>/<model>]` | Without an argument, opens the [model picker](#choosing-a-model) over a live listing. With one, pins the guardian to that model for the live session and saves it as `[guardian] model`. A model whose account has no credential becomes an unavailable guardian, which the next adjudication reports. When a higher scope (`--settings` or a project-local file) sets `[guardian] model`, the notice adds that the scope wins from the next launch. |
+| `/guardian-model` | A shortcut for `/roles guardian model`: opens the [roles screen](#managing-model-roles) on the guardian's model, where it is pinned or unset. It takes no model of its own. |
 | `/remote off \| status \| ticket [--ttl <duration>] \| devices \| revoke <label\|id-prefix\|node-prefix>` | [Remote control](remote.md): `ticket` mints a new one-time ticket and revokes the previous one (`/remote-control-session` and `/remote-control-project` turn remote control on and show it), `status` reports whether it is on, the bindings and their state, the attached terminals and whether a ticket is live, `devices` lists this session's bindings and terminals and your project bindings, `revoke` removes a binding or every binding of a controller and closes its connections, and `off` takes the endpoint down for this session. The status bar shows `⇄` while remote control is on, with only the words that carry state: `ticket` while a ticket is live, `<label>` for a connected binding, `<label> unbound` or `<label> restart` for a broken one (in the warning colour), and `N device(s)` for attached terminals, joined with ` · ` such as `⇄ Pixel 6a · 2 devices` or `⇄ ticket`. Interactive and main conversation only; never enabled by settings. It runs at once even mid-turn, like the other UI commands. A device cannot run it. `/remote on`, `/remote control` and `/remote-control` are gone. |
 | `/remote-control-session [--ttl <duration>]` | Turns [remote control](remote.md) on, or mints a new ticket when it is on, and shows the ticket as a QR code in the ticket dialog (`c` copies it, Enter dismisses it, and it closes when a device presents the ticket); `fontaine attach <ticket>` on another machine pairs after you confirm it here, and a phone that pairs becomes this session's controller. The code carries a `fontaine://pair/…` link, is about 41 columns by 21 rows on the default relay (a ticket with a custom relay or direct addresses is larger, for example 57 by 29 for a relay and three addresses) and is always drawn whole: when the dialog is too short a line above it says to enlarge the window by at least that many rows, and a terminal too narrow for it gets the text ticket with the columns it needs; `NO_COLOR` and the screen-reader renderer show the text ticket only. Interactive and main conversation only; a device cannot run it. |
 | `/remote-control-project [--ttl <duration>] \| off` | The same, and the phone that pairs becomes the controller of every interactive session in this project, saved in your user-scope data directory under the project's canonical path: each later session there turns remote control on by itself and dials the app while it is open. Pairing again replaces the binding. `off` removes it. See [Bind a project](remote.md#bind-a-project). Interactive and main conversation only; a device cannot run it. |
@@ -1064,7 +1064,7 @@ saved with the session.
 model and the guardian. Below it, the models of every configured account sit under a heading per
 account, sorted by account name, and the current model is marked `(current)` and selected. A
 `Recent` group comes first with the models you switched to lately, up to five. They are kept in
-`recent_models.json` in the data directory, separately for `/model` and `/guardian-model`, and an
+`recent_models.json` in the data directory, separately for `/model` and the guardian's model, and an
 entry drops out when its account no longer offers the model.
 
 Typing filters the list: the text matches `<account>/<model>` as a case-insensitive subsequence, and
@@ -1102,14 +1102,17 @@ provider error or the timeout. A row an account lists but refuses, such as a `cl
 model with no listed model of its name pattern, is drawn dim under the account's models as
 `<id> — unavailable: <reason>`. The same filter matches it, and Up, Down and Enter skip it, so it
 can never be picked. A group keeps its heading when only its unavailable rows match the filter.
-`/guardian-model`'s overlay and the accounts screen's model picker show these rows too. Switching
+The [roles screen](#managing-model-roles)'s guardian model picker, opened from its `guardian model`
+row, and the accounts screen's model picker show these rows too. Switching
 to a model whose facts are derived from a listed model of the same name pattern shows a one-time
 warning in the conversation (see [model discovery](configuration.md#model-discovery)). A model with no facts at all, on an `anthropic` account or a custom `catalog.schema.name` endpoint on a `databricks` one, gets a one-time warning that points at `model_facts`.
 
-`/guardian-model` with no argument opens the same overlay over a live listing of every account, as
-`/model` does, failures included. A pick pins the guardian and saves it as `[guardian] model`; a pick
-the account cannot serve (no credential, say) is still installed and saved, and reported as an
-unavailable guardian.
+The guardian's model is chosen in the [roles screen](#managing-model-roles), on its `guardian model`
+row: `a` there opens the model picker over a live listing of every account, as `/model` does,
+failures included, with the guardian's own `Recent` group first. A pick only replaces the entry;
+Enter on it pins the guardian and saves it as `[guardian] model`. An entry the account cannot serve
+(no credential, say) is still installed and saved at that save, and reported as an unavailable
+guardian.
 
 ## Settings panel
 
@@ -1168,7 +1171,7 @@ editing stays in the files too; see [Permissions](permissions.md).
 | `shell.max_timeout_secs` | Opens a field for a positive whole number; empty clears the key | From the next launch |
 | `model.model` | Closes the panel and opens the [model picker](#choosing-a-model) | At once, as `/model` |
 | `model.effort` | Read-only; shows the level the session runs at, which `--effort` and `/effort` can move off the setting | From the next launch |
-| `guardian.model` | Closes the panel and opens the guardian picker | At once, as `/guardian-model` |
+| `guardian.model` | Closes the panel and opens the [roles screen](#managing-model-roles) on the guardian's model | At once, as `/roles guardian model` |
 | `accounts` | Closes the panel and opens the [accounts screen](#managing-accounts) | At once, as `/accounts` |
 | `models.roles` | Closes the panel and opens the [roles screen](#managing-model-roles) | At once, as `/roles` |
 
@@ -1356,22 +1359,25 @@ uses the account, while your user file's `[model] model`, `[guardian] model`,
 
 ## Managing model roles
 
-`/roles` opens the roles screen above the message box. It lists the six built-in [model
+`/roles` opens the roles screen above the message box. Its first row is the guardian's model: the
+one `<account>/<model>` `[guardian] model` pins. Then come the six built-in [model
 roles](configuration.md#modelsroles) (`main`, `critique`, `setup`, `compaction`, `advisor`,
-`fallback`), which are always shown whether or not they are defined, then your own. The selected
-role is shown in full: where it is defined, its numbered entries, the models they resolve to and
-what names the role. The `models.roles` row of [`/config`](#settings-panel) opens the same screen,
-and `/roles <role>` opens on that role's entries. It cannot be used on a [remote
-device](remote.md), and only between turns.
+`fallback`), which are always shown whether or not they are defined, and then your own. The rows
+sit under `session`, `built-in` and `yours`. The selected row is shown in full: where it is
+defined, its numbered entries, the models they resolve to and what names the role. The
+`models.roles` and `guardian.model` rows of [`/config`](#settings-panel) open the same screen, the
+latter on the guardian's model, and `/roles <name>` opens on that row's entries. `/guardian-model`
+is a shortcut for `/roles guardian model`. It cannot be used on a [remote device](remote.md), and
+only between turns.
 
-From 100 columns the list and the selected role share the screen. Narrower, and in screen-reader
-mode, the list is shown alone and Enter opens the role; Esc goes back.
+From 100 columns the list and the selected row share the screen. Narrower, and in screen-reader
+mode, the list is shown alone and Enter opens the row; Esc goes back.
 
 | Where | Key | Action |
 |---|---|---|
 | List | ↑↓ | Moves between roles |
 | List | PgUp, PgDn, Home, End | Moves by a page, or to the first or last role |
-| List | Tab, →, Enter (narrow) | Edits the role's entries |
+| List | Tab, →, Enter | Edits the role's entries |
 | List | `a` | Adds a role: type a name, which is checked as you type (letters, digits, `_` and `-`, not already defined) |
 | List | `r` | Renames one of your roles, after a confirmation that lists the settings it rewrites |
 | List | `d` | Deletes a role, after a confirmation that says what falls back |
@@ -1419,6 +1425,30 @@ while a `--settings` or project-local setting, or one of your agent files, still
 name. Project and plugin agent files that name a deleted or renamed role do not block it: they run
 on the session model, as they do for any undefined role. Renaming a role to a built-in name, such as
 `advisor`, defines that role.
+
+### The guardian's model
+
+The screen's first row is the guardian's one model. It is not a role: `r` and `d` on it are refused
+with a notice, and so are Shift-↑↓, `K` and `J` on its entries.
+
+| Where | Key | Action |
+|---|---|---|
+| List | Tab, →, Enter | Opens the draft: the pinned model, or nothing when unset |
+| Entries | `a`, Enter on `+ choose a model` | Opens the picker to choose the one model; a pick replaces the entry |
+| Entries | Enter on the entry | Pins it as `[guardian] model` |
+| Entries | `u` | Unsets `[guardian] model`, back to the validated default, else the main model |
+| Entries | Del, `x` | Removes the entry from the draft |
+
+The row's state column reads `pinned` when your settings file holds `[guardian] model` and `unset`
+otherwise, and the preview shows the model the guardian runs on now. The detail pane adds a
+`Running` line naming that model and where it came from (`pinned by [guardian] model`,
+`$guardian_default`, or `follows the main model`), and `⚠ unavailable:` with the reason when it
+cannot be asked. Saving pins the guardian for the live session and writes `[guardian] model` to
+your user settings file; `u` removes the key, and the guardian returns to the highest-ranked
+validated model your accounts offer, else the main model. A model whose account has no credential
+becomes an unavailable guardian, which the next adjudication reports. When a higher scope
+(`--settings`, or a project-local file) sets `[guardian] model`, the row is read-only and names
+that scope. An already-unset row answers `nothing changed`.
 
 ## Managing plugins
 

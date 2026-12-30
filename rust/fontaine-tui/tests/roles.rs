@@ -66,8 +66,8 @@ async fn defining_and_deleting_advisor_reaches_the_file_and_the_next_request() {
                 shown.contains("advisor") && shown.contains("not defined"),
                 "{shown}"
             );
-            // main, critique, setup, compaction, advisor
-            for _ in 0..4 {
+            // The guardian's row, then main, critique, setup, compaction, advisor.
+            for _ in 0..5 {
                 ui.press(KeyCode::Down);
             }
             ui.press(KeyCode::Tab);
@@ -182,8 +182,9 @@ async fn a_role_only_the_files_model_key_names_is_not_deleted() {
             .unwrap();
             ui.send("/roles");
             screen_open(&ui).await;
-            // main, critique, setup, compaction, advisor, fallback, coding
-            for _ in 0..6 {
+            // The guardian's row, then main, critique, setup, compaction, advisor, fallback,
+            // coding.
+            for _ in 0..7 {
                 ui.press(KeyCode::Down);
             }
             ui.press(KeyCode::Char('d'));
@@ -237,4 +238,54 @@ async fn a_cycle_through_main_after_the_model_command_is_refused_and_the_file_is
         std::fs::read_to_string(&w.user_config).unwrap(),
         *before.borrow()
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_roles_dialog_pins_and_unsets_the_guardians_model() {
+    let server = start(vec![Route::new("first", vec![Turn::text("one")])]).await;
+    let w = World::routed(&server.uri(), "");
+    let path = w.user_config.clone();
+    w.run(|ui| {
+        let path = path.clone();
+        async move {
+            ui.idle().await;
+            ui.send("/roles");
+            screen_open(&ui).await;
+            let shown = ui.live();
+            assert!(shown.contains("session"), "{shown}");
+            assert!(shown.contains("guardian model"), "{shown}");
+            // The dialog opens on the guardian's row, which holds no model yet.
+            ui.press(KeyCode::Tab);
+            ui.wait_for("unset: the validated default").await;
+            ui.press(KeyCode::Char('a'));
+            ui.wait_for("the guardian's model · running").await;
+            ui.type_text("scripted");
+            ui.press(KeyCode::Enter);
+            ui.wait_for("1  mock/scripted").await;
+            ui.press(KeyCode::Enter);
+            ui.wait_for("guardian is now mock/scripted").await;
+            ui.press(KeyCode::Esc);
+            screen_closed(&ui).await;
+            ui.send("/status");
+            ui.wait_for("guardian: mock/scripted").await;
+            let settings = std::fs::read_to_string(&path).unwrap();
+            assert!(settings.contains("model = \"mock/scripted\""), "{settings}");
+
+            // `u` on the guardian's draft clears `[guardian] model` again.
+            ui.send("/roles");
+            screen_open(&ui).await;
+            ui.press(KeyCode::Tab);
+            ui.wait_for("+ choose a model").await;
+            ui.press(KeyCode::Char('u'));
+            ui.wait_for(
+                "removed `[guardian] model` from your settings; the guardian runs on mock/scripted",
+            )
+            .await;
+            ui.press(KeyCode::Esc);
+            screen_closed(&ui).await;
+        }
+    })
+    .await;
+    let settings = std::fs::read_to_string(&w.user_config).unwrap();
+    assert!(!settings.contains("guardian"), "{settings}");
 }

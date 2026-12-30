@@ -140,6 +140,14 @@ fn a_refusal_names_its_reason_and_issue() {
         text.starts_with("/model ") && text.ends_with("(#905)"),
         "{text}"
     );
+    let text = parsed("/guardian-model")
+        .device_refused()
+        .expect("refused")
+        .render("guardian-model");
+    assert!(
+        text.ends_with("(#907)") && text.contains("form or flow a device cannot show yet"),
+        "{text}"
+    );
     let text = DeviceRefusal::HostOnly("why").render("afk");
     assert_eq!(text, "/afk can only be run at the host terminal: why");
     let text = DeviceRefusal::ClientLocal.render("vim");

@@ -12,7 +12,7 @@ use common::World;
 use common::runtime::build_with_models;
 use fontaine_sdk::core::agent::AgentRuntime;
 use fontaine_sdk::core::config::PermissionMode;
-use fontaine_sdk::core::models::{self, ResolveParams, Switcher};
+use fontaine_sdk::core::models::{self, GuardianChoice, ResolveParams, Switcher};
 use fontaine_sdk::core::roles::RoleChange;
 use fontaine_sdk::core::user_config::{self, MainShape, UserMain};
 use serde_json::json;
@@ -44,8 +44,21 @@ fn accounts(server: &MockServer) -> String {
 }
 
 async fn session(w: &World, model_override: Option<&str>) -> AgentRuntime {
+    session_with_env(w, model_override, &[]).await
+}
+
+async fn session_with_env(
+    w: &World,
+    model_override: Option<&str>,
+    variables: &[(&str, &str)],
+) -> AgentRuntime {
     let config = w.load().unwrap();
-    let lookup: fontaine_sdk::core::agent::EnvLookup = Arc::new(|_: &str| None::<OsString>);
+    let values: std::collections::HashMap<String, OsString> = variables
+        .iter()
+        .map(|(name, value)| ((*name).to_string(), (*value).into()))
+        .collect();
+    let lookup: fontaine_sdk::core::agent::EnvLookup =
+        Arc::new(move |name: &str| values.get(name).cloned());
     let resolved = models::resolve(&ResolveParams {
         config: &config,
         data_dir: &w.data,
@@ -301,4 +314,76 @@ async fn a_pinned_guardian_stays_and_a_rebuild_follows_new_agent_types() {
     );
     assert_eq!(runtime.config.roles["fast"], ["mock/m3", "mock/m2"]);
     assert!(description_of(&runtime, "agent").contains("- `fast`: mock/m3, mock/m2"));
+}
+
+#[tokio::test]
+async fn unsetting_the_pinned_guardian_falls_back_to_the_main_model() {
+    let server = gateway().await;
+    let w = World::new();
+    w.user_file(&format!(
+        "{}[model]\nmodel = \"mock/m1\"\n\n[guardian]\nmodel = \"mock/m3\"\n",
+        accounts(&server)
+    ));
+    let mut runtime = session(&w, None).await;
+    assert_eq!(runtime.state.guardian().label(), "mock/m3");
+    assert_eq!(runtime.models.guardian_choice, GuardianChoice::Pinned);
+
+    let switched = runtime.set_guardian_choice(None).await.unwrap();
+    assert_eq!(switched.reference, "mock/m1");
+    assert_eq!(switched.persist_error, None);
+    assert_eq!(runtime.state.guardian().label(), "mock/m1");
+    assert_eq!(runtime.models.guardian_choice, GuardianChoice::MainFallback);
+    let text = std::fs::read_to_string(w.config.join("config.toml")).unwrap();
+    assert!(!text.contains("guardian"), "{text}");
+    assert!(w.load().is_ok());
+}
+
+#[tokio::test]
+async fn unsetting_the_pinned_guardian_installs_the_validated_default() {
+    let server = gateway().await;
+    let w = World::new();
+    w.user_file(&format!(
+        "[accounts.or]\nkind = \"openrouter\"\napi_key_env = \"OR_KEY\"\nmodels = [\"anthropic/claude-haiku-5.5\"]\n\n{}[model]\nmodel = \"mock/m1\"\n\n[guardian]\nmodel = \"mock/m3\"\n",
+        accounts(&server)
+    ));
+    let mut runtime = session_with_env(&w, None, &[("OR_KEY", "sk-test-not-a-real-key")]).await;
+    let switched = runtime.set_guardian_choice(None).await.unwrap();
+    assert_eq!(switched.reference, "or/anthropic/claude-haiku-5.5");
+    assert_eq!(
+        runtime.state.guardian().label(),
+        "or/anthropic/claude-haiku-5.5"
+    );
+    assert_eq!(runtime.models.guardian_choice, GuardianChoice::Default);
+    let text = std::fs::read_to_string(w.config.join("config.toml")).unwrap();
+    assert!(!text.contains("[guardian]"), "{text}");
+}
+
+#[tokio::test]
+async fn a_bad_guardian_pick_leaves_the_file_and_the_session_untouched() {
+    let server = gateway().await;
+    let w = World::new();
+    let file = format!(
+        "{}[model]\nmodel = \"mock/m1\"\n\n[guardian]\nmodel = \"mock/m3\"\n",
+        accounts(&server)
+    );
+    w.user_file(&file);
+    let mut runtime = session(&w, None).await;
+    for reference in ["not-a-reference", "ghost/m1", "mock/m9"] {
+        let err = runtime
+            .set_guardian_choice(Some(reference))
+            .await
+            .unwrap_err();
+        assert!(!fontaine_sdk::error_chain::chain(&err).is_empty());
+        assert_eq!(runtime.state.guardian().label(), "mock/m3", "{reference}");
+        assert_eq!(
+            runtime.models.guardian_choice,
+            GuardianChoice::Pinned,
+            "{reference}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(w.config.join("config.toml")).unwrap(),
+            file,
+            "{reference}"
+        );
+    }
 }

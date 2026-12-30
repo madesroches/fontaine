@@ -1,5 +1,5 @@
-//! The `/model` and `/guardian-model` overlay: models grouped under their account, the
-//! recently used ones first, narrowed by a fuzzy filter typed into it.
+//! The model picker: models grouped under their account, the recently used ones first, narrowed
+//! by a fuzzy filter typed into it. `/model` and the roles dialog both open it.
 
 use fontaine_sdk::core::config::AccountKind;
 use fontaine_sdk::core::models::{AccountListing, ModelRef};
@@ -12,9 +12,10 @@ use crate::picker::{self, ListCursor};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PickerPurpose {
     Main,
-    Guardian,
     /// An entry for a model role being edited on the roles screen, which stays open under it.
     RoleEntry,
+    /// The guardian's one model, chosen on the roles screen, which stays open under it.
+    GuardianEntry,
 }
 
 /// What the human did with the picker.
@@ -303,7 +304,10 @@ impl ModelPicker {
     /// For an entry picker, the filter text as a model of a configured account the listings do
     /// not show: an account whose listing failed, or a deployment name.
     fn typed_row(&self, rows: &[Row]) -> Option<Row> {
-        if self.purpose != PickerPurpose::RoleEntry {
+        if !matches!(
+            self.purpose,
+            PickerPurpose::RoleEntry | PickerPurpose::GuardianEntry
+        ) {
             return None;
         }
         let typed = self.query.trim();
@@ -432,10 +436,14 @@ impl OverlayWidget for ModelPicker {
             } else {
                 format!("no model matches \"{}\"", self.query)
             }),
-            keys: if self.purpose == PickerPurpose::RoleEntry {
-                "type to filter · ↑/↓ select · Enter add to the role · Esc back"
-            } else {
-                "type to filter · ↑/↓ select · Enter switch · Esc cancel"
+            keys: match self.purpose {
+                PickerPurpose::RoleEntry => {
+                    "type to filter · ↑/↓ select · Enter add to the role · Esc back"
+                }
+                PickerPurpose::GuardianEntry => {
+                    "type to filter · ↑/↓ select · Enter use as the guardian · Esc back"
+                }
+                PickerPurpose::Main => "type to filter · ↑/↓ select · Enter switch · Esc cancel",
             }
             .to_string(),
         })
@@ -740,7 +748,7 @@ mod tests {
             vec![],
         )];
         let p = ModelPicker::new(
-            PickerPurpose::Guardian,
+            PickerPurpose::GuardianEntry,
             "h".into(),
             None,
             vec![model("cloud/judge-a"), model("cloud/judge-b")],

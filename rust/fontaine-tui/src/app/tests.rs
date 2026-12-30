@@ -140,9 +140,10 @@ fn plugins_screen() -> PluginsScreen {
 }
 
 fn roles_screen() -> RolesScreen {
-    use fontaine_sdk::core::roles::{DefinedIn, RoleRow};
+    use fontaine_sdk::core::roles::{DefinedIn, RoleRow, RowKind};
     let row = RoleRow {
         name: "coding".into(),
+        kind: RowKind::Role,
         builtin: false,
         used_for: None,
         when_undefined: None,
@@ -153,7 +154,16 @@ fn roles_screen() -> RolesScreen {
         fallback_files: Vec::new(),
         session_on: false,
     };
-    RolesScreen::new(vec![row], Some("coding"), None)
+    RolesScreen::new(
+        vec![row],
+        Some("coding"),
+        None,
+        crate::roles_screen::GuardianState {
+            running: "judge/mock".into(),
+            origin: crate::roles_screen::GuardianOrigin::ValidatedDefault,
+            unavailable: None,
+        },
+    )
 }
 
 #[test]

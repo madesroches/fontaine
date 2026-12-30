@@ -8,6 +8,7 @@ use toml_edit::Value;
 
 use crate::core::config::{Config, HookEvent, Slot, ThemeName};
 use crate::core::effort::Effort;
+use crate::core::roles::GUARDIAN_ROW;
 
 /// Live state that diverges from [`Config`] once a session switches theme or model.
 pub struct Running<'a> {
@@ -16,13 +17,6 @@ pub struct Running<'a> {
     pub guardian_model: Option<&'a str>,
     /// The session's level, which `--effort` and `/effort` move off `[model] effort`.
     pub effort: Option<Effort>,
-}
-
-/// Which model setting a picker row stands for.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ModelSlot {
-    Main,
-    Guardian,
 }
 
 /// One cycle entry of a [`Edit::Choice`]: the label shown, and the value it writes; `None`
@@ -34,12 +28,12 @@ pub enum Edit {
     Choice(fn() -> Vec<ChoiceValue>),
     /// A positive integer typed into a field; empty clears the key.
     PositiveInt,
-    /// Opens an existing picker instead (`/model`, `/guardian-model`).
-    Picker(ModelSlot),
+    /// Opens the model picker instead (`/model`).
+    Picker,
     /// Opens the accounts screen (`/accounts`).
     OpenAccounts,
-    /// Opens the model roles screen (`/roles`).
-    OpenRoles,
+    /// Opens the model roles screen (`/roles`), on the row `target` names when it names one.
+    OpenRoles(Option<&'static str>),
 }
 
 /// Whether a saved change applies to the running session or only from the next launch.
@@ -351,13 +345,13 @@ pub const KEYS: &[KeyRow] = &[
     row!(
         "model.model",
         |_, r| r.main_model.to_string(),
-        Edit::Picker(ModelSlot::Main),
+        Edit::Picker,
         Live
     ),
     row!(
         "guardian.model",
         |_, r| unset_or(r.guardian_model, "unset (best validated, else main model)"),
-        Edit::Picker(ModelSlot::Guardian),
+        Edit::OpenRoles(Some(GUARDIAN_ROW)),
         Live
     ),
     row!("model.effort", Scalar, |_, r| unset_or(
@@ -379,7 +373,7 @@ pub const KEYS: &[KeyRow] = &[
         "models.roles",
         Map,
         |c, _| names(c.roles.keys()),
-        Edit::OpenRoles,
+        Edit::OpenRoles(None),
         Live
     ),
     row!("network.https_proxy", Scalar, |c, _| {
