@@ -66,6 +66,11 @@ pub fn web_url(text: &str) -> Option<String> {
     (matches!(url.scheme(), "http" | "https") && url.has_host()).then(|| url.into())
 }
 
+/// The URL an issue reference opens, for a PR number too: GitHub redirects `issues/<n>`.
+pub fn issue_url(owner: &str, name: &str, number: u64) -> String {
+    format!("https://github.com/{owner}/{name}/issues/{number}")
+}
+
 /// The references in `text` with their byte ranges, in order and not overlapping. The earliest
 /// match wins; at the same start a URL beats an issue reference, which beats a path.
 pub fn scan(text: &str, kinds: Kinds) -> Vec<(Range<usize>, Ref)> {
@@ -439,6 +444,14 @@ mod tests {
     fn many_unmatched_brackets_scan_in_one_pass() {
         let text = "[".repeat(4000);
         assert!(found(&text, Kinds::URL | Kinds::MARKDOWN).is_empty());
+    }
+
+    #[test]
+    fn issue_url_names_the_repositorys_issue_page() {
+        assert_eq!(
+            issue_url("acme", "proj", 7),
+            "https://github.com/acme/proj/issues/7"
+        );
     }
 
     #[test]

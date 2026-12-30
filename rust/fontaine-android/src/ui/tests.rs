@@ -2040,7 +2040,7 @@ fn a_streaming_reasoning_card_is_selectable_and_survives_settling() {
         h.idle(&view, &mut state);
     }
     let selection = state.block_selection.expect("the card is selectable");
-    let blocks = crate::select::blocks(view.entries, |_| false, &view.tails);
+    let blocks = crate::select::blocks(view.entries, |_| false, &view.tails, view.github);
     assert_eq!(
         crate::select::copy_text(&blocks, &selection),
         "think 2\nthink 3\nthink 4\nthink 5\nthink 6"
@@ -2757,6 +2757,35 @@ fn the_transcript_has_no_link_boxes_without_links() {
     let app = transcript_app(vec![json!({ "User": "just text" })]);
     let view = app.view();
     let mut h = Harness::new();
+    let mut state = UiState::default();
+    settle(&mut h, &view, &mut state);
+    assert!(state.link_spans.is_empty(), "{:?}", state.link_spans);
+}
+
+#[test]
+fn an_issue_reference_links_when_the_snapshot_names_the_repository() {
+    let url = "https://github.com/acme/proj/issues/1106";
+    let mut with = paired();
+    with.on_client_event(crate::app::fixtures::snapshot(json!({
+        "entries": [{ "User": "ask" }, assistant_json("see #1106")],
+        "github": "acme/proj",
+    })));
+    let view = with.view();
+    assert_eq!(view.github, Some(("acme", "proj")));
+    let mut h = Harness::new();
+    let mut state = UiState::default();
+    settle(&mut h, &view, &mut state);
+    let links = state.link_spans.clone();
+    assert_eq!(links.len(), 1, "{links:?}");
+    assert_eq!(links[0].url, url);
+    let (x, y) = center_of(links[0].rect);
+    assert_eq!(
+        h.press(&view, &mut state, x, y),
+        [Tap::OpenLink(url.into())]
+    );
+
+    let without = transcript_app(vec![json!({ "User": "ask" }), assistant_json("see #1106")]);
+    let view = without.view();
     let mut state = UiState::default();
     settle(&mut h, &view, &mut state);
     assert!(state.link_spans.is_empty(), "{:?}", state.link_spans);

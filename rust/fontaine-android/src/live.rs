@@ -50,7 +50,7 @@ pub fn tail_rows(entries: &[Entry]) -> Vec<String> {
     let mut rows: Vec<String> = Vec::new();
     // Newest first, so a long transcript costs only its tail; reversed at the end.
     for at in (0..entries.len()).rev() {
-        for block in select::blocks(&entries[at..=at], |_| false, &none)
+        for block in select::blocks(&entries[at..=at], |_| false, &none, None)
             .iter()
             .rev()
         {

@@ -38,6 +38,24 @@ fn the_view_carries_the_selected_session_and_none_on_the_idle_mirror() {
 }
 
 #[test]
+fn the_view_carries_the_hosts_repository_and_a_later_snapshot_clears_it() {
+    let mut app = paired();
+    assert_eq!(app.view().github, None);
+    app.on_client_event(snapshot(json!({ "entries": [], "github": "acme/proj" })));
+    assert_eq!(app.view().github, Some(("acme", "proj")));
+    app.on_client_event(event(
+        json!({ "kind": "set", "at": 0, "entry": { "User": "hi" } }),
+    ));
+    assert_eq!(app.view().github, Some(("acme", "proj")));
+    app.on_client_event(snapshot(json!({ "entries": [] })));
+    assert_eq!(app.view().github, None);
+    for bad in ["acmeproj", "/proj", "acme/", "/", ""] {
+        app.on_client_event(snapshot(json!({ "entries": [], "github": bad })));
+        assert_eq!(app.view().github, None, "{bad:?}");
+    }
+}
+
+#[test]
 fn the_transcript_follows_the_snapshot_and_its_events() {
     let mut app = paired();
     app.on_client_event(snapshot(json!({

@@ -127,6 +127,10 @@ All notable changes are recorded here. The format follows
   in the link colour, and a tap opens one in the phone's browser; a link inside a folding card opens
   instead of folding it, a link that cannot be opened shows a notice, and issue references and host
   file paths stay plain (#1098).
+- The Android app's transcript links GitHub issue and PR references in prose: `owner/repo#123`
+  opens on its own and a bare `#123` opens the project's repository when the host reports one from
+  its github.com `origin` remote in the session snapshot; references in tool and shell output stay
+  plain (#1107).
 
 #### Build and release
 

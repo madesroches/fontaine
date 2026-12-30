@@ -15,7 +15,7 @@ use ratatui::buffer::{Buffer, CellDiffOption, CellWidth};
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Style};
 
-pub(crate) use fontaine_remote::hyperlink::{Kinds, Ref, scan, web_url};
+pub(crate) use fontaine_remote::hyperlink::{Kinds, Ref, issue_url, scan, web_url};
 
 const MAX_ID: usize = 0xFF_FFFF;
 
@@ -137,6 +137,14 @@ impl Links {
         lock_recovering(&self.checked).clear();
     }
 
+    /// The project's GitHub repository `(owner, name)`, when the session's root has a github.com
+    /// `origin`.
+    pub(crate) fn github(&self) -> Option<(&str, &str)> {
+        self.github
+            .as_ref()
+            .map(|(owner, name)| (owner.as_str(), name.as_str()))
+    }
+
     /// The URL the interned ref `id` opens, or `None` when it points at nothing.
     pub(crate) fn resolve(&self, id: u32) -> Option<String> {
         // Display state: a stale entry only shows or hides one link.
@@ -163,7 +171,7 @@ impl Links {
             Ref::Url(url) => web_url(url),
             Ref::Issue { repo, number } => {
                 let (owner, name) = repo.as_ref().or(self.github.as_ref())?;
-                Some(format!("https://github.com/{owner}/{name}/issues/{number}"))
+                Some(issue_url(owner, name, *number))
             }
             Ref::Path(path) => self.file_url(path),
         }

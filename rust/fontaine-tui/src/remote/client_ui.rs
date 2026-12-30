@@ -1555,6 +1555,7 @@ mod tests {
             agent_entries: Default::default(),
             status: None,
             dialog: None,
+            github: None,
         });
         assert_eq!(
             ui.app.transcript.entries,

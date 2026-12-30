@@ -217,6 +217,9 @@ The mirrored status also carries the host's computer name, the session's primary
 a line from its first prompt since the last `/clear`, for the device to name the session by; a device
 that pairs with several hosts uses them to tell the hosts apart.
 
+The session snapshot carries the project's GitHub repository (`owner/repo`) when its `origin` remote
+is on github.com, so a device can resolve a bare `#123` in prose.
+
 Host notices (who answered an approval) name the device by its label, a controller by its binding's
 label; the audit log and the ledger keep the node id. A device attaching or detaching is recorded in
 the audit log only, so a flaky connection does not fill the transcript; the status bar shows the

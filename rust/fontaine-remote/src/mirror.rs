@@ -450,6 +450,9 @@ pub struct Snapshot {
     pub agent_entries: BTreeMap<String, Vec<Entry>>,
     pub status: Option<Status>,
     pub dialog: Option<Dialog>,
+    /// The project's GitHub repository as `owner/repo`, when its `origin` remote is on
+    /// github.com; `None` from a host without one or an older host.
+    pub github: Option<String>,
 }
 
 impl Snapshot {
@@ -527,6 +530,7 @@ pub fn apply_snapshot(
         agent_entries,
         status,
         dialog,
+        github: _,
     } = snapshot;
     sink.truncate(None, 0);
     for (at, entry) in entries.into_iter().enumerate() {
@@ -957,6 +961,20 @@ mod tests {
     }
 
     #[test]
+    fn a_snapshot_carries_the_projects_repository_and_an_old_one_parses_as_none() {
+        let snapshot = Snapshot::parse(r#"{"entries":[],"github":"acme/proj"}"#).unwrap();
+        assert_eq!(snapshot.github.as_deref(), Some("acme/proj"));
+        let old = Snapshot::parse(r#"{"entries":[]}"#).unwrap();
+        assert_eq!(old.github, None);
+        let wire = serde_json::to_value(Snapshot {
+            github: Some("acme/proj".into()),
+            ..Snapshot::default()
+        })
+        .unwrap();
+        assert_eq!(wire["github"], "acme/proj");
+    }
+
+    #[test]
     fn events_without_an_agent_are_the_main_conversation_and_agent_gone_decodes() {
         assert_eq!(
             parse_event(json!({ "kind": "truncate", "len": 1 })),
@@ -1163,6 +1181,7 @@ mod tests {
                 ..Status::default()
             }),
             dialog: Some(Dialog::HostOnly { what: "x".into() }),
+            github: None,
         };
         let (status, dialog) = apply_snapshot(&mut t, snapshot);
         assert_eq!(t.main, [user("fresh")]);

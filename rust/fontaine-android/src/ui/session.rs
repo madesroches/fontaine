@@ -43,6 +43,7 @@ pub(super) fn session(
         view.entries,
         |at| state.expanded.contains(&(owner.to_string(), at)),
         &view.tails,
+        view.github,
     );
     if state.viewed_for_selection != owner {
         state.viewed_for_selection = owner.to_string();
