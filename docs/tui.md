@@ -1102,16 +1102,17 @@ provider error or the timeout. A row an account lists but refuses, such as a `cl
 model with no listed model of its name pattern, is drawn dim under the account's models as
 `<id> — unavailable: <reason>`. The same filter matches it, and Up, Down and Enter skip it, so it
 can never be picked. A group keeps its heading when only its unavailable rows match the filter.
-`/guardian-model`'s picker, opened from the [roles screen](#managing-model-roles), and the accounts
-screen's model picker show these rows too. Switching
+The [roles screen](#managing-model-roles)'s guardian model picker, opened from its `guardian model`
+row, and the accounts screen's model picker show these rows too. Switching
 to a model whose facts are derived from a listed model of the same name pattern shows a one-time
 warning in the conversation (see [model discovery](configuration.md#model-discovery)). A model with no facts at all, on an `anthropic` account or a custom `catalog.schema.name` endpoint on a `databricks` one, gets a one-time warning that points at `model_facts`.
 
 The guardian's model is chosen in the [roles screen](#managing-model-roles), on its `guardian model`
 row: `a` there opens the model picker over a live listing of every account, as `/model` does,
-failures included, with the guardian's own `Recent` group first. A pick pins the guardian and saves
-it as `[guardian] model`; a pick the account cannot serve (no credential, say) is still installed
-and saved, and reported as an unavailable guardian.
+failures included, with the guardian's own `Recent` group first. A pick only replaces the entry;
+Enter on it pins the guardian and saves it as `[guardian] model`. An entry the account cannot serve
+(no credential, say) is still installed and saved at that save, and reported as an unavailable
+guardian.
 
 ## Settings panel
 
@@ -1445,10 +1446,9 @@ otherwise, and the preview shows the model the guardian runs on now. The detail 
 cannot be asked. Saving pins the guardian for the live session and writes `[guardian] model` to
 your user settings file; `u` removes the key, and the guardian returns to the highest-ranked
 validated model your accounts offer, else the main model. A model whose account has no credential
-becomes an unavailable guardian, which the next adjudication reports, and the model joins the
-guardian's `Recent` group. When a higher scope (`--settings`, or a project-local file) sets
-`[guardian] model`, the row is read-only and names that scope. An already-unset row answers
-`nothing changed`.
+becomes an unavailable guardian, which the next adjudication reports. When a higher scope
+(`--settings`, or a project-local file) sets `[guardian] model`, the row is read-only and names
+that scope. An already-unset row answers `nothing changed`.
 
 ## Managing plugins
 

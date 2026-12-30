@@ -277,8 +277,10 @@ async fn the_roles_dialog_pins_and_unsets_the_guardians_model() {
             ui.press(KeyCode::Tab);
             ui.wait_for("+ choose a model").await;
             ui.press(KeyCode::Char('u'));
-            ui.wait_for("removed `[guardian] model`; the guardian runs on mock/scripted")
-                .await;
+            ui.wait_for(
+                "removed `[guardian] model` from your settings; the guardian runs on mock/scripted",
+            )
+            .await;
             ui.press(KeyCode::Esc);
             screen_closed(&ui).await;
         }

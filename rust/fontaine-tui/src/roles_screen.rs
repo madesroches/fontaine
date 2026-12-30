@@ -573,13 +573,17 @@ impl RolesScreen {
         RolesKey::None
     }
 
+    fn refuse_read_only(&mut self) -> RolesKey {
+        let text = self.row().map(read_only_text).unwrap_or_default();
+        if let Some(draft) = &mut self.draft {
+            draft.status = Some(text);
+        }
+        RolesKey::None
+    }
+
     fn pick_entry(&mut self) -> RolesKey {
         if self.read_only() {
-            let text = self.row().map(read_only_text).unwrap_or_default();
-            if let Some(draft) = &mut self.draft {
-                draft.status = Some(text);
-            }
-            return RolesKey::None;
+            return self.refuse_read_only();
         }
         match &self.draft {
             Some(draft) if draft.kind == RowKind::Guardian => RolesKey::PickGuardian,
@@ -593,11 +597,7 @@ impl RolesScreen {
     /// Enter on the guardian's one entry: pins it when the draft changed it.
     fn save_guardian(&mut self) -> RolesKey {
         if self.read_only() {
-            let text = self.row().map(read_only_text).unwrap_or_default();
-            if let Some(draft) = &mut self.draft {
-                draft.status = Some(text);
-            }
-            return RolesKey::None;
+            return self.refuse_read_only();
         }
         let Some(draft) = self.draft.as_mut() else {
             return RolesKey::None;
@@ -613,11 +613,7 @@ impl RolesScreen {
     /// `u` on the guardian's entries: unsets `[guardian] model` whatever the draft holds.
     fn unset_guardian(&mut self) -> RolesKey {
         if self.read_only() {
-            let text = self.row().map(read_only_text).unwrap_or_default();
-            if let Some(draft) = &mut self.draft {
-                draft.status = Some(text);
-            }
-            return RolesKey::None;
+            return self.refuse_read_only();
         }
         if self
             .row()
@@ -633,11 +629,7 @@ impl RolesScreen {
 
     fn save(&mut self) -> RolesKey {
         if self.read_only() {
-            let text = self.row().map(read_only_text).unwrap_or_default();
-            if let Some(draft) = &mut self.draft {
-                draft.status = Some(text);
-            }
-            return RolesKey::None;
+            return self.refuse_read_only();
         }
         let Some(draft) = self.draft.as_mut() else {
             return RolesKey::None;
@@ -1253,7 +1245,7 @@ impl RolesScreen {
                 if read_only {
                     "↑↓ PgUp/PgDn entry · Esc back"
                 } else if self.row().is_some_and(|r| r.kind == RowKind::Guardian) {
-                    "↑↓ PgUp/PgDn entry · Shift-↑↓ move · a add entry · Del/x remove · u unset · Enter save · Esc back (asks to discard)"
+                    "↑↓ PgUp/PgDn entry · a choose a model · Del/x remove · u unset · Enter save · Esc back (asks to discard)"
                 } else {
                     "↑↓ PgUp/PgDn entry · Shift-↑↓ move · a add entry · Del/x remove · Enter save · Esc back (asks to discard)"
                 }

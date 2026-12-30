@@ -569,19 +569,11 @@ pub const GUARDIAN_WHEN_UNDEFINED: &str =
 /// what the user file holds now. `/roles` saves the key without refreshing the merged
 /// configuration, so the merged value can be stale.
 pub fn pinned_guardian(config: &Config, user_model: Option<&str>) -> Option<String> {
-    if held_above_user_file(config, "guardian.model") {
+    if won_outside_user_file(config, "[guardian] model") {
         config.guardian.model.clone()
     } else {
         user_model.map(str::to_string)
     }
-}
-
-fn held_above_user_file(config: &Config, path: &str) -> bool {
-    config
-        .sources
-        .get(path)
-        .and_then(|slots| slots.first())
-        .is_some_and(|slot| *slot != Slot::User)
 }
 
 /// The guardian's row: the one model `[guardian] model` names. `user_model` is `[guardian]
@@ -594,7 +586,11 @@ pub fn guardian_row(config: &Config, user_model: Option<&str>) -> RoleRow {
         .and_then(|slots| slots.first())
         .copied()
         .filter(|slot| *slot != Slot::User);
-    let pinned = pinned_guardian(config, user_model);
+    let pinned = if above.is_some() {
+        config.guardian.model.clone()
+    } else {
+        user_model.map(str::to_string)
+    };
     let defined_in = match above {
         Some(Slot::Cli) => DefinedIn::Settings,
         Some(slot) => DefinedIn::Layer(slot),

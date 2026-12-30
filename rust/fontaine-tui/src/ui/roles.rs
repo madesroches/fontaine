@@ -251,18 +251,27 @@ impl<R: FnMut(&mut App)> Ui<R> {
             )),
             None => {
                 self.remember_model(PickerPurpose::GuardianEntry, &switched.reference);
-                let message = match model {
-                    Some(_) => format!("guardian is now {}", switched.reference),
-                    None => format!(
-                        "removed `[guardian] model`; the guardian runs on {}",
-                        switched.reference
+                match model {
+                    Some(_) => self.finish_switch(
+                        format!("guardian is now {}", switched.reference),
+                        switched.persist_error,
+                        overriding_scope(&runtime.config, "guardian.model"),
                     ),
-                };
-                self.finish_switch(
-                    message,
-                    switched.persist_error,
-                    overriding_scope(&runtime.config, "guardian.model"),
-                );
+                    None => {
+                        let (place, why) = match switched.persist_error {
+                            None => ("from your settings", None),
+                            Some(why) => ("for this session only", Some(why)),
+                        };
+                        let mut message = format!(
+                            "removed `[guardian] model` {place}; the guardian runs on {}",
+                            switched.reference
+                        );
+                        if let Some(why) = why {
+                            message.push_str(&format!(": {why}"));
+                        }
+                        self.app.transcript.notice(message);
+                    }
+                }
                 let notice = match &runtime.models.guardian {
                     Some(GuardianModel::Ready(handle)) => handle.facts_notice.clone(),
                     _ => None,
