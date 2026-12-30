@@ -64,11 +64,11 @@ fn references(line: &str) -> Vec<Reference>;
 One left-to-right pass over the line takes three things whole, so none is read a second time inside
 another:
 
-- **A link** `[text](target)`: the parse `link_targets` and `matching_link_spans` already do, kept
-  exactly — `[`, `]`, `(`, to `)`, a `<…>` destination or the first whitespace-delimited token, the
-  `#fragment` cut, the text and destination spans as today. Its destination is not scanned again as a
-  token and its text is not scanned at all, so `- [Commands](commands.md)` and
-  `- [commands.md](commands.md)` are one reference each, not two.
+- **A link** `[text](target)`: `[`, `]`, `(`, to `)`, a `<…>` destination or the first
+  whitespace-delimited token, the `#fragment` cut, and the text and destination spans a save
+  rewrites. A `](` with no closing `)` is not a link, and scanning continues after the `(`. Its
+  destination is not scanned again as a token and its text is not scanned at all, so
+  `- [Commands](commands.md)` and `- [commands.md](commands.md)` are one reference each, not two.
 - **An inline code span**: a run of n backticks to the next run of exactly n backticks; a run with
   no matching closing run is literal text and scanning continues after it, as
   `instructions/markdown.rs:96` reads an unmatched run. When its trimmed content passes
@@ -82,12 +82,14 @@ another:
 
 ```rust
 /// The store file a hand-written token names, or `None` when it names none: read the way a link
-/// target is (`./` away, `\` as `/`), it must be one plain file name — no directory part, no
-/// scheme, no `..` — ending in `.md`, with something that is not a dot before the extension.
+/// target is (`./` away, `\` as `/`), the whole token must consist only of the bare run's name
+/// characters (no whitespace or other punctuation), and be one plain file name — no directory
+/// part, no scheme, no `..` — whose suffix is `.md` ignoring ASCII case, with something that is
+/// not a dot before the extension.
 fn token_target(token: &str) -> Option<String>;
 ```
 
-`.md` alone, `..md`, `.hiddenflow` and `foo.mdbar` name nothing. A token's `Reference.target` is
+`.md` alone, `..md` and `foo.mdbar` name nothing. A token's `Reference.target` is
 the token as the line writes it — the trimmed span text, backticks excluded — so a finding reports
 `./gone.md`; `token_target`'s returned name is only the accept check that `classify_target` and
 `save`'s match then repeat on `target`.
@@ -143,10 +145,12 @@ for a link per topic; it need not change, since a hand-written line now counts a
    `references`; delete `link_targets` and `matching_link_spans`; point `check`, `tracked_targets`,
    `scan_index` and `save` at `references`; reword the skip reason above. Update the doc comments
    that say "link" where a reference now means either style (`MemoryFinding` variants,
-   `Edit::Remove.targets`, `LineState`, `save`); and the existing
+   `classify_target`, `check`, `Edit::Remove.targets`, `LineState`, `tracked_targets`, `save`,
+   `scan_index`, `normalized_target`); and the existing
    `an_orphan_a_line_beyond_the_cap_links_is_skipped` (`:2334`), which pins the reworded skip
    reason. Unit tests below.
-2. `rust/fontaine-sdk/src/core/doctor_report.rs`: reword the four messages above.
+2. `rust/fontaine-sdk/src/core/doctor_report.rs`: reword all five format strings (four findings)
+   above.
 3. `rust/fontaine/src/doctor_cmd.rs`: `fixed_row` and `audit_parts` say `(named …)`, and the unit
    test that asserts the removed-line row and its audit explanation follows.
 4. `rust/fontaine/tests/doctor_cmd.rs`: the three assertions on `line N links to gone.md` become
@@ -183,11 +187,16 @@ for a link per topic; it need not change, since a hand-written line now counts a
 - **A token anywhere on the line counts.** A line such as
   ``- [build](build.md) — `build.md` holds the commands`` is a within-line duplicate, report-only,
   exactly as two links on one line already are: a reference is read wherever it sits on the line, as
-  `save` already reads links.
+  `save` already reads links. A description that names another topic file — line 1
+  ``- [tests](tests.md) — see `build.md` for commands`` beside line 2
+  `- [build](build.md) — builds` — makes that file a cross-line `DuplicateEntry` whose cure removes
+  the later line, which may be the file's real entry rather than a report-only duplicate.
 
 ## Decisions
 
-(none yet)
+- 2026-12-30: A hand-written token counts wherever it sits on an index line, so naming another topic
+  file in a description makes that file a cross-line `DuplicateEntry` whose `--fix` cure removes the
+  later line, even when that line is the file's real entry; accepted.
 
 ## Documentation
 
@@ -200,13 +209,16 @@ for a link per topic; it need not change, since a hand-written line now counts a
   "ignores links inside fenced code blocks and `http(s)` links" names a hand-written token inside a
   fence too; `## Curing`'s two tables, its report-only row "Two links to one file within a single
   line" (which now also covers a link and a token on one line), its "linked a live topic" sentence
-  and its beyond-the-cap sentence follow the new wording.
+  and its beyond-the-cap sentence follow the new wording, and `## Curing` states that naming another
+  topic file in a description makes that file a cross-line duplicate whose cure removes the later
+  line.
 - `docs/tools.md` `## Memory`: the sentence saying the tool keeps the index line "replacing the
   line's link text in place when the topic already has one or appending an index line that links
   the topic file when it does not" covers a hand-written `name.md` line being normalized into a
   link in place.
 - `docs/doctor.md`: the `--fix` cure table, the report-only paragraph and the skip-reason sentence
-  say "refers to" / "names" and name the hand-written style.
+  say "refers to" / "names" and name the hand-written style, and state that naming another topic
+  file in a description makes that file a cross-line duplicate whose cure removes the later line.
 - `CHANGELOG.md` `## [Unreleased]` `### Fixed`: one entry — doctor and `doctor --fix` read a
   hand-written `name.md` index entry as a reference, so a dangling or duplicated hand-written entry
   is reported and cured, and the `memory` tool rewrites a hand-written line as a link instead of
@@ -241,8 +253,9 @@ Unit tests in `core/memory.rs`, in the existing `mod tests`, over temp stores:
   an orphan named only by a hand-written line beyond the prompt cap is skipped with the
   beyond-the-cap reason (`scan_index`).
 
-Unit tests in `doctor_report.rs` and `doctor_cmd.rs`: the four reworded messages (in the existing
-`memory_findings_map_to_levels`), and the `(named …)` removed-line row and its audit explanation.
+Unit tests in `doctor_report.rs` and `doctor_cmd.rs`: the five reworded format strings — a wording
+assertion for each of the four findings and both `UnloadedTarget` forms, in the existing
+`memory_findings_map_to_levels` — and the `(named …)` removed-line row and its audit explanation.
 
 Integration tests in `rust/fontaine/tests/doctor_cmd.rs` (the sandbox's stdin is a pipe):
 
@@ -251,8 +264,6 @@ Integration tests in `rust/fontaine/tests/doctor_cmd.rs` (the sandbox's stdin is
 - `doctor --fix` on that store refuses without a terminal, exits 1, prints the refusal
   (`without a terminal to confirm on`) on stderr and `line 1 refers to gone.md, which does not
   exist` on stdout, and leaves every store file byte-identical with no audit record;
-- `doctor` on a store whose index names an existing topic only by hand exits 0 and reports no orphan
-  for that file.
 
 Manual verification is not needed: every behavior above is reached by a unit test or through the
 `doctor` binary in the sandbox.
