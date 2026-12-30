@@ -39,7 +39,7 @@ there is no entry left to move to.
   (`core/agent/models.rs:487` has `fall_through_spent`) or `RunShared`
   (`core/child_runner.rs:615` has `list`) that answers "does this list have another entry to try".
 - Tests that pin today's 3-attempt budget and change with this: `tests/turn_recovery.rs:491`,
-  `tests/usage_pause_turn.rs:122`, `tests/usage_limit_headless.rs:134` (all single-model) and
+  `tests/usage_pause_turn.rs:124`, `tests/usage_limit_headless.rs:116` (all single-model) and
   `tests/model_roles.rs:98` (two-entry, both 429: the second entry's 3 requests become the full
   policy's).
 
