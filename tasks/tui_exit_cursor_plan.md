@@ -94,7 +94,8 @@ quit latches ──► on_quit(deadline) ──► ExitWatchdog armed with resto
      returns a clone.
    - `erase_rows` takes the terminal height (`backend.size()?.height`) as an argument and erases
      `top..height` (no rows when `top >= height`); `Screen::clear_live` erases from
-     `chrome_top().row()` to that height, then parks the cursor at `(0, height - 1)`.
+     `chrome_top().row()` to that height, then parks the cursor at `(0, height - 1)`; its doc
+     comment says it erases from the published row down and leaves the cursor on the last row.
    - Add `erase_rows_to` (writer-based) and `pub fn erase_live_on_stdout(top: u16)`.
 3. `rust/fontaine-tui/src/lib.rs`: keep the `ChromeTop` clone from the screen `run` builds
    (`lib.rs:927`) and pass it through `on_quit` into the watchdog's restore closure (`lib.rs:994`),
@@ -105,17 +106,11 @@ quit latches ──► on_quit(deadline) ──► ExitWatchdog armed with resto
    deadline, the plain await when there is none. `rust/fontaine-tui/src/lib.rs`, `drive`: run
    `ui.remote_shutdown(&runtime, "the session ended")` through it with `ui.quit_deadline()`, so
    the `/resume`/`/branch` switch (`lib.rs:745`) and the input-closed latch (`lib.rs:755-761`) stay
-   unbounded. When the deadline expires the shutdown future is dropped where it stands, before
-   `Server::shutdown`'s final `endpoint.close().await` (`rust/fontaine-remote/src/server.rs:268`),
-   and the accept loop's endpoint clone keeps the endpoint open until the process exits. Tests:
+   unbounded. When the deadline expires the shutdown future is dropped mid-close, and the process
+   exits right after, so the endpoint is never closed cleanly. Tests:
    - `the_work_is_abandoned_at_the_deadline`, in `shutdown.rs`'s tests: `within` given a deadline
      and `std::future::pending::<()>()` returns `None`, awaited under an outer two-second
      `tokio::time::timeout`, so an unbounded await fails the test instead of hanging it.
-   - `an_explicit_exit_with_remote_control_stays_within_the_budget` in
-     `rust/fontaine-tui/tests/quit.rs` (`remote: true`, an explicit `/exit`), on a world with
-     `with_config("[remote]\nrelay = \"disabled\"\n")` and `remote_lookup: Some(MemoryLookup::new())`
-     as the other remote tests use, so the test dials no relay: `drive` returns within
-     `BUDGET + TOLERANCE`. Nothing is asserted about the endpoint.
 5. `rust/fontaine-tui/examples/live_area.rs`: a `live_area exit` mode that renders notices and the
    box, then runs the watchdog's own path (`erase_live_on_stdout(chrome_top.row())` followed by
    disabling raw mode), so the bytes and the cursor row can be checked in a real terminal. Add
@@ -131,7 +126,6 @@ quit latches ──► on_quit(deadline) ──► ExitWatchdog armed with resto
 - `rust/fontaine-tui/src/lib.rs`
 - `rust/fontaine-tui/src/shutdown.rs`
 - `rust/fontaine-tui/src/screen/tests.rs`
-- `rust/fontaine-tui/tests/quit.rs`
 - `rust/fontaine-tui/examples/live_area.rs`
 - `docs/tui.md`, `docs/architecture.md`, `tasks/design/testing.md`
 - `tasks/fontaine_harness_plan.md` (`## Decisions`, `### TUI`)
@@ -191,5 +185,6 @@ Unit tests in `rust/fontaine-tui/src/screen/tests.rs`:
    shell that prints its prompt after the process exits.
 2. Watchdog path: `cargo build -p fontaine-tui --example live_area`, run `live_area exit` in the
    same terminal. Expected: `capture-pane -p -S - -E -` shows no `message ·` box and no status bar,
-   each transcript row once, the cursor on the bottom row, and nothing copied into scrollback. Not
-   automated for the same reason; the bytes the erase writes are covered by the unit test.
+   each transcript row once, and nothing copied into scrollback; `display -p '#{cursor_y}'` is
+   `rows - 1`. Not automated for the same reason; the bytes the erase writes are covered by
+   the unit test.
