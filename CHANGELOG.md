@@ -116,6 +116,10 @@ All notable changes are recorded here. The format follows
   streaming reasoning card's rail is in the accent colour, a card with nothing hidden shows only its
   rail and ignores taps, and open state is cleared when the session or its transcript changes
   (#1088).
+- The Android app's transcript shows `http`/`https` URLs and markdown `[text](url)` links underlined
+  in the link colour, and a tap opens one in the phone's browser; a link inside a folding card opens
+  instead of folding it, a link that cannot be opened shows a notice, and issue references and host
+  file paths stay plain (#1098).
 
 #### Build and release
 
