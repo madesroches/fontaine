@@ -104,15 +104,18 @@ text. Neither decoration depends on a font glyph:
   when it has one) in `ACCENT` instead of the dim colour: the accent bar is the liveness cue the
   `+ reasoning ...` label used to give, and it settles to `DIM` with the entry.
 - **No relocation.** The rail and triangle live in content coordinates, inside the transcript
-  child's clip rect, so they scroll vertically with the card and sideways with a long line;
-  wrapping is untouched because the indent is a left-edge shift inside the child and the wrap
-  position stays the window edge.
+  child's clip rect, so they scroll vertically with the card and sideways with a long line. The
+  indent narrows the card's wrap width by `CARD_GUTTER_DP` scaled: the wrap's right edge stays
+  the window edge, and a long card line wraps there.
 
-`draw_block` gains the frame's `scale`, indents the card's parts (new `Ui::indent` /
-`Ui::unindent` guards around `igIndent` / `igUnindent`), and after drawing the parts draws the
-rail from the block's top to its bottom and the triangle at the first row's line centre (new
-`DrawList::add_triangle_filled`). The block's recorded span and the selection highlight keep the
-unindented left edge, so the highlight covers the gutter as it covers the card.
+`draw_block` gains the frame's `scale` and the block's `Entry` (from `session()`'s loop), which
+tell it whether the block is a card at all and whether it is streaming reasoning — the rail
+colour and card-ness come from the entry, not from `parts` or `toggles`. It indents a card's
+parts (new `Ui::indent` / `Ui::unindent` guards around `igIndent` / `igUnindent`), and after
+drawing the parts draws the rail from the block's top to its bottom and the triangle at the
+first row's line centre (new `DrawList::add_triangle_filled`). The block's recorded span and the
+selection highlight keep the unindented left edge, so the highlight covers the gutter as it
+covers the card.
 
 The **rows and markers** keep their present colours: `DIM` for reasoning rows and tool args,
 `Output` for tool and shell output, `USER` for `$ command`, the tool header in its status
@@ -241,9 +244,7 @@ tap a card -> its triangle points down, its rail grows to the whole content
 ## Mockups
 
 - `tasks/android_transcript_cards_mockups/option-a-gutter-rule.html` — the chosen shape: a dim
-  rail in the left gutter plus a drawn triangle, folded beside expanded. Lightest marker:
-  nothing is boxed, so a transcript with many cards keeps the prose's rhythm, and the rail only
-  adds a left indent.
+  rail in the left gutter plus a drawn triangle, folded beside expanded.
 
 ## Implementation Steps
 
@@ -271,8 +272,10 @@ tap a card -> its triangle points down, its rail grows to the whole content
 6. **Session screen** — `rust/fontaine-android/src/ui/session.rs`: clear `expanded` when
    `(session, epoch)` changes; build the blocks with the `expanded` closure; delete
    `reasoning_toggle`, `reasoning_card`, `long_release`, `no_toggle` and the per-entry reasoning
-   branch; pass `frame.scale` to `draw_block`, which indents a card's parts and draws its rail
-   and triangle; toggle on tap in `selection_gestures` (`&blocks`, `owner`); delete the long-press
+   branch; pass `frame.scale` and the block's `Entry` to `draw_block`, which takes card-ness
+   and the streaming flag from the entry (card-ness from its kind, not from `parts` or
+   `toggles`) and indents a card's parts and draws its rail and triangle; toggle on tap in
+   `selection_gestures` (`&blocks`, `owner`); delete the long-press
    `toggle_rects` check and the index-shift selection clear; remove the imports the deletions
    orphan (`HashSet`, `NEUTRAL`, `styled_button` and `crate::live`); update the comments that name
    the reasoning button.
@@ -381,8 +384,8 @@ All of it is reachable with constructed inputs, so unit tests cover it:
     the triangle is present beside the first row, pointing right folded and down expanded, and
     absent when `toggles` is false; the card's first row starts `CARD_GUTTER_DP` scaled past the
     unindented left edge.
-  - a card's rows wrap at the window edge as before: with wrap on, a long card line makes the
-    block span taller exactly as it did before the indent.
+  - a card's rows wrap at the window's right edge: with wrap on, a long card line wraps into
+    several rows whose right edge is the window edge, and the block spans more than one row.
   - a tap with a block selection active clears the selection and does not toggle.
   - a long press (45 idle frames) on a card selects it and does not toggle.
   - a drag starting on a card scrolls and does not toggle; a tap that stopped a fling (the
