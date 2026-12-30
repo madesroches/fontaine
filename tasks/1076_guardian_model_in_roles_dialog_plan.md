@@ -165,10 +165,16 @@ gains `kind: RowKind` so `finish` and the key handlers branch without re-reading
 | Tab, →, Enter | Opens its draft (`entries` = the pinned model or empty) |
 | `a`, Enter on `+ choose a model` | `RolesKey::PickGuardian` → the host opens the model picker above the screen |
 | Enter (on the entry) | `RolesKey::SaveGuardian(draft.entries.first().cloned())` when the draft differs, else `nothing changed` |
-| Del, `x` | Removes the entry; saving that empty draft **unsets** `[guardian] model` |
+| Del, `x` | Removes the entry from the draft |
+| `u` | `RolesKey::SaveGuardian(None)`: **unsets** `[guardian] model` whatever the draft holds; an already-unset row says `nothing changed`, a read-only row `read_only_text` |
 | Shift-↑↓, `K`, `J` | Refused: status ``the guardian takes one model`` |
 | Esc | Back, asking to discard a changed draft |
 
+- `u` is the only producer of `RolesKey::SaveGuardian(None)`: with the entry removed the draft's
+  one row is `+ choose a model`, which `a` and Enter both pick on, so Enter cannot save an empty
+  draft. `save()`'s "a role names at least one model" guard stays on the role rows; the guardian's
+  save comes from its own branch, reached by Enter on the entry. The guardian row's entries footer
+  adds `u unset` after `Del/x remove`.
 - A pick **replaces** the single entry (`RolesOutcome::Picked`); picking the entry already in the
   draft says `` `x` is already the guardian's model ``.
 - `r` (rename) and `d` (delete) on the guardian row in the list are refused with a notice, as a
@@ -369,14 +375,15 @@ are reachable by calling `roles::guardian_row` and `RolesScreen` with constructe
   text; the `yours` heading above `+ add role` when the user has no roles of their own; `unset` vs
   `pinned`; the detail's `Running` line for each origin and the `⚠ unavailable:` line; `r` and `d`
   refused; reorder refused; adding a role named before `guardian model` leaves the guardian row
-  first; a pick replaces the single entry; Del then Enter asks for
-  `SaveGuardian(None)`; an unchanged draft does not save; a read-only row refuses `a` and save.
+  first; a pick replaces the single entry; `u` asks for `SaveGuardian(None)` and an already-unset
+  row answers `nothing changed`; an unchanged draft does not save; a read-only row refuses `a`,
+  save and `u`.
 - `ui/roles.rs`: the guardian state derived from the session (pinned, default, main fallback,
   unavailable) — the pure parts of that helper.
 - `fontaine-tui/tests/roles.rs` (the whole interface, `wiremock`): open `/roles`, Tab onto the
   guardian row, `a`, pick a model from the picker, Enter → the notice, `[guardian] model` in the
-  user file, and the guardian running on it (`/status`); then Del + Enter → the key is gone from the
-  file and the notice names what the guardian runs on now. Update the existing tests' cursor counts.
+  user file, and the guardian running on it (`/status`); then `u` → the key is gone from the file
+  and the notice names what the guardian runs on now. Update the existing tests' cursor counts.
 - `fontaine-tui/tests/tui.rs`: `guardian_model_pins_the_guardian_and_saves_the_choice`,
   `guardian_model_lists_accounts_without_a_models_setting` and
   `picking_the_current_guardian_saves_it` (`:711`, `:1531`, `:743`) rewritten against
@@ -388,17 +395,10 @@ are reachable by calling `roles::guardian_row` and `RolesScreen` with constructe
 - `config_panel.rs`: `guardian.model` asks for `ConfigKey::OpenRoles(Some("guardian model"))`
   (`:743-746`), `model.model` for `ConfigKey::OpenPicker` (`:726-741`).
 
-## Open Questions
+## Decisions
 
-- **Whether to give the emptied guardian draft a reachable save binding.** The plan unsets
-  `[guardian] model` by saving the empty draft, but in `roles_screen.rs::entries_key` the only
-  save is `KeyCode::Enter => self.save()`, shadowed by the earlier
-  `KeyCode::Enter if draft.selected.get() == draft.entries.len() => self.pick_entry()` arm
-  (`:489-492`); the `_ if removing` arm (`:493-501`) clamps `selected` to the empty list's 0 and
-  `ListCursor` cannot move off index 0, so `RolesKey::SaveGuardian(None)` has no producer as
-  written. Choice: apply the fix — define Enter on the empty draft's `+ choose a model` row as the
-  unset save (reword the `a`, `Enter on + choose a model` key row and the footer) or add a distinct
-  key named in the table, rewrite the two test lines (`roles_screen.rs`'s "Del then Enter asks for
-  `SaveGuardian(None)`" and `fontaine-tui/tests/roles.rs`'s "Del + Enter → the key is gone"), and
-  note that `save()`'s "a role names at least one model" guard does not apply to the guardian row —
-  or leave the plan's key table and tests as they are.
+- AFK: 2026-12-30: The emptied guardian draft is unset with a key of its own, `u` on the guardian
+  row's entries (`RolesKey::SaveGuardian(None)`), instead of making Enter on `+ choose a model`
+  save the empty draft; reason: Enter keeps one meaning per row (pick on the pseudo-row, save on
+  the entry) and `SaveGuardian(None)` gains a producer, where `entries_key`'s earlier
+  `Enter if selected == entries.len() => pick_entry()` arm otherwise leaves it none.
