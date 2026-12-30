@@ -54,12 +54,17 @@ Deliberately unchanged, per the issue:
 1. Edit `rust/Cargo.toml`: set the `[workspace.package] version` line to `"0.4.0"`. Leave every
    other line alone (notably the `lzma-rs` pin).
 2. Run `cargo update --workspace` from `rust/`, then check `git diff --stat` shows only
-   `rust/Cargo.toml` and `rust/Cargo.lock`, and that the lockfile diff touches only the seven
-   workspace package versions.
+   `rust/Cargo.toml` and `rust/Cargo.lock` at this point, and that the lockfile diff touches only
+   the seven workspace package versions.
 3. Verify `.github/scripts/release-version.sh --repo-root .` prints nothing and exits 1, and that
    `CHANGELOG.md` and `docs/embedding.md` are untouched.
 4. Update `docs/terminal.md:237` to `Fontaine 0.4.0. ...`, and rewrite `CONTRIBUTING.md:142-143` so
    it no longer states that `main` keeps the released version with no version-bump PR.
+5. Append one dated line at the end of `### Build and release` in `tasks/fontaine_harness_plan.md`,
+   after the 2026-12-29 (#1074) line and before the `### Config` heading, superseding the
+   2026-12-20 (#913) "`main` keeps the last released version" line: `main` is bumped to the next
+   version ahead of its release, dev builds report `<next>-dev.<n>+<sha>`, and #1116 automates the
+   bump.
 
 ## Files to Modify
 
@@ -67,6 +72,7 @@ Deliberately unchanged, per the issue:
 - `rust/Cargo.lock`
 - `docs/terminal.md`
 - `CONTRIBUTING.md`
+- `tasks/fontaine_harness_plan.md`
 
 ## Decisions
 
@@ -83,6 +89,8 @@ Deliberately unchanged, per the issue:
   `Fontaine 0.4.0. ...`; the line quotes `Fontaine {version}. ...` from the crate version.
 - `CONTRIBUTING.md:142-143` — replace the "`main` keeps the released version until the next
   release, and no version-bump PR follows" sentence to match the Decisions entry above.
+- `tasks/fontaine_harness_plan.md` — one dated line at the end of `### Build and release`, superseding
+  the 2026-12-20 (#913) "`main` keeps the last released version" rule.
 - `docs/embedding.md` is unchanged: it keeps the published `fontaine-sdk = "0.3"`.
 
 ## Testing Strategy
