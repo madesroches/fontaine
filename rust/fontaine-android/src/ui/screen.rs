@@ -202,8 +202,19 @@ impl<'ui> Layout<'ui> {
                     end: s,
                 });
                 let next = ui.word_wrap_next_line_start(&self.body, s, len);
-                // A wrap width too small for one char would not advance: take the char.
-                s = next.max(s + 1).min(len);
+                // A wrap on a character that does not fit starts the next line on that
+                // character; a newline or blanks are skipped by `next`. Only a line that ended
+                // where it began and skipped nothing takes one character, so a wrap narrower
+                // than one character still advances.
+                s = if next > s {
+                    next
+                } else if s > line_start {
+                    s
+                } else {
+                    let c = self.text[s..].chars().next().expect("s is inside the text");
+                    s + c.len_utf8()
+                }
+                .min(len);
                 line_start = s;
                 wrap_end = None;
                 continue;

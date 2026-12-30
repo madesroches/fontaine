@@ -253,6 +253,8 @@ impl Imgui {
         // shutdown pairs are in `Drop`, which runs before the surface and window go away.
         unsafe {
             let context = sys::igCreateContext(std::ptr::null_mut());
+            let added = ui::install_fonts(&ui::chain());
+            log::info!("fonts: {}", added.join(", "));
             let io = sys::igGetIO_Nil();
             (*io).IniFilename = std::ptr::null();
             ui::apply_style(scale);

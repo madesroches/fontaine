@@ -224,6 +224,7 @@ with the same `#[cfg_attr(not(target_os = "android"), allow(unused_imports))]` a
 - 2026-12-29: `plain()` keeps its U+23F5 → `>` replacement: the glyph is in neither DejaVu face nor Noto Emoji, so a device without `NotoSansSymbols2-Regular.ttf` would show `?` again.
 - 2026-12-29: CJK is taken from `/system/fonts` rather than bundled.
 - 2026-12-29: No bidi or shaping; Arabic, Hebrew and Indic are not loaded and stay `?`.
+- Implementation: `Layout::wrap_lines` in `ui/screen.rs` advances to the wrap's next-line start instead of one byte past it, so a wrapped CJK run in the field no longer lands mid-character and panics; a line that did not advance still takes one character.
 
 ## Documentation
 

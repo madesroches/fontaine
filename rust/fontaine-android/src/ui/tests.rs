@@ -35,6 +35,7 @@ enum Input {
 
 struct Harness {
     context: *mut sys::ImGuiContext,
+    fonts: Vec<String>,
     field: Field,
     display: (f32, f32),
     images: Vec<ThumbView>,
@@ -52,18 +53,20 @@ impl Harness {
         let guard = CONTEXT.lock().unwrap_or_else(|e| e.into_inner());
         // SAFETY: the guard makes this the only live context; `Drop` destroys it on this
         // thread.
-        let context = unsafe {
+        let (context, fonts) = unsafe {
             let context = sys::igCreateContext(std::ptr::null_mut());
+            let fonts = super::imgui::install_fonts(&super::fonts::test_chain());
             let io = sys::igGetIO_Nil();
             (*io).BackendFlags |= sys::ImGuiBackendFlags_RendererHasTextures;
             // No imgui.ini written into the crate directory on destroy.
             (*io).IniFilename = std::ptr::null();
             (*io).DisplaySize = v2(DISPLAY.0, DISPLAY.1);
             (*io).DeltaTime = 1.0 / 60.0;
-            context
+            (context, fonts)
         };
         Harness {
             context,
+            fonts,
             field: Field::default(),
             images: Vec::new(),
             display: DISPLAY,
@@ -2345,4 +2348,129 @@ fn the_drawer_shows_the_wrap_state_and_a_tap_asks_for_a_toggle() {
     assert!(!drawn("wrap-off"));
     assert_eq!(h.tap(&view, &mut state, "wrap-on"), [Tap::ToggleWrap]);
     assert_eq!(state.chrome, Chrome::Drawer);
+}
+
+#[test]
+fn every_text_class_has_a_glyph() {
+    let mut h = Harness::new();
+    h.with_ui(|ui| {
+        let font = ui.font_ptr();
+        let size = ui.font_size();
+        for c in [
+            '\u{2500}',  // box drawing
+            '\u{2588}',  // block
+            '\u{2192}',  // arrow
+            '\u{221A}',  // sqrt
+            '\u{2211}',  // sum
+            '\u{03B1}',  // Greek
+            '\u{0416}',  // Cyrillic
+            '\u{65E5}',  // CJK, from the fixture
+            '\u{2801}',  // braille
+            '\u{2713}',  // check mark
+            '\u{0301}',  // combining acute
+            '\u{200D}',  // zero-width joiner
+            '\u{1F680}', // rocket
+            '\u{1F44D}', // thumbs up
+        ] {
+            assert!(font.has_glyph(size, c), "no glyph for U+{:04X}", c as u32);
+        }
+        assert!(
+            !font.has_glyph(size, '\u{10FFFE}'),
+            "U+10FFFE must stay on the ? fallback"
+        );
+    });
+}
+
+#[test]
+fn the_chain_is_the_shipped_one() {
+    let h = Harness::new();
+    assert_eq!(
+        h.fonts,
+        [
+            "DejaVuSansMono.ttf",
+            "DejaVuSans.ttf",
+            "cjk.otf",
+            "NotoEmoji.ttf"
+        ]
+    );
+}
+
+#[test]
+fn the_device_chain_skips_the_missing_system_files() {
+    let _guard = CONTEXT.lock().unwrap_or_else(|e| e.into_inner());
+    // SAFETY: the guard makes this the only live context; it is destroyed on this thread below.
+    let installed = unsafe {
+        let context = sys::igCreateContext(std::ptr::null_mut());
+        let installed = super::imgui::install_fonts(&super::fonts::chain());
+        sys::igDestroyContext(context);
+        installed
+    };
+    assert_eq!(
+        installed,
+        ["DejaVuSansMono.ttf", "DejaVuSans.ttf", "NotoEmoji.ttf"]
+    );
+    assert!(installed.iter().all(|name| !name.starts_with("system:")));
+}
+
+#[test]
+fn wider_faces_measure_wider_and_only_unmapped_text_falls_back() {
+    let mut h = Harness::new();
+    h.with_ui(|ui| {
+        let font = ui.font_ptr();
+        let size = ui.font_size();
+        let width = |text: &str| {
+            let body = cstr(text);
+            font.calc_text_size(size, &body, 0, body.to_bytes().len()).x
+        };
+        let mono = width("a");
+        let cjk = width("\u{65E5}");
+        let emoji = width("\u{1F680}");
+        assert!(cjk > mono, "CJK {cjk} is not wider than mono {mono}");
+        assert!(emoji > mono, "emoji {emoji} is not wider than mono {mono}");
+        assert_eq!(width("\u{10FFFE}"), width("?"));
+    });
+}
+
+#[test]
+fn a_cjk_run_wraps_inside_itself_without_overflow() {
+    let mut h = Harness::new();
+    let text = "\u{65E5}\u{672C}\u{8A9E}\u{4E2D}\u{6587}\u{D55C}\u{65E5}\u{672C}\u{8A9E}";
+    let body = cstr(text);
+    let len = body.to_bytes().len();
+    let wrap = 60.0;
+    h.with_ui(|ui| {
+        let font = ui.font_ptr();
+        let size = ui.font_size();
+        let mut lines = Vec::new();
+        let mut s = 0;
+        while s < len {
+            let end = font.calc_word_wrap_position(size, &body, s, len, wrap);
+            assert!(end > s, "empty or stuck line at {s}");
+            let width = font.calc_text_size(size, &body, s, end).x;
+            assert!(width <= wrap + 0.5, "line {s}..{end} is {width} wide");
+            lines.push((s, end));
+            let next = ui.word_wrap_next_line_start(&body, end, len);
+            s = if next > end { next } else { end };
+        }
+        assert!(lines.len() > 1, "the line did not wrap: {lines:?}");
+    });
+}
+
+#[test]
+fn a_cjk_field_wraps_without_splitting_a_character() {
+    let app = paired();
+    let view = app.view();
+    let mut h = Harness::new();
+    let mut state = composing();
+    h.idle(&view, &mut state);
+    h.idle(&view, &mut state);
+    let bare = state.composer_h;
+    h.field.insert(&"日本語中文한국어".repeat(12));
+    h.idle(&view, &mut state);
+    h.idle(&view, &mut state);
+    assert!(
+        state.composer_h > bare,
+        "the CJK field did not grow: {} vs {bare}",
+        state.composer_h
+    );
 }
