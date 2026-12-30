@@ -37,10 +37,11 @@ and a settled copy still reaches it.
 - A settled whitespace-only reasoning card cannot normally exist: `settle_reasoning`
   (`transcript.rs:612`) refuses a blank card of its own, `settle_card` (`transcript.rs:652`) pops a
   blank trailing card, and `finish_streaming` (`:551`) pops a blank trailing streaming card. One path
-  leaves one: a card interrupted by another entry (so `ended == false`, `streaming == false`) and
-  then settled by a whitespace-only `Reasoning` copy — `settle_card(i, full, trailing = false)`
-  replaces the card's whole text with that copy, leaving a blank settled entry mid-list. The TUI
-  drops it at render (the settled branch of the guard above); linear mode prints it.
+  leaves one: a delta-only card (empty settled prefix) interrupted by another entry (so
+  `ended == false`, `streaming == false`) and then settled by a whitespace-only `Reasoning` copy —
+  `settle_card(i, full, trailing = false)` replaces the card's open block while keeping its settled
+  prefix, so only a card with an empty settled prefix is left blank mid-list. The TUI drops it at
+  render (the settled branch of the guard above); linear mode prints it.
 
 ## Design
 
@@ -65,15 +66,17 @@ change.
 2. **Linear mode agrees.** `label`'s `Entry::Reasoning` arm (`linear.rs:262`) and `expanded_card`
    (`linear.rs:336`) return without output when `text.trim().is_empty()`. This is the
    interrupted-card case above, not the streaming one: `commit_entries` never commits a trailing
-   reasoning card it is not flushing (`transcript.rs:1112-1117`) and the flush path pops a blank
-   card before committing it.
+   reasoning card it is not flushing (`transcript.rs:1112-1117`), and its flush path's
+   `finish_streaming` pops a blank trailing streaming card (`transcript.rs:1099-1108`). No trailing
+   blank settled card can arise, so only the mid-list settled blank card needs the linear guard.
 
 3. **Android.** `rust/fontaine-android/src/select.rs:322` becomes `if text.trim().is_empty() {
    continue; }`, so a whitespace-only streaming entry yields no block and `live::tail_rows` drops it
    with it.
 
-4. **`settle_card` is left as it is.** A whitespace-only settled copy replacing a card's text is the
-   provider's copy being authoritative, and the resulting entry draws no rows in any renderer.
+4. **`settle_card` is left as it is.** A whitespace-only settled copy replacing a card's open block
+   is the provider's copy being authoritative, and a blank resulting entry draws no rows in any
+   renderer.
 
 ## Implementation Steps
 
@@ -117,6 +120,8 @@ change.
 - `docs/tui.md` "Model reasoning": a block that holds only whitespace shows no card, streaming or
   settled.
 - `docs/terminal.md` `thinking: ...` row: a blank reasoning block prints nothing.
+- `docs/terminal.md` `no transcript` row: it prints when no settled entry prints anything (a blank
+  reasoning block prints nothing).
 - `docs/android.md` reasoning-card bullet: a block whose text is only whitespace draws nothing.
 
 ## Testing Strategy
@@ -125,7 +130,7 @@ All of it is reachable with constructed events, so unit tests cover it:
 
 - `rust/fontaine-tui/src/transcript/tests.rs`:
   - a whitespace-only `ReasoningDelta` (`" "`, `"\n\n"`, `"  \n"`) keeps its entry but renders no
-    lines through `live_lines`, `commit` and the full renderer `verbose_lines`, and
+    lines through `live_lines` and the full renderer `verbose_lines`, and
     `interrupt_pending` then drops the card;
   - real deltas after a whitespace-only delta join the same card (one entry, one `thinking` header);
   - a settled `Reasoning` after a whitespace-only delta settles that card, and a whitespace-only
