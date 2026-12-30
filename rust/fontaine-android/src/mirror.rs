@@ -7,7 +7,7 @@ use fontaine_remote::device::{self, MessageIds, device_choices, mode_label};
 use fontaine_remote::mirror::{
     self, AgentSummary, Applied, Dialog, Entry, RemoteEvent, Snapshot, Status, Transcripts,
 };
-use fontaine_remote::{ClientEvent, ClientMsg, Level, MAX_MESSAGE_BYTES, ROOT_AGENT};
+use fontaine_remote::{ClientEvent, ClientMsg, Level, MAX_MESSAGE_BYTES, ROOT_AGENT, SessionKey};
 
 use crate::composer_images::{ComposerImages, ImageOutcome};
 
@@ -57,6 +57,8 @@ pub struct Mirror {
     images_in_flight: Option<String>,
     /// How the last image message ended, until the activity reads it.
     image_outcome: Option<ImageOutcome>,
+    /// Bumped whenever the session's transcripts are replaced or cut, so open cards fold.
+    transcript_epoch: u64,
 }
 
 impl Default for Mirror {
@@ -78,6 +80,7 @@ impl Mirror {
             ids: MessageIds::new("a"),
             images_in_flight: None,
             image_outcome: None,
+            transcript_epoch: 0,
         }
     }
 
@@ -347,6 +350,7 @@ impl Mirror {
             ClientEvent::Snapshot { state, .. } => match Snapshot::parse(&state) {
                 Ok(snapshot) => {
                     let (status, dialog) = mirror::apply_snapshot(&mut self.transcripts, snapshot);
+                    self.transcript_epoch += 1;
                     self.status = status;
                     if self
                         .viewing
@@ -404,6 +408,12 @@ impl Mirror {
             RemoteEvent::AgentGone { agent } => Some(agent.clone()),
             _ => None,
         };
+        if matches!(
+            &event,
+            RemoteEvent::Truncate { .. } | RemoteEvent::AgentGone { .. }
+        ) {
+            self.transcript_epoch += 1;
+        }
         match mirror::apply_event(&mut self.transcripts, event) {
             Applied::Status(status) => self.status = Some(*status),
             Applied::Dialog(dialog) => self.set_dialog(dialog),
@@ -497,6 +507,7 @@ impl Mirror {
     pub(crate) fn view<'a>(
         &'a self,
         screen: &'a Screen,
+        session: Option<SessionKey>,
         host: String,
         app_notice: Option<&'a str>,
         groups: Vec<HomeGroup>,
@@ -561,6 +572,8 @@ impl Mirror {
             .collect();
         View {
             screen,
+            session,
+            epoch: self.transcript_epoch,
             entries,
             tails,
             viewed: self.viewing.as_deref(),

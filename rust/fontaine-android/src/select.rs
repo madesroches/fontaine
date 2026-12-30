@@ -9,10 +9,14 @@ use std::ops::RangeInclusive;
 use fontaine_remote::mirror::ToolOutput;
 use fontaine_remote::mirror::{Entry, Severity, ToolStatus};
 
-/// Lines of a tool's output that are drawn, and so selectable and copied.
+/// Lines of a tool's output that are drawn folded, and so selectable and copied.
 const TOOL_OUTPUT_LINES: usize = 6;
-/// Lines of a tool call's other arguments that are drawn, and so selectable and copied.
+/// Lines of a tool call's other arguments that are drawn folded, and so selectable and copied.
 pub(crate) const TOOL_ARG_LINES: usize = 6;
+/// Rows of a folded reasoning or shell card.
+const CARD_ROWS: usize = 5;
+/// KiB of text kept at each end of a clipped result, as the host's clipped note names it.
+const CLIPPED_KIB: usize = 32;
 
 /// Which colour a drawn part takes; the Android layer maps it to RGBA.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -36,12 +40,15 @@ pub struct Part {
 }
 
 /// One selectable unit of the transcript. `parts` are the drawn items; `copy` is the separate
-/// text that goes on the clipboard, since decorations and fence lines are drawn but not copied.
+/// text that goes on the clipboard, since decorations and fence lines are drawn but not copied;
+/// `toggles` is set when a tap on this block flips the entry's expanded state because the folded
+/// preview hides rows or the host clipped the text.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Block {
     pub entry: usize,
     pub parts: Vec<Part>,
     pub copy: String,
+    pub toggles: bool,
 }
 
 fn part(text: impl Into<String>, color: ColorTag) -> Part {
@@ -71,6 +78,7 @@ fn assistant_blocks(entry: usize, text: &str, out: &mut Vec<Block>) {
             entry,
             parts: vec![part(body.clone(), ColorTag::Plain)],
             copy: body,
+            toggles: false,
         });
     };
     let flush_fence = |all: &mut Vec<&str>, body: &mut Vec<&str>, out: &mut Vec<Block>| {
@@ -78,6 +86,7 @@ fn assistant_blocks(entry: usize, text: &str, out: &mut Vec<Block>) {
             entry,
             parts: vec![part(all.join("\n"), ColorTag::Plain)],
             copy: body.join("\n"),
+            toggles: false,
         });
         all.clear();
         body.clear();
@@ -116,30 +125,44 @@ fn joined(parts: &[Part]) -> String {
         .join("\n")
 }
 
-/// Splits entries into blocks, in order. Entries that draw nothing yield none, and a reasoning
-/// entry yields one only while `open_reasoning` says its text is shown, streaming or not.
-/// `tails` holds, by entry index, the rows a pending call draws dimmed under itself; they sit
-/// inside the tool's block and are not copied, so a tail never shifts block indices.
+/// The marker a folded preview ends with when it hides `hidden` rows.
+fn hidden_rows(hidden: usize) -> String {
+    format!("… +{hidden} rows")
+}
+
+/// The note an expanded card ends with when the host kept only the ends of `what`.
+fn clipped_note(what: &str) -> String {
+    format!("… clipped: only the first and last {CLIPPED_KIB} KiB of the {what} are kept")
+}
+
+/// Splits entries into blocks, in order. Entries that draw nothing yield none. Every folding card
+/// — reasoning, a tool call and a shell command — yields one block folded or expanded, so
+/// expanding a card never shifts a later block's index. `expanded` says which entries are
+/// expanded. `tails` holds, by entry index, the rows a pending call draws dimmed under itself;
+/// they sit inside the tool's block and are not copied, so a tail never shifts block indices.
 pub fn blocks(
     entries: &[Entry],
-    open_reasoning: impl Fn(usize) -> bool,
+    expanded: impl Fn(usize) -> bool,
     tails: &BTreeMap<usize, Vec<String>>,
 ) -> Vec<Block> {
     let mut out = Vec::new();
     for (at, entry) in entries.iter().enumerate() {
-        let single = |parts: Vec<Part>, copy: String| Block {
+        let single = |parts: Vec<Part>, copy: String, toggles: bool| Block {
             entry: at,
             parts,
             copy,
+            toggles,
         };
         match entry {
             Entry::User(body) => out.push(single(
                 vec![part(format!("> {body}"), ColorTag::User)],
                 body.clone(),
+                false,
             )),
             Entry::Error(body) => out.push(single(
                 vec![part(format!("! {body}"), ColorTag::Failed)],
                 body.clone(),
+                false,
             )),
             Entry::Notice {
                 severity, headline, ..
@@ -153,10 +176,12 @@ pub fn blocks(
                     },
                 )],
                 headline.clone(),
+                false,
             )),
             Entry::Attachment(name) => out.push(single(
                 vec![part(format!("attached: {name}"), ColorTag::Dim)],
                 name.clone(),
+                false,
             )),
             Entry::Assistant { text, .. } => assistant_blocks(at, text, &mut out),
             Entry::Tool {
@@ -175,53 +200,121 @@ pub fn blocks(
                     ToolStatus::Interrupted => ("interrupted", ColorTag::Caution),
                     ToolStatus::Unknown => ("?", ColorTag::Pending),
                 };
+                let arg_rows: Vec<&str> = args.lines().collect();
+                let out_rows: Vec<&str> = output
+                    .as_ref()
+                    .map(|o| o.text.lines().collect())
+                    .unwrap_or_default();
+                let toggles = arg_rows.len() > TOOL_ARG_LINES
+                    || out_rows.len() > TOOL_OUTPUT_LINES
+                    || output.as_ref().is_some_and(|o| o.clipped);
+                let reopened = expanded(at);
                 let mut parts = vec![part(format!("[{tool}] {summary} - {mark}"), color)];
                 if !args.is_empty() {
-                    let rows: Vec<&str> = args.lines().collect();
-                    let mut text = rows
-                        .iter()
-                        .take(TOOL_ARG_LINES)
-                        .copied()
-                        .collect::<Vec<_>>()
-                        .join("\n");
-                    if rows.len() > TOOL_ARG_LINES {
-                        text.push_str(&format!("\n… {} more rows", rows.len() - TOOL_ARG_LINES));
-                    }
+                    let text = if reopened {
+                        arg_rows.join("\n")
+                    } else if arg_rows.len() > TOOL_ARG_LINES {
+                        format!(
+                            "{}\n{}",
+                            arg_rows[..TOOL_ARG_LINES].join("\n"),
+                            hidden_rows(arg_rows.len() - TOOL_ARG_LINES)
+                        )
+                    } else {
+                        arg_rows.join("\n")
+                    };
                     parts.push(part(text, ColorTag::Dim));
                 }
                 if let ToolStatus::Failed(why) | ToolStatus::Denied(why) = status {
                     parts.push(part(why.clone(), ColorTag::Plain));
                 }
-                if let Some(body) = output.as_ref().map(|o| o.text.as_str()) {
-                    let shown: Vec<&str> = body.lines().take(TOOL_OUTPUT_LINES).collect();
-                    if !shown.is_empty() {
-                        parts.push(part(shown.join("\n"), ColorTag::Output));
+                if let Some(output) = output {
+                    let text = if reopened {
+                        let mut text = out_rows.join("\n");
+                        if output.clipped {
+                            if !text.is_empty() {
+                                text.push('\n');
+                            }
+                            text.push_str(&clipped_note("output"));
+                        }
+                        text
+                    } else if out_rows.len() > TOOL_OUTPUT_LINES {
+                        format!(
+                            "{}\n{}",
+                            out_rows[..TOOL_OUTPUT_LINES].join("\n"),
+                            hidden_rows(out_rows.len() - TOOL_OUTPUT_LINES)
+                        )
+                    } else {
+                        out_rows.join("\n")
+                    };
+                    if !text.is_empty() {
+                        parts.push(part(text, ColorTag::Output));
                     }
                 }
                 let copy = joined(&parts);
                 if let Some(tail) = tails.get(&at).filter(|rows| !rows.is_empty()) {
                     parts.push(part(tail.join("\n"), ColorTag::Dim));
                 }
-                out.push(single(parts, copy));
+                out.push(single(parts, copy, toggles));
             }
             Entry::Shell {
                 command, output, ..
             } => {
+                let rows: Vec<&str> = output.lines().collect();
+                let toggles = rows.len() > CARD_ROWS;
+                let reopened = expanded(at);
                 let mut parts = vec![part(format!("$ {command}"), ColorTag::User)];
                 if !output.is_empty() {
-                    parts.push(part(output.clone(), ColorTag::Output));
+                    let text = if reopened {
+                        rows.join("\n")
+                    } else if rows.len() > CARD_ROWS {
+                        format!(
+                            "{}\n{}",
+                            rows[..CARD_ROWS].join("\n"),
+                            hidden_rows(rows.len() - CARD_ROWS)
+                        )
+                    } else {
+                        rows.join("\n")
+                    };
+                    parts.push(part(text, ColorTag::Output));
                 }
                 let copy = joined(&parts);
-                out.push(single(parts, copy));
+                out.push(single(parts, copy, toggles));
             }
-            Entry::Reasoning { .. } => {
-                if open_reasoning(at) {
-                    let text = entry.shown_reasoning().unwrap_or_default();
-                    out.push(single(
-                        vec![part(text.to_string(), ColorTag::Dim)],
-                        text.to_string(),
-                    ));
+            Entry::Reasoning {
+                streaming, clipped, ..
+            } => {
+                let text = entry.shown_reasoning().unwrap_or_default();
+                if text.is_empty() {
+                    continue;
                 }
+                let rows: Vec<&str> = text.lines().collect();
+                let toggles = rows.len() > CARD_ROWS || *clipped;
+                let reopened = expanded(at);
+                let body = if reopened {
+                    let mut body = rows.join("\n");
+                    if *clipped {
+                        if !body.is_empty() {
+                            body.push('\n');
+                        }
+                        body.push_str(&clipped_note("reasoning"));
+                    }
+                    body
+                } else if *streaming {
+                    rows[rows.len().saturating_sub(CARD_ROWS)..].join("\n")
+                } else if rows.len() > CARD_ROWS {
+                    format!(
+                        "{}\n{}",
+                        rows[..CARD_ROWS].join("\n"),
+                        hidden_rows(rows.len() - CARD_ROWS)
+                    )
+                } else {
+                    rows.join("\n")
+                };
+                out.push(single(
+                    vec![part(body.clone(), ColorTag::Dim)],
+                    body,
+                    toggles,
+                ));
             }
             Entry::Other(_) => {}
         }
@@ -328,12 +421,50 @@ mod tests {
         }
     }
 
-    fn none_open(_: usize) -> bool {
+    fn none_expanded(_: usize) -> bool {
         false
     }
 
-    fn blocks(entries: &[Entry], open: impl Fn(usize) -> bool) -> Vec<Block> {
-        super::blocks(entries, open, &BTreeMap::new())
+    fn blocks(entries: &[Entry], expanded: impl Fn(usize) -> bool) -> Vec<Block> {
+        super::blocks(entries, expanded, &BTreeMap::new())
+    }
+
+    fn reasoning(text: &str, streaming: bool, clipped: bool) -> Entry {
+        Entry::Reasoning {
+            text: text.into(),
+            live: if streaming {
+                text.into()
+            } else {
+                String::new()
+            },
+            streaming,
+            clipped,
+            ended: !streaming,
+        }
+    }
+
+    fn numbered(prefix: &str, rows: usize) -> String {
+        (1..=rows)
+            .map(|i| format!("{prefix} {i}"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    fn tool(args: &str, status: ToolStatus, output: Option<(&str, bool)>) -> Entry {
+        Entry::Tool {
+            id: String::new(),
+            tool: "bash".into(),
+            summary: "ls".into(),
+            call: "ls".into(),
+            args: args.into(),
+            status,
+            ordinal: 0,
+            output: output.map(|(text, clipped)| ToolOutput {
+                text: text.into(),
+                clipped,
+            }),
+            diff: None,
+        }
     }
 
     #[test]
@@ -341,7 +472,7 @@ mod tests {
         let entries = [assistant(
             "first\nstill first\n\n```rust\nlet a = 1;\n```\n\nlast",
         )];
-        let found = blocks(&entries, none_open);
+        let found = blocks(&entries, none_expanded);
         assert_eq!(found.len(), 3);
         assert_eq!(found[0].copy, "first\nstill first");
         assert_eq!(found[1].copy, "let a = 1;");
@@ -351,7 +482,7 @@ mod tests {
 
     #[test]
     fn a_blank_line_inside_a_fence_does_not_split_it() {
-        let found = blocks(&[assistant("```\na\n\nb\n```")], none_open);
+        let found = blocks(&[assistant("```\na\n\nb\n```")], none_expanded);
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].copy, "a\n\nb");
     }
@@ -360,7 +491,7 @@ mod tests {
     fn an_unterminated_fence_is_one_block() {
         let found = blocks(
             &[assistant("intro\n\n```\nfn main() {\n\n    x")],
-            none_open,
+            none_expanded,
         );
         assert_eq!(found.len(), 2);
         assert_eq!(found[1].copy, "fn main() {\n\n    x");
@@ -369,36 +500,101 @@ mod tests {
     #[test]
     fn entries_that_draw_nothing_yield_no_block() {
         let entries = [Entry::Other("Hologram".into()), assistant("")];
-        assert!(blocks(&entries, none_open).is_empty());
+        assert!(blocks(&entries, none_expanded).is_empty());
     }
 
     #[test]
-    fn reasoning_is_a_block_only_while_open() {
+    fn a_folded_reasoning_card_shows_its_first_five_rows_and_a_marker_with_no_header() {
         let entries = [
             Entry::User("hi".into()),
-            Entry::Reasoning {
-                text: "thinking".into(),
-                live: String::new(),
-                streaming: false,
-                clipped: false,
-                ended: true,
-            },
+            reasoning(&numbered("think", 8), false, false),
         ];
-        assert_eq!(blocks(&entries, none_open).len(), 1);
-        let open = blocks(&entries, |at| at == 1);
-        assert_eq!(open.len(), 2);
-        assert_eq!(open[1].entry, 1);
-        assert_eq!(open[1].copy, "thinking");
+        let found = blocks(&entries, none_expanded);
+        assert_eq!(found.len(), 2);
+        assert_eq!(found[1].entry, 1);
+        assert_eq!(found[1].parts.len(), 1);
+        assert_eq!(found[1].parts[0].color, ColorTag::Dim);
+        let expected = format!("{}\n… +3 rows", numbered("think", 5));
+        assert_eq!(found[1].parts[0].text, expected);
+        assert_eq!(found[1].copy, expected);
+        assert!(found[1].toggles);
+    }
 
-        let streaming = [Entry::Reasoning {
-            text: "raw".into(),
-            live: "live".into(),
-            streaming: true,
-            clipped: false,
-            ended: false,
-        }];
-        assert!(blocks(&streaming, none_open).is_empty());
-        assert_eq!(blocks(&streaming, |_| true)[0].copy, "live");
+    #[test]
+    fn an_expanded_reasoning_card_shows_every_row_and_notes_a_clipped_one() {
+        let entries = [reasoning(&numbered("think", 8), false, false)];
+        let opened = blocks(&entries, |_| true);
+        assert_eq!(opened.len(), 1);
+        assert_eq!(opened[0].parts[0].text, numbered("think", 8));
+        assert_eq!(opened[0].copy, numbered("think", 8));
+        assert!(opened[0].toggles);
+
+        let clipped = [reasoning(&numbered("think", 8), false, true)];
+        let opened = blocks(&clipped, |_| true);
+        assert_eq!(
+            opened[0].parts[0].text,
+            format!(
+                "{}\n… clipped: only the first and last 32 KiB of the reasoning are kept",
+                numbered("think", 8)
+            )
+        );
+        assert_eq!(opened[0].copy, opened[0].parts[0].text);
+        assert!(opened[0].toggles);
+    }
+
+    #[test]
+    fn a_folded_streaming_reasoning_card_shows_its_last_five_rows_without_a_marker() {
+        let entries = [reasoning(&numbered("think", 8), true, false)];
+        let folded = blocks(&entries, none_expanded);
+        assert_eq!(folded.len(), 1);
+        let last_five = (4..=8)
+            .map(|i| format!("think {i}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert_eq!(folded[0].parts[0].text, last_five);
+        assert_eq!(folded[0].copy, folded[0].parts[0].text);
+        assert!(folded[0].toggles);
+
+        let opened = blocks(&entries, |_| true);
+        assert_eq!(opened[0].parts[0].text, numbered("think", 8));
+        assert!(opened[0].toggles);
+    }
+
+    #[test]
+    fn a_reasoning_card_toggles_only_when_it_hides_rows_or_is_clipped() {
+        let short = [reasoning(&numbered("think", 5), false, false)];
+        assert!(!blocks(&short, none_expanded)[0].toggles);
+        let six = [reasoning(&numbered("think", 6), false, false)];
+        assert!(blocks(&six, none_expanded)[0].toggles);
+        let streaming = [reasoning(&numbered("think", 6), true, false)];
+        assert!(blocks(&streaming, none_expanded)[0].toggles);
+        let clipped = [reasoning("one row", false, true)];
+        let found = blocks(&clipped, none_expanded);
+        assert!(found[0].toggles);
+        assert_eq!(found[0].parts[0].text, "one row");
+        let opened = blocks(&clipped, |_| true);
+        assert_eq!(
+            opened[0].copy,
+            "one row\n… clipped: only the first and last 32 KiB of the reasoning are kept"
+        );
+
+        let clipped_output = [tool("", ToolStatus::Done, Some(("one line", true)))];
+        let found = blocks(&clipped_output, none_expanded);
+        assert!(found[0].toggles);
+        let opened = blocks(&clipped_output, |_| true);
+        assert_eq!(
+            opened[0].copy,
+            "[bash] ls - ok\none line\n… clipped: only the first and last 32 KiB of the output are kept"
+        );
+    }
+
+    #[test]
+    fn an_empty_reasoning_entry_yields_no_block_streaming_or_settled() {
+        for streaming in [false, true] {
+            let entries = [Entry::User("hi".into()), reasoning("", streaming, false)];
+            assert_eq!(blocks(&entries, none_expanded).len(), 1);
+            assert_eq!(blocks(&entries, |_| true).len(), 1);
+        }
     }
 
     #[test]
@@ -417,9 +613,9 @@ mod tests {
             },
             Entry::User("next".into()),
         ];
-        let bare = blocks(&entries, none_open);
+        let bare = blocks(&entries, none_expanded);
         let tails = BTreeMap::from([(0, vec!["  : a".to_string(), "  : b".to_string()])]);
-        let with = super::blocks(&entries, none_open, &tails);
+        let with = super::blocks(&entries, none_expanded, &tails);
         assert_eq!(with.len(), bare.len());
         let last = with[0].parts.last().expect("a part");
         assert_eq!(last.color, ColorTag::Dim);
@@ -445,13 +641,26 @@ mod tests {
             }),
             diff: None,
         }];
-        let found = blocks(&entries, none_open);
+        let found = blocks(&entries, none_expanded);
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].parts.len(), 3);
         assert_eq!(
             found[0].copy,
-            "[bash] ls - failed\nexit 1\nline 1\nline 2\nline 3\nline 4\nline 5\nline 6"
+            "[bash] ls - failed\nexit 1\nline 1\nline 2\nline 3\nline 4\nline 5\nline 6\n… +3 rows"
         );
+        assert!(found[0].toggles);
+        let opened = blocks(&entries, |_| true);
+        assert_eq!(
+            opened[0].copy,
+            format!(
+                "[bash] ls - failed\nexit 1\n{}",
+                (1..=9)
+                    .map(|i| format!("line {i}"))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            )
+        );
+        assert_eq!(opened[0].parts.len(), 3);
     }
 
     #[test]
@@ -468,7 +677,7 @@ mod tests {
             output: None,
             diff: None,
         }];
-        let found = blocks(&entries, none_open);
+        let found = blocks(&entries, none_expanded);
         assert_eq!(found[0].parts.len(), 2);
         assert_eq!(found[0].parts[1].color, ColorTag::Dim);
         assert_eq!(
@@ -480,7 +689,7 @@ mod tests {
                 "key4: value",
                 "key5: value",
                 "key6: value",
-                "… 2 more rows",
+                "… +2 rows",
             ]
             .join("\n")
         );
@@ -488,6 +697,10 @@ mod tests {
             found[0].copy,
             format!("[ls] ls - ok\n{}", found[0].parts[1].text)
         );
+        assert!(found[0].toggles);
+        let opened = blocks(&entries, |_| true);
+        assert_eq!(opened[0].parts[1].text, args.join("\n"));
+        assert!(opened[0].copy.contains("key8: value"));
     }
 
     #[test]
@@ -503,9 +716,47 @@ mod tests {
             output: None,
             diff: None,
         }];
-        let found = blocks(&entries, none_open);
+        let found = blocks(&entries, none_expanded);
         assert_eq!(found[0].parts.len(), 1);
         assert_eq!(found[0].copy, "[ls] ls - ok");
+        assert!(!found[0].toggles);
+    }
+
+    #[test]
+    fn a_tool_card_is_foldable_only_when_rows_are_hidden_or_its_output_is_clipped() {
+        let six_args = [tool(&numbered("key", 6), ToolStatus::Done, None)];
+        assert!(!blocks(&six_args, none_expanded)[0].toggles);
+        let six_output = [tool(
+            "",
+            ToolStatus::Done,
+            Some((&numbered("line", 6), false)),
+        )];
+        assert!(!blocks(&six_output, none_expanded)[0].toggles);
+        let seven_args = [tool(&numbered("key", 7), ToolStatus::Done, None)];
+        assert!(blocks(&seven_args, none_expanded)[0].toggles);
+        let seven_output = [tool(
+            "",
+            ToolStatus::Done,
+            Some((&numbered("line", 7), false)),
+        )];
+        assert!(blocks(&seven_output, none_expanded)[0].toggles);
+    }
+
+    #[test]
+    fn a_tool_tail_is_drawn_folded_and_expanded_but_never_copied() {
+        let entries = [tool(
+            &numbered("key", 8),
+            ToolStatus::Done,
+            Some((&numbered("line", 8), false)),
+        )];
+        let tails = BTreeMap::from([(0, vec!["  : a".to_string(), "  : b".to_string()])]);
+        for opened in [false, true] {
+            let found = super::blocks(&entries, |_| opened, &tails);
+            let last = found[0].parts.last().expect("a part");
+            assert_eq!(last.text, "  : a\n  : b");
+            assert_eq!(last.color, ColorTag::Dim);
+            assert!(!found[0].copy.contains(": a"));
+        }
     }
 
     #[test]
@@ -515,9 +766,61 @@ mod tests {
             output: "a\n[exit 0]".into(),
             exit_code: Some(0),
         }];
-        let found = blocks(&entries, none_open);
+        let found = blocks(&entries, none_expanded);
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].copy, "$ ls\na\n[exit 0]");
+        assert!(!found[0].toggles);
+    }
+
+    #[test]
+    fn a_folded_shell_card_keeps_five_rows_and_expands_to_its_whole_output() {
+        let output = numbered("line", 8);
+        let entries = [Entry::Shell {
+            command: "ls".into(),
+            output: output.clone(),
+            exit_code: Some(0),
+        }];
+        let folded = blocks(&entries, none_expanded);
+        assert_eq!(folded[0].parts.len(), 2);
+        assert_eq!(
+            folded[0].copy,
+            format!("$ ls\n{}\n… +3 rows", numbered("line", 5))
+        );
+        assert!(folded[0].toggles);
+        let opened = blocks(&entries, |_| true);
+        assert_eq!(opened[0].copy, format!("$ ls\n{output}"));
+        assert!(opened[0].toggles);
+        let five = [Entry::Shell {
+            command: "ls".into(),
+            output: numbered("line", 5),
+            exit_code: Some(0),
+        }];
+        assert!(!blocks(&five, none_expanded)[0].toggles);
+    }
+
+    #[test]
+    fn every_card_yields_the_same_blocks_folded_and_expanded() {
+        let entries = [
+            Entry::User("hi".into()),
+            reasoning(&numbered("think", 8), false, false),
+            tool(
+                &numbered("key", 8),
+                ToolStatus::Done,
+                Some((&numbered("line", 8), false)),
+            ),
+            Entry::Shell {
+                command: "ls".into(),
+                output: numbered("line", 8),
+                exit_code: Some(0),
+            },
+        ];
+        let folded = blocks(&entries, none_expanded);
+        let opened = blocks(&entries, |_| true);
+        assert_eq!(folded.len(), 4);
+        assert_eq!(opened.len(), 4);
+        let entries_of = |found: &[Block]| found.iter().map(|b| b.entry).collect::<Vec<_>>();
+        assert_eq!(entries_of(&folded), [0, 1, 2, 3]);
+        assert_eq!(entries_of(&opened), [0, 1, 2, 3]);
     }
 
     #[test]
@@ -527,7 +830,7 @@ mod tests {
             Entry::Error("bad".into()),
             Entry::Attachment("notes.txt".into()),
         ];
-        let found = blocks(&entries, none_open);
+        let found = blocks(&entries, none_expanded);
         assert_eq!(found[0].parts[0].text, "> hi");
         assert_eq!(found[0].copy, "hi");
         assert_eq!(found[1].parts[0].text, "! bad");
@@ -537,7 +840,10 @@ mod tests {
 
     #[test]
     fn copy_text_joins_blocks_with_a_blank_line_in_document_order() {
-        let found = blocks(&[assistant("one\n\n```\ncode\n```\n\nthree")], none_open);
+        let found = blocks(
+            &[assistant("one\n\n```\ncode\n```\n\nthree")],
+            none_expanded,
+        );
         let mut selection = BlockSelection::new(2);
         selection.extend_to(0);
         assert_eq!(copy_text(&found, &selection), "one\n\ncode\n\nthree");

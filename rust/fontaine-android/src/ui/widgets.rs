@@ -38,6 +38,21 @@ pub(super) const HANDLE_DP: f32 = 36.0;
 pub(super) const HANDLE_RADIUS_DP: f32 = 6.0;
 /// How fast the transcript scrolls while a selection is dragged to its top or bottom edge.
 pub(super) const EDGE_SCROLL_DP: f32 = 12.0;
+/// The gutter a folding card's rail and triangle live in, left of its indented rows.
+pub(super) const CARD_GUTTER_DP: f32 = 14.0;
+/// Width of the rail drawn in a card's gutter.
+pub(super) const CARD_RAIL_DP: f32 = 2.0;
+/// The side of the filled triangle beside a foldable card's first row.
+pub(super) const CARD_TRIANGLE_DP: f32 = 6.0;
+/// How opaque a card's rail and triangle are drawn.
+pub(super) const CARD_ALPHA: f32 = 0.45;
+
+/// The rail and triangle colour of a card: the accent colour while its reasoning entry streams,
+/// else the dim text colour, both at the card alpha.
+pub(super) fn card_color(live: bool) -> [f32; 4] {
+    let base = if live { ACCENT[0] } else { DIM };
+    [base[0], base[1], base[2], CARD_ALPHA]
+}
 
 #[cfg(test)]
 thread_local! {

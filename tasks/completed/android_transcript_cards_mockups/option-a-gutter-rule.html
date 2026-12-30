@@ -1,0 +1,212 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Android transcript cards — option A: gutter rail</title>
+<style>
+  /* Palette from rust/fontaine-android/src/ui/widgets.rs and ui/imgui.rs:
+     clear colour 0.06/0.06/0.08, DIM 0.62/0.65/0.70, User 0.5/0.8/1.0,
+     Output 0.6/0.6/0.6, Ok 0.5/0.9/0.5, Pending 0.7/0.7/0.7,
+     ACCENT 0.23/0.50/0.92. Text 18 px, ItemSpacing.y 12. */
+  :root {
+    --bg: rgb(15, 15, 20);
+    --dim: rgb(158, 166, 179);
+    --user: rgb(128, 204, 255);
+    --output: rgb(153, 153, 153);
+    --ok: rgb(128, 230, 128);
+    --pending: rgb(179, 179, 179);
+    --accent: rgb(59, 128, 235);
+    --page: #1a1a20;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; padding: 28px 20px 40px;
+    background: var(--page); color: #e6e6ea;
+    font-family: -apple-system, "Segoe UI", Roboto, sans-serif;
+  }
+  h1 { font-size: 16px; font-weight: 600; margin: 0 0 6px; }
+  p.note { margin: 0 0 22px; color: #a7abb5; font-size: 13px; max-width: 780px; line-height: 1.45; }
+  .row { display: flex; gap: 28px; flex-wrap: wrap; justify-content: center; }
+  .col { display: flex; flex-direction: column; align-items: center; gap: 8px; }
+  .label { font-size: 12px; color: #a7abb5; letter-spacing: .02em; }
+  .phone {
+    width: 380px; height: 920px;
+    background: var(--bg); border: 1px solid #2a2a33; border-radius: 22px;
+    overflow: hidden; position: relative; box-shadow: 0 10px 28px rgba(0,0,0,.45);
+  }
+  .pill {
+    position: absolute; top: 14px; left: 14px; right: 14px; height: 34px;
+    border-radius: 17px; background: rgba(30, 32, 40, .92); border: 1px solid #343743;
+    color: var(--dim);
+    font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; font-size: 14px;
+    display: flex; align-items: center; justify-content: space-between; padding: 0 14px;
+  }
+  .pill .right { color: var(--pending); }
+  .transcript {
+    position: absolute; top: 62px; left: 14px; right: 14px; bottom: 0;
+    font-family: ui-monospace, "SF Mono", Menlo, Consolas, "DejaVu Sans Mono", monospace;
+    font-size: 16px; line-height: 20px; overflow: hidden; white-space: normal;
+  }
+  .part { margin-bottom: 12px; }
+  .part:last-child { margin-bottom: 0; }
+  /* Only the leaf text blocks keep their newlines; container divs are normal
+     whitespace so the HTML source's own line breaks draw nothing. */
+  .pre { white-space: pre; }
+  .u { color: var(--user); }
+  .d { color: var(--dim); }
+  .o { color: var(--output); }
+  .ok { color: var(--ok); }
+  .p { color: var(--pending); }
+
+  /* Card: a 14dp gutter holds a 2dp rail spanning the whole card and, when the
+     card has hidden rows, a 6dp triangle centred on the first row. The text is
+     indented past the gutter; no label, no frame, no fill, no vertical padding. */
+  .card { position: relative; padding-left: 20px; }
+  .rail {
+    position: absolute; left: 1px; top: 1px; bottom: 1px; width: 3px;
+    border-radius: 2px; background: rgba(158, 166, 179, .45);
+  }
+  .card.streaming .rail { background: var(--accent); }
+  .tri {
+    position: absolute; left: 8px; top: 6px; width: 0; height: 0;
+    border-left: 6px solid rgba(158, 166, 179, .8);
+    border-top: 4px solid transparent; border-bottom: 4px solid transparent;
+  }
+  .card.open .tri {
+    left: 6px; top: 7px;
+    border-left: 4px solid transparent; border-right: 4px solid transparent;
+    border-top: 6px solid rgba(158, 166, 179, .8); border-bottom: 0;
+  }
+  .legend { font-size: 12px; color: #8f93a0; max-width: 820px; margin-top: 26px; line-height: 1.5; }
+  .legend code { color: #c8cbd4; }
+</style>
+</head>
+<body>
+<h1>Android transcript cards — option A: gutter rail</h1>
+<p class="note">
+  No card carries a text label. A dim rail in the left gutter spans the card's rows so its extent
+  is visible at a glance; a drawn triangle beside the first row says it can be expanded
+  (right-pointing folded, down-pointing expanded). Text rows are indented past the gutter.
+  Nothing is filled or framed, and the card costs no height over plain rows.
+</p>
+<div class="row">
+  <div class="col">
+    <div class="label">folded — as drawn on arrival</div>
+    <div class="phone">
+      <div class="pill"><span>box · fontaine   auto</span><span class="right">afk</span></div>
+      <div class="transcript">
+        <div class="part u">&gt; fix the flaky test in foo::bar</div>
+        <div class="card part">
+          <span class="rail"></span><span class="tri"></span>
+          <div class="d pre">The failure is a timing race in the fake clock.
+The test advances by 10ms, the poll runs at 15ms.
+Let me look at the helper before changing it.
+It probably uses Instant::now directly.
+I should drive the clock from a parameter.
+… +3 rows</div>
+        </div>
+        <div class="card part">
+          <span class="rail"></span><span class="tri"></span>
+          <div class="ok">[bash] cargo test -p fontaine foo::bar - ok</div>
+          <div class="d pre">call: cargo test -p fontaine foo::bar -- --exact
+cwd: /home/mad/fontaine
+timeout: 120
+env: RUST_BACKTRACE=1
+shell: true
+background: false
+… +2 rows</div>
+          <div class="o pre">running 1 test
+test foo::bar ... FAILED
+assertion failed: elapsed == 20ms
+left: 10ms
+right: 20ms
+thread 'foo::bar' panicked
+… +4 rows</div>
+        </div>
+        <div class="card part">
+          <span class="rail"></span><span class="tri"></span>
+          <div class="u">$ git status --short</div>
+          <div class="o pre"> M rust/src/foo.rs
+?? notes.txt
+ M rust/tests/support.rs
+?? .fontaine/tmp
+?? scratch.md
+… +2 rows</div>
+        </div>
+        <div class="card part streaming">
+          <span class="rail"></span>
+          <div class="d pre">Let me check how the fake clock advances.
+The helper takes no clock, so it reads
+Instant::now, which cannot be advanced.
+I will thread the clock through the helper
+and keep the old signature for callers.</div>
+        </div>
+        <div class="card part">
+          <span class="rail"></span><span class="tri"></span>
+          <div class="p">[job_output] worker - ...</div>
+          <div class="d pre">  : [read] src/foo.rs - ok
+  : let me find the helper definition
+  : it is in tests/support.rs</div>
+        </div>
+      </div>
+    </div>
+  </div>
+  <div class="col">
+    <div class="label">after tapping the reasoning card and the shell card</div>
+    <div class="phone">
+      <div class="pill"><span>box · fontaine   auto</span><span class="right">afk</span></div>
+      <div class="transcript">
+        <div class="part u">&gt; fix the flaky test in foo::bar</div>
+        <div class="card part open">
+          <span class="rail"></span><span class="tri"></span>
+          <div class="d pre">The failure is a timing race in the fake clock.
+The test advances by 10ms, the poll runs at 15ms.
+Let me look at the helper before changing it.
+It probably uses Instant::now directly.
+I should drive the clock from a parameter.
+That means a new argument on the helper.
+Callers in three tests pass a real clock.
+Then the flaky test can step it by hand.</div>
+        </div>
+        <div class="card part">
+          <span class="rail"></span><span class="tri"></span>
+          <div class="ok">[bash] cargo test -p fontaine foo::bar - ok</div>
+          <div class="d pre">call: cargo test -p fontaine foo::bar -- --exact
+cwd: /home/mad/fontaine
+timeout: 120
+env: RUST_BACKTRACE=1
+shell: true
+background: false
+… +2 rows</div>
+          <div class="o pre">running 1 test
+test foo::bar ... FAILED
+assertion failed: elapsed == 20ms
+left: 10ms
+right: 20ms
+thread 'foo::bar' panicked
+… +4 rows</div>
+        </div>
+        <div class="card part open">
+          <span class="rail"></span><span class="tri"></span>
+          <div class="u">$ git status --short</div>
+          <div class="o pre"> M rust/src/foo.rs
+?? notes.txt
+ M rust/tests/support.rs
+?? .fontaine/tmp
+?? scratch.md
+ M rust/src/clock.rs
+?? notes/race.md</div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+<div class="legend">
+  Trade-off: lightest possible marker of a card's extent — nothing is boxed, so a transcript with
+  many cards keeps the prose's rhythm, and the rail needs no horizontal layout change beyond a
+  fixed left indent. The extent marker is easy to miss on a bright screen and relies on the indent
+  to separate cards from prose; the triangle is drawn with the draw list (a filled triangle) so
+  it does not depend on the app's font.
+</div>
+</body>
+</html>

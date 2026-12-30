@@ -6,6 +6,7 @@ use crate::layout::{Insets, Rect};
 use crate::scroll::{DragScroll, Pan};
 use crate::select::BlockSelection;
 use crate::swipe::SwipeBack;
+use fontaine_remote::SessionKey;
 
 pub use crate::input::Tap;
 
@@ -18,12 +19,14 @@ pub struct UiState {
     pub(super) dock_h: f32,
     /// Height of the open composer, measured last frame.
     pub(super) composer_h: f32,
-    /// The viewed agent changed or lines started wrapping, so the sideways scroll starts over.
+    /// The viewed agent changed, so the sideways scroll starts over.
     pub(super) reset_scroll_x: bool,
     /// A long press on the field that is still held, whether or not it has been dragged.
     pub(super) selecting: Option<Selecting>,
-    /// Reasoning rows the person opened, by the agent on screen (empty is main) and entry index.
-    pub(super) open_reasoning: HashSet<(String, usize)>,
+    /// Cards the person expanded, by agent on screen (empty is main) and entry index.
+    pub(super) expanded: HashSet<(String, usize)>,
+    /// The session and transcript epoch `expanded` belongs to; any change clears it.
+    pub(super) expanded_for: Option<(Option<SessionKey>, u64)>,
     /// Touch-drag scrolling and fling of the transcript, on both axes.
     pub(super) transcript_scroll: Pan,
     /// Touch-drag scrolling and fling of the drawer's contents below the pill.
@@ -32,14 +35,12 @@ pub struct UiState {
     pub(super) drawer_swallow: bool,
     /// The leftward swipe on the transcript that leaves the session.
     pub(super) swipe_back: SwipeBack,
-    /// The touch in progress stopped a fling, so it must not also toggle a reasoning row.
+    /// The touch in progress stopped a fling, so it must not also toggle a card.
     pub(super) swallow_tap: bool,
     /// The transcript's blocks the person selected, as indices into this frame's block list.
     pub(super) block_selection: Option<BlockSelection>,
     /// Top and bottom of each block's drawn items in screen pixels, rebuilt every frame.
     pub(super) block_spans: Vec<(f32, f32)>,
-    /// Screen rects of the reasoning toggles drawn this frame, which a long press must skip.
-    pub(super) toggle_rects: Vec<(f32, f32, f32, f32)>,
     /// The agent the selection belongs to, by the id the transcript uses (empty is main).
     pub(super) viewed_for_selection: String,
     /// Which end a handle drag moves: true is the start.
@@ -104,8 +105,8 @@ impl UiState {
     }
 
     /// A pinch took the touch from the transcript: it must neither scroll, fling, select, open the
-    /// copy popup nor toggle a reasoning row. An existing block selection stays; its indices do
-    /// not change with the text size.
+    /// copy popup nor toggle a card. An existing block selection stays; its indices do not change
+    /// with the text size.
     pub fn cancel_touch(&mut self) {
         self.transcript_scroll.abandon_press();
         self.transcript_scroll.cancel();

@@ -201,6 +201,11 @@ guard!(
     ComboToken {},
     |_g| sys::igEndCombo()
 );
+guard!(
+    /// Pops the indent it pushed.
+    IndentToken { width: f32 },
+    |g| sys::igUnindent(g.width)
+);
 
 /// A window begun with `igBegin`, which wants its end whether or not the window is visible.
 #[must_use = "the window ends when this is dropped"]
@@ -400,6 +405,11 @@ impl DrawList<'_> {
         unsafe { sys::ImDrawList_AddCircleFilled(self.raw, center, radius, color, 0) };
     }
 
+    pub(super) fn add_triangle_filled(&self, p1: Vec2, p2: Vec2, p3: Vec2, color: u32) {
+        // SAFETY: the list was read from the open frame and the borrow keeps it open.
+        unsafe { sys::ImDrawList_AddTriangleFilled(self.raw, p1, p2, p3, color) };
+    }
+
     pub(super) fn add_text(&self, pos: Vec2, color: u32, text: &str) {
         let text = cstr(text);
         // SAFETY: the list was read from the open frame and the borrow keeps it open; `text` is
@@ -519,6 +529,16 @@ impl Ui<'_> {
         // SAFETY: `&self` proves a frame is open and a window is current; the guard pops it.
         unsafe { sys::igPushClipRect(min, max, intersect) };
         ClipToken { _ui: PhantomData }
+    }
+
+    /// Indents subsequent content by `width`; the guard unindents it on drop.
+    pub(super) fn indent(&self, width: f32) -> IndentToken<'_> {
+        // SAFETY: `&self` proves a frame is open; the guard pops it.
+        unsafe { sys::igIndent(width) };
+        IndentToken {
+            width,
+            _ui: PhantomData,
+        }
     }
 
     pub(super) fn disabled(&self, on: bool) -> DisabledToken<'_> {

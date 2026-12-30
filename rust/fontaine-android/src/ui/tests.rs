@@ -9,7 +9,7 @@ use dear_imgui_sys as sys;
 use super::draw;
 use super::imgui::{Col, Ui, VarFloat, VarVec2, cstr, v2};
 use super::state::{Frame, Tap, ThumbView, UiState};
-use super::widgets::ITEM_RECTS;
+use super::widgets::{CARD_GUTTER_DP, ITEM_RECTS, card_color};
 use crate::app::App;
 use crate::app::fixtures::{approval, event, paired, with_agents, with_modes};
 use crate::app::{Screen, View};
@@ -874,24 +874,20 @@ fn the_first_frame_with_a_non_default_scale_leaves_the_scroll_unchanged() {
 }
 
 #[test]
-fn a_cancelled_touch_neither_toggles_a_reasoning_row_nor_flings() {
-    let mut app = paired();
-    app.on_client_event(crate::app::fixtures::snapshot(json!({ "entries": [
-        { "Reasoning": { "text": "t", "live": "", "streaming": false, "clipped": false, "ended": true } },
-    ] })));
+fn a_cancelled_touch_neither_toggles_a_card_nor_flings() {
+    let app = transcript_app(vec![reasoning_json(8, false, false)]);
     let view = app.view();
     let mut h = Harness::new();
     let mut state = UiState::default();
     settle(&mut h, &view, &mut state);
-    let row = rect_of("reasoning-0");
-    let (x, y) = (row.x + row.w * 0.5, row.y + row.h * 0.5);
+    let (x, y) = span_center(&state, 0);
     h.frame(&view, &mut state, Input::Move(x, y));
     h.frame(&view, &mut state, Input::Down(x, y));
     state.cancel_touch();
     h.frame(&view, &mut state, Input::Move(x, y - 120.0));
     h.frame(&view, &mut state, Input::Up(x, y - 120.0));
     h.idle(&view, &mut state);
-    assert!(state.open_reasoning.is_empty());
+    assert!(state.expanded.is_empty());
     assert!(!state.transcript_scroll.is_active());
     assert!(!state.touch_cancelled);
 }
@@ -1604,16 +1600,7 @@ fn nul_bytes_are_stripped_not_fatal() {
     });
 }
 
-fn reasoning_app(lines: usize, streaming: bool, extra: serde_json::Value) -> App {
-    let text: Vec<String> = (0..lines).map(|i| format!("think {i}")).collect();
-    let mut entries = vec![
-        json!({ "User": "ask" }),
-        json!({ "Reasoning": { "text": text.join("\n"), "live": text.join("\n"),
-            "streaming": streaming, "clipped": false, "ended": !streaming } }),
-    ];
-    if !extra.is_null() {
-        entries.push(extra);
-    }
+fn transcript_app(entries: Vec<serde_json::Value>) -> App {
     let mut app = paired();
     app.on_client_event(crate::app::fixtures::snapshot(
         json!({ "entries": entries }),
@@ -1621,45 +1608,554 @@ fn reasoning_app(lines: usize, streaming: bool, extra: serde_json::Value) -> App
     app
 }
 
+fn reasoning_json(rows: usize, streaming: bool, clipped: bool) -> serde_json::Value {
+    let text = (0..rows)
+        .map(|i| format!("think {i}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    json!({ "Reasoning": { "text": text.clone(), "live": text,
+        "streaming": streaming, "clipped": clipped, "ended": !streaming } })
+}
+
+fn tool_json(args: usize, output: usize, clipped: bool) -> serde_json::Value {
+    let args = (0..args)
+        .map(|i| format!("key{i}: value"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let output = (0..output)
+        .map(|i| format!("line {i}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    json!({ "Tool": { "tool": "bash", "summary": "ls", "call": "ls",
+        "status": "Done", "args": args,
+        "output": { "text": output, "clipped": clipped } } })
+}
+
+fn shell_json(rows: usize) -> serde_json::Value {
+    let output = (0..rows)
+        .map(|i| format!("line {i}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    json!({ "Shell": { "command": "ls", "output": output, "exit_code": 0 } })
+}
+
+fn span_center(state: &UiState, at: usize) -> (f32, f32) {
+    let (top, bottom) = state.block_spans[at];
+    (100.0, (top + bottom) * 0.5)
+}
+
+fn transcript_vertices() -> Vec<sys::ImDrawVert> {
+    // SAFETY: the context is current under the harness guard and no frame is open, so the
+    // windows and their draw lists are not being written.
+    unsafe {
+        let ctx = sys::igGetCurrentContext();
+        let windows = &(*ctx).Windows;
+        let ptrs = std::slice::from_raw_parts(windows.Data, windows.Size as usize);
+        for &window in ptrs {
+            let name = std::ffi::CStr::from_ptr((*window).Name).to_string_lossy();
+            if name.starts_with("fontaine/transcript_") {
+                let list = &*(*window).DrawList;
+                let size = usize::try_from(list.VtxBuffer.Size).expect("a vertex count");
+                return std::slice::from_raw_parts(list.VtxBuffer.Data, size).to_vec();
+            }
+        }
+        panic!("no transcript window was drawn");
+    }
+}
+
+fn packed(rgba: [f32; 4]) -> u32 {
+    // SAFETY: the context is current under the harness guard.
+    unsafe {
+        sys::igGetColorU32_Vec4(sys::ImVec4_c {
+            x: rgba[0],
+            y: rgba[1],
+            z: rgba[2],
+            w: rgba[3],
+        })
+    }
+}
+
+/// Splits the card-coloured vertices into the rail (left of the gutter's middle) and the triangle.
+fn split_decor(
+    vertices: &[sys::ImDrawVert],
+    color: u32,
+    left: f32,
+) -> (Vec<sys::ImDrawVert>, Vec<sys::ImDrawVert>) {
+    let mut rail = Vec::new();
+    let mut tri = Vec::new();
+    for v in vertices.iter().filter(|v| v.col == color) {
+        if v.pos.x <= left + 3.25 {
+            rail.push(*v);
+        } else {
+            tri.push(*v);
+        }
+    }
+    (rail, tri)
+}
+
+fn points_right(tri: &[sys::ImDrawVert]) -> bool {
+    let max_x = tri
+        .iter()
+        .map(|v| v.pos.x)
+        .fold(f32::NEG_INFINITY, f32::max);
+    let (min_y, max_y) = tri
+        .iter()
+        .fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), v| {
+            (lo.min(v.pos.y), hi.max(v.pos.y))
+        });
+    tri.iter()
+        .any(|v| (v.pos.x - max_x).abs() < 0.01 && v.pos.y > min_y + 0.01 && v.pos.y < max_y - 0.01)
+}
+
+fn points_down(tri: &[sys::ImDrawVert]) -> bool {
+    let max_y = tri
+        .iter()
+        .map(|v| v.pos.y)
+        .fold(f32::NEG_INFINITY, f32::max);
+    let (min_x, max_x) = tri
+        .iter()
+        .fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), v| {
+            (lo.min(v.pos.x), hi.max(v.pos.x))
+        });
+    tri.iter()
+        .any(|v| (v.pos.y - max_y).abs() < 0.01 && v.pos.x > min_x + 0.01 && v.pos.x < max_x - 0.01)
+}
+
 #[test]
-fn a_streaming_reasoning_card_is_drawn_but_never_selected() {
-    let app = reasoning_app(7, true, serde_json::Value::Null);
+fn a_tap_on_a_folded_card_expands_it_and_a_second_tap_folds_it() {
+    let app = transcript_app(vec![
+        json!({ "User": "ask" }),
+        reasoning_json(8, false, false),
+    ]);
     let view = app.view();
     let mut h = Harness::new();
     let mut state = UiState::default();
     settle(&mut h, &view, &mut state);
-    assert_eq!(state.toggle_rects.len(), 2);
-    let (toggle, card) = (state.toggle_rects[0], state.toggle_rects[1]);
-    assert!(card.1 >= toggle.3);
-    assert!(
-        card.3 - card.1 > 3.0 * (toggle.3 - toggle.1) * 0.5,
-        "several rows are drawn"
-    );
-    assert_eq!(state.block_spans.len(), 1);
+    let folded = state.block_spans[1].1 - state.block_spans[1].0;
+    let (x, y) = span_center(&state, 1);
+    h.press(&view, &mut state, x, y);
+    settle(&mut h, &view, &mut state);
+    assert!(state.expanded.contains(&("".to_string(), 1)));
+    let expanded = state.block_spans[1].1 - state.block_spans[1].0;
+    assert!(expanded > folded, "{folded} -> {expanded}");
+    let (x, y) = span_center(&state, 1);
+    h.press(&view, &mut state, x, y);
+    settle(&mut h, &view, &mut state);
+    assert!(!state.expanded.contains(&("".to_string(), 1)));
+    let refolded = state.block_spans[1].1 - state.block_spans[1].0;
+    assert!((refolded - folded).abs() < 1.0, "{folded} vs {refolded}");
+}
 
-    let (x, y) = ((card.0 + card.2) * 0.5, (card.1 + card.3) * 0.5);
+#[test]
+fn taps_expand_tool_and_shell_cards() {
+    let app = transcript_app(vec![tool_json(8, 8, false), shell_json(8)]);
+    let view = app.view();
+    let mut h = Harness::new();
+    let mut state = UiState::default();
+    settle(&mut h, &view, &mut state);
+    let folded = [
+        state.block_spans[0].1 - state.block_spans[0].0,
+        state.block_spans[1].1 - state.block_spans[1].0,
+    ];
+    for at in 0..2 {
+        let (x, y) = span_center(&state, at);
+        h.press(&view, &mut state, x, y);
+        settle(&mut h, &view, &mut state);
+        assert!(state.expanded.contains(&("".to_string(), at)));
+        let height = state.block_spans[at].1 - state.block_spans[at].0;
+        assert!(height > folded[at], "card {at}: {} -> {height}", folded[at]);
+        let (x, y) = span_center(&state, at);
+        h.press(&view, &mut state, x, y);
+        settle(&mut h, &view, &mut state);
+        assert!(!state.expanded.contains(&("".to_string(), at)));
+        let refolded = state.block_spans[at].1 - state.block_spans[at].0;
+        assert!(
+            (refolded - folded[at]).abs() < 1.0,
+            "{refolded} vs {}",
+            folded[at]
+        );
+    }
+}
+
+#[test]
+fn a_tap_on_a_card_with_nothing_hidden_changes_nothing() {
+    let app = transcript_app(vec![reasoning_json(5, false, false)]);
+    let view = app.view();
+    let mut h = Harness::new();
+    let mut state = UiState::default();
+    settle(&mut h, &view, &mut state);
+    let (x, y) = span_center(&state, 0);
+    h.press(&view, &mut state, x, y);
+    settle(&mut h, &view, &mut state);
+    assert!(state.expanded.is_empty());
+}
+
+#[test]
+fn a_folded_reasoning_card_draws_its_rail_triangle_and_indent() {
+    let app = transcript_app(vec![reasoning_json(8, false, false)]);
+    let view = app.view();
+    let mut h = Harness::new();
+    let mut state = UiState::default();
+    settle(&mut h, &view, &mut state);
+    let (top, bottom) = state.block_spans[0];
+    let left = state.content_x.0;
+    let verts = transcript_vertices();
+    let text_min = verts
+        .iter()
+        .filter(|v| (v.col >> 24) == 0xFF)
+        .filter(|v| v.pos.y >= top && v.pos.y <= bottom)
+        .map(|v| v.pos.x)
+        .fold(f32::INFINITY, f32::min);
+    assert!(
+        (text_min - (left + CARD_GUTTER_DP)).abs() <= 1.5,
+        "card text starts at {text_min}, not {}",
+        left + CARD_GUTTER_DP
+    );
+    let dim = packed(card_color(false));
+    let (rail, tri) = split_decor(&verts, dim, left);
+    assert!(!rail.is_empty(), "no rail drawn");
+    let rail_top = rail.iter().map(|v| v.pos.y).fold(f32::INFINITY, f32::min);
+    let rail_bottom = rail
+        .iter()
+        .map(|v| v.pos.y)
+        .fold(f32::NEG_INFINITY, f32::max);
+    assert!(rail_top <= top + 1.0, "rail top {rail_top} vs {top}");
+    assert!(
+        rail_bottom >= bottom - 1.0,
+        "rail bottom {rail_bottom} vs {bottom}"
+    );
+    assert!(
+        rail.iter()
+            .all(|v| v.pos.x >= left && v.pos.x <= left + CARD_GUTTER_DP)
+    );
+    assert_eq!(tri.len(), 3, "the triangle is three vertices");
+    assert!(points_right(&tri), "folded triangle: {tri:?}");
+
+    let (x, y) = span_center(&state, 0);
+    h.press(&view, &mut state, x, y);
+    settle(&mut h, &view, &mut state);
+    let verts = transcript_vertices();
+    let left = state.content_x.0;
+    let (rail, tri) = split_decor(&verts, dim, left);
+    let rail_bottom = rail
+        .iter()
+        .map(|v| v.pos.y)
+        .fold(f32::NEG_INFINITY, f32::max);
+    assert!(
+        rail_bottom >= state.block_spans[0].1 - 1.0,
+        "the rail grew to the expanded card"
+    );
+    assert_eq!(tri.len(), 3);
+    assert!(points_down(&tri), "expanded triangle: {tri:?}");
+}
+
+#[test]
+fn a_streaming_reasoning_card_draws_its_rail_and_triangle_in_the_accent_colour() {
+    let app = transcript_app(vec![reasoning_json(7, true, false)]);
+    let view = app.view();
+    let mut h = Harness::new();
+    let mut state = UiState::default();
+    settle(&mut h, &view, &mut state);
+    let left = state.content_x.0;
+    let verts = transcript_vertices();
+    let accent = packed(card_color(true));
+    let dim = packed(card_color(false));
+    let (rail, tri) = split_decor(&verts, accent, left);
+    assert!(!rail.is_empty(), "no accent rail drawn");
+    assert_eq!(tri.len(), 3, "the streaming card's triangle is accent too");
+    let (no_rail, no_tri) = split_decor(&verts, dim, left);
+    assert!(no_rail.is_empty() && no_tri.is_empty());
+}
+
+#[test]
+fn a_card_with_nothing_hidden_draws_a_rail_but_no_triangle() {
+    let app = transcript_app(vec![reasoning_json(5, false, false)]);
+    let view = app.view();
+    let mut h = Harness::new();
+    let mut state = UiState::default();
+    settle(&mut h, &view, &mut state);
+    let left = state.content_x.0;
+    let verts = transcript_vertices();
+    let (rail, tri) = split_decor(&verts, packed(card_color(false)), left);
+    assert!(!rail.is_empty(), "the rail is always drawn");
+    assert!(tri.is_empty(), "no triangle when nothing toggles");
+}
+
+#[test]
+fn a_long_card_line_wraps_at_the_window_edge() {
+    let long = "word ".repeat(200);
+    let app = transcript_app(vec![json!({ "Reasoning": {
+        "text": long, "live": "", "streaming": false, "clipped": false, "ended": true
+    } })]);
+    let view = app.view();
+    let mut h = Harness::new();
+    let mut state = UiState::default();
+    h.wrap = true;
+    settle(&mut h, &view, &mut state);
+    let line = state.last_line.expect("a line height");
+    let (top, bottom) = state.block_spans[0];
+    assert!(bottom - top > 2.0 * line, "{} vs {line}", bottom - top);
+    let right = state.content_x.1;
+    let verts = transcript_vertices();
+    let max_x = verts
+        .iter()
+        .filter(|v| (v.col >> 24) == 0xFF && v.pos.y >= top && v.pos.y <= bottom)
+        .map(|v| v.pos.x)
+        .fold(f32::NEG_INFINITY, f32::max);
+    assert!(max_x <= right + 0.5, "overflowed {max_x} past {right}");
+    assert!(
+        max_x > right - 4.0 * line,
+        "stopped at {max_x}, not {right}"
+    );
+}
+
+#[test]
+fn a_tap_with_a_block_selection_clears_it_and_does_not_toggle() {
+    let app = transcript_app(vec![
+        json!({ "User": "ask" }),
+        reasoning_json(8, false, false),
+    ]);
+    let view = app.view();
+    let mut h = Harness::new();
+    let mut state = UiState::default();
+    settle(&mut h, &view, &mut state);
+    state.block_selection = Some(BlockSelection::new(0));
+    let (x, y) = span_center(&state, 1);
+    h.press(&view, &mut state, x, y);
+    settle(&mut h, &view, &mut state);
+    assert!(state.block_selection.is_none());
+    assert!(state.expanded.is_empty());
+}
+
+#[test]
+fn a_long_press_on_a_card_selects_it_and_does_not_toggle() {
+    let app = transcript_app(vec![
+        json!({ "User": "ask" }),
+        reasoning_json(8, false, false),
+    ]);
+    let view = app.view();
+    let mut h = Harness::new();
+    let mut state = UiState::default();
+    settle(&mut h, &view, &mut state);
+    let (x, y) = span_center(&state, 1);
     h.frame(&view, &mut state, Input::Move(x, y));
     h.frame(&view, &mut state, Input::Down(x, y));
     for _ in 0..45 {
         h.idle(&view, &mut state);
     }
-    assert!(state.block_selection.is_none());
+    assert_eq!(state.block_selection, Some(BlockSelection::new(1)));
+    assert!(state.expanded.is_empty());
     h.frame(&view, &mut state, Input::Up(x, y));
     h.idle(&view, &mut state);
-    assert!(state.block_selection.is_none());
+    assert_eq!(state.block_selection, Some(BlockSelection::new(1)));
+    assert!(state.expanded.is_empty());
+}
 
-    // The card settles and an assistant entry follows: the selection keeps its block.
-    state.block_selection = Some(BlockSelection::new(0));
-    let settled = reasoning_app(
-        7,
-        false,
-        json!({ "Assistant": { "text": "other", "streaming": false } }),
-    );
-    let view = settled.view();
+#[test]
+fn a_drag_starting_on_a_card_scrolls_and_does_not_toggle() {
+    let mut entries = vec![json!({ "User": "top" }), reasoning_json(8, false, false)];
+    for i in 0..60 {
+        entries.push(json!({ "User": format!("line {i}") }));
+    }
+    let app = transcript_app(entries);
+    let view = app.view();
+    let mut h = Harness::new();
+    let mut state = UiState::default();
+    h.scroll_to_end = false;
     settle(&mut h, &view, &mut state);
-    let selection = state.block_selection.expect("the selection survives");
+    let before = state.block_spans[1];
+    let (x, y) = span_center(&state, 1);
+    let taps = drag(&mut h, &view, &mut state, (x, y), (x, y - 100.0), 10);
+    assert!(taps.is_empty(), "{taps:?}");
+    for _ in 0..5 {
+        h.idle(&view, &mut state);
+    }
+    assert!(state.expanded.is_empty());
+    assert_ne!(state.block_spans[1].0, before.0, "the transcript scrolled");
+}
+
+#[test]
+fn a_tap_that_stopped_a_fling_does_not_toggle_and_clears_a_selection() {
+    for selected in [false, true] {
+        let mut entries = vec![json!({ "User": "top" }), reasoning_json(8, false, false)];
+        for i in 0..60 {
+            entries.push(json!({ "User": format!("line {i}") }));
+        }
+        let app = transcript_app(entries);
+        let view = app.view();
+        let mut h = Harness::new();
+        let mut state = UiState::default();
+        h.scroll_to_end = false;
+        settle(&mut h, &view, &mut state);
+        if selected {
+            state.block_selection = Some(BlockSelection::new(1));
+        }
+        let (x0, y0) = (200.0, 600.0);
+        h.frame(&view, &mut state, Input::Move(x0, y0));
+        h.frame(&view, &mut state, Input::Down(x0, y0));
+        for i in 1..=4 {
+            h.frame(&view, &mut state, Input::Move(x0, y0 - 12.0 * i as f32));
+        }
+        h.frame(&view, &mut state, Input::Up(x0, y0 - 48.0));
+        assert!(state.transcript_scroll.is_flinging_y());
+        let (x, y) = span_center(&state, 1);
+        h.frame(&view, &mut state, Input::Move(x, y));
+        let (x, y) = span_center(&state, 1);
+        h.frame(&view, &mut state, Input::Down(x, y));
+        h.frame(&view, &mut state, Input::Up(x, y));
+        h.frame(&view, &mut state, Input::None);
+        assert!(state.expanded.is_empty(), "selected {selected}: it toggled");
+        if selected {
+            assert!(state.block_selection.is_none(), "the selection was cleared");
+        }
+    }
+}
+
+#[test]
+fn a_streaming_reasoning_card_is_selectable_and_survives_settling() {
+    let text = (0..7)
+        .map(|i| format!("think {i}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let mut app = paired();
+    app.on_client_event(crate::app::fixtures::snapshot(json!({ "entries": [
+        { "User": "ask" },
+        { "Reasoning": { "text": text, "live": text, "streaming": true,
+            "clipped": false, "ended": false } },
+    ] })));
+    let view = app.view();
+    let mut h = Harness::new();
+    let mut state = UiState::default();
+    settle(&mut h, &view, &mut state);
+    assert_eq!(state.block_spans.len(), 2);
+    let folded = state.block_spans[1].1 - state.block_spans[1].0;
+
+    let (x, y) = span_center(&state, 1);
+    h.frame(&view, &mut state, Input::Move(x, y));
+    h.frame(&view, &mut state, Input::Down(x, y));
+    for _ in 0..45 {
+        h.idle(&view, &mut state);
+    }
+    let selection = state.block_selection.expect("the card is selectable");
     let blocks = crate::select::blocks(view.entries, |_| false, &view.tails);
-    assert_eq!(crate::select::copy_text(&blocks, &selection), "ask");
+    assert_eq!(
+        crate::select::copy_text(&blocks, &selection),
+        "think 2\nthink 3\nthink 4\nthink 5\nthink 6"
+    );
+    h.frame(&view, &mut state, Input::Up(x, y));
+    h.idle(&view, &mut state);
+    assert!(state.block_selection.is_some());
+
+    // The first tap clears the selection; the second expands the card.
+    let (x, y) = span_center(&state, 1);
+    h.press(&view, &mut state, x, y);
+    settle(&mut h, &view, &mut state);
+    assert!(state.block_selection.is_none());
+    assert!(state.expanded.is_empty());
+    let (x, y) = span_center(&state, 1);
+    h.press(&view, &mut state, x, y);
+    settle(&mut h, &view, &mut state);
+    assert!(state.expanded.contains(&("".to_string(), 1)));
+    let expanded = state.block_spans[1].1 - state.block_spans[1].0;
+    assert!(expanded > folded, "{folded} -> {expanded}");
+
+    // Settling and an assistant entry appended after it keep the card's index and open state.
+    app.on_client_event(crate::app::fixtures::event(json!({ "kind": "set", "at": 1,
+        "entry": { "Reasoning": { "text": text, "live": "", "streaming": false,
+            "clipped": false, "ended": true } } })));
+    app.on_client_event(crate::app::fixtures::event(json!({ "kind": "set", "at": 2,
+        "entry": { "Assistant": { "text": "done", "streaming": false } } })));
+    let view = app.view();
+    settle(&mut h, &view, &mut state);
+    assert_eq!(state.block_spans.len(), 3);
+    assert!(state.expanded.contains(&("".to_string(), 1)));
+    let still_expanded = state.block_spans[1].1 - state.block_spans[1].0;
+    assert!(still_expanded > folded, "{folded} -> {still_expanded}");
+}
+
+#[test]
+fn a_tool_card_is_taller_expanded_than_folded() {
+    let app = transcript_app(vec![tool_json(8, 8, false)]);
+    let view = app.view();
+    let mut h = Harness::new();
+    let mut state = UiState::default();
+    settle(&mut h, &view, &mut state);
+    let folded = state.block_spans[0].1 - state.block_spans[0].0;
+    let (x, y) = span_center(&state, 0);
+    h.press(&view, &mut state, x, y);
+    settle(&mut h, &view, &mut state);
+    assert!(state.expanded.contains(&("".to_string(), 0)));
+    let expanded = state.block_spans[0].1 - state.block_spans[0].0;
+    assert!(expanded > folded, "{folded} -> {expanded}");
+}
+
+fn two_session_app_with_reasoning() -> App {
+    use crate::app::fixtures::{binding, session_key, snapshot, up};
+    use fontaine_remote::{BindingScope, ControllerEvent};
+    let mut app = App::new();
+    app.set_bindings(vec![binding(1, BindingScope::Project)]);
+    app.on_controller_event(up(5, 1));
+    app.on_controller_event(up(6, 1));
+    let entries = json!({ "entries": [ { "User": "ask" }, {
+        "Reasoning": { "text": "a\nb\nc\nd\ne\nf\ng\nh", "live": "",
+            "streaming": false, "clipped": false, "ended": true } } ] });
+    for seed in [5, 6] {
+        app.on_controller_event(ControllerEvent::Session(
+            session_key(seed),
+            snapshot(entries.clone()),
+        ));
+    }
+    app
+}
+
+#[test]
+fn open_state_does_not_leak_across_sessions() {
+    use crate::app::fixtures::session_key;
+    let mut app = two_session_app_with_reasoning();
+    app.open_session(session_key(5));
+    let mut h = Harness::new();
+    let mut state = UiState::default();
+    let folded;
+    {
+        let view = app.view();
+        settle(&mut h, &view, &mut state);
+        folded = state.block_spans[1].1 - state.block_spans[1].0;
+        let (x, y) = span_center(&state, 1);
+        h.press(&view, &mut state, x, y);
+        settle(&mut h, &view, &mut state);
+        assert!(state.expanded.contains(&("".to_string(), 1)));
+    }
+    app.open_session(session_key(6));
+    let view = app.view();
+    settle(&mut h, &view, &mut state);
+    assert!(state.expanded.is_empty(), "the card leaked across sessions");
+    let height = state.block_spans[1].1 - state.block_spans[1].0;
+    assert!((height - folded).abs() < 1.0, "{height} vs {folded}");
+}
+
+#[test]
+fn a_truncation_folds_an_open_card() {
+    let mut app = transcript_app(vec![
+        json!({ "User": "ask" }),
+        reasoning_json(8, false, false),
+    ]);
+    let mut h = Harness::new();
+    let mut state = UiState::default();
+    {
+        let view = app.view();
+        settle(&mut h, &view, &mut state);
+        let (x, y) = span_center(&state, 1);
+        h.press(&view, &mut state, x, y);
+        settle(&mut h, &view, &mut state);
+        assert!(state.expanded.contains(&("".to_string(), 1)));
+    }
+    app.on_client_event(crate::app::fixtures::event(
+        json!({ "kind": "truncate", "len": 2 }),
+    ));
+    let view = app.view();
+    settle(&mut h, &view, &mut state);
+    assert!(state.expanded.is_empty(), "a truncation folds open cards");
+    assert_eq!(state.block_spans.len(), 2);
 }
 
 #[test]
