@@ -95,7 +95,8 @@ pub(crate) fn test_chain() -> Vec<Face>;
 
 ```rust
 /// Adds `faces` to the current context's atlas: the first as the font, the rest merged.
-/// Returns the faces that were added, by name, for the caller to log.
+/// Returns, by name, only the faces ImGui accepted (non-null `AddFont*` return), for the
+/// caller to log; a system file that is missing or cannot be loaded is skipped.
 ///
 /// # Safety
 /// A context must be current and no frame open.
@@ -111,15 +112,24 @@ pub(crate) unsafe fn install_fonts(faces: &[Face]) -> Vec<String>;
   explicit size, which it is not here.)
 - Embedded bytes go through `AddFontFromMemoryTTF` with `FontDataOwnedByAtlas = false`: the bytes
   are `'static`, the atlas must not free them.
-- A `System` face is added with `AddFontFromFileTTF` only when `Path::is_file()` — a missing file
-  makes it `IM_ASSERT_USER_ERROR` and abort a debug build, so the probe is not optional.
+- A `System` face is added with `AddFontFromFileTTF` only when `Path::is_file()`, with
+  `ImFontFlags_NoLoadError` set on its `ImFontConfig`: a file that vanished or cannot be read
+  then logs and returns null instead of tripping `IM_ASSERT_USER_ERROR`.
+- The system-face adds run with `io.ConfigErrorRecoveryEnableAssert = false`, saved and restored
+  around them: `ImGui::ErrorLog` returns that flag and it defaults to true, so without it a
+  readable file `ImGui_ImplStbTrueType_FontSrcInit` cannot parse — or a `.ttc` with no face
+  `FontNo` — still hits `IM_ASSERT_USER_ERROR` and aborts the process (the vendored build never
+  defines `NDEBUG`, so release too).
+- A non-null `AddFont*` return is the only evidence a face was added: a null one (unreadable,
+  unparseable, or no such `.ttc` face) is skipped.
 - Each `ImFontConfig` is made by `ImFontConfig_ImFontConfig()` and destroyed with
   `ImFontConfig_destroy` after the add call: `AddFont` copies the config into the atlas, and the
   C++ constructor supplies the non-zero defaults (`RasterizerDensity = 1.0`, `GlyphMaxAdvanceX =
   FLT_MAX`, `FontDataOwnedByAtlas = true`) a zeroed struct would lack.
 - No `GlyphRanges`: in a dynamic atlas a source is queried for any codepoint its cmap holds.
 - `install_fonts` returns `name` for each face added — embedded names as written, system ones as
-  `system:<path>#<index>` — so the activity can log them once.
+  `system:<path>#<index>` — in the order added, so the activity can log them once and a face
+  ImGui refused never appears in that line.
 
 `ui.rs` adds `mod fonts;` and re-exports `fonts::chain`, `fonts::Face` and `imgui::install_fonts`
 with the same `#[cfg_attr(not(target_os = "android"), allow(unused_imports))]` as `apply_style`.
@@ -206,6 +216,12 @@ with the same `#[cfg_attr(not(target_os = "android"), allow(unused_imports))]` a
   and a test that silently skips is worse than no test. The fixture proves the merge path; the
   device file is covered by the manual step.
 
+## Decisions
+
+- 2026-12-29: `plain()` keeps its U+23F5 → `>` replacement: the glyph is in neither DejaVu face nor Noto Emoji, so a device without `NotoSansSymbols2-Regular.ttf` would show `?` again.
+- 2026-12-29: CJK is taken from `/system/fonts` rather than bundled.
+- 2026-12-29: No bidi or shaping; Arabic, Hebrew and Indic are not loaded and stay `?`.
+
 ## Documentation
 
 - `docs/android.md`: a short "Text and symbols" section (the bundled faces plus the phone's symbol
@@ -229,9 +245,10 @@ harness the layout tests use:
 - **The chain is the shipped one.** `install_fonts(&test_chain())` returns the base first and every
   embedded face by name plus the fixture, pinning the `include_bytes!` wiring and the merge order.
 - **`chain()` skips the missing system files.** `install_fonts(&chain())` installed in the harness
-  returns exactly the three embedded names and no `system:` entry: with no `/system/fonts` on the
-  host this pins the `Path::is_file()` probe (its absence is an abort in a debug build), the probe
-  paths and indices, and `chain()`'s own merge order, none of which the `test_chain()` test covers.
+  returns exactly the three embedded names and no `system:` entry: on a host with no
+  `/system/fonts` this pins that the probe finds nothing, that the skips are non-fatal, and the
+  embedded merge order `chain()` returns, none of which the `test_chain()` test covers. The probe
+  path spelling and the `.ttc` face index are pinned only by the manual `logcat` step.
 - **Metrics are real.** `FontPtr::calc_text_size` of U+65E5 and of U+1F680 is wider than of `a`,
   and of an unmapped codepoint equals `?` for the same size — layout and wrap follow the new
   metrics and only unmapped text falls back.
@@ -240,8 +257,10 @@ harness the layout tests use:
 - **Existing UI tests** run against the new font; expectations the new metrics move are updated to
   the new values without weakening what each one checks.
 
-Manual verification, because the device's `/system/fonts` layout, the TTC face index and the GLES
-atlas upload exist only on a phone:
+## Manual Verification
+
+On a device or emulator, because the device's `/system/fonts` layout, the TTC face index and the
+GLES atlas upload exist only on a phone:
 
 1. Install the Android workflow's `fontaine-android-debug-apk` artifact (or a local `cd rust &&
    fontaine-android/build-apk.sh /tmp/fontaine-android-debug.apk --debug-sign` run): `adb install -r
