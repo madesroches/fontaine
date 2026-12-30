@@ -312,6 +312,7 @@ async fn a_shell_override_naming_another_shell_is_a_startup_error() {
     let mut s = Sandbox::new();
     let zsh = s.work.parent().unwrap().join("zsh");
     common::write(&zsh, "#!/bin/sh\nexit 0\n");
+    std::fs::set_permissions(&zsh, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     s.set_env(
         fontaine_sdk::tools::command_shell::SHELL_OVERRIDE_VAR,
         zsh.to_str().unwrap(),
