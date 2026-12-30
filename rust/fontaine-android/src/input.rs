@@ -187,20 +187,21 @@ impl Input<'_> {
             Tap::SubmitField => {
                 let text = self.field.as_str().to_string();
                 let action = match self.app.screen() {
-                    Screen::Session => self.app.send_prompt(&text, self.images),
+                    Screen::Session => {
+                        let action = self.app.send_prompt(&text, self.images);
+                        // A refusal keeps the draft, text and images alike; its notice says why.
+                        if action.is_none() && (!text.trim().is_empty() || !self.images.is_empty())
+                        {
+                            return effects;
+                        }
+                        action
+                    }
                     Screen::Scan => {
                         self.app.submit_link(&text);
                         None
                     }
                     _ => return effects,
                 };
-                // A refused image message keeps its text with its images.
-                if action.is_none()
-                    && *self.app.screen() == Screen::Session
-                    && !self.images.is_empty()
-                {
-                    return effects;
-                }
                 if self.images.is_sending() && self.images.owner().is_none() {
                     self.images.set_owner(self.app.selected());
                 }

@@ -750,11 +750,24 @@ impl Activity {
         }
     }
 
-    /// Drops the controller, which says goodbye to every session, and marks the sessions down:
-    /// with nothing listening they are gone until they dial again.
-    fn stop_controller(&mut self) {
-        self.controller = None;
-        self.app.pause();
+    /// The activity is paused: drops the controller, which says goodbye to every session, and
+    /// marks the sessions down so they redial when the app is back. A pause the image picker
+    /// holds back leaves the controller and its sessions up.
+    fn pause_link(&mut self) {
+        if self.app.pause() {
+            self.controller = None;
+        }
+    }
+
+    /// The pause that kept the controller went on to outlive the image picker: stop it now that
+    /// the picker has closed.
+    fn settle_pause(&mut self) {
+        if self.resumed || self.controller.is_none() {
+            return;
+        }
+        if self.app.pause() {
+            self.controller = None;
+        }
     }
 
     fn input_mut(&mut self) -> Input<'_> {
@@ -1283,7 +1296,7 @@ fn android_main(app: AndroidApp) {
                     MainEvent::Pause => {
                         activity.resumed = false;
                         activity.drop_camera();
-                        activity.stop_controller();
+                        activity.pause_link();
                     }
                     MainEvent::Resume { .. } => {
                         activity.resumed = true;
@@ -1302,6 +1315,7 @@ fn android_main(app: AndroidApp) {
                 }
             }
         });
+        activity.settle_pause();
         activity.frame();
     }
 }

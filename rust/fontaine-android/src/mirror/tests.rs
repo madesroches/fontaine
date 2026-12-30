@@ -189,7 +189,7 @@ fn a_disconnect_mid_approval_sends_no_answer_and_the_snapshot_reopens_it() {
         "kind": "dialog", "dialog": approval(&["allow once", "deny"]),
     })));
     app.on_client_event(ClientEvent::Reconnecting { after_ms: 500 });
-    assert_eq!(app.view().reconnecting_in_ms, Some(500));
+    assert!(app.view().reconnecting);
     assert!(app.answer_approval("allow once", None).is_none());
     let Some(DialogView::Approval { answerable, .. }) = app.view().dialog else {
         panic!("the dialog stays visible");
@@ -199,7 +199,7 @@ fn a_disconnect_mid_approval_sends_no_answer_and_the_snapshot_reopens_it() {
     app.on_client_event(snapshot(json!({
         "entries": [], "status": null, "dialog": approval(&["allow once", "deny"]),
     })));
-    assert!(app.view().reconnecting_in_ms.is_none());
+    assert!(!app.view().reconnecting);
     assert!(matches!(
         app.answer_approval("allow once", None),
         Some(Action::Send(ClientMsg::ApprovalAnswer { .. }))
@@ -361,10 +361,26 @@ fn a_host_warning_after_an_answer_reopens_the_dialog() {
 fn reconnecting_clears_when_the_link_is_back() {
     let mut app = paired();
     app.on_client_event(ClientEvent::Reconnecting { after_ms: 1000 });
-    assert_eq!(app.view().reconnecting_in_ms, Some(1000));
+    assert!(app.view().reconnecting);
     app.on_client_event(ClientEvent::Connected);
-    assert!(app.view().reconnecting_in_ms.is_none());
+    assert!(!app.view().reconnecting);
     assert_eq!(*app.screen(), Screen::Session);
+}
+
+#[test]
+fn a_reconnecting_session_refuses_a_message_with_a_notice() {
+    let mut app = paired();
+    app.on_client_event(ClientEvent::Reconnecting { after_ms: 100 });
+    assert!(
+        app.send_prompt("hi", &mut ComposerImages::default())
+            .is_none()
+    );
+    assert_eq!(app.view().notice, Some(LINK_DOWN));
+    app.on_client_event(ClientEvent::Connected);
+    assert!(matches!(
+        app.send_prompt("hi", &mut ComposerImages::default()),
+        Some(Action::Send(ClientMsg::Prompt { .. }))
+    ));
 }
 
 #[test]
@@ -722,7 +738,9 @@ fn a_link_that_ends_without_a_reply_keeps_the_images_and_says_so() {
         sent_id(app.send_prompt("look", &mut images));
         match end {
             "reconnecting" => app.on_client_event(ClientEvent::Reconnecting { after_ms: 100 }),
-            "down" => app.pause(),
+            "down" => {
+                app.pause();
+            }
             "session_down" => {
                 let key = app.selected().expect("a session");
                 app.on_controller_event(fontaine_remote::ControllerEvent::SessionDown(key));

@@ -271,8 +271,8 @@ pub struct View<'a> {
     pub mode_choices: Vec<ModeChoice>,
     pub running: bool,
     pub dialog: Option<DialogView<'a>>,
-    /// Milliseconds until the next reconnect attempt, while the link is down.
-    pub reconnecting_in_ms: Option<u64>,
+    /// Whether the link is down and the app is redialing.
+    pub reconnecting: bool,
     /// The host takes images and the main conversation is on screen: the composer offers the
     /// attach button.
     pub images_allowed: bool,
@@ -431,8 +431,13 @@ impl App {
     }
 
     /// The app went to the background: its sessions dial a controller that is no longer there.
+    /// Returns false when the pause changed nothing, because the image picker is open over the
+    /// session: the controller and its sessions stay up for the session the picker returns to.
     /// Their mirrors stay, so the gap a resumed connection replays lands on the transcript.
-    pub fn pause(&mut self) {
+    pub fn pause(&mut self) -> bool {
+        if self.picker_open && self.screen == Screen::Session {
+            return false;
+        }
         for live in &mut self.sessions {
             live.down = true;
             live.down_since = self.last_tick;
@@ -441,11 +446,6 @@ impl App {
         }
         self.listening_since = None;
         self.awaiting = None;
-        // Like the camera permission dialog, the image picker pauses the activity and must return
-        // to the session it left.
-        if self.picker_open && self.screen == Screen::Session {
-            return;
-        }
         self.selected = None;
         // The scan view and the confirmation stay: the camera permission dialog pauses the
         // activity and must return to them.
@@ -455,6 +455,7 @@ impl App {
         ) {
             self.screen = Screen::Home;
         }
+        true
     }
 
     /// The controller started: its sessions dial in from now.
@@ -1348,15 +1349,16 @@ mod tests {
             "dialog": approval(&["Allow", "Deny"]),
         })));
         app.on_controller_event(ControllerEvent::SessionDown(session_key(9)));
-        assert!(app.view().reconnecting_in_ms.is_some());
+        assert!(app.view().reconnecting);
         assert!(app.answer_approval("Allow", None).is_none());
         assert!(
             app.send_prompt("hi", &mut ComposerImages::default())
                 .is_none()
         );
+        assert_eq!(app.view().notice, Some(crate::mirror::LINK_DOWN));
         assert!(!app.mirror().can_answer());
         app.on_controller_event(up(9, 1));
-        assert!(app.view().reconnecting_in_ms.is_none());
+        assert!(!app.view().reconnecting);
         assert!(app.mirror().can_answer());
         assert!(matches!(
             app.answer_approval("Allow", None),
@@ -1580,15 +1582,22 @@ mod tests {
     fn a_pause_with_the_picker_open_keeps_the_session_on_screen() {
         let mut app = paired();
         let key = app.selected().expect("a session");
+        app.on_client_event(status_event());
         app.picker_opened();
-        app.pause();
+        assert!(!app.pause());
         assert_eq!(*app.screen(), Screen::Session);
         assert_eq!(app.selected(), Some(key));
-        app.resume(Instant::now());
-        app.pause();
+        assert!(!app.view().reconnecting);
+        assert_eq!(app.view().groups[0].sessions[0].state, SessionState::Live);
+        assert_eq!(app.take_image_outcome(), None);
+        app.picker_closed();
+        assert!(app.pause());
         assert_eq!(*app.screen(), Screen::Home);
         assert_eq!(app.selected(), None);
-        app.picker_closed();
+        assert_eq!(
+            app.view().groups[0].sessions[0].state,
+            SessionState::Reconnecting
+        );
     }
 
     #[test]

@@ -138,7 +138,7 @@ pub(super) fn overlays(
 }
 
 /// The pill's text: the mode, the agent on screen and how many agents wait on a dialog; the
-/// reconnect countdown takes its place while the link is down.
+/// reconnect label takes its place while the link is down.
 fn pill_body(ui: &Ui<'_>, view: &View<'_>, size: (f32, f32), taps: &mut Vec<Tap>) {
     let origin = ui.cursor_screen_pos();
     let list = ui.draw_list();
@@ -164,12 +164,8 @@ fn pill_body(ui: &Ui<'_>, view: &View<'_>, size: (f32, f32), taps: &mut Vec<Tap>
     let (line, pad) = (ui.text_line_height(), size.1 * 0.5);
     // Moves the cursor back over the button for the labels.
     ui.set_cursor_screen_pos(v2(origin.x + pad, origin.y + (size.1 - line) * 0.5));
-    if let Some(ms) = view.reconnecting_in_ms {
-        colored_line(
-            ui,
-            [1.0, 0.8, 0.3, 1.0],
-            &format!("reconnecting in {:.1}s", ms as f32 / 1000.0),
-        );
+    if view.reconnecting {
+        colored_line(ui, [1.0, 0.8, 0.3, 1.0], "reconnecting");
         return;
     }
     match &view.mode {
