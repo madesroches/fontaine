@@ -109,6 +109,13 @@ All notable changes are recorded here. The format follows
   degrades by width and height, sits below notices and above the message box, never enters
   scrollback, `/export` or a resumed session, and prints two plain lines once per fresh
   conversation in screen-reader mode (#1064).
+- The Android app draws every folding card — reasoning, tool and shell — as an ordinary transcript
+  cell: a dim rail in the left gutter marks its extent, a drawn triangle beside the first row says a
+  tap expands it, the folded preview shows the first rows with a `… +N rows` marker, and the expanded
+  card shows the whole kept text with a `… clipped` note when the host dropped the middle. A
+  streaming reasoning card's rail is in the accent colour, a card with nothing hidden shows only its
+  rail and ignores taps, and open state is cleared when the session or its transcript changes
+  (#1088).
 
 #### Build and release
 
