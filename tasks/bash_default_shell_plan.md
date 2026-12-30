@@ -80,10 +80,10 @@ pub struct PosixShell {
 `sh()`, unused), and it travels the path `git_bash` already takes: `SessionPrep` → `AgentSetup`
 (new `pub posix_shell: PosixShell`, a public field — CHANGELOG note) → `core::agent::Setup` →
 `RegistryParams` → `ShellSettings.posix`, plus `core::agent::command_shell(posix, git_bash,
-powershell)`. `RegistryParams`, `ShellSettings`, `Shells`, `CommandShell`, `choose_shells` and
-`AgentSetup` are `pub` through the SDK's `pub mod tools`, `assemble` and `core`, so the new fields,
-the new `select` argument and `CommandShell::Sh` → `Posix(PosixShell)` are breaking for SDK
-embedders (CHANGELOG). The in-repo break sites — `CommandShell::Sh` at
+powershell)`. `RegistryParams`, `ShellSettings`, `Shells`, `CommandShell` and `AgentSetup` are
+`pub` through the SDK's `pub mod tools`, `assemble` and `core`, so the new fields, the new
+`select` argument and `CommandShell::Sh` → `Posix(PosixShell)` are breaking for SDK embedders
+(CHANGELOG). The in-repo break sites — `CommandShell::Sh` at
 `core/statusline/mod.rs`, `core/user_hooks/tests.rs`, `tests/permissions_delegate.rs` and
 `tests/project_origins.rs`; `select`'s old arity at `tests/core_common/mod.rs`; the exhaustive
 struct literals at `tests/tools_choke_point.rs` (`ShellSettings`), `tests/core_choke_point.rs`
@@ -109,7 +109,8 @@ literals (`fontaine-tui/tests/common/mod.rs`, `fontaine-sdk/tests/core_common/ru
 
 `ShellTool::description` and `MonitorTool`'s `command` parameter description name the shell in
 use (`bash -c` / a fresh `bash`, or `sh -c` / `sh` when no bash was found) from
-`posix.name`. The `powershell` tool's description is unchanged.
+`posix.name`, and the killed-by-signal status line in `tools/jobs/cut.rs` names that shell in
+place of the hardcoded `sh` (`cut.rs:385`). The `powershell` tool's description is unchanged.
 
 ### Guardian soundness
 
@@ -124,9 +125,6 @@ verified rather than assumed, and land as tests:
    to the guardian.
 2. `shell_edit` rejects them: non-literal words (`sed -i $'s/a/b/' f`, `rm {a,b}`), compound
    commands (`[[`, `((`, `for`), process substitution.
-
-`FONTAINE_SHELL_PATH` cannot widen anything: a different shell still receives the same text
-through the same gate, and the classifier's bash assumptions are what it already encodes.
 
 ## Implementation Steps
 
@@ -143,9 +141,11 @@ through the same gate, and the classifier's bash assumptions are what it already
    break sites take the new variant, argument and field.
 4. `tools/shell_tool.rs`: `ShellTool.posix`, `launch` / `launch_tracked` program and `$0`,
    `run` rewritten on `launch` + `Jobs`, description text from `posix.name`.
-5. `tools/jobs/tools.rs`: `MonitorTool` parameter description names the shell.
-6. Tests (below), including the bash-only additions to the golden adversarial set in
-   `tools/preclassify.rs`, `tools/shell_edit.rs` and `tasks/design/testing.md`.
+5. `tools/jobs/tools.rs`: `MonitorTool` parameter description names the shell;
+   `tools/jobs/cut.rs`: the killed-by-signal status line names it in place of `sh`.
+6. Tests (below), including the bash-only additions to the Tier-0.5 golden adversarial set in
+   `tests/preclassify.rs` and to the golden set in `tools/shell_edit.rs`, the `rm {a,b}`
+   no-critical-deletions case in `core/critical.rs`, and `tasks/design/testing.md`.
 7. Docs (below) and `CHANGELOG.md`: under `## [Unreleased]`, the "Breaking for SDK embedders"
    note covers `CommandShell::Sh` → `Posix(PosixShell)`, `select`'s new `posix` argument and the
    new `Shells.posix`, `SessionPrep`, `AgentSetup.posix_shell`, `RegistryParams` and
@@ -159,8 +159,10 @@ through the same gate, and the classifier's bash assumptions are what it already
 
 - `rust/fontaine-sdk/src/tools/command_shell.rs` — `PosixShell`, discovery, `CommandShell`
 - `rust/fontaine-sdk/src/tools/shell_tool.rs` — `ShellTool` program, `run`, description
-- `rust/fontaine-sdk/src/tools/jobs/tools.rs` — `monitor` description
-- `rust/fontaine-sdk/src/tools/preclassify.rs`, `shell_edit.rs` — adversarial tests
+- `rust/fontaine-sdk/src/tools/jobs/tools.rs`, `src/tools/jobs/cut.rs` — `monitor`
+  description and the killed-by-signal status line
+- `rust/fontaine-sdk/src/tools/shell_edit.rs`, `src/core/critical.rs` — adversarial golden tests
+  and the `rm {a,b}` critical-deletions test
 - `rust/fontaine-sdk/src/assemble.rs`, `src/core/agent.rs`, `src/core/agent/setup.rs`,
   `src/core/agent/build.rs`, `src/core/tools.rs`, `src/core/user_shell.rs` — threading
 - `rust/fontaine-sdk/src/core/statusline/mod.rs`, `src/core/user_hooks/tests.rs` and
@@ -177,9 +179,6 @@ through the same gate, and the classifier's bash assumptions are what it already
 
 ## Trade-offs
 
-- **Thread a discovered path rather than resolve `bash` per spawn.** A per-spawn `PATH` lookup is
-  less code, but it would pick a `bash` from `[env] PATH` and make the shell in use depend on
-  config; startup discovery keeps one shell per session and matches the Git Bash precedent.
 - **Leave the environment alone.** Bash reads `BASH_ENV` if the user's environment sets it and
   exports `BASH_FUNC_*` functions; both are the user's own environment, the same as for any
   command they run, and scrubbing them is an `[env]` decision, not a shell-selection one.
@@ -214,7 +213,7 @@ through the same gate, and the classifier's bash assumptions are what it already
 
 ## Testing Strategy
 
-Unit tests, in the modules they cover:
+Unit tests and golden sets, in the files they cover:
 
 - `command_shell.rs`: `PosixShell::from_path` name; `discover` — override wins, a bad override is
   `BadOverride`, `bash` is found on `PATH` as an absolute path, a `PATH` without bash yields
@@ -226,10 +225,12 @@ Unit tests, in the modules they cover:
 - `shell_cwd.rs`: with a non-default `PosixShell` set on the built `BuiltinEnv.shell`
   (`PosixShell::from_path` of a discovered bash, skipped when there is none), a tracked call sees
   `$0` = that shell's name; the default `sh` would pass against today's hardcoded `$0`.
-- `preclassify.rs` and `shell_edit.rs` golden adversarial additions: `cat <<< x`, `cat $'a\tb'`,
-  `[[ -f x ]] && echo y`, `cat <(echo x) > out`, `diff <(ls) <(ls)`, `rm {a,b}`, `rm -rf {/,x}`,
-  `a=(x y); echo ${a[0]}`, `sed -i $'s/a/b/' f` — none fast-pathed; `rm {a,b}` and `rm -rf {/,x}`
-  produce no `critical_deletions`.
+- golden adversarial additions: in `tests/preclassify.rs` (the Tier-0.5 set)
+  `a=(x y); echo ${a[0]}`, `[[ -f x ]] && echo y`, `cat <(echo x) > out`; in
+  `src/tools/shell_edit.rs` `sed -i $'s/a/b/' f` — none fast-pathed.
+- `src/core/critical.rs` tests: `rm {a,b}` joins
+  `what_cannot_be_read_as_a_literal_target_adds_nothing` — the brace word is non-literal, so it
+  carries no fact and produces no `critical_deletions`.
 
 Integration tests, SDK-level (`fontaine-sdk/tests/`):
 
