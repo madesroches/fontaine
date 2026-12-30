@@ -139,9 +139,9 @@ automatically.
   prompt), creates a draft release and uploads its `latest.json` pointer (what `fontaine update`
   reads), downloads the draft and verifies it, makes it public, and publishes `fontaine-sdk` to
   crates.io through trusted publishing. `fontaine-sdk` is the only published crate; every other
-  crate keeps the workspace's `publish = false`. `main` keeps the released version until the next
-  release, and no version-bump PR follows; dev builds report it with a `-dev.<n>` suffix. Every
-  other push to `main` runs `Release tag` as well, which exits in `detect` without tagging.
+  crate keeps the workspace's `publish = false`. `main` carries the next version ahead of its
+  release, so dev builds report it with a `-dev.<n>` suffix. Every other push to `main` runs
+  `Release tag` as well, which exits in `detect` without tagging.
 
 ### Failure recovery
 
