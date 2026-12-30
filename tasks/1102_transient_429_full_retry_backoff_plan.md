@@ -51,8 +51,9 @@ as a boolean on `TurnParams` (`turn.rs:224`) and `Drive` (`turn.rs:462`):
 ```rust
 /// Whether the model list this agent runs on has another entry this request has not tried.
 /// A failure a list moves on from then gets the short quota budget, so the list moves quickly;
-/// without an entry left (a single model, or the last entry) the configured `[retry]` policy
-/// applies in full, so a transient throttle is waited out instead of ending the turn.
+/// when every entry has already been tried (a single model, or the last entry of a spent list)
+/// the configured `[retry]` policy applies in full, so a transient throttle is waited out
+/// instead of ending the turn.
 pub can_fall_through: bool,
 ```
 
@@ -135,9 +136,8 @@ list it walks for itself; a child moved to the `fallback` role answers from that
   `:1239`, `:1263`) pass `runtime.can_fall_through(&tried)`, with `let mut tried = Tried::default()`
   moved above the first one (`:1215` today).
 
-The remaining `TurnParams` / `Drive` literals — 30 in `rust/fontaine-sdk/tests/*` and the two in
-`rust/fontaine-sdk/tests/audit_telemetry.rs` and `billing.rs` that build a `Drive` — all run
-against a one-entry chain and take `can_fall_through: false`.
+The remaining literals — 31 `TurnParams` and 2 `Drive`, across 20 `rust/fontaine-sdk/tests/*`
+files — all run against a one-entry chain and take `can_fall_through: false`.
 
 ### 4. What does not change
 
@@ -185,43 +185,22 @@ against a one-entry chain and take `can_fall_through: false`.
   `rust/fontaine-sdk/tests/model_roles_runtime.rs`, `rust/fontaine/tests/model_roles.rs`,
   `rust/fontaine/tests/usage_limit_headless.rs`, `rust/fontaine-sdk/src/core/model_roles.rs`
 
-## Trade-offs
-
-- **A boolean on `TurnParams` / `Drive`, not a closure `drive` re-queries per retry.** A shared
-  role chain can be settled by another subagent while this one retries, so a live query would be
-  marginally more current. But the hint only chooses a wait length: after the budget the
-  fall-through walk re-reads the chain (`fall_through_order` puts a freshly settled entry first),
-  so a stale `true` or `false` costs at most one entry's retries and never a wrong outcome. A
-  `Fn() -> bool` also cannot be `Copy` on the per-attempt `Drive` rebuild, which the current
-  struct literal relies on.
-- **The hint is answered from those entries the chain has not tried, not from an entry that can
-  serve.** Knowing whether the next entry actually resolves needs an async resolve, and an entry
-  that cannot serve never spends a budget anyway (401/403/404 are not retryable). Under an
-  explicit `--max-budget-usd` an unpriced next entry answers `true` though the walk will skip it:
-  with a next entry the short budget is the conservative direction anyway, and the walk still
-  skips it.
-- **No new config key and no change to `QUOTA_MAX_RETRIES`.** A single-model session now follows
-  the same `[retry]` policy its 5xx and transport failures already follow; a user who wants less
-  waiting lowers `max_retries` or `max_total_delay_secs`. Separately tuning the quota budget was
-  rejected as a key nobody asked for.
-- **The hint lives on `TurnParams` rather than on `SessionState`.** The chain belongs to
-  `AgentRuntime` (root, TUI) and to the child's `ChildList`, not to the state they share; putting
-  it on the state would give every agent the root's answer.
-
 ## Decisions
 
 - Accepted: the hint is computed once per run (`run_attempt` / `drive` call), not re-queried per
   retry; a concurrent settle on a shared role chain is picked up by the walk after the budget.
 - Accepted: an entry an explicit `--max-budget-usd` will skip as unpriced still counts as a next
   entry for the hint.
+- Accepted: no new config key and no change to `QUOTA_MAX_RETRIES`.
+- Accepted: the hint lives on `TurnParams` / `Drive` rather than on `SessionState`.
 
 ## Documentation
 
 - `docs/configuration.md` §`[retry]` (`:1275-1281`): the sentence that a 402, 429 or 529 gets at
   most 2 retries and at most 10 seconds of waiting in total becomes conditional — while the model
-  list has another entry to move to; on the last entry (a list with nothing left, or a single
-  model) the policy above applies in full before the turn fails; a spent usage window is still not
-  retried at all.
+  list has another entry to move to; when every entry has already been tried (a single model, or
+  the last entry of a spent list) the policy above applies in full before the turn fails; a spent
+  usage window is still not retried at all.
 - `docs/configuration.md` §"Falling through to the next entry" (`:718-745`): the opening paragraph's
   "persists past the retries on the same model" gains that the retries on the last entry are the
   full `[retry]` policy, so a spent list waits a transient throttle out before it fails with
@@ -275,9 +254,10 @@ Integration, `rust/fontaine/tests/model_roles.rs` (the `Endpoint` harness, `font
   four times then text — exit code 0 with the text, 5 requests, notices `retry 1 of 4` through
   `retry 4 of 4`.
 - New `a_worker_on_a_single_entry_role_survives_a_throttle`: the root on `ok/o1` spawns a worker
-  whose role is `coding = ["quota/q1"]`; the `quota` endpoint answers 429 four times and then the
-  worker's answer — the root's `job_output` carries the answer, and the `quota` endpoint saw 5
-  requests. This is the reported bug, a subagent dying on a transient 429.
+  whose role is `coding = ["quota/q1"]`, with `[retry] max_retries = 4`, `base_delay_ms = 1`,
+  `max_delay_secs = 1`; the `quota` endpoint answers 429 four times and then the worker's answer —
+  the root's `job_output` carries the answer, and the `quota` endpoint saw 5 requests. This is the
+  reported bug, a subagent dying on a transient 429.
 
 Integration, `rust/fontaine/tests/usage_limit_headless.rs`:
 
