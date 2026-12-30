@@ -11,6 +11,7 @@ use common::runtime::{build_with_approver, build_with_models};
 use common::{Recording, World};
 use fontaine_sdk::core::agent::AgentRuntime;
 use fontaine_sdk::core::config::PermissionMode;
+use fontaine_sdk::core::model_roles::Tried;
 use fontaine_sdk::core::models::{self, ResolveParams, Switcher};
 use fontaine_sdk::core::turn::Unusable;
 use serde_json::json;
@@ -105,6 +106,33 @@ async fn the_main_list_moves_to_its_next_entry_and_stays_there() {
         runtime.fall_through_spent().as_deref(),
         Some("every model in main failed")
     );
+}
+
+#[tokio::test]
+async fn can_fall_through_reports_the_remaining_entries_of_the_main_list() {
+    let (paid, free) = (gateway("gpt-4o-mini").await, gateway("m1").await);
+    let w = World::new();
+    w.user_file(&format!(
+        "{}[models.roles]\nmain = [\"paid/gpt-4o-mini\", \"free/m1\"]\n",
+        accounts(&paid, &free)
+    ));
+    let mut runtime = session(&w, None).await;
+    let mut tried = Tried::default();
+    assert!(runtime.can_fall_through(&tried));
+    runtime
+        .fall_through("rate_limit", Unusable::Quota, &mut tried)
+        .await
+        .expect("a next entry");
+    assert!(!runtime.can_fall_through(&tried));
+
+    // A lone model has nothing to move to.
+    let w = World::new();
+    w.user_file(&format!(
+        "{}[model]\nmodel = \"paid/gpt-4o-mini\"\n",
+        accounts(&paid, &free)
+    ));
+    let runtime = session(&w, None).await;
+    assert!(!runtime.can_fall_through(&Tried::default()));
 }
 
 #[tokio::test]

@@ -29,6 +29,7 @@ async fn run(
     run_turn(
         TurnParams {
             served: Default::default(),
+            can_fall_through: false,
             agent: &built.runtime.agent,
             state: &built.runtime.state,
             prompt: "go".to_string(),

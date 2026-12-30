@@ -353,6 +353,12 @@ All notable changes are recorded here. The format follows
   session start in every permission mode, headless `manual` included, and a role or subagent
   starts on the entry that served; unknown accounts, unknown roles and cycles stay load errors
   (#1080).
+- A transient throttle (a 402, 429 or 529) on a model with no list entry left to move to — a
+  single model or the last entry of a spent list — is retried with the full `[retry]` policy
+  instead of the short 2-retry quota budget, so it is waited out instead of ending the turn; the
+  short budget still applies while the model list has another entry to try. A subagent on a
+  single-entry role no longer dies on a transient 429. `core::turn::TurnParams` and
+  `core::turn::Drive` gain `can_fall_through` (#1102).
 
 #### TUI
 

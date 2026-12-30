@@ -1209,10 +1209,17 @@ impl<R: FnMut(&mut App)> Ui<R> {
             if self.quitting() {
                 return TurnEnd::InputClosed;
             }
-            let mut end = self
-                .attempt(runtime, text, human, origin, attachments)
-                .await;
             let mut tried = Tried::default();
+            let mut end = self
+                .attempt(
+                    runtime,
+                    text,
+                    human,
+                    origin,
+                    attachments,
+                    runtime.can_fall_through(&tried),
+                )
+                .await;
             while let TurnEnd::Finished(TurnOutcome::Failed(failure)) = &end
                 && failure.falls_through()
             {
@@ -1226,6 +1233,7 @@ impl<R: FnMut(&mut App)> Ui<R> {
                             None,
                             MessageOrigin::Other,
                             Vec::new(),
+                            runtime.can_fall_through(&tried),
                         )
                         .await;
                     continue;
@@ -1242,6 +1250,7 @@ impl<R: FnMut(&mut App)> Ui<R> {
                             None,
                             MessageOrigin::Other,
                             Vec::new(),
+                            runtime.can_fall_through(&tried),
                         )
                         .await;
                     continue;
@@ -1266,6 +1275,7 @@ impl<R: FnMut(&mut App)> Ui<R> {
                                     None,
                                     MessageOrigin::Other,
                                     Vec::new(),
+                                    runtime.can_fall_through(&tried),
                                 )
                                 .await;
                             continue;
@@ -1341,6 +1351,7 @@ impl<R: FnMut(&mut App)> Ui<R> {
         human: Option<&str>,
         origin: MessageOrigin,
         attachments: Vec<Attachment>,
+        can_fall_through: bool,
     ) -> TurnEnd {
         // A wait that ended in failure stopped the run before; this is a new one.
         runtime.state.usage.pause().clear_failure();
@@ -1480,6 +1491,7 @@ impl<R: FnMut(&mut App)> Ui<R> {
                     generation_options: runtime.turn_generation_options(),
                     max_tokens: runtime.turn_max_tokens(),
                     served: runtime.served(),
+                    can_fall_through,
                 },
                 &mut on_event,
             )

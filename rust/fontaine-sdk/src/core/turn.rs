@@ -251,6 +251,12 @@ pub struct TurnParams<'a> {
     pub max_tokens: Option<u64>,
     /// The role and model the turn's calls are recorded against in the usage ledger.
     pub served: Served,
+    /// Whether the model list this agent runs on has another entry this request has not tried.
+    /// A failure a list moves on from then gets the short quota budget, so the list moves quickly;
+    /// when every entry has already been tried (a single model, or the last entry of a spent list)
+    /// the configured `[retry]` policy applies in full, so a transient throttle is waited out
+    /// instead of ending the turn.
+    pub can_fall_through: bool,
 }
 
 /// What an inline attachment is.
@@ -357,6 +363,7 @@ pub async fn run_turn(
             generation_options: params.generation_options,
             max_tokens: params.max_tokens,
             served: params.served,
+            can_fall_through: params.can_fall_through,
             span: interaction,
         },
         Some(&mut feed),
@@ -487,6 +494,8 @@ pub struct Drive<'a> {
     pub max_tokens: Option<u64>,
     /// The role and model this run's calls are recorded against in the usage ledger.
     pub served: Served,
+    /// See [`TurnParams::can_fall_through`].
+    pub can_fall_through: bool,
     /// The run adopts this span as its own agent span.
     pub span: tracing::Span,
 }
@@ -828,6 +837,7 @@ pub async fn drive(
                     generation_options: params.generation_options.clone(),
                     max_tokens: params.max_tokens,
                     served: params.served.clone(),
+                    can_fall_through: params.can_fall_through,
                     span: params.span.clone(),
                 },
                 feed.as_deref_mut(),
@@ -860,8 +870,10 @@ pub async fn drive(
         // A spent window is not retried with a backoff however retryable its status says it is,
         // and a provider that never retries still reaches here: the list's owner decides.
         let usage_limit = prompt_usage_limit(&error, std::time::SystemTime::now());
-        // A failure a model list moves on from is not worth a long wait here.
-        let active = if falls_through(&error) {
+        // A failure a model list moves on from is not worth a long wait while the list has an
+        // entry left to move to; once every entry has been tried, the configured policy
+        // applies in full.
+        let active = if falls_through(&error) && params.can_fall_through {
             policy.for_quota()
         } else {
             policy

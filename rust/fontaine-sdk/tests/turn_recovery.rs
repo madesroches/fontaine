@@ -45,10 +45,11 @@ fn answer_turn(text: &str) -> Vec<MockStreamEvent> {
     ]
 }
 
-async fn run(built: &Built, prompt: &str) -> TurnOutcome {
+async fn run(built: &Built, prompt: &str, can_fall_through: bool) -> TurnOutcome {
     run_turn(
         TurnParams {
             served: Default::default(),
+            can_fall_through,
             agent: &built.runtime.agent,
             state: &built.runtime.state,
             prompt: prompt.to_string(),
@@ -179,6 +180,7 @@ fn params<'a>(
 ) -> TurnParams<'a> {
     TurnParams {
         served: Default::default(),
+        can_fall_through: false,
         agent: &runtime.agent,
         state: &runtime.state,
         prompt: prompt.to_string(),
@@ -425,7 +427,7 @@ async fn rewind_drops_the_pending_journal_of_the_interrupted_turn() {
 async fn a_failed_turn_keeps_its_prompt_in_the_conversation() {
     let w = World::new();
     let built = build(&w, Manual, vec![error_turn(400)], true);
-    let outcome = run(&built, "hi").await;
+    let outcome = run(&built, "hi", false).await;
     assert!(matches!(outcome, TurnOutcome::Failed(_)), "{outcome:?}");
     assert_eq!(built.main.request_count(), 1);
     let stored = stored(&built).await;
@@ -437,7 +439,7 @@ async fn a_retryable_failure_is_retried_and_the_task_continues() {
     let w = World::new();
     w.user_file(FAST_RETRY);
     let built = build(&w, Manual, vec![error_turn(429), answer_turn("done")], true);
-    let outcome = run(&built, "hi").await;
+    let outcome = run(&built, "hi", false).await;
     assert!(matches!(outcome, TurnOutcome::Answer(_)), "{outcome:?}");
     assert_eq!(built.main.request_count(), 2);
     // The retry's request reads the failed attempt's prompt from the store and asks only to
@@ -464,7 +466,7 @@ async fn a_retryable_failure_is_retried_and_the_task_continues() {
 async fn a_non_retryable_failure_is_not_retried() {
     let w = World::new();
     let built = build(&w, Manual, vec![error_turn(400), answer_turn("done")], true);
-    let outcome = run(&built, "hi").await;
+    let outcome = run(&built, "hi", false).await;
     assert!(matches!(outcome, TurnOutcome::Failed(_)), "{outcome:?}");
     assert_eq!(built.main.request_count(), 1);
 }
@@ -475,7 +477,7 @@ async fn retries_run_out_and_the_failure_is_reported_once() {
     w.user_file(FAST_RETRY);
     let turns = vec![error_turn(503); 5];
     let built = build(&w, Manual, turns, true);
-    let outcome = run(&built, "hi").await;
+    let outcome = run(&built, "hi", false).await;
     let TurnOutcome::Failed(failure) = outcome else {
         panic!("expected a failure, got {outcome:?}");
     };
@@ -492,7 +494,7 @@ async fn a_quota_failure_gets_fewer_retries_and_still_falls_through() {
     let w = World::new();
     w.user_file(FAST_RETRY);
     let built = build(&w, Manual, vec![error_turn(429); 5], true);
-    let outcome = run(&built, "hi").await;
+    let outcome = run(&built, "hi", true).await;
     let TurnOutcome::Failed(failure) = outcome else {
         panic!("expected a failure, got {outcome:?}");
     };
@@ -505,6 +507,36 @@ async fn a_quota_failure_gets_fewer_retries_and_still_falls_through() {
         3,
         "the first attempt and two retries"
     );
+}
+
+#[tokio::test]
+async fn a_throttle_with_no_entry_left_retries_on_the_configured_policy() {
+    let w = World::new();
+    w.user_file(FAST_RETRY);
+    let warnings = Arc::new(Recording::default());
+    let built = build_warning(
+        &w,
+        vec![
+            error_turn(429),
+            error_turn(429),
+            error_turn(429),
+            error_turn(429),
+            answer_turn("done"),
+        ],
+        warnings.clone(),
+    );
+    let outcome = run(&built, "hi", false).await;
+    assert!(matches!(outcome, TurnOutcome::Answer(_)), "{outcome:?}");
+    assert_eq!(built.main.request_count(), 5);
+    let lines: Vec<String> = warnings
+        .warnings()
+        .into_iter()
+        .filter(|line| line.contains("model call failed"))
+        .collect();
+    assert_eq!(lines.len(), 4, "{lines:?}");
+    for (line, n) in lines.iter().zip(1..=4) {
+        assert!(line.contains(&format!("retry {n} of 4")), "{lines:?}");
+    }
 }
 
 fn throttle_with_retry_after(secs: &str) -> Vec<MockStreamEvent> {
@@ -531,7 +563,7 @@ async fn a_retry_after_is_waited_out_and_each_retry_is_announced() {
         warnings.clone(),
     );
     let started = tokio::time::Instant::now();
-    let outcome = run(&built, "hi").await;
+    let outcome = run(&built, "hi", false).await;
     assert!(matches!(outcome, TurnOutcome::Answer(_)), "{outcome:?}");
     assert_eq!(built.main.request_count(), 3);
     assert!(started.elapsed() >= std::time::Duration::from_secs(7));
@@ -553,7 +585,7 @@ async fn a_retry_after_is_waited_out_and_each_retry_is_announced() {
 async fn a_retry_after_beyond_the_cap_settles_the_failure_at_once() {
     let w = World::new();
     let built = build(&w, Manual, vec![throttle_with_retry_after("600")], true);
-    let outcome = run(&built, "hi").await;
+    let outcome = run(&built, "hi", false).await;
     assert!(matches!(outcome, TurnOutcome::Failed(_)), "{outcome:?}");
     assert_eq!(built.main.request_count(), 1);
 }
@@ -568,7 +600,7 @@ async fn a_retry_never_replays_a_tool_call() {
         vec![shell_turn("echo x"), error_turn(503), answer_turn("done")],
         true,
     );
-    let outcome = run(&built, "hi").await;
+    let outcome = run(&built, "hi", false).await;
     assert!(matches!(outcome, TurnOutcome::Answer(_)), "{outcome:?}");
     assert_eq!(built.main.request_count(), 3);
     // The tool's result is in the retry's history exactly once: the retry re-asked the model
@@ -697,7 +729,7 @@ async fn a_long_turn_still_retries_a_transient_failure() {
         std::time::Duration::from_secs(130),
         warnings.clone(),
     );
-    let outcome = run(&built, "hi").await;
+    let outcome = run(&built, "hi", false).await;
     assert!(matches!(outcome, TurnOutcome::Answer(_)), "{outcome:?}");
     assert_eq!(built.main.request_count(), 2);
     let lines = warnings.warnings();
@@ -721,7 +753,7 @@ async fn the_total_wait_budget_still_settles_the_retries() {
         ],
         warnings.clone(),
     );
-    let outcome = run(&built, "hi").await;
+    let outcome = run(&built, "hi", false).await;
     assert!(matches!(outcome, TurnOutcome::Failed(_)), "{outcome:?}");
     assert_eq!(built.main.request_count(), 2);
     let lines: Vec<String> = warnings

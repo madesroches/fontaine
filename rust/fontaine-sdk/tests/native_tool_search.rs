@@ -211,6 +211,7 @@ impl Rig {
         let outcome = run_turn(
             TurnParams {
                 served: Default::default(),
+                can_fall_through: false,
                 agent: &runtime.agent,
                 state: &runtime.state,
                 prompt: "go".to_string(),

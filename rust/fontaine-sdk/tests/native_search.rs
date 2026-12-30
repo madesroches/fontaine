@@ -72,6 +72,7 @@ async fn turn(built: &Built) -> TurnOutcome {
     run_turn(
         TurnParams {
             served: Default::default(),
+            can_fall_through: false,
             agent: &built.runtime.agent,
             state: &built.runtime.state,
             prompt: "hello".to_string(),

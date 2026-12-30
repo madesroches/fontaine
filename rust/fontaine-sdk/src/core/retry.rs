@@ -4,8 +4,9 @@
 use std::time::Duration;
 
 /// A failure a model list moves on from is a fall-through candidate, so its retries are cut to
-/// what a throttle needs to clear.
+/// what a throttle needs to clear while a model list has an entry to move to.
 const QUOTA_MAX_RETRIES: u32 = 2;
+/// The longest total wait a failure may spend while a model list has an entry to move to.
 const QUOTA_MAX_TOTAL_DELAY: Duration = Duration::from_secs(10);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -42,7 +43,8 @@ impl RetryPolicy {
         }
     }
 
-    /// The tighter budget for a failure a model list moves on from.
+    /// The tighter budget for a failure a model list moves on from while it has an entry to
+    /// move to.
     pub fn for_quota(&self) -> RetryPolicy {
         RetryPolicy {
             max_retries: self.max_retries.min(QUOTA_MAX_RETRIES),
