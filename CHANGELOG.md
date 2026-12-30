@@ -6,10 +6,17 @@ All notable changes are recorded here. The format follows
 
 ## [Unreleased]
 
-**Breaking for SDK embedders:** the SDK now builds on rig 0.47. `fontaine_sdk::ToolExecutionError` (re-exported from `rig_core::tool`, used by `HostTool::call`) comes from rig-core 0.47, so embedders depending on rig-core directly must move to 0.47, and `core::session::CompactReason` is Fontaine's own type, no longer `rig_memory::CompactReason` (#1022).
+**Breaking for SDK embedders:** the SDK now builds on rig 0.47. `fontaine_sdk::ToolExecutionError` (re-exported from `rig_core::tool`, used by `HostTool::call`) comes from rig-core 0.47, so embedders depending on rig-core directly must move to 0.47, and `core::session::CompactReason` is Fontaine's own type, no longer `rig_memory::CompactReason` (#1022). The command shell is `bash -c` when a bash is found at startup (#1043), which makes `CommandShell::Sh` `CommandShell::Posix(PosixShell)`, gives `CommandShell::select` a `posix` argument, and adds a `posix` field to `Shells`, `SessionPrep`, `AgentSetup`, `RegistryParams`, `ShellSettings` and `ShellTool`, and an `is_executable` field to `tools::git_bash::Probe`; `tools::jobs::cut::exit_line` takes the shell name as a second argument, `tools::jobs::JobError::Spawn` carries the program that failed to start, and `tools::jobs::JobError::ThreadSpawn` is new.
 
 ### Added
 
+- Every command Fontaine runs — `shell`, `monitor`, hook commands, the status line, `!` commands and
+  `shell`-backed skill lines — runs with `bash -c` when a bash is found at startup, so bash syntax a
+  skill or a prompt assumes (here-strings, `$'…'`, `[[ … ]]`, arrays, `set -o pipefail`) works, and
+  falls back to `sh -c` when none is found. `FONTAINE_SHELL_PATH` overrides discovery off Windows and
+  must be an absolute path to an executable `bash` or `sh` file (anything else exits with code 2);
+  the `shell` and `monitor` descriptions and the killed-by-signal status line name the shell in
+  use, and a call sees its name as `$0` (#1043).
 - An `opencode-go` account shows its 5-hour, weekly and monthly Go subscription usage in the
   status bar, in the custom status line and in headless `result.account_usage`, read from
   `https://opencode.ai/zen/go/v1/usage` (a custom `base_url` reads `<base>/v1/usage` after a trailing

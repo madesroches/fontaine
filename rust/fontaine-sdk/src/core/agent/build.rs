@@ -297,6 +297,7 @@ fn register_tools(p: &Parts<'_>) -> Result<(), RuntimeError> {
         scrub_env: p.setup.scrub_env.clone(),
         set_env: tools::subprocess_env(p.config),
         shell_max_timeout_secs: p.config.shell.max_timeout_secs,
+        posix: p.setup.posix.clone(),
         git_bash: p.setup.git_bash.clone(),
         powershell: p.setup.powershell.clone(),
         results: p.results.clone(),

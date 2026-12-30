@@ -32,3 +32,18 @@ async fn the_configured_cap_reaches_the_shell_tool() {
     w.user_file("[shell]\nmax_timeout_secs = 900\n");
     assert!(shell_description(&w).await.contains("at most 900"));
 }
+
+#[tokio::test]
+async fn the_description_names_the_command_shell_in_use() {
+    let w = World::new();
+    assert!(shell_description(&w).await.contains("with `sh -c`"));
+
+    let mut w = World::new();
+    w.posix = fontaine_sdk::tools::command_shell::PosixShell::from_path(std::path::Path::new(
+        "/opt/bin/bash",
+    ));
+    let description = shell_description(&w).await;
+    assert!(description.contains("with `bash -c`"), "{description}");
+    assert!(description.contains("fresh `bash`"), "{description}");
+    assert!(!description.contains("`sh -c`"), "{description}");
+}

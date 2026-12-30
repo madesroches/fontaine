@@ -41,6 +41,7 @@ impl AgentRuntime {
         let settings = ShellSettings {
             scrub_env: self.setup.scrub_env.clone(),
             set_env: tools::subprocess_env(&self.config),
+            posix: self.setup.posix.clone(),
             git_bash: self.setup.git_bash.clone(),
             ..ShellSettings::default()
         };

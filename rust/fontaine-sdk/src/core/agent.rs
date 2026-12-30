@@ -14,6 +14,7 @@ use crate::agents::spawn;
 use crate::guardian::Profile;
 use crate::tools::builtins::Seen;
 use crate::tools::command_shell::CommandShell;
+use crate::tools::command_shell::PosixShell;
 use crate::tools::error_chain::chain;
 use crate::tools::gate::{CallView, ROOT_AGENT};
 use crate::tools::git_bash::GitBash;
@@ -141,6 +142,8 @@ pub struct AgentSetup {
     pub mode: PermissionMode,
     /// Variables the shell tool's child processes do not inherit.
     pub scrub_env: Vec<OsString>,
+    /// The POSIX command shell the `shell` tool, `monitor` and `!` lines run in.
+    pub posix: PosixShell,
     pub git_bash: Option<GitBash>,
     /// The `powershell` tool's interpreter, found on Windows; `None` leaves the tool out.
     pub powershell: Option<PowerShellSettings>,
@@ -309,15 +312,21 @@ pub struct AgentRuntime {
     final_shutdown: shutdown::Progress,
 }
 
-/// The shell hooks and the status line run in: `sh` off Windows, Git Bash when found, else
-/// PowerShell. Startup refuses to run on Windows with neither, so a session never gets here
-/// without one.
+/// The shell the hooks and the status line run in: the POSIX command shell off Windows, Git Bash
+/// when found, else PowerShell. Startup refuses to run on Windows with neither, so a session
+/// never gets here without one.
 pub(crate) fn command_shell(
+    posix: &PosixShell,
     git_bash: &Option<GitBash>,
     powershell: &Option<PowerShellSettings>,
 ) -> CommandShell {
-    CommandShell::select(cfg!(windows), git_bash.clone(), powershell.clone())
-        .expect("startup requires Git Bash or PowerShell on Windows")
+    CommandShell::select(
+        cfg!(windows),
+        posix.clone(),
+        git_bash.clone(),
+        powershell.clone(),
+    )
+    .expect("startup requires Git Bash or PowerShell on Windows")
 }
 
 /// Whether the POSIX `shell` tool is registered: always off Windows, with Git Bash on it.
@@ -333,6 +342,7 @@ pub(crate) struct Setup {
     home: Option<PathBuf>,
     data_dir: PathBuf,
     pub(crate) scrub_env: Vec<OsString>,
+    pub(crate) posix: PosixShell,
     pub(crate) git_bash: Option<GitBash>,
     pub(crate) powershell: Option<PowerShellSettings>,
     system_prompt: Option<String>,
@@ -879,7 +889,11 @@ impl AgentRuntime {
 
     /// The shell the status line command and hooks run in.
     pub fn command_shell(&self) -> CommandShell {
-        command_shell(&self.setup.git_bash, &self.setup.powershell)
+        command_shell(
+            &self.setup.posix,
+            &self.setup.git_bash,
+            &self.setup.powershell,
+        )
     }
 
     /// The roots the completion and ledger file indexes scan: the workspace, not the memory

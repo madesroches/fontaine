@@ -213,6 +213,21 @@ async fn the_asking_modes_keep_prompting_for_a_deletion() {
 }
 
 #[tokio::test]
+async fn bash_only_constructs_go_to_the_guardian() {
+    let (rig, fake) = repo_rig(&["a.txt", "b.txt"]);
+    for command in [
+        "sed -i $'s/a/b/' a.txt",
+        "rm {a,b}",
+        "[[ -f x ]] && sed -i 's/a/b/' a.txt",
+        "((1)); sed -i 's/a/b/' a.txt",
+        "for f in a.txt; do sed -i 's/a/b/' $f; done",
+        "sed -i 's/a/b/' <(echo a.txt)",
+    ] {
+        assert!(judged(&rig, &fake, command).await, "{command}");
+    }
+}
+
+#[tokio::test]
 async fn an_instruction_file_goes_to_the_guardian() {
     let (rig, fake) = repo_rig(&["AGENTS.md", ".github/ci.yml"]);
     assert!(judged(&rig, &fake, "sed -i 's/a/b/' AGENTS.md").await);

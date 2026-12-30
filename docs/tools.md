@@ -16,7 +16,7 @@ result passes one post-call step before the model sees it.
 | `write` | workspace write | Replaces a whole file. An existing file must have been read (or written) in this run, and is refused if it changed since; the record of what was read does not survive `--resume`/`--continue`, so read a file again before overwriting it in a resumed run. The file's earlier contents are saved first for [`/rewind`](checkpoints.md). |
 | `edit` | workspace write | Replaces text in a file. The file must have been read first. The file's earlier contents are saved first for [`/rewind`](checkpoints.md). |
 | `notebook_edit` | workspace write | Saves the notebook for [`/rewind`](checkpoints.md) first. Edits one cell of a Jupyter notebook (`.ipynb`): `replace` a cell's source (default), `insert` a new cell after `cell_id` (at the start when none) or `delete` a cell. Arguments: `path`, `cell_id`, `cell_type` (`code` or `markdown`; required to insert), `edit_mode`, `new_source`. Name a cell by its id, or `cell-N` (0-based) when it has none. Replacing a code cell clears its outputs. The notebook must have been read first, and is refused if it changed since. The rest of the notebook and its key order are kept; indentation other than spaces is normalized to nbformat's 1-space form, and number formatting outside the edited cell may be normalized (`1e-05` becomes `0.00001`). A `.ipynb` that does not parse as a notebook (invalid JSON, nbformat 3) is read as plain text. `edit` and `write` still work on a notebook but their descriptions point the model here. |
-| `shell` | arbitrary | Runs a shell command. On Windows only with Git Bash. A command still running at its timeout keeps running as a [background job](#background-jobs). Arguments: `command`, `timeout_secs`, `cwd`, `run_in_background`. |
+| `shell` | arbitrary | Runs a shell command: `bash -c` when a bash is found at startup, `sh -c` otherwise. On Windows only with Git Bash. A command still running at its timeout keeps running as a [background job](#background-jobs). Arguments: `command`, `timeout_secs`, `cwd`, `run_in_background`. |
 | `powershell` | arbitrary | Windows only: runs a [PowerShell](#powershell) command. A command still running at its timeout keeps running as a [background job](#background-jobs). Arguments: `command`, `timeout_secs`, `cwd`, `run_in_background`. Registered only when a PowerShell interpreter is found; without Git Bash it is the only command tool. |
 | `job_output` | read-only | Lists the [background jobs](#background-jobs) you started, or reads what one printed since it was last read, waiting for it to end if asked; on a [monitor](#monitor) it waits and reports status instead; on a subagent's id it [waits for it to end](agents.md#waiting-for-a-subagent). Arguments: `id`, `wait_secs` (no ceiling; default 0 for a job, until it ends for a subagent). The list and job ids are per agent: each agent sees only the jobs it started, and may also use the id of a subagent it started. |
 | `job_cancel` | arbitrary | Stops a background job or monitor with its whole process group, or a subagent you started, with its running descendants; stopping a subagent is final. Argument: `id`. Jobs and monitors: only the agent that started them; subagents: any agent that started them. |
@@ -274,11 +274,25 @@ are resolved.
 
 ## Shell
 
-`shell` runs `sh -c` in the root that holds its `cwd`, or where the last call left off when none is
-given (the primary root at the start).
+`shell` runs `bash -c` in the root that holds its `cwd`, or where the last call left off when none is
+given (the primary root at the start); `sh -c` when no bash was found.
 
+- **The shell.** On Linux and macOS the command shell is the first executable `bash` in the
+  `PATH` Fontaine started with, as an absolute path, so bash syntax a skill or a prompt assumes
+  (here-strings, `$'…'`, `[[ … ]]`, arrays, `set -o pipefail`) works. With no bash in that `PATH` the
+  shell is `sh -c`. `FONTAINE_SHELL_PATH` names the shell and overrides the search; it must be an
+  absolute path to an executable file whose name without its extension is `bash` or `sh`, and any
+  other value stops startup with exit code 2, because a command is read as bash before it runs and
+  a shell with other expansions, such as zsh's `=name`, would run text that was read as literal
+  words. The `PATH` searched is the one Fontaine started with, never
+  [`[env]`](configuration.md#env), so a configured `PATH` entry cannot swap the interpreter.
+  [Hook](hooks.md) commands, the [status line](tui.md#custom-status-line), [`!` commands](tui.md#shell-commands)
+  and a [skill](extensions.md#skills)'s `!` lines run the same shell. A call sees the shell's name,
+  `bash` or `sh`, as `$0`. Bash runs without rc files and with no `pipefail`; `BASH_ENV` and
+  exported functions in the environment are left as they are, like every other `[env]` entry. On
+  Windows the shell is Git Bash, and `FONTAINE_SHELL_PATH` is not consulted.
 - **The directory persists.** Only the working directory carries from one foreground call to the
-  next, per agent; variables, functions and exports do not, and each call is a fresh `sh`. `cd sub`
+  next, per agent; variables, functions and exports do not, and each call is a fresh shell. `cd sub`
   in one call means the next call starts in `sub`. Where a command ends is what is kept, so a call
   with an explicit `cwd` also moves it. A command that `exit`s, is replaced by `exec` or fails under
   `set -e` leaves it where it was. When the command ends outside every root, or in a directory

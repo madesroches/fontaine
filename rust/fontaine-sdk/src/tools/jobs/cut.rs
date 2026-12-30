@@ -375,21 +375,22 @@ pub fn stopped(forced: bool, remote: Option<&str>) -> String {
     }
 }
 
-/// The status line of a command that ended by a signal this tool did not send.
-fn killed(status: std::process::ExitStatus) -> String {
+/// The status line of a command that ended by a signal this tool did not send. `shell` names
+/// the shell the call started, as the caller writes it.
+fn killed(status: std::process::ExitStatus, shell: &str) -> String {
     #[cfg(unix)]
     if let Some(signal) = std::os::unix::process::ExitStatusExt::signal(&status) {
         let (name, why) = sent(signal);
         return format!(
             "[killed by {name} (signal {signal}), which this tool did not send: {why}. It was \
-             the process this call started here, `sh` or the last program it ran; when that \
+             the process this call started here, {shell} or the last program it ran; when that \
              program was a client of another machine, such as a remote shell, the command \
              there may still be running or may have finished, so check there before running \
              it again]"
         );
     }
     #[cfg(not(unix))]
-    let _ = status;
+    let _ = (status, shell);
     "[killed by a signal]".to_owned()
 }
 
@@ -415,11 +416,12 @@ fn sent(signal: i32) -> (&'static str, &'static str) {
     }
 }
 
-/// The status line of a command that exited on its own, and what it means as a fact.
-pub fn exit_line(status: std::process::ExitStatus) -> (String, ExitStatus) {
+/// The status line of a command that exited on its own, and what it means as a fact. `shell`
+/// names the shell the call started, for the line of a command a signal killed.
+pub fn exit_line(status: std::process::ExitStatus, shell: &str) -> (String, ExitStatus) {
     match status.code() {
         Some(code) => (format!("[exit code {code}]"), ExitStatus::Exited(code)),
-        None => (killed(status), ExitStatus::Signaled),
+        None => (killed(status, shell), ExitStatus::Signaled),
     }
 }
 

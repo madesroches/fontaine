@@ -51,11 +51,15 @@ fn state_line(id: &str, age: Duration, end: Option<&EndInfo>) -> String {
     }
 }
 
+/// How a job ended, in words. A job record names no shell, so a signal line says "the shell".
 fn how_it_ended(info: &EndInfo) -> String {
     match info.end {
         End::Exited(status) => match status.code() {
             Some(code) => format!("exit code {code}"),
-            None => cut::exit_line(status).0.trim_matches(['[', ']']).to_owned(),
+            None => cut::exit_line(status, "the shell")
+                .0
+                .trim_matches(['[', ']'])
+                .to_owned(),
         },
         _ => info.describe(),
     }
@@ -514,7 +518,7 @@ impl Tool for MonitorTool {
         json!({
             "type": "object",
             "properties": {
-                "command": { "type": "string", "description": "The command line to run with `sh -c`." },
+                "command": { "type": "string", "description": format!("The command line to run with `{} -c`.", self.shell.posix.name) },
                 "description": { "type": "string", "description": "A few words saying what is watched, shown with each notification." },
                 "timeout_secs": { "type": "integer", "minimum": 1, "maximum": MAX_MONITOR_SECS, "description": "Seconds before the monitor is stopped. Omit to run until the command ends." },
             },

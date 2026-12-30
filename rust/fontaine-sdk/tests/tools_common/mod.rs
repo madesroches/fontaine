@@ -110,6 +110,17 @@ pub fn scope(primary: &Path, added: &[&Path]) -> Arc<Scope> {
     ))
 }
 
+/// The `bash` startup discovery finds on this host, or `None` when it finds no bash: the tests
+/// that need bash-only syntax are skipped on such a machine.
+#[cfg(unix)]
+pub fn discovered_bash() -> Option<fontaine_sdk::tools::command_shell::PosixShell> {
+    let probe = fontaine_sdk::tools::git_bash::Probe::process();
+    match fontaine_sdk::tools::command_shell::discover(&probe) {
+        Ok(found) if found.name == "bash" => Some(found),
+        _ => None,
+    }
+}
+
 pub fn env_with(scope: Arc<Scope>, gate: Arc<dyn ToolGate>) -> BuiltinEnv {
     BuiltinEnv {
         scope,

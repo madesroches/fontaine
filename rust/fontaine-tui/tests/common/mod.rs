@@ -495,6 +495,7 @@ impl World {
             memory_root: None,
             mode: self.mode,
             scrub_env: vec![],
+            posix: fontaine_sdk::tools::command_shell::PosixShell::sh(),
             git_bash: git_bash(),
             powershell: None,
             system_prompt: None,
@@ -866,6 +867,7 @@ fn git_bash() -> Option<fontaine_sdk::tools::git_bash::GitBash> {
     let probe = fontaine_sdk::tools::git_bash::Probe {
         env: &|name| std::env::var_os(name),
         is_file: &|path| path.is_file(),
+        is_executable: &fontaine_sdk::tools::git_bash::is_executable,
         read_file: &|path| std::fs::read_to_string(path).ok(),
     };
     fontaine_sdk::tools::git_bash::discover(&probe).ok()

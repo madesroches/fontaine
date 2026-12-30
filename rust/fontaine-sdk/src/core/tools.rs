@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use crate::tools::builtins::{self, BuiltinEnv, Registered, Seen, ShellSettings};
 use crate::tools::checkpoint::PreImages;
+use crate::tools::command_shell::PosixShell;
 use crate::tools::gate::ToolGate;
 use crate::tools::git_bash::GitBash;
 use crate::tools::guarded::{Guard, GuardedTool, guard_callback};
@@ -97,6 +98,8 @@ pub struct RegistryParams {
     pub set_env: Vec<(OsString, OsString)>,
     /// The ceiling on a model-requested `shell` timeout, in seconds.
     pub shell_max_timeout_secs: u64,
+    /// The POSIX command shell the `shell` and `monitor` tools run in.
+    pub posix: PosixShell,
     pub git_bash: Option<GitBash>,
     /// The interpreter of the `powershell` tool; with none, there is no such tool.
     pub powershell: Option<PowerShellSettings>,
@@ -196,6 +199,7 @@ pub fn registry(params: RegistryParams) -> Result<Vec<Registered>, String> {
         shell: ShellSettings {
             scrub_env: params.scrub_env,
             set_env: params.set_env,
+            posix: params.posix,
             git_bash: params.git_bash,
             max_timeout_secs: params.shell_max_timeout_secs,
             powershell: params.powershell,

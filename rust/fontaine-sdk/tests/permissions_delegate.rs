@@ -314,7 +314,7 @@ mod callback_hooks {
     use fontaine_sdk::core::user_hooks::{
         CallbackHook, HookDeps, HookProcess, HookTransport, UserHook,
     };
-    use fontaine_sdk::tools::command_shell::CommandShell;
+    use fontaine_sdk::tools::command_shell::{CommandShell, PosixShell};
     use futures::future::BoxFuture;
 
     use super::*;
@@ -338,7 +338,7 @@ mod callback_hooks {
         let process = Arc::new(HookProcess {
             scrub_env: Vec::new(),
             set_env: Vec::new(),
-            shell: CommandShell::Sh,
+            shell: CommandShell::Posix(PosixShell::sh()),
             project_dir: std::env::temp_dir(),
         });
         Arc::new(UserHook::callback(

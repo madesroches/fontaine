@@ -32,6 +32,7 @@ use crate::core::tools;
 use crate::core::trust;
 use crate::core::workspace::{self, RootSource};
 use crate::error::EmbedError;
+use crate::tools::command_shell::PosixShell;
 use crate::tools::error_chain::chain;
 use crate::tools::git_bash::GitBash;
 use crate::tools::powershell::PowerShellSettings;
@@ -188,6 +189,7 @@ pub struct SessionPrep {
     pub memory_root: Option<PathBuf>,
     pub mode: PermissionMode,
     pub scrub_env: Vec<OsString>,
+    pub posix: PosixShell,
     pub git_bash: Option<GitBash>,
     pub powershell: Option<PowerShellSettings>,
     pub home: Option<PathBuf>,
@@ -203,9 +205,11 @@ pub struct SessionPrep {
     pub warnings: Vec<Notice>,
 }
 
-/// The shells found at startup.
+/// The shells found at startup: the POSIX command shell everywhere, plus Git Bash and
+/// PowerShell on Windows.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Shells {
+    pub posix: PosixShell,
     pub git_bash: Option<GitBash>,
     pub powershell: Option<PowerShellSettings>,
 }
@@ -224,11 +228,13 @@ pub fn choose_shells(
     use crate::tools::powershell::OVERRIDE_VAR as POWERSHELL_VAR;
     match (git_bash, powershell) {
         (Ok(git_bash), powershell) => Ok(Shells {
+            posix: PosixShell::sh(),
             git_bash: Some(git_bash),
             powershell,
         }),
         (Err(e @ GitBashError::BadOverride(_)), _) => Err(e.to_string()),
         (Err(GitBashError::NotFound), Some(powershell)) => Ok(Shells {
+            posix: PosixShell::sh(),
             git_bash: None,
             powershell: Some(powershell),
         }),
@@ -244,12 +250,14 @@ pub fn choose_shells(
     }
 }
 
-/// Git Bash and PowerShell on Windows; elsewhere neither, since `sh` is native.
+/// Git Bash and PowerShell on Windows; elsewhere the POSIX command shell alone, since Git Bash
+/// and PowerShell do not exist there.
 #[cfg(windows)]
 fn shells(env: &Environment) -> Result<Shells, EmbedError> {
     let git_bash = crate::tools::git_bash::discover(&crate::tools::git_bash::Probe {
         env: &*env.env,
         is_file: &|path| path.is_file(),
+        is_executable: &crate::tools::git_bash::is_executable,
         read_file: &|path| std::fs::read_to_string(path).ok(),
     });
     let powershell = crate::tools::powershell::discover(&crate::tools::powershell::Probe {
@@ -261,9 +269,22 @@ fn shells(env: &Environment) -> Result<Shells, EmbedError> {
     choose_shells(git_bash, powershell, powershell_override).map_err(EmbedError::config)
 }
 
+/// The `bash` found at startup, or `sh` when none was. A `FONTAINE_SHELL_PATH` that names
+/// something else is an error rather than a reason to keep looking. The `PATH` searched is the
+/// startup environment's, never `[env]`.
 #[cfg(not(windows))]
-fn shells(_env: &Environment) -> Result<Shells, EmbedError> {
-    Ok(Shells::default())
+fn shells(env: &Environment) -> Result<Shells, EmbedError> {
+    let posix = crate::tools::command_shell::discover(&crate::tools::git_bash::Probe {
+        env: &*env.env,
+        is_file: &|path| path.is_file(),
+        is_executable: &crate::tools::git_bash::is_executable,
+        read_file: &|path| std::fs::read_to_string(path).ok(),
+    })
+    .map_err(EmbedError::config_from)?;
+    Ok(Shells {
+        posix,
+        ..Shells::default()
+    })
 }
 
 /// Opens, copies or creates the session `params` asks for. `record_resume` is whether starting
@@ -377,6 +398,7 @@ pub fn prepare_session(
     warnings: &mut Vec<Notice>,
 ) -> Result<(SessionPrep, Option<Scratch>), EmbedError> {
     let Shells {
+        posix,
         git_bash,
         powershell,
     } = shells(p.env)?;
@@ -484,6 +506,7 @@ pub fn prepare_session(
         memory_root,
         mode: p.mode,
         scrub_env: tools::scrubbed_env(config, p.env.env_names.clone()),
+        posix,
         git_bash,
         powershell,
         home,
@@ -647,6 +670,7 @@ pub fn agent_setup(
         memory_root: prep.memory_root,
         mode: prep.mode,
         scrub_env: prep.scrub_env,
+        posix: prep.posix,
         git_bash: prep.git_bash,
         powershell: prep.powershell,
         system_prompt: p.system_prompt,
@@ -783,6 +807,7 @@ mod tests {
             assert_eq!(
                 chosen,
                 Shells {
+                    posix: PosixShell::sh(),
                     git_bash: Some(git()),
                     powershell
                 }
@@ -796,6 +821,7 @@ mod tests {
         assert_eq!(
             chosen,
             Shells {
+                posix: PosixShell::sh(),
                 git_bash: None,
                 powershell: Some(pwsh())
             }
