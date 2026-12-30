@@ -14,9 +14,9 @@ All notable changes are recorded here. The format follows
   `shell`-backed skill lines — runs with `bash -c` when a bash is found at startup, so bash syntax a
   skill or a prompt assumes (here-strings, `$'…'`, `[[ … ]]`, arrays, `set -o pipefail`) works, and
   falls back to `sh -c` when none is found. `FONTAINE_SHELL_PATH` overrides discovery off Windows and
-  must name a `bash` or `sh` file (any other name exits with code 2); the `shell` and `monitor`
-  descriptions and the killed-by-signal status line name the shell in use, and a call sees its name
-  as `$0` (#1043).
+  must be an absolute path to an executable `bash` or `sh` file (anything else exits with code 2);
+  the `shell` and `monitor` descriptions and the killed-by-signal status line name the shell in
+  use, and a call sees its name as `$0` (#1043).
 - An `opencode-go` account shows its 5-hour, weekly and monthly Go subscription usage in the
   status bar, in the custom status line and in headless `result.account_usage`, read from
   `https://opencode.ai/zen/go/v1/usage` (a custom `base_url` reads `<base>/v1/usage` after a trailing
