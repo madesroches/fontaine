@@ -23,7 +23,7 @@ for every call site so there is a single command shell throughout (#1043).
   `:207`); the tracked wrapper's `$0` is the literal `"sh"` (`:203`). `ShellTool::run` — the path
   `!` lines take through `core/user_shell.rs:59` — delegates to rig's `Shell::run`, which spawns
   `OsStr::new("sh")` inside rig-tools (`shell.rs:216`) and cannot be told otherwise. The tool
-  description says "with `sh -c`" and "a fresh `sh`" (`shell_tool.rs:440`, `:449`).
+  description says "with `sh -c`" and "a fresh `sh`" (`shell_tool.rs:440`, `:451`).
 - `tools/jobs/tools.rs:545` `MonitorTool` launches through `ShellTool::launch`, so it inherits
   whatever `launch` does; its `command` parameter description says "run with `sh -c`" (`:517`).
 - Discovery exists only for Windows: `git_bash::discover` and `powershell::discover` run in
@@ -134,8 +134,9 @@ through the same gate, and the classifier's bash assumptions are what it already
    change `CommandShell::Sh` to `Posix(PosixShell)` and `select` to take it; update `invocation`
    and the module doc.
 2. `assemble.rs`: `Shells.posix`; `shells()` discovers bash on non-Windows (error → exit 2);
-   thread through `SessionPrep` and into `AgentSetup`. `core/agent.rs`: `Setup`, `command_shell`,
-   `posix_shell` unchanged.
+   thread through `SessionPrep` and into `AgentSetup`. `core/agent.rs`: `Setup` gains the posix
+   shell and `command_shell` takes it (only the bool helper `posix_shell` is unchanged), updating
+   its call sites at `core/agent.rs:881` and `core/agent/setup.rs:852`.
 3. `core/tools.rs` `RegistryParams` + `tools/shell_tool.rs` `ShellSettings` gain `posix`;
    `core/agent/build.rs:300` and `core/agent/setup.rs:1039` pass it; `core/user_shell.rs` builds
    its `ShellSettings` the same way; the in-repo `CommandShell::Sh`, `select` and struct-literal
@@ -151,8 +152,8 @@ through the same gate, and the classifier's bash assumptions are what it already
    `ShellSettings` fields.
 8. `tasks/fontaine_harness_plan.md`, `## Decisions` → `### Tools`, at the end of the subsection:
    this plan's `## Decisions` lines for the change (bash when found, `FONTAINE_SHELL_PATH`
-   override, `sh` fallback), the Claude Code comparison and `ShellTool::run` moving off rig's
-   shell, verbatim.
+   override, `sh` fallback), the Claude Code comparison, `ShellTool::run` moving off rig's shell
+   and the `/memory` editor wrapper keeping `sh -c`, verbatim.
 
 ## Files to Modify
 
@@ -179,13 +180,6 @@ through the same gate, and the classifier's bash assumptions are what it already
 - **Thread a discovered path rather than resolve `bash` per spawn.** A per-spawn `PATH` lookup is
   less code, but it would pick a `bash` from `[env] PATH` and make the shell in use depend on
   config; startup discovery keeps one shell per session and matches the Git Bash precedent.
-- **Reimplement `ShellTool::run` instead of passing bash through rig.** rig-tools hardcodes `sh`
-  in its own spawn and offers no hook for the program; wrapping the command as `sh -c 'exec bash
-  -c "$1"'` would change `$0`/`$@` and add a second parse. `PowerShellTool::run` already shows the
-  `launch` + `Jobs` shape, so the cost is a deleted call, not new machinery.
-- **Do not source rc files.** Claude Code sources `~/.bashrc` for bash and captures aliases and
-  options. Sourcing user rc files in a gated tool would run unreviewed code on every call and
-  change what the guardian sees; out of scope here.
 - **Leave the environment alone.** Bash reads `BASH_ENV` if the user's environment sets it and
   exports `BASH_FUNC_*` functions; both are the user's own environment, the same as for any
   command they run, and scrubbing them is an `[env]` decision, not a shell-selection one.
@@ -194,21 +188,23 @@ through the same gate, and the classifier's bash assumptions are what it already
 
 ## Decisions
 
-- Bash is the command shell when one is found at startup, `FONTAINE_SHELL_PATH` overrides discovery
-  and `sh` is the fallback, for the `shell` tool, `monitor`, hook commands, the status line, `!`
-  lines and `shell`-backed skill lines alike (#1043).
-- Fontaine runs a fresh non-interactive `bash -c` without sourcing rc files, where Claude Code's
-  published Tools reference says it sources `~/.bashrc`/`~/.zshrc` and applies the captured
-  aliases and options (2026-12-30; see Open Questions).
-- `ShellTool::run` is reimplemented over `launch` + a local `Jobs` instead of rig's hardcoded
-  `sh`, so `!` lines run the same shell as the tool.
-- The `/memory` editor wrapper keeps `sh -c`: it is the user's own editor launcher, not a
-  model-run command, and outside the issue's scope (2026-12-30).
+- 2026-12-30: (#1043) Bash is the command shell when one is found at startup,
+  `FONTAINE_SHELL_PATH` overrides discovery and `sh` is the fallback, for the `shell` tool,
+  `monitor`, hook commands, the status line, `!` lines and `shell`-backed skill lines alike.
+- 2026-12-30: (#1043) Fontaine runs a fresh non-interactive `bash -c` without sourcing rc files,
+  where Claude Code's published Tools reference says it sources `~/.bashrc`/`~/.zshrc` and
+  applies the captured aliases and options (see Open Questions).
+- 2026-12-30: (#1043) `ShellTool::run` is reimplemented over `launch` + a local `Jobs` instead
+  of rig's hardcoded `sh`, which offers no hook for the program, so `!` lines run the same shell
+  as the tool.
+- 2026-12-30: (#1043) The `/memory` editor wrapper keeps `sh -c`: it is the user's own editor
+  launcher, not a model-run command, and outside the issue's scope.
 
 ## Documentation
 
 - `docs/tools.md` § Shell: which shell each platform runs (`bash -c` when bash is found, `sh -c`
-  otherwise; Git Bash on Windows), `FONTAINE_SHELL_PATH`, the `$0` a tracked call sees.
+  otherwise; Git Bash on Windows), `FONTAINE_SHELL_PATH` (consulted off Windows only), the `$0` a
+  tracked call sees.
 - `docs/hooks.md` (the `command` field row), `docs/tui.md` (the status line): the same shell as
   `shell`.
 - `tasks/design/platforms.md`: the POSIX command-shell discovery — `bash` on `PATH`,
@@ -249,11 +245,12 @@ Integration tests, SDK-level (`fontaine-sdk/tests/`):
 
 Integration tests, headless (`fontaine/tests/`):
 
-- `headless_tools.rs`: a scripted `shell` call running `echo $0; echo $BASH_VERSION` has a tool
-  result naming `bash` and a version, skipped when the host discovery yields `sh` (the scripted
-  wiremock endpoint needs no live provider).
-- `headless_smoke.rs`: `Sandbox::new()` with `set_env("FONTAINE_SHELL_PATH", "/nonexistent")`
-  exits 2 with stderr naming `FONTAINE_SHELL_PATH`, before any model work.
+- `headless_tools.rs` (`#[cfg(unix)]`): a scripted `shell` call running `echo $0; echo
+  $BASH_VERSION` has a tool result naming `bash` and a version, skipped when the host discovery
+  yields `sh` (the scripted wiremock endpoint needs no live provider).
+- `headless_smoke.rs` (`#[cfg(unix)]`): `Sandbox::new()` with
+  `set_env("FONTAINE_SHELL_PATH", "/nonexistent")` exits 2 with stderr naming
+  `FONTAINE_SHELL_PATH`, before any model work.
 
 ## Open Questions
 
@@ -267,3 +264,12 @@ Integration tests, headless (`fontaine/tests/`):
   fresh `bash -c` with no rc files — or does the maintainer run that probe first? The code cannot
   settle it: the answer is what the official CLI does on a live host, which only the probe or the
   maintainer can establish.
+- **`FONTAINE_SHELL_PATH` restriction (`requires user judgment`).** The classifier parses in bash
+  mode (`preclassify.rs` and `shell_edit.rs` both use `ParserOptions::default()`), yet the
+  override may name any shell, and one such as `zsh` expands `=name` to a command's path — a
+  construct bash-mode parsing reads as an ordinary literal word, so `rm =ls` could take the
+  `shell_edit` fast path as an in-root deletion while zsh deletes `/usr/bin/ls`. Should the
+  override accept only a `bash`/`sh` executable, rejecting any other name at startup, or should
+  the plan drop the "`FONTAINE_SHELL_PATH` cannot widen anything" sentence and record the risk as
+  accepted? The code cannot settle it: the choice is between narrowing the override and accepting
+  a shell-dependent bypass.
