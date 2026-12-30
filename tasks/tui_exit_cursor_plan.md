@@ -53,13 +53,17 @@ and handed out by `Screen::chrome_top()`. A frame that fails to draw leaves the 
 
 **Exit erases from the published row down and parks the cursor on the last row.**
 
-- `Screen::clear_live` erases from the published row instead of the frame area's top, down to the
-  terminal's current height (no rows when the published row is at or below that height), then parks
-  the cursor at `(0, height - 1)`. In the orderly exit the final `commit_all` frame has committed
-  the transcript into scrollback, so this erases the box, the status bar and any open prompt below
-  the transcript, while the padding above them is already blank. In
-  `/memory`'s editor handover (`suspend`, `lib.rs:960`) it leaves the held transcript tail
-  visible while the editor runs rather than blanking it.
+- `Screen::clear_live` is the exit path: it erases from the published row instead of the frame
+  area's top, down to the terminal's current height (no rows when the published row is at or below
+  that height), then parks the cursor at `(0, height - 1)`. In the orderly exit the final
+  `commit_all` frame has committed the transcript into scrollback, so this erases the box, the
+  status bar and any open prompt below the transcript, while the padding above them is already
+  blank.
+- The child handover keeps what it does today, in `Screen::clear_for_child`: erase the live area
+  from the frame area's top and leave the cursor there. `suspend` (`lib.rs:960`) hands the terminal
+  to plain-stdout children (`/memory`'s editor, the login CLI), and a cursor parked on the last row
+  would have the child's first newline scroll the held transcript rows into history, which `resume`
+  then draws and `commit_within` commits a second time.
 - The watchdog erases the same rows straight on stdout, since it may not touch the screen or its
   backend: `screen::erase_live_on_stdout(top)` reads the terminal's current height
   (`crossterm::terminal::size()`) and writes `MoveTo(0, row)` + `Clear(CurrentLine)` for every row
@@ -96,6 +100,10 @@ quit latches ──► on_quit(deadline) ──► ExitWatchdog armed with resto
      `top..height` (no rows when `top >= height`); `Screen::clear_live` erases from
      `chrome_top().row()` to that height, then parks the cursor at `(0, height - 1)`; its doc
      comment says it erases from the published row down and leaves the cursor on the last row.
+   - Add `Screen::clear_for_child`, unchanged from today's `clear_live`: erase from the frame area's
+     top to the terminal height and park the cursor at `(0, top)`; its doc comment says it leaves
+     the cursor at the top of the erased rows for a child process. `suspend` (`lib.rs:960`) calls
+     it in place of `clear_live`.
    - Add `erase_rows_to` (writer-based) and `pub fn erase_live_on_stdout(top: u16)`.
 3. `rust/fontaine-tui/src/lib.rs`: keep the `ChromeTop` clone from the screen `run` builds
    (`lib.rs:927`) and pass it through `on_quit` into the watchdog's restore closure (`lib.rs:994`),
@@ -116,7 +124,8 @@ quit latches ──► on_quit(deadline) ──► ExitWatchdog armed with resto
    disabling raw mode), so the bytes and the cursor row can be checked in a real terminal. Add
    `exit` to the mode list in the example's module doc comment.
 6. `rust/fontaine-tui/src/screen/tests.rs`: the tests below, plus a `Harness::cursor()` accessor
-   reading the emulator's cursor.
+   reading the emulator's cursor for the emulator-based tests; the two `TestBackend` exit tests
+   read `screen.backend().cursor_position()` instead.
 7. Documentation and the master plan's Decisions line (see Documentation).
 
 ## Files to Modify
@@ -139,6 +148,13 @@ quit latches ──► on_quit(deadline) ──► ExitWatchdog armed with resto
   never reached scrollback.
 - 2026-12-29: The cursor is parked on the terminal's last row rather than at the top of the erased
   rows.
+- AFK: The `suspend` handover keeps today's erase from the frame area's top with the cursor left
+  there, through a separate `Screen::clear_for_child`; parking `clear_live`'s cursor on the last row
+  there would have a plain-stdout child scroll the held transcript rows into history and have them
+  drawn and committed a second time.
+- AFK: The two `TestBackend` exit tests assert the cursor through
+  `screen.backend().cursor_position()`, since `Harness::cursor()` reads the emulated harness they do
+  not use.
 
 ## Documentation
 
@@ -171,10 +187,13 @@ Unit tests in `rust/fontaine-tui/src/screen/tests.rs`:
   the same row.
 - `clear_live` in the emulated harness after `commit_all`: the transcript rows (visible and in
   scrollback) are unchanged, every row from the published row down is blank, and the emulator's
-  cursor is at `(height - 1, 0)`.
+  cursor is at `(height - 1, 0)`, read through the `Harness::cursor()` accessor.
+- `clear_for_child` blanks the live area from its top and leaves the emulator's cursor at that top
+  row, so a child writing there does not scroll the transcript rows above it into history.
 - `clear_live_keeps_scrollback_and_blanks_the_live_rows` and
-  `leaving_without_committing_loses_nothing_that_was_committed` also assert
-  `harness.cursor() == (height - 1, 0)`, read through the emulator `Harness::cursor()` accessor.
+  `leaving_without_committing_loses_nothing_that_was_committed` are built on `Screen<TestBackend>`
+  rather than the emulated harness, so they assert
+  `screen.backend().cursor_position() == Position::new(0, height - 1)`.
 
 ## Manual Verification
 
