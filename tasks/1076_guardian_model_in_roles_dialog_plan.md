@@ -72,7 +72,9 @@ pub fn guardian_row(config: &Config, user_model: Option<&str>) -> RoleRow
 - Row name: **`guardian model`** — no role can have it (`valid_role_name` allows no space), so
   `RolesScreen::new`'s by-name lookup, `add_role`'s `rows.iter().position(|r| r.name == name)` and
   `defined()` need no kind-aware variants and an existing `[models.roles] guardian` role keeps
-  working beside it. `/roles guardian model` and the shortcut open it by that name.
+  working beside it. `/roles guardian model` and the shortcut open it by that name. `add_role`'s
+  sort-insert scan considers only `RowKind::Role` rows, so a new role whose name byte-sorts before
+  `guardian model` still lands after the guardian row.
 - `builtin: false`, `used_for: None`, `when_undefined: Some("the highest-ranked validated guardian
   model your accounts offer, else the main model")`, `used_by`/`fallback_files` empty,
   `session_on: false`, `entries` = the winning `[guardian] model` (the merged value when a higher
@@ -122,12 +124,12 @@ pub enum GuardianOrigin { Pinned, ValidatedDefault, MainFallback }
 ```
 
 `RolesScreen::new(rows, target, serving, guardian)` and `RolesOutcome::Rows { rows, serving,
-guardian }` carry it. `ui/roles.rs` derives it from the session, not from
-`runtime.models.guardian_choice` (which goes stale after `use_guardian`, a `&self` call):
-`origin` is `Pinned` when the effective pinned value (the winning `guardian.model`, higher scope
-included) equals `running`, else `MainFallback` when
-`running` is the main model's reference, else `ValidatedDefault`; `unavailable` is
-`runtime.state.guardian().unavailable_reason()`.
+guardian }` carry it. `ui/roles.rs` derives it from the session: `origin` is `Pinned` when the
+effective pinned value (the winning `guardian.model`, higher scope included) equals `running`;
+else `MainFallback` when `runtime.models.guardian_choice == GuardianChoice::MainFallback`; else
+`ValidatedDefault`. The pinned check runs first because `use_guardian` (a `&self` call that
+leaves `guardian_choice` stale) persists its pick to `[guardian] model`, so it is caught
+there. `unavailable` is `runtime.state.guardian().unavailable_reason()`.
 
 The detail pane for the guardian row renders the generic lines with the guardian's words and adds
 the live ones:
@@ -183,7 +185,7 @@ method that mirrors `guardian_model()`'s save path and the SDK gains one method:
 /// with no credential gives an unavailable guardian rather than an error.
 pub async fn set_guardian_choice(&mut self, model: Option<&str>) -> Result<Switched, RuntimeError>
 
-/// `/guardian-model <arg>` and the SDK's own surface. Kept as it is.
+/// The `Some` form of `set_guardian_choice`, kept for SDK callers.
 pub async fn set_guardian_model(&mut self, text: &str) -> Result<Switched, RuntimeError> {
     self.set_guardian_choice(Some(text)).await
 }
@@ -237,8 +239,11 @@ pub async fn set_guardian_model(&mut self, text: &str) -> Result<Switched, Runti
   `ConfigKey::OpenPicker`/`SessionChange::OpenPicker` lose their payload and `open_config_picker`
   just opens the main picker. `Running.guardian_model` stays for the row's effective value.
 - **Advice strings.** `core/models.rs:1009`'s hint and its readers
-  (`transcript/tests.rs`, `core/agent.rs`/`accounts.rs` module comments) say
+  (`rust/fontaine-sdk/tests/models.rs:480`, `core/agent.rs`/`accounts.rs` module comments), and
+  `ui/mod.rs:808`'s `fix it with /guardian-model` advice, say
   `set `[guardian] model`, or pick one in the roles dialog (/roles)` instead of `/guardian-model`.
+  `transcript/tests.rs`'s fixture hardcodes its own hint and pins nothing from the SDK; refreshing
+  its text to match is optional.
 
 ## Implementation Steps
 
@@ -252,16 +257,18 @@ pub async fn set_guardian_model(&mut self, text: &str) -> Result<Switched, Runti
 3. **TUI screen.** `roles_screen.rs`: `GuardianState`/`GuardianOrigin`, `GuardianState` in
    `new`/`Rows`, `RolesKey::{PickGuardian, SaveGuardian}`, `Draft.kind`, the guardian branch in
    `list_key`/`start_rename`/`start_delete`/`entries_key`/`pick_entry`/`save`/`finish`,
+   `add_role`'s sort-insert scan filtered to `RowKind::Role` rows,
    the group-heading logic in `list` (the `yours` heading is still printed above `+ add role` when
    the user has no roles of their own), the guardian's `detail` and `state_text`/`footer` wording.
 4. **TUI host.** `ui/roles.rs`: build the guardian row plus the fresh user-file value in
-   `role_rows`, derive `GuardianState`, add `RolesKey::PickGuardian` → a guardian picker, and
+   `role_rows`, derive `GuardianState`, add `pick_guardian_entry` (beside `pick_role_entry`) and
+   `RolesKey::PickGuardian` → it, and
    `RolesKey::SaveGuardian` → `set_guardian_choice` + notices + refresh; `entry_roles` filters to
    `RowKind::Role` rows so the guardian row never enters the role-entry picker's roles group.
    `model_picker.rs`: `GuardianEntry`, typed row and footer; `recent.rs`; `view.rs:522`.
 5. **TUI commands and config.** `ui/mod.rs:1359` dispatch, `commands.rs` description and device
-   refusal, `ui/commands/model.rs` (remove `guardian_model`/`open_guardian_picker`, new
-   `pick_guardian_entry`, `apply_pick`), `core/config_catalog.rs` (`Edit::OpenRoles(Option<..>)`,
+   refusal, `ui/commands/model.rs` (remove `guardian_model`/`open_guardian_picker`, adjust
+   `apply_pick`), `core/config_catalog.rs` (`Edit::OpenRoles(Option<..>)`,
    `Edit::Picker` without `ModelSlot`, the `guardian.model` row), `config_panel.rs`,
    `ui/commands/config.rs`, `ui/actions.rs`, `app.rs` (`SessionChange::OpenRoles(Option<&'static str>)`,
    `SessionChange::OpenPicker`).
@@ -328,7 +335,8 @@ are reachable by calling `roles::guardian_row` and `RolesScreen` with constructe
 - `roles_screen.rs`: the `session` heading at wide and narrow widths and the row's state/preview
   text; the `yours` heading above `+ add role` when the user has no roles of their own; `unset` vs
   `pinned`; the detail's `Running` line for each origin and the `⚠ unavailable:` line; `r` and `d`
-  refused; reorder refused; a pick replaces the single entry; Del then Enter asks for
+  refused; reorder refused; adding a role named before `guardian model` leaves the guardian row
+  first; a pick replaces the single entry; Del then Enter asks for
   `SaveGuardian(None)`; an unchanged draft does not save; a read-only row refuses `a` and save.
 - `ui/roles.rs`: the guardian state derived from the session (pinned, default, main fallback,
   unavailable) — the pure parts of that helper.
