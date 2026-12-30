@@ -120,16 +120,19 @@ pub struct GuardianState {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GuardianOrigin { Pinned, ValidatedDefault, MainFallback }
-// labels: "pinned by `[guardian] model`", "$guardian_default", "follows the main model"
+// labels: "pinned by `[guardian] model` or /guardian-model", "$guardian_default",
+//         "follows the main model"
 ```
 
 `RolesScreen::new(rows, target, serving, guardian)` and `RolesOutcome::Rows { rows, serving,
 guardian }` carry it. `ui/roles.rs` derives it from the session: `origin` is `Pinned` when the
-effective pinned value (the winning `guardian.model`, higher scope included) equals `running`;
-else `MainFallback` when `runtime.models.guardian_choice == GuardianChoice::MainFallback`; else
-`ValidatedDefault`. The pinned check runs first because `use_guardian` (a `&self` call that
-leaves `guardian_choice` stale) persists its pick to `[guardian] model`, so it is caught
-there. `unavailable` is `runtime.state.guardian().unavailable_reason()`.
+effective pinned value (the winning `guardian.model`, higher scope included) equals `running` **or**
+`runtime.models.guardian_choice == GuardianChoice::Pinned`; else `MainFallback` when the choice is
+`GuardianChoice::MainFallback`; else `ValidatedDefault`. The value check also catches
+`use_guardian` (a `&self` call that leaves `guardian_choice` stale but persists its pick to
+`[guardian] model`). The `Pinned` label names provenance only; whether the settings file holds
+the key is the row's `defined_in`/state column. `unavailable` is
+`runtime.state.guardian().unavailable_reason()`.
 
 The detail pane for the guardian row renders the generic lines with the guardian's words and adds
 the live ones:
@@ -141,7 +144,7 @@ Not defined: the highest-ranked validated guardian model your accounts offer, el
 Model
    1  cloud/judge-b    ● running
     + choose a model
-Running      cloud/judge-b · pinned by `[guardian] model`
+Running      cloud/judge-b · pinned by `[guardian] model` or /guardian-model
 ⚠ unavailable: the guardian's account `work` is not signed in                                 (when it is)
 ```
 
@@ -226,7 +229,8 @@ pub async fn set_guardian_model(&mut self, text: &str) -> Result<Switched, Runti
   `$main` and `$guardian_default` are not valid there). The picker's `current` is the live
   guardian's reference. The picker's header is
   `the guardian's model · running <ref>`; it has no `manage accounts…` row, as `RoleEntry` has
-  none, since `/accounts` would drop the draft. `view.rs:522`'s title match follows the rename.
+  none, since `/accounts` would drop the draft. `view.rs:523`'s title becomes
+  `PickerPurpose::GuardianEntry => "guardian model"`.
 - **`/guardian-model`.** A shortcut: no argument → `open_roles(runtime, Some("guardian model"))`;
   an argument → an error notice saying the command opens the roles dialog on the guardian and takes
   no model there. Its `Builtin` description becomes `open the roles dialog on the guardian's model`
@@ -247,6 +251,9 @@ pub async fn set_guardian_model(&mut self, text: &str) -> Result<Switched, Runti
   (`rust/fontaine-sdk/tests/models.rs:480`, `core/agent.rs`/`accounts.rs` module comments), and
   `ui/mod.rs:808`'s `fix it with /guardian-model` advice, say
   `set `[guardian] model`, or pick one in the roles dialog (/roles)` instead of `/guardian-model`.
+  `core/models.rs:533`'s `GuardianChoice::Pinned` doc comment (`` `[guardian] model` or
+  `/guardian-model` named it ``) rewords to name the roles dialog instead, since the command no
+  longer takes a model.
   `transcript/tests.rs`'s fixture hardcodes its own hint and pins nothing from the SDK; refreshing
   its text to match is optional.
 
@@ -258,7 +265,8 @@ pub async fn set_guardian_model(&mut self, text: &str) -> Result<Switched, Runti
    and `clear_guardian_model(path) -> io::Result<bool>`.
 2. **SDK: the setter.** `core/agent/models.rs`: add `set_guardian_choice`, make
    `set_guardian_model` delegate. Export nothing new from the crate root that `core::agent`
-   already exposes. Update the hint at `core/models.rs:1009`.
+   already exposes. Update the hint at `core/models.rs:1009` and the `GuardianChoice::Pinned`
+   doc comment at `:533`.
 3. **TUI screen.** `roles_screen.rs`: `GuardianState`/`GuardianOrigin`, `GuardianState` in
    `new`/`Rows`, `RolesKey::{PickGuardian, SaveGuardian}`, `Draft.kind`, the guardian branch in
    `list_key`/`start_rename`/`start_delete`/`entries_key`/`pick_entry`/`save`/`finish`,
@@ -366,13 +374,15 @@ are reachable by calling `roles::guardian_row` and `RolesScreen` with constructe
 
 ## Open Questions
 
-- **How the guardian row names a pin the settings file does not hold.** Whether to add a fourth
-  origin/state for `guardian_choice == Pinned` (or a live `running` reference) with no matching
-  `[guardian] model` in the file, and state that case in the derivation rule, or to fold it into
-  `Pinned`. `set_guardian_model` sets `guardian_choice = Pinned` even when the write failed
-  (`core/agent/models.rs:961-975`), `use_guardian` is `&self` and never updates the runtime's
-  record (`:997-1014`), and a mid-session hand edit of the file does the same, so `running` is the
-  pinned model while the winning `guardian.model` is absent or different: the rule falls through to
-  `ValidatedDefault` and shows `unset`, which the product announces as "for this session only",
-  and `GuardianChoice` has only `Pinned|Default|MainFallback` while `GuardianOrigin` has three
-  variants.
+- **Whether to give the emptied guardian draft a reachable save binding.** The plan unsets
+  `[guardian] model` by saving the empty draft, but in `roles_screen.rs::entries_key` the only
+  save is `KeyCode::Enter => self.save()`, shadowed by the earlier
+  `KeyCode::Enter if draft.selected.get() == draft.entries.len() => self.pick_entry()` arm
+  (`:489-492`); the `_ if removing` arm (`:493-501`) clamps `selected` to the empty list's 0 and
+  `ListCursor` cannot move off index 0, so `RolesKey::SaveGuardian(None)` has no producer as
+  written. Choice: apply the fix — define Enter on the empty draft's `+ choose a model` row as the
+  unset save (reword the `a`, `Enter on + choose a model` key row and the footer) or add a distinct
+  key named in the table, rewrite the two test lines (`roles_screen.rs`'s "Del then Enter asks for
+  `SaveGuardian(None)`" and `fontaine-tui/tests/roles.rs`'s "Del + Enter → the key is gone"), and
+  note that `save()`'s "a role names at least one model" guard does not apply to the guardian row —
+  or leave the plan's key table and tests as they are.
