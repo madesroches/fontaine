@@ -81,11 +81,12 @@ pub struct PosixShell {
 (new `pub posix_shell: PosixShell`, a public field — CHANGELOG note) → `core::agent::Setup` →
 `RegistryParams` → `ShellSettings.posix`, plus `core::agent::command_shell(posix, git_bash,
 powershell)`. `RegistryParams`, `ShellSettings`, `Shells`, `CommandShell` and `AgentSetup` are
-`pub` through the SDK's `pub mod tools`, `assemble` and `core`, so the new fields, the new
-`select` argument and `CommandShell::Sh` → `Posix(PosixShell)` are breaking for SDK embedders
-(CHANGELOG). The in-repo break sites — `CommandShell::Sh` at
-`core/statusline/mod.rs`, `core/user_hooks/tests.rs`, `tests/permissions_delegate.rs` and
-`tests/project_origins.rs`; `select`'s old arity at `tests/core_common/mod.rs`; the exhaustive
+`pub` through the SDK's `pub mod tools`, `assemble` and `core`, as is `ShellTool` through
+`pub mod shell_tool` (every field `pub`), so the new fields, the new `select` argument and
+`CommandShell::Sh` → `Posix(PosixShell)` are breaking for SDK embedders (CHANGELOG). The in-repo
+break sites — `CommandShell::Sh` at `core/statusline/mod.rs`, `core/user_hooks/tests.rs`,
+`tests/permissions_delegate.rs` and `tests/project_origins.rs`; `select`'s old arity at
+`tests/core_common/mod.rs`; the exhaustive
 struct literals at `tests/tools_choke_point.rs` (`ShellSettings`), `tests/core_choke_point.rs`
 and `tests/extensions.rs` (`RegistryParams`) — and the two test helpers that build `AgentSetup`
 literals (`fontaine-tui/tests/common/mod.rs`, `fontaine-sdk/tests/core_common/runtime.rs`) plus
@@ -94,8 +95,9 @@ literals (`fontaine-tui/tests/common/mod.rs`, `fontaine-sdk/tests/core_common/ru
 ### Spawning
 
 - `ShellTool` gains `posix: PosixShell` (set by `shell_for` from `ShellSettings`).
-  `launch` spawns `self.posix.program`; `launch_tracked` passes `self.posix.name` as the wrapper
-  script's `$0` in place of `"sh"`, so `echo $0` in a command reports the shell actually used.
+  `launch` spawns `self.posix.program` and passes `self.posix.name` as `$0`; `launch_tracked`
+  passes `self.posix.name` as the wrapper script's `$0` in place of `"sh"`, so `echo $0` in a
+  command reports the shell actually used on both paths.
   `shell_cwd::TRACKED_SCRIPT` itself is POSIX and works unchanged under bash.
 - `ShellTool::run` is reimplemented over `launch` + a local `Jobs`, exactly as
   `PowerShellTool::run` already is (kill at timeout, quiet limit, `render_foreground`). That
@@ -109,8 +111,10 @@ literals (`fontaine-tui/tests/common/mod.rs`, `fontaine-sdk/tests/core_common/ru
 
 `ShellTool::description` and `MonitorTool`'s `command` parameter description name the shell in
 use (`bash -c` / a fresh `bash`, or `sh -c` / `sh` when no bash was found) from
-`posix.name`, and the killed-by-signal status line in `tools/jobs/cut.rs` names that shell in
-place of the hardcoded `sh` (`cut.rs:385`). The `powershell` tool's description is unchanged.
+`posix.name`. On the `render_foreground` path `tools/shell_tool.rs` threads `posix.name` into the
+killed-by-signal status line in `tools/jobs/cut.rs`, which names that shell in place of the
+hardcoded `sh` (`cut.rs:385`); the shared `cut::exit_line` / `how_it_ended` wording a job record
+renders names no shell. The `powershell` tool's description is unchanged.
 
 ### Guardian soundness
 
@@ -119,11 +123,12 @@ than diverge: the soundness property (anything not fully parsed as one simple co
 words falls through to the guardian) is kept and now matches what executes. Two things are
 verified rather than assumed, and land as tests:
 
-1. `preclassify` marks each bash-only construct as not fast-pathed (here-string, `$'…'`,
-   `[[ … ]]`, process substitution, brace expansion, arrays), and `rm {a,b}` yields no
-   `critical_deletions` — the brace word is non-literal, so it carries no fact and the call goes
-   to the guardian.
-2. `shell_edit` rejects them: non-literal words (`sed -i $'s/a/b/' f`, `rm {a,b}`), compound
+1. `preclassify` marks each bash-only construct as not fast-pathed, one simple command each
+   (here-string `cat <<< hi`, `$'…'` `cat $'notes.txt'`, `[[ … ]]` `[[ -f x ]]`, process
+   substitution `cat <(echo x)`, brace expansion `cat {a,b}`, arrays `a=(x y)`), and `rm {a,b}`
+   yields no `critical_deletions` — the brace word is non-literal, so it carries no fact and the
+   call goes to the guardian.
+2. `shell_edit` rejects them: non-literal words (`sed -i $'s/a/b/' a.txt`, `rm {a,b}`), compound
    commands (`[[`, `((`, `for`), process substitution.
 
 ## Implementation Steps
@@ -142,14 +147,16 @@ verified rather than assumed, and land as tests:
 4. `tools/shell_tool.rs`: `ShellTool.posix`, `launch` / `launch_tracked` program and `$0`,
    `run` rewritten on `launch` + `Jobs`, description text from `posix.name`.
 5. `tools/jobs/tools.rs`: `MonitorTool` parameter description names the shell;
-   `tools/jobs/cut.rs`: the killed-by-signal status line names it in place of `sh`.
+   `tools/shell_tool.rs` and `tools/jobs/cut.rs`: `render_foreground` threads `posix.name` into
+   the killed-by-signal status line in place of `sh`, and the shared `cut::exit_line` /
+   `how_it_ended` wording stays generic.
 6. Tests (below), including the bash-only additions to the Tier-0.5 golden adversarial set in
    `tests/preclassify.rs` and to the golden set in `tools/shell_edit.rs`, the `rm {a,b}`
    no-critical-deletions case in `core/critical.rs`, and `tasks/design/testing.md`.
 7. Docs (below) and `CHANGELOG.md`: under `## [Unreleased]`, the "Breaking for SDK embedders"
    note covers `CommandShell::Sh` → `Posix(PosixShell)`, `select`'s new `posix` argument and the
-   new `Shells.posix`, `SessionPrep`, `AgentSetup.posix_shell`, `RegistryParams` and
-   `ShellSettings` fields.
+   new `Shells.posix`, `SessionPrep`, `AgentSetup.posix_shell`, `RegistryParams`, `ShellSettings`
+   and `ShellTool` fields.
 8. `tasks/fontaine_harness_plan.md`, `## Decisions` → `### Tools`, at the end of the subsection:
    this plan's `## Decisions` lines for the change (bash when found, `FONTAINE_SHELL_PATH`
    override, `sh` fallback), the Claude Code comparison, `ShellTool::run` moving off rig's shell
@@ -203,7 +210,7 @@ verified rather than assumed, and land as tests:
 
 - `docs/tools.md` § Shell: which shell each platform runs (`bash -c` when bash is found, `sh -c`
   otherwise; Git Bash on Windows), `FONTAINE_SHELL_PATH` (consulted off Windows only), the `$0` a
-  tracked call sees.
+  call sees.
 - `docs/hooks.md` (the `command` field row), `docs/tui.md` (the status line): the same shell as
   `shell`.
 - `tasks/design/platforms.md`: the POSIX command-shell discovery — `bash` on `PATH`,
@@ -225,9 +232,9 @@ Unit tests and golden sets, in the files they cover:
 - `shell_cwd.rs`: with a non-default `PosixShell` set on the built `BuiltinEnv.shell`
   (`PosixShell::from_path` of a discovered bash, skipped when there is none), a tracked call sees
   `$0` = that shell's name; the default `sh` would pass against today's hardcoded `$0`.
-- golden adversarial additions: in `tests/preclassify.rs` (the Tier-0.5 set)
-  `a=(x y); echo ${a[0]}`, `[[ -f x ]] && echo y`, `cat <(echo x) > out`; in
-  `src/tools/shell_edit.rs` `sed -i $'s/a/b/' f` — none fast-pathed.
+- golden adversarial additions: in `tests/preclassify.rs` (the Tier-0.5 set) `a=(x y)`,
+  `[[ -f x ]]`, `cat <(echo x)`, `cat <<< hi`, `cat $'notes.txt'`; in `src/tools/shell_edit.rs`
+  `sed -i $'s/a/b/' a.txt` — none fast-pathed.
 - `src/core/critical.rs` tests: `rm {a,b}` joins
   `what_cannot_be_read_as_a_literal_target_adds_nothing` — the brace word is non-literal, so it
   carries no fact and produces no `critical_deletions`.
@@ -267,10 +274,11 @@ Integration tests, headless (`fontaine/tests/`):
   maintainer can establish.
 - **`FONTAINE_SHELL_PATH` restriction (`requires user judgment`).** The classifier parses in bash
   mode (`preclassify.rs` and `shell_edit.rs` both use `ParserOptions::default()`), yet the
-  override may name any shell, and one such as `zsh` expands `=name` to a command's path — a
-  construct bash-mode parsing reads as an ordinary literal word, so `rm =ls` could take the
-  `shell_edit` fast path as an in-root deletion while zsh deletes `/usr/bin/ls`. Should the
-  override accept only a `bash`/`sh` executable, rejecting any other name at startup, or should
-  the plan drop the "`FONTAINE_SHELL_PATH` cannot widen anything" sentence and record the risk as
-  accepted? The code cannot settle it: the choice is between narrowing the override and accepting
-  a shell-dependent bypass.
+  override may name any shell — the plan records only that it must name a file — and one such as
+  `zsh` expands `=name` to a command's path, a construct bash-mode parsing reads as an ordinary
+  literal word. So `rm =ls`, once a file literally named `=ls` exists in the root (which
+  `write_target` allows the model to create), could take the `shell_edit` fast path as an in-root
+  deletion while zsh deletes `/usr/bin/ls`. Should the override accept only a `bash`/`sh`
+  executable, rejecting any other name at startup, or should the risk stand as accepted? The code
+  cannot settle it: the choice is between narrowing the override and accepting a shell-dependent
+  bypass.
