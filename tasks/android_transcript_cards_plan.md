@@ -26,9 +26,9 @@ survives a transcript truncation.
 - **Reasoning blocks.** `select::blocks` (`rust/fontaine-android/src/select.rs:123`) takes
   `open_reasoning: impl Fn(usize) -> bool` and emits a reasoning block only while it is true
   (`select.rs:217-226`). A closed streaming reasoning entry is drawn by `reasoning_card`
-  (`session.rs:443`) as its last `LIVE_ROWS` (5, `live.rs:11`) rows; it is not a block, and its
+  (`session.rs:443`) as its last `LIVE_ROWS` (5, `live.rs:10`) rows; it is not a block, and its
   rect joins `state.toggle_rects` so a long press on it selects nothing. `live::tail_rows`
-  (`live.rs:47`) calls `select::blocks` with `|_| false`, plus a special case for streaming
+  (`live.rs:48`) calls `select::blocks` with `|_| false`, plus a special case for streaming
   reasoning.
 - **Tool and shell previews.** A tool's block draws its `[tool] summary - mark` line, the first
   `TOOL_ARG_LINES` (6, `select.rs:15`) argument rows followed by `… N more rows`
@@ -38,9 +38,10 @@ survives a transcript truncation.
   A `job_output` tail part is drawn after the output and is not copied. A shell's block draws
   `$ command` and its whole output (`select.rs:207-216`).
 - **Drawing.** `draw_block` (`session.rs:357`) draws each `Part` as one unwrapped (or wrapped,
-  when the drawer's wrap is on) text item with `colored_line` and records the block's vertical
-  span; `DrawList` (`ui/imgui.rs:377-462`) exposes `add_rect_filled`, `add_rect`, `add_line`,
-  `add_circle_filled`, `add_image_quad` and `add_text` on the current window's draw list. There
+  when the drawer's wrap is on) text item — `colored_line` for a coloured tag, `ui.text` for
+  `Plain` — and records the block's vertical span; `DrawList` (`ui/imgui.rs:377-462`) exposes
+  `add_rect_filled`, `add_rect`, `add_line`, `add_circle_filled`, `add_text`, `add_text_font`,
+  `add_image_quad`, `clip_rect_min` and `clip_rect_max` on the current window's draw list. There
   is no filled-triangle wrapper, and `igIndent`/`igUnindent` are not wrapped.
 - **Whole content.** The host ships reasoning and tool output kept head-and-tail to
   `OUTPUT_KEEP_BYTES` (64 KiB, `fontaine-tui/src/transcript.rs:39`) with a `clipped` flag,
@@ -61,8 +62,8 @@ survives a transcript truncation.
 - **State key.** `Mirror::view` (`rust/fontaine-android/src/mirror.rs:497`) builds the `View`
   (`app.rs:240`) and does not carry the session key; `App::view` (`app.rs:720`) has
   `self.selected: Option<SessionKey>`. The mirror applies transcript events in `Mirror::apply`
-  (`mirror.rs:399`) and replaces everything from a snapshot in `Mirror::on_client_event`
-  (`mirror.rs:347`); neither records that a transcript was cut.
+  (`mirror.rs:402`) and replaces everything from a snapshot in `Mirror::on_client_event`
+  (`mirror.rs:342`); neither records that a transcript was cut.
 - **TUI for reference.** The terminal draws a settled reasoning card as a dim `thinking` header
   over its first `REASONING_ROWS` (5) wrapped rows and `… +N rows`
   (`fontaine-tui/src/transcript.rs:1611-1688`), and its full view adds a `… clipped` note when
@@ -259,7 +260,8 @@ tap a card -> its triangle points down, its rail grows to the whole content
    closed-reasoning rule (an empty reasoning entry yields no block); update the doc comments.
    Update the existing tests and add the new ones.
 3. **Tail** — `rust/fontaine-android/src/live.rs`: `tail_rows` drops its streaming-reasoning
-   special case and passes `|_| false`; adjust its test to expect a folded card's rows; delete
+   special case and passes `|_| false`; update the module doc and the `LIVE_ROWS` doc to drop
+   the streaming reasoning mention; adjust its test to expect a folded card's rows; delete
    `last_rows` and `last_rows_keep_five_lines_and_ignore_a_trailing_newline` (`LIVE_ROWS` stays
    for `tail_rows`).
 4. **Epoch and view** — `rust/fontaine-android/src/mirror.rs`: add `transcript_epoch` to `Mirror`,
@@ -267,14 +269,15 @@ tap a card -> its triangle points down, its rail grows to the whole content
    `session: Option<SessionKey>` in `Mirror::view`. `rust/fontaine-android/src/app.rs`: pass
    `self.selected` into `Mirror::view` and add the two fields to `View`.
 5. **State** — `rust/fontaine-android/src/ui/state.rs`: replace `open_reasoning` with `expanded`
-   and `expanded_for`, delete `toggle_rects`, update the comments on `swallow_tap` and
-   `cancel_touch`.
+   and `expanded_for`, delete `toggle_rects`, update the comments on `reset_scroll_x` (drop "or
+   lines started wrapping"), `swallow_tap` and `cancel_touch`.
 6. **Session screen** — `rust/fontaine-android/src/ui/session.rs`: clear `expanded` when
    `(session, epoch)` changes; build the blocks with the `expanded` closure; delete
-   `reasoning_toggle`, `reasoning_card`, `long_release`, `no_toggle` and the per-entry reasoning
-   branch; pass `frame.scale` and the block's `Entry` to `draw_block`, which takes card-ness
-   and the streaming flag from the entry (card-ness from its kind, not from `parts` or
-   `toggles`) and indents a card's parts and draws its rail and triangle; toggle on tap in
+   `reasoning_toggle`, `reasoning_card`, `long_release`, `no_toggle`, the wrap-on
+   `reset_scroll_x` branch and its comment, and the per-entry reasoning branch; pass
+   `frame.scale` and the block's `Entry` to `draw_block`, which takes card-ness and the
+   streaming flag from the entry (card-ness from its kind, not from `parts` or `toggles`) and
+   indents a card's parts and draws its rail and triangle; toggle on tap in
    `selection_gestures` (`&blocks`, `owner`); delete the long-press
    `toggle_rects` check and the index-shift selection clear; remove the imports the deletions
    orphan (`HashSet`, `NEUTRAL`, `styled_button` and `crate::live`); update the comments that name
@@ -395,9 +398,12 @@ All of it is reachable with constructed inputs, so unit tests cover it:
   - a streaming reasoning card is one block, selectable and copied as drawn, and its open state
     and block index survive it settling with an assistant entry appended after it (replaces
     `a_streaming_reasoning_card_is_drawn_but_never_selected`).
-  - open state does not leak: the same `UiState` drawing a second app's view at the same length
-    has the card folded; bumping the epoch (a `Truncate` event through the app) folds an open
-    card.
+  - open state does not leak across sessions: bind two sessions (`set_bindings` with `up(5, 1)`
+    and `up(6, 1)`), snapshot the same card into each through
+    `ControllerEvent::Session(session_key(5|6), ..)`, expand the card in session 5, then
+    `open_session(session_key(6))` with the same `UiState` and the card is folded (the pattern at
+    `app.rs:1106-1129`). Across a truncation: bumping the epoch (a `Truncate` event through the
+    app) folds an open card.
   - the tool card's block span is taller expanded than folded.
 
 ## Manual Verification
