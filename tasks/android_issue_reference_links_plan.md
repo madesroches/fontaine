@@ -118,7 +118,8 @@ before it builds a requested snapshot, and `Ui::draw` calls `set_link_root` befo
   | error, attachment, tool header/args/reason/output/tail, shell command/output, reasoning | `Kinds::URL` |
 
   Prose gets issues; code fences, tool calls and shell lines do not, matching the scanner's
-  `PROSE`/`OUTPUT` split and the host terminal.
+  `PROSE`/`OUTPUT` split; the phone additionally links issue references in user messages and
+  notices, where the host terminal renders only URLs.
 
 ### The phone keeps the repository
 
@@ -128,15 +129,17 @@ before it builds a requested snapshot, and `Ui::draw` calls `set_link_root` befo
   leave it alone.
 - `View<'a>` (`rust/fontaine-android/src/app.rs`) gains `pub github: Option<(&'a str, &'a str)>`,
   filled by `Mirror::view` from `self.github.split_once('/')` with both sides non-empty. A snapshot
-  whose value is not `owner/repo` resolves no bare reference; `owner/repo#123` still resolves,
-  since it needs nothing from the host.
+  value without a `/` or with an empty side resolves no bare reference; `owner/repo#123` still
+  resolves, since it needs nothing from the host.
 
 ## Implementation Steps
 
 1. `rust/fontaine-remote/src/hyperlink.rs`: add `issue_url` with a unit test.
 2. `rust/fontaine-remote/src/mirror.rs`: `Snapshot.github`; `apply_snapshot` ignores it; tests in
    the module (a snapshot with `"github": "acme/proj"` parses, one without parses as `None`, and
-   the field is serialized).
+   the field is serialized); the exhaustive `Snapshot` literal in the `fontaine-tui` test
+   `a_snapshot_replaces_the_state_and_asks_for_a_full_redraw`
+   (`rust/fontaine-tui/src/remote/client_ui.rs`) gains `github: None`.
 3. `rust/fontaine-tui/src/hyperlink.rs`: `Links::github()`, and `Links::target` builds the issue
    URL with `issue_url`. Existing tests stay green.
 4. `rust/fontaine-tui/src/remote/event.rs`: `MirrorTracker.github`, updated in `diff`, emitted by
@@ -149,8 +152,7 @@ before it builds a requested snapshot, and `Ui::draw` calls `set_link_root` befo
 7. `rust/fontaine-android/src/app.rs`: `View.github` field and doc.
 8. `rust/fontaine-android/src/ui/session.rs` and `rust/fontaine-android/src/live.rs`: the two
    `select::blocks` call sites; `rust/fontaine-android/src/ui/tests.rs` fixes its direct call.
-9. Tests: `rust/fontaine-android/src/mirror/tests.rs`, `ui/tests.rs`, `input/tests.rs` as under
-   Testing Strategy.
+9. Tests: `rust/fontaine-android/src/mirror/tests.rs` and `ui/tests.rs` as under Testing Strategy.
 10. Docs: `docs/android.md` transcript section; `docs/remote.md` "What a device sees"; `CHANGELOG.md`
     through the `pr` step.
 
@@ -160,6 +162,7 @@ before it builds a requested snapshot, and `Ui::draw` calls `set_link_root` befo
 - `rust/fontaine-remote/src/mirror.rs`
 - `rust/fontaine-tui/src/hyperlink.rs`
 - `rust/fontaine-tui/src/remote/event.rs`
+- `rust/fontaine-tui/src/remote/client_ui.rs`
 - `rust/fontaine-android/src/select.rs`
 - `rust/fontaine-android/src/mirror.rs`
 - `rust/fontaine-android/src/mirror/tests.rs`
@@ -167,7 +170,6 @@ before it builds a requested snapshot, and `Ui::draw` calls `set_link_root` befo
 - `rust/fontaine-android/src/ui/session.rs`
 - `rust/fontaine-android/src/ui/tests.rs`
 - `rust/fontaine-android/src/live.rs`
-- `rust/fontaine-android/src/input/tests.rs`
 - `docs/android.md`
 - `docs/remote.md`
 - `CHANGELOG.md` (through the `pr` step)
@@ -188,11 +190,12 @@ before it builds a requested snapshot, and `Ui::draw` calls `set_link_root` befo
   app has no markdown parser), so an issue reference inside an inline code span links like one in
   prose, as a URL there already does on the phone.
 - **Validating the host's slug** vs **using whatever arrives**: the phone turns the value into a
-  URL it opens, so a value that is not `owner/name` with both sides non-empty resolves nothing and
-  the reference stays plain; `owner/repo#123` needs no host value and is unaffected.
-- **The attached terminal's links** stay as they are (they resolve against the attached terminal's
-  own working directory); this change is phone-only, and the snapshot field now makes feeding the
-  attached terminal the host's repository a later one-line change.
+  URL it opens, so a value without a `/` or with an empty side is rejected and the reference stays
+  plain; `owner/repo#123` needs no host value and is unaffected.
+- **The attached terminal's links** stay as they are: the attach client's `Links` has no context at
+  all (the attach loop only sets its `enabled` flag), so bare `#N` and file paths already stay
+  plain there and only `owner/repo#123` resolves; this change is phone-only, and the snapshot
+  field now makes feeding the attached terminal the host's repository a later one-line change.
 
 ## Decisions
 
@@ -237,13 +240,9 @@ All the logic is reachable with constructed inputs, so unit tests cover it:
   `acme/proj` records one `LinkBox` whose url is `https://github.com/acme/proj/issues/1106`, and a
   press on its centre yields `[Tap::OpenLink("https://github.com/acme/proj/issues/1106")]`; the
   same transcript without the slug records no `LinkBox`.
-- `fontaine-android/src/input/tests.rs`: `Tap::OpenLink("https://github.com/acme/proj/issues/1106")`
-  yields `[Effect::OpenUrl("https://github.com/acme/proj/issues/1106")]`.
 - `cargo test -p fontaine-remote -p fontaine-tui -p fontaine-android` covers the rest; clippy and
   fmt on the touched crates.
 
 ## Open Questions
 
-- Should `fontaine attach` (the terminal client of a remote session) also resolve its issue
-  references against the snapshot's GitHub repository rather than its own local `origin`? The
-  snapshot now carries it, but the attached terminal's links are outside this issue's phone scope.
+None.
