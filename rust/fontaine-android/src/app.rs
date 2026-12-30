@@ -1078,7 +1078,7 @@ mod tests {
             }
             app.open_session(session_key(5));
             app.picker_opened();
-            app.pause();
+            app.link_down();
             app.resume(t + Duration::from_secs(1));
             let order = if sibling_first { [6, 5] } else { [5, 6] };
             for seed in order {

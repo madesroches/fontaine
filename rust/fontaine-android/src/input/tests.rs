@@ -669,7 +669,7 @@ fn a_sibling_redial_after_the_picker_keeps_the_image_message() {
     assert_eq!(rig.input().attach_image(vec![1, 2, 3], thumb()), Added::Yes);
     rig.field.replace_all("look");
     rig.app.picker_opened();
-    rig.app.pause();
+    rig.app.link_down();
     rig.app.resume(Instant::now());
     rig.app.on_controller_event(up(6, 1));
     rig.app.on_controller_event(up(5, 1));

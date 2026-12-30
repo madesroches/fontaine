@@ -76,23 +76,42 @@ picker-closes-after-the-pause case is settled once per loop iteration while a ke
 exists:
 
 ```rust
+/// How long leaving the app from the image picker may keep the controller and its sessions up:
+/// long enough to browse the picker and return, short enough that the link still stops when the
+/// app is abandoned from the picker.
+const PICKER_PAUSE_HOLD: Duration = Duration::from_secs(60);
+
 /// The activity is paused: drops the controller, which says goodbye to every session, and
 /// marks the sessions down so they redial when the app is back. A pause the image picker
-/// holds back leaves the controller and its sessions up.
+/// holds back leaves the controller and its sessions up, bounded by `PICKER_PAUSE_HOLD`.
 fn pause_link(&mut self) {
     if self.app.pause() {
         self.controller = None;
+        self.pause_held_since = None;
+    } else {
+        self.pause_held_since = Some(Instant::now());
     }
 }
 
 /// The pause that kept the controller went on to outlive the image picker: stop it now that
-/// the picker has closed.
+/// the picker has closed, or once the hold ran out while it is still open, keeping the
+/// selection so the images it picks still land in the session.
 fn settle_pause(&mut self) {
     if self.resumed || self.controller.is_none() {
         return;
     }
     if self.app.pause() {
         self.controller = None;
+        self.pause_held_since = None;
+        return;
+    }
+    if self
+        .pause_held_since
+        .is_some_and(|since| since.elapsed() >= PICKER_PAUSE_HOLD)
+    {
+        self.app.link_down();
+        self.controller = None;
+        self.pause_held_since = None;
     }
 }
 ```
@@ -104,15 +123,18 @@ fn settle_pause(&mut self) {
   controller still marks sessions down and resets the screen and selection.
 - `settle_pause` is called in the event loop right after `app.poll_events` and before
   `activity.frame()`. Its `controller.is_none()` guard keeps it to the deferred case: it never
-  runs `App::pause` a second time after the link went down.
-- `MainEvent::Resume` is untouched. With the controller kept, `start_controller` returns at its
-  `self.controller.is_some()` guard, so no endpoint is rebuilt and no address republished; the
-  picker's result (`image_bridge::Event::Failed("")` → `drain_images` → `App::picker_closed`,
-  `android/mod.rs:1105-1111`) clears `picker_open`, and the next background pause stops the link
-  as before.
+  runs `App::pause` a second time after the link went down. If the picker still holds the pause
+  after `PICKER_PAUSE_HOLD` (60 s), it calls `App::link_down()` and drops the controller, so a
+  link abandoned from the picker still stops while the selection stays for the picked images.
+- `MainEvent::Resume` keeps its body and clears `pause_held_since = None`. With the controller
+  kept, `start_controller` returns at its `self.controller.is_some()` guard, so no endpoint is
+  rebuilt and no address republished; the picker's result (`image_bridge::Event::Failed("")` →
+  `drain_images` → `App::picker_closed`, `android/mod.rs:1105-1111`) clears `picker_open`, and the
+  next background pause stops the link as before.
 - The edge where the picker closes after the user has already left the app is covered by the
   per-iteration `settle_pause`: once `picker_open` is false the still-paused activity stops the
-  controller on the next frame. No new flag is needed on `Activity`.
+  controller on the next frame, and if the picker never returns, the hold does. `Activity`
+  carries `pause_held_since: Option<Instant>` to time that hold.
 
 ### 2. A refused submit keeps the draft and says why
 
@@ -223,6 +245,7 @@ ignores `after_ms` and sets `true` plus `images_unanswered()`. `View.reconnectin
 ## Decisions
 
 - AFK: 2026-12-29: Run `App::pause()` from the `Pause` event via `pause_link()` and keep the per-frame `settle_pause()` only for a kept controller after the picker closes, so every pause still marks sessions down and resets the screen even when `Controller::start` failed and no controller exists.
+- 2026-12-29: Bound the picker-held pause to 60 s (`PICKER_PAUSE_HOLD`) with `Activity.pause_held_since`, after which `settle_pause` calls `App::link_down()` and drops the controller, because abandoning the app from the picker must still stop the link even if the picker never closes.
 
 ## Documentation
 
@@ -259,7 +282,7 @@ host-testable by design):
   `reconnecting_clears_when_the_link_is_back` and `a_down_session_refuses_input_until_it_is_back`
   move from `reconnecting_in_ms` assertions to `view.reconnecting`.
 
-Manual Verification:
+## Manual Verification
 
 1. `cargo ndk -t arm64-v8a --platform 26 clippy -p fontaine-android --all-targets -- -D warnings`
    (or `fontaine-android/build-apk.sh <out.apk> --debug-sign` with the local SDK): compiles the
