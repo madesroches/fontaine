@@ -88,6 +88,7 @@ async fn with_one_child_seen(
     let outcome = run_turn(
         TurnParams {
             served: Default::default(),
+            can_fall_through: false,
             agent: &built.runtime.agent,
             state: &built.runtime.state,
             prompt: "start it".to_string(),
@@ -431,6 +432,7 @@ async fn a_resumed_session_brings_back_a_done_agent_idle_and_wakes_it_from_its_l
     let outcome = run_turn(
         TurnParams {
             served: Default::default(),
+            can_fall_through: false,
             agent: &built.runtime.agent,
             state: &built.runtime.state,
             prompt: "wake it".to_string(),

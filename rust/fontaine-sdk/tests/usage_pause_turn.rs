@@ -82,6 +82,7 @@ async fn turn(built: &Built) -> TurnOutcome {
     run_turn(
         TurnParams {
             served: Default::default(),
+            can_fall_through: false,
             agent: &built.runtime.agent,
             state: &built.runtime.state,
             prompt: "hello".to_string(),
@@ -122,16 +123,44 @@ async fn a_spent_window_settles_the_turn_at_once_without_a_backoff_retry() {
 
 #[tokio::test(start_paused = true)]
 async fn a_throttle_is_still_retried_and_is_not_a_usage_limit() {
-    let built = build(vec![refusal(429, THROTTLE); 3]);
+    let built = build(vec![refusal(429, THROTTLE); 5]);
     let TurnOutcome::Failed(TurnFailure { usage_limit, .. }) = turn(&built).await else {
         panic!("expected a failure");
     };
     assert_eq!(
         built.main.request_count(),
-        3,
-        "the quota-class budget: the first attempt and two retries"
+        5,
+        "the configured policy: the first attempt and four retries"
     );
     assert_eq!(usage_limit, None);
+}
+
+fn throttle_with_retry_after(body: &str, secs: &str) -> Vec<MockStreamEvent> {
+    let mut response = ProviderResponseError::new(StatusCode::TOO_MANY_REQUESTS, body);
+    let mut headers = http::HeaderMap::new();
+    headers.insert(http::header::RETRY_AFTER, secs.parse().unwrap());
+    response.headers = Some(headers);
+    vec![MockStreamEvent::Error(MockError::ProviderResponse(
+        response,
+    ))]
+}
+
+#[tokio::test]
+async fn a_throttle_with_a_long_retry_after_is_a_window_and_is_not_retried() {
+    let built = build(vec![throttle_with_retry_after(THROTTLE, "3600")]);
+    let TurnOutcome::Failed(failure) = turn(&built).await else {
+        panic!("expected a failure");
+    };
+    assert_eq!(
+        built.main.request_count(),
+        1,
+        "a spent window is not retried"
+    );
+    assert!(
+        failure.usage_limit.is_some(),
+        "a Retry-After above five minutes is a spent window"
+    );
+    assert!(failure.falls_through(), "a model list still moves on first");
 }
 
 #[tokio::test]

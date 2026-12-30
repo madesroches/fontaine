@@ -483,6 +483,13 @@ impl AgentRuntime {
         None
     }
 
+    /// Whether the main list has an entry this request has not tried that a failure could move
+    /// to.
+    pub fn can_fall_through(&self, tried: &Tried) -> bool {
+        let list = &self.models.main_chain;
+        !tried.remaining(list, list.active()).is_empty()
+    }
+
     /// What to add to a failure when the main model's list has nothing left to fall through to.
     pub fn fall_through_spent(&self) -> Option<String> {
         let list = &self.models.main_chain;

@@ -192,6 +192,7 @@ async fn root_turn(built: &Built) {
     let outcome = run_turn(
         TurnParams {
             served: Default::default(),
+            can_fall_through: false,
             agent: &built.runtime.agent,
             state: &built.runtime.state,
             prompt: "go".to_string(),

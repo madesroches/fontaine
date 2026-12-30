@@ -869,6 +869,7 @@ mod persistence {
         let outcome = run_turn(
             TurnParams {
                 served: Default::default(),
+                can_fall_through: false,
                 agent: &built.runtime.agent,
                 state: &built.runtime.state,
                 prompt: prompt.to_string(),
@@ -1233,6 +1234,7 @@ mod killed {
         let outcome = run_turn(
             TurnParams {
                 served: Default::default(),
+                can_fall_through: false,
                 agent: &built.runtime.agent,
                 state: &built.runtime.state,
                 prompt: prompt.to_string(),

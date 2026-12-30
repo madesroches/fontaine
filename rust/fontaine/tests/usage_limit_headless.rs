@@ -115,11 +115,19 @@ async fn the_config_key_sets_exit_and_a_bad_wait_is_a_usage_error() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_throttle_is_retried_and_ends_as_an_ordinary_failure() {
     let endpoint = Endpoint::start(Wire::Chat, refusal(THROTTLE, 5)).await;
-    let s = Sandbox::compatible(&endpoint.url());
+    let s = Sandbox::new();
+    s.user_config(&format!(
+        "[accounts.mock]\nkind = \"openai-compatible\"\nbase_url = \"{}\"\nmodels = [\"scripted\"]\n\n[model]\nmodel = \"mock/scripted\"\n\n[retry]\nbase_delay_ms = 1\nmax_delay_secs = 1\n",
+        endpoint.url()
+    ));
     let out = s.headless(&["--output-format", "json", "hi"]).await;
     assert_eq!(out.code, Some(1), "{}", out.stderr);
     let result = out.lines().remove(0);
     assert_eq!(result["subtype"], "error_during_execution");
     assert!(result.get("usage_limit").is_none());
-    assert_eq!(endpoint.requests().await.len(), 3, "the normal retry");
+    assert_eq!(
+        endpoint.requests().await.len(),
+        5,
+        "the configured policy: the first attempt and four retries"
+    );
 }

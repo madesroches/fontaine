@@ -100,7 +100,7 @@ async fn a_spent_list_fails_the_turn_naming_the_role() {
     let second = Endpoint::start(Wire::Chat, vec![Turn::Fail(429)]).await;
     let s = Sandbox::new();
     s.user_config(&format!(
-        "{}[models.roles]\nmain = [\"quota/q1\", \"ok/o1\"]\n",
+        "{}[retry]\nmax_retries = 3\nbase_delay_ms = 1\nmax_delay_secs = 1\n[models.roles]\nmain = [\"quota/q1\", \"ok/o1\"]\n",
         accounts(&first, &second)
     ));
     let out = s.headless(&["--output-format", "stream-json", "go"]).await;
@@ -109,13 +109,71 @@ async fn a_spent_list_fails_the_turn_naming_the_role() {
     let result = results(&lines)[0].clone();
     assert_eq!(result["subtype"], "error_during_execution", "{result}");
     assert!(
-        result["error"]
-            .as_str()
-            .is_some_and(|text| text.contains("every model in main failed")),
+        result["error"].as_str().is_some_and(|text| {
+            text.contains("scripted") && text.contains("every model in main failed")
+        }),
         "{result}"
     );
-    assert_eq!(first.requests().await.len(), 3);
-    assert_eq!(second.requests().await.len(), 3);
+    assert_eq!(
+        first.requests().await.len(),
+        3,
+        "the entry with a next one gets the short quota budget"
+    );
+    assert_eq!(
+        second.requests().await.len(),
+        4,
+        "the last entry gets the configured policy's first attempt and three retries"
+    );
+    for notice in [
+        "retry 1 of 2",
+        "retry 2 of 2",
+        "retry 1 of 3",
+        "retry 3 of 3",
+    ] {
+        assert!(out.stderr.contains(notice), "{notice}: {}", out.stderr);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_worker_on_a_single_entry_role_survives_a_throttle() {
+    let quota = Endpoint::start(
+        Wire::Chat,
+        vec![
+            Turn::Fail(429),
+            Turn::Fail(429),
+            Turn::Fail(429),
+            Turn::Fail(429),
+            Turn::text("worker answered"),
+        ],
+    )
+    .await;
+    let ok = Endpoint::start_routed(
+        Wire::Chat,
+        vec![Route::new(
+            "root task",
+            vec![
+                Turn::tool(
+                    "c1",
+                    "agent",
+                    json!({"agent_type": "worker", "prompt": "worker task", "model": "coding"}),
+                ),
+                Turn::tool("c2", "job_output", json!({"id": "agent-1"})),
+                Turn::text("root finished"),
+            ],
+        )],
+    )
+    .await;
+    let s = Sandbox::new();
+    s.user_config(&format!(
+        "{}[retry]\nmax_retries = 4\nbase_delay_ms = 1\nmax_delay_secs = 1\n[models.roles]\nmain = [\"ok/o1\"]\ncoding = [\"quota/q1\"]\n",
+        accounts(&quota, &ok)
+    ));
+    let out = run_with_child(&s, &[]).await;
+    assert_eq!(out.code, Some(0), "{}", out.stderr);
+    let lines = out.lines();
+    let text = tool_results(&lines);
+    assert!(text.contains("worker answered"), "{text}");
+    assert_eq!(quota.requests().await.len(), 5);
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -409,14 +409,19 @@ impl Tried {
         }
     }
 
-    /// The order to try after `failed` failed, without the entries already tried.
-    pub fn order(&mut self, chain: &ModelChain, failed: usize) -> Vec<usize> {
-        self.note(failed);
+    /// The entries of `chain` a failure on `failed` may still move to, in the order to try them.
+    pub fn remaining(&self, chain: &ModelChain, failed: usize) -> Vec<usize> {
         chain
             .fall_through_order(failed)
             .into_iter()
             .filter(|index| !self.0.contains(index))
             .collect()
+    }
+
+    /// The order to try after `failed` failed, without the entries already tried.
+    pub fn order(&mut self, chain: &ModelChain, failed: usize) -> Vec<usize> {
+        self.note(failed);
+        self.remaining(chain, failed)
     }
 }
 
@@ -724,6 +729,20 @@ mod tests {
         chain.settle(2);
         assert!(tried.order(&chain, 2).is_empty());
         assert!(Tried::default().order(&self::chain(1), 0).is_empty());
+    }
+
+    #[test]
+    fn remaining_reports_what_a_failure_can_still_move_to() {
+        let two = chain(2);
+        let mut tried = Tried::default();
+        assert_eq!(tried.remaining(&two, 0), [1]);
+        tried.note(1);
+        assert!(tried.remaining(&two, 0).is_empty());
+        assert!(Tried::default().remaining(&self::chain(1), 0).is_empty());
+        // A shared chain another caller moved offers the entry it moved to first.
+        let shared = chain(3);
+        shared.settle(2);
+        assert_eq!(Tried::default().remaining(&shared, 0), [2, 1]);
     }
 
     #[test]

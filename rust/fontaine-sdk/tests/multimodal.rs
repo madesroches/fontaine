@@ -87,6 +87,7 @@ async fn run(
     let outcome = run_turn(
         TurnParams {
             served: Default::default(),
+            can_fall_through: false,
             agent: &runtime.agent,
             state: &runtime.state,
             prompt: "look at this".to_string(),

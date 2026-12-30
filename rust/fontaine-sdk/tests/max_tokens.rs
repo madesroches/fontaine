@@ -117,6 +117,7 @@ async fn root_turn(runtime: &fontaine_sdk::core::agent::AgentRuntime) {
     let outcome = run_turn(
         TurnParams {
             served: Default::default(),
+            can_fall_through: false,
             agent: &runtime.agent,
             state: &runtime.state,
             prompt: "go".to_string(),

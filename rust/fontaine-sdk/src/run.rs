@@ -303,7 +303,9 @@ async fn run_one(
     }
     let mut fell = None;
     let mut tried = Tried::default();
-    let (mut outcome, mut note) = run_attempt(runtime, ctx, text, &mut fell).await;
+    let can_fall_through = runtime.can_fall_through(&tried);
+    let (mut outcome, mut note) =
+        run_attempt(runtime, ctx, text, can_fall_through, &mut fell).await;
     while let Some(failure) = fell.take() {
         let why = failure.unusable.unwrap_or(Unusable::Quota);
         if runtime
@@ -326,8 +328,15 @@ async fn run_one(
             .await
             {
                 tried = Tried::default();
-                let (next, next_note) =
-                    run_attempt(runtime, ctx, RETRY_NOTE.to_string(), &mut fell).await;
+                let can_fall_through = runtime.can_fall_through(&tried);
+                let (next, next_note) = run_attempt(
+                    runtime,
+                    ctx,
+                    RETRY_NOTE.to_string(),
+                    can_fall_through,
+                    &mut fell,
+                )
+                .await;
                 outcome = merge(outcome, next);
                 note = next_note;
                 continue;
@@ -342,7 +351,15 @@ async fn run_one(
             runtime.turn_ended(&TurnOutcome::Failed(failure)).await;
             break;
         }
-        let (next, next_note) = run_attempt(runtime, ctx, RETRY_NOTE.to_string(), &mut fell).await;
+        let can_fall_through = runtime.can_fall_through(&tried);
+        let (next, next_note) = run_attempt(
+            runtime,
+            ctx,
+            RETRY_NOTE.to_string(),
+            can_fall_through,
+            &mut fell,
+        )
+        .await;
         outcome = merge(outcome, next);
         note = next_note;
     }
@@ -369,6 +386,7 @@ async fn run_attempt(
     runtime: &AgentRuntime,
     ctx: &mut Ctx<'_>,
     text: String,
+    can_fall_through: bool,
     fell: &mut Option<TurnFailure>,
 ) -> (Outcome, Option<String>) {
     let options = ctx.options;
@@ -449,6 +467,7 @@ async fn run_attempt(
             generation_options: runtime.turn_generation_options(),
             max_tokens: runtime.turn_max_tokens(),
             served: runtime.served(),
+            can_fall_through,
         },
         &mut on_event,
     );

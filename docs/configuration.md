@@ -726,10 +726,13 @@ that cannot serve at all: a refused credential or a missing model (HTTP 401, 403
 account or CLI that cannot even be resolved (a missing credential or an unset `api_key_env`, an
 unsigned `opencode-go` account, a `claude-subscription` CLI that is missing, too old, not signed
 in or on the wrong plan, a listing that fails or times out, a model the account does not offer or
-refuses, or a credit-billed `claude-subscription` model). A 400, 413 or 422, a 5xx, a transport
-error, a `claude-subscription` `Protocol` or `SetupTimeout` failure at request time and a
-usage-credit billing report never move on, and neither do Fontaine's own token and cost budgets,
-which are your limit and not the account's.
+refuses, or a credit-billed `claude-subscription` model). On the last entry — or on a single-model
+list — the retries on the same model are the full [`[retry]`](#retry) policy, so a transient
+throttle is waited out before the failure is reported. A list with more than one entry and every
+entry tried adds `every model in <role> failed` (or `every model in the model list failed` for an
+inline list). A 400, 413 or 422, a 5xx, a transport error, a `claude-subscription` `Protocol` or
+`SetupTimeout` failure at request time and a usage-credit billing report never move on, and
+neither do Fontaine's own token and cost budgets, which are your limit and not the account's.
 
 - An entry that cannot serve is skipped when the list is resolved as well, before any model call:
   a skip at session start is a startup warning, and one at `/model` or a subagent spawn is warned
@@ -1275,10 +1278,12 @@ checkin_minutes = 30
 These govern a transient model failure (a cut connection, a 5xx, throttling) on the main agent and
 on every subagent. A wait is the larger of the backoff and the reply's `Retry-After` header, and
 each retry is announced with one warning line that names the agent, the attempt, the wait and the
-status, never the reply's body. A 402, 429 or 529 gets at most 2 retries and at most 10 seconds of
-waiting in total, so a [model list](#falling-through-to-the-next-entry) moves on to its next entry
-quickly; a spent usage window is not retried at all. Only the model request is sent again: a tool
-call that already ran is never repeated.
+status, never the reply's body. A 429 or 529 gets at most 2 retries and at most 10 seconds of
+waiting in total while the [model list](#falling-through-to-the-next-entry) has another entry to
+move to, so the list moves on quickly; when there is no entry left to move to (a single model, or
+a list with every entry tried) this policy applies in full before the turn fails. A spent usage
+window is not retried at all. Only the model request is sent again: a tool call that already ran
+is never repeated.
 
 Retrying more is spend, so only the user file and `--settings` can set these.
 

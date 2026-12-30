@@ -616,6 +616,15 @@ impl RunShared {
         lock(&self.list, "child model list").clone()
     }
 
+    /// Whether the list the child is on has an entry its request has not tried yet.
+    fn can_fall_through(&self, tried: &Tried) -> bool {
+        self.list().is_some_and(|list| {
+            !tried
+                .remaining(&list.chain, list.index.load(Ordering::Acquire))
+                .is_empty()
+        })
+    }
+
     fn model(&self) -> ChildModel {
         lock(&self.model, "child model").clone()
     }
@@ -1212,6 +1221,7 @@ async fn run_child(
                 generation_options: model.generation_options.clone(),
                 max_tokens: model.max_tokens,
                 served: model.served.clone(),
+                can_fall_through: shared.can_fall_through(&tried),
                 span: tracing::Span::current(),
             },
             None,
