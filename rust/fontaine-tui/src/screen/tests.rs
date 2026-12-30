@@ -1127,6 +1127,12 @@ mod emulated {
             out
         }
 
+        /// The emulator's cursor.
+        pub fn cursor(&self) -> Position {
+            let (row, col) = self.emulator.lock().unwrap().screen().cursor_position();
+            Position::new(col, row)
+        }
+
         /// Writes `text` over a row as a stale live row, leaving ratatui unaware of it.
         pub fn paint(&mut self, row: u16, text: &str) {
             let bytes = format!("\x1b7\x1b[{};1H\x1b[2K{text}\x1b8", row + 1);
@@ -1142,7 +1148,9 @@ mod emulated {
             let area = self.screen.area();
             let mut drawn = Terminal::new(TestBackend::new(area.width, area.height)).unwrap();
             drawn
-                .draw(|frame| view::draw(frame, app, area.height + area.top()))
+                .draw(|frame| {
+                    view::draw(frame, app, area.height + area.top());
+                })
                 .unwrap();
             let mut all = vec![String::new(); usize::from(area.top())];
             all.extend(
@@ -2294,7 +2302,7 @@ fn clearing_with_a_reprint_leaves_only_the_new_conversation() {
 }
 
 #[test]
-fn clear_live_keeps_scrollback_and_blanks_the_live_rows() {
+fn clear_live_keeps_scrollback_and_blanks_the_rows_below_the_transcript() {
     let mut screen = screen(30, 10);
     let mut app = app();
     for i in 0..12 {
@@ -2303,11 +2311,21 @@ fn clear_live_keeps_scrollback_and_blanks_the_live_rows() {
     screen.render(&mut app).unwrap();
     screen.commit_all(&mut app).unwrap();
     let before = rows(screen.backend().scrollback());
+    let exit_top = usize::from(screen.exit_top().row());
     screen.clear_live().unwrap();
     assert_eq!(rows(screen.backend().scrollback()), before);
-    assert!(nonblank(live(&mut screen)).is_empty());
+    let visible = rows(screen.backend().buffer());
+    assert!(
+        visible[exit_top..].iter().all(|r| r.trim().is_empty()),
+        "{visible:?}"
+    );
     let expected: Vec<String> = (0..12).map(|i| format!("· n{i}")).collect();
     assert_eq!(nonblank(everything(&screen)), expected);
+    assert_eq!(
+        screen.backend().cursor_position(),
+        Position::new(0, 9),
+        "the cursor is parked on the terminal's last row"
+    );
 }
 
 #[test]
@@ -2322,6 +2340,233 @@ fn leaving_without_committing_loses_nothing_that_was_committed() {
     screen.clear_live().unwrap();
     let expected: Vec<String> = (0..3).map(|i| format!("· n{i}")).collect();
     assert_eq!(nonblank(everything(&screen)), expected);
+    assert_eq!(
+        screen.backend().cursor_position(),
+        Position::new(0, 9),
+        "the cursor is parked on the terminal's last row"
+    );
+}
+
+/// A parser driven by what `erase_rows_to` writes, with `row N` on every row.
+fn filled(width: u16, height: u16) -> vt100::Parser {
+    let nz = |n: u16| std::num::NonZeroU16::new(n).expect("a terminal has rows and columns");
+    let mut parser = vt100::Parser::new(nz(height), nz(width), 0);
+    let mut fill = String::new();
+    for row in 0..height {
+        fill.push_str(&format!("\x1b[{};1Hrow{row}", row + 1));
+    }
+    parser.process(fill.as_bytes());
+    parser
+}
+
+fn parsed_rows(parser: &vt100::Parser, width: u16) -> Vec<String> {
+    parser
+        .screen()
+        .rows(0, width)
+        .map(|r| r.trim_end().to_string())
+        .collect()
+}
+
+#[test]
+fn erase_rows_to_blanks_the_rows_from_top_down_and_parks_the_cursor_on_the_last() {
+    let (width, height) = (10, 8);
+    let mut parser = filled(width, height);
+    let mut bytes: Vec<u8> = Vec::new();
+    erase_rows_to(&mut bytes, 3, height).unwrap();
+    parser.process(&bytes);
+    assert_eq!(
+        parsed_rows(&parser, width),
+        ["row0", "row1", "row2", "", "", "", "", ""]
+    );
+    assert_eq!(parser.screen().cursor_position(), (height - 1, 0));
+    assert!(
+        !bytes.windows(4).any(|w| w == b"\x1b[2J") && !bytes.windows(3).any(|w| w == b"\x1b[J"),
+        "no whole-screen erase: {:?}",
+        String::from_utf8_lossy(&bytes)
+    );
+}
+
+#[test]
+fn erase_rows_to_with_nothing_to_erase_only_parks_the_cursor() {
+    let mut bytes: Vec<u8> = Vec::new();
+    erase_rows_to(&mut bytes, 8, 8).unwrap();
+    assert_eq!(
+        String::from_utf8(bytes).unwrap(),
+        "\x1b[8;1H",
+        "no row is erased"
+    );
+}
+
+#[test]
+fn clear_live_blanks_nothing_when_the_published_row_is_at_the_terminal_height() {
+    let mut harness = emulated::Harness::new(40, 12);
+    let mut app = app();
+    app.transcript.user("asked".into());
+    harness.render(&mut app, "a message above the box");
+    assert_eq!(harness.screen.exit_top().row(), 8);
+    harness.resize(40, 8);
+    let before = harness.real();
+    harness.screen.clear_live().unwrap();
+    assert_eq!(harness.real(), before, "no row is blanked");
+    assert_eq!(harness.cursor(), Position::new(0, 7));
+}
+
+#[test]
+fn clear_live_erases_the_rows_below_the_transcript_and_parks_the_cursor_on_the_last() {
+    let mut harness = emulated::Harness::new(40, 12);
+    let mut app = app();
+    for i in 0..10 {
+        app.transcript.user(format!("q{i}"));
+        harness.render(&mut app, "filling");
+    }
+    harness.screen.commit_all(&mut app).unwrap();
+    let top = usize::from(harness.screen.exit_top().row());
+    let above: Vec<String> = harness.real()[..top].to_vec();
+    assert!(above.iter().any(|r| !r.is_empty()), "{above:?}");
+    let history = harness.scrollback();
+
+    harness.screen.clear_live().unwrap();
+    assert_eq!(harness.scrollback(), history, "the scrollback is untouched");
+    let real = harness.real();
+    assert_eq!(real[..top], above[..], "the transcript rows stay");
+    assert!(
+        real[top..].iter().all(|r| r.is_empty()),
+        "the rows below the transcript are blank: {real:?}"
+    );
+    assert_eq!(harness.cursor(), Position::new(0, 11));
+}
+
+#[test]
+fn clear_for_child_blanks_the_live_area_and_leaves_the_cursor_at_its_top() {
+    let mut harness = emulated::Harness::new(40, 12);
+    let mut app = app();
+    for i in 0..14 {
+        app.transcript.notice(format!("n{i}"));
+        harness.render(&mut app, "filling");
+    }
+    // `/clear` releases the retired entries, so the live area sits below committed transcript
+    // rows instead of filling the screen.
+    app.transcript.clear();
+    app.transcript.notice("fresh");
+    harness.render(&mut app, "after clear");
+    let top = harness.screen.area().top();
+    assert!(top > 0, "the live area sits below transcript rows");
+    let above: Vec<String> = harness.real()[..usize::from(top)].to_vec();
+    assert!(above.iter().any(|r| !r.is_empty()), "{above:?}");
+    let history = harness.scrollback();
+
+    harness.screen.clear_for_child().unwrap();
+    assert_eq!(
+        harness.scrollback(),
+        history,
+        "nothing scrolls into history"
+    );
+    let real = harness.real();
+    assert_eq!(
+        real[..usize::from(top)],
+        above[..],
+        "the transcript rows stay"
+    );
+    assert!(
+        real[usize::from(top)..].iter().all(|r| r.is_empty()),
+        "the live area is blank: {real:?}"
+    );
+    assert_eq!(harness.cursor(), Position::new(0, top));
+}
+
+/// Where the approval prompt's top border is on the emulator's screen.
+fn approval_top(harness: &emulated::Harness) -> usize {
+    let real = harness.real();
+    real.iter()
+        .position(|r| r.starts_with('\u{250c}') && r.contains(" approval "))
+        .unwrap_or_else(|| panic!("no approval prompt on screen: {real:?}"))
+}
+
+#[test]
+fn the_exit_row_is_published_after_every_frame() {
+    let mut harness = emulated::Harness::new(40, 12);
+    let mut app = app();
+    app.transcript.user("asked".into());
+    harness.render(&mut app, "the box alone");
+    assert_eq!(harness.screen.exit_top().row(), 12 - 4, "the box's top row");
+
+    app.session.queued = vec!["waiting".into()];
+    harness.render(&mut app, "a queued message");
+    assert_eq!(
+        harness.screen.exit_top().row(),
+        12 - 4 - 2,
+        "the queued message and its hint"
+    );
+    app.session.queued.clear();
+
+    app.transcript.notice("held above the prompt");
+    let (tx, _rx) = oneshot::channel();
+    app.begin_approval(approval_request("ls"), tx);
+    harness.render(&mut app, "an approval");
+    let top = approval_top(&harness);
+    assert_eq!(usize::from(harness.screen.exit_top().row()), top);
+
+    harness.screen.commit_all(&mut app).unwrap();
+    assert_eq!(
+        usize::from(harness.screen.exit_top().row()),
+        top,
+        "after the final commit the prompt is still the first row below the transcript"
+    );
+    app.approval = None;
+
+    let handle = harness.screen.exit_top();
+    harness.render(&mut app, "back to the box");
+    assert_eq!(harness.screen.exit_top().row(), 12 - 4);
+    let seen = std::thread::spawn(move || handle.row()).join().unwrap();
+    assert_eq!(seen, 12 - 4, "a clone sees the published row");
+}
+
+/// Where the welcome block's nib starts on a test backend's screen, or `None` when the block is
+/// not drawn.
+fn welcome_top(screen: &mut Screen<TestBackend>) -> Option<usize> {
+    rows(screen.backend().buffer())
+        .iter()
+        .position(|r| r.trim_end() == "  ╭─────────────╮")
+}
+
+#[test]
+fn the_exit_row_starts_at_the_welcome_block_a_fresh_conversation_shows() {
+    let mut screen = screen(80, 26);
+    let mut app = app();
+    screen.render(&mut app).unwrap();
+    let nib = welcome_top(&mut screen).expect("the welcome is drawn");
+    assert_eq!(usize::from(screen.exit_top().row()), nib);
+
+    app.transcript.user("hello".into());
+    screen.render(&mut app).unwrap();
+    assert_eq!(welcome_top(&mut screen), None, "the welcome is gone");
+    assert_eq!(
+        usize::from(screen.exit_top().row()),
+        26 - 4,
+        "the box's top row once the welcome is gone"
+    );
+}
+
+#[test]
+fn clear_live_erases_the_welcome_block_a_fresh_conversation_shows() {
+    let mut harness = emulated::Harness::new(80, 26);
+    let mut app = app();
+    harness.render(&mut app, "a fresh conversation");
+    harness.screen.commit_all(&mut app).unwrap();
+    let top = usize::from(harness.screen.exit_top().row());
+    let before = harness.real();
+    assert!(
+        before[top..].iter().any(|r| r.contains("fontaine")),
+        "the welcome is inside the erased rows: {before:?}"
+    );
+
+    harness.screen.clear_live().unwrap();
+    let real = harness.real();
+    assert!(
+        real[top..].iter().all(|r| r.is_empty()),
+        "the welcome and the box are gone: {real:?}"
+    );
+    assert_eq!(harness.cursor(), Position::new(0, 25));
 }
 
 /// The `(id, target)` of every OSC 8 open sequence in `text`.

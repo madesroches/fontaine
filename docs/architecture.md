@@ -85,8 +85,9 @@ group, which is signalled so descendants of a wrapper die too), terminating lang
 stopping a SearXNG instance Fontaine started run side by side under one deadline of two seconds
 from the quit. A shared SearXNG instance Fontaine did not start is left running. Unlike a kill, the
 abort waits for no hook boundary and invents no report: what a subagent had journaled is all that
-survives. An independent watchdog thread restores the terminal and ends the process at that same
-deadline if a destructor or exporter is still stuck. Switching session with `/resume` or `/branch`
+survives. An independent watchdog thread erases the welcome block and the rows the interface drew
+below the transcript, restores the terminal and ends the process at that same deadline if a
+destructor or exporter is still stuck. Switching session with `/resume` or `/branch`
 keeps its graceful teardown.
 
 ## The agent loop

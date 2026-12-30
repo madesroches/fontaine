@@ -5,6 +5,8 @@
 
 use std::io::{self, Write};
 use std::mem;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU16, Ordering};
 
 use ratatui::Terminal;
 use ratatui::TerminalOptions;
@@ -389,16 +391,72 @@ impl<B: Framed> Backend for Anchored<B> {
     }
 }
 
-/// Blanks the rows from `top` down one at a time and leaves the cursor on the last. Erasing from
-/// the top row to the end of the screen in one go makes tmux move everything visible into its
-/// scrollback, which is where the prompt box and live rows would otherwise pile up.
-fn erase_rows<B: Backend>(backend: &mut B, top: u16) -> Result<(), B::Error> {
-    let bottom = backend.size()?.height;
-    for row in top..bottom {
+/// Blanks the rows from `top` down to `height` one at a time, none when `top` is at or below
+/// `height`. Erasing from the top row to the end of the screen in one go makes tmux move
+/// everything visible into its scrollback, which is where the prompt box and live rows would
+/// otherwise pile up.
+fn erase_rows<B: Backend>(backend: &mut B, top: u16, height: u16) -> Result<(), B::Error> {
+    for row in top..height {
         backend.set_cursor_position(Position::new(0, row))?;
         backend.clear_region(ClearType::CurrentLine)?;
     }
     Ok(())
+}
+
+/// Writes one command's escape sequence to `out`.
+fn write_command(out: &mut impl Write, command: impl Command) -> io::Result<()> {
+    let mut ansi = String::new();
+    command
+        .write_ansi(&mut ansi)
+        .expect("writing to a String cannot fail");
+    out.write_all(ansi.as_bytes())
+}
+
+/// The rows [`erase_rows`] blanks, written to `out` rather than to a backend: one move and one
+/// line erase per row from `top` to `height`, then the cursor parked on the last row.
+fn erase_rows_to<W: Write>(out: &mut W, top: u16, height: u16) -> io::Result<()> {
+    for row in top..height {
+        write_command(out, MoveTo(0, row))?;
+        write_command(out, Clear(CrosstermClear::CurrentLine))?;
+    }
+    write_command(out, MoveTo(0, height.saturating_sub(1)))?;
+    out.flush()
+}
+
+/// Blanks the rows from `top` down and parks the cursor on the terminal's last row, straight on
+/// stdout. The exit watchdog uses this because its thread cannot touch the screen or its
+/// backend: a render that never returns may hold them. It must run before raw mode is left,
+/// since crossterm restores the console's output mode there and conhost would print these
+/// escapes as text.
+pub fn erase_live_on_stdout(top: u16) {
+    let Ok((_, height)) = ratatui::crossterm::terminal::size() else {
+        return;
+    };
+    // Best effort: the process is leaving and there is nobody left to report a failure to.
+    let _ = erase_rows_to(&mut io::stdout(), top, height);
+}
+
+/// The first row the exit erases: the interface's own rows below the transcript and any welcome
+/// block, published after every frame. The exit paths erase from it down, so the transcript that
+/// stayed on screen is kept; the exit watchdog reads it from its own thread, which may take no
+/// screen lock.
+#[derive(Clone, Debug)]
+pub struct ExitTop(Arc<AtomicU16>);
+
+impl ExitTop {
+    /// No frame has been drawn yet, so nothing of the interface's is on the screen to erase.
+    fn new() -> Self {
+        ExitTop(Arc::new(AtomicU16::new(u16::MAX)))
+    }
+
+    /// The first row the exit erases, or `u16::MAX` before the first frame.
+    pub fn row(&self) -> u16 {
+        self.0.load(Ordering::Acquire)
+    }
+
+    fn publish(&self, row: u16) {
+        self.0.store(row, Ordering::Release);
+    }
 }
 
 pub struct Screen<B: Backend + Anchor> {
@@ -413,6 +471,8 @@ pub struct Screen<B: Backend + Anchor> {
     notifier: Notifier,
     /// An overlay covered the live area when the previous frame was drawn.
     overlay_was_open: bool,
+    /// The first row an exit erases, published after every frame.
+    exit_top: ExitTop,
 }
 
 impl<B: Backend + Anchor> Screen<B> {
@@ -435,6 +495,7 @@ impl<B: Backend + Anchor> Screen<B> {
             size,
             notifier: Notifier::new(NotifyMethod::Off),
             overlay_was_open: false,
+            exit_top: ExitTop::new(),
         })
     }
 
@@ -566,8 +627,10 @@ impl<B: Backend + Anchor> Screen<B> {
             // "\u{1}" is not usable: ratatui panics in `cell_width` on it.
             self.set_previous(Cell::new("\u{E000}"));
         }
+        let mut top = self.exit_top.row();
         self.terminal
-            .draw(|frame| view::draw(frame, app, terminal_height))?;
+            .draw(|frame| top = view::draw(frame, app, terminal_height))?;
+        self.exit_top.publish(top);
         Ok(())
     }
 
@@ -613,11 +676,25 @@ impl<B: Backend + Anchor> Screen<B> {
         Ok(())
     }
 
-    /// Clears the live area and leaves the cursor at its top, for exit.
+    /// Erases the welcome block and the interface's own rows below the transcript, and leaves the
+    /// cursor on the terminal's last row, where the shell's prompt appears, for exit.
     pub fn clear_live(&mut self) -> Result<(), B::Error> {
+        let top = self.exit_top.row();
+        let backend = self.terminal.backend_mut();
+        let height = backend.size()?.height;
+        erase_rows(backend, top, height)?;
+        backend.set_cursor_position(Position::new(0, height.saturating_sub(1)))?;
+        backend.flush()
+    }
+
+    /// Clears the whole live area and leaves the cursor at its top, for a child process that
+    /// writes to the terminal: the held transcript rows stay above the cursor and out of the
+    /// terminal's history.
+    pub fn clear_for_child(&mut self) -> Result<(), B::Error> {
         let top = self.terminal.get_frame().area().y;
         let backend = self.terminal.backend_mut();
-        erase_rows(backend, top)?;
+        let height = backend.size()?.height;
+        erase_rows(backend, top, height)?;
         backend.set_cursor_position(Position::new(0, top))?;
         backend.flush()
     }
@@ -630,6 +707,11 @@ impl<B: Backend + Anchor> Screen<B> {
 
     pub fn backend(&self) -> &B {
         self.terminal.backend()
+    }
+
+    /// The first row an exit erases, for an exit path that erases without the screen.
+    pub fn exit_top(&self) -> ExitTop {
+        self.exit_top.clone()
     }
 
     /// The viewport rect.

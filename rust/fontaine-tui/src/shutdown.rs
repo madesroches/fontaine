@@ -11,6 +11,19 @@ use fontaine_sdk::tools::lock::lock_recovering;
 /// quit request. Fixed, not a setting.
 pub const FINAL_SHUTDOWN_BUDGET: Duration = Duration::from_secs(2);
 
+/// Awaits `work`, giving up on it at `deadline` when there is one: the caller is on its way out
+/// and whatever `work` still holds is dropped with it. Without a deadline, as on a session
+/// switch or a closed input, `work` runs to the end.
+pub(crate) async fn within<T>(
+    deadline: Option<Instant>,
+    work: impl Future<Output = T>,
+) -> Option<T> {
+    match deadline {
+        Some(deadline) => tokio::time::timeout_at(deadline.into(), work).await.ok(),
+        None => Some(work.await),
+    }
+}
+
 /// What `drive` needs beyond the session itself: the exit budget and quit hook, the remote
 /// surface's wiring, and the closures that reach the terminal and clipboard.
 pub struct DriveOptions {
@@ -145,6 +158,18 @@ mod tests {
         assert_eq!(rx.recv_timeout(Duration::from_secs(5)).unwrap(), "exit");
         assert!(started.elapsed() >= Duration::from_millis(100));
         std::mem::forget(watchdog);
+    }
+
+    #[tokio::test]
+    async fn the_work_is_abandoned_at_the_deadline() {
+        let deadline = Instant::now() + Duration::from_millis(50);
+        let abandoned = tokio::time::timeout(
+            Duration::from_secs(2),
+            within(Some(deadline), std::future::pending::<()>()),
+        )
+        .await
+        .expect("the await ends at the deadline rather than at the work");
+        assert!(abandoned.is_none());
     }
 
     #[test]
