@@ -144,14 +144,16 @@ pub fn height(app: &App, width: u16, max_height: u16) -> u16 {
     u16::try_from(total).unwrap_or(u16::MAX).min(max_height)
 }
 
-pub fn draw(frame: &mut Frame, app: &App, terminal_height: u16) {
-    draw_widgets(frame, app, terminal_height);
+/// Draws the frame and returns the first row of the interface's own rows, below the transcript.
+pub fn draw(frame: &mut Frame, app: &App, terminal_height: u16) -> u16 {
+    let top = draw_widgets(frame, app, terminal_height);
     let area = frame.area();
     app.links
         .apply(frame.buffer_mut(), area, link_style(&app.theme));
+    top
 }
 
-fn draw_widgets(frame: &mut Frame, app: &App, terminal_height: u16) {
+fn draw_widgets(frame: &mut Frame, app: &App, terminal_height: u16) -> u16 {
     let area = frame.area();
     let inner_width = usize::from(area.width.saturating_sub(2)).max(1);
     let Overlay {
@@ -230,6 +232,7 @@ fn draw_widgets(frame: &mut Frame, app: &App, terminal_height: u16) {
     draw_input(frame, input, app, &view);
     statusbar::render(frame, status, app);
     frame.render_widget(Paragraph::new(list), list_area);
+    transcript.bottom()
 }
 
 /// A long call under approval scrolls so the prompt takes at most half the screen, so the pending call it
@@ -1033,7 +1036,11 @@ mod tests {
     fn drawn(app: &App, width: u16, height: u16) -> Vec<String> {
         let mut terminal =
             ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, height)).unwrap();
-        terminal.draw(|frame| draw(frame, app, height)).unwrap();
+        terminal
+            .draw(|frame| {
+                draw(frame, app, height);
+            })
+            .unwrap();
         let buffer = terminal.backend().buffer();
         buffer
             .content()
@@ -1322,7 +1329,11 @@ mod tests {
             app.links.enabled = enabled;
             app.on_event(SessionEvent::AssistantDelta("see https://a.io/x ok".into()));
             let mut terminal = Terminal::new(TestBackend::new(60, 12)).unwrap();
-            terminal.draw(|frame| draw(frame, &app, 12)).unwrap();
+            terminal
+                .draw(|frame| {
+                    draw(frame, &app, 12);
+                })
+                .unwrap();
             terminal
                 .backend()
                 .buffer()
@@ -1342,7 +1353,11 @@ mod tests {
     fn drawn_cells(app: &App, width: u16, height: u16) -> ratatui::buffer::Buffer {
         let mut terminal =
             ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, height)).unwrap();
-        terminal.draw(|frame| draw(frame, app, height)).unwrap();
+        terminal
+            .draw(|frame| {
+                draw(frame, app, height);
+            })
+            .unwrap();
         terminal.backend().buffer().clone()
     }
 

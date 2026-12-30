@@ -198,7 +198,10 @@ history, which the harness cannot see. So reproduce in the terminal that reporte
    `note N` and `wordN` once and one `message ·` box, the live one. A bug shows as repeated
    boxes or lines. `live_area approval` (80x30) opens an approval with a tall diff over a long
    transcript and closes it; a healthy capture has no empty row between `note 59`, the shell
-   card, the reply and the `agent` card, or between the notes.
+   card, the reply and the `agent` card, or between the notes. `live_area exit` commits the
+   transcript and then runs the exit watchdog's erase on stdout: a healthy capture holds no
+   `message ·` box and no status bar, each transcript row once, and `display -p '#{cursor_y}'`
+   is `rows - 1`.
 4. To see which escape sequences cause it, wrap the program in `script -q -f -c <program> log`
    inside the tmux command and read `log`: a frame is the bytes between `ESC[?2026h` and
    `ESC[?2026l`.

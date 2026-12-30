@@ -155,6 +155,11 @@ quit latches ──► on_quit(deadline) ──► ExitWatchdog armed with resto
 - AFK: The two `TestBackend` exit tests assert the cursor through
   `screen.backend().cursor_position()`, since `Harness::cursor()` reads the emulated harness they do
   not use.
+- Implementation: `clear_live_keeps_scrollback_and_blanks_the_live_rows` checks that the rows blank
+  from the published row down instead of the whole live area, since the transcript rows above it
+  stay on screen now.
+- Implementation: `live_area exit` commits the transcript (`app.flush = true` and `commit_all`)
+  before running the watchdog's erase, the way the last frame of a real exit does.
 
 ## Documentation
 

@@ -104,7 +104,7 @@ use plugins_screen::PluginsKey;
 use recent::RecentModels;
 use reports::McpState;
 use roles_screen::RolesKey;
-use screen::{Anchored, FrameWriter, Screen, Tty};
+use screen::{Anchored, ChromeTop, FrameWriter, Screen, Tty};
 use theme::Theme;
 
 /// The session a `/resume` or `/branch` asks the caller to start in place of this one.
@@ -741,8 +741,14 @@ pub async fn drive(
         forwarder.abort();
     }
     // Remote control goes down with the session, so a ticket cannot reach a later one; lines
-    // still queued are dropped, never delivered across the boundary.
-    ui.remote_shutdown(&runtime, "the session ended").await;
+    // still queued are dropped, never delivered across the boundary. A quit's deadline bounds
+    // it, so an endpoint that will not close cannot hold the exit open; a switch and a closed
+    // input have no deadline and wait for it.
+    shutdown::within(
+        ui.quit_deadline(),
+        ui.remote_shutdown(&runtime, "the session ended"),
+    )
+    .await;
     if ui.switch.is_some() {
         // Whatever is still running is stopped with the session, before the hooks hear of the
         // end, so the final activity snapshot shows an idle session.
@@ -825,6 +831,20 @@ pub(crate) fn restore_terminal() {
         Show
     );
     let _ = disable_raw_mode();
+}
+
+/// The restore the exit watchdog runs: ends the synchronized update, erases the rows the
+/// interface drew below the transcript (when there was a screen to publish them) and restores
+/// the terminal's modes. The erase goes straight to stdout, since the screen may still be
+/// locked by the render that kept the teardown from finishing.
+fn restore_exited_terminal(chrome_top: Option<ChromeTop>) -> impl FnOnce() + Send + 'static {
+    move || {
+        let _ = ratatui::crossterm::execute!(std::io::stdout(), EndSynchronizedUpdate);
+        if let Some(top) = &chrome_top {
+            screen::erase_live_on_stdout(top.row());
+        }
+        restore_terminal();
+    }
 }
 
 /// Puts the terminal back however the interface exits, panics included. Only the graphical
@@ -922,6 +942,7 @@ pub async fn run(
     console::claim_input();
     let _ = ratatui::crossterm::execute!(std::io::stdout(), EnableBracketedPaste);
     std::panic::set_hook(terminal_panic_hook(std::panic::take_hook()));
+    let mut chrome_top: Option<ChromeTop> = None;
     let screen = if screen_reader.is_some() {
         None
     } else {
@@ -929,9 +950,12 @@ pub async fn run(
             Anchored::new(CrosstermBackend::new(FrameWriter::stdout())),
             || Anchored::new(CrosstermBackend::new(FrameWriter::discarding(Tty::std()))),
         ) {
-            Ok(screen) => Some(Arc::new(Mutex::new(
-                screen.with_notify(setup.config.tui.notify),
-            ))),
+            Ok(screen) => {
+                chrome_top = Some(screen.chrome_top());
+                Some(Arc::new(Mutex::new(
+                    screen.with_notify(setup.config.tui.notify),
+                )))
+            }
             Err(e) => {
                 restore_terminal();
                 return Err(RuntimeError::caused("could not start the terminal UI", e));
@@ -958,7 +982,7 @@ pub async fn run(
             match &screen {
                 Some(screen) => {
                     if let Ok(mut screen) = screen.lock() {
-                        let _ = screen.clear_live();
+                        let _ = screen.clear_for_child();
                     }
                 }
                 None => {
@@ -993,7 +1017,11 @@ pub async fn run(
     let on_quit = {
         let armed = armed.clone();
         move |deadline: Instant| {
-            let watchdog = ExitWatchdog::arm(deadline, restore_terminal, || std::process::exit(0));
+            let watchdog = ExitWatchdog::arm(
+                deadline,
+                restore_exited_terminal(chrome_top.clone()),
+                || std::process::exit(0),
+            );
             // Display-only slot for the watchdog handle; a poisoned lock still holds it.
             *fontaine_sdk::tools::lock::lock_recovering(&armed) = Some(watchdog);
         }

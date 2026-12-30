@@ -21,8 +21,10 @@ transcript no longer fits, the oldest entries move into the terminal's normal sc
 live area continues directly after them; rows it no longer needs (after a prompt closes or the
 input box shrinks) stay empty above the input box until new output
 fills them. Leaving the UI writes whatever was still held back there too, so the conversation stays
-in the terminal. Scroll back with the terminal or with tmux copy mode, and select text with the
-mouse as in any shell program.
+in the terminal, then erases the message box and the status bar and leaves the cursor on the
+terminal's last row, where the shell's prompt appears; the exit watchdog does the same when the
+[teardown is still stuck at the deadline](#quitting). Scroll back with the terminal or with tmux
+copy mode, and select text with the mouse as in any shell program.
 Showing a [subagent's transcript](#the-agent-list-and-the-agent-view) erases the terminal's
 scrollback and writes that transcript in its place, and going back to the main conversation does
 the same, so whatever the terminal held from before the session started, and the
@@ -698,8 +700,10 @@ The whole exit shares one budget of two seconds, counted from the first quit req
 `session_end` hook, keeping the partial turn, stopping jobs, MCP servers (their process groups
 included), language servers and a SearXNG instance Fontaine started, restoring the terminal and
 the telemetry flush all run inside it, side by side, not one after another. If anything is still
-stuck when it runs out, the terminal is restored again and the process ends. The two seconds are
-fixed.
+stuck when it runs out, a watchdog thread erases the rows the interface drew below the transcript,
+restores the terminal again and ends the process, leaving the cursor on the terminal's last row
+for the shell's prompt; a transcript tail that was still held in the live area stays on screen.
+The two seconds are fixed.
 
 Ctrl-C and Esc are unchanged: they interrupt a running turn and never quit it. Ctrl-D with text in
 the input still deletes a character, and in an MCP elicitation it still declines. Leaving through

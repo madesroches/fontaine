@@ -1543,6 +1543,7 @@ spot; add a subsection, in alphabetical order, when no existing one fits.
 - 2026-12-28: AFK: (#1057) The gateway's reasoning-block-per-chunk shape is not reported upstream (rig or `opencode-go`) and no follow-up issue is filed; reason: the rendering fix stands alone, an external report is a maintainer action, and no repo policy requires either.
 - 2026-12-28: AFK: (#1057) Declined the `clipped` split into prefix and open-suffix flags: keep `clipped = (settled > 0 && clipped) || cut` with the one bool; reason: the issue is about coalesced cards, the one-bool formula preserves today's behavior for a single-block card (`settled == 0`), and the alternative of not flagging a clipped suffix would lose the flag for a streaming-only card whose buffer was clipped.
 - 2026-12-28: (#1057) `finish_streaming` redacts and clips the whole reasoning card and remaps `settled` onto the kept text, settling the whole card when the redaction changes its prefix; reason: a credential can straddle the settled/open boundary, and clipping the open suffix alone could cut a token the redactor no longer recognises or leave a boundary a late settled copy re-exposes.
+- 2026-12-29: (#1089) An exit erases the rows below the transcript and leaves the cursor on the terminal's last row, where the shell's prompt appears; the child handover keeps clearing from the live area's top, since a plain-stdout child writing from the last row would scroll the held transcript rows into history and have them committed twice. Claude Code's exit cursor was not verified.
 
 ## Open Questions
 
