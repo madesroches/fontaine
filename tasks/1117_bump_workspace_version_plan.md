@@ -15,7 +15,7 @@ that makes every release do this automatically is #1116; this is the one-off bum
   it via `version.workspace = true` (`fontaine`, `fontaine-sdk`, `fontaine-tui`, `fontaine-remote`,
   `fontaine-android`, `fontaine-evals`, `fontaine-testkit`), so the member `[[package]]` entries in
   `rust/Cargo.lock` (lines 2236-2407) each carry `version = "0.3.0"`.
-- `.github/scripts/release-prepare.sh:49-53` is the only code that bumps this field: it rewrites the
+- `.github/scripts/release-prepare.sh:50-53` is the only code that bumps this field: it rewrites the
   `[workspace.package]` line and runs `(cd rust && cargo update --workspace)`. That is exactly the
   pair of edits this plan makes, minus the changelog heading and the `docs/embedding.md`
   requirement the release PR also touches.
@@ -34,7 +34,7 @@ that makes every release do this automatically is #1116; this is the one-off bum
 
 ## Design
 
-Two edits, mirroring what `release-prepare.sh` does when the manifest version changes:
+The bump is two edits, mirroring what `release-prepare.sh` does when the manifest version changes:
 
 1. `rust/Cargo.toml:10` — `[workspace.package] version = "0.4.0"`.
 2. From `rust/`: `cargo update --workspace` — rewrites the seven workspace `[[package]]` entries in
@@ -58,27 +58,32 @@ Deliberately unchanged, per the issue:
    workspace package versions.
 3. Verify `.github/scripts/release-version.sh --repo-root .` prints nothing and exits 1, and that
    `CHANGELOG.md` and `docs/embedding.md` are untouched.
+4. Update `docs/terminal.md:237` to `Fontaine 0.4.0. ...`, and rewrite `CONTRIBUTING.md:142-143` so
+   it no longer states that `main` keeps the released version with no version-bump PR.
 
 ## Files to Modify
 
 - `rust/Cargo.toml`
 - `rust/Cargo.lock`
-
-## Trade-offs
-
-Using `release-prepare.sh 0.4.0` to perform the bump was the alternative: it is the sanctioned path
-and would produce the same two edits. It also renames the changelog heading, adds the
-`docs/embedding.md` requirement bump and checks the version against the latest tag — all of which
-this issue explicitly wants deferred to the 0.4.0 release PR. Doing the two manifest/lockfile edits
-directly keeps the diff to what the issue asks for and lets the eventual `release-prepare.sh 0.4.0`
-find the manifest already at 0.4.0 and only rename the heading.
+- `docs/terminal.md`
+- `CONTRIBUTING.md`
 
 ## Decisions
 
+- 2026-12-30 (#1117): `main` is bumped to `0.4.0` ahead of the 0.4.0 release, reversing the
+  2026-12-20 (#913) rule that `main` keeps the released version between releases; #1116 makes the
+  bump automatic after each release. `CONTRIBUTING.md:142-143` is updated to match.
+- 2026-12-30 (#1117): The manifest and lockfile edits are made directly rather than via
+  `release-prepare.sh 0.4.0`, which also renames the changelog heading and rewrites the
+  `docs/embedding.md` SDK requirement.
+
 ## Documentation
 
-No documentation change: `docs/embedding.md` keeps the published `fontaine-sdk = "0.3"`, and no
-other page states the workspace version.
+- `docs/terminal.md:237` — the printed-welcome example changes from `Fontaine 0.3.0. ...` to
+  `Fontaine 0.4.0. ...`; the line quotes `Fontaine {version}. ...` from the crate version.
+- `CONTRIBUTING.md:142-143` — replace the "`main` keeps the released version until the next
+  release, and no version-bump PR follows" sentence to match the Decisions entry above.
+- `docs/embedding.md` is unchanged: it keeps the published `fontaine-sdk = "0.3"`.
 
 ## Testing Strategy
 
@@ -97,10 +102,6 @@ the checks are the repository's existing CI gates, which already assert the rele
    — expect `0.4.0` (this is the value `dev.yml` `plan` uses as the dev-build base). Not automated
    because it only reads what `cargo package --locked` and the release-version check already
    exercise; checked by hand to confirm the dev-build path picks the bump up.
-2. `.github/scripts/release-version.sh --repo-root .; echo $?` from the repo root — expect no output
-   and status 1. Not automated here because `ci.yml`'s release-script section already covers the
-   exit-1 "not a release" case on fixture trees; this confirms it on the real tree.
-3. `git diff --stat` — expect exactly `rust/Cargo.toml` and `rust/Cargo.lock`.
 
 ## Open Questions
 
