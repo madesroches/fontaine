@@ -1,0 +1,346 @@
+# Guardian Model in the Roles Dialog Plan
+
+**GitHub Issue**: https://github.com/madesroches/fontaine/issues/1076
+
+## Overview
+
+The guardian's model moves into the roles screen (`/roles`), so one dialog edits every model
+assignment a session has: the six built-in roles, your own, and the guardian's single model. The
+guardian row is backed by `[guardian] model` (one `<account>/<model>`, never a `[models.roles]`
+list), shows the guardian-only states the dialog must keep working (unset → the validated default
+or the main model, an unavailable guardian with its reason), refuses the role-only actions, and
+saves through the same path `/guardian-model <arg>` saves through today. `/guardian-model` becomes
+a shortcut that opens the roles screen on that row, `/config`'s `guardian.model` row opens it
+there too, and the guardian's dedicated picker is retired.
+
+## Current State
+
+- **The guardian has its own surfaces.** `/guardian-model [<account>/<model>]`
+  (`commands.rs:538`, dispatched at `ui/mod.rs:1359`) opens `Ui::open_guardian_picker`
+  (`ui/commands/model.rs:292`, a `ModelPicker` with `PickerPurpose::Guardian`) or pins the guardian
+  directly through `AgentRuntime::set_guardian_model` (`core/agent/models.rs:961`). The
+  `guardian.model` row of `/config` carries `Edit::Picker(ModelSlot::Guardian)`
+  (`core/config_catalog.rs:358-363`), which `Ui::open_config_picker`
+  (`ui/commands/config.rs:35`) routes to the same picker. The guardian keeps its own `Recent` list
+  in `recent_models.json` (`recent.rs:75`).
+- **The roles screen is the other half.** `roles_screen.rs` is a pure state machine over
+  `Vec<RoleRow>`; `RoleRow`, `DefinedIn`, `RoleChange`, `roles::rows` and `roles::check` live in
+  `core/roles.rs`. The host `ui/roles.rs::save_role` checks the change, writes the user file
+  (`user_config::set_role` / `rename_role`) and applies it (`AgentRuntime::roles_changed`). Two
+  headings group the list (`built-in`, `yours`), then a `+ add role` pseudo-row; the cursor walks
+  rows, then that pseudo-row.
+- **How `[guardian] model` is resolved and validated today.** `[guardian] model` must be
+  `<account>/<model>` (`core/config/validate.rs:464-470`; a role, `$main`, `$guardian_default` or a
+  list is a config error). `Switcher::guardian` → `build_guardian` (`core/models.rs:1060`) parses
+  the reference, requires a configured account, checks it against the account's `models` list or
+  the main account's listing when either is known, and returns `GuardianModel::Unavailable`
+  (never an error) for an account with no credential or a model that cannot generate text. A model
+  that does not support tool calls is only discovered at adjudication
+  (`guardian/guardian.rs:364`), which fails closed with that explanation. Unset, the guardian is
+  the highest-ranked benchmark-validated model an account offers (`GuardianChoice::Default`), else
+  the main model (`GuardianChoice::MainFallback`, the warning at `core/models.rs:1009` advises
+  `[guardian] model` or `/guardian-model`).
+- **Staleness precedent.** `/model` saves `[model] model` without refreshing the merged config, so
+  the roles screen reads the file fresh (`user_config::user_main`, `roles::overlaid`). `/guardian-model`
+  has the same problem and today no screen reads it back.
+
+## Design
+
+### The row
+
+`roles::rows` keeps returning the built-in roles and the user's. A new pure function builds the
+guardian's row, and `RoleRow` gains a kind so the screen can branch without guessing by name:
+
+```rust
+// core/roles.rs
+pub enum RowKind { Role, Guardian }
+
+pub struct RoleRow {
+    pub name: String,
+    pub kind: RowKind,
+    // ... unchanged fields ...
+}
+
+// `[guardian] model`, when the user file holds it.
+DefinedIn::GuardianKey          // label: "[guardian] model", read_only() == false
+
+/// The guardian's row. `user_model` is `[guardian] model` as the user file has it, read fresh;
+/// a higher scope holding the key wins and makes the row read-only.
+pub fn guardian_row(config: &Config, user_model: Option<&str>) -> RoleRow
+```
+
+- Row name: **`guardian model`** — no role can have it (`valid_role_name` allows no space), so
+  `RolesScreen::new`'s by-name lookup, `add_role`'s `rows.iter().position(|r| r.name == name)` and
+  `defined()` need no kind-aware variants and an existing `[models.roles] guardian` role keeps
+  working beside it. `/roles guardian model` and the shortcut open it by that name.
+- `builtin: false`, `used_for: None`, `when_undefined: Some("the highest-ranked validated guardian
+  model your accounts offer, else the main model")`, `used_by`/`fallback_files` empty,
+  `session_on: false`, `entries` = the pinned reference (`[..]` or empty), `resolved` = the same.
+- `defined_in`: a slot other than `User` on `guardian.model` → `Settings` (for `Cli`) or
+  `Layer(slot)` (read-only, as a role defined elsewhere is); otherwise the fresh user-file value →
+  `GuardianKey`, or `NotDefined` when the file sets none.
+- The list groups rows by kind: `Guardian` → heading `session`, `builtin` → `built-in`, else
+  `yours`; a heading is printed whenever it differs from the previous row's. The guardian row is
+  **first**, so `/roles` opens on it and nothing else moves:
+
+```
+ session
+ > guardian model   pinned   cloud/judge-b
+ built-in
+   main             2 entries  a/opus, b/kimi
+   critique         not defined
+   ...
+ yours
+   coding           2 entries  b/kimi, a/sonnet
+   + add role
+```
+
+  State column (`state_text`): `GuardianKey` → `pinned`, `NotDefined` → `unset`. Preview column:
+  the row's `resolved` is set by the host to the **live** guardian's reference, so the list always
+  says where the guardian runs.
+
+### Live state the row shows
+
+The host passes the guardian's live state into the screen beside the rows:
+
+```rust
+// roles_screen.rs
+/// Where the session's guardian runs, and where that came from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GuardianState {
+    /// `<account>/<model>` the live guardian runs on.
+    pub running: String,
+    pub origin: GuardianOrigin,
+    /// Why it cannot be asked, when it cannot.
+    pub unavailable: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GuardianOrigin { Pinned, ValidatedDefault, MainFallback }
+// labels: "pinned by `[guardian] model`", "$guardian_default", "follows the main model"
+```
+
+`RolesScreen::new(rows, target, serving, guardian)` and `RolesOutcome::Rows { rows, serving,
+guardian }` carry it. `ui/roles.rs` derives it from the session, not from
+`runtime.models.guardian_choice` (which goes stale after `use_guardian`, a `&self` call):
+`origin` is `Pinned` when the fresh pinned value equals `running`, else `MainFallback` when
+`running` is the main model's reference, else `ValidatedDefault`; `unavailable` is
+`runtime.state.guardian().unavailable_reason()`.
+
+The detail pane for the guardian row renders the generic lines with the guardian's words and adds
+the live ones:
+
+```
+guardian model
+defined in [guardian] model
+Not defined: the highest-ranked validated guardian model your accounts offer, else the main model   (when unset)
+Model
+   1  cloud/judge-b    ● running
+    + choose a model
+Running      cloud/judge-b · pinned by `[guardian] model`
+⚠ unavailable: the guardian's account `work` is not signed in                                 (when it is)
+```
+
+- Section heading `Model` instead of `Entries`; the pseudo-row reads `+ choose a model`, with
+  `unset: the validated default, else the main model` when the draft is empty. No `Resolves to`,
+  `Used by` or `Session` lines for this row.
+- The entry note is `● running` (not `● serving`) when it equals `guardian.running`.
+- The read-only warning reuses `read_only_text`, which already names the scope.
+
+### Editing the guardian row
+
+The existing draft machinery (`Focus::Entries`, `Draft`, discard confirmation) is reused; `Draft`
+gains `kind: RowKind` so `finish` and the key handlers branch without re-reading the row.
+
+| Key | On the guardian row |
+|---|---|
+| Tab, →, Enter | Opens its draft (`entries` = the pinned model or empty) |
+| `a`, Enter on `+ choose a model` | `RolesKey::PickGuardian` → the host opens the model picker above the screen |
+| Enter (on the entry) | `RolesKey::SaveGuardian(draft.entries.first().cloned())` when the draft differs, else `nothing changed` |
+| Del, `x` | Removes the entry; saving that empty draft **unsets** `[guardian] model` |
+| Shift-↑↓, `K`, `J` | Refused: status ``the guardian takes one model`` |
+| Esc | Back, asking to discard a changed draft |
+
+- A pick **replaces** the single entry (`RolesOutcome::Picked`); picking the entry already in the
+  draft says `` `x` is already the guardian's model ``.
+- `r` (rename) and `d` (delete) on the guardian row in the list are refused with a notice, as a
+  built-in role's are: `` `guardian model` is not a role: it cannot be renamed `` / ``… cannot be
+  deleted; clear its model on the row to go back to the default ``.
+- A read-only row (a higher scope holds `guardian.model`) refuses `a` and save with the existing
+  `read_only_text` in `draft.status`, as a read-only role does.
+
+### Saving
+
+`RolesKey::SaveGuardian(Option<String>)` reaches `Ui::roles_request`, which calls a new host
+method that mirrors `guardian_model()`'s save path and the SDK gains one method:
+
+```rust
+// core/agent/models.rs
+/// Pins the guardian to `model` and saves it as `[guardian] model`, or removes the key when
+/// `None` so the guardian returns to the validated default, else the main model. An account
+/// with no credential gives an unavailable guardian rather than an error.
+pub async fn set_guardian_choice(&mut self, model: Option<&str>) -> Result<Switched, RuntimeError>
+
+/// `/guardian-model <arg>` and the SDK's own surface. Kept as it is.
+pub async fn set_guardian_model(&mut self, text: &str) -> Result<Switched, RuntimeError> {
+    self.set_guardian_choice(Some(text)).await
+}
+```
+
+- `Some(text)`: `guardian_for(text)` (unchanged: parse, account, offer check with the existing
+  error texts), `install_guardian`, `models.guardian = Some(model)`, `guardian_choice = Pinned`,
+  persist with `user_config::set_guardian_model`.
+- `None`: resolve the default through the switcher — `guardian_default(main_ref, &listing)` →
+  `(Ready(handle), GuardianChoice::Default)`, else `(Ready(main.guardian_scoped()),
+  GuardianChoice::MainFallback)` — install it, then `user_config::clear_guardian_model(path)` (new:
+  `set_value(path, &["guardian", "model"], None)`).
+- Any error returns before anything is installed or written.
+- The host then: emits the same notices `/guardian-model` emits today (`guardian is now <ref>
+  (saved to your settings…)` / `removed `[guardian] model`…; the guardian runs on <ref>`, the
+  overriding-scope clause, `guardian is now <ref>, but it is unavailable: <reason>`, the model's
+  `facts_notice`), refreshes the rows and answers `RolesOutcome::Saved { name: "guardian model" }`.
+  A failure answers `RolesOutcome::Failed`, which the screen shows in `draft.status`.
+
+### The pickers, the commands, the config panel
+
+- **Picker.** `PickerPurpose::Guardian` is replaced by `PickerPurpose::GuardianEntry`: a draft
+  entry, like `RoleEntry`. `app.rs:1756`'s `Pick(PickerPurpose::RoleEntry, entry)` arm takes both
+  entry purposes and hands the pick to the roles screen under the picker; `apply_pick`
+  (`ui/commands/model.rs:324`) has no arm for either. `recent.rs` maps `GuardianEntry` to the
+  guardian's list — the guardian keeps its own `Recent` group, shown in this picker and written by
+  the unavailable-guardian and usage-pause picks as today. `model_picker.rs::typed_row` applies to
+  both entry purposes (so a deployment name can be typed), the `keys` footer says
+  `Enter use as the guardian`, and `with_roles` is never called for the guardian (a role,
+  `$main` and `$guardian_default` are not valid there). The picker's header is
+  `the guardian's model · running <ref>`; it has no `manage accounts…` row, as `RoleEntry` has
+  none, since `/accounts` would drop the draft. `view.rs:522`'s title match follows the rename.
+- **`/guardian-model`.** A shortcut: no argument → `open_roles(runtime, Some("guardian model"))`;
+  an argument → an error notice saying the command opens the roles dialog on the guardian and takes
+  no model there. Its `Builtin` description becomes `open the roles dialog on the guardian's model`
+  and its `device_refused` arm joins `Command::Roles`'s (`commands.rs:305`: a device cannot show
+  the roles dialog). `Ui::guardian_model` and `Ui::open_guardian_picker`
+  (`ui/commands/model.rs:232,292`) are removed; the `GuardianModel` command variant stays.
+- **`/config`.** `guardian.model` becomes `Edit::OpenRoles(Some("guardian model"))`
+  (`Edit::OpenRoles` takes an `Option<&'static str>`; `models.roles` passes `None`), which flows
+  through `ConfigKey::OpenRoles(Option<&'static str>)` → `SessionChange::OpenRoles(Option<String>)`
+  → `Ui::open_roles`. With the guardian's picker gone, `ModelSlot` has one variant and is deleted:
+  `Edit::Picker(ModelSlot)` becomes `Edit::Picker` (the main model's picker),
+  `ConfigKey::OpenPicker`/`SessionChange::OpenPicker` lose their payload and `open_config_picker`
+  just opens the main picker. `Running.guardian_model` stays for the row's effective value.
+- **Advice strings.** `core/models.rs:1009`'s hint and its readers
+  (`transcript/tests.rs`, `core/agent.rs`/`accounts.rs` module comments) say
+  `set `[guardian] model`, or pick one in the roles dialog (/roles)` instead of `/guardian-model`.
+
+## Implementation Steps
+
+1. **SDK: the row.** `core/roles.rs`: add `RowKind`, `RoleRow.kind`, `DefinedIn::GuardianKey`
+   (label and `read_only`), `roles::guardian_row`; set `kind: RowKind::Role` in `rows()`'s `row`
+   closure. `core/user_config.rs`: add `user_guardian_model(path) -> io::Result<Option<String>>`
+   and `clear_guardian_model(path) -> io::Result<bool>`.
+2. **SDK: the setter.** `core/agent/models.rs`: add `set_guardian_choice`, make
+   `set_guardian_model` delegate. Export nothing new from the crate root that `core::agent`
+   already exposes. Update the hint at `core/models.rs:1009`.
+3. **TUI screen.** `roles_screen.rs`: `GuardianState`/`GuardianOrigin`, `GuardianState` in
+   `new`/`Rows`, `RolesKey::{PickGuardian, SaveGuardian}`, `Draft.kind`, the guardian branch in
+   `list_key`/`start_rename`/`start_delete`/`entries_key`/`pick_entry`/`save`/`finish`,
+   the group-heading logic in `list`, the guardian's `detail` and `state_text`/`footer` wording.
+4. **TUI host.** `ui/roles.rs`: build the guardian row plus the fresh user-file value in
+   `role_rows`, derive `GuardianState`, add `RolesKey::PickGuardian` → a guardian picker, and
+   `RolesKey::SaveGuardian` → `set_guardian_choice` + notices + refresh. `model_picker.rs`:
+   `GuardianEntry`, typed row and footer; `recent.rs`; `view.rs:522`.
+5. **TUI commands and config.** `ui/mod.rs:1359` dispatch, `commands.rs` description and device
+   refusal, `ui/commands/model.rs` (remove `guardian_model`/`open_guardian_picker`, new
+   `pick_guardian_entry`, `apply_pick`), `core/config_catalog.rs` (`Edit::OpenRoles(Option<..>)`,
+   `Edit::Picker` without `ModelSlot`, the `guardian.model` row), `config_panel.rs`,
+   `ui/commands/config.rs`, `ui/actions.rs`, `app.rs` (`SessionChange::OpenRoles(Option<String>)`,
+   `SessionChange::OpenPicker`).
+6. **Tests** (see below), then `docs/` (see below).
+
+## Files to Modify
+
+- `rust/fontaine-sdk/src/core/roles.rs`, `core/user_config.rs`, `core/agent/models.rs`,
+  `core/models.rs`, `core/config_catalog.rs`, `core/agent.rs` (comment), `core/accounts.rs`
+  (comment).
+- `rust/fontaine-tui/src/roles_screen.rs`, `ui/roles.rs`, `model_picker.rs`, `recent.rs`,
+  `view.rs`, `app.rs`, `overlays.rs` (only if `Layer::Roles` changes), `commands.rs`, `ui/mod.rs`,
+  `ui/actions.rs`, `ui/commands/model.rs`, `ui/commands/config.rs`, `config_panel.rs`,
+  `app/tests.rs`, `commands/tests.rs`, `commands/device_tests.rs`, `ui/tests.rs`,
+  `transcript/tests.rs`.
+- `rust/fontaine-tui/tests/roles.rs`, `tests/tui.rs`.
+- `rust/fontaine-sdk/tests/models.rs`, `tests/roles.rs` (if present), maybe `tests/config.rs`.
+- `docs/tui.md`, `docs/guardian.md`, `docs/configuration.md`, `docs/remote.md`,
+  `docs/claude-subscription.md`, `docs/index.md`; `CHANGELOG.md` (by the `pr` stage).
+
+## Trade-offs
+
+- **The guardian's row is in the roles screen rather than a row of the config panel.** The issue
+  asks for one place to edit every model assignment; the config panel's plain rows stay read-only
+  for guardian keys, as they are for its other permission-affecting rows, and `guardian.model`
+  hands over to the screen.
+- **Row named `guardian model` instead of `guardian`.** `guardian` collides with a user role of
+  that name in `RolesScreen::new`'s by-name lookup, `add_role` and `defined()`; `$guardian` avoids
+  it too but reads as jargon next to `$guardian_default`. A two-word name cannot be a role name,
+  so no lookup has to learn about kinds.
+- **The row is first in the list.** Grouping makes the heading cheap, and `/roles` then opens on
+  the row the issue is about; the cost is that the cursor-position counts in the existing
+  integration tests move by one.
+- **`/guardian-model` kept as a shortcut instead of removed.** The command stays discoverable in
+  the slash menu and in muscle memory, and the diff stays in the picker and the dialog; the
+  argument form goes, since it would otherwise be a second way to set the same key.
+- **Reordering is refused rather than hidden.** A one-entry list has nothing to reorder, and the
+  notice is cheaper to explain than a key that silently does nothing.
+
+## Documentation
+
+- `docs/tui.md`: the `/roles [<role>]` and `/guardian-model` rows of the slash table
+  (`:883`, `:904`); the model picker's `Recent` sentence (`:1067`) and the two `/guardian-model`
+  paragraphs (`:1105`, `:1109`); the settings-panel table row for `guardian.model` (`:1171`);
+  "Managing model roles" (`:1355` onwards): the `session` group, the row's states (pinned, unset →
+  `$guardian_default` or the main model, unavailable with its reason, read-only when a higher scope
+  holds the key), its keys, and what a save writes and does to the session.
+- `docs/guardian.md`: "Choosing the guardian model" — how to change it now (`:900`) and the
+  after-change notice (`:924`); "Models with no tool support" (`:930`).
+- `docs/configuration.md`: the no-guardian warning's advice (`:354`) and which command writes
+  `[guardian] model` (`:920`).
+- `docs/remote.md` (`:313`), `docs/index.md` (`:46`), `docs/claude-subscription.md` (`:96`) where
+  they name `/guardian-model` as the way to choose the guardian.
+
+## Testing Strategy
+
+Unit tests, the tier for all of this: the row, the states, the refused keys and the save request
+are reachable by calling `roles::guardian_row` and `RolesScreen` with constructed inputs.
+
+- `core/roles.rs`: `guardian_row` for unset, user-file pinned, `--settings` and a project-local
+  scope; `DefinedIn::GuardianKey`'s label and `read_only`; the existing `rows` tests keep their
+  order (the guardian row is not in `rows`).
+- `roles_screen.rs`: the `session` heading and the row's state/preview text; `unset` vs `pinned`;
+  the detail's `Running` line for each origin and the `⚠ unavailable:` line; `r` and `d` refused;
+  reorder refused; a pick replaces the single entry; Del then Enter asks for
+  `SaveGuardian(None)`; an unchanged draft does not save; a read-only row refuses `a` and save.
+- `ui/roles.rs`: the guardian state derived from the session (pinned, default, main fallback,
+  unavailable) — the pure parts of that helper.
+- `fontaine-tui/tests/roles.rs` (the whole interface, `wiremock`): open `/roles`, Tab onto the
+  guardian row, `a`, pick a model from the picker, Enter → the notice, `[guardian] model` in the
+  user file, and the guardian running on it (`/status`); then Del + Enter → the key is gone from the
+  file and the notice names what the guardian runs on now. Update the existing tests' cursor counts.
+- `fontaine-tui/tests/tui.rs`: `guardian_model_pins_the_guardian_and_saves_the_choice` and
+  `guardian_model_lists_accounts_without_a_models_setting` (`:711`, `:1531`) rewritten against
+  the dialog and the shortcut; a test that `/guardian-model a/b` is refused with the pointer.
+- `fontaine-sdk/tests/models.rs`: `set_guardian_choice(None)` removes the key and installs the
+  validated default (or the main fallback), and `Some(bad-reference)` / `Some(unknown account)` /
+  `Some(model the account does not offer)` leave the file and the session untouched.
+  `:480`'s hint assertion follows the new advice.
+- `config_panel.rs`: `guardian.model` asks for `ConfigKey::OpenRoles(Some("guardian model"))`
+  (`:743-746`), `model.model` for `ConfigKey::OpenPicker` (`:726-741`).
+- `commands/device_tests.rs`: `/guardian-model` refused as a form a device cannot show.
+
+## Manual Verification
+
+The list gains a heading and a row, and the wide/narrow switch decides what is on screen, so check
+the drawing in a real terminal rather than only in `TestBackend`:
+
+1. `cargo run -p fontaine` in a 120-column tmux pane, `/roles`: the `session` heading and
+   `guardian model` row are on top, the preview shows the running guardian, and the detail shows
+   `Running` with its origin. Resize to 90 columns: the list stands alone and Enter opens the row.
+2. `/guardian-model` opens the same screen on the row; `a` opens the picker with the guardian's
+   `Recent` group first; Esc back keeps the draft.
