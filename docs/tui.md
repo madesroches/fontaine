@@ -1377,7 +1377,7 @@ mode, the list is shown alone and Enter opens the row; Esc goes back.
 |---|---|---|
 | List | ↑↓ | Moves between roles |
 | List | PgUp, PgDn, Home, End | Moves by a page, or to the first or last role |
-| List | Tab, →, Enter (narrow) | Edits the role's entries |
+| List | Tab, →, Enter | Edits the role's entries |
 | List | `a` | Adds a role: type a name, which is checked as you type (letters, digits, `_` and `-`, not already defined) |
 | List | `r` | Renames one of your roles, after a confirmation that lists the settings it rewrites |
 | List | `d` | Deletes a role, after a confirmation that says what falls back |
@@ -1433,7 +1433,7 @@ with a notice, and so are Shift-↑↓, `K` and `J` on its entries.
 
 | Where | Key | Action |
 |---|---|---|
-| List | Tab, →, Enter (narrow) | Opens the draft: the pinned model, or nothing when unset |
+| List | Tab, →, Enter | Opens the draft: the pinned model, or nothing when unset |
 | Entries | `a`, Enter on `+ choose a model` | Opens the picker to choose the one model; a pick replaces the entry |
 | Entries | Enter on the entry | Pins it as `[guardian] model` |
 | Entries | `u` | Unsets `[guardian] model`, back to the validated default, else the main model |

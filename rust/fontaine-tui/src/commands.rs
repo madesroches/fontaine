@@ -49,7 +49,7 @@ pub enum Command {
     AutoModeSetup,
     /// `/accounts [account]`.
     Accounts(String),
-    /// `/roles [role]`.
+    /// `/roles [<name>]`.
     Roles(String),
     /// `/login [account]`.
     Login(String),
@@ -720,8 +720,8 @@ pub const BUILTINS: &[Builtin] = &[
     Builtin {
         name: "roles",
         aliases: &[],
-        hint: Some("[role]"),
-        description: "edit the model roles: add, rename, delete, reorder entries",
+        hint: Some("[<name>]"),
+        description: "edit the guardian's model and the model roles: add, rename, delete, reorder entries",
         command: Command::Roles,
         mid_turn: MidTurn::No,
     },
