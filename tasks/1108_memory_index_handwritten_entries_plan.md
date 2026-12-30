@@ -69,10 +69,12 @@ another:
   `#fragment` cut, the text and destination spans as today. Its destination is not scanned again as a
   token and its text is not scanned at all, so `- [Commands](commands.md)` and
   `- [commands.md](commands.md)` are one reference each, not two.
-- **An inline code span**: a run of n backticks to the next run of exactly n backticks. When its
-  trimmed content passes `token_target` it is a token reference; anything else in a code span is
-  ignored, so `` `cp a.md b.md` `` names nothing and a `[text](target)` written inside a code span is
-  not a link (it is not one in Markdown either).
+- **An inline code span**: a run of n backticks to the next run of exactly n backticks; a run with
+  no matching closing run is literal text and scanning continues after it, as
+  `instructions/markdown.rs:96` reads an unmatched run. When its trimmed content passes
+  `token_target` it is a token reference; anything else in a code span is ignored, so
+  `` `cp a.md b.md` `` names nothing and a `[text](target)` written inside a code span is not a link
+  (it is not one in Markdown either).
 - **A bare token**: a maximal run of name characters — ASCII alphanumerics plus `. - _ / \` — that
   passes `token_target`. Taking the whole run is what keeps `docs/guide.md` and `../x.md` one rejected
   path instead of a false `guide.md` or `x.md`, and keeping `* : ~` and space out of the run keeps
@@ -85,14 +87,18 @@ another:
 fn token_target(token: &str) -> Option<String>;
 ```
 
-`.md` alone, `..md`, `.hiddenflow` and `foo.mdbar` name nothing.
+`.md` alone, `..md`, `.hiddenflow` and `foo.mdbar` name nothing. A token's `Reference.target` is
+the token as the line writes it — the trimmed span text, backticks excluded — so a finding reports
+`./gone.md`; `token_target`'s returned name is only the accept check that `classify_target` and
+`save`'s match then repeat on `target`.
 
 `classify_target` then reads a token the way it reads a link target, and an accepted token is always
 `Tracked`, so the findings built on a tracked target apply to it unchanged: `DanglingEntry` (the
 file is missing), `UnloadedTarget` (a link or a directory is named `x.md`), `DuplicateEntry` and
 `linked` (no `OrphanFile`). `EscapingLink` stays link-only, since no accepted token can escape.
-`./gone.md` normalizes to `gone.md`, so it collides with a link to `gone.md` as a duplicate, and the
-finding reports the target as written (`./gone.md`), as it does for a link.
+`./gone.md` normalizes to `gone.md`, so it collides with a link to `gone.md` as a duplicate.
+`DanglingEntry`, `UnloadedTarget` and `EscapingLink` report the target as written (`./gone.md`), as
+they do for a link; a duplicate reports the normalized name, as it does for links today.
 
 Callers:
 
@@ -137,7 +143,9 @@ for a link per topic; it need not change, since a hand-written line now counts a
    `references`; delete `link_targets` and `matching_link_spans`; point `check`, `tracked_targets`,
    `scan_index` and `save` at `references`; reword the skip reason above. Update the doc comments
    that say "link" where a reference now means either style (`MemoryFinding` variants,
-   `Edit::Remove.targets`, `LineState`, `save`). Unit tests below.
+   `Edit::Remove.targets`, `LineState`, `save`); and the existing
+   `an_orphan_a_line_beyond_the_cap_links_is_skipped` (`:2334`), which pins the reworded skip
+   reason. Unit tests below.
 2. `rust/fontaine-sdk/src/core/doctor_report.rs`: reword the four messages above.
 3. `rust/fontaine/src/doctor_cmd.rs`: `fixed_row` and `audit_parts` say `(named …)`, and the unit
    test that asserts the removed-line row and its audit explanation follows.
@@ -147,7 +155,8 @@ for a link per topic; it need not change, since a hand-written line now counts a
    dated line — an index line names a store file either as a Markdown link or as a hand-written
    `name.md` token that is a single store file name, and doctor, `--fix` and `memory::save` read both
    as that file's reference; a path with a directory part, a URL or `..` is not an entry.
-6. Docs and changelog (below).
+6. Docs and changelog (below): `docs/memory.md`, `docs/tools.md`, `docs/doctor.md`,
+   `CHANGELOG.md`.
 
 ## Files to Modify
 
@@ -156,7 +165,7 @@ for a link per topic; it need not change, since a hand-written line now counts a
 - `rust/fontaine/src/doctor_cmd.rs` — fixed-row and audit wording.
 - `rust/fontaine/tests/doctor_cmd.rs` — integration tests.
 - `tasks/fontaine_harness_plan.md` — one Decision line.
-- `docs/memory.md`, `docs/doctor.md`, `CHANGELOG.md`.
+- `docs/memory.md`, `docs/tools.md`, `docs/doctor.md`, `CHANGELOG.md`.
 
 ## Trade-offs
 
@@ -168,8 +177,9 @@ for a link per topic; it need not change, since a hand-written line now counts a
 - **A token must be one store file name.** A description that mentions `docs/guide.md`,
   `../README.md` or a URL is prose, not an entry; only a bare name like `README.md` is read as a
   reference, the same rule a link gets for its single-component target. The cost is that a
-  hand-written `../x.md` is not an `EscapingLink`; the benefit is that no description naming a file
-  elsewhere in the repository turns doctor red.
+  hand-written `../x.md` is not an `EscapingLink`; the benefit is that no description naming a path
+  with a directory part, a `..` or a URL turns doctor red. A bare repository file name mentioned in
+  prose is read as a reference — dangling unless the store holds that file.
 - **A token anywhere on the line counts.** A line such as
   ``- [build](build.md) — `build.md` holds the commands`` is a within-line duplicate, report-only,
   exactly as two links on one line already are: a reference is read wherever it sits on the line, as
@@ -186,8 +196,15 @@ for a link per topic; it need not change, since a hand-written line now counts a
   link when it next saves the topic; `## The memory tool`'s "replacing the line's link text in
   place" covers the token; `## Integrity checks` states the rule (a link, or a hand-written token
   that is a single store file name; a path with a directory part, a URL or `..` is not an entry; a
-  link inside an inline code span is not a link) and its table rows say "refers to"; `## Curing`'s
-  table, its "linked a live topic" sentence and its beyond-the-cap sentence follow the new wording.
+  link inside an inline code span is not a link), its table rows say "refers to", and its
+  "ignores links inside fenced code blocks and `http(s)` links" names a hand-written token inside a
+  fence too; `## Curing`'s two tables, its report-only row "Two links to one file within a single
+  line" (which now also covers a link and a token on one line), its "linked a live topic" sentence
+  and its beyond-the-cap sentence follow the new wording.
+- `docs/tools.md` `## Memory`: the sentence saying the tool keeps the index line "replacing the
+  line's link text in place when the topic already has one or appending an index line that links
+  the topic file when it does not" covers a hand-written `name.md` line being normalized into a
+  link in place.
 - `docs/doctor.md`: the `--fix` cure table, the report-only paragraph and the skip-reason sentence
   say "refers to" / "names" and name the hand-written style.
 - `CHANGELOG.md` `## [Unreleased]` `### Fixed`: one entry — doctor and `doctor --fix` read a
@@ -199,12 +216,15 @@ for a link per topic; it need not change, since a hand-written line now counts a
 
 Unit tests in `core/memory.rs`, in the existing `mod tests`, over temp stores:
 
-- `references`: a link keeps the parse and spans the existing save tests pin
-  (`link_extraction_handles_titles_angles_and_several_per_line` kept); `` `gone.md` ``, `gone.md`,
+- `references`: a link keeps the parse and spans the existing save tests pin — the existing
+  `link_extraction_handles_titles_angles_and_several_per_line` becomes a `references` test keeping
+  its two link targets plus the `x.md` token reference the bare-token rule now yields from its
+  leftover ` text](x.md)`; `` `gone.md` ``, `gone.md`,
   `` `./gone.md` `` and `` `Gone.MD` `` are references to that text; a link's destination is not read
   twice and its text is not read as a token; `` `cp a.md b.md` ``, `` `docs/guide.md` ``,
   `../README.md`, `https://x/a.md`, `.md`, `..md`, `notes.txt` and `foo.mdbar` are not references; a
-  link inside an inline code span is not a reference; two tokens on one line are two references.
+  link inside an inline code span is not a reference; an unterminated backtick run is literal text
+  and the scan continues past it; two tokens on one line are two references.
 - `check`: ``- `gone.md` — a topic`` yields `[DanglingEntry { line: 1, target: "gone.md" }]`; a bare
   `- gone.md — a topic` the same; a hand-written line and a link line for one file yield
   `DuplicateEntry { lines: [1, 2] }`; a hand-written mention of an existing store file yields no
@@ -228,9 +248,9 @@ Integration tests in `rust/fontaine/tests/doctor_cmd.rs` (the sandbox's stdin is
 
 - `doctor` on a store whose `MEMORY.md` holds ``- `gone.md` — a topic`` exits 1 and prints
   `line 1 refers to gone.md, which does not exist`, never `the index and the topic files agree`;
-- `doctor --fix` on that store refuses without a terminal, exits 1, prints
-  ``remove line 1: - `gone.md` — a topic`` on stderr, and leaves every store file byte-identical
-  with no audit record;
+- `doctor --fix` on that store refuses without a terminal, exits 1, prints the refusal
+  (`without a terminal to confirm on`) on stderr and `line 1 refers to gone.md, which does not
+  exist` on stdout, and leaves every store file byte-identical with no audit record;
 - `doctor` on a store whose index names an existing topic only by hand exits 0 and reports no orphan
   for that file.
 
