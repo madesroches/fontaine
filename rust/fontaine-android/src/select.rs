@@ -1042,7 +1042,7 @@ mod tests {
     }
 
     #[test]
-    fn other_parts_link_bare_urls_and_leave_issue_refs_and_paths_plain() {
+    fn other_parts_link_bare_urls_and_link_issue_refs_only_in_user_and_notice() {
         let entries = [
             Entry::User("see https://a.io/x #12".into()),
             Entry::Error("failed at https://b.io/y #12".into()),
@@ -1106,7 +1106,7 @@ mod tests {
     }
 
     #[test]
-    fn issue_references_paths_and_other_schemes_stay_plain() {
+    fn issue_references_paths_and_other_schemes_stay_plain_without_host_context() {
         let entries = [assistant(
             "see #12, /etc/passwd, [x](javascript:alert), [y](file:///etc/passwd), [z](fontaine://pair/q)",
         )];
