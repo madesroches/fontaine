@@ -155,7 +155,7 @@ quit latches ──► on_quit(deadline) ──► ExitWatchdog armed with resto
 - AFK: The two `TestBackend` exit tests assert the cursor through
   `screen.backend().cursor_position()`, since `Harness::cursor()` reads the emulated harness they do
   not use.
-- Implementation: `clear_live_keeps_scrollback_and_blanks_the_live_rows` checks that the rows blank
+- Implementation: `clear_live_keeps_scrollback_and_blanks_the_rows_below_the_transcript` checks that the rows blank
   from the published row down instead of the whole live area, since the transcript rows above it
   stay on screen now.
 - Implementation: `live_area exit` commits the transcript (`app.flush = true` and `commit_all`)
@@ -195,7 +195,7 @@ Unit tests in `rust/fontaine-tui/src/screen/tests.rs`:
   cursor is at `(height - 1, 0)`, read through the `Harness::cursor()` accessor.
 - `clear_for_child` blanks the live area from its top and leaves the emulator's cursor at that top
   row, so a child writing there does not scroll the transcript rows above it into history.
-- `clear_live_keeps_scrollback_and_blanks_the_live_rows` and
+- `clear_live_keeps_scrollback_and_blanks_the_rows_below_the_transcript` and
   `leaving_without_committing_loses_nothing_that_was_committed` are built on `Screen<TestBackend>`
   rather than the emulated harness, so they assert
   `screen.backend().cursor_position() == Position::new(0, height - 1)`.

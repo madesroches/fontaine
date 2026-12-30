@@ -2302,7 +2302,7 @@ fn clearing_with_a_reprint_leaves_only_the_new_conversation() {
 }
 
 #[test]
-fn clear_live_keeps_scrollback_and_blanks_the_live_rows() {
+fn clear_live_keeps_scrollback_and_blanks_the_rows_below_the_transcript() {
     let mut screen = screen(30, 10);
     let mut app = app();
     for i in 0..12 {
