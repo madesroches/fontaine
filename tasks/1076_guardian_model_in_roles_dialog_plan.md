@@ -98,9 +98,10 @@ pub fn guardian_row(config: &Config, user_model: Option<&str>) -> RoleRow
    + add role
 ```
 
-  State column (`state_text`): `GuardianKey` → `pinned`, `NotDefined` → `unset`. Preview column:
-  the row's `resolved` is set by the host to the **live** guardian's reference, so the list always
-  says where the guardian runs.
+  State column (`state_text`): on the guardian row only (`RowKind::Guardian`), `GuardianKey` →
+  `pinned` and `NotDefined` → `unset`; every role keeps today's text. Preview column: the row's
+  `resolved` is set by the host to the **live** guardian's reference, so the list always says
+  where the guardian runs.
 
 ### Live state the row shows
 
@@ -264,9 +265,8 @@ pub async fn set_guardian_model(&mut self, text: &str) -> Result<Switched, Runti
    closure. `core/user_config.rs`: add `user_guardian_model(path) -> io::Result<Option<String>>`
    and `clear_guardian_model(path) -> io::Result<bool>`.
 2. **SDK: the setter.** `core/agent/models.rs`: add `set_guardian_choice`, make
-   `set_guardian_model` delegate. Export nothing new from the crate root that `core::agent`
-   already exposes. Update the hint at `core/models.rs:1009` and the `GuardianChoice::Pinned`
-   doc comment at `:533`.
+   `set_guardian_model` delegate. Update the hint at `core/models.rs:1009` and the
+   `GuardianChoice::Pinned` doc comment at `:533`.
 3. **TUI screen.** `roles_screen.rs`: `GuardianState`/`GuardianOrigin`, `GuardianState` in
    `new`/`Rows`, `RolesKey::{PickGuardian, SaveGuardian}`, `Draft.kind`, the guardian branch in
    `list_key`/`start_rename`/`start_delete`/`entries_key`/`pick_entry`/`save`/`finish`,
@@ -309,7 +309,8 @@ pub async fn set_guardian_model(&mut self, text: &str) -> Result<Switched, Runti
 - `rust/fontaine-tui/tests/roles.rs`, `tests/tui.rs`.
 - `rust/fontaine-sdk/tests/models.rs`, `tests/roles_runtime.rs`, maybe `tests/config.rs`.
 - `docs/tui.md`, `docs/guardian.md`, `docs/configuration.md`, `docs/remote.md`,
-  `docs/claude-subscription.md`, `docs/index.md`; `CHANGELOG.md` (by the `pr` stage).
+  `docs/claude-subscription.md`, `docs/index.md`; `tasks/fontaine_harness_plan.md` (Decisions);
+  `CHANGELOG.md` (by the `pr` stage).
 
 ## Trade-offs
 
@@ -340,6 +341,15 @@ pub async fn set_guardian_model(&mut self, text: &str) -> Result<Switched, Runti
   only `/model` under #905, and `/guardian-model` moves to the #907 "form or flow" row (`:316`).
 - `docs/index.md` (`:46`) and `docs/claude-subscription.md` (`:96`), which mention
   `/guardian-model`, follow the shortcut and the new notice text.
+- `tasks/fontaine_harness_plan.md` (`## Decisions`): in `### Guardian`, a dated line that the
+  guardian's model is picked in the roles dialog and its dedicated picker and `ModelSlot` are
+  retired; in `### TUI`, dated lines that `/roles` edits `[guardian] model` beside
+  `[models.roles]`, that `/guardian-model` is a shortcut opening the roles dialog on the guardian
+  row and takes no model argument, and that its device refusal moves from #905 to #907. They
+  supersede the `[models.roles]`-only clause of `:1533` (2026-12-15, #955), the `/guardian-model`
+  clause of `:1388` (2026-10-21, user) and the "`/guardian-model` stays refused until #905" clause
+  of `:1530` (2026-12-08, #903), and amend `:1202` (2026-11-08, #515), whose surface list names
+  `/guardian-model` where the roles dialog's guardian picker now sits.
 
 ## Testing Strategy
 
