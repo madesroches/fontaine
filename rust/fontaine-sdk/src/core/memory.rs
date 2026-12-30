@@ -628,9 +628,9 @@ pub fn validate_topic(topic: &str) -> io::Result<()> {
 /// index are read and the new index text built, so an index that cannot be read or
 /// rewritten — a link, not UTF-8, too large — refuses the save with the note still on disk
 /// exactly as it was. Only then is the topic file replaced atomically, then `MEMORY.md`'s
-/// line for it — the line whose first reference names the file, ignoring case, has the topic
-/// as its new link text and the file as its destination in place, or its hand-written token
-/// rewritten to that link; anything else appends one.
+/// line for it — the first line holding a reference that names the file, ignoring case, that
+/// reference rewritten in place: a link takes the topic as its new link text and the file as
+/// its destination, a hand-written token becomes that link; anything else appends one.
 /// An index write that fails even so rolls the topic file back to its previous content,
 /// best-effort. Two sessions saving at once are last-writer-wins on the index, as with raw
 /// edits; the atomic renames keep individual files whole. The index caps are a warning, not a

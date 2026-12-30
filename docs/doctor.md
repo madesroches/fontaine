@@ -111,8 +111,9 @@ reported.
 
 `--fix` cures the mechanical findings doctor has just reported, and only in the Memory section: no
 other section's findings are cured and no configuration file is written. An index line names a
-store file either as a Markdown link or as a hand-written `name.md` token that is one plain store
-file name, and `--fix` treats both as that file's entry. It cures:
+store file either as a Markdown link or as a hand-written `name.md` token with no subdirectory
+part, URL or `..` (a leading `./` is normalized away, so `./name.md` counts as `name.md`), and
+`--fix` treats both as that file's entry. It cures:
 
 | Finding | What `--fix` does |
 |---|---|

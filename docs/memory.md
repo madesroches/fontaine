@@ -151,9 +151,10 @@ code blocks — links and hand-written tokens alike — and `http(s)` links.
 
 An index line names a store file either as a Markdown link, `[text](name.md)`, or as a
 hand-written token, `` `name.md` `` or a bare `name.md`. A hand-written token counts only when it is
-one plain store file name: a path with a directory part, a URL or `..` is prose, not an entry, and
-a link inside an inline code span is not a link. The check, the repair and the `memory` tool read
-both styles as that file's reference.
+one store file name: a token with a subdirectory part, such as `sub/name.md`, a URL or `..` is
+prose, not an entry, and a link inside an inline code span is not a link. A leading `./` and `\`
+separators are normalized away, so `` `./name.md` `` counts as `name.md` and collides with a link
+to it. The check, the repair and the `memory` tool read both styles as that file's reference.
 
 | Finding | Level |
 |---|---|
