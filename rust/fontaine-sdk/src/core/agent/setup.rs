@@ -849,7 +849,7 @@ fn hook_deps(
     let hook_process = Arc::new(HookProcess {
         scrub_env: setup.scrub_env.clone(),
         set_env: tools::subprocess_env(&setup.config),
-        shell: super::command_shell(&setup.git_bash, &setup.powershell),
+        shell: super::command_shell(&setup.posix, &setup.git_bash, &setup.powershell),
         project_dir: setup.roots[0].clone(),
     });
     let usage_state = state.clone();
@@ -1036,6 +1036,7 @@ pub(super) fn retained(
         home: setup.home.clone(),
         data_dir: setup.data_dir.clone(),
         scrub_env: setup.scrub_env.clone(),
+        posix: setup.posix.clone(),
         git_bash: setup.git_bash.clone(),
         powershell: setup.powershell.clone(),
         system_prompt: setup.system_prompt.clone(),

@@ -7,7 +7,7 @@ mod common;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use common::{AllowAll, Dirs, call, env_with, registry, scope, text, tool};
+use common::{AllowAll, Dirs, call, discovered_bash, env_with, registry, scope, text, tool};
 use fontaine_sdk::tools::builtins::Registered;
 use fontaine_sdk::tools::gate::AgentId;
 use fontaine_sdk::tools::jobs::{
@@ -317,6 +317,42 @@ async fn a_monitor_delivers_its_lines_as_notifications() {
     // A wait reports status instead of output; the note already posted is not repeated.
     let waited = text(&call(&tools, "job_output", json!({"id": id})).await.unwrap());
     assert!(waited.contains(&format!("[{id} is running")), "{waited}");
+    jobs.terminate_all().await;
+}
+
+#[tokio::test]
+async fn a_monitor_runs_the_sessions_command_shell() {
+    let Some(bash) = discovered_bash() else {
+        return;
+    };
+    let d = Dirs::new();
+    let mut env = env_with(scope(&d.dir("work"), &[]), Arc::new(AllowAll::default()));
+    env.shell.posix = bash;
+    let notes = Arc::new(Notes::default());
+    env.jobs.set_sink(notes.clone());
+    let jobs = env.jobs.clone();
+    let tools = registry(&env);
+    let out = call(
+        &tools,
+        "monitor",
+        json!({
+            "command": "[[ -n $BASH_VERSION ]] && echo bash-line",
+            "description": "bash",
+            "timeout_secs": 60,
+        }),
+    )
+    .await
+    .unwrap();
+    let _id = job_id(&text(&out));
+    until("the bash-only line", || {
+        notes
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|n| n.text.contains("bash-line"))
+    })
+    .await;
     jobs.terminate_all().await;
 }
 

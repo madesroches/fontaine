@@ -316,13 +316,14 @@ pub fn used_percentage(used: u64, window: u32) -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tools::command_shell::PosixShell;
 
     fn script(command: &str) -> StatuslineCommand {
         StatuslineCommand::new(
             command,
             Vec::new(),
             Vec::new(),
-            CommandShell::Sh,
+            CommandShell::Posix(PosixShell::sh()),
             std::env::temp_dir(),
         )
     }

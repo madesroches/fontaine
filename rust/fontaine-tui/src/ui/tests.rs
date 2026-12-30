@@ -989,6 +989,7 @@ fn runtime() -> (fontaine_sdk::core::agent::AgentRuntime, tempfile::TempDir) {
         memory_root: None,
         mode: PermissionMode::Manual,
         scrub_env: Vec::new(),
+        posix: fontaine_sdk::tools::command_shell::PosixShell::sh(),
         git_bash: None,
         // Startup refuses to run on Windows with no shell; nothing here launches one.
         powershell: cfg!(windows).then(|| fontaine_sdk::tools::powershell::PowerShellSettings {

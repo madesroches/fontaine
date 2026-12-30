@@ -8,7 +8,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use common::{AllowAll, Dirs, as_root, call, env_with, registry, scope, text, tool};
+use common::{
+    AllowAll, Dirs, as_root, call, discovered_bash, env_with, registry, scope, text, tool,
+};
 use fontaine_sdk::tools::builtins::BuiltinEnv;
 use fontaine_sdk::tools::gate::AgentId;
 use fontaine_sdk::tools::jobs::NoPromote;
@@ -125,6 +127,18 @@ async fn quotes_newlines_and_heredocs_reach_the_shell_intact() {
     let command = "printf '%s\\n' \"a 'b' \\\"c\\\"\"\ncat <<'EOT'\nline $one\n  two\nEOT\n# trailing comment";
     let out = shell(&tools, json!({"command": command})).await;
     assert!(out.contains("a 'b' \"c\"\nline $one\n  two"), "{out}");
+}
+
+#[tokio::test]
+async fn a_tracked_call_sees_the_shell_it_runs_in_as_dollar_zero() {
+    let Some(bash) = discovered_bash() else {
+        return;
+    };
+    let mut r = rig();
+    r.env.shell.posix = bash.clone();
+    let tools = registry(&r.env);
+    let out = shell(&tools, json!({"command": "echo $0"})).await;
+    assert_eq!(out.lines().next(), Some(bash.name.as_str()), "{out}");
 }
 
 #[tokio::test]

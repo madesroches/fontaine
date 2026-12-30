@@ -17,6 +17,8 @@ pub struct World {
     pub explicit_budget_cap: std::sync::atomic::AtomicBool,
     /// The credential variables runtimes built in this world withhold from tool subprocesses.
     pub scrub_env: std::sync::Mutex<Vec<OsString>>,
+    /// The POSIX command shell runtimes built in this world run `shell` commands in.
+    pub posix: fontaine_sdk::tools::command_shell::PosixShell,
     _tmp: TempDir,
     pub root: PathBuf,
     pub work: PathBuf,
@@ -37,6 +39,7 @@ impl World {
         World {
             explicit_budget_cap: Default::default(),
             scrub_env: Default::default(),
+            posix: fontaine_sdk::tools::command_shell::PosixShell::sh(),
             _tmp: tmp,
             root,
             work,
@@ -156,11 +159,26 @@ pub fn git_bash() -> Option<fontaine_sdk::tools::git_bash::GitBash> {
     None
 }
 
+/// The `bash` found at startup on this machine, or `sh` when there is none.
+pub fn posix_shell() -> fontaine_sdk::tools::command_shell::PosixShell {
+    let probe = fontaine_sdk::tools::git_bash::Probe {
+        env: &|name| std::env::var_os(name),
+        is_file: &|path| path.is_file(),
+        read_file: &|path| std::fs::read_to_string(path).ok(),
+    };
+    fontaine_sdk::tools::command_shell::discover(&probe).unwrap_or_default()
+}
+
 /// The shell hooks and the status line run in on this machine: Git Bash on Windows, which the
 /// tests that run commands need.
 pub fn command_shell() -> fontaine_sdk::tools::command_shell::CommandShell {
-    fontaine_sdk::tools::command_shell::CommandShell::select(cfg!(windows), git_bash(), None)
-        .expect("a Windows test machine has Git for Windows")
+    fontaine_sdk::tools::command_shell::CommandShell::select(
+        cfg!(windows),
+        posix_shell(),
+        git_bash(),
+        None,
+    )
+    .expect("a Windows test machine has Git for Windows")
 }
 
 pub fn no_env(_: &str) -> Option<OsString> {

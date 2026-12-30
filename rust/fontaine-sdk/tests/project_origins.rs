@@ -19,7 +19,9 @@ fn process() -> Arc<HookProcess> {
     Arc::new(HookProcess {
         scrub_env: Vec::new(),
         set_env: Vec::new(),
-        shell: fontaine_sdk::tools::command_shell::CommandShell::Sh,
+        shell: fontaine_sdk::tools::command_shell::CommandShell::Posix(
+            fontaine_sdk::tools::command_shell::PosixShell::sh(),
+        ),
         project_dir: std::env::temp_dir(),
     })
 }

@@ -14,7 +14,7 @@ use super::{
 };
 use crate::core::config::{HandlerKind, Hook, HookEvent};
 use crate::core::permissions::{GIT_BASH_FAIL_CLOSED, HookError, PreToolUseHook};
-use crate::tools::command_shell::CommandShell;
+use crate::tools::command_shell::{CommandShell, PosixShell};
 
 fn lookup(name: &str) -> Option<OsString> {
     match name {
@@ -145,7 +145,7 @@ fn command_hook(command: &str, timeout_secs: u64) -> UserHook {
     let process = Arc::new(HookProcess {
         scrub_env: Vec::new(),
         set_env: Vec::new(),
-        shell: CommandShell::Sh,
+        shell: CommandShell::Posix(PosixShell::sh()),
         project_dir: std::env::temp_dir(),
     });
     UserHook::new(HookEvent::SessionEnd, &hook, &HookDeps::new(process))
@@ -179,7 +179,7 @@ fn the_label_names_the_target_and_a_prompt_hooks_id_is_cut() {
     let process = Arc::new(HookProcess {
         scrub_env: Vec::new(),
         set_env: Vec::new(),
-        shell: CommandShell::Sh,
+        shell: CommandShell::Posix(PosixShell::sh()),
         project_dir: std::env::temp_dir(),
     });
     let user = UserHook::new(
@@ -229,7 +229,7 @@ fn callback(
     let process = Arc::new(HookProcess {
         scrub_env: Vec::new(),
         set_env: Vec::new(),
-        shell: CommandShell::Sh,
+        shell: CommandShell::Posix(PosixShell::sh()),
         project_dir: std::env::temp_dir(),
     });
     UserHook::callback(

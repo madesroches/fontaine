@@ -2,7 +2,7 @@
 
 mod common;
 
-use common::{Endpoint, Sandbox, Turn, Wire, ledger};
+use common::{Endpoint, Sandbox, Turn, Wire, discovered_bash, ledger};
 use fontaine_testkit::guardian::verdict;
 use serde_json::{Value, json};
 
@@ -899,6 +899,54 @@ async fn configured_env_reaches_the_shell_tool_and_only_its_names_reach_the_ledg
     assert_eq!(records[0]["env_keys"], json!(["PROBE_ENV"]));
     let raw = serde_json::to_string(&records).unwrap();
     assert!(!raw.contains("probe-value-7431"), "{raw}");
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn the_shell_tool_runs_the_found_bash_and_reports_it() {
+    if discovered_bash().is_none() {
+        return;
+    }
+    let agent = Endpoint::start(
+        Wire::Chat,
+        vec![
+            Turn::tool(
+                "c1",
+                "shell",
+                json!({"command": "printf '%s\\n' $0 $BASH_VERSION"}),
+            ),
+            Turn::text("done"),
+        ],
+    )
+    .await;
+    let judge = Endpoint::start(
+        Wire::Chat,
+        vec![Turn::tool("g1", "submit", verdict("allow", "allow", 0.95))],
+    )
+    .await;
+    let s = auto_sandbox(&agent, &judge);
+    let out = s
+        .run(&[
+            "-p",
+            "--permission-mode",
+            "auto",
+            "--output-format",
+            "stream-json",
+            "which shell",
+        ])
+        .await;
+    assert_eq!(out.code, Some(0), "{}", out.stderr);
+    let lines = out.lines();
+    let results = tool_results(&lines);
+    assert_eq!(results[0]["success"], json!(true), "{}", results[0]);
+    let text = results[0]["text"].as_str().unwrap_or_default();
+    let mut rows = text.lines();
+    assert_eq!(rows.next(), Some("bash"), "{text}");
+    let version = rows.next().unwrap_or_default();
+    assert!(
+        version.chars().next().is_some_and(|c| c.is_ascii_digit()),
+        "{text}"
+    );
 }
 
 #[cfg(unix)]

@@ -299,8 +299,9 @@ effort, agents, scheduled tasks, goal, context and cost segments; with a
 `ctx.command_line()`, which the script places where it likes, and `{hint}` is only the message or
 the idle hint. Any non-zero exit, timeout after five seconds, or empty output
 keeps the previous good line; with none yet, the built-in rendering is used. While a refusal, attach notice or
-viewed-agent message is showing, it takes the custom line's place. The command runs through `sh -c`
-(Git Bash on Windows); on Windows without Git Bash it runs in PowerShell.
+viewed-agent message is showing, it takes the custom line's place. The command runs through the same
+shell as `shell`: `bash -c` on Linux and macOS when a bash is found at startup, `sh -c` otherwise
+(see [Shell](tools.md#shell)); through Git Bash on Windows, and in PowerShell there without it.
 
 ```toml
 [statusline]

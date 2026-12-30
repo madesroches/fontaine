@@ -1361,6 +1361,20 @@ spot; add a subsection, in alphabetical order, when no existing one fits.
 - 2026-12-18: (#993) A subagent's `shell` `run_in_background` stays refused and its `shell` keeps kill-at-timeout, a deviation from Claude Code 2.1.352 which allows background Bash in a subagent, because `monitor` covers the long watch and promotion would change every subagent shell call's timeout and cwd semantics.
 - 2026-12-18: (#993) The 8-job cap stays session-wide, a subagent may run at most 2 jobs at once (`TooManyForAgent`), and all subagents together at most 6 (`TooManyForSubagents`, checked in `has_room_for` and in `start` under the lock), so 2 slots stay for the main conversation.
 - 2026-12-19: (#1022) `write`'s read-first record (`Seen`) is per runtime and not seeded from logged reads on `--resume`/`--continue`, so a resumed run re-reads before writing an existing file; Claude Code's behavior for resumed sessions is unverified and the stricter choice was kept.
+- 2026-12-30: (#1043) Bash is the command shell when one is found at startup,
+  `FONTAINE_SHELL_PATH` overrides discovery and `sh` is the fallback, for the `shell` tool,
+  `monitor`, hook commands, the status line, `!` lines and `shell`-backed skill lines alike.
+- 2026-12-30: (#1043) Fontaine runs a fresh non-interactive `bash -c` without sourcing rc files,
+  where Claude Code's published Tools reference says it sources `~/.bashrc`/`~/.zshrc` and
+  applies the captured aliases and options. The `claude -p` probe that would confirm what the
+  official CLI does could not be run here: the guardian denied launching a headless Claude agent
+  with `--permission-mode bypassPermissions`.
+- 2026-12-30: (#1043) `ShellTool::run` is reimplemented over `launch` + a local `Jobs` instead
+  of rig's hardcoded `sh`, which offers no hook for the program, so `!` lines run the same shell
+  as the tool.
+- 2026-12-30: (#1043) The `/memory` editor wrapper keeps `sh -c`: it is the user's own editor
+  launcher, not a model-run command, and outside the issue's scope.
+- 2026-12-30: AFK: (#1043) `FONTAINE_SHELL_PATH` must name a file whose lowercased file stem is `bash` or `sh`, else `ShellError::BadOverride` at startup (exit code 2), matching `FONTAINE_GIT_BASH_PATH`'s refusal of a non-Git-Bash target: the classifier parses bash-mode, so a shell such as zsh, whose `=name` expansion it reads as a literal word, could take `rm =ls` down the `shell_edit` fast path as an in-root deletion while deleting an outside file.
 
 ### TUI
 

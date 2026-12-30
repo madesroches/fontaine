@@ -819,6 +819,20 @@ impl Sandbox {
 
 pub use fontaine_testkit::fs::write;
 
+/// The `bash` startup discovery finds on this host, or `None` when it finds no bash.
+#[cfg(unix)]
+pub fn discovered_bash() -> Option<fontaine_sdk::tools::command_shell::PosixShell> {
+    let probe = fontaine_sdk::tools::git_bash::Probe {
+        env: &|name| std::env::var_os(name),
+        is_file: &|path| path.is_file(),
+        read_file: &|path| std::fs::read_to_string(path).ok(),
+    };
+    match fontaine_sdk::tools::command_shell::discover(&probe) {
+        Ok(found) if found.name == "bash" => Some(found),
+        _ => None,
+    }
+}
+
 /// The session's ledger records, oldest first.
 pub fn ledger(s: &Sandbox, session: &str) -> Vec<Value> {
     let path = s

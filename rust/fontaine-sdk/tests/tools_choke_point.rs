@@ -300,6 +300,7 @@ fn the_shell_is_confined_clamped_and_cut() {
         max_timeout_secs: 7,
         scrub_env: vec![OsString::from("SECRET_ONE"), OsString::from("SECRET_TWO")],
         set_env: Vec::new(),
+        posix: fontaine_sdk::tools::command_shell::PosixShell::sh(),
         git_bash: None,
         powershell: None,
     };

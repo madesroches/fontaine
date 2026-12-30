@@ -445,6 +445,7 @@ fn skills(w_setup: impl FnOnce(&World)) -> Skills {
         scrub_env: Vec::new(),
         set_env: Vec::new(),
         shell_max_timeout_secs: 600,
+        posix: fontaine_sdk::tools::command_shell::PosixShell::sh(),
         git_bash: common::git_bash(),
         powershell: None,
         results: Arc::new(fontaine_sdk::tools::result_pipeline::ResultPipeline::new()),

@@ -1,5 +1,5 @@
-//! The `shell` and `powershell` built-ins: rig's `Shell` run as jobs, with a tracked working
-//! directory and the read-only git fast path.
+//! The `shell` and `powershell` built-ins: the POSIX command shell run as jobs, with a tracked
+//! working directory and the read-only git fast path.
 
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
@@ -13,6 +13,7 @@ use rig_tools::{OutputLimit, Shell, ShellArgs, ShellRun};
 use serde::Deserialize;
 use serde_json::json;
 
+use crate::tools::command_shell::PosixShell;
 use crate::tools::error_chain::chain;
 use crate::tools::gate::{AgentId, ROOT_AGENT};
 use crate::tools::git_bash::{COMMAND_VAR, CWD_FILE_VAR, GitBash, RUN_TRACKED_SCRIPT, sh_command};
@@ -93,6 +94,8 @@ pub type GitFastPathRunner = Arc<
 #[derive(Clone)]
 pub struct ShellTool {
     pub shell: Shell,
+    /// The POSIX command shell every call is spawned with.
+    pub posix: PosixShell,
     /// The longest timeout a call may ask for; a longer one is cut to it.
     pub max_timeout: u64,
     pub through_env: bool,
@@ -113,6 +116,7 @@ impl std::fmt::Debug for ShellTool {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ShellTool")
             .field("shell", &self.shell)
+            .field("posix", &self.posix)
             .field("max_timeout", &self.max_timeout)
             .field("through_env", &self.through_env)
             .field("jobs", &self.jobs)
@@ -142,21 +146,46 @@ impl ShellTool {
         )
     }
 
-    /// rig's `shell` no longer bounds a call's timeout, so the default and the cap are applied
-    /// here.
-    fn bounded(&self, mut args: ShellArgs) -> ShellArgs {
+    /// Runs `args` in the foreground and returns what it printed and how it ended, as
+    /// `PowerShellTool::run` does. The command is stopped, not moved to the background, when it
+    /// outlives its timeout, and dropping the future stops it.
+    pub async fn run(&self, args: ShellArgs) -> Result<ShellRun, ToolExecutionError> {
         let max = self.max_timeout.max(1);
-        args.timeout_secs = Some(
+        let timeout = Duration::from_secs(
             args.timeout_secs
                 .unwrap_or(DEFAULT_TIMEOUT.min(self.max_timeout))
                 .clamp(1, max),
         );
-        args
-    }
-
-    pub async fn run(&self, args: ShellArgs) -> Result<ShellRun, ToolExecutionError> {
-        let (shell, args) = self.prepared(self.bounded(args));
-        shell.run(args).await
+        let quiet = quiet_for(args.timeout_secs, timeout);
+        let process = self.launch(args.clone())?;
+        let jobs = Jobs::new();
+        let id = jobs
+            .start(
+                Start {
+                    owner: ROOT_AGENT.to_string(),
+                    command: args.command,
+                    background: false,
+                    monitor: None,
+                },
+                process,
+            )
+            .map_err(|e| job_error(&e))?;
+        let ran = jobs.foreground(&id, timeout, quiet, false).await;
+        let rendered = render_foreground(
+            &self.shell,
+            &ran,
+            &id,
+            (timeout, quiet),
+            max,
+            self.spill.as_deref(),
+            &quoted(&self.posix.name),
+        )?;
+        Ok(ShellRun {
+            output: rendered.text,
+            status: rendered
+                .status
+                .expect("a call that cannot move to the background ends"),
+        })
     }
 
     /// If the command is a supported read-only git invocation, run it through the configured
@@ -178,11 +207,15 @@ impl ShellTool {
     }
 
     /// Starts the command `args` names in the workspace, as rig's `shell` does, its stdout and
-    /// stderr in pipes of their own.
+    /// stderr in pipes of their own. The command sees the shell's name as `$0`.
     pub(crate) fn launch(&self, args: ShellArgs) -> Result<Process, ToolExecutionError> {
         let (shell, args) = self.prepared(args);
-        let line = [OsString::from("-c"), OsString::from(&args.command)];
-        launch_in(&shell, &args, OsStr::new("sh"), &line)
+        let line = [
+            OsString::from("-c"),
+            OsString::from(&args.command),
+            OsString::from(&self.posix.name),
+        ];
+        launch_in(&shell, &args, self.posix.program.as_os_str(), &line)
     }
 
     /// `launch` for a foreground call: the command runs under a wrapper that writes the
@@ -195,16 +228,16 @@ impl ShellTool {
                 .with_env(COMMAND_VAR, &args.command)
                 .with_env(CWD_FILE_VAR, file);
             let line = [OsString::from("-c"), OsString::from(RUN_TRACKED_SCRIPT)];
-            return launch_in(&shell, &args, OsStr::new("sh"), &line);
+            return launch_in(&shell, &args, self.posix.program.as_os_str(), &line);
         }
         let line = [
             OsString::from("-c"),
             OsString::from(TRACKED_SCRIPT),
-            OsString::from("sh"),
+            OsString::from(&self.posix.name),
             OsString::from(&args.command),
             file.as_os_str().to_owned(),
         ];
-        launch_in(&self.shell, &args, OsStr::new("sh"), &line)
+        launch_in(&self.shell, &args, self.posix.program.as_os_str(), &line)
     }
 }
 
@@ -241,20 +274,26 @@ fn launch_in(
         .map_err(|source| ToolExecutionError::other(chain(&JobError::Spawn { source })))
 }
 
+/// How a shell's name is written in a status line.
+fn quoted(name: &str) -> String {
+    format!("`{name}`")
+}
+
 /// Runs `call` as a job in `jobs` and waits for it, as `shell` and `powershell` both do: one
 /// that outlives its timeout moves to the background when `promotable`, and is stopped
 /// otherwise.
 ///
 /// A foreground call that ends moves `agent`'s tracked directory to where its command ended,
 /// when `track` is set and the call is not a harness call whose output is spliced elsewhere.
-/// `launch` gets the file the final directory goes to when the call is tracked.
+/// `launch` gets the file the final directory goes to when the call is tracked. `shell_name`
+/// names the shell the call starts, as a status line writes it.
 async fn run_job(
     shell: &Shell,
     jobs: &Jobs,
     context: &mut ToolContext,
     (call, agent, max_timeout): (ShellCall, &str, u64),
     promotable: bool,
-    (track, spill): (Option<&Tracking>, Option<&ShellSpill>),
+    (track, spill, shell_name): (Option<&Tracking>, Option<&ShellSpill>, &str),
     launch: impl FnOnce(ShellArgs, Option<&Path>) -> Result<Process, ToolExecutionError>,
 ) -> Result<String, ToolExecutionError> {
     let max = max_timeout.max(1);
@@ -298,7 +337,8 @@ async fn run_job(
         ));
     }
     let ran = jobs.foreground(&id, timeout, quiet, !no_promote).await;
-    let mut rendered = render_foreground(shell, &ran, &id, (timeout, quiet), max, spill)?;
+    let mut rendered =
+        render_foreground(shell, &ran, &id, (timeout, quiet), max, spill, shell_name)?;
     if let (Some(info), Some(file), Some(track)) = (&ran.end, &cwd_file, track)
         && matches!(info.end, End::Exited(_))
         && let Some(reported) = file.reported()
@@ -326,6 +366,7 @@ struct Rendered {
 
 /// The text of a foreground call that came back from `Jobs::foreground`: its output cut to the
 /// shell's limit and the line saying how it ended, or that it moved to the background.
+/// `shell_name` names the shell the call started, as the status line writes it.
 fn render_foreground(
     shell: &Shell,
     ran: &Foreground,
@@ -333,6 +374,7 @@ fn render_foreground(
     (timeout, quiet): (Duration, Option<Duration>),
     max: u64,
     spill: Option<&ShellSpill>,
+    shell_name: &str,
 ) -> Result<Rendered, ToolExecutionError> {
     let limit = shell.cut.unwrap_or_default();
     let (mut text, fact, failed) = cut::cut(&ran.chunk.lines, ran.chunk.missed, limit, spill);
@@ -357,7 +399,7 @@ fn render_foreground(
         Some(info) => {
             let stopped = cut::stopped(info.forced, info.remote.as_deref());
             let (line, status) = match info.end {
-                End::Exited(status) => cut::exit_line(status),
+                End::Exited(status) => cut::exit_line(status, shell_name),
                 End::Killed(Kill::Timeout) => {
                     cut::timed_out_line(timeout.as_secs(), max, &stopped, silent)
                 }
@@ -437,7 +479,7 @@ impl Tool for ShellTool {
             None => String::new(),
         };
         format!(
-            "Run a shell command with `sh -c` in the current directory, or in cwd. stdin is \
+            "Run a shell command with `{name} -c` in the current directory, or in cwd. stdin is \
              empty. Returns the exit code and stdout and stderr interleaved line by line{kept}. \
              A command still running at timeout_secs (default {}, at most {max}), or, with the \
              default, once it printed nothing for {}s, is not stopped: it keeps running as a \
@@ -448,13 +490,14 @@ impl Tool for ShellTool {
              stopped at its timeout and run_in_background is refused. A command that prints \
              more than {} MB is killed. Use it to build, test, run programs and use git; to read or search files use `read`, \
              `glob` and `grep`, not `cat`, `find`, `grep` or `rg`. Each \
-             call starts a fresh `sh`; only the working directory carries over to the next call \
+             call starts a fresh `{name}`; only the working directory carries over to the next call \
              (a `cd` stays unless it leaves the workspace), not variables or exports. Do not start programs that wait for input, such \
              as editors or pagers. Do not assume a git repository: a failed `git` command ends \
              a `&&` chain. Check formatting only of files you changed.",
             DEFAULT_TIMEOUT.min(self.max_timeout).max(1),
             QUIET_LIMIT.as_secs(),
             OUTPUT_CAP / 1024 / 1024,
+            name = self.posix.name,
         )
     }
 
@@ -483,6 +526,7 @@ impl Tool for ShellTool {
             Some(file) => self.launch_tracked(a, file),
             None => self.launch(a),
         };
+        let shell_name = quoted(&self.posix.name);
         match (&self.jobs, agent == ROOT_AGENT) {
             (Some(jobs), true) => {
                 let jobs = jobs.clone();
@@ -493,12 +537,12 @@ impl Tool for ShellTool {
                     context,
                     (args, &agent, self.max_timeout),
                     true,
-                    (track, self.spill.as_deref()),
+                    (track, self.spill.as_deref(), &shell_name),
                     launch,
                 )
                 .await
             }
-            (Some(_), false) => {
+            _ => {
                 if args.run_in_background == Some(true) {
                     return Err(job_error(&JobError::NotRoot));
                 }
@@ -510,17 +554,10 @@ impl Tool for ShellTool {
                     context,
                     (args, &agent, self.max_timeout),
                     false,
-                    (track, self.spill.as_deref()),
+                    (track, self.spill.as_deref(), &shell_name),
                     launch,
                 )
                 .await
-            }
-            (None, _) => {
-                if args.run_in_background == Some(true) {
-                    return Err(job_error(&JobError::NotRoot));
-                }
-                let (shell, shell_args) = self.prepared(self.bounded(args.shell_args()));
-                shell.call(context, shell_args).await
             }
         }
     }
@@ -593,6 +630,7 @@ impl PowerShellTool {
             (timeout, quiet),
             max,
             self.spill.as_deref(),
+            &self.shell_name(),
         )?;
         Ok(ShellRun {
             output: rendered.text,
@@ -602,9 +640,21 @@ impl PowerShellTool {
         })
     }
 
+    /// The interpreter's lowercased file stem: `pwsh` or `powershell`.
+    fn stem(&self) -> String {
+        self.interpreter
+            .file_stem()
+            .map(|name| name.to_ascii_lowercase().to_string_lossy().into_owned())
+            .unwrap_or_default()
+    }
+
+    /// The interpreter's name as a status line writes it.
+    fn shell_name(&self) -> String {
+        quoted(&self.stem())
+    }
+
     fn edition(&self) -> &'static str {
-        let name = self.interpreter.file_stem().map(|n| n.to_ascii_lowercase());
-        if name.as_deref() == Some(OsStr::new("pwsh")) {
+        if self.stem() == "pwsh" {
             "PowerShell 7"
         } else {
             "Windows PowerShell 5.1, which has no `&&`, `||` or ternary operator"
@@ -690,7 +740,7 @@ impl Tool for PowerShellTool {
                     context,
                     (args, &agent, self.max_timeout),
                     true,
-                    (track, self.spill.as_deref()),
+                    (track, self.spill.as_deref(), &self.shell_name()),
                     launch,
                 )
                 .await
@@ -706,7 +756,7 @@ impl Tool for PowerShellTool {
                     context,
                     (args, &agent, self.max_timeout),
                     false,
-                    (track, self.spill.as_deref()),
+                    (track, self.spill.as_deref(), &self.shell_name()),
                     launch,
                 )
                 .await
@@ -723,6 +773,8 @@ pub struct ShellSettings {
     pub scrub_env: Vec<OsString>,
     /// Variables set after the scrub, from the user's `[env]`.
     pub set_env: Vec<(OsString, OsString)>,
+    /// The POSIX command shell the `shell` and `monitor` tools run commands in.
+    pub posix: PosixShell,
     pub git_bash: Option<GitBash>,
     /// The interpreter of the `powershell` tool; with none, the tool does not exist.
     pub powershell: Option<PowerShellSettings>,
@@ -742,6 +794,7 @@ impl Default for ShellSettings {
             max_timeout_secs: 600,
             scrub_env: Vec::new(),
             set_env: Vec::new(),
+            posix: PosixShell::sh(),
             git_bash: None,
             powershell: None,
         }
@@ -768,6 +821,7 @@ pub fn shell_for(root: &Path, settings: &ShellSettings, scope: Arc<Scope>) -> Sh
             cut: Some(OutputLimit::default()),
             ..Shell::default()
         },
+        posix: settings.posix.clone(),
         max_timeout: settings.max_timeout_secs,
         through_env: settings.git_bash.is_some(),
         jobs: None,
@@ -834,6 +888,7 @@ mod tests {
             (Duration::from_secs(120), Some(Duration::from_secs(60))),
             600,
             None,
+            "`sh`",
         )
         .unwrap();
         assert!(
@@ -870,6 +925,73 @@ mod tests {
             ..tool
         };
         assert!(!uncut.description().contains("the lines with errors"));
+    }
+
+    #[cfg(unix)]
+    fn a_shell_tool(posix: PosixShell) -> ShellTool {
+        let root = PathBuf::from("/");
+        let scope = Arc::new(Scope::new(root.clone(), []));
+        shell_for(
+            &root,
+            &ShellSettings {
+                posix,
+                ..ShellSettings::default()
+            },
+            scope,
+        )
+    }
+
+    /// The `bash` startup discovery finds on this host, or `None` when it finds no bash.
+    #[cfg(unix)]
+    fn a_discovered_bash() -> Option<PosixShell> {
+        let probe = crate::tools::git_bash::Probe {
+            env: &|name| std::env::var_os(name),
+            is_file: &|path| path.is_file(),
+            read_file: &|path| std::fs::read_to_string(path).ok(),
+        };
+        match crate::tools::command_shell::discover(&probe) {
+            Ok(found) if found.name == "bash" => Some(found),
+            _ => None,
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_description_names_the_shell_in_use() {
+        let sh = a_shell_tool(PosixShell::sh());
+        assert!(
+            sh.description().contains("with `sh -c`"),
+            "{}",
+            sh.description()
+        );
+        assert!(sh.description().contains("fresh `sh`"));
+
+        let bash = a_shell_tool(PosixShell::from_path(Path::new("/opt/bin/bash")));
+        let text = bash.description();
+        assert!(text.contains("with `bash -c`"), "{text}");
+        assert!(text.contains("fresh `bash`"), "{text}");
+        assert!(!text.contains("`sh -c`"), "{text}");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn run_spawns_the_shell_it_was_given() {
+        let Some(bash) = a_discovered_bash() else {
+            return;
+        };
+        let tool = a_shell_tool(bash);
+        let ran = tool
+            .run(ShellArgs::new("echo \"bash=$BASH_VERSION\""))
+            .await
+            .expect("the command runs");
+        let first = ran.output.lines().next().unwrap_or_default().to_owned();
+        assert!(first.starts_with("bash="), "{}", ran.output);
+        assert!(first.len() > "bash=".len(), "{}", ran.output);
+        assert!(
+            matches!(ran.status, rig_core::tool::ExitStatus::Exited(0)),
+            "{:?}",
+            ran.status
+        );
     }
 
     #[test]

@@ -997,6 +997,13 @@ mod tests {
             "git status; (rm -rf x)",
             "diff <(ls) <(ls)",
             "((1+1))",
+            // bash-only constructs, which dash spelled differently
+            "sed -i $'s/a/b/' a.txt",
+            "rm {a,b}",
+            "[[ -f x ]] && sed -i 's/a/b/' a.txt",
+            "((1)); sed -i 's/a/b/' a.txt",
+            "for f in a.txt; do sed -i 's/a/b/' $f; done",
+            "sed -i 's/a/b/' <(echo a.txt)",
             "",
             "git status &&",
             "ls 'unterminated",

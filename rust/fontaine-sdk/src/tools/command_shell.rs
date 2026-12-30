@@ -1,16 +1,111 @@
-//! The shell a configured command string (a hook, the status line) runs in: `sh` where there is
-//! one, Git Bash's on Windows, and PowerShell on Windows when Git for Windows is missing.
+//! The shell a POSIX shell command runs in: the `bash` found at startup, or `sh` when none was.
+//! On Windows it is Git Bash's `sh` when Git for Windows is found, and PowerShell when it is not.
 
 use std::ffi::OsString;
+use std::fmt;
+use std::path::{Path, PathBuf};
 
-use crate::tools::git_bash::{GitBash, base_path, sh_command};
+use crate::tools::git_bash::{GitBash, Probe, base_path, sh_command};
 use crate::tools::powershell::{self, PowerShellSettings};
+
+/// Overrides discovery with the path of the POSIX command shell.
+pub const SHELL_OVERRIDE_VAR: &str = "FONTAINE_SHELL_PATH";
+
+/// The POSIX command shell: the `bash` found at startup, or `sh` when none was.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PosixShell {
+    /// What is spawned: an absolute path when discovered, else `sh` resolved on `PATH`.
+    pub program: PathBuf,
+    /// How tool descriptions and the docs name it: the program's file stem (`bash`, `sh`).
+    pub name: String,
+}
+
+impl PosixShell {
+    /// The fallback: `sh` on `PATH`.
+    pub fn sh() -> PosixShell {
+        PosixShell {
+            program: PathBuf::from("sh"),
+            name: "sh".to_owned(),
+        }
+    }
+
+    pub fn from_path(path: &Path) -> PosixShell {
+        let name = path
+            .file_stem()
+            .map(|stem| stem.to_string_lossy().to_ascii_lowercase())
+            .unwrap_or_else(|| path.to_string_lossy().into_owned());
+        PosixShell {
+            program: path.to_path_buf(),
+            name,
+        }
+    }
+}
+
+impl Default for PosixShell {
+    fn default() -> Self {
+        PosixShell::sh()
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum ShellError {
+    /// `FONTAINE_SHELL_PATH` names something that is neither a `bash` nor an `sh`.
+    BadOverride(PathBuf),
+}
+
+impl fmt::Display for ShellError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            ShellError::BadOverride(path) => write!(
+                f,
+                "{SHELL_OVERRIDE_VAR} is `{}`, which is not a bash or sh file",
+                path.display()
+            ),
+        }
+    }
+}
+
+impl std::error::Error for ShellError {}
+
+/// The lowercased file stem of `path`, the name a shell must carry to be run as the command
+/// shell: the classifier reads bash, so a shell with other expansions could run a command it
+/// parsed as literal words.
+fn shell_name(path: &Path) -> Option<String> {
+    Some(path.file_stem()?.to_string_lossy().to_ascii_lowercase())
+}
+
+/// The override when set, otherwise the first `bash` that is a file in `PATH` as an absolute
+/// path, otherwise `sh`. The `PATH` is the startup environment's, never `[env]`.
+pub fn discover(probe: &Probe<'_>) -> Result<PosixShell, ShellError> {
+    if let Some(value) = (probe.env)(SHELL_OVERRIDE_VAR).filter(|v| !v.is_empty()) {
+        let path = PathBuf::from(value);
+        let named = matches!(shell_name(&path).as_deref(), Some("bash" | "sh"));
+        return match named && (probe.is_file)(&path) {
+            true => Ok(PosixShell::from_path(&path)),
+            false => Err(ShellError::BadOverride(path)),
+        };
+    }
+    let dirs: Vec<PathBuf> = (probe.env)("PATH")
+        // A relative or empty entry means the current directory, which a command could plant.
+        .map(|path| {
+            std::env::split_paths(&path)
+                .filter(|dir| dir.has_root())
+                .collect()
+        })
+        .unwrap_or_default();
+    Ok(dirs
+        .into_iter()
+        .map(|dir| dir.join("bash"))
+        .find(|candidate| (probe.is_file)(candidate))
+        .map(|path| PosixShell::from_path(&path))
+        .unwrap_or_else(PosixShell::sh))
+}
 
 /// How a configured command string is run.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CommandShell {
-    /// `sh -c` with the command on the command line (Linux, macOS).
-    Sh,
+    /// The POSIX command shell: `bash -c` when one was found, `sh -c` otherwise.
+    Posix(PosixShell),
     /// Git Bash's `sh -c`, the command carried in `FONTAINE_SH_COMMAND`, its directories on PATH.
     GitBash(GitBash),
     /// PowerShell with the command `-EncodedCommand`ed (Windows without Git Bash).
@@ -26,14 +121,15 @@ pub struct Invocation {
 }
 
 impl CommandShell {
-    /// `Sh` off Windows, Git Bash when found, else PowerShell when found, else `None`.
+    /// The POSIX shell off Windows, Git Bash when found, else PowerShell when found, else `None`.
     pub fn select(
         windows: bool,
+        posix: PosixShell,
         git_bash: Option<GitBash>,
         powershell: Option<PowerShellSettings>,
     ) -> Option<CommandShell> {
         if !windows {
-            return Some(CommandShell::Sh);
+            return Some(CommandShell::Posix(posix));
         }
         git_bash
             .map(CommandShell::GitBash)
@@ -49,20 +145,19 @@ impl CommandShell {
     /// `[env]`, which decides the `PATH` Git Bash's directories go in front of.
     pub fn invocation(&self, command: &str, set_env: &[(OsString, OsString)]) -> Invocation {
         match self {
-            CommandShell::Sh | CommandShell::GitBash(_) => {
-                let git = match self {
-                    CommandShell::GitBash(git) => Some(git),
-                    _ => None,
-                };
-                let sh = sh_command(command, git.is_some());
+            CommandShell::Posix(posix) => Invocation {
+                program: posix.program.clone().into_os_string(),
+                args: vec![OsString::from("-c"), OsString::from(command)],
+                env: Vec::new(),
+            },
+            CommandShell::GitBash(git) => {
+                let sh = sh_command(command, true);
                 let mut env: Vec<(OsString, OsString)> = sh
                     .env
                     .map(|(name, value)| (OsString::from(name), OsString::from(value)))
                     .into_iter()
                     .collect();
-                if let Some(git) = git {
-                    env.push((OsString::from("PATH"), git.path_value(base_path(set_env))));
-                }
+                env.push((OsString::from("PATH"), git.path_value(base_path(set_env))));
                 Invocation {
                     program: OsString::from("sh"),
                     args: vec![OsString::from("-c"), OsString::from(sh.script)],
@@ -80,7 +175,7 @@ impl CommandShell {
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
+    use std::collections::HashSet;
 
     use crate::tools::git_bash;
 
@@ -99,37 +194,45 @@ mod tests {
         }
     }
 
+    fn bash() -> PosixShell {
+        PosixShell::from_path(Path::new("/usr/bin/bash"))
+    }
+
     #[test]
     fn select_prefers_git_bash_then_powershell_on_windows() {
         assert_eq!(
-            CommandShell::select(true, Some(git()), Some(ps())),
+            CommandShell::select(true, bash(), Some(git()), Some(ps())),
             Some(CommandShell::GitBash(git()))
         );
         assert_eq!(
-            CommandShell::select(true, Some(git()), None),
+            CommandShell::select(true, bash(), Some(git()), None),
             Some(CommandShell::GitBash(git()))
         );
         assert_eq!(
-            CommandShell::select(true, None, Some(ps())),
+            CommandShell::select(true, bash(), None, Some(ps())),
             Some(CommandShell::PowerShell(ps()))
         );
-        assert_eq!(CommandShell::select(true, None, None), None);
+        assert_eq!(CommandShell::select(true, bash(), None, None), None);
     }
 
     #[test]
-    fn select_is_plain_sh_off_windows() {
+    fn select_is_the_posix_shell_off_windows() {
         for (git, powershell) in [(None, None), (Some(git()), Some(ps()))] {
             assert_eq!(
-                CommandShell::select(false, git, powershell),
-                Some(CommandShell::Sh)
+                CommandShell::select(false, bash(), git, powershell),
+                Some(CommandShell::Posix(bash()))
             );
         }
+        assert_eq!(
+            CommandShell::select(false, PosixShell::sh(), None, None),
+            Some(CommandShell::Posix(PosixShell::sh()))
+        );
     }
 
     #[test]
-    fn sh_puts_the_command_on_the_command_line() {
-        let run = CommandShell::Sh.invocation(r"echo '\a'", &[]);
-        assert_eq!(run.program, "sh");
+    fn the_posix_shell_puts_the_command_on_the_command_line() {
+        let run = CommandShell::Posix(bash()).invocation(r"echo '\a'", &[]);
+        assert_eq!(run.program, "/usr/bin/bash");
         assert_eq!(run.args, ["-c", r"echo '\a'"]);
         assert!(run.env.is_empty());
     }
@@ -168,6 +271,89 @@ mod tests {
         assert_eq!(run.args[run.args.len() - 2], "-EncodedCommand");
         assert!(run.env.is_empty());
         assert!(CommandShell::PowerShell(ps()).is_powershell());
-        assert!(!CommandShell::Sh.is_powershell());
+        assert!(!CommandShell::Posix(bash()).is_powershell());
+    }
+
+    #[test]
+    fn the_posix_shells_name_is_its_lowercased_file_stem() {
+        assert_eq!(PosixShell::sh().name, "sh");
+        assert_eq!(PosixShell::sh().program, PathBuf::from("sh"));
+        assert_eq!(bash().name, "bash");
+        assert_eq!(PosixShell::default(), PosixShell::sh());
+        assert_eq!(
+            PosixShell::from_path(Path::new("C:/Git/bin/BASH.EXE")).name,
+            "bash"
+        );
+        assert_eq!(PosixShell::from_path(Path::new("/bin/sh")).name, "sh");
+    }
+
+    fn discover_in(files: &[&str], env: &[(&str, &str)]) -> Result<PosixShell, ShellError> {
+        let files: HashSet<PathBuf> = files.iter().map(PathBuf::from).collect();
+        let env: Vec<(String, OsString)> = env
+            .iter()
+            .map(|(k, v)| (k.to_string(), OsString::from(v)))
+            .collect();
+        let lookup = move |name: &str| env.iter().find(|(k, _)| k == name).map(|(_, v)| v.clone());
+        let is_file = |path: &Path| files.contains(path);
+        discover(&Probe {
+            env: &lookup,
+            is_file: &is_file,
+            read_file: &|_| None,
+        })
+    }
+
+    #[test]
+    fn the_override_wins_and_must_name_a_bash_or_sh_file() {
+        let found = discover_in(
+            &["/x/bin/bash", "/usr/bin/bash"],
+            &[(SHELL_OVERRIDE_VAR, "/x/bin/bash"), ("PATH", "/usr/bin")],
+        );
+        assert_eq!(found, Ok(PosixShell::from_path(Path::new("/x/bin/bash"))));
+        let sh = discover_in(
+            &["/x/bin/sh"],
+            &[(SHELL_OVERRIDE_VAR, "/x/bin/sh"), ("PATH", "/usr/bin")],
+        );
+        assert_eq!(sh, Ok(PosixShell::from_path(Path::new("/x/bin/sh"))));
+    }
+
+    #[test]
+    fn a_bad_override_is_an_error() {
+        for (files, value) in [
+            (&[][..], "/nonexistent"),
+            (&["/x/bin/zsh"][..], "/x/bin/zsh"),
+            (&["/x/bin/dash"][..], "/x/bin/dash"),
+        ] {
+            let bad = discover_in(files, &[(SHELL_OVERRIDE_VAR, value), ("PATH", "/x/bin")]);
+            assert_eq!(
+                bad,
+                Err(ShellError::BadOverride(PathBuf::from(value))),
+                "{value}"
+            );
+            assert!(bad.unwrap_err().to_string().contains(SHELL_OVERRIDE_VAR));
+        }
+    }
+
+    #[test]
+    fn bash_is_found_on_the_path_as_an_absolute_path() {
+        let path = std::env::join_paths(["/elsewhere", "/usr/bin"]).unwrap();
+        let found = discover_in(&["/usr/bin/bash"], &[("PATH", path.to_str().unwrap())]);
+        assert_eq!(found, Ok(PosixShell::from_path(Path::new("/usr/bin/bash"))));
+    }
+
+    #[test]
+    fn relative_and_empty_path_entries_are_skipped() {
+        let path = std::env::join_paths(["", ".", "bin", "/usr/bin"]).unwrap();
+        let found = discover_in(
+            &["bash", "./bash", "bin/bash", "/usr/bin/bash"],
+            &[("PATH", path.to_str().unwrap())],
+        );
+        assert_eq!(found, Ok(PosixShell::from_path(Path::new("/usr/bin/bash"))));
+    }
+
+    #[test]
+    fn a_path_without_bash_is_sh() {
+        let found = discover_in(&["/usr/bin/zsh"], &[("PATH", "/usr/bin")]);
+        assert_eq!(found, Ok(PosixShell::sh()));
+        assert_eq!(discover_in(&[], &[]), Ok(PosixShell::sh()));
     }
 }

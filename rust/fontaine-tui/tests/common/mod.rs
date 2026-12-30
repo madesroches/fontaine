@@ -495,6 +495,7 @@ impl World {
             memory_root: None,
             mode: self.mode,
             scrub_env: vec![],
+            posix: fontaine_sdk::tools::command_shell::PosixShell::sh(),
             git_bash: git_bash(),
             powershell: None,
             system_prompt: None,

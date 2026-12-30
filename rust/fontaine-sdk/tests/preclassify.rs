@@ -207,6 +207,12 @@ fn the_golden_adversarial_set_falls_through() {
         "ls ../work/../..",
         "cat /etc/passwd",
         "cat /dev/stdin",
+        // bash-only constructs
+        "a=(x y)",
+        "[[ -f x ]]",
+        "cat <(echo x)",
+        "cat <<< hi",
+        "cat $'notes.txt'",
     ]
     .iter()
     .map(ToString::to_string)

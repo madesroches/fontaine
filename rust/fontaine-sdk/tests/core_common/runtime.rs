@@ -582,6 +582,7 @@ fn build_with_origin(
         memory_root,
         mode,
         scrub_env: world.scrub_env.lock().unwrap().clone(),
+        posix: world.posix.clone(),
         git_bash: super::git_bash(),
         powershell: None,
         system_prompt: None,

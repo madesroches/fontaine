@@ -6,7 +6,19 @@ Part of the Fontaine design; the master plan `tasks/fontaine_harness_plan.md` ho
 
 v1 supports **Linux and Windows**; platform-specific compile, lint and test coverage runs on both
 OSes (`ubuntu-latest`, `windows-latest`); macOS has no prebuilt build and is not tested; only pg2 clippy/rustdoc and the
-fixture-eval steps are Linux-only (the pg2 tests run nightly in `pg2.yml`). Windows follows Claude Code: the `shell` tool (and hook
+fixture-eval steps are Linux-only (the pg2 tests run nightly in `pg2.yml`). Off Windows there is one command shell for every command Fontaine runs — the `shell` tool,
+`monitor`, hook commands, the status line, `!` lines and `shell`-backed skill lines — and startup
+discovers it once: `FONTAINE_SHELL_PATH` when set (it must name a file whose lowercased file stem is
+`bash` or `sh`, else a startup error, exit 2, as for `FONTAINE_GIT_BASH_PATH`), otherwise the first
+`bash` that is a file in the startup `PATH` as an absolute path (entries without a root are skipped,
+and `[env]` is never consulted), otherwise `sh`. A call sees the shell's name, `bash` or `sh`, as
+`$0`, and the model-facing text names the shell in use. Running bash matches the shell analysis,
+which has always parsed in bash mode: a fresh non-interactive `bash -c` with no rc files and no
+`pipefail` (Claude Code's published reference sources the user's rc files; deviation recorded in
+the master plan's Decisions). The `shell` tool's `run` (the `!` line path) is built on the same
+`launch` as its own calls rather than on rig's hardcoded `sh`, and the `/memory` editor wrapper
+keeps `sh -c` because it is the user's own launcher, not a model-run command.
+Windows follows Claude Code: the `shell` tool (and hook
 commands) run through **Git Bash** when Git for Windows is found (preferred, not a prerequisite: see the fallback table below), so the POSIX shell parser, Tier 0.5, rule matching and the `critical_deletions` walk apply unchanged. Discovery: locate `git.exe` on PATH (a scoop shim is followed once through its sibling `git.shim`; then the
 standard Git for Windows install locations, then scoop's `apps\git\current` under `%SCOOP%` and `%SCOOP_GLOBAL%`), derive `<Git>\usr\bin` and `<Git>\bin`, and prepend both to the shell launcher's PATH
 (rig-tools `Launcher::with_env`) so rig's `sh` resolves; `FONTAINE_GIT_BASH_PATH` overrides discovery
