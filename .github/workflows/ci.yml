@@ -1211,6 +1211,102 @@ jobs:
           cmp -s "$depw/lf.body" "$depw/bodies/body.md" || { echo "::error::CRLF manifest changed the body"; exit 1; }
           echo "ok: dependency watch parses CRLF manifests identically"
 
+          # Retry helper: both dev stable-installer uploads run through it. The stub command fails
+          # its first calls (the count in a file) and the stub sleep records the pauses instead of
+          # taking them.
+          retryw="$work/retry"
+          retrystub="$retryw/bin"
+          mkdir -p "$retrystub"
+          export RETRYW_DIR="$retryw"
+          cat > "$retrystub/sleep" <<'RETRY_STUB'
+          #!/bin/sh
+          printf '%s\n' "$*" >> "$RETRYW_DIR/sleep.log"
+          RETRY_STUB
+          cat > "$retryw/gh" <<'RETRY_STUB'
+          #!/bin/sh
+          {
+            printf 'CALL'
+            for a in "$@"; do printf '|%s' "$a"; done
+            printf '\n'
+          } >> "$RETRYW_DIR/calls.log"
+          fails=0
+          if [ -f "$RETRYW_DIR/fail-count" ]; then fails="$(cat "$RETRYW_DIR/fail-count")"; fi
+          if [ "$(wc -l < "$RETRYW_DIR/calls.log")" -le "$fails" ]; then
+            echo 'gh: HTTP 500' >&2
+            exit 1
+          fi
+          echo 'uploaded'
+          RETRY_STUB
+          chmod +x "$retrystub/sleep" "$retryw/gh"
+          retry_reset() { rm -f "$retryw/calls.log" "$retryw/sleep.log"; printf '%s\n' "$1" > "$retryw/fail-count"; }
+          retry_count() { # retry_count <log>
+            if [ -f "$1" ]; then wc -l < "$1" | tr -d ' '; else printf '0\n'; fi
+          }
+          retry_run() { # retry_run <name> <command...>; RETRY_DELAY_SECONDS comes from the caller
+            local name="$1"
+            shift
+            PATH="$retrystub:$PATH" "$scripts/retry.sh" "$@" > "$retryw/$name.out" 2> "$retryw/$name.err"
+          }
+
+          # 11. Two failures then a success: the third attempt wins, the arguments and output pass
+          # through, and RETRY_DELAY_SECONDS=0 is what the stub sleep sees.
+          retry_reset 2
+          RETRY_DELAY_SECONDS=0 retry_run passes \
+            "$retryw/gh" release upload dev artifacts/fontaine-installer.sh --clobber --repo o/r \
+            || { echo "::error::retry.sh failed a command that succeeds on its third attempt"; exit 1; }
+          retry_calls="$(retry_count "$retryw/calls.log")"
+          [ "$retry_calls" -eq 3 ] || { echo "::error::retry.sh made $retry_calls calls, expected 3"; exit 1; }
+          grep -qxF 'uploaded' "$retryw/passes.out" || { echo "::error::retry.sh swallowed the command output"; exit 1; }
+          grep -qF '|upload|dev|artifacts/fontaine-installer.sh|--clobber|--repo|o/r' "$retryw/calls.log" \
+            || { echo "::error::retry.sh changed the command arguments"; exit 1; }
+          retry_sleeps="$(retry_count "$retryw/sleep.log")"
+          [ "$retry_sleeps" -eq 2 ] || { echo "::error::retry.sh slept $retry_sleeps times, expected 2"; exit 1; }
+          [ "$(sort -u "$retryw/sleep.log")" = '0' ] || { echo "::error::retry.sh ignored RETRY_DELAY_SECONDS=0"; exit 1; }
+          echo "ok: retry.sh retries a failing command"
+
+          # 12. Three failures: the step fails after the third attempt and the command's error
+          # reaches the log.
+          retry_reset 3
+          retry_rc=0
+          RETRY_DELAY_SECONDS=0 retry_run fails "$retryw/gh" release upload dev artifacts/latest-dev.json --clobber \
+            || retry_rc=$?
+          [ "$retry_rc" -ne 0 ] || { echo "::error::retry.sh passed a command that failed three times"; exit 1; }
+          retry_calls="$(retry_count "$retryw/calls.log")"
+          [ "$retry_calls" -eq 3 ] || { echo "::error::retry.sh made $retry_calls calls, expected 3"; exit 1; }
+          grep -qF 'gh: HTTP 500' "$retryw/fails.err" || { echo "::error::retry.sh swallowed the command error"; exit 1; }
+          echo "ok: retry.sh gives up after three attempts"
+
+          # 13. Without RETRY_DELAY_SECONDS the pause is 5 seconds, and there is none after the last
+          # attempt.
+          retry_reset 1
+          retry_run delay-ok "$retryw/gh" release upload dev artifacts/latest-dev.json --clobber \
+            || { echo "::error::retry.sh failed a command that succeeds on its second attempt"; exit 1; }
+          retry_sleeps="$(retry_count "$retryw/sleep.log")"
+          [ "$retry_sleeps" -eq 1 ] || { echo "::error::retry.sh slept $retry_sleeps times, expected 1"; exit 1; }
+          [ "$(cat "$retryw/sleep.log")" = '5' ] || { echo "::error::retry.sh slept $(cat "$retryw/sleep.log") seconds, expected 5"; exit 1; }
+          retry_reset 3
+          retry_rc=0
+          retry_run delay-fails "$retryw/gh" release upload dev --clobber || retry_rc=$?
+          [ "$retry_rc" -ne 0 ] || { echo "::error::retry.sh passed a command that failed three times"; exit 1; }
+          retry_sleeps="$(retry_count "$retryw/sleep.log")"
+          [ "$retry_sleeps" -eq 2 ] \
+            || { echo "::error::retry.sh slept $retry_sleeps times before giving up, expected 2"; exit 1; }
+          [ "$(sort -u "$retryw/sleep.log")" = '5' ] || { echo "::error::retry.sh slept $(cat "$retryw/sleep.log") seconds, expected 5"; exit 1; }
+          echo "ok: retry.sh pauses 5 seconds between attempts"
+
+          # 14. Every `gh release upload` in dev.yml goes through retry.sh.
+          dev_yml="$GITHUB_WORKSPACE/.github/workflows/dev.yml"
+          grep 'gh release upload' "$dev_yml" > "$retryw/dev-uploads" || true
+          dev_uploads=0
+          while IFS= read -r line; do
+            case "$line" in
+              *".github/scripts/retry.sh gh release upload"*) dev_uploads=$((dev_uploads + 1)) ;;
+              *) echo "::error::dev.yml uploads without retry.sh: $line"; exit 1 ;;
+            esac
+          done < "$retryw/dev-uploads"
+          [ "$dev_uploads" -eq 2 ] || { echo "::error::dev.yml has $dev_uploads uploads through retry.sh, expected 2"; exit 1; }
+          echo "ok: dev.yml uploads go through retry.sh"
+
       - name: Check (pg2)
         if: needs.changes.outputs.code == 'true' && runner.os != 'Linux'
         run: cargo check --features fontaine/pg2

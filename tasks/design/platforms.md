@@ -86,7 +86,7 @@ results are signed with the dev key (`release-sign.sh dev-installer`, which requ
 `build-android` (`android-unsigned-apk`, versionCode the dev run number) and given its Android
 signature in `sign` from the dev keystore, which is not the release one. After `publish`, the
 `stable-installer` job verifies them, parses the `.ps1`, skips unless its `dev-<n>` is the highest
-published, replaces the six assets, uploads the `latest-dev.json` pointer (the `dev-<n>` tag and asset names, which `fontaine update` reads on the dev channel instead of the rate-limited API) and byte-compares what users would download. On the release
+published, replaces the six assets, uploads the `latest-dev.json` pointer (the `dev-<n>` tag and asset names, which `fontaine update` reads on the dev channel instead of the rate-limited API), both uploads retried by `.github/scripts/retry.sh` so one transient GitHub API error does not leave an installer missing, and byte-compares what users would download. On the release
 channel `sign` runs the same patch before signing and uploads the patched `.ps1` as the
 `windows-installer` artifact, which `host` copies over dist's stock one before creating the draft.
 
