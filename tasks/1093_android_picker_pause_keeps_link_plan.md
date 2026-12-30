@@ -69,12 +69,24 @@ The rest of the body is unchanged: only the existing early `return` at `app.rs:4
 replaced by this function-level check; `self.selected = None` below it stays in the body that runs
 when the pause is real.
 
-The activity stops the controller only when `App::pause` says the link went down, and re-checks
-once per loop iteration so a pause that outlives the picker still stops it:
+The activity stops the controller only when `App::pause` says the link went down. `App::pause`
+runs on every `Pause` event even when no controller exists (a resume whose `Controller::start`
+failed leaves `controller == None` while the user can still open a down session), and the
+picker-closes-after-the-pause case is settled once per loop iteration while a kept controller
+exists:
 
 ```rust
-/// The activity is paused without a picker over it: drops the controller, which says goodbye
-/// to every session, and marks the sessions down so they redial when the app is back.
+/// The activity is paused: drops the controller, which says goodbye to every session, and
+/// marks the sessions down so they redial when the app is back. A pause the image picker
+/// holds back leaves the controller and its sessions up.
+fn pause_link(&mut self) {
+    if self.app.pause() {
+        self.controller = None;
+    }
+}
+
+/// The pause that kept the controller went on to outlive the image picker: stop it now that
+/// the picker has closed.
 fn settle_pause(&mut self) {
     if self.resumed || self.controller.is_none() {
         return;
@@ -86,8 +98,13 @@ fn settle_pause(&mut self) {
 ```
 
 - `MainEvent::Pause` (`android/mod.rs:1281-1284`) keeps `resumed = false` and `drop_camera()` and
-  no longer calls `stop_controller`; `stop_controller` is replaced by `settle_pause`, called in the
-  event loop right after `app.poll_events` and before `activity.frame()`.
+  calls `pause_link` in place of `stop_controller`. With the picker open over a session
+  `App::pause` changes nothing and returns false, so the controller stays; otherwise the
+  controller drops. `controller.is_none()` does not skip `App::pause`, so a pause with no
+  controller still marks sessions down and resets the screen and selection.
+- `settle_pause` is called in the event loop right after `app.poll_events` and before
+  `activity.frame()`. Its `controller.is_none()` guard keeps it to the deferred case: it never
+  runs `App::pause` a second time after the link went down.
 - `MainEvent::Resume` is untouched. With the controller kept, `start_controller` returns at its
   `self.controller.is_some()` guard, so no endpoint is rebuilt and no address republished; the
   picker's result (`image_bridge::Event::Failed("")` → `drain_images` → `App::picker_closed`,
@@ -156,9 +173,11 @@ ignores `after_ms` and sets `true` plus `images_unanswered()`. `View.reconnectin
      also asserts `pause()`'s result and the link state; update `a_down_session_refuses_input_until_it_is_back`
      to the boolean view field and the notice.
 2. `rust/fontaine-android/src/android/mod.rs`
-   - `MainEvent::Pause`: drop the `stop_controller()` call.
-   - Replace `stop_controller` with `settle_pause` and call it between `poll_events` and
-     `activity.frame()` in the loop (`android/mod.rs:1271-1305`).
+   - `MainEvent::Pause`: call `pause_link()` in place of `stop_controller()`.
+   - Replace `stop_controller` with `pause_link` (`App::pause`, and drop the controller when it
+     returns true) and `settle_pause` (the same, gated on a kept controller and a paused
+     activity); call `settle_pause` between `poll_events` and `activity.frame()` in the loop
+     (`android/mod.rs:1271-1305`).
 3. `rust/fontaine-android/src/mirror.rs`
    - Add `LINK_DOWN`; set it in `send_prompt`'s reconnecting refusal.
    - `reconnecting: bool`; update `link_down`, `link_up`, `on_client_event`, `set_mode`,
@@ -202,6 +221,8 @@ ignores `after_ms` and sets `true` plus `images_unanswered()`. `View.reconnectin
   act on ("that message is over the 8 KiB limit") throws away their text for no reason.
 
 ## Decisions
+
+- AFK: 2026-12-29: Run `App::pause()` from the `Pause` event via `pause_link()` and keep the per-frame `settle_pause()` only for a kept controller after the picker closes, so every pause still marks sessions down and resets the screen even when `Controller::start` failed and no controller exists.
 
 ## Documentation
 
