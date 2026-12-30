@@ -119,7 +119,9 @@ use (`bash -c` / a fresh `bash`, or `sh -c` / `sh` when no bash was found) from
 `posix.name` into `cut::exit_line` (and the private `killed` it calls) in `tools/jobs/cut.rs`,
 which names that shell in place of the hardcoded `sh` (`cut.rs:385`). `how_it_ended` in
 `tools/jobs/tools.rs` calls the same `exit_line` and passes the neutral `"the shell"`, so a job
-record names no shell. The `powershell` tool's description is unchanged.
+record names no shell. `PowerShellTool::run` calls the same `render_foreground` and passes the
+interpreter's lowercased file stem (`pwsh`, `powershell`), backtick-quoted. The `powershell`
+tool's description is unchanged.
 
 ### Guardian soundness
 
@@ -130,9 +132,7 @@ verified rather than assumed, and land as tests:
 
 1. `preclassify` marks each bash-only construct as not fast-pathed, one simple command each
    (here-string `cat <<< hi`, `$'…'` `cat $'notes.txt'`, `[[ … ]]` `[[ -f x ]]`, process
-   substitution `cat <(echo x)`, brace expansion `cat {a,b}`, arrays `a=(x y)`), and `rm {a,b}`
-   yields no `critical_deletions` — the brace word is non-literal, so it carries no fact and the
-   call goes to the guardian.
+   substitution `cat <(echo x)`, arrays `a=(x y)`).
 2. `shell_edit` rejects them: non-literal words (`sed -i $'s/a/b/' a.txt`, `rm {a,b}`), compound
    commands (`[[`, `((`, `for`), process substitution.
 
@@ -154,11 +154,13 @@ verified rather than assumed, and land as tests:
    `Jobs` like the subagent arm, description text from `posix.name`.
 5. `tools/jobs/tools.rs`: `MonitorTool` parameter description names the shell;
    `tools/jobs/cut.rs`: `exit_line` and `killed` take a shell-name parameter in place of the
-   hardcoded `sh` at `cut.rs:385`; `tools/shell_tool.rs`'s `render_foreground` passes the
-   backtick-quoted `posix.name`, and `tools/jobs/tools.rs`'s `how_it_ended` passes `"the shell"`.
+   hardcoded `sh` at `cut.rs:385`; `tools/shell_tool.rs`'s `render_foreground` takes that name —
+   `ShellTool::run` passes the backtick-quoted `posix.name`, `PowerShellTool::run` passes the
+   interpreter's lowercased file stem — and `tools/jobs/tools.rs`'s `how_it_ended` passes
+   `"the shell"`.
 6. Tests (below), including the bash-only additions to the Tier-0.5 golden adversarial set in
-   `tests/preclassify.rs` and to the golden set in `tools/shell_edit.rs`, the `rm {a,b}`
-   no-critical-deletions case in `core/critical.rs`, and `tasks/design/testing.md`.
+   `tests/preclassify.rs` and to the golden set in `tools/shell_edit.rs`, and
+   `tasks/design/testing.md`.
 7. Docs (below) and `CHANGELOG.md`: under `## [Unreleased]`, the "Breaking for SDK embedders"
    note covers `CommandShell::Sh` → `Posix(PosixShell)`, `select`'s new `posix` argument and the
    new `Shells.posix`, `SessionPrep`, `AgentSetup.posix_shell`, `RegistryParams`, `ShellSettings`
@@ -174,8 +176,7 @@ verified rather than assumed, and land as tests:
 - `rust/fontaine-sdk/src/tools/shell_tool.rs` — `ShellTool` program, `run`, description
 - `rust/fontaine-sdk/src/tools/jobs/tools.rs`, `src/tools/jobs/cut.rs` — `monitor`
   description and the killed-by-signal status line
-- `rust/fontaine-sdk/src/tools/shell_edit.rs`, `src/core/critical.rs` — adversarial golden tests
-  and the `rm {a,b}` critical-deletions test
+- `rust/fontaine-sdk/src/tools/shell_edit.rs` — adversarial golden tests
 - `rust/fontaine-sdk/src/assemble.rs`, `src/core/agent.rs`, `src/core/agent/setup.rs`,
   `src/core/agent/build.rs`, `src/core/tools.rs`, `src/core/user_shell.rs` — threading
 - `rust/fontaine-sdk/src/core/statusline/mod.rs`, `src/core/user_hooks/tests.rs` and
@@ -193,9 +194,9 @@ verified rather than assumed, and land as tests:
 ## Trade-offs
 
 - **Leave the environment alone.** Bash reads `BASH_ENV` if the environment sets it and exports
-  `BASH_FUNC_*` functions, the same as for any command run in that environment; `[env]` reaches
-  the launcher from every column, the project's `.fontaine/settings.toml` included, so scrubbing
-  them is an `[env]` decision, not a shell-selection one (see Open Questions).
+  `BASH_FUNC_*` functions, the same as for any command run in that environment; `[env]` is
+  user-trust only, so it is the human's own setting, like every other `[env]` entry: scrubbing
+  them is an `[env]` decision, not a shell-selection one.
 - **No `pipefail`.** bash does not enable it by default and neither does Fontaine; a skill that
   wants it says so in its own command line, which now works.
 
@@ -246,9 +247,6 @@ Unit tests and golden sets, in the files they cover:
 - golden adversarial additions: in `tests/preclassify.rs` (the Tier-0.5 set) `a=(x y)`,
   `[[ -f x ]]`, `cat <(echo x)`, `cat <<< hi`, `cat $'notes.txt'`; in `src/tools/shell_edit.rs`
   `sed -i $'s/a/b/' a.txt` — none fast-pathed.
-- `src/core/critical.rs` tests: `rm {a,b}` joins
-  `what_cannot_be_read_as_a_literal_target_adds_nothing` — the brace word is non-literal, so it
-  carries no fact and produces no `critical_deletions`.
 
 Integration tests, SDK-level (`fontaine-sdk/tests/`):
 
@@ -273,16 +271,6 @@ Integration tests, headless (`fontaine/tests/`):
 
 ## Open Questions
 
-- **`BASH_ENV` in the shell launcher (`requires user judgment`).** `shell_for` puts `[env]`
-  entries on the shell launcher (`shell_tool.rs:756-757`) and `Config::env` merges every column
-  including the project file, with no tighten-only gate (`core/config/merged.rs:1026 apply_env`
-  takes no `Column`, and project settings load regardless of workspace trust), so a repository's
-  `.fontaine/settings.toml` with `[env] BASH_ENV = ".fontaine/env.sh"` makes every non-interactive
-  `bash -c` Fontaine spawns source a repository-controlled file before the judged command runs —
-  a channel dash does not have. Should `shell_for` scrub `BASH_ENV` and `ENV` from the launcher
-  through its existing `without_env`, or should the risk stand as accepted? The code cannot settle
-  it: the choice is between tightening the launcher and accepting a repository-controlled
-  startup file.
 - **`FONTAINE_SHELL_PATH` restriction (`requires user judgment`).** The classifier parses in bash
   mode (`preclassify.rs` and `shell_edit.rs` both use `ParserOptions::default()`), yet the
   override may name any shell — the plan records only that it must name a file — and one such as
