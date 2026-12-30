@@ -238,6 +238,21 @@ before sending again. The host shows the message as `[remote <phone>] …` follo
 The app sends the same messages as `fontaine attach`, plus messages with images, so the host's floor, guardian, device command
 list and attribution by node id apply unchanged, and the ledger records the phone's node id.
 
+## Text and symbols
+
+Text is drawn with a font chain compiled into the app: DejaVu Sans Mono as the base face, DejaVu
+Sans merged over it, and Noto Emoji merged last as monochrome outlines. Between them they cover
+Latin, Greek and Cyrillic, box drawing and block elements, arrows, math symbols, braille,
+combining marks and emoji. The phone's system symbol and math fonts (`NotoSansSymbols*`,
+`NotoSansMath`) and its CJK font (`NotoSansCJK-Regular.ttc`, with `DroidSansFallback*.ttf` as
+fallbacks) are read from `/system/fonts` and merged between the two, so Han, kana and Hangul draw
+at their wide advance. A character no loaded face covers shows `?`.
+
+Combining marks are drawn at the base letter's advance: text is not shaped, so a letter followed
+by a combining mark draws the mark over the letter's unshifted glyph. Emoji are monochrome, and a
+multi-character emoji sequence draws as its parts (zero-width joiners and variation selectors take
+no space and show no `?`). Text is not bidi-reordered, so right-to-left scripts are not loaded.
+
 ## Limits
 
 - The app has no TalkBack or other accessibility support.
@@ -249,3 +264,7 @@ list and attribution by node id apply unchanged, and the ledger records the phon
 - The app reads what the host publishes leniently: an entry kind the app does not know is skipped.
 - What stays at the host, and why, is listed in
   [what stays at the host](remote.md#what-stays-at-the-host).
+- Emoji are drawn as monochrome outlines; there is no colour emoji.
+- Text is neither shaped nor bidi-reordered, so Arabic, Hebrew and Indic scripts are not loaded and
+  show `?`.
+- A character no loaded font covers shows `?`.

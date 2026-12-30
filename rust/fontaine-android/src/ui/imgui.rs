@@ -4,8 +4,14 @@
 
 use std::ffi::{CStr, CString};
 use std::marker::PhantomData;
+use std::path::Path;
 
 use dear_imgui_sys as sys;
+
+use super::Face;
+
+/// The base font size the atlas is built at; `apply_style` sets `FontSizeBase` to the same.
+const FONT_SIZE_BASE: f32 = 18.0;
 
 pub(super) type Vec2 = sys::ImVec2_c;
 
@@ -44,7 +50,7 @@ pub(crate) unsafe fn apply_style(scale: f32) {
             z: b,
             w: 1.0,
         };
-        (*style).FontSizeBase = 18.0;
+        (*style).FontSizeBase = FONT_SIZE_BASE;
         (*style).FrameRounding = 8.0;
         (*style).FramePadding = sys::ImVec2_c { x: 14.0, y: 12.0 };
         (*style).ItemSpacing = sys::ImVec2_c { x: 10.0, y: 12.0 };
@@ -58,6 +64,77 @@ pub(crate) unsafe fn apply_style(scale: f32) {
         sys::ImGuiStyle_ScaleAllSizes(style, scale);
         (*style).FontScaleDpi = scale;
     }
+}
+
+/// Adds `faces` to the current context's atlas: the first as the font, the rest merged.
+/// Returns, by name, only the faces ImGui accepted (non-null `AddFont*` return), for the
+/// caller to log; a system file that is missing or cannot be loaded is skipped.
+///
+/// # Safety
+/// A context must be current and no frame open.
+pub(crate) unsafe fn install_fonts(faces: &[Face]) -> Vec<String> {
+    // SAFETY: the caller vouches for a current context with no frame open.
+    let io = unsafe { sys::igGetIO_Nil() };
+    // SAFETY: the IO struct of a current context always has a font atlas.
+    let atlas = unsafe { (*io).Fonts };
+    let mut added = Vec::new();
+    for (at, face) in faces.iter().enumerate() {
+        let merge = at > 0;
+        let size = if merge { 0.0 } else { FONT_SIZE_BASE };
+        let (font, name) = match face {
+            Face::Embedded { name, bytes } => {
+                // SAFETY: the config is made and destroyed here; ImGui copies it into the atlas.
+                // The bytes are `'static`, so the atlas must not free them.
+                unsafe {
+                    let cfg = sys::ImFontConfig_ImFontConfig();
+                    (*cfg).FontDataOwnedByAtlas = false;
+                    (*cfg).MergeMode = merge;
+                    let len = i32::try_from(bytes.len()).expect("a bundled font fits in an i32");
+                    let font = sys::ImFontAtlas_AddFontFromMemoryTTF(
+                        atlas,
+                        bytes.as_ptr().cast_mut().cast(),
+                        len,
+                        size,
+                        cfg,
+                        std::ptr::null(),
+                    );
+                    sys::ImFontConfig_destroy(cfg);
+                    (font, (*name).to_string())
+                }
+            }
+            Face::System { path, index } => {
+                if !Path::new(path).is_file() {
+                    continue;
+                }
+                let path_c = cstr(path);
+                // SAFETY: the config and the C string are made and destroyed here; ImGui copies
+                // the config into the atlas. Error recovery is lowered to logging so an
+                // unreadable file or a missing ttc face is skipped instead of aborting.
+                unsafe {
+                    let cfg = sys::ImFontConfig_ImFontConfig();
+                    (*cfg).MergeMode = merge;
+                    (*cfg).FontNo = *index;
+                    (*cfg).Flags |= sys::ImFontFlags_NoLoadError;
+                    let assert = (*io).ConfigErrorRecoveryEnableAssert;
+                    (*io).ConfigErrorRecoveryEnableAssert = false;
+                    let font = sys::ImFontAtlas_AddFontFromFileTTF(
+                        atlas,
+                        path_c.as_ptr(),
+                        size,
+                        cfg,
+                        std::ptr::null(),
+                    );
+                    (*io).ConfigErrorRecoveryEnableAssert = assert;
+                    sys::ImFontConfig_destroy(cfg);
+                    (font, format!("system:{path}#{index}"))
+                }
+            }
+        };
+        if !font.is_null() {
+            added.push(name);
+        }
+    }
+    added
 }
 
 /// Window, child and hover flags, so callers never name `sys`.
@@ -356,6 +433,18 @@ impl FontPtr<'_> {
                 end,
                 std::ptr::null_mut(),
             )
+        }
+    }
+
+    /// Whether the current font, baked at `size`, has a glyph of its own for `c` rather than the
+    /// `?` fallback.
+    #[cfg(test)]
+    pub(super) fn has_glyph(&self, size: f32, c: char) -> bool {
+        // SAFETY: the font belongs to the current context, which the guard's `Ui` keeps open;
+        // `GetFontBaked` returns a baked font owned by the atlas, null if it cannot make one.
+        unsafe {
+            let baked = sys::ImFont_GetFontBaked(self.raw, size, -1.0);
+            !baked.is_null() && !sys::ImFontBaked_FindGlyphNoFallback(baked, c as u32).is_null()
         }
     }
 }

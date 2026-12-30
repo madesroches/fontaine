@@ -704,6 +704,14 @@ All notable changes are recorded here. The format follows
   answers them again (#891). Since #844, any key closed them unanswered, including keys typed
   during the answer grace period.
 
+#### TUI
+
+- The Android app draws Unicode text instead of a `?` for every character outside Latin-1 (#1092):
+  it bundles DejaVu Sans Mono and DejaVu Sans with Noto Emoji and merges the phone's system symbol
+  and CJK fonts, so box drawing, blocks, arrows, math, Greek and Cyrillic, braille, CJK, combining
+  marks and monochrome emoji render. Text is neither shaped nor bidi-reordered, and a character no
+  loaded font covers still shows `?`. See `docs/android.md`.
+
 ## [0.1.0] - 2026-11-30
 
 ### Added
