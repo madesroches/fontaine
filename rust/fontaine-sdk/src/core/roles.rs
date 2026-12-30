@@ -468,6 +468,8 @@ pub enum DefinedIn {
     UserFile,
     /// `main`, set as `[model] model` in the user file.
     ModelKey,
+    /// `[guardian] model` in the user file.
+    GuardianKey,
     /// `--settings`.
     Settings,
     /// Another layer, such as the trusted project-local file for `[model] model`.
@@ -480,6 +482,7 @@ impl DefinedIn {
             DefinedIn::NotDefined => "not defined".to_string(),
             DefinedIn::UserFile => "user file".to_string(),
             DefinedIn::ModelKey => "[model] model".to_string(),
+            DefinedIn::GuardianKey => "[guardian] model".to_string(),
             DefinedIn::Settings => "--settings".to_string(),
             DefinedIn::Layer(slot) => slot.label().to_string(),
         }
@@ -491,10 +494,21 @@ impl DefinedIn {
     }
 }
 
-/// One line of the roles screen: a built-in role (always listed) or one of the user's.
+/// What a row of the roles screen stands for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RowKind {
+    /// A role: a built-in one or the user's own.
+    Role,
+    /// The guardian's single model, `[guardian] model`.
+    Guardian,
+}
+
+/// One line of the roles screen: a built-in role (always listed), one of the user's, or the
+/// guardian's model.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RoleRow {
     pub name: String,
+    pub kind: RowKind,
     pub builtin: bool,
     /// What Fontaine reads the role for; built-in roles only.
     pub used_for: Option<&'static str>,
@@ -543,8 +557,68 @@ fn defined_in(config: &Config, name: &str, defined: bool) -> DefinedIn {
     }
 }
 
-/// The rows of the roles screen: the six built-in roles in the documented order, then the
+/// The name of the guardian's row. No role can have it (`valid_role_name` allows no space), so
+/// a role named `guardian` keeps working beside it.
+pub const GUARDIAN_ROW: &str = "guardian model";
+
+/// What happens while `[guardian] model` is unset.
+pub const GUARDIAN_WHEN_UNDEFINED: &str =
+    "the highest-ranked validated guardian model your accounts offer, else the main model";
+
+/// The `[guardian] model` in effect: the merged value when a higher scope holds the key, else
+/// what the user file holds now. `/roles` saves the key without refreshing the merged
+/// configuration, so the merged value can be stale.
+pub fn pinned_guardian(config: &Config, user_model: Option<&str>) -> Option<String> {
+    if held_above_user_file(config, "guardian.model") {
+        config.guardian.model.clone()
+    } else {
+        user_model.map(str::to_string)
+    }
+}
+
+fn held_above_user_file(config: &Config, path: &str) -> bool {
+    config
+        .sources
+        .get(path)
+        .and_then(|slots| slots.first())
+        .is_some_and(|slot| *slot != Slot::User)
+}
+
+/// The guardian's row: the one model `[guardian] model` names. `user_model` is `[guardian]
+/// model` as the user file has it, read fresh; a higher scope holding the key wins and makes
+/// the row read-only. The host sets `resolved` to the live guardian's reference.
+pub fn guardian_row(config: &Config, user_model: Option<&str>) -> RoleRow {
+    let above = config
+        .sources
+        .get("guardian.model")
+        .and_then(|slots| slots.first())
+        .copied()
+        .filter(|slot| *slot != Slot::User);
+    let pinned = pinned_guardian(config, user_model);
+    let defined_in = match above {
+        Some(Slot::Cli) => DefinedIn::Settings,
+        Some(slot) => DefinedIn::Layer(slot),
+        None if pinned.is_some() => DefinedIn::GuardianKey,
+        None => DefinedIn::NotDefined,
+    };
+    RoleRow {
+        name: GUARDIAN_ROW.to_string(),
+        kind: RowKind::Guardian,
+        builtin: false,
+        used_for: None,
+        when_undefined: Some(GUARDIAN_WHEN_UNDEFINED),
+        entries: pinned.into_iter().collect(),
+        resolved: Vec::new(),
+        defined_in,
+        used_by: Vec::new(),
+        fallback_files: Vec::new(),
+        session_on: false,
+    }
+}
+
+/// The role rows of the roles screen: the six built-in roles in the documented order, then the
 /// user's own, sorted. `main_chain_role` is the role the session's main chain is on, if any.
+/// The guardian's row is [`guardian_row`].
 pub fn rows(
     config: &Config,
     user_main: &UserMain,
@@ -559,6 +633,7 @@ pub fn rows(
         let found = references(&config, agent_types, name);
         RoleRow {
             name: name.to_string(),
+            kind: RowKind::Role,
             builtin: doc.is_some(),
             used_for: doc.map(|(_, used, _)| *used),
             when_undefined: doc.map(|(_, _, otherwise)| *otherwise),
@@ -906,5 +981,53 @@ mod tests {
         assert_eq!(rows[4].resolved, ["a/x", "b/y"]);
         assert_eq!(rows[6].used_by, ["[models.roles] advisor"]);
         assert!(!rows[6].builtin);
+        assert!(rows.iter().all(|r| r.kind == RowKind::Role));
+    }
+
+    #[test]
+    fn the_guardian_row_is_unset_or_pinned_from_the_user_file() {
+        let cfg = with_main(config(&[]));
+        let unset = guardian_row(&cfg, None);
+        assert_eq!(unset.name, "guardian model");
+        assert_eq!(unset.kind, RowKind::Guardian);
+        assert_eq!(unset.defined_in, DefinedIn::NotDefined);
+        assert!(!unset.defined_in.read_only());
+        assert!(unset.entries.is_empty());
+        assert!(!unset.builtin && !unset.session_on && unset.used_by.is_empty());
+        assert_eq!(unset.when_undefined, Some(GUARDIAN_WHEN_UNDEFINED));
+
+        let pinned = guardian_row(&cfg, Some("b/judge"));
+        assert_eq!(pinned.defined_in, DefinedIn::GuardianKey);
+        assert_eq!(pinned.defined_in.label(), "[guardian] model");
+        assert!(!pinned.defined_in.read_only());
+        assert_eq!(pinned.entries, ["b/judge"]);
+    }
+
+    #[test]
+    fn a_higher_scope_holding_the_guardian_key_wins_and_makes_the_row_read_only() {
+        let mut cfg = with_main(config(&[]));
+        cfg.guardian.model = Some("c/cli".into());
+        cfg.sources
+            .insert("guardian.model".to_string(), vec![Slot::Cli]);
+        let row = guardian_row(&cfg, Some("b/user"));
+        assert_eq!(row.defined_in, DefinedIn::Settings);
+        assert!(row.defined_in.read_only());
+        assert_eq!(row.entries, ["c/cli"]);
+        assert_eq!(pinned_guardian(&cfg, Some("b/user")), Some("c/cli".into()));
+
+        let mut cfg = with_main(config(&[]));
+        cfg.guardian.model = Some("c/project".into());
+        cfg.sources
+            .insert("guardian.model".to_string(), vec![Slot::ProjectLocal]);
+        let row = guardian_row(&cfg, None);
+        assert_eq!(row.defined_in, DefinedIn::Layer(Slot::ProjectLocal));
+        assert!(row.defined_in.read_only());
+        assert_eq!(row.entries, ["c/project"]);
+
+        // The user file's value is what the session reads while no higher scope holds the key.
+        let mut cfg = with_main(config(&[]));
+        cfg.sources
+            .insert("guardian.model".to_string(), vec![Slot::User]);
+        assert_eq!(pinned_guardian(&cfg, Some("b/user")), Some("b/user".into()));
     }
 }

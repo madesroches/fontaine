@@ -1,11 +1,11 @@
-//! The roles screen: the six built-in model roles and the user's own, with the entries of the
-//! selected one. Entries are edited as a draft that Enter saves. It is a pure state machine:
-//! keys and results go in, requests for the host to carry out come out, and nothing here
-//! touches a file or the session. The `/roles` overlay hosts it.
+//! The roles screen: the guardian's model, the six built-in model roles and the user's own,
+//! with the entries of the selected one. Entries are edited as a draft that Enter saves. It is
+//! a pure state machine: keys and results go in, requests for the host to carry out come out,
+//! and nothing here touches a file or the session. The `/roles` overlay hosts it.
 
 use fontaine_sdk::agents::registry::valid_role_name;
 use fontaine_sdk::core::model_roles::MAIN_ROLE;
-use fontaine_sdk::core::roles::{DefinedIn, RoleChange, RoleRow};
+use fontaine_sdk::core::roles::{DefinedIn, RoleChange, RoleRow, RowKind};
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
@@ -21,6 +21,38 @@ const WIDE_MIN: usize = 100;
 /// The columns of the list pane in the wide layout, divider included.
 const LIST_COLUMNS: usize = 33;
 
+/// Where the session's guardian runs, and where that came from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GuardianState {
+    /// `<account>/<model>` the live guardian runs on.
+    pub running: String,
+    pub origin: GuardianOrigin,
+    /// Why it cannot be asked, when it cannot.
+    pub unavailable: Option<String>,
+}
+
+/// Why the guardian runs where it does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GuardianOrigin {
+    /// `[guardian] model` names it.
+    Pinned,
+    /// The highest-ranked benchmark-validated model an account offers.
+    ValidatedDefault,
+    /// Nothing validated is available, so the main model judges.
+    MainFallback,
+}
+
+impl GuardianOrigin {
+    /// How the detail pane says where the guardian's model came from.
+    pub fn label(self) -> &'static str {
+        match self {
+            GuardianOrigin::Pinned => "pinned by `[guardian] model`",
+            GuardianOrigin::ValidatedDefault => "$guardian_default",
+            GuardianOrigin::MainFallback => "follows the main model",
+        }
+    }
+}
+
 /// What the screen asks its host to do.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RolesKey {
@@ -31,18 +63,27 @@ pub enum RolesKey {
     PickEntry {
         role: String,
     },
+    /// Choose the guardian's one model from the model picker; answered with
+    /// [`RolesOutcome::Picked`].
+    PickGuardian,
     /// Validate, write and apply the change; answered with [`RolesOutcome::Saved`],
     /// [`RolesOutcome::Failed`] or [`RolesOutcome::Referenced`].
     Save(RoleChange),
+    /// Pin the guardian to this model, or with `None` unset `[guardian] model` so it goes back
+    /// to the validated default, else the main model; answered with [`RolesOutcome::Saved`] or
+    /// [`RolesOutcome::Failed`].
+    SaveGuardian(Option<String>),
 }
 
 /// What the host tells the screen back.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RolesOutcome {
-    /// The roles, freshly read, and the model the session's main chain is serving now.
+    /// The rows, freshly read, the model the session's main chain is serving now and where the
+    /// guardian runs.
     Rows {
         rows: Vec<RoleRow>,
         serving: Option<String>,
+        guardian: GuardianState,
     },
     /// The picker chose this entry for the role being edited.
     Picked(String),
@@ -87,6 +128,7 @@ enum Screen {
 /// The entries of one role while they are being changed.
 struct Draft {
     name: String,
+    kind: RowKind,
     original: Vec<String>,
     entries: Vec<String>,
     /// Index into the entries, with one more for "add entry".
@@ -112,6 +154,8 @@ pub struct RolesScreen {
     local_new: Option<String>,
     /// The model the session's main chain is serving, to mark among the entries of its role.
     serving: Option<String>,
+    /// Where the session's guardian runs.
+    guardian: GuardianState,
     /// A line on the list, such as an unknown role name or a refusal.
     notice: Option<String>,
     /// Whether the last draw had room for the list and the detail side by side.
@@ -138,8 +182,14 @@ fn read_only_text(row: &RoleRow) -> String {
 
 impl RolesScreen {
     /// A screen on the list, or on `target`'s entries. An unknown name opens the list with a
-    /// line saying so. `serving` is the model the session's main chain is on.
-    pub fn new(rows: Vec<RoleRow>, target: Option<&str>, serving: Option<String>) -> RolesScreen {
+    /// line saying so. `serving` is the model the session's main chain is on and `guardian`
+    /// where the session's guardian runs.
+    pub fn new(
+        rows: Vec<RoleRow>,
+        target: Option<&str>,
+        serving: Option<String>,
+        guardian: GuardianState,
+    ) -> RolesScreen {
         let mut screen = RolesScreen {
             rows,
             selected: ListCursor::default(),
@@ -148,6 +198,7 @@ impl RolesScreen {
             screen: Screen::Browse,
             local_new: None,
             serving,
+            guardian,
             notice: None,
             wide: std::cell::Cell::new(true),
             page: std::cell::Cell::new(MAX_ROWS),
@@ -208,6 +259,7 @@ impl RolesScreen {
         let Some(row) = self.row() else { return };
         let draft = Draft {
             name: row.name.clone(),
+            kind: row.kind,
             original: row.entries.clone(),
             entries: row.entries.clone(),
             selected: ListCursor::default(),
@@ -302,7 +354,12 @@ impl RolesScreen {
 
     fn start_rename(&mut self) {
         let Some(row) = self.row() else { return };
-        let reason = if row.defined_in.read_only() {
+        let reason = if row.kind == RowKind::Guardian {
+            Some(format!(
+                "`{}` is not a role: it cannot be renamed",
+                row.name
+            ))
+        } else if row.defined_in.read_only() {
             Some(read_only_text(row))
         } else if row.builtin || row.defined_in == DefinedIn::NotDefined {
             Some(format!(
@@ -327,7 +384,12 @@ impl RolesScreen {
 
     fn start_delete(&mut self) {
         let Some(row) = self.row() else { return };
-        let reason = if row.defined_in == DefinedIn::NotDefined {
+        let reason = if row.kind == RowKind::Guardian {
+            Some(format!(
+                "`{}` is not a role: it cannot be deleted; clear its model on the row to go back to the default",
+                row.name
+            ))
+        } else if row.defined_in == DefinedIn::NotDefined {
             Some(format!("`{}` is not defined", row.name))
         } else if row.defined_in.read_only() {
             Some(read_only_text(row))
@@ -405,6 +467,7 @@ impl RolesScreen {
             None => {
                 let row = RoleRow {
                     name: name.clone(),
+                    kind: RowKind::Role,
                     builtin: false,
                     used_for: None,
                     when_undefined: None,
@@ -418,7 +481,7 @@ impl RolesScreen {
                 let at = self
                     .rows
                     .iter()
-                    .position(|r| !r.builtin && r.name > name)
+                    .position(|r| r.kind == RowKind::Role && !r.builtin && r.name > name)
                     .unwrap_or(self.rows.len());
                 self.rows.insert(at, row);
                 self.selected.set(at);
@@ -466,6 +529,7 @@ impl RolesScreen {
             return RolesKey::None;
         };
         draft.status = None;
+        let guardian = draft.kind == RowKind::Guardian;
         let total = draft.entries.len() + 1;
         if draft.selected.jump_key(&key, total, self.page.get()) {
             return RolesKey::None;
@@ -486,9 +550,13 @@ impl RolesScreen {
             KeyCode::Up | KeyCode::Char('k') => draft.selected.step(total, true),
             KeyCode::Down | KeyCode::Char('j') => draft.selected.step(total, false),
             KeyCode::Char('a') if typed_char(&key) == Some('a') => return self.pick_entry(),
+            KeyCode::Char('u') if guardian && typed_char(&key) == Some('u') => {
+                return self.unset_guardian();
+            }
             KeyCode::Enter if draft.selected.get() == draft.entries.len() => {
                 return self.pick_entry();
             }
+            KeyCode::Enter if guardian => return self.save_guardian(),
             KeyCode::Enter => return self.save(),
             _ if removing => {
                 if read_only {
@@ -514,11 +582,53 @@ impl RolesScreen {
             return RolesKey::None;
         }
         match &self.draft {
+            Some(draft) if draft.kind == RowKind::Guardian => RolesKey::PickGuardian,
             Some(draft) => RolesKey::PickEntry {
                 role: draft.name.clone(),
             },
             None => RolesKey::None,
         }
+    }
+
+    /// Enter on the guardian's one entry: pins it when the draft changed it.
+    fn save_guardian(&mut self) -> RolesKey {
+        if self.read_only() {
+            let text = self.row().map(read_only_text).unwrap_or_default();
+            if let Some(draft) = &mut self.draft {
+                draft.status = Some(text);
+            }
+            return RolesKey::None;
+        }
+        let Some(draft) = self.draft.as_mut() else {
+            return RolesKey::None;
+        };
+        if !draft.dirty() {
+            draft.status = Some("nothing changed".to_string());
+            return RolesKey::None;
+        }
+        let model = draft.entries.first().cloned();
+        self.request(RolesKey::SaveGuardian(model))
+    }
+
+    /// `u` on the guardian's entries: unsets `[guardian] model` whatever the draft holds.
+    fn unset_guardian(&mut self) -> RolesKey {
+        if self.read_only() {
+            let text = self.row().map(read_only_text).unwrap_or_default();
+            if let Some(draft) = &mut self.draft {
+                draft.status = Some(text);
+            }
+            return RolesKey::None;
+        }
+        if self
+            .row()
+            .is_none_or(|r| r.defined_in == DefinedIn::NotDefined)
+        {
+            if let Some(draft) = &mut self.draft {
+                draft.status = Some("nothing changed".to_string());
+            }
+            return RolesKey::None;
+        }
+        self.request(RolesKey::SaveGuardian(None))
     }
 
     fn save(&mut self) -> RolesKey {
@@ -562,10 +672,15 @@ impl RolesScreen {
     /// Takes in what the host did.
     pub fn finish(&mut self, outcome: RolesOutcome) -> RolesKey {
         match outcome {
-            RolesOutcome::Rows { rows, serving } => {
+            RolesOutcome::Rows {
+                rows,
+                serving,
+                guardian,
+            } => {
                 let name = self.row().map(|r| r.name.clone());
                 self.rows = rows;
                 self.serving = serving;
+                self.guardian = guardian;
                 self.local_new = None;
                 self.selected.set(
                     name.and_then(|name| self.rows.iter().position(|r| r.name == name))
@@ -581,7 +696,15 @@ impl RolesScreen {
             }
             RolesOutcome::Picked(entry) => {
                 if let Some(draft) = &mut self.draft {
-                    if draft.entries.contains(&entry) {
+                    if draft.kind == RowKind::Guardian {
+                        if draft.entries.first() == Some(&entry) {
+                            draft.status =
+                                Some(format!("`{entry}` is already the guardian's model"));
+                        } else {
+                            draft.entries = vec![entry];
+                            draft.selected.set(0);
+                        }
+                    } else if draft.entries.contains(&entry) {
                         draft.status = Some(format!("`{entry}` is already in the role"));
                     } else {
                         draft.entries.push(entry);
@@ -655,11 +778,15 @@ impl RolesScreen {
     }
 
     fn state_text(row: &RoleRow) -> String {
-        match row.defined_in {
-            DefinedIn::NotDefined => "not defined".to_string(),
-            DefinedIn::Settings => "--settings".to_string(),
-            DefinedIn::Layer(slot) => slot.label().to_string(),
-            DefinedIn::UserFile | DefinedIn::ModelKey => count(row.entries.len()),
+        match (row.kind, row.defined_in) {
+            (RowKind::Guardian, DefinedIn::GuardianKey) => "pinned".to_string(),
+            (RowKind::Guardian, DefinedIn::NotDefined) => "unset".to_string(),
+            (_, DefinedIn::NotDefined) => "not defined".to_string(),
+            (_, DefinedIn::Settings) => "--settings".to_string(),
+            (_, DefinedIn::Layer(slot)) => slot.label().to_string(),
+            (_, DefinedIn::UserFile | DefinedIn::ModelKey | DefinedIn::GuardianKey) => {
+                count(row.entries.len())
+            }
         }
     }
 
@@ -844,8 +971,9 @@ impl RolesScreen {
             .collect()
     }
 
-    /// The roles under their two headings and the "add role" row. `preview` adds the models a
-    /// role resolves to, for the list that has the width to itself.
+    /// The roles under their headings (`session` for the guardian's row, then `built-in` and
+    /// `yours`) and the "add role" row. `preview` adds the models a row resolves to, for the list
+    /// that has the width to itself.
     fn list(&self, width: usize, max_rows: usize, preview: bool) -> Vec<Line<'static>> {
         let bold = Style::default().add_modifier(Modifier::BOLD);
         let dim = Style::default().add_modifier(Modifier::DIM);
@@ -859,12 +987,16 @@ impl RolesScreen {
         let mut lines: Vec<Line<'static>> = Vec::new();
         let mut selected_line = 0;
         let dirty = self.draft.as_ref().filter(|d| d.dirty()).map(|d| &d.name);
+        let mut heading = None;
         for (i, row) in self.rows.iter().enumerate() {
-            if i == 0 {
-                lines.push(Line::styled("built-in", dim));
-            }
-            if !row.builtin && (i == 0 || self.rows[i - 1].builtin) {
-                lines.push(Line::styled("yours", dim));
+            let group = match row.kind {
+                RowKind::Guardian => "session",
+                RowKind::Role if row.builtin => "built-in",
+                RowKind::Role => "yours",
+            };
+            if heading != Some(group) {
+                lines.push(Line::styled(group, dim));
+                heading = Some(group);
             }
             let chosen = i == self.selected.get();
             let marker = if chosen { ">" } else { " " };
@@ -892,7 +1024,7 @@ impl RolesScreen {
                 lines.push(Line::raw(text));
             }
         }
-        if !self.rows.iter().any(|r| !r.builtin) {
+        if heading != Some("yours") {
             lines.push(Line::styled("yours", dim));
         }
         let chosen = self.selected.get() == self.rows.len();
@@ -931,6 +1063,7 @@ impl RolesScreen {
         };
         let entries = self.shown_entries();
         let editing = self.focus == Focus::Entries;
+        let guardian = row.kind == RowKind::Guardian;
         let modified = self.draft.as_ref().is_some_and(Draft::dirty);
         let mut out: Vec<Line<'static>> = Vec::new();
         let mut title = row.name.clone();
@@ -962,7 +1095,10 @@ impl RolesScreen {
                 width,
             )));
         }
-        out.push(Line::styled("Entries", bold));
+        out.push(Line::styled(
+            if guardian { "Model" } else { "Entries" },
+            bold,
+        ));
         let serving_at = self.serving_index(row, entries);
         for (i, entry) in entries.iter().enumerate() {
             let chosen = editing && self.draft.as_ref().is_some_and(|d| d.selected.get() == i);
@@ -972,7 +1108,7 @@ impl RolesScreen {
                 i1 = i + 1
             );
             let mut notes: Vec<String> = Vec::new();
-            if !entry.contains('/') {
+            if !guardian && !entry.contains('/') {
                 let splices = self.resolve(std::slice::from_ref(entry));
                 notes.push(if splices.is_empty() {
                     "role (not defined)".to_string()
@@ -989,6 +1125,9 @@ impl RolesScreen {
             }
             if serving_at == Some(i) {
                 notes.push("● serving".to_string());
+            }
+            if guardian && entry == &self.guardian.running {
+                notes.push("● running".to_string());
             }
             if !notes.is_empty() {
                 text.push_str(&format!("    {}", notes.join(" · ")));
@@ -1007,10 +1146,19 @@ impl RolesScreen {
                     .as_ref()
                     .is_some_and(|d| d.selected.get() == entries.len());
             let text = format!(
-                "{}  + add entry{}",
+                "{}  {}{}",
                 if chosen { ">" } else { " " },
+                if guardian {
+                    "+ choose a model"
+                } else {
+                    "+ add entry"
+                },
                 if entries.is_empty() && row.defined_in == DefinedIn::NotDefined {
-                    "   defines the role"
+                    if guardian {
+                        "   unset: the validated default, else the main model"
+                    } else {
+                        "   defines the role"
+                    }
                 } else {
                     ""
                 }
@@ -1021,21 +1169,39 @@ impl RolesScreen {
                 Line::raw(clip(&text, width))
             });
         }
-        let resolved = self.resolve(entries);
-        if !resolved.is_empty() {
-            out.extend(wrapped("Resolves to  ", &resolved.join(", "), width));
-        }
-        if !row.used_by.is_empty() {
-            out.extend(wrapped("Used by      ", &row.used_by.join(", "), width));
-        }
-        if row.session_on {
-            out.push(Line::styled(
-                clip(
-                    "Session      on this role: a save keeps the serving entry while it stays",
-                    width,
+        if guardian {
+            out.extend(wrapped(
+                "Running      ",
+                &format!(
+                    "{} · {}",
+                    self.guardian.running,
+                    self.guardian.origin.label()
                 ),
-                dim,
+                width,
             ));
+            if let Some(reason) = &self.guardian.unavailable {
+                out.push(Line::styled(
+                    clip(&format!("⚠ unavailable: {reason}"), width),
+                    warn,
+                ));
+            }
+        } else {
+            let resolved = self.resolve(entries);
+            if !resolved.is_empty() {
+                out.extend(wrapped("Resolves to  ", &resolved.join(", "), width));
+            }
+            if !row.used_by.is_empty() {
+                out.extend(wrapped("Used by      ", &row.used_by.join(", "), width));
+            }
+            if row.session_on {
+                out.push(Line::styled(
+                    clip(
+                        "Session      on this role: a save keeps the serving entry while it stays",
+                        width,
+                    ),
+                    dim,
+                ));
+            }
         }
         if row.defined_in.read_only() {
             out.push(Line::styled(
@@ -1086,6 +1252,8 @@ impl RolesScreen {
             Screen::Browse if self.focus == Focus::Entries => {
                 if read_only {
                     "↑↓ PgUp/PgDn entry · Esc back"
+                } else if self.row().is_some_and(|r| r.kind == RowKind::Guardian) {
+                    "↑↓ PgUp/PgDn entry · Shift-↑↓ move · a add entry · Del/x remove · u unset · Enter save · Esc back (asks to discard)"
                 } else {
                     "↑↓ PgUp/PgDn entry · Shift-↑↓ move · a add entry · Del/x remove · Enter save · Esc back (asks to discard)"
                 }
@@ -1107,6 +1275,10 @@ impl RolesScreen {
 fn move_entry(draft: &mut Draft, up: bool, read_only: bool) {
     if read_only {
         draft.status = Some("read-only".to_string());
+        return;
+    }
+    if draft.kind == RowKind::Guardian {
+        draft.status = Some("the guardian takes one model".to_string());
         return;
     }
     let at = draft.selected.get();
@@ -1171,6 +1343,7 @@ mod tests {
             .find(|(builtin, _, _)| *builtin == name);
         RoleRow {
             name: name.to_string(),
+            kind: RowKind::Role,
             builtin: builtin.is_some(),
             used_for: builtin.map(|b| b.1),
             when_undefined: builtin.map(|b| b.2),
@@ -1205,7 +1378,43 @@ mod tests {
     }
 
     fn screen() -> RolesScreen {
-        RolesScreen::new(rows(), None, Some("a/opus".to_string()))
+        RolesScreen::new(
+            rows(),
+            None,
+            Some("a/opus".to_string()),
+            guardian_state(GuardianOrigin::ValidatedDefault),
+        )
+    }
+
+    fn guardian_state(origin: GuardianOrigin) -> GuardianState {
+        GuardianState {
+            running: "judge/mock".to_string(),
+            origin,
+            unavailable: None,
+        }
+    }
+
+    fn guardian_row(entries: &[&str], defined_in: DefinedIn) -> RoleRow {
+        RoleRow {
+            name: fontaine_sdk::core::roles::GUARDIAN_ROW.to_string(),
+            kind: RowKind::Guardian,
+            builtin: false,
+            used_for: None,
+            when_undefined: Some(fontaine_sdk::core::roles::GUARDIAN_WHEN_UNDEFINED),
+            entries: entries.iter().map(|e| e.to_string()).collect(),
+            resolved: vec!["judge/mock".to_string()],
+            defined_in,
+            used_by: Vec::new(),
+            fallback_files: Vec::new(),
+            session_on: false,
+        }
+    }
+
+    /// A screen whose first row is the guardian's, as the host builds it.
+    fn screen_with_guardian(guardian: &RoleRow, state: GuardianState) -> RolesScreen {
+        let mut all = vec![guardian.clone()];
+        all.extend(rows());
+        RolesScreen::new(all, None, Some("a/opus".to_string()), state)
     }
 
     fn select(screen: &mut RolesScreen, name: &str) {
@@ -1560,6 +1769,7 @@ mod tests {
         s.finish(RolesOutcome::Rows {
             rows,
             serving: Some("b/kimi".to_string()),
+            guardian: guardian_state(GuardianOrigin::ValidatedDefault),
         });
         let shown = text(&s, 120);
         assert!(
@@ -1616,13 +1826,23 @@ mod tests {
 
     #[test]
     fn unknown_targets_say_so_and_a_known_one_opens_its_entries() {
-        let s = RolesScreen::new(rows(), Some("ghost"), None);
+        let s = RolesScreen::new(
+            rows(),
+            Some("ghost"),
+            None,
+            guardian_state(GuardianOrigin::ValidatedDefault),
+        );
         assert!(
             text(&s, 80)
                 .iter()
                 .any(|l| l.contains("unknown role `ghost`"))
         );
-        let s = RolesScreen::new(rows(), Some("coding"), None);
+        let s = RolesScreen::new(
+            rows(),
+            Some("coding"),
+            None,
+            guardian_state(GuardianOrigin::ValidatedDefault),
+        );
         assert_eq!(s.focus, Focus::Entries);
         assert_eq!(s.row().unwrap().name, "coding");
     }
@@ -1741,5 +1961,290 @@ mod tests {
         s.handle_key(key(KeyCode::End));
         s.handle_key(key(KeyCode::Backspace));
         assert_eq!(s.field(), Some(("name: ", "xb".to_string())));
+    }
+
+    fn pinned() -> RoleRow {
+        guardian_row(&["cloud/judge-b"], DefinedIn::GuardianKey)
+    }
+
+    #[test]
+    fn the_guardian_row_leads_the_list_under_the_session_heading() {
+        let mut s = screen_with_guardian(&pinned(), guardian_state(GuardianOrigin::Pinned));
+        let wide = text(&s, 120);
+        assert!(wide[0].starts_with("session"), "{wide:?}");
+        assert!(
+            wide[1].contains("> guardian model") && wide[1].contains("pinned"),
+            "{wide:?}"
+        );
+        assert!(wide[2].starts_with("built-in"), "{wide:?}");
+        assert!(wide[2].contains("Model"), "{wide:?}");
+        assert!(!wide.iter().any(|l| l.contains("Entries")), "{wide:?}");
+        assert!(wide.iter().any(|l| l.starts_with("yours")), "{wide:?}");
+
+        let narrow = text(&s, 80);
+        assert!(narrow[0].starts_with("session"), "{narrow:?}");
+        assert!(
+            narrow[1].contains("> guardian model")
+                && narrow[1].contains("pinned")
+                && narrow[1].contains("judge/mock"),
+            "{narrow:?}"
+        );
+        s.handle_key(key(KeyCode::Down));
+        let shown = text(&s, 80);
+        assert!(shown.iter().any(|l| l.contains("> main")), "{shown:?}");
+    }
+
+    #[test]
+    fn the_yours_heading_stays_above_add_role_when_the_user_has_no_roles() {
+        let mut all = vec![guardian_row(&[], DefinedIn::NotDefined)];
+        all.extend(rows().into_iter().filter(|r| r.builtin));
+        let s = RolesScreen::new(
+            all,
+            None,
+            None,
+            guardian_state(GuardianOrigin::ValidatedDefault),
+        );
+        let shown = text(&s, 80);
+        let at = shown
+            .iter()
+            .position(|l| l.trim() == "yours")
+            .unwrap_or_else(|| panic!("{shown:?}"));
+        assert!(shown[at + 1].contains("+ add role"), "{shown:?}");
+    }
+
+    #[test]
+    fn an_unset_guardian_row_says_unset_and_still_shows_where_it_runs() {
+        let s = screen_with_guardian(
+            &guardian_row(&[], DefinedIn::NotDefined),
+            guardian_state(GuardianOrigin::MainFallback),
+        );
+        let shown = text(&s, 80);
+        assert!(
+            shown[1].contains("unset") && shown[1].contains("judge/mock"),
+            "{shown:?}"
+        );
+        let wide = text(&s, 120);
+        assert!(
+            wide.iter().any(|l| l.contains(
+                "Not defined: the highest-ranked validated guardian model your accounts offer, else"
+            )),
+            "{wide:?}"
+        );
+        assert!(
+            wide.iter()
+                .any(|l| l.contains("+ choose a model")
+                    && l.contains("unset: the validated default")),
+            "{wide:?}"
+        );
+        assert!(
+            wide.iter()
+                .any(|l| l.contains("Running      judge/mock · follows the main model")),
+            "{wide:?}"
+        );
+    }
+
+    #[test]
+    fn the_guardians_detail_names_where_it_runs_and_why() {
+        for (origin, label) in [
+            (GuardianOrigin::Pinned, "pinned by `[guardian] model`"),
+            (GuardianOrigin::ValidatedDefault, "$guardian_default"),
+            (GuardianOrigin::MainFallback, "follows the main model"),
+        ] {
+            let s = screen_with_guardian(&pinned(), guardian_state(origin));
+            let shown = text(&s, 120);
+            assert!(
+                shown
+                    .iter()
+                    .any(|l| l.contains("Running      judge/mock · ") && l.contains(label)),
+                "{shown:?}"
+            );
+            assert!(shown.iter().any(|l| l.contains("Model")), "{shown:?}");
+            assert!(
+                shown.iter().any(|l| l.contains("1  cloud/judge-b")),
+                "{shown:?}"
+            );
+            assert!(
+                !shown.iter().any(|l| l.contains("Resolves to")),
+                "{shown:?}"
+            );
+            assert!(!shown.iter().any(|l| l.contains("Used by")), "{shown:?}");
+        }
+        // The entry the guardian runs on is marked.
+        let s = screen_with_guardian(
+            &guardian_row(&["judge/mock"], DefinedIn::GuardianKey),
+            guardian_state(GuardianOrigin::Pinned),
+        );
+        let shown = text(&s, 120);
+        assert!(
+            shown
+                .iter()
+                .any(|l| l.contains("1  judge/mock") && l.contains("● running")),
+            "{shown:?}"
+        );
+        let mut state = guardian_state(GuardianOrigin::Pinned);
+        state.unavailable = Some("the guardian's account `work` is not signed in".into());
+        let s = screen_with_guardian(&pinned(), state);
+        let shown = text(&s, 120);
+        assert!(
+            shown.iter().any(
+                |l| l.contains("⚠ unavailable: the guardian's account `work` is not signed in")
+            ),
+            "{shown:?}"
+        );
+    }
+
+    #[test]
+    fn the_guardian_row_is_not_renamed_or_deleted() {
+        let mut s = screen_with_guardian(&pinned(), guardian_state(GuardianOrigin::Pinned));
+        s.handle_key(key(KeyCode::Char('r')));
+        assert!(
+            s.notice
+                .as_ref()
+                .is_some_and(|n| n == "`guardian model` is not a role: it cannot be renamed"),
+            "{:?}",
+            s.notice
+        );
+        s.handle_key(key(KeyCode::Char('d')));
+        assert!(
+            s.notice.as_ref().is_some_and(|n| n
+                == "`guardian model` is not a role: it cannot be deleted; clear its model on the row to go back to the default"),
+            "{:?}",
+            s.notice
+        );
+        assert!(matches!(s.screen, Screen::Browse));
+    }
+
+    #[test]
+    fn the_guardian_draft_picks_one_model_saves_it_and_refuses_to_reorder() {
+        let mut s = screen_with_guardian(&pinned(), guardian_state(GuardianOrigin::Pinned));
+        s.handle_key(key(KeyCode::Tab));
+        assert_eq!(s.focus, Focus::Entries);
+        assert_eq!(s.draft.as_ref().unwrap().entries, ["cloud/judge-b"]);
+        s.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::SHIFT));
+        assert_eq!(
+            s.draft.as_ref().unwrap().status.as_deref(),
+            Some("the guardian takes one model")
+        );
+        s.handle_key(key(KeyCode::Char('K')));
+        assert_eq!(
+            s.draft.as_ref().unwrap().status.as_deref(),
+            Some("the guardian takes one model")
+        );
+        // An unchanged draft does not save.
+        assert_eq!(s.handle_key(key(KeyCode::Enter)), RolesKey::None);
+        assert_eq!(
+            s.draft.as_ref().unwrap().status.as_deref(),
+            Some("nothing changed")
+        );
+        assert_eq!(
+            s.handle_key(key(KeyCode::Char('a'))),
+            RolesKey::PickGuardian
+        );
+        assert_eq!(
+            s.handle_key(key(KeyCode::Char('u'))),
+            RolesKey::SaveGuardian(None)
+        );
+    }
+
+    #[test]
+    fn a_guardian_pick_replaces_the_one_entry_and_a_repeat_is_refused() {
+        let mut s = screen_with_guardian(&pinned(), guardian_state(GuardianOrigin::Pinned));
+        s.handle_key(key(KeyCode::Tab));
+        s.finish(RolesOutcome::Picked("cloud/judge-b".into()));
+        assert_eq!(
+            s.draft.as_ref().unwrap().status.as_deref(),
+            Some("`cloud/judge-b` is already the guardian's model")
+        );
+        s.finish(RolesOutcome::Picked("cloud/judge-a".into()));
+        assert_eq!(s.draft.as_ref().unwrap().entries, ["cloud/judge-a"]);
+        assert_eq!(s.draft.as_ref().unwrap().selected.get(), 0);
+        assert_eq!(
+            s.handle_key(key(KeyCode::Enter)),
+            RolesKey::SaveGuardian(Some("cloud/judge-a".into()))
+        );
+    }
+
+    #[test]
+    fn removing_the_guardians_entry_leaves_the_pseudo_row_and_u_unsets_it() {
+        let mut s = screen_with_guardian(&pinned(), guardian_state(GuardianOrigin::Pinned));
+        s.handle_key(key(KeyCode::Tab));
+        s.handle_key(key(KeyCode::Delete));
+        assert!(s.draft.as_ref().unwrap().entries.is_empty());
+        assert_eq!(s.handle_key(key(KeyCode::Enter)), RolesKey::PickGuardian);
+        let mut s = screen_with_guardian(&pinned(), guardian_state(GuardianOrigin::Pinned));
+        s.handle_key(key(KeyCode::Tab));
+        assert_eq!(
+            s.handle_key(key(KeyCode::Char('u'))),
+            RolesKey::SaveGuardian(None)
+        );
+
+        let mut s = screen_with_guardian(
+            &guardian_row(&[], DefinedIn::NotDefined),
+            guardian_state(GuardianOrigin::MainFallback),
+        );
+        s.handle_key(key(KeyCode::Tab));
+        assert_eq!(s.handle_key(key(KeyCode::Char('u'))), RolesKey::None);
+        assert_eq!(
+            s.draft.as_ref().unwrap().status.as_deref(),
+            Some("nothing changed")
+        );
+    }
+
+    #[test]
+    fn a_read_only_guardian_row_refuses_a_save_and_u() {
+        let mut s = screen_with_guardian(
+            &guardian_row(&["cloud/judge-b"], DefinedIn::Settings),
+            guardian_state(GuardianOrigin::Pinned),
+        );
+        s.handle_key(key(KeyCode::Tab));
+        for code in [
+            KeyCode::Char('a'),
+            KeyCode::Enter,
+            KeyCode::Char('u'),
+            KeyCode::Delete,
+        ] {
+            assert_eq!(s.handle_key(key(code)), RolesKey::None, "{code:?}");
+        }
+        assert!(
+            text(&s, 120)
+                .iter()
+                .any(|l| l.contains("defined in --settings; edit it there")),
+            "{:?}",
+            text(&s, 120)
+        );
+    }
+
+    #[test]
+    fn a_new_role_sorted_before_the_guardian_still_lands_after_it() {
+        let mut s = screen_with_guardian(&pinned(), guardian_state(GuardianOrigin::Pinned));
+        typed(&mut s, "a");
+        typed(&mut s, "aaa");
+        s.handle_key(key(KeyCode::Enter));
+        assert_eq!(s.rows[0].name, "guardian model");
+        assert_eq!(s.row().unwrap().name, "aaa");
+        assert_eq!(s.focus, Focus::Entries);
+    }
+
+    #[test]
+    fn the_guardian_opens_by_name_and_its_entries_footer_names_u() {
+        let mut all = vec![pinned()];
+        all.extend(rows());
+        let s = RolesScreen::new(
+            all,
+            Some("guardian model"),
+            None,
+            guardian_state(GuardianOrigin::Pinned),
+        );
+        assert_eq!(s.focus, Focus::Entries);
+        assert_eq!(s.row().unwrap().name, "guardian model");
+        let footer: String = s.footer()[0]
+            .spans
+            .iter()
+            .map(|s| s.content.as_ref())
+            .collect();
+        assert!(
+            footer.contains("Del/x remove · u unset · Enter save"),
+            "{footer}"
+        );
     }
 }

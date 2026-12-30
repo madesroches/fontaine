@@ -1495,7 +1495,6 @@ async fn common_action_stores_the_session_changing_actions_under_queue() {
     use crate::ui::actions::Deferral;
     let (runtime, _tmp) = runtime();
     let mut ui = ui(unbounded_channel().1);
-    let slot = fontaine_sdk::core::config_catalog::ModelSlot::Main;
 
     assert!(
         ui.common_action(
@@ -1520,7 +1519,7 @@ async fn common_action_stores_the_session_changing_actions_under_queue() {
     assert!(
         ui.common_action(
             &runtime,
-            Action::Session(SessionChange::OpenPicker(slot)),
+            Action::Session(SessionChange::OpenPicker),
             Deferral::Queue,
             true
         )
@@ -1530,10 +1529,7 @@ async fn common_action_stores_the_session_changing_actions_under_queue() {
     assert!(ui.pending_pick.is_some());
     assert_eq!(ui.pending_resume.as_deref(), Some("s"));
     assert_eq!(ui.pending_config.len(), 1);
-    assert!(matches!(
-        ui.pending_config[0],
-        ConfigKey::OpenPicker(s) if s == slot
-    ));
+    assert!(matches!(ui.pending_config[0], ConfigKey::OpenPicker));
 }
 
 #[tokio::test]
@@ -1545,9 +1541,7 @@ async fn common_action_returns_the_session_changing_actions_under_now() {
     for action in [
         Action::Session(SessionChange::PickModel(PickerPurpose::Main, "a/b".into())),
         Action::Session(SessionChange::ResumeSession("s".into())),
-        Action::Session(SessionChange::OpenPicker(
-            fontaine_sdk::core::config_catalog::ModelSlot::Main,
-        )),
+        Action::Session(SessionChange::OpenPicker),
         Action::Session(SessionChange::Accounts(AccountsKey::CancelSignIn)),
         Action::Interrupt,
         Action::CycleMode,

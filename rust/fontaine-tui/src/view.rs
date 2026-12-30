@@ -520,7 +520,7 @@ fn layer_overlay(
             let title = match (layer, &app.models) {
                 (Layer::Models, Some(picker)) => match picker.purpose() {
                     PickerPurpose::Main => "model",
-                    PickerPurpose::Guardian => "guardian model",
+                    PickerPurpose::GuardianEntry => "guardian model",
                     PickerPurpose::RoleEntry => "role entry",
                 },
                 (Layer::Resume, _) => "resume",

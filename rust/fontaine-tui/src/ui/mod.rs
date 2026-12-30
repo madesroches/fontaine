@@ -42,6 +42,7 @@ use fontaine_sdk::core::gate::AfkRefusal;
 use fontaine_sdk::core::ledger::{MessageOrigin, RemoteSender};
 use fontaine_sdk::core::notice::{Kind, Notice};
 use fontaine_sdk::core::quota::{AccountUsage, Quota, QuotaSource, UsageRole};
+use fontaine_sdk::core::roles::GUARDIAN_ROW;
 use fontaine_sdk::core::statusline::{self as sdk_statusline, StatuslineState};
 use fontaine_sdk::core::usage_ledger::{UsageLedger, UsageSource};
 use fontaine_sdk::tools::error_chain::chain;
@@ -805,7 +806,9 @@ impl<R: FnMut(&mut App)> Ui<R> {
         if let Some(reason) = guardian.unavailable_reason() {
             let fix = match signed_out_guardian_account(runtime) {
                 Some(account) => format!("sign it in with /login {account}"),
-                None => "fix it with /guardian-model".to_string(),
+                None => {
+                    "set `[guardian] model`, or pick one in the roles dialog (/roles)".to_string()
+                }
             };
             self.app.transcript.error(format!(
                 "the guardian model {} is unavailable ({reason}); calls that need it are denied until you {fix}",
@@ -1358,10 +1361,12 @@ impl<R: FnMut(&mut App)> Ui<R> {
             }
             Command::GuardianModel(reference) => {
                 if reference.is_empty() {
-                    self.open_guardian_picker(runtime).await;
+                    self.open_roles(runtime, Some(GUARDIAN_ROW)).await;
                     Continue(CommandOutcome::AwaitingModal)
                 } else {
-                    self.guardian_model(runtime, &reference).await;
+                    self.app.transcript.error(format!(
+                        "/guardian-model opens the roles dialog on the guardian's model and takes no model there, not `{reference}`"
+                    ));
                     Continue(CommandOutcome::Done)
                 }
             }
@@ -1673,9 +1678,9 @@ impl<R: FnMut(&mut App)> Ui<R> {
         }
         while let Some(change) = self.pending_config.pop_front() {
             match change {
-                ConfigKey::OpenPicker(slot) => self.open_config_picker(runtime, slot).await,
+                ConfigKey::OpenPicker => self.open_config_picker(runtime).await,
                 ConfigKey::OpenAccounts => self.open_accounts(runtime, None).await,
-                ConfigKey::OpenRoles => self.open_roles(runtime, None).await,
+                ConfigKey::OpenRoles(target) => self.open_roles(runtime, target).await,
                 change => self.config_change(runtime, change),
             }
         }

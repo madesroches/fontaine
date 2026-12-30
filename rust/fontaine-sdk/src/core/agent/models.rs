@@ -489,11 +489,12 @@ impl AgentRuntime {
         (list.entries.len() > 1).then(|| format!("every model in {} failed", list.label()))
     }
 
-    /// The models of every configured account, for the `/model` and `/guardian-model` pickers. The first call fetches
-    /// them; later calls fetch only the accounts that failed before or were not listed yet, so
-    /// a credential or account added mid-session shows up while cached successes make no
-    /// request. The main account's entry always follows the current listing. With `account`,
-    /// that account is fetched whether cached or not and only its listing is returned.
+    /// The models of every configured account, for `/model` and the roles dialog's model
+    /// picker. The first call fetches them; later calls fetch only the accounts that failed
+    /// before or were not listed yet, so a credential or account added mid-session shows up
+    /// while cached successes make no request. The main account's entry always follows the
+    /// current listing. With `account`, that account is fetched whether cached or not and only
+    /// its listing is returned.
     pub async fn model_listings(
         &mut self,
         account: Option<&str>,
@@ -955,17 +956,44 @@ impl AgentRuntime {
         effect
     }
 
-    /// `/guardian-model`: pins the guardian to `text` for the live session and saves it as
-    /// `[guardian] model`. An account with no credential gives an unavailable guardian rather
-    /// than an error, which the next adjudication reports.
-    pub async fn set_guardian_model(&mut self, text: &str) -> Result<Switched, RuntimeError> {
-        let model = self.guardian_for(text).await?;
+    /// Pins the guardian to `model` and saves it as `[guardian] model`, or removes the key when
+    /// `None` so the guardian returns to the validated default, else the main model. An account
+    /// with no credential gives an unavailable guardian rather than an error, which the next
+    /// adjudication reports.
+    pub async fn set_guardian_choice(
+        &mut self,
+        model: Option<&str>,
+    ) -> Result<Switched, RuntimeError> {
+        let (model, choice) = match model {
+            Some(text) => (self.guardian_for(text).await?, GuardianChoice::Pinned),
+            None => {
+                let switcher = self.switcher()?;
+                let main = self.models.main.reference.clone();
+                let default = switcher
+                    .guardian_default(&main, &self.models.main_listing.models)
+                    .await;
+                match default {
+                    Some(handle) => (GuardianModel::Ready(handle), GuardianChoice::Default),
+                    None => (
+                        GuardianModel::Ready(self.models.main.guardian_scoped()),
+                        GuardianChoice::MainFallback,
+                    ),
+                }
+            }
+        };
         self.install_guardian(&model);
         let reference = model.reference().to_string();
         self.models.guardian = Some(model);
-        self.models.guardian_choice = GuardianChoice::Pinned;
+        self.models.guardian_choice = choice;
+        let pinned = choice == GuardianChoice::Pinned;
         let persist_error = self
-            .persist(|path| user_config::set_guardian_model(path, &reference))
+            .persist(|path| {
+                if pinned {
+                    user_config::set_guardian_model(path, &reference)
+                } else {
+                    user_config::clear_guardian_model(path).map(|_| ())
+                }
+            })
             .map(|e| chain(&e));
         Ok(Switched {
             reference,
@@ -974,6 +1002,12 @@ impl AgentRuntime {
             facts_notice: None,
             session_only: None,
         })
+    }
+
+    /// The `Some` form of [`set_guardian_choice`](Self::set_guardian_choice), kept for SDK
+    /// callers.
+    pub async fn set_guardian_model(&mut self, text: &str) -> Result<Switched, RuntimeError> {
+        self.set_guardian_choice(Some(text)).await
     }
 
     /// Tries the guardian model again, for when its credential has appeared since startup.

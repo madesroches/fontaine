@@ -16,5 +16,6 @@ mod skills;
 mod vim;
 mod workspace;
 
+pub(crate) use config::overriding_scope;
 pub(crate) use memory::Launcher;
 pub(crate) use plugin::{PluginNotice, PluginOutcome};

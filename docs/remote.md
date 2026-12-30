@@ -310,10 +310,10 @@ decision about trust:
 
 | Command | Why | Tracked |
 |---|---|---|
-| `/model`, `/guardian-model` | A picker; the argument form can move the guardian | #905 |
+| `/model` | A picker; the argument form can move the guardian | #905 |
 | `/resume`, `/branch`, `/rewind` | They switch the session; how a device follows is not decided | #905 |
 | `/agents`, `/denied`, `/mcp <argument>`, `/memory <n>` | A host panel, or a row action in one | #906 |
-| `/config`, `/accounts`, `/roles`, `/plugins`, `/login`, `/logout`, `/auto-mode-setup`, `/bug`, `/reload-plugins`, `/skills <argument>`, `/plugin <argument>` | A form or flow | #907 |
+| `/config`, `/accounts`, `/roles`, `/guardian-model`, `/plugins`, `/login`, `/logout`, `/auto-mode-setup`, `/bug`, `/reload-plugins`, `/skills <argument>`, `/plugin <argument>` | A form or flow | #907 |
 | `/add-dir`, `/export`, `/loop` | They wait for a trust decision about devices | #907 |
 
 Also host-side: the `/agents` panel jobs and the board (agents are covered by the agent list; killing a

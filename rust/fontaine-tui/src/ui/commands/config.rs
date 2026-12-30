@@ -2,7 +2,7 @@ use crate::config_panel::{ConfigKey, ConfigPanel, saved_status, value_label};
 use crate::{App, Ui};
 use fontaine_sdk::core::agent::AgentRuntime;
 use fontaine_sdk::core::config::{Config, Slot, ThemeName};
-use fontaine_sdk::core::config_catalog::{self, Applies, ModelSlot, Running};
+use fontaine_sdk::core::config_catalog::{self, Applies, Running};
 use fontaine_sdk::core::models::GuardianChoice;
 use fontaine_sdk::core::user_config;
 
@@ -33,12 +33,9 @@ impl<R: FnMut(&mut App)> Ui<R> {
         ));
     }
 
-    /// The panel's picker rows hand over to the picker the matching command opens.
-    pub(crate) async fn open_config_picker(&mut self, runtime: &mut AgentRuntime, slot: ModelSlot) {
-        match slot {
-            ModelSlot::Main => self.open_model_picker(runtime, None).await,
-            ModelSlot::Guardian => self.open_guardian_picker(runtime).await,
-        }
+    /// The panel's picker row hands over to the model picker `/model` opens.
+    pub(crate) async fn open_config_picker(&mut self, runtime: &mut AgentRuntime) {
+        self.open_model_picker(runtime, None).await;
     }
 
     /// Writes a change the panel asked for to the user file, then tells the panel how it went.
@@ -48,9 +45,9 @@ impl<R: FnMut(&mut App)> Ui<R> {
             ConfigKey::Reset(path) => (path, None),
             ConfigKey::None
             | ConfigKey::Close
-            | ConfigKey::OpenPicker(_)
+            | ConfigKey::OpenPicker
             | ConfigKey::OpenAccounts
-            | ConfigKey::OpenRoles => return,
+            | ConfigKey::OpenRoles(_) => return,
         };
         let Some(file) = self.user_config.clone() else {
             self.config_report(

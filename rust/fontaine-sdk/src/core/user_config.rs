@@ -132,9 +132,26 @@ pub fn user_main(path: &Path) -> io::Result<UserMain> {
     })
 }
 
+/// The file's `[guardian] model`, as written, read fresh for the same reason as [`user_main`].
+/// A missing file or key gives `None`.
+pub fn user_guardian_model(path: &Path) -> io::Result<Option<String>> {
+    let doc = read_document(path, crate::core::file_lock::read_shared)?;
+    Ok(doc
+        .get("guardian")
+        .and_then(|t| t.get("model"))
+        .and_then(Item::as_str)
+        .map(str::to_string))
+}
+
 /// Sets `[guardian] model` in the settings file at `path` to `reference` (`<account>/<model>`).
 pub fn set_guardian_model(path: &Path, reference: &str) -> io::Result<()> {
     set_value(path, &["guardian", "model"], Some(reference.into())).map(|_| ())
+}
+
+/// Removes `[guardian] model` from the settings file at `path`, so the guardian returns to the
+/// validated default, else the main model. `false` when the file sets none.
+pub fn clear_guardian_model(path: &Path) -> io::Result<bool> {
+    set_value(path, &["guardian", "model"], None)
 }
 
 /// Sets `[tui] theme` in the settings file at `path`.
@@ -891,6 +908,23 @@ mod tests {
             std::fs::read_to_string(&path).unwrap(),
             "[model]\nmodel = \"a/b\"\n"
         );
+    }
+
+    #[test]
+    fn the_guardian_model_is_read_and_cleared() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        assert_eq!(user_guardian_model(&path).unwrap(), None);
+        set_guardian_model(&path, "b/judge").unwrap();
+        assert_eq!(
+            user_guardian_model(&path).unwrap().as_deref(),
+            Some("b/judge")
+        );
+        assert!(clear_guardian_model(&path).unwrap());
+        assert_eq!(user_guardian_model(&path).unwrap(), None);
+        assert!(!clear_guardian_model(&path).unwrap());
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(!text.contains("guardian"), "{text}");
     }
 
     fn account(kind: &str, base_url: Option<&str>) -> Account {

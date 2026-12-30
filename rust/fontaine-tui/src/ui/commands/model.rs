@@ -7,7 +7,7 @@ use crate::{App, Ui, UnavailableAnswer};
 use fontaine_sdk::core::agent::AgentRuntime;
 use fontaine_sdk::core::config::Slot;
 use fontaine_sdk::core::effort::Effort;
-use fontaine_sdk::core::models::{GuardianModel, ModelError, ModelRef};
+use fontaine_sdk::core::models::{ModelError, ModelRef};
 use fontaine_sdk::core::permissions::{PauseChoice, UnavailableChoice};
 use fontaine_sdk::core::quota::UsageRole;
 
@@ -227,45 +227,6 @@ impl<R: FnMut(&mut App)> Ui<R> {
         });
     }
 
-    /// `/guardian-model`: opens the picker over a live listing, or pins the
-    /// guardian to the one named.
-    pub(crate) async fn guardian_model(&mut self, runtime: &mut AgentRuntime, reference: &str) {
-        if reference.is_empty() {
-            self.open_guardian_picker(runtime).await;
-            return;
-        }
-        match runtime.set_guardian_model(reference).await {
-            Ok(switched) => {
-                let guardian = runtime.state.guardian();
-                match guardian.unavailable_reason() {
-                    Some(reason) => self.app.transcript.error(format!(
-                        "guardian is now {}, but it is unavailable: {reason}",
-                        switched.reference
-                    )),
-                    None => {
-                        self.remember_model(PickerPurpose::Guardian, &switched.reference);
-                        self.finish_switch(
-                            format!("guardian is now {}", switched.reference),
-                            switched.persist_error,
-                            overriding_scope(&runtime.config, "guardian.model"),
-                        );
-                        let notice = match &runtime.models.guardian {
-                            Some(GuardianModel::Ready(handle)) => handle.facts_notice.clone(),
-                            _ => None,
-                        };
-                        if let Some(notice) = notice {
-                            self.app.transcript.warning(notice, None);
-                        }
-                    }
-                }
-            }
-            Err(e) => self.app.transcript.error(format!(
-                "/guardian-model: {}",
-                fontaine_sdk::tools::error_chain::chain(&e)
-            )),
-        }
-    }
-
     pub(crate) async fn list_groups(
         &mut self,
         runtime: &mut AgentRuntime,
@@ -286,29 +247,6 @@ impl<R: FnMut(&mut App)> Ui<R> {
         }
     }
 
-    /// Lists every account's models live, like `/model`: a pick the account cannot serve is
-    /// still installed and reported as an unavailable guardian, so filtering here would only
-    /// hide accounts silently.
-    pub(crate) async fn open_guardian_picker(&mut self, runtime: &mut AgentRuntime) {
-        let Some(groups) = self.list_groups(runtime, None, "/guardian-model").await else {
-            return;
-        };
-        let guardian = runtime.state.guardian();
-        let mut header = format!("guardian {}", guardian.label());
-        if let Some(reason) = guardian.unavailable_reason() {
-            header.push_str(&format!(" (unavailable: {reason})"));
-        }
-        // The runtime's own record of the guardian goes stale after a session-only change.
-        let current = fontaine_sdk::core::models::ModelRef::parse(guardian.label());
-        self.app.models = Some(ModelPicker::new(
-            PickerPurpose::Guardian,
-            header,
-            current,
-            self.recent.list(PickerPurpose::Guardian),
-            groups,
-        ));
-    }
-
     /// A pick from the picker is the argument form of the command.
     pub(crate) async fn apply_pick(
         &mut self,
@@ -321,15 +259,14 @@ impl<R: FnMut(&mut App)> Ui<R> {
         }
         match purpose {
             PickerPurpose::Main => self.model(runtime, reference).await,
-            PickerPurpose::Guardian => self.guardian_model(runtime, reference).await,
             // The roles screen takes these picks; none is ever queued as a model switch.
-            PickerPurpose::RoleEntry => {}
+            PickerPurpose::RoleEntry | PickerPurpose::GuardianEntry => {}
         }
     }
 
     /// Adds a model the human switched to into the picker's Recent group; a file that cannot be
     /// written is reported once.
-    fn remember_model(&mut self, purpose: PickerPurpose, reference: &str) {
+    pub(crate) fn remember_model(&mut self, purpose: PickerPurpose, reference: &str) {
         let Some(model) = fontaine_sdk::core::models::ModelRef::parse(reference) else {
             return;
         };
@@ -401,7 +338,7 @@ impl<R: FnMut(&mut App)> Ui<R> {
             UsagePauseAnswer::Pick(reference) => match role {
                 Some(UsageRole::Guardian) => match runtime.use_guardian(&reference).await {
                     Ok(Some(switched)) => {
-                        self.remember_model(PickerPurpose::Guardian, &switched.reference);
+                        self.remember_model(PickerPurpose::GuardianEntry, &switched.reference);
                         self.finish_switch(
                             format!("guardian is now {}", switched.reference),
                             switched.persist_error,
@@ -489,7 +426,7 @@ impl<R: FnMut(&mut App)> Ui<R> {
             },
             UnavailableAnswer::Pick(reference) => match runtime.use_guardian(&reference).await {
                 Ok(Some(switched)) => {
-                    self.remember_model(PickerPurpose::Guardian, &switched.reference);
+                    self.remember_model(PickerPurpose::GuardianEntry, &switched.reference);
                     self.finish_switch(
                         format!("guardian is now {}", switched.reference),
                         switched.persist_error,

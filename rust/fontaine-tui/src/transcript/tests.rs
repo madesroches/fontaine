@@ -422,7 +422,7 @@ fn warned(width: usize, glyphs: Glyphs, theme: &Theme) -> Vec<Line<'static>> {
     };
     t.warning(
         "Guardian is running on your main model",
-        Some("Set `[guardian] model` or run /guardian-model now".into()),
+        Some("Set `[guardian] model`, or pick one in the roles dialog (/roles)".into()),
     );
     t.lines(width, theme)
 }
@@ -435,7 +435,7 @@ fn a_warning_has_its_own_glyph_and_colour_and_its_hint_sits_under_the_headline()
         text(&lines),
         vec![
             "⚠ Guardian is running on your main model",
-            "  Set `[guardian] model` or run /guardian-model now"
+            "  Set `[guardian] model`, or pick one in the roles dialog (/roles)"
         ]
     );
     assert_eq!(span_fg(&lines[0], "⚠"), Some(Color::Yellow));
@@ -461,16 +461,16 @@ fn the_warning_follows_the_theme() {
 #[test]
 fn backticked_spans_and_commands_in_a_hint_are_bold() {
     let lines = warned(80, Glyphs::UNICODE, &theme());
-    assert_eq!(bold_text(&lines[1]), "`[guardian] model`/guardian-model");
+    assert_eq!(bold_text(&lines[1]), "`[guardian] model`");
     assert_eq!(bold_text(&lines[0]), "");
 }
 
 #[test]
 fn a_hint_wraps_under_the_headline_and_a_span_crossing_a_row_stays_bold() {
-    let lines = warned(24, Glyphs::UNICODE, &theme());
+    let lines = warned(20, Glyphs::UNICODE, &theme());
     let rows = text(&lines);
     assert!(rows.len() > 3, "{rows:?}");
-    assert!(rows.iter().all(|r| r.chars().count() <= 24), "{rows:?}");
+    assert!(rows.iter().all(|r| r.chars().count() <= 20), "{rows:?}");
     assert!(rows[1..].iter().all(|r| r.starts_with("  ")), "{rows:?}");
     let tick_row = rows.iter().position(|r| r.contains('`')).unwrap();
     let bold_rows: Vec<usize> = (1..lines.len())
@@ -484,7 +484,7 @@ fn a_hint_wraps_under_the_headline_and_a_span_crossing_a_row_stays_bold() {
         .collect();
     assert!(span.contains("[guardian]"), "{span}");
     let all: String = (1..lines.len()).map(|i| bold_text(&lines[i])).collect();
-    assert!(all.starts_with("`[guardian] model`/guardian-mode"), "{all}");
+    assert!(all.starts_with("`[guardian] model`"), "{all}");
 }
 
 #[test]

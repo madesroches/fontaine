@@ -75,7 +75,7 @@ impl RecentModels {
     fn list_mut(&mut self, purpose: PickerPurpose) -> &mut Vec<String> {
         match purpose {
             PickerPurpose::Main | PickerPurpose::RoleEntry => &mut self.main,
-            PickerPurpose::Guardian => &mut self.guardian,
+            PickerPurpose::GuardianEntry => &mut self.guardian,
         }
     }
 
@@ -83,7 +83,7 @@ impl RecentModels {
     pub fn list(&self, purpose: PickerPurpose) -> Vec<ModelRef> {
         let list = match purpose {
             PickerPurpose::Main | PickerPurpose::RoleEntry => &self.main,
-            PickerPurpose::Guardian => &self.guardian,
+            PickerPurpose::GuardianEntry => &self.guardian,
         };
         list.iter()
             .filter_map(|text| ModelRef::parse(text))
@@ -151,7 +151,7 @@ mod tests {
         let (mut recent, _) = RecentModels::load(&path);
         recent.record(PickerPurpose::Main, &model("work/a"));
         recent.record(PickerPurpose::Main, &model("other/work-b"));
-        recent.record(PickerPurpose::Guardian, &model("work/g"));
+        recent.record(PickerPurpose::GuardianEntry, &model("work/g"));
         assert_eq!(recent.rename_account("work", "home"), None);
         let shown = |r: &RecentModels, p| {
             r.list(p)
@@ -163,7 +163,7 @@ mod tests {
             shown(&recent, PickerPurpose::Main),
             ["other/work-b", "home/a"]
         );
-        assert_eq!(shown(&recent, PickerPurpose::Guardian), ["home/g"]);
+        assert_eq!(shown(&recent, PickerPurpose::GuardianEntry), ["home/g"]);
         let (reloaded, _) = RecentModels::load(&path);
         assert_eq!(
             shown(&reloaded, PickerPurpose::Main),
@@ -196,9 +196,9 @@ mod tests {
     fn main_and_guardian_lists_are_separate() {
         let mut recent = RecentModels::in_memory();
         recent.record(PickerPurpose::Main, &model("a/1"));
-        recent.record(PickerPurpose::Guardian, &model("b/2"));
+        recent.record(PickerPurpose::GuardianEntry, &model("b/2"));
         assert_eq!(recent.list(PickerPurpose::Main), [model("a/1")]);
-        assert_eq!(recent.list(PickerPurpose::Guardian), [model("b/2")]);
+        assert_eq!(recent.list(PickerPurpose::GuardianEntry), [model("b/2")]);
     }
 
     #[test]
@@ -210,7 +210,7 @@ mod tests {
         assert!(recent.record(PickerPurpose::Main, &model("a/2")).is_none());
         assert!(
             recent
-                .record(PickerPurpose::Guardian, &model("b/j"))
+                .record(PickerPurpose::GuardianEntry, &model("b/j"))
                 .is_none()
         );
         let (again, error) = RecentModels::load(&path);
@@ -219,7 +219,7 @@ mod tests {
             again.list(PickerPurpose::Main),
             [model("a/2"), model("a/1")]
         );
-        assert_eq!(again.list(PickerPurpose::Guardian), [model("b/j")]);
+        assert_eq!(again.list(PickerPurpose::GuardianEntry), [model("b/j")]);
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;

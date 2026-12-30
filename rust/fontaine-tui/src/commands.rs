@@ -282,10 +282,6 @@ impl Command {
                 "opens a picker a device cannot show yet, and its argument form can move the guardian",
                 905,
             ),
-            Command::GuardianModel(_) => picker(
-                "reconfigures the guardian, which waits for an explicit decision about devices",
-                905,
-            ),
             Command::Resume(_) | Command::Branch(_) | Command::Rewind(_) => picker(
                 "switches the session, and how a device follows it is not decided yet",
                 905,
@@ -303,6 +299,7 @@ impl Command {
             Command::Config
             | Command::Accounts(_)
             | Command::Roles(_)
+            | Command::GuardianModel(_)
             | Command::Login(_)
             | Command::Logout(_)
             | Command::AutoModeSetup
@@ -537,8 +534,8 @@ pub const BUILTINS: &[Builtin] = &[
     Builtin {
         name: "guardian-model",
         aliases: &[],
-        hint: Some("[account/model]"),
-        description: "choose the guardian model",
+        hint: None,
+        description: "open the roles dialog on the guardian's model",
         command: Command::GuardianModel,
         mid_turn: MidTurn::No,
     },
