@@ -488,7 +488,7 @@ impl<W: Write> Linear<W> {
         // greeting for the next one `/clear` or `/rewind` starts.
         if !app.transcript.is_pristine() {
             self.welcome_printed = false;
-        } else if app.viewing.is_none() && app.shown().is_pristine() && !self.welcome_printed {
+        } else if welcome::visible(app) && !self.welcome_printed {
             lines.extend(welcome::plain().map(|line| terminal_text(&line)));
             self.welcome_printed = true;
         }

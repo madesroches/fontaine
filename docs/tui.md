@@ -119,10 +119,11 @@ transcript](#the-agent-list-and-the-agent-view) leaves it out.
 
 The block goes the moment the conversation gains its first message, tool call or error. It is drawn
 per frame rather than kept as an entry, so it never reaches the terminal's scrollback, an `/export`
-or a resumed session. It gives way with the space it has: beside the nib with the tagline at 45
-columns and wider, the hints in two columns from 76 columns and in one below that; and a four-row
-block without art (the name, the tagline, a blank row and one line of hints) below 45 columns or 11
-rows. Its one line of hints reads
+or a resumed session. It gives way with the space it has: beside the nib with the tagline from 64
+columns and 13 rows, the hints in two columns from 76 columns and 13 rows and in one below that;
+narrow, at 45–63 columns or 11–12 rows, keeps the nib and one hint column but drops the tagline;
+and a four-row block without art (the name, the tagline, a blank row and one line of hints) below 45
+columns or 11 rows. Its one line of hints reads
 `/ commands · @ files · ! shell · /help everything · /resume sessions`, dropping whole trailing
 clauses until the rest fits the width. With `FONTAINE_ASCII_GLYPHS=1` the nib is drawn in ASCII
 (`+`, `|`, `o` and `v`). Screen-reader mode prints two plain lines instead, once per fresh
