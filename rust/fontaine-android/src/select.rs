@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use std::ops::{Range, RangeInclusive};
 
 use crate::layout::Rect;
-use fontaine_remote::hyperlink::{Kinds, Ref, scan, web_url};
+use fontaine_remote::hyperlink::{Kinds, Ref, issue_url, scan, web_url};
 #[cfg(test)]
 use fontaine_remote::mirror::ToolOutput;
 use fontaine_remote::mirror::{Entry, Severity, ToolStatus};
@@ -61,13 +61,18 @@ pub struct Block {
     pub toggles: bool,
 }
 
-fn part(text: impl Into<String>, color: ColorTag, kinds: Kinds) -> Part {
+fn part(
+    text: impl Into<String>,
+    color: ColorTag,
+    kinds: Kinds,
+    github: Option<(&str, &str)>,
+) -> Part {
     let text = text.into();
-    let links = links_in(&text, kinds);
+    let links = links_in(&text, kinds, github);
     Part { text, color, links }
 }
 
-fn links_in(text: &str, kinds: Kinds) -> Vec<Link> {
+fn links_in(text: &str, kinds: Kinds, github: Option<(&str, &str)>) -> Vec<Link> {
     scan(text, kinds)
         .into_iter()
         .filter_map(|(range, r)| match r {
@@ -75,7 +80,17 @@ fn links_in(text: &str, kinds: Kinds) -> Vec<Link> {
                 range,
                 url: web_url(&url)?,
             }),
-            _ => None,
+            Ref::Issue { repo, number } => {
+                let (owner, name) = match &repo {
+                    Some((owner, name)) => (owner.as_str(), name.as_str()),
+                    None => github?,
+                };
+                Some(Link {
+                    range,
+                    url: issue_url(owner, name, number),
+                })
+            }
+            Ref::Path(_) => None,
         })
         .collect()
 }
@@ -84,7 +99,7 @@ fn is_fence(line: &str) -> bool {
     line.trim_start().starts_with("```")
 }
 
-fn assistant_blocks(entry: usize, text: &str, out: &mut Vec<Block>) {
+fn assistant_blocks(entry: usize, text: &str, github: Option<(&str, &str)>, out: &mut Vec<Block>) {
     let mut paragraph: Vec<&str> = Vec::new();
     let mut fence_all: Vec<&str> = Vec::new();
     let mut fence_body: Vec<&str> = Vec::new();
@@ -101,7 +116,8 @@ fn assistant_blocks(entry: usize, text: &str, out: &mut Vec<Block>) {
             parts: vec![part(
                 body.clone(),
                 ColorTag::Plain,
-                Kinds::URL | Kinds::MARKDOWN,
+                Kinds::URL | Kinds::MARKDOWN | Kinds::ISSUE,
+                github,
             )],
             copy: body,
             toggles: false,
@@ -114,6 +130,7 @@ fn assistant_blocks(entry: usize, text: &str, out: &mut Vec<Block>) {
                 all.join("\n"),
                 ColorTag::Plain,
                 Kinds::URL | Kinds::WHOLE,
+                github,
             )],
             copy: body.join("\n"),
             toggles: false,
@@ -175,6 +192,7 @@ pub fn blocks(
     entries: &[Entry],
     expanded: impl Fn(usize) -> bool,
     tails: &BTreeMap<usize, Vec<String>>,
+    github: Option<(&str, &str)>,
 ) -> Vec<Block> {
     let mut out = Vec::new();
     for (at, entry) in entries.iter().enumerate() {
@@ -186,12 +204,22 @@ pub fn blocks(
         };
         match entry {
             Entry::User(body) => out.push(single(
-                vec![part(format!("> {body}"), ColorTag::User, Kinds::URL)],
+                vec![part(
+                    format!("> {body}"),
+                    ColorTag::User,
+                    Kinds::URL | Kinds::ISSUE,
+                    github,
+                )],
                 body.clone(),
                 false,
             )),
             Entry::Error(body) => out.push(single(
-                vec![part(format!("! {body}"), ColorTag::Failed, Kinds::URL)],
+                vec![part(
+                    format!("! {body}"),
+                    ColorTag::Failed,
+                    Kinds::URL,
+                    github,
+                )],
                 body.clone(),
                 false,
             )),
@@ -205,17 +233,23 @@ pub fn blocks(
                     } else {
                         ColorTag::Output
                     },
-                    Kinds::URL,
+                    Kinds::URL | Kinds::ISSUE,
+                    github,
                 )],
                 headline.clone(),
                 false,
             )),
             Entry::Attachment(name) => out.push(single(
-                vec![part(format!("attached: {name}"), ColorTag::Dim, Kinds::URL)],
+                vec![part(
+                    format!("attached: {name}"),
+                    ColorTag::Dim,
+                    Kinds::URL,
+                    github,
+                )],
                 name.clone(),
                 false,
             )),
-            Entry::Assistant { text, .. } => assistant_blocks(at, text, &mut out),
+            Entry::Assistant { text, .. } => assistant_blocks(at, text, github, &mut out),
             Entry::Tool {
                 tool,
                 summary,
@@ -245,6 +279,7 @@ pub fn blocks(
                     format!("[{tool}] {summary} - {mark}"),
                     color,
                     Kinds::URL,
+                    github,
                 )];
                 if !args.is_empty() {
                     let text = if reopened {
@@ -258,10 +293,10 @@ pub fn blocks(
                     } else {
                         arg_rows.join("\n")
                     };
-                    parts.push(part(text, ColorTag::Dim, Kinds::URL));
+                    parts.push(part(text, ColorTag::Dim, Kinds::URL, github));
                 }
                 if let ToolStatus::Failed(why) | ToolStatus::Denied(why) = status {
-                    parts.push(part(why.clone(), ColorTag::Plain, Kinds::URL));
+                    parts.push(part(why.clone(), ColorTag::Plain, Kinds::URL, github));
                 }
                 if let Some(output) = output {
                     let text = if reopened {
@@ -283,12 +318,12 @@ pub fn blocks(
                         out_rows.join("\n")
                     };
                     if !text.is_empty() {
-                        parts.push(part(text, ColorTag::Output, Kinds::URL));
+                        parts.push(part(text, ColorTag::Output, Kinds::URL, github));
                     }
                 }
                 let copy = joined(&parts);
                 if let Some(tail) = tails.get(&at).filter(|rows| !rows.is_empty()) {
-                    parts.push(part(tail.join("\n"), ColorTag::Dim, Kinds::URL));
+                    parts.push(part(tail.join("\n"), ColorTag::Dim, Kinds::URL, github));
                 }
                 out.push(single(parts, copy, toggles));
             }
@@ -298,7 +333,12 @@ pub fn blocks(
                 let rows: Vec<&str> = output.lines().collect();
                 let toggles = rows.len() > CARD_ROWS;
                 let reopened = expanded(at);
-                let mut parts = vec![part(format!("$ {command}"), ColorTag::User, Kinds::URL)];
+                let mut parts = vec![part(
+                    format!("$ {command}"),
+                    ColorTag::User,
+                    Kinds::URL,
+                    github,
+                )];
                 if !output.is_empty() {
                     let text = if reopened {
                         rows.join("\n")
@@ -311,7 +351,7 @@ pub fn blocks(
                     } else {
                         rows.join("\n")
                     };
-                    parts.push(part(text, ColorTag::Output, Kinds::URL));
+                    parts.push(part(text, ColorTag::Output, Kinds::URL, github));
                 }
                 let copy = joined(&parts);
                 out.push(single(parts, copy, toggles));
@@ -347,7 +387,7 @@ pub fn blocks(
                     rows.join("\n")
                 };
                 out.push(single(
-                    vec![part(body.clone(), ColorTag::Dim, Kinds::URL)],
+                    vec![part(body.clone(), ColorTag::Dim, Kinds::URL, github)],
                     body,
                     toggles,
                 ));
@@ -482,7 +522,18 @@ mod tests {
     }
 
     fn blocks(entries: &[Entry], expanded: impl Fn(usize) -> bool) -> Vec<Block> {
-        super::blocks(entries, expanded, &BTreeMap::new())
+        super::blocks(entries, expanded, &BTreeMap::new(), None)
+    }
+
+    fn blocks_with(entries: &[Entry], github: Option<(&str, &str)>) -> Vec<Block> {
+        super::blocks(entries, none_expanded, &BTreeMap::new(), github)
+    }
+
+    fn link_texts(part: &Part) -> Vec<(String, String)> {
+        part.links
+            .iter()
+            .map(|link| (part.text[link.range.clone()].to_string(), link.url.clone()))
+            .collect()
     }
 
     fn reasoning(text: &str, streaming: bool, clipped: bool) -> Entry {
@@ -673,7 +724,7 @@ mod tests {
         ];
         let bare = blocks(&entries, none_expanded);
         let tails = BTreeMap::from([(0, vec!["  : a".to_string(), "  : b".to_string()])]);
-        let with = super::blocks(&entries, none_expanded, &tails);
+        let with = super::blocks(&entries, none_expanded, &tails, None);
         assert_eq!(with.len(), bare.len());
         let last = with[0].parts.last().expect("a part");
         assert_eq!(last.color, ColorTag::Dim);
@@ -809,7 +860,7 @@ mod tests {
         )];
         let tails = BTreeMap::from([(0, vec!["  : a".to_string(), "  : b".to_string()])]);
         for opened in [false, true] {
-            let found = super::blocks(&entries, |_| opened, &tails);
+            let found = super::blocks(&entries, |_| opened, &tails, None);
             let last = found[0].parts.last().expect("a part");
             assert_eq!(last.text, "  : a\n  : b");
             assert_eq!(last.color, ColorTag::Dim);
@@ -993,36 +1044,36 @@ mod tests {
     #[test]
     fn other_parts_link_bare_urls_and_leave_issue_refs_and_paths_plain() {
         let entries = [
-            Entry::User("see https://a.io/x".into()),
-            Entry::Error("failed at https://b.io/y".into()),
+            Entry::User("see https://a.io/x #12".into()),
+            Entry::Error("failed at https://b.io/y #12".into()),
             Entry::Notice {
                 severity: Severity::Info,
-                headline: "read https://c.io/z".into(),
+                headline: "read https://c.io/z #12".into(),
                 hint: None,
             },
             Entry::Attachment("https://d.io/a".into()),
             Entry::Tool {
                 id: String::new(),
                 tool: "bash".into(),
-                summary: "curl https://e.io/q".into(),
+                summary: "curl https://e.io/q #12".into(),
                 call: "curl".into(),
-                args: "url: https://f.io/w".into(),
-                status: ToolStatus::Failed("see https://g.io/e".into()),
+                args: "url: https://f.io/w #12".into(),
+                status: ToolStatus::Failed("see https://g.io/e #12".into()),
                 ordinal: 0,
                 output: Some(ToolOutput {
-                    text: "out https://h.io/r".into(),
+                    text: "out https://h.io/r #12".into(),
                     clipped: false,
                 }),
                 diff: None,
             },
             Entry::Shell {
-                command: "curl https://i.io/t".into(),
-                output: "done https://j.io/u".into(),
+                command: "curl https://i.io/t #12".into(),
+                output: "done https://j.io/u #12".into(),
                 exit_code: Some(0),
             },
-            reasoning("check https://k.io/v", false, false),
+            reasoning("check https://k.io/v #12", false, false),
         ];
-        let found = blocks(&entries, none_expanded);
+        let found = blocks_with(&entries, Some(("acme", "proj")));
         let urls = |block: &Block| {
             block
                 .parts
@@ -1030,10 +1081,16 @@ mod tests {
                 .flat_map(|p| p.links.iter().map(|l| l.url.clone()))
                 .collect::<Vec<_>>()
         };
-        assert_eq!(found[0].copy, "see https://a.io/x");
-        assert_eq!(urls(&found[0]), ["https://a.io/x"]);
+        assert_eq!(found[0].copy, "see https://a.io/x #12");
+        assert_eq!(
+            urls(&found[0]),
+            ["https://a.io/x", "https://github.com/acme/proj/issues/12"]
+        );
         assert_eq!(urls(&found[1]), ["https://b.io/y"]);
-        assert_eq!(urls(&found[2]), ["https://c.io/z"]);
+        assert_eq!(
+            urls(&found[2]),
+            ["https://c.io/z", "https://github.com/acme/proj/issues/12"]
+        );
         assert_eq!(urls(&found[3]), ["https://d.io/a"]);
         assert_eq!(
             urls(&found[4]),
@@ -1059,6 +1116,112 @@ mod tests {
             found[0].copy,
             "see #12, /etc/passwd, [x](javascript:alert), [y](file:///etc/passwd), [z](fontaine://pair/q)"
         );
+        let with = blocks_with(&entries, Some(("acme", "proj")));
+        assert_eq!(
+            link_texts(&with[0].parts[0]),
+            [(
+                "#12".to_string(),
+                "https://github.com/acme/proj/issues/12".to_string()
+            )]
+        );
+    }
+
+    #[test]
+    fn an_owner_repo_issue_links_without_host_context() {
+        let entries = [assistant("see owner/repo#123 now")];
+        let found = blocks(&entries, none_expanded);
+        let part = &found[0].parts[0];
+        assert_eq!(
+            link_texts(part),
+            [(
+                "owner/repo#123".to_string(),
+                "https://github.com/owner/repo/issues/123".to_string()
+            )]
+        );
+        assert_eq!(found[0].copy, "see owner/repo#123 now");
+    }
+
+    #[test]
+    fn a_bare_issue_links_in_prose_user_messages_and_notices_with_host_context() {
+        let entries = [
+            assistant("see #123 now"),
+            Entry::User("look at #123".into()),
+            Entry::Notice {
+                severity: Severity::Warning,
+                headline: "discussed in #123".into(),
+                hint: None,
+            },
+        ];
+        let expected = || {
+            [(
+                "#123".to_string(),
+                "https://github.com/acme/proj/issues/123".to_string(),
+            )]
+        };
+        let found = blocks_with(&entries, Some(("acme", "proj")));
+        assert_eq!(found[0].copy, "see #123 now");
+        assert_eq!(found[1].copy, "look at #123");
+        assert_eq!(found[2].parts[0].text, "discussed in #123");
+        for part in &[&found[0].parts[0], &found[1].parts[0], &found[2].parts[0]] {
+            assert_eq!(link_texts(part), expected());
+        }
+        for block in blocks(&entries, none_expanded) {
+            assert!(block.parts.iter().all(|p| p.links.is_empty()), "{block:?}");
+        }
+    }
+
+    #[test]
+    fn issue_references_in_code_tool_and_shell_output_stay_plain() {
+        let entries = [
+            assistant("```\n#123\n```"),
+            Entry::Tool {
+                id: String::new(),
+                tool: "bash".into(),
+                summary: "see #123".into(),
+                call: "see #123".into(),
+                args: "ref: #123".into(),
+                status: ToolStatus::Failed("failed on #123".into()),
+                ordinal: 0,
+                output: Some(ToolOutput {
+                    text: "out #123".into(),
+                    clipped: false,
+                }),
+                diff: None,
+            },
+            Entry::Shell {
+                command: "echo #123".into(),
+                output: "#123".into(),
+                exit_code: Some(0),
+            },
+            reasoning("think #123", false, false),
+        ];
+        let tails = BTreeMap::from([(1, vec!["#123".to_string()])]);
+        let found = super::blocks(&entries, none_expanded, &tails, Some(("acme", "proj")));
+        for block in &found {
+            assert!(block.parts.iter().all(|p| p.links.is_empty()), "{block:?}");
+        }
+    }
+
+    #[test]
+    fn hash_tokens_that_are_not_issue_references_stay_plain_in_prose() {
+        let entries = [assistant("#ff0000 a#1 #0 #1234567890")];
+        let found = blocks_with(&entries, Some(("acme", "proj")));
+        assert!(found[0].parts[0].links.is_empty(), "{:?}", found);
+    }
+
+    #[test]
+    fn a_markdown_link_holding_an_issue_reference_stays_one_link() {
+        let entries = [assistant("see [#123](https://a.io/x) now")];
+        let found = blocks_with(&entries, Some(("acme", "proj")));
+        let part = &found[0].parts[0];
+        assert_eq!(
+            link_texts(part),
+            [(
+                "[#123](https://a.io/x)".to_string(),
+                "https://a.io/x".to_string()
+            )]
+        );
+        assert_eq!(found[0].copy, "see [#123](https://a.io/x) now");
     }
 
     #[test]

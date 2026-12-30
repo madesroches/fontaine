@@ -202,10 +202,13 @@ the rest sit in a drawer you pull down.
   selection, and a long press on a card selects it.
 - Bare `http`/`https` URLs throughout the transcript and markdown `[text](https://…)` links in
   assistant text are drawn underlined in the link colour, and a tap opens them in the phone's
-  browser. Only `http` and `https` addresses open; a link that cannot be opened shows a notice, and
-  issue references and host file paths stay plain. A tap on a link inside a folding card opens the
-  link instead of folding the card; a tap while blocks are selected only clears the selection, and
-  a long press selects the block with its link text copied as shown.
+  browser. GitHub issue and PR references in prose — assistant text, user messages and notices —
+  are links too: `owner/repo#123` opens `https://github.com/owner/repo/issues/123` and a bare `#123`
+  opens the project's repository when the host reports one from its `origin` remote, staying plain
+  text otherwise; references in tool and shell output stay plain. Only `http` and `https` addresses
+  open; a link that cannot be opened shows a notice, and host file paths stay plain. A tap on a link
+  inside a folding card opens the link instead of folding the card; a tap while blocks are selected
+  only clears the selection, and a long press selects the block with its link text copied as shown.
 - A tool call's block shows the first six of the call's other arguments as dim `key: value` rows
   under the call line, and its first six output lines, each with `… +N rows` when more were hidden;
   they are drawn and copied with the call. When the card hides rows or its output is clipped, a

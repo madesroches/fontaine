@@ -358,6 +358,8 @@ pub(crate) struct MirrorTracker {
     agents: BTreeMap<String, Mirrored>,
     status: Option<Status>,
     dialog: Option<Dialog>,
+    /// The project's GitHub repository `(owner, name)` a device resolves bare `#N` against.
+    github: Option<(String, String)>,
     /// Whether AFK was on when devices were last told.
     pub afk_told: bool,
 }
@@ -369,6 +371,7 @@ impl MirrorTracker {
             agents: BTreeMap::new(),
             status: None,
             dialog: None,
+            github: None,
             afk_told: afk,
         }
     }
@@ -383,11 +386,22 @@ impl MirrorTracker {
                 .collect(),
             status: self.status.clone(),
             dialog: self.dialog.clone(),
+            github: self
+                .github
+                .as_ref()
+                .map(|(owner, name)| format!("{owner}/{name}")),
         }
     }
 
     /// The events that bring a device up to date with `app`, in order.
     pub(crate) fn diff(&mut self, app: &App) -> Vec<RemoteEvent> {
+        let github = app
+            .links
+            .github()
+            .map(|(owner, name)| (owner.to_string(), name.to_string()));
+        if self.github != github {
+            self.github = github;
+        }
         let mut events = Vec::new();
         diff_transcript(&app.transcript, &mut self.main, None, &mut events);
         let gone: Vec<String> = self
@@ -1127,6 +1141,30 @@ mod tests {
                 .agents
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn the_snapshot_carries_the_hosts_github_repository_and_follows_it() {
+        use std::path::Path;
+
+        let mut host = host();
+        let mut tracker = MirrorTracker::new(false);
+        tracker.diff(&host);
+        assert_eq!(tracker.snapshot().github, None);
+
+        host.links
+            .configure(Path::new("/w"), Some(("o".into(), "r".into())));
+        tracker.diff(&host);
+        assert_eq!(tracker.snapshot().github.as_deref(), Some("o/r"));
+
+        host.links
+            .configure(Path::new("/w"), Some(("a".into(), "b".into())));
+        tracker.diff(&host);
+        assert_eq!(tracker.snapshot().github.as_deref(), Some("a/b"));
+
+        host.links.configure(Path::new("/w"), None);
+        tracker.diff(&host);
+        assert_eq!(tracker.snapshot().github, None);
     }
 
     #[test]

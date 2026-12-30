@@ -61,6 +61,8 @@ pub struct Mirror {
     image_outcome: Option<ImageOutcome>,
     /// Bumped whenever the session's transcripts are replaced or cut, so open cards fold.
     transcript_epoch: u64,
+    /// The project's GitHub repository `owner/repo` from the host's last snapshot.
+    github: Option<String>,
 }
 
 impl Default for Mirror {
@@ -83,6 +85,7 @@ impl Mirror {
             images_in_flight: None,
             image_outcome: None,
             transcript_epoch: 0,
+            github: None,
         }
     }
 
@@ -355,6 +358,7 @@ impl Mirror {
             ClientEvent::Connected => self.reconnecting = false,
             ClientEvent::Snapshot { state, .. } => match Snapshot::parse(&state) {
                 Ok(snapshot) => {
+                    self.github = snapshot.github.clone();
                     let (status, dialog) = mirror::apply_snapshot(&mut self.transcripts, snapshot);
                     self.transcript_epoch += 1;
                     self.status = status;
@@ -566,6 +570,11 @@ impl Mirror {
             Some(id) => self.transcripts.agents.get(id).map_or(&[], Vec::as_slice),
             None => &self.transcripts.main,
         };
+        let github = self
+            .github
+            .as_deref()
+            .and_then(|slug| slug.split_once('/'))
+            .filter(|(owner, name)| !owner.is_empty() && !name.is_empty());
         let agents: &[AgentSummary] = self.status.as_ref().map_or(&[], |s| s.agents.as_slice());
         let tails = entries
             .iter()
@@ -581,6 +590,7 @@ impl Mirror {
             session,
             epoch: self.transcript_epoch,
             entries,
+            github,
             tails,
             viewed: self.viewing.as_deref(),
             agents: self.chips(),

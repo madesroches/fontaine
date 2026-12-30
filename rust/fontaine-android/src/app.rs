@@ -247,6 +247,9 @@ pub struct View<'a> {
     /// Rows to draw dimmed under a pending `job_output` that waits on a subagent, by index into
     /// `entries`; only non-empty tails are kept.
     pub tails: BTreeMap<usize, Vec<String>>,
+    /// The project's GitHub repository `(owner, name)` from the host's snapshot, for resolving a
+    /// bare `#N` in prose; `None` from a host without a github.com `origin` or an older host.
+    pub github: Option<(&'a str, &'a str)>,
     /// The agent on screen; `None` is the main conversation.
     pub viewed: Option<&'a str>,
     /// Empty while the session has only its main conversation.
