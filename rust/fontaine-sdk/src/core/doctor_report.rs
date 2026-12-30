@@ -625,7 +625,7 @@ fn memory_finding(found: &MemoryFinding) -> Finding {
         ),
         DanglingEntry { line, target } => Finding::fail(
             "MEMORY.md",
-            format!("line {line} links to {target}, which does not exist"),
+            format!("line {line} refers to {target}, which does not exist"),
         ),
         UnloadedTarget {
             line,
@@ -634,20 +634,20 @@ fn memory_finding(found: &MemoryFinding) -> Finding {
         } => Finding::warn(
             "MEMORY.md",
             if *is_link {
-                format!("line {line} links to {target}, which is a link and is never loaded")
+                format!("line {line} refers to {target}, which is a link and is never loaded")
             } else {
-                format!("line {line} links to {target}, which is not a topic file in the store")
+                format!("line {line} refers to {target}, which is not a topic file in the store")
             },
         ),
         OrphanFile { file } => Finding::warn(
             file,
-            "no index line within the prompt cap links to this file",
+            "no index line within the prompt cap refers to this file",
         ),
         DuplicateEntry { target, lines } => {
             let lines: Vec<String> = lines.iter().map(ToString::to_string).collect();
             Finding::warn(
                 "MEMORY.md",
-                format!("lines {} all link to {target}", lines.join(", ")),
+                format!("lines {} all refer to {target}", lines.join(", ")),
             )
         }
         EscapingLink { line, target } => Finding::warn(
@@ -1022,6 +1022,11 @@ mod tests {
                 target: "l.md".into(),
                 is_link: true,
             },
+            MemoryFinding::UnloadedTarget {
+                line: 4,
+                target: "n.md".into(),
+                is_link: false,
+            },
             MemoryFinding::OrphanFile {
                 file: "o.md".into(),
             },
@@ -1045,11 +1050,32 @@ mod tests {
                 Level::Warn,
                 Level::Warn,
                 Level::Warn,
+                Level::Warn,
                 Level::Warn
             ]
         );
         assert!(s.findings[3].subject == "MEMORY.md");
-        assert!(s.findings[6].detail.contains("is a link"));
+        assert_eq!(
+            s.findings[5].detail,
+            "line 2 refers to x.md, which does not exist"
+        );
+        assert_eq!(
+            s.findings[6].detail,
+            "line 3 refers to l.md, which is a link and is never loaded"
+        );
+        assert_eq!(
+            s.findings[7].detail,
+            "line 4 refers to n.md, which is not a topic file in the store"
+        );
+        assert_eq!(
+            s.findings[8].detail,
+            "no index line within the prompt cap refers to this file"
+        );
+        assert_eq!(s.findings[9].detail, "lines 1, 2 all refer to d.md");
+        assert_eq!(
+            s.findings[10].detail,
+            "line 5 links to ../x, which leaves the store and is never followed"
+        );
         let clean = memory_section(Path::new("/m"), None, &[]);
         assert_eq!(levels(&clean), [Level::Ok, Level::Warn, Level::Ok]);
     }

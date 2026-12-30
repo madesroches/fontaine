@@ -710,13 +710,13 @@ The `memory` tool saves a durable note to the session's persistent [auto memory]
 store — the per-project directory outside any git checkout whose `MEMORY.md` index loads into
 the next session's prompt. One call replaces what otherwise takes two raw file calls and
 fragile index bookkeeping: it writes the topic file atomically and keeps the index's line for
-that topic, replacing the line's link text in place when the topic already has one or
-appending an index line that links the topic file when it does not. The file name is derived
-from `topic`
-(lowercased, separators become `-`), never from a model-named path: `Foo Bar` and `foo-bar`
-are one topic. `topic` is one line of at most 64 characters; `content` is the note, markdown,
-at most 100,000 bytes. When the index grows past its 200-line / 25,000-byte cap the save
-still succeeds and the result carries a warning saying detail belongs in topic files.
+that topic, replacing the line's link text in place when the topic already has one (a hand-written
+`name.md` entry is normalized to a link in place, its description kept) or appending an index line
+that links the topic file when it does not. The file name is derived from `topic` (lowercased,
+separators become `-`), never from a model-named path: `Foo Bar` and `foo-bar` are one topic.
+`topic` is one line of at most 64 characters; `content` is the note, markdown, at most 100,000
+bytes. When the index grows past its 200-line / 25,000-byte cap the save still succeeds and the
+result carries a warning saying detail belongs in topic files.
 
 The call names no workspace path, but it is a workspace-write-class call and is gated like
 the raw store writes it replaces:

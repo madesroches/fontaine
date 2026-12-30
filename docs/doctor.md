@@ -110,25 +110,29 @@ reported.
 ### Curing memory findings
 
 `--fix` cures the mechanical findings doctor has just reported, and only in the Memory section: no
-other section's findings are cured and no configuration file is written. It cures:
+other section's findings are cured and no configuration file is written. An index line names a
+store file either as a Markdown link or as a hand-written `name.md` token that is one plain store
+file name, and `--fix` treats both as that file's entry. It cures:
 
 | Finding | What `--fix` does |
 |---|---|
-| An index line links to a `*.md` file that does not exist | Removes the whole line, dropping its description with it. |
-| Two index lines link to the same file | Keeps the first line and removes each later one. |
-| A topic file no index line links to | Appends one index line linking it, with the file's stem as the link text and the file as the destination. |
+| An index line refers to a `*.md` file that does not exist | Removes the whole line, dropping its description with it. |
+| Two index lines refer to the same file | Keeps the first line and removes each later one. |
+| A topic file no index line refers to | Appends one index line linking it, with the file's stem as the link text and the file as the destination. |
 
 An orphan is linked only when the line written is one the `memory` tool could have written and the
 append keeps the index loadable. It is skipped, with the reason on stderr, when its name is not a
 topic slug, when it would name the index or a Windows device name, when the name carries a Markdown
 link delimiter, when the index ends inside an unclosed code fence, when a line beyond the prompt cap
-already links it, and when the append would cross the 200-line or 25,000-byte cap. An appended line
+already names it, and when the append would cross the 200-line or 25,000-byte cap. An appended line
 that does not fit after the removals the same run makes is not written either.
 
 Everything else is report-only: no store directory yet, an unusable store or index, an index past
-the cap, a link to something a session never loads, a link that leaves the store, and two links to
-one file within a single line — that line is kept whole, so the finding stays. A skipped cure still
-shows as its own finding.
+the cap, a line that refers to something a session never loads, a link that leaves the store, and
+two references to one file within a single line — that line is kept whole, so the finding stays. A
+hand-written token counts wherever it sits on an index line, so naming another topic file in a
+description makes that file a duplicate across lines and `--fix` removes the later one, even when
+that line is the file's real entry. A skipped cure still shows as its own finding.
 
 The edits are shown on stderr with the exact index line each removal drops and the first line of
 each file an append links, then `--fix` asks `Apply these edits? [y/N]`; only `y` or `yes` applies

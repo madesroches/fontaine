@@ -226,7 +226,7 @@ fn fixed_row(edit: &memory::Edit) -> String {
                 format!("removed index line {line}: {text}")
             } else {
                 format!(
-                    "removed index line {line} (linked {}): {text}",
+                    "removed index line {line} (named {}): {text}",
                     targets.join(", ")
                 )
             }
@@ -246,7 +246,7 @@ fn audit_parts(edit: &memory::Edit) -> (String, String) {
             if targets.is_empty() {
                 format!("removed index line {line}")
             } else {
-                format!("removed index line {line} (linked {})", targets.join(", "))
+                format!("removed index line {line} (named {})", targets.join(", "))
             },
         ),
         memory::Edit::Link { file, line, .. } => (
@@ -647,7 +647,7 @@ mod tests {
         assert_eq!(
             rows,
             [
-                "removed index line 1 (linked gone.md): - [gone](gone.md)".to_string(),
+                "removed index line 1 (named gone.md): - [gone](gone.md)".to_string(),
                 "appended - [notes](notes.md) for the orphan notes.md".to_string(),
             ]
         );
@@ -682,7 +682,7 @@ mod tests {
         );
         assert_eq!(
             records[0].explanation.as_deref(),
-            Some("removed index line 1 (linked gone.md)")
+            Some("removed index line 1 (named gone.md)")
         );
         assert_eq!(
             records[1].args_digest,
