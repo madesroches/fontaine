@@ -63,9 +63,11 @@ field on the scan view and tap Paste, then "Use this". The camera permission is 
 
 The app is reachable only while it is open: it starts listening when the activity comes to the
 foreground and stops when it goes to the background, with no background service and no
-notification. A session that holds a binding dials the app for as long as it runs and connects
-within about 16 seconds of the app opening; a session started in a bound project turns remote
-control on by itself. Close the app and its sessions wait again.
+notification. The image picker's pause keeps the link up: the controller and its sessions stay
+connected while the picker is open, for up to a minute in the background, after which the link
+stops as on any background pause. A session that holds a binding dials the app for as long as
+it runs and connects within about 16 seconds of the app opening; a session started in a bound
+project turns remote control on by itself. Close the app and its sessions wait again.
 
 The app opens on the **home screen**: one card per binding, titled by the computer and the project
 folder, such as `laptop · fontaine`, and tagged `project` or `this session only`. Cards keep the
@@ -122,7 +124,7 @@ the rest sit in a drawer you pull down.
   scrolled sideways, a drag scrolls it until it reaches its right edge; lift, then swipe again to
   leave.
 - The **status pill** at the top shows the mode, the agent on screen and, as `! 2`, how many agents
-  wait on a dialog. While the link is down it reads "reconnecting in 2.1s". A host notice shows as
+  wait on a dialog. While the link is down it reads "reconnecting". A host notice shows as
   a short line under it for a few seconds, then goes away. **Touch the pill to pull the drawer
   down from the top**; that is the only way to open it. Touch the pill again, the handle at the
   drawer's foot or the dimmed transcript, or press Back, to close it.
@@ -157,7 +159,9 @@ the rest sit in a drawer you pull down.
   and runs unless it is one of the [exceptions](remote.md#what-stays-at-the-host), a `!` line is a shell command the
   host runs as you (marked with the phone's name in the host's transcript, and refused while AFK is
   on), and anything else is a message. A host too old to classify lines gets the text as a prompt or a
-  slash line, and the app refuses a `!` line for it. A message is at most 8 KiB.
+  slash line, and the app refuses a `!` line for it. A message is at most 8 KiB. A send while the
+  link is down keeps the draft, text and images alike, with a notice saying to try again in a
+  moment.
   While the field holds only `/` and a name or part of one, the matching commands and skills list above it
   (up to six, fewer on a short screen); a tap fills the line, and the list closes once the line
   holds a space. There is no list while a subagent is on screen.
@@ -226,7 +230,8 @@ not reported its status yet behaves the same for a message with text; an images-
 is refused with a notice to wait for the session to connect, rather than that the host cannot take
 images. Leaving a session drops the images attached in it, and images are never moved to another
 session. Pausing the app does not drop them: after the app returns, opening
-the same session shows them again with their text.
+the same session shows them again with their text. A send while the link is down keeps the images
+and the text with a notice.
 
 The app resizes each image to at most 1568 px on its long edge and sends it as JPEG, so a large
 photo is small on the wire. While the images are on their way they are dimmed and cannot be changed.

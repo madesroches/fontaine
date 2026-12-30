@@ -29,6 +29,8 @@ pub const IMAGES_OLD_HOST: &str = "the host's fontaine cannot receive images";
 pub const IMAGES_NOT_READY: &str = "wait for the session to connect before sending images";
 pub const IMAGES_MAYBE_LOST: &str =
     "the images may not have reached the host; check the transcript before sending again";
+/// What a device says to a send tapped while the link is down.
+pub const LINK_DOWN: &str = "reconnecting, try again in a moment";
 
 /// How long a session notice stays up; an untappable box over the transcript would otherwise
 /// linger until the next prompt.
@@ -50,7 +52,7 @@ pub struct Mirror {
     /// Set once an answer went out, so a second tap cannot answer the same dialog twice; the
     /// host's next dialog event clears it.
     answer_sent: bool,
-    reconnecting: Option<u64>,
+    reconnecting: bool,
     notice: Option<SessionNotice>,
     ids: MessageIds,
     /// The id of the image message the host has not answered yet.
@@ -75,7 +77,7 @@ impl Mirror {
             status: None,
             dialog: None,
             answer_sent: false,
-            reconnecting: None,
+            reconnecting: false,
             notice: None,
             ids: MessageIds::new("a"),
             images_in_flight: None,
@@ -86,7 +88,7 @@ impl Mirror {
 
     /// The link dropped; input is refused until it is back.
     pub(crate) fn link_down(&mut self) {
-        self.reconnecting = Some(0);
+        self.reconnecting = true;
         self.images_unanswered();
     }
 
@@ -129,7 +131,7 @@ impl Mirror {
     }
 
     pub(crate) fn link_up(&mut self) {
-        self.reconnecting = None;
+        self.reconnecting = false;
         // The hub replays only the gap, so an answer sent into the dead link is lost.
         self.answer_sent = false;
     }
@@ -164,7 +166,11 @@ impl Mirror {
         images: &mut ComposerImages,
     ) -> Option<Action> {
         let text = text.trim();
-        if images.is_empty() && text.is_empty() || self.reconnecting.is_some() {
+        if images.is_empty() && text.is_empty() {
+            return None;
+        }
+        if self.reconnecting {
+            self.set_notice(LINK_DOWN.to_string());
             return None;
         }
         if !images.is_empty() {
@@ -277,7 +283,7 @@ impl Mirror {
 
     /// Asks the host for a mode. Nothing changes here: the control follows the host's status.
     pub(crate) fn set_mode(&mut self, name: &str) -> Option<Action> {
-        if self.reconnecting.is_some() {
+        if self.reconnecting {
             return None;
         }
         let status = self.status.as_ref()?;
@@ -291,7 +297,7 @@ impl Mirror {
     }
 
     pub(crate) fn can_answer(&self) -> bool {
-        self.reconnecting.is_none() && !self.answer_sent
+        !self.reconnecting && !self.answer_sent
     }
 
     /// Answers the approval with one of the offered choices. "Always allow" is never sent, and a
@@ -346,7 +352,7 @@ impl Mirror {
         match event {
             // Pairing's own events never reach a session's mirror.
             ClientEvent::Paired | ClientEvent::Bound(_) => {}
-            ClientEvent::Connected => self.reconnecting = None,
+            ClientEvent::Connected => self.reconnecting = false,
             ClientEvent::Snapshot { state, .. } => match Snapshot::parse(&state) {
                 Ok(snapshot) => {
                     let (status, dialog) = mirror::apply_snapshot(&mut self.transcripts, snapshot);
@@ -389,8 +395,8 @@ impl Mirror {
                 }
                 self.set_notice(reason.describe().to_string());
             }
-            ClientEvent::Reconnecting { after_ms } => {
-                self.reconnecting = Some(after_ms);
+            ClientEvent::Reconnecting { .. } => {
+                self.reconnecting = true;
                 self.images_unanswered();
             }
             // The session's own end is handled where the list is kept.
@@ -515,7 +521,7 @@ impl Mirror {
         let mode = self.status.as_ref().map(|s| ModeView {
             label: mode_label(&s.mode),
             name: &s.mode,
-            settable: !s.modes.is_empty() && self.reconnecting.is_none(),
+            settable: !s.modes.is_empty() && !self.reconnecting,
         });
         let answerable = self.can_answer();
         let dialog = self.dialog.as_ref().map(|dialog| match dialog {
@@ -591,7 +597,7 @@ impl Mirror {
             mode_choices: self.mode_choices(),
             running: self.status.as_ref().is_some_and(|s| s.running),
             dialog,
-            reconnecting_in_ms: self.reconnecting,
+            reconnecting: self.reconnecting,
             images_allowed: self.images_allowed(),
             notice: app_notice.or(self.notice.as_ref().map(|n| n.text.as_str())),
             groups,

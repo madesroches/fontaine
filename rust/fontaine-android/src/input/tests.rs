@@ -5,6 +5,7 @@ use fontaine_remote::{AttachError, BindingScope, ClientEvent, ClientMsg, Control
 use super::*;
 use crate::app::fixtures::{binding, event, paired, session_key, ticket, up};
 use crate::composer_images::Thumb;
+use crate::mirror::LINK_DOWN;
 use serde_json::json;
 
 struct Rig {
@@ -471,6 +472,76 @@ fn a_refused_image_message_keeps_its_text_and_images() {
 }
 
 #[test]
+fn a_submit_while_reconnecting_keeps_the_image_draft_and_says_so() {
+    let mut rig = Rig::session();
+    with_images_host(&mut rig);
+    assert_eq!(rig.input().attach_image(vec![1, 2, 3], thumb()), Added::Yes);
+    rig.field.replace_all("look");
+    rig.chrome = Chrome::Composing;
+    rig.app.pause();
+    rig.tap(Tap::OpenSession(session_key(9)));
+    let effects = rig.tap(Tap::SubmitField);
+    assert!(effects.is_empty(), "{effects:?}");
+    assert_eq!(rig.field.as_str(), "look");
+    assert_eq!(rig.images.len(), 1);
+    assert!(!rig.images.is_sending());
+    assert_eq!(rig.app.view().notice, Some(LINK_DOWN));
+    assert_eq!(rig.chrome, Chrome::Composing);
+    rig.app.on_controller_event(up(9, 1));
+    let effects = rig.tap(Tap::SubmitField);
+    assert!(
+        effects.iter().any(|e| matches!(
+            e,
+            Effect::Perform(crate::app::Action::SendAll(frames)) if frames.len() == 2
+        )),
+        "{effects:?}"
+    );
+    assert!(rig.field.is_empty());
+    assert!(rig.images.is_sending());
+}
+
+#[test]
+fn a_submit_while_reconnecting_keeps_the_text_draft_and_says_so() {
+    let mut rig = Rig::session();
+    rig.field.replace_all("hello");
+    rig.chrome = Chrome::Composing;
+    rig.app.pause();
+    rig.tap(Tap::OpenSession(session_key(9)));
+    let effects = rig.tap(Tap::SubmitField);
+    assert!(effects.is_empty(), "{effects:?}");
+    assert_eq!(rig.field.as_str(), "hello");
+    assert_eq!(rig.app.view().notice, Some(LINK_DOWN));
+    assert_eq!(rig.chrome, Chrome::Composing);
+}
+
+#[test]
+fn an_over_limit_message_keeps_its_draft_with_the_limit_notice() {
+    let mut rig = Rig::session();
+    rig.field
+        .replace_all(&"x".repeat(fontaine_remote::MAX_MESSAGE_BYTES + 1));
+    rig.chrome = Chrome::Composing;
+    let effects = rig.tap(Tap::SubmitField);
+    assert!(effects.is_empty(), "{effects:?}");
+    assert_eq!(
+        rig.field.as_str().len(),
+        fontaine_remote::MAX_MESSAGE_BYTES + 1
+    );
+    assert!(rig.app.view().notice.expect("a notice").contains("limit"));
+    assert_eq!(rig.chrome, Chrome::Composing);
+}
+
+#[test]
+fn a_whitespace_only_submit_still_closes_the_composer() {
+    let mut rig = Rig::session();
+    rig.chrome = Chrome::Composing;
+    rig.field.replace_all("   ");
+    assert_eq!(rig.tap(Tap::SubmitField), [Effect::HideKeyboard]);
+    assert!(rig.field.is_empty());
+    assert_eq!(rig.chrome, Chrome::Reading);
+    assert_eq!(rig.app.view().notice, None);
+}
+
+#[test]
 fn leaving_a_session_drops_its_unsent_images() {
     let mut rig = Rig::session();
     picked(&mut rig);
@@ -598,7 +669,7 @@ fn a_sibling_redial_after_the_picker_keeps_the_image_message() {
     assert_eq!(rig.input().attach_image(vec![1, 2, 3], thumb()), Added::Yes);
     rig.field.replace_all("look");
     rig.app.picker_opened();
-    rig.app.pause();
+    rig.app.link_down();
     rig.app.resume(Instant::now());
     rig.app.on_controller_event(up(6, 1));
     rig.app.on_controller_event(up(5, 1));

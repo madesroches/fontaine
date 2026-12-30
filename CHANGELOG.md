@@ -442,6 +442,11 @@ All notable changes are recorded here. The format follows
   every draft, and `Esc` asks before discarding a changed draft. The models editor can now drop a
   model row, the roles screen takes PgUp/PgDn/Home/End, and every accounts and roles dialog text
   field takes Left, Right, Home, End and Delete around a visible caret (#1063).
+- The Android app keeps the session link up while the system image picker is open, so attaching an
+  image no longer drops the connection and delays sending: the controller and its sessions stay up
+  for the picker (bounded at a minute in the background), a Send tapped while the link is
+  reconnecting keeps the draft and its images with a notice instead of being swallowed, and the
+  status pill reads "reconnecting" instead of a frozen countdown (#1093).
 
 ## [0.2.0] - 2026-12-08
 
