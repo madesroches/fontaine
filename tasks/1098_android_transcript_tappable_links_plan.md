@@ -168,7 +168,9 @@ untouched: only an ordinary release tap reaches the link check.
 - `jni_bridge` gains `open_url(app, url) -> bool`, calling the activity's `openUrl(String)` by JNI,
   and an exported `Java_dev_fontaine_remote_FontaineActivity_nativeOpenFailed` that sets a static
   `AtomicBool`; `take_open_failed()` swaps it false, and `Activity::frame` calls
-  `self.input_mut().open_failed()` when it reads true (beside `drain_images`).
+  `self.input_mut().open_failed()` when it reads true (beside `drain_images`). `android_main`
+  discards `jni_bridge::take_open_failed()` at start-up beside `ime_bridge::take()` and
+  `image_bridge::take()`, so a previous activity instance's report cannot reach a new one.
 - `FontaineActivity.java` gains, beside `pickImages`:
 
   ```java
@@ -218,8 +220,9 @@ untouched: only an ordinary release tap reaches the link check.
    `draw_block`, draw linked parts, and route the release tap in `selection_gestures`.
 5. **Open path** — `input.rs`: `Tap::OpenLink`, `Effect::OpenUrl`, the `tap` arm, `open_failed`;
    `android/jni_bridge.rs`: `open_url`, the `nativeOpenFailed` export, `take_open_failed`;
-   `android/mod.rs`: the `Effect::OpenUrl` arm and the frame drain; `FontaineActivity.java`:
-   `openUrl` and `nativeOpenFailed`.
+   `android/mod.rs`: the `Effect::OpenUrl` arm, the frame drain, and the `take_open_failed()` reset
+   in `android_main`; `FontaineActivity.java`: `openUrl` and `nativeOpenFailed`;
+   `rust/fontaine-android/build-apk.sh`: add `nativeOpenFailed` to the exported-symbol loop.
 6. **Tests** — as under Testing Strategy.
 7. **Docs** — `docs/android.md` transcript section; `CHANGELOG.md` through the `pr` step.
 
@@ -243,6 +246,7 @@ untouched: only an ordinary release tap reaches the link check.
 - `rust/fontaine-android/src/android/jni_bridge.rs`
 - `rust/fontaine-android/src/android/mod.rs`
 - `rust/fontaine-android/java/dev/fontaine/remote/FontaineActivity.java`
+- `rust/fontaine-android/build-apk.sh`
 - `docs/android.md`
 - `CHANGELOG.md` (through the `pr` step)
 
@@ -321,7 +325,7 @@ All of the new logic is reachable with constructed inputs, so unit tests cover i
    (or, with the local SDK,
    `ANDROID_HOME=~/Android/sdk JAVA_HOME_17_X64=~/.local/jdk/jdk-17.0.21.1+2 rust/fontaine-android/build-apk.sh /tmp/fontaine-apk/fontaine-android.apk --debug-sign`):
    compiles the android-only layer and the Java activity that host tests do not compile. Expected:
-   clean clippy run and an APK.
+   clean clippy run and an APK whose `llvm-nm` export check includes `nativeOpenFailed`.
 2. On a phone paired to a session whose assistant reply has a bare URL and a `[docs](https://…)`
    markdown link: both are underlined in blue; tapping either opens the browser, and Back returns
    to the app. A link in a folding tool or reasoning card opens instead of folding; a long press on
