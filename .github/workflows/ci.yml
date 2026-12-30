@@ -832,6 +832,7 @@ jobs:
           prepare "$prep" 0.3.0 2026-12-20 >/dev/null
           grep -qx '## \[0.3.0\] - 2026-12-20' "$prep/CHANGELOG.md"
           [ "$(grep -c '^- entry ' "$prep/CHANGELOG.md")" -eq 2000 ]
+          : > "$work/cargo.log"
           mk_prep "$prep" 0.2.0 "$unrel"
           prepare_fails "$prep" 0.2.0
           prepare_fails "$prep" 0.1.9
