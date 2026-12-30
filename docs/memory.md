@@ -44,10 +44,12 @@ so every subdirectory and every worktree of a repository shares one store; outsi
 is the launch directory. The directory is created on first need, readable by you only (mode 0700,
 or a current-user-only ACL on Windows). A store directory that is a symlink is refused.
 
-`MEMORY.md` is a short index with one line per topic file, linking to it. Nothing else about the
-files is enforced. Only the first 200 lines or 25,000 bytes of the index, whichever is smaller,
-reach the prompt, with a warning when the index was cut; topic files are not loaded until the agent
-reads them. A `MEMORY.md` that is a symlink or not valid UTF-8 is refused with a warning.
+`MEMORY.md` is a short index with one line per topic file, linking to it — a hand-written
+`name.md` line is that file's line too, and the `memory` tool rewrites it as a link the next time
+it saves the topic. Nothing else about the files is enforced. Only the first 200 lines or 25,000
+bytes of the index, whichever is smaller, reach the prompt, with a warning when the index was cut;
+topic files are not loaded until the agent reads them. A `MEMORY.md` that is a symlink or not
+valid UTF-8 is refused with a warning.
 
 ## What the agent is told
 
@@ -68,7 +70,8 @@ out of the file index that completion and the ledger use, and the out-of-roots d
 The `memory` tool is how a note is saved: one call with `topic` (one line, at most 64
 characters) and `content` (markdown, at most 100,000 bytes) writes the topic file and keeps
 the `MEMORY.md` index line for it — replacing the line's link text in place when the topic
-already has a line, appending one when it does not. The file name is derived from `topic`,
+already has a line (a hand-written `name.md` entry becomes a link in place, its description
+kept), appending one when it does not. The file name is derived from `topic`,
 so the model never names a path and never edits the index by hand; that mechanical index
 bookkeeping is where fuzzy guardian soft-denies used to concentrate. Reads need no
 subcommand: the store is a workspace root, so `read`, `ls` and `glob` reach it at read-only
@@ -143,32 +146,39 @@ doctor_fix`, `tier = human`.
 
 `fontaine doctor` compares the store with its index and never changes either, unless you pass
 `--fix`: see [Curing](#curing). It checks the store
-for the current workspace, even with `[memory] auto = false`, and ignores links inside fenced code
-blocks and `http(s)` links.
+for the current workspace, even with `[memory] auto = false`, and ignores anything inside fenced
+code blocks — links and hand-written tokens alike — and `http(s)` links.
+
+An index line names a store file either as a Markdown link, `[text](name.md)`, or as a
+hand-written token, `` `name.md` `` or a bare `name.md`. A hand-written token counts only when it is
+one store file name: a token with a subdirectory part, such as `sub/name.md`, a URL or `..` is
+prose, not an entry, and a link inside an inline code span is not a link. A leading `./` and `\`
+separators are normalized away, so `` `./name.md` `` counts as `name.md` and collides with a link
+to it. The check, the repair and the `memory` tool read both styles as that file's reference.
 
 | Finding | Level |
 |---|---|
 | No store directory yet | ok |
 | The store is a link or not a directory; `MEMORY.md` is a link, not a regular file, unreadable or not UTF-8 | fail |
 | `MEMORY.md` is past the line or byte cap, with the number of lines that never reach the prompt | warn |
-| An index line links to a `*.md` file that does not exist, naming the line and target | fail |
-| An index line links to something a session never loads as a topic file: a directory, a nested path or a link | warn |
-| A topic file no index line links to | warn |
-| Two index lines link to the same file | warn |
+| An index line refers to a `*.md` file that does not exist, naming the line and target | fail |
+| An index line refers to something a session never loads as a topic file: a directory, a nested path or a link | warn |
+| A topic file no index line refers to | warn |
+| Two index lines refer to the same file | warn |
 | A link that leaves the store (another scheme, `..` or an absolute path); it is never followed or read | warn |
 
 ## Curing
 
 `fontaine doctor --fix` cures the mechanical findings of the [integrity checks](#integrity-checks)
 by rewriting `MEMORY.md` and nothing else: the topic files are never written and no configuration
-file is touched. It runs one pass per run — removing a dangling line that also linked a live topic
+file is touched. It runs one pass per run — removing a dangling line that also named a live topic
 turns that topic into an orphan, which the next `--fix` links.
 
 | Finding | What `--fix` does |
 |---|---|
-| An index line links to a `*.md` file that does not exist | Removes the whole line: the index line's own text is dropped, not rewritten. |
-| Two index lines link to the same file | Keeps the first line and removes each later one. |
-| A topic file no index line links to | Appends one index line linking it, with the file's stem as the link text and the file as the destination, showing the file's first line in the confirmation. |
+| An index line refers to a `*.md` file that does not exist | Removes the whole line: the index line's own text is dropped, not rewritten. |
+| Two index lines refer to the same file | Keeps the first line and removes each later one. |
+| A topic file no index line refers to | Appends one index line linking it, with the file's stem as the link text and the file as the destination, showing the file's first line in the confirmation. |
 
 These findings are report-only and stay as they are:
 
@@ -177,17 +187,21 @@ These findings are report-only and stay as they are:
 | No store directory yet | A repair never creates the store. |
 | The store or `MEMORY.md` is unusable | A link is never followed and a foreign directory is never rebuilt. |
 | `MEMORY.md` is past the line or byte cap | Only the lines within the prompt cap are examined, and the cap is not rewritten. |
-| An index line links to something a session never loads as a topic file | Deciding what that link should be is yours. |
+| An index line refers to something a session never loads as a topic file | Deciding what that reference should be is yours. |
 | A link that leaves the store | It is never followed. |
-| Two links to one file within a single line | The line is kept whole, so the finding stays reported. |
+| Two references to one file within a single line | The line is kept whole, so the finding stays reported. |
 
 An orphan is linked only when the line written is one the `memory` tool could have written: its
 name must be a topic slug, must not name the index or a Windows device name, must carry no Markdown
 link delimiter, and the index must not end inside an unclosed code fence. An orphan a line beyond
-the prompt cap already links is left alone, so a repair cannot write a second line for one file, and
+the prompt cap already names is left alone, so a repair cannot write a second line for one file, and
 an append that would cross the 200-line or 25,000-byte cap is not made — the removals the same run
 makes are applied first, so a shrinking index has room. Each of those is skipped with the reason,
 in the confirmation and on stderr.
+
+A hand-written token counts wherever it sits on an index line, so naming another topic file in a
+line's description makes that file a duplicate across lines: `--fix` keeps the earlier line and
+removes the later one, even when the later line is the file's real entry.
 
 Every edit is shown before it is made: the store path, the exact index line each removal drops,
 each line appended with the first line of its file, and the skips. `--fix` then asks `Apply these

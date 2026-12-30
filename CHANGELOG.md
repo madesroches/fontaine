@@ -484,6 +484,9 @@ All notable changes are recorded here. The format follows
   `thinking` header over a blank row for a provider's placeholder delta, and the line-oriented
   renderer and the Android app drop a blank reasoning block too. The card still coalesces the
   deltas that follow and a settled copy still settles it (#1101).
+- `fontaine doctor` and `doctor --fix` read a hand-written `name.md` index entry as a reference, so
+  a dangling or duplicated hand-written entry is reported and cured, and the `memory` tool rewrites
+  a hand-written line as a link instead of appending a second line for the same file (#1108).
 
 ## [0.2.0] - 2026-12-08
 

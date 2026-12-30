@@ -176,11 +176,54 @@ async fn a_memory_index_pointing_at_a_missing_file_fails() {
     let out = s.run(&["doctor"]).await;
     assert_eq!(out.code, Some(1), "{}", out.stdout);
     assert!(
-        out.stdout.contains("line 1 links to gone.md"),
+        out.stdout.contains("line 1 refers to gone.md"),
         "{}",
         out.stdout
     );
     assert!(out.stdout.contains("[warn] loose.md"), "{}", out.stdout);
+}
+
+#[tokio::test]
+async fn a_hand_written_dangling_memory_entry_fails_the_check() {
+    let s = sandbox();
+    let dir = memory_store(&s);
+    std::fs::write(dir.join("MEMORY.md"), "- `gone.md` — a topic\n").unwrap();
+    let out = s.run(&["doctor"]).await;
+    assert_eq!(out.code, Some(1), "{}", out.stdout);
+    assert!(
+        out.stdout
+            .contains("line 1 refers to gone.md, which does not exist"),
+        "{}",
+        out.stdout
+    );
+    assert!(
+        !out.stdout.contains("the index and the topic files agree"),
+        "{}",
+        out.stdout
+    );
+}
+
+#[tokio::test]
+async fn doctor_fix_refuses_a_hand_written_dangling_entry_when_stdin_is_not_a_terminal() {
+    let s = sandbox();
+    let dir = memory_store(&s);
+    std::fs::write(dir.join("MEMORY.md"), "- `gone.md` — a topic\n").unwrap();
+    let before = store_files(&dir);
+    let out = s.run(&["doctor", "--fix"]).await;
+    assert_eq!(out.code, Some(1), "{}\n{}", out.stdout, out.stderr);
+    assert!(
+        out.stderr.contains("without a terminal to confirm on"),
+        "{}",
+        out.stderr
+    );
+    assert!(
+        out.stdout
+            .contains("line 1 refers to gone.md, which does not exist"),
+        "{}",
+        out.stdout
+    );
+    assert_eq!(store_files(&dir), before);
+    assert!(!s.data.join("audit").exists());
 }
 
 #[tokio::test]
@@ -243,7 +286,7 @@ async fn doctor_fix_refuses_a_store_with_findings_when_stdin_is_not_a_terminal()
     // The report still renders, with the findings the repair would have cured.
     assert!(out.stdout.contains("Memory"), "{}", out.stdout);
     assert!(
-        out.stdout.contains("line 3 links to gone.md"),
+        out.stdout.contains("line 3 refers to gone.md"),
         "{}",
         out.stdout
     );
@@ -311,7 +354,7 @@ async fn doctor_fix_reports_the_store_and_no_fixed_row_when_nothing_was_applied(
         memory.iter().any(|f| f["detail"]
             .as_str()
             .unwrap()
-            .contains("line 1 links to gone.md")),
+            .contains("line 1 refers to gone.md")),
         "{memory:?}"
     );
     assert!(memory.iter().all(|f| f["subject"] != "fixed"), "{memory:?}");

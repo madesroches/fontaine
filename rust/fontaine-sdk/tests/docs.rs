@@ -80,6 +80,51 @@ fn prose_without_fences(text: &str) -> String {
     out
 }
 
+/// Where an inline code span opened by `run` backticks closes: the index just past the next
+/// run of exactly `run` backticks at or after `from`, or `None` when there is none.
+fn code_span_end(text: &str, from: usize, run: usize) -> Option<usize> {
+    let bytes = text.as_bytes();
+    let mut at = from;
+    while at < bytes.len() {
+        if bytes[at] == b'`' {
+            let len = bytes[at..].iter().take_while(|b| **b == b'`').count();
+            if len == run {
+                return Some(at + len);
+            }
+            at += len;
+        } else {
+            at += 1;
+        }
+    }
+    None
+}
+
+/// The text with every inline code span replaced by a space: a code span is not a link, as an
+/// unmatched backtick run is literal text, so `[text](name.md)` written in one names no file.
+fn without_code_spans(text: &str) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    loop {
+        let Some(at) = rest.find('`') else {
+            out.push_str(rest);
+            return out;
+        };
+        out.push_str(&rest[..at]);
+        let after = &rest[at..];
+        let run = after.len() - after.trim_start_matches('`').len();
+        match code_span_end(after, run, run) {
+            Some(end) => {
+                out.push(' ');
+                rest = &after[end..];
+            }
+            None => {
+                out.push_str(&after[..run]);
+                rest = &after[run..];
+            }
+        }
+    }
+}
+
 #[test]
 fn every_toml_block_validates() {
     let root = repo_root();
@@ -135,7 +180,7 @@ fn every_relative_link_resolves() {
     let root = repo_root();
     for file in checked_files(&root) {
         let text = std::fs::read_to_string(&file).unwrap();
-        let prose = prose_without_fences(&text);
+        let prose = without_code_spans(&prose_without_fences(&text));
         let mut rest = prose.as_str();
         while let Some(start) = rest.find("](") {
             let after = &rest[start + 2..];

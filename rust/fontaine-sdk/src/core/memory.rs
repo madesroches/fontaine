@@ -6,6 +6,7 @@
 
 use std::fmt::Write as _;
 use std::io::{self, BufRead, Read, Write};
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -222,10 +223,11 @@ fn is_windows_device_name(stem: &str) -> bool {
 /// What a [`save`] did to the index line of the topic.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LineState {
-    /// The index had no line linking the file; one was appended.
+    /// The index had no line naming the file; one was appended.
     Added,
-    /// The line linking the file had its link text replaced with the topic and its
-    /// destination with the generated file; the 1-based line kept its position.
+    /// The line naming the file was rewritten in place: its link text set to the topic and its
+    /// destination to the generated file, or its hand-written token replaced with
+    /// `[topic](file)`. The 1-based line kept its position.
     Updated(usize),
     /// The index already linked the file under this topic; nothing changed.
     Unchanged,
@@ -357,8 +359,8 @@ fn read_index_text(path: &Path) -> io::Result<Option<String>> {
     })
 }
 
-/// A link target read the way `check` reads one: `./` components away and `\` as `/`, so
-/// `./commands.md` and `commands.md` are one topic.
+/// A link target or a hand-written token read the way `check` reads one: `./` components away
+/// and `\` as `/`, so `./commands.md` and `commands.md` are one topic.
 fn normalized_target(target: &str) -> String {
     Path::new(target)
         .components()
@@ -368,59 +370,193 @@ fn normalized_target(target: &str) -> String {
         .replace('\\', "/")
 }
 
-/// The byte spans of the link text and of the destination path inside the first
-/// `[text](target)` on `line` whose destination, read the way `check` reads it, is `wanted`
-/// (ignoring case). The destination span covers only the path: a `#fragment`, a title and
-/// any angle brackets around the path stay in place when a save rewrites the path.
-/// A save rewrites the text to the topic and the path to the generated file, keeping the
-/// line's place in the index.
-fn matching_link_spans(
-    line: &str,
-    wanted: &str,
-) -> Option<(std::ops::Range<usize>, std::ops::Range<usize>)> {
+/// How an index line names a store file, with the byte spans a save rewrites.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum ReferenceKind {
+    /// `[text](target)`: the link text and the destination path, so a `#fragment`, a title or
+    /// `<…>` around the path stay in place when a save rewrites the path.
+    Link {
+        text: Range<usize>,
+        dest: Range<usize>,
+    },
+    /// A hand-written token: the whole inline code span, backticks included, or the bare run.
+    Token { span: Range<usize> },
+}
+
+/// One way an index line names a store file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Reference {
+    /// The target as the line writes it, without a title or `#fragment`.
+    target: String,
+    kind: ReferenceKind,
+}
+
+impl Reference {
+    /// Whether the reference names `file`, read the way `check` reads a target (ignoring case).
+    fn names(&self, file: &str) -> bool {
+        normalized_target(&self.target).eq_ignore_ascii_case(file)
+    }
+}
+
+/// The name characters a bare token runs over: ASCII alphanumerics plus the punctuation a file
+/// name is made of. Keeping `*`, `:` and space out of the run is what leaves `logs/*.md`,
+/// `https://x/a.md` and `README.md.` as one rejected token rather than a false file name.
+fn is_name_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | '/' | '\\')
+}
+
+/// The store file a hand-written token names, or `None` when it names none: read the way a link
+/// target is (`./` away, `\` as `/`), the whole token must consist only of the bare run's name
+/// characters (no whitespace or other punctuation), and be one plain file name — no directory
+/// part, no scheme, no `..` — whose suffix is `.md` ignoring ASCII case, with something that is
+/// not a dot before the extension. `.md` alone, `..md` and `foo.mdbar` name nothing.
+fn token_target(token: &str) -> Option<String> {
+    if token.is_empty() || !token.chars().all(is_name_char) {
+        return None;
+    }
+    if escapes_store(token) {
+        return None;
+    }
+    let name = normalized_target(token);
+    if name.contains('/') {
+        return None;
+    }
+    let at = name.len().checked_sub(3)?;
+    if !name.as_bytes()[at..].eq_ignore_ascii_case(b".md") {
+        return None;
+    }
+    let stem = &name[..at];
+    if stem.is_empty() || stem.ends_with('.') {
+        return None;
+    }
+    Some(name)
+}
+
+/// What scanning a `[` found: the link and where scanning resumes after it, or only where it
+/// resumes when the bracket does not start a link.
+enum LinkStep {
+    Link(Reference, usize),
+    Next(usize),
+}
+
+/// Reads a `[text](target)` link starting at `open`, a `[`. A `](` with no closing `)` is not a
+/// link and scanning resumes after the `(`. The destination span covers only the path, so a
+/// `#fragment`, a title and any angle brackets around the path stay in place when a save
+/// rewrites the path.
+fn link_at(line: &str, open: usize) -> LinkStep {
     let bytes = line.as_bytes();
-    let mut open: Option<usize> = None;
-    let mut i = 0;
-    while i < bytes.len() {
-        match bytes[i] {
-            b'[' => {
-                open = Some(i + 1);
-                i += 1;
+    let Some(close) = bytes[open + 1..].iter().position(|b| *b == b']') else {
+        return LinkStep::Next(open + 1);
+    };
+    let close = open + 1 + close;
+    if bytes.get(close + 1) != Some(&b'(') {
+        return LinkStep::Next(open + 1);
+    }
+    let inner_start = close + 2;
+    let Some(end) = bytes[inner_start..].iter().position(|b| *b == b')') else {
+        return LinkStep::Next(inner_start);
+    };
+    let inner_end = inner_start + end;
+    let inner = &line[inner_start..inner_end];
+    let trimmed = inner.trim();
+    let lead = inner.len() - inner.trim_start().len();
+    let (token_start, token) = match trimmed.strip_prefix('<') {
+        Some(angled) => (
+            inner_start + lead + 1,
+            angled.split('>').next().unwrap_or_default(),
+        ),
+        None => (
+            inner_start + lead,
+            trimmed.split_whitespace().next().unwrap_or_default(),
+        ),
+    };
+    let path = token.split('#').next().unwrap_or_default();
+    if path.is_empty() {
+        return LinkStep::Next(inner_end + 1);
+    }
+    LinkStep::Link(
+        Reference {
+            target: path.to_string(),
+            kind: ReferenceKind::Link {
+                text: open + 1..close,
+                dest: token_start..token_start + path.len(),
+            },
+        },
+        inner_end + 1,
+    )
+}
+
+/// Where a code span opened by `run` backticks ends: the index just past the next run of
+/// exactly `run` backticks at or after `from`, or `None` when there is none.
+fn code_span_end(bytes: &[u8], from: usize, run: usize) -> Option<usize> {
+    let mut at = from;
+    while at < bytes.len() {
+        if bytes[at] == b'`' {
+            let len = bytes[at..].iter().take_while(|b| **b == b'`').count();
+            if len == run {
+                return Some(at + len);
             }
-            b']' if open.is_some() => {
-                let text_start = open.take().expect("checked by the guard");
-                if bytes.get(i + 1) == Some(&b'(') {
-                    let inner_start = i + 2;
-                    if let Some(rel) = bytes[inner_start..].iter().position(|b| *b == b')') {
-                        let inner_end = inner_start + rel;
-                        let inner = &line[inner_start..inner_end];
-                        let trimmed = inner.trim();
-                        let lead = inner.len() - inner.trim_start().len();
-                        let (token_start, token) = match trimmed.strip_prefix('<') {
-                            Some(angled) => (
-                                inner_start + lead + 1,
-                                angled.split('>').next().unwrap_or_default(),
-                            ),
-                            None => (
-                                inner_start + lead,
-                                trimmed.split_whitespace().next().unwrap_or_default(),
-                            ),
-                        };
-                        let path = token.split('#').next().unwrap_or_default();
-                        if !path.is_empty() && normalized_target(path).eq_ignore_ascii_case(wanted)
-                        {
-                            return Some((text_start..i, token_start..token_start + path.len()));
-                        }
-                        i = inner_end + 1;
-                        continue;
-                    }
-                }
-                i += 1;
-            }
-            _ => i += 1,
+            at += len;
+        } else {
+            at += 1;
         }
     }
     None
+}
+
+/// Every reference on one index line, in the order the line makes them. One left-to-right pass
+/// takes three things whole, so none is read a second time inside another: a
+/// `[text](target)` link, an inline code span, and a bare run of name characters.
+fn references(line: &str) -> Vec<Reference> {
+    let bytes = line.as_bytes();
+    let mut found = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'[' {
+            match link_at(line, i) {
+                LinkStep::Link(reference, next) => {
+                    found.push(reference);
+                    i = next;
+                }
+                LinkStep::Next(next) => i = next,
+            }
+            continue;
+        }
+        if bytes[i] == b'`' {
+            let run = bytes[i..].iter().take_while(|b| **b == b'`').count();
+            match code_span_end(bytes, i + run, run) {
+                Some(end) => {
+                    let inner = line[i + run..end - run].trim();
+                    if token_target(inner).is_some() {
+                        found.push(Reference {
+                            target: inner.to_string(),
+                            kind: ReferenceKind::Token { span: i..end },
+                        });
+                    }
+                    i = end;
+                }
+                // A run with no closing run of its length is literal text.
+                None => i += run,
+            }
+            continue;
+        }
+        if is_name_char(bytes[i] as char) {
+            let start = i;
+            while i < bytes.len() && is_name_char(bytes[i] as char) {
+                i += 1;
+            }
+            let run = &line[start..i];
+            if token_target(run).is_some() {
+                found.push(Reference {
+                    target: run.to_string(),
+                    kind: ReferenceKind::Token { span: start..i },
+                });
+            }
+            continue;
+        }
+        i += 1;
+    }
+    found
 }
 
 /// Why a topic cannot name a store file.
@@ -492,8 +628,9 @@ pub fn validate_topic(topic: &str) -> io::Result<()> {
 /// index are read and the new index text built, so an index that cannot be read or
 /// rewritten — a link, not UTF-8, too large — refuses the save with the note still on disk
 /// exactly as it was. Only then is the topic file replaced atomically, then `MEMORY.md`'s
-/// line for it — the line whose link target is the file, ignoring case, gets the topic as
-/// its new link text and the file as its destination in place, anything else appends one.
+/// line for it — the first line holding a reference that names the file, ignoring case, that
+/// reference rewritten in place: a link takes the topic as its new link text and the file as
+/// its destination, a hand-written token becomes that link; anything else appends one.
 /// An index write that fails even so rolls the topic file back to its previous content,
 /// best-effort. Two sessions saving at once are last-writer-wins on the index, as with raw
 /// edits; the atomic renames keep individual files whole. The index caps are a warning, not a
@@ -526,20 +663,29 @@ pub fn save(dir: &Path, topic: &str, content: &str) -> io::Result<Saved> {
         }
         if !found
             && !skippable
-            && let Some((text_span, dest_span)) = matching_link_spans(line, &file)
+            && let Some(reference) = references(line).into_iter().find(|r| r.names(&file))
         {
             found = true;
-            // Only the link text and the path are rewritten; the `](` between
-            // them, the brackets of an angled destination and any `#fragment`
-            // or title after the path stay exactly where they were.
-            let updated = format!(
-                "{}{}{}{}{}",
-                &line[..text_span.start],
-                topic,
-                &line[text_span.end..dest_span.start],
-                file,
-                &line[dest_span.end..]
-            );
+            let updated = match reference.kind {
+                // Only the link text and the path are rewritten; the `](` between
+                // them, the brackets of an angled destination and any `#fragment`
+                // or title after the path stay exactly where they were.
+                ReferenceKind::Link { text, dest } => format!(
+                    "{}{}{}{}{}",
+                    &line[..text.start],
+                    topic,
+                    &line[text.end..dest.start],
+                    file,
+                    &line[dest.end..]
+                ),
+                // A hand-written token is normalized in place: the entry the save would have
+                // written replaces it, and the rest of the line keeps its place.
+                ReferenceKind::Token { span } => format!(
+                    "{}[{topic}]({file}){}",
+                    &line[..span.start],
+                    &line[span.end..]
+                ),
+            };
             if updated == line {
                 state = LineState::Unchanged;
                 out.push_str(line);
@@ -655,57 +801,21 @@ pub enum MemoryFinding {
     IndexUnusable { reason: String },
     /// `MEMORY.md` is longer than the prompt takes; the rest never reaches the model.
     IndexTruncated { lines_beyond: usize },
-    /// An index line links to a topic file that does not exist.
+    /// An index line refers to a topic file that does not exist.
     DanglingEntry { line: usize, target: String },
-    /// An index line links to something that exists but that a session never loads as a topic
+    /// An index line refers to something that exists but that a session never loads as a topic
     /// file: a directory, a nested path or a link.
     UnloadedTarget {
         line: usize,
         target: String,
         is_link: bool,
     },
-    /// A topic file no index line links to.
+    /// A topic file no index line refers to.
     OrphanFile { file: String },
-    /// Several index lines link to the same file.
+    /// Several index lines refer to the same file.
     DuplicateEntry { target: String, lines: Vec<usize> },
     /// A link that leaves the store (another scheme, `..` or an absolute path); never followed.
     EscapingLink { line: usize, target: String },
-}
-
-/// The destination of each inline `[text](target)` link on a line, without a title or a
-/// `#fragment`.
-fn link_targets(line: &str) -> Vec<String> {
-    let mut targets = Vec::new();
-    let mut rest = line;
-    let mut open_seen = false;
-    while let Some(at) = rest.find(['[', ']']) {
-        let tail = &rest[at..];
-        if let Some(after_open) = tail.strip_prefix('[') {
-            open_seen = true;
-            rest = after_open;
-            continue;
-        }
-        let after = &tail[1..];
-        let opened = std::mem::take(&mut open_seen);
-        let Some(inner) = after.strip_prefix('(').filter(|_| opened) else {
-            rest = after;
-            continue;
-        };
-        let Some(end) = inner.find(')') else {
-            break;
-        };
-        let raw = inner[..end].trim();
-        let raw = match raw.strip_prefix('<') {
-            Some(angled) => angled.split('>').next().unwrap_or_default(),
-            None => raw.split_whitespace().next().unwrap_or_default(),
-        };
-        let target = raw.split('#').next().unwrap_or_default();
-        if !target.is_empty() {
-            targets.push(target.to_string());
-        }
-        rest = &inner[end + 1..];
-    }
-    targets
 }
 
 fn has_scheme(target: &str) -> bool {
@@ -734,8 +844,9 @@ fn escapes_store(target: &str) -> bool {
             .any(|c| matches!(c, std::path::Component::ParentDir))
 }
 
-/// How the index treats one link target: the web, out of the store, not a `.md` file, or a store
-/// file named the way `check` reads it.
+/// How the index treats one reference target: the web, out of the store, not a `.md` file, or a
+/// store file named the way `check` reads it. A hand-written token that passed [`token_target`]
+/// is always a store file.
 enum TargetKind {
     Web,
     Escaping,
@@ -815,7 +926,8 @@ fn read_index(path: &Path) -> IndexRead {
 }
 
 /// Compares the store at `dir` with its `MEMORY.md`: whether the index loads, whether it stays
-/// within what the prompt takes, and whether its links and the topic files agree. Reads only.
+/// within what the prompt takes, and whether the files its references name and the topic files
+/// agree. Reads only.
 pub fn check(dir: &Path) -> Vec<MemoryFinding> {
     use MemoryFinding::*;
     match std::fs::symlink_metadata(dir) {
@@ -860,7 +972,7 @@ pub fn check(dir: &Path) -> Vec<MemoryFinding> {
             fence = Some(open);
             continue;
         }
-        for target in link_targets(text) {
+        for Reference { target, .. } in references(text) {
             let name = match classify_target(&target) {
                 TargetKind::Web | TargetKind::Untracked => continue,
                 TargetKind::Escaping => {
@@ -920,7 +1032,7 @@ pub fn check(dir: &Path) -> Vec<MemoryFinding> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Edit {
     /// Delete a whole index line: the 1-based line number, its exact text, and the store files
-    /// it linked (the finding's target and any other link on the line), normalized with
+    /// it named (the finding's target and any other reference on the line), normalized with
     /// `normalized_target`.
     Remove {
         line: usize,
@@ -980,11 +1092,12 @@ impl RepairPlan {
     }
 }
 
-/// The store files a line links, read the way `check` reads them: web links, links out of the
-/// store and targets that are not `.md` files are left out, the rest normalized and deduplicated.
+/// The store files a line names, read the way `check` reads them: web links, references out of
+/// the store and targets that are not `.md` files are left out, the rest normalized and
+/// deduplicated.
 fn tracked_targets(line: &str) -> Vec<String> {
     let mut targets: Vec<String> = Vec::new();
-    for target in link_targets(line) {
+    for Reference { target, .. } in references(line) {
         let TargetKind::Tracked(name) = classify_target(&target) else {
             continue;
         };
@@ -1026,7 +1139,7 @@ fn orphan_name_problem(stem: &str, file: &str) -> Option<String> {
     (slug(stem).as_deref() != Some(file)).then(|| "its name is not a topic slug".to_string())
 }
 
-/// The lowercased names of the `.md` files the index text links outside fenced code, and
+/// The lowercased names of the `.md` files the index text names outside fenced code, and
 /// whether the text ends inside an unclosed fence.
 fn scan_index(text: &str) -> (std::collections::BTreeSet<String>, bool) {
     let mut linked = std::collections::BTreeSet::new();
@@ -1042,7 +1155,7 @@ fn scan_index(text: &str) -> (std::collections::BTreeSet<String>, bool) {
             fence = Some(open);
             continue;
         }
-        for target in link_targets(line) {
+        for Reference { target, .. } in references(line) {
             if let TargetKind::Tracked(name) = classify_target(&target) {
                 linked.insert(name.to_lowercase());
             }
@@ -1116,8 +1229,8 @@ pub fn plan_repair(dir: &Path) -> io::Result<RepairPlan> {
         text.push_str(raw);
     }
 
-    // The whole post-removal index, not the capped prefix `check` reads: a link beyond the cap
-    // still counts, so an append cannot write a second line for the same file.
+    // The whole post-removal index, not the capped prefix `check` reads: a reference beyond the
+    // cap still counts, so an append cannot write a second line for the same file.
     let (linked, fence_open) = scan_index(&text);
     let mut skipped: Vec<Skipped> = Vec::new();
     for finding in &findings {
@@ -1130,7 +1243,7 @@ pub fn plan_repair(dir: &Path) -> io::Result<RepairPlan> {
             }
             linked
                 .contains(&file.to_lowercase())
-                .then(|| "a line beyond the prompt cap already links it".to_string())
+                .then(|| "a line beyond the prompt cap already names it".to_string())
         });
         if let Some(reason) = skip {
             skipped.push(Skipped {
@@ -1647,12 +1760,162 @@ mod tests {
     }
 
     #[test]
-    fn link_extraction_handles_titles_angles_and_several_per_line() {
+    fn a_hand_written_dangling_entry_is_flagged_like_a_link() {
+        let (_tmp, dir) = store();
+        index(&dir, "- `gone.md` — a topic\n");
         assert_eq!(
-            link_targets("[a](a.md \"t\") and [b](<b c.md>) [no]( ) text](x.md)"),
-            ["a.md", "b c.md"]
+            check(&dir),
+            [MemoryFinding::DanglingEntry {
+                line: 1,
+                target: "gone.md".into()
+            }]
         );
-        assert!(link_targets("no links (here)").is_empty());
+
+        let (_tmp, dir) = store();
+        index(&dir, "- gone.md — a topic\n");
+        assert_eq!(
+            check(&dir),
+            [MemoryFinding::DanglingEntry {
+                line: 1,
+                target: "gone.md".into()
+            }]
+        );
+    }
+
+    #[test]
+    fn a_hand_written_entry_and_a_link_to_one_file_are_a_duplicate() {
+        let (_tmp, dir) = store();
+        topic(&dir, "a.md");
+        index(&dir, "`a.md` — the note\n- [a](a.md)\n");
+        assert_eq!(
+            check(&dir),
+            [MemoryFinding::DuplicateEntry {
+                target: "a.md".into(),
+                lines: vec![1, 2]
+            }]
+        );
+    }
+
+    #[test]
+    fn a_hand_written_entry_for_an_existing_file_is_not_an_orphan() {
+        let (_tmp, dir) = store();
+        topic(&dir, "a.md");
+        index(&dir, "- a.md — the note\n");
+        assert_eq!(check(&dir), []);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_hand_written_name_of_a_link_is_never_loaded() {
+        let (tmp, dir) = store();
+        let outside = tmp.path().join("outside.md");
+        std::fs::write(&outside, "x").unwrap();
+        std::os::unix::fs::symlink(&outside, dir.join("l.md")).unwrap();
+        index(&dir, "- `l.md`\n");
+        assert_eq!(
+            check(&dir),
+            [MemoryFinding::UnloadedTarget {
+                line: 1,
+                target: "l.md".into(),
+                is_link: true
+            }]
+        );
+    }
+
+    #[test]
+    fn a_hand_written_name_inside_fenced_code_is_ignored() {
+        let (_tmp, dir) = store();
+        index(&dir, "```md\n- `gone.md`\n```\n");
+        assert_eq!(check(&dir), []);
+    }
+
+    fn targets(line: &str) -> Vec<String> {
+        references(line).into_iter().map(|r| r.target).collect()
+    }
+
+    #[test]
+    fn references_take_links_whole_and_read_hand_written_names_too() {
+        let line = "[a](a.md \"t\") and [b](<b c.md>) [no]( ) text](x.md)";
+        let found = references(line);
+        assert_eq!(
+            found.iter().map(|r| r.target.as_str()).collect::<Vec<_>>(),
+            ["a.md", "b c.md", "x.md"]
+        );
+        let ReferenceKind::Link { text, dest } = &found[0].kind else {
+            panic!("{:?}", found[0]);
+        };
+        assert_eq!(&line[text.clone()], "a");
+        assert_eq!(&line[dest.clone()], "a.md");
+        let ReferenceKind::Link { text, dest } = &found[1].kind else {
+            panic!("{:?}", found[1]);
+        };
+        assert_eq!(&line[text.clone()], "b");
+        assert_eq!(&line[dest.clone()], "b c.md");
+        let ReferenceKind::Token { span } = &found[2].kind else {
+            panic!("{:?}", found[2]);
+        };
+        assert_eq!(&line[span.clone()], "x.md");
+        assert!(references("no links (here)").is_empty());
+    }
+
+    #[test]
+    fn a_link_is_one_reference_whatever_its_text_says() {
+        assert_eq!(targets("- [Commands](commands.md)"), ["commands.md"]);
+        assert_eq!(targets("- [commands.md](commands.md)"), ["commands.md"]);
+        let found = references("- [commands.md](commands.md)");
+        assert!(matches!(
+            found[..],
+            [Reference {
+                kind: ReferenceKind::Link { .. },
+                ..
+            }]
+        ));
+    }
+
+    #[test]
+    fn a_hand_written_name_is_a_reference_as_the_line_writes_it() {
+        assert_eq!(targets("`gone.md`"), ["gone.md"]);
+        assert_eq!(targets("gone.md"), ["gone.md"]);
+        assert_eq!(targets("`./gone.md`"), ["./gone.md"]);
+        assert_eq!(targets("`Gone.MD`"), ["Gone.MD"]);
+        assert_eq!(
+            references("- `gone.md` — a topic"),
+            [Reference {
+                target: "gone.md".into(),
+                kind: ReferenceKind::Token { span: 2..11 },
+            }]
+        );
+        assert_eq!(
+            targets("see ./gone.md and `gone.md`"),
+            ["./gone.md", "gone.md"]
+        );
+    }
+
+    #[test]
+    fn prose_that_names_no_store_file_is_not_a_reference() {
+        for line in [
+            "`cp a.md b.md`",
+            "`docs/guide.md`",
+            "../README.md",
+            "https://x/a.md",
+            ".md",
+            "..md",
+            "notes.txt",
+            "foo.mdbar",
+            "`[a](a.md)`",
+        ] {
+            assert!(
+                references(line).is_empty(),
+                "{line}: {:?}",
+                references(line)
+            );
+        }
+    }
+
+    #[test]
+    fn an_unterminated_backtick_run_is_literal_text() {
+        assert_eq!(targets("`open gone.md"), ["gone.md"]);
+        assert_eq!(targets("``a.md `b.md`"), ["a.md", "b.md"]);
     }
 
     #[test]
@@ -1838,6 +2101,73 @@ mod tests {
         assert_eq!(
             std::fs::read_to_string(dir.join(INDEX_FILE)).unwrap(),
             "- [Commands](<commands.md#build>)\n- [Beta](<beta.md> \"Beta notes\")\n"
+        );
+    }
+
+    #[test]
+    fn a_save_rewrites_a_hand_written_entry_in_place() {
+        let (_tmp, dir) = store();
+        std::fs::write(dir.join(INDEX_FILE), "- `topic.md` — a topic\n").unwrap();
+        let saved = save(&dir, "Topic", "x\n").unwrap();
+        assert_eq!(saved.index, LineState::Updated(1));
+        assert_eq!(
+            std::fs::read_to_string(dir.join(INDEX_FILE)).unwrap(),
+            "- [Topic](topic.md) — a topic\n"
+        );
+        assert_eq!(check(&dir), []);
+    }
+
+    #[test]
+    fn a_save_rewrites_a_bare_hand_written_entry_in_place() {
+        let (_tmp, dir) = store();
+        std::fs::write(dir.join(INDEX_FILE), "- topic.md — a topic\n").unwrap();
+        let saved = save(&dir, "Topic", "x\n").unwrap();
+        assert_eq!(saved.index, LineState::Updated(1));
+        assert_eq!(
+            std::fs::read_to_string(dir.join(INDEX_FILE)).unwrap(),
+            "- [Topic](topic.md) — a topic\n"
+        );
+        assert_eq!(check(&dir), []);
+    }
+
+    #[test]
+    fn a_hand_written_entry_on_a_later_line_reports_its_line() {
+        let (_tmp, dir) = store();
+        topic(&dir, "alpha.md");
+        std::fs::write(
+            dir.join(INDEX_FILE),
+            "- [Alpha](alpha.md)\n- `topic.md` note\n",
+        )
+        .unwrap();
+        let saved = save(&dir, "Topic", "x\n").unwrap();
+        assert_eq!(saved.index, LineState::Updated(2));
+        assert_eq!(
+            std::fs::read_to_string(dir.join(INDEX_FILE)).unwrap(),
+            "- [Alpha](alpha.md)\n- [Topic](topic.md) note\n"
+        );
+    }
+
+    #[test]
+    fn a_hand_written_entry_in_another_case_is_rewritten_to_the_generated_file() {
+        let (_tmp, dir) = store();
+        std::fs::write(dir.join(INDEX_FILE), "- `Topic.MD` — a topic\n").unwrap();
+        let saved = save(&dir, "Topic", "x\n").unwrap();
+        assert_eq!(saved.index, LineState::Updated(1));
+        assert_eq!(
+            std::fs::read_to_string(dir.join(INDEX_FILE)).unwrap(),
+            "- [Topic](topic.md) — a topic\n"
+        );
+    }
+
+    #[test]
+    fn a_hand_written_entry_inside_a_fence_is_left_alone_and_a_link_is_appended() {
+        let (_tmp, dir) = store();
+        std::fs::write(dir.join(INDEX_FILE), "```md\n- `topic.md`\n```\n").unwrap();
+        let saved = save(&dir, "Topic", "x\n").unwrap();
+        assert_eq!(saved.index, LineState::Added);
+        assert_eq!(
+            std::fs::read_to_string(dir.join(INDEX_FILE)).unwrap(),
+            "```md\n- `topic.md`\n```\n- [Topic](topic.md)\n"
         );
     }
 
@@ -2161,6 +2491,85 @@ mod tests {
     }
 
     #[test]
+    fn a_hand_written_dangling_line_is_removed_whole() {
+        let (_tmp, dir) = store();
+        index(&dir, "- `gone.md` — a topic\n");
+        let plan = plan(&dir);
+        assert_eq!(
+            plan.edits(),
+            [Edit::Remove {
+                line: 1,
+                text: "- `gone.md` — a topic".into(),
+                targets: vec!["gone.md".into()],
+            }]
+        );
+        apply_repair(&plan).unwrap();
+        assert_eq!(std::fs::read_to_string(dir.join(INDEX_FILE)).unwrap(), "");
+        assert_eq!(check(&dir), []);
+    }
+
+    #[test]
+    fn a_hand_written_entry_and_a_link_to_one_file_keep_the_first_line() {
+        let (_tmp, dir) = store();
+        topic(&dir, "a.md");
+        index(&dir, "- `a.md` — the note\n- [a](a.md)\n");
+        let plan = plan(&dir);
+        assert_eq!(
+            plan.edits(),
+            [Edit::Remove {
+                line: 2,
+                text: "- [a](a.md)".into(),
+                targets: vec!["a.md".into()],
+            }]
+        );
+        apply_repair(&plan).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(dir.join(INDEX_FILE)).unwrap(),
+            "- `a.md` — the note\n"
+        );
+        assert_eq!(check(&dir), []);
+    }
+
+    #[test]
+    fn a_hand_written_entry_keeps_its_file_from_being_an_orphan() {
+        let (_tmp, dir) = store();
+        topic(&dir, "a.md");
+        index(&dir, "- a.md — the note\n");
+        let plan = plan(&dir);
+        assert!(plan.edits().is_empty(), "{:?}", plan.edits());
+        assert!(plan.skipped().is_empty(), "{:?}", plan.skipped());
+    }
+
+    #[test]
+    fn a_hand_written_line_beyond_the_cap_names_the_orphan() {
+        let (_tmp, dir) = store();
+        std::fs::write(dir.join("notes.md"), "x\n").unwrap();
+        let mut text: String = (0..MAX_INDEX_LINES)
+            .map(|i| format!("line {i}\n"))
+            .collect();
+        text.push_str("- notes.md — the note\n");
+        index(&dir, &text);
+        assert_eq!(
+            check(&dir),
+            [
+                MemoryFinding::IndexTruncated { lines_beyond: 1 },
+                MemoryFinding::OrphanFile {
+                    file: "notes.md".into()
+                }
+            ]
+        );
+        let plan = plan(&dir);
+        assert!(plan.edits().is_empty());
+        assert_eq!(
+            skip_reasons(&plan),
+            [skip_of(
+                "notes.md",
+                "a line beyond the prompt cap already names it"
+            )]
+        );
+    }
+
+    #[test]
     fn a_remove_edit_carries_every_target_its_line_linked() {
         let (_tmp, dir) = store();
         topic(&dir, "live.md");
@@ -2331,7 +2740,7 @@ mod tests {
             skip_reasons(&plan),
             [skip_of(
                 "notes.md",
-                "a line beyond the prompt cap already links it"
+                "a line beyond the prompt cap already names it"
             )]
         );
     }
