@@ -82,7 +82,14 @@ pub enum JobError {
     /// Subagents together already run [`MAX_RUNNING_SUBAGENTS`] jobs.
     TooManyForSubagents,
     NotRoot,
+    /// The program that runs the job could not be started.
     Spawn {
+        /// The program, as the launch path names it.
+        program: String,
+        source: io::Error,
+    },
+    /// The thread that runs the job could not be started.
+    ThreadSpawn {
         source: io::Error,
     },
 }
@@ -105,7 +112,8 @@ impl fmt::Display for JobError {
                  together; wait for one to end"
             ),
             JobError::NotRoot => write!(f, "only the main agent runs background jobs"),
-            JobError::Spawn { .. } => write!(f, "could not run sh"),
+            JobError::Spawn { program, .. } => write!(f, "could not run {program}"),
+            JobError::ThreadSpawn { .. } => write!(f, "could not start the job"),
         }
     }
 }
@@ -113,7 +121,7 @@ impl fmt::Display for JobError {
 impl std::error::Error for JobError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            JobError::Spawn { source } => Some(source),
+            JobError::Spawn { source, .. } | JobError::ThreadSpawn { source } => Some(source),
             _ => None,
         }
     }
@@ -976,7 +984,7 @@ impl Jobs {
             }
             Err(source) => {
                 lock(&self.shared.inner, "job registry").remove(&id);
-                Err(JobError::Spawn { source })
+                Err(JobError::ThreadSpawn { source })
             }
         }
     }

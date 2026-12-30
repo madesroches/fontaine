@@ -281,16 +281,16 @@ given (the primary root at the start); `sh -c` when no bash was found.
   `PATH` Fontaine started with, as an absolute path, so bash syntax a skill or a prompt assumes
   (here-strings, `$'…'`, `[[ … ]]`, arrays, `set -o pipefail`) works. With no bash in that `PATH` the
   shell is `sh -c`. `FONTAINE_SHELL_PATH` names the shell and overrides the search; it must be an
-  absolute path to a file whose name without its extension is `bash` or `sh`, and any other value stops startup with
-  exit code 2, because a command is read as bash before it runs and a shell with other expansions,
-  such as zsh's `=name`, would run text that was read as literal words. The `PATH` searched is
-  the one Fontaine started with, never [`[env]`](configuration.md#env), so a configured `PATH` entry
-  cannot swap the interpreter. [Hook](hooks.md) commands, the [status line](tui.md#custom-status-line),
-  [`!` commands](tui.md#shell-commands) and a [skill](extensions.md#skills)'s `!` lines run the same
-  shell. A call sees the shell's name, `bash` or `sh`, as `$0`. Bash runs without rc files and with
-  no `pipefail`; `BASH_ENV` and exported functions in the environment are left as they are, like
-  every other `[env]` entry. On Windows the shell is Git Bash, and `FONTAINE_SHELL_PATH` is not
-  consulted.
+  absolute path to an executable file whose name without its extension is `bash` or `sh`, and any
+  other value stops startup with exit code 2, because a command is read as bash before it runs and
+  a shell with other expansions, such as zsh's `=name`, would run text that was read as literal
+  words. The `PATH` searched is the one Fontaine started with, never
+  [`[env]`](configuration.md#env), so a configured `PATH` entry cannot swap the interpreter.
+  [Hook](hooks.md) commands, the [status line](tui.md#custom-status-line), [`!` commands](tui.md#shell-commands)
+  and a [skill](extensions.md#skills)'s `!` lines run the same shell. A call sees the shell's name,
+  `bash` or `sh`, as `$0`. Bash runs without rc files and with no `pipefail`; `BASH_ENV` and
+  exported functions in the environment are left as they are, like every other `[env]` entry. On
+  Windows the shell is Git Bash, and `FONTAINE_SHELL_PATH` is not consulted.
 - **The directory persists.** Only the working directory carries from one foreground call to the
   next, per agent; variables, functions and exports do not, and each call is a fresh shell. `cd sub`
   in one call means the next call starts in `sub`. Where a command ends is what is kept, so a call

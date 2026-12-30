@@ -272,7 +272,12 @@ fn launch_in(
     shell
         .workspace
         .spawn(&shell.launcher, dir.as_deref(), program, argv, how)
-        .map_err(|source| ToolExecutionError::other(chain(&JobError::Spawn { source })))
+        .map_err(|source| {
+            ToolExecutionError::other(chain(&JobError::Spawn {
+                program: program.to_string_lossy().into_owned(),
+                source,
+            }))
+        })
 }
 
 /// How a shell's name is written in a status line.

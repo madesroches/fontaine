@@ -46,7 +46,7 @@ impl Default for PosixShell {
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum ShellError {
-    /// `FONTAINE_SHELL_PATH` names something that is neither a `bash` nor an `sh`.
+    /// `FONTAINE_SHELL_PATH` names something that is not an executable `bash` or `sh` file.
     BadOverride(PathBuf),
 }
 
@@ -55,7 +55,7 @@ impl fmt::Display for ShellError {
         match self {
             ShellError::BadOverride(path) => write!(
                 f,
-                "{SHELL_OVERRIDE_VAR} is `{}`, which is not a bash or sh file",
+                "{SHELL_OVERRIDE_VAR} is `{}`, which is not an executable bash or sh file",
                 path.display()
             ),
         }
@@ -71,13 +71,16 @@ fn shell_name(path: &Path) -> Option<String> {
     Some(path.file_stem()?.to_string_lossy().to_ascii_lowercase())
 }
 
-/// The override when set, otherwise the first `bash` that is a file in `PATH` as an absolute
-/// path, otherwise `sh`. The `PATH` is the startup environment's, never `[env]`.
+/// The override when set, otherwise the first executable `bash` in `PATH` as an absolute path,
+/// otherwise `sh`. The `PATH` is the startup environment's, never `[env]`.
 pub fn discover(probe: &Probe<'_>) -> Result<PosixShell, ShellError> {
     if let Some(value) = (probe.env)(SHELL_OVERRIDE_VAR).filter(|v| !v.is_empty()) {
         let path = PathBuf::from(value);
         let named = matches!(shell_name(&path).as_deref(), Some("bash" | "sh"));
-        return match path.has_root() && named && (probe.is_file)(&path) {
+        // A file that is not executable would pass discovery and fail every spawn after it.
+        let usable =
+            path.has_root() && named && (probe.is_file)(&path) && (probe.is_executable)(&path);
+        return match usable {
             true => Ok(PosixShell::from_path(&path)),
             false => Err(ShellError::BadOverride(path)),
         };
@@ -341,6 +344,15 @@ mod tests {
             );
             assert!(bad.unwrap_err().to_string().contains(SHELL_OVERRIDE_VAR));
         }
+        let not_executable = discover_with(
+            &["/x/bin/bash"],
+            &[],
+            &[(SHELL_OVERRIDE_VAR, "/x/bin/bash"), ("PATH", "/x/bin")],
+        );
+        assert_eq!(
+            not_executable,
+            Err(ShellError::BadOverride(PathBuf::from("/x/bin/bash")))
+        );
     }
 
     #[test]
