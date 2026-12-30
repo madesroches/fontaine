@@ -99,13 +99,20 @@ quit latches ──► on_quit(deadline) ──► ExitWatchdog armed with resto
    (`lib.rs:924`) and pass it through `on_quit` into the watchdog's restore closure (`lib.rs:991`),
    via a new `restore_exited_terminal(chrome_top: Option<ChromeTop>)` that ends the synchronized
    update, calls `screen::erase_live_on_stdout`, then `restore_terminal()`.
-4. `rust/fontaine-tui/src/lib.rs`, `drive`: when `ui.quit_deadline()` is `Some`, await
-   `ui.remote_shutdown(&runtime, "the session ended")` under
-   `tokio::time::timeout_at(deadline, ..)`; when it is `None` — the `/resume`/`/branch` switch
-   (`lib.rs:745`) and the input-closed latch (`lib.rs:751-757`) — leave the await unbounded. Test
-   `an_explicit_exit_with_remote_control_stays_within_the_budget` in
-   `rust/fontaine-tui/tests/quit.rs` (`remote: true`, an explicit `/exit`): the endpoint closes and
-   the exit returns within the budget.
+4. `rust/fontaine-tui/src/shutdown.rs`: add `pub(crate) async fn within<T>(deadline: Option<Instant>,
+   work: impl Future<Output = T>) -> Option<T>` — `tokio::time::timeout_at` when there is a
+   deadline, the plain await when there is none. `rust/fontaine-tui/src/lib.rs`, `drive`: run
+   `ui.remote_shutdown(&runtime, "the session ended")` through it with `ui.quit_deadline()`, so
+   the `/resume`/`/branch` switch (`lib.rs:745`) and the input-closed latch (`lib.rs:751-757`) stay
+   unbounded. When the deadline expires the shutdown future is dropped where it stands, before
+   `Server::shutdown`'s final `endpoint.close().await` (`rust/fontaine-remote/src/server.rs:268`),
+   and the accept loop's endpoint clone keeps the endpoint open until the process exits. Tests:
+   - `the_work_is_abandoned_at_the_deadline`, in `shutdown.rs`'s tests: `within` given a deadline
+     and `std::future::pending::<()>()` returns `None`, awaited under an outer two-second
+     `tokio::time::timeout`, so an unbounded await fails the test instead of hanging it.
+   - `an_explicit_exit_with_remote_control_stays_within_the_budget` in
+     `rust/fontaine-tui/tests/quit.rs` (`remote: true`, an explicit `/exit`): `drive` returns
+     within `BUDGET + TOLERANCE`. Nothing is asserted about the endpoint.
 5. `rust/fontaine-tui/examples/live_area.rs`: a `live_area exit` mode that renders notices and the
    box, then runs the watchdog's own path (`erase_live_on_stdout(chrome_top.row())` followed by
    disabling raw mode), so the bytes and the cursor row can be checked in a real terminal.
@@ -118,11 +125,13 @@ quit latches ──► on_quit(deadline) ──► ExitWatchdog armed with resto
 - `rust/fontaine-tui/src/screen.rs`
 - `rust/fontaine-tui/src/view.rs`
 - `rust/fontaine-tui/src/lib.rs`
+- `rust/fontaine-tui/src/shutdown.rs`
 - `rust/fontaine-tui/src/screen/tests.rs`
 - `rust/fontaine-tui/tests/quit.rs`
 - `rust/fontaine-tui/examples/live_area.rs`
 - `docs/tui.md`, `docs/architecture.md`, `tasks/design/testing.md`
 - `tasks/fontaine_harness_plan.md` (`## Decisions`, `### TUI`)
+- `CHANGELOG.md`
 
 ## Decisions
 
@@ -145,6 +154,8 @@ quit latches ──► on_quit(deadline) ──► ExitWatchdog armed with resto
   example's modes.
 - `tasks/fontaine_harness_plan.md` `## Decisions`, end of `### TUI`: one dated line recording that
   the exit leaves the shell's prompt on the screen's last row.
+- `CHANGELOG.md`, `## [Unreleased]` → `### Fixed`: an entry for the exit erasing the message box and
+  status bar and leaving the cursor on the terminal's last row, ending "(#1089)".
 
 ## Testing Strategy
 
@@ -152,17 +163,17 @@ Unit tests in `rust/fontaine-tui/src/screen/tests.rs`:
 
 - `erase_rows_to` through a `vt100::Parser` over a `Vec<u8>`, as the `emulated` module does for
   frames: rows above `top` keep their text, rows `top..height` are blank, the cursor ends at
-  `(0, height - 1)`, and the bytes hold no whole-screen erase (`ESC[2J`, `ESC[J`).
+  `(height - 1, 0)`, and the bytes hold no whole-screen erase (`ESC[2J`, `ESC[J`).
 - `erase_rows_to` with `top >= height` writes no erase, only the cursor park, and `clear_live` with
   a published row at or below the terminal height blanks nothing and still leaves the emulator's
-  cursor at `(0, height - 1)`.
+  cursor at `(height - 1, 0)`.
 - `ChromeTop` publication: after a render with just the box the published row is the box's top row
   (`height - 4`); an open approval or a queued message moves it up by the rows that block takes;
   after `commit_all` it is the first row below the transcript; a clone read from another thread sees
   the same row.
 - `clear_live` in the emulated harness after `commit_all`: the transcript rows (visible and in
   scrollback) are unchanged, every row from the published row down is blank, and the emulator's
-  cursor is at `(0, height - 1)`.
+  cursor is at `(height - 1, 0)`.
 - `clear_live_keeps_scrollback_and_blanks_the_live_rows` and
   `leaving_without_committing_loses_nothing_that_was_committed` also assert
   `screen.backend().cursor_position() == Position::new(0, height - 1)`.
