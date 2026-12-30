@@ -430,14 +430,11 @@ impl App {
         pairing.then_some(Action::CancelPairing)
     }
 
-    /// The app went to the background: its sessions dial a controller that is no longer there.
-    /// Returns false when the pause changed nothing, because the image picker is open over the
-    /// session: the controller and its sessions stay up for the session the picker returns to.
-    /// Their mirrors stay, so the gap a resumed connection replays lands on the transcript.
-    pub fn pause(&mut self) -> bool {
-        if self.picker_open && self.screen == Screen::Session {
-            return false;
-        }
+    /// The controller is gone: every session dials one that is no longer there, and the app stops
+    /// listening. Their mirrors stay, so the gap a resumed connection replays lands on the
+    /// transcript. The screen and selection stay, so a picker's images still have a session to
+    /// land in.
+    pub fn link_down(&mut self) {
         for live in &mut self.sessions {
             live.down = true;
             live.down_since = self.last_tick;
@@ -446,6 +443,17 @@ impl App {
         }
         self.listening_since = None;
         self.awaiting = None;
+    }
+
+    /// The app went to the background: its sessions dial a controller that is no longer there.
+    /// Their mirrors stay, so the gap a resumed connection replays lands on the transcript.
+    /// Returns false when the pause changed nothing, because the image picker is open over the
+    /// session: the controller and its sessions stay up for the session the picker returns to.
+    pub fn pause(&mut self) -> bool {
+        if self.picker_open && self.screen == Screen::Session {
+            return false;
+        }
+        self.link_down();
         self.selected = None;
         // The scan view and the confirmation stay: the camera permission dialog pauses the
         // activity and must return to them.
@@ -1590,6 +1598,36 @@ mod tests {
         assert!(!app.view().reconnecting);
         assert_eq!(app.view().groups[0].sessions[0].state, SessionState::Live);
         assert_eq!(app.take_image_outcome(), None);
+        app.picker_closed();
+        assert!(app.pause());
+        assert_eq!(*app.screen(), Screen::Home);
+        assert_eq!(app.selected(), None);
+        assert_eq!(
+            app.view().groups[0].sessions[0].state,
+            SessionState::Reconnecting
+        );
+    }
+
+    #[test]
+    fn a_link_down_keeps_the_selection_and_the_picker_hold() {
+        let mut app = paired();
+        let key = app.selected().expect("a session");
+        app.on_client_event(status_event());
+        app.picker_opened();
+        assert!(!app.pause());
+        app.link_down();
+        assert_eq!(*app.screen(), Screen::Session);
+        assert_eq!(app.selected(), Some(key));
+        assert!(app.view().reconnecting);
+        assert_eq!(
+            app.view().groups[0].sessions[0].state,
+            SessionState::Reconnecting
+        );
+        assert_eq!(app.take_image_outcome(), None);
+        assert_eq!(app.listening_since, None);
+        // The picker still holds the pause, so nothing else changed.
+        assert!(!app.pause());
+        assert_eq!(*app.screen(), Screen::Session);
         app.picker_closed();
         assert!(app.pause());
         assert_eq!(*app.screen(), Screen::Home);

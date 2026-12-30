@@ -64,7 +64,8 @@ field on the scan view and tap Paste, then "Use this". The camera permission is 
 The app is reachable only while it is open: it starts listening when the activity comes to the
 foreground and stops when it goes to the background, with no background service and no
 notification. The image picker's pause keeps the link up: the controller and its sessions stay
-connected while the picker is open. A session that holds a binding dials the app for as long as
+connected while the picker is open, for up to a minute in the background, after which the link
+stops as on any background pause. A session that holds a binding dials the app for as long as
 it runs and connects within about 16 seconds of the app opening; a session started in a bound
 project turns remote control on by itself. Close the app and its sessions wait again.
 

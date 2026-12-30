@@ -45,6 +45,11 @@ const SCAN_INTERVAL: Duration = Duration::from_millis(150);
 /// How often the window insets are asked of Java between the events that change them.
 const INSETS_INTERVAL: Duration = Duration::from_millis(500);
 
+/// How long leaving the app from the image picker may keep the controller and its sessions up:
+/// long enough to browse the picker and return, short enough that the link still stops when the
+/// app is abandoned from the picker.
+const PICKER_PAUSE_HOLD: Duration = Duration::from_secs(60);
+
 /// Android touch slop in dp.
 const TOUCH_SLOP_DP: f32 = 8.0;
 
@@ -615,6 +620,8 @@ struct Activity {
     camera_failed: bool,
     /// The camera is held only while the activity is in the foreground.
     resumed: bool,
+    /// When the pause the image picker held back began, so its hold is bounded.
+    pause_held_since: Option<Instant>,
     /// Digest of the last pairing link taken from the intent, so a resume does not process it
     /// twice; a digest because the link carries a bearer secret.
     last_link: Option<[u8; 32]>,
@@ -752,21 +759,35 @@ impl Activity {
 
     /// The activity is paused: drops the controller, which says goodbye to every session, and
     /// marks the sessions down so they redial when the app is back. A pause the image picker
-    /// holds back leaves the controller and its sessions up.
+    /// holds back leaves the controller and its sessions up, bounded by `PICKER_PAUSE_HOLD`.
     fn pause_link(&mut self) {
         if self.app.pause() {
             self.controller = None;
+            self.pause_held_since = None;
+        } else {
+            self.pause_held_since = Some(Instant::now());
         }
     }
 
     /// The pause that kept the controller went on to outlive the image picker: stop it now that
-    /// the picker has closed.
+    /// the picker has closed, or once the hold ran out while it is still open, keeping the
+    /// selection so the images it picks still land in the session.
     fn settle_pause(&mut self) {
         if self.resumed || self.controller.is_none() {
             return;
         }
         if self.app.pause() {
             self.controller = None;
+            self.pause_held_since = None;
+            return;
+        }
+        if self
+            .pause_held_since
+            .is_some_and(|since| since.elapsed() >= PICKER_PAUSE_HOLD)
+        {
+            self.app.link_down();
+            self.controller = None;
+            self.pause_held_since = None;
         }
     }
 
@@ -1257,6 +1278,7 @@ fn android_main(app: AndroidApp) {
         permission_stale: true,
         camera_failed: false,
         resumed: false,
+        pause_held_since: None,
         last_link: None,
         label,
         scale,
@@ -1300,6 +1322,7 @@ fn android_main(app: AndroidApp) {
                     }
                     MainEvent::Resume { .. } => {
                         activity.resumed = true;
+                        activity.pause_held_since = None;
                         activity.start_controller();
                         activity.refresh_bindings();
                         activity.insets_stale = true;
