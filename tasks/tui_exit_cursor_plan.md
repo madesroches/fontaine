@@ -54,11 +54,11 @@ and handed out by `Screen::chrome_top()`. A frame that fails to draw leaves the 
 **Exit erases from the published row down and parks the cursor on the last row.**
 
 - `Screen::clear_live` erases from the published row instead of the frame area's top, down to the
-  terminal's current height, and leaves the cursor at `(0, height - 1)` (where `erase_rows` already
-  ends). In the orderly exit the final `commit_all` frame has committed the transcript into
-  scrollback, so this erases blank padding, the box and the status bar. In `/memory`'s editor
-  handover (`suspend`, `lib.rs:956`) it leaves the held transcript tail visible while the editor
-  runs rather than blanking it.
+  terminal's current height (no rows when the published row is at or below that height), then parks
+  the cursor at `(0, height - 1)`. In the orderly exit the final `commit_all` frame has committed
+  the transcript into scrollback, so this erases blank padding, the box and the status bar. In
+  `/memory`'s editor handover (`suspend`, `lib.rs:956`) it leaves the held transcript tail
+  visible while the editor runs rather than blanking it.
 - The watchdog erases the same rows straight on stdout, since it may not touch the screen or its
   backend: `screen::erase_live_on_stdout(top)` reads the terminal's current height
   (`crossterm::terminal::size()`) and writes `MoveTo(0, row)` + `Clear(CurrentLine)` for every row
@@ -69,8 +69,6 @@ and handed out by `Screen::chrome_top()`. A frame that fails to draw leaves the 
   raw mode, because crossterm restores the console's output mode there and the escape sequences
   would then be printed as text on conhost. With no screen (screen-reader mode) only
   `restore_terminal()` runs.
-- Erasing row by row, never one erase to end of screen, is deliberate: tmux moves the visible rows
-  into its scrollback on the latter (`erase_rows`'s doc comment).
 
 ```
 quit latches ──► on_quit(deadline) ──► ExitWatchdog armed with restore_exited_terminal(chrome_top)
@@ -85,27 +83,35 @@ quit latches ──► on_quit(deadline) ──► ExitWatchdog armed with resto
 ## Implementation Steps
 
 1. `rust/fontaine-tui/src/view.rs`: `draw_widgets` returns the transcript rect's bottom row, and
-   `draw` returns it (`pub fn draw(...) -> u16`). Update the two call sites (`screen.rs:570`,
-   `screen/tests.rs:989`).
+   `draw` returns it (`pub fn draw(...) -> u16`). Update all five call sites: `screen.rs:570`
+   publishes the returned row, and `screen/tests.rs:989` plus the three closure bodies in `view.rs`'s
+   tests (`view.rs:1017`, `view.rs:1287`, `view.rs:1307`) discard it.
 2. `rust/fontaine-tui/src/screen.rs`:
    - Add `pub struct ChromeTop` (clone of `Arc<AtomicU16>`, `row()` accessor, initial `u16::MAX`,
      doc comment saying what it is and why it is published).
    - `Screen` holds one; `draw_frame` publishes the row `view::draw` returned; `chrome_top()`
      returns a clone.
-   - `erase_rows` takes the height as an argument and leaves the cursor on the last row; and
-     `Screen::clear_live` erases from `chrome_top().row()` to the height without moving the cursor
-     back up.
+   - `erase_rows` takes the terminal height (`backend.size()?.height`) as an argument and erases
+     `top..height` (no rows when `top >= height`); `Screen::clear_live` erases from
+     `chrome_top().row()` to that height, then parks the cursor at `(0, height - 1)`.
    - Add `erase_rows_to` (writer-based) and `pub fn erase_live_on_stdout(top: u16)`.
 3. `rust/fontaine-tui/src/lib.rs`: keep the `ChromeTop` clone from the screen `run` builds
    (`lib.rs:924`) and pass it through `on_quit` into the watchdog's restore closure (`lib.rs:991`),
    via a new `restore_exited_terminal(chrome_top: Option<ChromeTop>)` that ends the synchronized
    update, calls `screen::erase_live_on_stdout`, then `restore_terminal()`.
-4. `rust/fontaine-tui/examples/live_area.rs`: a `live_area exit` mode that renders notices and the
+4. `rust/fontaine-tui/src/lib.rs`, `drive`: when `ui.quit_deadline()` is `Some`, await
+   `ui.remote_shutdown(&runtime, "the session ended")` under
+   `tokio::time::timeout_at(deadline, ..)`; when it is `None` — the `/resume`/`/branch` switch
+   (`lib.rs:745`) and the input-closed latch (`lib.rs:751-757`) — leave the await unbounded. Test
+   `an_explicit_exit_with_remote_control_stays_within_the_budget` in
+   `rust/fontaine-tui/tests/quit.rs` (`remote: true`, an explicit `/exit`): the endpoint closes and
+   the exit returns within the budget.
+5. `rust/fontaine-tui/examples/live_area.rs`: a `live_area exit` mode that renders notices and the
    box, then runs the watchdog's own path (`erase_live_on_stdout(chrome_top.row())` followed by
    disabling raw mode), so the bytes and the cursor row can be checked in a real terminal.
-5. `rust/fontaine-tui/src/screen/tests.rs`: the tests below, plus a `Harness::cursor()` accessor
+6. `rust/fontaine-tui/src/screen/tests.rs`: the tests below, plus a `Harness::cursor()` accessor
    reading the emulator's cursor.
-6. Documentation and the master plan's Decisions line (see Documentation).
+7. Documentation and the master plan's Decisions line (see Documentation).
 
 ## Files to Modify
 
@@ -113,28 +119,19 @@ quit latches ──► on_quit(deadline) ──► ExitWatchdog armed with resto
 - `rust/fontaine-tui/src/view.rs`
 - `rust/fontaine-tui/src/lib.rs`
 - `rust/fontaine-tui/src/screen/tests.rs`
+- `rust/fontaine-tui/tests/quit.rs`
 - `rust/fontaine-tui/examples/live_area.rs`
 - `docs/tui.md`, `docs/architecture.md`, `tasks/design/testing.md`
 - `tasks/fontaine_harness_plan.md` (`## Decisions`, `### TUI`)
 
-## Trade-offs
-
-- **The watchdog erases on stdout instead of through `Screen`**: the row loop exists twice, over a
-  backend and over a writer, but the watchdog keeps its independence from the screen lock (a stuck
-  render holds it) and from the backend the main thread writes frames through.
-- **Erase from below the transcript, not from the frame's top**: the live area can cover the whole
-  screen with held transcript rows in it, so its top is row 0 for a long conversation. Erasing from
-  there when the watchdog fires would wipe the visible transcript, not just the interface rows.
-- **A held transcript tail stays on screen when the watchdog fires**, though it never reached
-  scrollback: scrolling back will not show it. Erasing the whole live area would lose it from the
-  screen as well.
-- **`drive`'s `remote_shutdown` await is not bounded by the quit deadline here**: the watchdog is
-  the backstop for any slow teardown and the terminal is now right either way.
-- **The cursor is parked on the screen's last row**, as the issue asks, rather than at the top of
-  the erased rows; when the live area has padding above the box the prompt sits a few blank rows
-  below the transcript.
-
 ## Decisions
+
+- 2026-12-29: The row loop exists twice, over the backend (`erase_rows`) and over a writer
+  (`erase_rows_to`), so the watchdog never takes the screen lock a stuck render may hold.
+- 2026-12-29: On the watchdog path a held transcript tail stays visible on the screen, though it
+  never reached scrollback.
+- 2026-12-29: The cursor is parked on the terminal's last row rather than at the top of the erased
+  rows.
 
 ## Documentation
 
@@ -156,6 +153,9 @@ Unit tests in `rust/fontaine-tui/src/screen/tests.rs`:
 - `erase_rows_to` through a `vt100::Parser` over a `Vec<u8>`, as the `emulated` module does for
   frames: rows above `top` keep their text, rows `top..height` are blank, the cursor ends at
   `(0, height - 1)`, and the bytes hold no whole-screen erase (`ESC[2J`, `ESC[J`).
+- `erase_rows_to` with `top >= height` writes no erase, only the cursor park, and `clear_live` with
+  a published row at or below the terminal height blanks nothing and still leaves the emulator's
+  cursor at `(0, height - 1)`.
 - `ChromeTop` publication: after a render with just the box the published row is the box's top row
   (`height - 4`); an open approval or a queued message moves it up by the rows that block takes;
   after `commit_all` it is the first row below the transcript; a clone read from another thread sees
@@ -178,9 +178,3 @@ Unit tests in `rust/fontaine-tui/src/screen/tests.rs`:
    same terminal. Expected: `capture-pane -p -S - -E -` shows no `message ·` box and no status bar,
    each transcript row once, the cursor on the bottom row, and nothing copied into scrollback. Not
    automated for the same reason; the bytes the erase writes are covered by the unit test.
-
-## Open Questions
-
-- Should `drive`'s `remote_shutdown` await also be bounded by the quit deadline? It is what let the
-  watchdog take over in the reported session, and the documented promise is that the whole exit
-  shares the two-second budget.
