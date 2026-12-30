@@ -1,6 +1,8 @@
 //! The app's font chain as data: the bundled faces and the device files probed at startup.
 //! Installing them is the one FFI call in `imgui`.
 
+use std::path::Path;
+
 pub(crate) enum Face {
     /// Bytes compiled into the app.
     Embedded {
@@ -26,6 +28,8 @@ const NOTO_EMOJI: Face = Face::Embedded {
     bytes: include_bytes!("../../fonts/NotoEmoji.ttf"),
 };
 
+const NOTO_CJK: &str = "/system/fonts/NotoSansCJK-Regular.ttc";
+
 /// The app's chain in merge order: the base first, then fallbacks.
 pub(crate) fn chain() -> Vec<Face> {
     let mut faces = vec![DEJAVU_MONO, DEJAVU_SANS];
@@ -40,14 +44,18 @@ pub(crate) fn chain() -> Vec<Face> {
     }
     // Face 2 of the collection is the Simplified Chinese face.
     faces.push(Face::System {
-        path: "/system/fonts/NotoSansCJK-Regular.ttc",
+        path: NOTO_CJK,
         index: 2,
     });
-    for path in [
-        "/system/fonts/DroidSansFallbackFull.ttf",
-        "/system/fonts/DroidSansFallback.ttf",
-    ] {
-        faces.push(Face::System { path, index: 0 });
+    // The Droid faces are alternates for images without the collection; loading both would keep a
+    // redundant multi-megabyte font resident.
+    if !Path::new(NOTO_CJK).is_file() {
+        for path in [
+            "/system/fonts/DroidSansFallbackFull.ttf",
+            "/system/fonts/DroidSansFallback.ttf",
+        ] {
+            faces.push(Face::System { path, index: 0 });
+        }
     }
     faces.push(NOTO_EMOJI);
     faces
