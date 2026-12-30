@@ -12,6 +12,7 @@ mod session;
 mod state;
 #[cfg(test)]
 mod tests;
+mod text;
 mod widgets;
 
 #[cfg_attr(not(target_os = "android"), allow(unused_imports))]

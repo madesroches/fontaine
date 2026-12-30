@@ -1,11 +1,13 @@
 //! The few Java calls the app needs: the camera permission, the device model for the pairing
-//! label, the clipboard (read and write), the window insets, the display rotation, and the
-//! deep-link text of the intent that started the activity.
+//! label, the clipboard (read and write), the window insets, the display rotation, the
+//! deep-link text of the intent that started the activity, and opening a web link.
+
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use android_activity::AndroidApp;
-use jni::objects::{JObject, JObjectArray, JString, JValue};
+use jni::objects::{JClass, JObject, JObjectArray, JString, JValue};
 use jni::strings::JNIString;
-use jni::{Env, JavaVM, jni_sig, jni_str};
+use jni::{Env, EnvUnowned, JavaVM, jni_sig, jni_str};
 
 const CAMERA: &str = "android.permission.CAMERA";
 const GRANTED: i32 = 0;
@@ -178,6 +180,36 @@ pub fn set_clipboard_text(app: &AndroidApp, text: &str) -> Option<()> {
     })
     .filter(|written| *written)
     .map(|_| ())
+}
+
+static OPEN_FAILED: AtomicBool = AtomicBool::new(false);
+
+/// Whether Java reported that a link could not be opened since the last call.
+pub fn take_open_failed() -> bool {
+    OPEN_FAILED.swap(false, Ordering::Relaxed)
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_fontaine_remote_FontaineActivity_nativeOpenFailed(
+    _env: EnvUnowned,
+    _class: JClass,
+) {
+    OPEN_FAILED.store(true, Ordering::Relaxed);
+}
+
+/// Opens `url` in the system browser through the activity. False when Java cannot be reached.
+pub fn open_url(app: &AndroidApp, url: &str) -> bool {
+    with_activity(app, |env, activity| {
+        let text = env.new_string(url)?;
+        env.call_method(
+            activity,
+            jni_str!("openUrl"),
+            jni_sig!("(Ljava/lang/String;)V"),
+            &[JValue::Object(&text)],
+        )?;
+        Ok(())
+    })
+    .is_some()
 }
 
 /// The data string of the launching intent, when the activity was opened by a link.

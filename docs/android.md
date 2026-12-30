@@ -200,6 +200,12 @@ the rest sit in a drawer you pull down.
   draws, the `… +N rows` markers and the `… clipped` note included. Tapping the transcript or
   switching agents clears the selection; a tap on a card with a selection active only clears the
   selection, and a long press on a card selects it.
+- Bare `http`/`https` URLs throughout the transcript and markdown `[text](https://…)` links in
+  assistant text are drawn underlined in the link colour, and a tap opens them in the phone's
+  browser. Only `http` and `https` addresses open; a link that cannot be opened shows a notice, and
+  issue references and host file paths stay plain. A tap on a link inside a folding card opens the
+  link instead of folding the card; a tap while blocks are selected only clears the selection, and
+  a long press selects the block with its link text copied as shown.
 - A tool call's block shows the first six of the call's other arguments as dim `key: value` rows
   under the call line, and its first six output lines, each with `… +N rows` when more were hidden;
   they are drawn and copied with the call. When the card hides rows or its output is clipped, a

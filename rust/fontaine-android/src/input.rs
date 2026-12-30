@@ -3,6 +3,7 @@
 //! that needs the platform, the keyboard, the clipboard, the camera and the controller, as
 //! `Effect`s for the activity to carry out.
 
+use fontaine_remote::hyperlink::web_url;
 use fontaine_remote::{BindingId, SessionKey};
 
 use crate::app::{Action, App, Screen};
@@ -26,6 +27,8 @@ pub enum Tap {
     Copy,
     /// Put this text, the selected transcript blocks, on the system clipboard.
     CopyBlocks(String),
+    /// Open this link in the system browser.
+    OpenLink(String),
     SelectAll,
     SubmitField,
     /// Open the image picker.
@@ -84,6 +87,8 @@ pub enum Effect {
     PickImages {
         max: usize,
     },
+    /// Open this validated http(s) URL in the system browser.
+    OpenUrl(String),
     ClearBlockSelection,
     ToggleWrap,
     RefreshBindings,
@@ -178,6 +183,10 @@ impl Input<'_> {
             Tap::SelectAll => self.field.select_all(),
             Tap::Copy => return write(self.field.selected().to_string(), AfterCopy::Nothing),
             Tap::CopyBlocks(text) => return write(text, AfterCopy::ClearBlockSelection),
+            Tap::OpenLink(url) => match web_url(&url) {
+                Some(url) => effects.push(Effect::OpenUrl(url)),
+                None => self.open_failed(),
+            },
             Tap::Cut => return write(self.field.selected().to_string(), AfterCopy::Cut),
             Tap::PasteField => {
                 if matches!(self.app.screen(), Screen::Session | Screen::Scan) {
@@ -356,6 +365,11 @@ impl Input<'_> {
     pub fn copy_failed(&mut self) {
         self.app
             .set_notice("cannot copy to the clipboard".to_string());
+    }
+
+    /// A link could not be opened, or its address is not a web URL.
+    pub fn open_failed(&mut self) {
+        self.app.set_notice("cannot open the link".to_string());
     }
 
     /// After the frame's events: the Back a key-down routed (`None` when none came), the keys

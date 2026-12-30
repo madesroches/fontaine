@@ -9,7 +9,7 @@ use dear_imgui_sys as sys;
 use super::draw;
 use super::imgui::{Col, Ui, VarFloat, VarVec2, cstr, v2};
 use super::state::{Frame, Tap, ThumbView, UiState};
-use super::widgets::{CARD_GUTTER_DP, ITEM_RECTS, card_color};
+use super::widgets::{CARD_GUTTER_DP, ITEM_RECTS, LINK, card_color};
 use crate::app::App;
 use crate::app::fixtures::{approval, event, paired, with_agents, with_modes};
 use crate::app::{Screen, View};
@@ -2473,4 +2473,291 @@ fn a_cjk_field_wraps_without_splitting_a_character() {
         "the CJK field did not grow: {} vs {bare}",
         state.composer_h
     );
+}
+
+fn assistant_json(text: &str) -> serde_json::Value {
+    json!({ "Assistant": { "text": text, "streaming": false } })
+}
+
+fn center_of(rect: Rect) -> (f32, f32) {
+    (rect.x + rect.w * 0.5, rect.y + rect.h * 0.5)
+}
+
+fn folded_reasoning_with_url() -> serde_json::Value {
+    json!({ "Reasoning": {
+        "text": "see https://a.io/x\nrow 1\nrow 2\nrow 3\nrow 4\nrow 5",
+        "live": "", "streaming": false, "clipped": false, "ended": true
+    } })
+}
+
+#[test]
+fn a_tap_on_a_transcript_link_opens_it_and_a_tap_away_does_not() {
+    let app = transcript_app(vec![
+        json!({ "User": "ask" }),
+        assistant_json("read https://a.io/x and [docs](https://b.io/y) now"),
+    ]);
+    let view = app.view();
+    let mut h = Harness::new();
+    let mut state = UiState::default();
+    settle(&mut h, &view, &mut state);
+    let links = state.link_spans.clone();
+    assert_eq!(links.len(), 2);
+    for (link, expected) in [(&links[0], "https://a.io/x"), (&links[1], "https://b.io/y")] {
+        assert_eq!(link.url, expected);
+        assert!(link.rect.w > 0.0 && link.rect.h > 0.0, "{link:?}");
+        let (top, bottom) = state.block_spans[1];
+        assert!(
+            link.rect.y >= top - 1.0 && link.rect.bottom() <= bottom + 1.0,
+            "{link:?} out of {top}..{bottom}"
+        );
+        let (x, y) = center_of(link.rect);
+        assert_eq!(
+            h.press(&view, &mut state, x, y),
+            [Tap::OpenLink(expected.into())]
+        );
+        settle(&mut h, &view, &mut state);
+    }
+    let link = state.link_spans[0].clone();
+    let x = state.content_x.0 + 5.0;
+    let y = link.rect.y + link.rect.h * 0.5;
+    let taps = h.press(&view, &mut state, x, y);
+    assert!(
+        !taps.iter().any(|tap| matches!(tap, Tap::OpenLink(_))),
+        "{taps:?}"
+    );
+}
+
+#[test]
+fn a_wrapped_link_keeps_its_boxes_inside_the_content_and_its_lower_box_taps() {
+    let url = format!("https://a.io/{}", "x".repeat(80));
+    let app = transcript_app(vec![assistant_json(&format!("see {url} now"))]);
+    let view = app.view();
+    let mut h = Harness::new();
+    let mut state = UiState::default();
+    h.wrap = true;
+    settle(&mut h, &view, &mut state);
+    let links = state.link_spans.clone();
+    assert!(links.len() > 1, "the link did not wrap: {links:?}");
+    let (left, right) = state.content_x;
+    for link in &links {
+        assert_eq!(link.url, url);
+        assert!(
+            link.rect.x >= left - 0.5 && link.rect.right() <= right + 0.5,
+            "{link:?} outside {left}..{right}"
+        );
+    }
+    let lower = links.last().expect("a lower box").clone();
+    assert!(lower.rect.y > links[0].rect.y);
+    let (x, y) = center_of(lower.rect);
+    assert_eq!(h.press(&view, &mut state, x, y), [Tap::OpenLink(url)]);
+}
+
+#[test]
+fn a_tap_on_a_link_in_a_folding_card_opens_it_instead_of_folding() {
+    let app = transcript_app(vec![json!({ "User": "ask" }), folded_reasoning_with_url()]);
+    let view = app.view();
+    let mut h = Harness::new();
+    let mut state = UiState::default();
+    settle(&mut h, &view, &mut state);
+    let link = state.link_spans[0].clone();
+    assert_eq!(link.url, "https://a.io/x");
+    let (x, y) = center_of(link.rect);
+    assert_eq!(
+        h.press(&view, &mut state, x, y),
+        [Tap::OpenLink("https://a.io/x".into())]
+    );
+    assert!(state.expanded.is_empty());
+
+    let line = state.last_line.expect("a line height");
+    let x = state.content_x.0 + 4.0;
+    let y = state.block_spans[1].1 - line * 0.5;
+    let taps = h.press(&view, &mut state, x, y);
+    assert!(taps.is_empty(), "{taps:?}");
+    assert!(state.expanded.contains(&(String::new(), 1)));
+}
+
+#[test]
+fn a_tap_on_a_link_with_a_block_selection_clears_it_without_opening() {
+    let app = transcript_app(vec![assistant_json("see https://a.io/x")]);
+    let view = app.view();
+    let mut h = Harness::new();
+    let mut state = UiState::default();
+    settle(&mut h, &view, &mut state);
+    state.block_selection = Some(BlockSelection::new(0));
+    let link = state.link_spans[0].clone();
+    let (x, y) = center_of(link.rect);
+    let taps = h.press(&view, &mut state, x, y);
+    assert!(state.block_selection.is_none());
+    assert!(
+        !taps.iter().any(|tap| matches!(tap, Tap::OpenLink(_))),
+        "{taps:?}"
+    );
+}
+
+#[test]
+fn a_long_press_on_a_link_selects_its_block_without_opening_it() {
+    let app = transcript_app(vec![assistant_json("see https://a.io/x")]);
+    let view = app.view();
+    let mut h = Harness::new();
+    let mut state = UiState::default();
+    settle(&mut h, &view, &mut state);
+    let link = state.link_spans[0].clone();
+    let (x, y) = center_of(link.rect);
+    let mut taps = h.frame(&view, &mut state, Input::Move(x, y));
+    taps.extend(h.frame(&view, &mut state, Input::Down(x, y)));
+    for _ in 0..45 {
+        taps.extend(h.frame(&view, &mut state, Input::None));
+    }
+    assert_eq!(state.block_selection, Some(BlockSelection::new(0)));
+    taps.extend(h.frame(&view, &mut state, Input::Up(x, y)));
+    taps.extend(h.frame(&view, &mut state, Input::None));
+    assert_eq!(state.block_selection, Some(BlockSelection::new(0)));
+    assert!(
+        !taps.iter().any(|tap| matches!(tap, Tap::OpenLink(_))),
+        "{taps:?}"
+    );
+}
+
+#[test]
+fn a_drag_from_a_link_scrolls_and_does_not_open_it() {
+    let mut entries = vec![assistant_json("see https://a.io/x")];
+    for i in 0..60 {
+        entries.push(json!({ "User": format!("line {i}") }));
+    }
+    let app = transcript_app(entries);
+    let view = app.view();
+    let mut h = Harness::new();
+    let mut state = UiState::default();
+    h.scroll_to_end = false;
+    settle(&mut h, &view, &mut state);
+    let before = state.block_spans[0];
+    let link = state.link_spans[0].clone();
+    let (x, y) = center_of(link.rect);
+    let taps = drag(&mut h, &view, &mut state, (x, y), (x, y - 100.0), 10);
+    assert!(
+        !taps.iter().any(|tap| matches!(tap, Tap::OpenLink(_))),
+        "{taps:?}"
+    );
+    for _ in 0..5 {
+        h.idle(&view, &mut state);
+    }
+    assert_ne!(state.block_spans[0].0, before.0, "the transcript scrolled");
+}
+
+#[test]
+fn a_tap_on_a_link_that_stops_a_fling_does_not_open_it() {
+    let mut entries: Vec<serde_json::Value> = (0..8)
+        .map(|i| json!({ "User": format!("top {i}") }))
+        .collect();
+    entries.push(folded_reasoning_with_url());
+    for i in 0..60 {
+        entries.push(json!({ "User": format!("line {i}") }));
+    }
+    let app = transcript_app(entries);
+    let view = app.view();
+    let mut h = Harness::new();
+    let mut state = UiState::default();
+    h.scroll_to_end = false;
+    settle(&mut h, &view, &mut state);
+    let (x0, y0) = (200.0, 600.0);
+    h.frame(&view, &mut state, Input::Move(x0, y0));
+    h.frame(&view, &mut state, Input::Down(x0, y0));
+    for i in 1..=4 {
+        h.frame(&view, &mut state, Input::Move(x0, y0 - 12.0 * i as f32));
+    }
+    h.frame(&view, &mut state, Input::Up(x0, y0 - 48.0));
+    assert!(state.transcript_scroll.is_flinging_y());
+    // Let one fling frame pass, then aim at the link near the top of its box so the next
+    // frame's scroll keeps it under the finger.
+    let link = state.link_spans[0].clone();
+    let (mut x, mut y) = center_of(link.rect);
+    h.frame(&view, &mut state, Input::Move(x, y));
+    let link = state.link_spans[0].clone();
+    x = link.rect.x + link.rect.w * 0.5;
+    y = link.rect.y + 2.0;
+    let mut taps = h.frame(&view, &mut state, Input::Down(x, y));
+    assert!(state.swallow_tap, "the press did not stop the fling");
+    assert!(
+        state.link_spans.iter().any(|span| {
+            x >= span.rect.x
+                && x <= span.rect.right()
+                && y >= span.rect.y
+                && y <= span.rect.bottom()
+        }),
+        "the link moved off the tap"
+    );
+    taps.extend(h.frame(&view, &mut state, Input::Up(x, y)));
+    taps.extend(h.frame(&view, &mut state, Input::None));
+    assert!(state.expanded.is_empty());
+    assert!(
+        !taps.iter().any(|tap| matches!(tap, Tap::OpenLink(_))),
+        "{taps:?}"
+    );
+}
+
+#[test]
+fn a_link_run_is_drawn_in_the_link_colour_and_underlined() {
+    let app = transcript_app(vec![assistant_json("see https://a.io/x now")]);
+    let view = app.view();
+    let mut h = Harness::new();
+    let mut state = UiState::default();
+    settle(&mut h, &view, &mut state);
+    let link = state.link_spans[0].clone();
+    let color = packed(LINK);
+    let verts: Vec<_> = transcript_vertices()
+        .into_iter()
+        .filter(|v| v.col == color)
+        .filter(|v| {
+            v.pos.x >= link.rect.x - 0.5
+                && v.pos.x <= link.rect.right() + 0.5
+                && v.pos.y >= link.rect.y - 0.5
+                && v.pos.y <= link.rect.bottom() + 0.5
+        })
+        .collect();
+    assert!(!verts.is_empty(), "no link-coloured vertices");
+    assert!(
+        verts
+            .iter()
+            .any(|v| { v.pos.x > link.rect.x + 1.0 && v.pos.x < link.rect.right() - 1.0 }),
+        "no link glyph vertices inside the box: {verts:?}"
+    );
+    let y = link.rect.bottom() - 1.0;
+    let left_ys: Vec<f32> = verts
+        .iter()
+        .filter(|v| (v.pos.x - link.rect.x).abs() <= 0.5 && (v.pos.y - y).abs() <= 2.0)
+        .map(|v| v.pos.y)
+        .collect();
+    let right_ys: Vec<f32> = verts
+        .iter()
+        .filter(|v| (v.pos.x - link.rect.right()).abs() <= 0.5 && (v.pos.y - y).abs() <= 2.0)
+        .map(|v| v.pos.y)
+        .collect();
+    assert!(
+        left_ys
+            .iter()
+            .any(|a| right_ys.iter().any(|b| (a - b).abs() < 0.01)),
+        "no underline across the box: left {left_ys:?}, right {right_ys:?}"
+    );
+}
+
+#[test]
+fn a_part_with_a_non_web_scheme_records_no_link_box() {
+    let app = transcript_app(vec![assistant_json(
+        "see [x](javascript:alert) and [y](file:///etc/passwd) and [z](fontaine://pair/q)",
+    )]);
+    let view = app.view();
+    let mut h = Harness::new();
+    let mut state = UiState::default();
+    settle(&mut h, &view, &mut state);
+    assert!(state.link_spans.is_empty(), "{:?}", state.link_spans);
+}
+
+#[test]
+fn the_transcript_has_no_link_boxes_without_links() {
+    let app = transcript_app(vec![json!({ "User": "just text" })]);
+    let view = app.view();
+    let mut h = Harness::new();
+    let mut state = UiState::default();
+    settle(&mut h, &view, &mut state);
+    assert!(state.link_spans.is_empty(), "{:?}", state.link_spans);
 }

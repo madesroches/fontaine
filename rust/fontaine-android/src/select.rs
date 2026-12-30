@@ -3,8 +3,10 @@
 //! clipboard.
 
 use std::collections::BTreeMap;
-use std::ops::RangeInclusive;
+use std::ops::{Range, RangeInclusive};
 
+use crate::layout::Rect;
+use fontaine_remote::hyperlink::{Kinds, Ref, scan, web_url};
 #[cfg(test)]
 use fontaine_remote::mirror::ToolOutput;
 use fontaine_remote::mirror::{Entry, Severity, ToolStatus};
@@ -32,11 +34,19 @@ pub enum ColorTag {
     Warning,
 }
 
+/// A link in a drawn part: the byte range in `Part::text` and the URL a tap opens.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Link {
+    pub range: Range<usize>,
+    pub url: String,
+}
+
 /// One drawn item of a block.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Part {
     pub text: String,
     pub color: ColorTag,
+    pub links: Vec<Link>,
 }
 
 /// One selectable unit of the transcript. `parts` are the drawn items; `copy` is the separate
@@ -51,11 +61,23 @@ pub struct Block {
     pub toggles: bool,
 }
 
-fn part(text: impl Into<String>, color: ColorTag) -> Part {
-    Part {
-        text: text.into(),
-        color,
-    }
+fn part(text: impl Into<String>, color: ColorTag, kinds: Kinds) -> Part {
+    let text = text.into();
+    let links = links_in(&text, kinds);
+    Part { text, color, links }
+}
+
+fn links_in(text: &str, kinds: Kinds) -> Vec<Link> {
+    scan(text, kinds)
+        .into_iter()
+        .filter_map(|(range, r)| match r {
+            Ref::Url(url) => Some(Link {
+                range,
+                url: web_url(&url)?,
+            }),
+            _ => None,
+        })
+        .collect()
 }
 
 fn is_fence(line: &str) -> bool {
@@ -76,7 +98,11 @@ fn assistant_blocks(entry: usize, text: &str, out: &mut Vec<Block>) {
         paragraph.clear();
         out.push(Block {
             entry,
-            parts: vec![part(body.clone(), ColorTag::Plain)],
+            parts: vec![part(
+                body.clone(),
+                ColorTag::Plain,
+                Kinds::URL | Kinds::MARKDOWN,
+            )],
             copy: body,
             toggles: false,
         });
@@ -84,7 +110,11 @@ fn assistant_blocks(entry: usize, text: &str, out: &mut Vec<Block>) {
     let flush_fence = |all: &mut Vec<&str>, body: &mut Vec<&str>, out: &mut Vec<Block>| {
         out.push(Block {
             entry,
-            parts: vec![part(all.join("\n"), ColorTag::Plain)],
+            parts: vec![part(
+                all.join("\n"),
+                ColorTag::Plain,
+                Kinds::URL | Kinds::WHOLE,
+            )],
             copy: body.join("\n"),
             toggles: false,
         });
@@ -155,12 +185,12 @@ pub fn blocks(
         };
         match entry {
             Entry::User(body) => out.push(single(
-                vec![part(format!("> {body}"), ColorTag::User)],
+                vec![part(format!("> {body}"), ColorTag::User, Kinds::URL)],
                 body.clone(),
                 false,
             )),
             Entry::Error(body) => out.push(single(
-                vec![part(format!("! {body}"), ColorTag::Failed)],
+                vec![part(format!("! {body}"), ColorTag::Failed, Kinds::URL)],
                 body.clone(),
                 false,
             )),
@@ -174,12 +204,13 @@ pub fn blocks(
                     } else {
                         ColorTag::Output
                     },
+                    Kinds::URL,
                 )],
                 headline.clone(),
                 false,
             )),
             Entry::Attachment(name) => out.push(single(
-                vec![part(format!("attached: {name}"), ColorTag::Dim)],
+                vec![part(format!("attached: {name}"), ColorTag::Dim, Kinds::URL)],
                 name.clone(),
                 false,
             )),
@@ -209,7 +240,11 @@ pub fn blocks(
                     || out_rows.len() > TOOL_OUTPUT_LINES
                     || output.as_ref().is_some_and(|o| o.clipped);
                 let reopened = expanded(at);
-                let mut parts = vec![part(format!("[{tool}] {summary} - {mark}"), color)];
+                let mut parts = vec![part(
+                    format!("[{tool}] {summary} - {mark}"),
+                    color,
+                    Kinds::URL,
+                )];
                 if !args.is_empty() {
                     let text = if reopened {
                         arg_rows.join("\n")
@@ -222,10 +257,10 @@ pub fn blocks(
                     } else {
                         arg_rows.join("\n")
                     };
-                    parts.push(part(text, ColorTag::Dim));
+                    parts.push(part(text, ColorTag::Dim, Kinds::URL));
                 }
                 if let ToolStatus::Failed(why) | ToolStatus::Denied(why) = status {
-                    parts.push(part(why.clone(), ColorTag::Plain));
+                    parts.push(part(why.clone(), ColorTag::Plain, Kinds::URL));
                 }
                 if let Some(output) = output {
                     let text = if reopened {
@@ -247,12 +282,12 @@ pub fn blocks(
                         out_rows.join("\n")
                     };
                     if !text.is_empty() {
-                        parts.push(part(text, ColorTag::Output));
+                        parts.push(part(text, ColorTag::Output, Kinds::URL));
                     }
                 }
                 let copy = joined(&parts);
                 if let Some(tail) = tails.get(&at).filter(|rows| !rows.is_empty()) {
-                    parts.push(part(tail.join("\n"), ColorTag::Dim));
+                    parts.push(part(tail.join("\n"), ColorTag::Dim, Kinds::URL));
                 }
                 out.push(single(parts, copy, toggles));
             }
@@ -262,7 +297,7 @@ pub fn blocks(
                 let rows: Vec<&str> = output.lines().collect();
                 let toggles = rows.len() > CARD_ROWS;
                 let reopened = expanded(at);
-                let mut parts = vec![part(format!("$ {command}"), ColorTag::User)];
+                let mut parts = vec![part(format!("$ {command}"), ColorTag::User, Kinds::URL)];
                 if !output.is_empty() {
                     let text = if reopened {
                         rows.join("\n")
@@ -275,7 +310,7 @@ pub fn blocks(
                     } else {
                         rows.join("\n")
                     };
-                    parts.push(part(text, ColorTag::Output));
+                    parts.push(part(text, ColorTag::Output, Kinds::URL));
                 }
                 let copy = joined(&parts);
                 out.push(single(parts, copy, toggles));
@@ -311,7 +346,7 @@ pub fn blocks(
                     rows.join("\n")
                 };
                 out.push(single(
-                    vec![part(body.clone(), ColorTag::Dim)],
+                    vec![part(body.clone(), ColorTag::Dim, Kinds::URL)],
                     body,
                     toggles,
                 ));
@@ -395,6 +430,26 @@ pub fn block_at(spans: &[(f32, f32)], y: f32) -> Option<usize> {
         }
     }
     best.map(|(i, _)| i)
+}
+
+/// A link's drawn box in screen pixels and the URL a tap opens.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LinkBox {
+    pub rect: Rect,
+    pub url: String,
+}
+
+/// The URL of the link whose box holds the point, if any.
+pub fn link_at(spans: &[LinkBox], at: (f32, f32)) -> Option<&str> {
+    spans
+        .iter()
+        .find(|span| {
+            at.0 >= span.rect.x
+                && at.0 <= span.rect.right()
+                && at.1 >= span.rect.y
+                && at.1 <= span.rect.bottom()
+        })
+        .map(|span| span.url.as_str())
 }
 
 /// The selected blocks' copy text in document order, joined by a blank line.
@@ -888,5 +943,164 @@ mod tests {
         assert_eq!(block_at(&spans, 0.0), Some(0));
         assert_eq!(block_at(&spans, 500.0), Some(2));
         assert_eq!(block_at(&[], 5.0), None);
+    }
+
+    #[test]
+    fn an_assistant_paragraph_links_bare_urls_and_markdown_tokens() {
+        let entries = [assistant(
+            "see https://a.io/x. and [docs](https://b.io/y) and [https://in.example](https://c.io)",
+        )];
+        let found = blocks(&entries, none_expanded);
+        let part = &found[0].parts[0];
+        assert_eq!(part.links.len(), 3);
+        assert_eq!(&part.text[part.links[0].range.clone()], "https://a.io/x");
+        assert_eq!(part.links[0].url, "https://a.io/x");
+        assert_eq!(
+            &part.text[part.links[1].range.clone()],
+            "[docs](https://b.io/y)"
+        );
+        assert_eq!(part.links[1].url, "https://b.io/y");
+        assert_eq!(
+            &part.text[part.links[2].range.clone()],
+            "[https://in.example](https://c.io)"
+        );
+        assert_eq!(part.links[2].url, "https://c.io/");
+        assert_eq!(
+            found[0].copy,
+            "see https://a.io/x. and [docs](https://b.io/y) and [https://in.example](https://c.io)"
+        );
+    }
+
+    #[test]
+    fn an_assistant_fence_links_only_whole_urls() {
+        let entries = [assistant(
+            "```\nx=https://a.io\ncurl https://b.io\n[link](https://c.io)\n```",
+        )];
+        let found = blocks(&entries, none_expanded);
+        let part = &found[0].parts[0];
+        assert_eq!(part.links.len(), 1);
+        assert_eq!(&part.text[part.links[0].range.clone()], "https://b.io");
+        assert_eq!(part.links[0].url, "https://b.io/");
+        assert_eq!(
+            found[0].copy,
+            "x=https://a.io\ncurl https://b.io\n[link](https://c.io)"
+        );
+    }
+
+    #[test]
+    fn other_parts_link_bare_urls_and_leave_issue_refs_and_paths_plain() {
+        let entries = [
+            Entry::User("see https://a.io/x".into()),
+            Entry::Error("failed at https://b.io/y".into()),
+            Entry::Notice {
+                severity: Severity::Info,
+                headline: "read https://c.io/z".into(),
+                hint: None,
+            },
+            Entry::Attachment("https://d.io/a".into()),
+            Entry::Tool {
+                id: String::new(),
+                tool: "bash".into(),
+                summary: "curl https://e.io/q".into(),
+                call: "curl".into(),
+                args: "url: https://f.io/w".into(),
+                status: ToolStatus::Failed("see https://g.io/e".into()),
+                ordinal: 0,
+                output: Some(ToolOutput {
+                    text: "out https://h.io/r".into(),
+                    clipped: false,
+                }),
+                diff: None,
+            },
+            Entry::Shell {
+                command: "curl https://i.io/t".into(),
+                output: "done https://j.io/u".into(),
+                exit_code: Some(0),
+            },
+            reasoning("check https://k.io/v", false, false),
+        ];
+        let found = blocks(&entries, none_expanded);
+        let urls = |block: &Block| {
+            block
+                .parts
+                .iter()
+                .flat_map(|p| p.links.iter().map(|l| l.url.clone()))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(found[0].copy, "see https://a.io/x");
+        assert_eq!(urls(&found[0]), ["https://a.io/x"]);
+        assert_eq!(urls(&found[1]), ["https://b.io/y"]);
+        assert_eq!(urls(&found[2]), ["https://c.io/z"]);
+        assert_eq!(urls(&found[3]), ["https://d.io/a"]);
+        assert_eq!(
+            urls(&found[4]),
+            [
+                "https://e.io/q",
+                "https://f.io/w",
+                "https://g.io/e",
+                "https://h.io/r"
+            ]
+        );
+        assert_eq!(urls(&found[5]), ["https://i.io/t", "https://j.io/u"]);
+        assert_eq!(urls(&found[6]), ["https://k.io/v"]);
+    }
+
+    #[test]
+    fn issue_references_paths_and_other_schemes_stay_plain() {
+        let entries = [assistant(
+            "see #12, /etc/passwd, [x](javascript:alert), [y](file:///etc/passwd), [z](fontaine://pair/q)",
+        )];
+        let found = blocks(&entries, none_expanded);
+        assert!(found[0].parts[0].links.is_empty());
+        assert_eq!(
+            found[0].copy,
+            "see #12, /etc/passwd, [x](javascript:alert), [y](file:///etc/passwd), [z](fontaine://pair/q)"
+        );
+    }
+
+    #[test]
+    fn link_at_finds_the_url_under_a_point_or_none() {
+        let rect = |x, y, w, h| Rect { x, y, w, h };
+        let spans = [
+            LinkBox {
+                rect: rect(0.0, 0.0, 20.0, 10.0),
+                url: "https://a.io".into(),
+            },
+            LinkBox {
+                rect: rect(30.0, 20.0, 20.0, 10.0),
+                url: "https://b.io".into(),
+            },
+        ];
+        assert_eq!(link_at(&spans, (10.0, 5.0)), Some("https://a.io"));
+        assert_eq!(link_at(&spans, (25.0, 5.0)), None);
+        assert_eq!(link_at(&spans, (40.0, 25.0)), Some("https://b.io"));
+        assert_eq!(link_at(&spans, (40.0, 15.0)), None);
+        assert_eq!(link_at(&[], (0.0, 0.0)), None);
+    }
+
+    #[test]
+    fn both_boxes_of_a_wrapped_link_yield_its_url() {
+        let spans = [
+            LinkBox {
+                rect: Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    w: 40.0,
+                    h: 10.0,
+                },
+                url: "https://a.io".into(),
+            },
+            LinkBox {
+                rect: Rect {
+                    x: 0.0,
+                    y: 10.0,
+                    w: 30.0,
+                    h: 10.0,
+                },
+                url: "https://a.io".into(),
+            },
+        ];
+        assert_eq!(link_at(&spans, (10.0, 5.0)), Some("https://a.io"));
+        assert_eq!(link_at(&spans, (10.0, 15.0)), Some("https://a.io"));
     }
 }

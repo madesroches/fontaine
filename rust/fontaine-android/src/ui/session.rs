@@ -3,15 +3,16 @@
 use super::imgui::{Ui, Vec2, flag, v2};
 use super::screen::{chrome_of, safe_area};
 use super::state::{Frame, Tap, UiState};
+use super::text::Layout;
 use super::widgets::{
     ACCENT, CARD_GUTTER_DP, CARD_RAIL_DP, CARD_TRIANGLE_DP, DIM, EDGE_SCROLL_DP, HANDLE_DP,
-    HANDLE_RADIUS_DP, LONG_PRESS_SECS, SELECTION, avail_width, caption, card_color, colored_line,
-    gap, primary_button_sized, secondary_button_sized,
+    HANDLE_RADIUS_DP, LINK, LONG_PRESS_SECS, SELECTION, avail_width, caption, card_color,
+    colored_line, gap, primary_button_sized, secondary_button_sized,
 };
 use crate::app::View;
 use crate::chrome::Chrome;
 use crate::layout::Rect;
-use crate::select::{self, Block, BlockSelection, ColorTag};
+use crate::select::{self, Block, BlockSelection, ColorTag, LinkBox, Part};
 use crate::zoom;
 use fontaine_remote::mirror::Entry;
 
@@ -105,6 +106,7 @@ pub(super) fn session(
         // Dropped before the child ends. Wrap position 0 is the child's content edge.
         let _wrap = frame.wrap.then(|| ui.text_wrap(0.0));
         state.block_spans.clear();
+        state.link_spans.clear();
         let reset_x = std::mem::take(&mut state.reset_scroll_x);
         if reset_x {
             ui.set_scroll_x(0.0);
@@ -140,7 +142,9 @@ pub(super) fn session(
                     opened,
                     continues,
                     chosen,
+                    frame.wrap,
                     &mut state.block_spans,
+                    &mut state.link_spans,
                 );
                 next += 1;
             }
@@ -186,7 +190,7 @@ pub(super) fn session(
         ) {
             taps.push(Tap::Back);
         }
-        selection_gestures(ui, state, frame.scale, line, &blocks, owner);
+        selection_gestures(ui, state, frame.scale, line, &blocks, owner, taps);
         // Follow mode is vertical only and leaves ScrollX where the person put it.
         if frame.scroll_to_end
             && !state.transcript_scroll.is_active()
@@ -330,6 +334,56 @@ fn tag_color(tag: ColorTag) -> Option<[f32; 4]> {
     }
 }
 
+/// Draws one part that holds links: each line is drawn run by run so link runs take `LINK`,
+/// each link box is underlined, and the cursor advances by the whole layout's size.
+fn draw_linked(ui: &Ui<'_>, part: &Part, wrap: bool, links: &mut Vec<LinkBox>) {
+    let origin = ui.cursor_screen_pos();
+    let wrap_width = wrap.then(|| avail_width(ui));
+    let layout = Layout::new(ui, &part.text, wrap_width);
+    let plain = match tag_color(part.color) {
+        Some(color) => ui.color_u32(color),
+        None => ui.text_color(),
+    };
+    let link_color = ui.color_u32(LINK);
+    let list = ui.draw_list();
+    for (row, line) in layout.line_ranges().enumerate() {
+        let mut at = line.start;
+        for link in part
+            .links
+            .iter()
+            .filter(|link| link.range.start < line.end && link.range.end > line.start)
+        {
+            let from = link.range.start.max(line.start);
+            let to = link.range.end.min(line.end);
+            if from > at {
+                layout.draw_run(&list, origin, row, at, from, plain);
+            }
+            if to > from {
+                layout.draw_run(&list, origin, row, from, to, link_color);
+                for (left, top, right, bottom) in layout.range_boxes(from..to) {
+                    let rect = Rect {
+                        x: origin.x + left,
+                        y: origin.y + top,
+                        w: right - left,
+                        h: bottom - top,
+                    };
+                    let y = rect.bottom() - 1.0;
+                    list.add_line(v2(rect.x, y), v2(rect.right(), y), link_color, 1.5);
+                    links.push(LinkBox {
+                        rect,
+                        url: link.url.clone(),
+                    });
+                }
+            }
+            at = at.max(to);
+        }
+        if at < line.end {
+            layout.draw_run(&list, origin, row, at, line.end, plain);
+        }
+    }
+    ui.dummy(v2(layout.max_width(), layout.height()));
+}
+
 /// Draws one block's parts, records its vertical span and highlights it when selected. The span
 /// runs from the first item's top to the last item's bottom, so the gaps between items belong to
 /// the block. A folding card's parts are indented by its gutter and its rail and triangle drawn
@@ -343,7 +397,9 @@ fn draw_block(
     opened: bool,
     continues: bool,
     chosen: bool,
+    wrap: bool,
     spans: &mut Vec<(f32, f32)>,
+    links: &mut Vec<LinkBox>,
 ) {
     if continues {
         // One blank line between paragraphs; the item spacing above and below the dummy is
@@ -372,9 +428,13 @@ fn draw_block(
     {
         let _indent = card.then(|| ui.indent(CARD_GUTTER_DP * scale));
         for part in &block.parts {
-            match tag_color(part.color) {
-                Some(color) => colored_line(ui, color, &part.text),
-                None => ui.text(&part.text),
+            if part.links.is_empty() {
+                match tag_color(part.color) {
+                    Some(color) => colored_line(ui, color, &part.text),
+                    None => ui.text(&part.text),
+                }
+            } else {
+                draw_linked(ui, part, wrap, links);
             }
             let (min, max) = (ui.item_rect_min(), ui.item_rect_max());
             top.get_or_insert(min.y);
@@ -524,6 +584,7 @@ fn selection_gestures(
     line: f32,
     blocks: &[Block],
     owner: &str,
+    taps: &mut Vec<Tap>,
 ) {
     let io = ui.io();
     let down = ui.is_mouse_down(0);
@@ -578,17 +639,21 @@ fn selection_gestures(
         if state.block_selection.is_some() {
             state.clear_block_selection();
         } else if !state.swallow_tap {
-            let hit = state
-                .block_spans
-                .iter()
-                .position(|&(top, bottom)| mouse.y >= top && mouse.y <= bottom);
-            if let Some(block) = hit
-                .and_then(|at| blocks.get(at))
-                .filter(|block| block.toggles)
-            {
-                let key = (owner.to_string(), block.entry);
-                if !state.expanded.remove(&key) {
-                    state.expanded.insert(key);
+            if let Some(url) = select::link_at(&state.link_spans, (mouse.x, mouse.y)) {
+                taps.push(Tap::OpenLink(url.to_string()));
+            } else {
+                let hit = state
+                    .block_spans
+                    .iter()
+                    .position(|&(top, bottom)| mouse.y >= top && mouse.y <= bottom);
+                if let Some(block) = hit
+                    .and_then(|at| blocks.get(at))
+                    .filter(|block| block.toggles)
+                {
+                    let key = (owner.to_string(), block.entry);
+                    if !state.expanded.remove(&key) {
+                        state.expanded.insert(key);
+                    }
                 }
             }
         }

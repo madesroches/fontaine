@@ -4,7 +4,7 @@ use crate::chrome::Chrome;
 use crate::field::Field;
 use crate::layout::{Insets, Rect};
 use crate::scroll::{DragScroll, Pan};
-use crate::select::BlockSelection;
+use crate::select::{BlockSelection, LinkBox};
 use crate::swipe::SwipeBack;
 use fontaine_remote::SessionKey;
 
@@ -41,6 +41,8 @@ pub struct UiState {
     pub(super) block_selection: Option<BlockSelection>,
     /// Top and bottom of each block's drawn items in screen pixels, rebuilt every frame.
     pub(super) block_spans: Vec<(f32, f32)>,
+    /// Each link's drawn box in screen pixels, rebuilt every frame.
+    pub(super) link_spans: Vec<LinkBox>,
     /// The agent the selection belongs to, by the id the transcript uses (empty is main).
     pub(super) viewed_for_selection: String,
     /// Which end a handle drag moves: true is the start.
