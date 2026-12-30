@@ -1,5 +1,5 @@
-//! The root window and the frame's layout pieces the screens share: the wrapped text layout and
-//! the field that stands in for a text input.
+//! The root window and the frame's layout pieces the screens share: the field that stands in for
+//! a text input.
 
 use super::home::{home, scan};
 use super::imgui::{Ui, VarVec2, Vec2, flag, v2};
