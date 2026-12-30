@@ -184,13 +184,6 @@ for a link per topic; it need not change, since a hand-written line now counts a
   hand-written `../x.md` is not an `EscapingLink`; the benefit is that no description naming a path
   with a directory part, a `..` or a URL turns doctor red. A bare repository file name mentioned in
   prose is read as a reference — dangling unless the store holds that file.
-- **A token anywhere on the line counts.** A line such as
-  ``- [build](build.md) — `build.md` holds the commands`` is a within-line duplicate, report-only,
-  exactly as two links on one line already are: a reference is read wherever it sits on the line, as
-  `save` already reads links. A description that names another topic file — line 1
-  ``- [tests](tests.md) — see `build.md` for commands`` beside line 2
-  `- [build](build.md) — builds` — makes that file a cross-line `DuplicateEntry` whose cure removes
-  the later line, which may be the file's real entry rather than a report-only duplicate.
 
 ## Decisions
 
