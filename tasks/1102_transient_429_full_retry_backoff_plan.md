@@ -201,6 +201,7 @@ files — all run against a one-entry chain and take `can_fall_through: false`.
   `max_delay_secs` still settles the turn at once.
 - Accepted: an entry the `fallback` role skips as spent still counts as a next entry for the hint.
 - Accepted: the hint lives on `TurnParams` / `Drive` rather than on `SessionState`.
+- AFK: 2026-12-30: No — the `[retry]` defaults and the rule that a `Retry-After` above `max_delay_secs` ends the retries at once stay unchanged, because surviving a per-minute throttle is a spend/behavior policy the user's `[retry]` keys govern and the issue only asks for the configured policy in full when no list entry is left.
 
 ## Documentation
 
@@ -277,12 +278,3 @@ Integration, `rust/fontaine/tests/usage_limit_headless.rs`:
 None: every behavior above is reachable from a test with a constructed config and a scripted
 endpoint, so none of it is left to hand checking.
 
-## Open Questions
-
-- Is surviving a per-minute throttle under the default settings a goal? The code settles what the
-  current rule does (a `Retry-After` above `max_delay_secs`, 30 s by default, ends the retries at
-  once; the header-less default policy waits at most ~7.5 s) but not whether that rule or the
-  defaults should change — raising `max_delay_secs`/`max_retries`, or letting a `Retry-After`
-  above `max_delay` be honored up to `max_total_delay`, is a spend/behavior policy choice the code
-  cannot answer, and it is the only way the reported subagent 429 is survived in the default
-  config.
