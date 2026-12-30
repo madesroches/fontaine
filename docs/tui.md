@@ -1574,8 +1574,8 @@ pickers likewise take the keys when they are open. Ctrl-O does nothing while an 
 under it nor closes one that is open. `/transcript` is also accepted mid-turn.
 
 In [screen-reader mode](terminal.md#screen-reader-mode) no view opens: Ctrl-O and `/transcript`
-print every settled entry once, calls and reasoning in full, or `no transcript` when there is
-nothing yet.
+print every settled entry once, calls and reasoning in full, or `no transcript` when no entry
+has settled yet, or when no settled entry prints anything (a blank reasoning block prints nothing).
 
 ## Scheduled prompts
 

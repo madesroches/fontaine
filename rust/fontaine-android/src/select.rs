@@ -165,11 +165,12 @@ fn clipped_note(what: &str) -> String {
     format!("… clipped: only the first and last {CLIPPED_KIB} KiB of the {what} are kept")
 }
 
-/// Splits entries into blocks, in order. Entries that draw nothing yield none. Every folding card
-/// — reasoning, a tool call and a shell command — yields one block folded or expanded, so
-/// expanding a card never shifts a later block's index. `expanded` says which entries are
-/// expanded. `tails` holds, by entry index, the rows a pending call draws dimmed under itself;
-/// they sit inside the tool's block and are not copied, so a tail never shifts block indices.
+/// Splits entries into blocks, in order. Entries that draw nothing yield none. A tool call and a
+/// shell command always yield one block folded or expanded; a reasoning card yields one unless its
+/// text is blank, so expanding a card never shifts a later block's index. `expanded` says which
+/// entries are expanded. `tails` holds, by entry index, the rows a pending call draws dimmed under
+/// itself; they sit inside the tool's block and are not copied, so a tail never shifts block
+/// indices.
 pub fn blocks(
     entries: &[Entry],
     expanded: impl Fn(usize) -> bool,
