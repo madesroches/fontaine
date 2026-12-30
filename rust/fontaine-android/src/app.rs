@@ -239,6 +239,10 @@ pub struct AgentHeader<'a> {
 
 pub struct View<'a> {
     pub screen: &'a Screen,
+    /// The live session on screen; `None` on the idle mirror.
+    pub session: Option<SessionKey>,
+    /// Bumped whenever the viewed session's transcript is replaced or cut.
+    pub epoch: u64,
     pub entries: &'a [Entry],
     /// Rows to draw dimmed under a pending `job_output` that waits on a subagent, by index into
     /// `entries`; only non-empty tails are kept.
@@ -725,8 +729,13 @@ impl App {
             .and_then(|at| names.get(at).cloned())
             .unwrap_or_default();
         let groups = self.groups(&names);
-        self.mirror()
-            .view(&self.screen, host, self.notice.as_deref(), groups)
+        self.mirror().view(
+            &self.screen,
+            self.selected,
+            host,
+            self.notice.as_deref(),
+            groups,
+        )
     }
 
     /// One group per stored binding in store order, then one per binding only sessions name, in

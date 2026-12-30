@@ -1,19 +1,16 @@
 //! The session screen's transcript: scrolling, blocks, handles and the selection gestures.
 
-use std::collections::HashSet;
-
 use super::imgui::{Ui, Vec2, flag, v2};
 use super::screen::{chrome_of, safe_area};
 use super::state::{Frame, Tap, UiState};
 use super::widgets::{
-    ACCENT, DIM, EDGE_SCROLL_DP, HANDLE_DP, HANDLE_RADIUS_DP, LONG_PRESS_SECS, NEUTRAL, SELECTION,
-    avail_width, caption, colored_line, gap, primary_button_sized, secondary_button_sized,
-    styled_button,
+    ACCENT, CARD_GUTTER_DP, CARD_RAIL_DP, CARD_TRIANGLE_DP, DIM, EDGE_SCROLL_DP, HANDLE_DP,
+    HANDLE_RADIUS_DP, LONG_PRESS_SECS, SELECTION, avail_width, caption, card_color, colored_line,
+    gap, primary_button_sized, secondary_button_sized,
 };
 use crate::app::View;
 use crate::chrome::Chrome;
 use crate::layout::Rect;
-use crate::live;
 use crate::select::{self, Block, BlockSelection, ColorTag};
 use crate::zoom;
 use fontaine_remote::mirror::Entry;
@@ -37,9 +34,13 @@ pub(super) fn session(
     // height as "fill the rest" and a negative one as "rest minus this".
     let height = (rects.transcript_bottom - top).max(3.0 * line);
     let owner = view.viewed.unwrap_or_default();
+    if state.expanded_for != Some((view.session, view.epoch)) {
+        state.expanded_for = Some((view.session, view.epoch));
+        state.expanded.clear();
+    }
     let blocks = select::blocks(
         view.entries,
-        |at| state.open_reasoning.contains(&(owner.to_string(), at)),
+        |at| state.expanded.contains(&(owner.to_string(), at)),
         &view.tails,
     );
     if state.viewed_for_selection != owner {
@@ -52,17 +53,9 @@ pub(super) fn session(
     {
         state.clear_block_selection();
     }
-    // A toggle row released after a long hold is not a tap on it.
-    let long_release =
-        ui.is_mouse_released(0) && ui.io().mouse_down_duration_prev(0) >= LONG_PRESS_SECS;
     let active_before = ui.active_id();
     let zoomed_from = state.last_scale.filter(|old| *old != frame.text_scale);
     let wrap_changed = state.last_wrap.is_some_and(|old| old != frame.wrap);
-    // Reasoning's toggle row is shifted by ScrollX, which would keep a horizontal range alive.
-    // Turning wrap off needs no reset: the range is 0 while wrapped, so ScrollX is clamped to 0.
-    if wrap_changed && frame.wrap {
-        state.reset_scroll_x = true;
-    }
     // A wrap switch keeps the first readable row, below the status-pill gap, in place: with the
     // scroll inside that gap no block span would be under the child's top.
     let focus_y = match frame.zoom_focus {
@@ -132,39 +125,25 @@ pub(super) fn session(
         state.content_x = (left, left + avail_width(ui));
         // The first line starts below the status pill that floats over the top.
         gap(ui, (frame_top(frame) + rects.pad_top - top).max(0.0));
-        state.toggle_rects.clear();
         let selected = state.block_selection.map(|s| s.range());
-        let no_toggle = state.swallow_tap || long_release;
-        let mut toggled = false;
         let mut next = 0;
         for (at, entry) in view.entries.iter().enumerate() {
-            if let Entry::Reasoning { streaming, .. } = entry {
-                let text = entry.shown_reasoning().unwrap_or_default();
-                toggled |= reasoning_toggle(
-                    ui,
-                    *streaming,
-                    owner,
-                    at,
-                    &mut state.open_reasoning,
-                    no_toggle,
-                    &mut state.toggle_rects,
-                );
-                // Not a block: when it settles the card vanishes, and a block would hand its
-                // index to the next entry's block under a live selection.
-                if *streaming && !state.open_reasoning.contains(&(owner.to_string(), at)) {
-                    reasoning_card(ui, text, state.content_x, &mut state.toggle_rects);
-                }
-            }
+            let opened = state.expanded.contains(&(owner.to_string(), at));
             while let Some(block) = blocks.get(next).filter(|b| b.entry == at) {
                 let continues = next > 0 && blocks[next - 1].entry == at;
                 let chosen = selected.as_ref().is_some_and(|r| r.contains(&next));
-                draw_block(ui, block, continues, chosen, &mut state.block_spans);
+                draw_block(
+                    ui,
+                    block,
+                    entry,
+                    frame.scale,
+                    opened,
+                    continues,
+                    chosen,
+                    &mut state.block_spans,
+                );
                 next += 1;
             }
-        }
-        if toggled {
-            // Opening or closing reasoning shifts every later block index.
-            state.clear_block_selection();
         }
         state.spans_top = origin.y;
         state.spans_scroll = scroll_y;
@@ -207,7 +186,7 @@ pub(super) fn session(
         ) {
             taps.push(Tap::Back);
         }
-        selection_gestures(ui, state, frame.scale, line);
+        selection_gestures(ui, state, frame.scale, line, &blocks, owner);
         // Follow mode is vertical only and leaves ScrollX where the person put it.
         if frame.scroll_to_end
             && !state.transcript_scroll.is_active()
@@ -260,8 +239,8 @@ pub(super) fn on_scroll_bar(ui: &Ui<'_>, at: Vec2) -> bool {
 
 /// Scrolls the transcript child, which must be the current window with its rows submitted, by a
 /// finger drag and the fling after it, on both axes. `free` is whether no other widget owned the
-/// active ID when the child began, so a press on one (the reasoning button excepted, which is
-/// submitted inside) is not taken for a scroll. Returns whether the touch ended as a swipe back.
+/// active ID when the child began, so a press on one is not taken for a scroll. Returns whether the
+/// touch ended as a swipe back.
 fn drag_scroll(ui: &Ui<'_>, state: &mut UiState, scale: f32, free: bool) -> bool {
     let mut swiped = false;
     let io = ui.io();
@@ -353,10 +332,15 @@ fn tag_color(tag: ColorTag) -> Option<[f32; 4]> {
 
 /// Draws one block's parts, records its vertical span and highlights it when selected. The span
 /// runs from the first item's top to the last item's bottom, so the gaps between items belong to
-/// the block.
+/// the block. A folding card's parts are indented by its gutter and its rail and triangle drawn
+/// beside them; the recorded span and the highlight keep the unindented left edge.
+#[allow(clippy::too_many_arguments)]
 fn draw_block(
     ui: &Ui<'_>,
     block: &Block,
+    entry: &Entry,
+    scale: f32,
+    opened: bool,
     continues: bool,
     chosen: bool,
     spans: &mut Vec<(f32, f32)>,
@@ -368,22 +352,36 @@ fn draw_block(
         let line = ui.text_line_height();
         gap(ui, (line - 2.0 * spacing_y).max(0.0));
     }
+    let card = matches!(
+        entry,
+        Entry::Reasoning { .. } | Entry::Tool { .. } | Entry::Shell { .. }
+    );
+    let live = matches!(
+        entry,
+        Entry::Reasoning {
+            streaming: true,
+            ..
+        }
+    );
     let left = ui.cursor_screen_pos().x;
     // The cursor sits at -ScrollX, so the visible right edge is one window width past the
     // unscrolled left one.
     let mut right = left + ui.scroll_x() + avail_width(ui);
     let mut top = None;
     let mut bottom = 0.0;
-    for part in &block.parts {
-        match tag_color(part.color) {
-            Some(color) => colored_line(ui, color, &part.text),
-            None => ui.text(&part.text),
+    {
+        let _indent = card.then(|| ui.indent(CARD_GUTTER_DP * scale));
+        for part in &block.parts {
+            match tag_color(part.color) {
+                Some(color) => colored_line(ui, color, &part.text),
+                None => ui.text(&part.text),
+            }
+            let (min, max) = (ui.item_rect_min(), ui.item_rect_max());
+            top.get_or_insert(min.y);
+            bottom = max.y;
+            // A line wider than the window is highlighted to its end.
+            right = right.max(max.x);
         }
-        let (min, max) = (ui.item_rect_min(), ui.item_rect_max());
-        top.get_or_insert(min.y);
-        bottom = max.y;
-        // A line wider than the window is highlighted to its end.
-        right = right.max(max.x);
     }
     let Some(top) = top else {
         return;
@@ -398,61 +396,57 @@ fn draw_block(
             0.0,
         );
     }
-}
-
-/// The toggle row of a reasoning entry. Returns whether this frame flipped its open state.
-fn reasoning_toggle(
-    ui: &Ui<'_>,
-    streaming: bool,
-    owner: &str,
-    at: usize,
-    open: &mut HashSet<(String, usize)>,
-    no_toggle: bool,
-    rects: &mut Vec<(f32, f32, f32, f32)>,
-) -> bool {
-    let key = (owner.to_string(), at);
-    let opened = open.contains(&key);
-    let mark = if opened { "-" } else { "+" };
-    let label = format!(
-        "{mark} reasoning{}##reasoning-{at}",
-        if streaming { " ..." } else { "" }
-    );
-    // The row stays in the visible span however far the transcript is scrolled sideways; its
-    // width is taken before the move, which would shrink what the window reports as left.
-    let width = avail_width(ui);
-    ui.set_cursor_pos_x(ui.cursor_pos_x() + ui.scroll_x());
-    let clicked = styled_button(ui, &label, width, &NEUTRAL);
-    let (min, max) = (ui.item_rect_min(), ui.item_rect_max());
-    rects.push((min.x, min.y, max.x, max.y));
-    // The release frame of a drag is still past the threshold; `igIsMouseDragging` is false by
-    // then.
-    let dragged = ui.is_mouse_drag_past_threshold(0);
-    if clicked && !dragged && !no_toggle {
-        if opened {
-            open.remove(&key);
-        } else {
-            open.insert(key);
-        }
-        return true;
+    if card {
+        draw_card_decor(ui, block, left, top, bottom, live, opened, scale);
     }
-    false
 }
 
-/// The last rows of streaming reasoning under its closed toggle. Its rect joins the toggle rects
-/// so a long press on it starts no selection.
-fn reasoning_card(
+/// Draws a card's rail in the gutter for the block's whole height and, when a tap would flip it,
+/// the triangle beside its first row.
+#[allow(clippy::too_many_arguments)]
+fn draw_card_decor(
     ui: &Ui<'_>,
-    text: &str,
-    content_x: (f32, f32),
-    rects: &mut Vec<(f32, f32, f32, f32)>,
+    block: &Block,
+    left: f32,
+    top: f32,
+    bottom: f32,
+    live: bool,
+    opened: bool,
+    scale: f32,
 ) {
-    let rows = live::last_rows(text);
-    if rows.is_empty() {
+    let color = ui.color_u32(card_color(live));
+    let list = ui.draw_list();
+    let gutter = CARD_GUTTER_DP * scale;
+    let rail = CARD_RAIL_DP * scale;
+    let rail_x = left + scale;
+    list.add_rect_filled(
+        v2(rail_x, top),
+        v2(rail_x + rail, bottom),
+        color,
+        rail * 0.5,
+    );
+    if !block.toggles {
         return;
     }
-    colored_line(ui, DIM, &rows.join("\n"));
-    let (min, max) = (ui.item_rect_min(), ui.item_rect_max());
-    rects.push((content_x.0, min.y, content_x.1, max.y));
+    let tri = CARD_TRIANGLE_DP * scale;
+    let half = tri * 0.5;
+    let cx = left + gutter * 0.5;
+    let cy = top + ui.text_line_height() * 0.5;
+    if opened {
+        list.add_triangle_filled(
+            v2(cx - half, cy - half),
+            v2(cx + half, cy - half),
+            v2(cx, cy + half),
+            color,
+        );
+    } else {
+        list.add_triangle_filled(
+            v2(cx - half, cy - half),
+            v2(cx - half, cy + half),
+            v2(cx + half, cy),
+            color,
+        );
+    }
 }
 
 /// Where the two handles of the selection sit, as screen points: the top-left of its first block
@@ -521,9 +515,16 @@ fn handle_press(ui: &Ui<'_>, state: &mut UiState, scale: f32, free: bool) -> boo
 }
 
 /// The long press that starts a selection, its extension by the finger or a handle, the
-/// auto-scroll at the edges and the clearing taps. Runs inside the transcript child after its
-/// rows, so the spans are this frame's.
-fn selection_gestures(ui: &Ui<'_>, state: &mut UiState, scale: f32, line: f32) {
+/// auto-scroll at the edges, the clearing taps and a tap on a card's toggle. Runs inside the
+/// transcript child after its rows, so the spans are this frame's.
+fn selection_gestures(
+    ui: &Ui<'_>,
+    state: &mut UiState,
+    scale: f32,
+    line: f32,
+    blocks: &[Block],
+    owner: &str,
+) {
     let io = ui.io();
     let down = ui.is_mouse_down(0);
     let released = ui.is_mouse_released(0);
@@ -539,14 +540,11 @@ fn selection_gestures(ui: &Ui<'_>, state: &mut UiState, scale: f32, line: f32) {
     {
         state.long_press_handled = true;
         let pressed = mouse;
-        let on_toggle = state.toggle_rects.iter().any(|&(x0, y0, x1, y1)| {
-            pressed.x >= x0 && pressed.x <= x1 && pressed.y >= y0 && pressed.y <= y1
-        });
         // The press is a long one either way, so it must not scroll or toggle afterwards.
         state.transcript_scroll.abandon_press();
         state.swipe_back.disarm();
         state.swallow_tap = true;
-        if !on_toggle && let Some(at) = select::block_at(&state.block_spans, pressed.y) {
+        if let Some(at) = select::block_at(&state.block_spans, pressed.y) {
             state.block_selection = Some(BlockSelection::new(at));
             state.selecting_blocks = true;
         }
@@ -576,9 +574,24 @@ fn selection_gestures(ui: &Ui<'_>, state: &mut UiState, scale: f32, line: f32) {
         && !state.touch_cancelled
         && !state.long_press_handled
         && !past_threshold
-        && state.block_selection.is_some()
     {
-        state.clear_block_selection();
+        if state.block_selection.is_some() {
+            state.clear_block_selection();
+        } else if !state.swallow_tap {
+            let hit = state
+                .block_spans
+                .iter()
+                .position(|&(top, bottom)| mouse.y >= top && mouse.y <= bottom);
+            if let Some(block) = hit
+                .and_then(|at| blocks.get(at))
+                .filter(|block| block.toggles)
+            {
+                let key = (owner.to_string(), block.entry);
+                if !state.expanded.remove(&key) {
+                    state.expanded.insert(key);
+                }
+            }
+        }
     }
     if !down {
         state.handle_drag = None;

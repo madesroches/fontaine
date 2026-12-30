@@ -185,25 +185,29 @@ the rest sit in a drawer you pull down.
   transcript scales; the pill, drawer, composer and buttons keep their size. The size is kept
   across restarts. A pinch must start on the transcript with the drawer closed.
 - Hold a block of the transcript for half a second to select it: a message paragraph, a fenced code
-  block, a tool call with its output, a shell command with its output, a notice, an error, or opened
-  reasoning. Keep the finger down and drag to extend the selection across neighbouring blocks, or
-  drag the round handle at either end afterwards; near the top or bottom edge of the transcript it
-  scrolls so the selection can reach blocks off screen. Selection is by whole block, not by
-  character. A drag that starts before the half second still scrolls.
+  block, a tool call with its output, a shell command with its output, a notice, an error, or a
+  reasoning card whether folded or expanded. Keep the finger down and drag to extend the selection
+  across neighbouring blocks, or drag the round handle at either end afterwards; near the top or
+  bottom edge of the transcript it scrolls so the selection can reach blocks off screen. Selection
+  is by whole block, not by character. A drag that starts before the half second still scrolls.
 - While blocks are selected a bar at the bottom offers **Copy** and **Clear**. Copy puts the blocks
   on the system clipboard, in order and separated by a blank line, and clears the selection; a
-  fenced code block is copied without its fence lines, and a tool call is copied as shown (the
-  summary, its argument rows, the failure or denial reason, and the first six lines of output).
-  Tapping the transcript, toggling a reasoning row or
-  switching agents also clears the selection. Holding a reasoning toggle selects nothing.
+  fenced code block is copied without its fence lines, and a card copies as shown: every row it
+  draws, the `… +N rows` markers and the `… clipped` note included. Tapping the transcript or
+  switching agents clears the selection; a tap on a card with a selection active only clears the
+  selection, and a long press on a card selects it.
 - A tool call's block shows the first six of the call's other arguments as dim `key: value` rows
-  under the call line, as its output does, with `… N more rows` when more were hidden; they are drawn
-  and copied with the call.
+  under the call line, and its first six output lines, each with `… +N rows` when more were hidden;
+  they are drawn and copied with the call. A tap on the card expands it to every argument row and
+  the whole output the host kept, with a `… clipped` note when the host clipped the output.
 - A `job_output` that waits on a subagent shows that agent's last five rows, dimmed, under the
-  pending call while it waits. They are drawn but not copied with the call.
-- Reasoning rows are collapsed: tap one to read it. While reasoning streams, its last five rows
-  show dimmed under its closed toggle; they cannot be selected, so open the toggle to select the
-  full text. Once settled, reasoning stays collapsed. Shell lines and attachments are shown.
+  pending call while it waits, folded or expanded. They are drawn but not copied with the call.
+- A reasoning card has no label: a rail in the left gutter marks its extent and a triangle beside
+  its first row says it can be expanded. It shows its first five rows with `… +N rows` when more
+  were hidden; while reasoning streams its last five rows show with the rail in the accent colour.
+  A tap on the card expands it to the kept text, with a `… clipped` note when the host kept only its
+  ends. Shell commands fold the same way, showing their first five output rows. Shell lines and
+  attachments are shown.
 - While the connection is down the app shows that it is reconnecting and resumes without a new
   pairing. A dropped connection never answers a dialog.
 
