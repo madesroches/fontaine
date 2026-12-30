@@ -16,17 +16,17 @@ screen when the watchdog fires.
 ## Current State
 
 - `Screen::clear_live` (`rust/fontaine-tui/src/screen.rs:617`) erases the live rows from the frame's
-  top down, one row at a time (`erase_rows`, `screen.rs:396`), then moves the cursor back up to
-  `(0, top)`. `TerminalGuard::drop` (`rust/fontaine-tui/src/lib.rs:834`) calls it on exit and then
+  top down, one row at a time (`erase_rows`, `screen.rs:395`), then moves the cursor back up to
+  `(0, top)`. `TerminalGuard::drop` (`rust/fontaine-tui/src/lib.rs:835-836`) calls it on exit and then
   `restore_terminal()` (`lib.rs:819`), which ends the synchronized update, turns bracketed paste
   off, shows the cursor and disables raw mode.
 - The live area is bottom-anchored: it always ends on the terminal's bottom row (`screen.rs` module
-  doc; `view::chrome`, `view.rs:88`). After the final `commit_all` frame (`lib.rs:766`) every held
+  doc; `view::chrome`, `view.rs:88`). After the final `commit_all` frame (`lib.rs:769`) every held
   transcript row has gone to scrollback, so the live area is the message box, the status bar and
   whatever padding sits above them, and its top is the row under the transcript — the box's top
   border when there is no padding.
-- `run` (`rust/fontaine-tui/src/lib.rs:912`) arms `ExitWatchdog` at the first quit request
-  (`lib.rs:991`) with `restore_terminal` as its restore action. When the watchdog fires the live
+- `run` (`rust/fontaine-tui/src/lib.rs:913`) arms `ExitWatchdog` at the first quit request
+  (`lib.rs:994`) with `restore_terminal` as its restore action. When the watchdog fires the live
   area is never erased and the cursor stays wherever the last frame left it — the input box's text
   row.
 - The reported screen is that path. With remote control on, `drive` awaits
@@ -34,13 +34,13 @@ screen when the watchdog fires.
   nothing bounds that await by the quit deadline. Teardown hangs there, the watchdog fires,
   `restore_terminal` shows the cursor in the box, and the shell prompt (PowerShell prints a newline
   first) lands on the box's bottom border row with the status bar still below it.
-- The watchdog's contract (`rust/fontaine-tui/src/shutdown.rs:69`): its thread must not depend on
+- The watchdog's contract (`rust/fontaine-tui/src/shutdown.rs:64-66`): its thread must not depend on
   the runtime, the screen, or any lock the interface holds, so it cannot clear the live area through
   `Screen`.
 
 ## Design
 
-**The rows an exit erases are the rows below the transcript.** `view::draw_widgets` (`view.rs:146`)
+**The rows an exit erases are the rows below the transcript.** `view::draw_widgets` (`view.rs:145`)
 lays out the transcript first (`Constraint::Min(0)`) and every interface row below it — any open
 prompt, queued messages, the todo list, the spinner, the message box, the status bar, the agent
 list. `view::draw` (`view.rs:138`) returns `transcript.bottom()`: the first row of that block, in
@@ -56,8 +56,9 @@ and handed out by `Screen::chrome_top()`. A frame that fails to draw leaves the 
 - `Screen::clear_live` erases from the published row instead of the frame area's top, down to the
   terminal's current height (no rows when the published row is at or below that height), then parks
   the cursor at `(0, height - 1)`. In the orderly exit the final `commit_all` frame has committed
-  the transcript into scrollback, so this erases blank padding, the box and the status bar. In
-  `/memory`'s editor handover (`suspend`, `lib.rs:956`) it leaves the held transcript tail
+  the transcript into scrollback, so this erases the box, the status bar and any open prompt below
+  the transcript, while the padding above them is already blank. In
+  `/memory`'s editor handover (`suspend`, `lib.rs:960`) it leaves the held transcript tail
   visible while the editor runs rather than blanking it.
 - The watchdog erases the same rows straight on stdout, since it may not touch the screen or its
   backend: `screen::erase_live_on_stdout(top)` reads the terminal's current height
@@ -96,14 +97,14 @@ quit latches ──► on_quit(deadline) ──► ExitWatchdog armed with resto
      `chrome_top().row()` to that height, then parks the cursor at `(0, height - 1)`.
    - Add `erase_rows_to` (writer-based) and `pub fn erase_live_on_stdout(top: u16)`.
 3. `rust/fontaine-tui/src/lib.rs`: keep the `ChromeTop` clone from the screen `run` builds
-   (`lib.rs:924`) and pass it through `on_quit` into the watchdog's restore closure (`lib.rs:991`),
+   (`lib.rs:927`) and pass it through `on_quit` into the watchdog's restore closure (`lib.rs:994`),
    via a new `restore_exited_terminal(chrome_top: Option<ChromeTop>)` that ends the synchronized
    update, calls `screen::erase_live_on_stdout`, then `restore_terminal()`.
 4. `rust/fontaine-tui/src/shutdown.rs`: add `pub(crate) async fn within<T>(deadline: Option<Instant>,
    work: impl Future<Output = T>) -> Option<T>` — `tokio::time::timeout_at` when there is a
    deadline, the plain await when there is none. `rust/fontaine-tui/src/lib.rs`, `drive`: run
    `ui.remote_shutdown(&runtime, "the session ended")` through it with `ui.quit_deadline()`, so
-   the `/resume`/`/branch` switch (`lib.rs:745`) and the input-closed latch (`lib.rs:751-757`) stay
+   the `/resume`/`/branch` switch (`lib.rs:745`) and the input-closed latch (`lib.rs:755-761`) stay
    unbounded. When the deadline expires the shutdown future is dropped where it stands, before
    `Server::shutdown`'s final `endpoint.close().await` (`rust/fontaine-remote/src/server.rs:268`),
    and the accept loop's endpoint clone keeps the endpoint open until the process exits. Tests:
@@ -111,11 +112,14 @@ quit latches ──► on_quit(deadline) ──► ExitWatchdog armed with resto
      and `std::future::pending::<()>()` returns `None`, awaited under an outer two-second
      `tokio::time::timeout`, so an unbounded await fails the test instead of hanging it.
    - `an_explicit_exit_with_remote_control_stays_within_the_budget` in
-     `rust/fontaine-tui/tests/quit.rs` (`remote: true`, an explicit `/exit`): `drive` returns
-     within `BUDGET + TOLERANCE`. Nothing is asserted about the endpoint.
+     `rust/fontaine-tui/tests/quit.rs` (`remote: true`, an explicit `/exit`), on a world with
+     `with_config("[remote]\nrelay = \"disabled\"\n")` and `remote_lookup: Some(MemoryLookup::new())`
+     as the other remote tests use, so the test dials no relay: `drive` returns within
+     `BUDGET + TOLERANCE`. Nothing is asserted about the endpoint.
 5. `rust/fontaine-tui/examples/live_area.rs`: a `live_area exit` mode that renders notices and the
    box, then runs the watchdog's own path (`erase_live_on_stdout(chrome_top.row())` followed by
-   disabling raw mode), so the bytes and the cursor row can be checked in a real terminal.
+   disabling raw mode), so the bytes and the cursor row can be checked in a real terminal. Add
+   `exit` to the mode list in the example's module doc comment.
 6. `rust/fontaine-tui/src/screen/tests.rs`: the tests below, plus a `Harness::cursor()` accessor
    reading the emulator's cursor.
 7. Documentation and the master plan's Decisions line (see Documentation).
@@ -151,7 +155,7 @@ quit latches ──► on_quit(deadline) ──► ExitWatchdog armed with resto
 - `docs/architecture.md`, "Quitting the terminal UI": the watchdog erases the rows below the
   transcript, restores the terminal and ends the process.
 - `tasks/design/testing.md`, "Reproducing terminal layout bugs": name `live_area exit` among the
-  example's modes.
+  example's modes, and add `exit` to the mode list in the example's own module doc comment.
 - `tasks/fontaine_harness_plan.md` `## Decisions`, end of `### TUI`: one dated line recording that
   the exit leaves the shell's prompt on the screen's last row.
 - `CHANGELOG.md`, `## [Unreleased]` → `### Fixed`: an entry for the exit erasing the message box and
@@ -176,7 +180,7 @@ Unit tests in `rust/fontaine-tui/src/screen/tests.rs`:
   cursor is at `(height - 1, 0)`.
 - `clear_live_keeps_scrollback_and_blanks_the_live_rows` and
   `leaving_without_committing_loses_nothing_that_was_committed` also assert
-  `screen.backend().cursor_position() == Position::new(0, height - 1)`.
+  `harness.cursor() == (height - 1, 0)`, read through the emulator `Harness::cursor()` accessor.
 
 ## Manual Verification
 
