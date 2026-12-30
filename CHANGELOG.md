@@ -103,6 +103,12 @@ All notable changes are recorded here. The format follows
   transcript card, in the approval prompt (and on a remote device's), in the screen-reader card
   print, in an attached terminal's transcript and approval prompt, and in the Android app's
   transcript block and approval card (#1049).
+- A fresh or `/clear`ed terminal session opens with a welcome block in the live area: the nib logo
+  drawn in Unicode or ASCII (`FONTAINE_ASCII_GLYPHS`), the name and build version, the README
+  tagline, and five hints (`/`, `@`, `!`, `/help`, `/resume`) the status bar does not teach. It
+  degrades by width and height, sits below notices and above the message box, never enters
+  scrollback, `/export` or a resumed session, and prints two plain lines once per fresh
+  conversation in screen-reader mode (#1064).
 
 #### Build and release
 

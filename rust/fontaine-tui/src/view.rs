@@ -17,7 +17,7 @@ use crate::overlay_view;
 use crate::overlays::Layer;
 use crate::text::clip;
 use crate::transcript::link_style;
-use crate::{spinner, statusbar};
+use crate::{spinner, statusbar, welcome};
 use fontaine_sdk::core::keybindings::TuiAction;
 
 const MAX_INPUT_ROWS: usize = 6;
@@ -131,7 +131,16 @@ pub fn height(app: &App, width: u16, max_height: u16) -> u16 {
         .shown()
         .live_lines_with(columns, &app.theme, &|entry| app.live_tail(entry, columns))
         .len();
-    let total = live + chrome(app, width, max_height);
+    let chrome_rows = chrome(app, width, max_height);
+    let extra = if welcome::visible(app) {
+        let available = usize::from(max_height)
+            .saturating_sub(chrome_rows)
+            .saturating_sub(live);
+        welcome::reserved(columns, available)
+    } else {
+        0
+    };
+    let total = live + chrome_rows + extra;
     u16::try_from(total).unwrap_or(u16::MAX).min(max_height)
 }
 
@@ -699,9 +708,15 @@ pub(crate) fn draw_overlay(
 
 fn draw_transcript(frame: &mut Frame, area: Rect, app: &App) {
     let columns = usize::from(area.width).max(1);
-    let lines = app
+    let mut lines = app
         .shown()
         .live_lines_with(columns, &app.theme, &|entry| app.live_tail(entry, columns));
+    // The welcome is no entry: it takes the rows the live rows leave and is gone the moment the
+    // conversation has something in it.
+    if welcome::visible(app) {
+        let room = usize::from(area.height).saturating_sub(lines.len());
+        lines.extend(welcome::lines(app, columns, room));
+    }
     let start = lines.len().saturating_sub(usize::from(area.height));
     let shown = lines[start..].to_vec();
     let spare = usize::from(area.height).saturating_sub(shown.len()) as u16;
@@ -946,7 +961,11 @@ mod tests {
         assert_eq!(rows.len(), MAX_MENU_ROWS);
         assert!(!rows[0].contains("add-dir"), "{rows:?}");
         assert!(rows[MAX_MENU_ROWS - 1].starts_with("> "), "{rows:?}");
-        assert_eq!(height(&app, 80, 60) as usize, rows.len() + 1 + 2 + 3 + 1);
+        // The fresh conversation's welcome takes the full tier's gate height below the menu.
+        assert_eq!(
+            height(&app, 80, 60) as usize,
+            rows.len() + 1 + 2 + 3 + 1 + crate::welcome::reserved(80, 60 - 15)
+        );
     }
 
     fn completion_body(app: &App) -> Vec<String> {
@@ -1066,9 +1085,11 @@ mod tests {
     fn the_spinner_row_sits_above_the_box_and_counts_in_the_chrome() {
         let mut app = App::new(PermissionMode::Manual, "m".into());
         let bare = chrome(&app, 80, 30);
-        assert_eq!(height(&app, 80, 30) as usize, bare);
+        // A fresh conversation's welcome reserves the full tier's gate height as well.
+        assert_eq!(height(&app, 80, 30) as usize, bare + 13);
         app.running = true;
         assert_eq!(chrome(&app, 80, 30), bare + 1);
+        assert_eq!(height(&app, 80, 30) as usize, bare + 1 + 13);
         let rows = drawn(&app, 80, 12);
         let spinner = rows
             .iter()
@@ -1105,6 +1126,20 @@ mod tests {
     }
 
     #[test]
+    fn the_welcome_reserves_its_tier_gate_and_never_exceeds_the_terminal() {
+        let app = App::new(PermissionMode::Manual, "m".into());
+        let wide = chrome(&app, 80, 40);
+        assert_eq!(height(&app, 80, 40) as usize, wide + 13);
+        let narrow = chrome(&app, 56, 40);
+        assert_eq!(height(&app, 56, 40) as usize, narrow + 11);
+        for terminal in 1..=24u16 {
+            assert!(height(&app, 80, terminal) <= terminal);
+        }
+        // A cap the fresh welcome's own rows cannot be squeezed under.
+        assert_eq!(height(&app, 80, 3), 3);
+    }
+
+    #[test]
     fn the_budget_stays_exact_with_the_spinner_and_an_expanded_todo_list() {
         for height_rows in 6..=20u16 {
             let mut app = App::new(PermissionMode::Manual, "m".into());
@@ -1121,8 +1156,11 @@ mod tests {
             crate::statusbar::render_default(&mut app);
             let rows = drawn(&app, 60, height_rows);
             assert_eq!(rows.len(), usize::from(height_rows));
+            let chrome_rows = chrome(&app, 60, height_rows);
+            let welcome =
+                crate::welcome::reserved(60, usize::from(height_rows).saturating_sub(chrome_rows));
             assert_eq!(
-                chrome(&app, 60, height_rows).min(usize::from(height_rows)),
+                (chrome_rows + welcome).min(usize::from(height_rows)),
                 usize::from(height(&app, 60, height_rows)),
                 "{height_rows}: {rows:?}"
             );

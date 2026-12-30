@@ -20,6 +20,7 @@ use crate::transcript::{
     head_lines, is_settled, tail_lines,
 };
 use crate::view;
+use crate::welcome;
 
 const SELECTED: &str = "selected: ";
 const PROMPT: &str = "> ";
@@ -438,6 +439,8 @@ pub struct Linear<W: Write> {
     todos_printed: Vec<TodoItem>,
     /// The agent whose transcript was last printed; `None` is the main conversation.
     viewed: Option<String>,
+    /// The welcome lines have been printed for this fresh conversation.
+    welcome_printed: bool,
 }
 
 impl<W: Write> Linear<W> {
@@ -452,6 +455,7 @@ impl<W: Write> Linear<W> {
             on_field: false,
             todos_printed: Vec::new(),
             viewed: None,
+            welcome_printed: false,
         }
     }
 
@@ -478,6 +482,15 @@ impl<W: Write> Linear<W> {
             let mut labelled = Vec::new();
             label(&settled, &mut labelled);
             lines.extend(printable(&labelled));
+        }
+
+        // A fresh conversation says what Fontaine is once; the first entry it gains readies the
+        // greeting for the next one `/clear` or `/rewind` starts.
+        if !app.transcript.is_pristine() {
+            self.welcome_printed = false;
+        } else if welcome::visible(app) && !self.welcome_printed {
+            lines.extend(welcome::plain().map(|line| terminal_text(&line)));
+            self.welcome_printed = true;
         }
 
         if std::mem::take(&mut app.transcript_print) {
@@ -1039,10 +1052,43 @@ mod tests {
     // --- the renderer ---
 
     #[test]
-    fn the_first_render_shows_a_bare_prompt() {
+    fn the_first_render_shows_the_welcome_then_a_bare_prompt() {
         let mut rig = Rig::new();
-        assert_eq!(rig.render(), "> ");
+        let welcome = crate::welcome::plain().join("\r\n");
+        assert_eq!(rig.render(), format!("{welcome}\r\n> "));
         assert_eq!(rig.render(), "");
+    }
+
+    #[test]
+    fn clearing_the_conversation_prints_the_welcome_again_under_its_notice() {
+        let mut rig = Rig::new();
+        rig.render();
+        rig.app.transcript.user("hi".into());
+        assert!(rig.render().contains("you: hi"));
+        rig.app.transcript.clear();
+        rig.app.transcript.notice("conversation cleared");
+        let out = rig.render();
+        let contained = format!(
+            "\r\x1b[2Knotice: conversation cleared\r\n{}\r\n> ",
+            crate::welcome::plain().join("\r\n")
+        );
+        assert_eq!(out, contained);
+    }
+
+    #[test]
+    fn viewing_an_agent_neither_prints_the_welcome_nor_reprints_it_on_returning() {
+        let mut rig = Rig::new();
+        let first = crate::welcome::plain()[0].clone();
+        assert!(rig.render().contains(&first));
+        rig.app.view_of("agent-1".into());
+        rig.app.view(Some("agent-1".into()));
+        let out = rig.render();
+        assert!(out.contains("viewing agent-1"), "{out:?}");
+        assert!(!out.contains(&first), "{out:?}");
+        rig.app.view(None);
+        let out = rig.render();
+        assert!(out.contains("back to the main conversation"), "{out:?}");
+        assert!(!out.contains(&first), "{out:?}");
     }
 
     #[test]

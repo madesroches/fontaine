@@ -459,6 +459,13 @@ impl Transcript {
         self.wrote_above
     }
 
+    /// No entry except notices: nothing has happened in this conversation yet.
+    pub(crate) fn is_pristine(&self) -> bool {
+        self.entries
+            .iter()
+            .all(|entry| matches!(entry, Entry::Notice { .. }))
+    }
+
     pub fn notice(&mut self, text: impl Into<String>) {
         self.push_notice(Notice::info(text));
     }

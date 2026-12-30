@@ -941,9 +941,17 @@ async fn startup_warnings_open_the_conversation_as_warning_entries() {
             .iter()
             .position(|l| l.contains("check `permissions"))
             .unwrap();
+        let welcome = lines
+            .iter()
+            .position(|l| l.contains('╭'))
+            .expect("the welcome block");
+        let input = lines
+            .iter()
+            .position(|l| l.contains("message ·"))
+            .expect("the input box");
         assert!(
-            lines[hint + 1].contains("message ·"),
-            "the last warning sits on the input: {live}"
+            hint < welcome && welcome < input,
+            "the warnings read above the welcome, which sits on the input: {live}"
         );
     })
     .await;

@@ -313,6 +313,43 @@ fn clearing_empties_the_transcript_and_restarts_the_reply_count() {
     );
 }
 
+#[test]
+fn a_transcript_holding_only_notices_is_pristine() {
+    let mut t = Transcript::default();
+    assert!(t.is_pristine(), "an empty transcript");
+    t.notice("heads up");
+    t.warning("careful", Some("do `this`".into()));
+    assert!(t.is_pristine(), "notices only");
+
+    type Add = (&'static str, fn(&mut Transcript));
+    let entries: [Add; 7] = [
+        ("user", |t| t.user("q".into())),
+        ("assistant", |t| {
+            t.on_event(SessionEvent::Assistant("a".into()))
+        }),
+        ("tool", |t| call(t, "c1", "shell")),
+        ("reasoning", |t| {
+            t.on_event(SessionEvent::Reasoning("thought".into()))
+        }),
+        ("attachment", |t| t.attached("image", "shot.png", 1)),
+        ("error", |t| t.error("it broke")),
+        ("shell", |t| t.shell("echo hi".into(), "hi".into(), Some(0))),
+    ];
+    for (name, add) in entries {
+        let mut t = Transcript::default();
+        t.notice("heads up");
+        add(&mut t);
+        assert!(!t.is_pristine(), "{name} ends the fresh conversation");
+    }
+
+    let mut t = Transcript::default();
+    t.user("q".into());
+    t.clear();
+    assert!(t.is_pristine(), "clear empties the conversation");
+    t.notice("cleared");
+    assert!(t.is_pristine(), "the clear notice leaves it fresh");
+}
+
 fn span_fg(line: &Line<'static>, containing: &str) -> Option<ratatui::style::Color> {
     line.spans
         .iter()
