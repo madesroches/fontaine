@@ -32,9 +32,9 @@ replaces the pill's frozen "reconnecting in 0.0s" countdown with a plain "reconn
   attached (`!self.images.is_empty()`); for a text-only refusal it falls through to clearing the
   field, hiding the keyboard and marking the chrome sent. The same fall-through clears the draft
   for every other notice-setting refusal (over the size limit, a refused slash/`!` line in a
-  subagent view, a `!` line to an older host, a refused image message submits its images-only arm
-  first). `a_refused_image_message_keeps_its_text_and_images` (`input/tests.rs:458-469`) covers
-  the images case only.
+  subagent view, a `!` line to an older host).
+  `a_refused_image_message_keeps_its_text_and_images` (`input/tests.rs:458-469`) covers the images
+  case only.
 - **The pill's countdown is frozen.** `Mirror::link_down` sets `reconnecting = Some(0)`
   (`mirror.rs:85-88`) and nothing updates it: `ClientEvent::Reconnecting { after_ms }` is sent by
   the attach client (`rust/fontaine-remote/src/client.rs:377-379`), never by the controller path
@@ -65,8 +65,9 @@ pub fn pause(&mut self) -> bool {
 }
 ```
 
-The rest of the body is unchanged (the existing early `return` at `app.rs:446-448` and the
-`selected = None` just above it are replaced by this function-level check).
+The rest of the body is unchanged: only the existing early `return` at `app.rs:446-448` is
+replaced by this function-level check; `self.selected = None` below it stays in the body that runs
+when the pause is real.
 
 The activity stops the controller only when `App::pause` says the link went down, and re-checks
 once per loop iteration so a pause that outlives the picker still stops it:
@@ -217,8 +218,7 @@ host-testable by design):
 - **A picker pause does not stop the controller** (`app.rs`): `paired()`, a status so the row is
   live, `picker_opened()`; `pause()` returns false, the session stays selected on screen, the
   view is not reconnecting, the row is not reconnecting, and no images outcome is produced; after
-  `picker_closed()`, `pause()` returns true, the screen goes home, the view is reconnecting and
-  the row is reconnecting.
+  `picker_closed()`, `pause()` returns true, the screen goes home, and the row is reconnecting.
 - **An image message in the post-pause redial window keeps its draft and says so**
   (`input/tests.rs`): images host, an attached image and text "look", `app.pause()`, reopen the
   session, `Tap::SubmitField`; no effects, field still "look", one image still attached and
@@ -228,6 +228,9 @@ host-testable by design):
   images; field keeps "hello", no effects, notice `LINK_DOWN`.
 - **Other refusals keep the draft too** (`input/tests.rs`): an over-limit message keeps its text
   with the limit notice.
+- **An empty or whitespace-only draft still closes the composer** (`input/tests.rs`): a session on
+  the composer with a whitespace-only field and no images, `Tap::SubmitField`; no effects, the
+  field is cleared, the keyboard hidden, the chrome reads Reading and no notice is set.
 - **The mirror refuses with the notice** (`mirror/tests.rs`): `Reconnecting` then `send_prompt`
   returns none and sets `LINK_DOWN`; `Connected` then sends again.
 - **Existing boolean updates**: `a_disconnect_mid_approval_sends_no_answer_and_the_snapshot_reopens_it`,
