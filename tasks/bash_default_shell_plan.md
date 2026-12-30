@@ -80,7 +80,7 @@ pub struct PosixShell {
 
 `Shells` gains `posix: PosixShell`, filled by `shells()` on every platform (on Windows it stays
 `sh()`, unused), and it travels the path `git_bash` already takes: `SessionPrep` → `AgentSetup`
-(new `pub posix_shell: PosixShell`, a public field — CHANGELOG note) → `core::agent::Setup` →
+(new `pub posix: PosixShell`, a public field — CHANGELOG note) → `core::agent::Setup` →
 `RegistryParams` → `ShellSettings.posix`, plus `core::agent::command_shell(posix, git_bash,
 powershell)`. `RegistryParams`, `ShellSettings`, `Shells`, `CommandShell` and `AgentSetup` are
 `pub` through the SDK's `pub mod tools`, `assemble` and `core`, as is `ShellTool` through
@@ -88,11 +88,13 @@ powershell)`. `RegistryParams`, `ShellSettings`, `Shells`, `CommandShell` and `A
 `CommandShell::Sh` → `Posix(PosixShell)` are breaking for SDK embedders (CHANGELOG). The in-repo
 break sites — `CommandShell::Sh` at `core/statusline/mod.rs`, `core/user_hooks/tests.rs`,
 `tests/permissions_delegate.rs` and `tests/project_origins.rs`; `select`'s old arity at
-`tests/core_common/mod.rs`; the exhaustive
-struct literals at `tests/tools_choke_point.rs` (`ShellSettings`), `tests/core_choke_point.rs`
-and `tests/extensions.rs` (`RegistryParams`) — and the two test helpers that build `AgentSetup`
-literals (`fontaine-tui/tests/common/mod.rs`, `fontaine-sdk/tests/core_common/runtime.rs`) plus
-`fontaine-tui/src/ui/tests.rs` take the new variant, argument or field.
+`tests/core_common/mod.rs`; the exhaustive struct literals at `tests/tools_choke_point.rs`
+(`ShellSettings`), `tests/core_choke_point.rs` and `tests/extensions.rs` (`RegistryParams`);
+`assemble.rs`'s own `Shells` literals in `choose_shells` (`:226`, `:231`), in its two tests
+(`:785`, `:798`) and its destructure in `prepare_session` (`:379`) — and the two test helpers
+that build `AgentSetup` literals (`fontaine-tui/tests/common/mod.rs`,
+`fontaine-sdk/tests/core_common/runtime.rs`) plus `fontaine-tui/src/ui/tests.rs` take the new
+variant, argument or field.
 
 ### Spawning
 
@@ -156,14 +158,16 @@ verified rather than assumed, and land as tests:
    `tools/jobs/cut.rs`: `exit_line` and `killed` take a shell-name parameter in place of the
    hardcoded `sh` at `cut.rs:385`; `tools/shell_tool.rs`'s `render_foreground` takes that name —
    `ShellTool::run` passes the backtick-quoted `posix.name`, `PowerShellTool::run` passes the
-   interpreter's lowercased file stem — and `tools/jobs/tools.rs`'s `how_it_ended` passes
-   `"the shell"`.
+   interpreter's lowercased file stem, and `run_job` (called by `ShellTool::call` and
+   `PowerShellTool::call`) takes it as a parameter to do the same, as does the `:830` test
+   `a_quiet_move_to_the_background_says_it_is_not_an_error` — and `tools/jobs/tools.rs`'s
+   `how_it_ended` passes `"the shell"`.
 6. Tests (below), including the bash-only additions to the Tier-0.5 golden adversarial set in
    `tests/preclassify.rs` and to the golden set in `tools/shell_edit.rs`, and
    `tasks/design/testing.md`.
 7. Docs (below) and `CHANGELOG.md`: under `## [Unreleased]`, the "Breaking for SDK embedders"
    note covers `CommandShell::Sh` → `Posix(PosixShell)`, `select`'s new `posix` argument and the
-   new `Shells.posix`, `SessionPrep`, `AgentSetup.posix_shell`, `RegistryParams`, `ShellSettings`
+   new `Shells.posix`, `SessionPrep`, `AgentSetup.posix`, `RegistryParams`, `ShellSettings`
    and `ShellTool` fields.
 8. `tasks/fontaine_harness_plan.md`, `## Decisions` → `### Tools`, at the end of the subsection:
    this plan's `## Decisions` lines for the change (bash when found, `FONTAINE_SHELL_PATH`
@@ -246,7 +250,10 @@ Unit tests and golden sets, in the files they cover:
   `$0` = that shell's name; the default `sh` would pass against today's hardcoded `$0`.
 - golden adversarial additions: in `tests/preclassify.rs` (the Tier-0.5 set) `a=(x y)`,
   `[[ -f x ]]`, `cat <(echo x)`, `cat <<< hi`, `cat $'notes.txt'`; in `src/tools/shell_edit.rs`
-  `sed -i $'s/a/b/' a.txt` — none fast-pathed.
+  the non-literal words (`sed -i $'s/a/b/' a.txt`, `rm {a,b}`), the compound commands
+  (`[[ -f x ]] && sed -i 's/a/b/' a.txt`, `((1)); sed -i 's/a/b/' a.txt`,
+  `for f in a.txt; do sed -i 's/a/b/' $f; done`) and the process-substitution form
+  (`sed -i 's/a/b/' <(echo a.txt)`) — none fast-pathed.
 
 Integration tests, SDK-level (`fontaine-sdk/tests/`):
 
@@ -256,9 +263,13 @@ Integration tests, SDK-level (`fontaine-sdk/tests/`):
 - `jobs.rs` (`#![cfg(unix)]`): `monitor` runs a bash-only command and its notification carries the
   printed line.
 - `shell_settings.rs`: with a non-default `PosixShell` (e.g. `PosixShell::from_path` of a
-  fabricated `bash` path) carried through a `posix_shell` field on `core_common::World` that
-  `core_common/runtime.rs` copies into `AgentSetup.posix_shell`, the registered `shell` tool's
+  fabricated `bash` path) carried through a `posix` field on `core_common::World` that
+  `core_common/runtime.rs` copies into `AgentSetup.posix`, the registered `shell` tool's
   description names that shell; the default `sh` would pass against today's hardcoded `sh -c`.
+- `permissions_shell_edits.rs`: the bash-only constructs reach the guardian through the full
+  pipeline — `sed -i $'s/a/b/' a.txt`, `rm {a,b}`, `[[ -f x ]] && sed -i 's/a/b/' a.txt`,
+  `((1)); sed -i 's/a/b/' a.txt`, `for f in a.txt; do sed -i 's/a/b/' $f; done` and
+  `sed -i 's/a/b/' <(echo a.txt)` are all `judged`, never the `shell_edit` tier.
 
 Integration tests, headless (`fontaine/tests/`):
 
