@@ -41,14 +41,6 @@ The bump is two edits, mirroring what `release-prepare.sh` does when the manifes
    `rust/Cargo.lock` to `0.4.0`. `--workspace` limits the update to workspace members, so no
    dependency version moves.
 
-Deliberately unchanged, per the issue:
-
-- `CHANGELOG.md` keeps `## [Unreleased]` ahead of `## [0.3.0] - 2026-12-30`. A dated `## [0.4.0]`
-  heading is what the release PR adds, and adding one here would make the push a release.
-- `docs/embedding.md:31` keeps `fontaine-sdk = "0.3"` — the published SDK until 0.4.0 ships.
-- `rust/Cargo.toml:110` `lzma-rs = "=0.3.0"` and the release-script fixtures in `ci.yml` are
-  unrelated to the workspace version and stay as they are.
-
 ## Implementation Steps
 
 1. Edit `rust/Cargo.toml`: set the `[workspace.package] version` line to `"0.4.0"`. Leave every
@@ -108,8 +100,9 @@ the checks are the repository's existing CI gates, which already assert the rele
 
 1. `cd rust && cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "fontaine") | .version'`
    — expect `0.4.0` (this is the value `dev.yml` `plan` uses as the dev-build base). Not automated
-   because it only reads what `cargo package --locked` and the release-version check already
-   exercise; checked by hand to confirm the dev-build path picks the bump up.
+   because the value is a manifest literal with no callable seam to test, so a unit test asserting
+   `0.4.0` would be a maintenance tax on every release bump; the failure is not silent either — a
+   forgotten or mistyped edit shows up the next time anyone runs `--version` or cuts a release.
 
 ## Open Questions
 
