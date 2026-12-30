@@ -80,9 +80,16 @@ pub struct PosixShell {
 `sh()`, unused), and it travels the path `git_bash` already takes: `SessionPrep` → `AgentSetup`
 (new `pub posix_shell: PosixShell`, a public field — CHANGELOG note) → `core::agent::Setup` →
 `RegistryParams` → `ShellSettings.posix`, plus `core::agent::command_shell(posix, git_bash,
-powershell)`. `Setup` and `RegistryParams` are crate-internal or constructed by the host; the two
-test helpers that build `AgentSetup` literals (`fontaine-tui/tests/common/mod.rs`,
-`fontaine-sdk/tests/core_common/runtime.rs`) and `fontaine-tui/src/ui/tests.rs` add the field.
+powershell)`. `RegistryParams`, `ShellSettings`, `Shells`, `CommandShell`, `choose_shells` and
+`AgentSetup` are `pub` through the SDK's `pub mod tools`, `assemble` and `core`, so the new fields,
+the new `select` argument and `CommandShell::Sh` → `Posix(PosixShell)` are breaking for SDK
+embedders (CHANGELOG). The in-repo break sites — `CommandShell::Sh` at
+`core/statusline/mod.rs`, `core/user_hooks/tests.rs`, `tests/permissions_delegate.rs` and
+`tests/project_origins.rs`; `select`'s old arity at `tests/core_common/mod.rs`; the exhaustive
+struct literals at `tests/tools_choke_point.rs` (`ShellSettings`), `tests/core_choke_point.rs`
+and `tests/extensions.rs` (`RegistryParams`) — and the two test helpers that build `AgentSetup`
+literals (`fontaine-tui/tests/common/mod.rs`, `fontaine-sdk/tests/core_common/runtime.rs`) plus
+`fontaine-tui/src/ui/tests.rs` take the new variant, argument or field.
 
 ### Spawning
 
@@ -131,17 +138,21 @@ through the same gate, and the classifier's bash assumptions are what it already
    `posix_shell` unchanged.
 3. `core/tools.rs` `RegistryParams` + `tools/shell_tool.rs` `ShellSettings` gain `posix`;
    `core/agent/build.rs:300` and `core/agent/setup.rs:1039` pass it; `core/user_shell.rs` builds
-   its `ShellSettings` the same way.
+   its `ShellSettings` the same way; the in-repo `CommandShell::Sh`, `select` and struct-literal
+   break sites take the new variant, argument and field.
 4. `tools/shell_tool.rs`: `ShellTool.posix`, `launch` / `launch_tracked` program and `$0`,
    `run` rewritten on `launch` + `Jobs`, description text from `posix.name`.
 5. `tools/jobs/tools.rs`: `MonitorTool` parameter description names the shell.
 6. Tests (below), including the bash-only additions to the golden adversarial set in
    `tools/preclassify.rs`, `tools/shell_edit.rs` and `tasks/design/testing.md`.
-7. Docs (below) and `CHANGELOG.md`.
+7. Docs (below) and `CHANGELOG.md`: under `## [Unreleased]`, the "Breaking for SDK embedders"
+   note covers `CommandShell::Sh` → `Posix(PosixShell)`, `select`'s new `posix` argument and the
+   new `Shells.posix`, `SessionPrep`, `AgentSetup.posix_shell`, `RegistryParams` and
+   `ShellSettings` fields.
 8. `tasks/fontaine_harness_plan.md`, `## Decisions` → `### Tools`, at the end of the subsection:
-   one line for the change (bash when found, `FONTAINE_SHELL_PATH` override, `sh` fallback), one
-   for the Claude Code comparison (see Open Questions), and one for `ShellTool::run` moving off
-   rig's shell.
+   this plan's `## Decisions` lines for the change (bash when found, `FONTAINE_SHELL_PATH`
+   override, `sh` fallback), the Claude Code comparison and `ShellTool::run` moving off rig's
+   shell, verbatim.
 
 ## Files to Modify
 
@@ -151,10 +162,16 @@ through the same gate, and the classifier's bash assumptions are what it already
 - `rust/fontaine-sdk/src/tools/preclassify.rs`, `shell_edit.rs` — adversarial tests
 - `rust/fontaine-sdk/src/assemble.rs`, `src/core/agent.rs`, `src/core/agent/setup.rs`,
   `src/core/agent/build.rs`, `src/core/tools.rs`, `src/core/user_shell.rs` — threading
-- `rust/fontaine-sdk/tests/{shell,shell_settings,shell_cwd,preclassify,permissions_shell_edits}.rs`,
-  `tests/core_common/mod.rs`, `fontaine-sdk/tests/core_common/runtime.rs`,
-  `fontaine-tui/tests/common/mod.rs`, `fontaine-tui/src/ui/tests.rs`
-- `docs/tools.md`, `docs/hooks.md`, `docs/tui.md`, `docs/instructions.md`,
+- `rust/fontaine-sdk/src/core/statusline/mod.rs`, `src/core/user_hooks/tests.rs` and
+  `rust/fontaine-sdk/tests/{permissions_delegate,project_origins,tools_choke_point,core_choke_point,extensions}.rs`
+  — `CommandShell::Sh`, `select` and struct-literal break sites
+- `rust/fontaine-sdk/tests/{shell_settings,shell_cwd,preclassify,permissions_shell_edits}.rs`,
+  `tests/core_common/{mod,runtime}.rs`, `fontaine-tui/tests/common/mod.rs`,
+  `fontaine-tui/src/ui/tests.rs`
+- `rust/fontaine-sdk/tests/{shell_posix,jobs}.rs` — new and extended POSIX shell integration tests
+- `rust/fontaine/tests/headless_tools.rs`, `rust/fontaine/tests/headless_smoke.rs` — headless
+  shell-selection and `FONTAINE_SHELL_PATH` tests
+- `docs/tools.md`, `docs/hooks.md`, `docs/tui.md`, `tasks/design/platforms.md`,
   `tasks/design/testing.md`, `tasks/fontaine_harness_plan.md`, `CHANGELOG.md`
 
 ## Trade-offs
@@ -177,12 +194,26 @@ through the same gate, and the classifier's bash assumptions are what it already
 
 ## Decisions
 
+- Bash is the command shell when one is found at startup, `FONTAINE_SHELL_PATH` overrides discovery
+  and `sh` is the fallback, for the `shell` tool, `monitor`, hook commands, the status line, `!`
+  lines and `shell`-backed skill lines alike (#1043).
+- Fontaine runs a fresh non-interactive `bash -c` without sourcing rc files, where Claude Code's
+  published Tools reference says it sources `~/.bashrc`/`~/.zshrc` and applies the captured
+  aliases and options (2026-12-30; see Open Questions).
+- `ShellTool::run` is reimplemented over `launch` + a local `Jobs` instead of rig's hardcoded
+  `sh`, so `!` lines run the same shell as the tool.
+- The `/memory` editor wrapper keeps `sh -c`: it is the user's own editor launcher, not a
+  model-run command, and outside the issue's scope (2026-12-30).
+
 ## Documentation
 
 - `docs/tools.md` § Shell: which shell each platform runs (`bash -c` when bash is found, `sh -c`
   otherwise; Git Bash on Windows), `FONTAINE_SHELL_PATH`, the `$0` a tracked call sees.
-- `docs/hooks.md` (the `command` field row), `docs/tui.md` (the status line),
-  `docs/instructions.md` (the editor wrapper): the same shell as `shell`.
+- `docs/hooks.md` (the `command` field row), `docs/tui.md` (the status line): the same shell as
+  `shell`.
+- `tasks/design/platforms.md`: the POSIX command-shell discovery — `bash` on `PATH`,
+  `FONTAINE_SHELL_PATH` override, `sh` fallback — beside the Windows discovery paragraph and
+  command-shell table.
 - `tasks/design/testing.md`: the bash-only constructs added to the golden adversarial set.
 
 ## Testing Strategy
@@ -192,10 +223,13 @@ Unit tests, in the modules they cover:
 - `command_shell.rs`: `PosixShell::from_path` name; `discover` — override wins, a bad override is
   `BadOverride`, `bash` is found on `PATH` as an absolute path, a `PATH` without bash yields
   `sh`; `select` off Windows returns `Posix`; `invocation` spawns the program with `-c`.
-- `shell_tool.rs`: the description names `bash`/`sh` per `posix.name`; `ShellTool::run` with
-  `PosixShell::from_path(bash)` prints a `BASH_VERSION` and with `PosixShell::sh()` it is empty —
-  this is the real end-to-end check of the spawn path, not a getter.
-- `shell_cwd.rs`: a tracked call sees `$0` = the shell's name.
+- `shell_tool.rs` (`#[cfg(unix)]`): the description text comes from `posix.name`, asserted with a
+  non-default `PosixShell` so the hardcoded `sh -c` fails it; `ShellTool::run` with
+  `PosixShell::from_path(bash)` (a discovered bash, skipped when the host has none) prints a
+  `BASH_VERSION` — the real end-to-end check of the spawn path, not a getter.
+- `shell_cwd.rs`: with a non-default `PosixShell` set on the built `BuiltinEnv.shell`
+  (`PosixShell::from_path` of a discovered bash, skipped when there is none), a tracked call sees
+  `$0` = that shell's name; the default `sh` would pass against today's hardcoded `$0`.
 - `preclassify.rs` and `shell_edit.rs` golden adversarial additions: `cat <<< x`, `cat $'a\tb'`,
   `[[ -f x ]] && echo y`, `cat <(echo x) > out`, `diff <(ls) <(ls)`, `rm {a,b}`, `rm -rf {/,x}`,
   `a=(x y); echo ${a[0]}`, `sed -i $'s/a/b/' f` — none fast-pathed; `rm {a,b}` and `rm -rf {/,x}`
@@ -203,31 +237,33 @@ Unit tests, in the modules they cover:
 
 Integration tests, SDK-level (`fontaine-sdk/tests/`):
 
-- `shell.rs`: a `shell` call runs `[[ -n $BASH_VERSION ]] && echo ok` and prints `ok` when the
-  host has bash (skipped when `PosixShell::sh()` was selected); `!` through `run_user_shell`
-  runs the same construct.
-- `background_jobs.rs` / `jobs.rs`: `monitor` runs a bash-only command and its notification
-  carries the printed line.
-- `shell_settings.rs`: the registered `shell` tool's description names the selected shell.
+- `shell_posix.rs` (`#![cfg(unix)]`): a `shell` call runs `[[ -n $BASH_VERSION ]] && echo ok` and
+  prints `ok` with a discovered bash (skipped when the host discovery yields `sh`); `!` through
+  `run_user_shell` runs the same construct.
+- `jobs.rs` (`#![cfg(unix)]`): `monitor` runs a bash-only command and its notification carries the
+  printed line.
+- `shell_settings.rs`: with a non-default `PosixShell` (e.g. `PosixShell::from_path` of a
+  fabricated `bash` path) carried through a `posix_shell` field on `core_common::World` that
+  `core_common/runtime.rs` copies into `AgentSetup.posix_shell`, the registered `shell` tool's
+  description names that shell; the default `sh` would pass against today's hardcoded `sh -c`.
 
-## Manual Verification
+Integration tests, headless (`fontaine/tests/`):
 
-1. `cargo run -p fontaine -- -p "run: echo \$0; echo \$BASH_VERSION"` on Debian/Ubuntu → output
-   shows `bash` and a 5.x version. Not automated as a `fontaine -p` run because it needs a live
-   provider; the same assertion is covered at SDK level, so this only confirms the assembled
-   binary picks the shell up.
-2. `FONTAINE_SHELL_PATH=/nonexistent cargo run -p fontaine -- -p "hi"` → exits 2 naming the
-   variable. Same reason.
+- `headless_tools.rs`: a scripted `shell` call running `echo $0; echo $BASH_VERSION` has a tool
+  result naming `bash` and a version, skipped when the host discovery yields `sh` (the scripted
+  wiremock endpoint needs no live provider).
+- `headless_smoke.rs`: `Sandbox::new()` with `set_env("FONTAINE_SHELL_PATH", "/nonexistent")`
+  exits 2 with stderr naming `FONTAINE_SHELL_PATH`, before any model work.
 
 ## Open Questions
 
-- **Claude Code parity observation.** The issue asks for a `claude -p` probe (`echo $0; echo
-  $BASH_VERSION`) to record what Claude Code's Bash and Monitor tools run. That probe could not
-  be run in the design session: the guardian denied launching a headless Claude agent with
-  `--permission-mode bypassPermissions`. Claude Code's published *Tools reference* ("What
-  persists between commands") states it "starts a non-interactive shell, sources `~/.zshrc` for
-  Zsh or `~/.bashrc` for Bash, and applies the aliases, functions, and shell options it captures
-  to Bash commands" — i.e. bash, or zsh when the user's shell is zsh. Recommended resolution:
-  ship bash by default as the issue asks, and record one Decisions line that Fontaine runs a
-  fresh non-interactive `bash -c` without sourcing rc files, where Claude Code sources them; the
-  probe can be run by the maintainer later and, if it disagrees, only that line changes.
+- **Claude Code parity (`needs user decision`).** The issue asks for a `claude -p` probe (`echo
+  $0; echo $BASH_VERSION`) to record what Claude Code's Bash and Monitor tools run, and it could
+  not be run here (the guardian denied launching a headless Claude agent with
+  `--permission-mode bypassPermissions`). Should Fontaine ship bash by default and record the
+  rc-sourcing deviation — Claude Code's published *Tools reference* says it "starts a
+  non-interactive shell, sources `~/.zshrc` for Zsh or `~/.bashrc` for Bash, and applies the
+  aliases, functions, and shell options it captures to Bash commands", where this plan runs a
+  fresh `bash -c` with no rc files — or does the maintainer run that probe first? The code cannot
+  settle it: the answer is what the official CLI does on a live host, which only the probe or the
+  maintainer can establish.
