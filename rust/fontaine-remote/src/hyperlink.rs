@@ -98,27 +98,27 @@ pub fn scan(text: &str, kinds: Kinds) -> Vec<(Range<usize>, Ref)> {
 /// span starts before any bare URL inside it, so the earliest-start rule keeps the whole token.
 fn markdown_links(text: &str, out: &mut Vec<(Range<usize>, u8, Ref)>) {
     let mut at = 0;
-    while let Some(found) = text[at..].find('[') {
-        let start = at + found;
-        at = start + 1;
-        let Some(close) = text[start..].find("](") else {
+    while let Some(found) = text[at..].find("](") {
+        let close = at + found;
+        let Some(open) = text[at..close].rfind('[') else {
+            at = close + 2;
             continue;
         };
-        let close = start + close;
-        let label = &text[start + 1..close];
-        if label.contains('\n') || label.contains('[') {
-            continue;
-        }
+        let start = at + open;
         let dest_start = close + 2;
-        let rest = &text[dest_start..];
-        let Some(end) = rest.find(')') else {
-            continue;
-        };
-        let dest = &rest[..end];
-        if dest.is_empty() || dest.chars().any(|c| c.is_whitespace() || c == '(') {
+        at = dest_start;
+        if text[start + 1..close].contains('\n') {
             continue;
         }
-        if web_url(dest).is_none() {
+        let rest = &text[dest_start..];
+        let Some(end) = rest.find(|c: char| c == ')' || c == '(' || c.is_whitespace()) else {
+            continue;
+        };
+        if !rest[end..].starts_with(')') {
+            continue;
+        }
+        let dest = &rest[..end];
+        if dest.is_empty() || web_url(dest).is_none() {
             continue;
         }
         let end = dest_start + end + 1;
@@ -163,7 +163,7 @@ fn urls(text: &str, whole: bool, out: &mut Vec<(Range<usize>, u8, Ref)>) {
     }
 }
 
-pub fn trim_url(url: &str) -> &str {
+fn trim_url(url: &str) -> &str {
     let mut url = url;
     while let Some(last) = url.chars().next_back() {
         let count = |c: char| url.chars().filter(|x| *x == c).count();
@@ -433,6 +433,12 @@ mod tests {
             found(text, Kinds::URL | Kinds::MARKDOWN),
             [("https://a.io/x".into(), Ref::Url("https://a.io/x".into()))]
         );
+    }
+
+    #[test]
+    fn many_unmatched_brackets_scan_in_one_pass() {
+        let text = "[".repeat(4000);
+        assert!(found(&text, Kinds::URL | Kinds::MARKDOWN).is_empty());
     }
 
     #[test]
