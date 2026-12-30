@@ -311,9 +311,9 @@ audit log gets one record with `tier = human`, `decision = allow`, `rule = user_
 shell` and `agent_id = user`, and the session ledger gets a `user_shell` record. See
 [Shell commands](tui.md#shell-commands).
 
-A `!` line from a paired device [runs the same way](remote.md#what-a-device-sees-and-can-do), unless
-AFK is on or stopped. Its ledger `user_shell` record carries `remote` (the device's node and message
-id), and its audit explanation names the node.
+A `!` line from a paired device [runs the same way](remote.md#what-a-device-sees-and-can-do) under
+AFK too; it is refused while a temperature stop waits for a review. Its ledger `user_shell` record
+carries `remote` (the device's node and message id), and its audit explanation names the node.
 
 `!` is no longer the only human-written audit record: a `fontaine doctor --fix` edit is recorded the
 same way, as a `memory` record with `tier = human`, `agent_id = user` and `rule = doctor_fix`, under

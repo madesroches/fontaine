@@ -237,7 +237,7 @@ A device sends a line, a prompt, a slash line, a message to a subagent, a stop f
   message. The transcript marks it `[remote <name>] !command` before the shell card, the harness
   note says the command came from a paired device, and the ledger's `UserShell` record carries the
   device in `remote`. It is audited as `shell_accepted`. Esc on the host or the device interrupts
-  it. While [AFK mode](afk.md) is on, or after a temperature stop, it is dropped with a
+  it. It runs while [AFK mode](afk.md) is on; after a temperature stop it is dropped with a
   `message_dropped` audit record and a transcript notice. A bare `!` is malformed.
 - A **slash line** runs unless it is one of the exceptions in [What stays at the host](#what-stays-at-the-host).
   A refused command gets a notice to the device saying why, and an audit record, and never reaches
@@ -328,7 +328,9 @@ The device that answered an approval or question is recorded: its node id is in 
 ### AFK
 
 An attached device is not human presence. While [AFK mode](afk.md) is on, every approval and question
-is still answered unattended on the host (denied or unavailable) and no device is asked. A `!` line from a device is dropped while AFK is on or stopped, with an audit record. Devices get a
+is still answered unattended on the host (denied or unavailable) and no device is asked. A `!` line
+from a device runs while AFK is on; a temperature stop drops it with a `message_dropped` audit
+record and a transcript notice. Devices get a
 notice when AFK turns on or off, and on attach while it is on. A device may turn AFK on or off with
 its mode control, as Shift+Tab does, which still makes it no one's presence: a device that can approve
 each call gains nothing by choosing a mode whose calls the floor and guardian still gate.

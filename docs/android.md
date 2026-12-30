@@ -157,8 +157,8 @@ the rest sit in a drawer you pull down.
 - The **composer** shows only while you type, docked on the keyboard with a round send button. It
   sends a line, and the host classifies it as its terminal does: a `/` line is a command or a skill
   and runs unless it is one of the [exceptions](remote.md#what-stays-at-the-host), a `!` line is a shell command the
-  host runs as you (marked with the phone's name in the host's transcript, and refused while AFK is
-  on), and anything else is a message. A host too old to classify lines gets the text as a prompt or a
+  host runs as you (marked with the phone's name in the host's transcript), and anything else is a
+  message. A host too old to classify lines gets the text as a prompt or a
   slash line, and the app refuses a `!` line for it. A message is at most 8 KiB. A send while the
   link is down keeps the draft, text and images alike, with a notice saying to try again in a
   moment.
