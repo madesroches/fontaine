@@ -14,7 +14,8 @@
 //! reasoning` streams a run of fragmented reasoning (a delta and its settled copy per fragment,
 //! a render between each) and then a reply: one folded `thinking` card and the reply, each once.
 //! `live_area exit` commits the transcript and then leaves the way the exit watchdog does: the
-//! rows below the transcript erased straight on stdout and the cursor parked on the last row.
+//! rows the interface drew below the transcript erased straight on stdout and the cursor parked
+//! on the last row.
 
 use fontaine_sdk::core::config::PermissionMode;
 use fontaine_sdk::core::preview::{DiffKind, DiffLine, DiffPreview};
@@ -85,7 +86,7 @@ fn main() {
         screen.commit_all(&mut app).expect("final commit");
         // The watchdog's own path: its thread may not touch the screen, so it erases the rows
         // below the transcript straight on stdout.
-        fontaine_tui::screen::erase_live_on_stdout(screen.chrome_top().row());
+        fontaine_tui::screen::erase_live_on_stdout(screen.exit_top().row());
         disable_raw_mode().expect("restore the terminal");
         return;
     }

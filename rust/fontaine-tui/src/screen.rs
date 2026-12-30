@@ -436,20 +436,20 @@ pub fn erase_live_on_stdout(top: u16) {
     let _ = erase_rows_to(&mut io::stdout(), top, height);
 }
 
-/// The row the interface's own rows start on, below whatever the transcript holds, published
-/// after every frame. The exit paths erase from it down, so the transcript that stayed on
-/// screen is kept; the exit watchdog reads it from its own thread, which may take no screen
-/// lock.
+/// The first row the exit erases: the interface's own rows below the transcript and any welcome
+/// block, published after every frame. The exit paths erase from it down, so the transcript that
+/// stayed on screen is kept; the exit watchdog reads it from its own thread, which may take no
+/// screen lock.
 #[derive(Clone, Debug)]
-pub struct ChromeTop(Arc<AtomicU16>);
+pub struct ExitTop(Arc<AtomicU16>);
 
-impl ChromeTop {
+impl ExitTop {
     /// No frame has been drawn yet, so nothing of the interface's is on the screen to erase.
     fn new() -> Self {
-        ChromeTop(Arc::new(AtomicU16::new(u16::MAX)))
+        ExitTop(Arc::new(AtomicU16::new(u16::MAX)))
     }
 
-    /// The first row of the interface's own rows, or `u16::MAX` before the first frame.
+    /// The first row the exit erases, or `u16::MAX` before the first frame.
     pub fn row(&self) -> u16 {
         self.0.load(Ordering::Acquire)
     }
@@ -471,8 +471,8 @@ pub struct Screen<B: Backend + Anchor> {
     notifier: Notifier,
     /// An overlay covered the live area when the previous frame was drawn.
     overlay_was_open: bool,
-    /// Where the interface's own rows start, published after every frame.
-    chrome_top: ChromeTop,
+    /// The first row an exit erases, published after every frame.
+    exit_top: ExitTop,
 }
 
 impl<B: Backend + Anchor> Screen<B> {
@@ -495,7 +495,7 @@ impl<B: Backend + Anchor> Screen<B> {
             size,
             notifier: Notifier::new(NotifyMethod::Off),
             overlay_was_open: false,
-            chrome_top: ChromeTop::new(),
+            exit_top: ExitTop::new(),
         })
     }
 
@@ -627,10 +627,10 @@ impl<B: Backend + Anchor> Screen<B> {
             // "\u{1}" is not usable: ratatui panics in `cell_width` on it.
             self.set_previous(Cell::new("\u{E000}"));
         }
-        let mut top = self.chrome_top.row();
+        let mut top = self.exit_top.row();
         self.terminal
             .draw(|frame| top = view::draw(frame, app, terminal_height))?;
-        self.chrome_top.publish(top);
+        self.exit_top.publish(top);
         Ok(())
     }
 
@@ -676,10 +676,10 @@ impl<B: Backend + Anchor> Screen<B> {
         Ok(())
     }
 
-    /// Erases the rows the interface drew below the transcript and leaves the cursor on the
-    /// terminal's last row, where the shell's prompt appears, for exit.
+    /// Erases the welcome block and the interface's own rows below the transcript, and leaves the
+    /// cursor on the terminal's last row, where the shell's prompt appears, for exit.
     pub fn clear_live(&mut self) -> Result<(), B::Error> {
-        let top = self.chrome_top.row();
+        let top = self.exit_top.row();
         let backend = self.terminal.backend_mut();
         let height = backend.size()?.height;
         erase_rows(backend, top, height)?;
@@ -709,10 +709,9 @@ impl<B: Backend + Anchor> Screen<B> {
         self.terminal.backend()
     }
 
-    /// Where the interface's own rows start, for an exit path that erases them without the
-    /// screen.
-    pub fn chrome_top(&self) -> ChromeTop {
-        self.chrome_top.clone()
+    /// The first row an exit erases, for an exit path that erases without the screen.
+    pub fn exit_top(&self) -> ExitTop {
+        self.exit_top.clone()
     }
 
     /// The viewport rect.

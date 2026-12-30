@@ -144,7 +144,8 @@ pub fn height(app: &App, width: u16, max_height: u16) -> u16 {
     u16::try_from(total).unwrap_or(u16::MAX).min(max_height)
 }
 
-/// Draws the frame and returns the first row of the interface's own rows, below the transcript.
+/// Draws the frame and returns the first row the exit erases: the interface's own rows, below the
+/// transcript and any welcome block the transcript leaves room for.
 pub fn draw(frame: &mut Frame, app: &App, terminal_height: u16) -> u16 {
     let top = draw_widgets(frame, app, terminal_height);
     let area = frame.area();
@@ -218,7 +219,8 @@ fn draw_widgets(frame: &mut Frame, app: &App, terminal_height: u16) -> u16 {
     ])
     .areas(area);
 
-    draw_transcript(frame, transcript, app);
+    let below_transcript = transcript.bottom();
+    let welcome_top = draw_transcript(frame, transcript, app);
     if approval_height > 0 {
         if is_approval {
             draw_approval(frame, approval, app, body, footer);
@@ -232,7 +234,7 @@ fn draw_widgets(frame: &mut Frame, app: &App, terminal_height: u16) -> u16 {
     draw_input(frame, input, app, &view);
     statusbar::render(frame, status, app);
     frame.render_widget(Paragraph::new(list), list_area);
-    transcript.bottom()
+    welcome_top.unwrap_or(below_transcript)
 }
 
 /// A long call under approval scrolls so the prompt takes at most half the screen, so the pending call it
@@ -709,16 +711,22 @@ pub(crate) fn draw_overlay(
     frame.render_widget(Paragraph::new(footer), footer_area);
 }
 
-fn draw_transcript(frame: &mut Frame, area: Rect, app: &App) {
+/// Draws the transcript rows and returns the first row drawn that is not transcript: the welcome
+/// block's top, when the block is on screen.
+fn draw_transcript(frame: &mut Frame, area: Rect, app: &App) -> Option<u16> {
     let columns = usize::from(area.width).max(1);
     let mut lines = app
         .shown()
         .live_lines_with(columns, &app.theme, &|entry| app.live_tail(entry, columns));
+    let live = lines.len();
     // The welcome is no entry: it takes the rows the live rows leave and is gone the moment the
     // conversation has something in it.
+    let mut welcome = 0;
     if welcome::visible(app) {
         let room = usize::from(area.height).saturating_sub(lines.len());
-        lines.extend(welcome::lines(app, columns, room));
+        let block = welcome::lines(app, columns, room);
+        welcome = block.len();
+        lines.extend(block);
     }
     let start = lines.len().saturating_sub(usize::from(area.height));
     let shown = lines[start..].to_vec();
@@ -731,8 +739,12 @@ fn draw_transcript(frame: &mut Frame, area: Rect, app: &App) {
     } else {
         spare
     };
-    let area = Rect::new(area.x, area.y + top, area.width, area.height - spare);
-    frame.render_widget(Paragraph::new(shown), area);
+    let drawn = Rect::new(area.x, area.y + top, area.width, area.height - spare);
+    frame.render_widget(Paragraph::new(shown), drawn);
+    (welcome > 0).then(|| {
+        let above = u16::try_from(live.saturating_sub(start)).unwrap_or(u16::MAX);
+        drawn.y + above.min(drawn.height)
+    })
 }
 
 fn draw_approval(

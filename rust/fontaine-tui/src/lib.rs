@@ -104,7 +104,7 @@ use plugins_screen::PluginsKey;
 use recent::RecentModels;
 use reports::McpState;
 use roles_screen::RolesKey;
-use screen::{Anchored, ChromeTop, FrameWriter, Screen, Tty};
+use screen::{Anchored, ExitTop, FrameWriter, Screen, Tty};
 use theme::Theme;
 
 /// The session a `/resume` or `/branch` asks the caller to start in place of this one.
@@ -834,13 +834,13 @@ pub(crate) fn restore_terminal() {
 }
 
 /// The restore the exit watchdog runs: ends the synchronized update, erases the rows the
-/// interface drew below the transcript (when there was a screen to publish them) and restores
-/// the terminal's modes. The erase goes straight to stdout, since the screen may still be
-/// locked by the render that kept the teardown from finishing.
-fn restore_exited_terminal(chrome_top: Option<ChromeTop>) -> impl FnOnce() + Send + 'static {
+/// interface drew below the transcript and any welcome block (when there was a screen to
+/// publish them) and restores the terminal's modes. The erase goes straight to stdout, since the
+/// screen may still be locked by the render that kept the teardown from finishing.
+fn restore_exited_terminal(exit_top: Option<ExitTop>) -> impl FnOnce() + Send + 'static {
     move || {
         let _ = ratatui::crossterm::execute!(std::io::stdout(), EndSynchronizedUpdate);
-        if let Some(top) = &chrome_top {
+        if let Some(top) = &exit_top {
             screen::erase_live_on_stdout(top.row());
         }
         restore_terminal();
@@ -942,7 +942,7 @@ pub async fn run(
     console::claim_input();
     let _ = ratatui::crossterm::execute!(std::io::stdout(), EnableBracketedPaste);
     std::panic::set_hook(terminal_panic_hook(std::panic::take_hook()));
-    let mut chrome_top: Option<ChromeTop> = None;
+    let mut exit_top: Option<ExitTop> = None;
     let screen = if screen_reader.is_some() {
         None
     } else {
@@ -951,7 +951,7 @@ pub async fn run(
             || Anchored::new(CrosstermBackend::new(FrameWriter::discarding(Tty::std()))),
         ) {
             Ok(screen) => {
-                chrome_top = Some(screen.chrome_top());
+                exit_top = Some(screen.exit_top());
                 Some(Arc::new(Mutex::new(
                     screen.with_notify(setup.config.tui.notify),
                 )))
@@ -1017,11 +1017,10 @@ pub async fn run(
     let on_quit = {
         let armed = armed.clone();
         move |deadline: Instant| {
-            let watchdog = ExitWatchdog::arm(
-                deadline,
-                restore_exited_terminal(chrome_top.clone()),
-                || std::process::exit(0),
-            );
+            let watchdog =
+                ExitWatchdog::arm(deadline, restore_exited_terminal(exit_top.clone()), || {
+                    std::process::exit(0)
+                });
             // Display-only slot for the watchdog handle; a poisoned lock still holds it.
             *fontaine_sdk::tools::lock::lock_recovering(&armed) = Some(watchdog);
         }

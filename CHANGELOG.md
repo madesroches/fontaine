@@ -343,10 +343,10 @@ All notable changes are recorded here. The format follows
 
 ### Fixed
 
-- Leaving the terminal UI erases the message box and the status bar and leaves the cursor on the
-  terminal's last row, where the shell's prompt appears, instead of on the first of the erased
-  rows; the exit watchdog erases the same rows when the teardown is still stuck at the deadline,
-  so the prompt no longer lands in the old message box (#1089).
+- Leaving the terminal UI erases the welcome block, the message box and the status bar and leaves
+  the cursor on the terminal's last row, where the shell's prompt appears, instead of on the first
+  of the erased rows; the exit watchdog erases the same rows when the teardown is still stuck at
+  the deadline, so the prompt no longer lands in the old message box (#1089).
 - Streamed reasoning fragments render as one `thinking` card: consecutive reasoning from one model
   call with no other entry between stays one card, so a provider that settles a block per fragment
   no longer produces a `thinking` header per fragment, and the card commits to scrollback once a

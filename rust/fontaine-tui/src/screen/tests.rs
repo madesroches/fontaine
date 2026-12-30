@@ -2311,12 +2311,12 @@ fn clear_live_keeps_scrollback_and_blanks_the_rows_below_the_transcript() {
     screen.render(&mut app).unwrap();
     screen.commit_all(&mut app).unwrap();
     let before = rows(screen.backend().scrollback());
-    let chrome_top = usize::from(screen.chrome_top().row());
+    let exit_top = usize::from(screen.exit_top().row());
     screen.clear_live().unwrap();
     assert_eq!(rows(screen.backend().scrollback()), before);
     let visible = rows(screen.backend().buffer());
     assert!(
-        visible[chrome_top..].iter().all(|r| r.trim().is_empty()),
+        visible[exit_top..].iter().all(|r| r.trim().is_empty()),
         "{visible:?}"
     );
     let expected: Vec<String> = (0..12).map(|i| format!("· n{i}")).collect();
@@ -2401,9 +2401,9 @@ fn erase_rows_to_with_nothing_to_erase_only_parks_the_cursor() {
 fn clear_live_blanks_nothing_when_the_published_row_is_at_the_terminal_height() {
     let mut harness = emulated::Harness::new(40, 12);
     let mut app = app();
-    app.transcript.notice("kept");
-    harness.render(&mut app, "a notice above the box");
-    assert_eq!(harness.screen.chrome_top().row(), 8);
+    app.transcript.user("asked".into());
+    harness.render(&mut app, "a message above the box");
+    assert_eq!(harness.screen.exit_top().row(), 8);
     harness.resize(40, 8);
     let before = harness.real();
     harness.screen.clear_live().unwrap();
@@ -2416,11 +2416,11 @@ fn clear_live_erases_the_rows_below_the_transcript_and_parks_the_cursor_on_the_l
     let mut harness = emulated::Harness::new(40, 12);
     let mut app = app();
     for i in 0..10 {
-        app.transcript.notice(format!("n{i}"));
+        app.transcript.user(format!("q{i}"));
         harness.render(&mut app, "filling");
     }
     harness.screen.commit_all(&mut app).unwrap();
-    let top = usize::from(harness.screen.chrome_top().row());
+    let top = usize::from(harness.screen.exit_top().row());
     let above: Vec<String> = harness.real()[..top].to_vec();
     assert!(above.iter().any(|r| !r.is_empty()), "{above:?}");
     let history = harness.scrollback();
@@ -2483,20 +2483,17 @@ fn approval_top(harness: &emulated::Harness) -> usize {
 }
 
 #[test]
-fn the_chrome_row_is_published_after_every_frame() {
+fn the_exit_row_is_published_after_every_frame() {
     let mut harness = emulated::Harness::new(40, 12);
     let mut app = app();
+    app.transcript.user("asked".into());
     harness.render(&mut app, "the box alone");
-    assert_eq!(
-        harness.screen.chrome_top().row(),
-        12 - 4,
-        "the box's top row"
-    );
+    assert_eq!(harness.screen.exit_top().row(), 12 - 4, "the box's top row");
 
     app.session.queued = vec!["waiting".into()];
     harness.render(&mut app, "a queued message");
     assert_eq!(
-        harness.screen.chrome_top().row(),
+        harness.screen.exit_top().row(),
         12 - 4 - 2,
         "the queued message and its hint"
     );
@@ -2507,21 +2504,69 @@ fn the_chrome_row_is_published_after_every_frame() {
     app.begin_approval(approval_request("ls"), tx);
     harness.render(&mut app, "an approval");
     let top = approval_top(&harness);
-    assert_eq!(usize::from(harness.screen.chrome_top().row()), top);
+    assert_eq!(usize::from(harness.screen.exit_top().row()), top);
 
     harness.screen.commit_all(&mut app).unwrap();
     assert_eq!(
-        usize::from(harness.screen.chrome_top().row()),
+        usize::from(harness.screen.exit_top().row()),
         top,
         "after the final commit the prompt is still the first row below the transcript"
     );
     app.approval = None;
 
-    let handle = harness.screen.chrome_top();
+    let handle = harness.screen.exit_top();
     harness.render(&mut app, "back to the box");
-    assert_eq!(harness.screen.chrome_top().row(), 12 - 4);
+    assert_eq!(harness.screen.exit_top().row(), 12 - 4);
     let seen = std::thread::spawn(move || handle.row()).join().unwrap();
     assert_eq!(seen, 12 - 4, "a clone sees the published row");
+}
+
+/// Where the welcome block's nib starts on a test backend's screen, or `None` when the block is
+/// not drawn.
+fn welcome_top(screen: &mut Screen<TestBackend>) -> Option<usize> {
+    rows(screen.backend().buffer())
+        .iter()
+        .position(|r| r.trim_end() == "  ╭─────────────╮")
+}
+
+#[test]
+fn the_exit_row_starts_at_the_welcome_block_a_fresh_conversation_shows() {
+    let mut screen = screen(80, 26);
+    let mut app = app();
+    screen.render(&mut app).unwrap();
+    let nib = welcome_top(&mut screen).expect("the welcome is drawn");
+    assert_eq!(usize::from(screen.exit_top().row()), nib);
+
+    app.transcript.user("hello".into());
+    screen.render(&mut app).unwrap();
+    assert_eq!(welcome_top(&mut screen), None, "the welcome is gone");
+    assert_eq!(
+        usize::from(screen.exit_top().row()),
+        26 - 4,
+        "the box's top row once the welcome is gone"
+    );
+}
+
+#[test]
+fn clear_live_erases_the_welcome_block_a_fresh_conversation_shows() {
+    let mut harness = emulated::Harness::new(80, 26);
+    let mut app = app();
+    harness.render(&mut app, "a fresh conversation");
+    harness.screen.commit_all(&mut app).unwrap();
+    let top = usize::from(harness.screen.exit_top().row());
+    let before = harness.real();
+    assert!(
+        before[top..].iter().any(|r| r.contains("fontaine")),
+        "the welcome is inside the erased rows: {before:?}"
+    );
+
+    harness.screen.clear_live().unwrap();
+    let real = harness.real();
+    assert!(
+        real[top..].iter().all(|r| r.is_empty()),
+        "the welcome and the box are gone: {real:?}"
+    );
+    assert_eq!(harness.cursor(), Position::new(0, 25));
 }
 
 /// The `(id, target)` of every OSC 8 open sequence in `text`.
