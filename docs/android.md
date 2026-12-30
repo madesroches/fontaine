@@ -198,16 +198,19 @@ the rest sit in a drawer you pull down.
   selection, and a long press on a card selects it.
 - A tool call's block shows the first six of the call's other arguments as dim `key: value` rows
   under the call line, and its first six output lines, each with `… +N rows` when more were hidden;
-  they are drawn and copied with the call. A tap on the card expands it to every argument row and
-  the whole output the host kept, with a `… clipped` note when the host clipped the output.
+  they are drawn and copied with the call. When the card hides rows or its output is clipped, a
+  triangle beside it marks it and a tap expands it to every argument row and the whole output the
+  host kept, with a `… clipped` note when the host clipped the output; a card showing only its rail
+  is already complete and ignores taps.
 - A `job_output` that waits on a subagent shows that agent's last five rows, dimmed, under the
   pending call while it waits, folded or expanded. They are drawn but not copied with the call.
 - A reasoning card has no label: a rail in the left gutter marks its extent and a triangle beside
   its first row says it can be expanded. It shows its first five rows with `… +N rows` when more
   were hidden; while reasoning streams its last five rows show with the rail in the accent colour.
-  A tap on the card expands it to the kept text, with a `… clipped` note when the host kept only its
-  ends. Shell commands fold the same way, showing their first five output rows. Shell lines and
-  attachments are shown.
+  When it hides rows or its text is clipped, a tap on the card expands it to the kept text, with a
+  `… clipped` note when the host kept only its ends; a card showing only its rail is already
+  complete and ignores taps. Shell commands fold the same way, showing their first five output
+  rows. Shell lines and attachments are shown.
 - While the connection is down the app shows that it is reconnecting and resumes without a new
   pairing. A dropped connection never answers a dialog.
 
