@@ -32,7 +32,7 @@ and a settled copy still reaches it.
   routes settled reasoning to `expanded_card`.
 - The Android app draws its own blocks from `mirror::Entry::shown_reasoning()`
   (`rust/fontaine-android/src/select.rs:318-324`), guarded by `text.is_empty()`, so a whitespace-only
-  streaming entry yields a folded card with a blank row; `live::tail_rows`
+  streaming entry yields one non-toggleable card with a blank row; `live::tail_rows`
   (`rust/fontaine-android/src/live.rs:48`) builds on the same `select::blocks`.
 - A settled whitespace-only reasoning card cannot normally exist: `settle_reasoning`
   (`transcript.rs:612`) refuses a blank card of its own, `settle_card` (`transcript.rs:652`) pops a
@@ -44,7 +44,8 @@ and a settled copy still reaches it.
 
 ## Design
 
-Four small changes: no new state, no wire change, no `mirror::Entry` change.
+Three small changes and one deliberate non-change: no new state, no wire change, no `mirror::Entry`
+change.
 
 1. **`reasoning_lines` draws nothing for a blank source.** Delete the `&& !*streaming` clause so the
    guard reads
@@ -72,8 +73,7 @@ Four small changes: no new state, no wire change, no `mirror::Entry` change.
    with it.
 
 4. **`settle_card` is left as it is.** A whitespace-only settled copy replacing a card's text is the
-   provider's copy being authoritative, and the resulting entry draws no rows in any renderer;
-   removing it from mid-list would have to renumber `follow_ups` and `mirror_local`.
+   provider's copy being authoritative, and the resulting entry draws no rows in any renderer.
 
 ## Implementation Steps
 
@@ -99,26 +99,18 @@ Four small changes: no new state, no wire change, no `mirror::Entry` change.
 - `docs/android.md`
 - `CHANGELOG.md` (through the `pr` step)
 
-## Trade-offs
-
-- **Keep the entry and draw no rows** vs **open no card for a whitespace-only delta**: the entry is
-  what a following delta appends to and what a settled copy targets, so keeping it leaves coalescing
-  and settle targeting untouched and confines the fix to rendering; opening no card would still need
-  a render guard for a card that becomes blank later (the interrupted-card case), and would have to
-  decide where the placeholder whitespace goes.
-- **Blank check at render** vs **trimming the card's leading whitespace**: `reasoning_lines` prints
-  `source.trim_end_matches('\n')` verbatim otherwise, so reasoning that is legitimately indented
-  keeps its indentation. The cost is that a provider sending a `" "` placeholder and then the real
-  text as deltas keeps that leading space (a `"\n"` placeholder a blank first row) in the card that
-  the deltas opened; a provider that follows its deltas with the block's settled copy replaces the
-  whole open block, so this does not arise there.
-- **Guard each renderer** vs **drop a blank card wherever it sits**: `settle_card`'s mid-list blank
-  would need `follow_ups` and `mirror_local` renumbering for a provider shape that is not the one
-  reported; a guard per renderer keeps the entry model unchanged and makes every surface agree.
-  A residual of leaving the entry is a zero-row `CardSpan` in the transcript view for that blank
-  card.
-
 ## Decisions
+
+- 2026-12-30: Keep the entry and draw no rows; do not open no card for a whitespace-only delta.
+- 2026-12-30: Check blankness at render and draw no rows; a `" "` placeholder keeps its leading space
+  in the card the later deltas fill, and a `"\n"` placeholder a blank first row; accepted.
+- 2026-12-30: Guard each renderer; do not drop a mid-list blank card (which would renumber
+  `follow_ups` and `mirror_local`).
+- 2026-12-30: Accepted risk — the zero-row `CardSpan` the kept blank card leaves in the transcript
+  view: `verbose_render` still pushes `CardSpan { start, len: 0 }` and `next += 1`, and
+  `cards()`/`latest_card()` still count the blank card, so focusing a blank last card draws no
+  `REVERSED` row and focusing a blank mid-list card draws the highlight on the next card's first
+  row; `Pending::Reveal` and `toggle_fold` anchor on `span.start`.
 
 ## Documentation
 
