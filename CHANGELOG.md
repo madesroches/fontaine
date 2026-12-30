@@ -354,6 +354,16 @@ All notable changes are recorded here. The format follows
   starts on the entry that served; unknown accounts, unknown roles and cycles stay load errors
   (#1080).
 
+#### TUI
+
+- The guardian's model is picked in the roles screen (`/roles`), as the `session` group's
+  `guardian model` row backed by `[guardian] model`: it shows where the guardian runs (pinned in
+  that key, the benchmark-validated default, or the main model it follows), why it cannot be asked
+  when it cannot, takes one model from the model picker, unsets with `u`, and refuses rename,
+  delete and reorder. `/guardian-model` becomes a shortcut that opens that row (its argument form
+  is refused), the `/config` `guardian.model` row opens it there, and the guardian's own picker is
+  gone (#1076).
+
 ### Fixed
 
 - Leaving the terminal UI erases the welcome block, the message box and the status bar and leaves
