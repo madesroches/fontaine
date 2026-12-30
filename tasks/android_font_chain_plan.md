@@ -173,30 +173,33 @@ with the same `#[cfg_attr(not(target_os = "android"), allow(unused_imports))]` a
    `rust/fontaine-android/src/ui/testdata/cjk.otf` with `pyftsubset` (a one-time authoring step
    with python + `fonttools`, not a build or test dependency):
    `pyftsubset NotoSansCJK-Regular.ttc --font-number=2 --unicodes=U+65E5,U+672C,U+8A9E,U+4E2D,U+6587,U+D55C --no-hinting --desubroutinize --output-file=rust/fontaine-android/src/ui/testdata/cjk.otf`,
-   and add a one-line provenance note beside it (`testdata/README.md`).
+   and put the OFL 1.1 text with Noto Sans CJK's copyright notice beside it as
+   `testdata/OFL-NotoSansCJK.txt`, plus a one-line provenance note in `testdata/README.md`.
 3. Write `rust/fontaine-android/src/ui/fonts.rs`: `Face`, the embedded table, the system probe
    list, `chain()`, the test fixture `include_bytes!` and `test_chain()`.
 4. Write `install_fonts` in `rust/fontaine-android/src/ui/imgui.rs` as specified above.
 5. Wire `ui.rs` (module, doc line about FFI confinement, re-exports) and `Imgui::new` in
    `rust/fontaine-android/src/android/mod.rs`.
-6. Wire `Harness::new` in `rust/fontaine-android/src/ui/tests.rs` to install the test chain, then
-   run the whole crate's tests and update the geometry expectations the new metrics move, keeping
-   each assertion's intent (positions read through `rect_of`, relative gaps, caps such as the
-   drawer's 85% height, anchor drift bounds).
+6. Wire `Harness::new` in `rust/fontaine-android/src/ui/tests.rs` to install the test chain and keep
+   the names `install_fonts` returned, then run the whole crate's tests and update the geometry
+   expectations the new metrics move, keeping each assertion's intent (positions read through
+   `rect_of`, relative gaps, caps such as the drawer's 85% height, anchor drift bounds).
 7. Add the tests listed below to `ui/tests.rs`, and a test-only glyph probe to
    `FontPtr` in `ui/imgui.rs`.
 8. Update `docs/android.md`.
+9. Add an `[Unreleased]` `### Fixed` entry under `#### TUI` for #1092 (done by the `pr` step).
 
 ## Files to Modify
 
 - `rust/fontaine-android/fonts/` — new: the three fonts, two licence texts, `README.md`.
-- `rust/fontaine-android/src/ui/testdata/` — new: `cjk.otf`, `README.md`.
+- `rust/fontaine-android/src/ui/testdata/` — new: `cjk.otf`, `OFL-NotoSansCJK.txt`, `README.md`.
 - `rust/fontaine-android/src/ui/fonts.rs` — new.
 - `rust/fontaine-android/src/ui/imgui.rs` — `install_fonts`, test-only `FontPtr` glyph probe.
 - `rust/fontaine-android/src/ui.rs` — `mod fonts`, re-exports, the FFI-confinement doc line.
 - `rust/fontaine-android/src/android/mod.rs` — call and log in `Imgui::new`.
 - `rust/fontaine-android/src/ui/tests.rs` — harness install, new tests, updated geometry.
 - `docs/android.md` — text and symbols section, limits.
+- `CHANGELOG.md` — `[Unreleased]` `### Fixed` / `#### TUI` entry for #1092.
 
 ## Trade-offs
 
@@ -242,13 +245,17 @@ harness the layout tests use:
   (Greek), U+0416 (Cyrillic), U+65E5 (CJK, via the fixture), U+2801 (braille), U+2713, U+0301
   (combining), U+200D, U+1F680 and U+1F44D (emoji), and returns null for U+10FFFE, which pins `?`
   as the only unmapped case.
-- **The chain is the shipped one.** `install_fonts(&test_chain())` returns the base first and every
-  embedded face by name plus the fixture, pinning the `include_bytes!` wiring and the merge order.
-- **`chain()` skips the missing system files.** `install_fonts(&chain())` installed in the harness
-  returns exactly the three embedded names and no `system:` entry: on a host with no
-  `/system/fonts` this pins that the probe finds nothing, that the skips are non-fatal, and the
-  embedded merge order `chain()` returns, none of which the `test_chain()` test covers. The probe
-  path spelling and the `.ttc` face index are pinned only by the manual `logcat` step.
+- **The chain is the shipped one.** The names `Harness::new` got back from
+  `install_fonts(&test_chain())` are the base first, then `DejaVuSans.ttf`, the CJK fixture and
+  `NotoEmoji.ttf`: that pins that each `include_bytes!` face parses and that the names come back in
+  test-chain order. That the merged faces supply glyphs is the coverage test's claim, not this
+  one's.
+- **`chain()` skips the missing system files.** `install_fonts(&chain())` on a fresh context with no
+  fonts installed yet (under the same `CONTEXT` guard, no frame open) returns exactly the three
+  embedded names and no `system:` entry: on a host with no `/system/fonts` this pins that the probe
+  finds nothing, that the skips are non-fatal, and the embedded merge order `chain()` returns, none
+  of which the `test_chain()` test covers. The probe path spelling and the `.ttc` face index are
+  pinned only by the manual `logcat` step.
 - **Metrics are real.** `FontPtr::calc_text_size` of U+65E5 and of U+1F680 is wider than of `a`,
   and of an unmapped codepoint equals `?` for the same size — layout and wrap follow the new
   metrics and only unmapped text falls back.
