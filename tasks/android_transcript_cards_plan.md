@@ -211,10 +211,12 @@ the part's colour, and already records each block's span).
 The toggle is decided on the release that ends a tap, inside `selection_gestures`, which runs
 after the rows are drawn with this frame's spans:
 
-- A tap is a release with `press_owned`, no `touch_cancelled`, no `long_press_handled`, no
-  `is_mouse_drag_past_threshold` and no `swallow_tap` — the guards the toggle uses today.
-- With a block selection active, the tap only clears the selection, as every tap does today.
-- Otherwise, if `mouse_pos().y` lies inside a block's span and that block `toggles`, flip
+- A tap is a release with `press_owned`, no `touch_cancelled`, no `long_press_handled` and no
+  `is_mouse_drag_past_threshold` — the guards the selection-clearing release has today.
+- With a block selection active, the tap only clears the selection, as every tap does today,
+  including a release that stopped a fling: `swallow_tap` does not gate this branch.
+- Otherwise, if the tap has no `swallow_tap` (it did not stop a fling, the toggle's guard
+  today), `mouse_pos().y` lies inside a block's span and that block `toggles`, flip
   `(owner, block.entry)` in `state.expanded`. Strict span containment, not `select::block_at`'s
   nearest block, so a tap in the gap between two cards toggles nothing.
 - A press on a card scrolls like a press anywhere else, and a long press on a card selects it as
@@ -392,7 +394,8 @@ All of it is reachable with constructed inputs, so unit tests cover it:
   - a tap with a block selection active clears the selection and does not toggle.
   - a long press (45 idle frames) on a card selects it and does not toggle.
   - a drag starting on a card scrolls and does not toggle; a tap that stopped a fling (the
-    existing fling-then-tap sequence) does not toggle; `cancel_touch` during a press does not
+    existing fling-then-tap sequence) does not toggle, and with a block selection active it
+    clears the selection and still does not toggle; `cancel_touch` during a press does not
     toggle (replaces `a_cancelled_touch_neither_toggles_a_reasoning_row_nor_flings`, which used
     `rect_of("reasoning-0")`).
   - a streaming reasoning card is one block, selectable and copied as drawn, and its open state
