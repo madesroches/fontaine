@@ -119,7 +119,7 @@ before it builds a requested snapshot, and `Ui::draw` calls `set_link_root` befo
 
   Prose gets issues; code fences, tool calls and shell lines do not, matching the scanner's
   `PROSE`/`OUTPUT` split; the phone additionally links issue references in user messages and
-  notices, where the host terminal renders only URLs.
+  notices, where the host terminal links nothing in user messages and only URLs in notices.
 
 ### The phone keeps the repository
 
@@ -139,14 +139,18 @@ before it builds a requested snapshot, and `Ui::draw` calls `set_link_root` befo
    the module (a snapshot with `"github": "acme/proj"` parses, one without parses as `None`, and
    the field is serialized); the exhaustive `Snapshot` literal in the `fontaine-tui` test
    `a_snapshot_replaces_the_state_and_asks_for_a_full_redraw`
-   (`rust/fontaine-tui/src/remote/client_ui.rs`) gains `github: None`.
+   (`rust/fontaine-tui/src/remote/client_ui.rs`) and in the module's own test
+   `a_snapshot_replaces_everything_and_drops_agents_it_lacks` gain `github: None`.
 3. `rust/fontaine-tui/src/hyperlink.rs`: `Links::github()`, and `Links::target` builds the issue
    URL with `issue_url`. Existing tests stay green.
 4. `rust/fontaine-tui/src/remote/event.rs`: `MirrorTracker.github`, updated in `diff`, emitted by
    `snapshot`; tests that `tracker.snapshot().github` follows `host.links` (configure it directly
    with `app.links.configure(Path::new("/w"), Some(("o", "r")))`, as the `hyperlink` tests do).
 5. `rust/fontaine-android/src/select.rs`: `links_in` and the `github` parameter through `part`,
-   `assistant_blocks` and `blocks`; the kinds table above; new tests beside the link tests.
+   `assistant_blocks` and `blocks`; the kinds table above; the two existing tests that assert issue
+   references stay plain (`other_parts_link_bare_urls_and_leave_issue_refs_and_paths_plain`,
+   `issue_references_paths_and_other_schemes_stay_plain`) and the module's `blocks` test helper are
+   updated with the new signature and behaviour; new tests beside the link tests.
 6. `rust/fontaine-android/src/mirror.rs`: `Mirror.github` from the snapshot; `View.github` with the
    split and the non-empty check; `Mirror::view` fills it.
 7. `rust/fontaine-android/src/app.rs`: `View.github` field and doc.
