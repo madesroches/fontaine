@@ -219,8 +219,8 @@ the rest sit in a drawer you pull down.
   were hidden; while reasoning streams its last five rows show with the rail in the accent colour.
   When it hides rows or its text is clipped, a tap on the card expands it to the kept text, with a
   `… clipped` note when the host kept only its ends; a card showing only its rail is already
-  complete and ignores taps. Shell commands fold the same way, showing their first five output
-  rows. Shell lines and attachments are shown.
+  complete and ignores taps. A reasoning block whose text is only whitespace draws nothing. Shell
+  commands fold the same way, showing their first five output rows. Shell lines and attachments are shown.
 - While the connection is down the app shows that it is reconnecting and resumes without a new
   pairing. A dropped connection never answers a dialog.
 

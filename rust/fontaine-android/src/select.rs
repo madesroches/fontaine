@@ -319,7 +319,7 @@ pub fn blocks(
                 streaming, clipped, ..
             } => {
                 let text = entry.shown_reasoning().unwrap_or_default();
-                if text.is_empty() {
+                if text.trim().is_empty() {
                     continue;
                 }
                 let rows: Vec<&str> = text.lines().collect();
@@ -646,9 +646,11 @@ mod tests {
     #[test]
     fn an_empty_reasoning_entry_yields_no_block_streaming_or_settled() {
         for streaming in [false, true] {
-            let entries = [Entry::User("hi".into()), reasoning("", streaming, false)];
-            assert_eq!(blocks(&entries, none_expanded).len(), 1);
-            assert_eq!(blocks(&entries, |_| true).len(), 1);
+            for text in ["", " ", "\n\n", "  \n"] {
+                let entries = [Entry::User("hi".into()), reasoning(text, streaming, false)];
+                assert_eq!(blocks(&entries, none_expanded).len(), 1, "{text:?}");
+                assert_eq!(blocks(&entries, |_| true).len(), 1, "{text:?}");
+            }
         }
     }
 
