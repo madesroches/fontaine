@@ -452,10 +452,11 @@ jobs:
           printf 'Stable address of the latest dev installers and Android APK. The tag only anchors this release and is never moved; the archives are on the immutable `dev-<n>` releases.\n\nSee docs/verifying-releases.md.\n' > "$RUNNER_TEMP/notes.txt"
           gh release create dev --repo "$GITHUB_REPOSITORY" --prerelease --latest=false --target "$HEAD_SHA" --title "Dev installer" --notes-file "$RUNNER_TEMP/notes.txt"
       # `--clobber` deletes the old asset before uploading, so the URL can 404 briefly, and a failed
-      # upload leaves none; the byte-compare below fails the job and the next run restores it.
+      # upload leaves none; the upload is retried so one transient GitHub API error does not leave an
+      # installer missing, and the byte-compare below stays the gate.
       - name: Replace the installers and the APK
         if: steps.guard.outputs.skip != 'true'
-        run: gh release upload dev artifacts/fontaine-installer.sh artifacts/fontaine-installer.sh.minisig artifacts/fontaine-installer.ps1 artifacts/fontaine-installer.ps1.minisig artifacts/fontaine-android.apk artifacts/fontaine-android.apk.minisig --clobber --repo "$GITHUB_REPOSITORY"
+        run: .github/scripts/retry.sh gh release upload dev artifacts/fontaine-installer.sh artifacts/fontaine-installer.sh.minisig artifacts/fontaine-installer.ps1 artifacts/fontaine-installer.ps1.minisig artifacts/fontaine-android.apk artifacts/fontaine-android.apk.minisig --clobber --repo "$GITHUB_REPOSITORY"
       # `fontaine update` reads this pointer instead of listing releases through the rate-limited API.
       # `--clobber` deletes the old asset first, so it can 404 briefly; the updater reports that as a
       # retryable network error. It is unsigned: the updater verifies every archive it then fetches.
@@ -465,7 +466,7 @@ jobs:
           DEV_TAG: ${{ needs.plan.outputs.tag }}
         run: |
           gh release view "$DEV_TAG" --repo "$GITHUB_REPOSITORY" --json tagName,assets --jq '{tag: .tagName, assets: [.assets[].name]}' > artifacts/latest-dev.json
-          gh release upload dev artifacts/latest-dev.json --clobber --repo "$GITHUB_REPOSITORY"
+          .github/scripts/retry.sh gh release upload dev artifacts/latest-dev.json --clobber --repo "$GITHUB_REPOSITORY"
       - name: Check what users download
         if: steps.guard.outputs.skip != 'true'
         run: |

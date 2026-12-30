@@ -31,7 +31,7 @@ IMGUI_SYS_SKIP_CC=1 cargo clippy --all-targets --target x86_64-pc-windows-gnu --
 CI runs `cargo fmt --check`, clippy, `cargo test --no-run`, the examples-fresh check, `cargo nextest run`
 (install `cargo-nextest`), `cargo test --doc`, rustdoc with warnings denied, `cargo deny check` and the `--guardian none` eval
 on Linux and Windows; the two `fixture` eval runs, the "Release signing" step (the real minisign CLI and the
-`.github/scripts/` signing scripts against disposable keys, plus the dependency-watch script fixtures), plus clippy and rustdoc with
+`.github/scripts/` signing scripts against disposable keys, plus the dependency-watch and retry-script fixtures), plus clippy and rustdoc with
 `--features fontaine/pg2`, run on Linux only (Windows gets a `cargo check --features
 fontaine/pg2`). The pg2 tests (`cargo test --features fontaine/pg2`) run nightly and on
 `workflow_dispatch` in `.github/workflows/pg2.yml`, not on pull requests. Pull requests that touch only `tasks/` or `AGENTS.md` skip the Rust
