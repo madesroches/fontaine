@@ -121,7 +121,7 @@ pub struct GuardianState {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GuardianOrigin { Pinned, ValidatedDefault, MainFallback }
-// labels: "pinned by `[guardian] model` or /guardian-model", "$guardian_default",
+// labels: "pinned by `[guardian] model`", "$guardian_default",
 //         "follows the main model"
 ```
 
@@ -145,7 +145,7 @@ Not defined: the highest-ranked validated guardian model your accounts offer, el
 Model
    1  cloud/judge-b    ● running
     + choose a model
-Running      cloud/judge-b · pinned by `[guardian] model` or /guardian-model
+Running      cloud/judge-b · pinned by `[guardian] model`
 ⚠ unavailable: the guardian's account `work` is not signed in                                 (when it is)
 ```
 
@@ -254,7 +254,10 @@ pub async fn set_guardian_model(&mut self, text: &str) -> Result<Switched, Runti
   `set `[guardian] model`, or pick one in the roles dialog (/roles)` instead of `/guardian-model`.
   `core/models.rs:533`'s `GuardianChoice::Pinned` doc comment (`` `[guardian] model` or
   `/guardian-model` named it ``) rewords to name the roles dialog instead, since the command no
-  longer takes a model.
+  longer takes a model. Five doc comments that still describe the guardian's own picker reword to
+  drop it: `core/config_catalog.rs:37` (`Edit::Picker` now opens only the main model's picker),
+  `core/agent/models.rs:492` and `core/models.rs:1233` (`/model` and the roles dialog's guardian
+  picker), `model_picker.rs:1` (the module doc) and `app.rs:513` (`App::models`).
   `transcript/tests.rs`'s fixture hardcodes its own hint and pins nothing from the SDK; refreshing
   its text to match is optional.
 
@@ -265,8 +268,9 @@ pub async fn set_guardian_model(&mut self, text: &str) -> Result<Switched, Runti
    closure. `core/user_config.rs`: add `user_guardian_model(path) -> io::Result<Option<String>>`
    and `clear_guardian_model(path) -> io::Result<bool>`.
 2. **SDK: the setter.** `core/agent/models.rs`: add `set_guardian_choice`, make
-   `set_guardian_model` delegate. Update the hint at `core/models.rs:1009` and the
-   `GuardianChoice::Pinned` doc comment at `:533`.
+   `set_guardian_model` delegate. Update the hint at `core/models.rs:1009`, the
+   `GuardianChoice::Pinned` doc comment at `:533`, the `Switcher` doc comment at `:1233` and the
+   `model_listings` doc comment at `core/agent/models.rs:492`.
 3. **TUI screen.** `roles_screen.rs`: `GuardianState`/`GuardianOrigin`, `GuardianState` in
    `new`/`Rows`, `RolesKey::{PickGuardian, SaveGuardian}`, `Draft.kind`, the guardian branch in
    `list_key`/`start_rename`/`start_delete`/`entries_key`/`pick_entry`/`save`/`finish`,
@@ -282,16 +286,18 @@ pub async fn set_guardian_model(&mut self, text: &str) -> Result<Switched, Runti
    `RolesOutcome::Rows` at `:112` gains the
    guardian state, the `RoleRow` literal at `:260` gains `kind: RowKind::Role`; `entry_roles`
    filters to `RowKind::Role` rows so the guardian row never enters the role-entry picker's roles
-   group. `model_picker.rs`: `GuardianEntry`, typed row and footer, the `PickerPurpose::Guardian`
-   test at `:743`; `recent.rs`; `view.rs:522`.
+   group. `model_picker.rs`: `GuardianEntry`, typed row and footer, the module doc at `:1`, the
+   `PickerPurpose::Guardian` test at `:743`; `recent.rs`; `view.rs:522`.
 5. **TUI commands and config.** `ui/mod.rs:1359` dispatch, `ui/mod.rs:1676-1678` (`drain_deferred`
    forwards `ConfigKey::OpenRoles(target)`'s target to `open_roles`),
    `commands.rs` description and device refusal (the `Command::Roles(_)` arm at `:305`),
    `ui/commands/model.rs` (remove `guardian_model`/`open_guardian_picker`, `apply_pick`'s empty
    `RoleEntry` arm at `:326`, `remember_model` to `pub(crate)`), `core/config_catalog.rs`
-   (`Edit::OpenRoles(Option<..>)`, `Edit::Picker` without `ModelSlot`, the `guardian.model` row),
+   (`Edit::OpenRoles(Option<..>)`, `Edit::Picker` without `ModelSlot` and its doc comment at
+   `:37`, the `guardian.model` row),
    `config_panel.rs`, `ui/commands/config.rs`, `ui/actions.rs`, `app.rs`
-   (`SessionChange::OpenRoles(Option<&'static str>)`, `SessionChange::OpenPicker`),
+   (`SessionChange::OpenRoles(Option<&'static str>)`, `SessionChange::OpenPicker`, the
+   `App::models` doc comment at `:513`),
    `app/tests.rs:144`'s `RoleRow` literal and `ui/tests.rs:1443-1494`'s `ModelSlot` /
    `ConfigKey::OpenPicker` assertions.
 6. **Tests** (see below), then `docs/` (see below).
@@ -329,7 +335,7 @@ pub async fn set_guardian_model(&mut self, text: &str) -> Result<Switched, Runti
 - `docs/tui.md`: the `/roles [<role>]` and `/guardian-model` rows of the slash table
   (`:883`, `:904`); the model picker's `Recent` sentence (`:1067`) and the two `/guardian-model`
   paragraphs (`:1105`, `:1109`); the settings-panel table row for `guardian.model` (`:1171`);
-  "Managing model roles" (`:1355` onwards): the `session` group, the row's states (pinned, unset →
+  "Managing model roles" (`:1357` onwards): the `session` group, the row's states (pinned, unset →
   `$guardian_default` or the main model, unavailable with its reason, read-only when a higher scope
   holds the key), its keys, and what a save writes and does to the session.
 - `docs/guardian.md`: "Choosing the guardian model" — how to change it now (`:900`) and the
