@@ -1524,6 +1524,98 @@ fn empty_settled_reasoning_is_dropped() {
 }
 
 #[test]
+fn a_whitespace_only_delta_keeps_its_entry_and_draws_nothing() {
+    for ws in [" ", "\n\n", "  \n"] {
+        let mut t = Transcript::default();
+        think(&mut t, ws);
+        assert!(
+            matches!(
+                t.entries.last(),
+                Some(Entry::Reasoning {
+                    streaming: true,
+                    ..
+                })
+            ),
+            "{ws:?}"
+        );
+        assert!(t.live_lines(40, &theme()).is_empty(), "{ws:?}");
+        assert!(t.verbose_lines(40, &theme()).is_empty(), "{ws:?}");
+        t.interrupt_pending();
+        assert!(t.entries.is_empty(), "{ws:?}");
+        assert!(t.commit(40, &theme()).is_empty(), "{ws:?}");
+    }
+}
+
+#[test]
+fn deltas_after_a_whitespace_only_delta_join_the_same_card() {
+    let mut t = Transcript::default();
+    think(&mut t, " ");
+    think(&mut t, "thought");
+    assert_eq!(t.entries.len(), 1);
+    assert_eq!(reasoning_text(&t, 0), (" thought", true));
+    let live = text(&t.live_lines(40, &theme()));
+    assert_eq!(
+        live.iter().filter(|r| *r == "thinking").count(),
+        1,
+        "{live:?}"
+    );
+    assert!(live.iter().any(|r| r.contains("thought")), "{live:?}");
+    t.on_event(SessionEvent::Reasoning(" thought".into()));
+    let rows = text(&t.verbose_lines(40, &theme()));
+    assert_eq!(
+        rows.iter().filter(|r| *r == "thinking").count(),
+        1,
+        "{rows:?}"
+    );
+}
+
+#[test]
+fn a_settled_copy_after_a_whitespace_only_delta_settles_or_drops_the_card() {
+    let mut t = Transcript::default();
+    think(&mut t, " ");
+    t.on_event(SessionEvent::Reasoning("thought".into()));
+    assert_eq!(t.entries.len(), 1);
+    assert_eq!(reasoning_text(&t, 0), ("thought", false));
+
+    let mut t = Transcript::default();
+    think(&mut t, " ");
+    t.on_event(SessionEvent::Reasoning("  \n".into()));
+    assert!(t.entries.is_empty());
+    assert!(t.commit(40, &theme()).is_empty());
+    assert!(t.verbose_lines(40, &theme()).is_empty());
+
+    // A delta-only card interrupted by another entry and wiped by a whitespace-only settled copy
+    // stays in the list but draws no rows.
+    let mut t = Transcript::default();
+    think(&mut t, "partial");
+    delta(&mut t, "answer");
+    t.on_event(SessionEvent::Reasoning("   ".into()));
+    assert_eq!(t.entries.len(), 2);
+    assert!(matches!(
+        t.entries.first(),
+        Some(Entry::Reasoning {
+            streaming: false,
+            ..
+        })
+    ));
+    let rows = text(&t.verbose_lines(40, &theme()));
+    assert!(!rows.iter().any(|r| r.contains("thinking")), "{rows:?}");
+    let live = text(&t.live_lines(40, &theme()));
+    assert!(!live.iter().any(|r| r.contains("thinking")), "{live:?}");
+}
+
+#[test]
+fn a_whitespace_only_card_before_a_tool_call_leaves_no_header_or_blank_row() {
+    let mut t = Transcript::default();
+    think(&mut t, " ");
+    call(&mut t, "a", "shell");
+    result(&mut t, "a", "shell");
+    let rows = text(&t.commit(40, &theme()));
+    assert_eq!(rows, vec!["• shell a ✓"], "{rows:?}");
+    assert!(t.live_lines(40, &theme()).is_empty());
+}
+
+#[test]
 fn show_reasoning_false_drops_both_events() {
     let mut t = Transcript {
         show_reasoning: false,

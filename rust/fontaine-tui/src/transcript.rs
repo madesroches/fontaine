@@ -1620,7 +1620,7 @@ pub(crate) fn tail_lines(text: &str, rows: usize) -> (Vec<&str>, usize) {
 
 /// The reasoning card: a `thinking` header over dim italic rows. A streaming card shows its last
 /// rows, a settled one its first rows and a `… +N rows` marker when rows were left out; `full`
-/// folds nothing.
+/// folds nothing. A card whose shown text is blank draws nothing.
 fn reasoning_lines(entry: &Entry, width: usize, full: bool, out: &mut Vec<Line<'static>>) {
     let Entry::Reasoning {
         text,
@@ -1633,7 +1633,7 @@ fn reasoning_lines(entry: &Entry, width: usize, full: bool, out: &mut Vec<Line<'
         return;
     };
     let source = if *streaming { live } else { text };
-    if source.trim().is_empty() && !*streaming {
+    if source.trim().is_empty() {
         return;
     }
     let style = Style::default().add_modifier(Modifier::DIM | Modifier::ITALIC);

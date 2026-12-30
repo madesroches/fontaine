@@ -86,7 +86,7 @@ folded in the live area while it is the last entry; once a following entry arriv
 scrollback when it no longer fits above the input, or at exit if it is still the last entry. The [transcript
 view](#the-transcript-view) shows the whole settled card. Like tool output, reasoning is made safe
 to paint (control characters blanked, credential-shaped text redacted) and at most 64 KiB of it is
-kept, its start and its end, which the view notes. A model that withholds its reasoning shows no card.
+kept, its start and its end, which the view notes. A model that withholds its reasoning shows no card. A reasoning block that holds only whitespace shows no card, streaming or settled.
 
 A subagent's reasoning shows in that agent's own transcript when you open it in the
 [agent view](#the-agent-list-and-the-agent-view), never inline in the main conversation.
@@ -1574,8 +1574,8 @@ pickers likewise take the keys when they are open. Ctrl-O does nothing while an 
 under it nor closes one that is open. `/transcript` is also accepted mid-turn.
 
 In [screen-reader mode](terminal.md#screen-reader-mode) no view opens: Ctrl-O and `/transcript`
-print every settled entry once, calls and reasoning in full, or `no transcript` when there is
-nothing yet.
+print every settled entry once, calls and reasoning in full, or `no transcript` when no entry
+has settled yet, or when no settled entry prints anything (a blank reasoning block prints nothing).
 
 ## Scheduled prompts
 

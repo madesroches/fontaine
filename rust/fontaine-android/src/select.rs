@@ -165,11 +165,12 @@ fn clipped_note(what: &str) -> String {
     format!("… clipped: only the first and last {CLIPPED_KIB} KiB of the {what} are kept")
 }
 
-/// Splits entries into blocks, in order. Entries that draw nothing yield none. Every folding card
-/// — reasoning, a tool call and a shell command — yields one block folded or expanded, so
-/// expanding a card never shifts a later block's index. `expanded` says which entries are
-/// expanded. `tails` holds, by entry index, the rows a pending call draws dimmed under itself;
-/// they sit inside the tool's block and are not copied, so a tail never shifts block indices.
+/// Splits entries into blocks, in order. Entries that draw nothing yield none. A tool call and a
+/// shell command always yield one block folded or expanded; a reasoning card yields one unless its
+/// text is blank, so expanding a card never shifts a later block's index. `expanded` says which
+/// entries are expanded. `tails` holds, by entry index, the rows a pending call draws dimmed under
+/// itself; they sit inside the tool's block and are not copied, so a tail never shifts block
+/// indices.
 pub fn blocks(
     entries: &[Entry],
     expanded: impl Fn(usize) -> bool,
@@ -319,7 +320,7 @@ pub fn blocks(
                 streaming, clipped, ..
             } => {
                 let text = entry.shown_reasoning().unwrap_or_default();
-                if text.is_empty() {
+                if text.trim().is_empty() {
                     continue;
                 }
                 let rows: Vec<&str> = text.lines().collect();
@@ -646,9 +647,11 @@ mod tests {
     #[test]
     fn an_empty_reasoning_entry_yields_no_block_streaming_or_settled() {
         for streaming in [false, true] {
-            let entries = [Entry::User("hi".into()), reasoning("", streaming, false)];
-            assert_eq!(blocks(&entries, none_expanded).len(), 1);
-            assert_eq!(blocks(&entries, |_| true).len(), 1);
+            for text in ["", " ", "\n\n", "  \n"] {
+                let entries = [Entry::User("hi".into()), reasoning(text, streaming, false)];
+                assert_eq!(blocks(&entries, none_expanded).len(), 1, "{text:?}");
+                assert_eq!(blocks(&entries, |_| true).len(), 1, "{text:?}");
+            }
         }
     }
 

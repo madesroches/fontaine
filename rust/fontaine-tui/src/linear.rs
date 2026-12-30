@@ -260,6 +260,9 @@ fn label(settled: &Settled<'_>, out: &mut Vec<String>) {
             }
         }
         Entry::Reasoning { text, .. } => {
+            if text.trim().is_empty() {
+                return;
+            }
             let (rows, skipped) = head_lines(text.trim_end_matches('\n'), REASONING_ROWS);
             labelled("thinking:", &rows.join("\n"), out);
             if skipped > 0 {
@@ -335,6 +338,9 @@ fn label(settled: &Settled<'_>, out: &mut Vec<String>) {
 /// A call or reasoning card in full.
 fn expanded_card(card: &Entry, out: &mut Vec<String>) {
     if let Entry::Reasoning { text, clipped, .. } = card {
+        if text.trim().is_empty() {
+            return;
+        }
         labelled("thinking:", text.trim_end_matches('\n'), out);
         if *clipped {
             out.push("… clipped: only the start and end of the reasoning are kept".into());
@@ -1255,6 +1261,31 @@ mod tests {
         rig.app.card_print = true;
         let out = rig.render();
         assert!(out.contains("step 7"), "{out:?}");
+    }
+
+    #[test]
+    fn a_reasoning_card_wiped_to_whitespace_prints_nothing() {
+        let wiped = || {
+            let mut rig = Rig::new();
+            rig.render();
+            let t = &mut rig.app.transcript;
+            t.on_event(SessionEvent::ReasoningDelta("partial".into()));
+            t.on_event(SessionEvent::AssistantDelta("answer".into()));
+            t.on_event(SessionEvent::Reasoning("   ".into()));
+            t.on_event(SessionEvent::Assistant("answer".into()));
+            rig
+        };
+
+        let mut rig = wiped();
+        let out = rig.render();
+        assert!(!out.contains("thinking"), "{out:?}");
+        assert!(out.contains("assistant: answer"), "{out:?}");
+
+        let mut rig = wiped();
+        rig.app.transcript_print = true;
+        let out = rig.render();
+        assert!(!out.contains("thinking"), "{out:?}");
+        assert!(out.contains("assistant: answer"), "{out:?}");
     }
 
     #[test]
