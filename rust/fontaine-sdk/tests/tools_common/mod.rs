@@ -114,11 +114,7 @@ pub fn scope(primary: &Path, added: &[&Path]) -> Arc<Scope> {
 /// that need bash-only syntax are skipped on such a machine.
 #[cfg(unix)]
 pub fn discovered_bash() -> Option<fontaine_sdk::tools::command_shell::PosixShell> {
-    let probe = fontaine_sdk::tools::git_bash::Probe {
-        env: &|name| std::env::var_os(name),
-        is_file: &|path| path.is_file(),
-        read_file: &|path| std::fs::read_to_string(path).ok(),
-    };
+    let probe = fontaine_sdk::tools::git_bash::Probe::process();
     match fontaine_sdk::tools::command_shell::discover(&probe) {
         Ok(found) if found.name == "bash" => Some(found),
         _ => None,

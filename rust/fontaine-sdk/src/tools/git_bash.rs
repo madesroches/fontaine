@@ -148,6 +148,17 @@ pub struct Probe<'a> {
     pub read_file: &'a dyn Fn(&Path) -> Option<String>,
 }
 
+impl Probe<'static> {
+    /// A probe that looks at this process's own environment and files.
+    pub fn process() -> Self {
+        Probe {
+            env: &|name| std::env::var_os(name),
+            is_file: &|path| path.is_file(),
+            read_file: &|path| std::fs::read_to_string(path).ok(),
+        }
+    }
+}
+
 /// The `path` value of a scoop `git.shim`; every other line is ignored.
 fn shim_target(contents: &str) -> Option<PathBuf> {
     contents.lines().find_map(|line| {

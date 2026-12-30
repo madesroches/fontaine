@@ -38,8 +38,7 @@ async fn the_description_names_the_command_shell_in_use() {
     let w = World::new();
     assert!(shell_description(&w).await.contains("with `sh -c`"));
 
-    let w = World::new();
-    let mut w = w;
+    let mut w = World::new();
     w.posix = fontaine_sdk::tools::command_shell::PosixShell::from_path(std::path::Path::new(
         "/opt/bin/bash",
     ));

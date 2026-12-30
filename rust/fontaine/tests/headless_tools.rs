@@ -2,7 +2,9 @@
 
 mod common;
 
-use common::{Endpoint, Sandbox, Turn, Wire, discovered_bash, ledger};
+#[cfg(unix)]
+use common::discovered_bash;
+use common::{Endpoint, Sandbox, Turn, Wire, ledger};
 use fontaine_testkit::guardian::verdict;
 use serde_json::{Value, json};
 

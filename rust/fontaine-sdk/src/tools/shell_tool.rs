@@ -944,11 +944,7 @@ mod tests {
     /// The `bash` startup discovery finds on this host, or `None` when it finds no bash.
     #[cfg(unix)]
     fn a_discovered_bash() -> Option<PosixShell> {
-        let probe = crate::tools::git_bash::Probe {
-            env: &|name| std::env::var_os(name),
-            is_file: &|path| path.is_file(),
-            read_file: &|path| std::fs::read_to_string(path).ok(),
-        };
+        let probe = crate::tools::git_bash::Probe::process();
         match crate::tools::command_shell::discover(&probe) {
             Ok(found) if found.name == "bash" => Some(found),
             _ => None,
