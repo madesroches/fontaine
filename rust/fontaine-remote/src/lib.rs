@@ -12,6 +12,7 @@ pub mod dialer;
 pub mod error_chain;
 pub mod fs;
 pub mod hub;
+pub mod hyperlink;
 pub mod inbox;
 mod link;
 pub mod mirror;

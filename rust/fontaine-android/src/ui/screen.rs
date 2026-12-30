@@ -1,13 +1,12 @@
 //! The root window and the frame's layout pieces the screens share: the wrapped text layout and
 //! the field that stands in for a text input.
 
-use std::ffi::CString;
-
 use super::home::{home, scan};
-use super::imgui::{FontPtr, Ui, VarVec2, Vec2, cstr, flag, v2};
+use super::imgui::{Ui, VarVec2, Vec2, flag, v2};
 use super::overlays::overlays;
 use super::session::session;
 use super::state::{Frame, Selecting, Tap, UiState};
+use super::text::Layout;
 use super::widgets::{
     BRIGHT, LONG_PRESS_SECS, OVERLAY_FLAGS, SELECTION, WINDOW_FLAGS, caption, colored, gap,
     half_line, heading, primary_button, primary_button_sized, secondary_button,
@@ -152,159 +151,6 @@ fn mouse_clicked_in(ui: &Ui<'_>, min: Vec2, max: Vec2) -> bool {
     at.x >= min.x && at.x <= max.x && at.y >= min.y && at.y <= max.y
 }
 
-/// One visual line of wrapped text: the bytes drawn on it, without the blanks the wrap skipped or
-/// the newline that ended it.
-struct Line {
-    start: usize,
-    end: usize,
-}
-
-/// The wrapped layout ImGui gives `text` at one width, and the maps between byte offsets and
-/// points. Drawing and hit-testing both go through it so they cannot disagree.
-struct Layout<'ui> {
-    text: String,
-    body: CString,
-    font: FontPtr<'ui>,
-    size: f32,
-    wrap: f32,
-    lines: Vec<Line>,
-}
-
-impl<'ui> Layout<'ui> {
-    /// Follows the line loop of `ImFont::RenderText`, which `ImDrawList_AddText_FontPtr` runs, so
-    /// the lines are the ones it draws.
-    fn new(ui: &'ui Ui<'_>, text: &str, wrap: f32) -> Self {
-        let mut layout = Layout {
-            text: text.replace('\0', ""),
-            body: cstr(text),
-            font: ui.font_ptr(),
-            size: ui.font_size(),
-            wrap,
-            lines: Vec::new(),
-        };
-        layout.wrap_lines(ui);
-        layout
-    }
-
-    fn wrap_lines(&mut self, ui: &Ui<'_>) {
-        let len = self.text.len();
-        let mut line_start = 0;
-        let mut s = 0;
-        let mut wrap_end: Option<usize> = None;
-        while s < len {
-            let end = *wrap_end.get_or_insert_with(|| {
-                self.font
-                    .calc_word_wrap_position(self.size, &self.body, s, len, self.wrap)
-            });
-            if s >= end {
-                self.lines.push(Line {
-                    start: line_start,
-                    end: s,
-                });
-                let next = ui.word_wrap_next_line_start(&self.body, s, len);
-                // A wrap on a character that does not fit starts the next line on that
-                // character; a newline or blanks are skipped by `next`. Only a line that ended
-                // where it began and skipped nothing takes one character, so a wrap narrower
-                // than one character still advances.
-                s = if next > s {
-                    next
-                } else if s > line_start {
-                    s
-                } else {
-                    let c = self.text[s..].chars().next().expect("s is inside the text");
-                    s + c.len_utf8()
-                }
-                .min(len);
-                line_start = s;
-                wrap_end = None;
-                continue;
-            }
-            let c = self.text[s..].chars().next().expect("s is inside the text");
-            s += c.len_utf8();
-            if c == '\n' {
-                self.lines.push(Line {
-                    start: line_start,
-                    end: s - 1,
-                });
-                line_start = s;
-            }
-        }
-        if line_start < len || self.lines.is_empty() || self.text.ends_with('\n') {
-            self.lines.push(Line {
-                start: line_start,
-                end: len,
-            });
-        }
-    }
-
-    fn height(&self) -> f32 {
-        self.lines.len() as f32 * self.size
-    }
-
-    /// Unrounded, as the draw uses.
-    fn width(&self, from: usize, to: usize) -> f32 {
-        self.font.calc_text_size(self.size, &self.body, from, to).x
-    }
-
-    fn line_of(&self, idx: usize) -> usize {
-        self.lines
-            .iter()
-            .rposition(|line| line.start <= idx)
-            .unwrap_or(0)
-    }
-
-    /// Offset from the text origin of the top of the caret at byte `idx`.
-    fn caret(&self, idx: usize) -> (f32, f32) {
-        let row = self.line_of(idx);
-        let line = &self.lines[row];
-        (
-            self.width(line.start, idx.min(line.end)),
-            row as f32 * self.size,
-        )
-    }
-
-    /// The boxes behind the selected range, as offsets from the text origin.
-    fn selection_boxes(&self, range: std::ops::Range<usize>) -> Vec<(f32, f32, f32, f32)> {
-        let mut boxes = Vec::new();
-        for (row, line) in self.lines.iter().enumerate() {
-            let limit = self
-                .lines
-                .get(row + 1)
-                .map_or(self.text.len(), |next| next.start);
-            if range.start >= limit.max(line.end) || range.end <= line.start {
-                continue;
-            }
-            let from = range.start.max(line.start);
-            let to = range.end.min(line.end).max(from);
-            let left = self.width(line.start, from);
-            let mut right = self.width(line.start, to);
-            if range.end > line.end && line.end < limit {
-                // Text between this line's end and the next line's start is a newline or skipped
-                // blank; a soft wrap has none, so it gets no sliver.
-                right += self.size * 0.25;
-            }
-            let top = row as f32 * self.size;
-            boxes.push((left, top, right, top + self.size));
-        }
-        boxes
-    }
-
-    /// The byte offset nearest the point, given as an offset from the text origin.
-    fn hit(&self, dx: f32, dy: f32) -> usize {
-        let row = ((dy / self.size).floor().max(0.0) as usize).min(self.lines.len() - 1);
-        let line = &self.lines[row];
-        let mut previous = 0.0;
-        for (at, c) in self.text[line.start..line.end].char_indices() {
-            let next = self.width(line.start, line.start + at + c.len_utf8());
-            if dx < (previous + next) * 0.5 {
-                return line.start + at;
-            }
-            previous = next;
-        }
-        line.end
-    }
-}
-
 /// A framed, wrapped text area standing in for a text input: the soft keyboard types into
 /// `field` outside ImGui. A tap places the cursor and opens the keyboard; holding it selects a
 /// word, or dragging after the hold selects a range, and either opens the edit menu.
@@ -323,8 +169,8 @@ pub(super) fn field_frame(
     // Whole pixels, so the wrap is the same at every use; valid while the padding is at least the
     // frame border.
     let wrap = (width.floor() - 2.0 * pad_x).max(1.0);
-    let layout = Layout::new(ui, field.as_str(), wrap);
-    let hint_layout = field.is_empty().then(|| Layout::new(ui, hint, wrap));
+    let layout = Layout::new(ui, field.as_str(), Some(wrap));
+    let hint_layout = field.is_empty().then(|| Layout::new(ui, hint, Some(wrap)));
     let shown = hint_layout.as_ref().unwrap_or(&layout);
     let line_h = ui.text_line_height();
     let height = shown.height().max(line_h) + 2.0 * pad_y + 2.0 * border;
@@ -344,7 +190,7 @@ pub(super) fn field_frame(
         let list = ui.draw_list();
         if let Some(range) = field.selection() {
             let color = ui.color_u32(SELECTION);
-            for (left, top, right, bottom) in layout.selection_boxes(range) {
+            for (left, top, right, bottom) in layout.range_boxes(range) {
                 list.add_rect_filled(
                     v2(origin.x + left, origin.y + top),
                     v2(origin.x + right, origin.y + bottom),
@@ -357,7 +203,7 @@ pub(super) fn field_frame(
             && !field.is_empty()
         {
             let color = ui.color_u32(BRIGHT);
-            for (left, _, right, bottom) in layout.selection_boxes(range) {
+            for (left, _, right, bottom) in layout.range_boxes(range) {
                 let y = origin.y + bottom - 1.0;
                 list.add_line(v2(origin.x + left, y), v2(origin.x + right, y), color, 1.5);
             }
@@ -373,7 +219,7 @@ pub(super) fn field_frame(
             origin,
             ui.color_u32(tint),
             &shown.body,
-            shown.wrap,
+            shown.wrap.unwrap_or(0.0),
         );
         let (x, y) = layout.caret(field.cursor());
         list.add_line(

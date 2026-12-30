@@ -204,6 +204,37 @@ fn a_failed_copy_sets_the_notice() {
 }
 
 #[test]
+fn a_web_link_tap_opens_it_in_the_browser() {
+    let mut rig = Rig::session();
+    assert_eq!(
+        rig.tap(Tap::OpenLink("https://example.com/a".into())),
+        [Effect::OpenUrl("https://example.com/a".into())]
+    );
+}
+
+#[test]
+fn a_non_web_link_tap_pushes_nothing_and_sets_the_notice() {
+    for bad in [
+        "javascript:alert(1)",
+        "file:///etc/passwd",
+        "intent://x",
+        "fontaine://pair/x",
+    ] {
+        let mut rig = Rig::session();
+        let effects = rig.tap(Tap::OpenLink(bad.into()));
+        assert!(effects.is_empty(), "{bad}: {effects:?}");
+        assert_eq!(rig.app.view().notice, Some("cannot open the link"), "{bad}");
+    }
+}
+
+#[test]
+fn a_failed_open_sets_the_notice() {
+    let mut rig = Rig::session();
+    rig.input().open_failed();
+    assert_eq!(rig.app.view().notice, Some("cannot open the link"));
+}
+
+#[test]
 fn the_drawer_toggle_hides_the_keyboard_only_from_the_composer() {
     let mut rig = Rig::session();
     rig.chrome = Chrome::Composing;

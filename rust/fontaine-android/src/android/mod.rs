@@ -829,6 +829,11 @@ impl Activity {
                 self.camera_denied = false;
                 self.permission_stale = true;
             }
+            Effect::OpenUrl(url) => {
+                if !jni_bridge::open_url(&self.android, &url) {
+                    self.input_mut().open_failed();
+                }
+            }
             Effect::ClearBlockSelection => self.ui_state.clear_block_selection(),
             Effect::ToggleWrap => {
                 self.wrap = !self.wrap;
@@ -1157,6 +1162,9 @@ impl Activity {
         self.push_ime();
         self.drain_controller();
         self.drain_images();
+        if jni_bridge::take_open_failed() {
+            self.input_mut().open_failed();
+        }
         self.app
             .tick(Instant::now(), self.ui_state.chrome != Chrome::Drawer);
         self.scan();
@@ -1228,6 +1236,7 @@ fn android_main(app: AndroidApp) {
     // must not be applied by this instance's fresh sync.
     let _ = ime_bridge::take();
     let _ = image_bridge::take();
+    let _ = jni_bridge::take_open_failed();
     let Some(files) = app.internal_data_path() else {
         log::error!("the app has no private files directory");
         return;

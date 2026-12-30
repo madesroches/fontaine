@@ -32,6 +32,8 @@ pub(super) const DIM: [f32; 4] = [0.62, 0.65, 0.70, 1.0];
 /// Held this long without moving, a press on the field starts a selection.
 pub(super) const LONG_PRESS_SECS: f32 = 0.5;
 pub(super) const SELECTION: [f32; 4] = [0.23, 0.50, 0.92, 0.45];
+/// The host's dark-theme link colour.
+pub(super) const LINK: [f32; 4] = [120.0 / 255.0, 170.0 / 255.0, 1.0, 1.0];
 const HEADING_SCALE: f32 = 1.4;
 /// Side of the touch target of a selection handle.
 pub(super) const HANDLE_DP: f32 = 36.0;

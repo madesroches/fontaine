@@ -59,6 +59,9 @@ public class FontaineActivity extends NativeActivity {
     /** An image could not be read, or the picker could not open. */
     static native void nativeImageFailed(String why);
 
+    /** A link could not be opened. */
+    static native void nativeOpenFailed();
+
     private static final int PICK_IMAGES = 4711;
     /** The longest edge of a sent image: what models use, and far under the host's size cap. */
     private static final int SEND_EDGE = 1568;
@@ -114,6 +117,25 @@ public class FontaineActivity extends NativeActivity {
                             startActivityForResult(pickIntent(max), PICK_IMAGES);
                         } catch (RuntimeException e) {
                             nativeImageFailed("no app can pick images on this phone");
+                        }
+                    }
+                });
+    }
+
+    /** Opens a web link in the system browser; called from the native thread. */
+    public void openUrl(final String url) {
+        if (!url.startsWith("http://") && !url.startsWith("https://")) {
+            nativeOpenFailed();
+            return;
+        }
+        runOnUiThread(
+                new Runnable() {
+                    @Override
+                    public void run() {
+                        try {
+                            startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
+                        } catch (RuntimeException e) {
+                            nativeOpenFailed();
                         }
                     }
                 });

@@ -272,6 +272,10 @@ untouched: only an ordinary release tap reaches the link check.
   link glyphs take the link colour cleanly (no double-drawn glyphs), reuses the layout the prompt
   field already reproduces, and leaves parts without links on the untouched `ui.text` path.
 
+## Decisions
+
+- Implementation: `docs/android.md` writes the markdown example as `[text](https://…)` rather than `[text](url)` because the docs link test scans every `](...)` in prose and treats a bare `url` as an unresolvable relative link.
+
 ## Documentation
 
 `docs/android.md`, transcript section: bare `http`/`https` URLs and markdown `[text](url)` links in

@@ -972,6 +972,12 @@ impl Ui<'_> {
         unsafe { sys::igGetColorU32_Vec4(vec4(rgba)) }
     }
 
+    /// The style's text color, as a packed color.
+    pub(super) fn text_color(&self) -> u32 {
+        // SAFETY: `&self` proves a frame is open.
+        unsafe { sys::igGetColorU32_Col(sys::ImGuiCol_Text, 1.0) }
+    }
+
     pub(super) fn is_mouse_down(&self, button: i32) -> bool {
         // SAFETY: `&self` proves a frame is open.
         unsafe { sys::igIsMouseDown_Nil(button) }
