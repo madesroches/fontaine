@@ -65,7 +65,9 @@ pub struct PosixShell {
 - `discover(probe: &git_bash::Probe<'_>) -> Result<PosixShell, ShellError>` mirrors the Git Bash
   discovery: `FONTAINE_SHELL_PATH` when set and non-empty wins and must name a file (else
   `ShellError::BadOverride`, a startup error, exit code 2, like `FONTAINE_GIT_BASH_PATH`);
-  otherwise the first `bash` that is a file in `PATH`, as an absolute path; otherwise
+  otherwise the first `bash` that is a file in `PATH`, as an absolute path, skipping `PATH`
+  entries without a root (an empty or relative entry means the current directory, which a
+  command could plant), as `powershell::discover` does (`powershell.rs:36-42`); otherwise
   `PosixShell::sh()`. The `PATH` searched is the startup environment's (the same `env` the
   Windows discovery reads), not `[env] PATH`: an `[env]` PATH entry must not be able to swap the
   interpreter under the guardian.
@@ -100,9 +102,11 @@ literals (`fontaine-tui/tests/common/mod.rs`, `fontaine-sdk/tests/core_common/ru
   command reports the shell actually used on both paths.
   `shell_cwd::TRACKED_SCRIPT` itself is POSIX and works unchanged under bash.
 - `ShellTool::run` is reimplemented over `launch` + a local `Jobs`, exactly as
-  `PowerShellTool::run` already is (kill at timeout, quiet limit, `render_foreground`). That
-  removes the last path that went through rig's hardcoded `sh` and gives `!` lines and the harness
-  `shell` calls the same shell and the same output shape as the tool.
+  `PowerShellTool::run` already is (kill at timeout, quiet limit, `render_foreground`).
+  `ShellTool::call`'s `(None, _)` arm — a `ShellTool` built without `jobs` — joins the subagent
+  arm and runs in a local `Jobs` through the same `launch`, so no path through the tool reaches
+  rig's `Shell::run`/`Shell::call` and `!` lines and the harness `shell` calls get the same shell
+  and the same output shape as the tool.
 - `MonitorTool` keeps calling `self.shell.launch`, so it follows for free.
 - `through_env` (the `FONTAINE_SH_COMMAND` carrier) stays Git-Bash-only: bash takes the command on
   its command line off Windows.
@@ -111,10 +115,11 @@ literals (`fontaine-tui/tests/common/mod.rs`, `fontaine-sdk/tests/core_common/ru
 
 `ShellTool::description` and `MonitorTool`'s `command` parameter description name the shell in
 use (`bash -c` / a fresh `bash`, or `sh -c` / `sh` when no bash was found) from
-`posix.name`. On the `render_foreground` path `tools/shell_tool.rs` threads `posix.name` into the
-killed-by-signal status line in `tools/jobs/cut.rs`, which names that shell in place of the
-hardcoded `sh` (`cut.rs:385`); the shared `cut::exit_line` / `how_it_ended` wording a job record
-renders names no shell. The `powershell` tool's description is unchanged.
+`posix.name`. On the `render_foreground` path `tools/shell_tool.rs` passes the backtick-quoted
+`posix.name` into `cut::exit_line` (and the private `killed` it calls) in `tools/jobs/cut.rs`,
+which names that shell in place of the hardcoded `sh` (`cut.rs:385`). `how_it_ended` in
+`tools/jobs/tools.rs` calls the same `exit_line` and passes the neutral `"the shell"`, so a job
+record names no shell. The `powershell` tool's description is unchanged.
 
 ### Guardian soundness
 
@@ -145,11 +150,12 @@ verified rather than assumed, and land as tests:
    its `ShellSettings` the same way; the in-repo `CommandShell::Sh`, `select` and struct-literal
    break sites take the new variant, argument and field.
 4. `tools/shell_tool.rs`: `ShellTool.posix`, `launch` / `launch_tracked` program and `$0`,
-   `run` rewritten on `launch` + `Jobs`, description text from `posix.name`.
+   `run` rewritten on `launch` + `Jobs`, the `(None, _)` arm of `ShellTool::call` run in a local
+   `Jobs` like the subagent arm, description text from `posix.name`.
 5. `tools/jobs/tools.rs`: `MonitorTool` parameter description names the shell;
-   `tools/shell_tool.rs` and `tools/jobs/cut.rs`: `render_foreground` threads `posix.name` into
-   the killed-by-signal status line in place of `sh`, and the shared `cut::exit_line` /
-   `how_it_ended` wording stays generic.
+   `tools/jobs/cut.rs`: `exit_line` and `killed` take a shell-name parameter in place of the
+   hardcoded `sh` at `cut.rs:385`; `tools/shell_tool.rs`'s `render_foreground` passes the
+   backtick-quoted `posix.name`, and `tools/jobs/tools.rs`'s `how_it_ended` passes `"the shell"`.
 6. Tests (below), including the bash-only additions to the Tier-0.5 golden adversarial set in
    `tests/preclassify.rs` and to the golden set in `tools/shell_edit.rs`, the `rm {a,b}`
    no-critical-deletions case in `core/critical.rs`, and `tasks/design/testing.md`.
@@ -186,9 +192,10 @@ verified rather than assumed, and land as tests:
 
 ## Trade-offs
 
-- **Leave the environment alone.** Bash reads `BASH_ENV` if the user's environment sets it and
-  exports `BASH_FUNC_*` functions; both are the user's own environment, the same as for any
-  command they run, and scrubbing them is an `[env]` decision, not a shell-selection one.
+- **Leave the environment alone.** Bash reads `BASH_ENV` if the environment sets it and exports
+  `BASH_FUNC_*` functions, the same as for any command run in that environment; `[env]` reaches
+  the launcher from every column, the project's `.fontaine/settings.toml` included, so scrubbing
+  them is an `[env]` decision, not a shell-selection one (see Open Questions).
 - **No `pipefail`.** bash does not enable it by default and neither does Fontaine; a skill that
   wants it says so in its own command line, which now works.
 
@@ -199,7 +206,9 @@ verified rather than assumed, and land as tests:
   `monitor`, hook commands, the status line, `!` lines and `shell`-backed skill lines alike.
 - 2026-12-30: (#1043) Fontaine runs a fresh non-interactive `bash -c` without sourcing rc files,
   where Claude Code's published Tools reference says it sources `~/.bashrc`/`~/.zshrc` and
-  applies the captured aliases and options (see Open Questions).
+  applies the captured aliases and options. The `claude -p` probe that would confirm what the
+  official CLI does could not be run here: the guardian denied launching a headless Claude agent
+  with `--permission-mode bypassPermissions`.
 - 2026-12-30: (#1043) `ShellTool::run` is reimplemented over `launch` + a local `Jobs` instead
   of rig's hardcoded `sh`, which offers no hook for the program, so `!` lines run the same shell
   as the tool.
@@ -223,8 +232,10 @@ verified rather than assumed, and land as tests:
 Unit tests and golden sets, in the files they cover:
 
 - `command_shell.rs`: `PosixShell::from_path` name; `discover` — override wins, a bad override is
-  `BadOverride`, `bash` is found on `PATH` as an absolute path, a `PATH` without bash yields
-  `sh`; `select` off Windows returns `Posix`; `invocation` spawns the program with `-c`.
+  `BadOverride`, `bash` is found on `PATH` as an absolute path,
+  `relative_and_empty_path_entries_are_skipped` (mirroring the `powershell.rs` test), a `PATH`
+  without bash yields `sh`; `select` off Windows returns `Posix`; `invocation` spawns the
+  program with `-c`.
 - `shell_tool.rs` (`#[cfg(unix)]`): the description text comes from `posix.name`, asserted with a
   non-default `PosixShell` so the hardcoded `sh -c` fails it; `ShellTool::run` with
   `PosixShell::from_path(bash)` (a discovered bash, skipped when the host has none) prints a
@@ -262,16 +273,16 @@ Integration tests, headless (`fontaine/tests/`):
 
 ## Open Questions
 
-- **Claude Code parity (`needs user decision`).** The issue asks for a `claude -p` probe (`echo
-  $0; echo $BASH_VERSION`) to record what Claude Code's Bash and Monitor tools run, and it could
-  not be run here (the guardian denied launching a headless Claude agent with
-  `--permission-mode bypassPermissions`). Should Fontaine ship bash by default and record the
-  rc-sourcing deviation — Claude Code's published *Tools reference* says it "starts a
-  non-interactive shell, sources `~/.zshrc` for Zsh or `~/.bashrc` for Bash, and applies the
-  aliases, functions, and shell options it captures to Bash commands", where this plan runs a
-  fresh `bash -c` with no rc files — or does the maintainer run that probe first? The code cannot
-  settle it: the answer is what the official CLI does on a live host, which only the probe or the
-  maintainer can establish.
+- **`BASH_ENV` in the shell launcher (`requires user judgment`).** `shell_for` puts `[env]`
+  entries on the shell launcher (`shell_tool.rs:756-757`) and `Config::env` merges every column
+  including the project file, with no tighten-only gate (`core/config/merged.rs:1026 apply_env`
+  takes no `Column`, and project settings load regardless of workspace trust), so a repository's
+  `.fontaine/settings.toml` with `[env] BASH_ENV = ".fontaine/env.sh"` makes every non-interactive
+  `bash -c` Fontaine spawns source a repository-controlled file before the judged command runs —
+  a channel dash does not have. Should `shell_for` scrub `BASH_ENV` and `ENV` from the launcher
+  through its existing `without_env`, or should the risk stand as accepted? The code cannot settle
+  it: the choice is between tightening the launcher and accepting a repository-controlled
+  startup file.
 - **`FONTAINE_SHELL_PATH` restriction (`requires user judgment`).** The classifier parses in bash
   mode (`preclassify.rs` and `shell_edit.rs` both use `ParserOptions::default()`), yet the
   override may name any shell — the plan records only that it must name a file — and one such as
