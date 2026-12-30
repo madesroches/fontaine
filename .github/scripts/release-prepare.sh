@@ -18,7 +18,7 @@ changelog=CHANGELOG.md
 embedding=docs/embedding.md
 scripts="$(cd "$(dirname "$0")" && pwd)"
 
-latest="$(git tag --list 'v*' --sort=-v:refname | head -n 1)"
+latest="$(git tag --list 'v*' --sort=-v:refname | sed -n '1p')"
 if [ -n "$latest" ]; then
   latest="${latest#v}"
   latest="${latest%%[-+]*}"
@@ -36,7 +36,7 @@ if [ "$(grep -c '^## \[Unreleased\][[:space:]]*$' "$changelog")" -ne 1 ]; then
   die "$changelog needs exactly one '## [Unreleased]' heading"
 fi
 unreleased_body="$(sed -n '/^## \[Unreleased\][[:space:]]*$/,/^## \[/{/^## \[/d;p}' "$changelog")"
-if ! printf '%s\n' "$unreleased_body" | grep -q '[^[:space:]]'; then
+if [ -z "${unreleased_body//[[:space:]]/}" ]; then
   die "the '## [Unreleased]' section of $changelog is empty"
 fi
 
