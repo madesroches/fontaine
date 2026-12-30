@@ -4,9 +4,10 @@
 
 ## Overview
 
-The Android remote app draws every character with Dear ImGui's built-in 13 px ProggyClean bitmap
-font, whose atlas stops at U+00FF, so everything outside Latin-1 — box drawing, block elements,
-arrows, math, Greek/Cyrillic, braille, CJK, combining marks, emoji — renders as a literal `?`.
+The Android remote app draws every character with Dear ImGui's built-in vector default
+(ProggyForever) at its scaled 18 px base size, whose atlas stops at U+00FF, so everything outside
+Latin-1 — box drawing, block elements, arrows, math, Greek/Cyrillic, braille, CJK, combining marks,
+emoji — renders as a literal `?`.
 Install a real font chain into the ImGui atlas when the context is created: three faces compiled
 into the app (a monospace base, a proportional supplement, a monochrome emoji font) merged with the
 device's system symbol and CJK files under `/system/fonts`. The UI tests install the same chain
@@ -19,8 +20,9 @@ the only ones.
 - `Imgui::new` (`rust/fontaine-android/src/android/mod.rs:251`) creates the context
   (`igCreateContext`, `:255`), sets `IniFilename` null, calls `ui::apply_style(scale)` (`:258`),
   sets the drag threshold and starts the Android and GLES backends. It never adds a font, so
-  `ImFontAtlasBuildMain` adds `AddFontDefault()` (ProggyClean) as the only face, and any codepoint
-  without a glyph draws `FontFallbackChar` (`?`).
+  `ImFontAtlasBuildMain` adds `AddFontDefault()` as the only face — with `FontSizeBase = 18` the
+  heuristic picks the embedded vector default ProggyForever at the scaled 18 px base — and any
+  codepoint without a glyph draws `FontFallbackChar` (`?`).
 - `ui::apply_style` (`rust/fontaine-android/src/ui/imgui.rs:35`) sets `FontSizeBase = 18.0`
   (`:47`) and `FontScaleDpi = scale` (`:59`). `ui.font(scale)` (`:503`) pushes the current font at
   `FontSizeBase * scale`.
@@ -39,8 +41,10 @@ the only ones.
   so they follow whatever the font measures.
 - `plain()` (`ui/overlays.rs:98`) replaces U+23F5 (⏵) with `>` for mode labels because no default
   glyph exists.
-- `Harness::new` (`ui/tests.rs:50`) builds its own context for tests and installs no font, so the
-  existing layout tests measure ProggyClean at 13 px.
+- `Harness::new` (`ui/tests.rs:50`) builds its own context for tests and installs no font (and
+  leaves `FontSizeBase` 0), so the existing layout tests measure ProggyClean at 13 px — except
+  `round_button_labels_are_centered`, which calls `apply_style(1.0)` and so gets ProggyForever at
+  18 px.
 - The crate ships no font files; `build-apk.sh` packs the cdylib, `classes.dex` and compiled
   resources, so `include_bytes!` in the crate puts fonts in the APK with no build-script change.
   `rust/fontaine-android/Cargo.toml` has `dear-imgui-sys` only for `cfg(target_os = "android")`
@@ -64,7 +68,7 @@ the FFI stays confined to `ui/imgui.rs`.
 
 Merge order is lookup order: the mono base keeps ASCII, Greek, Cyrillic and box drawing at the mono
 advance (the CJK face also has box drawing and arrows and must not win), and the embedded emoji
-face is last so it only supplies codepoints nothing else has. `stb_truetype` here is 1.26, which
+face is last so it only supplies codepoints nothing else has. `stb_truetype` here is 1.27, which
 parses `CFF ` outlines, so the system CJK `.ttc` (OpenType/CFF) loads.
 
 ### `ui/fonts.rs` (data) and `ui/imgui.rs` (installing)
@@ -102,7 +106,9 @@ pub(crate) unsafe fn install_fonts(faces: &[Face]) -> Vec<String>;
   `FontSizeBase`, so a frame that never pushes a size and one that pushes `ui.font(1.0)` agree.
 - Every later face passes `size_pixels = 0.0` with `MergeMode = true`, which makes it inherit the
   base size (`ImGui_ImplStbTrueType_FontSrcInit` copies the reference source's size); a non-zero
-  size there trips the "cannot use MergeMode with an explicit reference size" assert.
+  size there would scale that face relative to the base instead of inheriting it. (The
+  `ImplicitRefSize` assert on a merge size only fires when the base itself was added without an
+  explicit size, which it is not here.)
 - Embedded bytes go through `AddFontFromMemoryTTF` with `FontDataOwnedByAtlas = false`: the bytes
   are `'static`, the atlas must not free them.
 - A `System` face is added with `AddFontFromFileTTF` only when `Path::is_file()` — a missing file
@@ -136,9 +142,10 @@ with the same `#[cfg_attr(not(target_os = "android"), allow(unused_imports))]` a
   combining marks (drawn at the base letter's advance — ImGui has no shaping), CJK, and emoji as
   monochrome glyphs. ZWJ and variation selectors resolve to zero-width glyphs, so `👨‍👩‍👧` draws as
   its three people without stray `?`.
-- Text metrics change (ProggyClean 13 px to DejaVu Sans Mono 18 px; non-ASCII glyphs are not one
-  mono advance wide — a CJK ideograph is about 1.66 of them, an emoji about 1.66). Rows, paddings
-  and heights that come from `text_line_height`/`calc_text_size` follow; fixed dp sizes do not.
+- Text metrics change (from the 18 px ProggyForever vector default to DejaVu Sans Mono at the same
+  size; non-ASCII glyphs are not one mono advance wide — a CJK ideograph is about 1.66 of them, an
+  emoji about 1.66). Rows, paddings and heights that come from `text_line_height`/`calc_text_size`
+  follow; fixed dp sizes do not.
   Wrapping keeps a mono line's break points only where the widths agree; inside a CJK run the
   existing "break at a character" path wraps it.
 - Emoji are monochrome. Text is not bidi-reordered or shaped, so Arabic, Hebrew and Indic letters
@@ -166,7 +173,7 @@ with the same `#[cfg_attr(not(target_os = "android"), allow(unused_imports))]` a
    run the whole crate's tests and update the geometry expectations the new metrics move, keeping
    each assertion's intent (positions read through `rect_of`, relative gaps, caps such as the
    drawer's 85% height, anchor drift bounds).
-7. Add the glyph and layout tests listed below to `ui/tests.rs`, and a test-only glyph probe to
+7. Add the tests listed below to `ui/tests.rs`, and a test-only glyph probe to
    `FontPtr` in `ui/imgui.rs`.
 8. Update `docs/android.md`.
 
@@ -187,18 +194,14 @@ with the same `#[cfg_attr(not(target_os = "android"), allow(unused_imports))]` a
   three is the only way the classes the issue lists render on every device regardless of OEM font
   layout, and it costs about 3 MB of APK. Bundling a CJK face instead of using the system one would
   add 4–19 MB of APK for glyphs every Android 8+ image already carries, and the CJK face is the one
-  face that is guaranteed by AOSP.
+  face that is guaranteed by AOSP. The probed system files are read whole into memory and stay
+  resident for the session — about 19 MB for the CJK `.ttc` plus the symbol files, on top of the
+  ~3 MB of embedded faces — synchronously on the UI thread at `InitWindow`.
 - **DejaVu Sans Mono rather than Noto Sans Mono or Roboto Mono** for the base: it is the only
   small mono face at hand that carries box drawing, blocks, arrows, math, Greek, Cyrillic,
   combining marks and ✓✗⚠ together (Noto Sans Mono lacks ∑ ✓ ✗ ⚠; Liberation Mono lacks the
   dingbats). **DejaVu Sans** is added as well because it is the only face at hand with braille and
   the zero-width joiners, and its licence already covers the pairing.
-- **Monochrome emoji from Noto Emoji rather than a text stand-in**: the issue allows either; an
-  outline glyph is still the pictograph, costs 2 MB once, and `stb_truetype` cannot do
-  `NotoColorEmoji`'s CBDT bitmaps.
-- **No `GlyphRanges` and no `Build()`**: with `RendererHasTextures` the atlas is dynamic and 1.93
-  ignores ranges except for legacy preload; supplying the old default range would be the bug the
-  issue describes.
 - **A committed CJK fixture instead of a host-font lookup**: host fonts differ per OS and CI image,
   and a test that silently skips is worse than no test. The fixture proves the merge path; the
   device file is covered by the manual step.
@@ -225,6 +228,10 @@ harness the layout tests use:
   as the only unmapped case.
 - **The chain is the shipped one.** `install_fonts(&test_chain())` returns the base first and every
   embedded face by name plus the fixture, pinning the `include_bytes!` wiring and the merge order.
+- **`chain()` skips the missing system files.** `install_fonts(&chain())` installed in the harness
+  returns exactly the three embedded names and no `system:` entry: with no `/system/fonts` on the
+  host this pins the `Path::is_file()` probe (its absence is an abort in a debug build), the probe
+  paths and indices, and `chain()`'s own merge order, none of which the `test_chain()` test covers.
 - **Metrics are real.** `FontPtr::calc_text_size` of U+65E5 and of U+1F680 is wider than of `a`,
   and of an unmapped codepoint equals `?` for the same size — layout and wrap follow the new
   metrics and only unmapped text falls back.
@@ -236,14 +243,13 @@ harness the layout tests use:
 Manual verification, because the device's `/system/fonts` layout, the TTC face index and the GLES
 atlas upload exist only on a phone:
 
-1. `cd rust && cargo ndk -t arm64-v8a --platform 26 clippy -p fontaine-android --all-targets -- -D warnings`
-   and `fontaine-android/build-apk.sh /tmp/fontaine-android-debug.apk --debug-sign` (needs
-   `ANDROID_HOME`, an NDK and a JDK 17) — expect the clippy run clean and the APK written.
-2. `adb install -r /tmp/fontaine-android-debug.apk && adb logcat -c && adb shell monkey -p
+1. Install the Android workflow's `fontaine-android-debug-apk` artifact (or a local `cd rust &&
+   fontaine-android/build-apk.sh /tmp/fontaine-android-debug.apk --debug-sign` run): `adb install -r
+   fontaine-android-debug.apk && adb logcat -c && adb shell monkey -p
    dev.fontaine.remote -c android.intent.category.LAUNCHER 1 && adb logcat -d -s fontaine` — expect
    one `fonts:` line listing `DejaVuSansMono.ttf`, `DejaVuSans.ttf`, `NotoEmoji.ttf` and at least
    one `system:/system/fonts/NotoSansCJK-Regular.ttc#2` or `DroidSansFallback…` entry.
-3. In a host session, print the issue's sample (`printf '┌─┬─┐ │ └─┴─┘ ░▒▓█\n→ ← ⇒ ✓ ✗ ⚠ ∀x∈ℝ ∑ ∫ ≈ ≤ ≥ ∞ √\n日本語 中文 한국어\n🚀 ✨ 👍 👨‍👩‍👧\n⠁⠃⠉\n'`)
+2. In a host session, print the issue's sample (`printf '┌─┬─┐ │ └─┴─┘ ░▒▓█\n→ ← ⇒ ✓ ✗ ⚠ ∀x∈ℝ ∑ ∫ ≈ ≤ ≥ ∞ √\n日本語 中文 한국어\n🚀 ✨ 👍 👨‍👩‍👧\n⠁⠃⠉\n'`)
    and view that session from the app — expect every glyph drawn, no `?`; pinch to zoom, toggle
    Wrap lines, and select and copy a CJK block — expect the wrap points, selection boxes and copied
    text to stay in step.
