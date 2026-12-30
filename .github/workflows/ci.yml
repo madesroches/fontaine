@@ -823,6 +823,16 @@ jobs:
           : > "$work/cargo.log"
           prepare "$prep" 0.3.0 2026-12-20 >/dev/null
           [ ! -s "$work/cargo.log" ]
+          # A body larger than a pipe buffer: an emptiness check that lets its reader exit early
+          # SIGPIPEs the writer and fails under pipefail.
+          big='## [Unreleased]\n\n'
+          for i in $(seq 1 2000); do big="${big}- entry $i $(printf '%040d' 0)\n"; done
+          mk_prep "$prep" 0.2.0 "$big"
+          : > "$work/cargo.log"
+          prepare "$prep" 0.3.0 2026-12-20 >/dev/null
+          grep -qx '## \[0.3.0\] - 2026-12-20' "$prep/CHANGELOG.md"
+          [ "$(grep -c '^- entry ' "$prep/CHANGELOG.md")" -eq 2000 ]
+          : > "$work/cargo.log"
           mk_prep "$prep" 0.2.0 "$unrel"
           prepare_fails "$prep" 0.2.0
           prepare_fails "$prep" 0.1.9
