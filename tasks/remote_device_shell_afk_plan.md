@@ -94,21 +94,6 @@ notices stay as they are; the device learns nothing new.
 - `tasks/fontaine_harness_plan.md` (`## Decisions`, end of `### TUI`)
 - `CHANGELOG.md`
 
-## Trade-offs
-
-- **Run a device `!` line while AFK as a user shell line, not as a gated `shell` tool call.** Under
-  AFK most useful commands would prompt, convert to a denial and never run, which is not the user's
-  own command. The reason the refusal cited ("an attached device is not human presence") does not
-  distinguish AFK from non-AFK: with AFK off a paired device can already run a `!` line and approve
-  any call. AFK converts prompts into denials; it is not an attempt to lock the user out of their
-  own actions (rejected alternative from the issue).
-- **Refuse the device line while a temperature stop stands, leave the host-typed line running.**
-  Refusing host-typed `!` lines under a stop too would make the two cases symmetric but takes a
-  working host action away with no issue asking for it; the asymmetry is real (the stop waits for
-  the person at the host) and is recorded rather than smoothed over.
-- **Update `SECURITY.md`.** The in-scope list names "a device `!` line that runs while AFK is on";
-  keeping that after the change would tell reporters to file intended behavior.
-
 ## Decisions
 
 ## Documentation
