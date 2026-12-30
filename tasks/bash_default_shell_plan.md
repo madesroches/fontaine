@@ -60,11 +60,14 @@ pub struct PosixShell {
 ```
 
 - `PosixShell::sh()` → `{ program: "sh", name: "sh" }`; `PosixShell::from_path(path)` → `name` is
-  the lowercased file stem, so an override naming `zsh` describes itself honestly as `zsh -c`.
-  `impl Default` is `sh()`, so `ShellSettings::default()` and every existing test keep `sh`.
+  the lowercased file stem (`bash`, `sh`). `impl Default` is `sh()`, so `ShellSettings::default()`
+  and every existing test keep `sh`.
 - `discover(probe: &git_bash::Probe<'_>) -> Result<PosixShell, ShellError>` mirrors the Git Bash
-  discovery: `FONTAINE_SHELL_PATH` when set and non-empty wins and must name a file (else
-  `ShellError::BadOverride`, a startup error, exit code 2, like `FONTAINE_GIT_BASH_PATH`);
+  discovery: `FONTAINE_SHELL_PATH` when set and non-empty wins and must name a file whose
+  lowercased file stem is `bash` or `sh` (else `ShellError::BadOverride`, a startup error, exit
+  code 2, like `FONTAINE_GIT_BASH_PATH`'s refusal of a value that is not a Git Bash `bash.exe`:
+  the classifier parses bash-mode, and a shell with other expansions, such as zsh's `=name`,
+  reads a command the parser takes as literal words differently);
   otherwise the first `bash` that is a file in `PATH`, as an absolute path, skipping `PATH`
   entries without a root (an empty or relative entry means the current directory, which a
   command could plant), as `powershell::discover` does (`powershell.rs:36-42`); otherwise
@@ -219,12 +222,13 @@ verified rather than assumed, and land as tests:
   as the tool.
 - 2026-12-30: (#1043) The `/memory` editor wrapper keeps `sh -c`: it is the user's own editor
   launcher, not a model-run command, and outside the issue's scope.
+- 2026-12-30: AFK: (#1043) `FONTAINE_SHELL_PATH` must name a file whose lowercased file stem is `bash` or `sh`, else `ShellError::BadOverride` at startup (exit code 2), matching `FONTAINE_GIT_BASH_PATH`'s refusal of a non-Git-Bash target: the classifier parses bash-mode, so a shell such as zsh, whose `=name` expansion it reads as a literal word, could take `rm =ls` down the `shell_edit` fast path as an in-root deletion while deleting an outside file.
 
 ## Documentation
 
 - `docs/tools.md` § Shell: which shell each platform runs (`bash -c` when bash is found, `sh -c`
-  otherwise; Git Bash on Windows), `FONTAINE_SHELL_PATH` (consulted off Windows only), the `$0` a
-  call sees.
+  otherwise; Git Bash on Windows), `FONTAINE_SHELL_PATH` (consulted off Windows only; it must name
+  a `bash` or `sh` file, and any other name exits with code 2), the `$0` a call sees.
 - `docs/hooks.md` (the `command` field row), `docs/tui.md` (the status line): the same shell as
   `shell`.
 - `tasks/design/platforms.md`: the POSIX command-shell discovery — `bash` on `PATH`,
@@ -237,10 +241,10 @@ verified rather than assumed, and land as tests:
 Unit tests and golden sets, in the files they cover:
 
 - `command_shell.rs`: `PosixShell::from_path` name; `discover` — override wins, a bad override is
-  `BadOverride`, `bash` is found on `PATH` as an absolute path,
-  `relative_and_empty_path_entries_are_skipped` (mirroring the `powershell.rs` test), a `PATH`
-  without bash yields `sh`; `select` off Windows returns `Posix`; `invocation` spawns the
-  program with `-c`.
+  `BadOverride`, an override naming another shell (`zsh`) is `BadOverride`, `bash` is found on
+  `PATH` as an absolute path, `relative_and_empty_path_entries_are_skipped` (mirroring the
+  `powershell.rs` test), a `PATH` without bash yields `sh`; `select` off Windows returns `Posix`;
+  `invocation` spawns the program with `-c`.
 - `shell_tool.rs` (`#[cfg(unix)]`): the description text comes from `posix.name`, asserted with a
   non-default `PosixShell` so the hardcoded `sh -c` fails it; `ShellTool::run` with
   `PosixShell::from_path(bash)` (a discovered bash, skipped when the host has none) prints a
@@ -278,17 +282,5 @@ Integration tests, headless (`fontaine/tests/`):
   yields `sh` (the scripted wiremock endpoint needs no live provider).
 - `headless_smoke.rs` (`#[cfg(unix)]`): `Sandbox::new()` with
   `set_env("FONTAINE_SHELL_PATH", "/nonexistent")` exits 2 with stderr naming
-  `FONTAINE_SHELL_PATH`, before any model work.
-
-## Open Questions
-
-- **`FONTAINE_SHELL_PATH` restriction (`requires user judgment`).** The classifier parses in bash
-  mode (`preclassify.rs` and `shell_edit.rs` both use `ParserOptions::default()`), yet the
-  override may name any shell — the plan records only that it must name a file — and one such as
-  `zsh` expands `=name` to a command's path, a construct bash-mode parsing reads as an ordinary
-  literal word. So `rm =ls`, once a file literally named `=ls` exists in the root (which
-  `write_target` allows the model to create), could take the `shell_edit` fast path as an in-root
-  deletion while zsh deletes `/usr/bin/ls`. Should the override accept only a `bash`/`sh`
-  executable, rejecting any other name at startup, or should the risk stand as accepted? The code
-  cannot settle it: the choice is between narrowing the override and accepting a shell-dependent
-  bypass.
+  `FONTAINE_SHELL_PATH`, before any model work; an existing non-`bash`/`sh` file (a stub named
+  `zsh`) does the same.
