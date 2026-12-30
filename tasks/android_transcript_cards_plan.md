@@ -120,13 +120,14 @@ covers the card.
 
 The **rows and markers** keep their present colours: `DIM` for reasoning rows and tool args,
 `Output` for tool and shell output, `USER` for `$ command`, the tool header in its status
-colour. The folded preview ends with `… +N rows` (`N` hidden line count) — one wording on every
-folding transcript card, replacing today's `… N more rows` on tool args (the docked approval
-card keeps its `… N more rows`) — and an expanded card adds, when the host flagged the text
-clipped, `… clipped: only the first and last 32 KiB of the reasoning are kept`
-(or `of the output`), the terminal's full-view wording, because "whole" is not whole when the
-host already dropped the middle. Both markers stay as text rows in the colour of the rows they
-follow: a count is information, not a label.
+colour. A folded preview that hides rows ends with `… +N rows` (`N` hidden line count) — one
+wording wherever rows are hidden, replacing today's `… N more rows` on tool args (the docked
+approval card keeps its `… N more rows`); a folding card with nothing hidden (the streaming
+tail, or one foldable only for its `… clipped` note) carries no marker — and an expanded card
+adds, when the host flagged the text clipped, `… clipped: only the first and last 32 KiB of the
+reasoning are kept` (or `of the output`), the terminal's full-view wording, because "whole" is
+not whole when the host already dropped the middle. Both markers stay as text rows in the
+colour of the rows they follow: a count is information, not a label.
 
 **What folds.** A card is foldable while it has something a tap would reveal: content with
 more rows than the folded preview draws — settled reasoning or a shell with more than 5 rows,
@@ -320,8 +321,10 @@ tap a card -> its triangle points down, its rail grows to the whole content
   liveness cue instead of a `...` suffix.
 - 2026-12-29: The tool header keeps its status colour; only the reasoning rows and tool args are
   dim.
-- 2026-12-29: One marker wording, `… +N rows`, on every folding transcript card, replacing
-  `… N more rows` on tool arguments; the docked approval card keeps `… N more rows`.
+- 2026-12-29: One marker wording, `… +N rows`, wherever a folded preview hides rows, replacing
+  `… N more rows` on tool arguments; the docked approval card keeps `… N more rows`. A folding
+  card with nothing hidden — the streaming tail, or one foldable only for its `… clipped`
+  note — carries no marker.
 - 2026-12-29: Expanded reasoning and expanded tool output add the terminal's `… clipped` note
   when the host flagged the text clipped, since "whole" is what the host kept, not the whole
   generation.
