@@ -453,6 +453,10 @@ All notable changes are recorded here. The format follows
   for the picker (bounded at a minute in the background), a Send tapped while the link is
   reconnecting keeps the draft and its images with a notice instead of being swallowed, and the
   status pill reads "reconnecting" instead of a frozen countdown (#1093).
+- A reasoning block that is only whitespace draws nothing: the terminal UI no longer shows a
+  `thinking` header over a blank row for a provider's placeholder delta, and the line-oriented
+  renderer and the Android app drop a blank reasoning block too. The card still coalesces the
+  deltas that follow and a settled copy still settles it (#1101).
 
 ## [0.2.0] - 2026-12-08
 
