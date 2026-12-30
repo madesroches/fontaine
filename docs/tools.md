@@ -277,11 +277,11 @@ are resolved.
 `shell` runs `bash -c` in the root that holds its `cwd`, or where the last call left off when none is
 given (the primary root at the start); `sh -c` when no bash was found.
 
-- **The shell.** On Linux and macOS the command shell is the first `bash` that is a file in the
+- **The shell.** On Linux and macOS the command shell is the first executable `bash` in the
   `PATH` Fontaine started with, as an absolute path, so bash syntax a skill or a prompt assumes
   (here-strings, `$'…'`, `[[ … ]]`, arrays, `set -o pipefail`) works. With no bash in that `PATH` the
-  shell is `sh -c`. `FONTAINE_SHELL_PATH` names the shell and overrides the search; it must be a
-  file whose name without its extension is `bash` or `sh`, and any other value stops startup with
+  shell is `sh -c`. `FONTAINE_SHELL_PATH` names the shell and overrides the search; it must be an
+  absolute path to a file whose name without its extension is `bash` or `sh`, and any other value stops startup with
   exit code 2, because a command is read as bash before it runs and a shell with other expansions,
   such as zsh's `=name`, would run text that was read as literal words. The `PATH` searched is
   the one Fontaine started with, never [`[env]`](configuration.md#env), so a configured `PATH` entry

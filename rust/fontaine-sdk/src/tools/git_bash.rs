@@ -140,10 +140,28 @@ impl fmt::Display for GitBashError {
 
 impl std::error::Error for GitBashError {}
 
+/// Whether `path` is a file this process can execute: on Unix a file with an execute bit set,
+/// on Windows simply a file.
+pub fn is_executable(path: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::metadata(path)
+            .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+    }
+    #[cfg(not(unix))]
+    {
+        path.is_file()
+    }
+}
+
 /// Where discovery looks, abstracted so it can be tested off Windows.
 pub struct Probe<'a> {
     pub env: &'a dyn Fn(&str) -> Option<OsString>,
     pub is_file: &'a dyn Fn(&Path) -> bool,
+    /// Whether a candidate can be executed: on Unix a file with an execute bit, on Windows a
+    /// file. `is_file` alone is not enough for a `PATH` search on Unix.
+    pub is_executable: &'a dyn Fn(&Path) -> bool,
     /// Full file contents, for shim following. `None` when unreadable or not a file.
     pub read_file: &'a dyn Fn(&Path) -> Option<String>,
 }
@@ -154,6 +172,7 @@ impl Probe<'static> {
         Probe {
             env: &|name| std::env::var_os(name),
             is_file: &|path| path.is_file(),
+            is_executable: &is_executable,
             read_file: &|path| std::fs::read_to_string(path).ok(),
         }
     }
@@ -397,6 +416,7 @@ mod tests {
         discover(&Probe {
             env: &lookup,
             is_file: &is_file,
+            is_executable: &is_file,
             read_file: &read_file,
         })
     }

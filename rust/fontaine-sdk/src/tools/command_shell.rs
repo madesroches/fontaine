@@ -30,10 +30,7 @@ impl PosixShell {
     }
 
     pub fn from_path(path: &Path) -> PosixShell {
-        let name = path
-            .file_stem()
-            .map(|stem| stem.to_string_lossy().to_ascii_lowercase())
-            .unwrap_or_else(|| path.to_string_lossy().into_owned());
+        let name = shell_name(path).unwrap_or_else(|| path.to_string_lossy().into_owned());
         PosixShell {
             program: path.to_path_buf(),
             name,
@@ -80,7 +77,7 @@ pub fn discover(probe: &Probe<'_>) -> Result<PosixShell, ShellError> {
     if let Some(value) = (probe.env)(SHELL_OVERRIDE_VAR).filter(|v| !v.is_empty()) {
         let path = PathBuf::from(value);
         let named = matches!(shell_name(&path).as_deref(), Some("bash" | "sh"));
-        return match named && (probe.is_file)(&path) {
+        return match path.has_root() && named && (probe.is_file)(&path) {
             true => Ok(PosixShell::from_path(&path)),
             false => Err(ShellError::BadOverride(path)),
         };
@@ -96,7 +93,7 @@ pub fn discover(probe: &Probe<'_>) -> Result<PosixShell, ShellError> {
     Ok(dirs
         .into_iter()
         .map(|dir| dir.join("bash"))
-        .find(|candidate| (probe.is_file)(candidate))
+        .find(|candidate| (probe.is_executable)(candidate))
         .map(|path| PosixShell::from_path(&path))
         .unwrap_or_else(PosixShell::sh))
 }
@@ -288,16 +285,27 @@ mod tests {
     }
 
     fn discover_in(files: &[&str], env: &[(&str, &str)]) -> Result<PosixShell, ShellError> {
+        discover_with(files, files, env)
+    }
+
+    fn discover_with(
+        files: &[&str],
+        executable: &[&str],
+        env: &[(&str, &str)],
+    ) -> Result<PosixShell, ShellError> {
         let files: HashSet<PathBuf> = files.iter().map(PathBuf::from).collect();
+        let executable: HashSet<PathBuf> = executable.iter().map(PathBuf::from).collect();
         let env: Vec<(String, OsString)> = env
             .iter()
             .map(|(k, v)| (k.to_string(), OsString::from(v)))
             .collect();
         let lookup = move |name: &str| env.iter().find(|(k, _)| k == name).map(|(_, v)| v.clone());
         let is_file = |path: &Path| files.contains(path);
+        let is_executable = |path: &Path| executable.contains(path);
         discover(&Probe {
             env: &lookup,
             is_file: &is_file,
+            is_executable: &is_executable,
             read_file: &|_| None,
         })
     }
@@ -322,6 +330,8 @@ mod tests {
             (&[][..], "/nonexistent"),
             (&["/x/bin/zsh"][..], "/x/bin/zsh"),
             (&["/x/bin/dash"][..], "/x/bin/dash"),
+            (&["bin/bash"][..], "bin/bash"),
+            (&["bash"][..], "bash"),
         ] {
             let bad = discover_in(files, &[(SHELL_OVERRIDE_VAR, value), ("PATH", "/x/bin")]);
             assert_eq!(
@@ -348,6 +358,19 @@ mod tests {
             &[("PATH", path.to_str().unwrap())],
         );
         assert_eq!(found, Ok(PosixShell::from_path(Path::new("/usr/bin/bash"))));
+    }
+
+    #[test]
+    fn a_non_executable_bash_on_the_path_is_skipped() {
+        let path = std::env::join_paths(["/noexec", "/usr/bin"]).unwrap();
+        let found = discover_with(
+            &["/noexec/bash", "/usr/bin/bash"],
+            &["/usr/bin/bash"],
+            &[("PATH", path.to_str().unwrap())],
+        );
+        assert_eq!(found, Ok(PosixShell::from_path(Path::new("/usr/bin/bash"))));
+        let only_sh = discover_with(&["/noexec/bash"], &[], &[("PATH", "/noexec")]);
+        assert_eq!(only_sh, Ok(PosixShell::sh()));
     }
 
     #[test]

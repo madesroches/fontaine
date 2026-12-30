@@ -257,6 +257,7 @@ fn shells(env: &Environment) -> Result<Shells, EmbedError> {
     let git_bash = crate::tools::git_bash::discover(&crate::tools::git_bash::Probe {
         env: &*env.env,
         is_file: &|path| path.is_file(),
+        is_executable: &crate::tools::git_bash::is_executable,
         read_file: &|path| std::fs::read_to_string(path).ok(),
     });
     let powershell = crate::tools::powershell::discover(&crate::tools::powershell::Probe {
@@ -276,6 +277,7 @@ fn shells(env: &Environment) -> Result<Shells, EmbedError> {
     let posix = crate::tools::command_shell::discover(&crate::tools::git_bash::Probe {
         env: &*env.env,
         is_file: &|path| path.is_file(),
+        is_executable: &crate::tools::git_bash::is_executable,
         read_file: &|path| std::fs::read_to_string(path).ok(),
     })
     .map_err(EmbedError::config_from)?;

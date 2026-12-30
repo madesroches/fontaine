@@ -99,7 +99,8 @@ pub struct ShellTool {
     /// The longest timeout a call may ask for; a longer one is cut to it.
     pub max_timeout: u64,
     pub through_env: bool,
-    /// Where the main agent's calls run as jobs; without it `shell` is rig's, unchanged.
+    /// Where the main agent's calls run as jobs; without it every call runs in a job registry
+    /// of its own.
     pub jobs: Option<Arc<Jobs>>,
     /// Where a foreground call's final directory is kept; `None` leaves every call in the
     /// directory it names or the primary root.
