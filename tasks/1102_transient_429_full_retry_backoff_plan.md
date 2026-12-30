@@ -8,9 +8,11 @@ A worker subagent died on a transient provider 429 and had to be re-spawned by h
 transient failure already exists; the gap is the budget. `drive` cuts every fall-through failure
 to the short quota budget (2 retries, 10 s of waiting in total) — right while a model list has a
 next entry to move to, wrong when it has none: a single-entry list, or the last entry of a spent
-list, gives up after ~1.5 s of backoff where the configured `[retry]` policy would have waited a
-per-minute rate limit out. The fix is to keep the short budget only for the attempts that are
-about to move on, and let the configured policy apply once there is no entry left to move to.
+list, gives up after ~1.5 s of backoff where the configured `[retry]` policy applies in full — 5
+attempts and at most ~7.5 s of waits under the default keys, though a `Retry-After` above
+`max_delay_secs` (30 s by default) still settles the turn at once. The fix is to keep the short
+budget only for the attempts that are about to move on, and let the configured policy apply once
+there is no entry left to move to.
 
 ## Current State
 
@@ -168,8 +170,8 @@ files — all run against a one-entry chain and take `can_fall_through: false`.
    it at its four call sites, and `tried` is created before the first attempt.
 8. Update the `TurnParams` / `Drive` literals in the 20 `rust/fontaine-sdk/tests/*` files (see
    Files to Modify), `rust/fontaine-sdk/src/run.rs` and the TUI.
-9. Tests (below), docs (below), then one dated line at the end of `### Providers` in
-   `tasks/fontaine_harness_plan.md`.
+9. Tests (below), docs and `CHANGELOG.md` (below), then one dated line at the end of
+   `### Providers` in `tasks/fontaine_harness_plan.md`.
 
 ## Files to Modify
 
@@ -178,6 +180,7 @@ files — all run against a one-entry chain and take `can_fall_through: false`.
 - `rust/fontaine-sdk/src/run.rs`
 - `rust/fontaine-tui/src/ui/turn.rs`
 - `docs/configuration.md`
+- `CHANGELOG.md`
 - `tasks/fontaine_harness_plan.md` (one Decisions line)
 - Test call-site updates: `rust/fontaine-sdk/tests/{account_session,afk,agent_pipeline,agent_reply,agent_resume,audit_telemetry,billing,effort,max_tokens,memory,multimodal,native_search,native_tool_search,output_styles,prefix_stability,rewind,teams,tool_search,turn_recovery,usage_pause_turn}.rs`
 - Tests changed or added: `rust/fontaine-sdk/tests/turn_recovery.rs`,
@@ -192,6 +195,11 @@ files — all run against a one-entry chain and take `can_fall_through: false`.
 - Accepted: an entry an explicit `--max-budget-usd` will skip as unpriced still counts as a next
   entry for the hint.
 - Accepted: no new config key and no change to `QUOTA_MAX_RETRIES`.
+- Accepted: waiting out a per-minute throttle depends on the user's `[retry]` keys
+  (`max_retries`, `base_delay_ms`, `max_delay_secs`, `max_total_delay_secs`); under the defaults a
+  header-less 429 gets 5 attempts and at most ~7.5 s of waits, and a `Retry-After` above
+  `max_delay_secs` still settles the turn at once.
+- Accepted: an entry the `fallback` role skips as spent still counts as a next entry for the hint.
 - Accepted: the hint lives on `TurnParams` / `Drive` rather than on `SessionState`.
 
 ## Documentation
@@ -209,6 +217,9 @@ files — all run against a one-entry chain and take `can_fall_through: false`.
   quota budget applies only while a list has an entry to move to, with the reason (Claude Code
   keeps one retry policy for the same model; the short budget is ours, so a multi-entry list still
   switches quickly).
+- `CHANGELOG.md`, under `## [Unreleased]` → `### Changed` → `#### Providers`: an entry naming the
+  full `[retry]` backoff when no list entry is left and the new `core::turn` `can_fall_through`
+  field.
 
 ## Testing Strategy
 
@@ -249,10 +260,6 @@ Integration, `rust/fontaine/tests/model_roles.rs` (the `Endpoint` harness, `font
   requests (its notices say `retry 1 of 2`, `retry 2 of 2`), the last entry makes 4 (`retry 1 of 3`
   through `retry 3 of 3`), exit code 1, and the result's error carries the provider's 429 text and
   `every model in main failed`.
-- New `a_single_entry_list_waits_out_a_throttle_on_the_configured_policy`: `main = ["quota/q1"]`,
-  `[retry] max_retries = 4`, `base_delay_ms = 1`, `max_delay_secs = 1`, the endpoint answering 429
-  four times then text — exit code 0 with the text, 5 requests, notices `retry 1 of 4` through
-  `retry 4 of 4`.
 - New `a_worker_on_a_single_entry_role_survives_a_throttle`: the root on `ok/o1` spawns a worker
   whose role is `coding = ["quota/q1"]`, with `[retry] max_retries = 4`, `base_delay_ms = 1`,
   `max_delay_secs = 1`; the `quota` endpoint answers 429 four times and then the worker's answer —
@@ -269,3 +276,13 @@ Integration, `rust/fontaine/tests/usage_limit_headless.rs`:
 
 None: every behavior above is reachable from a test with a constructed config and a scripted
 endpoint, so none of it is left to hand checking.
+
+## Open Questions
+
+- Is surviving a per-minute throttle under the default settings a goal? The code settles what the
+  current rule does (a `Retry-After` above `max_delay_secs`, 30 s by default, ends the retries at
+  once; the header-less default policy waits at most ~7.5 s) but not whether that rule or the
+  defaults should change — raising `max_delay_secs`/`max_retries`, or letting a `Retry-After`
+  above `max_delay` be honored up to `max_total_delay`, is a spend/behavior policy choice the code
+  cannot answer, and it is the only way the reported subagent 429 is survived in the default
+  config.
