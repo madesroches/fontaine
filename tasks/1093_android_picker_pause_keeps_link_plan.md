@@ -196,7 +196,7 @@ ignores `after_ms` and sets `true` plus `images_unanswered()`. `View.reconnectin
   the scan screen where no session is on screen.
 - **A bool `reconnecting`** vs. **a countdown the app cannot know**: the controller side never
   receives `ClientEvent::Reconnecting`, so any number shown would be invented. A plain label is
-  truthful; the existing attach-client event keeps its field on the wire.
+  truthful; the existing attach-client event keeps its field in the shared `ClientEvent` enum.
 - **Keep the draft on every refused session submit** vs. **only the reconnecting refusal**: every
   refusal already sets a notice saying what to fix; clearing the field on a notice the person can
   act on ("that message is over the 8 KiB limit") throws away their text for no reason.
@@ -208,7 +208,7 @@ ignores `after_ms` and sets `true` plus `images_unanswered()`. `View.reconnectin
 - `docs/android.md`: the status pill's reconnect text becomes "reconnecting"; the reachability
   paragraph notes the image picker's pause keeps the link; the composer and **Attaching images**
   sections note that a submit while the link is down keeps its draft (text and images) with a
-  notice, and that pausing the app keeps the images and text for the return.
+  notice.
 
 ## Testing Strategy
 
@@ -229,8 +229,9 @@ host-testable by design):
 - **Other refusals keep the draft too** (`input/tests.rs`): an over-limit message keeps its text
   with the limit notice.
 - **An empty or whitespace-only draft still closes the composer** (`input/tests.rs`): a session on
-  the composer with a whitespace-only field and no images, `Tap::SubmitField`; no effects, the
-  field is cleared, the keyboard hidden, the chrome reads Reading and no notice is set.
+  the composer with a whitespace-only field and no images, `Tap::SubmitField`; one
+  `Effect::HideKeyboard` and nothing else, the field is cleared, the chrome reads Reading and no
+  notice is set.
 - **The mirror refuses with the notice** (`mirror/tests.rs`): `Reconnecting` then `send_prompt`
   returns none and sets `LINK_DOWN`; `Connected` then sends again.
 - **Existing boolean updates**: `a_disconnect_mid_approval_sends_no_answer_and_the_snapshot_reopens_it`,
