@@ -25,7 +25,7 @@ person at the host opens with `/afk review` and a device cannot.
   (`turn.rs:869-881`) covers `Message`, `Attached`, `Expanded` and `Skill`, not `Shell`, and the
   idle path (`rust/fontaine-tui/src/ui/mod.rs:1052-1057`) runs `Action::Shell` directly.
 - The refusal was the deliberate answer to the AFK bullet of #903, recorded in the master plan's
-  `## Decisions` (`### TUI`, 2026-12-08) and in the docs: `docs/afk.md:51`, `docs/remote.md:236-239`
+  `## Decisions` (`### TUI`, 2026-12-08) and in the docs: `docs/afk.md:51`, `docs/remote.md:235-241`
   and `:329-333`, `docs/permissions.md:314-315`, `docs/android.md:157-158`, `CHANGELOG.md:565`
   (0.2.0), the archived `tasks/completed/remote_device_line_parity_plan.md`.
 - `SECURITY.md:21-24` lists "a device `!` line that runs while AFK is on" as an in-scope
@@ -60,13 +60,6 @@ harness note, and stays interruptible from either side. AFK's other machinery do
 user shell line is not a tool call, so there is no gate decision, no temperature, no AFK-report
 entry, and no prompt.
 
-**The stopped case.** A device `!` line stays refused while a stop stands; a host-typed one keeps
-running. The stop clears only through `/afk review`'s confirmation in the host terminal, so the
-person who can clear it is the one who can type at the host; a device line is unattended work the
-host has not seen, while a host-typed one is that person acting. Recording the asymmetry (master
-plan `### TUI`, and the docs) rather than refusing host-typed lines keeps a `!` shell usable at a
-machine whose session a temperature stop has paused, and avoids a separate behavior change.
-
 **No protocol change.** `ClientMsg::Line`, the host's classification, `Accepted`, and the device
 notices stay as they are; the device learns nothing new.
 
@@ -100,7 +93,7 @@ notices stay as they are; the device learns nothing new.
 
 - `docs/afk.md:51` (device paragraph): AFK does not hold a device `!` line; it runs as it does
   without AFK, and a standing stop drops it with an audit record.
-- `docs/remote.md:236-239` (`!` line bullet) and `:329-333` (`### AFK`): a device `!` line runs while
+- `docs/remote.md:235-241` (`!` line bullet) and `:329-333` (`### AFK`): a device `!` line runs while
   AFK is on; a temperature stop drops it with a `message_dropped` audit record and a transcript
   notice. `### What the floor still does` stays as written (it is not AFK-specific).
 - `docs/permissions.md:314-315`: "unless AFK is on or stopped" becomes "under AFK too; refused
