@@ -16,7 +16,7 @@ child that does not call it, so prompts and skills that never learned the tool k
 
 - **The report is the last answer text.** `run_child` (`rust/fontaine-sdk/src/core/child_runner.rs:1160`)
   drives one run through `drive`; a run that ends on a text answer yields `TurnOutcome::Answer(text)`
-  (`core/turn.rs:1147`), and `child_report` (`core/child_runner.rs:1516`) turns it into
+  (`core/turn.rs:1147`), and `child_report` (`core/child_runner.rs:1510`) turns it into
   `ChildReport { status: Done, text }`. `Spawner::watch_report` (`agents/spawn.rs:432`) awaits
   `handle.report()`, offers the run to `continue_agent` (`spawn.rs:522` — mail, `subagent_stop`,
   `teammate_idle`, board reminders) and then `finish_run` (`spawn.rs:476`) queues a
@@ -32,7 +32,7 @@ child that does not call it, so prompts and skills that never learned the tool k
   `disallowedTools` entries through `find_claude` (`core/extensions.rs:142`). `COORDINATION`
   (`descriptor.rs:70`) names `send_message` and `board_update`, which `evaluate` allows at the
   `coordination` tier after the floor (`core/permissions/evaluate.rs`, `eval_coordination`).
-  Extension tools are built in `extension_tools` (`core/agent/build.rs:338`) and enter the registry
+  Extension tools are built in `extension_tools` (`core/agent/build.rs:342`) and enter the registry
   in `core/tools.rs`. The root's tool server is created in `setup::agent_tree`
   (`core/agent/setup.rs:469`); a child's tools are the root's, pruned to the child's names by
   `fork_tools` (`core/child_runner.rs:362`).
@@ -44,7 +44,7 @@ child that does not call it, so prompts and skills that never learned the tool k
   `tree/lifecycle.rs:537` and `:936`. The read-only spawn fast path asks
   `adjudication::spawn_changes_state` (`core/adjudication.rs:80`), which recomputes the same
   toolset.
-- **Tool-use accounting.** `CurrentCall::on_dispatch` (`core/agent/build.rs:64`) calls
+- **Tool-use accounting.** `CurrentCall::on_dispatch` (`core/agent/build.rs:68`) calls
   `SessionState::set_current_call` (`core/gate.rs:1239`) for every model tool call; that both
   records the call id hooks and the audit log read and increments the per-agent `tool_calls`
   count, read back through `tool_calls_of` (`gate.rs:1247`) by the `stop` / `subagent_stop` streak
@@ -174,8 +174,9 @@ Granted where Claude Code grants it: on the auto rung and to every type except a
   false`) leaves the run going, so the child can retry or end with plain text.
 - `run_child` takes the slot at the end and hands it to `child_report`: when the run was not
   killed, a handback was recorded and the outcome is not `Failed`, the report is `ChildReport {
-  status: Done, text: handback, closing: Some(partial), reason: None }`. Without a handback,
-  `child_report` is unchanged (`Answer` → `Done`, `Stopped` → `BudgetExhausted`, and so on).
+  status: Done, text: handback, closing: (!partial.is_empty()).then_some(partial), reason: None }`.
+  Without a handback, `child_report` is unchanged (`Answer` → `Done`, `Stopped` → `BudgetExhausted`,
+  and so on).
 - `ChildReport` (`agents/runner.rs:80`) gains `pub closing: Option<String>`: the child's last
   assistant text when it differs from the delivered report. `watch_report` passes
   `report.closing.as_deref().unwrap_or(&report.text)` to `continue_agent`, which sends it as
@@ -201,8 +202,9 @@ Granted where Claude Code grants it: on the auto rung and to every type except a
 
 - Descriptor row: `subagent_handback`, `RiskClass::Arbitrary`, `path_free: true`,
   `Destructive::Always`, `Specifier::None`, `claude: &["SubagentHandback"]`, `ToolKind::Other`.
-- Added to `COORDINATION` (`tools/descriptor.rs:70`), so `eval_coordination` allows it at the
-  `coordination` tier in every mode after the floor: deny/ask rules and hooks still apply, and
+- Added to `COORDINATION` (`tools/descriptor.rs:70`), widening the array to three, so
+  `eval_coordination` allows it at the `coordination` tier in every mode after the floor:
+  deny/ask rules and hooks still apply, and
   the guardian and any prompt are skipped. It reaches only the caller in the same tree, exactly
   as `send_message` does, and can do nothing a child could not already do with `send_message`; the
   report is screened by the result pipeline when the parent reads the notification
@@ -259,8 +261,8 @@ the subagent completion telemetry carries none, so this is the whole of the excl
 ## Implementation Steps
 
 1. **Descriptor and accounting scaffolding.**
-   - `tools/descriptor.rs`: add the `subagent_handback` row, add it to `COORDINATION`, refresh the
-     `rows_are_pinned` snapshot (`cargo insta review`).
+   - `tools/descriptor.rs`: add the `subagent_handback` row, add it to `COORDINATION` (widening
+     the array to three), refresh the `rows_are_pinned` snapshot (`cargo insta review`).
    - `core/gate.rs`: `set_handback` / `handback_of` / `take_handback`, `set_current_call` with a
      counting flag; `core/agent/build.rs` `CurrentCall` passes whether the tool counts.
 2. **The tool and its registration.**
@@ -308,6 +310,7 @@ the subagent completion telemetry carries none, so this is the whole of the excl
 - `rust/fontaine/src/lib.rs`
 - Tests: `rust/fontaine-sdk/tests/core_choke_point.rs`, `rust/fontaine-sdk/tests/seam.rs`,
   `rust/fontaine-sdk/tests/agent_resume.rs`, `rust/fontaine-sdk/tests/agent_pipeline.rs`,
+  `rust/fontaine-sdk/tests/permissions_auto.rs`,
   `rust/fontaine-sdk/tests/activity.rs`, `rust/fontaine-sdk/tests/lifecycle_hooks.rs`,
   `rust/fontaine-sdk/tests/user_hooks.rs`, `rust/fontaine-sdk/tests/afk.rs`,
   `rust/fontaine-sdk/tests/extensions.rs`, `rust/fontaine-sdk/tests/core_common/pipeline.rs`,
@@ -326,6 +329,10 @@ the subagent completion telemetry carries none, so this is the whole of the excl
   closing text when a handback happened.
 - `docs/headless.md` (`:56`): the `--tools` row's usage-error sentence gains the subagent-only
   tool.
+- `docs/evals.md` (`:331`): the `coordination` sentence naming `send_message` and `board_update`
+  gains `subagent_handback`.
+- `CHANGELOG.md`: under `## [Unreleased]` → `### Changed / #### Core`, a `**Breaking:**` line for
+  the new public `ChildReport::closing` field.
 - `docs/tools.md`: the `subagent_handback` row; the coordination-tier sentence; the read-only
   spawn fast-path sentence (`:96`); the `mcp__<server>__<tool>` paragraph naming subagent tools;
   `--tools` prose (a subagent-only tool).
@@ -362,8 +369,11 @@ Unit tests (in the crates, beside the code):
 - `child_runner.rs`: `child_report` maps a recorded handback plus `Stopped` to
   `Done { text: message, closing: Some(last_text) }`; a kill still wins; `Stopped` without a
   handback stays `BudgetExhausted`.
-- `descriptor.rs`: the pinned snapshot, the coordination predicate and the path policy test cover
-  the new row.
+- `descriptor.rs`: the pinned snapshot and the path policy test cover the new row.
+- `rust/fontaine-sdk/tests/permissions_auto.rs`: add `subagent_handback` to `coordination_calls()`
+  (widening it to `; 3`), so the three coordination-tier matrix tests cover it.
+- `agents/runner.rs`: `watch_report` falls back to `report.text` when `ChildReport::closing` is
+  `None` (a child that ended a handback run without speaking).
 
 Integration tests (seam / scripted-model or `fontaine -p` with scripted endpoints):
 
@@ -392,3 +402,14 @@ Integration tests (seam / scripted-model or `fontaine -p` with scripted endpoint
 
 No manual verification is needed: every behavior above is reachable from constructed inputs or
 the existing scripted-endpoint headless harness.
+
+## Open Questions
+
+- A handback run's conversation is never persisted, so a child resumed after handing back loses the
+  run that produced its report. Whether to apply the proposed fix: persist a stopped child's run
+  (append/fold its committed messages into the child's log before the report is taken), or record
+  in `## Decisions` that a handback run is not persisted so a resumed child's context ends at its
+  previous settled run — and add a test pinning whichever is chosen. The code cannot settle it
+  because the handback ends the run as `TurnOutcome::Stopped` (rig saves a conversation only at
+  `AgentRunStep::Done`, a dropped stream saves nothing, and `RecoveryHook` appends only on
+  `SettledOutcome::Error`), so persistence across a resume is a behavior choice, not a bug fix.
