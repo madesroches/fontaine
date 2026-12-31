@@ -145,12 +145,12 @@ release PR merged ─► Release tag: vX.Y.Z on the merge commit (manifest X.Y.Z
    stating the contract and the exit codes in the style of `release-prepare.sh`.
 2. Add `.github/workflows/release-bump.yml` per Design, reusing the pinned action SHAs from
    `release-tag.yml` so `.github/scripts/check-pinned-actions.sh` stays green, and a header comment in
-   the style of the other hand-written workflows. The commit sets its identity inline (`git -c
-   user.name=fontaine-release-bot -c user.email=fontaine-release-bot@users.noreply.github.com commit`,
-   the `ci.yml` `gitci` pattern); the runner has no configured git identity.
+   the style of the other hand-written workflows. The commit sets its identity inline.
 3. Add `release-bump.sh` cases to the `Release signing` step of `.github/workflows/ci.yml` (Linux only,
    in the `check` job), beside the `release-prepare.sh` cases and reusing `mk_tree`, the stubbed `cargo`
-   and `rv`/`rv_code`. Build each fixture with a `mk_tree` plus a `docs/terminal.md` carrying the
+   and `rv`/`rv_code`. In the same step, assert that the real `docs/terminal.md` holds exactly one row
+   matching `^\| \`Fontaine [0-9]+\.[0-9]+\.[0-9]+\.` (not tied to the manifest version). Build each
+   fixture with a `mk_tree` plus a `docs/terminal.md` carrying the
    `| \`Fontaine X.Y.Z. ...\`` row and a `docs/embedding.md`:
    - 0.3.0 released on a 0.3.0 tree: prints `0.4.0`; the manifest's workspace version becomes `0.4.0`
      and the dependency `version = "7.7.7"` line is untouched; `cargo.log` is `update --workspace`; the
@@ -167,9 +167,10 @@ release PR merged ─► Release tag: vX.Y.Z on the merge commit (manifest X.Y.Z
    `release-bump.yml`), the sentence under that table (`release-tag.yml`'s `tag` job and
    `release-bump.yml`'s `bump` job name `release-tagging`), the `## Build and test` parenthetical
    (lines 33-34) widened to also name the release-bump fixtures, and a `### Failure recovery` bullet:
-   when `main` moves during the bump PR's checks, the PR goes out of date and auto-merge goes idle, so
-   run `gh pr update-branch <branch>` (or "Update branch" on the PR) and auto-merge re-fires; re-running
-   the bump workflow does not help, it exits 0 while the PR is open.
+   when `main` moves during the bump PR's checks with `strict` protection enabled (the one-time setup
+   payload), the PR goes out of date and auto-merge goes idle, so run `gh pr update-branch <branch>` (or
+   "Update branch" on the PR) and auto-merge re-fires; re-running the bump workflow does not help, it
+   exits 0 while the PR is open.
 5. Update `tasks/design/platforms.md` `## Releases` with one sentence on the bump, and in
    `tasks/fontaine_harness_plan.md`: add `.github/workflows/release-bump.yml` beside the other
    workflows and `release-bump.sh` to the `.github/scripts/` list in `### Workspace layout`, widen the
@@ -203,7 +204,9 @@ release PR merged ─► Release tag: vX.Y.Z on the merge commit (manifest X.Y.Z
 - **Minor bump, not patch.** The next release is the maintainer's call and a mechanical rule cannot
   know it; the minor bump matches #1117 and never understates. A later patch release
   (`release-prepare.sh 0.4.1`) lowers the manifest below the bump, which is allowed (above the latest
-  tag) and harmless, because dev builds compare `dev.<n>`, not the version base.
+  tag) and harmless for dev builds, because they compare `dev.<n>`, not the version base; that
+  released tree's `docs/terminal.md` row still quotes the next minor until the following bump
+  re-aligns it (see Decisions).
 
 ## Decisions
 
@@ -212,6 +215,11 @@ release PR merged ─► Release tag: vX.Y.Z on the merge commit (manifest X.Y.Z
   release, because it states what an embedder depends on and the bumped version is not on crates.io.
 - The bump adds no `CHANGELOG.md` entry: a version bump is not a user-facing change (#1117, #912
   precedent).
+- A patch release cut after a bump (`release-prepare.sh 0.4.1` on a tree at `0.5.0`) leaves the
+  released tree's `docs/terminal.md` welcome-screen row quoting the next minor, since
+  `release-prepare.sh` rewrites only the manifest, `CHANGELOG.md` and `docs/embedding.md`; the drift
+  is confined to that release commit and the following bump re-aligns the two, so
+  `release-prepare.sh` is left alone.
 
 ## Documentation
 
@@ -229,7 +237,8 @@ release PR merged ─► Release tag: vX.Y.Z on the merge commit (manifest X.Y.Z
 - **Fixture tests in CI** (`.github/workflows/ci.yml`, the `Release signing` step, Linux): every branch
   of `release-bump.sh` listed in Implementation Step 3 — the bump itself, the rollover arithmetic, the
   idempotent no-op, the argument and manifest errors, and the untouched-files invariants. These are the
-  logic the workflow dispatches on, and the script is callable with constructed trees.
+  logic the workflow dispatches on, and the script is callable with constructed trees. The same step
+  asserts the real `docs/terminal.md` row matches the script's pattern, which no fixture reaches.
 - **The workflow wiring** (the `workflow_run` filter, the App token, PR creation and auto-merge) has no
   unit seam: it needs a real published release and GitHub's branch-protection and auto-merge
   machinery. Its failure modes are loud (a red run or an open PR), and the release checklist carries
@@ -241,11 +250,6 @@ release PR merged ─► Release tag: vX.Y.Z on the merge commit (manifest X.Y.Z
    release-bump.yml` shows a green run, a PR `Bump the main workspace version to X.(Y+1).0 after the
    X.Y.Z release` merged by auto-merge, and `git show origin/main:rust/Cargo.toml` shows the next
    version. Not automated because it needs a published release.
-2. Local dry run at the current `main` (0.4.0): `.github/scripts/release-bump.sh 0.4.0` prints `0.5.0`;
-   `git diff --stat` shows only `rust/Cargo.toml`, `rust/Cargo.lock` (workspace members only) and
-   `docs/terminal.md`; `.github/scripts/release-version.sh --repo-root .` exits 1; then
-   `git checkout -- .`. Not automated because the fixture cases already cover the script and this only
-   confirms it on the real manifest.
 
 ## Open Questions
 
