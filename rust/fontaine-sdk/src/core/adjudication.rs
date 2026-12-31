@@ -68,8 +68,9 @@ fn status(existence: Existence) -> PreExistence {
     }
 }
 
-/// Whether the child of an `agent` call can change state, from the same toolset `AgentTool` gives
-/// it. `None` when the type is unknown: the call then fails on its own.
+/// Whether the child of an `agent` call can change state, from the type's own toolset
+/// ([`toolset`](crate::agents::registry::AgentType::toolset)). `None` when the type is unknown:
+/// the call then fails on its own.
 ///
 /// The answer is false only when every tool is read-only and non-destructive, or is a
 /// coordination tool, which reaches only agents of the same tree whose calls are all gated, or a
@@ -83,6 +84,8 @@ pub fn spawn_changes_state(
     args: &Value,
 ) -> Option<bool> {
     let name = args.get("agent_type")?.as_str()?;
+    // The spawn-added `subagent_handback` is a coordination tool, so its absence here cannot
+    // change the answer.
     let tools = types.get(name)?.toolset(parent_tools.unwrap_or_default());
     let read_only = |tool: &String| {
         descriptor::is_coordination(tool)
