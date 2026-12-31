@@ -31,11 +31,11 @@ other widgets (config, accounts, roles, plugins, transcript, `Question`, `Elicit
 - `confirm_prompt.rs`: the only `Prompt` producer. `ConfirmPrompt` implements `OverlayWidget`;
   `view_model()` maps `heading`, `blocks` (`Block::Text | Block::Bold`), `max_rows` and the `footer`
   string into `PromptView`.
-- `view.rs` `layer_overlay`, `Layer::Dialog(kind)` arm (:471): when `app.overlay_view(layer)` is
+- `view.rs` `layer_overlay`, `Layer::Dialog(kind)` arm (:485): when `app.overlay_view(layer)` is
   `Some`, the view is rendered with `overlay_view::render` and the overlay takes `kind.title()` and
   the dialog's id. The leftover per-dialog match draws the rest:
-  - `Dialog::Unavailable(p) => (p.body(width, theme), p.footer())` (:499)
-  - `Dialog::UsagePause(p)` (:500): `p.body(width, theme, status)` with `status` read from
+  - `Dialog::Unavailable(p) => (p.body(width, theme), p.footer())` (:495)
+  - `Dialog::UsagePause(p)` (:496): `p.body(width, theme, status)` with `status` read from
     `app.session.usage_pause_text`, then `p.footer()`
   - `Dialog::SetupComposition(p) => (p.body(width, theme), p.footer())` (:510)
   - `Dialog::Ticket(p)` and `Dialog::Bug(p)` also draw from their own methods.
@@ -52,7 +52,7 @@ other widgets (config, accounts, roles, plugins, transcript, `Question`, `Elicit
     picking; otherwise raw lines `"[r] retry the pinned guardian"`, `"[p] pick another validated
     guardian"` (only with candidates), `"[m] switch this session to manual"`,
     `"[n] deny the call"`.
-- `usage_prompt.rs` `UsagePausePrompt` (:30): `info: PauseInfo`, `candidates: Vec<ModelRef>`,
+- `usage_prompt.rs` `UsagePausePrompt` (:31): `info: PauseInfo`, `candidates: Vec<ModelRef>`,
   `picking`, `selected: ListCursor`, `reply`, `opened`, `id`.
   - `body(width, theme, status)` (:117): bold heading in `theme.error`
     `"The {account} usage window is spent"`, raw `"It serves the {role} model."`, the `status` line
@@ -69,7 +69,7 @@ other widgets (config, accounts, roles, plugins, transcript, `Question`, `Elicit
   - `body(width, theme)` (:123): the stage's title in bold `theme.heading`
     (`"Set up the guardian's allow screen?"`, `"Which model runs the screen?"`,
     `"Write this composition?"`), then the stage's text entries, each wrapped raw.
-  - `footer()` (:151): one dim line, `"1 or 2 chooses · Esc skips"`, `"the number chooses · Esc
+  - `footer()` (:157): one dim line, `"1 or 2 chooses · Esc skips"`, `"the number chooses · Esc
     skips"` or `"y writes it · n skips"`.
 - Direct callers of the three widgets' `body`/`footer`: `view.rs` and each module's own tests.
 
@@ -174,8 +174,7 @@ opened with an empty status). `ui::refresh_session` calls it right after reassig
    - `UnavailablePrompt`: not picking at width 80; picking with two candidates and the second
      selected.
    - `UsagePausePrompt`: not picking with a status line long enough to wrap at the test width; the
-     same prompt picking with a selected candidate; a pause with no candidates (no `[p]`/`[s]`
-     line).
+     same prompt picking with a selected candidate; a pause with no candidates (no `[s]` line).
    - `CompositionPrompt`: each of the three stages, the account stage with two candidates.
 2. `overlay_view.rs`: add `PromptTone` and `PromptKeyLine`, the new `PromptView` fields, the
    option and key drawing in `render_prompt`, `footer_rows() == keys.len()`. Unit tests: an `Error`
@@ -195,8 +194,12 @@ opened with an empty status). `ui::refresh_session` calls it right after reassig
    `usage_pause_text` read.
 8. `app/tests.rs`: extend `the_seven_confirmations_have_a_prompt_view_and_the_other_dialogs_none`
    to cover the three new views (distinct headings, `Error` tone for the guardian and usage
-   prompts) and assert `None` for `Ticket` and `Bug` only; update the place that pins the usage
-   prompt's body through `view::overlay` (:2092) to call `sync_usage_pause` first.
+   prompts) and assert `None` for `Ticket` and `Bug` only.
+   `an_open_usage_pause_prompt_owns_the_keys_so_typing_never_reaches_the_message_box` (:2087) sets
+   `app.session.usage_pause_text` but only asserts the overlay's title, so once `view.rs` stops
+   reading `usage_pause_text` that assignment is dead; call `sync_usage_pause` before
+   `view::overlay` there and assert the rendered overlay's body contains the status text, so the
+   `refresh_session` → `sync_usage_pause` → `set_status` wiring is covered.
 9. Checks from `rust/`: `cargo fmt --check`, `cargo clippy -p fontaine-tui --all-targets -- -D
    warnings`, `cargo nextest run -p fontaine-tui`.
 
@@ -214,6 +217,7 @@ fail to compile until step 3, and deleting `body` breaks `view.rs` until step 7.
 - `rust/fontaine-tui/src/ui/mod.rs`
 - `rust/fontaine-tui/src/view.rs`
 - `rust/fontaine-tui/src/app/tests.rs`
+- `CHANGELOG.md`
 
 ## Trade-offs
 
@@ -233,18 +237,32 @@ fail to compile until step 3, and deleting `body` breaks `view.rs` until step 7.
 
 ## Documentation
 
-None: no user-visible behaviour changes. `docs/` describes device-facing behaviour, and devices
-still receive `Dialog::HostOnly` for these kinds.
+`docs/` needs no change: no user-visible behaviour changes, and devices still receive
+`Dialog::HostOnly` for these kinds. `CHANGELOG.md` gets one entry under `## [Unreleased]` →
+`### Changed` → `#### TUI`:
+
+- The guardian-unavailable, spent-usage-window and auto-mode-setup prompts are drawn from the
+  overlay trait and its serialisable view model; their text is unchanged (#934).
 
 ## Testing Strategy
 
 - Automated, unit tier: the fidelity `dump` tests from step 1 run against `overlay_view::render`
   after the move, so every line and span style is pinned; the `render_prompt` unit tests and the
   serde round trip cover the new `tone`, `options` and `keys` fields; the `app/tests.rs` test keeps
-  the dialog-to-view-model list exhaustive over `DialogKind`.
+  the dialog-to-view-model list exhaustive over `DialogKind`, and the usage prompt test covers the
+  status line reaching the rendered body through `sync_usage_pause`.
 - The existing `cargo nextest run -p fontaine-tui` suite covers key handling, which is unchanged
   apart from moving into the trait impl.
 
 ## Open Questions
 
-None.
+- Wrapping of the fixed prompt lines: after the move every `PromptBlock` goes through `input::wrap`,
+  but several lines the two prompts draw today are unwrapped (`"It serves the {role} model."`,
+  `"Nothing runs while it is paused; pending calls wait and are checked again afterwards."`,
+  `"Switch to another model"`, ``"It was needed for a `{tool}` call."``,
+  `"Pick another guardian model"`), and `draw_overlay` draws an unwrapped `Paragraph`, so the
+  85-character sentence that is one clipped row at width 80 today becomes two rows. Whether to add
+  a per-block no-wrap field or variant and a `render_prompt` branch that keeps those lines
+  unwrapped, or to accept the wrapping change and update the Overview and steps 1 and 4 with the
+  new expected output and a decision line: the plan currently assumes wrapping, and which of the
+  two renderings is wanted is a visible change the code cannot settle.
