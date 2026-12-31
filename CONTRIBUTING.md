@@ -172,6 +172,10 @@ Nothing is deleted automatically.
   `strict` protection): auto-merge stays idle until the branch is updated, so run
   `gh pr update-branch bump-X.Y.Z-to-X.(Y+1).0` (or "Update branch" on the PR) and auto-merge
   re-fires. Re-running `Release bump` does not help: it exits 0 while the PR is open.
+- A `Release bump` run failed after pushing `bump-X.Y.Z-to-X.(Y+1).0` but before opening the PR
+  (API error, runner loss), leaving a remote branch with no pull request: delete it with
+  `git push origin --delete bump-X.Y.Z-to-X.(Y+1).0`, then re-run the failed job (or let the next
+  release run); the workflow deletes such a stale branch itself before pushing.
 
 ### After the release
 

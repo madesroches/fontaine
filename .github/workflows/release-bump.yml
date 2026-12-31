@@ -76,6 +76,11 @@ jobs:
               -c user.email=fontaine-release-bot@users.noreply.github.com \
               commit -m "Bump the main workspace version to $next after the $released release" \
                      -m "Release run: $RUN_URL"
+          # A branch left behind by a run that failed before opening its pull request would reject
+          # this non-fast-forward push on every later run, so drop it first.
+          if [ -n "$(git ls-remote --heads origin "$branch")" ]; then
+            git push origin --delete "$branch"
+          fi
           git push origin "$branch"
           gh pr create --base main --head "$branch" \
             --title "Bump the main workspace version to $next after the $released release" \
