@@ -123,7 +123,7 @@ timeout_secs = 30                 # default 30, 1..=600
   `email.timeout_secs` — required by `every_settings_leaf_has_a_row` and to keep the keys in
   `fontaine doctor` and the TUI settings panel. The password is not a settings leaf and has no
   row.
-- **Credential resolution** lives in `Config::email_config(env, data_dir) -> Result<Option<
+- **Credential resolution** lives in `Config::email_config(data_dir) -> Result<Option<
   EmailConfig>, ConfigError>` in `core/config/load.rs`, called from `post_merge_checks` (startup,
   exit 2) and from `register_tools` — the same two places `websearch_config` is called:
   - `gmail`: the stored `[email.oauth]` entry must carry access, refresh, `expires_at`, and
@@ -355,7 +355,11 @@ run `fontaine email login gmail`" — keeping the `TokenError` chain as `source(
 
 ## Implementation Steps
 
-1. **Config shape and scope.** `core/config/settings.rs` (`EmailProvider`, `EmailTls`,
+1. **Email module, MIME and config shape.** `tools.rs` (`pub mod email;`), the `tools/email/mod.rs`
+   type skeleton (`SendEmail`, `EmailConfig`, `Provider`, `SmtpSettings`, `AccessToken`,
+   `TokenFailure`) so the new module is compiled and its tests run from this step on, and
+   `tools/email/mime.rs` (`parse_mailbox` and the RFC 5322 builder), which `check_email` calls;
+   then `core/config/settings.rs` (`EmailProvider`, `EmailTls`,
    `EmailSection`, `Settings.email`), `core/config/merged.rs` (`Email`, `apply_email`, defaults),
    `core/config.rs` (`Config.email`, exports, `ConfigError::Email`), `core/config/validate.rs`
    (`check_email` value rules), `core/config_scope.rs` (`Rule::user_or_cli("email", EMAIL)` and
@@ -365,12 +369,9 @@ run `fontaine email login gmail`" — keeping the `TokenError` chain as `source(
 2. **Credentials store.** `core/credentials.rs`: `EmailEntry`, `File.email`, `check()`, read
    accessors, `store_email_password`, `store_email_oauth`, `store_email_oauth_locked`,
    `remove_email`; tests beside the existing ones.
-3. **MIME and SMTP.** `tools.rs` (`pub mod email;`) and the `tools/email/mod.rs` type skeleton
-   (`SendEmail`, `EmailConfig`, `Provider`, `SmtpSettings`, `AccessToken`, `TokenFailure`) so the
-   new module is compiled and its tests run from this step on, then `tools/email/mime.rs` and
-   `tools/email/smtp.rs`; `tools/tls.rs` retains `ca_bundle` DER roots and exposes the SMTP
-   `ClientConfig`, built with the `aws-lc-rs` provider (not `ClientConfig::builder()`); move
-   `rustls`, `tokio-rustls` to `fontaine-sdk` dependencies.
+3. **SMTP transport.** `tools/email/smtp.rs`; `tools/tls.rs` retains `ca_bundle` DER roots and
+   exposes the SMTP `ClientConfig`, built with the `aws-lc-rs` provider (not
+   `ClientConfig::builder()`); move `rustls`, `tokio-rustls` to `fontaine-sdk` dependencies.
 4. **Token source slot and Gmail auth.** `core.rs` (`pub mod email_auth;`, `pub mod
    oauth_loopback;`), `core/providers/token_source.rs` (`TokenSlot`, `invalidate`, `forget_email`, per-slot sign-in
    text), `core/oauth_loopback.rs` (extracted from `mcp_cmd.rs`, which is rewritten to use it),
