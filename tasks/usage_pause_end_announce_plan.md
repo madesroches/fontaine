@@ -1,0 +1,154 @@
+# Usage Pause End Announce Plan
+
+**GitHub Issue**: https://github.com/madesroches/fontaine/issues/1121
+
+## Overview
+
+A usage pause that ends makes its ended state readable before it tells its observers the pause
+ended. A run that reads it in that window reports its `result` first, so the `usage_resumed` event
+is streamed after the run's last event — in `fontaine -p` output and, in the embed API, on the
+next turn's `send` instead of the turn the pause stopped. That is what the flaky
+`a_send_after_the_run_ended_is_a_runtime_error_and_close_reports_the_exit` test sees: the second
+`send` yields the stranded `usage_resumed` instead of its runtime error. The fix is in the
+pause, not in the test: the end must be announced before anyone can observe it.
+
+## Current State
+
+- `UsagePause` (`rust/fontaine-sdk/src/core/usage_pause.rs:139`) keeps its state in a `watch`
+  channel. `UsagePause::observe` (line 293) registers synchronous observers — the session's ledger
+  and audit record (`core/gate.rs:844`, `wire_usage_pause`) and each surface's stream
+  (`run.rs:1146`, `EventSink::usage_observer`). Its doc states the contract: an observer "runs
+  where the event happens, so events reach it in order and before anything the pause then
+  releases".
+- `Shared::end` (line 170) breaks that contract. It applies the whole end in one
+  `send_if_modified` closure — `active` cleared, `last_end`/`last_info` set, `terminal` set for a
+  failure — and only then calls `announce(PauseEvent::Resumed { .. })`. Deferring the *waiter*
+  wakeup (`send_modify` after the announce) gets the order right for callers blocked in
+  `admit_with`'s `rx.changed().await`, but not for callers that read the state directly:
+  - `admit_with` (line 400) returns as soon as `rc.borrow()` shows `active.is_none()`, from its
+    entry check or from the check after taking the probe. `wait_ready`, `wait_open`, `admit`,
+    `admit_for`, `gate` and `gate_for` all go through it, and `wait_ready` is the one
+    `pause_for_usage` uses right after `engage`.
+  - `failure()` (line 506) reads `terminal` straight off a `borrow()`; `run_session` reads it
+    (`run.rs:1199`) right after the turn returns, to build the `error_usage_limit` result and end
+    the run.
+- So the driver task's `end` and the turn's task race: if the turn's `wait_ready` or `failure()`
+  lands between the state change and `announce`, the turn reports its `result` and the spawned task
+  finishes, and the `usage_resumed` event is sent afterwards. In the embed API's `Feed`
+  (`session.rs:695`) that event is still in the channel when the next `send` starts, so the turn
+  yields it before the runtime error; in `fontaine -p --output-format stream-json` the line is
+  printed after the final `result` line.
+- `Shared::engage` (via `UsagePause::engage`, line 317) announces the beginning after mutating the
+  state too, but a pause beginning releases nothing, so no event can be emitted ahead of
+  `usage_paused`; only the end is a hole.
+- The regression tests already at the surfaces: `rust/fontaine/tests/embed.rs:318`
+  (`a_send_after_the_run_ended_is_a_runtime_error_and_close_reports_the_exit`) and
+  `rust/fontaine/tests/usage_limit_headless.rs:64`
+  (`a_wait_that_reaches_its_cap_exits_3_and_streams_the_pause_events`, which asserts
+  `resumed < kinds.len() - 1`).
+
+## Design
+
+Announce the end while the pause is still in force, and only then apply the ended state. Add a
+claim marker to `State` so exactly one caller can end a pause and no reader can observe the end
+early:
+
+```rust
+struct State {
+    ...
+    active: Option<PauseInfo>,
+    /// A caller has claimed the end and is telling the observers; the pause stays in force until
+    /// it commits, so no reader can report the end ahead of them.
+    ending: bool,
+    ...
+}
+```
+
+`Shared::end` becomes three steps:
+
+1. **Claim** (under the watch lock): bail when `epoch` names another generation, when nothing is
+   paused, or when `s.ending` is already set; otherwise set `s.ending = true`, set
+   `s.probe = Probe::Idle` (nothing may take the probe of a pause that is ending) and take a copy
+   of `active`. `active` stays `Some`: `info()`, `is_paused()` and `total_paused()` still report
+   the pause, and every reader that gates on `active.is_none()` keeps waiting. Returning `false`
+   from the closure keeps this invisible to `changed()` waiters.
+2. **Announce** `PauseEvent::Resumed { end, info, waited }` outside the watch lock, as `end` does
+   today (`announce` runs the ledger write and the surface's stream send).
+3. **Commit** (under the watch lock, notifying waiters): move the end into the state exactly as
+   the current closure does — clear `active`, add `waited` to `closed`, set `last_end`,
+   `last_info`, `terminal` for a failure and `recent`, clear `ending` — and return `true`. Waiters
+   in `admit_with` wake here, after the announce.
+
+`engage` needs no change: during the claim-to-commit window `active` is `Some` and `probe` is
+`Idle`, so its `Some(active)` branch declines to touch the pause and returns `false`.
+`set_deadline` needs none either: a deadline written in the window lands on the pause the commit
+drops. `note_success` and the human's `resume`/`cancel` go through `end`, so at most one of them
+wins the claim and only the winner announces.
+
+## Implementation Steps
+
+1. `rust/fontaine-sdk/src/core/usage_pause.rs`:
+   - add `ending: bool` to `State` (line 136), initialized `false` in `UsagePause::new` (line 268),
+   - rewrite `Shared::end` (line 170) as claim → announce → commit, and state the invariant in its
+     doc comment: no reader sees the pause ended before the observers have heard of it.
+2. `rust/fontaine-sdk/src/core/usage_pause/tests.rs`: add the unit test below.
+3. `rust/fontaine/tests/embed.rs`: add the ordering assertion below to
+   `a_send_after_the_run_ended_is_a_runtime_error_and_close_reports_the_exit`.
+4. `docs/headless.md` (`#usage-windows`, around line 239): say that a `usage_resumed` that ends
+   the run is streamed before the `result` that reports it.
+
+## Files to Modify
+
+- `rust/fontaine-sdk/src/core/usage_pause.rs`
+- `rust/fontaine-sdk/src/core/usage_pause/tests.rs`
+- `rust/fontaine/tests/embed.rs`
+- `docs/headless.md`
+
+## Trade-offs
+
+- **Announce before the state change vs. announcing inside the `send_if_modified` closure:** the
+  closure runs under the watch's write lock, so observers (the ledger write and audit entry among
+  them) would run there and any observer that reads the pause would deadlock. The claim marker
+  keeps the announce outside the lock and still makes the end invisible until then.
+- **Fix the pause vs. harden the test:** the order is wrong for every surface — `fontaine -p` can
+  print `usage_resumed` after its final `result` — and `usage_pause.rs` already documents the
+  ordering it fails to keep. A test that tolerated an event between turns would hide the bug.
+- **A `usage_resumed` between turns is still possible in general:** a pause can end while no turn
+  runs (a human's resume, a probe between turns), and `Session::send`'s documented "events between
+  turns arrive on the next turn" stays true. What this fixes is the event the run's own turn was
+  waiting for.
+
+## Documentation
+
+- `docs/headless.md` `#usage-windows`: one sentence on the `usage_resumed` / `result` order.
+
+## Testing Strategy
+
+- Unit, `rust/fontaine-sdk/src/core/usage_pause/tests.rs`
+  (`#[tokio::test(flavor = "multi_thread", worker_threads = 2)]`, because the observer blocks its
+  thread): `the_end_is_announced_before_any_reader_can_observe_it`. Register an observer that, on
+  `PauseEvent::Resumed`, signals a `oneshot` and then blocks on a `std::sync::mpsc` channel's
+  receiver; engage a pause, then end it (`cancel()`) from a spawned task. Once the signal shows
+  the observer is running its announce:
+  - assert `pause.is_paused()` and `pause.failure().is_none()` — both fail today, where the state
+    change precedes the announce;
+  - spawn `pause.wait_ready()` and assert it does not finish within a short `timeout` (the waiter
+    must stay held until the announce is done);
+  - release the observer, then assert `wait_ready()` returns `Some(PauseEnd::Cancelled)` and
+    `failure()` is `Some`.
+- Integration, `rust/fontaine/tests/embed.rs`: in
+  `a_send_after_the_run_ended_is_a_runtime_error_and_close_reports_the_exit`, assert
+  `kinds(&first).contains(&"usage_resumed")` right after the `error_usage_limit` subtype assert.
+  Today that event can land on the next turn instead; with the fix the first turn carries the
+  pause's end before its `result` and the next `send` yields only `Err(EmbedError::Runtime(_))`.
+- `rust/fontaine/tests/usage_limit_headless.rs`'s
+  `a_wait_that_reaches_its_cap_exits_3_and_streams_the_pause_events` already asserts the order at
+  the CLI surface and needs no change.
+- Run the issue's reproduce command in a loop (for example 50 iterations of
+  `cargo test -p fontaine --test embed a_send_after_the_run_ended_is_a_runtime_error_and_close_reports_the_exit`
+  from `rust/`) to confirm the flake is gone, alongside `cargo test -p fontaine-sdk usage_pause`
+  and `cargo test -p fontaine --test usage_limit_headless`.
+
+## Open Questions
+
+None.
