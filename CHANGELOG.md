@@ -8,12 +8,6 @@ All notable changes are recorded here. The format follows
 
 ### Fixed
 
-#### Headless
-
-- A `usage_resumed` event that ends a run is streamed before the `result` that reports it in
-  `stream-json` output, and in the embed API it arrives on the turn whose wait it ended instead
-  of the next turn (#1121).
-
 #### Build and release
 
 - The Dev channel `stable-installer` job retries both `gh release upload dev` calls three times,
@@ -23,6 +17,12 @@ All notable changes are recorded here. The format follows
   workflow runs `.github/scripts/release-bump.sh` after the `Release` run succeeds and opens a pull
   request that auto-merges over the required checks, so a checkout of `main` and every dev build of
   it read as what they are going to become (#1116).
+
+#### Headless
+
+- A `usage_resumed` event that ends a run is streamed before the `result` that reports it in
+  `stream-json` output, and in the embed API it arrives on the turn whose wait it ended instead
+  of the next turn (#1121).
 
 ## [0.3.0] - 2026-12-30
 
