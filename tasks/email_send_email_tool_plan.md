@@ -51,8 +51,7 @@ no fast-path tier applies, and subagents never get it. Claude Code has no built-
   receives its credential material by injection, never by reading `credentials.toml` itself.
 - **Redaction.** `core/redact.rs::session_secrets` lists the stored account keys, OAuth token
   pairs, telemetry/websearch keys, MCP tokens, MCP `env` values and the scanner variable; the
-  redactor scrubs bug-report drafts, `preview`-unrelated surfaces, telemetry content and provider
-  evidence lines.
+  redactor scrubs bug-report drafts, telemetry content and provider evidence lines.
 - **Network.** `tools/tls.rs` builds every reqwest client with `[network]` (proxies, `ca_bundle`,
   `client_cert`/`client_key`), falling back to the bundled `webpki_root_certs` roots. `rustls`,
   `tokio-rustls` and `rcgen` are workspace dependencies; `rustls`/`tokio-rustls` are currently dev
@@ -95,7 +94,8 @@ timeout_secs = 30                 # default 30, 1..=600
 ```
 
 - `provider` is `"gmail"` or `"smtp"`; unset means `"smtp"` when `host` is set, else an error
-  naming both keys. `from` is required and must parse as a single mailbox (`addr` or `Name <addr>`).
+  naming both keys. `from` is required and must parse as a single mailbox (`addr` or `Name <addr>`)
+  under the grammar in §5, checked by `check_email` with `tools::email::mime::parse_mailbox`.
 - `gmail` refuses `host`, `port`, `tls`, `username` ("only for `provider = \"smtp\"`").
 - `smtp` requires `host`; `port` defaults to 465 for `implicit`, 587 for `starttls` and 25 for
   `plaintext`; `tls` defaults to `implicit`; `tls = "plaintext"` is refused when `username` is set,
@@ -105,11 +105,14 @@ timeout_secs = 30                 # default 30, 1..=600
   environment.
 - `[email]` absent: no checks, no tool. `[email]` present with a malformed combination: exit 2.
 - Cross-key with `[network]`: `provider = "smtp"` fails at load when `https_proxy` or `http_proxy`
-  is set ("`[network]` proxy settings do not apply to SMTP; unset them or use `provider =
-  \"gmail\"`") or when `client_cert`/`client_key` is set; `ca_bundle` is honored (§5), and is the
-  only way to trust a private CA for the relay, since the SMTP trust store is the bundled Mozilla
-  roots plus `ca_bundle`, not the system store. Gmail over HTTPS is covered by `build_client`
-  automatically.
+  is set, or when `HTTPS_PROXY`, `HTTP_PROXY` or `ALL_PROXY` is set in the environment (read through
+  `LoadParams.env` in `post_merge_checks`), with the message "proxy settings do not apply to SMTP;
+  unset them or use `provider = \"gmail\"`" — the Gmail path reaches the network through
+  `build_client`, which honors those environment variables, so an SMTP path that ignored them would
+  send direct while the rest of the session is proxied. It also fails when `client_cert`/`client_key`
+  is set; `ca_bundle` is honored (§5), and is the only way to trust a private CA for the relay, since
+  the SMTP trust store is the bundled Mozilla roots plus `ca_bundle`, not the system store. Gmail
+  over HTTPS is covered by `build_client` automatically.
 - Types: `EmailProvider`, `EmailTls` (`serde(rename_all)` kebab-case) in `core/config/settings.rs`
   as `EmailSection`; the merged `Email` struct in `core/config/merged.rs` (`Default` = absent);
   `Config.email: Email`; `ConfigError::Email { message }` (exit 2).
@@ -135,13 +138,18 @@ timeout_secs = 30                 # default 30, 1..=600
 ### 2. Credentials in `credentials.toml`
 
 A new top-level `[email]` table, kept apart from `accounts` like `[telemetry]`/`[websearch]` so
-no account name can shadow it:
+no account name can shadow it. The two alternatives are separate files — an entry holds exactly
+one of them:
 
 ```toml
+# SMTP AUTH password (`fontaine email password`)
 [email]
-password = "..."                  # SMTP AUTH password (`fontaine email password`)
+password = "..."
+```
 
-[email.oauth]                     # Gmail OAuth (`fontaine email login gmail`)
+```toml
+# Gmail OAuth (`fontaine email login gmail`)
+[email.oauth]
 access = "..."
 refresh = "..."
 expires_at = 1798000000
@@ -156,7 +164,9 @@ client_secret = "..."
 - New `core/credentials.rs` functions, all reusing `lock` + read-modify-write + `write_atomic`:
   `email(&self)` read accessors (`email_password`, `email_oauth`), `store_email_password`,
   `store_email_oauth`, `remove_email` (calls `token_source::forget_email` like `remove` does for
-  accounts). `validate_credentials_toml` covers the new table because it parses the same `File`.
+  accounts). `validate_credentials_toml` covers the new table because it parses the same `File`, and
+  rejects a file that holds both fields — so the `docs/configuration.md` example must show the two
+  as separate `toml credentials.toml` blocks, never one block with both.
 
 ### 3. Gmail login, renewal and invalidation
 
@@ -225,7 +235,8 @@ Core supplies `TokenFailure`'s `Display` as the sign-in message — "the Gmail s
 run `fontaine email login gmail`" — keeping the `TokenError` chain as `source()`.
 
 - Validation in `call`, before any network I/O: `to` non-empty; total recipients `to`+`cc`+`bcc`
-  ≤ 50; every address a single parseable mailbox with no CR/LF; `subject` ≤ 500 characters with no
+  ≤ 50; every address a single mailbox under §5's grammar (`parse_mailbox`), with no CR/LF in the
+  address or display name; `subject` ≤ 500 characters with no
   CR/LF (the MIME builder encodes it as an RFC 2047 encoded-word when non-ASCII); `body` and `html`
   each ≤ 4 KiB (4096 bytes); `html` optional. An invalid argument is
   `ToolExecutionError::invalid_args`.
@@ -236,11 +247,11 @@ run `fontaine email login gmail`" — keeping the `TokenError` chain as `source(
   password`"; `5xx`/`4xx` → the reply code and the server's own reply text (never the AUTH
   payload); timeout → `ToolExecutionError::timeout`; TLS/connect failures →
   `ToolExecutionError::network` with `error_chain::chain`. The two credential-rejection mappings
-  (dead grant and 535) each also emit one warning line per process so the human sees it even if
-  the model ignores the result. The tool cannot call `Warn` itself (`core` is off limits under
-  `src/tools/**`), so `EmailConfig` carries an injected `warn: Arc<dyn Fn(&str) + Send + Sync>`
-  (reached through `BuiltinEnv.email`/`RegistryParams.email`), mirroring `BuiltinEnv.mcp_warn` and
-  wired to `Warn::process()` in core.
+  (dead grant and 535) each also emit one warning line through the injected callback, so the human
+  sees it even if the model ignores the result. The tool cannot call `Warn` itself (`core` is off
+  limits under `src/tools/**`), so `EmailConfig` carries an injected `warn: Arc<dyn Fn(&str) + Send +
+  Sync>` (reached through `BuiltinEnv.email`/`RegistryParams.email`), mirroring
+  `BuiltinEnv.mcp_warn` and wired to `Warn::process()` in core.
 - `EmailConfig` (what `Config::email_config` returns and `BuiltinEnv`/`RegistryParams` carry as
   `Option<EmailConfig>`) holds the provider, the parsed `from`, the timeout and the injected warn
   callback; its `Debug` prints no secret (secret fields are non-`Debug` newtypes, as
@@ -248,7 +259,17 @@ run `fontaine email login gmail`" — keeping the `TokenError` chain as `source(
 
 ### 5. MIME and the two transports
 
-- **`mime.rs`** builds the RFC 5322 message shared by both providers: `From`, `To`, `Cc` (folded),
+- **`mime.rs`** owns the mailbox parser, `parse_mailbox(&str) -> Result<Mailbox, MailboxError>`,
+  used by `check_email` at config load, by the tool's argument validation and by the header builder.
+  A string is exactly one mailbox — an optional display name and an `addr`, written `addr` or
+  `display-name <addr>`, whitespace-trimmed, with no comment, no quoted local part, no group and no
+  comma-separated list (a comma, `;` or a second `@` is refused). `addr` is a dot-atom local part
+  (ASCII letters, digits and `!#$%&'*+-/=?^_`{|}~`, no leading, trailing or doubled dot) at a domain
+  of dot-separated `[A-Za-z0-9-]` labels (no leading or trailing `-`, at least one dot). A display
+  name may hold UTF-8 but no CR, LF or other control character; it renders as a quoted-string with
+  `\` and `"` escaped when ASCII, as an RFC 2047 base64 encoded-word when non-ASCII, and is omitted
+  when absent — so `From`, `To` and `Cc` never carry raw UTF-8 or an unquoted special. It also
+  builds the RFC 5322 message shared by both providers: `From`, `To`, `Cc` (folded),
   `Subject` (RFC 2047 base64 encoded-words when non-ASCII), `Date` (RFC 5322, UTC), `Message-ID`
   (`<uuid@from-domain>`), `MIME-Version: 1.0`, and either one `text/plain; charset=utf-8` part or
   `multipart/alternative` (text, then `text/html`) when `html` is given, each part
@@ -336,19 +357,20 @@ run `fontaine email login gmail`" — keeping the `TokenError` chain as `source(
 2. **Credentials store.** `core/credentials.rs`: `EmailEntry`, `File.email`, `check()`, read
    accessors, `store_email_password`, `store_email_oauth`, `remove_email`; tests beside the
    existing ones.
-3. **MIME and SMTP.** `tools/email/mime.rs`, `tools/email/smtp.rs`; `tools/tls.rs` retains
-   `ca_bundle` DER roots and exposes the SMTP `ClientConfig`, built with the `aws-lc-rs` provider
-   (not `ClientConfig::builder()`); move `rustls`, `tokio-rustls` to `fontaine-sdk` dependencies.
+3. **MIME and SMTP.** `tools.rs` (`pub mod email;`) and the `tools/email/mod.rs` type skeleton
+   (`SendEmail`, `EmailConfig`, `Provider`, `SmtpSettings`, `AccessToken`, `TokenFailure`) so the
+   new module is compiled and its tests run from this step on, then `tools/email/mime.rs` and
+   `tools/email/smtp.rs`; `tools/tls.rs` retains `ca_bundle` DER roots and exposes the SMTP
+   `ClientConfig`, built with the `aws-lc-rs` provider (not `ClientConfig::builder()`); move
+   `rustls`, `tokio-rustls` to `fontaine-sdk` dependencies.
 4. **Token source slot and Gmail auth.** `core.rs` (`pub mod email_auth;`, `pub mod
-   oauth_loopback;`), `tools/email/mod.rs` type skeleton (`SendEmail`,
-   `EmailConfig`, `Provider`, `SmtpSettings`, `AccessToken`, `TokenFailure`),
-   `core/providers/token_source.rs` (`TokenSlot`, `invalidate`, `forget_email`, per-slot sign-in
+   oauth_loopback;`), `core/providers/token_source.rs` (`TokenSlot`, `invalidate`, `forget_email`, per-slot sign-in
    text), `core/oauth_loopback.rs` (extracted from `mcp_cmd.rs`, which is rewritten to use it),
    `core/email_auth.rs` (endpoints, PKCE authorize URL, loopback login, token exchange,
    `GoogleRefresher`, `EmailTokenSource` as the `AccessToken` adapter), `Config::email_config` in
    `core/config/load.rs` and its startup check in `post_merge_checks`.
-5. **The tool and its registration.** `tools.rs` (`pub mod email;`), `tools/email/mod.rs`
-   arguments, limits, validation and error mapping, `tools/email/gmail.rs`;
+5. **The tool and its registration.** `tools/email/mod.rs` arguments, limits, validation and error
+   mapping, `tools/email/gmail.rs`;
    `tools/descriptor.rs` row + `FONTAINE_ONLY` + snapshot;
    `agents/registry.rs` `ROOT_ONLY`; `tools/builtins.rs`, `core/tools.rs`, `core/agent/build.rs`.
 6. **Prompt line and CLI.** `core/permissions.rs::summarize`; `cli.rs` `Email` subcommand,
@@ -378,8 +400,9 @@ run `fontaine email login gmail`" — keeping the `TokenError` chain as `source(
   (`fontaine-sdk/tests/{config,core_common,permission_rules}`, `fontaine/tests`,
   `fontaine-tui/tests`, `fontaine-tui/src/{app,ui}/tests.rs`)
 - `rust/fontaine-sdk/src/core.rs` (`pub mod email_auth;`, `pub mod oauth_loopback;`),
-  `rust/fontaine-sdk/src/core/providers/token_source.rs`, `core/email_auth.rs` (new),
-  `core/oauth_loopback.rs` (new)
+  `rust/fontaine-sdk/src/core/providers/token_source.rs` and its call sites
+  (`core/providers/opencode_go.rs`, `core/providers/opencode_go_quota.rs`, `core/transport.rs`,
+  `tests/provider_warn.rs`), `core/email_auth.rs` (new), `core/oauth_loopback.rs` (new)
 - `rust/fontaine-sdk/src/agents/registry.rs`, `core/tools.rs`, `core/agent/build.rs`,
   `core/permissions.rs`
 - `rust/fontaine-sdk/src/guardian/rules.rs` and its snapshots
@@ -391,7 +414,7 @@ run `fontaine email login gmail`" — keeping the `TokenError` chain as `source(
   `tests/extensions.rs` and `tests/core_choke_point.rs` (`email: None` at their `RegistryParams`
   literals), the `tests/tools_common` fixture (`email: None`), `rust/fontaine/tests/email_cmd.rs` and
   `rust/fontaine/tests/email_headless.rs` (new), `rust/fontaine/tests/afk.rs`, `evals/dataset/*.jsonl`
-- Docs: `docs/{tools,configuration,guardian,permissions,extensions,headless}.md`,
+- Docs: `docs/{tools,configuration,architecture,guardian,permissions,extensions,headless}.md`,
   `CHANGELOG.md`, `tasks/fontaine_harness_plan.md`
 
 ## Trade-offs
@@ -415,9 +438,10 @@ run `fontaine email login gmail`" — keeping the `TokenError` chain as `source(
 - **Environment variables are not a credential path.** Any process of the same user can read
   `environ` and every child inherits it, so there is no `password_env`/`token_env` key and none is
   invented. Automation provisions the file.
-- **SMTP refuses `[network]` proxies and client certs instead of ignoring them.** Going direct
-  when the user configured a proxy would silently escape their network policy; HTTP CONNECT is
-  more code than v1 needs. `ca_bundle` is honored (the relay may use a corporate CA), and the
+- **SMTP refuses `[network]` and environment proxies and client certs instead of ignoring them.**
+  Going direct when the user configured a proxy — in `[network]` or in `HTTPS_PROXY`/`HTTP_PROXY`/
+  `ALL_PROXY`, which the Gmail path honors through `build_client` — would silently escape their
+  network policy; HTTP CONNECT is more code than v1 needs. `ca_bundle` is honored (the relay may use a corporate CA), and the
   SMTP handshake trusts the bundled Mozilla roots plus `ca_bundle`, not the system store HTTPS
   uses: a relay signed by a CA that is only in the system store needs `ca_bundle`.
 - **The full body reaches the guardian.** `ToolCallSummary.args` is rendered whole and unbudgeted
@@ -445,29 +469,33 @@ run `fontaine email login gmail`" — keeping the `TokenError` chain as `source(
   `credentials.toml`), gating (guardian-judged in `auto`/`afk`, a prompt in `manual`/`acceptEdits`,
   a deny when headless cannot ask, allow rules, no fast-path tier), the no-attachments limit, and the MCP alternative (official Gmail server for reading
   and drafts, Resend for transactional mail) plus the `curl smtps://` fallback.
-- `docs/configuration.md`: `[email]` in the per-key scope table and the key reference; the
-  `credentials.toml` example with `[email]`/`[email.oauth]`; the login commands in `## Credentials`
+- `docs/configuration.md`: `[email]` in the per-key scope table and the key reference; two
+  alternative `credentials.toml` examples — `[email]` with `password`, or `[email.oauth]` — never
+  one block holding both; the login commands in `## Credentials`
   and the CI provisioning note — there rewriting "There is no command-line way to store a
   credential" and "A sign-in that has ended is reported with the `/login` command to run again",
   which are wrong for email (`fontaine email login gmail` / `fontaine email password`, and the
   email token error names that command); the `[network]` note (`ca_bundle` applies to SMTP, whose
   trust store is the bundled Mozilla roots plus `ca_bundle` and not the system store, so a relay
-  signed by a private CA needs `ca_bundle`; proxy and client-cert keys are refused with `provider =
-  "smtp"`); the Google Cloud prerequisites — a
+  signed by a private CA needs `ca_bundle`; proxy keys and `HTTPS_PROXY`/`HTTP_PROXY`/`ALL_PROXY`
+  and client-cert keys are refused with `provider = "smtp"`); the Google Cloud prerequisites — a
   Desktop-app OAuth client, Google Auth Platform **Personal** audience mode (single account, no
   verification, exempt from the 7-day cap) or an External app in Production, and that an External
   + Testing client needs a weekly re-login; `from` must be the signed-in Gmail account or one of
   its `SendAs` aliases.
+- `docs/architecture.md`: the built-in tool list gains `send_email`, and the config-gated sentence
+  names both `websearch` and `send_email`.
 - `docs/headless.md`: the credentials paragraph — email credentials come only from
   `credentials.toml` as written by `fontaine email login gmail` or `fontaine email password`,
   with no environment variable and no `/login` flow.
 - `docs/guardian.md`: the email exfiltration wording and how a recipient domain is matched against
-  `trusted destinations`; one line in "What the guardian sees" naming email recipients, subject
-  and body, and that the body and HTML reach the guardian whole, each capped at 4 KiB by the
-  tool.
+  `trusted destinations`; the network-reaching tool list in the destructive-class paragraph gains
+  `send_email`; one line in "What the guardian sees" naming email recipients, subject and body, and
+  that the body and HTML reach the guardian whole, each capped at 4 KiB by the tool.
 - `docs/permissions.md`: the rule-grammar table's `none`-specifier row gains `send_email` (or
-  gets its own row there); and the tools list in
-  `docs/configuration.md`'s key reference that enumerates rule names gains it.
+  gets its own row there); the read-only spawn fast-path's network-tool list gains `send_email`;
+  and the tools list in `docs/configuration.md`'s key reference that enumerates rule names gains
+  it.
 - `docs/extensions.md`: a skill's `allowed-tools` may name `send_email`; the skill loads on any
   Fontaine with the tool, and a call is refused when `[email]` is absent. A project skill naming
   it fails to load on an older Fontaine that lacks the row.
@@ -484,13 +512,17 @@ Unit tests (no live APIs):
   back; ASCII subject stays literal, long headers fold with CRLF + space; multiple To/Cc; Bcc is in
   the envelope and absent from the SMTP bytes but present in the Gmail raw message; base64 body
   wraps at 76 columns; `multipart/alternative` only when `html` is set; CRLF everywhere; a CR/LF in
-  an address, display name or subject is refused (no header injection); size and recipient caps.
+  an address, display name or subject is refused (no header injection); a comma-separated
+  recipient list, a group, a comment and a quoted local part are refused; an ASCII display name
+  renders as a quoted-string and a non-ASCII one as an encoded-word, never raw UTF-8; size and
+  recipient caps.
 - **Config** (`core/config` tests and `rust/fontaine-sdk/tests/config.rs`, `tests/scope.rs`):
   provider inference and each refusal (`gmail` with `host`, `smtp` without `host`, `plaintext` with
   `username`, empty `from`, bad mailbox, port range, the default port per `tls`, timeout range);
   `[email] password = "…"` and `password_env` are parse errors (exit 2); `[email]` is refused from
   project and project-local scopes and accepted from user and `--settings`; `smtp` with
-  `https_proxy`, `http_proxy` or `client_cert` is a load error; `gmail` with a proxy is accepted.
+  `https_proxy`, `http_proxy`, `client_cert` or an `HTTPS_PROXY`/`HTTP_PROXY`/`ALL_PROXY` in the
+  lookup environment is a load error; `gmail` with a proxy is accepted.
 - **Credentials** (`core/credentials.rs`, `tests/credentials.rs`, `tests/credentials_oauth.rs`):
   `[email]` password and OAuth round-trip; exactly-one rule; a missing client pair is malformed; a
   write keeps every other entry; an unparseable file is never overwritten; `remove_email` drops the
@@ -544,8 +576,8 @@ Integration (headless `fontaine -p` through the shared driver, `rust/fontaine/te
 - A skill in a user skill directory declaring `allowed-tools: send_email` loads; a call in manual
   mode prompts and sends nothing until approved; in headless manual with no allow rule the send is
   denied and the fake server receives no connection.
-- `--settings` carrying `[email] password = "…"` exits 2; the settings file on disk contains no
-  secret.
+- `--settings` carrying `[email] password = "…"` exits 2 and writes no email credential to
+  `credentials.toml`.
 - An SMTP relay answering `535` (the local fake) produces exactly one `fontaine: warning:` line on
   stderr in the manual/headless run and in AFK, with the error text naming `fontaine email
   password`.
