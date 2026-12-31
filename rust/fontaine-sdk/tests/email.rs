@@ -234,6 +234,7 @@ fn the_port_and_timeout_defaults_follow_the_tls_mode() {
     ] {
         let w = World::new();
         w.user_file(&format!("{base}{extra}"));
+        credentials::store_email_password(&w.data, "hunter2").unwrap();
         let config = w.load().unwrap();
         let built = config.email_config(&w.data).unwrap().expect("configured");
         match &built.provider {
@@ -1096,6 +1097,7 @@ struct SmtpCfg {
     /// The mechanisms the EHLO reply advertises, such as `PLAIN LOGIN`; `None` advertises none.
     auth: Option<&'static str>,
     reject_auth: bool,
+    reject_mail: Option<(u16, &'static str)>,
     reject_rcpt: Option<(u16, &'static str)>,
     reject_data_end: Option<(u16, &'static str)>,
     /// The relay never answers the EHLO, so the client times out.
@@ -1220,7 +1222,10 @@ async fn smtp_session<S: AsyncRead + AsyncWrite + Unpin>(
                     "504 5.5.4 unrecognized mechanism\r\n".to_string()
                 }
             }
-            "MAIL" => "250 2.1.0 ok\r\n".to_string(),
+            "MAIL" => match cfg.reject_mail {
+                Some((code, why)) => format!("{code} {why}\r\n"),
+                None => "250 2.1.0 ok\r\n".to_string(),
+            },
             "RCPT" => {
                 seen.lock().unwrap().recipients.push(text.clone());
                 match cfg.reject_rcpt {
@@ -1532,6 +1537,29 @@ async fn a_relay_advertising_no_auth_mechanism_is_an_error_and_nothing_is_sent()
 }
 
 #[tokio::test]
+async fn a_535_on_mail_from_carries_the_code_and_text_without_a_password_warning() {
+    let relay = fake_smtp(SmtpCfg {
+        reject_mail: Some((535, "5.7.1 sender denied")),
+        ..Default::default()
+    })
+    .await;
+    let (tool, warns) = smtp_tool(
+        &relay,
+        SmtpTls::Plaintext,
+        None,
+        None,
+        Duration::from_secs(5),
+    );
+    let error = call(&tool, args()).await.unwrap_err();
+    let message = error.message();
+    assert!(message.contains("535"), "{message}");
+    assert!(message.contains("sender denied"), "{message}");
+    assert!(!message.contains("username or password"), "{message}");
+    assert_eq!(error.kind(), ToolErrorKind::Other, "{message}");
+    assert!(warns.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn a_5xx_reply_carries_the_code_and_the_relays_text() {
     let relay = fake_smtp(SmtpCfg {
         reject_data_end: Some((554, "5.7.1 rejected for policy")),
@@ -1606,7 +1634,7 @@ async fn a_relay_that_never_answers_quit_still_reports_the_send_as_delivered() {
         SmtpTls::Plaintext,
         None,
         None,
-        Duration::from_secs(6),
+        Duration::from_secs(1),
     );
     let started = std::time::Instant::now();
     let result = call(&tool, args()).await.unwrap();
@@ -1616,7 +1644,7 @@ async fn a_relay_that_never_answers_quit_still_reports_the_send_as_delivered() {
     );
     assert!(warns.lock().unwrap().is_empty());
     assert!(
-        started.elapsed() < Duration::from_secs(5),
+        started.elapsed() < Duration::from_secs(4),
         "the stalled QUIT waited for the send timeout"
     );
 }

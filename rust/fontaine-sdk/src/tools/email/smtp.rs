@@ -80,6 +80,11 @@ pub enum SmtpError {
     ServerName(String),
     /// The relay advertised no AUTH mechanism this client speaks.
     NoAuthMechanism,
+    /// The relay refused the credentials during the AUTH exchange.
+    AuthRejected {
+        code: u16,
+        text: String,
+    },
     /// The relay answered `code` to `command` with `text`.
     Reply {
         code: u16,
@@ -99,6 +104,9 @@ impl fmt::Display for SmtpError {
             SmtpError::NoAuthMechanism => f.write_str(
                 "the relay advertises neither AUTH PLAIN nor AUTH LOGIN, so the username cannot be sent",
             ),
+            SmtpError::AuthRejected { code, text } => {
+                write!(f, "the relay answered {code} to AUTH: {text}")
+            }
             SmtpError::Reply {
                 code,
                 text,
@@ -181,7 +189,13 @@ pub(crate) async fn send(
     timeout: Duration,
 ) -> Result<Option<String>, Failure> {
     match tokio::time::timeout(timeout, submit(settings, from, built)).await {
-        Ok(Ok(())) => Ok(None),
+        Ok(Ok(mut session)) => {
+            // The message is delivered: a relay that stalls or drops the connection on QUIT must
+            // not turn the send into a timeout, so bound it outside the send deadline and ignore
+            // any failure.
+            let _ = tokio::time::timeout(QUIT_TIMEOUT, session.command("QUIT", 221)).await;
+            Ok(None)
+        }
         Ok(Err(e)) => Err(classify(e)),
         Err(_) => Err(Failure::Timeout(format!(
             "the SMTP send to {}:{} timed out after {}s",
@@ -196,7 +210,7 @@ pub(crate) async fn send(
 /// everything else the relay said.
 fn classify(error: SmtpError) -> Failure {
     match error {
-        SmtpError::Reply { code: 535, .. } => Failure::RejectedPassword,
+        SmtpError::AuthRejected { .. } => Failure::RejectedPassword,
         SmtpError::Io(_) | SmtpError::Tls(_) | SmtpError::ServerName(_) => Failure::Network(
             format!("the SMTP connection to the relay failed: {}", chain(&error)),
         ),
@@ -204,7 +218,11 @@ fn classify(error: SmtpError) -> Failure {
     }
 }
 
-async fn submit(settings: &SmtpSettings, from: &Mailbox, built: &Built) -> Result<(), SmtpError> {
+async fn submit(
+    settings: &SmtpSettings,
+    from: &Mailbox,
+    built: &Built,
+) -> Result<Session, SmtpError> {
     let stream = TcpStream::connect((settings.host.as_str(), settings.port))
         .await
         .map_err(SmtpError::Io)?;
@@ -249,10 +267,7 @@ async fn submit(settings: &SmtpSettings, from: &Mailbox, built: &Built) -> Resul
     session.command("DATA", 354).await?;
     session.write_data(&built.without_bcc).await?;
     session.expect(250, "the message").await?;
-    // The message is delivered: a relay that stalls or drops the connection on QUIT must not
-    // turn the send into a timeout, so bound it and ignore any failure.
-    let _ = tokio::time::timeout(QUIT_TIMEOUT, session.command("QUIT", 221)).await;
-    Ok(())
+    Ok(session)
 }
 
 /// The name the client gives in `EHLO`: the sender's domain, never an address.
@@ -293,17 +308,37 @@ async fn authenticate(
         let payload = STANDARD.encode(format!("\0{username}\0{password}"));
         session
             .command(&format!("AUTH PLAIN {payload}"), 235)
-            .await?;
+            .await
+            .map_err(auth_rejected)?;
         return Ok(());
     }
     if mechanisms.iter().any(|m| m == "LOGIN") {
-        session.command("AUTH LOGIN", 334).await?;
+        session
+            .command("AUTH LOGIN", 334)
+            .await
+            .map_err(auth_rejected)?;
         // The replies carry base64 prompts, not data this client reads.
-        session.command(&STANDARD.encode(username), 334).await?;
-        session.command(&STANDARD.encode(password), 235).await?;
+        session
+            .command(&STANDARD.encode(username), 334)
+            .await
+            .map_err(auth_rejected)?;
+        session
+            .command(&STANDARD.encode(password), 235)
+            .await
+            .map_err(auth_rejected)?;
         return Ok(());
     }
     Err(SmtpError::NoAuthMechanism)
+}
+
+/// Maps a `535` reply during the AUTH exchange to the credential-refusal error.
+fn auth_rejected(error: SmtpError) -> SmtpError {
+    match error {
+        SmtpError::Reply {
+            code: 535, text, ..
+        } => SmtpError::AuthRejected { code: 535, text },
+        other => other,
+    }
 }
 
 struct Session {
@@ -474,12 +509,19 @@ mod tests {
 
     #[test]
     fn a_message_id_is_never_reported_for_smtp() {
-        let err = classify(SmtpError::Reply {
+        let err = classify(SmtpError::AuthRejected {
             code: 535,
             text: "5.7.8 bad credentials".to_string(),
-            command: "AUTH",
         });
         assert!(matches!(err, Failure::RejectedPassword));
+        let err = classify(SmtpError::Reply {
+            code: 535,
+            text: "5.7.1 sender refused".to_string(),
+            command: "MAIL",
+        });
+        assert!(
+            matches!(err, Failure::Other(message) if message.contains("535") && message.contains("sender refused"))
+        );
         let err = classify(SmtpError::NoAuthMechanism);
         assert!(matches!(err, Failure::Other(_)));
     }
