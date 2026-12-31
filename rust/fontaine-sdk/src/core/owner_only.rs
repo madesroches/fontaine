@@ -291,23 +291,10 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let tree = dir.path().join("scratch");
-        let module = tree.join("pkg").join("mod").join("go@v1");
-        std::fs::create_dir_all(&module).unwrap();
-        let source = module.join("go.mod");
-        std::fs::write(&source, b"module example.com/m").unwrap();
         let secret = tree.join("closed");
-        std::fs::create_dir(&secret).unwrap();
+        std::fs::create_dir_all(&secret).unwrap();
         std::fs::write(secret.join("f"), b"x").unwrap();
-
-        std::fs::set_permissions(&source, std::fs::Permissions::from_mode(0o444)).unwrap();
-        for d in [
-            &module,
-            &tree.join("pkg").join("mod"),
-            &tree.join("pkg"),
-            &tree,
-        ] {
-            std::fs::set_permissions(d, std::fs::Permissions::from_mode(0o555)).unwrap();
-        }
+        crate::core::test_support::go_module_cache(&tree);
         std::fs::set_permissions(&secret, std::fs::Permissions::from_mode(0o000)).unwrap();
 
         remove_dir_all_retrying(&tree).unwrap();
@@ -344,6 +331,8 @@ mod tests {
                 & 0o777,
             0o500
         );
+        // The mode assertion above needs `outside` closed; restoring it lets the temp dir go.
+        std::fs::set_permissions(&outside, std::fs::Permissions::from_mode(0o700)).unwrap();
         assert_eq!(std::fs::read(outside.join("keep.txt")).unwrap(), b"keep");
     }
 
@@ -353,14 +342,24 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let tree = dir.path().join("tree");
         let nested = tree.join("nested");
-        std::fs::create_dir_all(&nested).unwrap();
-        for file in [tree.join("f.txt"), nested.join("g.txt")] {
+        let locked = nested.join("locked");
+        std::fs::create_dir_all(&locked).unwrap();
+        for file in [
+            tree.join("f.txt"),
+            nested.join("g.txt"),
+            locked.join("h.txt"),
+        ] {
             std::fs::write(&file, b"x").unwrap();
             let mut perms = std::fs::metadata(&file).unwrap().permissions();
             perms.set_readonly(true);
             std::fs::set_permissions(&file, perms).unwrap();
             assert!(std::fs::metadata(&file).unwrap().permissions().readonly());
         }
+        // A read-only directory is the Windows analogue of a Unix `0555` one.
+        let mut perms = std::fs::metadata(&locked).unwrap().permissions();
+        perms.set_readonly(true);
+        std::fs::set_permissions(&locked, perms).unwrap();
+        assert!(std::fs::metadata(&locked).unwrap().permissions().readonly());
 
         remove_dir_all_retrying(&tree).unwrap();
         assert!(!tree.exists());
