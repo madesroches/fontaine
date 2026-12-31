@@ -376,7 +376,6 @@ pub struct SessionState {
     /// How many tool calls each agent has made, which resets a hook's continuation streak: an
     /// agent that keeps working between stops is not looping.
     tool_calls: Mutex<HashMap<String, u64>>,
-    /// Context hooks added that the next root prompt carries, as harness notes.
     pub hook_context: HookContextQueue,
     decisions: UnboundedSender<DecisionRecord>,
     previews: UnboundedSender<(String, DiffPreview)>,
