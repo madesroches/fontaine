@@ -13,11 +13,12 @@ use std::time::Duration;
 
 use common::Recording;
 use common::pipeline::{Options, Rig};
+use common::runtime::{handback_turn, run_root_turn, spawn_call, text_turn, until_ended};
 use fontaine_sdk::agents::spawn::LifecycleGate;
 use fontaine_sdk::agents::tasks::{QualityGate, Task, TaskStatus};
 use fontaine_sdk::core::config::PermissionMode::{Auto, Manual};
 use fontaine_sdk::core::config::{HandlerKind, Hook, HookEvent, Origin, Slot};
-use fontaine_sdk::core::models::{CostBasis, GuardianModel, ModelHandle, ModelRef};
+use fontaine_sdk::core::models::{GuardianModel, ModelHandle, ModelRef};
 use fontaine_sdk::core::permissions::Approver;
 use fontaine_sdk::core::user_hooks::{
     self, CompactGate, HookDeps, HookProcess, LifecycleBuilder, LifecycleHooks, PostHookStage,
@@ -27,8 +28,7 @@ use fontaine_sdk::tools::gate::{CallView, ROOT_AGENT};
 use fontaine_sdk::tools::result_pipeline::{ResultPipeline, StageKind};
 use fontaine_sdk::tools::risk::RiskClass;
 use fontaine_testkit::example_bin;
-use rig_core::completion::Usage;
-use rig_core::test_utils::{MockCompletionModel, MockStreamEvent, MockTurn, mock_final};
+use rig_core::test_utils::{MockCompletionModel, MockTurn};
 use rig_core::tool::ToolOutput;
 use serde_json::{Value, json};
 
@@ -1425,87 +1425,6 @@ async fn a_threshold_compactions_hook_focus_reaches_every_request_exactly_once()
 
 // ---- subagent_handback hooks ----
 
-fn mock_usage() -> Usage {
-    let mut usage = Usage::new();
-    usage.input_tokens = Some(100);
-    usage.output_tokens = Some(50);
-    usage
-}
-
-fn text_turn(words: &str) -> Vec<MockStreamEvent> {
-    vec![
-        MockStreamEvent::Text(words.to_string()),
-        MockStreamEvent::FinalResponse(mock_final(mock_usage())),
-    ]
-}
-
-fn spawn_call() -> Vec<MockStreamEvent> {
-    vec![
-        MockStreamEvent::ToolCall {
-            id: "call-agent".into(),
-            name: "agent".into(),
-            arguments: json!({"agent_type": "worker", "prompt": "dig into it"}),
-            call_id: None,
-        },
-        MockStreamEvent::FinalResponse(mock_final(mock_usage())),
-    ]
-}
-
-fn handback_turn(closing: Option<&str>, report: &str) -> Vec<MockStreamEvent> {
-    let mut turn = Vec::new();
-    if let Some(closing) = closing {
-        turn.push(MockStreamEvent::Text(closing.to_string()));
-    }
-    turn.push(MockStreamEvent::ToolCall {
-        id: "call-handback".into(),
-        name: "subagent_handback".into(),
-        arguments: json!({"message": report}),
-        call_id: None,
-    });
-    turn.push(MockStreamEvent::FinalResponse(mock_final(mock_usage())));
-    turn
-}
-
-async fn run_root_turn(built: &common::runtime::Built, prompt: &str) {
-    built.runtime.begin_turn(prompt, false);
-    let outcome = fontaine_sdk::core::turn::run_turn(
-        fontaine_sdk::core::turn::TurnParams {
-            served: Default::default(),
-            can_fall_through: false,
-            agent: &built.runtime.agent,
-            state: &built.runtime.state,
-            prompt: prompt.to_string(),
-            attachments: Vec::new(),
-            modalities: rig_core::catalog::Modalities::default(),
-            max_turns: Some(5),
-            cost: CostBasis::Billed,
-            model: "scripted".to_string(),
-            provider: "mock".to_string(),
-            native_search: false,
-            deferral: None,
-            generation_options: None,
-            max_tokens: None,
-        },
-        &mut |_| fontaine_sdk::core::turn::Flow::Continue,
-    )
-    .await;
-    assert!(matches!(
-        outcome,
-        fontaine_sdk::core::turn::TurnOutcome::Answer(_)
-    ));
-}
-
-async fn until_child_ended(built: &common::runtime::Built) {
-    let tree = built.runtime.state.agents();
-    for _ in 0..500 {
-        if !tree.is_running("agent-1") {
-            return;
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-    panic!("agent-1 never ended");
-}
-
 fn handback_world(extra_hooks: &str) -> common::World {
     let w = common::World::new();
     w.user_file(&format!(
@@ -1540,7 +1459,7 @@ async fn a_handback_call_reaches_pre_tool_use_and_subagent_stop_gets_the_closing
         vec![handback_turn(Some("closing line"), "the full report")],
     );
     run_root_turn(&built, "start it").await;
-    until_child_ended(&built).await;
+    until_ended(&built, "agent-1").await;
 
     let tool_events = recorded(&tool_log);
     let call = tool_events
@@ -1577,7 +1496,7 @@ async fn a_hook_block_denies_the_handback_and_the_child_ends_with_its_plain_text
         ],
     );
     run_root_turn(&built, "start it").await;
-    until_child_ended(&built).await;
+    until_ended(&built, "agent-1").await;
 
     let notes = built.runtime.state.agents().take_notifications(ROOT_AGENT);
     assert_eq!(notes.len(), 1, "{notes:?}");
@@ -1604,7 +1523,7 @@ async fn subagent_stop_gets_the_report_text_when_a_handback_run_spoke_no_closing
         vec![handback_turn(None, "the full report")],
     );
     run_root_turn(&built, "start it").await;
-    until_child_ended(&built).await;
+    until_ended(&built, "agent-1").await;
     let stop_events = recorded(&stop_log);
     let stop = stop_events
         .iter()

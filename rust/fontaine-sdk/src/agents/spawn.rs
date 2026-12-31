@@ -1,7 +1,8 @@
 //! The tools that make agents a model can use: `agent` starts a subagent and `send_message`
 //! talks to one, and with teams on `board_show` and `board_update` work the task boards.
-//! `send_message` and `board_update` skip the guardian at the `coordination` tier and `agent`
-//! at the `spawn` tier; the checks here only decide whether a request can be served at all.
+//! `send_message`, `board_update` and `subagent_handback` skip the guardian at the `coordination`
+//! tier and `agent` at the `spawn` tier; the checks here only decide whether a request can be
+//! served at all.
 
 use std::sync::Arc;
 
@@ -986,7 +987,8 @@ impl Tool for AgentTool {
              conversation: `send_message` wakes it for follow-up on the same work. Start a new \
              agent for new work. To end one before it finishes, `job_cancel` it; to redirect \
              it, `send_message`. A subagent that answers while its own subagents run waits \
-             for them before it ends. A subagent has a subset of your tools and never more \
+             for them before it ends. A subagent has a subset of your tools — with one \
+             spawn-added exception, the child-only `subagent_handback` — and never more \
              authority than you, and every call it makes passes the same permission checks. \
              Agent types:\n{}",
             self.types.get().describe()

@@ -7,7 +7,10 @@ mod common;
 use std::time::Duration;
 
 use common::World;
-use common::runtime::{Built, build, build_keyed};
+use common::runtime::{
+    Built, advertised, build, build_keyed, handback_turn, run_root_turn, spawn_call, text_turn,
+    until_ended, usage,
+};
 use fontaine_sdk::agents::mode::Ladder;
 use fontaine_sdk::agents::runner::ChildStatus;
 use fontaine_sdk::core::agent::{Delivered, MessageRefusal};
@@ -17,35 +20,8 @@ use fontaine_sdk::core::models::CostBasis;
 use fontaine_sdk::core::tier::Tier;
 use fontaine_sdk::core::turn::{Flow, SessionEvent, TurnOutcome, TurnParams, run_turn};
 use fontaine_sdk::tools::gate::ROOT_AGENT;
-use rig_core::completion::Usage;
 use rig_core::test_utils::{MockStreamEvent, mock_final};
 use serde_json::json;
-
-fn usage() -> Usage {
-    let mut usage = Usage::new();
-    usage.input_tokens = Some(100);
-    usage.output_tokens = Some(50);
-    usage
-}
-
-fn text(words: &str) -> Vec<MockStreamEvent> {
-    vec![
-        MockStreamEvent::Text(words.to_string()),
-        MockStreamEvent::FinalResponse(mock_final(usage())),
-    ]
-}
-
-fn spawn_call() -> Vec<MockStreamEvent> {
-    vec![
-        MockStreamEvent::ToolCall {
-            id: "call-agent".into(),
-            name: "agent".into(),
-            arguments: json!({"agent_type": "worker", "prompt": "dig into it"}),
-            call_id: None,
-        },
-        MockStreamEvent::FinalResponse(mock_final(usage())),
-    ]
-}
 
 /// A world that lets the main conversation start subagents unasked.
 fn world(extra: &str) -> World {
@@ -73,13 +49,13 @@ async fn with_one_child_seen(
     later: Vec<Vec<MockStreamEvent>>,
     sink: Option<AgentEventSink>,
 ) -> OneChild {
-    let mut child_turns = vec![text("child answer")];
+    let mut child_turns = vec![text_turn("child answer")];
     child_turns.extend(later);
     let (built, child) = build_keyed(
         w,
         Manual,
         "dig into it",
-        vec![spawn_call(), text("root done")],
+        vec![spawn_call(), text_turn("root done")],
         child_turns,
     );
     if let Some(sink) = sink {
@@ -112,21 +88,10 @@ async fn with_one_child_seen(
     OneChild { built, child }
 }
 
-async fn until_ended(built: &Built, id: &str) {
-    let tree = built.runtime.state.agents();
-    for _ in 0..500 {
-        if !tree.is_running(id) {
-            return;
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-    panic!("{id} never ended");
-}
-
 #[tokio::test]
 async fn a_done_child_resumed_with_text_continues_its_conversation_and_reports_to_the_root() {
     let w = world("");
-    let OneChild { built, child } = with_one_child(&w, vec![text("resumed answer")]).await;
+    let OneChild { built, child } = with_one_child(&w, vec![text_turn("resumed answer")]).await;
     let tree = built.runtime.state.agents().clone();
     assert_eq!(tree.status_of("agent-1"), Some(ChildStatus::Done));
     let spent = tree.spend_of("agent-1").tokens();
@@ -310,7 +275,7 @@ async fn a_childs_prompt_and_events_reach_the_sink_under_its_id() {
     let w = world("");
     let (sink, mut seen) = tokio::sync::mpsc::unbounded_channel();
     let OneChild { built, .. } =
-        with_one_child_seen(&w, vec![text("resumed answer")], Some(sink)).await;
+        with_one_child_seen(&w, vec![text_turn("resumed answer")], Some(sink)).await;
     let mut events = Vec::new();
     while let Ok(item) = seen.try_recv() {
         events.push(item);
@@ -416,9 +381,9 @@ async fn a_resumed_session_brings_back_a_done_agent_idle_and_wakes_it_from_its_l
                 },
                 MockStreamEvent::FinalResponse(mock_final(usage())),
             ],
-            text("sent"),
+            text_turn("sent"),
         ],
-        vec![text("back again")],
+        vec![text_turn("back again")],
         Some(session),
         true,
     );
@@ -568,55 +533,6 @@ async fn clear_conversation_is_refused_while_an_idle_subagent_holds_mail() {
     assert_eq!(tree.rows().len(), 1);
 }
 
-fn handback_turn(closing: Option<&str>, report: &str) -> Vec<MockStreamEvent> {
-    let mut turn = Vec::new();
-    if let Some(closing) = closing {
-        turn.push(MockStreamEvent::Text(closing.to_string()));
-    }
-    turn.push(MockStreamEvent::ToolCall {
-        id: "call-handback".into(),
-        name: "subagent_handback".into(),
-        arguments: json!({"message": report}),
-        call_id: None,
-    });
-    turn.push(MockStreamEvent::FinalResponse(mock_final(usage())));
-    turn
-}
-
-async fn run_root_turn(built: &Built, prompt: &str) {
-    built.runtime.begin_turn(prompt, false);
-    let outcome = run_turn(
-        TurnParams {
-            served: Default::default(),
-            can_fall_through: false,
-            agent: &built.runtime.agent,
-            state: &built.runtime.state,
-            prompt: prompt.to_string(),
-            attachments: Vec::new(),
-            modalities: rig_core::catalog::Modalities::default(),
-            max_turns: Some(5),
-            cost: CostBasis::Billed,
-            model: "scripted".to_string(),
-            provider: "mock".to_string(),
-            native_search: false,
-            deferral: None,
-            generation_options: None,
-            max_tokens: None,
-        },
-        &mut |_| Flow::Continue,
-    )
-    .await;
-    assert!(matches!(outcome, TurnOutcome::Answer(_)), "{outcome:?}");
-}
-
-fn advertised(request: &rig_core::completion::CompletionRequest) -> Vec<String> {
-    request
-        .tools
-        .iter()
-        .map(|tool| tool.name.to_string())
-        .collect()
-}
-
 #[tokio::test]
 async fn an_auto_child_hands_its_report_back_and_the_run_ends_at_the_call() {
     let w = world("");
@@ -624,10 +540,10 @@ async fn an_auto_child_hands_its_report_back_and_the_run_ends_at_the_call() {
         &w,
         Auto,
         "dig into it",
-        vec![spawn_call(), text("root done")],
+        vec![spawn_call(), text_turn("root done")],
         vec![
             handback_turn(Some("closing line"), "the full report"),
-            text("must not run"),
+            text_turn("must not run"),
         ],
     );
     run_root_turn(&built, "start it").await;
@@ -670,8 +586,8 @@ async fn a_manual_child_never_gets_the_handback_tool_and_reports_its_final_text(
         &w,
         Manual,
         "dig into it",
-        vec![spawn_call(), text("root done")],
-        vec![text("child answer")],
+        vec![spawn_call(), text_turn("root done")],
+        vec![text_turn("child answer")],
     );
     run_root_turn(&built, "start it").await;
     until_ended(&built, "agent-1").await;
@@ -699,11 +615,11 @@ async fn a_child_resumed_after_handing_back_starts_from_its_previous_settled_run
         &w,
         Auto,
         "dig into it",
-        vec![spawn_call(), text("root done")],
+        vec![spawn_call(), text_turn("root done")],
         vec![
-            text("child answer"),
+            text_turn("child answer"),
             handback_turn(Some("closing line"), "handback report"),
-            text("third answer"),
+            text_turn("third answer"),
         ],
     );
     run_root_turn(&built, "start it").await;

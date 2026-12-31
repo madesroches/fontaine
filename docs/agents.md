@@ -1,7 +1,8 @@
 # Subagents
 
 The `agent` tool starts a subagent: a separate conversation with its own model, its own context and
-a subset of the main conversation's tools. Subagents let the model split a task, explore in
+a subset of the main conversation's tools, plus in `auto`/`afk` the child-only `subagent_handback`
+(see [Reporting a result](#reporting-a-result)). Subagents let the model split a task, explore in
 parallel and keep long output out of its own context. They follow Claude Code's model of subagents
 and asynchronous tasks, with stricter permission rules.
 

@@ -26,8 +26,8 @@ pub enum Tier {
     /// An `agent` spawn after the floor: the child's own calls are gated, so the spawn is not
     /// judged by the guardian.
     Spawn,
-    /// `send_message` and `board_update` after the floor, in every mode: they reach only agents
-    /// of the same tree, whose own calls are gated.
+    /// `send_message`, `board_update` and `subagent_handback` after the floor, in every mode:
+    /// they reach only agents of the same tree, whose own calls are gated.
     Coordination,
     AllowRule,
     Mode,

@@ -8,13 +8,15 @@ use fontaine_sdk::core::agent::{AgentRuntime, AgentSetup, SessionOrigin};
 use fontaine_sdk::core::config::{AccountKind, PermissionMode};
 use fontaine_sdk::core::extensions::{self, LoadParams};
 use fontaine_sdk::core::models::{
-    GuardianChoice, GuardianModel, ModelHandle, ModelRef, Models, Switcher,
+    CostBasis, GuardianChoice, GuardianModel, ModelHandle, ModelRef, Models, Switcher,
 };
 use fontaine_sdk::core::permissions::DenyAll;
 use fontaine_sdk::core::session::Session;
+use fontaine_sdk::core::turn::{Flow, TurnOutcome, TurnParams, run_turn};
+use rig_core::completion::Usage;
 use rig_core::driver::{Exchange, Model, Opening, Transport};
 use rig_core::test_utils::{
-    MockCompletionModel, MockFrame, MockRuntime, MockScript, MockStreamEvent,
+    MockCompletionModel, MockFrame, MockRuntime, MockScript, MockStreamEvent, mock_final,
 };
 
 use super::World;
@@ -30,6 +32,99 @@ fn session_id() -> String {
 pub struct Built {
     pub runtime: AgentRuntime,
     pub main: MockCompletionModel,
+}
+
+/// Usage reported by a scripted mock turn.
+pub fn usage() -> Usage {
+    let mut usage = Usage::new();
+    usage.input_tokens = Some(100);
+    usage.output_tokens = Some(50);
+    usage
+}
+
+/// A scripted turn that answers `words` and calls no tool.
+pub fn text_turn(words: &str) -> Vec<MockStreamEvent> {
+    vec![
+        MockStreamEvent::Text(words.to_string()),
+        MockStreamEvent::FinalResponse(mock_final(usage())),
+    ]
+}
+
+/// A scripted root turn that starts a `worker` child with the task "dig into it".
+pub fn spawn_call() -> Vec<MockStreamEvent> {
+    vec![
+        MockStreamEvent::ToolCall {
+            id: "call-agent".into(),
+            name: "agent".into(),
+            arguments: serde_json::json!({"agent_type": "worker", "prompt": "dig into it"}),
+            call_id: None,
+        },
+        MockStreamEvent::FinalResponse(mock_final(usage())),
+    ]
+}
+
+/// A scripted child turn that hands `report` back, after `closing` text when it has some.
+pub fn handback_turn(closing: Option<&str>, report: &str) -> Vec<MockStreamEvent> {
+    let mut turn = Vec::new();
+    if let Some(closing) = closing {
+        turn.push(MockStreamEvent::Text(closing.to_string()));
+    }
+    turn.push(MockStreamEvent::ToolCall {
+        id: "call-handback".into(),
+        name: "subagent_handback".into(),
+        arguments: serde_json::json!({"message": report}),
+        call_id: None,
+    });
+    turn.push(MockStreamEvent::FinalResponse(mock_final(usage())));
+    turn
+}
+
+/// Runs one headless root turn and asserts it ends with an answer.
+pub async fn run_root_turn(built: &Built, prompt: &str) {
+    built.runtime.begin_turn(prompt, false);
+    let outcome = run_turn(
+        TurnParams {
+            served: Default::default(),
+            can_fall_through: false,
+            agent: &built.runtime.agent,
+            state: &built.runtime.state,
+            prompt: prompt.to_string(),
+            attachments: Vec::new(),
+            modalities: rig_core::catalog::Modalities::default(),
+            max_turns: Some(5),
+            cost: CostBasis::Billed,
+            model: "scripted".to_string(),
+            provider: "mock".to_string(),
+            native_search: false,
+            deferral: None,
+            generation_options: None,
+            max_tokens: None,
+        },
+        &mut |_| Flow::Continue,
+    )
+    .await;
+    assert!(matches!(outcome, TurnOutcome::Answer(_)), "{outcome:?}");
+}
+
+/// The names of the tools advertised by a model request.
+pub fn advertised(request: &rig_core::completion::CompletionRequest) -> Vec<String> {
+    request
+        .tools
+        .iter()
+        .map(|tool| tool.name.to_string())
+        .collect()
+}
+
+/// Waits until the agent `id` is no longer running.
+pub async fn until_ended(built: &Built, id: &str) {
+    let tree = built.runtime.state.agents();
+    for _ in 0..500 {
+        if !tree.is_running(id) {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    panic!("{id} never ended");
 }
 
 /// A runtime in `world` whose main model answers `turns` and whose guardian is the main model.
