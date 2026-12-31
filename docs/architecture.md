@@ -121,12 +121,12 @@ pipeline before the model sees it:
    +----------------------------------------------+
         |
         v
-   ls  read  glob  grep  write  edit  shell  webfetch  websearch  agent  skill  send_message  ask_user_question  list_mcp_resources  read_mcp_resource  mcp__*
+   ls  read  glob  grep  write  edit  shell  webfetch  websearch  send_email  agent  skill  send_message  ask_user_question  list_mcp_resources  read_mcp_resource  mcp__*
 ```
 
 A deny goes back to the model as the tool result and the run goes on. The registry is built at
 session start (and rebuilt between turns by `/add-dir`); each file tool and `shell` has one confined
-instance per workspace root, and `webfetch` has one; `websearch` joins only when a backend is configured.
+instance per workspace root, and `webfetch` has one; `websearch` joins only when a backend is configured and `send_email` only when `[email]` is set.
 Beside the per-root instances, `read`, `ls`, `glob` and `grep` carry one unconfined, read-only
 fallback instance based at the primary root, and `write`, `edit` and `notebook_edit` carry one
 unconfined write fallback each. A fallback serves only a call whose resolved target lies

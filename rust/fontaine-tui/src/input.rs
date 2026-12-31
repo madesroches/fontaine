@@ -28,7 +28,7 @@ use altgr_override::ALTGR_OVERRIDE;
 
 /// The character a key types into a text field, or `None` when it is not text: a `Char` with
 /// neither Ctrl nor Alt (Shift is fine), or an AltGr-composed `Char`.
-pub(crate) fn typed_char(key: &KeyEvent) -> Option<char> {
+pub fn typed_char(key: &KeyEvent) -> Option<char> {
     // Tests override the flag per thread so the AltGr path runs on every OS.
     #[cfg(test)]
     let flag = ALTGR_OVERRIDE

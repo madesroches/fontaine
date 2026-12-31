@@ -119,6 +119,7 @@ fn default_telemetry() -> fontaine_sdk::core::config::Telemetry {
         settings_file: None,
         cli_rules: Default::default(),
         env: &|_| None,
+        email_credentials: true,
     })
     .unwrap()
     .telemetry

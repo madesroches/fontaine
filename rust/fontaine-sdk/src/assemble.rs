@@ -86,6 +86,7 @@ pub fn load_config(
             afk_temperature_ceiling: inputs.afk_temperature_ceiling,
         },
         env: &*env.env,
+        email_credentials: true,
     })?;
     let stack: Vec<String> = config.scopes.iter().map(ToString::to_string).collect();
     tracing::debug!(scope_stack = ?stack, workspace = %config.workspace.display(), "config loaded");

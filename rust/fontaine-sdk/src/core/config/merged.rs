@@ -3,10 +3,11 @@ use super::composition::{
 };
 use super::settings::{
     AgentType, AgentsSection, AutoModeSection, CheckpointsSection, DraftsMode, EditorMode,
-    GoalSection, GuardianProfile, GuardianSection, HeadlessSection, Hook, HookEvent, HooksSection,
-    LspTable, NativeSearch, NotifyMethod, OnUsageLimit, PermissionsSection, RemoteRelay,
-    RetrySection, Scanner, Settings, StatuslineSection, TelemetryBackend, TelemetrySection,
-    ThemeName, ToolSearch, TuiSection, WebsearchBackend, WebsearchSection,
+    EmailProvider, EmailSection, EmailTls, GoalSection, GuardianProfile, GuardianSection,
+    HeadlessSection, Hook, HookEvent, HooksSection, LspTable, NativeSearch, NotifyMethod,
+    OnUsageLimit, PermissionsSection, RemoteRelay, RetrySection, Scanner, Settings,
+    StatuslineSection, TelemetryBackend, TelemetrySection, ThemeName, ToolSearch, TuiSection,
+    WebsearchBackend, WebsearchSection,
 };
 use super::{Column, Config, MainSource, Origin, PermissionMode, Slot, USER_FILE};
 use crate::core::permission_rules::RuleSource;
@@ -163,6 +164,53 @@ pub struct Websearch {
     pub api_key_env: Option<String>,
     pub max_results: u32,
     pub timeout_secs: u64,
+}
+
+/// The merged `[email]` section. `Default` is no `[email]` table at all: no checks, no tool.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Email {
+    /// Whether any layer wrote the table; without it there is no `send_email` tool.
+    pub present: bool,
+    pub provider: Option<EmailProvider>,
+    pub host: Option<String>,
+    pub port: Option<u16>,
+    pub tls: Option<EmailTls>,
+    pub from: Option<String>,
+    pub username: Option<String>,
+    pub timeout_secs: Option<u64>,
+}
+
+/// How long one send may take when `timeout_secs` is unset.
+pub const DEFAULT_EMAIL_TIMEOUT_SECS: u64 = 30;
+/// The longest `timeout_secs` accepted.
+pub const MAX_EMAIL_TIMEOUT_SECS: u64 = 600;
+
+impl Email {
+    /// The provider that applies: `provider`, else `smtp` when `host` is set.
+    pub fn provider(&self) -> Option<EmailProvider> {
+        match self.provider {
+            Some(provider) => Some(provider),
+            None if self.host.is_some() => Some(EmailProvider::Smtp),
+            None => None,
+        }
+    }
+
+    /// The encryption mode that applies; `implicit` when unset.
+    pub fn tls(&self) -> EmailTls {
+        self.tls.unwrap_or(EmailTls::Implicit)
+    }
+
+    /// The relay port that applies: `port`, else the one `tls` defaults to.
+    pub fn port(&self) -> u16 {
+        self.port.unwrap_or_else(|| self.tls().default_port())
+    }
+
+    /// The send timeout that applies, in seconds.
+    pub fn timeout_secs(&self) -> u64 {
+        self.timeout_secs
+            .unwrap_or(DEFAULT_EMAIL_TIMEOUT_SECS)
+            .clamp(1, MAX_EMAIL_TIMEOUT_SECS)
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -573,6 +621,7 @@ impl Config {
                 max_results: 10,
                 timeout_secs: 30,
             },
+            email: Email::default(),
             env: BTreeMap::new(),
             keybindings: BTreeMap::new(),
         }
@@ -671,6 +720,9 @@ impl Config {
         }
         if let Some(web) = &s.websearch {
             self.apply_websearch(web);
+        }
+        if let Some(email) = &s.email {
+            self.apply_email(email);
         }
         self.apply_env(s);
         self.apply_keybindings(s);
@@ -981,6 +1033,32 @@ impl Config {
         }
         if let Some(v) = web.timeout_secs {
             w.timeout_secs = v;
+        }
+    }
+
+    fn apply_email(&mut self, email: &EmailSection) {
+        let e = &mut self.email;
+        e.present = true;
+        if let Some(v) = email.provider {
+            e.provider = Some(v);
+        }
+        if let Some(v) = &email.host {
+            e.host = Some(v.clone());
+        }
+        if let Some(v) = email.port {
+            e.port = Some(v);
+        }
+        if let Some(v) = email.tls {
+            e.tls = Some(v);
+        }
+        if let Some(v) = &email.from {
+            e.from = Some(v.clone());
+        }
+        if let Some(v) = &email.username {
+            e.username = Some(v.clone());
+        }
+        if let Some(v) = email.timeout_secs {
+            e.timeout_secs = Some(v);
         }
     }
 

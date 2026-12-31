@@ -8,7 +8,7 @@ use std::sync::Arc;
 use common::World;
 use fontaine_sdk::core::credentials::{self, Credentials, OAuthTokens, StoredCredential};
 use fontaine_sdk::core::providers::device_flow::{DeviceFlow, DeviceFlowEndpoints, RefreshError};
-use fontaine_sdk::core::providers::token_source::{Refresher, TokenSource, now_unix};
+use fontaine_sdk::core::providers::token_source::{Refresher, TokenSlot, TokenSource, now_unix};
 use futures::future::BoxFuture;
 use serde_json::json;
 use wiremock::matchers::{method, path};
@@ -327,4 +327,219 @@ async fn the_next_refresh_after_a_failed_save_uses_the_rotated_token() {
     std::fs::set_permissions(&w.data, std::fs::Permissions::from_mode(0o755)).unwrap();
 
     assert_eq!(*refresher.1.lock().unwrap(), ["rt-1", "rt-2"]);
+}
+
+// ---------------------------------------------------------------------------------------------
+// The Gmail slot (`[email]` in credentials.toml)
+
+fn email_tokens(access: &str, refresh: &str, expires_at: u64) -> OAuthTokens {
+    OAuthTokens {
+        access: access.to_string(),
+        refresh: refresh.to_string(),
+        expires_at,
+        extra: [
+            (
+                fontaine_sdk::core::email_auth::CLIENT_ID_KEY.to_string(),
+                "cid".to_string(),
+            ),
+            (
+                fontaine_sdk::core::email_auth::CLIENT_SECRET_KEY.to_string(),
+                "csec".to_string(),
+            ),
+        ]
+        .into_iter()
+        .collect(),
+    }
+}
+
+enum Outcome {
+    New(&'static str, &'static str),
+    SignedOut,
+}
+
+struct EmailRefresher {
+    calls: Arc<std::sync::atomic::AtomicU64>,
+    outcome: Outcome,
+}
+
+impl Refresher for EmailRefresher {
+    fn refresh<'a>(
+        &'a self,
+        current: &'a OAuthTokens,
+    ) -> BoxFuture<'a, Result<OAuthTokens, RefreshError>> {
+        Box::pin(async move {
+            self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            match self.outcome {
+                Outcome::SignedOut => Err(RefreshError::SignedOut),
+                Outcome::New(access, refresh) => Ok(OAuthTokens {
+                    access: access.to_string(),
+                    refresh: refresh.to_string(),
+                    expires_at: now_unix() + 3600,
+                    extra: current.extra.clone(),
+                }),
+            }
+        })
+    }
+}
+
+fn email_source(
+    w: &World,
+    held: OAuthTokens,
+    outcome: Outcome,
+) -> (Arc<TokenSource>, Arc<std::sync::atomic::AtomicU64>) {
+    credentials::store_email_oauth(&w.data, &held).unwrap();
+    let calls = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let source = TokenSource::new_for(
+        &w.data,
+        TokenSlot::Email,
+        held,
+        Arc::new(EmailRefresher {
+            calls: calls.clone(),
+            outcome,
+        }),
+    );
+    (source, calls)
+}
+
+#[tokio::test]
+async fn a_gmail_slot_refreshes_and_stores_the_pair_under_the_email_entry() {
+    let w = World::new();
+    credentials::store_oauth(&w.data, "go", &tokens("go-at", "go-rt", now_unix() + 3600)).unwrap();
+    let (source, calls) = email_source(
+        &w,
+        email_tokens("at-old", "rt-old", now_unix() + 60),
+        Outcome::New("at-new", "rt-new"),
+    );
+    assert_eq!(source.token().await.unwrap(), "at-new");
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+    let stored = Credentials::load(&w.data).unwrap();
+    let oauth = stored.email_oauth().expect("the rotated pair is stored");
+    assert_eq!(
+        (oauth.access.as_str(), oauth.refresh.as_str()),
+        ("at-new", "rt-new")
+    );
+    assert_eq!(
+        oauth.extra[fontaine_sdk::core::email_auth::CLIENT_ID_KEY],
+        "cid"
+    );
+    assert_eq!(
+        oauth.extra[fontaine_sdk::core::email_auth::CLIENT_SECRET_KEY],
+        "csec"
+    );
+    // The account entry beside it is untouched.
+    let Some(StoredCredential::OAuth(go)) = stored.account("go") else {
+        panic!("the account entry is gone");
+    };
+    assert_eq!(go.access, "go-at");
+}
+
+#[tokio::test]
+async fn a_dead_gmail_refresh_names_the_email_login_command() {
+    let w = World::new();
+    let (source, _) = email_source(
+        &w,
+        email_tokens("at-1", "rt-1", now_unix().saturating_sub(10)),
+        Outcome::SignedOut,
+    );
+    let err = source.token().await.unwrap_err();
+    assert_eq!(
+        err.to_string(),
+        "the Gmail sign-in has ended; run `fontaine email login gmail`"
+    );
+    assert!(!err.to_string().contains("/login go"), "{err}");
+}
+
+#[tokio::test]
+async fn a_missing_gmail_sign_in_names_the_email_login_command() {
+    let w = World::new();
+    // No email entry on disk: the source starts from stale tokens and finds nothing to refresh.
+    let source = TokenSource::shared_for(
+        &w.data,
+        TokenSlot::Email,
+        email_tokens("at-1", "rt-1", now_unix().saturating_sub(10)),
+        Arc::new(EmailRefresher {
+            calls: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            outcome: Outcome::SignedOut,
+        }),
+    );
+    let err = source.token().await.unwrap_err();
+    assert_eq!(
+        err.to_string(),
+        "the Gmail sign-in is missing; run `fontaine email login gmail`"
+    );
+}
+
+#[tokio::test]
+async fn invalidate_makes_the_next_call_refresh_a_still_fresh_token() {
+    let w = World::new();
+    let (source, calls) = email_source(
+        &w,
+        email_tokens("at-1", "rt-1", now_unix() + 3600),
+        Outcome::New("at-new", "rt-new"),
+    );
+    assert_eq!(source.token().await.unwrap(), "at-1", "fresh: no refresh");
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+    source.invalidate();
+    assert_eq!(
+        source.token().await.unwrap(),
+        "at-new",
+        "a forced refresh ignores the freshness window, even with a fresh copy on disk"
+    );
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+    // The flag is cleared once the rotated pair is stored, so the next call is served from cache.
+    assert_eq!(source.token().await.unwrap(), "at-new");
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn invalidate_after_a_failed_refresh_does_not_serve_the_rejected_token() {
+    let w = World::new();
+    let (source, calls) = email_source(
+        &w,
+        email_tokens("at-1", "rt-1", now_unix() + 3600),
+        Outcome::SignedOut,
+    );
+    source.invalidate();
+    let err = source.token().await.unwrap_err();
+    assert!(
+        err.to_string().contains("fontaine email login gmail"),
+        "{err}"
+    );
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+    // The flag stays set after a failure, so a later call tries again instead of serving the
+    // token the server already refused.
+    assert!(source.token().await.is_err());
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn the_gmail_slot_and_an_account_slot_keep_separate_registry_entries() {
+    let w = World::new();
+    let refresher = || {
+        Arc::new(EmailRefresher {
+            calls: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            outcome: Outcome::New("at-new", "rt-new"),
+        }) as Arc<dyn Refresher>
+    };
+    let held_email = email_tokens("at-1", "rt-1", now_unix() + 3600);
+    let held_go = tokens("go-at", "go-rt", now_unix() + 3600);
+    credentials::store_email_oauth(&w.data, &held_email).unwrap();
+    credentials::store_oauth(&w.data, "go", &held_go).unwrap();
+    let email = TokenSource::shared_for(&w.data, TokenSlot::Email, held_email.clone(), refresher());
+    let account = TokenSource::shared(&w.data, "go", held_go.clone(), refresher());
+    assert!(!Arc::ptr_eq(&email, &account));
+    let again = TokenSource::shared_for(&w.data, TokenSlot::Email, held_email.clone(), refresher());
+    assert!(Arc::ptr_eq(&email, &again), "the Gmail source is shared");
+
+    fontaine_sdk::core::providers::token_source::forget_email(&w.data);
+    let fresh = TokenSource::shared_for(&w.data, TokenSlot::Email, held_email, refresher());
+    assert!(
+        !Arc::ptr_eq(&email, &fresh),
+        "forget_email drops only the Gmail source"
+    );
+    let account_again = TokenSource::shared(&w.data, "go", held_go, refresher());
+    assert!(
+        Arc::ptr_eq(&account, &account_again),
+        "the account source stays"
+    );
 }

@@ -15,6 +15,15 @@ All notable changes are recorded here. The format follows
   exported `cost_usd`, and sends `{"thinking": {"type": "disabled"}}` on the guardian's and the
   scanner's forced-call requests so their forced tool choice survives (#1126).
 
+#### Tools
+
+- The built-in `send_email` tool sends one message through `[email]`: Gmail through the Gmail API
+  with the send-only `gmail.send` scope, or any SMTP relay with implicit TLS, STARTTLS or an
+  opt-in plaintext connection. It is root-only and registered only when `[email]` is set;
+  `fontaine email login gmail`, `fontaine email password` and `fontaine email logout` manage the
+  credential, which lives in `credentials.toml` — no password, token or client secret is ever
+  stored in a settings file or an environment variable (#1123).
+
 ### Changed
 
 #### Core

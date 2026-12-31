@@ -1,6 +1,6 @@
 use super::composition::{check_composition, check_composition_credentials, check_scanner};
-use super::merged::{Telemetry, Websearch};
-use super::settings::{OneOrMany, Settings, WebsearchBackend};
+use super::merged::{Email, Telemetry, Websearch};
+use super::settings::{EmailProvider, EmailTls, OneOrMany, Settings, WebsearchBackend};
 use super::validate::parse_settings_with_hint;
 use super::{Column, Config, ConfigError, MainSource, Origin, ScopeEntry, Slot};
 use crate::agents::registry::ModelSpec;
@@ -38,6 +38,10 @@ pub struct LoadParams<'a> {
     pub settings_file: Option<&'a Path>,
     pub cli_rules: CliRules<'a>,
     pub env: EnvLookup<'a>,
+    /// Whether `[email]`'s stored credential is resolved at load. The `fontaine email …`
+    /// commands pass `false`: they must load `[network]` and the `[email]` shape while the very
+    /// credential they write is missing or being replaced.
+    pub email_credentials: bool,
 }
 
 pub const USER_FILE: &str = "config.toml";
@@ -625,6 +629,10 @@ fn post_merge_checks(
     resolve_telemetry(&config.telemetry, params)?;
     check_websearch(&config.websearch)?;
     config.websearch_config(params.env, params.data_dir)?;
+    check_email(&config.email, &config.network, params.env)?;
+    if params.email_credentials {
+        config.email_config(params.data_dir)?;
+    }
     Ok(())
 }
 
@@ -909,6 +917,242 @@ impl Config {
             return None;
         }
         crate::core::managed_search::find_runtime(env("PATH").as_deref())
+    }
+}
+
+/// The proxies SMTP refuses, in the environment: the Gmail path honors them through
+/// `build_client`, so an SMTP path that ignored them would send direct while the rest of the
+/// session is proxied.
+const PROXY_ENV: &[&str] = &[
+    "HTTPS_PROXY",
+    "https_proxy",
+    "HTTP_PROXY",
+    "http_proxy",
+    "ALL_PROXY",
+    "all_proxy",
+];
+
+/// The cross-key rules of `[email]`, checked on the merged section since its keys may come from
+/// different files. It is user-or-CLI only, so no file path is named.
+fn check_email(
+    email: &Email,
+    network: &NetworkSettings,
+    env: EnvLookup<'_>,
+) -> Result<(), ConfigError> {
+    if !email.present {
+        return Ok(());
+    }
+    let fail = |message: String| Err(ConfigError::Email { message });
+    let provider = match email.provider() {
+        Some(provider) => provider,
+        None => {
+            return fail(
+                "`provider` is required: `\"smtp\"` with `host` for a relay, or `\"gmail\"` \
+                 with no `host`"
+                    .to_string(),
+            );
+        }
+    };
+    match &email.from {
+        Some(from) if !from.trim().is_empty() => {
+            if let Err(why) = crate::tools::email::mime::parse_mailbox(from) {
+                return fail(format!("`from` `{from}` {why}"));
+            }
+        }
+        _ => return fail("`from` is required: the mailbox mail is sent from".to_string()),
+    }
+    match provider {
+        EmailProvider::Gmail => {
+            for (key, set) in [
+                ("host", email.host.is_some()),
+                ("port", email.port.is_some()),
+                ("tls", email.tls.is_some()),
+                ("username", email.username.is_some()),
+            ] {
+                if set {
+                    return fail(format!("`{key}` is only for `provider = \"smtp\"`"));
+                }
+            }
+        }
+        EmailProvider::Smtp => {
+            if email.host.is_none() {
+                return fail("`provider = \"smtp\"` requires `host`".to_string());
+            }
+            if email.tls() == EmailTls::Plaintext && email.username.is_some() {
+                return fail(
+                    "`tls = \"plaintext\"` cannot be combined with `username`: an SMTP AUTH \
+                     exchange would carry the password in clear"
+                        .to_string(),
+                );
+            }
+            check_email_network(email, network, env)?;
+        }
+    }
+    Ok(())
+}
+
+/// The `[network]` settings and environment variables an SMTP path refuses rather than ignoring:
+/// going direct when the user configured a proxy would silently escape their network policy.
+fn check_email_network(
+    email: &Email,
+    network: &NetworkSettings,
+    env: EnvLookup<'_>,
+) -> Result<(), ConfigError> {
+    if email.provider() != Some(EmailProvider::Smtp) {
+        return Ok(());
+    }
+    let proxy = "proxy settings do not apply to SMTP; unset them or use `provider = \"gmail\"`";
+    if network.https_proxy.is_some() || network.http_proxy.is_some() {
+        return Err(ConfigError::Email {
+            message: format!("[network]: {proxy}"),
+        });
+    }
+    for name in PROXY_ENV {
+        if (*env)(name).is_some_and(|value| !value.is_empty()) {
+            return Err(ConfigError::Email {
+                message: format!("{name} is set: {proxy}"),
+            });
+        }
+    }
+    if network.client_cert.is_some() || network.client_key.is_some() {
+        return Err(ConfigError::Email {
+            message: "client certificates do not apply to SMTP; unset `client_cert` and \
+                      `client_key`, or use `provider = \"gmail\"`"
+                .to_string(),
+        });
+    }
+    Ok(())
+}
+
+impl Config {
+    /// The `send_email` tool's settings; `None` when no `[email]` table is present. Resolves the
+    /// stored credential, so a missing one is exit 2 at startup rather than at first use.
+    pub fn email_config(
+        &self,
+        data_dir: &Path,
+    ) -> Result<Option<crate::tools::email::EmailConfig>, ConfigError> {
+        self.email_config_with_warn(data_dir, std::sync::Arc::new(|_| {}))
+    }
+
+    /// [`Config::email_config`], with `warn` told when the Gmail sign-in is rejected at first
+    /// use, so the person sees it even if the model ignores the tool result.
+    pub fn email_config_with_warn(
+        &self,
+        data_dir: &Path,
+        warn: std::sync::Arc<dyn Fn(&str) + Send + Sync>,
+    ) -> Result<Option<crate::tools::email::EmailConfig>, ConfigError> {
+        use crate::tools::email::mime::parse_mailbox;
+        use crate::tools::email::smtp::{SmtpSettings, SmtpTls};
+        use crate::tools::email::{EmailConfig, Provider, Secret};
+        let e = &self.email;
+        if !e.present {
+            return Ok(None);
+        }
+        let fail = |message: String| Err(ConfigError::Email { message });
+        let from = parse_mailbox(e.from.as_deref().unwrap_or_default()).map_err(|why| {
+            ConfigError::Email {
+                message: format!("`from` {why}"),
+            }
+        })?;
+        let network = self
+            .loaded_network(None)
+            .map_err(|source| ConfigError::Network {
+                key: "network".to_string(),
+                source,
+            })?;
+        let timeout = std::time::Duration::from_secs(e.timeout_secs());
+        let provider = match e.provider() {
+            Some(EmailProvider::Gmail) => {
+                let stored = credentials::Credentials::load(data_dir)?;
+                let Some(tokens) = stored.email_oauth() else {
+                    return fail(
+                        "`provider = \"gmail\"` needs a Gmail sign-in: run `fontaine email login gmail`"
+                            .to_string(),
+                    );
+                };
+                let client_pair = [
+                    crate::core::email_auth::CLIENT_ID_KEY,
+                    crate::core::email_auth::CLIENT_SECRET_KEY,
+                ]
+                .iter()
+                .all(|key| tokens.extra.get(*key).is_some_and(|v| !v.is_empty()));
+                if tokens.access.is_empty()
+                    || tokens.refresh.is_empty()
+                    || tokens.expires_at == 0
+                    || !client_pair
+                {
+                    return fail(
+                        "the stored Gmail sign-in is incomplete; run `fontaine email login gmail`"
+                            .to_string(),
+                    );
+                }
+                let token = crate::core::email_auth::EmailTokenSource::shared(
+                    data_dir,
+                    tokens,
+                    &network,
+                    crate::core::email_auth::GmailEndpoints::default()
+                        .token
+                        .as_str(),
+                )
+                .map_err(|message| ConfigError::Email { message })?;
+                Provider::Gmail {
+                    endpoint: url::Url::parse(crate::core::email_auth::GMAIL_SEND_ENDPOINT)
+                        .expect("the Gmail send endpoint is a valid URL"),
+                    token,
+                }
+            }
+            Some(EmailProvider::Smtp) => {
+                let password = match &e.username {
+                    None => None,
+                    Some(_) => {
+                        let stored = credentials::Credentials::load(data_dir)?;
+                        match stored.email_password() {
+                            Some(password) => Some(Secret::new(password)),
+                            None => {
+                                return fail(
+                                    "`username` needs an SMTP password: run `fontaine email \
+                                     password`"
+                                        .to_string(),
+                                );
+                            }
+                        }
+                    }
+                };
+                let trust =
+                    network
+                        .smtp_client_config()
+                        .map_err(|source| ConfigError::Network {
+                            key: "network".to_string(),
+                            source,
+                        })?;
+                Provider::Smtp(SmtpSettings {
+                    host: e.host.clone().unwrap_or_default(),
+                    port: e.port(),
+                    tls: match e.tls() {
+                        EmailTls::Implicit => SmtpTls::Implicit,
+                        EmailTls::Starttls => SmtpTls::Starttls,
+                        EmailTls::Plaintext => SmtpTls::Plaintext,
+                    },
+                    username: e.username.clone(),
+                    password,
+                    trust,
+                })
+            }
+            None => {
+                return fail(
+                    "`provider` is required: `\"smtp\"` with `host` for a relay, or \
+                     `\"gmail\"` with no `host`"
+                        .to_string(),
+                );
+            }
+        };
+        Ok(Some(EmailConfig::new(
+            provider,
+            from,
+            timeout,
+            std::sync::Arc::new(network),
+            warn,
+        )))
     }
 }
 

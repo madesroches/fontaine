@@ -80,9 +80,12 @@ short or a CLI silent for 180 seconds is retried with backoff (see [`[retry]`](c
 descendants. Usage lines carry token counts and no cost, and `--max-budget-usd` is a usage error
 (exit code 2). See [Claude subscription](claude-subscription.md).
 
-A headless run takes its credentials from `api_key_env` or from a `credentials.toml` already in the
+A headless run takes its account credentials from `api_key_env` or from a `credentials.toml` already in the
 data directory; it never prompts. Store them in the terminal UI with `/login`, or provision the
-file in CI. See [Credentials](configuration.md#credentials).
+file in CI. Email credentials come only from `credentials.toml`, as written by
+`fontaine email login gmail` or `fontaine email password` — no environment variable and no
+`/login` flow — and a headless run still never prompts for them. See
+[Credentials](configuration.md#credentials).
 
 Enabled [plugins](plugins.md) load in a headless run exactly as they do in the terminal UI: their
 hooks, MCP servers and skill `!` commands run without the workspace-trust gate, because install

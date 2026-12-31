@@ -252,6 +252,17 @@ pub static TOOLS: &[ToolDescriptor] = &[
         &["WebSearch"],
         ToolKind::Fetch,
     ),
+    // Mail leaves the machine with model-written text and no path is named anywhere in the call,
+    // so containment has nothing to locate and every send takes the gate.
+    row(
+        "send_email",
+        RiskClass::Arbitrary,
+        true,
+        Destructive::Always,
+        Specifier::None,
+        &[],
+        ToolKind::Other,
+    ),
     row(
         "agent",
         RiskClass::Arbitrary,
@@ -455,7 +466,13 @@ mod tests {
     use std::collections::BTreeSet;
 
     /// Tools Claude Code has no counterpart for.
-    const FONTAINE_ONLY: &[&str] = &["models", DRAFT_BUG_REPORT, "advisor", "memory"];
+    const FONTAINE_ONLY: &[&str] = &[
+        "models",
+        DRAFT_BUG_REPORT,
+        "advisor",
+        "memory",
+        "send_email",
+    ];
 
     #[test]
     fn names_are_unique_rule_names() {

@@ -62,6 +62,20 @@ pub fn session_secrets(
     {
         out.push(Secret::new(key));
     }
+    for secret in [stored.email_password()].into_iter().flatten() {
+        out.push(Secret::new(secret));
+    }
+    if let Some(tokens) = stored.email_oauth() {
+        out.push(Secret::new(tokens.access));
+        out.push(Secret::new(tokens.refresh));
+        if let Some(secret) = tokens
+            .extra
+            .get(crate::core::email_auth::CLIENT_SECRET_KEY)
+            .filter(|s| !s.is_empty())
+        {
+            out.push(Secret::new(secret.clone()));
+        }
+    }
     for entry in stored.mcp_entries() {
         let parsed = entry
             .credentials
@@ -552,5 +566,45 @@ mod tests {
     #[test]
     fn debug_does_not_show_the_value() {
         assert_eq!(format!("{:?}", Secret::new("topsecretvalue")), "Secret(..)");
+    }
+
+    #[test]
+    fn the_email_password_and_the_gmail_sign_in_are_secrets() {
+        use crate::core::config::Config;
+        let config = Config::defaults(std::path::PathBuf::from("."));
+        let data = tempfile::tempdir().unwrap();
+        crate::core::credentials::store_email_password(data.path(), "smtp-password-value").unwrap();
+        let secrets = session_secrets(&config, data.path(), &|_| None, &|_| {});
+        let r = Redactor::new(secrets);
+        assert_eq!(r.redact("a smtp-password-value b"), "a [redacted] b");
+
+        let extra = [
+            (
+                crate::core::email_auth::CLIENT_ID_KEY.to_string(),
+                "client-id-value".to_string(),
+            ),
+            (
+                crate::core::email_auth::CLIENT_SECRET_KEY.to_string(),
+                "client-secret-value".to_string(),
+            ),
+        ]
+        .into_iter()
+        .collect();
+        crate::core::credentials::store_email_oauth(
+            data.path(),
+            &crate::core::credentials::OAuthTokens {
+                access: "gmail-access-value".to_string(),
+                refresh: "gmail-refresh-value".to_string(),
+                expires_at: 1,
+                extra,
+            },
+        )
+        .unwrap();
+        let secrets = session_secrets(&config, data.path(), &|_| None, &|_| {});
+        let r = Redactor::new(secrets);
+        assert_eq!(
+            r.redact("a gmail-access-value b gmail-refresh-value c client-secret-value d"),
+            "a [redacted] b [redacted] c [redacted] d"
+        );
     }
 }

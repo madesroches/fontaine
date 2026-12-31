@@ -26,23 +26,24 @@ pub use self::load::{
 };
 pub use self::merged::{
     Afk, Agents, AutoMode, Checkpoints, Context, DEFAULT_CHECKPOINT_FILE_BYTES,
-    DEFAULT_CHECKPOINT_SESSION_BYTES, DEFAULT_GOAL_MAX_TURNS, DEFAULT_MAX_USAGE_WAIT_SECS,
-    Feedback, Goal, Headless, Hooks, MAX_USAGE_WAIT_SECS, Mcp, Memory, Permissions, Plugins,
-    Remote, Retry, Schedule, Shell, Statusline, Telemetry, Tui, Updates, Websearch,
+    DEFAULT_CHECKPOINT_SESSION_BYTES, DEFAULT_EMAIL_TIMEOUT_SECS, DEFAULT_GOAL_MAX_TURNS,
+    DEFAULT_MAX_USAGE_WAIT_SECS, Email, Feedback, Goal, Headless, Hooks, MAX_EMAIL_TIMEOUT_SECS,
+    MAX_USAGE_WAIT_SECS, Mcp, Memory, Permissions, Plugins, Remote, Retry, Schedule, Shell,
+    Statusline, Telemetry, Tui, Updates, Websearch,
 };
 pub use self::settings::{
     Account, AccountKind, AfkSection, AgentMode, AgentType, AgentsSection, AnthropicAuth,
     AutoModeSection, CacheTtl, CheckpointsSection, CompositionReadSection, ContextEditing,
-    ContextSection, DEFAULT_OLLAMA_CONTEXT_TOKENS, DraftsMode, EditorMode, EnvValue,
-    FeedbackSection, GoalSection, GuardianCompositionSection, GuardianProfile, GuardianSection,
-    HandlerKind, HeadlessSection, Hook, HookEvent, HooksSection, LSP_MAX_RESTARTS,
-    LSP_REQUEST_TIMEOUT_MS, LSP_SHUTDOWN_TIMEOUT_MS, LSP_STARTUP_TIMEOUT_MS, LspSection, LspServer,
-    LspTable, MatcherKind, McpSection, McpServer, MemorySection, ModelSection, ModelsSection,
-    NativeSearch, NetworkSection, NotifyMethod, OnUsageLimit, OneOrMany, PermissionsSection,
-    PluginsSection, ProjectScope, QuotaKind, RemoteRelay, RemoteSection, RetrySection,
-    STOP_FAILURE_KINDS, Scanner, ScheduleSection, Settings, ShellPreclassifierSection,
-    ShellSection, StatuslineSection, TelemetryBackend, TelemetrySection, ThemeName, ToolSearch,
-    TuiSection, UpdatesSection, WebsearchBackend, WebsearchSection, Wire,
+    ContextSection, DEFAULT_OLLAMA_CONTEXT_TOKENS, DraftsMode, EditorMode, EmailProvider,
+    EmailSection, EmailTls, EnvValue, FeedbackSection, GoalSection, GuardianCompositionSection,
+    GuardianProfile, GuardianSection, HandlerKind, HeadlessSection, Hook, HookEvent, HooksSection,
+    LSP_MAX_RESTARTS, LSP_REQUEST_TIMEOUT_MS, LSP_SHUTDOWN_TIMEOUT_MS, LSP_STARTUP_TIMEOUT_MS,
+    LspSection, LspServer, LspTable, MatcherKind, McpSection, McpServer, MemorySection,
+    ModelSection, ModelsSection, NativeSearch, NetworkSection, NotifyMethod, OnUsageLimit,
+    OneOrMany, PermissionsSection, PluginsSection, ProjectScope, QuotaKind, RemoteRelay,
+    RemoteSection, RetrySection, STOP_FAILURE_KINDS, Scanner, ScheduleSection, Settings,
+    ShellPreclassifierSection, ShellSection, StatuslineSection, TelemetryBackend, TelemetrySection,
+    ThemeName, ToolSearch, TuiSection, UpdatesSection, WebsearchBackend, WebsearchSection, Wire,
 };
 #[cfg(test)]
 use self::validate::case_colliding_env_name;
@@ -102,6 +103,10 @@ pub enum ConfigError {
     },
     /// A `[websearch]` section that is inconsistent or cannot be resolved (a missing key).
     Websearch {
+        message: String,
+    },
+    /// An `[email]` section that is inconsistent or cannot be resolved (a missing credential).
+    Email {
         message: String,
     },
     /// A `[network]` or per-account network setting that cannot be loaded.
@@ -197,6 +202,7 @@ impl fmt::Display for ConfigError {
             ),
             ConfigError::Telemetry { message } => write!(f, "invalid [telemetry]: {message}"),
             ConfigError::Websearch { message } => write!(f, "invalid [websearch]: {message}"),
+            ConfigError::Email { message } => write!(f, "invalid [email]: {message}"),
             ConfigError::Network { key, source } => write!(
                 f,
                 "invalid network settings in `{key}`: {}",
@@ -433,6 +439,8 @@ pub struct Config {
     pub mcp: Mcp,
     pub telemetry: Telemetry,
     pub websearch: Websearch,
+    /// `[email]`: the built-in `send_email` tool. Absent unless a layer wrote the table.
+    pub email: Email,
     pub tui: Tui,
     /// `[env]`: variables set on every tool and extension subprocess.
     pub env: BTreeMap<String, EnvValue>,

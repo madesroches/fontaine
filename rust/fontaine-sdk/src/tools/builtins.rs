@@ -12,6 +12,7 @@ use rig_tools::{Edit, List, MAX_FILES, MAX_MATCHES, OutputLimit, Read, Search, S
 use serde::Deserialize;
 use serde_json::json;
 
+use crate::tools::email::{EmailConfig, SendEmail};
 use crate::tools::guarded::{Guard, GuardedTool};
 use crate::tools::jobs::cut::ShellSpill;
 use crate::tools::jobs::tools::{JobCancelTool, JobOutputTool, MonitorTool};
@@ -369,6 +370,9 @@ pub struct BuiltinEnv {
     pub webfetch: WebfetchConfig,
     /// Present only when a search backend is configured; with none, the tool does not exist.
     pub websearch: Option<WebsearchConfig>,
+    /// Present only when `[email]` is configured and its credential resolved; with none, there is
+    /// no `send_email` tool.
+    pub email: Option<EmailConfig>,
     /// The SearXNG process a session launches. Passing the same one again when the registry is
     /// rebuilt keeps the instance running.
     pub searxng: Arc<SearxngChild>,
@@ -622,6 +626,13 @@ pub fn build(env: &BuiltinEnv) -> Result<Vec<Registered>, BuildError> {
         tools.push(register(GuardedTool::single(
             tool,
             risk_of(Websearch::NAME),
+            guard.clone(),
+        )));
+    }
+    if let Some(config) = &env.email {
+        tools.push(register(GuardedTool::single(
+            SendEmail::new(config.clone()),
+            risk_of(SendEmail::NAME),
             guard.clone(),
         )));
     }

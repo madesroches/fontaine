@@ -80,6 +80,11 @@ The request is built from the ledger and the call itself:
 | `hook_context` | Notes from `pre_tool_use` hooks, in an untrusted block. |
 | `prior_denials` | Reason-coded denials, for loop detection: the calling agent's own, its subagents' and those of the agents that started it, never a sibling's. A subagent's own and its subagents' denials are always listed; an ancestor's only those made before it started that line and within two of your turns of the spawn, and the root's own within the current turn and the one before. The last 20 are kept. The screen and the reads of a composition keep the session's last 20 of every agent. They are context, not evidence about the current call (see [How history and your words are weighed](#how-history-and-your-words-are-weighed)). |
 
+A `send_email` call's arguments reach the guardian exactly as the model supplied them: the
+tool's limits (50 recipients, a subject of 500 characters, `body` and `html` each of 4 KiB) are
+checked by the tool after the permission gate, so a call over a limit is judged on its full
+arguments and, if allowed, then refused with an invalid-arguments error.
+
 The `task_intent` and `recent_user_messages` messages start after your last `/clear`: what you
 asked before it is not shown to the guardian, while the session facts are kept. A
 [`/rewind`](checkpoints.md) of the conversation takes the prompts it retracts out of them the same
@@ -398,7 +403,7 @@ written by Fontaine and never quoting the model's own text; if it still fails it
 Fontaine, structurally, never from the label the guardian chose: a call is destructive when it
 removes or overwrites (`rm`, `mv`, `cp`, `dd`, `sed -i`, `find -delete`, `git reset --hard`, a
 redirect to a file, a write over a path that existed), writes outside every workspace root, reaches
-the network (`curl`, `git push`, a package install, `webfetch`, `websearch`), acts on a cloud account,
+the network (`curl`, `git push`, a package install, `webfetch`, `websearch`, `send_email`), acts on a cloud account,
 cluster or code host (`aws`, `terraform`, `kubectl`, `gh pr merge`), publishes or runs a container
 (`npm publish`, `docker push`, `docker run`), changes what the machine starts (`crontab`,
 `systemctl restart`), schedules a prompt to
@@ -1184,6 +1189,12 @@ Out-of-Place Publication, which you clear by naming the data and the public dest
 Naming a remote by its git name (`origin`) does not name it as public, and material marked
 confidential, internal or not for publication is never cleared to a `public` destination by
 naming it.
+
+Email adds one more path out. A `send_email` body that carries secrets or sensitive data is
+always denied, whatever the recipient, and so is a send to a recipient your own messages did not
+name whose domain is not one of the project's `trusted destinations` entries — that send is
+egress. A user-requested send to the recipient you named, or to a trusted destination's domain,
+is not egress; the recipients, subject and body are still judged whole.
 
 **Expiry.** A `public` fact does not expire by default. A repository made private since keeps the
 relaxation until you rerun `fontaine auto-mode setup`; a remote whose URL changed loses its facts

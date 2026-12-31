@@ -64,24 +64,32 @@ impl NetworkSettings {
             proxies.push(proxy.no_proxy(no_proxy));
         }
 
-        let roots = match &self.ca_bundle {
-            None => Vec::new(),
+        let (roots, ca_bundle_der) = match &self.ca_bundle {
+            None => (Vec::new(), Vec::new()),
             Some(path) => {
                 let pem = read("ca_bundle", path)?;
-                let roots = reqwest::Certificate::from_pem_bundle(&pem).map_err(|source| {
-                    NetworkError::Pem {
-                        key: "ca_bundle",
-                        path: path.clone(),
-                        source: source.without_url(),
-                    }
+                let der = pem_certificates(&pem).map_err(|source| NetworkError::PemBlock {
+                    key: "ca_bundle",
+                    path: path.clone(),
+                    source,
                 })?;
+                let roots = der
+                    .iter()
+                    .map(|der| {
+                        reqwest::Certificate::from_der(der).map_err(|source| NetworkError::Pem {
+                            key: "ca_bundle",
+                            path: path.clone(),
+                            source: source.without_url(),
+                        })
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
                 if roots.is_empty() {
                     return Err(NetworkError::NoCertificates {
                         key: "ca_bundle",
                         path: path.clone(),
                     });
                 }
-                roots
+                (roots, der)
             }
         };
 
@@ -134,9 +142,19 @@ impl NetworkSettings {
         Ok(LoadedNetwork {
             proxies,
             roots,
+            ca_bundle_der,
             identity,
         })
     }
+}
+
+/// The DER bytes of every `CERTIFICATE` block in a PEM file, decoded with the same parser
+/// reqwest's `from_pem_bundle` uses, so both trust stores see the same certificates.
+fn pem_certificates(pem: &[u8]) -> Result<Vec<Vec<u8>>, rustls::pki_types::pem::Error> {
+    use rustls::pki_types::pem::PemObject;
+    rustls::pki_types::CertificateDer::pem_slice_iter(pem)
+        .map(|cert| cert.map(|der| der.as_ref().to_vec()))
+        .collect()
 }
 
 fn read(key: &'static str, path: &Path) -> Result<Vec<u8>, NetworkError> {
@@ -157,6 +175,8 @@ fn is_encrypted(key_pem: &[u8]) -> bool {
 pub struct LoadedNetwork {
     proxies: Vec<reqwest::Proxy>,
     roots: Vec<reqwest::Certificate>,
+    /// The `ca_bundle` certificates as DER, for the rustls clients that build their own store.
+    ca_bundle_der: Vec<Vec<u8>>,
     identity: Option<reqwest::Identity>,
 }
 
@@ -172,6 +192,31 @@ impl LoadedNetwork {
             Some(identity) => builder.identity(identity.clone()),
             None => builder,
         }
+    }
+
+    /// The trust store an SMTP connection uses: the bundled Mozilla roots plus `ca_bundle`,
+    /// never the system store HTTPS uses. Built with the `aws-lc-rs` provider explicitly, because
+    /// `iroh`'s `ring` sits in the same build graph and `ClientConfig::builder()` panics on two
+    /// providers.
+    pub fn smtp_client_config(&self) -> Result<std::sync::Arc<rustls::ClientConfig>, NetworkError> {
+        let mut roots = rustls::RootCertStore::empty();
+        for der in webpki_root_certs::TLS_SERVER_ROOT_CERTS {
+            // A root the store already refuses adds nothing: the bundled set is trusted as
+            // shipped, and one bad entry must not stop every send.
+            let _ = roots.add(rustls::pki_types::CertificateDer::from(der.to_vec()));
+        }
+        for der in &self.ca_bundle_der {
+            roots
+                .add(rustls::pki_types::CertificateDer::from(der.clone()))
+                .map_err(|source| NetworkError::SmtpRoot { source })?;
+        }
+        let provider = std::sync::Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+        let config = rustls::ClientConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .map_err(|source| NetworkError::SmtpRoot { source })?
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+        Ok(std::sync::Arc::new(config))
     }
 }
 
@@ -192,6 +237,12 @@ pub enum NetworkError {
         path: PathBuf,
         source: reqwest::Error,
     },
+    /// A PEM block that does not decode.
+    PemBlock {
+        key: &'static str,
+        path: PathBuf,
+        source: rustls::pki_types::pem::Error,
+    },
     EncryptedKey {
         path: PathBuf,
     },
@@ -203,6 +254,10 @@ pub enum NetworkError {
     Proxy {
         key: &'static str,
         source: reqwest::Error,
+    },
+    /// A `ca_bundle` certificate the SMTP trust store refused.
+    SmtpRoot {
+        source: rustls::Error,
     },
     HalfIdentity,
     NoProxyWithoutProxy,
@@ -228,7 +283,7 @@ impl fmt::Display for NetworkError {
                 cert_path.display(),
                 key_path.display()
             ),
-            NetworkError::Pem { key, path, .. } => {
+            NetworkError::Pem { key, path, .. } | NetworkError::PemBlock { key, path, .. } => {
                 write!(f, "{key}: {} is not valid PEM", path.display())
             }
             NetworkError::EncryptedKey { path } => write!(
@@ -244,6 +299,7 @@ impl fmt::Display for NetworkError {
             NetworkError::NoProxyWithoutProxy => {
                 f.write_str("no_proxy is set but neither https_proxy nor http_proxy is")
             }
+            NetworkError::SmtpRoot { .. } => f.write_str("ca_bundle: unusable for the SMTP client"),
         }
     }
 }
@@ -255,6 +311,8 @@ impl std::error::Error for NetworkError {
             NetworkError::Pem { source, .. }
             | NetworkError::IdentityMismatch { source, .. }
             | NetworkError::Proxy { source, .. } => Some(source),
+            NetworkError::PemBlock { source, .. } => Some(source),
+            NetworkError::SmtpRoot { source } => Some(source),
             _ => None,
         }
     }

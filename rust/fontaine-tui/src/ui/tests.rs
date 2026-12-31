@@ -950,6 +950,7 @@ fn runtime() -> (fontaine_sdk::core::agent::AgentRuntime, tempfile::TempDir) {
         settings_file: None,
         cli_rules: Default::default(),
         env: &|_| None,
+        email_credentials: true,
     })
     .unwrap();
     let env: EnvLookup = Arc::new(|_: &str| None);

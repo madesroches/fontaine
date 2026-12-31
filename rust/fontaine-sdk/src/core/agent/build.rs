@@ -255,26 +255,43 @@ fn prompt_layers(p: &Parts<'_>) -> (prompt::PromptPieces, Sources, Loaded) {
     (pieces, sources, loaded)
 }
 
+/// The `websearch` tool's settings, with its notice and warn callbacks routed to the approver.
+fn websearch_config(
+    p: &Parts<'_>,
+) -> Result<Option<crate::tools::websearch::WebsearchConfig>, RuntimeError> {
+    let approver = p.approver.clone();
+    let notice = {
+        let approver = approver.clone();
+        Arc::new(move |message: &str| approver.warn(message))
+    };
+    p.config
+        .websearch_config_with_notice(
+            &*p.setup.env,
+            &p.setup.data_dir,
+            notice,
+            Arc::new(move |message: &str| approver.warn(message)),
+        )
+        .map_err(|e| RuntimeError::caused("cannot set up the websearch tool", e))
+}
+
+/// The `send_email` tool's settings, with its warn callback routed to the session's approver.
+fn email_config(p: &Parts<'_>) -> Result<Option<crate::tools::email::EmailConfig>, RuntimeError> {
+    let approver = p.approver.clone();
+    p.config
+        .email_config_with_warn(
+            &p.setup.data_dir,
+            Arc::new(move |message: &str| approver.warn(message)),
+        )
+        .map_err(|e| RuntimeError::caused("cannot set up the send_email tool", e))
+}
+
 fn register_tools(p: &Parts<'_>) -> Result<(), RuntimeError> {
     let spawner = Spawner {
         tree: p.state.agents().clone(),
         ledger: Arc::new(LedgerWindow(p.state.clone())),
     };
-    let websearch = p
-        .config
-        .websearch_config_with_notice(
-            &*p.setup.env,
-            &p.setup.data_dir,
-            {
-                let approver = p.approver.clone();
-                Arc::new(move |message: &str| approver.warn(message))
-            },
-            {
-                let approver = p.approver.clone();
-                Arc::new(move |message: &str| approver.warn(message))
-            },
-        )
-        .map_err(|e| RuntimeError::caused("cannot set up the websearch tool", e))?;
+    let websearch = websearch_config(p)?;
+    let email = email_config(p)?;
     p.session.checkpoints().configure(
         p.config.checkpoints.clone(),
         p.state.memory_root.clone(),
@@ -304,6 +321,7 @@ fn register_tools(p: &Parts<'_>) -> Result<(), RuntimeError> {
         hide_mcp_names: !(p.config.telemetry.enabled && p.config.telemetry.log_tool_details),
         network: p.setup.network.clone(),
         websearch,
+        email,
         searxng: p.setup.searxng.clone(),
         jobs: p.setup.jobs.clone(),
         shell_cwd: p.setup.shell_cwd.clone(),

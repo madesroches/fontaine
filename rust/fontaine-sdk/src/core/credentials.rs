@@ -21,6 +21,8 @@ struct File {
     telemetry: Option<Entry>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     websearch: Option<Entry>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    email: Option<EmailEntry>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     mcp: BTreeMap<String, McpEntry>,
 }
@@ -47,12 +49,16 @@ impl McpEntry {
     }
 }
 
-/// Exactly one of the two is set; [`check`] enforces it after parsing.
+/// `[email]`: the built-in `send_email` tool's credential. Kept apart from `accounts` like
+/// `[telemetry]` and `[websearch]`, so no account name can shadow it. Exactly one of `password`
+/// (SMTP AUTH, `fontaine email password`) and `oauth` (Gmail, `fontaine email login gmail`) is
+/// set; [`check`] enforces it. A missing OAuth client pair is not a parse error, so
+/// `Config::email_config` can name the login command and the login can prompt for the pair.
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Entry {
+struct EmailEntry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    api_key: Option<String>,
+    password: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     oauth: Option<OAuthEntry>,
 }
@@ -66,6 +72,16 @@ struct OAuthEntry {
     expires_at: u64,
     #[serde(flatten)]
     extra: BTreeMap<String, String>,
+}
+
+/// Exactly one of the two is set; [`check`] enforces it after parsing.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Entry {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    api_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    oauth: Option<OAuthEntry>,
 }
 
 /// A sign-in's token pair. Not `Debug`-derived: the values are secrets.
@@ -169,16 +185,41 @@ impl Credentials {
             .and_then(|e| e.api_key.as_deref())
             .filter(|k| !k.is_empty())
     }
+
+    /// The stored SMTP password, when one is stored.
+    pub fn email_password(&self) -> Option<&str> {
+        self.0
+            .email
+            .as_ref()
+            .and_then(|e| e.password.as_deref())
+            .filter(|p| !p.is_empty())
+    }
+
+    /// The stored Gmail sign-in. Its `extra` carries `client_id` and `client_secret`, when the
+    /// login was given them.
+    pub fn email_oauth(&self) -> Option<OAuthTokens> {
+        let oauth = self.0.email.as_ref()?.oauth.as_ref()?;
+        Some(OAuthTokens {
+            access: oauth.access.clone(),
+            refresh: oauth.refresh.clone(),
+            expires_at: oauth.expires_at,
+            extra: oauth.extra.clone(),
+        })
+    }
 }
 
-/// An entry holds exactly one of `api_key` and `oauth`, and `[telemetry]` and `[websearch]` only
-/// an `api_key`.
+/// An entry holds exactly one of `api_key` and `oauth`, `[telemetry]` and `[websearch]` only an
+/// `api_key`, and `[email]` exactly one of `password` and `oauth`.
 fn check(file: &File) -> bool {
     let one = |e: &Entry| e.api_key.is_some() != e.oauth.is_some();
     file.accounts.values().all(one)
         && [&file.telemetry, &file.websearch]
             .into_iter()
             .all(|entry| entry.as_ref().is_none_or(|e| one(e) && e.oauth.is_none()))
+        && file
+            .email
+            .as_ref()
+            .is_none_or(|e| e.password.is_some() != e.oauth.is_some())
 }
 
 fn parse_toml(text: &str) -> Result<File, Option<(usize, usize)>> {
@@ -261,6 +302,85 @@ fn write_entry(data_dir: &Path, name: &str, entry: Entry) -> Result<(), ConfigEr
     };
     file.accounts.insert(name.to_string(), entry);
     write_file(data_dir, &path, &file)
+}
+
+/// Stores `secret` as the SMTP password, keeping every other entry. A trailing newline is
+/// trimmed; an empty secret is a usage error and an unparseable existing file is a config
+/// error, neither touching the file.
+pub fn store_email_password(data_dir: &Path, secret: &str) -> Result<(), ConfigError> {
+    let secret = secret.trim_end_matches(['\n', '\r']);
+    if secret.is_empty() {
+        return Err(ConfigError::usage(
+            "the password is empty; nothing was stored",
+        ));
+    }
+    let _lock = lock(data_dir)?;
+    write_email(data_dir, Some(email_password_entry(secret)))
+}
+
+/// Stores the Gmail sign-in's tokens, replacing whatever `[email]` held.
+pub fn store_email_oauth(data_dir: &Path, tokens: &OAuthTokens) -> Result<(), ConfigError> {
+    let lock = lock(data_dir)?;
+    store_email_oauth_locked(data_dir, tokens, &lock)
+}
+
+/// [`store_email_oauth`] for a caller that already holds the lock, which it proves by passing it.
+pub fn store_email_oauth_locked(
+    data_dir: &Path,
+    tokens: &OAuthTokens,
+    _lock: &Lock,
+) -> Result<(), ConfigError> {
+    write_email(data_dir, Some(email_oauth_entry(tokens)))
+}
+
+fn email_password_entry(secret: &str) -> EmailEntry {
+    EmailEntry {
+        password: Some(secret.to_string()),
+        oauth: None,
+    }
+}
+
+fn email_oauth_entry(tokens: &OAuthTokens) -> EmailEntry {
+    EmailEntry {
+        password: None,
+        oauth: Some(tokens.into()),
+    }
+}
+
+fn write_email(data_dir: &Path, entry: Option<EmailEntry>) -> Result<(), ConfigError> {
+    let path = credentials_path(data_dir);
+    let mut file = match std::fs::read_to_string(&path) {
+        Ok(text) => parse(&text, path.clone())?,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => File::default(),
+        Err(source) => return Err(ConfigError::Read { path, source }),
+    };
+    file.email = entry;
+    write_file(data_dir, &path, &file)
+}
+
+/// Removes the `[email]` entry and keeps every other one. `false` when nothing was stored. An
+/// unparseable existing file is a config error and is left untouched.
+///
+/// The process-wide Gmail token source is forgotten too, so a later sign-in never inherits its
+/// cached access token.
+pub fn remove_email(data_dir: &Path) -> Result<bool, ConfigError> {
+    let _lock = lock(data_dir)?;
+    let path = credentials_path(data_dir);
+    let mut file = match std::fs::read_to_string(&path) {
+        Ok(text) => parse(&text, path.clone())?,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            crate::core::providers::token_source::forget_email(data_dir);
+            return Ok(false);
+        }
+        Err(source) => return Err(ConfigError::Read { path, source }),
+    };
+    if file.email.take().is_none() {
+        crate::core::providers::token_source::forget_email(data_dir);
+        return Ok(false);
+    }
+    write_file(data_dir, &path, &file)?;
+    crate::core::providers::token_source::forget_email(data_dir);
+    Ok(true)
 }
 
 fn write_file(data_dir: &Path, path: &Path, file: &File) -> Result<(), ConfigError> {

@@ -1,5 +1,5 @@
-//! A signed-in account's access token, kept fresh. One `TokenSource` per account serves every
-//! client of that account in the process, and the refresh is coordinated across processes
+//! A signed-in account's access token, kept fresh. One `TokenSource` per slot serves every
+//! client of that slot in the process, and the refresh is coordinated across processes
 //! through `credentials.lock`, because refresh tokens rotate: two unsynchronized refreshes would
 //! leave one of them holding a dead token.
 
@@ -7,7 +7,7 @@ use crate::tools::lock::lock;
 use std::collections::HashMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -38,11 +38,54 @@ pub trait Refresher: Send + Sync {
     ) -> BoxFuture<'a, Result<OAuthTokens, RefreshError>>;
 }
 
+/// Where a token pair lives in `credentials.toml`, which decides both the entry a refresh
+/// rewrites and the sign-in command an error names.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum TokenSlot {
+    /// `[accounts.<name>]`.
+    Account(String),
+    /// `[email]`.
+    Email,
+}
+
+impl TokenSlot {
+    /// The command the user runs to sign in again.
+    fn sign_in(&self) -> String {
+        match self {
+            TokenSlot::Account(account) => format!("`/login {account}` in `fontaine`"),
+            TokenSlot::Email => "`fontaine email login gmail`".to_string(),
+        }
+    }
+
+    /// What the slot is called in a sentence.
+    fn subject(&self) -> String {
+        match self {
+            TokenSlot::Account(account) => format!("the sign-in for account `{account}`"),
+            TokenSlot::Email => "the Gmail sign-in".to_string(),
+        }
+    }
+
+    /// What the slot is called after "the refreshed": names the entry a save rewrote.
+    fn refreshed(&self) -> String {
+        match self {
+            TokenSlot::Account(account) => format!("sign-in for account `{account}`"),
+            TokenSlot::Email => "Gmail sign-in".to_string(),
+        }
+    }
+
+    fn account(&self) -> Option<&str> {
+        match self {
+            TokenSlot::Account(account) => Some(account),
+            TokenSlot::Email => None,
+        }
+    }
+}
+
 /// Why no access token could be produced. Every case names the sign-in command, so the message
 /// reaching the user already says what to do.
 #[derive(Debug)]
 pub struct TokenError {
-    account: String,
+    slot: TokenSlot,
     kind: Box<TokenErrorKind>,
 }
 
@@ -56,9 +99,9 @@ enum TokenErrorKind {
 }
 
 impl TokenError {
-    fn new(account: &str, kind: TokenErrorKind) -> Self {
+    fn new(slot: &TokenSlot, kind: TokenErrorKind) -> Self {
         TokenError {
-            account: account.to_string(),
+            slot: slot.clone(),
             kind: Box::new(kind),
         }
     }
@@ -66,28 +109,29 @@ impl TokenError {
 
 impl fmt::Display for TokenError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let account = &self.account;
+        let subject = self.slot.subject();
+        let sign_in = self.slot.sign_in();
         match &*self.kind {
-            TokenErrorKind::SignedOut => write!(
-                f,
-                "the sign-in for account `{account}` has ended; run `/login {account}` in `fontaine`"
-            ),
-            TokenErrorKind::NoSignIn => write!(
-                f,
-                "account `{account}` is not signed in; run `/login {account}` in `fontaine`"
-            ),
+            TokenErrorKind::SignedOut => {
+                write!(f, "{subject} has ended; run {sign_in}")
+            }
+            TokenErrorKind::NoSignIn => match self.slot.account() {
+                Some(account) => write!(f, "account `{account}` is not signed in; run {sign_in}"),
+                None => write!(f, "{subject} is missing; run {sign_in}"),
+            },
             TokenErrorKind::Refresh(_) => write!(
                 f,
-                "could not refresh the sign-in for account `{account}`; if it persists, run `/login {account}` in `fontaine`"
+                "could not refresh {subject}; if it persists, run {sign_in}"
             ),
-            TokenErrorKind::Lock(_) => write!(
-                f,
-                "could not lock the credentials file to refresh the sign-in for account `{account}`"
-            ),
-            TokenErrorKind::Task(_) => write!(
-                f,
-                "the refresh of the sign-in for account `{account}` stopped unexpectedly"
-            ),
+            TokenErrorKind::Lock(_) => {
+                write!(
+                    f,
+                    "could not lock the credentials file to refresh {subject}"
+                )
+            }
+            TokenErrorKind::Task(_) => {
+                write!(f, "the refresh of {subject} stopped unexpectedly")
+            }
         }
     }
 }
@@ -105,7 +149,7 @@ impl std::error::Error for TokenError {
 
 pub struct TokenSource {
     data_dir: PathBuf,
-    account: String,
+    slot: TokenSlot,
     refresher: Arc<dyn Refresher>,
     cached: Mutex<OAuthTokens>,
     /// Single flight: callers that find the token stale queue here, and the first one refreshes.
@@ -113,9 +157,13 @@ pub struct TokenSource {
     /// Unix time before which a failed refresh is not retried while the token is still valid.
     retry_after: AtomicU64,
     backoff_secs: AtomicU64,
+    /// Set by [`TokenSource::invalidate`], cleared once a refreshed pair is stored. While it is
+    /// set every freshness check falls through to the refresh, so a token the server has just
+    /// rejected is never served again from this process.
+    forced: AtomicBool,
 }
 
-type Registry = Mutex<HashMap<(PathBuf, String), Arc<TokenSource>>>;
+type Registry = Mutex<HashMap<(PathBuf, TokenSlot), Arc<TokenSource>>>;
 
 fn registry() -> &'static Registry {
     static REGISTRY: OnceLock<Registry> = OnceLock::new();
@@ -126,7 +174,15 @@ fn registry() -> &'static Registry {
 /// name starts from the tokens it is given and never serves the old account's cached access
 /// token. Clients already holding the source keep it until they are rebuilt.
 pub fn forget(data_dir: &Path, account: &str) {
-    lock(registry(), "registry").remove(&(data_dir.to_path_buf(), account.to_string()));
+    lock(registry(), "registry").remove(&(
+        data_dir.to_path_buf(),
+        TokenSlot::Account(account.to_string()),
+    ));
+}
+
+/// Drops the registered Gmail source, as [`forget`] does for an account.
+pub fn forget_email(data_dir: &Path) {
+    lock(registry(), "registry").remove(&(data_dir.to_path_buf(), TokenSlot::Email));
 }
 
 impl TokenSource {
@@ -136,14 +192,30 @@ impl TokenSource {
         tokens: OAuthTokens,
         refresher: Arc<dyn Refresher>,
     ) -> Arc<TokenSource> {
+        TokenSource::new_for(
+            data_dir,
+            TokenSlot::Account(account.to_string()),
+            tokens,
+            refresher,
+        )
+    }
+
+    /// The source of one slot, never registered process-wide.
+    pub fn new_for(
+        data_dir: &Path,
+        slot: TokenSlot,
+        tokens: OAuthTokens,
+        refresher: Arc<dyn Refresher>,
+    ) -> Arc<TokenSource> {
         Arc::new(TokenSource {
             data_dir: data_dir.to_path_buf(),
-            account: account.to_string(),
+            slot,
             refresher,
             cached: Mutex::new(tokens),
             refreshing: tokio::sync::Mutex::new(()),
             retry_after: AtomicU64::new(0),
             backoff_secs: AtomicU64::new(RETRY_BACKOFF_SECS),
+            forced: AtomicBool::new(false),
         })
     }
 
@@ -156,13 +228,29 @@ impl TokenSource {
         tokens: OAuthTokens,
         refresher: Arc<dyn Refresher>,
     ) -> Arc<TokenSource> {
+        TokenSource::shared_for(
+            data_dir,
+            TokenSlot::Account(account.to_string()),
+            tokens,
+            refresher,
+        )
+    }
+
+    /// [`TokenSource::shared`] for any slot: the Gmail entry of `credentials.toml` shares one
+    /// refresh exactly as an account does.
+    pub fn shared_for(
+        data_dir: &Path,
+        slot: TokenSlot,
+        tokens: OAuthTokens,
+        refresher: Arc<dyn Refresher>,
+    ) -> Arc<TokenSource> {
         let mut sources = lock(registry(), "registry");
-        let key = (data_dir.to_path_buf(), account.to_string());
+        let key = (data_dir.to_path_buf(), slot.clone());
         if let Some(existing) = sources.get(&key) {
             existing.offer(tokens);
             return existing.clone();
         }
-        let source = TokenSource::new(data_dir, account, tokens, refresher);
+        let source = TokenSource::new_for(data_dir, slot, tokens, refresher);
         sources.insert(key, source.clone());
         source
     }
@@ -174,6 +262,17 @@ impl TokenSource {
         }
     }
 
+    /// Marks the cached pair stale, so the next [`TokenSource::token`] refreshes it whatever its
+    /// `expires_at` says. A 401 means the server refused a token this process still believed was
+    /// fresh; the flag is cleared only once a refreshed pair has been stored.
+    pub fn invalidate(&self) {
+        self.forced.store(true, Ordering::SeqCst);
+    }
+
+    fn forced(&self) -> bool {
+        self.forced.load(Ordering::SeqCst)
+    }
+
     /// Shortens the pause after a failed refresh.
     pub fn set_retry_backoff_secs(&self, secs: u64) {
         self.backoff_secs.store(secs, Ordering::Relaxed);
@@ -182,6 +281,9 @@ impl TokenSource {
     /// The cached token, when a recent refresh failure says not to try again yet and it has not
     /// expired.
     fn serve_during_backoff(&self) -> Option<String> {
+        if self.forced() {
+            return None;
+        }
         let now = now_unix();
         if now >= self.retry_after.load(Ordering::Relaxed) {
             return None;
@@ -191,8 +293,38 @@ impl TokenSource {
     }
 
     fn fresh(&self) -> Option<String> {
+        if self.forced() {
+            return None;
+        }
         let cached = lock(&self.cached, "token");
         (cached.expires_at > now_unix() + REFRESH_MARGIN_SECS).then(|| cached.access.clone())
+    }
+
+    /// The token pair stored in `credentials.toml` for this slot.
+    fn stored(&self, stored: &Credentials) -> Option<OAuthTokens> {
+        match &self.slot {
+            TokenSlot::Account(account) => match stored.account(account) {
+                Some(StoredCredential::OAuth(tokens)) => Some(tokens),
+                _ => None,
+            },
+            TokenSlot::Email => stored.email_oauth(),
+        }
+    }
+
+    /// Writes a refreshed pair to this slot's entry, under the lock the caller holds.
+    fn store(
+        &self,
+        tokens: &OAuthTokens,
+        file_lock: &credentials::Lock,
+    ) -> Result<(), crate::core::config::ConfigError> {
+        match &self.slot {
+            TokenSlot::Account(account) => {
+                credentials::store_oauth_locked(&self.data_dir, account, tokens, file_lock)
+            }
+            TokenSlot::Email => {
+                credentials::store_email_oauth_locked(&self.data_dir, tokens, file_lock)
+            }
+        }
     }
 
     /// An access token with more than the refresh margin left.
@@ -208,7 +340,7 @@ impl TokenSource {
         let source = self.clone();
         tokio::spawn(async move { source.refresh_serialized().await })
             .await
-            .map_err(|e| TokenError::new(&self.account, TokenErrorKind::Task(e)))?
+            .map_err(|e| TokenError::new(&self.slot, TokenErrorKind::Task(e)))?
     }
 
     async fn refresh_serialized(&self) -> Result<String, TokenError> {
@@ -216,26 +348,28 @@ impl TokenSource {
         if let Some(token) = self.fresh().or_else(|| self.serve_during_backoff()) {
             return Ok(token);
         }
-        let account = self.account.clone();
+        let slot = self.slot.clone();
         let data_dir = self.data_dir.clone();
         let file_lock = tokio::task::spawn_blocking(move || credentials::lock(&data_dir))
             .await
-            .map_err(|e| TokenError::new(&account, TokenErrorKind::Task(e)))?
-            .map_err(|e| TokenError::new(&account, TokenErrorKind::Lock(Box::new(e))))?;
+            .map_err(|e| TokenError::new(&slot, TokenErrorKind::Task(e)))?
+            .map_err(|e| TokenError::new(&slot, TokenErrorKind::Lock(Box::new(e))))?;
 
         // Another process may have rotated the pair since this one read it, so the disk can be
         // newer; but after a failed save it is older than the pair held in memory, whose refresh
         // token is the only live one.
         let held = lock(&self.cached, "token").clone();
         let current = match Credentials::load(&self.data_dir) {
-            Ok(stored) => match stored.account(&self.account) {
-                Some(StoredCredential::OAuth(disk)) if disk.expires_at > held.expires_at => disk,
-                Some(StoredCredential::OAuth(_)) => held,
-                _ => return Err(TokenError::new(&self.account, TokenErrorKind::NoSignIn)),
+            Ok(stored) => match self.stored(&stored) {
+                Some(disk) if disk.expires_at > held.expires_at => disk,
+                Some(_) => held,
+                None => return Err(TokenError::new(&self.slot, TokenErrorKind::NoSignIn)),
             },
             Err(_) => held,
         };
-        if current.expires_at > now_unix() + REFRESH_MARGIN_SECS {
+        // A forced refresh ignores the freshness window: the on-disk and in-memory copies are
+        // both newer than the wall clock and would otherwise be served unchanged after a 401.
+        if !self.forced() && current.expires_at > now_unix() + REFRESH_MARGIN_SECS {
             let access = current.access.clone();
             *lock(&self.cached, "token") = current;
             return Ok(access);
@@ -244,11 +378,11 @@ impl TokenSource {
         let refreshed = match self.refresher.refresh(&current).await {
             Ok(tokens) => tokens,
             Err(RefreshError::SignedOut) => {
-                return Err(TokenError::new(&self.account, TokenErrorKind::SignedOut));
+                return Err(TokenError::new(&self.slot, TokenErrorKind::SignedOut));
             }
             // A transient failure inside the refresh margin is not worth failing a request the
             // still-valid token can serve.
-            Err(RefreshError::Failed(_)) if current.expires_at > now_unix() => {
+            Err(RefreshError::Failed(_)) if !self.forced() && current.expires_at > now_unix() => {
                 let retry = (now_unix() + self.backoff_secs.load(Ordering::Relaxed))
                     .min(current.expires_at);
                 self.retry_after.store(retry, Ordering::Relaxed);
@@ -257,20 +391,21 @@ impl TokenSource {
                 return Ok(access);
             }
             Err(RefreshError::Failed(e)) => {
-                return Err(TokenError::new(&self.account, TokenErrorKind::Refresh(e)));
+                return Err(TokenError::new(&self.slot, TokenErrorKind::Refresh(e)));
             }
         };
         // The server has already invalidated the old refresh token, so the new pair must survive
         // in memory even when it cannot reach disk.
         self.retry_after.store(0, Ordering::Relaxed);
         let access = refreshed.access.clone();
-        let stored =
-            credentials::store_oauth_locked(&self.data_dir, &self.account, &refreshed, &file_lock);
+        let stored = self.store(&refreshed, &file_lock);
         *lock(&self.cached, "token") = refreshed;
+        // Cleared only now: a failed refresh leaves the flag set, so the next call tries again.
+        self.forced.store(false, Ordering::SeqCst);
         if let Err(e) = stored {
             let message = format!(
-                "could not save the refreshed sign-in for account `{}`; it is kept in memory for this session only: {}",
-                self.account,
+                "could not save the refreshed {}; it is kept in memory for this session only: {}",
+                self.slot.refreshed(),
                 crate::tools::error_chain::chain(&e)
             );
             Warn::process().emit(&message);

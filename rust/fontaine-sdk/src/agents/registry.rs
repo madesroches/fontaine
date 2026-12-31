@@ -340,9 +340,13 @@ const REVIEWER_SHELL: [&str; 11] = [
 
 const REVIEWER_PROMPT: &str = "You are a reviewer. Review the change you were pointed at: read the code, run the allowed commands to check it, and report your findings with file and line. Do not fix anything, and do not try to work around a command that is refused. Run each command bare, with no pipes, redirects or `2>&1`, and do not trim output with `tail` or `head`: a command with any of them is refused.";
 
-/// Tools only the user's session has: it alone drafts bug reports, and a child consulting the
-/// advisor would multiply its spend and what leaves for the second provider.
-const ROOT_ONLY: &[&str] = &[crate::tools::descriptor::DRAFT_BUG_REPORT, "advisor"];
+/// Tools only the user's session has: it alone drafts bug reports, consults the advisor (a child
+/// doing so would multiply its spend and what leaves for the second provider) and sends email.
+const ROOT_ONLY: &[&str] = &[
+    crate::tools::descriptor::DRAFT_BUG_REPORT,
+    "advisor",
+    crate::tools::email::NAME,
+];
 
 #[derive(Clone, Debug, Default)]
 pub struct AgentTypes {
@@ -656,6 +660,28 @@ mod tests {
             );
         }
         assert!(types.get("fork").is_some());
+        assert!(types.get("named").is_some());
+    }
+
+    #[test]
+    fn no_subagent_gets_send_email_even_when_its_type_lists_it() {
+        let parent = names(&["read", "send_email"]);
+        let mut types = AgentTypes::builtin();
+        let mut open = types.get("worker").unwrap().clone();
+        open.name = "open".into();
+        open.tools = None;
+        types.insert(open);
+        let mut named = types.get("worker").unwrap().clone();
+        named.name = "named".into();
+        named.tools = Some(names(&["read", "send_email"]));
+        types.insert(named);
+        for ty in types.iter() {
+            assert!(
+                !ty.toolset(&parent).contains(&"send_email".to_string()),
+                "{}",
+                ty.name
+            );
+        }
         assert!(types.get("named").is_some());
     }
 

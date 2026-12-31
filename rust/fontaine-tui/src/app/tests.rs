@@ -3711,6 +3711,7 @@ fn config_panel() -> ConfigPanel {
         settings_file: None,
         cli_rules: Default::default(),
         env: &|_| None,
+        email_credentials: true,
     })
     .unwrap();
     let running = fontaine_sdk::core::config_catalog::Running {

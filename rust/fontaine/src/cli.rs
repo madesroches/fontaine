@@ -234,6 +234,8 @@ pub enum Command {
     Doctor(DoctorArgs),
     /// Add, list, show and remove MCP servers
     Mcp(McpArgs),
+    /// Sign in to, set the password for, or sign out of the built-in `send_email` tool
+    Email(EmailArgs),
     /// Update this installation to the newest build on the channel it was installed from
     Update(UpdateArgs),
     /// Internal: applies a staged update once nothing runs from the install (Windows)
@@ -447,6 +449,34 @@ pub struct McpRemoveArgs {
 pub struct McpLoginArgs {
     #[arg(value_name = "NAME")]
     pub name: String,
+}
+
+#[derive(Args, Debug, Clone)]
+pub struct EmailArgs {
+    #[command(subcommand)]
+    pub action: EmailAction,
+}
+
+#[derive(Subcommand, Debug, Clone)]
+pub enum EmailAction {
+    /// Sign in with a send-only Gmail grant (loopback OAuth) and store the tokens
+    Login(EmailLoginArgs),
+    /// Store the SMTP password for `[email] username` (typed at a hidden prompt)
+    Password,
+    /// Delete the stored email credential
+    Logout,
+}
+
+#[derive(Args, Debug, Clone)]
+pub struct EmailLoginArgs {
+    /// The provider to sign in to
+    #[arg(value_name = "PROVIDER")]
+    pub provider: EmailProviderArg,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+pub enum EmailProviderArg {
+    Gmail,
 }
 
 #[derive(Args, Debug, Clone)]

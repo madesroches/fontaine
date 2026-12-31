@@ -1170,6 +1170,76 @@ pub struct WebsearchSection {
     pub timeout_secs: Option<u64>,
 }
 
+/// Which mail provider `[email]` sends through.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum EmailProvider {
+    Gmail,
+    Smtp,
+}
+
+impl EmailProvider {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            EmailProvider::Gmail => "gmail",
+            EmailProvider::Smtp => "smtp",
+        }
+    }
+}
+
+/// How an SMTP connection is encrypted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum EmailTls {
+    /// TLS from the first byte; port 465 when unset.
+    Implicit,
+    /// Plain until `STARTTLS`; port 587 when unset.
+    Starttls,
+    /// Never encrypted; port 25 when unset. Refused with a `username`.
+    Plaintext,
+}
+
+impl EmailTls {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            EmailTls::Implicit => "implicit",
+            EmailTls::Starttls => "starttls",
+            EmailTls::Plaintext => "plaintext",
+        }
+    }
+
+    /// The port this encryption mode uses when `port` is unset.
+    pub fn default_port(self) -> u16 {
+        match self {
+            EmailTls::Implicit => 465,
+            EmailTls::Starttls => 587,
+            EmailTls::Plaintext => 25,
+        }
+    }
+}
+
+/// `[email]`: the built-in `send_email` tool. No endpoint, proxy, password or token key exists:
+/// the credential lives only in `credentials.toml`, written by `fontaine email login gmail` or
+/// `fontaine email password`.
+#[derive(Clone, Debug, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct EmailSection {
+    /// `"gmail"` or `"smtp"`; unset means `"smtp"` when `host` is set.
+    pub provider: Option<EmailProvider>,
+    /// `provider = "smtp"` only: the relay's host name.
+    pub host: Option<String>,
+    /// `provider = "smtp"` only: the relay's port; 465, 587 or 25 by `tls` when unset.
+    pub port: Option<u16>,
+    /// `provider = "smtp"` only: `"implicit"` when unset.
+    pub tls: Option<EmailTls>,
+    /// The mailbox mail is sent from: `addr` or `Name <addr>`.
+    pub from: Option<String>,
+    /// `provider = "smtp"` only: the SMTP AUTH username; omit for a relay with no auth.
+    pub username: Option<String>,
+    /// How long one send may take, in seconds; 30 when unset, 1 to 600.
+    pub timeout_secs: Option<u64>,
+}
+
 /// A terminal colour theme, by name.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, JsonSchema)]
 #[serde(rename_all = "kebab-case")]
@@ -1378,6 +1448,7 @@ pub struct Settings {
     pub remote: Option<RemoteSection>,
     pub telemetry: Option<TelemetrySection>,
     pub websearch: Option<WebsearchSection>,
+    pub email: Option<EmailSection>,
     pub env: Option<BTreeMap<String, EnvValue>>,
     pub keybindings: Option<BTreeMap<String, String>>,
 }

@@ -500,6 +500,27 @@ fn summary_parts(tool: &str, args: &Value) -> (String, Option<Vec<&'static str>>
         }),
         "webfetch" => text("url").map(|url| (url.to_string(), Some(vec!["url"]))),
         "websearch" => text("query").map(|query| (query.to_string(), Some(vec!["query"]))),
+        // The human approves what will be sent: the recipients and the subject are on the line,
+        // and cc, bcc, body and html stay in the argument rows below it.
+        "send_email" => args
+            .get("to")
+            .and_then(Value::as_array)
+            .map(|to| {
+                to.iter()
+                    .filter_map(Value::as_str)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            })
+            .filter(|to| !to.is_empty())
+            .map(|to| {
+                let mut shown = vec!["to"];
+                let mut line = format!("to {to}");
+                if let Some(subject) = text("subject") {
+                    shown.push("subject");
+                    line.push_str(&format!(" — \"{subject}\""));
+                }
+                (line, Some(shown))
+            }),
         "memory" => {
             text("topic").map(|topic| (format!("memory note: {topic}"), Some(vec!["topic"])))
         }
@@ -788,6 +809,13 @@ mod tests {
             "https://a"
         );
         assert_eq!(summarize("websearch", &json!({"query": "q"})), "q");
+        assert_eq!(
+            summarize(
+                "send_email",
+                &json!({"to": ["alice@example.com", "bob@example.com"], "subject": "Q3 report", "body": "hi"})
+            ),
+            "to alice@example.com, bob@example.com — \"Q3 report\""
+        );
         assert_eq!(
             summarize("memory", &json!({"topic": "T", "content": "c"})),
             "memory note: T"

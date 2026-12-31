@@ -90,6 +90,7 @@ impl World {
             settings_file: settings,
             cli_rules: Default::default(),
             env,
+            email_credentials: true,
         })
     }
 
