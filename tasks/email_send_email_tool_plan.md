@@ -104,9 +104,11 @@ timeout_secs = 30                 # default 30, 1..=600
   them is an unknown-key parse error (exit 2), and no email credential is ever read from the
   environment.
 - `[email]` absent: no checks, no tool. `[email]` present with a malformed combination: exit 2.
-- Cross-key with `[network]`: `provider = "smtp"` fails at load when `https_proxy` or `http_proxy`
-  is set, or when `HTTPS_PROXY`, `HTTP_PROXY` or `ALL_PROXY` is set in the environment (read through
-  `LoadParams.env` in `post_merge_checks`), with the message "proxy settings do not apply to SMTP;
+- Cross-key with `[network]`: `provider = "smtp"` fails at load when `[network]`'s `https_proxy` or
+  `http_proxy` is set, or when `HTTPS_PROXY`/`https_proxy`, `HTTP_PROXY`/`http_proxy` or
+  `ALL_PROXY`/`all_proxy` is set in the environment (read through `LoadParams.env` in
+  `post_merge_checks`, matching `PROXY_ENV` in `core/providers/claude_subscription/cli.rs`), with
+  the message "proxy settings do not apply to SMTP;
   unset them or use `provider = \"gmail\"`" — the Gmail path reaches the network through
   `build_client`, which honors those environment variables, so an SMTP path that ignored them would
   send direct while the rest of the session is proxied. It also fails when `client_cert`/`client_key`
@@ -444,8 +446,9 @@ run `fontaine email login gmail`" — keeping the `TokenError` chain as `source(
   `environ` and every child inherits it, so there is no `password_env`/`token_env` key and none is
   invented. Automation provisions the file.
 - **SMTP refuses `[network]` and environment proxies and client certs instead of ignoring them.**
-  Going direct when the user configured a proxy — in `[network]` or in `HTTPS_PROXY`/`HTTP_PROXY`/
-  `ALL_PROXY`, which the Gmail path honors through `build_client` — would silently escape their
+  Going direct when the user configured a proxy — in `[network]` or in `HTTPS_PROXY`/`https_proxy`/
+  `HTTP_PROXY`/`http_proxy`/`ALL_PROXY`/`all_proxy`, which the Gmail path honors through
+  `build_client` — would silently escape their
   network policy; HTTP CONNECT is more code than v1 needs. `ca_bundle` is honored (the relay may use a corporate CA), and the
   SMTP handshake trusts the bundled Mozilla roots plus `ca_bundle`, not the system store HTTPS
   uses: a relay signed by a CA that is only in the system store needs `ca_bundle`.
@@ -480,10 +483,12 @@ run `fontaine email login gmail`" — keeping the `TokenError` chain as `source(
   and the CI provisioning note — there rewriting "There is no command-line way to store a
   credential" and "A sign-in that has ended is reported with the `/login` command to run again",
   which are wrong for email (`fontaine email login gmail` / `fontaine email password`, and the
-  email token error names that command); the `[network]` note (`ca_bundle` applies to SMTP, whose
-  trust store is the bundled Mozilla roots plus `ca_bundle` and not the system store, so a relay
-  signed by a private CA needs `ca_bundle`; proxy keys and `HTTPS_PROXY`/`HTTP_PROXY`/`ALL_PROXY`
-  and client-cert keys are refused with `provider = "smtp"`); the Google Cloud prerequisites — a
+  email token error names that command); update the `### [network]` section: add the Gmail path to
+  its list of covered HTTP clients, and state that SMTP honors `ca_bundle` only, trusting the
+  bundled Mozilla roots plus `ca_bundle` instead of the system store, so a relay signed by a
+  private CA needs `ca_bundle`; proxy keys and
+  `HTTPS_PROXY`/`https_proxy`, `HTTP_PROXY`/`http_proxy`, `ALL_PROXY`/`all_proxy` and client-cert
+  keys are refused with `provider = "smtp"`; the Google Cloud prerequisites — a
   Desktop-app OAuth client, Google Auth Platform **Personal** audience mode (single account, no
   verification, exempt from the 7-day cap) or an External app in Production, and that an External
   + Testing client needs a weekly re-login; `from` must be the signed-in Gmail account or one of
@@ -526,8 +531,9 @@ Unit tests (no live APIs):
   `username`, empty `from`, bad mailbox, port range, the default port per `tls`, timeout range);
   `[email] password = "…"` and `password_env` are parse errors (exit 2); `[email]` is refused from
   project and project-local scopes and accepted from user and `--settings`; `smtp` with
-  `https_proxy`, `http_proxy`, `client_cert` or an `HTTPS_PROXY`/`HTTP_PROXY`/`ALL_PROXY` in the
-  lookup environment is a load error; `gmail` with a proxy is accepted.
+  `https_proxy`, `http_proxy`, `client_cert` or an `HTTPS_PROXY`/`https_proxy`, `HTTP_PROXY`/
+  `http_proxy` or `ALL_PROXY`/`all_proxy` in the lookup environment is a load error; `gmail` with
+  a proxy is accepted.
 - **Credentials** (`core/credentials.rs`, `tests/credentials.rs`, `tests/credentials_oauth.rs`):
   `[email]` password and OAuth round-trip; exactly-one rule; an OAuth entry without the client
   pair loads and is rejected by `Config::email_config` naming `fontaine email login gmail`; a
@@ -560,8 +566,8 @@ Unit tests (no live APIs):
   `tests/core_choke_point.rs`): the `send_email` row is pinned and `FONTAINE_ONLY` includes it.
   `tests/tools_choke_point.rs`'s `EXPECTED` table stays at its 14 entries (the fixtures there only
   gain `email: None`), because `send_email` is config-gated and absent from a registry built
-  without `[email]`; `tests/core_choke_point.rs`'s `TOOLS` filter and its `built_ins` table both
-  gain `send_email` beside `websearch`, `lsp` and `powershell`, and a config-gated test mirroring
+  without `[email]`; `tests/core_choke_point.rs`'s `TOOLS` filter gains `send_email` beside
+  `websearch`, `lsp` and `powershell`, and a config-gated test mirroring
   `a_configured_backend_adds_exactly_websearch_with_its_descriptor_class` sets
   `RegistryParams.email` and asserts the delta is exactly `["send_email"]` at
   `RiskClass::Arbitrary`. `agents/registry.rs` tests: no child toolset contains `send_email`, with
