@@ -35,9 +35,10 @@ whatever modes the model left inside it.
 
 ## Design
 
-The repair lives in `owner_only::remove_dir_all_retrying` — the one helper every tree removal
-goes through — rather than in `scratch.rs`: "removes the directory tree at `path`" is the same
-contract for all callers, and a read-only tree is not unique to scratch.
+The repair lives in `owner_only::remove_dir_all_retrying` — the helper the scratch directory,
+the exported session folder, a prepared plugin directory and the claude-subscription temp
+directory are removed through — rather than in `scratch.rs`: "removes the directory tree at
+`path`" is the same contract for all callers, and a read-only tree is not unique to scratch.
 
 ```rust
 pub fn remove_dir_all_retrying(path: &Path) -> io::Result<()> {
@@ -54,9 +55,8 @@ pub fn remove_dir_all_retrying(path: &Path) -> io::Result<()> {
 - `remove_with_retries` is today's body unchanged: on Windows up to 5 attempts, sleeping 20 ms
   while the error is `PermissionDenied` or a sharing violation (raw OS error 32); on Unix one
   attempt; `NotFound` is success.
-- The repair runs only after a removal failed with `PermissionDenied`, so a healthy session pays
-  no second walk over its scratch tree, and the retry is bounded: one repair, one more removal,
-  then the error goes back to the caller.
+- The repair runs only after a removal failed with `PermissionDenied`, and the retry is bounded:
+  one repair, one more removal, then the error goes back to the caller.
 - `make_tree_writable` is a recursive walk over real directories, never following links, and it
   treats an entry that has already vanished (`NotFound`) as done, so racing the tree's own
   disappearance is harmless.
@@ -113,10 +113,14 @@ pub fn remove_dir_all_retrying(path: &Path) -> io::Result<()> {
 4. Tests in `rust/fontaine-sdk/src/core/providers/claude_subscription/child.rs`: rewrite
    `a_scratch_that_cannot_be_removed_warns_with_the_error_chain` to fail the removal through the
    scratch parent instead of a `0555` subdirectory: build `Scratch { path, warn }` directly for a
-   path inside a `tempfile::tempdir()` the test owns (the `Scratch::new` parent is the system temp
-   dir, which cannot be made read-only), chmod that temp directory to `0500`, drop the `Scratch`,
-   restore `0700`, clean up, and assert one warning carrying the error chain and its permission
-   error. Keep today's guard for a root user, whose removal succeeds anyway.
+   path the test creates beneath a `tempfile::tempdir()` it owns — the `Scratch::new` parent is
+   the system temp dir, which cannot be made read-only, and constructing `Scratch` directly
+   creates nothing while a removal of a path that was never created returns `Ok` — with a file
+   inside `path`, then chmod that temp directory to `0500`, drop the `Scratch`, restore `0700`,
+   clean up, and assert one warning carrying the error chain and its permission error. For a root
+   user, whose removal succeeds anyway, probe a write into the `0500` temp directory (today's
+   probe writes into a subdirectory the rewrite no longer creates) or check `path.exists()` after
+   the drop.
 5. `docs/tools.md`: in the scratch directory section's cleanup bullet, say that a tree holding
    read-only files or directories (such as a Go module cache) is made writable and removed.
 6. `CHANGELOG.md`: a new `#### Permissions` subject section under `### Fixed` in `## [Unreleased]`,
