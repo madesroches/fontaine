@@ -6,6 +6,15 @@ All notable changes are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- A `deepseek` account kind for DeepSeek's own API (`https://api.deepseek.com`), priced from rig's
+  `deepseek` catalog vendor and taking that vendor's model facts. The kind applies DeepSeek's
+  peak/off-peak rate tiers per request — peak is twice the catalog's off-peak rates and Chinese
+  public holidays are not accounted for — to the ledger, `/cost`, the dollar budgets and the
+  exported `cost_usd`, and sends `{"thinking": {"type": "disabled"}}` on the guardian's and the
+  scanner's forced-call requests so their forced tool choice survives (#1126).
+
 ### Fixed
 
 #### Build and release

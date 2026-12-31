@@ -331,3 +331,7 @@ no unit test can stand in for, and a wrong price would otherwise be silent.
   exporter changes, and the exported figure never reports the off-peak rate during peak hours; a
   call exported across a tier boundary is priced at its export instant, which the ledger's
   per-request price is not.
+- Implementation: the guardian's forced call on the Chat wire sends `tool_choice = "required"`,
+  not a `submit`-named object (rig's extractor forces the call that way), so the integration test
+  asserts `"required"` beside `thinking`; disabling thinking keeps the forced choice through
+  DeepSeek's body rewrite either way.

@@ -880,7 +880,8 @@ budget can then go entirely to reasoning — the call answers nothing and fails 
 with `finish_reason=Length`, which no retry fixes, so the model is not usable as a guardian there.
 An `openrouter` account sends `{"reasoning": {"enabled": false}}` on the guardian's and the
 scanner's calls unless it sets `thinking_off = false`; an upstream that refuses it costs the first
-attempt, as on `databricks`.
+attempt, as on `databricks`. A `deepseek` account sends `{"thinking": {"type": "disabled"}}` on
+those calls, which is what keeps its forced tool choice.
 On an `openai-compatible` or `kimi` account, a model that thinks by default cannot be the guardian:
 every call is denied as `GuardianUnavailable`. Pick a model without default thinking.
 
