@@ -144,6 +144,10 @@ Granted where Claude Code grants it: on the auto rung and to every type except a
 - `handback_granted(agent_type, mode)` = `mode == Ladder::Auto && !agent_type.inherits_context`.
   `Ladder::Auto` is the `auto` rung, which AFK also runs children at (`core/gate.rs:131`), so AFK
   grants it as `auto` does.
+- The grant is fixed at spawn: a child's tool list is a spawn-time snapshot on `NodeInfo.tools`,
+  rewritten only for rebuilt nodes by `refresh_rebuilt_toolsets`
+  (`agents/tree/lifecycle.rs:936`), so a child spawned in `auto` keeps the tool after the session
+  drops to `manual`. The grant is re-derived only on rebuild or resume.
 - `AgentType::toolset` skips `subagent_handback` in its inherited loop the way it skips
   `ROOT_ONLY`, so a parent's copy never leaks to a child whose grant is false and a type's `tools`
   or `disallowedTools` can neither add nor remove it. A new `child_toolset(agent_type, parent,
@@ -278,7 +282,10 @@ the subagent completion telemetry carries none, so this is the whole of the excl
    - `core/child_runner.rs` `run_child`: clear the slot at start, stop on the handback result
      event, pass the taken handback to `child_report`; `agents/runner.rs` `ChildReport::closing`
      and every constructor; `agents/spawn.rs` `watch_report` / `continue_agent` use the closing
-     text.
+     text. It also corrects `ChildReport::text`'s doc comment (`agents/runner.rs:82`), which
+     documents `text` as "What the child said last", and the `set_current_call` test call sites
+     (`tests/lifecycle_hooks.rs`, `tests/afk.rs`, `tests/user_hooks.rs`, `tests/extensions.rs`,
+     `tests/core_common/pipeline.rs`) if the parameter form is chosen.
 5. **Tests, docs, parity row and the master-plan Decisions line** (below).
 
 ## Files to Modify
@@ -296,13 +303,20 @@ the subagent completion telemetry carries none, so this is the whole of the excl
 - `rust/fontaine-sdk/src/agents/registry.rs`
 - `rust/fontaine-sdk/src/agents/spawn.rs`
 - `rust/fontaine-sdk/src/agents/tree/lifecycle.rs`
+- `rust/fontaine-sdk/src/agents/tree/tests.rs`
+- `rust/fontaine-sdk/src/core/extensions.rs`
 - `rust/fontaine/src/lib.rs`
-- Tests: `rust/fontaine-sdk/tests/core_choke_point.rs`,
-  `rust/fontaine/tests/lifecycle_hooks_headless.rs`, `rust/fontaine-sdk/tests/lifecycle_hooks.rs`,
-  `rust/fontaine/tests/parallel_agents.rs`
+- Tests: `rust/fontaine-sdk/tests/core_choke_point.rs`, `rust/fontaine-sdk/tests/seam.rs`,
+  `rust/fontaine-sdk/tests/agent_resume.rs`, `rust/fontaine-sdk/tests/agent_pipeline.rs`,
+  `rust/fontaine-sdk/tests/activity.rs`, `rust/fontaine-sdk/tests/lifecycle_hooks.rs`,
+  `rust/fontaine-sdk/tests/user_hooks.rs`, `rust/fontaine-sdk/tests/afk.rs`,
+  `rust/fontaine-sdk/tests/extensions.rs`, `rust/fontaine-sdk/tests/core_common/pipeline.rs`,
+  `rust/fontaine/tests/headless_bare.rs`, `rust/fontaine/tests/lifecycle_hooks_headless.rs`
 
 ## Documentation
 
+- `docs/extensions.md`: the Claude Code name table gains a `SubagentHandback` →
+  `subagent_handback` row.
 - `docs/agents.md`: a "Reporting a result" subsection under the `agent` tool — the tool, its
   grant (auto rung only, not forks, overrides `tools`/`disallowedTools`), that the call ends the
   run, one per run, and that final text still reports as before; note it is added at spawn and not
@@ -310,6 +324,8 @@ the subagent completion telemetry carries none, so this is the whole of the excl
 - `docs/hooks.md`: the tool-events note that a `subagent_handback` call carries the report as
   `tool_input.message`, and the `subagent_stop` row/paragraph that `last_assistant_message` is the
   closing text when a handback happened.
+- `docs/headless.md` (`:56`): the `--tools` row's usage-error sentence gains the subagent-only
+  tool.
 - `docs/tools.md`: the `subagent_handback` row; the coordination-tier sentence; the read-only
   spawn fast-path sentence (`:96`); the `mcp__<server>__<tool>` paragraph naming subagent tools;
   `--tools` prose (a subagent-only tool).
@@ -322,9 +338,13 @@ the subagent completion telemetry carries none, so this is the whole of the excl
 - `research/research-claude-code-parity.md`: an Agents & parallelism row for the subagent handback
   tool, with its CC doc links, `done` / `shipped` and notes on the coordination tier and the
   auto-rung grant.
-- `tasks/fontaine_harness_plan.md` `## Decisions`, end of `### Agents`: a dated line recording
-  that a handback report is screened where the parent reads it rather than reviewed by the guardian
-  before delivery, and that the grant is the auto rung, not forks.
+- `tasks/fontaine_harness_plan.md` `## Decisions`: companion dated lines recording, at the end of
+  `### Agents`, the name deviation (`subagent_handback` with `SubagentHandback` as its Claude Code
+  alias), the grant (auto rung only, not forks, overriding a type's `tools`/`disallowedTools`),
+  that a handback report is screened where the parent reads it rather than reviewed by the
+  guardian before delivery, and that the call does not count toward `tool_calls_of`; and at the
+  end of `### Permissions`, the `coordination` tier for `subagent_handback` with its row
+  (`Arbitrary` / `Destructive::Always` / `Specifier::None`) and no new tier or fast path.
 
 ## Testing Strategy
 
@@ -347,25 +367,28 @@ Unit tests (in the crates, beside the code):
 
 Integration tests (seam / scripted-model or `fontaine -p` with scripted endpoints):
 
-- `rust/fontaine-sdk/tests/agent_pipeline.rs` or `lifecycle_hooks.rs`: a scripted child in a
-  `Ladder::Auto` session calls `subagent_handback` after a text line; the parent is notified with
-  the handback message as the report and **not** the closing text; the child's run ends at the
-  call (the scripted model receives no further request); the `subagent_stop` hook body carries
-  `last_assistant_message` equal to the closing text; a child in a `manual` session never has the
-  tool and reports by its final text; the `agent` tool call's child toolset in `auto` includes
-  `subagent_handback` and the root's does not.
-- Hook payload test in `rust/fontaine-sdk/tests/user_hooks.rs` or `lifecycle_hooks.rs`: a
+- `rust/fontaine-sdk/tests/agent_resume.rs` (scripted model): a child in a `Ladder::Auto` session
+  calls `subagent_handback` after a text line; the parent is notified with the handback message as
+  the report and **not** the closing text; the child's run ends at the call (the scripted model
+  receives no further request); a child spawned in a `manual` session never has the tool and
+  reports by its final text.
+- `rust/fontaine-sdk/tests/agent_pipeline.rs`: the `agent` tool call's child toolset in `auto`
+  includes `subagent_handback` and the root's does not; the audit log records the call at the
+  `coordination` tier (`rust/fontaine/tests/headless_smoke.rs`
+  `the_registered_tools_are_advertised_to_the_model` pins the root's advertised set).
+- Hook payload test in `rust/fontaine-sdk/tests/user_hooks.rs` or `lifecycle_hooks.rs`: the
+  `subagent_stop` hook body carries `last_assistant_message` equal to the closing text; a
   `pre_tool_use` hook matching `subagent_handback` sees `tool_input.message`; a block denies the
   call and the child ends with its plain text report.
-- `rust/fontaine/tests/parallel_agents.rs` (headless `fontaine -p`, scripted wire mock): a child in
-  `auto` under a fixture guardian hands back a report and the parent's next tool result carries
-  it; the audit log shows the handback call at the `coordination` tier for `agent-1`; the root's
-  advertised tool list in the `init` event has no `subagent_handback`.
+- `rust/fontaine/tests/headless_bare.rs`: `--tools subagent_handback` is a usage error
+  (`bad_flag_values_are_usage_errors`).
 - `core_choke_point.rs`: add `subagent_handback` to the registry's extension tools and the
   `extras` list; `the_registered_set_is_the_phase_two_table_plus_exactly_the_extension_tools` and
   `every_registered_tool_has_a_descriptor_row_and_its_class` pass.
 - `docs.rs`'s `the_tools_page_names_every_registered_built_in_tool` passes with the new
-  `docs/tools.md` row; `extensions.rs`'s Claude-name mapping test picks up the new alias.
+  `docs/tools.md` row; `core/extensions.rs`'s `an_unknown_tool_error_names_every_claude_code_alias`
+  picks the new alias up through `claude_names()`, and a hardcoded `SubagentHandback` →
+  `subagent_handback` mapping assertion covers the alias.
 
 No manual verification is needed: every behavior above is reachable from constructed inputs or
 the existing scripted-endpoint headless harness.
