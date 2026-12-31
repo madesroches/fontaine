@@ -77,21 +77,9 @@ impl fmt::Display for MailboxError {
 impl std::error::Error for MailboxError {}
 
 impl Mailbox {
-    /// An address with no display name.
-    pub fn new(addr: impl Into<String>) -> Result<Mailbox, MailboxError> {
-        let addr = addr.into();
-        parse_address(&addr)?;
-        Ok(Mailbox { name: None, addr })
-    }
-
     /// The address alone, as an SMTP envelope recipient or `MAIL FROM` takes it.
     pub fn addr(&self) -> &str {
         &self.addr
-    }
-
-    /// The display name, when one was written.
-    pub fn name(&self) -> Option<&str> {
-        self.name.as_deref()
     }
 
     /// The domain part of the address.
@@ -448,14 +436,14 @@ mod tests {
     #[test]
     fn a_bare_address_parses_with_no_display_name() {
         let m = mailbox("alice@example.com");
-        assert_eq!((m.addr(), m.name()), ("alice@example.com", None));
+        assert_eq!((m.addr(), m.name.as_deref()), ("alice@example.com", None));
         assert_eq!(m.domain(), "example.com");
     }
 
     #[test]
     fn a_display_name_parses_and_renders_quoted() {
         let m = mailbox("Alice \"A. C.\" Smith <alice@example.com>");
-        assert_eq!(m.name(), Some("Alice \"A. C.\" Smith"));
+        assert_eq!(m.name.as_deref(), Some("Alice \"A. C.\" Smith"));
         let rendered = m.tokens().join(" ");
         assert_eq!(rendered, r#""Alice \"A. C.\" Smith" <alice@example.com>"#);
     }

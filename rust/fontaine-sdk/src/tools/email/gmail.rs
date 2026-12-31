@@ -127,23 +127,3 @@ fn base64url(bytes: &[u8]) -> String {
     use base64::Engine as _;
     base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
 }
-
-/// A token source that hands out one fixed token, for tests that only exercise the HTTP shape.
-#[cfg(test)]
-pub fn fixed_token(
-    token: &str,
-    invalidated: std::sync::Arc<std::sync::atomic::AtomicUsize>,
-) -> std::sync::Arc<dyn AccessToken> {
-    struct Fixed(String, std::sync::Arc<std::sync::atomic::AtomicUsize>);
-    impl AccessToken for Fixed {
-        fn token(&self) -> futures::future::BoxFuture<'_, Result<String, super::TokenFailure>> {
-            Box::pin(async { Ok(self.0.clone()) })
-        }
-        fn invalidate(&self) -> futures::future::BoxFuture<'_, ()> {
-            Box::pin(async move {
-                self.1.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            })
-        }
-    }
-    std::sync::Arc::new(Fixed(token.to_string(), invalidated))
-}

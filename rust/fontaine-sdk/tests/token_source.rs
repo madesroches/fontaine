@@ -436,13 +436,11 @@ async fn a_gmail_slot_refreshes_and_stores_the_pair_under_the_email_entry() {
 #[tokio::test]
 async fn a_dead_gmail_refresh_names_the_email_login_command() {
     let w = World::new();
-    let server = MockServer::start().await;
     let (source, _) = email_source(
         &w,
         email_tokens("at-1", "rt-1", now_unix().saturating_sub(10)),
         Outcome::SignedOut,
     );
-    let _ = server;
     let err = source.token().await.unwrap_err();
     assert_eq!(
         err.to_string(),

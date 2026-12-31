@@ -398,6 +398,31 @@ async fn in_auto_mode_the_send_reaches_the_guardian_with_the_recipients_and_body
     assert!(!agent_asked[1].to_string().contains("gmail-access-value"));
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_settings_file_with_an_email_password_exits_two_and_writes_no_credential() {
+    let s = Sandbox::new();
+    let settings = s.work.join("extra.toml");
+    std::fs::write(
+        &settings,
+        "[email]\nprovider = \"smtp\"\nhost = \"smtp.example.com\"\nfrom = \"a@example.com\"\npassword = \"hunter2\"\n",
+    )
+    .unwrap();
+    let out = s
+        .headless(&["--settings", settings.to_str().unwrap(), "send the report"])
+        .await;
+    assert_eq!(out.code, Some(2), "{}", out.stderr);
+    assert!(out.stderr.contains("invalid settings"), "{}", out.stderr);
+    assert!(out.stderr.contains("password"), "{}", out.stderr);
+    assert!(out.stderr.contains("extra.toml"), "{}", out.stderr);
+    assert!(!out.stderr.contains("hunter2"), "{}", out.stderr);
+    let path = credentials::credentials_path(&s.data);
+    assert!(
+        !path.exists(),
+        "no email credential was written to {}",
+        path.display()
+    );
+}
+
 // ---------------------------------------------------------------------------------------------
 // A TLS relay that refuses AUTH: the credential-rejection warning reaches stderr once.
 

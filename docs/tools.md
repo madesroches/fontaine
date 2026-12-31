@@ -696,10 +696,12 @@ approval prompt shows the recipients and subject, and in `dontAsk` and in a head
 cannot ask the call is denied; `allow = ["send_email"]` in user settings lifts the prompt in
 headless. The tool is root-only, so a subagent never gets it.
 
-The guardian sees the recipients, subject and body whole, with `body` and `html` each capped at
-4 KiB by the tool. Each mailbox address is at most 254 bytes (local part 64, domain 253, label 63)
-and its display name at most 200 characters. There are no attachments, so a longer report does not
-leave through email.
+The guardian sees the arguments exactly as the model supplied them: the tool's limits (50
+recipients, a subject of 500 characters, `body` and `html` each at most 4 KiB, and the address
+caps below) are checked after the permission gate, so a call over a limit is judged on its full
+arguments and, if allowed, then refused with an invalid-arguments error. Each mailbox address is
+at most 254 bytes (local part 64, domain 253, label 63) and its display name at most 200
+characters. There are no attachments, so a longer report does not leave through email.
 
 For reading, threads and drafts the official Gmail MCP server covers the inbox surface; Resend is
 the hosted path for transactional mail, and a one-off send from a shell can use

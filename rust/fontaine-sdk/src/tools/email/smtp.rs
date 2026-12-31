@@ -90,7 +90,6 @@ pub enum SmtpError {
     },
     /// The connection ended while waiting for a reply.
     Closed(&'static str),
-    Timeout,
 }
 
 impl fmt::Display for SmtpError {
@@ -113,7 +112,6 @@ impl fmt::Display for SmtpError {
             SmtpError::Closed(command) => {
                 write!(f, "the relay closed the connection while answering {command}")
             }
-            SmtpError::Timeout => f.write_str("the relay did not answer in time"),
         }
     }
 }
@@ -204,7 +202,6 @@ fn classify(error: SmtpError) -> Failure {
         SmtpError::Io(_) | SmtpError::Tls(_) | SmtpError::ServerName(_) => Failure::Network(
             format!("the SMTP connection to the relay failed: {}", chain(&error)),
         ),
-        SmtpError::Timeout => Failure::Timeout("the relay did not answer in time".to_string()),
         other => Failure::Other(format!("the SMTP send failed: {other}")),
     }
 }
@@ -414,33 +411,30 @@ impl Session {
 
     /// The message body with every leading dot doubled, ended by the `<CRLF>.<CRLF>` terminator.
     async fn write_data(&mut self, message: &str) -> Result<(), SmtpError> {
-        // The message already ends in the CRLF the terminator's dot follows; writing it twice
-        // would add a blank line the sender never wrote.
-        let message = message.strip_suffix("\r\n").unwrap_or(message);
-        for line in message.split("\r\n") {
-            if let Some(rest) = line.strip_prefix('.') {
-                self.reader.write_all(b".").await.map_err(SmtpError::Io)?;
-                self.reader
-                    .write_all(rest.as_bytes())
-                    .await
-                    .map_err(SmtpError::Io)?;
-            } else {
-                self.reader
-                    .write_all(line.as_bytes())
-                    .await
-                    .map_err(SmtpError::Io)?;
-            }
-            self.reader
-                .write_all(b"\r\n")
-                .await
-                .map_err(SmtpError::Io)?;
-        }
         self.reader
-            .write_all(b".\r\n")
+            .write_all(dot_stuff(message).as_bytes())
             .await
             .map_err(SmtpError::Io)?;
         self.reader.flush().await.map_err(SmtpError::Io)
     }
+}
+
+/// The DATA payload: the message body with every leading dot doubled, ended by the
+/// `<CRLF>.<CRLF>` terminator.
+fn dot_stuff(message: &str) -> String {
+    // The message already ends in the CRLF the terminator's dot follows; writing it twice
+    // would add a blank line the sender never wrote.
+    let message = message.strip_suffix("\r\n").unwrap_or(message);
+    let mut out = String::with_capacity(message.len() + 8);
+    for line in message.split("\r\n") {
+        if line.starts_with('.') {
+            out.push('.');
+        }
+        out.push_str(line);
+        out.push_str("\r\n");
+    }
+    out.push_str(".\r\n");
+    out
 }
 
 /// The command word a reply's error message names, so a message never quotes the payload.
@@ -490,5 +484,18 @@ mod tests {
         assert!(matches!(err, Failure::RejectedPassword));
         let err = classify(SmtpError::NoAuthMechanism);
         assert!(matches!(err, Failure::Other(_)));
+    }
+
+    #[test]
+    fn dot_stuffing_doubles_a_leading_dot_and_ends_with_the_terminator() {
+        assert_eq!(
+            dot_stuff("Subject: hi\r\n\r\nline one\r\n.leading dot\r\nlast\r\n"),
+            "Subject: hi\r\n\r\nline one\r\n..leading dot\r\nlast\r\n.\r\n"
+        );
+        assert_eq!(
+            dot_stuff("without a trailing crlf"),
+            "without a trailing crlf\r\n.\r\n"
+        );
+        assert_eq!(dot_stuff("."), "..\r\n.\r\n");
     }
 }

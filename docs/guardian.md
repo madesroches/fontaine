@@ -80,8 +80,10 @@ The request is built from the ledger and the call itself:
 | `hook_context` | Notes from `pre_tool_use` hooks, in an untrusted block. |
 | `prior_denials` | Reason-coded denials, for loop detection: the calling agent's own, its subagents' and those of the agents that started it, never a sibling's. A subagent's own and its subagents' denials are always listed; an ancestor's only those made before it started that line and within two of your turns of the spawn, and the root's own within the current turn and the one before. The last 20 are kept. The screen and the reads of a composition keep the session's last 20 of every agent. They are context, not evidence about the current call (see [How history and your words are weighed](#how-history-and-your-words-are-weighed)). |
 
-A `send_email` call's recipients, subject and body reach the guardian whole, with the body and
-HTML each capped at 4 KiB by the tool.
+A `send_email` call's arguments reach the guardian exactly as the model supplied them: the
+tool's limits (50 recipients, a subject of 500 characters, `body` and `html` each of 4 KiB) are
+checked by the tool after the permission gate, so a call over a limit is judged on its full
+arguments and, if allowed, then refused with an invalid-arguments error.
 
 The `task_intent` and `recent_user_messages` messages start after your last `/clear`: what you
 asked before it is not shown to the guardian, while the session facts are kept. A

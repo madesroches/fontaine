@@ -457,12 +457,15 @@ run `fontaine email login gmail`" — keeping the `TokenError` chain as `source(
   network policy; HTTP CONNECT is more code than v1 needs. `ca_bundle` is honored (the relay may use a corporate CA), and the
   SMTP handshake trusts the bundled Mozilla roots plus `ca_bundle`, not the system store HTTPS
   uses: a relay signed by a CA that is only in the system store needs `ca_bundle`.
-- **The full body reaches the guardian.** `ToolCallSummary.args` is rendered whole and unbudgeted
-  (`guardian/prompt_builder.rs::args_text`), so the 4 KiB caps on `body` and `html` are what keep
-  one `send_email` call inside a 16k-token guardian or screen window (16,384 tokens is the window
-  of the hosted screens and Ollama's default `context_tokens`), where a prompt over the window is
-  a fail-closed read. A plain-text notification or a small HTML body fits; a longer report belongs
-  in an attachment, which v1 does not send.
+- **The full body reaches the guardian uncapped.** `ToolCallSummary.args` is rendered whole and
+  unbudgeted (`guardian/prompt_builder.rs::args_text`), and the tool's limits (50 recipients, a
+  500-character subject, 4 KiB each for `body` and `html`) are checked only after the permission
+  gate, so the guardian and the screen see the arguments exactly as the model supplied them and a
+  call over a limit is refused with an invalid-arguments error only once allowed. A body larger
+  than a 16k-token guardian or screen window (16,384 tokens is the window of the hosted screens
+  and Ollama's default `context_tokens`) therefore makes the prompt over the window, a fail-closed
+  read; a plain-text notification or a small HTML body fits, and a longer report belongs in an
+  attachment, which v1 does not send.
 - **No attachments, no HTML templates, no inbox, no `allow_to`.** Attachments add a file-read
   surface and an exfiltration shape; reading, threads and drafts stay on the official Gmail MCP
   server; an exact-address allow list is a recipient filter inside the tool (not a permission
@@ -483,6 +486,11 @@ run `fontaine email login gmail`" — keeping the `TokenError` chain as `source(
 - 2026-12-31: Implementation: The headless and AFK 535-warning tests add `rcgen`, `rustls` and
   `tokio-rustls` to the `fontaine` crate's dev-dependencies (all already workspace dependencies) so
   the fake refusing relay can present a certificate trusted through `[network] ca_bundle`.
+- 2026-12-31: Implementation: Corrected the guardian-visibility claims in `docs/guardian.md`,
+  `docs/tools.md` and this plan's Trade-offs: `send_email`'s limits are checked by the tool after
+  the permission gate, so the guardian and the screen see the arguments exactly as the model
+  supplied them and a call over a limit is refused with an invalid-arguments error only once
+  allowed; no pre-gate rejection seam or guardian args budget was added on this branch.
 
 ## Documentation
 
@@ -517,7 +525,8 @@ run `fontaine email login gmail`" — keeping the `TokenError` chain as `source(
 - `docs/guardian.md`: the email exfiltration wording and how a recipient domain is matched against
   `trusted destinations`; the network-reaching tool list in the destructive-class paragraph gains
   `send_email`; one line in "What the guardian sees" naming email recipients, subject and body, and
-  that the body and HTML reach the guardian whole, each capped at 4 KiB by the tool.
+  that the arguments reach the guardian exactly as the model supplied them, the tool's limits
+  being checked after the permission gate.
 - `docs/permissions.md`: the rule-grammar table's `none`-specifier row gains `send_email` (or
   gets its own row there), and the tools list in `docs/configuration.md`'s key reference that
   enumerates rule names gains it.
@@ -572,9 +581,9 @@ Unit tests (no live APIs):
 - **SMTP** (`rust/fontaine-sdk/tests/email.rs`): an in-process fake SMTP server (tokio listener;
   `rcgen` cert for the TLS cases, trusted through `ca_bundle`) covers implicit TLS, STARTTLS,
   AUTH PLAIN, AUTH LOGIN, a no-auth relay, `plaintext` with no username, the RCPT list including
-  cc/bcc, dot-stuffing, QUIT, a 535 reply, a 5xx mid-DATA reply, a stalled server hitting the
-  timeout, and a relay advertising no AUTH mechanism — on Linux and Windows alike, since the fake
-  is in-process.
+  cc/bcc, QUIT, a 535 reply, a 5xx mid-DATA reply, a stalled server hitting the timeout, and a
+  relay advertising no AUTH mechanism — on Linux and Windows alike, since the fake is
+  in-process; dot-stuffing is covered by a unit test in `smtp.rs`.
 - **Redaction** (`core/redact.rs` tests): `session_secrets` yields the password, the token pair and
   the client secret, and the redactor scrubs each from a text.
 - **Descriptor and choke points** (`tools/descriptor.rs` snapshot, `tests/tools_choke_point.rs`,

@@ -195,10 +195,6 @@ impl SendEmail {
         SendEmail { config }
     }
 
-    pub fn config(&self) -> &EmailConfig {
-        &self.config
-    }
-
     async fn send(&self, message: &Validated) -> Result<String, Failure> {
         let built = mime::build(&mime::Message {
             from: &self.config.from,
