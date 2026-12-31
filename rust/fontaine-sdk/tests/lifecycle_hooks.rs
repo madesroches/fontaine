@@ -135,10 +135,10 @@ async fn plain_stdout_of_a_session_start_hook_waits_for_the_next_prompt_as_a_not
     )]);
     lifecycle.session_start("startup", "test/main").await;
     assert_eq!(
-        f.rig.state.take_hook_context(),
+        f.rig.state.hook_context.take(),
         ["[Hook context from session_start, not the user's words: use tabs]"]
     );
-    assert!(f.rig.state.take_hook_context().is_empty(), "taken once");
+    assert!(f.rig.state.hook_context.take().is_empty(), "taken once");
     assert_eq!(f.user_messages(), 0);
 }
 
@@ -149,9 +149,9 @@ async fn a_session_start_matcher_selects_on_the_source() {
     only_compact.matcher = Some("compact|clear".into());
     let lifecycle = f.lifecycle(vec![(HookEvent::SessionStart, only_compact)]);
     lifecycle.session_start("startup", "m").await;
-    assert!(f.rig.state.take_hook_context().is_empty());
+    assert!(f.rig.state.hook_context.take().is_empty());
     lifecycle.session_start("compact", "m").await;
-    assert_eq!(f.rig.state.take_hook_context().len(), 1);
+    assert_eq!(f.rig.state.hook_context.take().len(), 1);
 }
 
 #[tokio::test]
@@ -221,7 +221,7 @@ async fn hook_text_for_the_model_is_capped() {
         ]),
     )]);
     lifecycle.session_start("startup", "m").await;
-    let notes = f.rig.state.take_hook_context();
+    let notes = f.rig.state.hook_context.take();
     assert!(notes[0].contains("[hook output truncated at 10000 characters]"));
     assert!(notes[0].len() < 10_300, "{}", notes[0].len());
 }
@@ -1240,7 +1240,7 @@ async fn clear_ends_the_session_for_the_hooks_and_starts_it_again() {
         ),
     ));
     let (runtime, _) = compacting_runtime(&world, Arc::new(Recording::default()), true);
-    runtime.state.queue_hook_context("stale".into());
+    runtime.state.hook_context.push("stale".into());
     runtime.clear_conversation().await.unwrap();
     assert_eq!(recorded(&end)[0]["reason"], "clear");
     assert_eq!(recorded(&start)[0]["source"], "clear");
@@ -1254,14 +1254,14 @@ async fn clear_ends_the_session_for_the_hooks_and_starts_it_again() {
 #[tokio::test]
 async fn an_abandoned_prompt_gate_drops_only_its_own_note() {
     let f = Fixture::new();
-    f.rig.state.queue_hook_context("session".into());
-    f.rig.state.set_prompt_context(Some("gate".into()));
-    f.rig.state.clear_prompt_context();
-    assert_eq!(f.rig.state.take_hook_context(), ["session"]);
-    f.rig.state.set_prompt_context(Some("old".into()));
-    f.rig.state.set_prompt_context(None);
+    f.rig.state.hook_context.push("session".into());
+    f.rig.state.hook_context.set_prompt(Some("gate".into()));
+    f.rig.state.hook_context.clear_prompt();
+    assert_eq!(f.rig.state.hook_context.take(), ["session"]);
+    f.rig.state.hook_context.set_prompt(Some("old".into()));
+    f.rig.state.hook_context.set_prompt(None);
     assert!(
-        f.rig.state.take_hook_context().is_empty(),
+        f.rig.state.hook_context.take().is_empty(),
         "a new gate replaces the old note"
     );
 }

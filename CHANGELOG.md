@@ -15,6 +15,15 @@ All notable changes are recorded here. The format follows
   exported `cost_usd`, and sends `{"thinking": {"type": "disabled"}}` on the guardian's and the
   scanner's forced-call requests so their forced tool choice survives (#1126).
 
+### Changed
+
+#### Core
+
+- **Breaking:** `core::gate::SessionState` holds its harness notes in a public `hook_context:
+  HookContextQueue` field (#936). `queue_hook_context`, `set_prompt_context`,
+  `clear_prompt_context`, `take_hook_context` and `clear_hook_context` move to
+  `state.hook_context.{push, set_prompt, clear_prompt, take, clear}`.
+
 ### Fixed
 
 #### Build and release

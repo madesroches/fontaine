@@ -440,7 +440,8 @@ impl AgentRuntime {
         stale.extend(skills.stale());
         if !stale.is_empty() {
             self.state
-                .queue_hook_context(format!("{}: {STALE_NOTE}", stale.join(", ")));
+                .hook_context
+                .push(format!("{}: {STALE_NOTE}", stale.join(", ")));
         }
         self.finish_report(&mut report);
         report

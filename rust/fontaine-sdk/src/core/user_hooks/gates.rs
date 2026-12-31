@@ -739,7 +739,7 @@ impl LifecycleHooks {
         extra.insert("model".into(), json!(model));
         let answers = self.run(HookEvent::SessionStart, Some(source), extra).await;
         for note in self.notes(HookEvent::SessionStart, &answers, true) {
-            self.inner.state.queue_hook_context(note);
+            self.inner.state.hook_context.push(note);
         }
     }
 

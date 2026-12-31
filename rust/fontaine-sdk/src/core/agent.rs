@@ -1298,7 +1298,7 @@ impl AgentRuntime {
         self.setup.lifecycle.session_end("clear").await;
         self.session.clear().await?;
         // Context queued for the conversation that just ended has nothing to attach to.
-        self.state.clear_hook_context();
+        self.state.hook_context.clear();
         // A reset means a reset: an interrupted turn kept pending in the journal by a failed
         // fold must not re-enter the emptied conversation at the next turn.
         self.discard_unsettled_turn().await;
