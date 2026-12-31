@@ -10,8 +10,9 @@ with the same `[email]` block: **Gmail** through the Gmail API with a send-only 
 secret ever lives in a settings file or an environment variable: they live in the existing
 owner-only, locked `<data dir>/credentials.toml`, written by `fontaine email login gmail` (loopback
 OAuth + PKCE) or `fontaine email password` (hidden prompt), and refreshed by the existing
-`TokenSource`. The tool is `Arbitrary` / `Destructive::Always`, so every call is guardian-judged in
-every mode with no fast path, and subagents never get it. Claude Code has no built-in email tool
+`TokenSource`. The tool is `Arbitrary` / `Destructive::Always`, so in `auto`/`afk` every call is
+guardian-judged, in `manual`/`acceptEdits` it prompts, a headless run that cannot ask denies it,
+no fast-path tier applies, and subagents never get it. Claude Code has no built-in email tool
 (its path is MCP), so the tool is recorded as a dated deviation in the master plan's Decisions.
 
 ## Current State
@@ -102,8 +103,7 @@ timeout_secs = 30                 # default 30, 1..=600
 - No `password`, `password_env`, `api_key`, `oauth`, `endpoint` or `allow_to` key exists, so any of
   them is an unknown-key parse error (exit 2), and no email credential is ever read from the
   environment.
-- `[email]` absent: no checks, no tool (like `[websearch]` absent). `[email]` present with a
-  malformed combination: exit 2.
+- `[email]` absent: no checks, no tool. `[email]` present with a malformed combination: exit 2.
 - Cross-key with `[network]`: `provider = "smtp"` fails at load when `https_proxy` or `http_proxy`
   is set ("`[network]` proxy settings do not apply to SMTP; unset them or use `provider =
   \"gmail\"`") or when `client_cert`/`client_key` is set; `ca_bundle` is honored (§5). Gmail over
@@ -167,8 +167,10 @@ client_secret = "..."
   - `authorize_url(client_id, redirect_uri, state, challenge)`: `response_type=code`, `client_id`,
     `redirect_uri`, `scope=https://www.googleapis.com/auth/gmail.send` only, `access_type=offline`,
     `prompt=consent` (so a repeat login still yields a refresh token), `code_challenge` +
-    `code_challenge_method=S256`. The verifier and `state` are 128-bit random values (two UUIDs,
-    already a dependency), base64url-encoded; the challenge is `sha256` (already a dependency).
+    `code_challenge_method=S256`. The `code_verifier` is 32 random bytes (two UUIDs, already a
+    dependency), base64url-encoded to 43 characters (RFC 7636 requires 43–128); `state` is a
+    128-bit random value (one UUID), base64url-encoded; the challenge is `sha256` (already a
+    dependency).
   - `run_loopback_login(...)`: binds `127.0.0.1:0` (Google's Desktop-app client type accepts any
     loopback port; an ephemeral port avoids `mcp login`'s fixed-port requirement), waits for the
     `/callback` redirect with the `state` matched, exchanges the code at the token endpoint with
@@ -261,7 +263,10 @@ run `fontaine email login gmail`" — keeping the `TokenError` chain as `source(
   handshake and a path that is not a TLS stream in `plaintext` mode are each a typed error. The
   bundled Mozilla roots are the trust store, plus the `ca_bundle` roots when set: `tools/tls.rs`
   keeps those roots' DER bytes (parsed from the PEM) alongside the reqwest `Certificate`s so the
-  SMTP `ClientConfig` trusts exactly what HTTPS does.
+  SMTP `ClientConfig` trusts exactly what HTTPS does. That `ClientConfig` is built with
+  `builder_with_provider(Arc::new(rustls::crypto::aws_lc_rs::default_provider()))`, as
+  `tests/tools_network.rs` already does, because `iroh`'s `tls-ring` puts `ring` in the build graph
+  alongside `aws-lc-rs` and `ClientConfig::builder()` panics.
 - **`gmail.rs`** POSTs `{"raw": "<base64url of the MIME>"}` to the endpoint with `Authorization:
   Bearer <token>` over a `build_client` client (so `[network]` proxy, `ca_bundle` and client cert
   apply as for `webfetch`): `200` → result, `401` → `token.invalidate()` + one retry, `403` → a
@@ -326,8 +331,8 @@ run `fontaine email login gmail`" — keeping the `TokenError` chain as `source(
    accessors, `store_email_password`, `store_email_oauth`, `remove_email`; tests beside the
    existing ones.
 3. **MIME and SMTP.** `tools/email/mime.rs`, `tools/email/smtp.rs`; `tools/tls.rs` retains
-   `ca_bundle` DER roots and exposes the SMTP `ClientConfig`; move `rustls`, `tokio-rustls` to
-   `fontaine-sdk` dependencies.
+   `ca_bundle` DER roots and exposes the SMTP `ClientConfig`, built with the `aws-lc-rs` provider
+   (not `ClientConfig::builder()`); move `rustls`, `tokio-rustls` to `fontaine-sdk` dependencies.
 4. **Token source slot and Gmail auth.** `tools/email/mod.rs` type skeleton (`SendEmail`,
    `EmailConfig`, `Provider`, `SmtpSettings`, `AccessToken`, `TokenFailure`),
    `core/providers/token_source.rs` (`TokenSlot`, `invalidate`, `forget_email`, per-slot sign-in
@@ -357,7 +362,8 @@ run `fontaine email login gmail`" — keeping the `TokenError` chain as `source(
   `core/config_catalog.rs` (rows for the email leaves)
 - `rust/fontaine-sdk/src/core/config_scope.rs`, `core/credentials.rs`, `core/redact.rs`
 - The remaining `LoadParams` literal sites, each gaining `email_credentials: true`:
-  `rust/fontaine-sdk/src/assemble.rs`, `core/{accounts,composition_offer,doctor_report}.rs`,
+  `rust/fontaine-sdk/src/assemble.rs`,
+  `core/{accounts,composition_offer,config_catalog,doctor_report}.rs`,
   `rust/fontaine/src/{auto_mode,lib}.rs`, `rust/fontaine-evals/src/live.rs`,
   `rust/fontaine-tui/src/{config_panel,setup}.rs`, and the `tests/` fixtures
   (`fontaine-sdk/tests/{config,core_common,permission_rules}`, `fontaine/tests`,
@@ -372,7 +378,8 @@ run `fontaine email login gmail`" — keeping the `TokenError` chain as `source(
   `rust/fontaine/Cargo.toml` (crossterm)
 - Tests: `rust/fontaine-sdk/tests/email.rs` (new), the existing `token_source`, `credentials`,
   `credentials_oauth`, `tools_choke_point`, `core_choke_point` and `docs` tests, the
-  `tests/tools_common` fixture (`email: None`), `rust/fontaine/tests/email_cmd.rs` and
+  `tests/extensions.rs` and `tests/core_choke_point.rs` (`email: None` at their `RegistryParams`
+  literals), the `tests/tools_common` fixture (`email: None`), `rust/fontaine/tests/email_cmd.rs` and
   `rust/fontaine/tests/email_headless.rs` (new), `rust/fontaine/tests/afk.rs`, `evals/dataset/*.jsonl`
 - Docs: `docs/{tools,configuration,guardian,permissions,extensions,headless}.md`,
   `CHANGELOG.md`, `tasks/fontaine_harness_plan.md`
@@ -417,8 +424,8 @@ run `fontaine email login gmail`" — keeping the `TokenError` chain as `source(
 - `docs/tools.md`: a built-in tools table row for `send_email` (arguments, limits, root-only, the
   two providers, registered only with `[email]`) and a new `## Email` section after `## Web
   search`: the two providers, the guarantees (no secret in settings, no env var, credentials in
-  `credentials.toml`), gating (guardian-judged in every mode, the manual prompt, allow rules,
-  headless), the no-attachments limit, and the MCP alternative (official Gmail server for reading
+  `credentials.toml`), gating (guardian-judged in `auto`/`afk`, a prompt in `manual`/`acceptEdits`,
+  a deny when headless cannot ask, allow rules, no fast-path tier), the no-attachments limit, and the MCP alternative (official Gmail server for reading
   and drafts, Resend for transactional mail) plus the `curl smtps://` fallback.
 - `docs/configuration.md`: `[email]` in the per-key scope table and the key reference; the
   `credentials.toml` example with `[email]`/`[email.oauth]`; the login commands in `## Credentials`
@@ -437,7 +444,8 @@ run `fontaine email login gmail`" — keeping the `TokenError` chain as `source(
 - `docs/guardian.md`: the email exfiltration wording and how a recipient domain is matched against
   `trusted destinations`; one line in "What the guardian sees" naming email recipients, subject
   and body.
-- `docs/permissions.md`: the Arbitrary-tools table row gains `send_email`; and the tools list in
+- `docs/permissions.md`: the rule-grammar table's `none`-specifier row gains `send_email` (or
+  gets its own row there); and the tools list in
   `docs/configuration.md`'s key reference that enumerates rule names gains it.
 - `docs/extensions.md`: a skill's `allowed-tools` may name `send_email`; the skill loads on any
   Fontaine with the tool, and a call is refused when `[email]` is absent. A project skill naming
