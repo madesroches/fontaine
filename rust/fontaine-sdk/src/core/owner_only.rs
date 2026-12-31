@@ -31,10 +31,23 @@ pub fn create_dir(path: &Path) -> io::Result<()> {
     imp::create_dir(path)
 }
 
-/// Removes the directory tree at `path`; a missing one is success. Windows reports a file a
-/// scanner or a just-exited child still has open as access denied or, without FILE_SHARE_DELETE, as
-/// a sharing violation (which std leaves uncategorized), so both are retried briefly.
+/// Removes the directory tree at `path`; a missing one is success. A tree holding read-only
+/// entries is made writable and removed again: on Unix a `0555` directory (a Go module cache,
+/// say) fails the unlink of its children with `EACCES`, and on Windows the read-only attribute
+/// fails the delete with access denied. Windows also reports a file a scanner or a just-exited
+/// child still has open as access denied or, without FILE_SHARE_DELETE, as a sharing violation
+/// (which std leaves uncategorized), so both are retried briefly.
 pub fn remove_dir_all_retrying(path: &Path) -> io::Result<()> {
+    match remove_with_retries(path) {
+        Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
+            make_tree_writable(path)?;
+            remove_with_retries(path)
+        }
+        other => other,
+    }
+}
+
+fn remove_with_retries(path: &Path) -> io::Result<()> {
     let attempts = if cfg!(windows) { 5 } else { 1 };
     for attempt in 1..=attempts {
         match std::fs::remove_dir_all(path) {
@@ -47,6 +60,88 @@ pub fn remove_dir_all_retrying(path: &Path) -> io::Result<()> {
         }
     }
     unreachable!("the last attempt returns")
+}
+
+/// Gives the current user write access to every real directory in the tree at `path`, so the
+/// entries inside them can be unlinked, and to every file on Windows, where the read-only
+/// attribute blocks the delete itself. Links are neither changed nor descended into: a link to a
+/// directory outside the tree would widen the repair to a directory the removal was never asked
+/// to touch, and the remover unlinks the link itself once its parent is writable.
+#[cfg(unix)]
+fn make_tree_writable(path: &Path) -> io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let Some(meta) = gone_is_ok(std::fs::symlink_metadata(path))? else {
+        return Ok(());
+    };
+    if !meta.file_type().is_dir() {
+        return Ok(());
+    }
+    let mode = meta.permissions().mode();
+    if mode & 0o700 != 0o700 {
+        let writable = std::fs::Permissions::from_mode(mode | 0o700);
+        if gone_is_ok(std::fs::set_permissions(path, writable))?.is_none() {
+            return Ok(());
+        }
+    }
+    // Top-down, so a `0000` directory can be opened by the `read_dir` below.
+    let Some(entries) = gone_is_ok(std::fs::read_dir(path))? else {
+        return Ok(());
+    };
+    for entry in entries {
+        let Some(entry) = gone_is_ok(entry)? else {
+            continue;
+        };
+        let Some(file_type) = gone_is_ok(entry.file_type())? else {
+            continue;
+        };
+        if file_type.is_dir() {
+            make_tree_writable(&entry.path())?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn make_tree_writable(path: &Path) -> io::Result<()> {
+    let Some(meta) = gone_is_ok(std::fs::symlink_metadata(path))? else {
+        return Ok(());
+    };
+    // A junction or symlink is a reparse point, and clearing attributes through one would reach
+    // its target.
+    if meta.file_type().is_symlink() {
+        return Ok(());
+    }
+    if gone_is_ok(imp::clear_readonly(path))?.is_none() {
+        return Ok(());
+    }
+    if !meta.file_type().is_dir() {
+        return Ok(());
+    }
+    let Some(entries) = gone_is_ok(std::fs::read_dir(path))? else {
+        return Ok(());
+    };
+    for entry in entries {
+        let Some(entry) = gone_is_ok(entry)? else {
+            continue;
+        };
+        let Some(file_type) = gone_is_ok(entry.file_type())? else {
+            continue;
+        };
+        if !file_type.is_symlink() {
+            make_tree_writable(&entry.path())?;
+        }
+    }
+    Ok(())
+}
+
+/// An entry that has already vanished is done, so racing the tree's own disappearance is
+/// harmless whatever the caller is in the middle of.
+fn gone_is_ok<T>(result: io::Result<T>) -> io::Result<Option<T>> {
+    match result {
+        Ok(value) => Ok(Some(value)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
 }
 
 fn is_transient_removal_error(e: &io::Error) -> bool {
@@ -190,6 +285,87 @@ fn link_target(path: &Path) -> io::Result<std::path::PathBuf> {
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
+    #[test]
+    fn a_read_only_tree_is_removed() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let tree = dir.path().join("scratch");
+        let module = tree.join("pkg").join("mod").join("go@v1");
+        std::fs::create_dir_all(&module).unwrap();
+        let source = module.join("go.mod");
+        std::fs::write(&source, b"module example.com/m").unwrap();
+        let secret = tree.join("closed");
+        std::fs::create_dir(&secret).unwrap();
+        std::fs::write(secret.join("f"), b"x").unwrap();
+
+        std::fs::set_permissions(&source, std::fs::Permissions::from_mode(0o444)).unwrap();
+        for d in [
+            &module,
+            &tree.join("pkg").join("mod"),
+            &tree.join("pkg"),
+            &tree,
+        ] {
+            std::fs::set_permissions(d, std::fs::Permissions::from_mode(0o555)).unwrap();
+        }
+        std::fs::set_permissions(&secret, std::fs::Permissions::from_mode(0o000)).unwrap();
+
+        remove_dir_all_retrying(&tree).unwrap();
+        assert!(!tree.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlink_in_the_tree_is_not_followed() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let outside = dir.path().join("outside");
+        std::fs::create_dir(&outside).unwrap();
+        std::fs::write(outside.join("keep.txt"), b"keep").unwrap();
+        std::fs::set_permissions(&outside, std::fs::Permissions::from_mode(0o500)).unwrap();
+
+        let tree = dir.path().join("tree");
+        let locked = tree.join("locked");
+        std::fs::create_dir_all(&locked).unwrap();
+        std::fs::write(locked.join("f"), b"x").unwrap();
+        std::os::unix::fs::symlink(&outside, tree.join("link")).unwrap();
+        std::os::unix::fs::symlink(&outside, locked.join("inner_link")).unwrap();
+        // The read-only directory fails the first removal, so the repair walk runs on `locked`
+        // and on the link inside it.
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o555)).unwrap();
+
+        remove_dir_all_retrying(&tree).unwrap();
+        assert!(!tree.exists());
+        assert_eq!(
+            std::fs::symlink_metadata(&outside)
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o500
+        );
+        assert_eq!(std::fs::read(outside.join("keep.txt")).unwrap(), b"keep");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_read_only_file_is_removed() {
+        let dir = tempfile::tempdir().unwrap();
+        let tree = dir.path().join("tree");
+        let nested = tree.join("nested");
+        std::fs::create_dir_all(&nested).unwrap();
+        for file in [tree.join("f.txt"), nested.join("g.txt")] {
+            std::fs::write(&file, b"x").unwrap();
+            let mut perms = std::fs::metadata(&file).unwrap().permissions();
+            perms.set_readonly(true);
+            std::fs::set_permissions(&file, perms).unwrap();
+            assert!(std::fs::metadata(&file).unwrap().permissions().readonly());
+        }
+
+        remove_dir_all_retrying(&tree).unwrap();
+        assert!(!tree.exists());
+    }
+
     #[test]
     fn an_interrupted_write_keeps_the_old_content_and_leaves_no_temp_file() {
         let dir = tempfile::tempdir().unwrap();
@@ -277,8 +453,9 @@ mod imp {
         TokenUser,
     };
     use windows_sys::Win32::Storage::FileSystem::{
-        CREATE_NEW, CreateDirectoryW, CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_READ,
-        FILE_SHARE_WRITE, OPEN_ALWAYS, SetFileAttributesW,
+        CREATE_NEW, CreateDirectoryW, CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_READONLY,
+        FILE_SHARE_READ, FILE_SHARE_WRITE, GetFileAttributesW, INVALID_FILE_ATTRIBUTES,
+        OPEN_ALWAYS, SetFileAttributesW,
     };
     use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
@@ -374,6 +551,26 @@ mod imp {
         let wide_path = wide(path);
         // SAFETY: `wide_path` is NUL-terminated and outlives the call.
         if unsafe { SetFileAttributesW(wide_path.as_ptr(), FILE_ATTRIBUTE_NORMAL) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+
+    /// Clears the read-only attribute on `path`, keeping its other attributes. Only the read-only
+    /// bit makes a delete fail, so the rest is left as it is.
+    pub fn clear_readonly(path: &Path) -> io::Result<()> {
+        let wide_path = wide(path);
+        // SAFETY: `wide_path` is NUL-terminated and outlives both calls.
+        let attributes = unsafe { GetFileAttributesW(wide_path.as_ptr()) };
+        if attributes == INVALID_FILE_ATTRIBUTES {
+            return Err(io::Error::last_os_error());
+        }
+        if attributes & FILE_ATTRIBUTE_READONLY == 0 {
+            return Ok(());
+        }
+        let cleared = attributes & !FILE_ATTRIBUTE_READONLY;
+        // SAFETY: `wide_path` is NUL-terminated and outlives both calls.
+        if unsafe { SetFileAttributesW(wide_path.as_ptr(), cleared) } == 0 {
             return Err(io::Error::last_os_error());
         }
         Ok(())

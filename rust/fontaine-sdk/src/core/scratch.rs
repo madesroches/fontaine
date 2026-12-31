@@ -357,22 +357,77 @@ mod tests {
         let env = env_for(runtime.path());
         let scratch = Scratch::create(&env, &[], "stuck").unwrap();
         let dir = scratch.path().to_path_buf();
-        let sub = dir.join("sub");
-        std::fs::create_dir(&sub).unwrap();
-        std::fs::write(sub.join("f"), b"x").unwrap();
-        std::fs::set_permissions(&sub, std::fs::Permissions::from_mode(0o500)).unwrap();
+        let parent = dir.parent().unwrap().to_path_buf();
+        std::fs::write(dir.join("f"), b"x").unwrap();
         let lock = dir.with_file_name("stuck.lock");
+        // A read-only parent fails the unlink of the directory itself, which no repair can fix.
+        std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o500)).unwrap();
         drop(scratch);
         let stuck = dir.exists();
         if stuck {
             assert!(lock.exists());
         }
-        std::fs::set_permissions(&sub, std::fs::Permissions::from_mode(0o700)).ok();
+        std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o700)).unwrap();
         if stuck {
             assert!(sweep_stale(&env).is_empty());
             assert!(!dir.exists());
             assert!(!lock.exists());
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_dead_sessions_read_only_tree_is_swept() {
+        use std::os::unix::fs::PermissionsExt;
+        let runtime = tempfile::tempdir().unwrap();
+        let env = env_for(runtime.path());
+        let live = Scratch::create(&env, &[], "live").unwrap();
+        let parent = live.path().parent().unwrap().to_path_buf();
+        let dead = parent.join("dead");
+        let module = dead.join("pkg").join("mod").join("go@v1");
+        std::fs::create_dir_all(&module).unwrap();
+        let source = module.join("go.mod");
+        std::fs::write(&source, b"module example.com/m").unwrap();
+        std::fs::write(parent.join("dead.lock"), b"").unwrap();
+        std::fs::set_permissions(&source, std::fs::Permissions::from_mode(0o444)).unwrap();
+        for d in [
+            &module,
+            &dead.join("pkg").join("mod"),
+            &dead.join("pkg"),
+            &dead,
+        ] {
+            std::fs::set_permissions(d, std::fs::Permissions::from_mode(0o555)).unwrap();
+        }
+
+        let warnings = sweep_stale(&env);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert!(!dead.exists());
+        assert!(!parent.join("dead.lock").exists());
+        assert!(live.path().is_dir());
+        assert!(parent.join("live.lock").is_file());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn drop_removes_a_read_only_tree() {
+        use std::os::unix::fs::PermissionsExt;
+        let runtime = tempfile::tempdir().unwrap();
+        let env = env_for(runtime.path());
+        let scratch = Scratch::create(&env, &[], "ro").unwrap();
+        let dir = scratch.path().to_path_buf();
+        let module = dir.join("pkg").join("mod").join("go@v1");
+        std::fs::create_dir_all(&module).unwrap();
+        let source = module.join("go.mod");
+        std::fs::write(&source, b"module example.com/m").unwrap();
+        let lock = dir.with_file_name("ro.lock");
+        std::fs::set_permissions(&source, std::fs::Permissions::from_mode(0o444)).unwrap();
+        for d in [&module, &dir.join("pkg").join("mod"), &dir.join("pkg")] {
+            std::fs::set_permissions(d, std::fs::Permissions::from_mode(0o555)).unwrap();
+        }
+
+        drop(scratch);
+        assert!(!dir.exists());
+        assert!(!lock.exists());
     }
 
     #[cfg(unix)]
