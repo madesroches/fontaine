@@ -1,0 +1,154 @@
+# Scratch GC Read-Only Tree Removal Plan
+
+**GitHub Issue**: https://github.com/madesroches/fontaine/issues/1122
+
+## Overview
+
+Scratch cleanup fails on a tree holding read-only directories: unlinking an entry needs write
+permission on its parent directory, so `std::fs::remove_dir_all` returns `EACCES` and the stale
+scratch directory survives every sweep, warning on every start. The shared tree-removal helper
+gains a permission repair pass on a `PermissionDenied` failure, so a scratch directory is removed
+whatever modes the model left inside it.
+
+## Current State
+
+- `Scratch::drop` (`rust/fontaine-sdk/src/core/scratch.rs:88-100`) removes the directory through
+  `owner_only::remove_dir_all_retrying`; on failure it leaves the tree and its lock file behind.
+  `sweep_stale` (`:111-160`) retries every free-locked leftover at the next start and reports a
+  failure as `could not remove the stale scratch directory <path>: <error>` (`:153-156`).
+- `owner_only::remove_dir_all_retrying` (`rust/fontaine-sdk/src/core/owner_only.rs:37-47`) is
+  `std::fs::remove_dir_all` with a Windows-only retry loop over transient errors (5 attempts) and
+  a single attempt on Unix. Nothing repairs permissions. The wild case: a Go module cache under
+  the scratch dir, whose directories are `0555` (files `0444`), so the first unlink of a file
+  inside one fails with `EACCES`; roughly 300 such directories survived.
+- The same helper removes other Fontaine-owned trees: the exported session folder
+  (`core/export.rs:208`), a prepared plugin directory (`core/plugin_ops.rs:231`, `:872`) and the
+  `claude-subscription` child temp directory
+  (`core/providers/claude_subscription/child.rs:66`).
+- The existing test `a_failed_removal_keeps_the_lock_so_a_sweep_retries` (`scratch.rs:354-378`)
+  uses a `0500` subdirectory as the reason removal fails; once read-only trees are removed, its
+  `stuck` branch is never taken and it asserts nothing about the retry it was written for.
+
+## Design
+
+The repair lives in `owner_only::remove_dir_all_retrying` — the one helper every tree removal
+goes through — rather than in `scratch.rs`: "removes the directory tree at `path`" is the same
+contract for all callers, and a read-only tree is not unique to scratch.
+
+```rust
+pub fn remove_dir_all_retrying(path: &Path) -> io::Result<()> {
+    match remove_with_retries(path) {
+        Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
+            make_tree_writable(path)?;
+            remove_with_retries(path)
+        }
+        other => other,
+    }
+}
+```
+
+- `remove_with_retries` is today's body unchanged: on Windows up to 5 attempts, sleeping 20 ms
+  while the error is `PermissionDenied` or a sharing violation (raw OS error 32); on Unix one
+  attempt; `NotFound` is success.
+- The repair runs only after a removal failed with `PermissionDenied`, so a healthy session pays
+  no second walk over its scratch tree, and the retry is bounded: one repair, one more removal,
+  then the error goes back to the caller.
+- `make_tree_writable` is a recursive walk over real directories, never following links, and it
+  treats an entry that has already vanished (`NotFound`) as done, so racing the tree's own
+  disappearance is harmless.
+
+### Unix (`make_tree_writable`)
+
+- Each directory gains owner read, write and execute: `mode | 0o700`, set with
+  `std::fs::set_permissions` only when the mode actually changes. The walk is top-down, so a
+  `0000` directory is chmod'ed before `read_dir` needs to read it.
+- Only real directories are touched. The root is tested with `symlink_metadata`; entries come from
+  `read_dir` and are tested with `entry.file_type()`, which reports a symlink as a symlink. A link
+  in the tree — including one pointing at a directory outside it — is skipped, neither chmod'ed
+  nor descended into.
+- Read-only files need no repair: unlinking them depends on the parent directory, which the walk
+  has made writable. FIFOs, sockets and links are removed by `remove_dir_all` once their parent
+  is writable.
+
+### Windows (`make_tree_writable`)
+
+- The analogue of a `0555` directory is the read-only file attribute, which Go's module cache sets
+  on Windows too and which makes a delete fail with access denied. The walk clears
+  `FILE_ATTRIBUTE_READONLY` on every file and directory in the tree
+  (`GetFileAttributesW` → `SetFileAttributesW` with the bit cleared, the other bits kept),
+  descending into real directories only; `file_type()` reports a junction or symlink as a reparse
+  point and it is skipped. `windows_sys` is already a Windows dependency of the crate, so no new
+  dependency is needed.
+
+### Errors
+
+A directory the user does not own (chmod fails with `EPERM`) or an immutable entry (`chattr +i`)
+cannot be repaired; the repair's error goes back to the caller, the directory stays and the sweep
+warns on the next start exactly as today. Nothing is dropped silently.
+
+## Implementation Steps
+
+1. `rust/fontaine-sdk/src/core/owner_only.rs`:
+   - Rename the current loop body to `remove_with_retries` and add the `PermissionDenied` repair
+     path to `remove_dir_all_retrying`; update its doc comment to say what a read-only tree
+     needs on each platform.
+   - Add `make_tree_writable` (a `cfg(unix)` and a `cfg(windows)` version; on Windows the
+     attribute calls sit in `imp`, beside `clear_temporary`).
+2. Tests in `rust/fontaine-sdk/src/core/owner_only.rs`:
+   - `a_read_only_tree_is_removed` — nested `0555` directories, a `0000` directory, `0444` files
+     inside them; `remove_dir_all_retrying` returns `Ok` and the tree is gone.
+   - `a_symlink_in_the_tree_is_not_followed` — a symlink to a directory outside the tree; the
+     tree is removed and the outside directory keeps its mode and its content.
+   - `a_read_only_file_is_removed` (`cfg(windows)`) — a file with the read-only attribute set.
+3. Tests in `rust/fontaine-sdk/src/core/scratch.rs`:
+   - `a_dead_sessions_read_only_tree_is_swept` (regression for #1122, `cfg(unix)`): a dead
+     session's directory holding a module-cache-shaped tree (`0555` directories, `0444` files)
+     and a free `.lock`; `sweep_stale` returns no warning and both directory and lock are gone.
+   - `drop_removes_a_read_only_tree`: the same tree inside a live `Scratch`; dropping it removes
+     the directory and the lock.
+   - Replace `a_failed_removal_keeps_the_lock_so_a_sweep_retries` with
+     `a_leftover_directory_with_a_free_lock_is_swept`, which writes the crashed-session state
+     (directory plus free lock file, no `Scratch`) directly and checks the sweep removes it. A
+     removal that fails as the owning user can no longer be produced without root or an immutable
+     attribute, so the old test's premise is gone.
+4. `docs/tools.md`: in the scratch directory section's cleanup bullet, say that a tree holding
+   read-only files or directories (such as a Go module cache) is made writable and removed.
+
+## Files to Modify
+
+- `rust/fontaine-sdk/src/core/owner_only.rs`
+- `rust/fontaine-sdk/src/core/scratch.rs` (tests)
+- `docs/tools.md`
+
+## Trade-offs
+
+- **Repair on failure, then retry `std::fs::remove_dir_all`** rather than a hand-written recursive
+  remover or an always-on `chmod -R u+w` pre-pass. Keeping the std remover keeps its fd-based
+  traversal and its resistance to a link swapped in mid-deletion, and leaves the happy path with
+  exactly today's work.
+- **Repair in the shared helper** rather than a scratch-only wrapper: the export, plugin and
+  `claude-subscription` callers have the same contract and would otherwise each need it.
+- **The walk works by path**, so a process of the same user could in principle swap a link in
+  between `file_type()` and `set_permissions`. Only the user's own processes can write the
+  0700 parent, and any directory such a swap could reach is one the user already owns and could
+  chmod directly, so the window is accepted rather than adding an `openat`/`fchmod` layer.
+- **Windows included** though the report is Unix: the same bug class, achieved with the
+  `windows_sys` dependency the crate already carries.
+- **Immutable entries and entries owned by another user stay unremovable**: chmod and attribute
+  clearing cannot fix them, and the existing warning is the right report.
+- **The sweep still warns once per start** for a tree it genuinely cannot remove; this change
+  fixes the removable ones, not the warning.
+
+## Documentation
+
+- `docs/tools.md` — the scratch directory's cleanup bullet (read-only content is made writable
+  before removal).
+
+## Testing Strategy
+
+- Unit tests in `owner_only.rs` and `scratch.rs` as listed above; they construct the exact modes
+  the wild Go module cache had, which is what makes a unit test sufficient to reproduce the bug.
+- The tests assert the outcome (tree and lock gone, no warning, the outside directory untouched),
+  not that the repair pass ran, so they hold when a root user makes the first attempt succeed on
+  its own.
+- No live service, network or container is involved.
