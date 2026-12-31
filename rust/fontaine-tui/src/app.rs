@@ -1312,9 +1312,7 @@ impl App {
 
     /// Keeps the open usage-pause prompt's countdown line in step with the session snapshot.
     pub fn sync_usage_pause(&mut self) {
-        let Some(text) = self.session.usage_pause_text.as_deref() else {
-            return;
-        };
+        let text = self.session.usage_pause_text.as_deref().unwrap_or_default();
         if let Some(Dialog::UsagePause(prompt)) = self.dialogs.get_mut(DialogKind::UsagePause) {
             prompt.set_status(text);
         }
