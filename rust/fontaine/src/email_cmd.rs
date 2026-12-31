@@ -103,9 +103,13 @@ fn login_command(
             })?);
         }
         if client_secret.is_none() {
-            client_secret = Some(read_hidden("Google OAuth client secret: ").map_err(|e| {
+            let Some(secret) = read_hidden("Google OAuth client secret: ").map_err(|e| {
                 Failure::failed(format!("cannot read the client secret: {}", chain(&e)))
-            })?);
+            })?
+            else {
+                return Err(Failure::failed("nothing was stored"));
+            };
+            client_secret = Some(secret);
         }
     }
     let client_id = client_id.unwrap_or_default();
@@ -150,8 +154,11 @@ fn password(dirs: &Dirs) -> Result<(), Failure> {
             "the SMTP password must be typed at a terminal: run `fontaine email password` in one",
         ));
     }
-    let password = read_hidden("SMTP password: ")
-        .map_err(|e| Failure::failed(format!("cannot read the password: {}", chain(&e))))?;
+    let Some(password) = read_hidden("SMTP password: ")
+        .map_err(|e| Failure::failed(format!("cannot read the password: {}", chain(&e))))?
+    else {
+        return Err(Failure::failed("nothing was stored"));
+    };
     credentials::store_email_password(&dirs.data, &password)
         .map_err(|e| Failure::usage(chain(&e)))?;
     println!(
@@ -182,8 +189,9 @@ fn read_line(prompt: &str) -> std::io::Result<String> {
 }
 
 /// A line typed at the terminal with no echo: raw mode, so the characters never reach the screen,
-/// restored on every exit path, including a read error or a dropped guard.
-fn read_hidden(prompt: &str) -> std::io::Result<String> {
+/// restored on every exit path, including a read error or a dropped guard. `None` when Esc or
+/// Ctrl+C cancelled the prompt.
+fn read_hidden(prompt: &str) -> std::io::Result<Option<String>> {
     use crossterm::terminal::{disable_raw_mode, enable_raw_mode};
 
     struct Restore;
@@ -195,28 +203,44 @@ fn read_hidden(prompt: &str) -> std::io::Result<String> {
 
     eprint!("{prompt}");
     std::io::stderr().flush()?;
-    enable_raw_mode()?;
-    let _restore = Restore;
-    let mut bytes: Vec<u8> = Vec::new();
+    let typed = {
+        enable_raw_mode()?;
+        let _restore = Restore;
+        read_hidden_keys()?
+    };
+    // Printed after raw mode is off, so the restored newline returns the cursor to column 0.
+    eprintln!();
+    Ok(typed)
+}
+
+/// The key loop of `read_hidden`; `None` when Esc or Ctrl+C cancelled the prompt.
+fn read_hidden_keys() -> std::io::Result<Option<String>> {
+    use crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers};
+
+    let mut chars: Vec<char> = Vec::new();
     loop {
-        let crossterm::event::Event::Key(key) = crossterm::event::read()? else {
+        let Event::Key(key) = crossterm::event::read()? else {
             continue;
         };
+        // Windows reports a release for every key; only presses type.
+        if key.kind != KeyEventKind::Press {
+            continue;
+        }
+        if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
+            return Ok(None);
+        }
         match key.code {
-            crossterm::event::KeyCode::Enter => break,
-            crossterm::event::KeyCode::Char(c) => {
-                let mut buf = [0u8; 4];
-                bytes.extend_from_slice(c.encode_utf8(&mut buf).as_bytes());
+            KeyCode::Enter => return Ok(Some(chars.into_iter().collect())),
+            KeyCode::Backspace => {
+                chars.pop();
             }
-            crossterm::event::KeyCode::Backspace => {
-                bytes.pop();
-            }
-            crossterm::event::KeyCode::Esc => {
-                break;
+            KeyCode::Esc => return Ok(None),
+            KeyCode::Char(_) => {
+                if let Some(c) = fontaine_tui::input::typed_char(&key) {
+                    chars.push(c);
+                }
             }
             _ => {}
         }
     }
-    eprintln!();
-    Ok(String::from_utf8_lossy(&bytes).into_owned())
 }

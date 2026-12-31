@@ -211,6 +211,43 @@ async fn in_headless_manual_a_send_is_denied_without_an_allow_rule_and_the_relay
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_deny_rule_refuses_a_send_before_any_network_io() {
+    let relay = relay().await;
+    let endpoint = Endpoint::start(
+        Wire::Chat,
+        vec![
+            Turn::tool("c1", "send_email", send_args()),
+            Turn::text("done"),
+        ],
+    )
+    .await;
+    let s = Sandbox::compatible(&endpoint.url());
+    // Even with an allow rule present, the deny rule wins.
+    add_config(
+        &s,
+        &format!(
+            "[permissions]\nallow = [\"send_email\"]\ndeny = [\"send_email\"]\n{}",
+            email_block(relay.port)
+        ),
+    );
+    let out = s
+        .headless(&["--output-format", "stream-json", "send the report"])
+        .await;
+    assert_eq!(out.code, Some(0), "{}", out.stderr);
+    let lines = out.lines();
+    let result = of_type(&lines, "tool_result");
+    assert_eq!(result.len(), 1);
+    assert_eq!(result[0]["success"], json!(false));
+    let decisions = of_type(&lines, "gate_decision");
+    assert_eq!(decisions.len(), 1, "{decisions:?}");
+    assert_eq!(decisions[0]["decision"], "deny");
+    assert_eq!(decisions[0]["tool"], "send_email");
+    assert_eq!(decisions[0]["tier"], "deny_rule");
+    // The deny rule stopped the call before any connection reached the relay.
+    assert_eq!(relay.seen.lock().unwrap().connections, 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn an_allow_rule_lets_the_send_reach_the_relay() {
     let relay = relay().await;
     let endpoint = Endpoint::start(

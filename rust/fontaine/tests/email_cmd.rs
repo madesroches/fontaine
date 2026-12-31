@@ -4,6 +4,7 @@ mod common;
 
 use common::Sandbox;
 use fontaine_sdk::core::credentials::{self, Credentials, OAuthTokens};
+use tokio::io::{AsyncBufReadExt, BufReader};
 
 fn sandbox() -> Sandbox {
     Sandbox::compatible("http://127.0.0.1:9")
@@ -100,23 +101,27 @@ async fn a_stored_client_pair_needs_no_terminal_to_start_the_login() {
     cmd.stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
-    let child = cmd.spawn().unwrap();
-    let out =
-        tokio::time::timeout(std::time::Duration::from_secs(15), child.wait_with_output()).await;
-    match out {
-        // Still waiting for the browser callback: the flow started. Dropping the child here
-        // kills it (`kill_on_drop`).
-        Err(_elapsed) => {}
-        Ok(Ok(output)) => {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            assert!(
-                !stderr.contains("not a terminal"),
-                "the stored pair needs no typed input: {stderr}"
-            );
-            assert!(output.status.code() != Some(2), "{stderr}");
+    let mut child = cmd.spawn().unwrap();
+    let stdout = child.stdout.take().expect("stdout is piped");
+    let mut lines = BufReader::new(stdout).lines();
+    let mut url = None;
+    let read = tokio::time::timeout(std::time::Duration::from_secs(15), async {
+        while let Ok(Some(line)) = lines.next_line().await {
+            if line.starts_with("https://accounts.google.com/o/oauth2/v2/auth?") {
+                url = Some(line);
+                break;
+            }
         }
-        Ok(Err(e)) => panic!("cannot run the login: {e}"),
-    }
+    })
+    .await;
+    let _ = child.kill().await;
+    let _ = child.wait().await;
+    assert!(read.is_ok(), "the login printed no authorize URL");
+    let url = url.expect("the login printed the authorize URL");
+    assert!(
+        url.contains("client_id=cid"),
+        "the stored client pair was used: {url}"
+    );
 }
 
 #[tokio::test]

@@ -65,6 +65,7 @@ fn the_grammar_is_checked_per_tool_kind() {
         "webfetch(domain:example.com)",
         "webfetch(domain:*.example.com)",
         "websearch",
+        "send_email",
         "mcp__github",
         "mcp__github__create_issue",
         "mcp__github__*",

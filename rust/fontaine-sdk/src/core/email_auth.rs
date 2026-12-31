@@ -206,7 +206,6 @@ fn code_of(target: &str) -> Result<String, LoginError> {
 }
 
 /// Exchanges the authorization code for a token pair and stores the client metadata beside them.
-#[allow(clippy::too_many_arguments)]
 async fn exchange(
     endpoints: &GmailEndpoints,
     network: &LoadedNetwork,
@@ -302,7 +301,10 @@ fn tokens_from_reply(
             extra,
         }),
         None => Err(FlowError::Invalid(
-            "the token reply carried no refresh token".to_string(),
+            "the token reply carried no refresh token; remove Fontaine's access at \
+             https://myaccount.google.com/permissions, then run `fontaine email login gmail` \
+             again"
+                .to_string(),
         )),
     }
 }
