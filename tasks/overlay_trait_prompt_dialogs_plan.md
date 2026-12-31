@@ -235,6 +235,8 @@ fail to compile until step 3, and deleting `body` breaks `view.rs` until step 7.
 
 ## Decisions
 
+- AFK: Wrapping of the fixed prompt lines — `PromptBlock` gains a `wrap: bool` field and `render_prompt` draws a `wrap: false` block as one unwrapped line, and the five fixed lines named in the Open Question (`"It serves the {role} model."`, `"Nothing runs while it is paused; pending calls wait and are checked again afterwards."`, `"Switch to another model"`, ``"It was needed for a `{tool}` call."``, `"Pick another guardian model"`) set it to `false`, so the terminal draws exactly today's lines at every width and the Overview's no-user-visible-change claim holds; accepting the wrap instead would change what is drawn at narrow widths.
+
 ## Documentation
 
 `docs/` needs no change: no user-visible behaviour changes, and devices still receive
@@ -256,13 +258,4 @@ fail to compile until step 3, and deleting `body` breaks `view.rs` until step 7.
 
 ## Open Questions
 
-- Wrapping of the fixed prompt lines: after the move every `PromptBlock` goes through `input::wrap`,
-  but several lines the two prompts draw today are unwrapped (`"It serves the {role} model."`,
-  `"Nothing runs while it is paused; pending calls wait and are checked again afterwards."`,
-  `"Switch to another model"`, ``"It was needed for a `{tool}` call."``,
-  `"Pick another guardian model"`), and `draw_overlay` draws an unwrapped `Paragraph`, so the
-  85-character sentence that is one clipped row at width 80 today becomes two rows. Whether to add
-  a per-block no-wrap field or variant and a `render_prompt` branch that keeps those lines
-  unwrapped, or to accept the wrapping change and update the Overview and steps 1 and 4 with the
-  new expected output and a decision line: the plan currently assumes wrapping, and which of the
-  two renderings is wanted is a visible change the code cannot settle.
+None.
