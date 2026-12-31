@@ -13,6 +13,10 @@ All notable changes are recorded here. The format follows
 - The Dev channel `stable-installer` job retries both `gh release upload dev` calls three times,
   5 seconds apart (`.github/scripts/retry.sh`), so one transient GitHub API error no longer turns the
   run red and leaves an installer URL 404ing until the next dev build (#1115).
+- `main` is bumped to the next minor version once a release is published: the `Release bump`
+  workflow runs `.github/scripts/release-bump.sh` after the `Release` run succeeds and opens a pull
+  request that auto-merges over the required checks, so a checkout of `main` and every dev build of
+  it read as what they are going to become (#1116).
 
 ## [0.3.0] - 2026-12-30
 

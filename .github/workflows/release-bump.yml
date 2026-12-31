@@ -1,0 +1,83 @@
+# Bumps `main` to the next minor version once a release is published, so a checkout of `main` and
+# every dev build of it read as what they are going to become (see
+# .github/scripts/release-bump.sh). The bump lands as a pull request that auto-merges when the
+# required checks pass; `Release tag` then finds no dated section for the new version and tags
+# nothing.
+#
+# The job runs on `main` after the Release workflow, which reaches the `release-tagging`
+# environment (branch `main` only) and its release App key. The pull request is opened with that
+# App's token, not GITHUB_TOKEN: a GITHUB_TOKEN pull request starts no `pull_request` workflows, so
+# its required checks would never report. The branch commits are unsigned, which is fine: the
+# branch is unprotected and the squash merge into `main` is signed by GitHub.
+name: Release bump
+
+on:
+  workflow_run:
+    workflows: [Release]
+    types: [completed]
+
+permissions:
+  contents: read
+
+jobs:
+  bump:
+    if: >-
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.conclusion == 'success' &&
+      startsWith(github.event.workflow_run.head_branch, 'v')
+    runs-on: ubuntu-22.04
+    environment: release-tagging      # branch main only; a workflow_run ref is main
+    permissions:
+      contents: read
+    steps:
+      - id: app
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          app-id: ${{ secrets.RELEASE_APP_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+      # The branch is pushed with the App token, so the checkout keeps it in the git config.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          token: ${{ steps.app.outputs.token }}
+          persist-credentials: true
+      - name: Bump the workspace version
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+          RUN_URL: ${{ github.event.workflow_run.html_url }}
+        run: |
+          set -euo pipefail
+          released="${HEAD_BRANCH#v}"
+          if ! [[ "$released" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::notice::$HEAD_BRANCH is not a vX.Y.Z tag; nothing to bump"
+            exit 0
+          fi
+          state="$(gh release view "v$released" --json isDraft,isPrerelease --jq '.isDraft or .isPrerelease')"
+          if [ "$state" != false ]; then
+            echo "::notice::v$released is not a published final release; nothing to bump"
+            exit 0
+          fi
+          rc=0
+          next=$(.github/scripts/release-bump.sh "$released") || rc=$?
+          case "$rc" in
+            0) ;;
+            1) echo "::notice::main is not at $released; nothing to bump"; exit 0 ;;
+            *) echo "::error::release-bump.sh failed ($rc)"; exit "$rc" ;;
+          esac
+          branch="bump-$released-to-$next"
+          if [ -n "$(gh pr list --head "$branch" --json number --jq '.[].number')" ]; then
+            echo "::notice::a pull request for $branch already exists; nothing to do"
+            exit 0
+          fi
+          git checkout -b "$branch"
+          git add rust/Cargo.toml rust/Cargo.lock docs/terminal.md
+          git -c user.name=fontaine-release-bot \
+              -c user.email=fontaine-release-bot@users.noreply.github.com \
+              commit -m "Bump the main workspace version to $next after the $released release" \
+                     -m "Release run: $RUN_URL"
+          git push origin "$branch"
+          gh pr create --base main --head "$branch" \
+            --title "Bump the main workspace version to $next after the $released release" \
+            --body "v$released is published, so main now carries the next version $next. Bumped by the release-bump workflow from the release run $RUN_URL."
+          gh pr merge --auto --squash "$branch"

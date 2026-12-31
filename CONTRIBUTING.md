@@ -31,7 +31,8 @@ IMGUI_SYS_SKIP_CC=1 cargo clippy --all-targets --target x86_64-pc-windows-gnu --
 CI runs `cargo fmt --check`, clippy, `cargo test --no-run`, the examples-fresh check, `cargo nextest run`
 (install `cargo-nextest`), `cargo test --doc`, rustdoc with warnings denied, `cargo deny check` and the `--guardian none` eval
 on Linux and Windows; the two `fixture` eval runs, the "Release signing" step (the real minisign CLI and the
-`.github/scripts/` signing scripts against disposable keys, plus the dependency-watch and retry-script fixtures), plus clippy and rustdoc with
+`.github/scripts/` signing scripts against disposable keys, plus the dependency-watch, retry-script and
+release-bump fixtures), plus clippy and rustdoc with
 `--features fontaine/pg2`, run on Linux only (Windows gets a `cargo check --features
 fontaine/pg2`). The pg2 tests (`cargo test --features fontaine/pg2`) run nightly and on
 `workflow_dispatch` in `.github/workflows/pg2.yml`, not on pull requests. Pull requests that touch only `tasks/` or `AGENTS.md` skip the Rust
@@ -118,6 +119,9 @@ automatically.
 - [ ] Merge it; this starts the release. Check that `Release tag` creates `vX.Y.Z` on the merge
       commit and `Release` runs through `sign`, `host`, `verify-draft`, `publish` and
       `publish-crate` with no approval prompt.
+- [ ] Check that `Release bump` opened and auto-merged the PR `Bump the main workspace version to
+      X.(Y+1).0 after the X.Y.Z release` (`gh run list --workflow release-bump.yml`), so `main`
+      carries the next version.
 - [ ] Check the published release: its notes come from the changelog section, every target has its
       archive plus `.minisig`, `latest.json` names the new version, the installers work, and
       crates.io lists `fontaine-sdk X.Y.Z`.
@@ -142,6 +146,14 @@ automatically.
   crate keeps the workspace's `publish = false`. `main` carries the next version ahead of its
   release, so dev builds report it with a `-dev.<n>` suffix. Every other push to `main` runs
   `Release tag` as well, which exits in `detect` without tagging.
+- Once the `Release` run succeeds, `Release bump` (`.github/workflows/release-bump.yml`) runs
+  `.github/scripts/release-bump.sh X.Y.Z` on `main` and opens the PR that carries the next version
+  `X.(Y+1).0`; it auto-merges once the required checks pass. The script bumps `rust/Cargo.toml`
+  (with `Cargo.lock`) and the version quoted in `docs/terminal.md`, and only when `main` still
+  carries the released version, so a re-run or a `main` already moved ahead is left alone. It adds
+  no `CHANGELOG.md` section, so `Release tag` tags nothing on that push, and it leaves
+  `docs/embedding.md` on the published minor until the next `release-prepare.sh` moves the
+  `fontaine-sdk` requirement.
 
 ### Failure recovery
 
@@ -156,6 +168,10 @@ Nothing is deleted automatically.
 - No tag after the release merge (the tag run failed): run `Release tag` with `workflow_dispatch`.
 - After `publish` the release is public, and a crates.io version cannot be replaced, only
   yanked, so a fix needs a new version.
+- The bump PR went out of date while its checks ran (`main` moved, and the one-time setup sets
+  `strict` protection): auto-merge stays idle until the branch is updated, so run
+  `gh pr update-branch bump-X.Y.Z-to-X.(Y+1).0` (or "Update branch" on the PR) and auto-merge
+  re-fires. Re-running `Release bump` does not help: it exits 0 while the PR is open.
 
 ### After the release
 
@@ -182,9 +198,9 @@ tagging App's key:
 |---|---|---|---|
 | `release-signing` | `MINISIGN_SECRET_KEY`, `MINISIGN_PASSWORD` (release key); `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS` (release Android keystore) | tags matching `v*` only | none |
 | `dev-signing` | same names (dev key); the same three `ANDROID_*` names (dev Android keystore, a separate key from the release one) | branch `main` only | none |
-| `release-tagging` | `RELEASE_APP_ID`, `RELEASE_APP_PRIVATE_KEY` (the release App) | branch `main` only | none |
+| `release-tagging` | `RELEASE_APP_ID`, `RELEASE_APP_PRIVATE_KEY` (the release App) | branch `main` only, for `release-tag.yml` and `release-bump.yml` | none |
 
-Only the `sign` jobs read the signing keys; `publish-crate` also names `release-signing`, for the crates.io trusted publisher, and compiles nothing; `release-tag.yml`'s `tag` job names `release-tagging`. The deployment rules refuse runs from any other ref,
+Only the `sign` jobs read the signing keys; `publish-crate` also names `release-signing`, for the crates.io trusted publisher, and compiles nothing; `release-tag.yml`'s `tag` job and `release-bump.yml`'s `bump` job name `release-tagging`. The deployment rules refuse runs from any other ref,
 pull requests included.
 
 **Tag ruleset.** `.github/rulesets/release-tags.json` is a GitHub ruleset that blocks creating,
@@ -204,8 +220,9 @@ jq --argjson app "$APP_ID" '.bypass_actors += [{actor_id: $app, actor_type: "Int
 To update the applied ruleset, take its id from `gh api repos/madesroches/fontaine/rulesets` and use
 the same `jq` with `gh api -X PUT repos/madesroches/fontaine/rulesets/<id> --input -`.
 
-**Release automation setup** (one-time). Create a GitHub App with the Contents
-read/write permission, installed on this repository only. Create the `release-tagging` environment
+**Release automation setup** (one-time). Create a GitHub App with the Contents read/write and
+Pull requests read/write permissions (the bump PR is opened with its token), installed on this
+repository only. Create the `release-tagging` environment
 (deployment branch `main`, no reviewers) and put the App's id and private key in it as
 `RELEASE_APP_ID` and `RELEASE_APP_PRIVATE_KEY`. Add the App to the ruleset as above. Remove the
 required reviewer from `release-signing`. On crates.io, add a trusted publisher to `fontaine-sdk`
