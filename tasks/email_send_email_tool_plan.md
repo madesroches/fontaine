@@ -111,6 +111,11 @@ timeout_secs = 30                 # default 30, 1..=600
 - Types: `EmailProvider`, `EmailTls` (`serde(rename_all)` kebab-case) in `core/config/settings.rs`
   as `EmailSection`; the merged `Email` struct in `core/config/merged.rs` (`Default` = absent);
   `Config.email: Email`; `ConfigError::Email { message }` (exit 2).
+- `core/config_catalog.rs` gains a read-only `Applies::NextLaunch` row per new settings leaf —
+  `email.provider`, `email.from`, `email.host`, `email.port`, `email.tls`, `email.username`,
+  `email.timeout_secs` — required by `every_settings_leaf_has_a_row` and to keep the keys in
+  `fontaine doctor` and the TUI settings panel. The password is not a settings leaf and has no
+  row.
 - **Credential resolution** lives in `Config::email_config(env, data_dir) -> Result<Option<
   EmailConfig>, ConfigError>` in `core/config/load.rs`, called from `post_merge_checks` (startup,
   exit 2) and from `register_tools` — the same two places `websearch_config` is called:
@@ -120,8 +125,9 @@ timeout_secs = 30                 # default 30, 1..=600
   - `smtp` with `username`: the stored `[email] password` must be non-empty; otherwise
     `ConfigError::Email` naming `fontaine email password`.
   - `smtp` without `username`: no stored credential is needed, and a stored one is never sent.
-  - `LoadParams` gains `email_credentials: bool` (default `true` in `load`), set false only by the
-    `fontaine email …` commands, which must still load `[network]` and the `[email]` shape while
+  - `LoadParams` gains `email_credentials: bool`. It has no `Default` or constructor, so every
+    existing `LoadParams` literal gains `email_credentials: true`, and only the `fontaine email …`
+    commands pass false, because they must still load `[network]` and the `[email]` shape while
     the very credential they write is missing.
 
 ### 2. Credentials in `credentials.toml`
@@ -183,9 +189,13 @@ client_secret = "..."
   bare account name: `TokenSlot::{ Account(String), Email }` selects the credentials entry and the
   sign-in text (`/login <account>` vs `fontaine email login gmail`), with one registry keyed by
   `(data_dir, slot)`, one refresh single-flight, the same file-lock coordination and the same
-  backoff. `TokenSource::invalidate()` drops the cached token's freshness in memory (clears
-  `expires_at` and the retry deadline) so the next `token()` takes the lock and refreshes: the
-  Gmail provider calls it on a `401` and retries once. `forget_email(data_dir)` mirrors `forget`.
+  backoff. `TokenSource::invalidate()` sets a forced-refresh flag on the source (cleared once the
+  refreshed pair is stored, never cleared by `shared()`/`offer()`) rather than clearing the cached
+  `expires_at`: while it is set `fresh()`, `serve_during_backoff()`, the disk-is-newer pick and
+  the `RefreshError::Failed` still-valid branch all fall through to the refresh, because the
+  on-disk and in-memory copies are still inside the wall-clock freshness window and would
+  otherwise be served unchanged. The Gmail provider calls it on a `401` and retries once.
+  `forget_email(data_dir)` mirrors `forget`.
   `TokenError`'s messages keep naming the sign-in command for their slot.
 
 ### 4. The `send_email` tool
@@ -194,7 +204,8 @@ client_secret = "..."
 imports):
 
 ```rust
-pub struct SendEmail { provider: Provider, from: Mailbox, timeout: Duration }  // NAME = "send_email"
+pub struct SendEmail { provider: Provider, from: Mailbox, timeout: Duration,
+                      warn: Arc<dyn Fn(&str) + Send + Sync> }  // NAME = "send_email"
 pub struct EmailArgs { to: Vec<String>, cc: Option<Vec<String>>, bcc: Option<Vec<String>>,
                        subject: String, body: String, html: Option<String> }   // deny_unknown_fields
 pub enum Provider { Gmail { endpoint: Url, token: Arc<dyn AccessToken> },
@@ -215,15 +226,20 @@ run `fontaine email login gmail`" — keeping the `TokenError` chain as `source(
   each ≤ 256 KiB; `html` optional. An invalid argument is `ToolExecutionError::invalid_args`.
 - Result text, no credential ever: `Sent the email to alice@example.com (cc: bob@example.com,
   1 bcc) — subject "Q3 report"`; the Gmail API's message `id` is appended when present.
-- Error mapping: a dead grant → "the Gmail sign-in has ended; run `fontaine email login gmail`"
-  (and one `Warn::process().emit` per process so the human sees it even if the model ignores the
-  result); SMTP 535 → "the SMTP relay rejected the username or password; run `fontaine email
+- Error mapping: a dead grant → "the Gmail sign-in has ended; run `fontaine email login gmail`";
+  SMTP 535 → "the SMTP relay rejected the username or password; run `fontaine email
   password`"; `5xx`/`4xx` → the reply code and the server's own reply text (never the AUTH
-  payload); timeout → `ToolExecutionError::timeout`; TLS/connect failures → `ToolExecutionError::
-  network` with `error_chain::chain`.
+  payload); timeout → `ToolExecutionError::timeout`; TLS/connect failures →
+  `ToolExecutionError::network` with `error_chain::chain`. The two credential-rejection mappings
+  (dead grant and 535) each also emit one warning line per process so the human sees it even if
+  the model ignores the result. The tool cannot call `Warn` itself (`core` is off limits under
+  `src/tools/**`), so `EmailConfig` carries an injected `warn: Arc<dyn Fn(&str) + Send + Sync>`
+  (reached through `BuiltinEnv.email`/`RegistryParams.email`), mirroring `BuiltinEnv.mcp_warn` and
+  wired to `Warn::process()` in core.
 - `EmailConfig` (what `Config::email_config` returns and `BuiltinEnv`/`RegistryParams` carry as
-  `Option<EmailConfig>`) holds the provider, the parsed `from`, and the timeout; its `Debug` prints
-  no secret (secret fields are non-`Debug` newtypes, as `websearch::ApiKey` is).
+  `Option<EmailConfig>`) holds the provider, the parsed `from`, the timeout and the injected warn
+  callback; its `Debug` prints no secret (secret fields are non-`Debug` newtypes, as
+  `websearch::ApiKey` is).
 
 ### 5. MIME and the two transports
 
@@ -304,21 +320,23 @@ run `fontaine email login gmail`" — keeping the `TokenError` chain as `source(
    `core/config.rs` (`Config.email`, exports, `ConfigError::Email`), `core/config/validate.rs`
    (`check_email` value rules), `core/config_scope.rs` (`Rule::user_or_cli("email", EMAIL)` and
    its snippet), `core/config/load.rs` (`check_email` cross-key rules + `[network]` refusals, and
-   `LoadParams.email_credentials`).
+   `LoadParams.email_credentials`), `core/config_catalog.rs` (a read-only row per email leaf),
+   and `email_credentials: true` at the existing `LoadParams` literals.
 2. **Credentials store.** `core/credentials.rs`: `EmailEntry`, `File.email`, `check()`, read
    accessors, `store_email_password`, `store_email_oauth`, `remove_email`; tests beside the
    existing ones.
 3. **MIME and SMTP.** `tools/email/mime.rs`, `tools/email/smtp.rs`; `tools/tls.rs` retains
    `ca_bundle` DER roots and exposes the SMTP `ClientConfig`; move `rustls`, `tokio-rustls` to
    `fontaine-sdk` dependencies.
-4. **Token source slot and Gmail auth.** `core/providers/token_source.rs` (`TokenSlot`,
-   `invalidate`, `forget_email`, per-slot sign-in text), `core/oauth_loopback.rs` (extracted from
-   `mcp_cmd.rs`, which is rewritten to use it), `core/email_auth.rs` (endpoints, PKCE authorize
-   URL, loopback login, token exchange, `GoogleRefresher`, `EmailTokenSource` as the
-   `AccessToken` adapter), `Config::email_config` in `core/config/load.rs` and its startup check in
-   `post_merge_checks`.
-5. **The tool and its registration.** `tools/email/mod.rs` (`SendEmail`, `EmailConfig`, args,
-   limits, errors), `tools/email/gmail.rs`; `tools/descriptor.rs` row + `FONTAINE_ONLY` + snapshot;
+4. **Token source slot and Gmail auth.** `tools/email/mod.rs` type skeleton (`SendEmail`,
+   `EmailConfig`, `Provider`, `SmtpSettings`, `AccessToken`, `TokenFailure`),
+   `core/providers/token_source.rs` (`TokenSlot`, `invalidate`, `forget_email`, per-slot sign-in
+   text), `core/oauth_loopback.rs` (extracted from `mcp_cmd.rs`, which is rewritten to use it),
+   `core/email_auth.rs` (endpoints, PKCE authorize URL, loopback login, token exchange,
+   `GoogleRefresher`, `EmailTokenSource` as the `AccessToken` adapter), `Config::email_config` in
+   `core/config/load.rs` and its startup check in `post_merge_checks`.
+5. **The tool and its registration.** `tools/email/mod.rs` arguments, limits, validation and
+   error mapping, `tools/email/gmail.rs`; `tools/descriptor.rs` row + `FONTAINE_ONLY` + snapshot;
    `agents/registry.rs` `ROOT_ONLY`; `tools/builtins.rs`, `core/tools.rs`, `core/agent/build.rs`.
 6. **Prompt line and CLI.** `core/permissions.rs::summarize`; `cli.rs` `Email` subcommand,
    `fontaine/src/email_cmd.rs`, dispatch in `fontaine/src/lib.rs`, hidden-input helper and secret
@@ -335,8 +353,15 @@ run `fontaine email login gmail`" — keeping the `TokenError` chain as `source(
 
 - `rust/fontaine-sdk/src/tools/email/{mod,mime,smtp,gmail}.rs` (new)
 - `rust/fontaine-sdk/src/tools/{descriptor,builtins,tls}.rs`
-- `rust/fontaine-sdk/src/core/config.rs`, `core/config/{settings,merged,validate,load}.rs`
+- `rust/fontaine-sdk/src/core/config.rs`, `core/config/{settings,merged,validate,load}.rs`,
+  `core/config_catalog.rs` (rows for the email leaves)
 - `rust/fontaine-sdk/src/core/config_scope.rs`, `core/credentials.rs`, `core/redact.rs`
+- The remaining `LoadParams` literal sites, each gaining `email_credentials: true`:
+  `rust/fontaine-sdk/src/assemble.rs`, `core/{accounts,composition_offer,doctor_report}.rs`,
+  `rust/fontaine/src/{auto_mode,lib}.rs`, `rust/fontaine-evals/src/live.rs`,
+  `rust/fontaine-tui/src/{config_panel,setup}.rs`, and the `tests/` fixtures
+  (`fontaine-sdk/tests/{config,core_common,permission_rules}`, `fontaine/tests`,
+  `fontaine-tui/tests`, `fontaine-tui/src/{app,ui}/tests.rs`)
 - `rust/fontaine-sdk/src/core/providers/token_source.rs`, `core/email_auth.rs` (new),
   `core/oauth_loopback.rs` (new)
 - `rust/fontaine-sdk/src/agents/registry.rs`, `core/tools.rs`, `core/agent/build.rs`,
@@ -346,11 +371,11 @@ run `fontaine email login gmail`" — keeping the `TokenError` chain as `source(
 - `rust/fontaine/src/{cli,lib,email_cmd}.rs` (`email_cmd.rs` new), `mcp_cmd.rs` (loopback helper),
   `rust/fontaine/Cargo.toml` (crossterm)
 - Tests: `rust/fontaine-sdk/tests/email.rs` (new), the existing `token_source`, `credentials`,
-  `credentials_oauth`, `tools_choke_point`, `core_choke_point` and `docs` tests,
-  `rust/fontaine/tests/email_cmd.rs` and `rust/fontaine/tests/email_headless.rs` (new),
-  `evals/dataset/*.jsonl`
-- Docs: `docs/{tools,configuration,guardian,permissions,extensions}.md`, `CHANGELOG.md`,
-  `tasks/fontaine_harness_plan.md`
+  `credentials_oauth`, `tools_choke_point`, `core_choke_point` and `docs` tests, the
+  `tests/tools_common` fixture (`email: None`), `rust/fontaine/tests/email_cmd.rs` and
+  `rust/fontaine/tests/email_headless.rs` (new), `rust/fontaine/tests/afk.rs`, `evals/dataset/*.jsonl`
+- Docs: `docs/{tools,configuration,guardian,permissions,extensions,headless}.md`,
+  `CHANGELOG.md`, `tasks/fontaine_harness_plan.md`
 
 ## Trade-offs
 
@@ -397,12 +422,18 @@ run `fontaine email login gmail`" — keeping the `TokenError` chain as `source(
   and drafts, Resend for transactional mail) plus the `curl smtps://` fallback.
 - `docs/configuration.md`: `[email]` in the per-key scope table and the key reference; the
   `credentials.toml` example with `[email]`/`[email.oauth]`; the login commands in `## Credentials`
-  and the CI provisioning note; the `[network]` note (`ca_bundle` applies to SMTP; proxy and
-  client-cert keys are refused with `provider = "smtp"`); the Google Cloud prerequisites — a
+  and the CI provisioning note — there rewriting "There is no command-line way to store a
+  credential" and "A sign-in that has ended is reported with the `/login` command to run again",
+  which are wrong for email (`fontaine email login gmail` / `fontaine email password`, and the
+  email token error names that command); the `[network]` note (`ca_bundle` applies to SMTP; proxy
+  and client-cert keys are refused with `provider = "smtp"`); the Google Cloud prerequisites — a
   Desktop-app OAuth client, Google Auth Platform **Personal** audience mode (single account, no
   verification, exempt from the 7-day cap) or an External app in Production, and that an External
   + Testing client needs a weekly re-login; `from` must be the signed-in Gmail account or one of
   its `SendAs` aliases.
+- `docs/headless.md`: the credentials paragraph — email credentials come only from
+  `credentials.toml` as written by `fontaine email login gmail` or `fontaine email password`,
+  with no environment variable and no `/login` flow.
 - `docs/guardian.md`: the email exfiltration wording and how a recipient domain is matched against
   `trusted destinations`; one line in "What the guardian sees" naming email recipients, subject
   and body.
@@ -446,8 +477,10 @@ Unit tests (no live APIs):
   authorize URL carries only `gmail.send`, `S256`, `access_type=offline`; the refresh request
   carries `grant_type=refresh_token` and the stored client pair; the login flow against a fake
   token endpoint stores a pair with `expires_at`, rejects a mismatched `state`, and issues no
-  network call without a code; no credential appears in any error string. Nothing in the SDK ever
-  opens a listener or a browser on its own — the flow exists only behind `fontaine email login`.
+  network call without a code; no credential appears in any error string. A dead grant yields the
+  exact result string plus exactly one warning through the injected warn callback (a collecting
+  test sink). Nothing in the SDK ever opens a listener or a browser on its own — the flow exists
+  only behind `fontaine email login`.
 - **SMTP** (`rust/fontaine-sdk/tests/email.rs`): an in-process fake SMTP server (tokio listener;
   `rcgen` cert for the TLS cases, trusted through `ca_bundle`) covers implicit TLS, STARTTLS,
   AUTH PLAIN, AUTH LOGIN, a no-auth relay, `plaintext` with no username, the RCPT list including
@@ -457,10 +490,15 @@ Unit tests (no live APIs):
 - **Redaction** (`core/redact.rs` tests): `session_secrets` yields the password, the token pair and
   the client secret, and the redactor scrubs each from a text.
 - **Descriptor and choke points** (`tools/descriptor.rs` snapshot, `tests/tools_choke_point.rs`,
-  `tests/core_choke_point.rs`): the `send_email` row is pinned and `send_email` joins the pinned
-  `EXPECTED`/`built_ins` tables beside `websearch` as config-gated; `FONTAINE_ONLY` includes it;
-  `agents/registry.rs` tests: no child toolset contains `send_email`, with `tools: None` and with a
-  custom type that lists it.
+  `tests/core_choke_point.rs`): the `send_email` row is pinned and `FONTAINE_ONLY` includes it.
+  `tests/tools_choke_point.rs`'s `EXPECTED` and `built_ins` tables stay at their 14 entries (the
+  fixtures there only gain `email: None`), because `send_email` is config-gated and absent from a
+  registry built without `[email]`; `tests/core_choke_point.rs`'s `TOOLS` filter gains
+  `send_email` beside `websearch`, `lsp` and `powershell`, and a config-gated test mirroring
+  `a_configured_backend_adds_exactly_websearch_with_its_descriptor_class` sets
+  `RegistryParams.email` and asserts the delta is exactly `["send_email"]` at
+  `RiskClass::Arbitrary`. `agents/registry.rs` tests: no child toolset contains `send_email`, with
+  `tools: None` and with a custom type that lists it.
 - **Permissions**: `summarize` shows recipients and subject; headless `-p` in `manual` denies the
   prompt without an allow rule; `allow = ["send_email"]` (user scope) lets it through; in `auto`
   the call reaches the guardian, and the guardian request carries the recipients and body and no
@@ -479,6 +517,9 @@ Integration (headless `fontaine -p` through the shared driver, `rust/fontaine/te
   denied and the fake server receives no connection.
 - `--settings` carrying `[email] password = "…"` exits 2; the settings file on disk contains no
   secret.
+- An SMTP relay answering `535` (the local fake) produces exactly one `fontaine: warning:` line on
+  stderr in the manual/headless run and in AFK, with the error text naming `fontaine email
+  password`.
 - `fontaine email logout` removes the stored entry and exits 1 when none is stored; `fontaine email
   password` with stdin not a terminal exits 2 without touching the file; `fontaine email login
   gmail --help`-level usage errors exit 2 and name the command.
@@ -496,7 +537,6 @@ Integration (headless `fontaine -p` through the shared driver, `rust/fontaine/te
    "smtp.gmail.com"`, `port = 465`, `tls = "implicit"`, `username` the Gmail address, `fontaine
    email password`, then send. Repeat with a STARTTLS relay on port 587. Not automatable: a real
    relay and real credentials.
-3. **Dead grant.** Revoke Fontaine's access at `myaccount.google.com/permissions` and send: the
-   tool result and one warning line name `fontaine email login gmail`, and no prompt or browser
-   flow starts, including in AFK and headless runs. Confirms Google's revocation shape, which the
-   fake endpoint only approximates.
+3. **Dead grant.** Revoke Fontaine's access at `myaccount.google.com/permissions` and send:
+   confirms Google's real revocation response shape (`invalid_grant` on refresh, `401` on send),
+   which the fake endpoint only approximates.
