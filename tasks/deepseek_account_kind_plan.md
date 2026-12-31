@@ -24,7 +24,7 @@ not have, which leaves every call in `unpriced_tokens`, keeps `[agents]` cost ca
   (`core/config/validate.rs`), the accounts screen (`core/account_fields.rs`) and the unknown-kind
   error all derive the kind list from it.
 - `openai-compatible` connects on `Dialect::gateway("openai-compatible", "", "")`
-  (`core/providers/gateway.rs:13`), a name the catalog has no vendor for, so `Usage.cost` is
+  (`core/providers/gateway.rs:12`), a name the catalog has no vendor for, so `Usage.cost` is
   `None`, `ModelHandle::priced()` is false (`core/models.rs:493`), `Bucket::add` files the tokens
   under `unpriced_tokens` (`core/usage_ledger.rs:110-115`), and `/cost`, the agents panel and
   telemetry show no dollars. `model_facts` and BYO pricing are not available on that kind.
@@ -69,10 +69,13 @@ dialect name `deepseek`, so the reply fold prices it from the `deepseek` catalog
 `Connected` (an `AccountClient`) mirrors `openrouter`'s:
 
 - `completion(model)` builds `self.client.completion(model)`, takes the `OpenAiWire::Chat` wire,
-  binds `unlisted_facts(vendor("deepseek"), model)` when the catalog does not list the id (so an
-  unlisted id derives facts from a listed one of its shape, with no price), and wraps the result
-  in `Model::new(chat, routed.transport).erase()`. `guardian_completion` keeps the default
-  (same completion). No `CacheWire`: DeepSeek caches prefixes itself and accepts no cache markers.
+  and wraps the result in `Model::new(chat, routed.transport).erase()`. `guardian_completion`
+  keeps the default (same completion). No `CacheWire`: DeepSeek caches prefixes itself and
+  accepts no cache markers. An unlisted id gets no derived facts: every listed `deepseek` id
+  either carries a release letter (`deepseek-v4-flash`, `deepseek-v4-flash-vision-exp`,
+  `deepseek-v4-pro`) or no version token at all (`deepseek-flash`), so `derived_facts::shape` is
+  `None` and there is nothing to derive from. It stays unlisted, with no price, no
+  `facts_notice`, and `turn_max_tokens(None)` falling back to `FALLBACK_MAX_OUTPUT_TOKENS`.
 - `thinking_off(_model)` returns `Some(json!({"thinking": {"type": "disabled"}}))`, like
   `opencode-go`'s Chat wire. It rides only the guardian's and scanner's forced-call requests
   (`core/agent/setup.rs:89`, `core/goal.rs:1262`), never the main agent's, so the main model keeps
@@ -81,8 +84,9 @@ dialect name `deepseek`, so the reply fold prices it from the `deepseek` catalog
   retry-without-the-parameter path. No `accepts_thinking_off()`: the parameter is unconditional
   for this vendor's forced calls and the kind takes no `thinking_off` key, matching `opencode-go`
   (the config key is not part of the issue).
-- `catalog_vendor()` returns `Some(vendor("deepseek"))` — its ids are that vendor's, and an
-  unlisted id takes derived facts from it (`facts_notice` default).
+- `catalog_vendor()` returns `Some(vendor("deepseek"))` — its ids are that vendor's. No
+  `facts_notice` override: the default derives nothing for this vendor's ids, so an unlisted id
+  gets no notice.
 - `list()` is `list_ids(self.client.list_models()).boxed()` (DeepSeek's `GET /models`).
 
 **Registry.** One module declaration and one line in `PROVIDERS`, after `openai-compatible` and
@@ -190,12 +194,12 @@ Unit and integration tests only; no live DeepSeek key is needed for CI.
     limit 393,216 and non-empty effort levels, `facts_notice == None`, and
     `turn_max_tokens(None) == Some(393_216)`; the request body carries the model id and the
     bearer key on `/chat/completions`.
-  - **Unlisted id derives facts.** An id the catalog does not list, such as
-    `deepseek-v4.1-flash`, resolves with facts derived from a listed model of its shape, no
-    price, and a `facts_notice` naming the model it took them from.
+  - **Unlisted id stays unlisted.** An id the catalog does not list, such as
+    `deepseek-v4.1-flash`, resolves with no facts, `!priced()`, `facts_notice == None`, and
+    `turn_max_tokens(None) == Some(FALLBACK_MAX_OUTPUT_TOKENS)`.
   - **`openai-compatible` unchanged.** The same mock behind an `openai-compatible` account:
-    `!priced()`, `cost_basis() == Unpriced`, reply `usage.cost == None`. `kimi` is untouched and
-    its existing tests stay green.
+    `!priced()`, `cost_basis() == CostBasis::Billed`, reply `usage.cost == None`. `kimi` is
+    untouched and its existing tests stay green.
   - **Guardian forced call.** A DeepSeek handle's `thinking_off` is
     `{"thinking": {"type": "disabled"}}`; adjudicating through the guardian on that handle sends
     `thinking` and a named `submit` `tool_choice` in the same body (rig's DeepSeek rewrite keeps
