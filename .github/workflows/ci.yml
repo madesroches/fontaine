@@ -851,6 +851,87 @@ jobs:
           [ ! -s "$work/cargo.log" ]
           echo "ok: release prepare"
 
+          # release-bump.sh, with the same stubbed cargo.
+          trow() { # trow <version>
+            printf '| `Fontaine %s. A coding agent you can walk away from. ...` | The welcome screen. |\n' "$1"
+          }
+          mk_bump() { # mk_bump <dir> <workspace version|-> <terminal rows|-> [changelog body]
+            rm -rf "$1"
+            mk_tree "$1" "$2" "${4:-$unrel}"
+            mkdir -p "$1/docs"
+            [ "$3" = "-" ] || printf '# Terminal\n\n| Line | Meaning |\n|---|---|\n%b' "$3" > "$1/docs/terminal.md"
+            printf '# Embedding\n\nfontaine-sdk = "0.3"\n' > "$1/docs/embedding.md"
+          }
+          bump() { # bump <dir> <args...>
+            local d="$1"
+            shift
+            (cd "$d" && CARGO_LOG="$work/cargo.log" PATH="$stub:$PATH" "$scripts/release-bump.sh" "$@")
+          }
+          bump_code() { local rc=0; bump "$@" >/dev/null 2>&1 || rc=$?; echo "$rc"; }
+          : > "$work/cargo.log"
+          mk_bump "$work/bump" 0.3.0 "$(trow 0.3.0)" '## [Unreleased]\n\n## [0.3.0] - 2026-12-30\n\n- x\n'
+          cp "$work/bump/CHANGELOG.md" "$work/bump-changelog"
+          cp "$work/bump/docs/embedding.md" "$work/bump-embedding"
+          [ "$(bump "$work/bump" 0.3.0)" = "0.4.0" ] || { echo "::error::release-bump.sh did not print 0.4.0"; exit 1; }
+          grep -qx 'version = "0.4.0"' "$work/bump/rust/Cargo.toml"
+          grep -qx 'version = "7.7.7"' "$work/bump/rust/Cargo.toml"
+          [ "$(cat "$work/cargo.log")" = "update --workspace" ]
+          grep -qF '`Fontaine 0.4.0.' "$work/bump/docs/terminal.md"
+          [ "$(rv_code --repo-root "$work/bump")" = 1 ] || { echo "::error::the bumped tree reads as a release"; exit 1; }
+          cmp -s "$work/bump/CHANGELOG.md" "$work/bump-changelog"
+          cmp -s "$work/bump/docs/embedding.md" "$work/bump-embedding"
+          # Rollover: the minor carries into the major's next number and the patch zeroes.
+          mk_bump "$work/bump-roll" 1.9.9 "$(trow 1.9.9)"
+          [ "$(bump "$work/bump-roll" 1.9.9)" = "1.10.0" ] || { echo "::error::release-bump.sh rolled 1.9.9 over to the wrong version"; exit 1; }
+          grep -qx 'version = "1.10.0"' "$work/bump-roll/rust/Cargo.toml"
+          mk_bump "$work/bump-zero" 0.0.0 "$(trow 0.0.0)"
+          [ "$(bump "$work/bump-zero" 0.0.0)" = "0.1.0" ] || { echo "::error::release-bump.sh bumped 0.0.0 to the wrong version"; exit 1; }
+          grep -qx 'version = "0.1.0"' "$work/bump-zero/rust/Cargo.toml"
+          # A tree already at the next version is left alone.
+          mk_bump "$work/bump-ahead" 0.4.0 "$(trow 0.4.0)"
+          cp -r "$work/bump-ahead" "$work/bump-ahead-before"
+          : > "$work/cargo.log"
+          rc=0
+          out="$(bump "$work/bump-ahead" 0.3.0)" || rc=$?
+          [ "$rc" -eq 1 ] || { echo "::error::release-bump.sh exited $rc on a tree already at the next version"; exit 1; }
+          [ -z "$out" ]
+          [ ! -s "$work/cargo.log" ]
+          diff -r "$work/bump-ahead" "$work/bump-ahead-before" >/dev/null
+          # A malformed argument edits nothing.
+          mk_bump "$work/bump-args" 0.3.0 "$(trow 0.3.0)"
+          cp -r "$work/bump-args" "$work/bump-args-before"
+          : > "$work/cargo.log"
+          for bad in 0.3 v0.3.0; do
+            [ "$(bump_code "$work/bump-args" "$bad")" = 2 ] || { echo "::error::release-bump.sh accepted '$bad'"; exit 1; }
+          done
+          [ ! -s "$work/cargo.log" ]
+          diff -r "$work/bump-args" "$work/bump-args-before" >/dev/null
+          # The welcome-screen row is checked before any edit: none and two both fail.
+          mk_bump "$work/bump-norow" 0.3.0 '-'
+          mk_bump "$work/bump-tworows" 0.3.0 "$(trow 0.3.0)\n$(trow 0.3.0)"
+          cp -r "$work/bump-norow" "$work/bump-norow-before"
+          cp -r "$work/bump-tworows" "$work/bump-tworows-before"
+          : > "$work/cargo.log"
+          for t in norow tworows; do
+            [ "$(bump_code "$work/bump-$t" 0.3.0)" = 2 ] || { echo "::error::release-bump.sh accepted the '$t' terminal.md"; exit 1; }
+            diff -r "$work/bump-$t" "$work/bump-$t-before" >/dev/null
+          done
+          [ ! -s "$work/cargo.log" ]
+          # A manifest without one version, or with a malformed one, fails too.
+          mk_bump "$work/bump-nover" - "$(trow 0.3.0)"
+          mk_bump "$work/bump-twover" 0.3.0 "$(trow 0.3.0)"
+          sed -i 's/^\[workspace.dependencies\]/version = "0.3.1"\n[workspace.dependencies]/' "$work/bump-twover/rust/Cargo.toml"
+          mk_bump "$work/bump-badver" 0.3 "$(trow 0.3)"
+          : > "$work/cargo.log"
+          for t in nover twover badver; do
+            [ "$(bump_code "$work/bump-$t" 0.3.0)" = 2 ] || { echo "::error::release-bump.sh accepted the '$t' manifest"; exit 1; }
+          done
+          [ ! -s "$work/cargo.log" ]
+          # The real welcome-screen row must keep matching the pattern the bump rewrites.
+          [ "$(grep -Ec '^\| `Fontaine [0-9]+\.[0-9]+\.[0-9]+\.' "$GITHUB_WORKSPACE/docs/terminal.md")" -eq 1 ] \
+            || { echo "::error::docs/terminal.md needs exactly one 'Fontaine X.Y.Z.' row"; exit 1; }
+          echo "ok: release bump"
+
           # Release notes: a body within GitHub's limit is kept whole; a longer one becomes a
           # changelog link plus dist's install section; a long body without one fails.
           notes() { "$scripts/release-notes.sh" "$work/$1.json" "$work/$1.out" v9.9.9 o/r; }
