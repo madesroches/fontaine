@@ -61,8 +61,8 @@ error.
 
 1. Validate `X.Y.Z`; exit 2 otherwise.
 2. Read `[workspace.package] version` from `rust/Cargo.toml` with `release-version.sh`'s sed; exit 2
-   when it is missing, duplicated or not `X.Y.Z`.
-3. If it is not `X.Y.Z`, exit 1 with nothing on stdout (a note on stderr).
+   when it is missing, duplicated or not of the form `M.m.p`.
+3. If it differs from the released `X.Y.Z`, exit 1 with nothing on stdout (a note on stderr).
 4. Before any edit, require exactly one `| \`Fontaine [0-9]*\.[0-9]*\.[0-9]*\.` row in
    `docs/terminal.md`; exit 2 otherwise, so a failure leaves the tree untouched (the
    `release-prepare.sh` pattern).
@@ -100,18 +100,20 @@ Steps:
 1. `actions/create-github-app-token` with `RELEASE_APP_ID` / `RELEASE_APP_PRIVATE_KEY` from
    `release-tagging` (the pinned action `release-tag.yml` already uses).
 2. `actions/checkout` of `main` with that token.
-3. Require `head_branch` to match `^v[0-9]+\.[0-9]+\.[0-9]+$`, then require a published, final
-   release: `gh release view "v$released" --json isDraft,isPrerelease`; exit 0 (skip) when either is
-   true.
+3. Set `released="${head_branch#v}"`; when `head_branch` does not match
+   `^v[0-9]+\.[0-9]+\.[0-9]+$`, exit 0 (skip) with a notice. Then require a published, final release:
+   `gh release view "v$released" --json isDraft,isPrerelease`; exit 0 (skip) when either is true.
 4. `rc=0; next=$(.github/scripts/release-bump.sh "$released") || rc=$?` — `0` continues, `1` exits 0
    (nothing to do), anything else fails the job.
-5. `git checkout -b "bump-$released-to-$next"`, commit `Bump the main workspace version to $next after
+5. Skip when a PR for the branch already exists: a non-empty `gh pr list --head
+   "bump-$released-to-$next"` exits 0. It runs before the push, so a re-run while the bump PR is open
+   never pushes to the existing branch.
+6. `git checkout -b "bump-$released-to-$next"`, commit `Bump the main workspace version to $next after
    the $released release` (body names the release run; no AI attribution), push the branch with the
    App token. The branch commits are unsigned, which is fine: the branch is unprotected and the squash
    merge into `main` is signed by GitHub.
-6. `gh pr create --base main` with that subject as the title; skip when a PR for the branch already
-   exists (`gh pr list --head <branch>`), so a re-run is idempotent.
-7. `gh pr merge --auto --squash <branch>` — the required checks run on the PR because the App token
+7. `gh pr create --base main` with that subject as the title.
+8. `gh pr merge --auto --squash <branch>` — the required checks run on the PR because the App token
    opened it, and the merge happens when they pass. If the App is refused auto-merge, the job fails
    visibly with the PR open.
 
@@ -137,7 +139,7 @@ release PR merged ─► Release tag: vX.Y.Z on the merge commit (manifest X.Y.Z
 3. Add `release-bump.sh` cases to the `Release signing` step of `.github/workflows/ci.yml` (Linux only,
    in the `check` job), beside the `release-prepare.sh` cases and reusing `mk_tree`, the stubbed `cargo`
    and `rv`/`rv_code`. Build each fixture with a `mk_tree` plus a `docs/terminal.md` carrying the
-   `| \`Fontaine X.Y.Z. ...\`` row:
+   `| \`Fontaine X.Y.Z. ...\`` row and a `docs/embedding.md`:
    - 0.3.0 released on a 0.3.0 tree: prints `0.4.0`; the manifest's workspace version becomes `0.4.0`
      and the dependency `version = "7.7.7"` line is untouched; `cargo.log` is `update --workspace`; the
      `docs/terminal.md` row reads `Fontaine 0.4.0.`; `rv_code --repo-root <dir>` is 1;
@@ -149,11 +151,14 @@ release PR merged ─► Release tag: vX.Y.Z on the merge commit (manifest X.Y.Z
    - A manifest with no `[workspace.package]` version and with two: exit 2.
 4. Update `CONTRIBUTING.md`: `### What the steps do` (the bump after the release), `### Cutting a
    release` (one checklist item: the bump PR merged), `**Release automation setup**` (the App gains
-   `Pull requests: read/write`), and the environments table (`release-tagging` is also named by
-   `release-bump.yml`).
-5. Update `tasks/design/platforms.md` `## Releases` with one sentence on the bump, and append one dated
-   line at the end of `### Build and release` in `tasks/fontaine_harness_plan.md` (after the 2026-12-30
-   (#1117) line) recording the automated bump and superseding that line's hand bump.
+   `Pull requests: read/write`), the environments table (`release-tagging` is also named by
+   `release-bump.yml`), and the sentence under that table (`release-tag.yml`'s `tag` job and
+   `release-bump.yml`'s `bump` job name `release-tagging`).
+5. Update `tasks/design/platforms.md` `## Releases` with one sentence on the bump, and in
+   `tasks/fontaine_harness_plan.md`: add `.github/workflows/release-bump.yml` beside the other
+   workflows and `release-bump.sh` to the `.github/scripts/` list in `### Workspace layout`, and append
+   one dated line at the end of `### Build and release` (after the 2026-12-30 (#1117) line) recording
+   the automated bump and superseding that line's hand bump.
 6. Add one bullet to `CHANGELOG.md` under `## [Unreleased]` → `### Fixed` → `#### Build and release`.
 
 ## Files to Modify
@@ -196,7 +201,8 @@ release PR merged ─► Release tag: vX.Y.Z on the merge commit (manifest X.Y.Z
 - `CONTRIBUTING.md` — the release steps and the one-time release-automation setup gain the bump job
   and the App's `Pull requests: read/write` permission.
 - `tasks/design/platforms.md` — one sentence in `## Releases`.
-- `tasks/fontaine_harness_plan.md` — one dated `## Decisions` line in `### Build and release`.
+- `tasks/fontaine_harness_plan.md` — the `.github/` map in `### Workspace layout` gains the workflow
+  and the script, and one dated `## Decisions` line in `### Build and release`.
 - `CHANGELOG.md` — one bullet under `## [Unreleased]`.
 
 ## Testing Strategy
