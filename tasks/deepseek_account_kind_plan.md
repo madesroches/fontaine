@@ -23,7 +23,8 @@ names a vendor the catalog does not have, which leaves every call in `unpriced_t
   (`rig-core-0.47.2/src/catalog/facts.rs:103-113`).
 - The provider registry is one `Provider` impl per module plus one line in `PROVIDERS`
   (`rust/fontaine-sdk/src/core/providers/mod.rs:531-542`); config validation
-  (`core/config/validate.rs`), the accounts screen (`core/account_fields.rs`) and the unknown-kind
+  (`core/config/validate.rs`), the accounts screen's kind list (`core/accounts.rs::kinds()`) and its
+  field table (`core/account_fields.rs`), and the unknown-kind
   error all derive the kind list from it.
 - `openai-compatible` connects on `Dialect::gateway("openai-compatible", "", "")`
   (`core/providers/gateway.rs:12`), a name the catalog has no vendor for, so `Usage.cost` is
@@ -80,11 +81,11 @@ dialect name `deepseek`, so the reply fold prices it from the `deepseek` catalog
   `facts_notice`, and `turn_max_tokens(None)` falling back to `FALLBACK_MAX_OUTPUT_TOKENS`.
 - **Peak/off-peak pricing.** DeepSeek documents two rate tiers: peak hours are 01:00–04:00 and
   06:00–10:00 UTC, Monday–Friday; all other hours (weekends in full) are off-peak. Peak rates are
-  exactly twice off-peak on every line (cache hit, cache miss, output) for both models. rig's
-  `deepseek` catalog rows carry the off-peak rates (`deepseek-flash`: input 0.15, cache_read
-  0.003, output 0.6 per 1M — the documented off-peak figures), and the API reports no tier: the
-  reply `usage` is token counts only, and `service_tier` on the Responses API is a request field,
-  not a discount flag. So the kind applies the factor itself.
+  exactly twice off-peak on every line (cache hit, cache miss, output) for all four catalog rows
+  (both model families). rig's `deepseek` catalog rows carry the off-peak rates (`deepseek-flash`:
+  input 0.15, cache_read 0.003, output 0.6 per 1M — the documented off-peak figures), and the API
+  reports no tier: the reply `usage` is token counts only, and `service_tier` on the Responses API
+  is a request field, not a discount flag. So the kind applies the factor itself.
 
   A wire wrapper around the DeepSeek `Chat` wire, in `deepseek.rs`, selects the facts the reply
   is priced from per request. `Model::open` in `rig-core-0.47.2/src/driver.rs` calls
@@ -107,10 +108,11 @@ dialect name `deepseek`, so the reply fold prices it from the `deepseek` catalog
   is Monday–Friday and the UTC time of day is in [01:00, 04:00) or [06:00, 10:00). The UTC
   weekday and time of day are computed with `jiff` (already a dependency of the crate). The wire
   holds an `Arc<dyn schedule::Clock>` (`crate::core::schedule::{Clock, SystemClock}`) defaulting to
-  `SystemClock`, so tests pin the instant.
-
-  Chinese public holidays are not accounted for: a weekday holiday inside a peak window is priced
-  at the peak rate.
+  `SystemClock`, so the in-module tests pin the instant with `crate::core::schedule::ManualClock`.
+  The wrapper and `Connected` stay private to the module (`struct Connected`, as in its sibling
+  modules) and are not public SDK surface, so the clock-pinned wiremock cases live in a
+  `#[cfg(test)] mod tests` inside `deepseek.rs` and build them directly; `tests/deepseek.rs` is
+  limited to registry-reachable, tier-independent assertions.
 - `thinking_off(_model)` returns `Some(json!({"thinking": {"type": "disabled"}}))`, like
   `opencode-go`'s Chat wire. It rides only the five `handle.thinking_off` call sites —
   `core/agent/setup.rs:89` (guardian), `core/scanner_stage.rs:70` (the `llm` scanner),
@@ -120,8 +122,7 @@ dialect name `deepseek`, so the reply fold prices it from the `deepseek` catalog
   through rig's DeepSeek rewrite; a model or endpoint that refuses the field hits the guardian's
   existing retry-without-the-parameter path. No `accepts_thinking_off()`: the parameter is
   unconditional for this vendor's forced calls and the kind takes no `thinking_off` key, matching
-  `opencode-go` (the config key is not part of the issue) (a follow-up can add it if an account
-  needs to silence it, as #741 did for `openrouter`).
+  `opencode-go`.
 - `catalog_vendor()` returns `Some(vendor("deepseek"))` — its ids are that vendor's. No
   `facts_notice` override: the default derives nothing for this vendor's ids, so an unlisted id
   gets no notice.
@@ -143,8 +144,10 @@ unknown-kind error and the settings schema all read the registry and the `Provid
 ## Implementation Steps
 
 1. Add `rust/fontaine-sdk/src/core/providers/deepseek.rs` with the `Provider` and `AccountClient`
-   impls above, the peak/off-peak pricing wire wrapper, plus unit tests for the `thinking_off`
-   value and the tier boundaries.
+   impls above, the peak/off-peak pricing wire wrapper (private, like its sibling modules), plus a
+   `#[cfg(test)] mod tests` with unit tests for the `thinking_off` value and the tier boundaries
+   and wiremock cases that build the private wrapper/`Connected` directly and pin the instant with
+   `crate::core::schedule::ManualClock` to assert the off-peak cost and the exact peak doubling.
 2. Declare `pub mod deepseek;` and register `&deepseek::DeepSeek` in
    `rust/fontaine-sdk/src/core/providers/mod.rs`.
 3. Extend the kind tables in `rust/fontaine-sdk/tests/providers.rs`:
@@ -155,9 +158,9 @@ unknown-kind error and the settings schema all read the registry and the `Provid
      `model_options_belong_to_ollama_only`, `auth_belongs_to_anthropic_only`,
      `quota_belongs_to_openai_compatible_only`; add `("deepseek", false)` to
      `prompt_caching_defaults_per_kind`; add a `thinking_off` refusal check for `deepseek`.
-4. Add `rust/fontaine-sdk/tests/deepseek.rs` (wiremock) pinning the behaviour described under
-   Testing Strategy, including the `openai-compatible` account at the same endpoint staying
-   unpriced.
+4. Add `rust/fontaine-sdk/tests/deepseek.rs` (wiremock) pinning the registry-reachable,
+   tier-independent behaviour described under Testing Strategy, including the `openai-compatible`
+   account at the same endpoint staying unpriced.
 5. Documentation and changelog as listed under Documentation.
 
 ## Files to Modify
@@ -190,14 +193,15 @@ unknown-kind error and the settings schema all read the registry and the `Provid
 
 ## Documentation
 
-- `docs/providers.md`: add a `deepseek` comparison row (`Chat Completions`,
-  `https://api.deepseek.com`, required key, priced) in registry order, a `## \`deepseek\``
-  section with a minimal TOML example, and an "Easily confused choices" bullet:
+- `docs/providers.md`: add a `deepseek` comparison row (Service `DeepSeek API`, Wire `Chat
+  Completions`, Endpoint `https://api.deepseek.com`, Credential required, Pricing priced, Notable
+  `thinking_off`) in registry order, a `## \`deepseek\`` section with a minimal TOML example, and
+  an "Easily confused choices" bullet:
   `deepseek` or `openai-compatible` at DeepSeek (only `deepseek` prices and gets catalog facts).
   The `## \`deepseek\`` section also says the kind prices DeepSeek's documented peak/off-peak
   tiers (peak is twice the catalog's off-peak rates) and that Chinese public holidays are not
   accounted for. The existing test `the_provider_guide_covers_every_registered_kind_in_registry_order`
-  enforces the row and section order.
+  enforces the section order and the row's presence.
 - `docs/configuration.md`: add `deepseek` to the `kind` row's list; add a provider-table row
   (Chat Completions, `https://api.deepseek.com`, required); add `deepseek` to the
   required-credential sentence in "Where a credential comes from"; add it to the list of kinds
@@ -221,21 +225,24 @@ unknown-kind error and the settings schema all read the registry and the `Provid
 
 Unit and integration tests only; no live DeepSeek key is needed for CI.
 
-- Unit test for the tier function at every boundary edge on a weekday (00:59 vs 01:00, 03:59 vs
-  04:00, 05:59 vs 06:00, 09:59 vs 10:00 UTC) and at 02:00 UTC on a Saturday and a Sunday
-  (off-peak).
+- In-module `#[cfg(test)] mod tests` in `core/providers/deepseek.rs`:
+  - Unit test for the tier function at every boundary edge on a weekday (00:59 vs 01:00, 03:59 vs
+    04:00, 05:59 vs 06:00, 09:59 vs 10:00 UTC) and at 02:00 UTC on a Saturday and a Sunday
+    (off-peak).
+  - Wiremock cases building the private wrapper/`Connected` directly with
+    `crate::core::schedule::ManualClock`, pinned to an off-peak instant and to a peak instant:
+    the off-peak instant prices `usage.cost.total` at the documented off-peak total (the catalog
+    rates applied to uncached input, cache reads and output), and the peak instant prices it at
+    exactly twice that.
 - `rust/fontaine-sdk/tests/deepseek.rs` (wiremock), on a `deepseek` account whose `base_url`
-  points at the mock:
+  points at the mock, tier-independent assertions only:
   - **Reply to priced usage.** The mock answers `POST /chat/completions` with a token-only
     DeepSeek reply (`prompt_tokens` 1000 of which `prompt_cache_hit_tokens` 200 and
     `prompt_cache_miss_tokens` 800, `completion_tokens` 500, `total_tokens` 1500,
     `prompt_tokens_details.cached_tokens` 200, `completion_tokens_details.reasoning_tokens`).
-    With the wire pinned to an off-peak instant, assert the resolved handle is `priced()`,
-    `cost_basis() == CostBasis::Billed`, the reply's `usage.cost` is `Some` with `total` equal
-    to the documented off-peak total (the catalog rates applied to uncached input, cache reads
-    and output; the `Billed` basis is what leaves `cost.basis` unset in telemetry), and
-    `cached_input_tokens == Some(200)`. With the wire pinned to a peak instant, assert
-    `usage.cost.total` is exactly twice that.
+    Assert the resolved handle is `priced()`, `cost_basis() == CostBasis::Billed`, the reply's
+    `usage.cost` is `Some` (the `Billed` basis is what leaves `cost.basis` unset in telemetry),
+    and `cached_input_tokens == Some(200)`. The exact tier totals live in the in-module tests.
   - **Catalog facts.** `deepseek/deepseek-flash` resolves with context window 1,048,576, output
     limit 393,216 and non-empty effort levels, `facts_notice == None`, and
     `turn_max_tokens(None) == Some(393_216)`; the request body carries the model id and the
@@ -263,14 +270,11 @@ Unit and integration tests only; no live DeepSeek key is needed for CI.
 ## Manual Verification
 
 With a DeepSeek key (`kind = "deepseek"`, `api_key_env = "DEEPSEEK_API_KEY"`, main and guardian
-model `…/deepseek-flash`), run `fontaine -p "say hi"` and check the result carries `total_cost_usd`
-as a number, `usage.main.cost_usd` and `usage.guardian.cost_usd` as numbers, and
-`usage.main.cache_read_input_tokens` non-zero; a second headless run shows cache-read tokens
-priced at the cache-read rate. In an interactive `fontaine` run, `/cost` shows dollars with no
-`unpriced tok`. Compare a peak-window run (01:00–04:00 or 06:00–10:00 UTC, Monday–Friday) against
-an off-peak run (or the catalog figure) so the doubling is visible. This is a live-endpoint check
-(a real provider and real money) no unit test can stand in for, and a wrong price would otherwise
-be silent.
+model `…/deepseek-flash`), run `fontaine -p "say hi"` twice and confirm the key is accepted, the
+reply shape matches what rig parses (`prompt_cache_hit_tokens` present and non-zero on the second
+call), and `total_cost_usd` comes back as a number. Compare the catalog's off-peak figures against
+DeepSeek's published price sheet. This is a live-endpoint check (a real provider and real money)
+no unit test can stand in for, and a wrong price would otherwise be silent.
 
 ## Decisions
 
