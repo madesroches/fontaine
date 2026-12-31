@@ -23,7 +23,7 @@ result passes one post-call step before the model sees it.
 | `monitor` | arbitrary | Runs a command in the background and delivers each line it prints as a [notification](#monitor). On Windows only with Git Bash. Arguments: `command`, `description` and an optional `timeout_secs` (no default). The main conversation and subagents; each monitor belongs to the agent that started it. |
 | `webfetch` | arbitrary | Fetches one web page. |
 | `websearch` | arbitrary | Searches the web through the backend set in [`[websearch]`](configuration.md#websearch); registered when one is configured, or by default when `docker` or `podman` is installed. Arguments: `query`, `allowed_domains`, `blocked_domains`. |
-| `send_email` | arbitrary | Sends an email through [`[email]`](configuration.md#email): Gmail via the Gmail API (`gmail.send` scope) or an SMTP relay. Arguments: `to`, `cc`, `bcc`, `subject`, `body`, optional `html`; at most 50 recipients, `subject` at most 500 characters, `body` and `html` each at most 4,096 bytes, no attachments. Registered only when `[email]` is set; root-only (a subagent never gets it), guardian-judged in `auto`/`afk`, a prompt in `manual`/`acceptEdits`, denied in `dontAsk` and when a headless run cannot ask — `allow = ["send_email"]` lifts the prompt in headless. |
+| `send_email` | arbitrary | Sends an email through [`[email]`](configuration.md#email): Gmail via the Gmail API (`gmail.send` scope) or an SMTP relay. Arguments: `to`, `cc`, `bcc`, `subject`, `body`, optional `html`; at most 50 recipients, each address at most 254 bytes with a display name at most 200 characters, `subject` at most 500 characters, `body` and `html` each at most 4,096 bytes, no attachments. Registered only when `[email]` is set; root-only (a subagent never gets it), guardian-judged in `auto`/`afk`, a prompt in `manual`/`acceptEdits`, denied in `dontAsk` and when a headless run cannot ask — `allow = ["send_email"]` lifts the prompt in headless. |
 | `list_mcp_resources` | arbitrary | Lists the resources of every connected [MCP server](mcp.md#resources) that declared the resources capability: one line per resource with its server, uri, name, description and mime type, or an explanation when none did. Always registered; the result is the server's cached listing, read with no per-call server request, but it is server-declared text, so it takes the same gate as every other MCP surface. |
 | `read_mcp_resource` | arbitrary | Reads one [MCP resource](mcp.md#resources) through the server that offers it. Arguments: `server` (from `list_mcp_resources`), `uri`. Text contents come back as text; a blob is noted by its mime type and size. A result over the MCP output limit is saved to a file whose path the result names. Always registered; the content is server-controlled, untrusted data and passes the result scanner like any tool result. |
 | `agent` | arbitrary | Starts a [subagent](agents.md) and returns its id at once; the report arrives later as a notification. Its `model` argument takes a [role](configuration.md#modelsroles) name, and the description lists the session's roles. |
@@ -697,7 +697,9 @@ cannot ask the call is denied; `allow = ["send_email"]` in user settings lifts t
 headless. The tool is root-only, so a subagent never gets it.
 
 The guardian sees the recipients, subject and body whole, with `body` and `html` each capped at
-4 KiB by the tool. There are no attachments, so a longer report does not leave through email.
+4 KiB by the tool. Each mailbox address is at most 254 bytes (local part 64, domain 253, label 63)
+and its display name at most 200 characters. There are no attachments, so a longer report does not
+leave through email.
 
 For reading, threads and drafts the official Gmail MCP server covers the inbox surface; Resend is
 the hosted path for transactional mail, and a one-off send from a shell can use

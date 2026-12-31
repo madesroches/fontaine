@@ -15,7 +15,9 @@ use serde::Deserialize;
 use serde_json::json;
 use url::Url;
 
-use crate::tools::email::mime::{MAX_BODY_BYTES, MAX_RECIPIENTS, MAX_SUBJECT_CHARS, Mailbox};
+use crate::tools::email::mime::{
+    MAX_ADDRESS_BYTES, MAX_BODY_BYTES, MAX_NAME_CHARS, MAX_RECIPIENTS, MAX_SUBJECT_CHARS, Mailbox,
+};
 use crate::tools::email::smtp::SmtpSettings;
 use crate::tools::tls::LoadedNetwork;
 
@@ -350,10 +352,11 @@ impl Tool for SendEmail {
             "Send one email through the configured provider ({}). Takes `to` (at least one \
              address), a `subject` and a plain-text `body`, and optionally `cc`, `bcc` and an \
              `html` body. Give plain `addr` or `Name <addr>` mailboxes, never a list in one \
-             entry; a call names at most {MAX_RECIPIENTS} recipients together, the subject is at \
-             most {MAX_SUBJECT_CHARS} characters and each body at most {MAX_BODY_BYTES} bytes. \
-             No attachments. Only call it for mail the user asked for, to the recipients they \
-             named. Times out after {} seconds.",
+             entry; a call names at most {MAX_RECIPIENTS} recipients together, each address at \
+             most {MAX_ADDRESS_BYTES} bytes with a display name at most {MAX_NAME_CHARS} \
+             characters, the subject is at most {MAX_SUBJECT_CHARS} characters and each body at \
+             most {MAX_BODY_BYTES} bytes. No attachments. Only call it for mail the user asked \
+             for, to the recipients they named. Times out after {} seconds.",
             self.config.provider_name(),
             self.config.timeout.as_secs()
         )

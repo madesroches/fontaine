@@ -348,23 +348,10 @@ impl Session {
         let mut text = String::new();
         let mut total = 0usize;
         loop {
-            let mut line = String::new();
-            let read = self
-                .reader
-                .read_line(&mut line)
-                .await
-                .map_err(SmtpError::Io)?;
-            if read == 0 {
-                return Err(SmtpError::Closed(command));
-            }
+            let line = self
+                .read_line(command, MAX_REPLY_BYTES.saturating_sub(total))
+                .await?;
             total += line.len();
-            if total > MAX_REPLY_BYTES {
-                return Err(SmtpError::Reply {
-                    code: 0,
-                    text: "the reply is too long".to_string(),
-                    command,
-                });
-            }
             let line = line.trim_end_matches(['\r', '\n']);
             let (code, rest) = match line.split_once([' ', '-']) {
                 Some((code, rest)) => (code, rest),
@@ -385,6 +372,44 @@ impl Session {
                 return Ok((code, text));
             }
         }
+    }
+
+    /// One line of a reply, reading at most `limit` bytes so a relay cannot stream a
+    /// newline-free line without bound.
+    async fn read_line(
+        &mut self,
+        command: &'static str,
+        limit: usize,
+    ) -> Result<String, SmtpError> {
+        let mut bytes = Vec::new();
+        loop {
+            let available = self.reader.fill_buf().await.map_err(SmtpError::Io)?;
+            if available.is_empty() {
+                break;
+            }
+            let end = available
+                .iter()
+                .position(|&b| b == b'\n')
+                .map_or(available.len(), |at| at + 1);
+            if bytes.len() + end > limit {
+                return Err(SmtpError::Reply {
+                    code: 0,
+                    text: "the reply is too long".to_string(),
+                    command,
+                });
+            }
+            let newline = available[end - 1] == b'\n';
+            bytes.extend_from_slice(&available[..end]);
+            self.reader.consume(end);
+            if newline {
+                break;
+            }
+        }
+        if bytes.is_empty() {
+            return Err(SmtpError::Closed(command));
+        }
+        String::from_utf8(bytes)
+            .map_err(|e| SmtpError::Io(io::Error::new(io::ErrorKind::InvalidData, e)))
     }
 
     /// The message body with every leading dot doubled, ended by the `<CRLF>.<CRLF>` terminator.

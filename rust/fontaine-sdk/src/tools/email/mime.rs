@@ -13,6 +13,16 @@ pub const MAX_SUBJECT_CHARS: usize = 500;
 pub const MAX_BODY_BYTES: usize = 4096;
 /// The most `to`, `cc` and `bcc` addresses one call may name, together.
 pub const MAX_RECIPIENTS: usize = 50;
+/// The longest mailbox address accepted, in bytes.
+pub const MAX_ADDRESS_BYTES: usize = 254;
+/// The longest local part of an address accepted, in bytes.
+pub const MAX_LOCAL_BYTES: usize = 64;
+/// The longest domain of an address accepted, in bytes.
+pub const MAX_DOMAIN_BYTES: usize = 253;
+/// The longest label of a domain accepted, in bytes.
+pub const MAX_LABEL_BYTES: usize = 63;
+/// The longest display name accepted, in characters.
+pub const MAX_NAME_CHARS: usize = 200;
 
 /// The header line length a long header is folded to stay under.
 const FOLD_WIDTH: usize = 78;
@@ -42,6 +52,8 @@ pub enum MailboxError {
     Address(&'static str),
     /// The display name is empty where one was written.
     Name,
+    /// The display name is longer than [`MAX_NAME_CHARS`].
+    NameTooLong,
 }
 
 impl fmt::Display for MailboxError {
@@ -52,6 +64,12 @@ impl fmt::Display for MailboxError {
             MailboxError::NotOne(what) => write!(f, "contains {what}; give one plain address"),
             MailboxError::Address(why) => write!(f, "is not a valid address: {why}"),
             MailboxError::Name => f.write_str("has an empty display name"),
+            MailboxError::NameTooLong => {
+                write!(
+                    f,
+                    "has a display name longer than {MAX_NAME_CHARS} characters"
+                )
+            }
         }
     }
 }
@@ -119,6 +137,9 @@ pub fn parse_mailbox(text: &str) -> Result<Mailbox, MailboxError> {
             if name.is_empty() {
                 return Err(MailboxError::Name);
             }
+            if name.chars().count() > MAX_NAME_CHARS {
+                return Err(MailboxError::NameTooLong);
+            }
             (Some(name.to_string()), addr.trim())
         }
         None => {
@@ -139,11 +160,17 @@ fn parse_address(addr: &str) -> Result<(), MailboxError> {
     if addr.contains('"') {
         return Err(MailboxError::NotOne("a quoted local part"));
     }
+    if addr.len() > MAX_ADDRESS_BYTES {
+        return Err(MailboxError::Address("an address longer than 254 bytes"));
+    }
     let Some((local, domain)) = addr.split_once('@') else {
         return Err(MailboxError::Address("no `@`"));
     };
     if local.is_empty() {
         return Err(MailboxError::Address("an empty local part"));
+    }
+    if local.len() > MAX_LOCAL_BYTES {
+        return Err(MailboxError::Address("a local part longer than 64 bytes"));
     }
     if let Some(bad) = local.chars().find(|c| !is_atom_char(*c)) {
         return Err(MailboxError::Address(if bad == '.' {
@@ -157,9 +184,15 @@ fn parse_address(addr: &str) -> Result<(), MailboxError> {
             "an empty, leading or trailing dot in the local part",
         ));
     }
+    if domain.len() > MAX_DOMAIN_BYTES {
+        return Err(MailboxError::Address("a domain longer than 253 bytes"));
+    }
     let labels: Vec<&str> = domain.split('.').collect();
     if labels.len() < 2 {
         return Err(MailboxError::Address("a domain needs at least one dot"));
+    }
+    if labels.iter().any(|label| label.len() > MAX_LABEL_BYTES) {
+        return Err(MailboxError::Address("a domain label longer than 63 bytes"));
     }
     if labels.iter().any(|label| {
         label.is_empty()
@@ -476,6 +509,33 @@ mod tests {
         ] {
             assert!(parse_mailbox(bad).is_err(), "{bad:?} should be refused");
         }
+    }
+
+    #[test]
+    fn addresses_and_display_names_beyond_their_caps_are_refused() {
+        let long_local = format!("{}@example.com", "x".repeat(MAX_LOCAL_BYTES + 1));
+        assert!(parse_mailbox(&long_local).is_err(), "{long_local}");
+        let long_label = format!("a@{}.com", "x".repeat(MAX_LABEL_BYTES + 1));
+        assert!(parse_mailbox(&long_label).is_err(), "{long_label}");
+        let long_domain = format!(
+            "a@{}",
+            (0..5)
+                .map(|_| "x".repeat(MAX_LABEL_BYTES))
+                .collect::<Vec<_>>()
+                .join(".")
+        );
+        assert!(parse_mailbox(&long_domain).is_err(), "{long_domain}");
+        let long_addr = format!(
+            "{}@{}",
+            "x".repeat(63),
+            ["x".repeat(63), "y".repeat(63), "z".repeat(63)].join(".")
+        );
+        assert!(long_addr.len() > MAX_ADDRESS_BYTES);
+        assert!(parse_mailbox(&long_addr).is_err(), "{long_addr}");
+        let long_name = format!("{} <a@example.com>", "N".repeat(MAX_NAME_CHARS + 1));
+        assert!(parse_mailbox(&long_name).is_err());
+        let longest_name = format!("{} <a@example.com>", "N".repeat(MAX_NAME_CHARS));
+        assert!(parse_mailbox(&longest_name).is_ok());
     }
 
     #[test]

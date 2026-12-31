@@ -927,6 +927,42 @@ async fn the_loopback_login_stores_the_pair_and_the_client_it_came_from() {
 }
 
 #[tokio::test]
+async fn a_percent_encoded_code_is_form_encoded_once_in_the_token_request() {
+    let w = World::new();
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/token"))
+        .and(body_string_contains("code=4%2F0A%2Bx"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "access_token": "at-1",
+            "refresh_token": "rt-1",
+            "expires_in": 3600,
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let endpoints = GmailEndpoints {
+        authorize: "https://accounts.google.com/o/oauth2/v2/auth".to_string(),
+        token: format!("{}/token", server.uri()),
+    };
+    let announce = |url: &str| {
+        let (redirect, state) = callback_for(url);
+        browser_to(format!("{redirect}?state={state}&code=4%2F0A%2Bx"));
+    };
+    let tokens = run_loopback_login(LoginRequest {
+        client_id: "cid",
+        client_secret: "csec",
+        data_dir: &w.data,
+        network: &LoadedNetwork::default(),
+        endpoints: &endpoints,
+        announce: &announce,
+    })
+    .await
+    .unwrap();
+    assert_eq!(tokens.access, "at-1");
+}
+
+#[tokio::test]
 async fn a_callback_with_a_different_state_is_refused_and_nothing_is_stored() {
     let w = World::new();
     let server = MockServer::start().await;
@@ -1064,6 +1100,8 @@ struct SmtpCfg {
     reject_data_end: Option<(u16, &'static str)>,
     /// The relay never answers the EHLO, so the client times out.
     stall: bool,
+    /// The relay answers the EHLO with a newline-free line longer than the reply cap.
+    overlong_reply: bool,
 }
 
 #[derive(Default)]
@@ -1127,6 +1165,13 @@ async fn smtp_session<S: AsyncRead + AsyncWrite + Unpin>(
             "EHLO" => {
                 if cfg.stall {
                     return std::future::pending().await;
+                }
+                if cfg.overlong_reply {
+                    io.write_all(b"250 ").await?;
+                    io.write_all(&[b'x'; 8192]).await?;
+                    io.write_all(&[b'x'; 8192]).await?;
+                    io.flush().await?;
+                    return Ok(Action::Done);
                 }
                 let mut caps = vec!["250-fake.example".to_string()];
                 if cfg.starttls && !tls_active {
@@ -1541,6 +1586,34 @@ async fn a_relay_that_never_answers_is_a_timeout_error() {
     let error = call(&tool, args()).await.unwrap_err();
     assert_eq!(error.kind(), ToolErrorKind::Timeout, "{}", error.message());
     assert!(error.message().contains("timed out"), "{}", error.message());
+    assert!(warns.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn an_overlong_reply_line_is_refused_without_waiting_for_the_timeout() {
+    let relay = fake_smtp(SmtpCfg {
+        overlong_reply: true,
+        ..Default::default()
+    })
+    .await;
+    let (tool, warns) = smtp_tool(
+        &relay,
+        SmtpTls::Plaintext,
+        None,
+        None,
+        Duration::from_secs(10),
+    );
+    let started = std::time::Instant::now();
+    let error = call(&tool, args()).await.unwrap_err();
+    let message = error.message();
+    assert!(
+        message.contains("the SMTP send failed") && message.contains("the reply is too long"),
+        "{message}"
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "it waited for the timeout instead of refusing the line"
+    );
     assert!(warns.lock().unwrap().is_empty());
 }
 

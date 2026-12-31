@@ -188,16 +188,16 @@ pub async fn run_loopback_login(request: LoginRequest<'_>) -> Result<OAuthTokens
     Ok(tokens)
 }
 
-/// The `code` a callback target carries, or the `error` it reported.
+/// The `code` a callback target carries, or the `error` it reported. The redirect's query is
+/// form-urlencoded, so its values are percent-decoded once here.
 fn code_of(target: &str) -> Result<String, LoginError> {
     let query = target
         .strip_prefix("/callback?")
         .expect("the listener only returns a callback target");
+    let query = query.split('#').next().unwrap_or(query);
     let param = |key: &str| {
-        query
-            .split('&')
-            .find_map(|pair| pair.strip_prefix(&format!("{key}=")))
-            .map(|value| value.split('#').next().unwrap_or(value).to_string())
+        url::form_urlencoded::parse(query.as_bytes())
+            .find_map(|(name, value)| (name.as_ref() == key).then(|| value.into_owned()))
     };
     if let Some(error) = param("error") {
         return Err(LoginError::Callback(error));
@@ -509,6 +509,10 @@ mod tests {
     #[test]
     fn the_callback_carries_the_code_or_the_error() {
         assert_eq!(code_of("/callback?state=a&code=xyz").unwrap(), "xyz");
+        assert_eq!(
+            code_of("/callback?state=a&code=4%2F0A%2Bx").unwrap(),
+            "4/0A+x"
+        );
         let denied = code_of("/callback?state=a&error=access_denied").unwrap_err();
         assert!(denied.to_string().contains("access_denied"), "{denied}");
         assert!(code_of("/callback?state=a").is_err());

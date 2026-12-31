@@ -82,13 +82,13 @@ fn is_callback_target(target: &str) -> bool {
     has("state") && (has("code") || has("error"))
 }
 
-/// The `state` a callback target carries, percent-decoded only as far as comparing it takes.
-fn state_of(target: &str) -> Option<&str> {
+/// The `state` a callback target carries, percent-decoded as the redirect's form encoding
+/// defines.
+fn state_of(target: &str) -> Option<String> {
     let query = target.strip_prefix("/callback?")?;
-    query
-        .split('&')
-        .find_map(|pair| pair.strip_prefix("state="))
-        .map(|value| value.split('#').next().unwrap_or(value))
+    let query = query.split('#').next().unwrap_or(query);
+    url::form_urlencoded::parse(query.as_bytes())
+        .find_map(|(name, value)| (name.as_ref() == "state").then(|| value.into_owned()))
 }
 
 /// `Ok(())` for a callback this flow accepts, `Err(())` when its `state` is not the expected one.
@@ -113,7 +113,7 @@ async fn serve_callback_connection(
         _ => None,
     };
     let mismatched = match (&target, &expected_state) {
-        (Some(target), Some(expected)) => state_of(target) != Some(expected.as_str()),
+        (Some(target), Some(expected)) => state_of(target).as_deref() != Some(expected.as_str()),
         _ => false,
     };
     let (status, body): (&str, &[u8]) = if target.is_none() {
@@ -190,6 +190,10 @@ mod tests {
         assert!(is_callback_target("/callback?state=a&error=denied"));
         assert!(!is_callback_target("/callback?state=a"));
         assert!(!is_callback_target("/favicon.ico"));
-        assert_eq!(state_of("/callback?state=a&code=b"), Some("a"));
+        assert_eq!(state_of("/callback?state=a&code=b"), Some("a".to_string()));
+        assert_eq!(
+            state_of("/callback?state=a%2Bb&code=c"),
+            Some("a+b".to_string())
+        );
     }
 }
