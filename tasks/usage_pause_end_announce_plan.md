@@ -80,9 +80,15 @@ struct State {
    require `!s.ending`. Without that, `check_source` (which gates on `epoch`, `active.is_some()`
    and `Probe::Idle`, all true in the window, after awaiting `fetch()` for up to `FETCH_TIMEOUT`)
    reopens the probe and a `pause_for_usage` caller is let through to the spent account ahead of
-   the announce.
+   the announce. `clear_failure` is the one other write that acts on a pause while it is ending:
+   it takes `terminal`, which is `None` until the commit, so a clear landing in the window is a
+   no-op (an accepted consequence; see Trade-offs).
 2. **Announce** `PauseEvent::Resumed { end, info, waited }` outside the watch lock, as `end` does
-   today (`announce` runs the ledger write and the surface's stream send).
+   today (`announce` runs the ledger write and the surface's stream send). Observers must not
+   panic: nothing guards the claim, so an unwind out of `announce` leaves `ending` set with
+   `active` still `Some` and every later `end` — the driver's deadline end, the human's
+   `resume`/`cancel` — bails, parking `admit_with` and never resolving `closed()`. That
+   requirement is documented on `UsagePause::observe` and in `end`'s doc comment.
 3. **Commit** (under the watch lock, notifying waiters): move the end into the state exactly as
    the current closure does — measure `waited` afresh from `info.since.elapsed()` here, not the
    value sampled at claim, add it to `closed` and then clear `active` (so `total_paused()`, which
@@ -102,7 +108,9 @@ wins the claim and only the winner announces.
    - add `ending: bool` to `State` (line 136), initialized `false` in `UsagePause::new` (line 268),
    - rewrite `Shared::end` (line 170) as claim → announce → commit, sampling the announced
      `waited` at claim and the `closed` increment at commit, and state the invariant in its doc
-     comment: no reader sees the pause ended before the observers have heard of it,
+     comment: no reader sees the pause ended before the observers have heard of it, and the
+     claim is unguarded, so an observer that panics leaves the pause unfinishable,
+   - document on `UsagePause::observe` (line 293) that an observer must not panic,
    - add `!s.ending` to the three guards that would act on a pause that is ending:
      `check_source`'s probe-opening guard (line 773) and its spent-window branch (line 759), and
      `drive`'s `reset_at` write (line 678).
@@ -135,6 +143,12 @@ wins the claim and only the winner announces.
   closure runs under the watch's write lock, so observers (the ledger write and audit entry among
   them) would run there and any observer that reads the pause would deadlock. The claim marker
   keeps the announce outside the lock and still makes the end invisible until then.
+- **A `clear_failure` landing between claim and commit is lost:** `clear_failure` takes
+  `terminal`, which stays `None` until the commit sets it for a failure end, so a clear that
+  lands in the window is a no-op and the commit's `terminal` stands — a new turn can see a
+  failure the clear was meant to drop. Today a clear after the state change wins; the losing
+  window grows by the announce (a ledger fsync plus an audit write). Making a clear in the
+  window survive the commit would need a mechanism the design does not otherwise have.
 - **A `usage_resumed` between turns is still possible in general:** a pause can end while no turn
   runs (a human's resume, a probe between turns), and it still arrives on the next turn. What
   changes is the event the run's own turn was waiting for: it arrives on that turn, before its
@@ -171,24 +185,9 @@ wins the claim and only the winner announces.
 
 ## Open Questions
 
-- **A panic in an observer during `announce` leaves the pause unfinishable** (Design → Claim /
-  Announce / Commit): with `ending` set at claim and cleared only at commit, an unwind out of
-  `announce` (outside the watch lock) leaves `ending = true` and `active = Some` forever; every
-  later `end` — including `drive`'s deadline end and the human's `resume`/`cancel` — bails, so
-  `admit_with` parks in `rx.changed()` and `closed()` never resolves. Reachability is nil for
-  today's observers (the ledger append returns `io::Result` and panics only on prior poison, the
-  stream observers discard send and IO errors), and the codebase has no `catch_unwind` convention
-  around observers. Decide: state in the plan that observers must not panic (and record the
-  resulting liveness invariant), or guard the announce so `ending` is cleared/committed on unwind —
-  a mechanism the plan does not currently contain (e.g. a drop guard that owns the claim and runs
-  the commit in `Drop`, optionally with `catch_unwind(AssertUnwindSafe(..))` around
-  `self.announce(..)`).
-- **`clear_failure` is missing from the enumeration of writes that act on a pause while it is
-  ending** (Design → Claim step): `clear_failure` (`usage_pause.rs:522-525`) takes `terminal`,
-  which is `None` during the claim-to-commit window, so a clear landing in the window is a no-op
-  and the commit then sets `terminal` for a failure end; today a clear landing after the state
-  change wins, so the losing window grows by the announce (a ledger fsync plus an audit write), and
-  its callers are real (`gate/usage.rs:213` via `gate_idle`, `fontaine-tui/src/ui/turn.rs:1357,1802`),
-  with a new turn seeing a failure the clear was meant to drop. Decide: name `clear_failure` in
-  that enumeration and record the accepted consequence in `## Trade-offs`, or make a clear landing
-  in the window survive the commit — a mechanism the plan does not contain.
+None
+
+## Decisions
+
+- AFK: Observers must not panic — the claim is not guarded and no `catch_unwind` or drop guard is added around `announce`/`end`, so an unwind out of an observer leaves `ending` set and the pause unfinishable; the requirement is documented on `UsagePause::observe` and the liveness invariant in `end`'s doc comment.
+- AFK: `clear_failure` is named as the fourth write that acts on a pause while it is ending and is left unguarded: it takes `terminal`, which stays `None` until the commit, so a clear landing in the claim-to-commit window is a no-op and the commit's `terminal` stands — accepted, recorded in `## Trade-offs`.
