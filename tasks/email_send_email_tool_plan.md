@@ -159,14 +159,16 @@ client_secret = "..."
 
 - `EmailEntry { password: Option<String>, oauth: Option<OAuthEntry> }`; `OAuthEntry` is reused
   unchanged, with `client_id` and `client_secret` in its flattened `extra` so a refresh keeps them
-  without a second credential struct. `check()` requires exactly one of the two fields, and a
-  non-empty `client_id`/`client_secret` on an OAuth entry.
+  without a second credential struct. `check()` requires exactly one of the two fields; a missing
+  client pair is not a parse error, so `Config::email_config` can still read the entry and name
+  `fontaine email login gmail`, and `fontaine email login gmail` can prompt for the pair.
 - New `core/credentials.rs` functions, all reusing `lock` + read-modify-write + `write_atomic`:
   `email(&self)` read accessors (`email_password`, `email_oauth`), `store_email_password`,
-  `store_email_oauth`, `remove_email` (calls `token_source::forget_email` like `remove` does for
-  accounts). `validate_credentials_toml` covers the new table because it parses the same `File`, and
-  rejects a file that holds both fields — so the `docs/configuration.md` example must show the two
-  as separate `toml credentials.toml` blocks, never one block with both.
+  `store_email_oauth`, `store_email_oauth_locked` (mirroring `store_oauth_locked`, for the caller
+  already holding the lock), `remove_email` (calls `token_source::forget_email` like `remove`
+  does for accounts). `validate_credentials_toml` covers the new table because it parses the
+  same `File`, and rejects a file that holds both fields — so the `docs/configuration.md` example
+  must show the two as separate `toml credentials.toml` blocks, never one block with both.
 
 ### 3. Gmail login, renewal and invalidation
 
@@ -203,7 +205,9 @@ client_secret = "..."
   bare account name: `TokenSlot::{ Account(String), Email }` selects the credentials entry and the
   sign-in text (`/login <account>` vs `fontaine email login gmail`), with one registry keyed by
   `(data_dir, slot)`, one refresh single-flight, the same file-lock coordination and the same
-  backoff. `TokenSource::invalidate()` sets a forced-refresh flag on the source (cleared once the
+  backoff. The refresh stores through the slot's locked writer — `store_oauth_locked` for
+  `Account`, `store_email_oauth_locked` for `Email` — while it holds `credentials.lock`.
+  `TokenSource::invalidate()` sets a forced-refresh flag on the source (cleared once the
   refreshed pair is stored, never cleared by `shared()`/`offer()`) rather than clearing the cached
   `expires_at`: while it is set `fresh()`, `serve_during_backoff()`, the disk-is-newer pick and
   the `RefreshError::Failed` still-valid branch all fall through to the refresh, because the
@@ -298,7 +302,8 @@ run `fontaine email login gmail`" — keeping the `TokenError` chain as `source(
   Bearer <token>` over a `build_client` client (so `[network]` proxy, `ca_bundle` and client cert
   apply as for `webfetch`): `200` → result, `401` → `token.invalidate()` + one retry, `403` → a
   message naming the missing `gmail.send` grant and `fontaine email login gmail`, `400` with an
-  invalid `From` → a message naming `from` and the signed-in account, `429`/`5xx` → transient.
+  invalid `From` → a message naming `from` and stating it is not the signed-in Gmail account or
+  one of its verified `SendAs` aliases, `429`/`5xx` → transient.
 
 ### 6. Registration, gating, CLI
 
@@ -355,8 +360,8 @@ run `fontaine email login gmail`" — keeping the `TokenError` chain as `source(
    `LoadParams.email_credentials`), `core/config_catalog.rs` (a read-only row per email leaf),
    and `email_credentials: true` at the existing `LoadParams` literals.
 2. **Credentials store.** `core/credentials.rs`: `EmailEntry`, `File.email`, `check()`, read
-   accessors, `store_email_password`, `store_email_oauth`, `remove_email`; tests beside the
-   existing ones.
+   accessors, `store_email_password`, `store_email_oauth`, `store_email_oauth_locked`,
+   `remove_email`; tests beside the existing ones.
 3. **MIME and SMTP.** `tools.rs` (`pub mod email;`) and the `tools/email/mod.rs` type skeleton
    (`SendEmail`, `EmailConfig`, `Provider`, `SmtpSettings`, `AccessToken`, `TokenFailure`) so the
    new module is compiled and its tests run from this step on, then `tools/email/mime.rs` and
@@ -524,7 +529,8 @@ Unit tests (no live APIs):
   `https_proxy`, `http_proxy`, `client_cert` or an `HTTPS_PROXY`/`HTTP_PROXY`/`ALL_PROXY` in the
   lookup environment is a load error; `gmail` with a proxy is accepted.
 - **Credentials** (`core/credentials.rs`, `tests/credentials.rs`, `tests/credentials_oauth.rs`):
-  `[email]` password and OAuth round-trip; exactly-one rule; a missing client pair is malformed; a
+  `[email]` password and OAuth round-trip; exactly-one rule; an OAuth entry without the client
+  pair loads and is rejected by `Config::email_config` naming `fontaine email login gmail`; a
   write keeps every other entry; an unparseable file is never overwritten; `remove_email` drops the
   entry and forgets the token source; the file stays owner-only.
 - **Token source** (`tests/token_source.rs`): an email slot and an account slot do not collide;
