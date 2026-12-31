@@ -53,7 +53,7 @@ after the prompt on a new line, as in Claude Code; empty piped input leaves the 
 | `--fork-session` | With `--continue` or `--resume`, starts a new session that is a copy of the one that would have been reopened. Alone it is a usage error. |
 | `--system-prompt <text>` | Replaces the base system prompt. |
 | `--append-system-prompt <text>` | Appends to the system prompt after every other layer. |
-| `--tools <list>` | The built-in tools the main agent is built with: `default` for all, `""` for none, or a comma-separated list such as `read,grep` (Fontaine or Claude Code names). A name with a specifier, an unknown name or an `mcp__*` name is a usage error. A tool left out is not advertised to the model at all, and the provider's own web search goes with `websearch`. MCP tools are governed by the MCP configuration. With none, `--max-turns 1` is a usable cap. Works interactively too. |
+| `--tools <list>` | The built-in tools the main agent is built with: `default` for all, `""` for none, or a comma-separated list such as `read,grep` (Fontaine or Claude Code names). A name with a specifier, an unknown name, an `mcp__*` name or `subagent_handback` (a subagent's tool) is a usage error. A tool left out is not advertised to the model at all, and the provider's own web search goes with `websearch`. MCP tools are governed by the MCP configuration. With none, `--max-turns 1` is a usable cap. Works interactively too. |
 | `--bare` | Keeps what the user or project would add out of the model's context; see [Clean model probes](#clean-model-probes). Without `-p` it is a usage error (exit code 2). |
 | `--settings <file>` | A settings file layered over the others (CLI scope). |
 | `--debug-file <path>` | Writes diagnostics to a local, owner-only file. |

@@ -1,6 +1,6 @@
 //! The task boards' two tools. `board_show` only reads; `board_update` changes a board and is
-//! a coordination tool like `send_message`, which skips the guardian at the `coordination` tier.
-//! An agent sees its own board, which it owns, and its parent's, which it works.
+//! a coordination tool like `send_message` and `subagent_handback`, which skip the guardian at the
+//! `coordination` tier. An agent sees its own board, which it owns, and its parent's, which it works.
 
 use std::sync::Arc;
 

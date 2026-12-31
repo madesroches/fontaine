@@ -16,8 +16,8 @@ run (`fontaine -p`) starts in `manual`, as Claude Code's `-p` starts in `default
 |---|---|
 | `manual` | The human is asked. |
 | `acceptEdits` | `write`, `edit` and `notebook_edit` inside the workspace roots run; everything else asks. |
-| `dontAsk` | Denied, except `send_message` and `board_update`. Only other calls that are pre-approved run. |
-| `auto` | The [guardian](guardian.md) decides: allow, deny with a reason, or ask you. Edits to any file in the primary root and file-tool writes into scratch, every `agent` spawn and the coordination tools `send_message` and `board_update` (step 7 below), skip it. |
+| `dontAsk` | Denied, except `send_message`, `board_update` and `subagent_handback`. Only other calls that are pre-approved run. |
+| `auto` | The [guardian](guardian.md) decides: allow, deny with a reason, or ask you. Edits to any file in the primary root and file-tool writes into scratch, every `agent` spawn and the coordination tools `send_message`, `board_update` and `subagent_handback` (step 7 below), skip it. |
 | `afk` | [AFK mode](afk.md): decides exactly as `auto` does, and every outcome that would ask you is a denial instead. It is a valid `default_mode` (user file and `--settings` only, as `auto`) and `--permission-mode`; `--afk` is shorthand for `--permission-mode afk`, and the last stop of the Shift+Tab cycle enters it. |
 
 In the terminal UI, `/permissions` shows the mode and the effective rules with the scope each came
@@ -80,7 +80,7 @@ ancestor has been released) is denied in every mode before step 1: no hook or gu
    from nobody (the model is told to use its best judgment). Your answers, both the options you pick and
    the text you type, count as intent for the guardian, read with the question they answer.
    An `agent` call whose child can only read takes this step too: Fontaine computes the child's
-   toolset, and when every tool in it is read-only (plus the coordination tools `send_message` and `board_update`; `board_show` is
+   toolset, and when every tool in it is read-only (plus the coordination tools `send_message`, `board_update` and `subagent_handback`; `board_show` is
    read-only; `agent`, `job_output` and `job_cancel` on an otherwise read-only set still qualify), the spawn runs without
    the guardian or a prompt, in every mode. `worker`, `fork` and any type whose set holds
    `shell`, a write tool, a network tool (`webfetch`, `websearch`; `models` is read-only, so a custom type whose tools hold it still qualifies, and the built-in types do not include it) or an MCP tool do not qualify. A `deny` or `ask` rule on
@@ -173,8 +173,8 @@ ancestor has been released) is denied in every mode before step 1: no hook or gu
    `cd`, a background job, an input redirect). Hooks on file tools do not run for a shell edit, so
    a post-tool-use hook such as a formatter on `edit` does not either. `acceptEdits` is
    unchanged: a shell command still asks there.
-7. **The mode**, as in the table above. `send_message` and `board_update` come first: they reach
-   only agents of the same tree, whose own calls are gated, so they run in every mode, `dontAsk`
+7. **The mode**, as in the table above. `send_message`, `board_update` and `subagent_handback` come first: they reach
+   only the caller and agents of the same tree, whose own calls are gated, so they run in every mode, `dontAsk`
    included, with no guardian verdict and no prompt (`tier = coordination`). `draft_bug_report`
    runs the same way (`tier = bug_draft`): it only writes a redacted draft under the data
    directory and sends nothing. An `agent` spawn that did not take step 4 is never judged
@@ -341,7 +341,7 @@ grammar: `Tool` or `Tool(specifier)`. A bare tool name matches every call of the
 | `mcp__<server>`, `mcp__<server>__<tool>`, `mcp__<server>__*` | none | the registered tool name |
 | `agent`, `skill` | the agent type or skill name | exact name |
 | `monitor` | words, as for `shell` | the parsed command line, as for `shell`; a `shell` deny or ask rule covers `monitor` too, an allow rule does not |
-| `send_message`, `board_update`, `board_show`, `ask_user_question`, `todo_write`, `models`, `tool_search`, `advisor`, `cron_create`, `cron_jobs`, `cron_delete`, `schedule_wakeup`, `job_output`, `job_cancel`, `list_mcp_resources`, `read_mcp_resource`, `send_email` | none | the tool name |
+| `send_message`, `board_update`, `subagent_handback`, `board_show`, `ask_user_question`, `todo_write`, `models`, `tool_search`, `advisor`, `cron_create`, `cron_jobs`, `cron_delete`, `schedule_wakeup`, `job_output`, `job_cancel`, `list_mcp_resources`, `read_mcp_resource`, `send_email` | none | the tool name |
 
 Deny and ask rules fail toward matching; allow rules fail toward not matching:
 

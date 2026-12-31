@@ -218,6 +218,7 @@ async fn bad_flag_values_are_usage_errors() {
         vec!["-p", "--tools", "Nope", "hi"],
         vec!["-p", "--tools", "read(src/*)", "hi"],
         vec!["-p", "--tools", "mcp__repo__x", "hi"],
+        vec!["-p", "--tools", "subagent_handback", "hi"],
         vec!["--bare", "hi"],
     ] {
         let out = s.run(&args).await;

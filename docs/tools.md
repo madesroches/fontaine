@@ -38,9 +38,10 @@ result passes one post-call step before the model sees it.
 | `cron_delete` | read-only | Cancels a scheduled task. Argument: `id`. Main conversation only. |
 | `schedule_wakeup` | read-only | Paces a self-paced `/loop` you started: `delay_seconds` (60 to 3,600) and `reason` pick when the loop's own prompt runs next, or `stop: true` ends the loop. It carries no prompt, so it can re-time text you wrote and never add new text. It fails when no such loop runs. Main conversation only. |
 | `send_message` | arbitrary | Never guardian-judged and never prompts: it runs at the `coordination` tier in every mode, after your deny and ask rules. Sends a queued message to another agent or to the main conversation; see [Subagents](agents.md#messages-between-agents). It wakes an agent whose turn has ended, with its [conversation intact](agents.md#agent-lifecycle), unless it was killed, ran out of budget or was retired. |
+| `subagent_handback` | arbitrary | A subagent hands its final report to the agent that started it in `message`; the call ends its run, and one call is accepted per run. Never guardian-judged and never prompts: it runs at the `coordination` tier in every mode, after your deny and ask rules. Granted at spawn on the auto rung (and `afk`) only and never to a `fork`, overriding a type's `tools` and `disallowedTools`; the main conversation never gets it. See [Reporting a result](agents.md#reporting-a-result). |
 | `draft_bug_report` | arbitrary | Queues a Fontaine bug report for you to review: `title`, `area` and `details`, redacted and written to a local draft file under the data directory. It does no network I/O and never submits; only you can file a report, with `/bug`. Runs at the `bug_draft` tier in every mode, after your deny and ask rules, with no guardian verdict and no prompt. At most 3 pending drafts per session. Main conversation only: subagents and headless runs do not get it. Omitted when `[feedback] drafts = "off"`. |
 | `board_show` | read-only | Lists the caller's own [task board](agents.md#the-task-board) and its parent's, or shows one task by `id`: status, owner, blockers and text. Task text is agent-written data, shown fenced and labelled with its author. Registered unless `[agents] teams = false`. |
-| `board_update` | arbitrary | Changes a task board: `create` (`title`, `description`, `blocked_by`) adds to the caller's own board, or its parent's when the caller cannot start agents; `claim`, `complete` and `release` (`id`) look up the task on the caller's own board first, then its parent's. Runs at the `coordination` tier like `send_message`, in every mode with no guardian verdict and no prompt. Registered unless `[agents] teams = false`. |
+| `board_update` | arbitrary | Changes a task board: `create` (`title`, `description`, `blocked_by`) adds to the caller's own board, or its parent's when the caller cannot start agents; `claim`, `complete` and `release` (`id`) look up the task on the caller's own board first, then its parent's. Runs at the `coordination` tier like `send_message` and `subagent_handback`, in every mode with no guardian verdict and no prompt. Registered unless `[agents] teams = false`. |
 | `memory` | workspace write | Saves a durable note to the session's [auto memory](memory.md) store in one structured call: it writes (or replaces) the topic file and keeps the `MEMORY.md` index line for it, so the model never does the index bookkeeping with raw `write`/`edit` calls. Arguments: `topic` (one line, at most 64 characters) and `content` (the note, markdown, at most 100,000 bytes); the file name derives from `topic`, so re-saving a topic updates it in place. Registered only while auto memory is on. Gated like any write to the store — see [Memory](#memory). |
 
 `read`, `write`, `edit` and `shell` are the file and process tools of the rig runtime, configured
@@ -53,16 +54,20 @@ The system prompt and the Unix `shell` tool description steer the model toward `
 `glob` and `grep` and away from `cat`, `find` and `grep` inside a shell.
 
 Tools of MCP servers join these at run time, always as arbitrary tools named
-`mcp__<server>__<tool>`; see [MCP servers](mcp.md). `agent`, `send_message`, `board_show` and `board_update` are described in
-[Subagents](agents.md), and `skill` in [Skills](extensions.md#skills).
+`mcp__<server>__<tool>`; see [MCP servers](mcp.md). `agent`, `send_message`, `subagent_handback`,
+`board_show` and `board_update` are described in [Subagents](agents.md), and `skill` in
+[Skills](extensions.md#skills).
 
 ### Choosing the built-in tools
 
 `--tools <list>` narrows the built-in set the main agent is built with: `default` keeps all of them, an empty
 value (`--tools ""`) none, and a comma-separated list such as `read,grep` just those. A tool left out is
-not advertised to the model, and a subagent never has a tool its parent lacks. Leaving out `websearch` also
-leaves out the provider's own search. MCP tools are not built-in tools: MCP configuration governs them, and
-`mcp__*` names are refused here. With no tools the turn loop still runs, so `--max-turns 1` is a usable cap.
+not advertised to the model, and a subagent has no tool its parent lacks, with one spawn-added
+exception: `subagent_handback`, which a child in `auto`/`afk` gets whatever its parent holds. Leaving out
+`websearch` also leaves out the provider's own search. MCP tools are not built-in tools: MCP
+configuration governs them, and `mcp__*` names are refused here. `subagent_handback` is a subagent-only
+tool and is refused too: only a subagent reporting to the agent that started it can call it. With no
+tools the turn loop still runs, so `--max-turns 1` is a usable cap.
 
 ## Risk classes
 
@@ -94,7 +99,7 @@ and `*.keystore`. A symlink is checked by where it leads as well as by its name.
 for the file, such as `allow = ["read(.env)"]` in your user settings, restores the skip.
 
 A spawn of an agent type that can only read takes the same fast path: the child's toolset is
-enforced by Fontaine and each call the child makes is gated on its own. A child holding `send_message`, `board_update`, `agent`, `job_output` or `job_cancel` alongside only read-only tools still qualifies: the first two reach only agents of the same tree, and the others start, wait for and stop subagents whose tools are cut to the child's own. See
+enforced by Fontaine and each call the child makes is gated on its own. A child holding `send_message`, `board_update`, `subagent_handback`, `agent`, `job_output` or `job_cancel` alongside only read-only tools still qualifies: the first three reach only the caller and agents of the same tree, and the others start, wait for and stop subagents whose tools are cut to the child's own. See
 [Agents](agents.md#every-call-is-gated).
 
 That is not a denial for the four read-only tools. An out-of-root `read`, `ls`, `glob` or `grep`

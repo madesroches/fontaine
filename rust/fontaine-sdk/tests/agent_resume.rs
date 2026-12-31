@@ -7,44 +7,21 @@ mod common;
 use std::time::Duration;
 
 use common::World;
-use common::runtime::{Built, build, build_keyed};
+use common::runtime::{
+    Built, advertised, build, build_keyed, handback_turn, run_root_turn, spawn_call, text_turn,
+    until_ended, usage,
+};
 use fontaine_sdk::agents::mode::Ladder;
 use fontaine_sdk::agents::runner::ChildStatus;
 use fontaine_sdk::core::agent::{Delivered, MessageRefusal};
-use fontaine_sdk::core::config::PermissionMode::Manual;
+use fontaine_sdk::core::config::PermissionMode::{Auto, Manual};
 use fontaine_sdk::core::gate::{AgentEventSink, AgentViewEvent};
 use fontaine_sdk::core::models::CostBasis;
+use fontaine_sdk::core::tier::Tier;
 use fontaine_sdk::core::turn::{Flow, SessionEvent, TurnOutcome, TurnParams, run_turn};
 use fontaine_sdk::tools::gate::ROOT_AGENT;
-use rig_core::completion::Usage;
 use rig_core::test_utils::{MockStreamEvent, mock_final};
 use serde_json::json;
-
-fn usage() -> Usage {
-    let mut usage = Usage::new();
-    usage.input_tokens = Some(100);
-    usage.output_tokens = Some(50);
-    usage
-}
-
-fn text(words: &str) -> Vec<MockStreamEvent> {
-    vec![
-        MockStreamEvent::Text(words.to_string()),
-        MockStreamEvent::FinalResponse(mock_final(usage())),
-    ]
-}
-
-fn spawn_call() -> Vec<MockStreamEvent> {
-    vec![
-        MockStreamEvent::ToolCall {
-            id: "call-agent".into(),
-            name: "agent".into(),
-            arguments: json!({"agent_type": "worker", "prompt": "dig into it"}),
-            call_id: None,
-        },
-        MockStreamEvent::FinalResponse(mock_final(usage())),
-    ]
-}
 
 /// A world that lets the main conversation start subagents unasked.
 fn world(extra: &str) -> World {
@@ -72,13 +49,13 @@ async fn with_one_child_seen(
     later: Vec<Vec<MockStreamEvent>>,
     sink: Option<AgentEventSink>,
 ) -> OneChild {
-    let mut child_turns = vec![text("child answer")];
+    let mut child_turns = vec![text_turn("child answer")];
     child_turns.extend(later);
     let (built, child) = build_keyed(
         w,
         Manual,
         "dig into it",
-        vec![spawn_call(), text("root done")],
+        vec![spawn_call(), text_turn("root done")],
         child_turns,
     );
     if let Some(sink) = sink {
@@ -111,21 +88,10 @@ async fn with_one_child_seen(
     OneChild { built, child }
 }
 
-async fn until_ended(built: &Built, id: &str) {
-    let tree = built.runtime.state.agents();
-    for _ in 0..500 {
-        if !tree.is_running(id) {
-            return;
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-    panic!("{id} never ended");
-}
-
 #[tokio::test]
 async fn a_done_child_resumed_with_text_continues_its_conversation_and_reports_to_the_root() {
     let w = world("");
-    let OneChild { built, child } = with_one_child(&w, vec![text("resumed answer")]).await;
+    let OneChild { built, child } = with_one_child(&w, vec![text_turn("resumed answer")]).await;
     let tree = built.runtime.state.agents().clone();
     assert_eq!(tree.status_of("agent-1"), Some(ChildStatus::Done));
     let spent = tree.spend_of("agent-1").tokens();
@@ -207,6 +173,7 @@ async fn a_killed_or_budget_spent_child_cannot_be_resumed() {
         fontaine_sdk::agents::runner::ChildReport {
             status: ChildStatus::Done,
             text: "done".into(),
+            closing: None,
             reason: None,
         },
     );
@@ -308,7 +275,7 @@ async fn a_childs_prompt_and_events_reach_the_sink_under_its_id() {
     let w = world("");
     let (sink, mut seen) = tokio::sync::mpsc::unbounded_channel();
     let OneChild { built, .. } =
-        with_one_child_seen(&w, vec![text("resumed answer")], Some(sink)).await;
+        with_one_child_seen(&w, vec![text_turn("resumed answer")], Some(sink)).await;
     let mut events = Vec::new();
     while let Ok(item) = seen.try_recv() {
         events.push(item);
@@ -414,9 +381,9 @@ async fn a_resumed_session_brings_back_a_done_agent_idle_and_wakes_it_from_its_l
                 },
                 MockStreamEvent::FinalResponse(mock_final(usage())),
             ],
-            text("sent"),
+            text_turn("sent"),
         ],
-        vec![text("back again")],
+        vec![text_turn("back again")],
         Some(session),
         true,
     );
@@ -564,4 +531,118 @@ async fn clear_conversation_is_refused_while_an_idle_subagent_holds_mail() {
         Err(fontaine_sdk::core::session::ClearError::SubagentsRunning)
     ));
     assert_eq!(tree.rows().len(), 1);
+}
+
+#[tokio::test]
+async fn an_auto_child_hands_its_report_back_and_the_run_ends_at_the_call() {
+    let w = world("");
+    let (built, child) = build_keyed(
+        &w,
+        Auto,
+        "dig into it",
+        vec![spawn_call(), text_turn("root done")],
+        vec![
+            handback_turn(Some("closing line"), "the full report"),
+            text_turn("must not run"),
+        ],
+    );
+    run_root_turn(&built, "start it").await;
+    until_ended(&built, "agent-1").await;
+
+    // The parent reads the handed-back report, not the child's closing line.
+    let notes = built.runtime.state.agents().take_notifications(ROOT_AGENT);
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert!(notes[0].text.contains("the full report"), "{notes:?}");
+    assert!(!notes[0].text.contains("closing line"), "{notes:?}");
+
+    // The run ended at the call: only the one model request was made.
+    assert_eq!(child.requests().len(), 1);
+    let child_tools = advertised(&child.requests()[0]);
+    assert!(
+        child_tools.iter().any(|tool| tool == "subagent_handback"),
+        "{child_tools:?}"
+    );
+    let root_tools = advertised(&built.main.requests()[0]);
+    assert!(
+        !root_tools.iter().any(|tool| tool == "subagent_handback"),
+        "{root_tools:?}"
+    );
+    // The call ran at the coordination tier under the child's id.
+    let audit = built.runtime.session.audit.read().unwrap();
+    let record = audit
+        .iter()
+        .rev()
+        .find(|record| record.tool == "subagent_handback")
+        .expect("the handback call is audited");
+    assert_eq!(record.tier, Tier::Coordination);
+    assert_eq!(record.agent_id, "agent-1");
+    assert_eq!(record.tool_use_id.as_deref(), Some("call-handback"));
+}
+
+#[tokio::test]
+async fn a_manual_child_never_gets_the_handback_tool_and_reports_its_final_text() {
+    let w = world("");
+    let (built, child) = build_keyed(
+        &w,
+        Manual,
+        "dig into it",
+        vec![spawn_call(), text_turn("root done")],
+        vec![text_turn("child answer")],
+    );
+    run_root_turn(&built, "start it").await;
+    until_ended(&built, "agent-1").await;
+    let notes = built.runtime.state.agents().take_notifications(ROOT_AGENT);
+    assert!(notes[0].text.contains("child answer"), "{notes:?}");
+    let child_tools = advertised(&child.requests()[0]);
+    assert!(
+        !child_tools.iter().any(|tool| tool == "subagent_handback"),
+        "{child_tools:?}"
+    );
+    assert!(
+        !built
+            .runtime
+            .tool_names()
+            .iter()
+            .any(|tool| tool == "subagent_handback"),
+        "the root never lists the handback tool"
+    );
+}
+
+#[tokio::test]
+async fn a_child_resumed_after_handing_back_starts_from_its_previous_settled_run() {
+    let w = world("");
+    let (built, child) = build_keyed(
+        &w,
+        Auto,
+        "dig into it",
+        vec![spawn_call(), text_turn("root done")],
+        vec![
+            text_turn("child answer"),
+            handback_turn(Some("closing line"), "handback report"),
+            text_turn("third answer"),
+        ],
+    );
+    run_root_turn(&built, "start it").await;
+    until_ended(&built, "agent-1").await;
+
+    // The handback run is not persisted, so the next run sees the settled one before it.
+    built
+        .runtime
+        .message_agent("agent-1", "second round".into())
+        .unwrap();
+    until_ended(&built, "agent-1").await;
+    assert_eq!(child.requests().len(), 2);
+    built
+        .runtime
+        .message_agent("agent-1", "and the words".into())
+        .unwrap();
+    until_ended(&built, "agent-1").await;
+    assert_eq!(child.requests().len(), 3);
+    let last = format!("{:?}", child.requests().last().unwrap());
+    assert!(last.contains("dig into it"), "{last}");
+    assert!(last.contains("child answer"), "{last}");
+    assert!(last.contains("and the words"), "{last}");
+    assert!(!last.contains("second round"), "{last}");
+    assert!(!last.contains("closing line"), "{last}");
+    assert!(!last.contains("handback report"), "{last}");
 }

@@ -1,7 +1,8 @@
 # Subagents
 
 The `agent` tool starts a subagent: a separate conversation with its own model, its own context and
-a subset of the main conversation's tools. Subagents let the model split a task, explore in
+a subset of the main conversation's tools, plus in `auto`/`afk` the child-only `subagent_handback`
+(see [Reporting a result](#reporting-a-result)). Subagents let the model split a task, explore in
 parallel and keep long output out of its own context. They follow Claude Code's model of subagents
 and asynchronous tasks, with stricter permission rules.
 
@@ -35,6 +36,17 @@ The model used is the call's `model`, else the agent type's `model`, else the se
 invalid value is an error result, and so is a `model` on a type defined by a project file (see
 [agent files](#agent-files)). A role name stands for the role's list of models in preference
 order; see [Roles](#roles-and-model-lists).
+
+### Reporting a result
+
+A subagent running in `auto` (and `afk`, which runs children as `auto` does) and that is not a
+`fork` also gets `subagent_handback`: `{"message": "..."}` delivers its full report to the agent
+that started it and ends its run at the call, with no further model call and no waiting for its
+own running subagents. One handback is accepted per run — a second call in the same run is refused
+— and a resumed child may hand back again. The tool is added at spawn and is not part of a type's
+tool row: it is granted on the auto rung only and never to a `fork`, and a type's `tools` and
+`disallowedTools` neither add nor remove it. A child that never calls it still reports the final
+assistant text of its last turn, as before; `send_message` sends a message without ending the run.
 
 ### Naming a subagent
 
@@ -267,7 +279,7 @@ recipient reads it at its next turn marked with the sender's name and id and as 
 instruction from you. The sender gets `{"status": "queued"}`. A target whose turn has ended is
 [idle](#agent-lifecycle), and the message wakes it with its conversation intact; one that was
 killed, ran out of budget or was retired cannot be woken, and the sender gets an error that says
-why and to start a new agent with the context it needs. `send_message` reaches only agents of the same tree, so it is never guardian-judged and never prompts: it runs in every mode at the `coordination` tier, after your deny and ask rules and hooks.
+why and to start a new agent with the context it needs. `send_message` reaches only agents of the same tree, so it is never guardian-judged and never prompts: it runs in every mode at the `coordination` tier, after your deny and ask rules and hooks. Unlike `subagent_handback`, it does not end the sender's run.
 
 A message from outside the tree is a different channel. A prompt from a device attached with [`fontaine attach`](remote.md) reaches the main conversation as a message from you, not as agent mail, because you paired that device at the host terminal; agent messages stay untrusted data.
 

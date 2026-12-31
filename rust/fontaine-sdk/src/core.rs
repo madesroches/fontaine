@@ -39,6 +39,7 @@ pub mod git_fast_path;
 pub mod git_head;
 pub mod git_remotes;
 pub mod goal;
+pub mod handback;
 pub mod instructions;
 pub mod keybindings;
 pub mod ledger;

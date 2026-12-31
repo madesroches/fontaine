@@ -50,6 +50,36 @@ fn the_trees_root_posture_follows_the_states_mode_cell() {
     assert_eq!(state.agents().root_posture_now().mode, Ladder::Manual);
 }
 
+#[test]
+fn a_call_that_does_not_count_records_its_id_and_leaves_the_count_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = state_in(dir.path(), "calls");
+    state.set_current_call("agent-1", "call-1".into(), true);
+    assert_eq!(state.tool_calls_of("agent-1"), 1);
+    assert_eq!(state.current_call("agent-1").as_deref(), Some("call-1"));
+
+    state.set_current_call("agent-1", "call-2".into(), false);
+    assert_eq!(state.tool_calls_of("agent-1"), 1);
+    assert_eq!(state.current_call("agent-1").as_deref(), Some("call-2"));
+    assert_eq!(state.tool_calls_of("agent-2"), 0);
+}
+
+#[test]
+fn a_handback_is_recorded_read_taken_once_and_kept_per_agent() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = state_in(dir.path(), "handback");
+    assert_eq!(state.handback_of("agent-1"), None);
+    state.set_handback("agent-1", "the report".into());
+    assert_eq!(state.handback_of("agent-1").as_deref(), Some("the report"));
+    assert_eq!(state.handback_of("agent-2"), None);
+    assert_eq!(
+        state.take_handback("agent-1").as_deref(),
+        Some("the report")
+    );
+    assert_eq!(state.handback_of("agent-1"), None);
+    assert_eq!(state.take_handback("agent-1"), None);
+}
+
 const HINT: &str = "chain, pipe, redirect or substitution";
 
 fn refusal_of(command: &str) -> Option<String> {

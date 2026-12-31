@@ -788,6 +788,7 @@ async fn a_user_typed_skill_is_not_attributed_to_the_previous_tool_call() {
     state.set_current_call(
         fontaine_sdk::tools::gate::ROOT_AGENT,
         "stale-call".to_string(),
+        true,
     );
     built.runtime.expand_skill("review", "").await.unwrap();
     assert_eq!(

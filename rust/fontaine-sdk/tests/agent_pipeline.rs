@@ -363,6 +363,7 @@ async fn a_resumed_child_is_still_held_to_its_parents_posture() {
         fontaine_sdk::agents::runner::ChildReport {
             status: fontaine_sdk::agents::runner::ChildStatus::Done,
             text: "done".into(),
+            closing: None,
             reason: None,
         },
     );
@@ -811,6 +812,51 @@ async fn a_spawn_from_a_child_with_no_tools_can_change_nothing() {
     ));
     assert_eq!(rig.audit().last().unwrap().tier, Tier::ReadOnlyFastPath);
     assert_eq!(fake.calls(), 0);
+}
+
+#[tokio::test]
+async fn the_handback_tool_is_a_child_only_coordination_tool_in_auto() {
+    use common::runtime::{
+        advertised, build_keyed, handback_turn, run_root_turn, spawn_call, text_turn, until_ended,
+    };
+
+    let w = common::World::new();
+    w.user_file("[permissions]\nallow = [\"agent\"]\n");
+    let (built, child) = build_keyed(
+        &w,
+        Auto,
+        "dig into it",
+        vec![spawn_call(), text_turn("root done")],
+        vec![handback_turn(Some("closing line"), "the full report")],
+    );
+    run_root_turn(&built, "start it").await;
+    until_ended(&built, "agent-1").await;
+
+    let root_tools = advertised(&built.main.requests()[0]);
+    assert!(
+        root_tools.iter().any(|tool| tool == "agent"),
+        "{root_tools:?}"
+    );
+    assert!(
+        !root_tools.iter().any(|tool| tool == "subagent_handback"),
+        "{root_tools:?}"
+    );
+    let child_tools = advertised(&child.requests()[0]);
+    assert!(
+        child_tools.iter().any(|tool| tool == "subagent_handback"),
+        "{child_tools:?}"
+    );
+    // The root's spawn is counted as a tool use; the child's handback call is not.
+    assert_eq!(built.runtime.state.tool_calls_of(ROOT_AGENT), 1);
+    assert_eq!(built.runtime.state.tool_calls_of("agent-1"), 0);
+    let audit = built.runtime.session.audit.read().unwrap();
+    let record = audit
+        .iter()
+        .rev()
+        .find(|record| record.tool == "subagent_handback")
+        .expect("the handback call is audited");
+    assert_eq!(record.tier, Tier::Coordination);
+    assert_eq!(record.agent_id, "agent-1");
 }
 
 mod persistence {

@@ -1629,10 +1629,11 @@ fn board_create() -> Value {
     json!({"action": "create", "title": "write the parser"})
 }
 
-fn coordination_calls() -> [(&'static str, Value); 2] {
+fn coordination_calls() -> [(&'static str, Value); 3] {
     [
         ("send_message", json!({"to": "worker", "message": "hello"})),
         ("board_update", board_create()),
+        ("subagent_handback", json!({"message": "the report"})),
     ]
 }
 

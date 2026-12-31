@@ -77,6 +77,7 @@ types from an SDK host are a session-only origin: they are not files, and a plug
 | `Task`, `Agent` | `agent` |
 | `Skill` | `skill` |
 | `SendMessage` | `send_message` |
+| `SubagentHandback` | `subagent_handback` |
 | `AskUserQuestion` | `ask_user_question` |
 | `TodoWrite` | `todo_write` |
 | `CronCreate` | `cron_create` |

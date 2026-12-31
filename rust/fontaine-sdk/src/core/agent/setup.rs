@@ -470,6 +470,7 @@ pub(super) fn agent_tree(setup: &AgentSetup) -> TreeParts {
     let view = setup.session.ledger.view();
     let mode = mode_cell(setup.mode);
     let tool_server = ToolServer::new().run();
+    let child_tools = ToolServer::new().run();
     let tools = tool_server.clone();
     // The tree reports through the approver the surface gave, not the session's wrapper of it,
     // which holds the tree.
@@ -492,6 +493,7 @@ pub(super) fn agent_tree(setup: &AgentSetup) -> TreeParts {
         tree: Arc::new(tree),
         mode,
         tool_server,
+        child_tools,
     }
 }
 
@@ -500,6 +502,8 @@ pub(super) struct TreeParts {
     pub(super) tree: Arc<AgentTree>,
     pub(super) mode: ModeCell,
     pub(super) tool_server: ToolServerHandle,
+    /// The tools only a subagent holds, cut into the child's own toolset by name.
+    pub(super) child_tools: ToolServerHandle,
 }
 
 /// What the ledger says about the agents an earlier process of the session spawned, in spawn
@@ -1111,6 +1115,7 @@ impl<'a> ChildDeps<'a> {
 pub(super) fn subagent_support(
     deps: &ChildDeps<'_>,
     tool_server: &ToolServerHandle,
+    child_tools: &ToolServerHandle,
     models: &Models,
     config: &Config,
     mcp: &super::mcp_supervisor::McpServers,
@@ -1128,6 +1133,7 @@ pub(super) fn subagent_support(
     let runner = child_runner(
         deps,
         tool_server,
+        child_tools,
         &main,
         config.telemetry.records_content(),
         &kills,
@@ -1151,6 +1157,7 @@ pub(super) fn wire_session(tree: &AgentTree, gates: &Gates, runner: &Arc<CoreChi
 fn child_runner(
     deps: &ChildDeps<'_>,
     tool_server: &ToolServerHandle,
+    child_tools: &ToolServerHandle,
     main: &Arc<RwLock<MainModel>>,
     record_content: bool,
     kills: &Arc<KillSwitches>,
@@ -1175,6 +1182,7 @@ fn child_runner(
         context: Arc::new(ChildContext {
             state: state.clone(),
             tool_server: tool_server.clone(),
+            child_tools: child_tools.clone(),
             main: main.clone(),
             switcher: retained.switcher.clone(),
             roles: retained.roles.clone(),

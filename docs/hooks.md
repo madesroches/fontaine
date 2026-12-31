@@ -111,7 +111,8 @@ One JSON object on standard input:
 
 The task-board events send only `session_id`, `cwd`, `hook_event_name` and `agent_id` (for `task_completed`, the agent completing the task, which is not always its owner), plus their own
 field (see [below](#task-boards-task_created-task_completed-and-teammate_idle)): they carry no
-tool. The other lifecycle events send `session_id`, `cwd`, `hook_event_name`, `agent_id`,
+tool. A `subagent_handback` call is a tool event like any other: `tool_name` is `subagent_handback`
+and `tool_input.message` holds the report it handed back. The other lifecycle events send `session_id`, `cwd`, `hook_event_name`, `agent_id`,
 `permission_mode` and `workspace_roots`, plus their own fields (see [Lifecycle events](#lifecycle-events)).
 An `http` hook gets the same object as the request body, and a `prompt` hook as data inside an
 untrusted block.
@@ -329,7 +330,7 @@ can never become the intent the guardian reads.
 | `stop` | When the main agent's turn ends with an answer, before a [`/goal`](tui.md) evaluation. | `stop_hook_active`, `last_assistant_message` | Block, or add `additionalContext`: the agent works on, with the reason as a harness note. |
 | `stop_failure` | When the main agent's turn ends in an error. | `error` (the kind), `error_details`, `last_assistant_message` (always empty: Fontaine has no answer text for a failed turn) | Nothing. |
 | `subagent_start` | Before a subagent's first run, with [agents](agents.md#subagent-hooks) on or off. | `agent_type` | Write `additionalContext`: it goes ahead of the subagent's task. |
-| `subagent_stop` | When a subagent finishes a run, after its mail is read and before `teammate_idle`. | `stop_hook_active`, `agent_type`, `last_assistant_message` | Block or add `additionalContext`: the subagent is resumed with the reason. |
+| `subagent_stop` | When a subagent finishes a run, after its mail is read and before `teammate_idle`. | `stop_hook_active`, `agent_type`, `last_assistant_message` (the child's closing assistant text, or the handed-back report when the run had no assistant text) | Block or add `additionalContext`: the subagent is resumed with the reason. |
 | `pre_compact` | When a compaction has something to summarize, just before the model is asked. Nothing fires when the conversation is under the threshold. | `trigger`, `custom_instructions` (the `/compact` focus, or null) | Block (the compaction is skipped, with a warning), or write plain standard output, which is added to the summary request as `Additional focus: ...`. |
 | `post_compact` | After the summary was saved. | `trigger`, `compact_summary` | Nothing. |
 | `notification` | When an approval or a question starts waiting for you in the terminal UI, whatever `[tui] notify` is set to. It runs in the background. | `message`, `title`, `notification_type` | Nothing. |

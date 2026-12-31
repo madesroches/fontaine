@@ -21,6 +21,7 @@ send_email risk=Arbitrary path_free=true destructive=Always specifier=None claud
 agent risk=Arbitrary path_free=false destructive=Always specifier=Name claude=["Agent", "Task"] kind=Other
 skill risk=ReadOnly path_free=true destructive=Never specifier=Name claude=["Skill"] kind=Other
 send_message risk=Arbitrary path_free=false destructive=Always specifier=None claude=["SendMessage"] kind=Other
+subagent_handback risk=Arbitrary path_free=true destructive=Always specifier=None claude=["SubagentHandback"] kind=Other
 board_show risk=ReadOnly path_free=true destructive=Never specifier=None claude=["TaskList", "TaskGet"] kind=Other
 board_update risk=Arbitrary path_free=false destructive=Always specifier=None claude=["TaskCreate", "TaskUpdate"] kind=Other
 ask_user_question risk=ReadOnly path_free=true destructive=Never specifier=None claude=["AskUserQuestion"] kind=Other

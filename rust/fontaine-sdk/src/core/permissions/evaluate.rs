@@ -603,9 +603,9 @@ impl PermissionPipeline {
     }
 
     fn eval_coordination(&self, ev: &Eval<'_>) -> Option<Verdict> {
-        // The tree's own messaging and board reach nothing outside it, and every call its agents
-        // make is gated, so no mode needs a verdict or a prompt for them (`dontAsk` included, or an
-        // unattended team run could never talk).
+        // The tree's own messaging, board and `subagent_handback` reach nothing outside it, and
+        // every call its agents make is gated, so no mode needs a verdict or a prompt for them
+        // (`dontAsk` included, or an unattended team run could never talk).
         if crate::tools::descriptor::is_coordination(ev.call.tool) {
             return Some(Verdict::Allow {
                 tier: Tier::Coordination,

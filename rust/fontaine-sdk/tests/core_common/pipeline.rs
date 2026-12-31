@@ -390,7 +390,7 @@ impl Rig {
         requires_user_interaction: bool,
     ) -> GateDecision {
         let id = format!("call-{}", self.next.fetch_add(1, Ordering::SeqCst));
-        self.state.set_current_call(agent, id);
+        self.state.set_current_call(agent, id, true);
         self.pipeline
             .check(CallView {
                 tool,

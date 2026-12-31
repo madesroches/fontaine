@@ -121,7 +121,7 @@ pipeline before the model sees it:
    +----------------------------------------------+
         |
         v
-   ls  read  glob  grep  write  edit  shell  webfetch  websearch  send_email  agent  skill  send_message  ask_user_question  list_mcp_resources  read_mcp_resource  mcp__*
+   ls  read  glob  grep  write  edit  shell  webfetch  websearch  send_email  agent  skill  send_message  subagent_handback  ask_user_question  list_mcp_resources  read_mcp_resource  mcp__*
 ```
 
 A deny goes back to the model as the tool result and the run goes on. The registry is built at
@@ -161,7 +161,7 @@ decision before anything else sees it:
     workspace edit (file tool on any file in the primary root, tracked or not) -> allow
  6b. any other `agent` spawn (never guardian-judged): auto allows (`spawn`), manual / acceptEdits
     ask, dontAsk denies
- 6c. `send_message` / `board_update` (never guardian-judged): allow in every mode (`coordination`)
+ 6c. `send_message` / `board_update` / `subagent_handback` (never guardian-judged): allow in every mode (`coordination`)
  6d. `draft_bug_report` (never guardian-judged; writes a redacted draft only): allow in every mode
     (`bug_draft`)
  7. the mode: manual / acceptEdits ask, dontAsk denies, auto asks the guardian

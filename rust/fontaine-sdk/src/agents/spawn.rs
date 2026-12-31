@@ -1,7 +1,8 @@
 //! The tools that make agents a model can use: `agent` starts a subagent and `send_message`
 //! talks to one, and with teams on `board_show` and `board_update` work the task boards.
-//! `send_message` and `board_update` skip the guardian at the `coordination` tier and `agent`
-//! at the `spawn` tier; the checks here only decide whether a request can be served at all.
+//! `send_message`, `board_update` and `subagent_handback` skip the guardian at the `coordination`
+//! tier and `agent` at the `spawn` tier; the checks here only decide whether a request can be
+//! served at all.
 
 use std::sync::Arc;
 
@@ -13,7 +14,7 @@ use serde::Deserialize;
 use serde_json::json;
 
 use crate::agents::mode::Posture;
-use crate::agents::registry::{AgentTypes, ModelSpec};
+use crate::agents::registry::{AgentTypes, ModelSpec, handback_granted};
 use crate::agents::root_ledger::{AgentEvent, RootLedger};
 use crate::agents::runner::{ChildHandle, ChildReport, ChildRunner, ChildStatus, SpawnRequest};
 use crate::agents::tasks::Reminder;
@@ -447,7 +448,13 @@ impl Spawner {
             // sees nothing running never misses a resume that was about to happen.
             if finished_turn
                 && spawner
-                    .continue_agent(&parent, &id, &type_name, &report.text, &handle)
+                    .continue_agent(
+                        &parent,
+                        &id,
+                        &type_name,
+                        report.closing.as_deref().unwrap_or(&report.text),
+                        &handle,
+                    )
                     .await
             {
                 return;
@@ -843,6 +850,7 @@ impl Spawner {
                 let report = ChildReport {
                     status: ChildStatus::Failed,
                     text: String::new(),
+                    closing: None,
                     reason: Some(format!(
                         "it could not be revived from its saved conversation: {why}; messages sent while it started were dropped"
                     )),
@@ -897,6 +905,7 @@ fn killed_revival_report() -> ChildReport {
     ChildReport {
         status: ChildStatus::Killed,
         text: String::new(),
+        closing: None,
         reason: Some("it was killed before its saved conversation could be rebuilt".to_string()),
     }
 }
@@ -978,7 +987,8 @@ impl Tool for AgentTool {
              conversation: `send_message` wakes it for follow-up on the same work. Start a new \
              agent for new work. To end one before it finishes, `job_cancel` it; to redirect \
              it, `send_message`. A subagent that answers while its own subagents run waits \
-             for them before it ends. A subagent has a subset of your tools and never more \
+             for them before it ends. A subagent has a subset of your tools — with one \
+             spawn-added exception, the child-only `subagent_handback` — and never more \
              authority than you, and every call it makes passes the same permission checks. \
              Agent types:\n{}",
             self.types.get().describe()
@@ -1055,13 +1065,14 @@ impl Tool for AgentTool {
 
         let tree = &self.spawner.tree;
         let limits = *tree.limits();
-        let mut tools = agent_type.toolset(&tree.tools_of(&caller));
         let depth = tree.depth_of(&caller) + 1;
+        let ceiling = agent_type.mode.ceiling();
+        let mode = Posture::child(ceiling, tree.parent_posture(&caller)).mode;
+        let handback = handback_granted(agent_type, mode);
+        let mut tools = agent_type.child_toolset(&tree.tools_of(&caller), handback);
         if depth >= limits.max_depth {
             tools.retain(|tool| tool != "agent");
         }
-        let ceiling = agent_type.mode.ceiling();
-        let mode = Posture::child(ceiling, tree.parent_posture(&caller)).mode;
         let id = tree
             .reserve_named(Reservation {
                 parent: &caller,

@@ -1,5 +1,6 @@
 use super::names::name_problem;
 use super::*;
+use crate::agents::registry::handback_granted;
 
 /// What `reserve_named` takes a place for.
 pub struct Reservation<'a> {
@@ -534,7 +535,10 @@ impl AgentTree {
             else {
                 continue;
             };
-            let mut tools = agent_type.toolset(&self.tools_of(parent));
+            let ceiling = agent_type.mode.ceiling();
+            let mode = Posture::child(ceiling, self.parent_posture(parent)).mode;
+            let handback = handback_granted(agent_type, mode);
+            let mut tools = agent_type.child_toolset(&self.tools_of(parent), handback);
             let depth = self.depth_of(parent) + 1;
             if depth >= self.limits.max_depth {
                 tools.retain(|tool| tool != "agent");
@@ -670,6 +674,7 @@ impl AgentTree {
                 node.report.get_or_insert_with(|| ChildReport {
                     status: ChildStatus::Killed,
                     text: String::new(),
+                    closing: None,
                     reason: Some("killed while idle".to_string()),
                 });
                 (Killed::Idle, node.inbox.drain(..).collect())
@@ -933,7 +938,9 @@ impl AgentTree {
             };
             // Spawn order puts every parent before its children, so a parent's refreshed
             // set is what its child's is cut from.
-            let mut tools = agent_type.toolset(&self.tools_of(&parent));
+            let mode = Posture::child(agent_type.mode.ceiling(), self.parent_posture(&parent)).mode;
+            let handback = handback_granted(agent_type, mode);
+            let mut tools = agent_type.child_toolset(&self.tools_of(&parent), handback);
             let depth = self.depth_of(&parent) + 1;
             if depth >= self.limits.max_depth {
                 tools.retain(|tool| tool != "agent");
