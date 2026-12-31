@@ -127,8 +127,10 @@ gets a handle of its own:
 
 - `setup::agent_tree` creates a second `ToolServerHandle` beside the root's (`child_tools`), and
   `AgentRuntime` / `setup::subagent_support` / `ChildContext` carry it to the child runner.
-- In `build_agent`'s registry loop (`core/agent/build.rs`), the `subagent_handback` registration is
-  added to `child_tools` instead of `p.tool_server`. It still passes through
+- `build_agent` registers the `subagent_handback` tool into `child_tools` instead of
+  `p.tool_server`, outside the `root_tools` filter: that filter (`--tools`) `continue`s over
+  every tool it does not name except `tool_search`, so a registration inside the loop would drop
+  the tool from both servers while the grant still listed it. It still passes through
   `tools::registry`, so the choke-point and risk-class tests cover it.
 - `fork_tools(root, child_only, names)` keeps the root's tools named in `names` and adds each
   `child_only` tool named in `names`.
@@ -201,7 +203,6 @@ Granted where Claude Code grants it: on the auto rung and to every type except a
   as `send_message` does, and can do nothing a child could not already do with `send_message`; the
   report is screened by the result pipeline when the parent reads the notification
   (`notification_prompt` / `screened_notes`, `core/child_runner.rs:144`).
-- `permission_rules::propose` names it with the other no-rule tools.
 - `spawn_changes_state`'s read-only predicate is unchanged (`is_coordination` now covers it), so a
   read-only child in `auto` still takes the read-only spawn fast path.
 
@@ -256,15 +257,14 @@ the subagent completion telemetry carries none, so this is the whole of the excl
 1. **Descriptor and accounting scaffolding.**
    - `tools/descriptor.rs`: add the `subagent_handback` row, add it to `COORDINATION`, refresh the
      `rows_are_pinned` snapshot (`cargo insta review`).
-   - `core/permission_rules.rs` `propose`: add `subagent_handback` to the tools no rule is
-     proposed for; add `is_handback`/name constant if needed.
    - `core/gate.rs`: `set_handback` / `handback_of` / `take_handback`, `set_current_call` with a
      counting flag; `core/agent/build.rs` `CurrentCall` passes whether the tool counts.
 2. **The tool and its registration.**
    - New `core/handback.rs` with `SubagentHandbackTool` (description, parameters, `call`), unit
      tests beside it.
-   - `core/agent/build.rs` `extension_tools`: push it; route it to the child-only handle in the
-     registry loop. `core/agent/setup.rs` `agent_tree` / `TreeParts` / `subagent_support` and
+   - `core/agent/build.rs` `extension_tools`: push it; register it into `child_tools` before the
+     `root_tools` filter, not in the filtered loop. `core/agent/setup.rs` `agent_tree` /
+     `TreeParts` / `subagent_support` and
      `core/agent.rs`: create and thread `child_tools`; `core/child_runner.rs` `ChildContext` and
      `fork_tools` union it.
    - `rust/fontaine/src/lib.rs` `tool_list`: refuse `subagent_handback` in `--tools`.
@@ -292,14 +292,14 @@ the subagent completion telemetry carries none, so this is the whole of the excl
 - `rust/fontaine-sdk/src/core/agent/setup.rs`
 - `rust/fontaine-sdk/src/core/agent.rs`
 - `rust/fontaine-sdk/src/core/adjudication.rs`
-- `rust/fontaine-sdk/src/core/permission_rules.rs`
 - `rust/fontaine-sdk/src/agents/runner.rs`
 - `rust/fontaine-sdk/src/agents/registry.rs`
 - `rust/fontaine-sdk/src/agents/spawn.rs`
 - `rust/fontaine-sdk/src/agents/tree/lifecycle.rs`
 - `rust/fontaine/src/lib.rs`
-- Tests: `rust/fontaine-sdk/tests/core_choke_point.rs`, `rust/fontaine/tests/lifecycle_hooks.rs`,
-  `rust/fontaine-sdk/tests/lifecycle_hooks.rs`, `rust/fontaine/tests/parallel_agents.rs`
+- Tests: `rust/fontaine-sdk/tests/core_choke_point.rs`,
+  `rust/fontaine/tests/lifecycle_hooks_headless.rs`, `rust/fontaine-sdk/tests/lifecycle_hooks.rs`,
+  `rust/fontaine/tests/parallel_agents.rs`
 
 ## Documentation
 
@@ -369,10 +369,3 @@ Integration tests (seam / scripted-model or `fontaine -p` with scripted endpoint
 
 No manual verification is needed: every behavior above is reachable from constructed inputs or
 the existing scripted-endpoint headless harness.
-
-## Open Questions
-
-- The Claude Code docs say `SubagentHandback` calls are excluded from tool-use accounting, while
-  the recorded fixture's `usage.tool_uses` counted one. A live `claude -p` run once the CLI is
-  signed in can settle which counter the docs mean; Fontaine has a single tool-use counter and
-  excludes the call from it.
