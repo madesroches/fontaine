@@ -1310,6 +1310,14 @@ impl App {
         self.recent_warnings.push_back(message.to_string());
     }
 
+    /// Keeps the open usage-pause prompt's countdown line in step with the session snapshot.
+    pub fn sync_usage_pause(&mut self) {
+        let text = self.session.usage_pause_text.as_deref().unwrap_or_default();
+        if let Some(Dialog::UsagePause(prompt)) = self.dialogs.get_mut(DialogKind::UsagePause) {
+            prompt.set_status(text);
+        }
+    }
+
     /// The view model of the overlay `layer` names, when it is open.
     pub(crate) fn overlay_view(&self, layer: Layer) -> Option<OverlayView> {
         match layer {
@@ -1326,11 +1334,10 @@ impl App {
                 | Dialog::SkillTrust(p)
                 | Dialog::Plugin(p)
                 | Dialog::SetupReview(p) => Some(p.view_model()),
-                Dialog::Ticket(_)
-                | Dialog::Unavailable(_)
-                | Dialog::UsagePause(_)
-                | Dialog::Bug(_)
-                | Dialog::SetupComposition(_) => None,
+                Dialog::Unavailable(p) => Some(p.view_model()),
+                Dialog::UsagePause(p) => Some(p.view_model()),
+                Dialog::SetupComposition(p) => Some(p.view_model()),
+                Dialog::Ticket(_) | Dialog::Bug(_) => None,
             },
             _ => None,
         }

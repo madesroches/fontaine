@@ -492,22 +492,19 @@ fn layer_overlay(
                 return Overlay::new(kind.title(), body, footer).with_instance(dialog.id());
             }
             let (body, footer) = match dialog {
-                Dialog::Unavailable(p) => (p.body(width, theme), p.footer()),
-                Dialog::UsagePause(p) => {
-                    let status = app.session.usage_pause_text.as_deref().unwrap_or_default();
-                    (p.body(width, theme, status), p.footer())
-                }
                 Dialog::Server(_)
                 | Dialog::Pairing(_)
                 | Dialog::GuardianOff(_)
                 | Dialog::AfkReview(_)
                 | Dialog::SkillTrust(_)
                 | Dialog::Plugin(_)
-                | Dialog::SetupReview(_) => {
-                    unreachable!("a confirmation is drawn from its view model above")
+                | Dialog::SetupReview(_)
+                | Dialog::Unavailable(_)
+                | Dialog::UsagePause(_)
+                | Dialog::SetupComposition(_) => {
+                    unreachable!("a dialog with a view model is drawn from it above")
                 }
                 Dialog::Bug(p) => (p.body(width, theme), p.footer()),
-                Dialog::SetupComposition(p) => (p.body(width, theme), p.footer()),
                 // Drawn by the arm above.
                 Dialog::Ticket(_) => unreachable!("the ticket dialog is drawn by its own arm"),
             };

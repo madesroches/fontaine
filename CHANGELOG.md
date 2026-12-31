@@ -24,6 +24,11 @@ All notable changes are recorded here. The format follows
   `clear_prompt_context`, `take_hook_context` and `clear_hook_context` move to
   `state.hook_context.{push, set_prompt, clear_prompt, take, clear}`.
 
+#### TUI
+
+- The guardian-unavailable, spent-usage-window and auto-mode-setup prompts are drawn from the
+  overlay trait and its serialisable view model; their text is unchanged (#934).
+
 ### Fixed
 
 #### Build and release

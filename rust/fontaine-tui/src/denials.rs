@@ -8,15 +8,14 @@ use fontaine_sdk::core::gate::DeniedCall;
 use fontaine_sdk::core::models::ModelRef;
 use fontaine_sdk::core::permissions::{GuardianUnavailable, UnavailableChoice};
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
-use ratatui::style::{Modifier, Style};
-use ratatui::text::Line;
 use tokio::sync::oneshot;
 
 use crate::confirm_prompt::ANSWER_GRACE;
-use crate::input::wrap;
-use crate::overlay_view::{OverlayView, OverlayWidget, PanelLine, PanelText, PanelView};
+use crate::overlay_view::{
+    OverlayView, OverlayWidget, PanelLine, PanelText, PanelView, PromptBlock, PromptKeyLine,
+    PromptTone, PromptView,
+};
 use crate::picker::{ListCursor, Pick};
-use crate::theme::Theme;
 
 /// What the human did with the denied list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -165,10 +164,6 @@ impl UnavailablePrompt {
         self.picking
     }
 
-    pub fn handle_key(&mut self, key: KeyEvent) -> Option<UnavailableAnswer> {
-        self.handle_key_at(key, Instant::now())
-    }
-
     pub fn handle_key_at(&mut self, key: KeyEvent, now: Instant) -> Option<UnavailableAnswer> {
         if key.kind == KeyEventKind::Release {
             return None;
@@ -211,53 +206,78 @@ impl UnavailablePrompt {
             let _ = reply.send(choice);
         }
     }
+}
 
-    pub fn body(&self, width: usize, theme: &Theme) -> Vec<Line<'static>> {
-        let bold = Style::default().add_modifier(Modifier::BOLD);
-        let mut out = vec![Line::styled(
-            format!("The guardian {} cannot be used", self.info.model),
-            bold.fg(theme.error),
-        )];
-        for piece in wrap(&self.info.reason, width) {
-            out.push(Line::raw(piece));
-        }
-        out.push(Line::raw(format!(
-            "It was needed for a `{}` call.",
-            self.info.tool
-        )));
-        if self.picking {
-            out.push(Line::styled("Pick another guardian model", bold));
-            for (i, candidate) in self.candidates.iter().enumerate() {
-                let marker = if i == self.selected.get() { ">" } else { " " };
-                let style = if i == self.selected.get() {
-                    bold.add_modifier(Modifier::REVERSED)
-                } else {
-                    Style::default()
-                };
-                out.push(Line::styled(
-                    format!("{marker} {}. {candidate}", i + 1),
-                    style,
-                ));
-            }
-        }
-        out
+impl OverlayWidget for UnavailablePrompt {
+    type Key = Option<UnavailableAnswer>;
+
+    fn handle_key(&mut self, key: KeyEvent) -> Option<UnavailableAnswer> {
+        self.handle_key_at(key, Instant::now())
     }
 
-    pub fn footer(&self) -> Vec<Line<'static>> {
-        let dim = Style::default().add_modifier(Modifier::DIM);
+    fn view_model(&self) -> OverlayView {
+        let mut blocks = vec![
+            PromptBlock {
+                text: self.info.reason.clone(),
+                bold: false,
+                wrap: true,
+            },
+            PromptBlock {
+                text: format!("It was needed for a `{}` call.", self.info.tool),
+                bold: false,
+                wrap: false,
+            },
+        ];
         if self.picking {
-            return vec![Line::styled(
-                "up/down or a number, Enter picks · Esc goes back",
-                dim,
-            )];
+            blocks.push(PromptBlock {
+                text: "Pick another guardian model".into(),
+                bold: true,
+                wrap: false,
+            });
         }
-        let mut out = vec![Line::raw("[r] retry the pinned guardian")];
-        if !self.candidates.is_empty() {
-            out.push(Line::raw("[p] pick another validated guardian"));
-        }
-        out.push(Line::raw("[m] switch this session to manual"));
-        out.push(Line::raw("[n] deny the call"));
-        out
+        let options = if self.picking {
+            self.candidates
+                .iter()
+                .map(|candidate| candidate.to_string())
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let keys = if self.picking {
+            vec![PromptKeyLine {
+                text: "up/down or a number, Enter picks · Esc goes back".into(),
+                dim: true,
+            }]
+        } else {
+            let mut keys = vec![PromptKeyLine {
+                text: "[r] retry the pinned guardian".into(),
+                dim: false,
+            }];
+            if !self.candidates.is_empty() {
+                keys.push(PromptKeyLine {
+                    text: "[p] pick another validated guardian".into(),
+                    dim: false,
+                });
+            }
+            keys.push(PromptKeyLine {
+                text: "[m] switch this session to manual".into(),
+                dim: false,
+            });
+            keys.push(PromptKeyLine {
+                text: "[n] deny the call".into(),
+                dim: false,
+            });
+            keys
+        };
+        OverlayView::Prompt(PromptView {
+            heading: format!("The guardian {} cannot be used", self.info.model),
+            tone: PromptTone::Error,
+            blocks,
+            shown_rows: None,
+            options,
+            selected: self.picking.then(|| self.selected.get()),
+            keys,
+        })
     }
 }
 
@@ -391,6 +411,62 @@ mod tests {
 
     fn drawn(list: &DeniedList, width: usize) -> Vec<String> {
         crate::overlay_view::drawn(&list.view_model(), width)
+    }
+
+    fn drawn_prompt(prompt: &UnavailablePrompt, width: usize) -> Vec<String> {
+        crate::overlay_view::drawn(&prompt.view_model(), width)
+    }
+
+    #[test]
+    fn the_unavailable_guardian_prompt_is_drawn_exactly() {
+        let (p, _rx) = prompt(&["a/one", "b/two"]);
+        assert_eq!(
+            drawn_prompt(&p, 80),
+            [
+                "[BRed] «The guardian judge/m cannot be used»-",
+                "[-] «no credential»-",
+                "[-] «It was needed for a `shell` call.»-",
+                "[-] «[r] retry the pinned guardian»-",
+                "[-] «[p] pick another validated guardian»-",
+                "[-] «[m] switch this session to manual»-",
+                "[-] «[n] deny the call»-",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_guardian_with_no_candidate_offers_no_pick_key() {
+        let (p, _rx) = prompt(&[]);
+        assert_eq!(
+            drawn_prompt(&p, 80),
+            [
+                "[BRed] «The guardian judge/m cannot be used»-",
+                "[-] «no credential»-",
+                "[-] «It was needed for a `shell` call.»-",
+                "[-] «[r] retry the pinned guardian»-",
+                "[-] «[m] switch this session to manual»-",
+                "[-] «[n] deny the call»-",
+            ]
+        );
+    }
+
+    #[test]
+    fn the_candidate_list_is_drawn_under_the_prompt_with_its_selection() {
+        let (mut p, _rx) = prompt(&["a/one", "b/two"]);
+        p.picking = true;
+        p.selected.set(1);
+        assert_eq!(
+            drawn_prompt(&p, 80),
+            [
+                "[BRed] «The guardian judge/m cannot be used»-",
+                "[-] «no credential»-",
+                "[-] «It was needed for a `shell` call.»-",
+                "[B] «Pick another guardian model»-",
+                "[-] «  1. a/one»-",
+                "[BR] «> 2. b/two»-",
+                "[D] «up/down or a number, Enter picks · Esc goes back»-",
+            ]
+        );
     }
 
     #[test]

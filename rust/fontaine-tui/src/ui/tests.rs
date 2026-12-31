@@ -1090,6 +1090,38 @@ async fn a_failed_pause_does_not_outlive_the_turn_that_met_it() {
     assert!(ui.pending_usage_switch.is_none());
 }
 
+/// The open pause prompt's countdown line is the one the draw's session snapshot carries.
+#[tokio::test]
+async fn a_draw_puts_the_pause_countdown_line_in_the_open_prompt() {
+    use crate::overlays::Layer;
+    use crate::ui::PromptPhase;
+    use fontaine_sdk::core::quota::UsageRole;
+    use fontaine_sdk::core::usage_pause::PauseInfo;
+    let (runtime, _tmp) = runtime();
+    let mut ui = ui(unbounded_channel().1);
+    let info = PauseInfo::new(UsageRole::Main, "work", None);
+    assert!(runtime.state.usage.pause().engage(info.clone()));
+    let (reply, _choice) = oneshot::channel();
+    ui.open_prompt(
+        Some(&runtime),
+        Prompt::UsagePaused(Box::new(info), reply),
+        PromptPhase::InTurn,
+    );
+    ui.draw(&runtime);
+    let text = ui
+        .app
+        .session
+        .usage_pause_text
+        .clone()
+        .expect("the snapshot names the pause");
+    let view = ui
+        .app
+        .overlay_view(Layer::Dialog(DialogKind::UsagePause))
+        .expect("the pause prompt is open");
+    let body = crate::overlay_view::drawn(&view, 200).join("\n");
+    assert!(body.contains(&text), "{body}");
+}
+
 #[tokio::test]
 async fn an_afk_stopped_expansion_does_not_leave_its_skill_text_for_the_next_turn() {
     use fontaine_sdk::core::ledger::MessageOrigin;

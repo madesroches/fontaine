@@ -2091,9 +2091,20 @@ fn an_open_usage_pause_prompt_owns_the_keys_so_typing_never_reaches_the_message_
     app.dialogs.begin(Dialog::UsagePause(prompt));
     app.session.usage_pause_text =
         Some("paused — work usage window spent, reset time unknown".into());
+    app.sync_usage_pause();
     let overlay = crate::view::overlay(&app, 80, 24, false);
     assert_eq!(overlay.title, "usage paused");
     assert!(overlay.needs_answer());
+    let body = overlay
+        .body
+        .iter()
+        .map(|line| line.to_string())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        body.contains("paused — work usage window spent, reset time unknown"),
+        "{body}"
+    );
     type_text(&mut app, "rcs");
     assert!(app.input.is_empty());
     assert_eq!(press(&mut app, KeyCode::Enter), Action::None);
@@ -3599,7 +3610,9 @@ fn all_dialogs_but_ticket(app: &mut App) {
 }
 
 #[test]
-fn the_seven_confirmations_have_a_prompt_view_and_the_other_dialogs_none() {
+fn every_dialog_but_the_ticket_and_the_bug_report_has_a_prompt_view() {
+    use crate::overlay_view::{OverlayView, PromptTone};
+
     let mut open = app();
     let confirm = |name: &str| ConfirmPrompt::new(name.into(), Vec::new(), "");
     let confirmations = [
@@ -3625,13 +3638,43 @@ fn the_seven_confirmations_have_a_prompt_view_and_the_other_dialogs_none() {
     ];
     for (kind, dialog) in confirmations {
         open.dialogs.begin(dialog);
-        let Some(crate::overlay_view::OverlayView::Prompt(view)) =
-            open.overlay_view(Layer::Dialog(kind))
-        else {
+        let Some(OverlayView::Prompt(view)) = open.overlay_view(Layer::Dialog(kind)) else {
             panic!("{kind:?} has no prompt view");
         };
         assert_eq!(view.heading, format!("{kind:?}"));
+        assert_eq!(view.tone, PromptTone::Heading, "{kind:?}");
     }
+    let (pause, _choice) = usage_pause_prompt();
+    for (kind, dialog, heading) in [
+        (
+            DialogKind::Unavailable,
+            Dialog::Unavailable(unavailable()),
+            "The guardian a/b cannot be used",
+        ),
+        (
+            DialogKind::UsagePause,
+            Dialog::UsagePause(pause),
+            "The work usage window is spent",
+        ),
+    ] {
+        open.dialogs.begin(dialog);
+        let Some(OverlayView::Prompt(view)) = open.overlay_view(Layer::Dialog(kind)) else {
+            panic!("{kind:?} has no prompt view");
+        };
+        assert_eq!(view.heading, heading, "{kind:?}");
+        assert_eq!(view.tone, PromptTone::Error, "{kind:?}");
+    }
+    open.dialogs.begin(Dialog::SetupComposition(
+        crate::setup_prompt::CompositionPrompt::new(vec![hosted()]),
+    ));
+    let Some(OverlayView::Prompt(view)) =
+        open.overlay_view(Layer::Dialog(DialogKind::SetupComposition))
+    else {
+        panic!("SetupComposition has no prompt view");
+    };
+    assert_eq!(view.heading, "Write this composition?");
+    assert_eq!(view.tone, PromptTone::Heading);
+
     let mut rest = app();
     all_dialogs_but_ticket(&mut rest);
     rest.dialogs
@@ -3640,13 +3683,7 @@ fn the_seven_confirmations_have_a_prompt_view_and_the_other_dialogs_none() {
             "q".into(),
             "1m".into(),
         )));
-    for kind in [
-        DialogKind::Ticket,
-        DialogKind::Unavailable,
-        DialogKind::UsagePause,
-        DialogKind::Bug,
-        DialogKind::SetupComposition,
-    ] {
+    for kind in [DialogKind::Ticket, DialogKind::Bug] {
         assert_eq!(rest.overlay_view(Layer::Dialog(kind)), None, "{kind:?}");
     }
 }

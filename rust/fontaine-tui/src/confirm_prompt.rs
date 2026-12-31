@@ -5,7 +5,9 @@ use std::time::{Duration, Instant};
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 
-use crate::overlay_view::{OverlayView, OverlayWidget, PromptBlock, PromptView};
+use crate::overlay_view::{
+    OverlayView, OverlayWidget, PromptBlock, PromptKeyLine, PromptTone, PromptView,
+};
 
 /// Keys typed ahead must not answer a prompt that appears under them.
 pub(crate) const ANSWER_GRACE: Duration = Duration::from_millis(400);
@@ -69,6 +71,7 @@ impl OverlayWidget for ConfirmPrompt {
     fn view_model(&self) -> OverlayView {
         OverlayView::Prompt(PromptView {
             heading: self.heading.clone(),
+            tone: PromptTone::Heading,
             blocks: self
                 .blocks
                 .iter()
@@ -76,15 +79,22 @@ impl OverlayWidget for ConfirmPrompt {
                     Block::Text(text) => PromptBlock {
                         text: text.clone(),
                         bold: false,
+                        wrap: true,
                     },
                     Block::Bold(text) => PromptBlock {
                         text: text.clone(),
                         bold: true,
+                        wrap: true,
                     },
                 })
                 .collect(),
             shown_rows: self.max_rows,
-            keys: self.footer.to_string(),
+            options: Vec::new(),
+            selected: None,
+            keys: vec![PromptKeyLine {
+                text: self.footer.to_string(),
+                dim: true,
+            }],
         })
     }
 }

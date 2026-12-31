@@ -240,6 +240,7 @@ impl<R: FnMut(&mut App)> Ui<R> {
 
     fn refresh_session(&mut self, runtime: &AgentRuntime) {
         self.app.session = self.session_snapshot(runtime);
+        self.app.sync_usage_pause();
     }
 
     fn draw(&mut self, runtime: &AgentRuntime) {

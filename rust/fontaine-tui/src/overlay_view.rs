@@ -44,7 +44,8 @@ impl OverlayView {
     pub(crate) fn footer_rows(&self) -> usize {
         match self {
             OverlayView::List(list) => 1 + usize::from(list.filter.is_some()),
-            OverlayView::Confirm(_) | OverlayView::Panel(_) | OverlayView::Prompt(_) => 1,
+            OverlayView::Confirm(_) | OverlayView::Panel(_) => 1,
+            OverlayView::Prompt(prompt) => prompt.keys.len(),
         }
     }
 }
@@ -121,18 +122,40 @@ pub(crate) struct PanelView {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub(crate) struct PromptView {
     pub heading: String,
+    /// The heading's colour: the heading colour, or the error colour for a prompt reporting
+    /// something broken (the guardian cannot be used, the usage window is spent).
+    pub tone: PromptTone,
     /// Unwrapped: wrapping depends on the renderer's width.
     pub blocks: Vec<PromptBlock>,
     /// Wrapped rows of `blocks` shown before the rest is counted into a pointer line.
     pub shown_rows: Option<usize>,
-    /// Key help, one line.
-    pub keys: String,
+    /// Numbered choices drawn under the blocks while the prompt offers some.
+    pub options: Vec<String>,
+    /// Index into `options` of the highlighted one.
+    pub selected: Option<usize>,
+    /// Key help and notices, one line each: a prompt's non-picking footer is several raw lines.
+    pub keys: Vec<PromptKeyLine>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum PromptTone {
+    Heading,
+    Error,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) struct PromptKeyLine {
+    pub text: String,
+    pub dim: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub(crate) struct PromptBlock {
     pub text: String,
     pub bold: bool,
+    /// Wrapped to the renderer's width; `false` draws the text as one line whatever the width.
+    pub wrap: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -192,12 +215,24 @@ fn render_prompt(
     theme: &Theme,
 ) -> (Vec<Line<'static>>, Vec<Line<'static>>) {
     let bold = Style::default().add_modifier(Modifier::BOLD);
-    let mut body = vec![Line::styled(prompt.heading.clone(), bold.fg(theme.heading))];
+    let heading_colour = match prompt.tone {
+        PromptTone::Heading => theme.heading,
+        PromptTone::Error => theme.error,
+    };
+    let mut body = vec![Line::styled(
+        prompt.heading.clone(),
+        bold.fg(heading_colour),
+    )];
     let mut shown = 0;
     let mut hidden = 0;
     for block in &prompt.blocks {
         let style = if block.bold { bold } else { Style::default() };
-        for piece in wrap(&block.text, width) {
+        let pieces = if block.wrap {
+            wrap(&block.text, width)
+        } else {
+            vec![block.text.clone()]
+        };
+        for piece in pieces {
             if prompt.shown_rows.is_none_or(|max| shown < max) {
                 body.push(Line::styled(piece, style));
                 shown += 1;
@@ -212,7 +247,26 @@ fn render_prompt(
             dim(),
         ));
     }
-    (body, vec![Line::styled(prompt.keys.clone(), dim())])
+    for (i, option) in prompt.options.iter().enumerate() {
+        let (marker, style) = if prompt.selected == Some(i) {
+            (">", selected_style())
+        } else {
+            (" ", Style::default())
+        };
+        body.push(Line::styled(format!("{marker} {}. {option}", i + 1), style));
+    }
+    let footer = prompt
+        .keys
+        .iter()
+        .map(|key| {
+            if key.dim {
+                Line::styled(key.text.clone(), dim())
+            } else {
+                Line::raw(key.text.clone())
+            }
+        })
+        .collect();
+    (body, footer)
 }
 
 fn text_lines(text: &PanelText, width: usize, out: &mut Vec<Line<'static>>) {
@@ -746,18 +800,26 @@ mod tests {
     fn prompt(shown_rows: Option<usize>) -> PromptView {
         PromptView {
             heading: "H".into(),
+            tone: PromptTone::Heading,
             blocks: vec![
                 PromptBlock {
                     text: "aaa bbb ccc".into(),
                     bold: false,
+                    wrap: true,
                 },
                 PromptBlock {
                     text: "ddd".into(),
                     bold: true,
+                    wrap: true,
                 },
             ],
             shown_rows,
-            keys: "keys".into(),
+            options: Vec::new(),
+            selected: None,
+            keys: vec![PromptKeyLine {
+                text: "keys".into(),
+                dim: true,
+            }],
         }
     }
 
@@ -771,12 +833,94 @@ mod tests {
     }
 
     #[test]
+    fn an_error_tone_heading_is_drawn_in_the_error_colour() {
+        let mut view = prompt(None);
+        view.tone = PromptTone::Error;
+        let theme = Theme::default();
+        let (body, _) = render(&OverlayView::Prompt(view), 80, 20, &theme, false);
+        assert_eq!(body[0].style.fg, Some(theme.error));
+        assert!(body[0].style.add_modifier.contains(Modifier::BOLD));
+    }
+
+    #[test]
+    fn a_block_that_does_not_wrap_stays_one_line_at_any_width() {
+        let mut view = prompt(None);
+        view.blocks = vec![PromptBlock {
+            text: "abcdefgh".into(),
+            bold: false,
+            wrap: false,
+        }];
+        let theme = Theme::default();
+        let (body, _) = render(&OverlayView::Prompt(view), 4, 20, &theme, false);
+        assert_eq!(text(&body), ["H", "abcdefgh"]);
+    }
+
+    #[test]
+    fn options_are_numbered_and_only_the_selected_one_is_marked() {
+        let mut view = prompt(None);
+        view.options = vec!["a/one".into(), "b/two".into()];
+        let theme = Theme::default();
+        let (body, _) = render(&OverlayView::Prompt(view.clone()), 80, 20, &theme, false);
+        assert_eq!(
+            text(&body),
+            ["H", "aaa bbb ccc", "ddd", "  1. a/one", "  2. b/two"]
+        );
+        assert_eq!(body[3].style, Style::default());
+        assert_eq!(body[4].style, Style::default());
+
+        view.selected = Some(1);
+        let (body, _) = render(&OverlayView::Prompt(view), 80, 20, &theme, false);
+        assert_eq!(
+            text(&body),
+            ["H", "aaa bbb ccc", "ddd", "  1. a/one", "> 2. b/two"]
+        );
+        assert_eq!(body[3].style, Style::default());
+        assert!(body[4].style.add_modifier.contains(Modifier::BOLD));
+        assert!(body[4].style.add_modifier.contains(Modifier::REVERSED));
+    }
+
+    #[test]
+    fn a_multi_line_footer_draws_each_key_line_raw_or_dim() {
+        let mut view = prompt(None);
+        view.keys = vec![
+            PromptKeyLine {
+                text: "[r] retry".into(),
+                dim: false,
+            },
+            PromptKeyLine {
+                text: "Esc closes".into(),
+                dim: true,
+            },
+        ];
+        let theme = Theme::default();
+        let (_, footer) = render(&OverlayView::Prompt(view.clone()), 80, 20, &theme, false);
+        assert_eq!(text(&footer), ["[r] retry", "Esc closes"]);
+        assert_eq!(footer[0].style, Style::default());
+        assert!(footer[1].style.add_modifier.contains(Modifier::DIM));
+        assert_eq!(OverlayView::Prompt(view).footer_rows(), 2);
+    }
+
+    #[test]
     fn a_prompt_round_trips_through_json() {
-        let view = OverlayView::Prompt(prompt(Some(2)));
+        let mut view = prompt(Some(2));
+        view.options = vec!["a/one".into(), "b/two".into()];
+        view.selected = Some(1);
+        view.keys = vec![
+            PromptKeyLine {
+                text: "[r] retry".into(),
+                dim: false,
+            },
+            PromptKeyLine {
+                text: "Esc closes".into(),
+                dim: true,
+            },
+        ];
+        let view = OverlayView::Prompt(view);
         let json = serde_json::to_string(&view).unwrap();
         assert!(json.contains("\"view\":\"prompt\""), "{json}");
+        assert!(json.contains("\"tone\":\"heading\""), "{json}");
         assert_eq!(serde_json::from_str::<OverlayView>(&json).unwrap(), view);
-        assert_eq!(view.footer_rows(), 1);
+        assert_eq!(view.footer_rows(), 2);
         assert_eq!(view.field(), None);
     }
 
