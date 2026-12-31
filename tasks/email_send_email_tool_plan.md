@@ -192,7 +192,9 @@ client_secret = "..."
     `/callback` redirect with the `state` matched, exchanges the code at the token endpoint with
     `code_verifier`, `redirect_uri`, `client_id`, `client_secret`, and stores the pair. The
     callback listener is extracted from `fontaine/src/mcp_cmd.rs` into `core/oauth_loopback.rs`
-    and used by both `mcp login` and `email login`, so the two flows share one implementation.
+    as `wait_for_callback(listener, expected_state: Option<&str>)`, used by both `mcp login`,
+    which passes `None` because rmcp validates the state it generated itself, and `email login`,
+    which passes its own generated state and rejects a callback carrying a different one.
   - The refresh token: use the response's, else keep the stored one when the client id matches;
     with neither, fail naming `fontaine email login gmail` and tell the user to remove Fontaine's
     access at `myaccount.google.com/permissions` before retrying.
@@ -374,7 +376,8 @@ run `fontaine email login gmail`" — keeping the `TokenError` chain as `source(
    `ClientConfig::builder()`); move `rustls`, `tokio-rustls` to `fontaine-sdk` dependencies.
 4. **Token source slot and Gmail auth.** `core.rs` (`pub mod email_auth;`, `pub mod
    oauth_loopback;`), `core/providers/token_source.rs` (`TokenSlot`, `invalidate`, `forget_email`, per-slot sign-in
-   text), `core/oauth_loopback.rs` (extracted from `mcp_cmd.rs`, which is rewritten to use it),
+   text), `core/oauth_loopback.rs` (`wait_for_callback(listener, expected_state: Option<&str>)`,
+   extracted from `mcp_cmd.rs`, which is rewritten to use it and passes `None`),
    `core/email_auth.rs` (endpoints, PKCE authorize URL, loopback login, token exchange,
    `GoogleRefresher`, `EmailTokenSource` as the `AccessToken` adapter), `Config::email_config` in
    `core/config/load.rs` and its startup check in `post_merge_checks`.
@@ -506,9 +509,8 @@ run `fontaine email login gmail`" — keeping the `TokenError` chain as `source(
   `send_email`; one line in "What the guardian sees" naming email recipients, subject and body, and
   that the body and HTML reach the guardian whole, each capped at 4 KiB by the tool.
 - `docs/permissions.md`: the rule-grammar table's `none`-specifier row gains `send_email` (or
-  gets its own row there); the read-only spawn fast-path's network-tool list gains `send_email`;
-  and the tools list in `docs/configuration.md`'s key reference that enumerates rule names gains
-  it.
+  gets its own row there), and the tools list in `docs/configuration.md`'s key reference that
+  enumerates rule names gains it.
 - `docs/extensions.md`: a skill's `allowed-tools` may name `send_email`; the skill loads on any
   Fontaine with the tool, and a call is refused when `[email]` is absent. A project skill naming
   it fails to load on an older Fontaine that lacks the row.
