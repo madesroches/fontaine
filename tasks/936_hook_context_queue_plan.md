@@ -26,14 +26,14 @@ In `gate.rs` (line numbers as of `main` at 05b652fb):
     `user_prompt_submit` hook added to the prompt being gated;
   - `clear_prompt_context()` (:1268) drops that note;
   - `take_hook_context()` (:1273) drains the queued notes and then the prompt note;
-  - `clear_hook_context()` (:1284) empties both.
+  - `clear_hook_context()` (:1283) empties both.
   No `SessionState` method touches either field beyond these five.
 - Callers on `SessionState` directly: `core/agent/reload.rs` (:443 `queue_hook_context`),
   `core/agent/rewind.rs` (:110 `clear_hook_context`), `core/agent.rs` (:1301
   `clear_hook_context`), `core/user_hooks/gates.rs` (:742 `queue_hook_context` on
   `self.inner.state`), `core/agent/hooks.rs` (:79 `set_prompt_context`, :85
   `clear_prompt_context`, :93 `take_hook_context`), and the `state.*` calls in
-  `tests/lifecycle_hooks.rs` (:138, :141, :152, :154, :224, :1243, :1257-:1262) and
+  `tests/lifecycle_hooks.rs` (:138, :141, :152, :154, :224, :1243, :1257-:1262, :1264) and
   `tests/plugin_reload.rs` (:120, :143, :160, :360).
 - `AgentRuntime` wraps three of them in `core/agent/hooks.rs`: `prompt_submit` :79,
   `clear_prompt_context` :85 and `take_hook_context` :93, the last also swallowing the notes and
@@ -134,9 +134,11 @@ None yet.
 ## Documentation
 
 `core::gate` is not part of the documented crate-root surface and `docs/` does not mention these
-methods. Add a **Breaking:** `### Changed` entry under `## [Unreleased]` in `CHANGELOG.md` —
-that subsection does not exist yet there, so create it between `### Added` and `### Fixed` —
-listing the five removed methods and their `state.hook_context.…` replacements.
+methods. Add a **Breaking:** entry under `### Changed` in `## [Unreleased]` in `CHANGELOG.md` in
+a `#### Core` subject section — `### Changed` does not exist yet there, so create it between
+`### Added` and `### Fixed` with `#### Core` as its first subject section — listing the five
+removed methods and their `state.hook_context.…` replacements, and cite the issue as `(#936)`,
+matching the four existing #936 entries.
 
 ## Testing Strategy
 
