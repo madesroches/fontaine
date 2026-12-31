@@ -337,6 +337,68 @@ fn a_bad_network_setting_never_yields_a_client() {
 }
 
 #[test]
+fn a_ca_bundle_block_that_does_not_decode_is_a_load_error_naming_ca_bundle() {
+    let dir = tempfile::tempdir().unwrap();
+    let settings = NetworkSettings {
+        ca_bundle: Some(write(
+            &dir,
+            "ca.pem",
+            "-----BEGIN CERTIFICATE-----\nnot base64!\n-----END CERTIFICATE-----\n",
+        )),
+        ..Default::default()
+    };
+    let err = settings.load().unwrap_err();
+    let text = fontaine_sdk::tools::error_chain::chain(&err);
+    assert!(text.contains("ca_bundle"), "{text}");
+    assert!(text.contains("ca.pem"), "{text}");
+}
+
+#[tokio::test]
+async fn an_unpadded_ca_bundle_certificate_is_trusted_by_the_smtp_store() {
+    use base64::Engine as _;
+    // Pick a certificate whose DER length leaves base64 padding to strip.
+    let pki = (1u8..=64)
+        .find_map(|n| {
+            let key = KeyPair::generate().unwrap();
+            let mut params = CertificateParams::new(Vec::new()).unwrap();
+            params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+            params.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
+            params.serial_number = Some(rcgen::SerialNumber::from_slice(&vec![1; n as usize]));
+            let ca = params.self_signed(&key).unwrap();
+            (!ca.der().len().is_multiple_of(3)).then(|| Pki {
+                ca_pem: ca.pem(),
+                ca_der: ca.der().clone(),
+                issuer: Issuer::new(params, key),
+            })
+        })
+        .expect("a certificate whose DER length is not a multiple of 3");
+    let server = leaf(&pki, ExtendedKeyUsagePurpose::ServerAuth);
+    let addr = tls_server(&server, None).await;
+    let unpadded = base64::engine::general_purpose::STANDARD_NO_PAD.encode(&pki.ca_der);
+    let dir = tempfile::tempdir().unwrap();
+    let pem = format!("-----BEGIN CERTIFICATE-----\n{unpadded}\n-----END CERTIFICATE-----\n");
+    let loaded = NetworkSettings {
+        ca_bundle: Some(write(&dir, "ca.pem", &pem)),
+        ..Default::default()
+    }
+    .load()
+    .unwrap();
+    let config = loaded.smtp_client_config().unwrap();
+    let stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+    let name = rustls::pki_types::ServerName::try_from("127.0.0.1".to_string()).unwrap();
+    let mut tls = tokio_rustls::TlsConnector::from(config)
+        .connect(name, stream)
+        .await
+        .unwrap();
+    tls.write_all(b"GET / HTTP/1.1\r\nhost: localhost\r\n\r\n")
+        .await
+        .unwrap();
+    let mut reply = Vec::new();
+    tls.read_to_end(&mut reply).await.unwrap();
+    assert!(String::from_utf8_lossy(&reply).ends_with("ok"));
+}
+
+#[test]
 fn a_key_that_does_not_match_the_certificate_is_a_load_error_naming_both_files() {
     let pki = pki();
     let a = leaf(&pki, ExtendedKeyUsagePurpose::ClientAuth);

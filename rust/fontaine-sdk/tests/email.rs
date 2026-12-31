@@ -1102,6 +1102,8 @@ struct SmtpCfg {
     stall: bool,
     /// The relay answers the EHLO with a newline-free line longer than the reply cap.
     overlong_reply: bool,
+    /// The relay accepts the message but never answers QUIT, keeping the connection open.
+    stall_quit: bool,
 }
 
 #[derive(Default)]
@@ -1231,6 +1233,9 @@ async fn smtp_session<S: AsyncRead + AsyncWrite + Unpin>(
                 "354 go ahead\r\n".to_string()
             }
             "QUIT" => {
+                if cfg.stall_quit {
+                    return std::future::pending().await;
+                }
                 io.write_all(b"221 bye\r\n").await?;
                 io.flush().await?;
                 return Ok(Action::Done);
@@ -1587,6 +1592,33 @@ async fn a_relay_that_never_answers_is_a_timeout_error() {
     assert_eq!(error.kind(), ToolErrorKind::Timeout, "{}", error.message());
     assert!(error.message().contains("timed out"), "{}", error.message());
     assert!(warns.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_relay_that_never_answers_quit_still_reports_the_send_as_delivered() {
+    let relay = fake_smtp(SmtpCfg {
+        stall_quit: true,
+        ..Default::default()
+    })
+    .await;
+    let (tool, warns) = smtp_tool(
+        &relay,
+        SmtpTls::Plaintext,
+        None,
+        None,
+        Duration::from_secs(6),
+    );
+    let started = std::time::Instant::now();
+    let result = call(&tool, args()).await.unwrap();
+    assert_eq!(
+        result,
+        "Sent the email to alice@example.com (cc: bob@example.com, 1 bcc) — subject \"Q3 report\""
+    );
+    assert!(warns.lock().unwrap().is_empty());
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "the stalled QUIT waited for the send timeout"
+    );
 }
 
 #[tokio::test]

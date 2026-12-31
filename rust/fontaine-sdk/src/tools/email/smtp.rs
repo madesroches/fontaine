@@ -80,8 +80,6 @@ pub enum SmtpError {
     ServerName(String),
     /// The relay advertised no AUTH mechanism this client speaks.
     NoAuthMechanism,
-    /// `STARTTLS` was asked of a connection that is already encrypted.
-    NotPlaintext,
     /// The relay answered `code` to `command` with `text`.
     Reply {
         code: u16,
@@ -101,9 +99,6 @@ impl fmt::Display for SmtpError {
             SmtpError::NoAuthMechanism => f.write_str(
                 "the relay advertises neither AUTH PLAIN nor AUTH LOGIN, so the username cannot be sent",
             ),
-            SmtpError::NotPlaintext => {
-                f.write_str("STARTTLS was asked of a connection that is already encrypted")
-            }
             SmtpError::Reply {
                 code,
                 text,
@@ -175,6 +170,9 @@ impl AsyncWrite for Conn {
 /// The longest reply line accepted, so a hostile or broken relay cannot grow the buffer forever.
 const MAX_REPLY_BYTES: usize = 4096;
 
+/// How long the best-effort `QUIT` may wait for the relay's reply after the message was accepted.
+const QUIT_TIMEOUT: Duration = Duration::from_secs(2);
+
 /// Sends one built message. Returns `None`: SMTP has no message id to report.
 pub(crate) async fn send(
     settings: &SmtpSettings,
@@ -229,9 +227,8 @@ async fn submit(settings: &SmtpSettings, from: &Mailbox, built: &Built) -> Resul
             });
         }
         session.command("STARTTLS", 220).await?;
-        let plain = session.reader.into_inner();
-        let Conn::Plain(stream) = plain else {
-            return Err(SmtpError::NotPlaintext);
+        let Conn::Plain(stream) = session.reader.into_inner() else {
+            unreachable!("STARTTLS runs before the connection is encrypted")
         };
         session = Session {
             reader: BufReader::new(Conn::Tls(Box::new(tls_connect(settings, stream).await?))),
@@ -252,8 +249,9 @@ async fn submit(settings: &SmtpSettings, from: &Mailbox, built: &Built) -> Resul
     session.command("DATA", 354).await?;
     session.write_data(&built.without_bcc).await?;
     session.expect(250, "the message").await?;
-    // A relay that has the message may still drop the connection on QUIT; that loses nothing.
-    let _ = session.command("QUIT", 221).await;
+    // The message is delivered: a relay that stalls or drops the connection on QUIT must not
+    // turn the send into a timeout, so bound it and ignore any failure.
+    let _ = tokio::time::timeout(QUIT_TIMEOUT, session.command("QUIT", 221)).await;
     Ok(())
 }
 

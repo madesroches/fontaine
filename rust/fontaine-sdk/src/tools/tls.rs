@@ -64,29 +64,33 @@ impl NetworkSettings {
             proxies.push(proxy.no_proxy(no_proxy));
         }
 
-        let roots = match &self.ca_bundle {
-            None => Vec::new(),
+        let (roots, ca_bundle_der) = match &self.ca_bundle {
+            None => (Vec::new(), Vec::new()),
             Some(path) => {
                 let pem = read("ca_bundle", path)?;
-                let roots = reqwest::Certificate::from_pem_bundle(&pem).map_err(|source| {
-                    NetworkError::Pem {
-                        key: "ca_bundle",
-                        path: path.clone(),
-                        source: source.without_url(),
-                    }
+                let der = pem_certificates(&pem).map_err(|source| NetworkError::PemBlock {
+                    key: "ca_bundle",
+                    path: path.clone(),
+                    source,
                 })?;
+                let roots = der
+                    .iter()
+                    .map(|der| {
+                        reqwest::Certificate::from_der(der).map_err(|source| NetworkError::Pem {
+                            key: "ca_bundle",
+                            path: path.clone(),
+                            source: source.without_url(),
+                        })
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
                 if roots.is_empty() {
                     return Err(NetworkError::NoCertificates {
                         key: "ca_bundle",
                         path: path.clone(),
                     });
                 }
-                roots
+                (roots, der)
             }
-        };
-        let ca_bundle_der = match &self.ca_bundle {
-            None => Vec::new(),
-            Some(path) => pem_certificates(&read("ca_bundle", path)?),
         };
 
         let identity = match (&self.client_cert, &self.client_key) {
@@ -144,30 +148,13 @@ impl NetworkSettings {
     }
 }
 
-/// The DER bytes of every `CERTIFICATE` block in a PEM file, for the clients that build their
-/// own trust store from rustls (the SMTP client) instead of reqwest's.
-fn pem_certificates(pem: &[u8]) -> Vec<Vec<u8>> {
-    use base64::Engine as _;
-    let text = String::from_utf8_lossy(pem);
-    let mut out = Vec::new();
-    let mut rest = text.as_ref();
-    const BEGIN: &str = "-----BEGIN CERTIFICATE-----";
-    const END: &str = "-----END CERTIFICATE-----";
-    while let Some(at) = rest.find(BEGIN) {
-        let after = &rest[at + BEGIN.len()..];
-        let Some(end) = after.find(END) else {
-            break;
-        };
-        let body: String = after[..end]
-            .chars()
-            .filter(|c| !c.is_whitespace())
-            .collect();
-        if let Ok(der) = base64::engine::general_purpose::STANDARD.decode(body) {
-            out.push(der);
-        }
-        rest = &after[end + END.len()..];
-    }
-    out
+/// The DER bytes of every `CERTIFICATE` block in a PEM file, decoded with the same parser
+/// reqwest's `from_pem_bundle` uses, so both trust stores see the same certificates.
+fn pem_certificates(pem: &[u8]) -> Result<Vec<Vec<u8>>, rustls::pki_types::pem::Error> {
+    use rustls::pki_types::pem::PemObject;
+    rustls::pki_types::CertificateDer::pem_slice_iter(pem)
+        .map(|cert| cert.map(|der| der.as_ref().to_vec()))
+        .collect()
 }
 
 fn read(key: &'static str, path: &Path) -> Result<Vec<u8>, NetworkError> {
@@ -250,6 +237,12 @@ pub enum NetworkError {
         path: PathBuf,
         source: reqwest::Error,
     },
+    /// A PEM block that does not decode.
+    PemBlock {
+        key: &'static str,
+        path: PathBuf,
+        source: rustls::pki_types::pem::Error,
+    },
     EncryptedKey {
         path: PathBuf,
     },
@@ -290,7 +283,7 @@ impl fmt::Display for NetworkError {
                 cert_path.display(),
                 key_path.display()
             ),
-            NetworkError::Pem { key, path, .. } => {
+            NetworkError::Pem { key, path, .. } | NetworkError::PemBlock { key, path, .. } => {
                 write!(f, "{key}: {} is not valid PEM", path.display())
             }
             NetworkError::EncryptedKey { path } => write!(
@@ -318,6 +311,7 @@ impl std::error::Error for NetworkError {
             NetworkError::Pem { source, .. }
             | NetworkError::IdentityMismatch { source, .. }
             | NetworkError::Proxy { source, .. } => Some(source),
+            NetworkError::PemBlock { source, .. } => Some(source),
             NetworkError::SmtpRoot { source } => Some(source),
             _ => None,
         }
