@@ -12,6 +12,7 @@ This page helps you choose a kind and shows a minimal example of each;
 | `openai` | OpenAI API | Responses | `https://api.openai.com/v1` | required | priced | |
 | `gemini` | Gemini API | `generateContent` | `https://generativelanguage.googleapis.com` | required | priced | |
 | `openai-compatible` | Any Chat Completions server | Chat Completions | `base_url` required | optional | unpriced | `quota = "kimi"` |
+| `deepseek` | DeepSeek API | Chat Completions | `https://api.deepseek.com` | required | priced | thinking off on forced calls |
 | `kimi` | Kimi for Coding | Chat Completions | `https://api.kimi.com/coding/v1` | optional | unpriced | quota display |
 | `ollama` | Local Ollama | `/api/chat` | `http://localhost:11434` | optional | priced if catalog lists it | `context_tokens`, `think` |
 | `opencode-go` | OpenCode Go | four wires, per model | `https://opencode.ai/inference/go` | sign-in | unpriced | `wires`, quota display |
@@ -30,6 +31,8 @@ offered for `anthropic` and `claude-subscription` only; see
 - **`kimi` or `openai-compatible`.** `kimi` is the flat-rate Kimi for Coding subscription, with
   quota built in. Moonshot's pay-as-you-go API is `openai-compatible`.
 - **`openrouter` or `openai-compatible` at OpenRouter.** Only `openrouter` sends cache markers.
+- **`deepseek` or `openai-compatible` at DeepSeek.** Only `deepseek` prices its calls and takes
+  DeepSeek's catalog facts.
 - **`databricks` or `anthropic` with `auth = "bearer"`.** `databricks` is for a workspace and
   routes each model to its wire. Bearer auth on `anthropic` is for other Messages-only gateways.
 - **One wire or several.** `opencode-go` and `databricks` pick the wire per model id; fix a wrong
@@ -113,6 +116,22 @@ base_url = "http://localhost:1234/v1"
 
 [model]
 model = "lmstudio/qwen2.5-coder-7b-instruct"
+```
+
+## `deepseek`
+
+DeepSeek's own API over Chat Completions. Its models are priced from the catalog, at DeepSeek's
+documented peak/off-peak tiers: peak is twice the catalog's off-peak rates. Chinese public
+holidays are not accounted for. `base_url` points at a proxy or a regional host. Key from
+`api_key_env` or `/login`.
+
+```toml
+[accounts.deepseek]
+kind = "deepseek"
+api_key_env = "DEEPSEEK_API_KEY"
+
+[model]
+model = "deepseek/deepseek-flash"
 ```
 
 ## `kimi`

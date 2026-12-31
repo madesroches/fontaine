@@ -4,6 +4,7 @@
 use std::error::Error;
 use std::path::Path;
 use std::sync::Arc;
+use std::time::SystemTime;
 
 use crate::guardian::OutputProbe;
 use futures::future::BoxFuture;
@@ -32,6 +33,7 @@ mod cache_wire;
 pub mod claude_subscription;
 pub mod context_editing;
 pub mod databricks;
+pub mod deepseek;
 mod defer_wire;
 pub mod derived_facts;
 pub mod device_flow;
@@ -106,6 +108,20 @@ pub fn listed_price(provider: &str, model: &str) -> Option<Pricing> {
         .ok()?
         .spec
         .pricing
+}
+
+/// [`listed_price`] at the rate the provider charges at `at`. DeepSeek bills its peak windows at
+/// twice the off-peak rates the catalog lists; every other provider's price is its list price at
+/// any time.
+pub fn billed_price(provider: &str, model: &str, at: SystemTime) -> Option<Pricing> {
+    let listed = listed_price(provider, model)?;
+    Some(
+        if provider == deepseek::DeepSeek.name() && deepseek::is_peak(at) {
+            deepseek::doubled(listed)
+        } else {
+            listed
+        },
+    )
 }
 
 pub trait Provider: Send + Sync + 'static {
@@ -533,6 +549,7 @@ const PROVIDERS: &[&dyn Provider] = &[
     &openai::OpenAi,
     &gemini::Gemini,
     &openai_compatible::OpenAiCompatible,
+    &deepseek::DeepSeek,
     &kimi::Kimi,
     &ollama::Ollama,
     &opencode_go::OpencodeGo,
@@ -552,6 +569,41 @@ pub fn names() -> impl Iterator<Item = &'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn billed_price_doubles_deepseek_at_peak_and_leaves_the_rest_alone() {
+        let instant = |year: i16, month: i8, day: i8, hour: i8| {
+            let ts = jiff::civil::date(year, month, day)
+                .at(hour, 0, 0, 0)
+                .to_zoned_datetime(jiff::tz::TimeZone::UTC)
+                .expect("a UTC time")
+                .timestamp();
+            SystemTime::try_from(ts).expect("a representable instant")
+        };
+        // A Sunday and the Monday after it.
+        let off_peak = instant(2027, 1, 3, 2);
+        let peak = instant(2027, 1, 4, 2);
+
+        let listed = listed_price("deepseek", "deepseek-flash").expect("the catalog prices it");
+        assert_eq!(
+            billed_price("deepseek", "deepseek-flash", off_peak),
+            Some(listed)
+        );
+        let doubled = billed_price("deepseek", "deepseek-flash", peak).expect("still priced");
+        assert_eq!(doubled.input, listed.input * 2.0);
+        assert_eq!(doubled.output, listed.output * 2.0);
+        assert_eq!(doubled.cache_read, listed.cache_read.map(|rate| rate * 2.0));
+        assert_eq!(
+            doubled.cache_write,
+            listed.cache_write.map(|rate| rate * 2.0)
+        );
+
+        let gpt = listed_price("openai", "gpt-4o-mini").expect("the catalog prices it");
+        for at in [off_peak, peak] {
+            assert_eq!(billed_price("openai", "gpt-4o-mini", at), Some(gpt));
+            assert_eq!(billed_price("deepseek", "deepseek-unlisted", at), None);
+        }
+    }
 
     #[test]
     fn names_are_unique_and_found() {

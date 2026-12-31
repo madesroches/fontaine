@@ -5,7 +5,7 @@
 
 use std::time::Instant;
 
-use fontaine_sdk::core::providers::listed_price;
+use fontaine_sdk::core::providers::billed_price;
 use rig_core::completion::Usage;
 use tracing::field::{Field, Visit};
 use tracing::span::{Attributes, Id, Record};
@@ -277,9 +277,10 @@ impl<E: Export> SpanBridge<E> {
 /// The `cost.basis` of a figure that is a list price rather than a bill.
 const LIST_PRICE: &str = "list-price";
 
-/// The catalog price of `usage` for `provider`'s `model`, or `None` when no entry lists one.
+/// The catalog price of `usage` for `provider`'s `model` at the tier the provider charges now, or
+/// `None` when no entry lists one.
 pub fn cost_usd(provider: &str, model: &str, usage: &Usage) -> Option<f64> {
-    listed_price(provider, model)?
+    billed_price(provider, model, std::time::SystemTime::now())?
         .cost(usage)
         .map(|cost| cost.total)
 }
@@ -530,6 +531,33 @@ mod tests {
         all.iter().find(|(n, _, attrs)| {
             n == name && kind.is_none_or(|k| attrs.iter().any(|(a, v)| a == "type" && v == k))
         })
+    }
+
+    #[test]
+    fn a_deepseek_cost_is_the_off_peak_figure_or_twice_it() {
+        use fontaine_sdk::core::providers::listed_price;
+
+        let usage = Usage::new()
+            .input_tokens(1000u64)
+            .output_tokens(500u64)
+            .cached_input_tokens(200u64);
+        let listed_total = |provider: &str, model: &str| {
+            listed_price(provider, model)
+                .expect("the catalog prices it")
+                .cost(&usage)
+                .expect("the usage is priced")
+                .total
+        };
+        let off_peak = listed_total("deepseek", "deepseek-flash");
+        let actual = cost_usd("deepseek", "deepseek-flash", &usage).expect("deepseek is priced");
+        assert!(
+            actual == off_peak || (actual / off_peak - 2.0).abs() < 1e-12,
+            "{actual} is neither {off_peak} nor twice it"
+        );
+        assert_eq!(
+            cost_usd("openai", "gpt-4o-mini", &usage).expect("openai is priced"),
+            listed_total("openai", "gpt-4o-mini")
+        );
     }
 
     #[test]

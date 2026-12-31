@@ -76,6 +76,7 @@ fn wires_belong_to_the_multi_wire_kinds_only() {
         "openai",
         "gemini",
         "openai-compatible",
+        "deepseek",
         "kimi",
         "ollama",
         "openrouter",
@@ -117,6 +118,7 @@ fn model_facts_belong_to_anthropic_and_databricks_and_must_resolve() {
         "openai-compatible",
         "openai",
         "gemini",
+        "deepseek",
         "ollama",
         "openrouter",
     ] {
@@ -159,7 +161,14 @@ fn prompt_caching_keys_belong_to_the_kinds_that_accept_them() {
             Some(fontaine_sdk::core::config::CacheTtl::OneHour)
         );
     }
-    for kind in ["openai", "gemini", "openai-compatible", "kimi", "ollama"] {
+    for kind in [
+        "openai",
+        "gemini",
+        "openai-compatible",
+        "deepseek",
+        "kimi",
+        "ollama",
+    ] {
         for key in ["prompt_caching = false", "cache_ttl = \"5m\""] {
             let err = parse(&format!(
                 "[accounts.x]\nkind = \"{kind}\"\nbase_url = \"http://localhost:1\"\n{key}\n"
@@ -185,6 +194,7 @@ fn context_editing_belongs_to_anthropic_and_is_checked() {
         "openai",
         "gemini",
         "openai-compatible",
+        "deepseek",
         "kimi",
         "ollama",
         "openrouter",
@@ -230,6 +240,7 @@ fn prompt_caching_defaults_per_kind() {
         ("openai", false),
         ("gemini", false),
         ("openai-compatible", false),
+        ("deepseek", false),
         ("kimi", false),
         ("ollama", false),
     ] {
@@ -322,6 +333,7 @@ fn model_options_belong_to_ollama_only() {
             "openai",
             "gemini",
             "openai-compatible",
+            "deepseek",
             "kimi",
             "opencode-go",
             "openrouter",
@@ -353,6 +365,10 @@ thinking_off = true\n",
     let err = parse("[accounts.l]\nkind = \"ollama\"\nthinking_off = true\n").unwrap_err();
     assert!(err.contains("accounts.l.thinking_off"), "{err}");
     assert!(err.contains("not used by kind"), "{err}");
+
+    let err = parse("[accounts.ds]\nkind = \"deepseek\"\nthinking_off = true\n").unwrap_err();
+    assert!(err.contains("accounts.ds.thinking_off"), "{err}");
+    assert!(err.contains("not used by kind"), "{err}");
 }
 
 #[test]
@@ -376,6 +392,7 @@ fn auth_belongs_to_anthropic_only() {
         "openai-compatible",
         "openai",
         "gemini",
+        "deepseek",
         "kimi",
         "ollama",
         "opencode-go",
@@ -405,6 +422,7 @@ fn quota_belongs_to_openai_compatible_only() {
         "anthropic",
         "openai",
         "gemini",
+        "deepseek",
         "kimi",
         "ollama",
         "opencode-go",
@@ -473,6 +491,7 @@ fn every_kind_but_the_arbitrary_gateway_names_a_catalog_vendor() {
         "ollama" => Some("ollama"),
         "opencode-go" => Some("opencode-go"),
         "openrouter" => Some("openrouter"),
+        "deepseek" => Some("deepseek"),
         "databricks" => None,
         "openai-compatible" => None,
         "kimi" => None,

@@ -133,7 +133,11 @@ exported.
 which is always the case for an `openai-compatible` endpoint, a `kimi` account, an `opencode-go`
 account or a `claude-subscription` account (whose token usage is exported but whose cost is never
 inferred from the CLI's list-price figures). An `openrouter` account is priced by its upstream
-model.
+model. A `deepseek` account is priced from its vendor's catalog entry, at DeepSeek's documented
+peak/off-peak tiers: the `fontaine.cost.usage` figure and the `api_request` event's `cost_usd`,
+both computed at export from the catalog, follow the tier the wall clock is in when they are
+exported, twice the catalog's off-peak rates during peak hours, and Chinese public holidays are
+not accounted for.
 `query_source` is `main` for the session model, `guardian` for the model calls made while a
 guardian adjudication is open, `scanner` for the calls the `llm` tool-result scanner makes, and
 `subagent` for the calls made under a subagent's span.

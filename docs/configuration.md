@@ -191,7 +191,7 @@ may contain slashes of its own (`router/anthropic/claude-sonnet-4-6`).
 
 | Key | Meaning | Default |
 |---|---|---|
-| `kind` | `anthropic`, `openai`, `gemini`, `openai-compatible`, `kimi`, `ollama`, `opencode-go`, `databricks`, `openrouter` or `claude-subscription`; the [provider guide](providers.md) compares them. Required. | none |
+| `kind` | `anthropic`, `openai`, `gemini`, `openai-compatible`, `deepseek`, `kimi`, `ollama`, `opencode-go`, `databricks`, `openrouter` or `claude-subscription`; the [provider guide](providers.md) compares them. Required. | none |
 | `api_key_env` | The name of the environment variable that holds the key. Omit it to use the stored credential. Raw keys are never accepted inline. Refused for `opencode-go`, which signs in instead. | unset |
 | `base_url` | Endpoint override. Required for `openai-compatible` and `databricks` (the workspace origin, with no path). | the provider's public endpoint |
 | `models` | Explicit model list. Without it the provider is asked which models it offers. | unset |
@@ -239,6 +239,7 @@ What each kind talks to:
 | `gemini` | `generateContent` | `https://generativelanguage.googleapis.com` | required |
 | `ollama` | Ollama's native `/api/chat` | `http://localhost:11434` | optional |
 | `openai-compatible` | Chat Completions | none; `base_url` is required | optional |
+| `deepseek` | Chat Completions | `https://api.deepseek.com` | required |
 | `kimi` | Chat Completions | `https://api.kimi.com/coding/v1` | optional |
 | `opencode-go` | Chat Completions, Responses, Messages and `generateContent`, per model | `https://opencode.ai/inference/go` | sign-in |
 | `databricks` | Chat Completions, Responses, Messages and `generateContent`, per model | none; `base_url` is the workspace origin and is required | required, sent as a Bearer token |
@@ -249,6 +250,11 @@ An `openai-compatible` endpoint speaks Chat Completions, not the Responses API, 
 unpriced, so `--max-budget-usd` does not apply to them. The same holds for a `kimi` account, whose
 subscription is flat-rate; the moonshot.ai pay-as-you-go API is a different product and stays on
 `openai-compatible`.
+
+A `deepseek` account's models are priced from the catalog, so `--max-budget-usd` and the
+[`[agents]` cost caps](#agents) apply to them. The kind prices DeepSeek's documented peak/off-peak
+tiers: peak is twice the catalog's off-peak rates, and Chinese public holidays are not accounted
+for.
 
 A flat-rate account has no token price worth estimating; its own quota is the budget signal. A
 `kimi` account reads it built in, from `https://api.kimi.com/coding/v1/usages`, and an
@@ -280,7 +286,7 @@ api_key_env = "KIMI_API_KEY"
 2. Otherwise the key is the account's entry in `credentials.toml`, written by `/login` in the
    terminal UI.
 3. With neither, an `ollama`, `openai-compatible` or `kimi` account sends no `Authorization`
-   header. An `anthropic`, `openai`, `gemini`, `databricks` or `openrouter` account with no key is a
+   header. An `anthropic`, `openai`, `gemini`, `deepseek`, `databricks` or `openrouter` account with no key is a
    configuration error (exit code 2) when the main model uses it; a model list skips such an entry
    and tries its next one, and the error holds when no entry of the list can serve.
 
@@ -318,7 +324,7 @@ without an output limit never does. Fontaine warns once whenever such a model is
 the model it took the facts from; update Fontaine for its exact facts. An id with no version
 number, or whose pattern the catalog has no usable model for, gets no facts and stays an unlisted
 model (a `claude-subscription` account refuses it). This applies to every account kind whose models are a catalog
-vendor's: `anthropic`, `openai`, `gemini`, `ollama`, `opencode-go`, `openrouter` and
+vendor's: `anthropic`, `openai`, `gemini`, `deepseek`, `ollama`, `opencode-go`, `openrouter` and
 `claude-subscription`. A `databricks` account does the same for Claude, GPT and Gemini models,
 taking the facts from the same model's catalog entry (a dashed version such as `gpt-5-1` matches the
 dotted `gpt-5.1`) or else deriving them as above. A `glm-` model gets minimal facts with a known
